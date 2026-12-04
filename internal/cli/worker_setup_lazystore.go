@@ -123,6 +123,17 @@ func (l *lazySetupStore) LoadPairResume(ctx context.Context) (store.PairResume, 
 	return r.LoadPairResume(ctx)
 }
 
+func (l *lazySetupStore) LoadEnrollResume(ctx context.Context) (store.EnrollResume, error) {
+	r, ok, err := l.reader(ctx)
+	if err != nil {
+		return store.EnrollResume{}, err
+	}
+	if !ok {
+		return store.EnrollResume{}, store.ErrNoEnrollResume
+	}
+	return r.LoadEnrollResume(ctx)
+}
+
 // ---- writes ----
 
 func (l *lazySetupStore) SaveShareContext(ctx context.Context, sel store.ShareSelection) error {
@@ -179,6 +190,14 @@ func (l *lazySetupStore) DeletePairResumeIf(ctx context.Context, pairingID, code
 		return false, err
 	}
 	return w.DeletePairResumeIf(ctx, pairingID, code)
+}
+
+func (l *lazySetupStore) SaveEnrollResume(ctx context.Context, r store.EnrollResume) error {
+	w, err := l.writable(ctx)
+	if err != nil {
+		return err
+	}
+	return w.SaveEnrollResume(ctx, r)
 }
 
 func (l *lazySetupStore) UpdateWelcome(ctx context.Context, wi store.WelcomeInfo) error {

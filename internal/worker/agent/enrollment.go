@@ -103,6 +103,8 @@ type EnrollmentRepo interface {
 	LoadPairResume(ctx context.Context) (store.PairResume, error)
 	DeletePairResume(ctx context.Context) (bool, error)
 	DeletePairResumeIf(ctx context.Context, pairingID, code string) (bool, error)
+	SaveEnrollResume(ctx context.Context, r store.EnrollResume) error
+	LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
 	UpdateWelcome(ctx context.Context, w store.WelcomeInfo) error
 	SetHubCheck(ctx context.Context, pub ed25519.PublicKey, check, anchor string) error
 	WipeEnrollment(ctx context.Context) (bool, error)
@@ -571,6 +573,32 @@ func (e *Enrollments) DeletePairResumeIf(ctx context.Context, gen uint64, pairin
 		_, err := e.repo.DeletePairResumeIf(ctx, pairingID, code)
 		return err
 	})
+}
+
+// SaveEnrollResumeIfLive stores the enrolment resume record of an invitation
+// code exchange durably for the enrollment of generation gen (epic E1), with
+// an expiry check inside the guard, immediately before the write: nothing is
+// stored (errGuardExpired) when live reports false, and a moved generation is
+// [ErrEnrollmentChanged]. A nil live always passes. The code enroller sends
+// sig_worker only after it returned. Only the commit of an enrollment and a
+// reset delete the record.
+func (e *Enrollments) SaveEnrollResumeIfLive(ctx context.Context, gen uint64, r store.EnrollResume, live func() bool) error {
+	return e.lockedIf(ctx, gen, func() error {
+		if live != nil && !live() {
+			return errGuardExpired
+		}
+		return e.repo.SaveEnrollResume(ctx, r)
+	})
+}
+
+// LoadEnrollResume returns the enrolment resume record of an invitation code
+// exchange; ok is false when none exists.
+func (e *Enrollments) LoadEnrollResume(ctx context.Context) (r store.EnrollResume, ok bool, err error) {
+	r, err = e.repo.LoadEnrollResume(ctx)
+	if errors.Is(err, store.ErrNoEnrollResume) {
+		return store.EnrollResume{}, false, nil
+	}
+	return r, err == nil, err
 }
 
 // ApplyWelcome stores what the latest welcome said.

@@ -15,7 +15,8 @@ type PairingReset struct {
 
 // ResetPairing deletes the Hub pin and enrollment and the share selection in
 // one transaction, for `minion worker reset` (AD-9, R81), and the turn outbox
-// of the old enrollment with them (Story 7.3). Nothing else is touched: the
+// of the old enrollment (Story 7.3) and the resume records of a pairing or of
+// an enrollment with an invitation code with them. Nothing else is touched: the
 // session counter (a name is never reused), the result cache, the local audit
 // and the Solo pipe stay, so the tmux sessions and their numbering are not
 // disturbed. It is idempotent: a second call reports nothing removed.
@@ -54,9 +55,14 @@ func (s *Store) ResetPairing(ctx context.Context) (PairingReset, error) {
 		}
 	}
 	// A pairing in progress ends with the reset: its resume record goes, so that
-	// a new code is shown (design section 12.2).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM pair_resume`); err != nil {
-		return out, fmt.Errorf("store: reset pairing: %w", err)
+	// a new code is shown (design section 12.2). So does the resume record of
+	// an enrollment with an invitation code, and with it the only Hub root
+	// that enrollment accepted (epic E1): this is also how `worker up
+	// --replace` ends it.
+	for _, table := range []string{"pair_resume", "enroll_resume"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
+			return out, fmt.Errorf("store: reset pairing: %w", err)
+		}
 	}
 	// The turns the old Hub never acknowledged belong to the old enrollment: a
 	// new Hub must not receive them (Story 7.3).

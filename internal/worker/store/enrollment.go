@@ -80,11 +80,21 @@ const (
 	// HubCheckMismatch: the pinned root did not match a fingerprint the
 	// operator gave. The Worker does not connect.
 	HubCheckMismatch = "mismatch"
+	// HubCheckCode: the pinned root was authenticated by an invitation code
+	// (epic E1): the CPace exchange with the code the Hub made.
+	HubCheckCode = "code"
+	// HubCheckTLS: the pinned root was reached over TLS that this computer
+	// verified for the Hub address (self-registration, epic E2).
+	HubCheckTLS = "tls"
 )
 
 // ValidHubCheck reports whether v is one of the HubCheck* values.
 func ValidHubCheck(v string) bool {
-	return v == HubCheckNone || v == HubCheckFingerprint || v == HubCheckInvite || v == HubCheckMismatch
+	switch v {
+	case HubCheckNone, HubCheckFingerprint, HubCheckInvite, HubCheckMismatch, HubCheckCode, HubCheckTLS:
+		return true
+	}
+	return false
 }
 
 func hubCheckOrNone(v string) string {
@@ -153,10 +163,13 @@ func (s *Store) SaveEnrollment(ctx context.Context, e Enrollment) error {
 	if err != nil {
 		return fmt.Errorf("store: save enrollment: %w", err)
 	}
-	// The enrollment commit ends a pairing: the resume record goes in the same
-	// transaction (design section 12.2).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM pair_resume`); err != nil {
-		return fmt.Errorf("store: save enrollment: %w", err)
+	// The enrollment commit ends a pairing and an enrollment with an
+	// invitation code: their resume records go in the same transaction
+	// (design section 12.2; epic E1).
+	for _, table := range []string{"pair_resume", "enroll_resume"} {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
+			return fmt.Errorf("store: save enrollment: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: save enrollment: %w", err)

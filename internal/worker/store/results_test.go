@@ -260,12 +260,17 @@ func v0210Migrations(t *testing.T) fstest.MapFS {
 	return old
 }
 
-// TestResultCallersNeedNoMigrationSoARollbackKeepsReceipts: this release opens
-// a v0.21.0 database without a numbered migration, so a self-update writes no
-// pre-migration backup and a rollback has nothing to restore (selfupdate
+// TestResultCallersNeedNoMigrationSoARollbackKeepsReceipts: the receipts
+// (op_result_callers) need no numbered migration, so the release that brought
+// them opened a v0.21.0 database without one, a self-update wrote no
+// pre-migration backup and a rollback had nothing to restore (selfupdate
 // restoreStateDB). The receipts of writes the new binary ran stay, the
 // v0.21.0 binary accepts the database (no schema_too_new), reads the receipt
-// with its own statements and still answers the duplicate from it.
+// with its own statements and still answers the duplicate from it. The open
+// of the newer binary runs with the numbered set of v0.21.0, so that only
+// what this package adds outside the numbered migrations is applied: a later
+// release that brings a numbered migration of its own (0015) writes the
+// backup for that one.
 func TestResultCallersNeedNoMigrationSoARollbackKeepsReceipts(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -274,7 +279,7 @@ func TestResultCallersNeedNoMigrationSoARollbackKeepsReceipts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := openStore(t, dir)
+	s := openStore(t, dir, WithMigrations(v0210Migrations(t), migrationsDir))
 	if entries, err := os.ReadDir(filepath.Join(dir, backupDirName)); err == nil && len(entries) > 0 {
 		t.Fatalf("opening a v0.21.0 database wrote a pre-migration backup %v; a rollback would restore it and lose receipts", entries)
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
