@@ -1,0 +1,147 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+)
+
+// restoreFixture is a Hub data directory with one Worker and one reusable
+// invitation key, opened with opts.
+func restoreFixture(t *testing.T, opts ...store.Option) (dir string, w store.WorkerRow, inv store.InvitationRow) {
+	t.Helper()
+	ctx := context.Background()
+	dir = filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(dir, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	w = store.WorkerRow{ID: store.NewID(), Pub: bytes.Repeat([]byte{1}, 32), Name: "pi", OwnerID: "u1", Kind: store.WorkerKindPrivate, CreatedAt: 1}
+	if err := s.InsertWorker(ctx, nil, w); err != nil {
+		t.Fatal(err)
+	}
+	inv = store.InvitationRow{ID: store.NewID(), SecretHash: bytes.Repeat([]byte{2}, 32), Mode: store.InvitationReusable,
+		Kind: store.WorkerKindPrivate, TTL: "1h", CreatorID: "u1", CreatedAt: 1}
+	if err := s.InsertInvitation(ctx, inv); err != nil {
+		t.Fatal(err)
+	}
+	return dir, w, inv
+}
+
+func backupOf(t *testing.T, dir string) string {
+	t.Helper()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(context.Background(), &bytes.Buffer{}, hubBackupDeps{}, dir, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	return archive
+}
+
+func withStore(t *testing.T, dir string, fn func(*store.Store)) {
+	t.Helper()
+	s, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	fn(s)
+}
+
+func restoreInto(t *testing.T, dir, archive string, force bool) string {
+	t.Helper()
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	if err := runHubRestore(context.Background(), &out, hostOnly, dir, archive, force, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+// The restore of a backup into the Hub's data directory ends by applying the
+// withdrawal list, which the restore leaves as it is: a Worker removed while
+// offline and an invitation revoked after the backup stay withdrawn, and the
+// output names them. A restore into a new data directory builds the list from
+// the restored database.
+func TestWithdrawalsApplyAtRestore(t *testing.T) {
+	ctx := context.Background()
+	dir, w, inv := restoreFixture(t)
+	archive := backupOf(t, dir)
+	withStore(t, dir, func(s *store.Store) {
+		if err := s.TombstoneWorker(ctx, w.ID, "u1", 5000); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RevokeInvitation(ctx, inv.ID, 5100); err != nil {
+			t.Fatal(err)
+		}
+	})
+	list, err := os.ReadFile(filepath.Join(dir, store.WithdrawalsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out := restoreInto(t, dir, archive, true)
+	want := "Withdrawal list (withdrawals.log): 2 applied again (invitation_key_revoked 1, worker_removed 1), 0 added from the restored database.\n" +
+		"Start the Hub with \"minion hub serve\"."
+	if !strings.Contains(out, want) {
+		t.Fatalf("output = %q, want %q", out, want)
+	}
+	if after, err := os.ReadFile(filepath.Join(dir, store.WithdrawalsFile)); err != nil || !bytes.Equal(after, list) {
+		t.Errorf("the restore changed the list: %q, %v", after, err)
+	}
+	withStore(t, dir, func(s *store.Store) {
+		if _, err := s.WorkerByID(ctx, w.ID); !errors.Is(err, store.ErrWorkerNotFound) {
+			t.Errorf("the removed Worker is back: %v", err)
+		}
+		if _, err := s.TombstoneByPub(ctx, w.Pub); err != nil {
+			t.Errorf("no tombstone: %v", err)
+		}
+		if got, err := s.InvitationByID(ctx, inv.ID); err != nil || !got.Revoked {
+			t.Errorf("invitation = %+v, %v", got, err)
+		}
+	})
+
+	// A backup made now holds both withdrawals; a new data directory has no
+	// list until the restore builds it.
+	fresh := filepath.Join(t.TempDir(), "new")
+	out = restoreInto(t, fresh, backupOf(t, dir), false)
+	if !strings.Contains(out, "Withdrawal list (withdrawals.log): 0 applied again, 2 added from the restored database.") {
+		t.Fatalf("output = %q", out)
+	}
+	ws, err := store.ReadWithdrawals(fresh)
+	if err != nil || len(ws) != 2 {
+		t.Fatalf("built list = %+v, %v", ws, err)
+	}
+}
+
+// A v0.26.0 archive (schema 45, before the list existed) restored into the
+// data directory of the updated Hub: the Worker that Hub removed after the
+// backup stays removed.
+func TestWithdrawalsApplyAtRestoreOfAV0260Archive(t *testing.T) {
+	ctx := context.Background()
+	dir, w, _ := restoreFixture(t, store.WithMigrations(migrationsBelow(t, "0046"), "migrations"))
+	archive := backupOf(t, dir)
+	withStore(t, dir, func(s *store.Store) {
+		if err := s.TombstoneWorker(ctx, w.ID, "u1", 5000); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out := restoreInto(t, dir, archive, true)
+	if !strings.Contains(out, "archive schema 45") || !strings.Contains(out, "1 applied again (worker_removed 1)") {
+		t.Fatalf("output = %q", out)
+	}
+	withStore(t, dir, func(s *store.Store) {
+		if _, err := s.WorkerByID(ctx, w.ID); !errors.Is(err, store.ErrWorkerNotFound) {
+			t.Errorf("the removed Worker is back: %v", err)
+		}
+		if _, err := s.TombstoneByPub(ctx, w.Pub); err != nil {
+			t.Errorf("no tombstone: %v", err)
+		}
+	})
+}

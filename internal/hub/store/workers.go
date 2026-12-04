@@ -232,17 +232,8 @@ func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy
 	if err := rowErr("read worker", err); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM workers WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("store: delete worker: %w", err)
-	}
-	// What the Worker last declared it shares goes with it: the history of a
-	// removed Worker is not shown (nobody is authorised to read it), and its id
-	// is never reused.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share WHERE worker_id = ?`, id); err != nil {
-		return fmt.Errorf("store: delete worker share: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share_pending WHERE worker_id = ?`, id); err != nil {
-		return fmt.Errorf("store: delete worker share: %w", err)
+	if err := deleteWorkerRow(ctx, tx, id); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO worker_tombstones (worker_pub, worker_id, name, owner_id, kind, created_at, removed_at, removed_by)
@@ -251,6 +242,22 @@ func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy
 		return fmt.Errorf("store: insert tombstone: %w", err)
 	}
 	return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: w.ID, WorkerPub: w.Pub, At: withdrawalAt(removedAt)})
+}
+
+// deleteWorkerRow deletes the Worker row id and what the Worker last declared
+// it shares: the history of a removed Worker is not shown (nobody is
+// authorised to read it), and its id is never reused.
+func deleteWorkerRow(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workers WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete worker: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share WHERE worker_id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete worker share: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share_pending WHERE worker_id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete worker share: %w", err)
+	}
+	return nil
 }
 
 // TombstoneWorker is TombstoneWorkerTx in a transaction of its own.

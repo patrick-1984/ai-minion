@@ -2,6 +2,9 @@ package store
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +25,8 @@ import (
 //
 // The backup archive does not contain the file and a restore never replaces
 // it, so a database restored from an older copy meets the present list.
+// [Store.ApplyWithdrawals] applies the list to the database at every Hub start
+// and at the end of "minion hub restore".
 
 // WithdrawalsFile is the withdrawal list in the data directory.
 const WithdrawalsFile = "withdrawals.log"
@@ -168,4 +173,338 @@ func ReadWithdrawals(dir string) ([]Withdrawal, error) {
 		out = append(out, w)
 	}
 	return out, nil
+}
+
+// AuditActionGrantRevoke is the audit action of a grant that a person revoked
+// (operation grant_revoke). Its row, with the outcome "success", commits with
+// the delete of the grant, so the audit log is where the database holds the
+// grants that were revoked.
+const AuditActionGrantRevoke = "grant.revoke"
+
+// WithdrawalsApplied is what [Store.ApplyWithdrawals] did.
+type WithdrawalsApplied struct {
+	// Applied counts, per kind, the lines of the list that changed the
+	// database: withdrawals that it did not hold (a restored older copy, or a
+	// transaction that did not commit after its line was written) and holds
+	// again.
+	Applied map[string]int
+	// Added is the number of withdrawals that the database held and the list
+	// lacked, now appended to the list. A list that was missing is built
+	// this way.
+	Added int
+}
+
+// Total is the number of lines that changed the database.
+func (a WithdrawalsApplied) Total() int {
+	n := 0
+	for _, c := range a.Applied {
+		n += c
+	}
+	return n
+}
+
+// withdrawalTables names the table that each kind of line changes. A line of
+// a kind whose table the schema of the database does not have is skipped, as
+// is a line of an unknown kind.
+var withdrawalTables = map[string]string{
+	WithdrawalWorkerRemoved:         "worker_tombstones",
+	WithdrawalAPIKeyRevoked:         "api_keys",
+	WithdrawalGrantRevoked:          "session_grant",
+	WithdrawalInvitationKeyRevoked:  "invitation_keys",
+	WithdrawalInvitationKeyUsed:     "invitation_keys",
+	WithdrawalInvitationCodeRevoked: "invitation_codes",
+	WithdrawalInvitationCodeUsed:    "invitation_codes",
+}
+
+// ApplyWithdrawals applies the withdrawal list of the data directory to the
+// database, in one transaction, on the schema the database has:
+//
+//   - a removed Worker key gets its tombstone, also when the database has no
+//     Worker row for it; a Worker row with that key is removed as the
+//     removal removes it (its bound API keys revoked, its trust and session
+//     control rows deleted, the row replaced by the tombstone);
+//   - an API key, an invitation key or an invitation code that the database
+//     holds as live is revoked again, and a revoked grant that it holds is
+//     deleted again;
+//   - a one-time key or a code gets back at least the count of uses that the
+//     list knows; a code that is used up loses its sealed value;
+//   - an object that the database does not know is skipped, and so is a line
+//     of a kind whose table the schema does not have.
+//
+// In the same transaction every final withdrawal that the database holds and
+// the list lacks is appended to the list: its tombstones, its revoked API
+// keys, invitation keys and codes, the uses of its one-time keys and codes,
+// and the grants its audit log records as revoked. It can be repeated: a
+// second run changes nothing. The Hub runs it at every start, after the
+// migrations and before any endpoint opens, and "minion hub restore" at its
+// end; there is no way to skip it.
+func (s *Store) ApplyWithdrawals(ctx context.Context) (WithdrawalsApplied, error) {
+	out := WithdrawalsApplied{Applied: map[string]int{}}
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		list, err := ReadWithdrawals(s.dir)
+		if err != nil {
+			return err
+		}
+		tables, err := schemaTables(ctx, tx)
+		if err != nil {
+			return err
+		}
+		for _, w := range list {
+			if !tables[withdrawalTables[w.Kind]] {
+				continue
+			}
+			changed, err := s.applyWithdrawal(ctx, tx, w)
+			if err != nil {
+				return fmt.Errorf("store: apply the withdrawal list (%s %s): %w", w.Kind, w.ID, err)
+			}
+			if changed {
+				out.Applied[w.Kind]++
+			}
+		}
+		held, err := heldWithdrawals(ctx, tx, tables)
+		if err != nil {
+			return fmt.Errorf("store: read the withdrawals of the database: %w", err)
+		}
+		missing := withdrawalsNotIn(list, held)
+		out.Added = len(missing)
+		return s.appendWithdrawals(missing...)
+	})
+	if err != nil {
+		return WithdrawalsApplied{}, err
+	}
+	return out, nil
+}
+
+// schemaTables returns the names of the tables of the database.
+func schemaTables(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
+	if err != nil {
+		return nil, fmt.Errorf("store: read the schema: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("store: read the schema: %w", err)
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
+}
+
+// msOr returns the time of a line in unix milliseconds, or now for a line
+// without one.
+func (w Withdrawal) msOr(now int64) int64 {
+	if w.At.IsZero() {
+		return now
+	}
+	return UnixMS(w.At.Time())
+}
+
+// applyWithdrawal applies one line in tx and reports whether it changed the
+// database.
+func (s *Store) applyWithdrawal(ctx context.Context, tx *sql.Tx, w Withdrawal) (bool, error) {
+	at := w.msOr(NowMS())
+	switch w.Kind {
+	case WithdrawalWorkerRemoved:
+		return s.applyWorkerRemoved(ctx, tx, w, at)
+	case WithdrawalAPIKeyRevoked:
+		return rowsChanged(tx.ExecContext(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, at, w.ID))
+	case WithdrawalGrantRevoked:
+		return rowsChanged(tx.ExecContext(ctx, `DELETE FROM session_grant WHERE id = ?`, w.ID))
+	case WithdrawalInvitationKeyRevoked:
+		return rowsChanged(tx.ExecContext(ctx,
+			`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND revoked = 0`, at, w.ID))
+	case WithdrawalInvitationKeyUsed:
+		return rowsChanged(tx.ExecContext(ctx, `UPDATE invitation_keys SET uses = ?1 WHERE id = ?2 AND uses < ?1`, w.Uses, w.ID))
+	case WithdrawalInvitationCodeRevoked:
+		return rowsChanged(tx.ExecContext(ctx,
+			`UPDATE invitation_codes SET revoked_at = ?, code_sealed = NULL WHERE id = ? AND revoked_at IS NULL`, at, w.ID))
+	case WithdrawalInvitationCodeUsed:
+		return rowsChanged(tx.ExecContext(ctx,
+			`UPDATE invitation_codes SET uses = ?1, code_sealed = CASE WHEN ?1 >= max_uses THEN NULL ELSE code_sealed END
+			  WHERE id = ?2 AND uses < ?1`, w.Uses, w.ID))
+	}
+	return false, nil
+}
+
+func rowsChanged(res sql.Result, err error) (bool, error) {
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// applyWorkerRemoved gives the removed key of w its tombstone. A Worker row
+// with that key goes the way of a removal (internal/hub/server,
+// mod_workers_remove.go): its bound API keys are revoked, its trust and
+// session control rows deleted and the row replaced by the tombstone. With no
+// such row the tombstone keeps the Worker id of the line and the time of the
+// removal.
+func (s *Store) applyWorkerRemoved(ctx context.Context, tx *sql.Tx, w Withdrawal, at int64) (bool, error) {
+	if len(w.WorkerPub) != 32 {
+		return false, nil
+	}
+	t := TombstoneRow{WorkerID: w.ID, Pub: w.WorkerPub, Kind: WorkerKindPrivate, CreatedAt: at, RemovedAt: at}
+	err := tx.QueryRowContext(ctx, `SELECT id, name, owner_id, kind, created_at FROM workers WHERE worker_pub = ?`, w.WorkerPub).
+		Scan(&t.WorkerID, &t.Name, &t.OwnerID, &t.Kind, &t.CreatedAt)
+	found := err == nil
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return false, fmt.Errorf("read worker: %w", err)
+	default:
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND bound_worker_id = ?`, at, t.WorkerID); err != nil {
+			return false, fmt.Errorf("revoke the API keys of the worker: %w", err)
+		}
+		if _, err := s.DeleteTrustOfWorker(ctx, tx, t.WorkerID); err != nil {
+			return false, err
+		}
+		if _, err := s.DeleteSessionControlOfWorker(ctx, tx, t.WorkerID); err != nil {
+			return false, err
+		}
+		if err := deleteWorkerRow(ctx, tx, t.WorkerID); err != nil {
+			return false, err
+		}
+	}
+	res, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO worker_tombstones (worker_pub, worker_id, name, owner_id, kind, created_at, removed_at, removed_by)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, '')`,
+		t.Pub, t.WorkerID, t.Name, t.OwnerID, t.Kind, t.CreatedAt, t.RemovedAt)
+	if err != nil {
+		return false, fmt.Errorf("insert tombstone: %w", err)
+	}
+	inserted, err := rowsChanged(res, nil)
+	return found || inserted, err
+}
+
+// heldWithdrawals returns the final withdrawals that the database holds, as
+// lines of the list, for the tables the schema has.
+func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([]Withdrawal, error) {
+	now := NowMS()
+	line := func(kind, id string, pub []byte, uses int, atMS int64) Withdrawal {
+		if atMS <= 0 {
+			atMS = now
+		}
+		return Withdrawal{Kind: kind, ID: id, WorkerPub: pub, Uses: uses, At: withdrawalAt(atMS)}
+	}
+	var out []Withdrawal
+	query := func(table, q string, scan func(*sql.Rows) (Withdrawal, error)) error {
+		if !tables[table] {
+			return nil
+		}
+		rows, err := tx.QueryContext(ctx, q)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			w, err := scan(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, w)
+		}
+		return rows.Err()
+	}
+	revoked := func(kind string) func(*sql.Rows) (Withdrawal, error) {
+		return func(r *sql.Rows) (Withdrawal, error) {
+			var id string
+			var at int64
+			err := r.Scan(&id, &at)
+			return line(kind, id, nil, 0, at), err
+		}
+	}
+	used := func(kind string) func(*sql.Rows) (Withdrawal, error) {
+		return func(r *sql.Rows) (Withdrawal, error) {
+			var id string
+			var uses int
+			var at int64
+			err := r.Scan(&id, &uses, &at)
+			return line(kind, id, nil, uses, at), err
+		}
+	}
+	grantIDs := tables["session_grant"]
+	if grantIDs {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('audit_events') WHERE name = 'grant_id'`).Scan(&n); err != nil {
+			return nil, err
+		}
+		grantIDs = n == 1
+	}
+	type heldQuery struct {
+		table, q string
+		scan     func(*sql.Rows) (Withdrawal, error)
+	}
+	queries := []heldQuery{
+		{"worker_tombstones", `SELECT worker_id, worker_pub, removed_at FROM worker_tombstones ORDER BY removed_at, worker_pub`,
+			func(r *sql.Rows) (Withdrawal, error) {
+				var id string
+				var pub []byte
+				var at int64
+				err := r.Scan(&id, &pub, &at)
+				return line(WithdrawalWorkerRemoved, id, pub, 0, at), err
+			}},
+		{"api_keys", `SELECT id, revoked_at FROM api_keys WHERE revoked_at IS NOT NULL ORDER BY revoked_at, id`,
+			revoked(WithdrawalAPIKeyRevoked)},
+		{"invitation_keys", `SELECT id, COALESCE(revoked_at, 0) FROM invitation_keys WHERE revoked = 1 ORDER BY 2, id`,
+			revoked(WithdrawalInvitationKeyRevoked)},
+		{"invitation_keys", `SELECT id, uses, 0 FROM invitation_keys WHERE mode = 'one_time' AND uses > 0 ORDER BY id`,
+			used(WithdrawalInvitationKeyUsed)},
+		{"invitation_codes", `SELECT id, revoked_at FROM invitation_codes WHERE revoked_at IS NOT NULL ORDER BY revoked_at, id`,
+			revoked(WithdrawalInvitationCodeRevoked)},
+		{"invitation_codes", `SELECT id, uses, COALESCE(used_at, 0) FROM invitation_codes WHERE uses > 0 ORDER BY 3, id`,
+			used(WithdrawalInvitationCodeUsed)},
+	}
+	if grantIDs {
+		queries = append(queries, heldQuery{"audit_events", `SELECT grant_id, MIN(ts) FROM audit_events
+			 WHERE action = '` + AuditActionGrantRevoke + `' AND outcome = 'success' AND grant_id <> ''
+			 GROUP BY grant_id ORDER BY 2, 1`, revoked(WithdrawalGrantRevoked)})
+	}
+	for _, q := range queries {
+		if err := query(q.table, q.q, q.scan); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// withdrawalsNotIn returns the lines of held that list lacks: a removal whose
+// key the list does not name, a revocation whose object it does not name, and
+// a count of uses higher than the highest it knows for that object.
+func withdrawalsNotIn(list, held []Withdrawal) []Withdrawal {
+	known := map[string]bool{}
+	uses := map[string]int{}
+	for _, w := range list {
+		switch w.Kind {
+		case WithdrawalWorkerRemoved:
+			known[w.Kind+" "+hex.EncodeToString(w.WorkerPub)] = true
+		case WithdrawalInvitationKeyUsed, WithdrawalInvitationCodeUsed:
+			uses[w.Kind+" "+w.ID] = max(uses[w.Kind+" "+w.ID], w.Uses)
+		default:
+			known[w.Kind+" "+w.ID] = true
+		}
+	}
+	var out []Withdrawal
+	for _, w := range held {
+		switch w.Kind {
+		case WithdrawalWorkerRemoved:
+			if known[w.Kind+" "+hex.EncodeToString(w.WorkerPub)] {
+				continue
+			}
+		case WithdrawalInvitationKeyUsed, WithdrawalInvitationCodeUsed:
+			if w.Uses <= uses[w.Kind+" "+w.ID] {
+				continue
+			}
+		default:
+			if known[w.Kind+" "+w.ID] {
+				continue
+			}
+		}
+		out = append(out, w)
+	}
+	return out
 }

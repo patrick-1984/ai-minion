@@ -4,9 +4,12 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -47,6 +50,12 @@ replaces the database, the data key, the identity key and the generated TLS
 material and leaves other files alone. An archive written by a newer minion
 (newer schema) is refused: there is no database downgrade.
 
+A restore never replaces the withdrawal list (withdrawals.log in the data
+directory). It ends by applying the list to the restored database, so that
+what was withdrawn after the backup (a removed Worker, a revoked API key, grant
+or invitation, a used code) stays withdrawn, and it prints what it applied.
+The Hub applies the list again at every start.
+
 Restored files are created with mode 0600 and belong to the user who runs this
 command. For a Docker data directory, run the printed chown on the host so
 that the Hub (UID 65532) can use the files.`,
@@ -83,8 +92,15 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "Restored %d files into %s (archive schema %d, written by minion %s; installed schema %d).\nStart the Hub with \"minion hub serve\".\n",
+	if _, err := fmt.Fprintf(w, "Restored %d files into %s (archive schema %d, written by minion %s; installed schema %d).\n",
 		len(res.Files), res.Dir, res.Manifest.SchemaVersion, res.Manifest.Version, res.InstalledSchema); err != nil {
+		return err
+	}
+	applied, err := applyWithdrawals(ctx, res.Dir)
+	if err != nil {
+		return fmt.Errorf("the files are restored, but the withdrawal list could not be applied (the Hub applies it when it starts): %w", err)
+	}
+	if _, err := fmt.Fprintf(w, "%s\nStart the Hub with \"minion hub serve\".\n", withdrawalsLine(applied)); err != nil {
 		return err
 	}
 	if err := printIdentityNotes(w, res); err != nil {
@@ -106,6 +122,41 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 			containerUID, containerUID, containerUID, res.Dir)
 	}
 	return err
+}
+
+// applyWithdrawals applies the withdrawal list of the restored data directory
+// dir to its database (epic E7), as the Hub does at every start.
+func applyWithdrawals(ctx context.Context, dir string) (store.WithdrawalsApplied, error) {
+	st, err := store.OpenContext(ctx, dir)
+	if err != nil {
+		return store.WithdrawalsApplied{}, err
+	}
+	applied, err := st.ApplyWithdrawals(ctx)
+	if cerr := st.Close(); err == nil && cerr != nil {
+		err = cerr
+	}
+	return applied, err
+}
+
+// withdrawalsLine reports what applying the withdrawal list did: the
+// withdrawals that the restored database did not hold, per kind, and the
+// withdrawals of the restored database that the list did not hold.
+func withdrawalsLine(a store.WithdrawalsApplied) string {
+	kinds := slices.Sorted(maps.Keys(a.Applied))
+	var b strings.Builder
+	fmt.Fprintf(&b, "Withdrawal list (%s): %d applied again", store.WithdrawalsFile, a.Total())
+	for i, k := range kinds {
+		sep := ", "
+		if i == 0 {
+			sep = " ("
+		}
+		fmt.Fprintf(&b, "%s%s %d", sep, k, a.Applied[k])
+	}
+	if len(kinds) > 0 {
+		b.WriteString(")")
+	}
+	fmt.Fprintf(&b, ", %d added from the restored database.", a.Added)
+	return b.String()
 }
 
 // containerKind says whether the restored directory needs the chown reminder
