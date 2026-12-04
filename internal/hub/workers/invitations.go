@@ -131,6 +131,10 @@ type Invitations struct {
 	online OfflineGate
 	now    func() time.Time
 	log    *slog.Logger
+	// codesOn is the build switch of epic E1 (proto.EnrollCodeEnabled); a
+	// test turns it on. While it is on, [Invitations.Create] makes one-time
+	// keys only.
+	codesOn bool
 }
 
 // NewInvitations validates cfg and returns the service.
@@ -150,7 +154,8 @@ func NewInvitations(cfg InvitationsConfig) (*Invitations, error) {
 		}
 		root = func(context.Context) (identity.Fingerprint, error) { return fpr(), nil }
 	}
-	s := &Invitations{st: cfg.Store, root: root, audit: cfg.Auditor, online: cfg.Online, now: cfg.Now, log: cfg.Logger}
+	s := &Invitations{st: cfg.Store, root: root, audit: cfg.Auditor, online: cfg.Online, now: cfg.Now, log: cfg.Logger,
+		codesOn: proto.EnrollCodeEnabled}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -162,13 +167,19 @@ func NewInvitations(cfg InvitationsConfig) (*Invitations, error) {
 
 // Create makes a new invitation key owned by the caller. kind=infrastructure
 // needs an admin (forbidden otherwise). The returned Key is the only time the
-// secret is available.
+// secret is available. Once the build switch of epic E1 is on it makes
+// one-time keys only: the Hub page makes them for small devices that cannot
+// use codes (Q1), and a reusable key is refused.
 func (s *Invitations) Create(ctx context.Context, caller InvitationCaller, a ops.InvitationCreateArgs) (ops.InvitationCreateResult, error) {
 	if err := caller.validate(); err != nil {
 		return ops.InvitationCreateResult{}, err
 	}
 	if err := a.Validate(); err != nil {
 		return ops.InvitationCreateResult{}, proto.NewError(proto.CodeInvalidArgument, err.Error())
+	}
+	if s.codesOn && a.Mode != ops.InvitationOneTime {
+		return ops.InvitationCreateResult{}, proto.NewError(proto.CodeInvalidArgument,
+			"mode: only a one-time key for a small device can be made; invite a Worker with an invitation code")
 	}
 	kind := a.EffectiveKind()
 	if kind == ops.KindInfrastructure && !caller.Admin {

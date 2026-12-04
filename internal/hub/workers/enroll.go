@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,11 @@ type Enroller struct {
 	// beforeCodeCommit, when set by a test, runs after an enroll_code
 	// handshake succeeded and before its enrollment transaction.
 	beforeCodeCommit func()
+
+	// codesOn is the build switch of epic E1 (proto.EnrollCodeEnabled); a
+	// test turns it on. While it is on, the enroll_invite mode refuses a
+	// one-time key from a client that announces proto.FeatureEnrollCode.
+	codesOn bool
 }
 
 var _ ModeHandler = (*Enroller)(nil)
@@ -129,7 +135,7 @@ func NewEnroller(cfg EnrollConfig) (*Enroller, error) {
 		}
 		cfg.FingerprintFunc = func() identity.Fingerprint { return fpr }
 	}
-	e := &Enroller{cfg: cfg, now: cfg.Now, log: cfg.Logger, codes: map[string]*CodeClaim{}}
+	e := &Enroller{cfg: cfg, now: cfg.Now, log: cfg.Logger, codes: map[string]*CodeClaim{}, codesOn: proto.EnrollCodeEnabled}
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -196,7 +202,11 @@ func (e *Enroller) loadInfra() error {
 //     revoked), invite_expired, invite_exhausted.
 //
 // A Worker key that was removed is answered with the signed revoke of AD-9,
-// consuming nothing.
+// consuming nothing. Once the build switch of epic E1 is on, a one-time key
+// is for small devices that cannot use codes (Q1): a client whose hello
+// announces proto.FeatureEnrollCode is refused with invite_invalid and the
+// text "use an invitation code", consuming nothing. A reusable key and the
+// infrastructure key file are not affected.
 func (e *Enroller) Handle(ctx context.Context, c *Conn) error {
 	if e.cfg.Limiter != nil {
 		if ok, _ := e.cfg.Limiter.Allow(ratelimit.PolicyEnroll, c.ClientIP(), string(e.cfg.FingerprintFunc())); !ok {
@@ -220,6 +230,7 @@ func (e *Enroller) Handle(ctx context.Context, c *Conn) error {
 	params := store.EnrollParams{
 		SecretHash: hash[:], Pub: []byte(c.WorkerPub()), Name: name, WorkerID: store.NewID(), Now: store.UnixMS(now),
 		Audit: e.auditRow(c, now), Addr: c.ClientIP().String(),
+		NoOneTime: e.codesOn && slices.Contains(c.Worker().Features, proto.FeatureEnrollCode),
 	}
 	if e.cfg.Infra != nil && e.cfg.Infra.matches(hash) {
 		params.Infra = true
@@ -298,6 +309,8 @@ func mapEnrollError(err error) *proto.Error {
 		return proto.NewError(proto.CodeInviteExpired, "the invitation key has expired")
 	case errors.Is(err, store.ErrInvitationExhausted):
 		return proto.NewError(proto.CodeInviteExhausted, "the invitation key has no uses left")
+	case errors.Is(err, store.ErrInvitationOneTime):
+		return proto.NewError(proto.CodeInviteInvalid, "a one-time invitation key is for small devices only: use an invitation code")
 	}
 	return proto.NewError(proto.CodeInternal, "")
 }

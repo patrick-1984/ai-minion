@@ -39,6 +39,10 @@ var (
 	// ErrInvitationExhausted: the invitation key has no uses left; for a code,
 	// it was used by another Worker key.
 	ErrInvitationExhausted = errors.New("store: invitation key has no uses left")
+	// ErrInvitationOneTime: a one-time invitation key was presented by a
+	// client that can use invitation codes (EnrollParams.NoOneTime); a
+	// one-time key is for small devices only (epic E1).
+	ErrInvitationOneTime = errors.New("store: a one-time invitation key is for small devices only")
 	// ErrWorkerTombstoned: the Worker key was removed (AD-9) and cannot enroll
 	// again.
 	ErrWorkerTombstoned = errors.New("store: the Worker key was removed")
@@ -237,6 +241,10 @@ type EnrollParams struct {
 	// OwnerID is the owner of the Worker for an Infra enrollment
 	// (infra_default_owner, resolved by the caller).
 	OwnerID string
+	// NoOneTime refuses a one-time key with ErrInvitationOneTime: the client
+	// can use invitation codes. A reusable key and the key file are not
+	// affected.
+	NoOneTime bool
 }
 
 // EnrollWithInvitation runs the AD-7 enrollment in one transaction:
@@ -247,7 +255,8 @@ type EnrollParams struct {
 //  3. a Worker key that is already enrolled returns the existing row and
 //     consumes nothing, whatever the state of the key (the retry after a
 //     lost reply);
-//  4. the key must not be revoked (ErrInvitationRevoked), expired
+//  4. a one-time key is refused with ErrInvitationOneTime when NoOneTime is
+//     set; the key must not be revoked (ErrInvitationRevoked), expired
 //     (ErrInvitationExpired) and must have a use left
 //     (ErrInvitationExhausted);
 //  5. one use is consumed and the Worker is created PENDING (F-02) with owner
@@ -275,6 +284,8 @@ func (s *Store) EnrollWithInvitation(ctx context.Context, p EnrollParams) (Enrol
 			return err
 		}
 		switch {
+		case p.NoOneTime && inv.Mode == InvitationOneTime:
+			return ErrInvitationOneTime
 		case inv.Revoked:
 			return ErrInvitationRevoked
 		case inv.ExpiresAt != 0 && inv.ExpiresAt <= p.Now:

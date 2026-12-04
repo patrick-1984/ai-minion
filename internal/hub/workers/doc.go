@@ -69,6 +69,13 @@
 // sealed with the data key while it can be redeemed; the enrollment with a
 // code is store.Store.EnrollWithCode.
 //
+// The invitation keys stay for one use once the build switch is on: the Hub
+// page makes one-time keys for small devices that cannot use codes (Q1), and
+// [Invitations.Create] refuses a reusable key. The enroll_invite mode then
+// refuses a one-time key from a client whose hello announces
+// proto.FeatureEnrollCode ("use an invitation code"); reusable keys and the
+// infrastructure key file are not affected.
+//
 // enroll.go serves the handshake mode enroll_code ([RegisterCodeEnroller]):
 // the enroll rate limit and the lookup of the code before any key work, one
 // handshake per code at a time (busy for a second one), a wrong code retires

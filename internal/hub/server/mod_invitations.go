@@ -39,7 +39,9 @@ func init() { registerInvitationsModule(DefaultRegistry) }
 //     invitation_list and invitation_revoke on the REST handler registry: the
 //     forms of the invitation keys while the build switch of epic E1
 //     (proto.EnrollCodeEnabled) is off, the forms of the invitation codes,
-//     with invitation_reveal and worker_enrollment_reissue, once it is on;
+//     with invitation_reveal and worker_enrollment_reissue, once it is on,
+//     and provides the service, whose key part then makes one-time keys
+//     only, to the web pages;
 //   - builds the enroller (shared limiter, audit log, infrastructure key) and
 //     registers it as the handler of the enroll_invite mode of the Worker
 //     connect endpoint, and of the enroll_code mode once the build switch of
@@ -117,7 +119,9 @@ func initInvitations(_ context.Context, env *Env) error {
 	}
 	// The operations of the invitation codes replace those of the keys under
 	// the same names once epic E1 is complete; until then its build switch is
-	// off and the key forms are served.
+	// off and the key forms are served. With the switch on no operation makes
+	// a key, and the key service, provided below, stays for the web pages: the
+	// Hub page makes one-time keys for small devices with it (Q1).
 	if proto.EnrollCodeEnabled {
 		if err := registerInvitationCodes(env, handlers, inv, az, st); err != nil {
 			return fmt.Errorf("invitations: %w", err)

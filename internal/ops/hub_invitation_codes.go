@@ -17,7 +17,9 @@ import (
 // hub_invitations.go under the same operation names (invitation_create,
 // invitation_list, invitation_revoke), with new arguments and results and no
 // key form. invitation_reveal shows an unused code again, and only as the
-// answer to a credential check made for that one invitation.
+// answer to a credential check made for that one invitation. No operation
+// makes an invitation key; the Hub page still makes a one-time key for a
+// small device that cannot use codes (ESP32, OpenWrt).
 //
 // The Default catalog registers these declarations only while the build
 // switch of epic E1 (proto.EnrollCodeEnabled) is on; until then it holds the

@@ -118,9 +118,15 @@ func (a answer) code() proto.Code {
 // invite.secret payload (nil sends the standard frame for secret).
 func (h *enrollHub) enroll(key *identity.Key, name string, frame any) answer {
 	h.t.Helper()
+	return h.enrollAnnouncing(key, name, nil, frame)
+}
+
+// enrollAnnouncing is enroll with a hello that announces features.
+func (h *enrollHub) enrollAnnouncing(key *identity.Key, name string, features []string, frame any) answer {
+	h.t.Helper()
 	cfg := transport.WorkerConfig{
 		Key: key, Name: name, Mode: transport.ModeEnrollInvite, HubFingerprint: h.svc.Identity().Fingerprint(),
-		Ops: []string{"send_text"}, Timeout: 10 * time.Second,
+		Ops: []string{"send_text"}, Features: features, Timeout: 10 * time.Second,
 	}
 	res, err := h.dial(cfg)
 	if err != nil {
