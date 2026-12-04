@@ -390,10 +390,11 @@ https://hub.example
 --share-existing
 all
 --code
-MN-ABCD-EFGH
+-
 --name
 build-1'
-if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--server runs: worker up --server URL --share-existing all --code CODE"; else bad "--server arguments" "$(cat "$JL.argv" 2>/dev/null)"; fi
+if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--server runs: worker up --server URL --share-existing all --code -"; else bad "--server arguments" "$(cat "$JL.argv" 2>/dev/null)"; fi
+if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--server hands the code over on stdin only"; else bad "--server code on stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
 assert_no_file "--server asks for no join consent" "$JL.prepared"
 case "$(cat "$JL.argv" "$JL.stdin" 2>/dev/null)" in *"$TOKEN"*) bad "--server ignores MINION_JOIN" ;; *) ok "--server ignores MINION_JOIN" ;; esac
 rm -f "$JL".*

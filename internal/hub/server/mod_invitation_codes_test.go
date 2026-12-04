@@ -52,10 +52,10 @@ func TestInvitationOpsServeTheCodeForms(t *testing.T) {
 	if code != 200 || json.Unmarshal([]byte(body), &res) != nil || !strings.HasPrefix(res.Code, "MN-") || !strings.HasSuffix(res.Command, " --code "+res.Code) {
 		t.Errorf("invitation_create = %d %s", code, body)
 	}
-	// The key form is not served: its members are unknown, and the answer is
-	// a code, never a key.
+	// The key form is not served: a request with its members is refused, and
+	// the answer holds neither a key nor a code.
 	code, body, _ = hc.do("POST", "/api/v1/ops/invitation_create", map[string]string{"mode": "one_time", "ttl": "1h"}, hdr)
-	if strings.Contains(body, "mnk_") || (code == 200 && !strings.Contains(body, `"code":"MN-`)) {
+	if errCode(body) != proto.CodeInvalidArgument || strings.Contains(body, "mnk_") || strings.Contains(body, `"code":"MN-`) {
 		t.Errorf("invitation_create with the key form = %d %s", code, body)
 	}
 }

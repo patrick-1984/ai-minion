@@ -243,7 +243,9 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // config file included). It runs before the first-run wizard and before
 // anything is saved, dialed or installed, so that a missing code changes
 // nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
-// already enrolled is not used; notes receives one line about it.
+// already enrolled is not used; notes receives one line about it. A Worker
+// that is already enrolled is not moved to another Hub address by this
+// command: that stops before anything is saved or restarted.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
 	if c == nil || c.have || c.declined {
 		return nil
@@ -274,6 +276,9 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return err
 	}
 	if enrolled {
+		if err := enrolledElsewhere(res, hub.Server); err != nil {
+			return err
+		}
 		if c.explicit() && notes != nil {
 			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
 				"To enroll it with another Hub, run the command again with --replace.")
@@ -285,6 +290,45 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 			"Run minion worker resume, then run this command again")
 	}
 	return c.read(ctx, cmd)
+}
+
+// withoutCodeArg returns args without --code and its value (--code <v> or
+// --code=<v>), up to a "--" that ends the flags.
+func withoutCodeArg(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "--":
+			return append(out, args[i:]...)
+		case a == "--"+codeFlag:
+			i++ // its value
+			continue
+		case strings.HasPrefix(a, "--"+codeFlag+"="):
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// enrolledElsewhere refuses a Hub address that is not the one saved in the
+// config file of an enrolled Worker: saving it would point the Worker, with
+// its pin of the old Hub, at another Hub, which it could not reach.
+func enrolledElsewhere(res *config.Resolver, server string) error {
+	if res.File == nil {
+		return nil
+	}
+	saved, ok, err := res.File.Lookup(config.KeyServer)
+	if err != nil {
+		return fmt.Errorf("setting %q (%s): %w", config.KeyServer, config.SourceFile, err)
+	}
+	if !ok || strings.TrimSpace(saved) == "" || sameHubURL(saved, server) {
+		return nil
+	}
+	return fmt.Errorf("this Worker is already enrolled with the Hub at %s, and this command names the Hub at %s; nothing was changed. "+
+		"To enroll it with that Hub, run the command again with --replace; if the same Hub moved to that address, run "+
+		"minion worker config set server <url>", safeURL(saved), safeURL(server))
 }
 
 // read reads the code from its source: the value of --code, the first line

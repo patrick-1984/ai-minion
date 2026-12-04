@@ -44,10 +44,11 @@
 # Worker of the Hub at URL with an invitation code: it runs the installed
 # binary by its absolute path as
 #
-#     minion worker up --server URL --share-existing <share> [--code CODE]
+#     minion worker up --server URL --share-existing <share> [--code -]
 #
-# passing a --code given to it on; without --code the Worker asks for the
-# code on the terminal. --service and --root work with it as with --join.
+# passing a --code given to it on, on the standard input of that one process;
+# without --code the Worker asks for the code on the terminal. --service and
+# --root work with it as with --join.
 #
 #     --join            install, then join the Hub of the token as a Worker
 #     --server URL      install, then set up a Worker of the Hub at URL
@@ -242,11 +243,16 @@ join_worker() {
 	if [ "$accept_usage" = 1 ]; then set -- "$@" --accept-usage; fi
 	printf 'Joining the Hub as a Worker (initial sharing: %s; change it in the Hub)\n' "$share"
 	if [ -n "$server" ]; then
-		# An invitation code: passed on as given, or asked for by the Worker
-		# on the terminal.
+		# An invitation code: passed on as given, on the standard input of
+		# that one process (sudo never receives it in its arguments), or asked
+		# for by the Worker on the terminal.
 		if [ -n "$decision" ]; then set -- "$decision" "$@"; fi
-		if [ -n "$code" ]; then set -- --code "$code" "$@"; fi
-		worker_up "$dir/minion" --server "$server" --share-existing "$share" "$@" || return "$?"
+		if [ -n "$code" ]; then
+			printf '%s\n' "$code" | worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
+			code=
+		else
+			worker_up "$dir/minion" --server "$server" --share-existing "$share" "$@" || return "$?"
+		fi
 	else
 		printf '%s\n' "$tok" | worker_up "$dir/minion" --join - --join-consent "$consent" --share-existing "$share" "$@" || return "$?"
 		tok=

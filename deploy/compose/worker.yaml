@@ -17,7 +17,8 @@
 # Preparation, in the directory that holds this file and bootstrap.sh (download
 # bootstrap.sh from the release, next to this file):
 #   1. Create an invitation code in the Hub (Workers, Add worker, Invite with
-#      a code) and save it:   printf '%s' 'MN-XXXX-XXXX' > invitation_code.txt
+#      a code) and save it in a file only you can read:
+#        (umask 077 && printf '%s' 'MN-XXXX-XXXX' > invitation_code.txt)
 #   2. export WORKER_UID=$(id -u) WORKER_GID=$(id -g)
 #   3. MINION_SHARE_EXISTING=later docker compose -f worker.yaml up -d --build
 #      (all, none or later; later shares nothing until you choose in the Hub)

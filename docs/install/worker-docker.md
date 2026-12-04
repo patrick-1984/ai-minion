@@ -32,10 +32,10 @@ What the Hub may see of the sessions is still decided by the sharing choice ([pa
 ## Start it
 
 1. Download `bootstrap.sh` from the release next to the compose file.
-2. In the Hub: Workers, Add worker, Invite with a code. Save the code in a file; a literal code on a command line is visible in the process list, so the example reads it from a file (`MINION_CODE_FILE`):
+2. In the Hub: Workers, Add worker, Invite with a code. Save the code in a file that only you can read (`umask 077` makes it so from the start); a literal code on a command line is visible in the process list, so the example reads it from a file (`MINION_CODE_FILE`):
 
    ```sh
-   printf '%s' 'MN-XXXX-XXXX' > invitation_code.txt
+   (umask 077 && printf '%s' 'MN-XXXX-XXXX' > invitation_code.txt)
    ```
 
 3. Start:

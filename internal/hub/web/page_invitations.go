@@ -245,7 +245,9 @@ func shellArg(s string) string {
 // data-reveal-start="<address>" of a session that signed in through an
 // identity provider: it posts to that address of the Hub, with the CSRF
 // header, and opens the identity provider's page that the answer names; a
-// refusal is shown in the element data-reveal-result names. The
+// refusal is shown in the element data-reveal-result names. A "Show code"
+// form with a password (data-reveal-password) is cleared when its request
+// ends, so that every reveal asks for the password again. The
 // Content-Security-Policy allows scripts only from this origin, so it is
 // served by a route instead of being inline.
 const onboardingScript = `(function () {
@@ -291,6 +293,10 @@ const onboardingScript = `(function () {
       if (r.ok && r.d && r.d.redirect_url) { window.location.assign(r.d.redirect_url); return; }
       fail(r.d && r.d.error && r.d.error.message ? r.d.error.message : 'The sign-in could not be started.');
     }, function () { fail('The Hub could not be reached.'); });
+  });
+  document.addEventListener('htmx:afterRequest', function (ev) {
+    var form = ev.target && ev.target.closest ? ev.target.closest('[data-reveal-password]') : null;
+    if (form) { form.reset(); }
   });
 })();
 `

@@ -586,7 +586,7 @@ func TestInvitationOpsWorkerUpCommand(t *testing.T) {
 	}
 	for in, want := range map[string]string{
 		"https://hub.example":         "minion worker up --server https://hub.example --code MN-ABCD-EFGH",
-		"https://[2001:db8::1]:8443":  "minion worker up --server https://[2001:db8::1]:8443 --code MN-ABCD-EFGH",
+		"https://[2001:db8::1]:8443":  "minion worker up --server 'https://[2001:db8::1]:8443' --code MN-ABCD-EFGH",
 		"https://hub.example/a b":     "minion worker up --server 'https://hub.example/a b' --code MN-ABCD-EFGH",
 		"https://hub.example/it's;rm": `minion worker up --server 'https://hub.example/it'\''s;rm' --code MN-ABCD-EFGH`,
 	} {

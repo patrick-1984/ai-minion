@@ -263,8 +263,9 @@ func joinFileConflict(cmd *cobra.Command, reg *config.Registry, file config.File
 	return nil
 }
 
-// noArgsRedacted is cobra.NoArgs that never repeats an argument that looks
-// like a secret (a join token or an invitation key pasted without its flag).
+// noArgsRedacted is cobra.NoArgs that never repeats an argument: it may be a
+// secret pasted without its flag (a join token, an invitation key) or a part
+// of an invitation code split from --code by a space.
 func noArgsRedacted(cmd *cobra.Command, args []string) error {
 	for _, a := range args {
 		if identity.LooksLikeJoinToken(a) {
@@ -277,7 +278,11 @@ func noArgsRedacted(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("%q takes no arguments; an invitation code is never given as an argument (it is not repeated here)", cmd.CommandPath())
 		}
 	}
-	return cobra.NoArgs(cmd, args)
+	if len(args) > 0 {
+		return fmt.Errorf("%q takes no arguments (they are not repeated here); give an invitation code as --%s <code>, and put a value with spaces in quotes",
+			cmd.CommandPath(), codeFlag)
+	}
+	return nil
 }
 
 // sameHubURL compares two Hub URLs: scheme and host without regard to letter

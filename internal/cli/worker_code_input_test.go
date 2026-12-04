@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -472,6 +473,15 @@ func TestWorkerCodeInputNotUsedByAnEnrolledWorker(t *testing.T) {
 	if codes, _ := d.seen(); len(codes) != 1 {
 		t.Errorf("the Hub saw %v", codes)
 	}
+	// A code for another Hub stops before anything is saved or restarted.
+	calls := len(f.runCalls())
+	_, err := f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--code", testInvitationCode)
+	if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") || strings.Contains(err.Error(), testInvitationCode) {
+		t.Errorf("a code for another Hub: %v", err)
+	}
+	if len(f.runCalls()) != calls {
+		t.Errorf("a code for another Hub changed the service: %v", f.runCalls())
+	}
 }
 
 // A paused Worker makes no Hub request: the code is not asked and nothing
@@ -721,5 +731,16 @@ func TestWorkerCodeInputReadCodeLine(t *testing.T) {
 		if _, err := readCodeLine(strings.NewReader(in)); err == nil || strings.Contains(err.Error(), "AAAA") {
 			t.Errorf("%s: err = %v", name, err)
 		}
+	}
+}
+
+// The restart of a foreground Worker after a self-update gets its arguments
+// without the code, in both spellings of --code.
+func TestWorkerCodeInputNotInRestartArguments(t *testing.T) {
+	in := []string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--code", testInvitationCode, "--code=" + testInvitationCode, "--name", "a"}
+	got := withoutCodeArg(in)
+	want := []string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--name", "a"}
+	if !slices.Equal(got, want) {
+		t.Errorf("withoutCodeArg = %q, want %q", got, want)
 	}
 }

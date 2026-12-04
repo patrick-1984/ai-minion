@@ -165,8 +165,12 @@ need an explicit sharing choice. Under sudo the sharing question lets you
 choose the invoking user's sessions or run the Worker as root. In a terminal, a
 Worker that is about to pair still asks for the Hub fingerprint.
 
-The quickest way to join a Hub is the join token from the Hub's "Add worker"
-page: --join mnj1-... (or MINION_JOIN, or MINION_JOIN_FILE with the path of a
+The quickest way to join a Hub is the line from the Hub's "Add worker" page:
+--server <url> --code MN-... (or --code - for the first line of standard
+input, MINION_CODE_FILE with the path of a private file that holds the code,
+or the code typed when this command asks for it). A join token that a Hub
+made before it had invitation codes still works while it is valid:
+--join mnj1-... (or MINION_JOIN, or MINION_JOIN_FILE with the path of a
 file that holds it). It holds the Hub URL, the full Hub fingerprint and a
 one-time invitation key, and sets --server, --hub-fingerprint and
 --invite-key: the Worker connects only to the Hub with that fingerprint and
@@ -288,6 +292,10 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 		if err := firstRunForeground(cmd, deps, reg, lookupEnv, stderr); err != nil {
 			return err
 		}
+		// A self-update restarts the foreground Worker with os.Args: the
+		// invitation code is needed no more and must not be in the argument
+		// list of that new process.
+		os.Args = withoutCodeArg(os.Args)
 		// The enrollment hook of the foreground Worker must not repeat a
 		// warning that was just printed.
 		run := deps.run

@@ -353,6 +353,15 @@ func InvitationCodeOps() []Op {
 	}
 }
 
+// retiredMembers are the members of the key form of an operation that its
+// code form does not take (invitation_create: mode and ttl). The Hub refuses
+// a request that gives one with invalid_argument, so that a client of the key
+// form never gets a code it did not ask for: no operation accepts a key form.
+var retiredMembers = map[string][]string{OpInvitationCreate: {"mode", "ttl"}}
+
+// RetiredMembers returns the members of the key form that op refuses.
+func RetiredMembers(op string) []string { return retiredMembers[op] }
+
 func init() {
 	addMemberDocs(invitationCodeMemberDocs)
 	for _, op := range InvitationCodeOps() {

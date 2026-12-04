@@ -254,8 +254,10 @@ func (h codeHandlers) reissue(ctx context.Context, c *Call, a ops.WorkerEnrollme
 	return h.created(c, created), nil
 }
 
-// shellSafeArg matches a command line argument that needs no quoting.
-var shellSafeArg = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,\[\]-]+$`)
+// shellSafeArg matches a command line argument that needs no quoting. A
+// bracketed IPv6 address is quoted: [ and ] are a glob in the shell, and zsh
+// refuses a glob that matches nothing.
+var shellSafeArg = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,-]+$`)
 
 // WorkerUpCommand is the one line that starts a Worker for the Hub at hubURL
 // with the invitation code (Q3): minion worker up --server <url> --code
