@@ -276,6 +276,8 @@ command = "minion"
 args = ["mcp", "--allow-writes"]
 ```
 
+The Claude desktop app has its own Minion extension (a `.mcpb` with nine tools, `minion_status` first): it is a Worker of its own, and its tools reach only what the Hub granted that Worker. See `docs/guides/claude-desktop.md`.
+
 ## 7. From outside a Worker: the Hub API with a key
 
 ```sh

@@ -342,6 +342,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
     - Adopted sessions are never renamed or killed.
     - The Worker never kills a session on its own initiative.
   - **Windows (ConPTY).** The ConPTY host (behind the Windows build tag) implements the same port. Each session has one pane, and sessions live inside the Worker process.
+  - **Claude desktop app (`term/claude`, managed_host `claude`).** The Worker of one Claude desktop app installation (the Minion extension, started by the app) has no terminal: its sessions are the app's connections (one per extension process, `app-<4 hex>`, one pane of kind `agent:claude`, busy during a tool call), and it reports their kind and state itself (`term.StateReporter`). It reads no screen and writes nothing; it serves `sessions_list`, `share_get` and `share_set` only, on its own control socket (`ep-<tag>`), and forwards the extension's tool calls to the Hub with the connection as the calling session. See [Claude desktop app](../guides/claude-desktop.md).
 
 ### AD-14: Screen model and output sanitising
 
