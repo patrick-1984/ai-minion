@@ -424,7 +424,53 @@ func ResolveWorkerCore(res *Resolver) (WorkerCore, error) {
 	if wc.Managed.Android && sock.Source == SourceDefault {
 		return wc, fmt.Errorf("setting %q is android: %q must name the private socket of the managed tmux server", KeyManagedHost, KeyTmuxSocket)
 	}
+	if wc.Managed.Claude {
+		if err := checkClaudeStateDir(state, wc.StateDir, SystemPathEnv()); err != nil {
+			return wc, err
+		}
+		if name.Source == SourceDefault {
+			wc.Name = ClaudeWorkerName(wc.Name)
+		}
+		// The Worker of a Claude app has no terminal, and it calls other
+		// Workers as itself only: never with a Worker call key.
+		wc.TmuxSocket, wc.CallAPIKeyFile = "", ""
+	}
 	return wc, nil
+}
+
+// ClaudeNameSuffix ends the default name of the Worker of a Claude desktop
+// app installation: <short host name>-claude.
+const ClaudeNameSuffix = "-claude"
+
+// ClaudeWorkerName is the default name of the Worker of a Claude desktop app
+// installation: the short host name host (as the default Worker name) with
+// [ClaudeNameSuffix], cut so that the whole name fits [MaxNameLength]. The Hub
+// makes it unique per owner at enrolment (-2, -3).
+func ClaudeWorkerName(host string) string {
+	base := []rune(shortWorkerName(host))
+	if max := MaxNameLength - len(ClaudeNameSuffix); len(base) > max {
+		base = base[:max]
+	}
+	return strings.TrimSpace(string(base)) + ClaudeNameSuffix
+}
+
+// checkClaudeStateDir refuses the state directory of a Worker in the managed
+// mode claude unless it was given explicitly (the extension's manifest names
+// it), as an absolute path, and is not the default state directory: a
+// default, an inherited relative value or the directory of the normal Worker
+// of this user would make the app share the key and the pairing of that
+// Worker.
+func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
+	if state.Source == SourceDefault {
+		return fmt.Errorf("setting %q is claude: %q must name the state directory of this app installation (the extension sets it)", KeyManagedHost, KeyStateDir)
+	}
+	if !filepath.IsAbs(strings.TrimSpace(state.Value)) {
+		return fmt.Errorf("setting %q is claude: %q (%s) must be an absolute path", KeyManagedHost, KeyStateDir, state.Source)
+	}
+	if def, err := env.StateDir(); err == nil && def != "" && filepath.Clean(def) == filepath.Clean(abs) {
+		return fmt.Errorf("setting %q is claude: %q must not be the state directory of the normal Worker (%s)", KeyManagedHost, KeyStateDir, def)
+	}
+	return nil
 }
 
 // validateWorkerName trims the name and checks it is a short single line of
