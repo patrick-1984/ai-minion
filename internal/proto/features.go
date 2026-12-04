@@ -106,6 +106,20 @@ const (
 	// only by the Android app build, whose app supports it; the Hub routes the
 	// ops only to a Worker that announced it (ops.RequiredFeatures).
 	FeatureAppInstallV1 = "app.install.v1"
+
+	// FeatureEnrollCode: the Worker enrols with an invitation code in the
+	// handshake mode enroll_code (epic E1). It keeps the code in memory only,
+	// holds the root that the code exchange authenticated in a resume record
+	// until the welcome, and accepts no other root on a retry. Announced only
+	// while [EnrollCodeEnabled] is on.
+	FeatureEnrollCode = "enroll.code"
+	// EnrollCodeEnabled is the build switch of epic E1 (invitation codes).
+	// While it is off the Worker does not announce [FeatureEnrollCode], the
+	// Hub refuses the handshake mode enroll_code, and the epic's operations
+	// and pages are not registered, so that a build of main contains only
+	// complete epics. The last pull request of the epic turns it on and
+	// removes it.
+	EnrollCodeEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

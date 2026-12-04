@@ -36,3 +36,16 @@ func TestSessionInstanceIDListFeatureIsAnnounceable(t *testing.T) {
 		t.Fatal("the listing feature must not read as the full instance contract")
 	}
 }
+
+// TestEnrollCodeFeatureIsAnnounceable: the feature of epic E1 has its wire
+// name and passes the filter of the signed hello, so a Worker that lists it
+// really announces it.
+func TestEnrollCodeFeatureIsAnnounceable(t *testing.T) {
+	if FeatureEnrollCode != "enroll.code" {
+		t.Fatalf("FeatureEnrollCode = %q: the name is wire format", FeatureEnrollCode)
+	}
+	got := NormaliseFeatures([]string{FeatureFilesV1, FeatureEnrollCode})
+	if !slices.Equal(got, []string{FeatureEnrollCode, FeatureFilesV1}) || !HasFeature(got, FeatureEnrollCode) {
+		t.Fatalf("NormaliseFeatures = %v", got)
+	}
+}
