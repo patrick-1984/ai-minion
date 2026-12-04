@@ -13,7 +13,8 @@
 // their own file. REST, wire, MCP and CLI pick new operations up from All. An
 // epic behind a build switch (internal/proto/features.go) registers its
 // operations only while the switch is on, and returns their declarations from
-// a function as well, so that tests can build a catalog with them
+// a function as well, so that tests can build a catalog with them; the
+// invitation operations of epic E1 keep such functions
 // (hub_invitation_codes.go, hub_worker_enrollment_reissue.go).
 //
 // Error and reason codes are declared only in internal/proto/codes.go. This

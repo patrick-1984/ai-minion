@@ -45,7 +45,7 @@ var _ SessionPasswordChecker = (*local.Authenticator)(nil)
 // Decider and HubURL are required.
 type InvitationCodeConfig struct {
 	Service InvitationCodeService
-	// Decider tells admins apart, as for the invitation keys.
+	// Decider tells admins apart.
 	Decider Decider
 	// HubURL returns the address Workers use to reach this Hub, for the
 	// command of a new invitation (the public URL, else the request's own).
@@ -58,12 +58,12 @@ type InvitationCodeConfig struct {
 // RegisterInvitationCodeHandlers registers the invitation operations of epic
 // E1 on r: invitation_create, invitation_list, invitation_revoke,
 // invitation_reveal and worker_enrollment_reissue. r's catalog must hold their
-// code forms (ops.InvitationCodeOps, ops.WorkerEnrollmentReissueOp); the Hub
-// registers them only while the build switch of epic E1 is on.
+// code forms (ops.InvitationCodeOps, ops.WorkerEnrollmentReissueOp), as the
+// Default catalog does.
 //
 // The dispatcher has already authorised the caller with operate on their own
 // user resource (on the Worker, for the re-issue); the decider is asked again
-// for manage, to tell admins apart as for the invitation keys: an admin may
+// for manage, to tell admins apart: an admin may
 // choose a validity above one week or unlimited, "approve at once", the kind
 // infrastructure and more than 100 uses, and lists and reaches every user's
 // invitations.
@@ -88,8 +88,7 @@ func RegisterInvitationCodeHandlers(r *Registry, cfg InvitationCodeConfig) error
 
 type codeHandlers struct {
 	cfg InvitationCodeConfig
-	// callers derives the service caller with the rules of the invitation
-	// keys (invitationHandlers.caller); only its decider is used.
+	// callers derives the service caller (invitationHandlers.caller).
 	callers invitationHandlers
 }
 

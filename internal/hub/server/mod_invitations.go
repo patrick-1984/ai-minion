@@ -35,17 +35,14 @@ func init() { registerInvitationsModule(DefaultRegistry) }
 //   - resolves the infrastructure enrollment settings
 //     (MINION_INFRA_INVITE_KEY_FILE, infra_default_owner) and loads the
 //     Hub-wide infrastructure key, if one is configured;
-//   - builds the invitation service and registers invitation_create,
-//     invitation_list and invitation_revoke on the REST handler registry: the
-//     forms of the invitation keys while the build switch of epic E1
-//     (proto.EnrollCodeEnabled) is off, the forms of the invitation codes,
-//     with invitation_reveal and worker_enrollment_reissue, once it is on,
-//     and provides the service, whose key part then makes one-time keys
-//     only, to the web pages;
+//   - builds the invitation service and registers the operations of the
+//     invitation codes (invitation_create, invitation_list,
+//     invitation_revoke, invitation_reveal and worker_enrollment_reissue) on
+//     the REST handler registry, and provides the service, whose key part
+//     makes one-time keys only, to the web pages;
 //   - builds the enroller (shared limiter, audit log, infrastructure key) and
-//     registers it as the handler of the enroll_invite mode of the Worker
-//     connect endpoint, and of the enroll_code mode once the build switch of
-//     epic E1 (proto.EnrollCodeEnabled) is on.
+//     registers it as the handler of the enroll_invite and enroll_code modes
+//     of the Worker connect endpoint.
 func registerInvitationsModule(r *Registry) {
 	err := r.Register("invitations", invitationsModuleOrder, initInvitations,
 		DeclaresService[*workers.Invitations](),
@@ -117,17 +114,11 @@ func initInvitations(_ context.Context, env *Env) error {
 	if err != nil {
 		return fmt.Errorf("invitations: %w", err)
 	}
-	// The operations of the invitation codes replace those of the keys under
-	// the same names once epic E1 is complete; until then its build switch is
-	// off and the key forms are served. With the switch on no operation makes
-	// a key, and the key service, provided below, stays for the web pages: the
-	// Hub page makes one-time keys for small devices with it (Q1).
-	if proto.EnrollCodeEnabled {
-		if err := registerInvitationCodes(env, handlers, inv, az, st); err != nil {
-			return fmt.Errorf("invitations: %w", err)
-		}
-	} else if err := api.RegisterInvitationHandlers(handlers, inv, az); err != nil {
-		return fmt.Errorf("invitations: register the API handlers: %w", err)
+	// No operation makes a key: the key service, provided below, stays for
+	// the web pages, and the Hub page makes one-time keys for small devices
+	// with it (Q1).
+	if err := registerInvitationCodes(env, handlers, inv, az, st); err != nil {
+		return fmt.Errorf("invitations: %w", err)
 	}
 	enr, err := workers.NewEnroller(workers.EnrollConfig{
 		Store: st, FingerprintFunc: fpr, Limiter: limiter, Auditor: alog,
@@ -139,13 +130,8 @@ func initInvitations(_ context.Context, env *Env) error {
 	if err := workers.RegisterEnroller(svc.Handler(), enr); err != nil {
 		return fmt.Errorf("invitations: register the enroll_invite handler: %w", err)
 	}
-	// The enroll_code mode of the invitation codes is served only once epic E1
-	// is complete: until then its build switch is off and the Hub refuses the
-	// mode.
-	if proto.EnrollCodeEnabled {
-		if err := workers.RegisterCodeEnroller(svc.Handler(), enr); err != nil {
-			return fmt.Errorf("invitations: register the enroll_code handler: %w", err)
-		}
+	if err := workers.RegisterCodeEnroller(svc.Handler(), enr); err != nil {
+		return fmt.Errorf("invitations: register the enroll_code handler: %w", err)
 	}
 	if err := Provide(env, inv); err != nil {
 		return err

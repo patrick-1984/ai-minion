@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
-	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 	wagent "github.com/patrick-1984/ai-minion/internal/worker/agent"
@@ -25,21 +25,16 @@ import (
 // so every enrollment below proves that trust is the invitation fingerprint
 // and never the certificate (A-15). Run with "make e2e".
 
-// inviteHub is the real Hub with the invitation service and the enroll_invite
-// handler registered, and one user who creates keys.
+// inviteHub is the real Hub with the enroll_invite handler registered, and one
+// user who owns the keys.
 type inviteHub struct {
 	*connHub
-	inv *workers.Invitations
 }
 
 func newInviteHub(t *testing.T) *inviteHub {
 	t.Helper()
 	h := &inviteHub{connHub: newConnHub(t)}
 	fpr := h.service().Identity().Fingerprint()
-	inv, err := workers.NewInvitations(workers.InvitationsConfig{Store: h.st, HubFingerprint: fpr})
-	if err != nil {
-		t.Fatal(err)
-	}
 	enr, err := workers.NewEnroller(workers.EnrollConfig{Store: h.st, HubFingerprint: fpr})
 	if err != nil {
 		t.Fatal(err)
@@ -51,19 +46,27 @@ func newInviteHub(t *testing.T) *inviteHub {
 		`INSERT INTO users (id, username, active, created_at, updated_at) VALUES ('alice', 'alice', 1, 1, 1)`); err != nil {
 		t.Fatal(err)
 	}
-	h.inv = inv
 	return h
 }
 
-func (h *inviteHub) newKey(t *testing.T, mode string) identity.InviteKey {
+// newKey stores an invitation key of alice as the Hub made it before epic E1:
+// a reusable key for maxUses Workers (0 is no limit), valid for an hour. Such
+// a key enrolls a Worker of this release until it expires, is used up or is
+// revoked. The Hub makes no such key any more; the one-time key it still
+// makes is for small devices, and a Worker of this release is refused it.
+func (h *inviteHub) newKey(t *testing.T, maxUses int) identity.InviteKey {
 	t.Helper()
-	res, err := h.inv.Create(context.Background(), workers.InvitationCaller{UserID: "alice", Actor: "alice"},
-		ops.InvitationCreateArgs{Mode: mode, TTL: "1h", Name: "lab"})
+	k, err := identity.NewInviteKey(h.service().Identity().Fingerprint())
 	if err != nil {
 		t.Fatal(err)
 	}
-	k, err := identity.ParseInviteKey(res.Key)
-	if err != nil {
+	hash := k.SecretHash()
+	now := time.Now()
+	row := store.InvitationRow{
+		ID: store.NewID(), SecretHash: hash[:], Name: "lab", Mode: store.InvitationReusable, Kind: store.WorkerKindPrivate, TTL: "1h",
+		CreatorID: "alice", CreatedAt: store.UnixMS(now), ExpiresAt: store.UnixMS(now.Add(time.Hour)), MaxUses: maxUses,
+	}
+	if err := h.st.InsertInvitation(context.Background(), row); err != nil {
 		t.Fatal(err)
 	}
 	return k
@@ -96,7 +99,7 @@ func newInviteWorker(t *testing.T, hubURL string, dialer wagent.InviteDialer) *i
 
 func TestWorkerEnrollsWithAnInvitationKeyAtTheRealHubAndThenConnectsWithNoTLSFlags(t *testing.T) {
 	h := newInviteHub(t)
-	key := h.newKey(t, ops.InvitationReusable)
+	key := h.newKey(t, 0)
 	w := newInviteWorker(t, h.url(), nil)
 
 	res, err := w.enroller.Enroll(context.Background(), key)
@@ -178,9 +181,9 @@ func TestEnrollmentAbortsAtAHubWhoseIdentityIsNotTheKeysAndSendsNoSecret(t *test
 	}
 }
 
-func TestEnrollmentRetryAfterALostAnswerGetsTheSameWorkerWithAOneTimeKey(t *testing.T) {
+func TestEnrollmentRetryAfterALostAnswerGetsTheSameWorkerWithAKeyOfOneUse(t *testing.T) {
 	h := newInviteHub(t)
-	key := h.newKey(t, ops.InvitationOneTime)
+	key := h.newKey(t, 1)
 	lossy := &lossyDialer{inner: wagent.NewInviteDialer(), loseFirst: true}
 	w := newInviteWorker(t, h.url(), lossy)
 
@@ -197,7 +200,7 @@ func TestEnrollmentRetryAfterALostAnswerGetsTheSameWorkerWithAOneTimeKey(t *test
 
 	res, err := w.enroller.Enroll(context.Background(), key)
 	if err != nil {
-		t.Fatalf("the retry with the same one-time key and key pair failed: %v", err)
+		t.Fatalf("the retry with the same key and key pair failed: %v", err)
 	}
 	if res.Enrollment.WorkerID != lossy.lostWorkerID || lossy.lostWorkerID == "" {
 		t.Fatalf("retry got worker %q, the lost answer was for %q", res.Enrollment.WorkerID, lossy.lostWorkerID)
@@ -207,7 +210,7 @@ func TestEnrollmentRetryAfterALostAnswerGetsTheSameWorkerWithAOneTimeKey(t *test
 		t.Fatal("the retry used another key pair")
 	}
 
-	// The one-time key is used up for any other Worker.
+	// The key is used up for any other Worker.
 	other := newInviteWorker(t, h.url(), nil)
 	_, err = other.enroller.Enroll(context.Background(), key)
 	var pe *proto.Error

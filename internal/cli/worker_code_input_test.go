@@ -87,7 +87,7 @@ func codeFixture(t *testing.T) (*upFixture, *fakeCodeDialer, *codeTTY) {
 	f := newUpFixture(t, false)
 	d := &fakeCodeDialer{}
 	tty := &codeTTY{noTTY: true}
-	f.deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	f.deps.codes = workerCodeDeps{tty: tty.open, dialer: d}
 	return f, d, tty
 }
 
@@ -522,7 +522,7 @@ func TestWorkerCodeInputSkipsThePairingStepAndTheFingerprintQuestion(t *testing.
 	delete(f.env, "MINION_HUB_FINGERPRINT")
 	d := &fakeCodeDialer{}
 	tty := &codeTTY{typed: testInvitationCode + "\n"}
-	f.deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	f.deps.codes = workerCodeDeps{tty: tty.open, dialer: d}
 	// Answers of the wizard on standard input: share all sessions.
 	out, err := f.runIn(strings.NewReader("1\n"), "--server", testCodeHub)
 	if err != nil {
@@ -547,7 +547,7 @@ func TestWorkerCodeInputSkipsThePairingStepAndTheFingerprintQuestion(t *testing.
 func TestWorkerCodeInputReplace(t *testing.T) {
 	r := newReplaceRig(t)
 	d := &fakeCodeDialer{}
-	r.deps.codes = workerCodeDeps{enabled: true, tty: func() (io.ReadWriteCloser, error) { return nil, errors.New("no tty") }, dialer: d}
+	r.deps.codes = workerCodeDeps{tty: func() (io.ReadWriteCloser, error) { return nil, errors.New("no tty") }, dialer: d}
 	out, err := r.runIn(strings.NewReader(testInvitationCode+"\n"), "--server", "https://new.example:9443", "--non-interactive-share", "all",
 		"--replace", "--code", "-")
 	if err != nil {
@@ -579,7 +579,7 @@ func TestWorkerCodeInputReplaceAsksFirst(t *testing.T) {
 	r.ttyText = "y\n"
 	d := &fakeCodeDialer{}
 	tty := &codeTTY{typed: testInvitationCode + "\n"}
-	r.deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	r.deps.codes = workerCodeDeps{tty: tty.open, dialer: d}
 	if _, err := r.runIn(readFailer{t}, "--server", "https://new.example:9443", "--non-interactive-share", "all", "--interactive-replace"); err != nil {
 		t.Fatalf("replace: %v", err)
 	}
@@ -593,7 +593,7 @@ func TestWorkerCodeInputReplaceAsksFirst(t *testing.T) {
 	r2 := newReplaceRig(t)
 	r2.ttyText = "y\n"
 	d2 := &fakeCodeDialer{}
-	r2.deps.codes = workerCodeDeps{enabled: true, tty: (&codeTTY{noTTY: true}).open, dialer: d2}
+	r2.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, dialer: d2}
 	_, err := r2.runIn(readFailer{t}, "--server", "https://new.example:9443", "--non-interactive-share", "all", "--replace")
 	if err == nil || !strings.Contains(err.Error(), "--code -") {
 		t.Fatalf("err = %v", err)
@@ -611,7 +611,7 @@ func TestWorkerCodeInputReplaceAsksFirst(t *testing.T) {
 // and the installer's consent flags stay with join tokens.
 func TestWorkerCodeInputReplaceNeedsAHub(t *testing.T) {
 	r := newReplaceRig(t)
-	r.deps.codes = workerCodeDeps{enabled: true, tty: (&codeTTY{noTTY: true}).open, dialer: &fakeCodeDialer{}}
+	r.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, dialer: &fakeCodeDialer{}}
 	if _, err := r.runIn(strings.NewReader(""), "--replace"); err == nil || !strings.Contains(err.Error(), "--join") ||
 		!strings.Contains(err.Error(), "invitation code") {
 		t.Fatalf("err = %v", err)
@@ -629,7 +629,7 @@ func TestWorkerCodeInputForeground(t *testing.T) {
 	deps, p, events := foregroundFixture(t, env)
 	d := &fakeCodeDialer{}
 	tty := &codeTTY{typed: testInvitationCode + "\n"}
-	deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	deps.codes = workerCodeDeps{tty: tty.open, dialer: d}
 	cancel, wait, out := startUp(t, deps, p, "--foreground", "--server", testCodeHub, "--share-existing", "later")
 	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
 		t.Errorf("the Hub saw %v", codes)
@@ -648,7 +648,7 @@ func TestWorkerCodeInputForeground(t *testing.T) {
 	env2 := map[string]string{}
 	deps2, p2, events2 := foregroundFixture(t, env2)
 	d2 := &fakeCodeDialer{}
-	deps2.codes = workerCodeDeps{enabled: true, tty: (&codeTTY{noTTY: true}).open, dialer: d2}
+	deps2.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, dialer: d2}
 	_, err := runUp(deps2, context.Background(), readFailer{t}, "--foreground", "--server", testCodeHub, "--share-existing", "later")
 	if err == nil || !strings.Contains(err.Error(), codeFileEnv) {
 		t.Fatalf("err = %v", err)
@@ -658,21 +658,11 @@ func TestWorkerCodeInputForeground(t *testing.T) {
 	}
 }
 
-// While the build switch of epic E1 is off, worker up has no --code flag and
-// asks for no code: a Worker with a Hub address and no credential starts as
-// before.
-func TestWorkerCodeInputFollowsTheBuildSwitch(t *testing.T) {
+// worker up has the --code flag in every build.
+func TestWorkerCodeInputHasTheFlag(t *testing.T) {
 	cmd := newWorkerUpCmd(defaultWorkerUpDeps(io.Discard))
-	if (cmd.Flags().Lookup(codeFlag) != nil) != proto.EnrollCodeEnabled {
-		t.Errorf("--code with the switch %v: %v", proto.EnrollCodeEnabled, cmd.Flags().Lookup(codeFlag) != nil)
-	}
-	f := newUpFixture(t, false)
-	f.env[codeFileEnv] = filepath.Join(t.TempDir(), "absent")
-	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
-		t.Fatalf("worker up without codes: %v", err)
-	}
-	if _, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--server", testCodeHub, "--code", "-"); err == nil {
-		t.Error("--code was accepted with the codes off")
+	if cmd.Flags().Lookup(codeFlag) == nil {
+		t.Error("worker up has no --code")
 	}
 }
 

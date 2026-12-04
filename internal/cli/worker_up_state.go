@@ -86,12 +86,18 @@ func (s *upState) saveHubFingerprint(fingerprint string) (string, error) {
 
 // enrolled checks the target state without letting SQLite open files in a
 // user-controlled directory as root. Copy the WAL too, since it can contain
-// the latest enrollment.
+// the latest enrollment. Each check copies into a new directory of the
+// scratch directory: one run checks more than once (the invitation code, then
+// the start).
 func (s *upState) enrolled(ctx context.Context) (bool, error) {
 	if s.root == nil {
 		return enrolledReadOnly(ctx, s.dir)
 	}
-	dir, err := s.scratch()
+	scratch, err := s.scratch()
+	if err != nil {
+		return false, err
+	}
+	dir, err := os.MkdirTemp(scratch, "db-")
 	if err != nil {
 		return false, err
 	}

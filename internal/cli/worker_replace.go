@@ -310,13 +310,10 @@ func restoreFiles(snaps []fileSnap) error {
 	return first
 }
 
-// addReplaceFlags adds the flags of the replace flow to "worker up"; codes is
-// the build switch of the invitation codes, which the three flags also go with.
-func addReplaceFlags(cmd *cobra.Command, codes bool) {
-	with := "With --join"
-	if codes {
-		with = "With --join, or with --server and an invitation code"
-	}
+// addReplaceFlags adds the flags of the replace flow to "worker up"; they go
+// with a join token or with an invitation code.
+func addReplaceFlags(cmd *cobra.Command) {
+	const with = "With --join, or with --server and an invitation code"
 	f := cmd.Flags()
 	f.Bool("replace", false, with+": replace an existing Worker of this account without asking")
 	f.Bool("keep", false, with+": leave an existing Worker of this account unchanged (exit 0) without asking")

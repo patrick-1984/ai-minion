@@ -14,8 +14,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
-// TestOneTimeKeyService: with the build switch of epic E1 on, the key service
-// makes one-time keys only, for small devices that cannot use codes (Q1). A
+// TestOneTimeKeyService: the key service makes one-time keys only, for small devices that cannot use codes (Q1). A
 // one-time key enrols a client without enroll.code through enroll_invite and
 // is refused for a hello that announces enroll.code; the infrastructure key
 // file enrols both; a reusable key cannot be made; no operation of the
@@ -36,10 +35,6 @@ func TestOneTimeKeyService(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	if h.inv.codesOn != proto.EnrollCodeEnabled || h.enr.codesOn != proto.EnrollCodeEnabled {
-		t.Fatalf("the services do not follow the build switch %v", proto.EnrollCodeEnabled)
-	}
-	h.inv.codesOn, h.enr.codesOn = true, true
 	ctx := context.Background()
 	admin := seedUser(t, h.st, "root", true)
 	user := seedUser(t, h.st, "ines", false)
@@ -88,8 +83,8 @@ func TestOneTimeKeyService(t *testing.T) {
 		}
 	}
 
-	// No operation of the catalog makes a key: with the switch on, the
-	// invitation operations are the code forms.
+	// No operation of the catalog makes a key: the invitation operations are
+	// the code forms.
 	catalog := map[string]ops.Op{}
 	for _, op := range ops.All() {
 		catalog[op.Name] = op

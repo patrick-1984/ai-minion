@@ -22,7 +22,7 @@ import (
 type AddWorkerPage struct {
 	MaxName         int
 	UsageDisclosure string
-	// TTLs are the validity choices of "Add a Worker in one step".
+	// TTLs are the validity choices of "One-time key for a small device".
 	TTLs []Choice
 	// AdminTTL is true when the choices go beyond one week (an admin).
 	AdminTTL bool
@@ -32,13 +32,9 @@ type AddWorkerPage struct {
 	// and with this Hub only (block M12a). All three are empty while the Hub
 	// has no root.
 	HubWords, HubFull, JoinCommand string
-	// Codes is true once the build switch of epic E1 is on: the page offers
-	// "Invite with a code" and "One-time key for a small device" (whose
-	// validity choices are TTLs) instead of the join command and the
-	// invitation keys. Validities are the validity choices of a code and
-	// MaxUses the most machines one code may admit; Admin offers the kind,
-	// "approve at once", unlimited and a typed validity.
-	Codes      bool
+	// Validities are the validity choices of "Invite with a code" and MaxUses
+	// the most machines one code may admit; Admin offers the kind, "approve
+	// at once", unlimited and a typed validity.
 	Validities []Choice
 	MaxUses    int
 	Admin      bool
@@ -47,11 +43,9 @@ type AddWorkerPage struct {
 func addWorkerData(r *http.Request, _ OpCaller, u pageUser) (any, error) {
 	warmInstaller()
 	p := AddWorkerPage{
-		MaxName: ops.MaxWorkerNameLen, TTLs: joinTTLChoices(u.Admin), AdminTTL: u.Admin,
+		MaxName: ops.MaxWorkerNameLen, TTLs: keyTTLChoices(u.Admin), AdminTTL: u.Admin,
 		UsageDisclosure: ops.UsageDisclosure,
-	}
-	if codesOn {
-		p.Codes, p.Validities, p.MaxUses, p.Admin = true, codeValidityChoices(u.Admin), maxCodeUses(u.Admin), u.Admin
+		Validities:      codeValidityChoices(u.Admin), MaxUses: maxCodeUses(u.Admin), Admin: u.Admin,
 	}
 	if tag := installerTag(); tag != "" {
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidInstallerLine(tag))

@@ -6,24 +6,21 @@ import (
 	"reflect"
 	"strconv"
 	"time"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // The invitation operations of epic E1 (invitation codes). An invitation is a
 // code MN-XXXX-XXXX that enrolls one Worker, or MN-XXXX-XXXX-XXXX that enrolls
 // up to its number of uses, private Workers or, made by an admin, shared
-// infrastructure Workers; it replaces the invitation keys of
-// hub_invitations.go under the same operation names (invitation_create,
-// invitation_list, invitation_revoke), with new arguments and results and no
-// key form. invitation_reveal shows an unused code again, and only as the
-// answer to a credential check made for that one invitation. No operation
-// makes an invitation key; the Hub page still makes a one-time key for a
-// small device that cannot use codes (ESP32, OpenWrt).
+// infrastructure Workers; it replaced the invitation keys under the same
+// operation names (invitation_create, invitation_list, invitation_revoke),
+// with new arguments and results and no key form. invitation_reveal shows an
+// unused code again, and only as the answer to a credential check made for
+// that one invitation. No operation makes an invitation key; the Hub page
+// still makes a one-time key for a small device that cannot use codes (ESP32,
+// OpenWrt).
 //
-// The Default catalog registers these declarations only while the build
-// switch of epic E1 (proto.EnrollCodeEnabled) is on; until then it holds the
-// key forms. [InvitationCodeOps] returns them for a catalog of its own.
+// [InvitationCodeOps] returns the declarations for a catalog of its own; the
+// Default catalog registers them.
 
 // OpInvitationReveal is the name of the operation that shows the code of an
 // unused invitation again.
@@ -297,28 +294,19 @@ func (r InvitationRevealResult) LogValue() slog.Value {
 	return slog.GroupValue(slog.String("code", "[redacted]"))
 }
 
-// invitationCodeMemberDocs describe the argument members that only the code
-// forms have, for the CLI help and the MCP schema. The members the key forms
-// share (worker_name, id) keep their generic description.
+// invitationCodeMemberDocs describe the argument members of the invitation
+// operations, for the CLI help and the MCP schema. The members other
+// operations share (worker_name, id) keep their generic description.
 var invitationCodeMemberDocs = map[string]map[string]string{
 	OpInvitationCreate: {
 		"label":           "A label for the invitation list; optional.",
 		"validity":        "How long the code can be used: <n>h, <n>d or <n>w (for example 1h, 3d, 2w) or unlimited; 1h when omitted. More than 1 week and unlimited need an admin.",
 		"approve_at_once": "Only for an admin: the Worker that uses the code is approved at once instead of waiting for approval. Default false.",
+		"kind":            "The kind of the Workers the code enrolls: private (the default; they belong to you) or infrastructure (shared Workers; admins only).",
+		"max_uses":        "How many Workers can enroll with the code; 1 when omitted. At most 100, or 1000000 for an admin. A code for more than one Worker has the long form MN-XXXX-XXXX-XXXX.",
 	},
 	OpInvitationList: {
 		"state": "Only the invitations in this state: active, used, expired, revoked or retired; empty lists every state.",
-	},
-}
-
-// invitationCodeSharedMemberDocs describe kind and max_uses as the code forms
-// mean them. The key forms have these members too and mean max_uses
-// otherwise, so the descriptions apply only while the catalog holds the code
-// forms.
-var invitationCodeSharedMemberDocs = map[string]map[string]string{
-	OpInvitationCreate: {
-		"kind":     "The kind of the Workers the code enrolls: private (the default; they belong to you) or infrastructure (shared Workers; admins only).",
-		"max_uses": "How many Workers can enroll with the code; 1 when omitted. At most 100, or 1000000 for an admin. A code for more than one Worker has the long form MN-XXXX-XXXX-XXXX.",
 	},
 }
 
@@ -367,10 +355,6 @@ func InvitationCodeOps() []Op {
 
 func init() {
 	addMemberDocs(invitationCodeMemberDocs)
-	if !proto.EnrollCodeEnabled {
-		return
-	}
-	addMemberDocs(invitationCodeSharedMemberDocs)
 	for _, op := range InvitationCodeOps() {
 		Register(op)
 	}

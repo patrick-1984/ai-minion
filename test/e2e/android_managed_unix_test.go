@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
@@ -108,17 +107,18 @@ func TestAndroidManagedWorkerCreatesSessionsUnderHubPolicy(t *testing.T) {
 	}
 }
 
-// Exercise the Android app's two local commands against the real Hub. The
-// supervisor starts the Worker from just the configured state. In particular,
-// the TV flow must consume its URL-bound acceptance after authenticated code
-// pairing without needing an external CLI inside the app's private profile.
+// Exercise the Android app's local command against the real Hub: the Hub
+// address and an invitation code on stdin (epic E1; the app offers neither the
+// join token nor the pairing code any more). The supervisor starts the Worker
+// from just the configured state, which must consume its URL-bound acceptance
+// without needing an external CLI inside the app's private profile.
 func TestAndroidUsageEnrollment(t *testing.T) {
 	bin := minionBinary(t)
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, flow := range []string{"token", "code"} {
+	for _, flow := range []string{"invitation code"} {
 		t.Run(flow, func(t *testing.T) {
 			e := &shareE2E{t: t, ph: startShareHub(t)}
 			e.ownerID, e.owner = e.user("android-enrollment-owner")
@@ -142,27 +142,13 @@ func TestAndroidUsageEnrollment(t *testing.T) {
 			}
 			hub := "https://" + e.ph.addr
 			args := []string{"up", "--configure-only", "--non-interactive-share", "all", "--accept-usage"}
-			var token string
-			if flow == "token" {
-				status, body := e.ph.do("POST", "/api/v1/ops/"+ops.OpInvitationCreate,
-					ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1h}, e.owner)
-				var invitation ops.InvitationCreateResult
-				if status != http.StatusOK || json.Unmarshal([]byte(body), &invitation) != nil {
-					t.Fatalf("invitation creation: HTTP %d", status)
-				}
-				key, err := identity.ParseInviteKey(invitation.Key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				join, err := identity.NewJoinToken(hub, key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				token = join.Encode()
-				args = append(args, "--join", "-")
-			} else {
-				args = append(args, "--server", hub)
+			status, body := e.ph.do("POST", "/api/v1/ops/"+ops.OpInvitationCreate, ops.InvitationCodeCreateArgs{Validity: "1h"}, e.owner)
+			var invitation ops.InvitationCodeCreateResult
+			if status != http.StatusOK || json.Unmarshal([]byte(body), &invitation) != nil || invitation.Code == "" {
+				t.Fatalf("invitation creation: HTTP %d", status)
 			}
+			token := invitation.Code
+			args = append(args, "--server", hub, "--code", "-")
 
 			up := command(args...)
 			if token != "" {
@@ -184,21 +170,6 @@ func TestAndroidUsageEnrollment(t *testing.T) {
 					t.Errorf("worker run: %v", err)
 				}
 			}()
-
-			if flow == "code" {
-				local := client.Local(client.WithSocketPath(filepath.Join(dir, "minion", "worker.sock")))
-				var pairing agent.LiveStatusReply
-				waitFor(t, "the private pairing code", func() bool {
-					raw, err := local.Call(ctx, agent.OpLocalStatus, nil)
-					return err == nil && json.Unmarshal(raw, &pairing) == nil && pairing.Pairing != nil
-				})
-				status, _ := e.ph.do("POST", "/api/v1/ops/"+ops.OpPairingClaim, ops.PairingClaimArgs{
-					WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Code: pairing.Pairing.Code,
-				}, e.owner)
-				if status != http.StatusOK {
-					t.Fatalf("pairing claim: HTTP %d", status)
-				}
-			}
 
 			waitFor(t, "the Android Worker to accept its authenticated enrollment", func() bool {
 				out, err := command("config", "usage", "--json").Output()

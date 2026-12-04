@@ -15,6 +15,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -78,43 +79,13 @@ func onbGet(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorde
 
 // -- pure logic --------------------------------------------------------------
 
-func TestInviteCommands(t *testing.T) {
-	got := inviteCommands("https://hub.example.com", sampleKey)
-	if want := "minion worker up --server https://hub.example.com --invite-key " + sampleKey; got.OneLiner != want {
-		t.Errorf("one-liner = %q, want %q", got.OneLiner, want)
-	}
-	golden(t, "onboarding_invite_commands", got.OneLiner+"\n---\n"+got.FileVariant+"---\n"+got.Compose)
-	// The Compose snippet reads the key from a secret file and never holds it.
-	if strings.Contains(got.Compose, sampleKey) || !strings.Contains(got.Compose, "MINION_INVITE_KEY_FILE: /run/secrets/minion_invite_key") {
-		t.Errorf("compose snippet:\n%s", got.Compose)
-	}
-	// The Compose project and the file variant are tested for what they do in
-	// page_invite_commands_test.go.
-	if strings.Contains(got.FileVariant, "invite.key <<") || strings.Contains(got.FileVariant, "cat > invite.key") {
-		t.Errorf("file variant writes to a predictable name:\n%s", got.FileVariant)
-	}
-}
-
-func TestInviteCommandsQuoteTheServer(t *testing.T) {
-	got := inviteCommands("https://hub.example.com/x y'z", sampleKey)
-	if !strings.Contains(got.OneLiner, `--server 'https://hub.example.com/x y'\''z' `) {
-		t.Errorf("one-liner = %q", got.OneLiner)
-	}
-	if !strings.Contains(got.Compose, `MINION_SERVER: "https://hub.example.com/x y'z"`) {
-		t.Errorf("compose = %q", got.Compose)
-	}
-}
-
-func TestShellArgAndYAMLString(t *testing.T) {
+func TestShellArg(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://hub:8443": "https://hub:8443", "a b": "'a b'", "it's": `'it'\''s'`, "$(x)": "'$(x)'", "": "''",
 	} {
 		if got := shellArg(in); got != want {
 			t.Errorf("shellArg(%q) = %s, want %s", in, got, want)
 		}
-	}
-	if got := yamlString(`a"b\<c>`); got != `"a\"b\\<c>"` {
-		t.Errorf("yamlString = %s", got)
 	}
 }
 
@@ -349,7 +320,7 @@ func TestOnboardingWithoutACallerAnswers503(t *testing.T) {
 	if rec := onbGet(t, s, pathInvitations); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("GET without a caller = %d, want 503", rec.Code)
 	}
-	if rec := onbPost(t, s, pathInvitations, url.Values{"mode": {"one_time"}}); !strings.Contains(rec.Body.String(), "not connected") {
+	if rec := onbPost(t, s, pathInvitations+"/"+onbInviteID+"/revoke", url.Values{}); !strings.Contains(rec.Body.String(), "not connected") {
 		t.Errorf("POST without a caller = %d %q", rec.Code, rec.Body.String())
 	}
 }
@@ -386,8 +357,18 @@ func sampleInvitations() ops.InvitationListResult {
 	}}
 }
 
+// withSampleKeys connects the pages to an in-memory key service that holds
+// the keys of sampleInvitations.
+func withSampleKeys(t *testing.T) *memInvites {
+	t.Helper()
+	keys := &memInvites{list: sampleInvitations().Invitations}
+	withKeys(t, keys)
+	return keys
+}
+
 func TestInvitationsPageGolden(t *testing.T) {
-	connect(t, newFakeOps().reply(ops.OpInvitationList, sampleInvitations()))
+	connect(t, newFakeOps().reply(ops.OpInvitationList, sampleCodes()))
+	withSampleKeys(t)
 	rec := onbGet(t, onbUser(t), pathInvitations)
 	if rec.Code != 200 {
 		t.Fatalf("GET = %d\n%s", rec.Code, rec.Body)
@@ -396,100 +377,28 @@ func TestInvitationsPageGolden(t *testing.T) {
 }
 
 func TestInvitationsPageAdminGolden(t *testing.T) {
-	f := newFakeOps().reply(ops.OpInvitationList, sampleInvitations())
+	f := newFakeOps().reply(ops.OpInvitationList, sampleCodes())
 	connect(t, f)
-	rec := onbGet(t, onbAdmin(t), pathInvitations+"?all=1")
+	withSampleKeys(t)
+	rec := onbGet(t, onbAdmin(t), pathInvitations)
 	golden(t, "onboarding_invitations_admin_all", mainOf(t, rec.Body.String()))
-	if c := f.called(ops.OpInvitationList); len(c) != 1 || c[0].Args["all"] != true {
+	if c := f.called(ops.OpInvitationList); len(c) != 1 || len(c[0].Args) != 0 {
 		t.Errorf("list calls = %+v", c)
 	}
 }
 
-// AC: a user picks one-time/reusable, the TTLs and a name; the kind is for
-// admins only.
-func TestInvitationFormChoices(t *testing.T) {
-	connect(t, newFakeOps().reply(ops.OpInvitationList, ops.InvitationListResult{}))
-	user := mainOf(t, onbGet(t, onbUser(t), pathInvitations).Body.String())
-	mustHave(t, user, `<option value="one_time" selected>`, `<option value="reusable">`, `name="name"`,
-		`<option value="1h">1 hour</option>`, `<option value="4h">4 hours</option>`, `<option value="8h">8 hours</option>`,
-		`<option value="24h" selected>24 hours</option>`, `<option value="1w">1 week</option>`,
-		`name="max_uses"`, `max="100"`, "There are no invitation keys yet.")
-	// F-02: a user cannot choose a key that is valid longer than a week.
-	mustNotHave(t, user, `name="kind"`, "infrastructure", "every user", `<option value="1m">`, `<option value="unlimited">`)
-	admin := mainOf(t, onbGet(t, onbAdmin(t), pathInvitations).Body.String())
-	mustHave(t, admin, `<select id="inv-kind" name="kind">`, `<option value="infrastructure">`, `/invitations?all=1`,
-		`<option value="1m">1 month</option>`, `<option value="unlimited">Unlimited</option>`, `blank is no limit`)
-	mustNotHave(t, admin, `max="100"`)
-}
-
+// An admin acting as another user sees that user's invitations only, and is
+// not offered "Show code".
 func TestInvitationFormIsHiddenKindWhileActingAs(t *testing.T) {
-	f := newFakeOps().reply(ops.OpInvitationList, ops.InvitationListResult{})
+	f := newFakeOps().reply(ops.OpInvitationList, sampleCodes())
 	connect(t, f)
+	keys := &recordingKeys{}
+	withKeys(t, keys)
 	s := onbServer(t, onbSessions{role: authz.RoleAdmin, target: "carol"})
-	body := onbGet(t, s, pathInvitations+"?all=1").Body.String()
-	mustNotHave(t, body, `name="kind"`, "every user")
-	if c := f.called(ops.OpInvitationList); len(c) != 1 || c[0].Args["all"] == true {
-		t.Errorf("an admin acting as a user listed everybody's keys: %+v", c)
-	}
-}
-
-func TestInvitationCreateShowsTheKeyOnce(t *testing.T) {
-	create := ops.InvitationCreateResult{ID: onbInviteID, Key: sampleKey, Name: "build-farm", Mode: ops.InvitationReusable, Kind: ops.KindPrivate,
-		TTL: ops.TTL1w, CreatedAt: onbTime, ExpiresAt: &onbWeek}
-	f := newFakeOps().reply(ops.OpInvitationCreate, create).reply(ops.OpInvitationList, sampleInvitations())
-	connect(t, f)
-	SetPublicURL(func(*http.Request) string { return "https://hub.example.com" })
-	t.Cleanup(func() { SetPublicURL(nil) })
-	s := onbUser(t)
-
-	rec := onbPost(t, s, pathInvitations, url.Values{"mode": {"reusable"}, "ttl": {"1w"}, "name": {" build-farm "}})
-	if rec.Code != 200 {
-		t.Fatalf("POST = %d\n%s", rec.Code, rec.Body)
-	}
-	if rec.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("Cache-Control = %q", rec.Header().Get("Cache-Control"))
-	}
-	body := rec.Body.String()
-	golden(t, "onboarding_invitation_created", body)
-	mustHave(t, body,
-		`>`+sampleKey+`</textarea>`, `data-copy="#invite-key"`,
-		`minion worker up --server https://hub.example.com --invite-key `+sampleKey,
-		"MINION_INVITE_KEY_FILE", "shown only once")
-	// The flow has a way out: a saved note and a Done link at the top and the
-	// bottom, a full-width key field and the refreshed list out of band.
-	mustHave(t, body, "data-invitation-saved", "Leaving this page does not delete it",
-		`copy-field copy-field-wide`)
-	if n := strings.Count(body, "data-invitation-done"); n != 2 {
-		t.Errorf("Done links = %d, want 2", n)
-	}
-	if c := f.called(ops.OpInvitationCreate); len(c) != 1 || c[0].Args["mode"] != "reusable" || c[0].Args["ttl"] != "1w" || c[0].Args["name"] != "build-farm" {
-		t.Errorf("create calls = %+v", c)
-	}
-	// Never again: not in the page, not in a flash, not in a cookie.
-	page := onbGet(t, s, pathInvitations)
-	mustNotHave(t, page.Body.String(), sampleKey, "m5xwy3dp")
-	for _, c := range rec.Result().Cookies() {
-		if strings.Contains(c.Value, "m5xwy3dp") {
-			t.Errorf("the key reached cookie %s", c.Name)
-		}
-	}
-}
-
-func TestInvitationCreateForAdminSendsTheKindAndShowsErrors(t *testing.T) {
-	f := newFakeOps().on(ops.OpInvitationCreate, func(a map[string]any) (any, error) {
-		if a["kind"] == "infrastructure" {
-			return nil, &OpError{Status: 403, Code: "forbidden", Message: "only an admin can create an infrastructure key"}
-		}
-		return nil, &OpError{Status: 400, Code: "invalid_argument", Message: "must be one of 1h, 4h, 8h, 24h, 1w, 1m, unlimited", Field: "ttl"}
-	})
-	connect(t, f)
-	s := onbUser(t)
-	rec := onbPost(t, s, pathInvitations, url.Values{"mode": {"one_time"}, "ttl": {"2d"}})
-	mustHave(t, rec.Body.String(), `<p class="form-error" role="alert">ttl must be one of`)
-	rec = onbPost(t, s, pathInvitations, url.Values{"mode": {"one_time"}, "ttl": {"1h"}, "kind": {"infrastructure"}})
-	mustHave(t, rec.Body.String(), "only an admin can create an infrastructure key")
-	if c := f.called(ops.OpInvitationCreate); len(c) != 2 || c[1].Args["kind"] != "infrastructure" {
-		t.Errorf("calls = %+v", c)
+	body := onbGet(t, s, pathInvitations).Body.String()
+	mustNotHave(t, body, "every user", "Created by", "data-reveal-password", "data-reveal-start")
+	if c := f.called(ops.OpInvitationList); len(c) != 1 {
+		t.Errorf("list calls = %+v", c)
 	}
 }
 
@@ -515,11 +424,16 @@ func TestInvitationRevoke(t *testing.T) {
 	mustHave(t, onbPost(t, s, pathInvitations+"/"+onbInviteID+"/revoke", url.Values{}).Body.String(), "no such invitation")
 }
 
+// Revoke is offered for the live codes and the active keys only.
 func TestInvitationRevokeButtonOnlyForActiveKeys(t *testing.T) {
-	connect(t, newFakeOps().reply(ops.OpInvitationList, sampleInvitations()))
+	connect(t, newFakeOps().reply(ops.OpInvitationList, sampleCodes()))
+	withSampleKeys(t)
 	body := onbGet(t, onbUser(t), pathInvitations).Body.String()
-	if got := strings.Count(body, `hx-post="/invitations/`); got != 2 {
-		t.Errorf("revoke forms = %d, want 2 (active keys only)", got)
+	if got := strings.Count(body, `hx-post="/invitations/keys/`); got != 2 {
+		t.Errorf("key revoke forms = %d, want 2 (active keys only)", got)
+	}
+	if got := strings.Count(body, `/revoke" hx-target="#revoke-0`); got != 2 {
+		t.Errorf("code revoke forms = %d, want 2 (live codes only)", got)
 	}
 }
 
@@ -906,6 +820,68 @@ func (m *memInvites) Revoke(_ context.Context, _ workers.InvitationCaller, id st
 	return api.NewError(proto.CodeNotFound, "no such invitation")
 }
 
+// memCodes is an in-memory api.InvitationCodeService: one code per call,
+// listed without the code.
+type memCodes struct {
+	mu   sync.Mutex
+	list []workers.CodeInfo
+}
+
+func (m *memCodes) CreateCode(_ context.Context, c workers.InvitationCaller, a workers.CodeCreateArgs) (workers.CodeCreated, error) {
+	if a.Kind == ops.KindInfrastructure && !c.Admin {
+		return workers.CodeCreated{}, api.NewError(proto.CodeForbidden, "only an admin can make an invitation for infrastructure Workers")
+	}
+	code, err := identity.ParsePairingCode(codeShort)
+	if err != nil {
+		return workers.CodeCreated{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	info := workers.CodeInfo{ID: ops.NewUUIDv7(), PairingID: code.PairingID(), Label: a.Label, WorkerName: a.WorkerName, CreatorID: c.UserID,
+		State: ops.InvitationActive, CreatedAt: onbNow, ExpiresAt: onbNow.Add(a.Validity), Kind: ops.KindPrivate, MaxUses: 1}
+	m.list = append(m.list, info)
+	return workers.CodeCreated{ID: info.ID, PairingID: info.PairingID, Code: code, Label: a.Label, WorkerName: a.WorkerName, CreatedAt: onbNow,
+		ExpiresAt: info.ExpiresAt, Kind: info.Kind, MaxUses: 1}, nil
+}
+
+func (m *memCodes) ListCodes(_ context.Context, c workers.InvitationCaller, _ bool) ([]workers.CodeInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []workers.CodeInfo
+	for _, i := range m.list {
+		if i.CreatorID == c.UserID {
+			out = append(out, i)
+		}
+	}
+	return out, nil
+}
+
+func (m *memCodes) RevokeCode(_ context.Context, _ workers.InvitationCaller, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.list {
+		if m.list[i].ID == id {
+			m.list[i].State = ops.InvitationRevoked
+			return nil
+		}
+	}
+	return api.NewError(proto.CodeNotFound, "no such invitation")
+}
+
+func (m *memCodes) CheckReveal(context.Context, workers.InvitationCaller, string) error {
+	return api.NewError(proto.CodeNotFound, "no such invitation")
+}
+
+func (m *memCodes) RevealCode(context.Context, workers.InvitationCaller, string) (identity.PairingCode, error) {
+	return identity.PairingCode{}, api.NewError(proto.CodeNotFound, "no such invitation")
+}
+
+func (m *memCodes) AuditRevealRefused(context.Context, workers.InvitationCaller, string, string) {}
+
+func (m *memCodes) ReissueEnrollment(context.Context, workers.InvitationCaller, string) (workers.CodeCreated, error) {
+	return workers.CodeCreated{}, api.NewError(proto.CodeNotFound, "no such Worker")
+}
+
 // memKeys is an in-memory KeyManager.
 type memKeys struct {
 	mu   sync.Mutex
@@ -940,15 +916,20 @@ func (m *memKeys) Revoke(_ context.Context, _ authz.Principal, id string) error 
 	return api.NewError(proto.CodeNotFound, "no such key")
 }
 
-// Integration: an HTTP flow creates an invitation key and an API key and adds a
-// Worker through the real REST dispatcher; the pages show the results on the
+// Integration: an HTTP flow creates an invitation code and an API key and adds
+// a Worker through the real REST dispatcher; the pages show the results on the
 // next load, and the secrets only in the answers that created them.
 func TestOnboardingFlowOverTheRESTPipeline(t *testing.T) {
-	invites, keys := &memInvites{}, &memKeys{}
+	invites, keys := &memCodes{}, &memKeys{}
 	handlers := api.NewRegistry(ops.Default)
-	if err := api.RegisterInvitationHandlers(handlers, invites, onbDecider{}); err != nil {
+	if err := api.RegisterInvitationCodeHandlers(handlers, api.InvitationCodeConfig{
+		Service: invites, Decider: onbDecider{}, HubURL: func(*http.Request) string { return codeHub },
+	}); err != nil {
 		t.Fatal(err)
 	}
+	SetPublicURL(func(*http.Request) string { return codeHub })
+	t.Cleanup(func() { SetPublicURL(nil) })
+	withKeys(t, &memInvites{})
 	if err := api.RegisterAPIKeyHandlers(handlers, keys); err != nil {
 		t.Fatal(err)
 	}
@@ -999,16 +980,17 @@ func TestOnboardingFlowOverTheRESTPipeline(t *testing.T) {
 		return rec
 	}
 
-	// Invitation: create, see it in the list, never the key, revoke.
-	rec := do("POST", pathInvitations, url.Values{"mode": {"reusable"}, "ttl": {"8h"}, "name": {"lab"}})
-	mustHave(t, rec.Body.String(), "Invitation key \"lab\" created.", `>`+sampleKey+`</textarea>`, "--invite-key "+sampleKey)
+	// Invitation: create, see it in the list, never the code, revoke.
+	rec := do("POST", pathAddWorkerCode, url.Values{"validity": {"8h"}, "name": {"lab"}})
+	mustHave(t, rec.Body.String(), `Invitation code for "lab" created.`, `id="code-value">`+codeShort+`</code>`,
+		"minion worker up --server "+codeHub+" --code "+codeShort)
 	rec = do("GET", pathInvitations, nil)
-	mustHave(t, rec.Body.String(), `<th scope="row">lab</th>`, "reusable", "2026-11-09 16:30 UTC", "active")
-	mustNotHave(t, rec.Body.String(), sampleKey)
-	rec = do("POST", pathInvitations, url.Values{"mode": {"one_time"}, "ttl": {"3d"}})
-	mustHave(t, rec.Body.String(), "ttl must be one of")
-	rec = do("POST", pathInvitations, url.Values{"mode": {"one_time"}, "ttl": {"1h"}, "kind": {"infrastructure"}})
-	mustHave(t, rec.Body.String(), "only an admin can create an infrastructure key")
+	mustHave(t, rec.Body.String(), `<code>H7Q4</code> lab`, "2026-11-09 16:30 UTC", "active")
+	mustNotHave(t, rec.Body.String(), codeShort, "9XTB")
+	rec = do("POST", pathAddWorkerCode, url.Values{"validity": {"3x"}})
+	mustHave(t, rec.Body.String(), "validity must be")
+	rec = do("POST", pathAddWorkerCode, url.Values{"validity": {"1h"}, "kind": {"infrastructure"}})
+	mustHave(t, rec.Body.String(), "only an admin can make an invitation for infrastructure Workers")
 	id := invites.list[0].ID
 	if rec = do("POST", pathInvitations+"/"+id+"/revoke", url.Values{}); rec.Header().Get("HX-Refresh") != "true" {
 		t.Fatalf("revoke = %d %q", rec.Code, rec.Body)
@@ -1075,20 +1057,5 @@ func TestAPIKeyFormBindsAKeyToAWorker(t *testing.T) {
 	ch := apiKeyBoundWorkerChoices(u, ws)
 	if len(ch) != 1 || ch[0].Value != onbWorkerID {
 		t.Fatalf("choices = %+v, want only the user's own Worker", ch)
-	}
-}
-
-// The create answer keeps the "every user" scope of the page it came from.
-func TestInvitationCreateKeepsTheAllScope(t *testing.T) {
-	create := ops.InvitationCreateResult{ID: onbInviteID, Key: sampleKey, Mode: ops.InvitationOneTime, Kind: ops.KindPrivate,
-		TTL: ops.TTL1w, CreatedAt: onbTime, ExpiresAt: &onbWeek}
-	f := newFakeOps().reply(ops.OpInvitationCreate, create).reply(ops.OpInvitationList, sampleInvitations())
-	connect(t, f)
-	rec := onbPost(t, onbAdmin(t), pathInvitations, url.Values{"mode": {"one_time"}, "ttl": {"1w"}, "all": {"1"}})
-	body := rec.Body.String()
-	mustHave(t, body, `href="/invitations?all=1" data-invitation-done`, "appears in the list below when you press Done")
-	mustNotHave(t, body, "hx-swap-oob")
-	if c := f.called(ops.OpInvitationList); len(c) != 0 {
-		t.Errorf("the create answer read the list: %+v", c)
 	}
 }

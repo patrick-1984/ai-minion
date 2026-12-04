@@ -5,7 +5,7 @@
 
 Flow (each step must pass):
   1. start a Hub (plain HTTP, or TLS with its self-signed certificate when --tls), set its passphrase
-  2. enroll the thin Worker with an invitation key; the key file is consumed; the Worker is pending
+  2. enroll the thin Worker with a one-time key from the Hub page; the key file is consumed; the Worker is pending
   3. approve it; it reconnects and is online; its sessions appear in the Hub's live session list
   4. send_text (submit) runs a command in the device shell; session_snapshot shows the output
   5. send_keys and session_capture; a repeated request id is answered from the cache, not re-run
@@ -222,13 +222,14 @@ def main():
             thin_url = hub.url.replace(f":{a.port}", f":{a.port + 100}")
             log(f"   the Worker connects through the chopping proxy {thin_url}")
 
-        log("2. enroll with an invitation key")
-        code, res = hub.op("invitation_create", {"mode": "one_time", "ttl": "1h", "kind": "private", "name": "e2e"})
-        if code != 200:
-            fail(f"invitation_create {code} {res}")
+        log("2. enroll with a one-time key from the Hub page")
+        try:
+            key = hh.page_key(hh._state(hub.dir), "e2e-thin")
+        except (OSError, RuntimeError) as e:
+            fail(f"one-time key from the Hub page: {e}")
         inv = os.path.join(a.work, "invite.txt")
         with open(inv, "w") as f:
-            f.write(res["key"])
+            f.write(key)
         thin = subprocess.Popen([os.path.abspath(a.thin_bin), "--hub", thin_url, "--state-dir", state, "--name", "e2e-thin",
                                  "--invite-file", inv, "--session", "shell=exec /bin/sh", "-v"],
                                 stdout=thin_log, stderr=subprocess.STDOUT, start_new_session=True)

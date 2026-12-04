@@ -110,16 +110,11 @@ const (
 	// FeatureEnrollCode: the Worker enrols with an invitation code in the
 	// handshake mode enroll_code (epic E1). It keeps the code in memory only,
 	// holds the root that the code exchange authenticated in a resume record
-	// until the welcome, and accepts no other root on a retry. Announced only
-	// while [EnrollCodeEnabled] is on.
+	// until the welcome, and accepts no other root on a retry. The Worker
+	// announces it in the hellos of enroll_code and enroll_invite, so that the
+	// Hub refuses it a one-time invitation key, which is for small devices
+	// that cannot use codes.
 	FeatureEnrollCode = "enroll.code"
-	// EnrollCodeEnabled is the build switch of epic E1 (invitation codes).
-	// While it is off the Worker does not announce [FeatureEnrollCode], the
-	// Hub refuses the handshake mode enroll_code, and the epic's operations
-	// and pages are not registered, so that a build of main contains only
-	// complete epics. The last pull request of the epic turns it on and
-	// removes it.
-	EnrollCodeEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

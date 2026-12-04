@@ -62,56 +62,34 @@ func TestRenameShowsTheRefusalOfTheHub(t *testing.T) {
 	mustHave(t, rec.Body.String(), `role="alert"`, "already have a Worker with this name")
 }
 
-// The one name of "Add a Worker in one step" is the Worker's name too: the
-// Hub stores it whatever name the Worker announces.
-func TestAddWorkerJoinNamesTheWorkerOnTheHub(t *testing.T) {
-	f := newJoinFixture(t)
+// The one name of "Invite with a code" is the Worker's name too: the Hub
+// stores it whatever name the Worker announces.
+func TestAddWorkerCodeNamesTheWorkerOnTheHub(t *testing.T) {
+	f := newCodeFixture(t)
 	s := onbUser(t)
-	if rec := onbPost(t, s, pathAddWorkerJoin, url.Values{"name": {"phone"}}); rec.Code != 200 {
-		t.Fatalf("POST = %d %s", rec.Code, rec.Body)
-	}
-	c := f.ops.called(ops.OpInvitationCreate)
-	if len(c) != 1 || c[0].Args["name"] != "phone" || c[0].Args["worker_name"] != "phone" {
-		t.Fatalf("create calls = %+v", c)
-	}
-	// Without a name the Worker keeps its own: no worker_name is sent.
-	if rec := onbPost(t, s, pathAddWorkerJoin, url.Values{}); rec.Code != 200 {
-		t.Fatalf("POST = %d %s", rec.Code, rec.Body)
-	}
-	if c = f.ops.called(ops.OpInvitationCreate); len(c) != 2 || c[1].Args["worker_name"] != nil {
-		t.Fatalf("create calls = %+v", c)
-	}
-}
-
-func TestInvitationCreateSendsTheWorkerName(t *testing.T) {
-	f := newFakeOps().on(ops.OpInvitationCreate, func(a map[string]any) (any, error) {
-		wn, _ := a["worker_name"].(string)
-		return ops.InvitationCreateResult{ID: ops.NewUUIDv7(), Key: "mnk_x.y", Name: "label", WorkerName: wn, Mode: ops.InvitationOneTime, Kind: ops.KindPrivate, TTL: ops.TTL1h}, nil
-	})
-	connect(t, f)
-	s := onbUser(t)
-	rec := onbPost(t, s, pathInvitations, url.Values{"mode": {ops.InvitationOneTime}, "ttl": {ops.TTL1h}, "name": {"label"}, "worker_name": {"tablet"}})
-	if rec.Code != 200 {
+	if rec := onbPost(t, s, pathAddWorkerCode, url.Values{"name": {"phone"}}); rec.Code != 200 {
 		t.Fatalf("POST = %d %s", rec.Code, rec.Body)
 	}
 	c := f.called(ops.OpInvitationCreate)
-	if len(c) != 1 || c[0].Args["worker_name"] != "tablet" || c[0].Args["name"] != "label" {
+	if len(c) != 1 || c[0].Args["label"] != "phone" || c[0].Args["worker_name"] != "phone" {
 		t.Fatalf("create calls = %+v", c)
 	}
-	mustHave(t, rec.Body.String(), "data-invitation-worker-name", "<strong>tablet</strong>")
-	rec = onbPost(t, s, pathInvitations, url.Values{"mode": {ops.InvitationOneTime}, "ttl": {ops.TTL1h}, "worker_name": {"has space"}})
-	mustHave(t, rec.Body.String(), "without spaces or colons")
-	if len(f.called(ops.OpInvitationCreate)) != 1 {
-		t.Error("an invalid worker name was posted")
+	// Without a name the Worker keeps its own: no worker_name is sent.
+	if rec := onbPost(t, s, pathAddWorkerCode, url.Values{}); rec.Code != 200 {
+		t.Fatalf("POST = %d %s", rec.Code, rec.Body)
+	}
+	if c = f.called(ops.OpInvitationCreate); len(c) != 2 || c[1].Args["worker_name"] != nil {
+		t.Fatalf("create calls = %+v", c)
 	}
 }
 
 func TestInvitationListShowsTheWorkerName(t *testing.T) {
-	f := newFakeOps().reply(ops.OpInvitationList, ops.InvitationListResult{Invitations: []ops.InvitationInfo{
-		{ID: ops.NewUUIDv7(), Name: "for the phone", WorkerName: "phone", Mode: ops.InvitationOneTime, Kind: ops.KindPrivate, TTL: ops.TTL1h, Status: ops.InvitationActive},
+	connect(t, newFakeOps().reply(ops.OpInvitationList, ops.InvitationCodeListResult{}))
+	withKeys(t, &memInvites{list: []ops.InvitationInfo{
+		{ID: ops.NewUUIDv7(), Name: "for the phone", WorkerName: "phone", Mode: ops.InvitationOneTime, Kind: ops.KindPrivate, TTL: ops.TTL1h,
+			CreatorID: onbUserID, Status: ops.InvitationActive},
 	}})
-	connect(t, f)
 	s := onbUser(t)
 	rec := onbGet(t, s, pathInvitations)
-	mustHave(t, rec.Body.String(), "data-invitation-worker-name", "(Worker: phone)", `name="worker_name"`)
+	mustHave(t, rec.Body.String(), "for the phone", "(Worker: phone)")
 }

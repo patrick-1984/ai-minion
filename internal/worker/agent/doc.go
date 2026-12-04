@@ -167,8 +167,9 @@
 // written, and a retry after a lost reply, also
 // after a restart, accepts only that root. A welcome, pending or approved at
 // once, is committed with hub_check code; the commit and a reset end the
-// record. The Worker announces proto.FeatureEnrollCode only while the build
-// switch of epic E1 (proto.EnrollCodeEnabled) is on. The code comes from
+// record. The Worker announces proto.FeatureEnrollCode in this hello and in the
+// hello of enroll_invite, where the Hub then refuses it a one-time invitation
+// key (those are for small devices that cannot use codes). The code comes from
 // `minion worker up` (internal/cli), never from the daemon's settings.
 // hubexpect.go understands the hub_check values code and tls (trusted TLS,
 // epic E2) like fingerprint and invite: [HubCheckText] names them, their

@@ -1,8 +1,7 @@
 package web
 
 // Tests of the pages of the invitation codes (epic E1, items W1, W2, W3 and
-// W8; G8). The build switch of the epic is off in this build, so every test
-// turns it on for itself.
+// W8; G8).
 
 import (
 	"context"
@@ -28,13 +27,13 @@ const (
 	codeRevoked = "0190a1b2-c3d4-7e5f-8a6b-0000000000f4"
 )
 
-// withCodes turns the build switch of epic E1 on for one test, with this
-// Hub's public address and a release whose installer the page offers.
+// withCodes gives one test this Hub's public address and a release whose
+// installer the page offers.
 func withCodes(t *testing.T) {
 	t.Helper()
-	old, oldVersion := codesOn, hubVersion
-	codesOn, hubVersion = true, func() string { return "v0.27.0" }
-	t.Cleanup(func() { codesOn, hubVersion = old, oldVersion })
+	oldVersion := hubVersion
+	hubVersion = func() string { return "v0.27.0" }
+	t.Cleanup(func() { hubVersion = oldVersion })
 	SetPublicURL(func(*http.Request) string { return codeHub })
 	t.Cleanup(func() { SetPublicURL(nil) })
 }
@@ -106,12 +105,6 @@ func TestWebInvitationCodeFormsByRole(t *testing.T) {
 		`<select id="code-kind" name="kind">`, `<select id="key-kind" name="kind">`,
 		`<input type="checkbox" id="code-approve" name="approve_at_once" value="1" aria-describedby="code-approve-help">`)
 	mustNotHave(t, admin, "(at most 1 week)", "data-join-panel", "Reusable")
-
-	// With the switch off the page is as before.
-	codesOn = false
-	off := mainOf(t, onbGet(t, onbUser(t), pathAddWorker).Body.String())
-	mustHave(t, off, "data-join-panel", "invite-method")
-	mustNotHave(t, off, "data-code-panel", "data-small-device-key")
 }
 
 // A new code is shown once, with the one line that holds it and the hosted
@@ -355,21 +348,19 @@ func TestWebInvitationCodeRevoke(t *testing.T) {
 	mustHave(t, onbPost(t, s, pathInvitations+"/keys/not-an-id/revoke", url.Values{}).Body.String(), "not an invitation key")
 }
 
-// While the build switch is off, the posts of the codes answer 404; once it
-// is on, no join token is made.
-func TestWebInvitationCodeRoutesFollowTheSwitch(t *testing.T) {
+// No join token is made: the post of the join command is gone, and neither
+// the Add worker page nor the Invitations page makes a key form.
+func TestWebInvitationCodeNoJoinRoute(t *testing.T) {
 	withCodes(t)
-	connect(t, newFakeOps())
+	f := newFakeOps()
+	connect(t, f)
 	withKeys(t, &recordingKeys{})
 	s := onbUser(t)
-	if rec := onbPost(t, s, pathAddWorkerJoin, url.Values{}); rec.Code != http.StatusNotFound {
-		t.Errorf("join with codes = %d, want 404", rec.Code)
+	if rec := onbPost(t, s, pathAddWorker+"/join", url.Values{}); rec.Code == http.StatusOK || strings.Contains(rec.Body.String(), "mnj1-") {
+		t.Errorf("join = %d %s", rec.Code, rec.Body)
 	}
-	codesOn = false
-	for _, p := range []string{pathAddWorkerCode, pathAddWorkerKey, pathInvitations + "/" + codeUnused + "/reveal", pathInvitations + "/keys/" + codeUnused + "/revoke"} {
-		if rec := onbPost(t, s, p, url.Values{}); rec.Code != http.StatusNotFound {
-			t.Errorf("POST %s without codes = %d, want 404", p, rec.Code)
-		}
+	if c := f.called(ops.OpInvitationCreate); len(c) != 0 {
+		t.Errorf("create calls = %+v", c)
 	}
 }
 

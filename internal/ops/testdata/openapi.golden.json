@@ -3260,124 +3260,103 @@
         ],
         "type": "object"
       },
-      "InvitationCreateArgs": {
+      "InvitationCodeCreateArgs": {
         "properties": {
-          "kind": {
-            "type": "string"
-          },
-          "max_uses": {
-            "type": "integer"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "ttl": {
-            "type": "string"
-          },
-          "worker_name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "mode",
-          "ttl"
-        ],
-        "type": "object"
-      },
-      "InvitationCreateResult": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "key": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "max_uses": {
-            "type": "integer"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "ttl": {
-            "type": "string"
-          },
-          "worker_name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "created_at",
-          "id",
-          "key",
-          "kind",
-          "mode",
-          "name",
-          "ttl"
-        ],
-        "type": "object"
-      },
-      "InvitationInfo": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "creator_id": {
-            "type": "string"
-          },
-          "expires_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "id": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          },
-          "max_uses": {
-            "type": "integer"
-          },
-          "mode": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "notice": {
-            "type": "string"
-          },
-          "revoked": {
+          "approve_at_once": {
             "type": "boolean"
           },
-          "revoked_at": {
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "max_uses": {
+            "type": "integer"
+          },
+          "validity": {
+            "type": "string"
+          },
+          "worker_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "InvitationCodeCreateResult": {
+        "properties": {
+          "approve_at_once": {
+            "type": "boolean"
+          },
+          "code": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "expires_at": {
             "format": "date-time",
             "type": "string"
           },
-          "source": {
+          "id": {
             "type": "string"
           },
-          "status": {
+          "kind": {
             "type": "string"
           },
-          "ttl": {
+          "max_uses": {
+            "type": "integer"
+          },
+          "pairing_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approve_at_once",
+          "code",
+          "command",
+          "id",
+          "kind",
+          "max_uses",
+          "pairing_id"
+        ],
+        "type": "object"
+      },
+      "InvitationCodeInfo": {
+        "properties": {
+          "approve_at_once": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "creator": {
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "max_uses": {
+            "type": "integer"
+          },
+          "pairing_id": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "used_by_worker_id": {
             "type": "string"
           },
           "uses": {
@@ -3388,32 +3367,32 @@
           }
         },
         "required": [
+          "approve_at_once",
           "created_at",
-          "creator_id",
+          "creator",
           "id",
           "kind",
-          "mode",
-          "name",
-          "revoked",
-          "status",
-          "ttl",
+          "label",
+          "max_uses",
+          "pairing_id",
+          "state",
           "uses"
         ],
         "type": "object"
       },
-      "InvitationListArgs": {
+      "InvitationCodeListArgs": {
         "properties": {
-          "all": {
-            "type": "boolean"
+          "state": {
+            "type": "string"
           }
         },
         "type": "object"
       },
-      "InvitationListResult": {
+      "InvitationCodeListResult": {
         "properties": {
           "invitations": {
             "items": {
-              "$ref": "#/components/schemas/InvitationInfo"
+              "$ref": "#/components/schemas/InvitationCodeInfo"
             },
             "type": "array"
           }
@@ -3423,7 +3402,7 @@
         ],
         "type": "object"
       },
-      "InvitationRevokeArgs": {
+      "InvitationCodeRevokeArgs": {
         "properties": {
           "force": {
             "type": "boolean"
@@ -3439,6 +3418,31 @@
           "force",
           "id",
           "request_id"
+        ],
+        "type": "object"
+      },
+      "InvitationRevealArgs": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "InvitationRevealResult": {
+        "properties": {
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
         ],
         "type": "object"
       },
@@ -6598,6 +6602,17 @@
           "debug",
           "level",
           "remote"
+        ],
+        "type": "object"
+      },
+      "WorkerEnrollmentReissueArgs": {
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
         ],
         "type": "object"
       },
@@ -12803,7 +12818,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/InvitationCreateArgs"
+                "$ref": "#/components/schemas/InvitationCodeCreateArgs"
               }
             }
           },
@@ -12814,7 +12829,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvitationCreateResult"
+                  "$ref": "#/components/schemas/InvitationCodeCreateResult"
                 }
               }
             },
@@ -12863,7 +12878,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Create an invitation key for enrolling Workers; the key is shown once.",
+        "summary": "Create an invitation code that enrolls one Worker, or as many as max_uses; the code is shown once.",
         "x-minion-actions": [
           "operate"
         ],
@@ -12881,10 +12896,10 @@
         "parameters": [
           {
             "in": "query",
-            "name": "all",
+            "name": "state",
             "required": false,
             "schema": {
-              "type": "boolean"
+              "type": "string"
             }
           }
         ],
@@ -12893,7 +12908,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvitationListResult"
+                  "$ref": "#/components/schemas/InvitationCodeListResult"
                 }
               }
             },
@@ -12950,7 +12965,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List invitation keys with uses, expiry and state.",
+        "summary": "List invitation codes with their state and validity; the code itself is never listed.",
         "x-minion-actions": [
           "read"
         ],
@@ -12967,7 +12982,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/InvitationListArgs"
+                "$ref": "#/components/schemas/InvitationCodeListArgs"
               }
             }
           },
@@ -12978,7 +12993,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/InvitationListResult"
+                  "$ref": "#/components/schemas/InvitationCodeListResult"
                 }
               }
             },
@@ -13027,7 +13042,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List invitation keys with uses, expiry and state.",
+        "summary": "List invitation codes with their state and validity; the code itself is never listed.",
         "x-minion-actions": [
           "read"
         ],
@@ -13039,6 +13054,91 @@
         "x-minion-write": false
       }
     },
+    "/api/v1/ops/invitation_reveal": {
+      "post": {
+        "operationId": "invitation_reveal",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationRevealArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationRevealResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "csrfHeader": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Show the code of an unused invitation again, only after the sign-in was checked again for that invitation (browser session only).",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": true,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
     "/api/v1/ops/invitation_revoke": {
       "post": {
         "operationId": "invitation_revoke",
@@ -13046,7 +13146,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/InvitationRevokeArgs"
+                "$ref": "#/components/schemas/InvitationCodeRevokeArgs"
               }
             }
           },
@@ -13106,7 +13206,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Revoke an invitation key so that no further Worker can enroll with it.",
+        "summary": "Revoke an invitation code so that no Worker can enroll with it.",
         "x-minion-actions": [
           "operate"
         ],
@@ -18636,6 +18736,85 @@
         "x-minion-guards": [],
         "x-minion-mutates": true,
         "x-minion-scope": "worker",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/worker_enrollment_reissue": {
+      "post": {
+        "operationId": "worker_enrollment_reissue",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerEnrollmentReissueArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationCodeCreateResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Issue a new invitation code for a Worker that enrolled with a code but never connected; only that Worker's key can use it, and it gets its existing Worker back.",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "hub",
         "x-minion-session-only": false,
         "x-minion-stream": false,
         "x-minion-write": false

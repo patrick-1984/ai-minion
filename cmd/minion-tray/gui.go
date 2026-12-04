@@ -20,14 +20,7 @@ const pollEvery = 5 * time.Second
 // macOS, the zenity program on Linux).
 type dialogs struct{}
 
-func (dialogs) Token() (string, bool) {
-	s, err := zenity.Entry("Paste the join token of your Hub:",
-		zenity.Title("Minion: set up the Hub"), zenity.HideText(), zenity.OKLabel("Set up"))
-	return s, err == nil
-}
-
-// Connect asks for the Hub address, then for the invitation code (hidden, as
-// the join token was).
+// Connect asks for the Hub address, then for the invitation code (hidden).
 func (dialogs) Connect() (string, string, bool) {
 	server, err := zenity.Entry("The address of your Hub, such as https://hub.example:",
 		zenity.Title("Minion: connect to a Hub"), zenity.OKLabel("Next"))

@@ -1,17 +1,16 @@
 package web
 
-// The pages of the invitation codes (epic E1, items W1 and W2). Once the build
-// switch of the epic is on:
+// The pages of the invitation codes (epic E1, items W1 and W2):
 //
-//   - the Add worker page offers "Invite with a code" in place of the join
-//     command: a name, the validity (1 hour preselected; unlimited and a typed
-//     validity for an admin), the number of machines and, for an admin, the
-//     kind and "Approve the Worker at once". The post is one invitation_create
-//     call as the signed-in user; its answer shows the code, the one line with
-//     the code and the hosted installer commands with the code, once. Below
-//     it, the form "One-time key for a small device" makes a one-time
-//     invitation key for an ESP32 or an OpenWrt device, which cannot use
-//     codes; its answer shows the key, once, and no command;
+//   - the Add worker page offers "Invite with a code": a name, the validity
+//     (1 hour preselected; unlimited and a typed validity for an admin), the
+//     number of machines and, for an admin, the kind and "Approve the Worker
+//     at once". The post is one invitation_create call as the signed-in user;
+//     its answer shows the code, the one line with the code and the hosted
+//     installer commands with the code, once. Below it, the form "One-time
+//     key for a small device" makes a one-time invitation key for an ESP32 or
+//     an OpenWrt device, which cannot use codes; its answer shows the key,
+//     once, and no command;
 //   - the Invitations page lists the codes by their pairing id, never the
 //     code itself, with revoke and, for an unused code, "Show code", which
 //     asks for the credential again every time: the password of a local
@@ -20,11 +19,9 @@ package web
 //     answer page shows the code. A second table lists the invitation keys
 //     with revoke.
 //
-// No operation makes, lists or revokes an invitation key once the switch is
-// on, so the one-time keys go through the key service itself
-// ([SetOneTimeKeys]), as the signed-in user; the service decides what that
-// user may do and audits it. While the switch is off these pages are as
-// before and the routes of this file answer 404.
+// No operation makes, lists or revokes an invitation key, so the one-time
+// keys go through the key service itself ([SetOneTimeKeys]), as the signed-in
+// user; the service decides what that user may do and audits it.
 
 import (
 	"context"
@@ -43,10 +40,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
-// codesOn is the build switch of epic E1 (proto.EnrollCodeEnabled); a test
-// turns it on.
-var codesOn = proto.EnrollCodeEnabled
-
 // Posts of the code pages.
 const (
 	pathAddWorkerCode = pathAddWorker + "/code"
@@ -54,9 +47,8 @@ const (
 )
 
 // OneTimeKeys is the key service the pages use for the one-time keys of small
-// devices once the build switch of epic E1 is on; *workers.Invitations
-// implements it. It decides with the caller what may be made, listed and
-// revoked, and audits it.
+// devices; *workers.Invitations implements it. It decides with the caller what
+// may be made, listed and revoked, and audits it.
 type OneTimeKeys interface {
 	Create(ctx context.Context, caller workers.InvitationCaller, a ops.InvitationCreateArgs) (ops.InvitationCreateResult, error)
 	List(ctx context.Context, caller workers.InvitationCaller, all bool) (ops.InvitationListResult, error)
@@ -128,6 +120,16 @@ func codeValidityChoices(admin bool) []Choice {
 	return out
 }
 
+// keyTTLChoices lists the validity choices of the one-time key of a small
+// device: those of the invitation keys, with 1 hour preselected.
+func keyTTLChoices(admin bool) []Choice {
+	out := invitationTTLChoices(admin)
+	for i := range out {
+		out[i].Selected = out[i].Value == ops.TTL1h
+	}
+	return out
+}
+
 // maxCodeUses is the most machines one code may admit for this person.
 func maxCodeUses(admin bool) int {
 	if admin {
@@ -159,10 +161,6 @@ type codeCreated struct {
 }
 
 func handleAddWorkerCode(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
-	if !codesOn {
-		http.NotFound(w, r)
-		return
-	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	if name != "" && !ops.ValidWorkerName(name) {
 		writeResultError(w, "The name can have at most "+strconv.Itoa(ops.MaxWorkerNameLen)+" characters, without spaces or colons.")
@@ -207,10 +205,6 @@ type smallKeyCreated struct {
 }
 
 func handleAddWorkerKey(w http.ResponseWriter, r *http.Request, _ OpCaller, _ pageUser) {
-	if !codesOn {
-		http.NotFound(w, r)
-		return
-	}
 	b := oneTimeKeys.Load()
 	caller, ok := keyCaller(r)
 	if b == nil || !ok {
@@ -299,7 +293,6 @@ func codesPage(r *http.Request, c OpCaller, u pageUser, page *InvitationsPage) e
 	if err := c.CallOp(r, ops.OpInvitationList, ops.InvitationCodeListArgs{}, &res); err != nil {
 		return err
 	}
-	page.Codes = true
 	way := revealWayOf(r)
 	for _, i := range res.Invitations {
 		page.CodeRows = append(page.CodeRows, codeRow(i, way))
@@ -316,7 +309,11 @@ func codesPage(r *http.Request, c OpCaller, u pageUser, page *InvitationsPage) e
 		return nil
 	}
 	for _, i := range keys.Invitations {
-		page.Invitations = append(page.Invitations, invitationRow(i))
+		row := invitationRow(i)
+		page.Invitations = append(page.Invitations, row)
+		if row.Notice != "" && i.Status == ops.InvitationActive {
+			page.Notices = append(page.Notices, InvitationNotice{Name: row.Name, Text: row.Notice})
+		}
 	}
 	return nil
 }
@@ -328,10 +325,6 @@ type codeRevealed struct {
 }
 
 func handleInvitationReveal(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
-	if !codesOn {
-		http.NotFound(w, r)
-		return
-	}
 	// The password goes to the Hub with this one request and is never kept,
 	// logged or rendered again.
 	args := ops.InvitationRevealArgs{ID: r.PathValue("id"), Password: r.PostFormValue("password")}
@@ -353,10 +346,6 @@ func handleInvitationReveal(w http.ResponseWriter, r *http.Request, c OpCaller, 
 }
 
 func handleKeyRevoke(w http.ResponseWriter, r *http.Request, _ OpCaller, _ pageUser) {
-	if !codesOn {
-		http.NotFound(w, r)
-		return
-	}
 	b := oneTimeKeys.Load()
 	caller, ok := keyCaller(r)
 	if b == nil || !ok {

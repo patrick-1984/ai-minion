@@ -13,6 +13,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid/hubidtest"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -98,8 +99,9 @@ func secretPart(t *testing.T, key string) string {
 // TestProductionStartupCreatesAnInvitationAndEnrollsAWorker starts the Hub with
 // the process-wide module registry, exactly as `minion hub serve` does, with
 // MINION_INFRA_INVITE_KEY_FILE set. No test code wires a service: an admin
-// creates an invitation through the REST API and a Worker enrolls with it, then
-// a Worker enrolls with the infrastructure key.
+// makes a one-time key with the key service the module provides (as the Hub
+// page does; no operation makes a key) and a Worker enrolls with it, then a
+// Worker enrolls with the infrastructure key.
 func TestProductionStartupCreatesAnInvitationAndEnrollsAWorker(t *testing.T) {
 	const adminPW = "invitations-integration-pw-1"
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
@@ -132,6 +134,19 @@ func TestProductionStartupCreatesAnInvitationAndEnrollsAWorker(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	var (
+		keys *workers.Invitations
+		st   *store.Store
+	)
+	if err := reg.Register("keysprobe", invitationsModuleOrder+1, func(_ context.Context, env *Env) (err error) {
+		if keys, err = Require[*workers.Invitations](env); err != nil {
+			return err
+		}
+		st, err = Require[*store.Store](env)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
 	h := startHub(t, &Config{DataDir: data}, reg)
 	logs := h.logs
 	hubFpr, err := identity.FingerprintOf(rootPub)
@@ -146,14 +161,16 @@ func TestProductionStartupCreatesAnInvitationAndEnrollsAWorker(t *testing.T) {
 	}
 	hdr := map[string]string{session.CSRFHeader: csrf}
 
-	// invitation_create is served (it was unsupported_op before the wiring).
-	code, body, _ = hc.do("POST", "/api/v1/ops/invitation_create", ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1h, Name: "lab"}, hdr)
-	if code != 200 {
-		t.Fatalf("invitation_create = %d %s", code, body)
+	// The key service makes a one-time key for the admin.
+	ctx := context.Background()
+	admin, err := st.UserByIdentifier(ctx, "root")
+	if err != nil {
+		t.Fatal(err)
 	}
-	var created ops.InvitationCreateResult
-	if err := json.Unmarshal([]byte(body), &created); err != nil || created.ID == "" || !strings.HasPrefix(created.Key, "mnk_") {
-		t.Fatalf("create result = %v (%v)", body, err)
+	caller := workers.InvitationCaller{UserID: admin.ID, Actor: admin.ID, Admin: true}
+	created, err := keys.Create(ctx, caller, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1h, Name: "lab"})
+	if err != nil || created.ID == "" || !strings.HasPrefix(created.Key, "mnk_") {
+		t.Fatalf("create result = %+v (%v)", created, err)
 	}
 	pk, err := identity.ParseInviteKey(created.Key)
 	if err != nil || pk.Fingerprint != hubFpr {
@@ -172,11 +189,10 @@ func TestProductionStartupCreatesAnInvitationAndEnrollsAWorker(t *testing.T) {
 		t.Fatalf("second use answer = %s, want invite_exhausted", ans)
 	}
 
-	// invitation_list shows the use.
-	code, body, _ = hc.do("POST", "/api/v1/ops/invitation_list", ops.InvitationListArgs{}, hdr)
-	var list ops.InvitationListResult
-	if code != 200 || json.Unmarshal([]byte(body), &list) != nil || len(list.Invitations) != 2 {
-		t.Fatalf("invitation_list = %d %s (want the user key and the key file row)", code, body)
+	// The list of the keys shows the use.
+	list, err := keys.List(ctx, caller, true)
+	if err != nil || len(list.Invitations) != 2 {
+		t.Fatalf("key list = %+v %v (want the user key and the key file row)", list, err)
 	}
 	var infraRow ops.InvitationInfo
 	for _, got := range list.Invitations {
@@ -277,10 +293,8 @@ func TestProductionStartupCreatesAnInvitationAndEnrollsAWorker(t *testing.T) {
 	if pendingLeft != 2 {
 		t.Errorf("%d Workers pending after one approval, want 2", pendingLeft)
 	}
-	code, body, _ = hc.do("POST", "/api/v1/ops/invitation_revoke",
-		ops.InvitationRevokeArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, ID: infraRow.ID}, hdr)
-	if code != 200 {
-		t.Fatalf("revoking the key file row = %d %s", code, body)
+	if err := keys.Revoke(ctx, caller, infraRow.ID); err != nil {
+		t.Fatalf("revoking the key file row: %v", err)
 	}
 	if typ, ans = enrollWorker(t, h.srv.Addr(), hubFpr, "infra-3", infraSecret); typ != proto.TypeError {
 		t.Fatalf("a revoked key file enrolled a Worker: %s", ans)
@@ -349,11 +363,10 @@ func TestProductionStartupRejectsABrokenInfrastructureKeyFile(t *testing.T) {
 	})
 }
 
-// TestEnrollCodeHandlerFollowsTheBuildSwitch starts the Hub from its own
-// modules. While the build switch of epic E1 (proto.EnrollCodeEnabled) is off
-// the Hub refuses the handshake mode enroll_code; once it is on, the Hub
-// serves the mode and refuses a code it does not know before any key work.
-func TestEnrollCodeHandlerFollowsTheBuildSwitch(t *testing.T) {
+// TestEnrollCodeHandlerIsServed starts the Hub from its own modules: the Hub
+// serves the handshake mode enroll_code and refuses a code it does not know
+// before any key work.
+func TestEnrollCodeHandlerIsServed(t *testing.T) {
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
 	t.Setenv("MINION_ADMIN_PASSWORD", "invitations-integration-pw-1")
 	h := startHub(t, &Config{DataDir: hubstore.Dir(t)}, DefaultRegistry.Clone())
@@ -375,11 +388,7 @@ func TestEnrollCodeHandlerFollowsTheBuildSwitch(t *testing.T) {
 		_ = res.Channel.Close()
 		t.Fatal("the Hub completed an enroll_code handshake for a code it does not know")
 	}
-	want := proto.CodeInvalidArgument
-	if proto.EnrollCodeEnabled {
-		want = proto.CodePairingCodeInvalid
-	}
-	if got := proto.CodeOf(err); got != want {
-		t.Fatalf("enroll_code with the switch %v: %v (code %s), want %s", proto.EnrollCodeEnabled, err, got, want)
+	if got, want := proto.CodeOf(err), proto.CodePairingCodeInvalid; got != want {
+		t.Fatalf("enroll_code: %v (code %s), want %s", err, got, want)
 	}
 }

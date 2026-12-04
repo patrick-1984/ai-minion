@@ -69,10 +69,10 @@
 // sealed with the data key while it can be redeemed; the enrollment with a
 // code is store.Store.EnrollWithCode.
 //
-// The invitation keys stay for one use once the build switch is on: the Hub
-// page makes one-time keys for small devices that cannot use codes (Q1), and
-// [Invitations.Create] refuses a reusable key. The enroll_invite mode then
-// refuses a one-time key from a client whose hello announces
+// The invitation keys stay for one use: the Hub page makes one-time keys for
+// small devices that cannot use codes (Q1), and [Invitations.Create] refuses a
+// reusable key. The enroll_invite mode refuses a one-time key from a client
+// whose hello announces
 // proto.FeatureEnrollCode ("use an invitation code"); reusable keys and the
 // infrastructure key file are not affected.
 //
@@ -83,18 +83,15 @@
 // retires it), a handshake that ends before the Worker's confirmation
 // releases it, and a Worker that proved the code is enrolled in one
 // transaction or, for a removed key, gets the signed revoke. A claim ends when the identity
-// generation of its handshake is no longer admitted. The Hub module registers
-// the mode only while the build switch of epic E1 (proto.EnrollCodeEnabled) is
-// on.
+// generation of its handshake is no longer admitted.
 //
 // invitation_reveal.go shows an unused code again to its creator or an admin
 // ([Invitations.RevealCode]); the credential check made for that invitation is
 // the caller's, and every reveal is audited. enrollment_reissue.go issues a
 // repair code for a Worker that enrolled with a code and never connected
 // ([Invitations.ReissueEnrollment]): it is bound to the Worker row and its
-// key, and only that key can use it. The operations that serve codes
-// (internal/hub/api, h_invitation_codes.go) are registered only while the
-// build switch is on.
+// key, and only that key can use it. The operations that serve codes are in
+// internal/hub/api (h_invitation_codes.go).
 //
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

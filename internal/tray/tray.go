@@ -19,14 +19,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
-
-// codesOn is the build switch of epic E1 (proto.EnrollCodeEnabled): once it
-// is on, the tray connects a Worker to a Hub with the Hub address and an
-// invitation code instead of a join token. A test turns it on.
-var codesOn = proto.EnrollCodeEnabled
 
 // CommandTimeout bounds every `minion` child process.
 const CommandTimeout = 30 * time.Second
@@ -203,8 +196,6 @@ func orDash(v string) string {
 
 // Dialogs are the native dialogs. A cancelled dialog returns ok false.
 type Dialogs interface {
-	// Token asks for the join token (input hidden).
-	Token() (token string, ok bool)
 	// Connect asks for the Hub address and the invitation code (the code's
 	// input hidden).
 	Connect() (server, code string, ok bool)
@@ -328,42 +319,16 @@ func (c *Controller) SetPaused(pause bool) {
 
 // SetupItem is the title and the tooltip of the menu item that runs Setup.
 func SetupItem() (title, tooltip string) {
-	if codesOn {
-		return "Connect to a Hub...", "minion worker up --server <address> --code -"
-	}
-	return "Set up the Hub...", "minion worker up --join -"
+	return "Connect to a Hub...", "minion worker up --server <address> --code -"
 }
 
-// Setup connects the Worker to a Hub. Once the build switch of epic E1 is on
-// it asks for the Hub address and the invitation code and runs
-// `minion worker up --server=<address> --code -` with the code on stdin;
-// before, it asks for a join token and runs `minion worker up --join -` with
-// the token on stdin. The secret is never in the argument list.
+// Setup connects the Worker to a Hub: it asks for the Hub address and the
+// invitation code and runs `minion worker up --server=<address> --code -`
+// with the code on stdin, never in the argument list. The address goes in one
+// argument with the flag, so that no address is read as an option.
 func (c *Controller) Setup() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if codesOn {
-		c.connect()
-		return
-	}
-	tok, ok := c.D.Token()
-	tok = strings.TrimSpace(tok)
-	if !ok || tok == "" {
-		return
-	}
-	// `worker up` can replace a Worker that is running.
-	if !c.confirmEnd("Setting up the Hub (it may restart the Worker)") {
-		return
-	}
-	if c.do(tok+"\n", "worker", "up", "--join", "-", "--legacy-join") {
-		c.D.Info("The Worker is set up. Check the Hub key words in the menu against the ones your Hub shows.")
-	}
-	c.refresh()
-}
-
-// connect is Setup with an invitation code. The address goes in one
-// argument with the flag, so that no address is read as an option.
-func (c *Controller) connect() {
 	server, code, ok := c.D.Connect()
 	server, code = strings.TrimSpace(server), strings.TrimSpace(code)
 	if !ok || server == "" || code == "" {

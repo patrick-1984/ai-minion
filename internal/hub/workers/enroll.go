@@ -114,11 +114,6 @@ type Enroller struct {
 	// beforeCodeCommit, when set by a test, runs after an enroll_code
 	// handshake succeeded and before its enrollment transaction.
 	beforeCodeCommit func()
-
-	// codesOn is the build switch of epic E1 (proto.EnrollCodeEnabled); a
-	// test turns it on. While it is on, the enroll_invite mode refuses a
-	// one-time key from a client that announces proto.FeatureEnrollCode.
-	codesOn bool
 }
 
 var _ ModeHandler = (*Enroller)(nil)
@@ -135,7 +130,7 @@ func NewEnroller(cfg EnrollConfig) (*Enroller, error) {
 		}
 		cfg.FingerprintFunc = func() identity.Fingerprint { return fpr }
 	}
-	e := &Enroller{cfg: cfg, now: cfg.Now, log: cfg.Logger, codes: map[string]*CodeClaim{}, codesOn: proto.EnrollCodeEnabled}
+	e := &Enroller{cfg: cfg, now: cfg.Now, log: cfg.Logger, codes: map[string]*CodeClaim{}}
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -202,8 +197,8 @@ func (e *Enroller) loadInfra() error {
 //     revoked), invite_expired, invite_exhausted.
 //
 // A Worker key that was removed is answered with the signed revoke of AD-9,
-// consuming nothing. Once the build switch of epic E1 is on, a one-time key
-// is for small devices that cannot use codes (Q1): a client whose hello
+// consuming nothing. A one-time key is for small devices that cannot use
+// codes (Q1): a client whose hello
 // announces proto.FeatureEnrollCode is refused with invite_invalid and the
 // text "use an invitation code", consuming nothing. A reusable key and the
 // infrastructure key file are not affected.
@@ -230,7 +225,7 @@ func (e *Enroller) Handle(ctx context.Context, c *Conn) error {
 	params := store.EnrollParams{
 		SecretHash: hash[:], Pub: []byte(c.WorkerPub()), Name: name, WorkerID: store.NewID(), Now: store.UnixMS(now),
 		Audit: e.auditRow(c, now), Addr: c.ClientIP().String(),
-		NoOneTime: e.codesOn && slices.Contains(c.Worker().Features, proto.FeatureEnrollCode),
+		NoOneTime: slices.Contains(c.Worker().Features, proto.FeatureEnrollCode),
 	}
 	if e.cfg.Infra != nil && e.cfg.Infra.matches(hash) {
 		params.Infra = true
@@ -480,8 +475,7 @@ type CodeClaim struct {
 
 // RegisterCodeEnroller registers e as the handler of the enroll_code mode on
 // h: from then on the Hub claims the code of every enroll_code hello before
-// it answers. While the build switch of epic E1 (proto.EnrollCodeEnabled) is
-// off, the Hub module does not call it and the Hub refuses the mode.
+// it answers. A Hub that does not call it refuses the mode.
 func RegisterCodeEnroller(h *Handler, e *Enroller) error {
 	if err := h.Handle(transport.ModeEnrollCode, codeMode{e: e}); err != nil {
 		return err

@@ -53,9 +53,6 @@ type call struct {
 }
 
 type fakeDialogs struct {
-	token     string
-	tokenOK   bool
-	tokens    int
 	server    string
 	code      string
 	connectOK bool
@@ -74,7 +71,6 @@ type fakeDialogs struct {
 	infos     []string
 }
 
-func (d *fakeDialogs) Token() (string, bool) { d.tokens++; return d.token, d.tokenOK }
 func (d *fakeDialogs) Connect() (string, string, bool) {
 	d.connects++
 	return d.server, d.code, d.connectOK
@@ -304,7 +300,7 @@ func TestStalePauseClickNeverResumes(t *testing.T) {
 func TestSetupOnWindowsConfirmsWhenStatusSeesNoWorker(t *testing.T) {
 	r := newRig(t)
 	r.c.GOOS = "windows"
-	r.d.token, r.d.tokenOK = "tok", true
+	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", true
 	// A Worker of another state directory is invisible to this status query.
 	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
 	r.c.Setup()
@@ -318,73 +314,21 @@ func TestSetupOnWindowsConfirmsWhenStatusSeesNoWorker(t *testing.T) {
 	}
 }
 
-func TestSetupSendsTokenOnStdinOnly(t *testing.T) {
-	r := newRig(t)
-	r.d.token, r.d.tokenOK, r.d.confirm = "  SECRET-TOKEN \n", true, true
-	r.reply(t, "worker status --json", statusJSON)
-	r.c.Setup()
-	cs := r.calls(t)
-	if !reflect.DeepEqual(cs[1].Args, []string{"worker", "up", "--join", "-", "--legacy-join"}) || cs[1].Stdin != "SECRET-TOKEN\n" {
-		t.Fatalf("%+v", cs)
-	}
-	for _, c := range cs {
-		if strings.Contains(strings.Join(c.Args, " "), "SECRET") {
-			t.Fatal("token in argv")
-		}
-	}
-	if len(r.d.infos) != 1 {
-		t.Fatal(r.d.infos)
-	}
-}
-
-func TestSetupCancelledOrEmptyRunsNothing(t *testing.T) {
-	r := newRig(t)
-	r.d.token, r.d.tokenOK = "x", false
-	r.c.Setup()
-	r.d.token, r.d.tokenOK = "  ", true
-	r.c.Setup()
-	if len(r.calls(t)) != 0 {
-		t.Fatal(r.argv(t))
-	}
-}
-
-func TestSetupFailureShowsMessage(t *testing.T) {
-	r := newRig(t)
-	r.d.token, r.d.tokenOK, r.d.confirm = "tok", true, true
-	r.reply(t, "worker status --json", statusJSON)
-	r.fail(t, "worker up --join - --legacy-join", "the invitation has expired")
-	r.c.Setup()
-	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "expired") || len(r.d.infos) != 0 {
-		t.Fatal(r.d.errs, r.d.infos)
-	}
-}
-
-// withCodes turns the build switch of epic E1 on for one test.
-func withCodes(t *testing.T) {
-	t.Helper()
-	prev := codesOn
-	codesOn = true
-	t.Cleanup(func() { codesOn = prev })
-}
-
-func TestConnectWithCodeFollowsTheSwitch(t *testing.T) {
-	if title, tip := SetupItem(); codesOn || title != "Set up the Hub..." || tip != "minion worker up --join -" {
-		t.Fatal(title, tip)
-	}
-	withCodes(t)
+// The menu item connects with the Hub address and an invitation code; there
+// is no join token dialog.
+func TestConnectWithCodeIsTheSetup(t *testing.T) {
 	if title, tip := SetupItem(); title != "Connect to a Hub..." || strings.Contains(tip, "--join") || !strings.Contains(tip, "--code -") {
 		t.Fatal(title, tip)
 	}
 	r := newRig(t)
 	r.d.connectOK = false
 	r.c.Setup()
-	if r.d.tokens != 0 || r.d.connects != 1 {
-		t.Fatalf("token dialogs %d, connect dialogs %d", r.d.tokens, r.d.connects)
+	if r.d.connects != 1 {
+		t.Fatalf("connect dialogs %d", r.d.connects)
 	}
 }
 
 func TestConnectWithCodeSendsTheCodeOnStdinOnly(t *testing.T) {
-	withCodes(t)
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = " https://hub.example \n", "  MN-7K3Q-9FXT \n", true, true
 	r.reply(t, "worker status --json", statusJSON)
@@ -405,7 +349,6 @@ func TestConnectWithCodeSendsTheCodeOnStdinOnly(t *testing.T) {
 }
 
 func TestConnectWithCodeCancelledOrEmptyRunsNothing(t *testing.T) {
-	withCodes(t)
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", false
 	r.c.Setup()
@@ -419,7 +362,6 @@ func TestConnectWithCodeCancelledOrEmptyRunsNothing(t *testing.T) {
 }
 
 func TestConnectWithCodeConfirmsWhenItCouldReplaceRunningWorker(t *testing.T) {
-	withCodes(t)
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", true
 	r.reply(t, "worker status --json", statusJSON) // 2 sessions
@@ -435,7 +377,6 @@ func TestConnectWithCodeConfirmsWhenItCouldReplaceRunningWorker(t *testing.T) {
 }
 
 func TestConnectWithCodeFailureShowsMessage(t *testing.T) {
-	withCodes(t)
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "MN-7K3Q-9FXT", true, true
 	r.reply(t, "worker status --json", statusJSON)
@@ -594,7 +535,7 @@ func TestStopUncertainWindowsStatusConfirms(t *testing.T) {
 
 func TestSetupConfirmsWhenItCouldReplaceRunningWorker(t *testing.T) {
 	r := newRig(t)
-	r.d.token, r.d.tokenOK = "tok", true
+	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", true
 	r.reply(t, "worker status --json", statusJSON) // 2 sessions
 	r.c.Setup()                                    // confirm declined
 	for _, c := range r.calls(t) {
@@ -610,7 +551,7 @@ func TestSetupConfirmsWhenItCouldReplaceRunningWorker(t *testing.T) {
 	last := r.calls(t)
 	found := false
 	for _, c := range last {
-		found = found || (len(c.Args) > 1 && c.Args[1] == "up" && c.Stdin == "tok\n")
+		found = found || (len(c.Args) > 1 && c.Args[1] == "up" && c.Stdin == "MN-7K3Q-9FXT\n")
 	}
 	if !found {
 		t.Fatal(r.argv(t))

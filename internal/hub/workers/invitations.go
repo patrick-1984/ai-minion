@@ -131,10 +131,6 @@ type Invitations struct {
 	online OfflineGate
 	now    func() time.Time
 	log    *slog.Logger
-	// codesOn is the build switch of epic E1 (proto.EnrollCodeEnabled); a
-	// test turns it on. While it is on, [Invitations.Create] makes one-time
-	// keys only.
-	codesOn bool
 }
 
 // NewInvitations validates cfg and returns the service.
@@ -154,8 +150,7 @@ func NewInvitations(cfg InvitationsConfig) (*Invitations, error) {
 		}
 		root = func(context.Context) (identity.Fingerprint, error) { return fpr(), nil }
 	}
-	s := &Invitations{st: cfg.Store, root: root, audit: cfg.Auditor, online: cfg.Online, now: cfg.Now, log: cfg.Logger,
-		codesOn: proto.EnrollCodeEnabled}
+	s := &Invitations{st: cfg.Store, root: root, audit: cfg.Auditor, online: cfg.Online, now: cfg.Now, log: cfg.Logger}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -167,9 +162,8 @@ func NewInvitations(cfg InvitationsConfig) (*Invitations, error) {
 
 // Create makes a new invitation key owned by the caller. kind=infrastructure
 // needs an admin (forbidden otherwise). The returned Key is the only time the
-// secret is available. Once the build switch of epic E1 is on it makes
-// one-time keys only: the Hub page makes them for small devices that cannot
-// use codes (Q1), and a reusable key is refused.
+// secret is available. It makes one-time keys only: the Hub page makes them
+// for small devices that cannot use codes (Q1), and a reusable key is refused.
 func (s *Invitations) Create(ctx context.Context, caller InvitationCaller, a ops.InvitationCreateArgs) (ops.InvitationCreateResult, error) {
 	if err := caller.validate(); err != nil {
 		return ops.InvitationCreateResult{}, err
@@ -177,7 +171,7 @@ func (s *Invitations) Create(ctx context.Context, caller InvitationCaller, a ops
 	if err := a.Validate(); err != nil {
 		return ops.InvitationCreateResult{}, proto.NewError(proto.CodeInvalidArgument, err.Error())
 	}
-	if s.codesOn && a.Mode != ops.InvitationOneTime {
+	if a.Mode != ops.InvitationOneTime {
 		return ops.InvitationCreateResult{}, proto.NewError(proto.CodeInvalidArgument,
 			"mode: only a one-time key for a small device can be made; invite a Worker with an invitation code")
 	}
@@ -383,29 +377,17 @@ func maxUsesPtr(n int) *int {
 	return &n
 }
 
-// invitationCaps applies the creation caps of F-02 and returns the max_uses of
-// the new key (0 for none). An admin is not capped. A non-admin cannot create a
-// key that is valid longer than a week or a reusable key without a use limit
-// (the default is ten uses, the most is one hundred). The messages say what is
-// allowed, so the web page, the API and the CLI show the same text.
+// invitationCaps applies the creation cap of F-02 to a one-time key and
+// returns its max_uses, 1. An admin is not capped; a non-admin cannot create a
+// key that is valid longer than a week. The message says what is allowed.
 func invitationCaps(caller InvitationCaller, a ops.InvitationCreateArgs) (int, error) {
-	bad := func(msg string) error { return proto.NewError(proto.CodeInvalidArgument, msg) }
 	if !caller.Admin {
 		if d, _ := ops.InvitationTTLDuration(a.TTL); d == 0 || d > mustTTL(ops.NonAdminMaxInvitationTTL) {
-			return 0, bad("ttl: only an admin can create a key that is valid longer than 1 week; choose 1h, 4h, 8h, 24h or 1w")
+			return 0, proto.NewError(proto.CodeInvalidArgument,
+				"ttl: only an admin can create a key that is valid longer than 1 week; choose 1h, 4h, 8h, 24h or 1w")
 		}
 	}
-	switch {
-	case a.Mode == ops.InvitationOneTime:
-		return 1, nil
-	case caller.Admin:
-		return a.MaxUses, nil
-	case a.MaxUses == 0:
-		return ops.DefaultReusableMaxUses, nil
-	case a.MaxUses > ops.MaxReusableUsesNonAdmin:
-		return 0, bad(fmt.Sprintf("max_uses: a reusable key allows at most %d enrollments unless you are an admin", ops.MaxReusableUsesNonAdmin))
-	}
-	return a.MaxUses, nil
+	return 1, nil
 }
 
 func mustTTL(label string) time.Duration {

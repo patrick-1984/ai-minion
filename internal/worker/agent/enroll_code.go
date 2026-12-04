@@ -325,10 +325,7 @@ func sameHubAddress(a, b string) bool {
 
 // dial runs attempts until the Hub welcomed the Worker or the run must stop.
 func (c *CodeEnroller) dial(ctx context.Context, run *codeRun) (*CodeOutcome, error) {
-	var features []string
-	if proto.EnrollCodeEnabled {
-		features = []string{proto.FeatureEnrollCode}
-	}
+	features := []string{proto.FeatureEnrollCode}
 	wait := c.cfg.RetryWait
 	failures, busy := 0, 0
 	for {

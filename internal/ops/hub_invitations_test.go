@@ -99,11 +99,11 @@ func TestInvitationCreateValidate(t *testing.T) {
 }
 
 func TestInvitationRevokeValidate(t *testing.T) {
-	good := InvitationRevokeArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, ID: NewUUIDv7()}
+	good := InvitationCodeRevokeArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, ID: NewUUIDv7()}
 	if err := good.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	for name, a := range map[string]InvitationRevokeArgs{
+	for name, a := range map[string]InvitationCodeRevokeArgs{
 		"no request id": {ID: NewUUIDv7()},
 		"no id":         {WriteArgs: WriteArgs{RequestID: NewUUIDv7()}},
 		"bad id":        {WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, ID: "abc"},

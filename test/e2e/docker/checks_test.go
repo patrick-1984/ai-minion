@@ -195,7 +195,7 @@ type worker struct {
 	once sync.Once
 }
 
-func startWorker(t *testing.T, bin, hubURL, work, keyFile, tmuxSock string) *worker {
+func startWorker(t *testing.T, bin, hubURL, work, codeFile, tmuxSock string) *worker {
 	t.Helper()
 	// An own, short runtime directory: the Worker's control socket lives in it,
 	// and two Workers (or this one and a developer's) must never share one.
@@ -215,12 +215,13 @@ func startWorker(t *testing.T, bin, hubURL, work, keyFile, tmuxSock string) *wor
 	}
 	t.Cleanup(func() { _ = lf.Close() })
 	cmd := exec.Command(bin, "worker", "up", "--foreground", "--accept-usage",
-		"--server", hubURL, "--invite-key", keyFile, "--share-existing", "all",
+		"--server", hubURL, "--share-existing", "all",
 		"--state-dir", filepath.Join(work, "state"), "--tmux-socket", tmuxSock, "--name", "docker-e2e")
 	// A clean environment: no TMUX (the Worker must not adopt a surrounding
 	// tmux), no inherited MINION_*, no proxy variables, its own runtime dir.
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_RUNTIME_DIR=" + rt,
-		"XDG_STATE_HOME=" + filepath.Join(home, "state"), "XDG_CONFIG_HOME=" + filepath.Join(home, "config")}
+		"XDG_STATE_HOME=" + filepath.Join(home, "state"), "XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+		"MINION_CODE_FILE=" + codeFile}
 	cmd.Stdout, cmd.Stderr = lf, lf
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -353,15 +354,15 @@ func TestHubImageAndNativeWorker(t *testing.T) {
 
 	var inviteFile string
 	t.Run("an invitation is created over REST", func(t *testing.T) {
-		var res ops.InvitationCreateResult
-		if err := c.call(ops.OpInvitationCreate, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: "1h", Name: "docker-e2e"}, &res); err != nil {
+		var res ops.InvitationCodeCreateResult
+		if err := c.call(ops.OpInvitationCreate, ops.InvitationCodeCreateArgs{Validity: "1h", Label: "docker-e2e"}, &res); err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(res.Key, "mnk_") {
-			t.Fatal("the invitation result carries no key")
+		if !strings.HasPrefix(res.Code, "MN-") {
+			t.Fatal("the invitation result carries no code")
 		}
-		inviteFile = filepath.Join(work, "invite.key")
-		if err := os.WriteFile(inviteFile, []byte(res.Key+"\n"), 0o600); err != nil {
+		inviteFile = filepath.Join(work, "invitation_code.txt")
+		if err := os.WriteFile(inviteFile, []byte(res.Code+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -398,7 +399,7 @@ func TestHubImageAndNativeWorker(t *testing.T) {
 		}
 		return false
 	}
-	t.Run("the native Worker enrolls with the literal key and waits for approval", func(t *testing.T) {
+	t.Run("the native Worker enrolls with the invitation code and waits for approval", func(t *testing.T) {
 		var pending ops.WorkerInfo
 		waitFor(t, "the Worker to be connected and pending at the Hub", 90*time.Second, func() bool {
 			if err, gone := w.exited(); gone {
@@ -411,7 +412,7 @@ func TestHubImageAndNativeWorker(t *testing.T) {
 		if !pending.Pending || len(pending.Fingerprint) != 52 || pending.EnrollAddr == "" {
 			t.Fatalf("a newly enrolled Worker must be pending with its fingerprint and address: %+v", pending)
 		}
-		if !strings.Contains(w.logText(), "docker-e2e, owner") {
+		if !strings.Contains(w.logText(), "Registered as ") || !strings.Contains(w.logText(), "docker-e2e") {
 			t.Fatalf("the Worker did not report its enrollment:\n%s", tail(w.logText()))
 		}
 		// F-02: until it is approved the Hub routes nothing to it.

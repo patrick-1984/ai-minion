@@ -1,30 +1,26 @@
 package web
 
 // Onboarding pages, part 1: shared plumbing and the invitations page (Story
-// 6.7, R91, UX-DR7, AD-7, AD-19). The invitation keys, API keys and "Add
-// worker" pages are for every signed-in user, not only for admins. Like the
-// admin pages they never touch a store: every read and every change is one
+// 6.7, R91, UX-DR7, AD-7, AD-19). The invitations, API keys and "Add worker"
+// pages are for every signed-in user, not only for admins. Like the admin
+// pages they never touch a store: every read and every change is one
 // operation of the catalog, called over the REST pipeline as the signed-in user
 // (AD-18), so authorisation, act-as rules and the audit trail are those of the
-// API. The secrets these pages show (an invitation key, an API key) travel only
-// in the answer to the post that created them; no page or list renders them
-// again.
+// API; only the one-time keys of small devices go through the key service
+// itself (page_invitation_codes.go). The secrets these pages show (an
+// invitation code, an invitation key, an API key) travel only in the answer to
+// the post that created them, or that checked the credential again for one
+// invitation code; no list renders them.
 //
 // The first half of this file is the plumbing the three pages share (the
 // signed-in user, form routes, time and address helpers, the copy-button
-// script); the second half is the invitations page itself. A user creates an
-// invitation key for enrolling Workers; the answer shows the key once, with the
-// ready one-line command, a file-based variant and a Compose snippet that reads
-// the key from a secret file. The list shows uses, expiry and a revoke button
-// and never the key.
+// script); the second half is the invitations page itself: the invitation
+// codes, and the invitation keys with revoke (page_invitation_codes.go).
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -241,15 +237,6 @@ func shellArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// yamlString quotes s as a double-quoted YAML scalar (a JSON string is one).
-func yamlString(s string) string {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(s)
-	return strings.TrimSpace(buf.String())
-}
-
 // -- the copy button ---------------------------------------------------------
 
 // onboardingScript is the only script of the onboarding pages: a delegated
@@ -324,30 +311,16 @@ func init() {
 
 // InvitationsPage is what invitations.html sees as .Data.
 type InvitationsPage struct {
-	Invitations []InvitationRow
-	Modes       []Choice
-	TTLs        []Choice
-	// Admin offers the key kind (infrastructure) and the "everybody's keys"
-	// switch.
+	// CodeRows are the invitation codes; Invitations the invitation keys
+	// below them. KeysUnavailable says that the keys could not be listed.
+	CodeRows        []CodeRow
+	Invitations     []InvitationRow
+	KeysUnavailable bool
+	// Admin lists every user's codes and keys and names their creators.
 	Admin bool
-	// All is true while the list shows the keys of every user.
-	All bool
-	// MaxUsesDefault and MaxUsesLimit are the use limit offered for a reusable
-	// key; MaxUsesLimit is 0 for an admin (no upper limit besides the Hub's).
-	MaxUsesDefault int
-	MaxUsesLimit   int
-	// MaxWorkerName bounds the Worker name field.
-	MaxWorkerName int
 	// Notices are the texts the upgrade left on keys it limited (F-02), so the
 	// owner learns why a key now expires or runs out.
 	Notices []InvitationNotice
-	// Codes is true once the build switch of epic E1 is on: the page lists the
-	// invitation codes (CodeRows) and, below them, the invitation keys
-	// (Invitations), and makes no key. KeysUnavailable says that the keys
-	// could not be listed.
-	Codes           bool
-	CodeRows        []CodeRow
-	KeysUnavailable bool
 }
 
 // InvitationNotice is the upgrade notice of one key.
@@ -374,11 +347,6 @@ type InvitationRow struct {
 	CanRevoke bool
 	// Notice is the text the upgrade to 0.6 left on the key.
 	Notice string
-}
-
-var invitationModes = []Choice{
-	{Value: ops.InvitationOneTime, Label: "One-time (enrolls one Worker)", Selected: true},
-	{Value: ops.InvitationReusable, Label: "Reusable (enrolls any number of Workers until it expires)"},
 }
 
 var invitationTTLLabels = map[string]string{
@@ -426,335 +394,22 @@ func invitationRow(i ops.InvitationInfo) InvitationRow {
 }
 
 func invitationsData(r *http.Request, c OpCaller, u pageUser) (any, error) {
-	return invitationsPage(r, c, u, u.Admin && r.URL.Query().Get("all") == "1")
-}
-
-func invitationsPage(r *http.Request, c OpCaller, u pageUser, all bool) (InvitationsPage, error) {
-	if codesOn {
-		page := InvitationsPage{Admin: u.Admin}
-		if err := codesPage(r, c, u, &page); err != nil {
-			return InvitationsPage{}, err
-		}
-		return page, nil
-	}
-	var res ops.InvitationListResult
-	if err := c.CallOp(r, ops.OpInvitationList, ops.InvitationListArgs{All: all}, &res); err != nil {
-		return InvitationsPage{}, err
-	}
-	page := InvitationsPage{Modes: invitationModes, TTLs: invitationTTLChoices(u.Admin), Admin: u.Admin, All: all,
-		MaxUsesDefault: ops.DefaultReusableMaxUses, MaxWorkerName: ops.MaxWorkerNameLen}
-	if !u.Admin {
-		page.MaxUsesLimit = ops.MaxReusableUsesNonAdmin
-	}
-	for _, i := range res.Invitations {
-		row := invitationRow(i)
-		page.Invitations = append(page.Invitations, row)
-		if row.Notice != "" && i.Status == ops.InvitationActive {
-			page.Notices = append(page.Notices, InvitationNotice{Name: row.Name, Text: row.Notice})
-		}
+	page := InvitationsPage{Admin: u.Admin}
+	if err := codesPage(r, c, u, &page); err != nil {
+		return nil, err
 	}
 	return page, nil
 }
 
-// InviteCommands are the texts the page offers for one new key. They hold the
-// key itself, so they exist only in the answer to the post that created it.
-type InviteCommands struct {
-	// OneLiner is the ready command (R85): the key is a literal argument.
-	OneLiner string
-	// FileVariant keeps the key out of the process list: a subshell creates a
-	// private directory, writes the key into a new file there with a
-	// here-document (a shell built-in), runs the command on that file and
-	// removes the directory again.
-	FileVariant string
-	// Compose is a complete Compose project that runs the Worker from an
-	// ordinary base image with bootstrap.sh and reads the key from a secret
-	// file.
-	Compose string
-}
-
-// workerContainerUID is the user the Compose Worker runs as. It is not root and
-// has no meaning on the host; the init service hands it the data and the key.
-const workerContainerUID = 10001
-
-// fileVariant renders the "key in a file" commands.
-//
-// The key file is never written to a name the caller or anyone else could have
-// prepared: mktemp -d creates a new directory with a random name and mode 0700
-// (the umask 077 is a second guard), and the key goes into a file created inside
-// it, so an existing file of any mode and a symbolic link at a guessable path
-// can neither be overwritten nor redirect the secret. Every step is chained
-// with &&, so a failed step stops the chain and the Worker command never runs
-// without its key file; the EXIT trap removes the directory on every way out
-// and the exit status is the one of the Worker command. It all runs in a
-// subshell, so it leaves the umask and the traps of the user's shell alone.
-func fileVariant(srv, key string) string { return fileVariantPinned(srv, "", key) }
-
-// fileVariantPinned is [fileVariant] with --hub-fingerprint fp when fp is not
-// empty.
-func fileVariantPinned(srv, fp, key string) string {
-	var f strings.Builder
-	f.WriteString("(\n")
-	f.WriteString("  umask 077 &&\n")
-	f.WriteString("  dir=$(mktemp -d \"${TMPDIR:-/tmp}/minion-invite.XXXXXX\") &&\n")
-	f.WriteString("  trap 'rm -rf \"$dir\"' EXIT &&\n")
-	f.WriteString("  cat > \"$dir/invite.key\" <<'EOF' &&\n")
-	f.WriteString(key + "\nEOF\n")
-	f.WriteString("  minion worker up --server " + srv + pinArg(fp) + " --invite-key \"$dir/invite.key\"\n")
-	f.WriteString(")\n")
-	return f.String()
-}
-
-// inviteCommands renders the three command texts for key and the Hub address.
-// Every command pins the Hub with --hub-fingerprint (MINION_HUB_FINGERPRINT in
-// the Compose project): the full fingerprint inside the key, so the Worker
-// connects to no other Hub, also after the key is used.
-func inviteCommands(server, key string) InviteCommands {
-	srv := shellArg(server)
-	fp := ""
-	if k, err := identity.ParseInviteKey(key); err == nil {
-		fp = k.Fingerprint.String()
-	}
-	return InviteCommands{
-		OneLiner:    "minion worker up --server " + srv + pinArg(fp) + " --invite-key " + key,
-		FileVariant: fileVariantPinned(srv, fp, key),
-		Compose:     composeFile(server, fp),
-	}
-}
-
-// pinArg is " --hub-fingerprint <fp>", or "" without a fingerprint.
-func pinArg(fp string) string {
-	if fp == "" {
-		return ""
-	}
-	return " --hub-fingerprint " + fp
-}
-
-// composeFile renders the Compose project of a Worker started from an
-// invitation key. It holds no secret: the key is the content of
-// invite_key.txt, which the user creates. fingerprint is the full Hub
-// fingerprint ("" when it is not known): MINION_HUB_FINGERPRINT pins the Hub,
-// so the Worker connects to no other Hub, whatever answers at the address.
-func composeFile(server, fingerprint string) string {
-	uid := fmt.Sprintf("%d:%d", workerContainerUID, workerContainerUID)
-	head := []string{
-		"A Minion Worker in Docker, started from the invitation key. Before you start:",
-		"1. Put bootstrap.sh next to this file. It is a file of the Minion release:",
-		"   " + bootstrapURL,
-		"2. Save the key as the only line of invite_key.txt next to this file.",
-		"3. Run: MINION_SHARE_EXISTING=later docker compose up -d",
-		"   (the first start needs the sharing choice: all, none or later; later shares nothing",
-		"   until you choose in the Hub. Leave it out on later starts: it replaces the saved choice.)",
-		"4. Approve the new Worker in the Hub (Workers page): it starts pending and gets no operations until you do.",
-		"The image is built from Alpine with tmux (the Worker drives its sessions through tmux);",
-		"bootstrap.sh downloads and verifies the minion binary on the first start and keeps it in",
-		"the cache volume. The Worker runs as user " + uid + " and enrolls once: after that the key",
-		"is not needed, but KEEP the file invite_key.txt: Docker needs the mounted file to exist",
-		"whenever the container is restarted or recreated, and the Worker reads it on every start.",
-		"An empty file is safe (an enrolled Worker ignores the key), a missing one stops the start.",
-		"After enrollment erase the secret in place. The init service made the file belong to user",
-		uid + " (mode 600), so your own shell may not write to it; let the root init service do it:",
-		"   docker compose run --rm --no-deps init sh -c ': > /invite_key.txt'",
-		"That truncates the same file (do not delete, move or replace it with an editor). To remove",
-		"the file itself instead, first remove invite_key.txt from init's volumes, the secret and",
-		"MINION_INVITE_KEY_FILE, then run: docker compose up -d --remove-orphans",
-	}
-	env := [][2]string{{"MINION_SERVER", yamlString(strings.ReplaceAll(server, "$", "$$"))}}
-	if fingerprint != "" {
-		env = append(env, [2]string{"MINION_HUB_FINGERPRINT", fingerprint})
-	}
-	env = append(env, [2]string{"MINION_INVITE_KEY_FILE", "/run/secrets/minion_invite_key"})
-	return composeProject(head, env, true, "latest")
-}
-
-// bootstrapURL is where the Compose projects and the docker run command get
-// bootstrap.sh.
-const bootstrapURL = "https://github.com/patrick-1984/ai-minion/releases/latest/download/bootstrap.sh"
-
-// composeProject renders the Compose project of a Worker: the comment lines
-// head, the environment env (values already quoted for YAML) after the fixed
-// ones, and with inviteFile the secret file invite_key.txt.
-//
-// The Worker needs the minion binary and tmux. The project uses an ordinary
-// Alpine image with tmux added, and deploy/bootstrap.sh (a release asset, see
-// deploy/compose/hub-bootstrap.yaml) as the entrypoint: it fetches, verifies and
-// caches the binary and then runs `minion "$@"`, so the command is the
-// arguments of minion only, "worker up", never "minion worker up" (the binary
-// name twice). Nothing runs as root but the one-shot init service, which gives
-// the Worker's user the state directory, the download cache and the key file.
-//
-// minionVersion is the default of MINION_VERSION: a release or a channel.
-func composeProject(head []string, env [][2]string, inviteFile bool, minionVersion string) string {
-	uid := fmt.Sprintf("%d:%d", workerContainerUID, workerContainerUID)
-	var c strings.Builder
-	for _, l := range head {
-		c.WriteString("# " + l + "\n")
-	}
-	initCmd := "chown -R " + uid + " /data /cache"
-	if inviteFile {
-		initCmd += " && chown " + uid + " /invite_key.txt && chmod 600 /invite_key.txt"
-	}
-	c.WriteString("services:\n")
-	c.WriteString("  init:\n")
-	c.WriteString("    image: alpine:3.22\n")
-	c.WriteString("    user: \"0:0\"\n")
-	c.WriteString("    command: [\"sh\", \"-c\", \"" + initCmd + "\"]\n")
-	c.WriteString("    volumes:\n")
-	c.WriteString("      - ./worker-data:/data\n")
-	c.WriteString("      - minion-cache:/cache\n")
-	if inviteFile {
-		c.WriteString("      - ./invite_key.txt:/invite_key.txt\n")
-	}
-	c.WriteString("  minion-worker:\n")
-	c.WriteString("    build:\n")
-	c.WriteString("      context: .\n")
-	c.WriteString("      dockerfile_inline: |\n")
-	c.WriteString("        FROM alpine:3.22\n")
-	c.WriteString("        RUN apk add --no-cache tmux\n")
-	if !inviteFile {
-		// The one-off configuration container resolves its user by name.
-		fmt.Fprintf(&c, "        RUN addgroup -g %d minion && adduser -D -G minion -u %d minion\n", workerContainerUID, workerContainerUID)
-	}
-	c.WriteString("    user: \"" + uid + "\"\n")
-	c.WriteString("    depends_on:\n")
-	c.WriteString("      init:\n")
-	c.WriteString("        condition: service_completed_successfully\n")
-	c.WriteString("    restart: unless-stopped\n")
-	c.WriteString("    entrypoint: [\"/bin/sh\", \"/bootstrap.sh\"]\n")
-	if inviteFile {
-		c.WriteString("    command: [\"worker\", \"up\", \"--foreground\"]\n")
-	} else {
-		c.WriteString("    command: [\"worker\", \"run\"]\n")
-	}
-	c.WriteString("    environment:\n")
-	c.WriteString("      MINION_VERSION: ${MINION_VERSION:-" + minionVersion + "}\n")
-	c.WriteString("      MINION_CACHE_DIR: /cache\n")
-	c.WriteString("      MINION_STATE_DIR: /data\n")
-	c.WriteString("      MINION_SHARE_EXISTING: ${MINION_SHARE_EXISTING:-}\n")
-	for _, kv := range env {
-		c.WriteString("      " + kv[0] + ": " + kv[1] + "\n")
-	}
-	c.WriteString("    volumes:\n")
-	c.WriteString("      - ./bootstrap.sh:/bootstrap.sh:ro\n")
-	c.WriteString("      - ./worker-data:/data\n")
-	c.WriteString("      - minion-cache:/cache\n")
-	if inviteFile {
-		c.WriteString("    secrets:\n")
-		c.WriteString("      - minion_invite_key\n")
-		c.WriteString("secrets:\n")
-		c.WriteString("  minion_invite_key:\n")
-		c.WriteString("    file: ./invite_key.txt\n")
-	}
-	c.WriteString("volumes:\n")
-	c.WriteString("  minion-cache:\n")
-	return c.String()
-}
-
-// inviteResult is what the invitation_key fragment renders: the new key, once.
-type inviteResult struct {
-	Name string
-	// WorkerName is the name the enrolled Worker gets ("" for its own).
-	WorkerName string
-	Mode       string
-	Kind       string
-	Expires    string
-	// Limit is "N enrollments" for a key with a use limit.
-	Limit string
-	Key   string
-	// HubWords are the six words of the Hub fingerprint inside the key (M12b).
-	HubWords string
-	// All keeps the "every user" view of the page the key was created on, for
-	// the Done links.
-	All bool
-	InviteCommands
-	Hosted          hostedJoin
-	Token           string
-	UsageDisclosure string
-	Fold            inviteFolds
-}
-
-// inviteFolds are the commands of a new key as foldable blocks.
-type inviteFolds struct {
-	OneLiner, FileVariant, Compose FoldBlock
-}
-
 var invitationFragments = fragments("invitations.html", "_hosted_join.html", "_invitation_codes.html")
 
-func handleInvitationCreate(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
-	// Once the build switch of epic E1 is on, this page makes no key: the
-	// Add worker page makes codes and one-time keys for small devices.
-	if codesOn {
-		http.NotFound(w, r)
-		return
-	}
-	args := ops.InvitationCreateArgs{
-		Mode:       r.PostFormValue("mode"),
-		TTL:        r.PostFormValue("ttl"),
-		Name:       strings.TrimSpace(r.PostFormValue("name")),
-		WorkerName: strings.TrimSpace(r.PostFormValue("worker_name")),
-		Kind:       r.PostFormValue("kind"),
-	}
-	if args.WorkerName != "" && !ops.ValidWorkerName(args.WorkerName) {
-		writeResultError(w, "The Worker name can have at most "+strconv.Itoa(ops.MaxWorkerNameLen)+" characters, without spaces or colons.")
-		return
-	}
-	if v := strings.TrimSpace(r.PostFormValue("max_uses")); v != "" && args.Mode == ops.InvitationReusable {
-		n, err := strconv.Atoi(v)
-		if err != nil {
-			writeResultError(w, "The number of uses must be a whole number.")
-			return
-		}
-		args.MaxUses = n
-	}
-	var res ops.InvitationCreateResult
-	if err := c.CallOp(r, ops.OpInvitationCreate, args, &res); err != nil {
-		writeResultError(w, failureText(err))
-		return
-	}
-	out := inviteResult{
-		Name: res.Name, WorkerName: res.WorkerName, Mode: "one-time", Kind: res.Kind, Expires: formatTime(res.ExpiresAt, "never"),
-		Key: res.Key, InviteCommands: inviteCommands(hubURL(r), res.Key), UsageDisclosure: ops.UsageDisclosure,
-	}
-	out.Fold = inviteFolds{
-		OneLiner:    foldBlock("invite-oneliner", "Copy the command", out.OneLiner),
-		FileVariant: foldBlock("invite-file", "Copy the commands", out.FileVariant),
-		Compose:     foldBlock("invite-compose", "Copy the Compose file", out.Compose),
-	}
-	if k, err := identity.ParseInviteKey(res.Key); err == nil {
-		out.HubWords = k.Fingerprint.Words()
-		if installerTag() != "" {
-			if tok, err := identity.NewJoinToken(hubURL(r), k); err == nil {
-				out.Token = tok.Encode()
-				name := res.Name
-				if res.WorkerName != "" {
-					name = res.WorkerName
-				}
-				out.Hosted = hostedJoinCommands(out.Token, name, false)
-			}
-		}
-	}
-	if res.Mode == ops.InvitationReusable {
-		out.Mode = "reusable"
-	}
-	if res.MaxUses != nil {
-		out.Limit = fmt.Sprintf("%d %s", *res.MaxUses, map[bool]string{true: "enrollment", false: "enrollments"}[*res.MaxUses == 1])
-	}
-	out.All = u.Admin && r.PostFormValue("all") == "1"
-	writeFragmentTemplate(w, invitationFragments(), "invitation_key", out)
-}
-
 func handleInvitationRevoke(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
-	args := ops.InvitationRevokeArgs{WriteArgs: newWriteArgs(), ID: r.PathValue("id")}
-	if codesOn {
-		// The code form of invitation_revoke takes the same arguments.
-		writeOp(w, r, c, ops.OpInvitationRevoke, args, "The invitation is revoked. Workers that already enrolled with it are not affected.")
-		return
-	}
-	writeOp(w, r, c, ops.OpInvitationRevoke, args, "The invitation key is revoked. Workers that already enrolled are not affected.")
+	args := ops.InvitationCodeRevokeArgs{WriteArgs: newWriteArgs(), ID: r.PathValue("id")}
+	writeOp(w, r, c, ops.OpInvitationRevoke, args, "The invitation is revoked. Workers that already enrolled with it are not affected.")
 }
 
 func init() {
 	RegisterPage(Page{Pattern: pathInvitations, Title: "Invitations", Template: "invitations.html", Data: userPageData(invitationsData)})
 	RegisterNav(NavItem{Label: "Invitations", Path: pathInvitations, Order: onboardingNavOrder, Group: NavGroupAccess, Icon: "i-invite"})
-	RegisterRoute(Route{Pattern: "POST " + pathInvitations, Handler: userRoute(handleInvitationCreate)})
 	RegisterRoute(Route{Pattern: "POST " + pathInvitations + "/{id}/revoke", Handler: userRoute(handleInvitationRevoke)})
 }

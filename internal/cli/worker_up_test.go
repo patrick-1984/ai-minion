@@ -106,6 +106,8 @@ func newUpFixture(t *testing.T, root bool) *upFixture {
 		chown: &upChowner{f: f},
 		// These tests are about the install, not the first-run wizard.
 		setup: workerSetupDeps{assumeSetUp: true},
+		// No test reads the controlling terminal of the machine.
+		codes: workerCodeDeps{tty: (&codeTTY{noTTY: true}).open},
 	}
 	return f
 }
@@ -760,6 +762,8 @@ func foregroundFixture(t *testing.T, env map[string]string) (workerUpDeps, *prob
 		targetEnv: service.SystemTargetEnv(),
 		service:   service.Deps{Runner: failRunner{t}},
 		setup:     workerSetupDeps{assumeSetUp: true},
+		// No test reads the controlling terminal of the machine.
+		codes: workerCodeDeps{tty: (&codeTTY{noTTY: true}).open},
 	}
 	return deps, p, events
 }

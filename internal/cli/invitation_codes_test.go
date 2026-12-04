@@ -14,8 +14,7 @@ import (
 )
 
 // runCodeOps runs args against the commands that the code forms of the
-// invitation operations (epic E1) derive, as the generated CLI offers them
-// once the build switch is on.
+// invitation operations (epic E1) derive, as the generated CLI offers them.
 func runCodeOps(t *testing.T, b *fakeOpsBackend, args ...string) (string, error) {
 	t.Helper()
 	root := &cobra.Command{Use: "minion", SilenceUsage: true, SilenceErrors: true}

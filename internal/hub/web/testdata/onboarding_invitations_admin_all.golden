@@ -1,67 +1,76 @@
 <main id="content" tabindex="-1">
 
-<div class="page-head"><div><h1>Invitation keys</h1><p>An invitation key lets a machine enroll itself as a Worker in your space. Expiry only stops new enrollments: a Worker that has enrolled keeps working.</p></div></div>
+<div class="page-head"><div><h1>Invitations</h1><p>An invitation code lets a machine join as a Worker in your space; an invitation key does the same for a small device. Expiry only stops new enrollments: a Worker that has enrolled keeps working.</p></div>
+  <div class="page-actions"><a class="btn" href="/workers/add"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span>Add worker</span></a></div></div>
 <div class="stack">
-<p class="notice notice-info" role="note">A Worker that enrolls with a key starts as <strong>pending</strong> and receives no operations until you approve it on the Workers page. A stolen key therefore cannot operate anything by itself.</p>
-<section class="panel" aria-labelledby="create-invitation">
-  <h2 id="create-invitation">Create an invitation key <button type="button" class="info-btn" popovertarget="help-invitation-key" aria-label="About invitation keys"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-info"/></svg></button></h2>
-  <div class="info-pop" id="help-invitation-key" popover><p>A Worker uses the key to enroll itself without a pairing code. It starts pending and cannot receive operations until approved.</p></div>
-  <form method="post" hx-post="/invitations" hx-target="#create-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
-    <input type="hidden" name="all" value="1">
-    <div class="field">
-      <label for="inv-mode">Use</label>
-      <select id="inv-mode" name="mode">
-        <option value="one_time" selected>One-time (enrolls one Worker)</option>
-        <option value="reusable">Reusable (enrolls any number of Workers until it expires)</option>
-        
-      </select>
-    </div>
-    <div class="field">
-      <label for="inv-maxuses">Enrollments (reusable keys only; blank is no limit)</label>
-      <input type="number" id="inv-maxuses" name="max_uses" aria-describedby="inv-maxuses-help" min="1" inputmode="numeric">
-      <span id="inv-maxuses-help" class="field-hint">Applies only when Use is Reusable. One-time keys enroll one Worker.</span>
-    </div>
-    <div class="field">
-      <label for="inv-ttl">Valid for</label>
-      <select id="inv-ttl" name="ttl">
-        <option value="1h">1 hour</option>
-        <option value="4h">4 hours</option>
-        <option value="8h">8 hours</option>
-        <option value="24h" selected>24 hours</option>
-        <option value="1w">1 week</option>
-        <option value="1m">1 month</option>
-        <option value="unlimited">Unlimited</option>
-        
-      </select>
-    </div>
-    <div class="field">
-      <label for="inv-name">Name (optional, to recognise the key in the list)</label>
-      <input type="text" id="inv-name" name="name" autocomplete="off" maxlength="64" placeholder="e.g. lab worker setup">
-    </div>
-    <div class="field">
-      <label for="inv-worker-name">Worker name (optional)</label>
-      <input type="text" id="inv-worker-name" name="worker_name" autocomplete="off" spellcheck="false" maxlength="64" aria-describedby="inv-worker-name-help" placeholder="e.g. jordan-phone">
-      <span id="inv-worker-name-help" class="field-hint">The Hub gives this name to the Worker that enrolls with the key, whatever name the Worker announces (also when only the key is entered, as in the Android app). No spaces or colons. Without it, the Worker keeps the name it announces.</span>
-    </div>
-    <div class="field">
-      <label for="inv-kind">Kind</label>
-      <select id="inv-kind" name="kind">
-        <option value="private" selected>Private (the Worker joins your space)</option>
-        <option value="infrastructure">Infrastructure (shared, only an admin can reassign it)</option>
-      </select>
-    </div>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span>Create the key</span></button>
-    <div id="create-result"></div>
-  </form>
-  <noscript><p class="muted">Creating a key needs JavaScript in this browser.</p></noscript>
+<p class="notice notice-info" role="note">A Worker that enrolls with an invitation starts as <strong>pending</strong> and receives no operations until it is approved on the Workers page, unless an admin made the invitation with "Approve the Worker at once".</p>
+<section aria-labelledby="code-list" data-code-list>
+  <h2 id="code-list">Invitation codes of every user</h2>
+  <p class="muted">A code is never listed. While a code is unused, Show code shows it again after you sign in again, every time.</p>
+  <div class="table-wrap"><table data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Invitation</th><th scope="col" data-sort="text">State</th><th scope="col" data-sort="text">Kind</th><th scope="col">Uses</th><th scope="col" data-sort="text">Valid until</th><th scope="col" data-sort="text">Approve at once</th><th scope="col" data-sort="text">Created by</th><th scope="col"><span class="muted">Actions</span></th></tr></thead>
+    <tbody>
+    <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f1">
+      <th scope="row"><code>ABCD</code> build-1</th>
+      <td>active</td>
+      <td>private</td>
+      <td>0 of 1</td>
+      <td><time datetime="2026-11-09T09:30:00Z">2026-11-09 09:30 UTC</time></td>
+      <td>no</td>
+      <td class="cell-clamp" title="0190a1b2-c3d4-7e5f-8a6b-0000000000b0" tabindex="0">0190a1b2-c3d4-7e5f-8a6b-0000000000b0</td>
+      <td><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/reveal" hx-target="#reveal-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions" data-reveal-password>
+          <label for="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1">Your password</label>
+          <input type="password" id="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" name="password" autocomplete="current-password" required>
+          <button type="submit" class="btn btn-secondary">Show code</button>
+        </form><div id="reveal-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" aria-live="polite"></div><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button">
+          <button type="submit" class="btn-danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Revoke ABCD</span></button>
+          <span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" aria-live="polite"></span>
+        </form></td>
+    </tr>
+    <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f2">
+      <th scope="row"><code>WXYZ</code> fleet</th>
+      <td>active</td>
+      <td>infrastructure</td>
+      <td>1 of 3</td>
+      <td>unlimited</td>
+      <td>yes</td>
+      <td class="cell-clamp" title="0190a1b2-c3d4-7e5f-8a6b-0000000000b0" tabindex="0">0190a1b2-c3d4-7e5f-8a6b-0000000000b0</td>
+      <td><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f2/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f2" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button">
+          <button type="submit" class="btn-danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Revoke WXYZ</span></button>
+          <span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f2" aria-live="polite"></span>
+        </form></td>
+    </tr>
+    <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f3">
+      <th scope="row"><code>QRST</code></th>
+      <td>used</td>
+      <td>private</td>
+      <td>1 of 1</td>
+      <td><time datetime="2026-11-09T09:30:00Z">2026-11-09 09:30 UTC</time></td>
+      <td>no</td>
+      <td class="cell-clamp" title="0190a1b2-c3d4-7e5f-8a6b-0000000000b0" tabindex="0">0190a1b2-c3d4-7e5f-8a6b-0000000000b0</td>
+      <td><span class="muted">none</span></td>
+    </tr>
+    <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f4">
+      <th scope="row"><code>JKLM</code></th>
+      <td>revoked</td>
+      <td>private</td>
+      <td>0 of 1</td>
+      <td><time datetime="2026-11-09T09:30:00Z">2026-11-09 09:30 UTC</time></td>
+      <td>no</td>
+      <td class="cell-clamp" title="0190a1b2-c3d4-7e5f-8a6b-0000000000b0" tabindex="0">0190a1b2-c3d4-7e5f-8a6b-0000000000b0</td>
+      <td><span class="muted">none</span></td>
+    </tr>
+    
+    </tbody>
+  </table></div>
 </section>
-<div id="invitation-list-section"><section aria-labelledby="invitation-list">
-  <h2 id="invitation-list">All invitation keys</h2>
-  <p class="muted"><a href="/invitations">Show only my keys</a></p>
+<section aria-labelledby="key-list" data-key-list>
+  <h2 id="key-list">Invitation keys</h2>
+  <p class="muted">One-time keys for small devices (made on the <a href="/workers/add">Add worker</a> page), and keys made before this release while they are valid. A key is never listed.</p>
   <div class="table-wrap"><table data-sortable>
     <thead><tr><th scope="col" data-sort="text">Name</th><th scope="col" data-sort="text">Use</th><th scope="col" data-sort="text">Kind</th><th scope="col">Uses</th><th scope="col" data-sort="text">Expires</th><th scope="col" data-sort="text">State</th><th scope="col" data-sort="text">Created by</th><th scope="col"><span class="muted">Actions</span></th></tr></thead>
     <tbody>
-    <tr>
+    <tr data-key-row="0190a1b2-c3d4-7e5f-8a6b-0000000000d1">
       <th scope="row">build-farm</th>
       <td>reusable</td>
       <td>private</td>
@@ -69,12 +78,12 @@
       <td><time datetime="2026-11-16T08:30:00Z">2026-11-16 08:30 UTC</time></td>
       <td>active</td>
       <td class="cell-clamp" title="0190a1b2-c3d4-7e5f-8a6b-0000000000b0" tabindex="0">0190a1b2-c3d4-7e5f-8a6b-0000000000b0</td>
-      <td><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000d1/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000d1" hx-swap="innerHTML" hx-confirm="Revoke this invitation key? No further Worker can enroll with it." hx-disabled-elt="find button">
+      <td><form method="post" hx-post="/invitations/keys/0190a1b2-c3d4-7e5f-8a6b-0000000000d1/revoke" hx-target="#revoke-key-0190a1b2-c3d4-7e5f-8a6b-0000000000d1" hx-swap="innerHTML" hx-confirm="Revoke this invitation key? No further device can enroll with it." hx-disabled-elt="find button">
           <button type="submit" class="btn-danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Revoke build-farm</span></button>
-          <span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000d1" aria-live="polite"></span>
+          <span id="revoke-key-0190a1b2-c3d4-7e5f-8a6b-0000000000d1" aria-live="polite"></span>
         </form></td>
     </tr>
-    <tr>
+    <tr data-key-row="0190a1b2-c3d4-7e5f-8a6b-0000000000d2">
       <th scope="row">laptop</th>
       <td>one-time</td>
       <td>private</td>
@@ -82,12 +91,12 @@
       <td>never</td>
       <td>active</td>
       <td class="cell-clamp" title="0190a1b2-c3d4-7e5f-8a6b-0000000000b0" tabindex="0">0190a1b2-c3d4-7e5f-8a6b-0000000000b0</td>
-      <td><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000d2/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000d2" hx-swap="innerHTML" hx-confirm="Revoke this invitation key? No further Worker can enroll with it." hx-disabled-elt="find button">
+      <td><form method="post" hx-post="/invitations/keys/0190a1b2-c3d4-7e5f-8a6b-0000000000d2/revoke" hx-target="#revoke-key-0190a1b2-c3d4-7e5f-8a6b-0000000000d2" hx-swap="innerHTML" hx-confirm="Revoke this invitation key? No further device can enroll with it." hx-disabled-elt="find button">
           <button type="submit" class="btn-danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Revoke laptop</span></button>
-          <span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000d2" aria-live="polite"></span>
+          <span id="revoke-key-0190a1b2-c3d4-7e5f-8a6b-0000000000d2" aria-live="polite"></span>
         </form></td>
     </tr>
-    <tr>
+    <tr data-key-row="0190a1b2-c3d4-7e5f-8a6b-0000000000d3">
       <th scope="row">old</th>
       <td>one-time</td>
       <td>private</td>
@@ -100,7 +109,7 @@
     
     </tbody>
   </table></div>
-</section></div>
+</section>
 </div>
 <script src="/onboarding.js" defer></script>
 

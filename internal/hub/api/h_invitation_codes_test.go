@@ -25,7 +25,7 @@ import (
 )
 
 // codeCatalog is a catalog with the invitation operations of epic E1, as the
-// Default catalog holds them once the build switch is on.
+// Default catalog holds them.
 func codeCatalog(t testing.TB) *ops.Registry {
 	t.Helper()
 	cat := ops.NewRegistry()
@@ -559,16 +559,14 @@ func TestInvitationOpsReissue(t *testing.T) {
 }
 
 // TestInvitationOpsHandlersFitTheCodeFormsOnly: the handlers register on a
-// catalog with the code forms, and on the Default catalog only while it holds
-// them (the build switch of epic E1).
+// catalog with the code forms, as the Default catalog holds them.
 func TestInvitationOpsHandlersFitTheCodeFormsOnly(t *testing.T) {
 	cfg := InvitationCodeConfig{Service: &workers.Invitations{}, Decider: &fakeDecider{}, HubURL: func(*http.Request) string { return "" }}
 	if err := RegisterInvitationCodeHandlers(NewRegistry(codeCatalog(t)), cfg); err != nil {
 		t.Fatal(err)
 	}
-	err := RegisterInvitationCodeHandlers(NewRegistry(ops.Default), cfg)
-	if (err == nil) != proto.EnrollCodeEnabled {
-		t.Errorf("Default catalog with the switch %v: %v", proto.EnrollCodeEnabled, err)
+	if err := RegisterInvitationCodeHandlers(NewRegistry(ops.Default), cfg); err != nil {
+		t.Errorf("Default catalog: %v", err)
 	}
 	for _, bad := range []InvitationCodeConfig{
 		{Decider: cfg.Decider, HubURL: cfg.HubURL},

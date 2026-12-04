@@ -1,6 +1,5 @@
 {{/* Invitation codes (epic E1): the forms of the Add worker page, their answers, and the lists of the Invitations page.
-They are rendered only once the build switch of the epic is on. A code or a key is in an answer to the post that made it,
-or to a credential check made for it; no list renders either. */}}
+A code or a key is in an answer to the post that made it, or to a credential check made for it; no list renders either. */}}
 {{define "invite_code_panel"}}<section class="panel" aria-labelledby="code-invite" data-code-panel>
   <h2 id="code-invite">Invite with a code</h2>
   <p class="muted">Creates an invitation code and shows the one line that starts a Worker with it. Run it on the machine that should become a Worker, or run <code>minion worker up --server</code> with this Hub's address and type the code when it asks. The code and this Hub check each other in the exchange; the code never travels.</p>

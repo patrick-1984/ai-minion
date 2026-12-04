@@ -9,17 +9,24 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
-	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
-// invCatalog is a catalog with just the three invitation operations.
+// The tests of this file check how the invitation handlers derive the caller
+// of the invitation service (invitationHandlers.caller): the user, the actor,
+// act-as and whether the caller is an admin, also for an API key with a
+// scope. Since epic E1 the invitation operations are the code forms
+// (h_invitation_codes.go); no operation makes an invitation key.
+
+// invCatalog is a catalog with invitation_create, invitation_list and
+// invitation_revoke as the Default catalog holds them.
 func invCatalog(t testing.TB) *ops.Registry {
 	t.Helper()
 	cat := ops.NewRegistry()
@@ -37,31 +44,50 @@ func invCatalog(t testing.TB) *ops.Registry {
 type fakeInvitations struct {
 	mu      sync.Mutex
 	callers []workers.InvitationCaller
-	create  ops.InvitationCreateArgs
+	create  workers.CodeCreateArgs
 	all     bool
 	revoked string
 	err     error
 }
 
-func (f *fakeInvitations) Create(_ context.Context, c workers.InvitationCaller, a ops.InvitationCreateArgs) (ops.InvitationCreateResult, error) {
+func (f *fakeInvitations) CreateCode(_ context.Context, c workers.InvitationCaller, a workers.CodeCreateArgs) (workers.CodeCreated, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.callers, f.create = append(f.callers, c), a
-	return ops.InvitationCreateResult{ID: "inv-1", Key: "mnk_fake.secret", Mode: a.Mode, TTL: a.TTL}, f.err
+	code, err := identity.ParsePairingCode("MN-ABCD-EFGH")
+	if err != nil {
+		panic(err)
+	}
+	return workers.CodeCreated{ID: "inv-1", PairingID: code.PairingID(), Code: code, Kind: a.Kind, MaxUses: a.MaxUses}, f.err
 }
 
-func (f *fakeInvitations) List(_ context.Context, c workers.InvitationCaller, all bool) (ops.InvitationListResult, error) {
+func (f *fakeInvitations) ListCodes(_ context.Context, c workers.InvitationCaller, all bool) ([]workers.CodeInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.callers, f.all = append(f.callers, c), all
-	return ops.InvitationListResult{}, f.err
+	return nil, f.err
 }
 
-func (f *fakeInvitations) Revoke(_ context.Context, c workers.InvitationCaller, id string) error {
+func (f *fakeInvitations) RevokeCode(_ context.Context, c workers.InvitationCaller, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.callers, f.revoked = append(f.callers, c), id
 	return f.err
+}
+
+func (f *fakeInvitations) CheckReveal(context.Context, workers.InvitationCaller, string) error {
+	return proto.NewError(proto.CodeNotFound, "invitation not found")
+}
+
+func (f *fakeInvitations) RevealCode(context.Context, workers.InvitationCaller, string) (identity.PairingCode, error) {
+	return identity.PairingCode{}, proto.NewError(proto.CodeNotFound, "invitation not found")
+}
+
+func (f *fakeInvitations) AuditRevealRefused(context.Context, workers.InvitationCaller, string, string) {
+}
+
+func (f *fakeInvitations) ReissueEnrollment(context.Context, workers.InvitationCaller, string) (workers.CodeCreated, error) {
+	return workers.CodeCreated{}, proto.NewError(proto.CodeNotFound, "worker not found")
 }
 
 type invRig struct {
@@ -71,7 +97,7 @@ type invRig struct {
 
 func newInvRig(t *testing.T) *invRig {
 	t.Helper()
-	cat := invCatalog(t)
+	cat := codeCatalog(t)
 	r := &rig{
 		authn: &fakeAuthn{id: testIdentity}, decide: &fakeDecider{}, audit: &fakeAudit{},
 		reg: NewRegistry(cat), mux: http.NewServeMux(), logs: &strings.Builder{},
@@ -82,7 +108,10 @@ func newInvRig(t *testing.T) *invRig {
 		t.Fatal(err)
 	}
 	svc := &fakeInvitations{}
-	if err := RegisterInvitationHandlers(r.reg, svc, r.decide); err != nil {
+	err = RegisterInvitationCodeHandlers(r.reg, InvitationCodeConfig{
+		Service: svc, Decider: r.decide, HubURL: func(*http.Request) string { return "https://hub.example" },
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	return &invRig{rig: r, svc: svc}
@@ -104,12 +133,12 @@ func userDecider(c decideCall) error {
 func TestInvitationCreateHandlerPassesTheCallerAndArguments(t *testing.T) {
 	r := newInvRig(t)
 	r.decide.fn = userDecider
-	w := r.do("POST", "/api/v1/ops/invitation_create", `{"mode":"reusable","ttl":"1w","name":"lab","kind":"private"}`)
+	w := r.do("POST", "/api/v1/ops/invitation_create", `{"label":"lab","validity":"1w","kind":"private","max_uses":3}`)
 	if w.Code != 200 {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
-	var res ops.InvitationCreateResult
-	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Key != "mnk_fake.secret" || res.ID != "inv-1" {
+	var res ops.InvitationCodeCreateResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil || res.Code != "MN-ABCD-EFGH" || res.ID != "inv-1" {
 		t.Fatalf("result = %+v err=%v", res, err)
 	}
 	if len(r.svc.callers) != 1 {
@@ -119,7 +148,7 @@ func TestInvitationCreateHandlerPassesTheCallerAndArguments(t *testing.T) {
 	if c.UserID != "user-1" || c.Actor != "user-1" || c.ActingAs != "" || c.Admin {
 		t.Errorf("caller = %+v", c)
 	}
-	if a := r.svc.create; a.Mode != "reusable" || a.TTL != "1w" || a.Name != "lab" || a.Kind != "private" {
+	if a := r.svc.create; a.Label != "lab" || a.Validity != 7*24*time.Hour || a.Unlimited || a.Kind != "private" || a.MaxUses != 3 {
 		t.Errorf("args = %+v", a)
 	}
 	// The dispatcher decided operate on the caller's own user resource; the
@@ -140,7 +169,7 @@ func TestInvitationHandlersSeeAnAdmin(t *testing.T) {
 	r := newInvRig(t)
 	r.decide.fn = adminDecider
 	r.authn.id = Identity{Principal: authz.NewSessionPrincipal("root"), Actor: "root", Via: ViaSession, IP: testIdentity.IP}
-	if w := r.do("POST", "/api/v1/ops/invitation_list", `{"all":true}`); w.Code != 200 || !r.svc.all {
+	if w := r.do("POST", "/api/v1/ops/invitation_list", `{}`); w.Code != 200 || !r.svc.all {
 		t.Fatalf("list: %d %s all=%v", w.Code, w.Body, r.svc.all)
 	}
 	if !r.svc.callers[0].Admin {
@@ -158,7 +187,7 @@ func TestInvitationHandlerActAsKeepsBothIdentities(t *testing.T) {
 		Principal: authz.Principal{Kind: authz.KindActAs, UserID: "alice", ActorID: "root"}, Actor: "root", ActingAs: "alice",
 		Via: ViaSession, IP: testIdentity.IP,
 	}
-	if w := r.do("POST", "/api/v1/ops/invitation_create", `{"mode":"one_time","ttl":"1h"}`); w.Code != 200 {
+	if w := r.do("POST", "/api/v1/ops/invitation_create", `{"validity":"1h"}`); w.Code != 200 {
 		t.Fatalf("status %d: %s", w.Code, w.Body)
 	}
 	c := r.svc.callers[0]
@@ -208,7 +237,7 @@ func TestInvitationServiceErrorsKeepTheirCodes(t *testing.T) {
 		errors.New("database exploded"):                      500,
 	} {
 		r.svc.err = err
-		w := r.do("POST", "/api/v1/ops/invitation_create", `{"mode":"one_time","ttl":"1h"}`)
+		w := r.do("POST", "/api/v1/ops/invitation_create", `{"validity":"1h"}`)
 		if w.Code != want {
 			t.Errorf("%v: status %d, want %d", err, w.Code, want)
 		}
@@ -226,7 +255,7 @@ func TestInvitationAdminProbeFailureIsNotTreatedAsAdmin(t *testing.T) {
 		}
 		return nil
 	}
-	w := r.do("POST", "/api/v1/ops/invitation_create", `{"mode":"one_time","ttl":"1h","kind":"infrastructure"}`)
+	w := r.do("POST", "/api/v1/ops/invitation_create", `{"validity":"1h","kind":"infrastructure"}`)
 	if w.Code != 500 || len(r.svc.callers) != 0 {
 		t.Errorf("status %d, service called %d times: %s", w.Code, len(r.svc.callers), w.Body)
 	}
@@ -235,9 +264,10 @@ func TestInvitationAdminProbeFailureIsNotTreatedAsAdmin(t *testing.T) {
 func TestInvitationValidationRunsBeforeTheHandler(t *testing.T) {
 	r := newInvRig(t)
 	for name, body := range map[string]string{
-		"mode": `{"mode":"x","ttl":"1h"}`,
-		"ttl":  `{"mode":"one_time","ttl":"3h"}`,
-		"kind": `{"mode":"one_time","ttl":"1h","kind":"x"}`,
+		"validity": `{"validity":"3x"}`,
+		"kind":     `{"validity":"1h","kind":"x"}`,
+		"max_uses": `{"validity":"1h","max_uses":-1}`,
+		"label":    `{"label":"bad\u0000label"}`,
 	} {
 		if w := r.do("POST", "/api/v1/ops/invitation_create", body); w.Code != 400 {
 			t.Errorf("%s: status %d", name, w.Code)
@@ -249,21 +279,20 @@ func TestInvitationValidationRunsBeforeTheHandler(t *testing.T) {
 }
 
 func TestRegisterInvitationHandlersNeedsItsPorts(t *testing.T) {
+	cfg := InvitationCodeConfig{Service: &fakeInvitations{}, Decider: &fakeDecider{}, HubURL: func(*http.Request) string { return "" }}
 	reg := NewRegistry(invCatalog(t))
-	if err := RegisterInvitationHandlers(reg, nil, &fakeDecider{}); err == nil {
-		t.Error("no service accepted")
+	if err := RegisterInvitationCodeHandlers(reg, cfg); err == nil {
+		t.Error("registration against a catalog without invitation_reveal succeeded")
 	}
-	if err := RegisterInvitationHandlers(reg, &fakeInvitations{}, nil); err == nil {
-		t.Error("no decider accepted")
-	}
-	if err := RegisterInvitationHandlers(reg, &fakeInvitations{}, &fakeDecider{}); err != nil {
+	reg = NewRegistry(codeCatalog(t))
+	if err := RegisterInvitationCodeHandlers(reg, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if err := RegisterInvitationHandlers(reg, &fakeInvitations{}, &fakeDecider{}); err == nil {
+	if err := RegisterInvitationCodeHandlers(reg, cfg); err == nil {
 		t.Error("a second registration was accepted")
 	}
 	// A catalog without the operations fails at registration, not on a request.
-	if err := RegisterInvitationHandlers(NewRegistry(ops.NewRegistry()), &fakeInvitations{}, &fakeDecider{}); err == nil {
+	if err := RegisterInvitationCodeHandlers(NewRegistry(ops.NewRegistry()), cfg); err == nil {
 		t.Error("registration against an empty catalog succeeded")
 	}
 }
@@ -280,135 +309,67 @@ func (f fakeUsers) User(_ context.Context, id string) (authz.UserState, error) {
 	return u, nil
 }
 
-type noWorkers struct{}
-
-func (noWorkers) WorkerOwner(context.Context, string) (string, error) { return "", authz.ErrNotFound }
-
-type realRig struct {
-	*rig
-	st  *store.Store
-	log *audit.Log
-}
-
-func newRealRig(t *testing.T) *realRig {
-	t.Helper()
-	st, err := store.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	key, err := identity.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	alog := audit.New(st)
-	svc, err := workers.NewInvitations(workers.InvitationsConfig{Store: st, HubFingerprint: key.Fingerprint(), Auditor: alog})
-	if err != nil {
-		t.Fatal(err)
-	}
-	az := authz.New(fakeUsers{
-		"alice": {Role: authz.RoleUser, Active: true},
-		"bob":   {Role: authz.RoleUser, Active: true},
-		"root":  {Role: authz.RoleAdmin, Active: true},
-	}, noWorkers{})
-	cat := invCatalog(t)
-	r := &rig{authn: &fakeAuthn{id: testIdentity}, audit: &fakeAudit{}, reg: NewRegistry(cat), mux: http.NewServeMux(), logs: &strings.Builder{}}
-	r.d = &Dispatcher{Catalog: cat, Handlers: r.reg, Auth: r.authn, Authz: az, Audit: alog, Log: testLogger(r.logs)}
-	if r.router, err = NewRouter(r.d, r.mux); err != nil {
-		t.Fatal(err)
-	}
-	if err := RegisterInvitationHandlers(r.reg, svc, az); err != nil {
-		t.Fatal(err)
-	}
-	return &realRig{rig: r, st: st, log: alog}
-}
-
-func (r *realRig) as(user string) {
-	r.authn.id = Identity{Principal: authz.NewSessionPrincipal(user), Actor: user, Via: ViaSession, IP: testIdentity.IP}
-}
-
-func (r *realRig) call(t *testing.T, op, body string, into any) *httptest.ResponseRecorder {
-	t.Helper()
-	w := r.do("POST", "/api/v1/ops/"+op, body)
-	if into != nil && w.Code == 200 {
-		if err := json.Unmarshal(w.Body.Bytes(), into); err != nil {
-			t.Fatalf("%s: %v: %s", op, err, w.Body)
-		}
-	}
-	return w
-}
-
 func TestInvitationsEndToEndThroughTheDispatcher(t *testing.T) {
-	r := newRealRig(t)
-	var aliceKey, rootKey ops.InvitationCreateResult
-
-	// A user creates a key in their own space.
+	r := newCodeRig(t)
+	// A user creates a code in their own space.
 	r.as("alice")
-	if w := r.call(t, "invitation_create", `{"mode":"one_time","ttl":"4h","name":"pi"}`, &aliceKey); w.Code != 200 {
-		t.Fatalf("create: %d %s", w.Code, w.Body)
+	aliceCode := r.create(t, `{"label":"pi","validity":"4h"}`)
+	if !strings.HasPrefix(aliceCode.Code, "MN-") || aliceCode.Kind != "private" || aliceCode.ExpiresAt == nil {
+		t.Errorf("created = %+v", aliceCode)
 	}
-	if !strings.HasPrefix(aliceKey.Key, "mnk_") || aliceKey.Kind != "private" || aliceKey.ExpiresAt == nil {
-		t.Errorf("created = %+v", aliceKey)
+	// ... but not one for infrastructure Workers.
+	if w := r.call(t, "invitation_create", `{"validity":"1w","kind":"infrastructure"}`, nil); w.Code != 403 {
+		t.Errorf("user creating an infrastructure code: %d %s", w.Code, w.Body)
 	}
-	// ... but not an infrastructure key, and not the list of everyone.
-	if w := r.call(t, "invitation_create", `{"mode":"reusable","ttl":"1w","kind":"infrastructure"}`, nil); w.Code != 403 {
-		t.Errorf("user creating an infrastructure key: %d %s", w.Code, w.Body)
-	}
-	if w := r.call(t, "invitation_list", `{"all":true}`, nil); w.Code != 403 {
-		t.Errorf("user listing all: %d %s", w.Code, w.Body)
-	}
-	var list ops.InvitationListResult
+	var list ops.InvitationCodeListResult
 	r.call(t, "invitation_list", `{}`, &list)
-	if len(list.Invitations) != 1 || list.Invitations[0].ID != aliceKey.ID || list.Invitations[0].Status != "active" {
+	if len(list.Invitations) != 1 || list.Invitations[0].ID != aliceCode.ID || list.Invitations[0].State != "active" {
 		t.Fatalf("alice's list = %+v", list)
 	}
-	if strings.Contains(r.do("POST", "/api/v1/ops/invitation_list", "{}").Body.String(), aliceKey.Key[strings.Index(aliceKey.Key, ".")+1:]) {
-		t.Error("the list leaks the secret")
+	if strings.Contains(r.do("POST", "/api/v1/ops/invitation_list", "{}").Body.String(), aliceCode.Code) {
+		t.Error("the list holds the code")
 	}
 
-	// The admin creates an infrastructure key and sees everything.
+	// The admin creates an infrastructure code and sees everything.
 	r.as("root")
-	if w := r.call(t, "invitation_create", `{"mode":"reusable","ttl":"unlimited","kind":"infrastructure"}`, &rootKey); w.Code != 200 || rootKey.Kind != "infrastructure" {
-		t.Fatalf("admin create: %d %s", w.Code, w.Body)
-	}
-	r.call(t, "invitation_list", `{"all":true}`, &list)
-	if len(list.Invitations) != 2 {
-		t.Errorf("admin list all = %d keys, want 2", len(list.Invitations))
+	rootCode := r.create(t, `{"validity":"unlimited","kind":"infrastructure"}`)
+	if rootCode.Kind != "infrastructure" {
+		t.Fatalf("admin create = %+v", rootCode)
 	}
 	r.call(t, "invitation_list", `{}`, &list)
-	if len(list.Invitations) != 1 || list.Invitations[0].ID != rootKey.ID {
-		t.Errorf("admin own list = %+v", list)
+	if len(list.Invitations) != 2 {
+		t.Errorf("admin list = %d codes, want 2", len(list.Invitations))
 	}
 
-	// Another user cannot see or revoke alice's key: not_found.
+	// Another user cannot see or revoke alice's code: not_found.
 	r.as("bob")
 	r.call(t, "invitation_list", `{}`, &list)
 	if len(list.Invitations) != 0 {
-		t.Errorf("bob sees %d keys", len(list.Invitations))
+		t.Errorf("bob sees %d codes", len(list.Invitations))
 	}
 	revoke := func(id string) *httptest.ResponseRecorder {
 		return r.call(t, "invitation_revoke", `{"request_id":"`+ops.NewUUIDv7()+`","id":"`+id+`"}`, nil)
 	}
-	if w := revoke(aliceKey.ID); w.Code != 404 {
-		t.Errorf("bob revoking alice's key: %d %s", w.Code, w.Body)
+	if w := revoke(aliceCode.ID); w.Code != 404 {
+		t.Errorf("bob revoking alice's code: %d %s", w.Code, w.Body)
 	}
 
 	// The creator revokes; the list shows it.
 	r.as("alice")
-	if w := revoke(aliceKey.ID); w.Code != 200 {
+	if w := revoke(aliceCode.ID); w.Code != 200 {
 		t.Fatalf("alice revoking: %d %s", w.Code, w.Body)
 	}
 	r.call(t, "invitation_list", `{}`, &list)
-	if list.Invitations[0].Status != "revoked" || !list.Invitations[0].Revoked {
+	if list.Invitations[0].State != "revoked" {
 		t.Errorf("after revoke: %+v", list.Invitations[0])
 	}
-	// The admin may revoke any key.
+	// The admin may revoke any code.
 	r.as("root")
-	if w := revoke(rootKey.ID); w.Code != 200 {
+	if w := revoke(rootCode.ID); w.Code != 200 {
 		t.Errorf("admin revoke: %d %s", w.Code, w.Body)
 	}
 
-	// The audit log has the creations and revocations, no secrets.
+	// The audit log has the creations and revocations, no codes.
 	page, err := r.log.List(context.Background(), audit.Filter{Limit: 100})
 	if err != nil {
 		t.Fatal(err)
@@ -416,12 +377,14 @@ func TestInvitationsEndToEndThroughTheDispatcher(t *testing.T) {
 	actions := map[string]int{}
 	for _, e := range page.Events {
 		actions[e.Action+"/"+e.Outcome]++
-		if strings.Contains(e.Target, "mnk_") {
-			t.Errorf("audit event leaks a key: %+v", e)
+		for _, c := range []string{aliceCode.Code, rootCode.Code} {
+			if strings.Contains(e.Target, c) || strings.Contains(e.Detail, c) {
+				t.Errorf("audit event leaks a code: %+v", e)
+			}
 		}
 	}
 	for want, n := range map[string]int{
-		"invitation.create/success": 2, "invitation.revoke/success": 2, "invitation_revoke/success": 0, "invitation_revoke/failed": 1,
+		"invitation.create/success": 2, "invitation.revoke/success": 2, "invitation_revoke/failed": 1,
 	} {
 		if actions[want] != n {
 			t.Errorf("audit %s = %d, want %d (all: %v)", want, actions[want], n, actions)
@@ -429,23 +392,23 @@ func TestInvitationsEndToEndThroughTheDispatcher(t *testing.T) {
 	}
 }
 
-// Creating a key changes state, so it must not be reachable by GET: a cookie
+// Creating a code changes state, so it must not be reachable by GET: a cookie
 // session needs no CSRF token on GET, so a cross-site navigation could create
-// a key.
+// a code.
 func TestInvitationCreateIsNotReachableByGET(t *testing.T) {
-	r := newRealRig(t)
+	r := newCodeRig(t)
 	r.as("alice")
 	for _, m := range []string{"GET", "HEAD", "PUT", "DELETE"} {
-		w := r.do(m, "/api/v1/ops/invitation_create?mode=reusable&ttl=unlimited", "")
+		w := r.do(m, "/api/v1/ops/invitation_create?validity=unlimited", "")
 		if w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("%s: status %d, want 405: %s", m, w.Code, w.Body)
 		}
 	}
-	rows, err := r.st.ListInvitations(context.Background(), "")
+	rows, err := r.st.ListInvitationCodes(context.Background(), "")
 	if err != nil || len(rows) != 0 {
-		t.Fatalf("keys after the refused requests = %d err=%v, want 0", len(rows), err)
+		t.Fatalf("codes after the refused requests = %d err=%v, want 0", len(rows), err)
 	}
-	if w := r.do("POST", "/api/v1/ops/invitation_create", `{"mode":"reusable","ttl":"1h"}`); w.Code != 200 {
+	if w := r.do("POST", "/api/v1/ops/invitation_create", `{"validity":"1h"}`); w.Code != 200 {
 		t.Fatalf("POST: %d %s", w.Code, w.Body)
 	}
 	// Listing stays readable by GET.
@@ -461,81 +424,82 @@ func (s userScope) Actions(res authz.ResolvedResource) []ops.Action { return s[r
 
 var allOps = []ops.Action{ops.ActionRead, ops.ActionOperate, ops.ActionMessage, ops.ActionManage}
 
-func (r *realRig) asKey(owner string, scope authz.Scope) {
+func (r *codeRig) asKey(owner string, scope authz.Scope) {
 	r.authn.id = Identity{Principal: authz.NewAPIKeyPrincipal(owner, scope, ""), Actor: owner, Via: ViaAPIKey, IP: testIdentity.IP}
 }
 
 // An admin's API key that is scoped to the admin's own user resource must not
-// list, revoke or reach infrastructure keys beyond that scope.
+// list, revoke or make infrastructure codes beyond that scope.
 func TestScopedAdminAPIKeyKeepsItsResourceScope(t *testing.T) {
-	r := newRealRig(t)
-	var aliceKey, rootKey ops.InvitationCreateResult
+	r := newCodeRig(t)
 	r.as("alice")
-	if w := r.call(t, "invitation_create", `{"mode":"reusable","ttl":"1w"}`, &aliceKey); w.Code != 200 {
-		t.Fatal(w.Body)
-	}
+	aliceCode := r.create(t, `{"validity":"1w"}`)
 	r.as("root")
-	if w := r.call(t, "invitation_create", `{"mode":"reusable","ttl":"1w"}`, &rootKey); w.Code != 200 {
-		t.Fatal(w.Body)
-	}
+	rootCode := r.create(t, `{"validity":"1w"}`)
 	revoke := func(id string) *httptest.ResponseRecorder {
 		return r.call(t, "invitation_revoke", `{"request_id":"`+ops.NewUUIDv7()+`","id":"`+id+`"}`, nil)
+	}
+	revoked := func(id string) bool {
+		row, err := r.st.InvitationCodeByID(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.RevokedAt != 0
 	}
 
 	// A key limited to root's own resource.
 	r.asKey("root", userScope{"root": allOps})
-	var list ops.InvitationListResult
-	if w := r.call(t, "invitation_list", `{"all":true}`, &list); w.Code != 200 {
-		t.Fatalf("list all: %d %s", w.Code, w.Body)
+	var list ops.InvitationCodeListResult
+	if w := r.call(t, "invitation_list", `{}`, &list); w.Code != 200 {
+		t.Fatalf("list: %d %s", w.Code, w.Body)
 	}
-	if len(list.Invitations) != 1 || list.Invitations[0].ID != rootKey.ID {
-		t.Errorf("the scoped key lists %+v, want only root's own key", list.Invitations)
+	if len(list.Invitations) != 1 || list.Invitations[0].ID != rootCode.ID {
+		t.Errorf("the scoped key lists %+v, want only root's own code", list.Invitations)
 	}
-	if w := revoke(aliceKey.ID); w.Code != 404 {
-		t.Errorf("revoking another user's key: %d %s, want 404", w.Code, w.Body)
+	if w := revoke(aliceCode.ID); w.Code != 404 {
+		t.Errorf("revoking another user's code: %d %s, want 404", w.Code, w.Body)
 	}
-	if w := r.call(t, "invitation_create", `{"mode":"reusable","ttl":"1w","kind":"infrastructure"}`, nil); w.Code != 403 {
-		t.Errorf("infrastructure key from a scoped key: %d %s, want 403", w.Code, w.Body)
+	if w := r.call(t, "invitation_create", `{"validity":"1w","kind":"infrastructure"}`, nil); w.Code != 403 {
+		t.Errorf("infrastructure code from a scoped key: %d %s, want 403", w.Code, w.Body)
 	}
-	if row, _ := r.st.InvitationByID(context.Background(), aliceKey.ID); row.Revoked {
-		t.Fatal("alice's key was revoked through the scoped key")
+	if revoked(aliceCode.ID) {
+		t.Fatal("alice's code was revoked through the scoped key")
 	}
-	if w := revoke(rootKey.ID); w.Code != 200 {
-		t.Errorf("revoking its own key: %d %s", w.Code, w.Body)
+	if w := revoke(rootCode.ID); w.Code != 200 {
+		t.Errorf("revoking its own code: %d %s", w.Code, w.Body)
 	}
 
-	// A key whose scope also names alice reaches her keys but not bob's.
+	// A key whose scope also names alice reaches her codes but not bob's.
 	r.as("bob")
-	var bobKey ops.InvitationCreateResult
-	r.call(t, "invitation_create", `{"mode":"reusable","ttl":"1w"}`, &bobKey)
+	bobCode := r.create(t, `{"validity":"1w"}`)
 	r.asKey("root", userScope{"root": allOps, "alice": allOps})
-	r.call(t, "invitation_list", `{"all":true}`, &list)
+	r.call(t, "invitation_list", `{}`, &list)
 	if len(list.Invitations) != 2 {
-		t.Errorf("two-user scope lists %d keys, want 2: %+v", len(list.Invitations), list.Invitations)
+		t.Errorf("two-user scope lists %d codes, want 2: %+v", len(list.Invitations), list.Invitations)
 	}
 	for _, i := range list.Invitations {
-		if i.ID == bobKey.ID {
-			t.Error("the list shows a key of a user outside the scope")
+		if i.ID == bobCode.ID {
+			t.Error("the list shows a code of a user outside the scope")
 		}
 	}
-	if w := revoke(bobKey.ID); w.Code != 404 {
-		t.Errorf("revoking bob's key: %d, want 404", w.Code)
+	if w := revoke(bobCode.ID); w.Code != 404 {
+		t.Errorf("revoking bob's code: %d, want 404", w.Code)
 	}
-	if w := revoke(aliceKey.ID); w.Code != 200 {
-		t.Errorf("revoking alice's key: %d %s", w.Code, w.Body)
+	if w := revoke(aliceCode.ID); w.Code != 200 {
+		t.Errorf("revoking alice's code: %d %s", w.Code, w.Body)
 	}
 
-	// An everything scope keeps the full admin reach, infrastructure keys too.
+	// An everything scope keeps the full admin reach, infrastructure codes too.
 	r.asKey("root", everythingScope{})
-	r.call(t, "invitation_list", `{"all":true}`, &list)
+	r.call(t, "invitation_list", `{}`, &list)
 	if len(list.Invitations) != 3 {
-		t.Errorf("everything scope lists %d keys, want 3", len(list.Invitations))
+		t.Errorf("everything scope lists %d codes, want 3", len(list.Invitations))
 	}
-	if w := revoke(bobKey.ID); w.Code != 200 {
-		t.Errorf("everything scope revoking bob's key: %d %s", w.Code, w.Body)
+	if w := revoke(bobCode.ID); w.Code != 200 {
+		t.Errorf("everything scope revoking bob's code: %d %s", w.Code, w.Body)
 	}
-	if w := r.call(t, "invitation_create", `{"mode":"reusable","ttl":"1w","kind":"infrastructure"}`, nil); w.Code != 200 {
-		t.Errorf("infrastructure key from an everything scope: %d %s", w.Code, w.Body)
+	if w := r.call(t, "invitation_create", `{"validity":"1w","kind":"infrastructure"}`, nil); w.Code != 200 {
+		t.Errorf("infrastructure code from an everything scope: %d %s", w.Code, w.Body)
 	}
 }
 

@@ -12,12 +12,10 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/testutil/hubstore"
 )
 
-// TestInvitationOpsFollowTheBuildSwitch starts the Hub from its own modules.
-// While the build switch of epic E1 (proto.EnrollCodeEnabled) is off the Hub
-// serves the key forms of the invitation operations and answers
-// invitation_reveal and worker_enrollment_reissue unsupported_op; once it is
-// on, it serves the code forms and both operations.
-func TestInvitationOpsFollowTheBuildSwitch(t *testing.T) {
+// TestInvitationOpsServeTheCodeForms starts the Hub from its own modules: it
+// serves the code forms of the invitation operations, invitation_reveal and
+// worker_enrollment_reissue, and no key form.
+func TestInvitationOpsServeTheCodeForms(t *testing.T) {
 	const adminPW = "invitation-codes-switch-pw-1"
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
 	t.Setenv("MINION_ADMIN_PASSWORD", adminPW)
@@ -42,21 +40,22 @@ func TestInvitationOpsFollowTheBuildSwitch(t *testing.T) {
 
 	id := ops.NewUUIDv7()
 	_, body, _ = hc.do("POST", "/api/v1/ops/invitation_reveal", map[string]string{"id": id}, hdr)
-	if got, want := errCode(body), map[bool]proto.Code{false: proto.CodeUnsupportedOp, true: proto.CodeNotFound}[proto.EnrollCodeEnabled]; got != want {
-		t.Errorf("invitation_reveal = %s, want %s", body, want)
+	if got := errCode(body); got != proto.CodeNotFound {
+		t.Errorf("invitation_reveal = %s, want %s", body, proto.CodeNotFound)
 	}
 	_, body, _ = hc.do("POST", "/api/v1/ops/worker_enrollment_reissue", map[string]string{"worker_id": id}, hdr)
-	if got := errCode(body); (got == proto.CodeUnsupportedOp) == proto.EnrollCodeEnabled {
+	if got := errCode(body); got == proto.CodeUnsupportedOp {
 		t.Errorf("worker_enrollment_reissue = %s", body)
 	}
 	code, body, _ = hc.do("POST", "/api/v1/ops/invitation_create", map[string]string{"validity": "1h"}, hdr)
-	if proto.EnrollCodeEnabled {
-		var res ops.InvitationCodeCreateResult
-		if code != 200 || json.Unmarshal([]byte(body), &res) != nil || !strings.HasPrefix(res.Code, "MN-") || !strings.HasSuffix(res.Command, " --code "+res.Code) {
-			t.Errorf("invitation_create = %d %s", code, body)
-		}
-	} else if errCode(body) != proto.CodeInvalidArgument || !strings.Contains(body, "mode") {
-		// The key form wants a mode: it is the form that is served.
+	var res ops.InvitationCodeCreateResult
+	if code != 200 || json.Unmarshal([]byte(body), &res) != nil || !strings.HasPrefix(res.Code, "MN-") || !strings.HasSuffix(res.Command, " --code "+res.Code) {
 		t.Errorf("invitation_create = %d %s", code, body)
+	}
+	// The key form is not served: its members are unknown, and the answer is
+	// a code, never a key.
+	code, body, _ = hc.do("POST", "/api/v1/ops/invitation_create", map[string]string{"mode": "one_time", "ttl": "1h"}, hdr)
+	if strings.Contains(body, "mnk_") || (code == 200 && !strings.Contains(body, `"code":"MN-`)) {
+		t.Errorf("invitation_create with the key form = %d %s", code, body)
 	}
 }

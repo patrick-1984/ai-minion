@@ -15,7 +15,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -111,7 +110,7 @@ func defaultWorkerUpDeps(stderr io.Writer) workerUpDeps {
 		readStatus:     readUpStatus,
 		ownerHooks:     runOwnerHooks,
 		replace:        defaultReplaceDeps(),
-		codes:          workerCodeDeps{enabled: proto.EnrollCodeEnabled},
+		codes:          workerCodeDeps{},
 	}
 }
 
@@ -203,8 +202,8 @@ to the mounted file during configuration.`,
 	cmd.Flags().StringVar(&asUser, "as-user", "", "Install the service for this Unix user (needs root; default: the user that ran sudo)")
 	addSettingFlags(cmd, deps.registry(), config.ScopeWorker)
 	addJoinFlag(cmd, deps.registry())
-	addCodeFlag(cmd, deps.codes)
-	addReplaceFlags(cmd, deps.codes.enabled)
+	addCodeFlag(cmd)
+	addReplaceFlags(cmd)
 	return cmd
 }
 
@@ -249,11 +248,8 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 		}
 	}
 	if replaceRequested(cmd) && !join.Applied && !codeReplace {
-		if deps.codes.enabled {
-			return errors.New("--replace, --keep and --interactive-replace go with --join, or with --server and an invitation code: " +
-				"they decide what happens to an existing Worker when it joins a Hub")
-		}
-		return errors.New("--replace, --keep and --interactive-replace go with --join: they decide what happens to an existing Worker when a join token is used")
+		return errors.New("--replace, --keep and --interactive-replace go with --join, or with --server and an invitation code: " +
+			"they decide what happens to an existing Worker when it joins a Hub")
 	}
 	joinArg, _ := cmd.Flags().GetString("join")
 	if !foreground && (codeReplace || (join.Applied && (replaceRequested(cmd) || strings.TrimSpace(joinArg) == "-"))) {

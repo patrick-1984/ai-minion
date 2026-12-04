@@ -6,10 +6,6 @@ package cc.nasz.minion
 // Worker on stdin (worker up --code -); it is never in an argument list, the
 // environment or the app's preferences.
 internal object InvitationCode {
-    // The build switch of epic E1, EnrollCodeEnabled in internal/proto/features.go, which the build reads: the app
-    // offers the invitation code exactly when its embedded Worker takes one, and the join token until then.
-    val enabled: Boolean get() = BuildConfig.ENROLL_CODE
-
     private const val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     private const val PREFIX = "MN"
 

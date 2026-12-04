@@ -375,8 +375,8 @@ func TestWorkerEnrollCodeKeepsTheCodeInMemoryOnly(t *testing.T) {
 			!bytes.Equal(hl.WorkerPub, hellos[0].WorkerPub) {
 			t.Fatalf("hello %+v", hl)
 		}
-		if slices.Contains(hl.Features, proto.FeatureEnrollCode) != proto.EnrollCodeEnabled {
-			t.Fatalf("features %v: enroll.code is announced only while the build switch of epic E1 is on", hl.Features)
+		if !slices.Contains(hl.Features, proto.FeatureEnrollCode) {
+			t.Fatalf("features %v: enroll.code is not announced", hl.Features)
 		}
 	}
 	if len(w.sleeps) != 1 {

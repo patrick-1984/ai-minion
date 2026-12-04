@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
-	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 )
 
@@ -40,7 +39,7 @@ func TestSudoProvisionKeepsTargetIdentityOnRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := newInviteHub(t)
-	key := h.newKey(t, ops.InvitationOneTime)
+	key := h.newKey(t, 1)
 	token, err := identity.NewJoinToken(h.url(), key)
 	if err != nil {
 		t.Fatal(err)

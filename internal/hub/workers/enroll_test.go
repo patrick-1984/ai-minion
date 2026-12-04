@@ -70,10 +70,19 @@ func newEnrollHub(t *testing.T, mutate func(*EnrollConfig)) *enrollHub {
 	return &enrollHub{testHub: h, inv: inv, enr: enr, clock: clock}
 }
 
-// create makes a key for owner through the service.
+// create makes a key for owner through the service; a reusable key, which
+// the service no longer makes, is stored as a key made before the upgrade
+// (epic E1), with the use limit the service gave it then.
 func (h *enrollHub) create(owner string, admin bool, a ops.InvitationCreateArgs) ops.InvitationCreateResult {
 	h.t.Helper()
 	ensureUser(h.t, h.st, owner)
+	if a.Mode == ops.InvitationReusable {
+		limit := a.MaxUses
+		if limit == 0 && !admin {
+			limit = ops.DefaultReusableMaxUses
+		}
+		return preUpgradeKey(h.t, h.st, h.svc.Identity().Fingerprint(), owner, a, limit, h.clock.Now())
+	}
 	res, err := h.inv.Create(context.Background(), InvitationCaller{UserID: owner, Actor: owner, Admin: admin}, a)
 	if err != nil {
 		h.t.Fatal(err)

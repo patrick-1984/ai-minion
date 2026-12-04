@@ -214,9 +214,8 @@ class MainActivity : Activity() {
 
         done = button("OK, keep running in the background") { keepRunningInBackground() }
         pair = button("Pair with a Hub") { showJoin(Join.PAIR) }
-        // Epic E1: an invitation code replaces the join token once the embedded Worker takes one.
-        token = if (InvitationCode.enabled) button("Use an invitation code") { showJoin(Join.CODE) }
-            else button("Use a join token") { showJoin(Join.TOKEN) }
+        // Epic E1: the invitation code replaced the join token.
+        token = button("Use an invitation code") { showJoin(Join.CODE) }
         start = button("Start Worker") { worker?.start() }
         pause = button("Pause") { worker?.pause(model.status == "Paused") }
         stop = button("Stop Worker") {
@@ -319,8 +318,8 @@ class MainActivity : Activity() {
             null -> ""
         })
         done.visible(value.wanted && !value.busy && value.code.isBlank())
-        // Once the embedded Worker takes invitation codes it pairs with a pairing code only on a terminal.
-        pair.visible(!configured && !value.busy && !InvitationCode.enabled)
+        // The embedded Worker takes invitation codes, so it pairs with a pairing code only on a terminal.
+        pair.visible(false)
         token.visible(!configured && !value.busy)
         start.visible(configured && !value.wanted && !value.busy)
         pause.visible(value.wanted && !value.busy)

@@ -32,7 +32,7 @@ func TestInvitationCommandsUseTheConfiguredPublicURL(t *testing.T) {
 		if code != 200 {
 			t.Fatalf("login = %d", code)
 		}
-		code, body, _ = formDo(hc, "POST", "/invitations", csrf, url.Values{"mode": {"one_time"}, "ttl": {"24h"}, "name": {"laptop"}})
+		code, body, _ = formDo(hc, "POST", "/workers/add/code", csrf, url.Values{"validity": {"1d"}, "name": {"laptop"}})
 		if code != 200 || !strings.Contains(body, "minion worker up --server ") {
 			t.Fatalf("create invitation = %d\n%s", code, body)
 		}
@@ -41,7 +41,7 @@ func TestInvitationCommandsUseTheConfiguredPublicURL(t *testing.T) {
 
 	t.Run("configured", func(t *testing.T) {
 		body, base := create(t, &Config{DataDir: hubstore.Dir(t), PublicURL: "https://hub.public.example"})
-		if !strings.Contains(body, "--server https://hub.public.example ") || !strings.Contains(body, `MINION_SERVER: "https://hub.public.example"`) {
+		if !strings.Contains(body, "--server https://hub.public.example --code MN-") {
 			t.Errorf("the commands do not use the configured public URL:\n%s", body)
 		}
 		if strings.Contains(body, base) {
@@ -50,7 +50,7 @@ func TestInvitationCommandsUseTheConfiguredPublicURL(t *testing.T) {
 	})
 	t.Run("not configured", func(t *testing.T) {
 		body, base := create(t, &Config{DataDir: hubstore.Dir(t)})
-		if !strings.Contains(body, "--server "+base+" ") {
+		if !strings.Contains(body, "--server "+base+" --code MN-") {
 			t.Errorf("without a public URL the commands should name %s:\n%s", base, body)
 		}
 	})

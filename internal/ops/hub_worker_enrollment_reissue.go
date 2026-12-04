@@ -1,10 +1,6 @@
 package ops
 
-import (
-	"reflect"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
-)
+import "reflect"
 
 // OpWorkerEnrollmentReissue is the name of the Hub operation that issues a new
 // invitation code for a Worker that enrolled with a code and never connected:
@@ -30,8 +26,7 @@ func (a WorkerEnrollmentReissueArgs) Validate() error {
 
 // WorkerEnrollmentReissueOp returns the declaration of
 // worker_enrollment_reissue. Its result is a new invitation as
-// invitation_create returns it. The Default catalog registers it only while
-// the build switch of epic E1 (proto.EnrollCodeEnabled) is on.
+// invitation_create returns it.
 func WorkerEnrollmentReissueOp() Op {
 	return Op{
 		Name: OpWorkerEnrollmentReissue,
@@ -47,7 +42,5 @@ func WorkerEnrollmentReissueOp() Op {
 }
 
 func init() {
-	if proto.EnrollCodeEnabled {
-		Register(WorkerEnrollmentReissueOp())
-	}
+	Register(WorkerEnrollmentReissueOp())
 }

@@ -36,9 +36,6 @@ package cli
 // changes nothing; nothing is concluded from missing input. On the terminal,
 // an empty answer keeps the way of today: the Worker pairs with a pairing
 // code that it shows (until that way is retired).
-//
-// While the build switch of epic E1 (proto.EnrollCodeEnabled) is off, worker
-// up has no --code flag, reads no MINION_CODE_FILE and asks for no code.
 
 import (
 	"bytes"
@@ -82,9 +79,6 @@ var errNoCodeInput = fmt.Errorf("this Worker is not enrolled with the Hub yet an
 
 // workerCodeDeps are the seams of the invitation code of "worker up".
 type workerCodeDeps struct {
-	// enabled is the build switch of epic E1 (proto.EnrollCodeEnabled); while
-	// it is off there is no code input at all. Tests turn it on.
-	enabled bool
 	// tty opens the controlling terminal; nil opens the real one.
 	tty func() (io.ReadWriteCloser, error)
 	// readFile reads the file MINION_CODE_FILE names; nil reads it with the
@@ -109,11 +103,8 @@ func (d workerCodeDeps) readCodeFile(path string) ([]byte, error) {
 	return readPrivateCodeFile(path)
 }
 
-// addCodeFlag adds --code to "worker up" while the build switch is on.
-func addCodeFlag(cmd *cobra.Command, deps workerCodeDeps) {
-	if !deps.enabled {
-		return
-	}
+// addCodeFlag adds --code to "worker up".
+func addCodeFlag(cmd *cobra.Command) {
 	cmd.Flags().String(codeFlag, "", fmt.Sprintf("The invitation code from the Hub's Add worker page (MN-XXXX-XXXX, or MN-XXXX-XXXX-XXXX "+
 		"for several machines), or - to read it from the first line of standard input. Without a terminal, give it so or with %s "+
 		"(the path of a private file that holds it); on a terminal worker up asks for it", codeFileEnv))
@@ -143,9 +134,6 @@ type upCode struct {
 // invitation key, are an error that names both. Nothing is read here.
 func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lookupEnv func(string) (string, bool), joined bool) (*upCode, error) {
 	c := &upCode{deps: deps}
-	if !deps.enabled {
-		return c, nil
-	}
 	if f := cmd.Flags().Lookup(codeFlag); f != nil && f.Changed {
 		if v := strings.TrimSpace(f.Value.String()); v == "-" {
 			c.stdin = true
@@ -214,12 +202,11 @@ func (c *upCode) value() *identity.PairingCode {
 }
 
 // replaces reports whether the replacement flags of this run (--replace, --keep,
-// --interactive-replace) go with an invitation code: the build has codes, the
-// command names a Hub address by flag or environment, and gives no invitation
-// key. The installer's flags of a join token (--prepare-join, --join-consent)
-// never do.
+// --interactive-replace) go with an invitation code: the command names a Hub
+// address by flag or environment, and gives no invitation key. The
+// installer's flags of a join token (--prepare-join, --join-consent) never do.
 func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv func(string) (string, bool)) (bool, error) {
-	if c == nil || !c.deps.enabled {
+	if c == nil {
 		return false, nil
 	}
 	asked := false
@@ -258,7 +245,7 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
 // already enrolled is not used; notes receives one line about it.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
-	if c == nil || !c.deps.enabled || c.have || c.declined {
+	if c == nil || c.have || c.declined {
 		return nil
 	}
 	hub, err := config.ResolveWorkerHub(res)
@@ -305,7 +292,7 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 // never deleted), or the prompt on the controlling terminal. A read that
 // already happened is not repeated.
 func (c *upCode) read(ctx context.Context, cmd *cobra.Command) error {
-	if c == nil || !c.deps.enabled || c.have || c.declined {
+	if c == nil || c.have || c.declined {
 		return nil
 	}
 	var line, from string

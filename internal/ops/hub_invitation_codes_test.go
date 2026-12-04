@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // codeOps is a catalog with the invitation operations of epic E1.
@@ -112,22 +110,30 @@ func TestInvitationOpsDeclarations(t *testing.T) {
 	}
 }
 
-// TestInvitationOpsFollowTheBuildSwitch: the Default catalog holds the key
-// forms while the build switch of epic E1 is off, the code forms once it is
-// on, and never both.
-func TestInvitationOpsFollowTheBuildSwitch(t *testing.T) {
+// TestInvitationOpsInTheDefaultCatalog: the Default catalog holds the code
+// forms, invitation_reveal and worker_enrollment_reissue, and no operation of
+// it makes, lists or revokes an invitation key.
+func TestInvitationOpsInTheDefaultCatalog(t *testing.T) {
 	create, ok := Lookup(OpInvitationCreate)
 	if !ok {
 		t.Fatal("invitation_create is not in the catalog")
 	}
-	_, reveal := Lookup(OpInvitationReveal)
-	_, reissue := Lookup(OpWorkerEnrollmentReissue)
-	codes := create.Args == reflect.TypeFor[InvitationCodeCreateArgs]()
-	if codes != proto.EnrollCodeEnabled || reveal != proto.EnrollCodeEnabled || reissue != proto.EnrollCodeEnabled {
-		t.Errorf("switch %v: code forms %v, invitation_reveal %v, worker_enrollment_reissue %v", proto.EnrollCodeEnabled, codes, reveal, reissue)
-	}
-	if !proto.EnrollCodeEnabled && create.Args != reflect.TypeFor[InvitationCreateArgs]() {
+	if create.Args != reflect.TypeFor[InvitationCodeCreateArgs]() {
 		t.Errorf("invitation_create takes %s", create.Args)
+	}
+	if _, ok := Lookup(OpInvitationReveal); !ok {
+		t.Error("invitation_reveal is not in the catalog")
+	}
+	if _, ok := Lookup(OpWorkerEnrollmentReissue); !ok {
+		t.Error("worker_enrollment_reissue is not in the catalog")
+	}
+	for _, op := range All() {
+		for _, ty := range []reflect.Type{op.Args, op.Result} {
+			switch ty {
+			case reflect.TypeFor[InvitationCreateArgs](), reflect.TypeFor[InvitationCreateResult](), reflect.TypeFor[InvitationListResult]():
+				t.Errorf("%s takes or returns an invitation key form (%s)", op.Name, ty)
+			}
+		}
 	}
 }
 
@@ -232,13 +238,12 @@ func TestInvitationOpsListResultIsNeverNull(t *testing.T) {
 	}
 }
 
-// TestInvitationOpsDescribeTheirMembers: the members only the code forms
-// have are described for the CLI help and the MCP schema; kind and max_uses,
-// which the key forms have too, are described as the code forms mean them
-// while the catalog holds the code forms.
+// TestInvitationOpsDescribeTheirMembers: the members of the code forms are
+// described for the CLI help and the MCP schema; kind and max_uses as the
+// code forms mean them.
 func TestInvitationOpsDescribeTheirMembers(t *testing.T) {
 	for op, members := range map[string][]string{
-		OpInvitationCreate: {"label", "validity", "approve_at_once"},
+		OpInvitationCreate: {"label", "validity", "approve_at_once", "kind", "max_uses"},
 		OpInvitationList:   {"state"},
 	} {
 		for _, m := range members {
@@ -250,17 +255,11 @@ func TestInvitationOpsDescribeTheirMembers(t *testing.T) {
 	if !strings.Contains(MemberDoc(OpInvitationCreate, "validity"), "unlimited") {
 		t.Errorf("validity = %q", MemberDoc(OpInvitationCreate, "validity"))
 	}
-	shared := invitationCodeSharedMemberDocs[OpInvitationCreate]
-	if d := shared["kind"]; !strings.Contains(d, KindInfrastructure) || !strings.Contains(d, "admins only") {
+	if d := MemberDoc(OpInvitationCreate, "kind"); !strings.Contains(d, KindInfrastructure) || !strings.Contains(d, "admins only") {
 		t.Errorf("kind = %q", d)
 	}
-	if d := shared["max_uses"]; !strings.Contains(d, "1 when omitted") || !strings.Contains(d, "100") || !strings.Contains(d, "MN-XXXX-XXXX-XXXX") {
+	if d := MemberDoc(OpInvitationCreate, "max_uses"); !strings.Contains(d, "1 when omitted") || !strings.Contains(d, "100") || !strings.Contains(d, "MN-XXXX-XXXX-XXXX") {
 		t.Errorf("max_uses = %q", d)
-	}
-	for _, m := range []string{"kind", "max_uses"} {
-		if got := MemberDoc(OpInvitationCreate, m) == shared[m]; got != proto.EnrollCodeEnabled {
-			t.Errorf("switch %v: the description of %s is the code form's: %v", proto.EnrollCodeEnabled, m, got)
-		}
 	}
 }
 
