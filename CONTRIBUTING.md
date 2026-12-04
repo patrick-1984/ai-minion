@@ -23,6 +23,7 @@ English.
 | `make build` | Builds `bin/minion` with `CGO_ENABLED=0`. Version, commit and build date are injected with `-ldflags` (`VERSION`, `COMMIT`, `DATE` can be overridden; the default version is `dev`). |
 | `make cross` | Builds linux amd64/arm64/armv7 (`GOARM=7`), darwin amd64/arm64 and windows amd64/arm64 into `bin/cross/`, all with `CGO_ENABLED=0`. |
 | `make tray` | Builds `bin/minion-tray`, the optional desktop tray (a separate binary; macOS needs `CGO_ENABLED=1`). See [Desktop tray](docs/guides/tray.md). |
+| `make mcpb` | Builds `dist/mcpb/minion-claude-desktop-<version>.mcpb`, the Minion extension of the Claude desktop app for macOS and Windows (`VERSION=vX.Y.Z`; `dev` packs version 0.0.0-dev). Pure Go, any host. See [Claude desktop app](docs/guides/claude-desktop.md). |
 | `make check-headless` | Fails if a package other than `cmd/minion-tray` imports a GUI library, if the armv7 tray build links one, or if goreleaser, `make cross` or the tray workflow would build the tray for the headless targets or for armv7. |
 | `make test` | `go test ./...` (`TAGS=tmux` adds the tmux-tagged tests). |
 | `make test-race` | `go test -race ./...` (needs CGO; `TAGS=tmux` adds the tmux-tagged tests, which CI always runs). |

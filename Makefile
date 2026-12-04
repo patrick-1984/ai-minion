@@ -32,7 +32,7 @@ TESTTAGS := $(if $(TAGS),-tags $(TAGS))
 LINT_TARGETS := linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64
 LINT_TAGS    := tmux,e2e
 
-.PHONY: tray check-headless build cross test test-race lint lint-negative check-english check-private-names check-tmux check-docs check-compose check-skeleton vuln e2e snapshot clean help
+.PHONY: tray mcpb check-headless build cross test test-race lint lint-negative check-english check-private-names check-tmux check-docs check-compose check-skeleton vuln e2e snapshot clean help
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -52,6 +52,9 @@ cross: ## Build every release target into bin/cross/ (CGO_ENABLED=0)
 
 tray: ## Build bin/minion-tray (the opt-in desktop tray; macOS needs CGO_ENABLED=1)
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/minion-tray ./cmd/minion-tray
+
+mcpb: ## Build dist/mcpb/minion-claude-desktop-<version>.mcpb, the Minion extension of the Claude desktop app (VERSION=vX.Y.Z; dev packs 0.0.0-dev)
+	scripts/mcpb-package.sh $(VERSION)
 
 check-headless: ## Fail if a headless package imports a GUI library, or the tray builds for armv7
 	scripts/check-headless.sh

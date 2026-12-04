@@ -87,6 +87,39 @@ func TestReleaseIncludesSameRunSignedAndroidAPK(t *testing.T) {
 	}
 }
 
+// The Minion extension of the Claude desktop app (mcpb.yml): built, validated
+// with the pinned MCPB tool and smoke-tested on Windows and macOS before
+// goreleaser, downloaded into mcpb-dist and covered by the signed
+// checksums.txt and the draft. The workflow never touches a release.
+func TestReleaseIncludesTheClaudeDesktopExtension(t *testing.T) {
+	doc := readRepoFile(t, ".github/workflows/release.yml")
+	mcpb := jobBlock(t, doc, "mcpb")
+	mustContain(t, "mcpb job", mcpb, "if: github.ref_type == 'tag'", "uses: ./.github/workflows/mcpb.yml")
+	release := jobBlock(t, doc, "release")
+	mustContain(t, "release job", release, "- mcpb\n", "name: mcpb", "path: mcpb-dist")
+	if strings.Index(release, "path: mcpb-dist") > strings.Index(release, "goreleaser release (draft)") {
+		t.Error("the extension must enter the asset set before checksums are signed")
+	}
+	config := readRepoFile(t, ".goreleaser.yaml")
+	if strings.Count(config, "glob: mcpb-dist/minion-claude-desktop-*.mcpb") != 2 {
+		t.Error("the extension must be both checksummed and published")
+	}
+	wf := readRepoFile(t, ".github/workflows/mcpb.yml")
+	mustContain(t, "mcpb.yml", wf, "workflow_call:", "MCPB_VERSION: 2.1.2", "scripts/mcpb-package.sh",
+		"npx --yes @anthropic-ai/mcpb@${MCPB_VERSION} validate", "runs-on: windows-latest", "runs-on: macos-latest",
+		"lipo -archs", "name: mcpb")
+	mustNotContain(t, "mcpb.yml", wf, "gh release", "contents: write", "gh api")
+	pinned := regexp.MustCompile(`^[\w./-]+@[0-9a-f]{40}( #.*)?$`)
+	for _, m := range regexp.MustCompile(`(?m)^\s*(?:- )?uses: (.*)$`).FindAllStringSubmatch(wf, -1) {
+		if !pinned.MatchString(strings.TrimSpace(m[1])) {
+			t.Errorf("mcpb.yml: action %q is not pinned to a commit SHA", m[1])
+		}
+	}
+	if !strings.Contains(readRepoFile(t, ".gitignore"), "/mcpb-dist/\n") {
+		t.Error("mcpb-dist must be ignored, or goreleaser finds the tree dirty")
+	}
+}
+
 // runSteps returns every "run:" step of a workflow as its command text: the
 // value of a single-line "run: cmd", or the dedented lines of a "run: |"
 // block. The workflow files are read as text on purpose (the project has no
