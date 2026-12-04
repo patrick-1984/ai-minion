@@ -696,6 +696,11 @@ func (p *Pairer) Run(ctx context.Context) (Enrollment, error) {
 		// without authenticating the Hub is retired first: its record goes, so
 		// that neither this run nor a restart can bring it back.
 		p.retireIfExposed(gen, life, err)
+		if life.hasRecord() {
+			// The Hub may have committed this code: the next attempt is a
+			// resume, which the Hub lists as no pairing request.
+			p.cfg.Private.markResume()
+		}
 		if ctx.Err() != nil {
 			return Enrollment{}, ctx.Err()
 		}
@@ -1257,7 +1262,7 @@ func (b *codeBox) printLocked() {
 
 func (b *codeBox) show(root []byte, admit bool) {
 	if b.p.cfg.Private != nil {
-		b.p.present(b.life.code, root, b.life.expiry(b.p.ttl))
+		b.p.present(b.life.code, root, b.life.expiry(b.p.ttl), b.life.hasRecord())
 		return
 	}
 	b.p.showCode(b.life.code, b.notice, root, admit)

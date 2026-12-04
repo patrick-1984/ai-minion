@@ -11,10 +11,12 @@
 // leaves the Worker; it maps a local request to its session (the calling
 // session of a call the Worker forwards to the Hub).
 //
-// The host reads no screen and writes nothing: Snapshot, Capture, PasteText,
-// SendKeys, CreateSession and SetOption refuse, and the Worker announces none
-// of the operations that would need them. Kind and state come from the host
-// itself (term.StateReporter).
+// The host has no screen and writes nothing: Snapshot and Capture return a
+// short status card that the host writes itself (the session, its state, since
+// when it is attached, its last tool call; nothing of a conversation, which
+// the Worker never sees); PasteText, SendKeys, CreateSession and SetOption
+// refuse, and the Worker announces none of the operations that would need
+// them. Kind and state come from the host itself (term.StateReporter).
 //
 // Owner: Story A136 (Claude desktop app and Duet, DESIGN-v3 M3).
 package claude

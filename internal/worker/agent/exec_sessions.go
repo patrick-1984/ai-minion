@@ -89,6 +89,14 @@ func (e *Executor) inspect(ctx context.Context, session string, ref term.PaneRef
 		incomplete = true
 	}
 	p := &pane{ref: ref, screen: scr, info: basicInfo(session, ref), incomplete: incomplete}
+	if kind, state, ok := paneStateOf(e.host, ref); ok {
+		// A host without screens (a Claude app connection) reports kind and
+		// state itself; its screen is a status card it wrote, never
+		// classified and never a dialog.
+		p.info.Kind, p.info.State, p.info.InputKind = kind, state, kind
+		e.locate(ctx, &p.info)
+		return p, nil
+	}
 	p.class = e.classify.Classify(ctx, agentdetect.Input{Command: ref.Command, PID: ref.PID, Screen: scr})
 	p.info.Kind, p.info.State, p.info.InputKind = p.class.Shown(), p.class.State, p.class.Kind // Shown is for display; authorization reads p.class.Kind
 	if !incomplete {
@@ -317,7 +325,7 @@ func (e *Executor) readTarget(ctx context.Context, t ops.Target) (*pane, error) 
 		return nil, err
 	}
 	p, err := e.inspect(ctx, t.SessionName, ref)
-	if err == nil {
+	if _, reports := e.host.(term.StateReporter); err == nil && !reports {
 		reader, _ := e.state.(nativeStateReader)
 		reportState(ctx, reader, e.classify, &p.info, p.screen, p.info.SessionCreated, p.class.Background)
 	}

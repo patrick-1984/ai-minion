@@ -459,7 +459,9 @@ func ClaudeWorkerName(host string) string {
 // it), as an absolute path, and is not the default state directory: a
 // default, an inherited relative value or the directory of the normal Worker
 // of this user would make the app share the key and the pairing of that
-// Worker.
+// Worker. The directory of the normal Worker is also refused under another
+// name (a symbolic link or a junction to it, gate v3 finding 8): when both
+// exist, they are compared as files.
 func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	if state.Source == SourceDefault {
 		return fmt.Errorf("setting %q is claude: %q must name the state directory of this app installation (the extension sets it)", KeyManagedHost, KeyStateDir)
@@ -467,7 +469,17 @@ func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	if !filepath.IsAbs(strings.TrimSpace(state.Value)) {
 		return fmt.Errorf("setting %q is claude: %q (%s) must be an absolute path", KeyManagedHost, KeyStateDir, state.Source)
 	}
-	if def, err := env.StateDir(); err == nil && def != "" && filepath.Clean(def) == filepath.Clean(abs) {
+	def, err := env.StateDir()
+	if err != nil || def == "" {
+		return nil
+	}
+	same := filepath.Clean(def) == filepath.Clean(abs)
+	if !same {
+		fa, errA := os.Stat(abs)
+		fd, errD := os.Stat(def)
+		same = errA == nil && errD == nil && os.SameFile(fa, fd)
+	}
+	if same {
 		return fmt.Errorf("setting %q is claude: %q must not be the state directory of the normal Worker (%s)", KeyManagedHost, KeyStateDir, def)
 	}
 	return nil

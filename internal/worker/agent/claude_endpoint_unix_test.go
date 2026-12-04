@@ -157,6 +157,28 @@ func TestClaudeWorkerServesItsInstallationSocket(t *testing.T) {
 	if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: ops.OpWorkersList, Args: json.RawMessage(`{}`), Pane: tok}).next(); typ != proto.TypeError || string(data) != `"`+string(proto.CodeWorkerOffline)+`"` {
 		t.Errorf("workers_list without a Hub: %s %s", typ, data)
 	}
+	// A reviewed answer and a submitted multi-line prompt to another Worker
+	// pass the feature check of the socket (the Hub checks them against the
+	// target) and reach the forward, although the app Worker serves no write
+	// itself (gate v3 finding 1). For its own sessions they stay refused.
+	other := ops.NewUUIDv7()
+	for _, rq := range []struct{ op, args string }{
+		{ops.OpAnswer, `{"request_id":"` + ops.NewUUIDv7() + `","target":{"worker_id":"` + other + `","session_name":"x"},"choice":"1"}`},
+		{ops.OpSendText, `{"request_id":"` + ops.NewUUIDv7() + `","target":{"worker_id":"` + other + `","session_name":"x"},"text":"a\nb","submit":true}`},
+	} {
+		wire := localapi.QualifiedOp(rq.op, ops.LocalRequiredFeatures(rq.op, json.RawMessage(rq.args)))
+		if wire == rq.op {
+			t.Fatalf("%s needs no feature", rq.op)
+		}
+		if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: wire, Args: json.RawMessage(rq.args), Pane: tok}).next(); typ != proto.TypeError || string(data) != `"`+string(proto.CodeWorkerOffline)+`"` {
+			t.Errorf("%s to another Worker: %s %s", wire, typ, data)
+		}
+		own := strings.Replace(rq.args, `"worker_id":"`+other+`",`, "", 1)
+		wire = localapi.QualifiedOp(rq.op, ops.LocalRequiredFeatures(rq.op, json.RawMessage(own)))
+		if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: wire, Args: json.RawMessage(own), Pane: tok}).next(); typ != proto.TypeError || string(data) != `"`+string(proto.CodeUnsupportedOp)+`"` {
+			t.Errorf("%s to its own session: %s %s", wire, typ, data)
+		}
+	}
 
 	// The session ends with the connection.
 	_ = att.conn.Close()
@@ -169,12 +191,58 @@ func TestClaudeWorkerServesItsInstallationSocket(t *testing.T) {
 func TestClaudeWorkerStopsForAnotherHubAddress(t *testing.T) {
 	rt, sock := startClaudeWorker(t)
 	c := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
-		Token: strings.Repeat("e", claude.TokenLength), Version: version.Version, Hub: "https://hub.example",
+		Token: strings.Repeat("e", claude.TokenLength), Version: version.Version, Hub: "https://hub.example", Started: 1,
 	})})
 	typ, data := c.next()
 	var reply AttachReply
 	if typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Restart || reply.Reason != "Hub address" {
 		t.Fatalf("attach with another Hub: %s %s", typ, data)
+	}
+	select {
+	case <-rt.stopReq:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Worker did not ask to stop")
+	}
+}
+
+// Processes with different Hub addresses do not restart the Worker for each
+// other in turn: one that started before the attached ones is told that
+// newer settings apply and the Worker keeps running; one that started after
+// them takes the Worker over, and the attached ones are told (gate v3
+// finding 3).
+func TestClaudeWorkerTakeoverByTheLatestProcess(t *testing.T) {
+	rt, sock := startClaudeWorker(t)
+	attached := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("a", claude.TokenLength), Version: version.Version, Started: 100,
+	})})
+	var reply AttachReply
+	if typ, data := attached.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || reply.Session == "" {
+		t.Fatalf("attach: %s %s", typ, data)
+	}
+	for _, started := range []int64{0, 50, 100} {
+		old := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+			Token: strings.Repeat("b", claude.TokenLength), Version: version.Version, Hub: "https://old.example", Started: started,
+		})})
+		reply = AttachReply{}
+		if typ, data := old.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Superseded || reply.Restart {
+			t.Fatalf("an older process (started %d) with another Hub: %s %s", started, typ, data)
+		}
+	}
+	select {
+	case <-rt.stopReq:
+		t.Fatal("an older process made the Worker stop")
+	case <-time.After(300 * time.Millisecond):
+	}
+	newer := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("c", claude.TokenLength), Version: version.Version, Hub: "https://new.example", Started: 200,
+	})})
+	reply = AttachReply{}
+	if typ, data := newer.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Restart {
+		t.Fatalf("a newer process with another Hub: %s %s", typ, data)
+	}
+	reply = AttachReply{}
+	if typ, data := attached.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Superseded {
+		t.Fatalf("the attached process was not told: %s %s", typ, data)
 	}
 	select {
 	case <-rt.stopReq:

@@ -141,7 +141,7 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	srv, err := localapi.New(localapi.Config{
 		Executor: localExecutor{
 			ex: ex, log: log, live: live, stateDir: env.Settings().StateDir, pipe: pipeSvc, calls: calls, stop: env.RequestStop,
-			app: app, appHub: claudeHubOf(env.Settings()),
+			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app),
 			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn, registration: registration,
 			master: func() masterFiles {
 				if m := masterFeature(env); m != nil {
@@ -210,6 +210,19 @@ type localExecutor struct {
 	// address that Worker started with.
 	app    *claude.Host
 	appHub string
+	// takeover orders the extension processes of that installation that
+	// attach with other settings (claude_endpoint.go); nil for every other
+	// Worker.
+	takeover *claudeTakeover
+}
+
+// appTakeover is the [claudeTakeover] of the Worker of a Claude app
+// installation, nil for every other Worker.
+func appTakeover(app *claude.Host) *claudeTakeover {
+	if app == nil {
+		return nil
+	}
+	return newClaudeTakeover()
 }
 
 func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progress func(json.RawMessage)) (json.RawMessage, error) {
@@ -222,6 +235,14 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		// The local socket also forwards session control (local_forward.go).
 		// So does it app installs on another Worker (local_apps.go).
 		have := proto.NormaliseFeatures(append(l.ex.Features(), proto.FeatureSessionForward, proto.FeatureAppInstallForward))
+		if l.app != nil && forwardsToHub(base, rq.Args, l.ex.policy.WorkerID()) {
+			// The Worker of a Claude app serves no write itself: it sends a
+			// request that names another Worker on to the Hub unchanged, and
+			// the Hub checks what the request needs against that Worker
+			// (ops.RequiredFeatures). What it forwards is not limited by what
+			// it serves as a target.
+			have = proto.NormaliseFeatures(append(have, claudeForwardFeatures...))
+		}
 		for _, f := range need {
 			if !proto.HasFeature(have, f) {
 				return nil, l.protoError(base, apiErr(proto.CodeUnsupportedOp, "", fmt.Sprintf("this Worker does not announce the feature %q that %s needs; nothing was sent", f, base)))

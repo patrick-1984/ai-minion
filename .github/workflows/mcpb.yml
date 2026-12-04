@@ -6,7 +6,9 @@
 # Pull requests that touch the extension build it, validate its manifest with
 # the pinned MCPB tool and smoke-test the binaries taken out of the bundle on
 # Windows and macOS: "minion mcp" in the mode of the extension answers
-# initialize, tools/list (the nine tools) and minion_status. On a vX.Y.Z tag
+# initialize, tools/list (the nine tools) and minion_status; with a configured
+# Hub address it starts its own Worker and attaches to it; started without
+# the extension's settings it refuses to serve. On a vX.Y.Z tag
 # release.yml calls this workflow (workflow_call) before goreleaser: the bundle
 # is downloaded into mcpb-dist/, covered by the signed checksums.txt and
 # uploaded with the other assets of the draft. This workflow never touches a
@@ -116,6 +118,73 @@ jobs:
           $state = $got[3].result.structuredContent.state
           Write-Output "minion_status: $state"
           if ($state -ne "no_hub_address") { throw "minion_status without a Hub address says $state" }
+      - name: With a configured Hub address the program starts and attaches its own Worker
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "mcpb-hub"
+          New-Item -ItemType Directory -Path $d | Out-Null
+          $zip = Join-Path $d "bundle.zip"
+          Copy-Item (Get-ChildItem pkg/*.mcpb).FullName $zip
+          Expand-Archive -Path $zip -DestinationPath $d
+          $psi = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $d "server\minion.exe")
+          $psi.Arguments = "mcp --allow-writes"
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.UseShellExecute = $false
+          $psi.CreateNoWindow = $true
+          $psi.Environment["MINION_MANAGED_HOST"] = "claude"
+          $psi.Environment["MINION_STATE_DIR"] = (Join-Path $env:RUNNER_TEMP "minion-claude-hub")
+          # Nothing listens there: the Worker starts, waits to be admitted.
+          $psi.Environment["MINION_SERVER"] = "https://127.0.0.1:9"
+          $p = [System.Diagnostics.Process]::Start($psi)
+          function Answer([int]$id) {
+            do {
+              $line = $p.StandardOutput.ReadLine()
+              if ($null -eq $line) { throw "minion mcp ended early" }
+              $m = $line | ConvertFrom-Json
+            } while ($m.id -ne $id)
+            return $m
+          }
+          $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
+          $p.StandardInput.Flush()
+          [void](Answer 1)
+          $p.StandardInput.WriteLine('{"jsonrpc":"2.0","method":"notifications/initialized"}')
+          $st = $null
+          for ($i = 3; $i -lt 63; $i++) {
+            Start-Sleep -Milliseconds 500
+            $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":' + $i + ',"method":"tools/call","params":{"name":"minion_status","arguments":{}}}')
+            $p.StandardInput.Flush()
+            $st = (Answer $i).result.structuredContent
+            if ("$($st.session)" -like "app-*") { break }
+          }
+          $p.StandardInput.Close()
+          if (-not $p.WaitForExit(15000)) { $p.Kill(); throw "minion mcp did not end at the end of its input" }
+          Write-Output "minion_status: $($st.state) $($st.session)"
+          if ("$($st.session)" -notlike "app-*" -or @("waiting_to_be_admitted", "hub_not_reachable") -notcontains $st.state) {
+            throw "the extension did not start and attach its own Worker"
+          }
+      - name: Without the extension's settings the program refuses to serve
+        shell: pwsh
+        run: |
+          $d = Join-Path $env:RUNNER_TEMP "mcpb-closed"
+          New-Item -ItemType Directory -Path $d | Out-Null
+          $zip = Join-Path $d "bundle.zip"
+          Copy-Item (Get-ChildItem pkg/*.mcpb).FullName $zip
+          Expand-Archive -Path $zip -DestinationPath $d
+          $psi = New-Object System.Diagnostics.ProcessStartInfo (Join-Path $d "server\minion.exe")
+          $psi.Arguments = "mcp --allow-writes"
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardError = $true
+          $psi.UseShellExecute = $false
+          $psi.CreateNoWindow = $true
+          foreach ($k in @("MINION_MANAGED_HOST", "MINION_STATE_DIR", "MINION_SERVER")) { [void]$psi.Environment.Remove($k) }
+          $p = [System.Diagnostics.Process]::Start($psi)
+          $p.StandardInput.Close()
+          $err = $p.StandardError.ReadToEnd()
+          if (-not $p.WaitForExit(15000)) { $p.Kill(); throw "minion mcp did not end" }
+          Write-Output $err
+          if ($p.ExitCode -eq 0) { throw "minion mcp served without the extension's settings" }
+          if ($err -notmatch "Minion extension of the Claude desktop app") { throw "minion mcp refused for another reason" }
 
   smoke-macos:
     name: smoke test the universal macOS program of the bundle
@@ -143,3 +212,33 @@ jobs:
           echo "$out" | jq -c 'select(.id == 2) | [.result.tools[].name]'
           [ "$(echo "$out" | jq 'select(.id == 2) | .result.tools | length')" = 9 ]
           [ "$(echo "$out" | jq -r 'select(.id == 3) | .result.structuredContent.state')" = no_hub_address ]
+      - name: With a configured Hub address the program starts and attaches its own Worker
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          unzip -q pkg/*.mcpb -d "$d"
+          # Nothing listens at the Hub address: the Worker starts and waits to
+          # be admitted.
+          out="$( { printf '%s\n' \
+              '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+              '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+            for i in $(seq 3 22); do
+              sleep 1
+              printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"tools/call\",\"params\":{\"name\":\"minion_status\",\"arguments\":{}}}"
+            done; } |
+            env MINION_MANAGED_HOST=claude MINION_STATE_DIR="$d/minion-claude-app" MINION_SERVER=https://127.0.0.1:9 "$d/server/minion" mcp --allow-writes)"
+          last="$(echo "$out" | jq -c 'select(.id >= 3) | .result.structuredContent' | tail -n 1)"
+          echo "minion_status: $last"
+          echo "$last" | jq -e '(.session | startswith("app-")) and (.state == "waiting_to_be_admitted" or .state == "hub_not_reachable")'
+      - name: Without the extension's settings the program refuses to serve
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          unzip -q pkg/*.mcpb -d "$d"
+          if err="$(env -u MINION_MANAGED_HOST -u MINION_STATE_DIR -u MINION_SERVER "$d/server/minion" mcp --allow-writes </dev/null 2>&1)"; then
+            echo "$err"
+            echo "minion mcp served without the extension's settings"
+            exit 1
+          fi
+          echo "$err"
+          echo "$err" | grep -q "Minion extension of the Claude desktop app"

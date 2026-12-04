@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -103,5 +104,41 @@ func TestClaudeWorkerName(t *testing.T) {
 		if _, err := validateWorkerName(got); err != nil || utf8.RuneCountInString(got) > MaxNameLength {
 			t.Errorf("%q is not a valid Worker name: %v", got, err)
 		}
+	}
+}
+
+// A state directory that is the normal Worker's under another name (a
+// symbolic link to it) is refused as well (gate v3 finding 8).
+func TestWorkerCoreClaudeStateDirAliasOfTheNormalWorker(t *testing.T) {
+	def := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", def)
+	t.Setenv("HOME", def)
+	t.Setenv("LOCALAPPDATA", def)
+	normal, err := SystemPathEnv().StateDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(normal, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), ".minion-claude-app")
+	if err := os.Symlink(normal, alias); err != nil {
+		t.Skipf("no symbolic link here: %v", err)
+	}
+	env := map[string]string{"MINION_MANAGED_HOST": "claude", "MINION_STATE_DIR": alias}
+	if _, err := ResolveWorkerCore(workerResolver(nil, env, nil)); err == nil || !strings.Contains(err.Error(), "normal Worker") {
+		t.Fatalf("an alias of the normal Worker's state directory: err = %v", err)
+	}
+	// Its own folder, existing or not, is accepted.
+	own := filepath.Join(t.TempDir(), ".minion-claude-app")
+	env["MINION_STATE_DIR"] = own
+	if _, err := ResolveWorkerCore(workerResolver(nil, env, nil)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveWorkerCore(workerResolver(nil, env, nil)); err != nil {
+		t.Fatal(err)
 	}
 }

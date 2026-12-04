@@ -2,6 +2,9 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -182,6 +185,61 @@ func TestClaudeIdleStop(t *testing.T) {
 	}
 }
 
+// Two connections that detach at once may report their counts in the other
+// order: the late report of the first (one left) must not cancel the stop
+// that the last detach armed. A timer that fired before it was cancelled
+// and runs late does not stop the Worker early (gate v3 finding 5).
+func TestClaudeIdleStopOrdersReports(t *testing.T) {
+	var (
+		timers  []func()
+		stopped int
+		count   int
+		late    bool // a cancel comes too late: the timer fired already
+	)
+	af := func(_ time.Duration, f func()) func() bool {
+		n := len(timers)
+		timers = append(timers, f)
+		return func() bool {
+			if late {
+				return false
+			}
+			timers[n] = func() {}
+			return true
+		}
+	}
+	i := &idleStop{after: time.Minute, afterFunc: af, still: func() bool { return count == 0 }, stop: func() { stopped++ }}
+	count = 0
+	i.set(0) // the last detach
+	i.set(1) // the late report of the first detach
+	for _, f := range timers {
+		f()
+	}
+	if stopped != 1 {
+		t.Fatal("a stale report kept the Worker running without a connection")
+	}
+
+	// A timer that fired while a connection attached and detached again
+	// runs late: it belongs to an earlier idle period and does nothing; the
+	// timer of the new idle period stops the Worker.
+	stopped, timers, late = 0, nil, true
+	i.set(0)
+	count = 1
+	i.set(1)
+	count = 0
+	i.set(0)
+	if len(timers) != 2 {
+		t.Fatalf("%d timers", len(timers))
+	}
+	timers[0]()
+	if stopped != 0 {
+		t.Fatal("a timer of an earlier idle period stopped the Worker")
+	}
+	timers[1]()
+	if stopped != 1 {
+		t.Fatal("the timer of the current idle period did not stop the Worker")
+	}
+}
+
 func TestClaudeUpdateBlock(t *testing.T) {
 	b := ManagedUpdateBlock(config.ManagedHost{Claude: true})
 	if !strings.Contains(b, "Claude desktop extension") || len(b) > 160 {
@@ -203,5 +261,35 @@ func TestClaudeWorkerStopsWhenRemoved(t *testing.T) {
 	f()
 	if !stopped || !strings.Contains(log.String(), "removed by the Hub") {
 		t.Fatalf("stopped %v, log %s", stopped, log.String())
+	}
+}
+
+// A pairing that ended because the Hub knows the key reaches the local
+// status of the Worker, which the extension turns into its recovery (gate v3
+// finding 2).
+func TestPairingStoppedReachesTheLocalStatus(t *testing.T) {
+	if !hubKnowsKey(&knownKeyError{cause: protoAlreadyPaired()}) || !hubKnowsKey(fmt.Errorf("x: %w", proto.NewError(proto.CodeRevoked, "gone"))) ||
+		hubKnowsKey(io.EOF) || hubKnowsKey(ErrHubFingerprintMismatch) {
+		t.Fatal("hubKnowsKey")
+	}
+	priv := NewPairingStatus(nil)
+	if priv.Stopped() != "" {
+		t.Fatal("a new status is stopped")
+	}
+	priv.setStopped(PairingStoppedKeyKnown)
+	live, err := LiveStatusSource{Private: priv}.LiveStatus(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(NewLiveStatusReply("/s", live))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back LiveStatusReply
+	if err := json.Unmarshal(b, &back); err != nil || back.PairingStopped != PairingStoppedKeyKnown {
+		t.Fatalf("reply %s", b)
+	}
+	if again, err := back.LiveStatus(); err != nil || again.PairingStopped != PairingStoppedKeyKnown {
+		t.Fatalf("round trip %+v, %v", again, err)
 	}
 }

@@ -34,11 +34,13 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/claudeallow"
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
 	"github.com/patrick-1984/ai-minion/internal/version"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
 )
 
@@ -56,6 +58,14 @@ const (
 	claudeAdmission   = "waiting_to_be_admitted"
 	claudeApproval    = "waiting_for_approval"
 	claudeConnected   = "connected"
+	// claudeSuperseded: the app started the extension again with another Hub
+	// address or a newer build, and this older process gave way (gate v3
+	// finding 3).
+	claudeSuperseded = "settings_changed"
+	// claudeInterrupted: the Hub knows this Worker's key already (an
+	// admission whose answer never arrived, or a Worker removed in the Hub),
+	// so it cannot be admitted with it (gate v3 finding 2).
+	claudeInterrupted = "pairing_interrupted"
 )
 
 // appStatus is the answer of minion_status. It never holds a key or a
@@ -99,10 +109,15 @@ type claudeEndpoint struct {
 	start func() error
 	// attachWait bounds the wait for a started Worker; zero is 5 s.
 	attachWait time.Duration
+	// started is when this process started (Unix nanoseconds, AttachArgs).
+	started int64
 
 	mu      sync.Mutex
 	session string
 	lastErr string
+	// superseded is set when a process with newer settings took the Worker
+	// over: this one then never starts or restarts the Worker again.
+	superseded bool
 }
 
 // runClaudeMCP serves the tools of the extension on stdin and stdout.
@@ -125,7 +140,7 @@ func runClaudeMCP(cmd *cobra.Command, deps mcpDeps, res *config.Resolver, allow 
 	hub, hubErr := claudeHub(res)
 	ep := &claudeEndpoint{
 		stateDir: core.StateDir, socket: sock, token: token, hub: hub, hubErr: hubErr, name: core.Name, ver: version.Version,
-		local: client.Local(client.WithSocketPath(sock), client.WithSourcePane(token)), log: logger,
+		local: client.Local(client.WithSocketPath(sock), client.WithSourcePane(token)), log: logger, started: time.Now().UnixNano(),
 	}
 	start := deps.claudeStart
 	if start == nil {
@@ -164,6 +179,38 @@ func runClaudeMCP(cmd *cobra.Command, deps mcpDeps, res *config.Resolver, allow 
 		return fmt.Errorf("serve MCP: %w", err)
 	}
 	return nil
+}
+
+// errClaudeSettingsMissing is the refusal of the extension's program when
+// the app started it without the environment of the extension's manifest.
+var errClaudeSettingsMissing = errors.New("this program is the Minion extension of the Claude desktop app, but it was started " +
+	"without the extension's settings (MINION_MANAGED_HOST=claude, MINION_STATE_DIR, MINION_SERVER). It serves nothing, so that it never " +
+	"acts as the normal Minion Worker of this computer. Reinstall the extension; if this stays so, the Claude app does not pass the " +
+	"extension's settings (see the Minion guide for the Claude desktop app)")
+
+// runsAsClaudeExtension reports whether exe is the program of the Minion
+// extension of the Claude desktop app: the folder above its own holds the
+// extension's manifest (deploy/mcpb/manifest.json: name minion, server/ for
+// the programs), which starts it in the managed mode claude. A missing or
+// other file is not the extension.
+func runsAsClaudeExtension(exe string) bool {
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	b, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(exe)), "manifest.json"))
+	if err != nil {
+		return false
+	}
+	var m struct {
+		Name   string `json:"name"`
+		Server struct {
+			MCPConfig struct {
+				Env map[string]string `json:"env"`
+			} `json:"mcp_config"`
+		} `json:"server"`
+	}
+	setting, _ := config.Default.Lookup(config.KeyManagedHost)
+	return json.Unmarshal(b, &m) == nil && m.Name == "minion" && m.Server.MCPConfig.Env[setting.EnvName()] == config.ManagedHostClaude
 }
 
 // claudeHub returns the Hub address of the manifest: "" when it is empty or
@@ -217,10 +264,21 @@ func (e *claudeEndpoint) setErr(msg string) {
 	e.mu.Unlock()
 }
 
-func (e *claudeEndpoint) current() (session, lastErr string) {
+func (e *claudeEndpoint) current() (session, lastErr string, superseded bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.session, e.lastErr
+	return e.session, e.lastErr, e.superseded
+}
+
+func (e *claudeEndpoint) setSuperseded() {
+	e.mu.Lock()
+	e.superseded = true
+	e.mu.Unlock()
+}
+
+func (e *claudeEndpoint) isSuperseded() bool {
+	_, _, s := e.current()
+	return s
 }
 
 // run keeps this process attached to the Worker of the installation until ctx
@@ -244,6 +302,9 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 		case attached:
 			delay = 200 * time.Millisecond
 			continue
+		case errors.Is(err, client.ErrWorkerNotRunning) && e.isSuperseded():
+			// Newer settings apply: the process that has them starts the
+			// Worker; this one only attaches to it when it can.
 		case errors.Is(err, client.ErrWorkerNotRunning):
 			if serr := e.start(); serr != nil {
 				e.setErr("cannot start the Worker of this app: " + serr.Error())
@@ -268,10 +329,18 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 // true when the Worker stops to start again for this process; attached when
 // the Worker gave this process its session.
 func (e *claudeEndpoint) attachOnce(ctx context.Context) (restart, attached bool, err error) {
-	args := agent.AttachArgs{Token: e.token, Version: e.ver, Hub: e.hub}
+	args := agent.AttachArgs{Token: e.token, Version: e.ver, Hub: e.hub, Started: e.started}
+	if e.isSuperseded() {
+		args.Started = 0 // never again a reason for the Worker to restart
+	}
 	_, err = e.local.Stream(ctx, agent.OpLocalAttach, args, func(el json.RawMessage) error {
 		var r agent.AttachReply
 		if json.Unmarshal(el, &r) != nil {
+			return nil
+		}
+		if r.Superseded {
+			e.setSuperseded()
+			e.log.Info("the Claude app started this extension again with newer settings: this process gives way", "reason", r.Reason)
 			return nil
 		}
 		if r.Restart {
@@ -349,7 +418,7 @@ func (e *claudeEndpoint) ready(ctx context.Context) error {
 
 // status is the answer of minion_status for the calling client.
 func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
-	session, lastErr := e.current()
+	session, lastErr, superseded := e.current()
 	st := appStatus{
 		Identity: "These tools act as the Minion Worker of this Claude app installation (its own key, state folder " + e.stateDir +
 			"), not as a normal Minion Worker of this computer.",
@@ -382,6 +451,13 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	}
 	pending := r.Pending != nil && *r.Pending
 	switch {
+	case r.PairingStopped == agent.PairingStoppedKeyKnown || (r.Pairing != nil && r.Pairing.Resume):
+		st.State = claudeInterrupted
+		st.NextStep = e.recovery(st.Worker)
+	case superseded && session == "":
+		st.State = claudeSuperseded
+		st.NextStep = "The Claude app started the Minion extension again with another Hub address or a newer version; this conversation " +
+			"still has the old one. Start a new conversation, or quit and reopen the Claude app."
 	case r.Pairing != nil:
 		st.State = claudeAdmission
 		st.WorkerWords, st.HubWords = r.Pairing.WorkerWords, r.Pairing.HubWordsPresented
@@ -395,6 +471,13 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	case r.State == string(agent.ConnConnected) && pending:
 		st.State = claudeApproval
 		st.NextStep = "An administrator approves the Worker " + st.Worker + " in the Hub (Workers)."
+	case r.State == string(agent.ConnConnected) && session == "":
+		// The Worker is connected, but this process is not attached to it
+		// yet: a call now would carry no session the Hub can grant (gate v3
+		// finding 4).
+		st.State = claudeStarting
+		st.NextStep = "This conversation's connection is attaching to the Minion Worker of this app; ask again in a few seconds."
+		st.Detail = lastErr
 	case r.State == string(agent.ConnConnected):
 		st.State = claudeConnected
 		st.NextStep = "Ready. Use workers_list, then sessions_list with a worker_id. What this app may reach is set in the Hub: " +
@@ -411,6 +494,17 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.Detail = strings.TrimSpace(strings.Join([]string{r.Reason, r.LastError, r.Alarm}, " "))
 	}
 	return st
+}
+
+// recovery is the next step of an interrupted pairing: the Hub knows this
+// Worker's key (a Worker row from an admission whose answer was lost, or a
+// removed key), and only a new key asks to be admitted again. The pairing
+// code is never shown in a conversation; the state folder holds the key.
+func (e *claudeEndpoint) recovery(worker string) string {
+	return "The pairing of this app's Minion Worker was cut off after the Hub accepted it, or the Worker was removed in the Hub, " +
+		"so the Hub does not admit it again with its present key. In the Hub, remove the Worker " + worker + " under Workers if it is " +
+		"listed there. Then quit the Claude app, delete the folder " + e.stateDir + " (it holds only this app's Minion key and pairing) " +
+		"and open the app again: the Worker asks to be admitted with a new key, under Workers > Pairing requests."
 }
 
 // startClaudeWorker starts "minion worker run" of the installation in
@@ -483,20 +577,30 @@ const claudeBinDir = "bin"
 // extension's folder would block the installation of a newer extension.
 // Copies of other builds are removed when they are not running. Elsewhere it
 // is exe itself.
+//
+// The state folder and its bin folder get the private permissions of a
+// Worker's state before anything is staged or reused there, the copy is
+// private from the moment it exists, and a copy that is there already is
+// reused only when its whole content is exe's (gate v3 finding 9).
 func claudeWorkerExecutable(goos, stateDir, exe string) (string, error) {
 	if goos != "windows" {
 		return exe, nil
 	}
-	sum, size, err := fileDigest(exe)
+	sum, _, err := fileDigest(exe)
 	if err != nil {
 		return "", err
 	}
 	dir := filepath.Join(stateDir, claudeBinDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
+	for _, d := range []string{stateDir, dir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			return "", err
+		}
+		if err := store.ProtectStateDir(d); err != nil {
+			return "", err
+		}
 	}
 	dst := filepath.Join(dir, "minion-"+sum[:16]+".exe")
-	if fi, err := os.Stat(dst); err != nil || fi.Size() != size {
+	if got, _, err := fileDigest(dst); err != nil || got != sum {
 		if err := copyWhole(exe, dst); err != nil {
 			return "", err
 		}
@@ -527,14 +631,15 @@ func fileDigest(path string) (string, int64, error) {
 }
 
 // copyWhole copies src to dst through a temporary file in the folder of dst,
-// so that dst is either complete or absent.
+// private from the moment it exists, so that dst is either complete or
+// absent.
 func copyWhole(src, dst string) error {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = in.Close() }()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".minion-copy-*")
+	tmp, err := identity.CreatePrivateTemp(filepath.Dir(dst), ".minion-copy-*")
 	if err != nil {
 		return err
 	}

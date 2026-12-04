@@ -9,6 +9,7 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
@@ -31,8 +32,8 @@ const InstancePrefix = "app1-"
 // (128 random bits).
 const TokenLength = 32
 
-// ErrNoTerminal is the refusal of every read and write of a pane: the host
-// has no terminal.
+// ErrNoTerminal is the refusal of every write to a pane and of a new
+// session: the host has no terminal.
 var ErrNoTerminal = errors.New("claude: a Claude app connection has no terminal")
 
 // ErrInvalidToken refuses an attach token that is not [TokenLength]
@@ -50,6 +51,9 @@ type conn struct {
 	attached int
 	// busy counts the tool calls of the connection in flight.
 	busy int
+	// lastCall is when the last tool call of the connection began; zero
+	// before the first.
+	lastCall time.Time
 }
 
 // Host is the session host of a Claude app installation. It is safe for
@@ -187,6 +191,7 @@ func (h *Host) Begin(token string) func() {
 		return func() {}
 	}
 	c.busy++
+	c.lastCall = h.now()
 	h.mu.Unlock()
 	var once sync.Once
 	return func() {
@@ -263,14 +268,51 @@ func (h *Host) PaneState(pane term.PaneRef) (kind, state string, ok bool) {
 // instance id.
 func (h *Host) ReportsInstances() bool { return true }
 
-// Snapshot refuses: a connection has no screen.
-func (h *Host) Snapshot(context.Context, term.PaneRef) (ops.Screen, error) {
-	return ops.Screen{}, ErrNoTerminal
+// Snapshot returns the status card of the connection ([Host.Card]): a
+// connection has no screen.
+func (h *Host) Snapshot(_ context.Context, pane term.PaneRef) (ops.Screen, error) {
+	return h.Card(pane)
 }
 
-// Capture refuses: a connection has no screen.
-func (h *Host) Capture(context.Context, term.PaneRef, int) (ops.Screen, error) {
-	return ops.Screen{}, ErrNoTerminal
+// Capture returns the status card of the connection, as [Host.Snapshot].
+func (h *Host) Capture(_ context.Context, pane term.PaneRef, _ int) (ops.Screen, error) {
+	return h.Card(pane)
+}
+
+// cardTime is the form of the times on the status card.
+const cardTime = "2006-01-02 15:04:05 MST"
+
+// Card is the status card of the connection of pane, written by the host:
+// the session, its state, since when it is attached and when its last tool
+// call began. It holds nothing of a conversation, which the Worker never
+// sees. term.ErrNotFound for a pane the host does not know (any more).
+func (h *Host) Card(pane term.PaneRef) (ops.Screen, error) {
+	h.mu.Lock()
+	c := h.byName(pane.ID)
+	if c == nil {
+		h.mu.Unlock()
+		return ops.Screen{}, fmt.Errorf("session %q: %w", pane.ID, term.ErrNotFound)
+	}
+	state, last := "idle", "none yet"
+	if c.busy > 0 {
+		state = "busy (a tool call runs)"
+	}
+	if !c.lastCall.IsZero() {
+		last = c.lastCall.UTC().Format(cardTime)
+	}
+	lines := []string{
+		"Claude desktop app connection " + c.name,
+		"State: " + state,
+		"Attached since: " + c.created.UTC().Format(cardTime),
+		"Last tool call: " + last,
+		"No screen: the Worker never sees the text of a conversation.",
+	}
+	h.mu.Unlock()
+	width := 0
+	for _, l := range lines {
+		width = max(width, utf8.RuneCountInString(l))
+	}
+	return ops.Screen{Width: width, Height: len(lines), Lines: lines, Spans: []ops.StyleSpan{}}, nil
 }
 
 // PasteText refuses: nothing is typed into a Claude app connection.

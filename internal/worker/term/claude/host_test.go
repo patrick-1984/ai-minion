@@ -150,17 +150,17 @@ func TestResolvePaneOnlyTheOnePane(t *testing.T) {
 	}
 }
 
-// Nothing is read from or written to a connection.
+// Nothing is written to a connection; a read returns the status card.
 func TestNoTerminalOperations(t *testing.T) {
 	h := New()
 	name, _, _ := h.Attach(token('a'))
 	ctx := context.Background()
 	ref, _ := h.ResolvePane(ctx, ops.Target{SessionName: name})
-	if _, err := h.Snapshot(ctx, ref); !errors.Is(err, ErrNoTerminal) {
-		t.Error("Snapshot")
+	if scr, err := h.Snapshot(ctx, ref); err != nil || len(scr.Lines) == 0 || !strings.Contains(scr.Lines[0], name) {
+		t.Errorf("Snapshot: %+v %v", scr, err)
 	}
-	if _, err := h.Capture(ctx, ref, 10); !errors.Is(err, ErrNoTerminal) {
-		t.Error("Capture")
+	if scr, err := h.Capture(ctx, ref, 10); err != nil || len(scr.Lines) == 0 {
+		t.Errorf("Capture: %+v %v", scr, err)
 	}
 	if err := h.PasteText(ctx, ref, "x", ref); !errors.Is(err, ErrNoTerminal) {
 		t.Error("PasteText")
@@ -179,5 +179,48 @@ func TestNoTerminalOperations(t *testing.T) {
 	}
 	if _, ok := term.PaneDirOf(h); ok {
 		t.Error("a connection reports a folder")
+	}
+}
+
+// The status card of a connection names its session, its state, since when
+// it is attached and its last tool call, in plain lines; a gone connection
+// has none (gate v3 finding 7).
+func TestStatusCard(t *testing.T) {
+	h := New()
+	at := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	h.now = func() time.Time { return at }
+	name, end, _ := h.Attach(token('a'))
+	ref, _ := h.ResolvePane(context.Background(), ops.Target{SessionName: name})
+	card := func() string {
+		t.Helper()
+		scr, err := h.Card(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if scr.Height != len(scr.Lines) || scr.Width == 0 || scr.Cursor != nil {
+			t.Fatalf("card %+v", scr)
+		}
+		for _, l := range scr.Lines {
+			for _, r := range l {
+				if r < 0x20 || r == 0x7f {
+					t.Fatalf("control character in %q", l)
+				}
+			}
+		}
+		return strings.Join(scr.Lines, "\n")
+	}
+	if c := card(); !strings.Contains(c, name) || !strings.Contains(c, "State: idle") ||
+		!strings.Contains(c, "Attached since: 2026-12-04 10:00:00 UTC") || !strings.Contains(c, "Last tool call: none yet") {
+		t.Fatalf("idle card:\n%s", c)
+	}
+	at = at.Add(time.Minute)
+	done := h.Begin(token('a'))
+	if c := card(); !strings.Contains(c, "State: busy") || !strings.Contains(c, "Last tool call: 2026-12-04 10:01:00 UTC") {
+		t.Fatalf("busy card:\n%s", c)
+	}
+	done()
+	end()
+	if _, err := h.Card(ref); !errors.Is(err, term.ErrNotFound) {
+		t.Fatalf("card of a gone connection: %v", err)
 	}
 }

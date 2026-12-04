@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -302,15 +303,17 @@ func TestClaudeDesktopAppGrantsAndSessions(t *testing.T) {
 		return ok && len(ws.Sessions) == 1 && ws.Sessions[0].Name == session
 	})
 
-	// It announces its listing and its share rule only: no screen, no write,
-	// no usage report (so the Hub asks it for no usage acceptance).
+	// It announces its listing, the status card of its sessions and its share
+	// rule only: no write, no usage report (so the Hub asks it for no usage
+	// acceptance).
 	code, body := e.rest(owner, ops.OpWorkersList, map[string]any{})
 	var wl ops.WorkersListResult
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &wl) != nil {
 		t.Fatalf("workers_list: %d %s", code, body)
 	}
 	for _, w := range wl.Workers {
-		if w.ID == appID && strings.Join(w.Ops, ",") != strings.Join([]string{ops.OpSessionsList, ops.OpShareGet, ops.OpShareSet}, ",") {
+		want := []string{ops.OpSessionCapture, ops.OpSessionSnapshot, ops.OpSessionsList, ops.OpShareGet, ops.OpShareSet}
+		if got := slices.Sorted(slices.Values(w.Ops)); w.ID == appID && !slices.Equal(got, want) {
 			t.Fatalf("the app's Worker announces %v", w.Ops)
 		}
 	}
@@ -358,6 +361,12 @@ func TestClaudeDesktopAppGrantsAndSessions(t *testing.T) {
 		t.Fatalf("send_text at Message: %s", r.text())
 	}
 	waitFor(t, "the text in W2:x", func() bool { return strings.Contains(w2.tmux.Capture("=x:"), "TYPED-BY-THE-APP") })
+	// A submitted multi-line prompt needs features of the target, which the
+	// Hub checks; the app's Worker sends it on (gate v3 finding 1).
+	if r := srv.call(ops.OpSendText, map[string]any{"target": targetOf(w2.wid, "x"), "text": "FIRST-LINE\nSECOND-LINE", "submit": true}); r.IsError {
+		t.Fatalf("a submitted multi-line send_text at Message: %s", r.text())
+	}
+	waitFor(t, "the multi-line text in W2:x", func() bool { return strings.Contains(w2.tmux.Capture("=x:"), "SECOND-LINE") })
 	for _, text := range []string{"BEFORE-GRANT", "AT-VIEW"} {
 		if strings.Contains(w2.tmux.Capture("=x:"), text) {
 			t.Fatalf("a refused text %q reached W2:x", text)
@@ -379,12 +388,20 @@ func TestClaudeDesktopAppGrantsAndSessions(t *testing.T) {
 		return ok && len(ws.Sessions) == 1
 	})
 
-	// As a target the app's Worker lists its sessions and serves nothing else.
+	// As a target the app's Worker lists its sessions, shows a status card
+	// for a read of one (the Hub's session page opens with a snapshot, gate
+	// v3 finding 7) and takes no input.
 	if code, body := e.rest(owner, ops.OpSessionsList, map[string]any{"worker_id": appID}); code != http.StatusOK || !strings.Contains(body, session) {
 		t.Fatalf("sessions_list of the app: %d %s", code, body)
 	}
-	if code, body := e.rest(owner, ops.OpSessionSnapshot, map[string]any{"target": targetOf(appID, session)}); code == http.StatusOK {
-		t.Fatalf("a snapshot of an app session: %d %s", code, body)
+	for _, op := range []string{ops.OpSessionSnapshot, ops.OpSessionCapture} {
+		code, body := e.rest(owner, op, map[string]any{"target": targetOf(appID, session)})
+		if code != http.StatusOK || !strings.Contains(body, "Claude desktop app connection "+session) || strings.Contains(body, "TYPED-BY-THE-APP") {
+			t.Fatalf("%s of an app session: %d %s", op, code, body)
+		}
+	}
+	if code, body := e.rest(owner, ops.OpSendText, map[string]any{"request_id": ops.NewUUIDv7(), "target": targetOf(appID, session), "text": "INTO-THE-APP"}); code == http.StatusOK {
+		t.Fatalf("send_text into an app session: %d %s", code, body)
 	}
 
 	// Removing the grant ends access on the next call.
@@ -477,8 +494,31 @@ func TestClaudeDesktopAppIsAdmittedByWords(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("worker_remove: %d %s", code, body)
 	}
+	var again map[string]string
 	waitFor(t, "the removed app Worker pairs again", func() bool {
+		again = srv1.status()
+		return again["state"] == "waiting_to_be_admitted" && again["worker_words"] != ""
+	})
+	// Its key was removed: the Hub does not admit it again with that key, and
+	// minion_status says how to recover without a terminal (gate v3
+	// finding 2).
+	waitFor(t, "the request of the removed key", func() bool {
+		code, body := ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestsList, map[string]any{}, ph.admin)
+		var l ops.PairingRequestsListResult
+		if code != http.StatusOK || json.Unmarshal([]byte(body), &l) != nil {
+			return false
+		}
+		for _, r := range l.Requests {
+			if r.WorkerFingerprintWords == again["worker_words"] {
+				_, _ = ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestAdmit, ops.PairingRequestAdmitArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+					PairingID: r.PairingID, WorkerFingerprint: r.WorkerFingerprint, HubFingerprint: r.HubFingerprint}, ph.admin)
+				return true
+			}
+		}
+		return false
+	})
+	waitFor(t, "the recovery of the removed key", func() bool {
 		st := srv1.status()
-		return st["state"] == "waiting_to_be_admitted" && st["worker_words"] != ""
+		return st["state"] == "pairing_interrupted" && strings.Contains(st["next_step"], first.state)
 	})
 }

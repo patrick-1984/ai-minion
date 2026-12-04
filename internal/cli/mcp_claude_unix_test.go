@@ -79,16 +79,16 @@ func TestClaudeEndpointStartsAndAttachesToTheWorkerOfItsInstallation(t *testing.
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if s, _ := ep.current(); s != "" {
+		if s, _, _ := ep.current(); s != "" {
 			break
 		}
 		if time.Now().After(deadline) {
-			_, last := ep.current()
+			_, last, _ := ep.current()
 			t.Fatalf("not attached: %s", last)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	session, _ := ep.current()
+	session, _, _ := ep.current()
 	if !strings.HasPrefix(session, claude.SessionPrefix) {
 		t.Fatalf("session %q", session)
 	}
@@ -177,8 +177,8 @@ func TestTwoClaudeEndpointsStartingAtOnceShareOneWorker(t *testing.T) {
 	defer func() { cancel(); wg.Wait() }()
 	deadline := time.Now().Add(15 * time.Second)
 	for {
-		a, _ := eps[0].current()
-		b, _ := eps[1].current()
+		a, _, _ := eps[0].current()
+		b, _, _ := eps[1].current()
 		if a != "" && b != "" {
 			if a == b {
 				t.Fatalf("two processes share the session %s", a)
@@ -194,5 +194,100 @@ func TestTwoClaudeEndpointsStartingAtOnceShareOneWorker(t *testing.T) {
 	defer mu.Unlock()
 	if len(workers) != 1 {
 		t.Fatalf("%d Workers run (%d starts)", len(workers), tries)
+	}
+}
+
+// After the Hub address changed, a surface that still runs with the old
+// address and one the app started with the new address do not restart the
+// Worker for each other in turn: the later one keeps the Worker with its
+// address, and the older one gives way (gate v3 finding 3).
+func TestTwoSurfacesWithDifferentHubAddressesSettleOnTheNewer(t *testing.T) {
+	rt, err := os.MkdirTemp("", "ch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	t.Setenv("TMPDIR", rt)
+	state := filepath.Join(rt, "state")
+	sock, err := localapi.EndpointSocketPath(config.SystemPathEnv(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	var (
+		runs    sync.WaitGroup
+		mu      sync.Mutex
+		stopped int
+	)
+	t.Cleanup(func() { cancel(); runs.Wait() })
+	// startWith starts a Worker of the installation with hub, as the
+	// detached "minion worker run" of a process with that address would.
+	startWith := func(hub string) func() error {
+		return func() error {
+			w := agent.NewRuntime(agent.NewClaudeRegistry(), agent.Options{})
+			runs.Add(1)
+			go func() {
+				defer runs.Done()
+				err := w.Run(ctx, agent.Settings{
+					WorkerCore: config.WorkerCore{StateDir: state, Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
+					Resolver:   &config.Resolver{Role: config.ScopeWorker, LookupEnv: envFrom(map[string]string{"MINION_SERVER": hub})},
+					Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+				})
+				if err == nil && ctx.Err() == nil {
+					mu.Lock()
+					stopped++
+					mu.Unlock()
+				}
+			}()
+			return nil
+		}
+	}
+	endpoint := func(hub string, started int64) *claudeEndpoint {
+		token, err := newAttachToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &claudeEndpoint{stateDir: state, socket: sock, token: token, hub: hub, name: "pc-claude", ver: version.Version, started: started,
+			local: client.Local(client.WithSocketPath(sock), client.WithSourcePane(token)), log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			start: startWith(hub)}
+	}
+	old := endpoint("https://127.0.0.1:9", 1)
+	newer := endpoint("https://127.0.0.2:9", 2)
+	var wg sync.WaitGroup
+	defer func() { cancel(); wg.Wait() }()
+	run := func(ep *claudeEndpoint) {
+		wg.Add(1)
+		go func() { defer wg.Done(); ep.run(ctx) }()
+	}
+	waitUntil := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s did not happen", what)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	run(old)
+	waitUntil("the old surface attached", func() bool { s, _, _ := old.current(); return s != "" })
+	run(newer)
+	waitUntil("the newer surface attached and the old one gave way", func() bool {
+		s, _, _ := newer.current()
+		return s != "" && old.isSuperseded()
+	})
+	// It stays so: no further restart.
+	time.Sleep(2 * time.Second)
+	if s, _, _ := newer.current(); s == "" {
+		t.Fatal("the newer surface lost its Worker")
+	}
+	if s, _, _ := old.current(); s != "" {
+		t.Fatalf("the old surface attached again with its old address: %s", s)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if stopped != 1 {
+		t.Fatalf("the Worker stopped %d times, want once (for the newer address)", stopped)
 	}
 }

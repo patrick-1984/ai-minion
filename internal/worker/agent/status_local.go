@@ -64,6 +64,9 @@ type LiveStatusReply struct {
 	// QR code of its address, the account, the confirmation code and the
 	// approval address. An older Worker omits it.
 	Registration *RegistrationView `json:"registration,omitempty"`
+	// PairingStopped is why the private pairing ended without a pairing
+	// (PairingStopped*); an older Worker omits it.
+	PairingStopped string `json:"pairing_stopped,omitempty"`
 	// RunMode, the session host and the latest listing error (v0.10.0); an
 	// older Worker omits them.
 	RunMode           string `json:"run_mode,omitempty"`
@@ -131,6 +134,7 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 		PendingPairingCode: live.PendingPairingCode,
 		Pairing:            live.Pairing,
 		Registration:       live.Registration,
+		PairingStopped:     live.PairingStopped,
 		RunMode:            live.RunMode,
 		SessionHost:        live.Host.Kind,
 		SessionsHidden:     live.Host.Hidden,
@@ -228,6 +232,7 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		PendingPairingCode: r.PendingPairingCode,
 		Pairing:            r.Pairing,
 		Registration:       r.Registration,
+		PairingStopped:     r.PairingStopped,
 		RunMode:            r.RunMode,
 		Host:               SessionHostInfo{Kind: r.SessionHost, Hidden: r.SessionsHidden, Reason: r.SessionHostReason},
 		ListError:          r.SessionsListError,

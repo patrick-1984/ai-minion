@@ -59,6 +59,19 @@ func TestAppHostSessionsReportTheirOwnState(t *testing.T) {
 	if ch := Diff(v, v2); len(ch) != 1 || ch[0].Event != EventStateChanged || ch[0].Session.State != ops.PaneStateStable {
 		t.Fatalf("diff %+v", ch)
 	}
+	// A read of the session returns the host's status card with the host's
+	// kind and state, and no dialog (gate v3 finding 7).
+	for _, op := range []string{ops.OpSessionSnapshot, ops.OpSessionCapture} {
+		raw, err := e.call(op, allActions, map[string]any{"target": map[string]any{"session_name": name}})
+		if err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		var res ops.SessionSnapshotResult
+		if err := json.Unmarshal(raw, &res); err != nil || len(res.Screen.Lines) == 0 || !strings.Contains(res.Screen.Lines[0], name) ||
+			res.Pane.Kind != claude.Kind || res.Pane.State != ops.PaneStateStable || res.Pane.DialogDigest != "" {
+			t.Fatalf("%s = %s, %v", op, raw, err)
+		}
+	}
 	e.cls.mu.Lock()
 	defer e.cls.mu.Unlock()
 	if len(e.cls.inputs) != 0 {

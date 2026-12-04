@@ -3,6 +3,8 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,6 +86,17 @@ func TestClaudeWorkerExecutableOnWindowsIsACopy(t *testing.T) {
 	if again, err := claudeWorkerExecutable("windows", state, exe); err != nil || again != first {
 		t.Fatalf("the same build gives %q, %v", again, err)
 	}
+	// A copy with other content of the same size is replaced before it
+	// runs, not reused (gate v3 finding 9).
+	if err := os.WriteFile(first, []byte("BUILD ONE"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := claudeWorkerExecutable("windows", state, exe); err != nil || again != first {
+		t.Fatalf("the same build gives %q, %v", again, err)
+	}
+	if b, err := os.ReadFile(first); err != nil || string(b) != "build one" {
+		t.Fatalf("a changed copy was reused: %q, %v", b, err)
+	}
 	if err := os.WriteFile(exe, []byte("build two"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +146,11 @@ func TestClaudeStatusStates(t *testing.T) {
 		{"approval", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &yes}, nil, claudeApproval},
 		{"connected", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &no, Name: "pc-claude-2"}, nil, claudeConnected},
 		{"unreachable", "https://hub", agent.LiveStatusReply{State: "backoff", LastError: "dial tcp: connection refused"}, nil, claudeUnreachable},
+		// Gate v3 finding 2: the Hub waits for the code of a cut-off
+		// admission, or knows the key already.
+		{"interrupted admission", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Pairing: &agent.PairingPresentation{Code: code, WorkerWords: "one two three four five six", Resume: true}}, nil, claudeInterrupted},
+		{"key known", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, PairingStopped: agent.PairingStoppedKeyKnown}, nil, claudeInterrupted},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -160,12 +178,45 @@ func TestClaudeStatusStates(t *testing.T) {
 				if !strings.Contains(st.Detail, "refused") {
 					t.Errorf("unreachable %+v", st)
 				}
+			case claudeInterrupted:
+				if !strings.Contains(st.NextStep, "/home/u/.minion-claude-app") || !strings.Contains(st.NextStep, "remove the Worker pc-claude") {
+					t.Errorf("interrupted %+v", st)
+				}
 			}
 			err := ep.ready(context.Background())
 			if (err == nil) != (tc.want == claudeConnected) {
 				t.Fatalf("ready = %v", err)
 			}
 		})
+	}
+}
+
+// A connected Worker is not ready for a process that is not attached to it
+// (gate v3 finding 4), and a process that newer settings superseded says so
+// (finding 3); both refuse tool calls.
+func TestClaudeStatusNeedsTheAttachment(t *testing.T) {
+	no := false
+	reply := agent.LiveStatusReply{State: "connected", Pending: &no, Name: "pc-claude"}
+	ep := &claudeEndpoint{stateDir: "/home/u/.minion-claude-app", hub: "https://hub", name: "pc-claude", ver: "v0.26.1",
+		local: &fakeStatus{reply: reply}}
+	if st := ep.status(context.Background(), ""); st.State != claudeStarting || !strings.Contains(st.NextStep, "attaching") {
+		t.Fatalf("detached: %+v", st)
+	}
+	if ep.ready(context.Background()) == nil {
+		t.Fatal("ready without an attachment")
+	}
+	ep.setSuperseded()
+	if st := ep.status(context.Background(), ""); st.State != claudeSuperseded || !strings.Contains(st.NextStep, "new conversation") {
+		t.Fatalf("superseded: %+v", st)
+	}
+	if ep.ready(context.Background()) == nil {
+		t.Fatal("ready while superseded")
+	}
+	// A superseded process of an older build that attached again to the
+	// newer Worker works.
+	ep.setSession("app-1a2b")
+	if st := ep.status(context.Background(), ""); st.State != claudeConnected || ep.ready(context.Background()) != nil {
+		t.Fatalf("attached again: %+v", st)
 	}
 }
 
@@ -226,5 +277,65 @@ func TestClaudeMCPNeedsTheStateDirectoryOfItsInstallation(t *testing.T) {
 	root.SetIn(strings.NewReader(""))
 	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "state_dir") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// An ordinary minion mcp reads only the mode selector of the managed host:
+// tmux settings of a managed host that it never uses do not stop it (gate v3
+// finding 6).
+func TestOrdinaryMCPIgnoresManagedTmuxSettings(t *testing.T) {
+	b := &stubBackend{}
+	deps, _ := testMCPDeps(map[string]string{"MINION_TMUX_BINARY": "tmux", "MINION_TMUX_CONFIG": "relative.conf"}, b, mcp.TrustAll)
+	got, _ := rpc(t, deps, nil, listRequest)
+	if names := toolNamesOf(t, got[2]); len(names) == 0 || names[mcp.StatusTool] {
+		t.Fatalf("tools %v", names)
+	}
+}
+
+// The extension's program started without the extension's settings refuses
+// to serve, instead of serving the normal Worker of this computer to the app
+// (gate v3 finding 11); the same program with them is the extension, and a
+// program elsewhere is an ordinary minion mcp.
+func TestTheExtensionProgramFailsClosedWithoutItsSettings(t *testing.T) {
+	ext := t.TempDir()
+	exe := filepath.Join(ext, "server", "minion")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, nil, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := os.ReadFile(filepath.Join("..", "..", "deploy", "mcpb", "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runsAsClaudeExtension(exe) {
+		t.Fatal("a program without a manifest above it is the extension")
+	}
+	if err := os.WriteFile(filepath.Join(ext, "manifest.json"), []byte(`{"name":"other","server":{"mcp_config":{"env":{"MINION_MANAGED_HOST":"claude"}}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runsAsClaudeExtension(exe) {
+		t.Fatal("the program of another extension is the Minion extension")
+	}
+	if err := os.WriteFile(filepath.Join(ext, "manifest.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !runsAsClaudeExtension(exe) {
+		t.Fatal("the program of the Minion extension is not recognised")
+	}
+
+	b := &stubBackend{}
+	deps, _ := testMCPDeps(map[string]string{}, b, mcp.TrustAll)
+	deps.executable = func() (string, error) { return exe, nil }
+	root := mcpRoot(deps)
+	root.SetArgs([]string{"mcp", "--allow-writes"})
+	root.SetIn(strings.NewReader(""))
+	root.SetOut(io.Discard)
+	if err := root.Execute(); !errors.Is(err, errClaudeSettingsMissing) {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(b.ops()); n != 0 {
+		t.Errorf("the backend was used: %v", b.ops())
 	}
 }

@@ -43,6 +43,14 @@ func Listen(path string) (net.Listener, error) {
 	if len(path) > maxSocketPath {
 		return nil, fmt.Errorf("localapi: the socket path %q is longer than %d bytes, which unix sockets do not allow; set a shorter XDG_RUNTIME_DIR", path, maxSocketPath)
 	}
+	if root, ok := endpointRoot(path); ok {
+		// The socket of a Claude app installation lies one folder deeper,
+		// in ep-<tag>: the runtime directory above it gets the checks of the
+		// per-user socket's folder too (gate v3 finding 10).
+		if err := prepareDir(root); err != nil {
+			return nil, err
+		}
+	}
 	if err := prepareDir(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
@@ -161,18 +169,26 @@ func lockDir(path string) (func(), error) {
 func VerifySocket(path string) error { return verifySocket(path, ownedByMe) }
 
 func verifySocket(path string, owned func(os.FileInfo) bool) error {
-	dir := filepath.Dir(path)
-	di, err := os.Lstat(dir)
-	if err != nil {
-		return fmt.Errorf("localapi: %w", err)
+	dirs := []string{filepath.Dir(path)}
+	if root, ok := endpointRoot(path); ok {
+		// The installation socket's ep-<tag> folder lies in the runtime
+		// directory, which must be private as well: whoever can change it
+		// can replace the folder after this check (gate v3 finding 10).
+		dirs = append([]string{root}, dirs...)
 	}
-	switch {
-	case !di.IsDir():
-		return fmt.Errorf("%w: %s is not a real directory", ErrUntrusted, dir)
-	case !owned(di):
-		return fmt.Errorf("%w: %s belongs to another user", ErrUntrusted, dir)
-	case di.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("%w: %s is accessible to other users (mode %v)", ErrUntrusted, dir, di.Mode().Perm())
+	for _, dir := range dirs {
+		di, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("localapi: %w", err)
+		}
+		switch {
+		case !di.IsDir():
+			return fmt.Errorf("%w: %s is not a real directory", ErrUntrusted, dir)
+		case !owned(di):
+			return fmt.Errorf("%w: %s belongs to another user", ErrUntrusted, dir)
+		case di.Mode().Perm()&0o077 != 0:
+			return fmt.Errorf("%w: %s is accessible to other users (mode %v)", ErrUntrusted, dir, di.Mode().Perm())
+		}
 	}
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -185,4 +201,14 @@ func verifySocket(path string, owned func(os.FileInfo) bool) error {
 		return fmt.Errorf("%w: %s belongs to another user", ErrUntrusted, path)
 	}
 	return nil
+}
+
+// endpointRoot returns the runtime directory that holds the ep-<tag> folder
+// of the installation socket path; ok is false for any other socket path.
+func endpointRoot(path string) (root string, ok bool) {
+	dir := filepath.Dir(path)
+	if filepath.Base(path) != SocketName || !validEndpointTag(filepath.Base(dir)) {
+		return "", false
+	}
+	return filepath.Dir(dir), true
 }

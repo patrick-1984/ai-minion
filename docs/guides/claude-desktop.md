@@ -41,7 +41,7 @@ The extension has nine tools:
 
 | Tool | What it does |
 | --- | --- |
-| `minion_status` | Which Worker the tools act as, its Hub (shown without credentials), its state (no Hub address, starting, Hub not reachable, waiting to be admitted, waiting for approval, connected), the words to compare, the next step, the calling client and the session of this connection. Never a key and never a pairing code. |
+| `minion_status` | Which Worker the tools act as, its Hub (shown without credentials), its state (no Hub address, starting, Hub not reachable, waiting to be admitted, waiting for approval, connected, pairing interrupted, settings changed), the words to compare, the next step, the calling client and the session of this connection. Never a key and never a pairing code. |
 | `workers_list` | The Workers this app's Worker reaches through its grants |
 | `sessions_list` | The sessions of one of them (with its `worker_id`) |
 | `session_snapshot`, `session_capture` | Read a session's screen (cleaned by the target Worker, as always) |
@@ -50,13 +50,13 @@ The extension has nine tools:
 - **The Hub decides every call** by the grants of the app's Worker: without a grant nothing is reachable; View reads, Message prompts agent sessions, Control allows the rest. The desktop app also asks you before a tool runs.
 - **Typing is on.** Unlike the Minion plugin of Claude Code, whose tools are read-only unless you approved standing rules, the extension has its write tools from the start; your grants are the limit. Standing rules of `minion claude allow` on the same PC narrow its writes too (see [Claude Code without per-command prompts](claude-code-standing-allow.md)); in a packaged Windows app the user configuration folder may be redirected, so the extension may not see rules a terminal wrote.
 - **No new sessions.** The app works with existing sessions; `session_create` is not one of its tools.
-- Until the Worker is connected and approved, every tool other than `minion_status` answers with the next step and sends nothing.
+- Until the Worker is connected and approved, and this conversation's connection is attached to it, every tool other than `minion_status` answers with the next step and sends nothing.
 
 ## Sessions of the app
 
 The app's Worker lists one session per running extension process (one per app surface that uses it), named `app-1a2b`, busy while a tool call runs and stable otherwise. The desktop app does not tell an extension which conversation is calling, so the sessions are not one per conversation. They are shared, so they can be the source of a grant: a grant from **Every shared session on a Worker** = the app's Worker covers all of them, later ones included; a grant from one `app-...` session ends when the app restarts its extension.
 
-The extension never sees the text of a conversation, and the Hub shows no screen for these sessions.
+The extension never sees the text of a conversation. A read of one of these sessions (the Hub's session page, `session_snapshot`, `session_capture`) shows a short status card that the Worker writes: the session, busy or idle, since when it is attached and when its last tool call began. Nothing can be typed into them.
 
 ## Differences from a normal Worker
 
@@ -80,7 +80,7 @@ Any program of your OS user can use the app's Worker through its local socket, a
 - **Hub address**: **Settings > Extensions > Minion > Configure**. A Worker that is already paired with another Hub must be removed there first (or its state folder deleted).
 - **Update**: install the newer file over the old one.
 - **Remove**: remove the extension in the app; then remove the Worker in the Hub. The state folder `~/.minion-claude-app` (`%USERPROFILE%\.minion-claude-app` on Windows) holds the Worker's key; delete it to drop the key. Reinstalling without deleting it continues as the same Worker.
-- **Remove in the Hub**: the Worker drops its pairing and asks to be admitted again (step 4).
+- **Remove in the Hub**: the Worker drops its pairing and asks to be admitted again, but the Hub does not admit its removed key a second time: `minion_status` then says `pairing_interrupted`; see Troubleshooting.
 - Team and Enterprise accounts with an extension allowlist need the organization owner to upload the file.
 
 ## Troubleshooting
@@ -93,9 +93,12 @@ Any program of your OS user can use the app's Worker through its local socket, a
 | `waiting_to_be_admitted` without words, for a long time | The Hub does not answer: as above |
 | `waiting_to_be_admitted` with words, but no pairing request in the Hub | The PC does not trust the Hub's certificate |
 | `waiting_for_approval` | An administrator approves the Worker (Workers) |
+| `pairing_interrupted` | The Hub already knows the Worker's key: an admission was cut off before the app received it, or the Worker was removed in the Hub. Remove the Worker in the Hub (Workers) if it is listed, quit the Claude app, delete the state folder (`~/.minion-claude-app`, `%USERPROFILE%\.minion-claude-app` on Windows) and open the app again: the Worker asks to be admitted with a new key (step 4). The pairing code is never shown in a conversation |
+| `settings_changed` | The app started the extension again with another Hub address or a newer version, and this conversation still has the old one: start a new conversation, or quit and reopen the app |
 
 - **macOS refuses to run the program** (the extension is not signed by an Apple Developer ID): not known yet; report it.
 - **Windows**: the Worker runs from a copy of the program in `%USERPROFILE%\.minion-claude-app\bin`, so installing a newer extension is not blocked while the Worker still runs.
+- **The extension does not start, and the app's log says it was started without the extension's settings**: the app did not pass the settings of the extension's manifest. The program then serves nothing rather than act as your normal Worker. Reinstall the extension; if it stays so, report it with the Claude app's version.
 
 ## Check it with Duet
 

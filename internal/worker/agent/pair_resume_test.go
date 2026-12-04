@@ -480,3 +480,17 @@ func TestReplacingTheIdentityDeletesThePairResumeRecord(t *testing.T) {
 		})
 	}
 }
+
+// A pairing whose connection ended after the Hub was authenticated may have
+// been committed by the Hub (an admission whose welcome was lost): the
+// private status marks the pending code as a resume, which the Hub lists as
+// no pairing request (gate v3 finding 2).
+func TestAnInterruptedPairingIsAResumeInThePrivateStatus(t *testing.T) {
+	root := bytes.Repeat([]byte{7}, 32)
+	f := newPairFixture(t, pairAuthenticatedStep(root, io.ErrUnexpectedEOF), pairWaitStep(nil))
+	f.codeSeq("K7Q4XY12")
+	priv := NewPairingStatus(f.clk)
+	f.run(f.pairer(func(c *PairerConfig) { c.Private = priv }))
+	eventually(t, func() bool { return f.dial.nCalls() == 1 })
+	eventually(t, func() bool { p, ok := priv.Current(); return ok && p.Resume })
+}

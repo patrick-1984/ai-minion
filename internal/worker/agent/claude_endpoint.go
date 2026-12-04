@@ -9,10 +9,10 @@ package agent
 // any other, and the Hub decides every call it forwards. It differs in what
 // runs: no terminal, no keep list, no master lane, no device control, no pipe,
 // no presence record, no usage exporters, no file transfer and no self-update
-// ([NewClaudeRegistry]); it serves only its session listing and its share rule
-// ([ClaudeAppOps]); its pairing code stays in the private status of its socket
-// while Admit by words stays possible; and it stops [ClaudeIdleStop] after the
-// last connection detached.
+// ([NewClaudeRegistry]); it serves only its session listing, the status card
+// of a session and its share rule ([ClaudeAppOps]); its pairing code stays in
+// the private status of its socket while Admit by words stays possible; and
+// it stops [ClaudeIdleStop] after the last connection detached.
 
 import (
 	"context"
@@ -30,10 +30,12 @@ import (
 )
 
 // ClaudeAppOps are the only catalog ops the Worker of a Claude app serves to
-// the Hub: the listing of its sessions (the app's connections) and its share
-// rule. A session of the app has no screen and takes no input.
+// the Hub: the listing of its sessions (the app's connections), the status
+// card of a session (session_snapshot, session_capture: a session of the app
+// has no screen, term/claude) and its share rule. A session of the app takes
+// no input.
 func ClaudeAppOps() []string {
-	return []string{ops.OpSessionsList, ops.OpShareGet, ops.OpShareSet}
+	return []string{ops.OpSessionsList, ops.OpSessionSnapshot, ops.OpSessionCapture, ops.OpShareGet, ops.OpShareSet}
 }
 
 // claudeLocalOps are the ops the local socket of the Worker of a Claude app
@@ -45,6 +47,13 @@ var claudeLocalOps = map[string]bool{
 	ops.OpWorkersList: true, ops.OpSessionsList: true, ops.OpSessionSnapshot: true, ops.OpSessionCapture: true,
 	ops.OpSendText: true, ops.OpSendKeys: true, ops.OpAnswer: true, ops.OpSetTask: true,
 }
+
+// claudeForwardFeatures are the features a request of the extension may rely
+// on when it names another Worker: the Worker of a Claude app forwards it to
+// the Hub as it is, and the Hub routes it only to a target Worker that
+// announces them (ops.RequiredFeatures). They are no features of the app
+// Worker as a target, which serves no write.
+var claudeForwardFeatures = []string{proto.FeatureAnswerReviewed, proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim}
 
 // OpLocalAttach is the op of the local socket of the Worker of a Claude app
 // that attaches one process of the extension (one connection of the app). It
@@ -64,15 +73,75 @@ type AttachArgs struct {
 	Version string `json:"version"`
 	// Hub is the Hub address the process was given ("" when none).
 	Hub string `json:"hub"`
+	// Started is when the process started (Unix nanoseconds): the app hands
+	// its current settings to every process it starts, so the latest start
+	// carries the settings that apply ([claudeTakeover]). 0 is a process that
+	// was told that newer settings apply: it never restarts the Worker.
+	Started int64 `json:"started,omitempty"`
 }
 
-// AttachReply is the progress element of [OpLocalAttach]: the session of the
+// AttachReply is a progress element of [OpLocalAttach]: the session of the
 // connection, or Restart when the Worker stops so that the process starts it
-// again with its own build or Hub address (Reason says which).
+// again with its own build or Hub address (Reason says which), or Superseded
+// when a process started later with another Hub address or a newer build
+// took the Worker over (or does so later, as a further element on the held
+// request): the process then never starts or restarts the Worker again.
 type AttachReply struct {
-	Session string `json:"session,omitempty"`
-	Restart bool   `json:"restart,omitempty"`
-	Reason  string `json:"reason,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Restart    bool   `json:"restart,omitempty"`
+	Superseded bool   `json:"superseded,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+}
+
+// claudeTakeover orders the processes of one installation that attach with
+// another Hub address (gate v3 finding 3): a process that still runs with
+// the old address after the person changed it, and one the app started with
+// the new address, would otherwise make the Worker restart for each other in
+// turn. The process that started last wins; an older one is told that newer
+// settings apply (Superseded) and stops starting or restarting the Worker.
+// A newer build always wins, as before, and the older processes are told so
+// too. The Worker keeps this for its lifetime only.
+type claudeTakeover struct {
+	mu sync.Mutex
+	// newest is the latest start of a process that attached.
+	newest int64
+	// over is closed when a process takes the Worker over.
+	over chan struct{}
+}
+
+func newClaudeTakeover() *claudeTakeover { return &claudeTakeover{over: make(chan struct{})} }
+
+// attached records the start of a process that attached and returns the
+// channel that is closed when another process takes the Worker over.
+func (t *claudeTakeover) attached(started int64) <-chan struct{} {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.newest = max(t.newest, started)
+	return t.over
+}
+
+// takeOver reports whether a process that started at started may make the
+// Worker restart for its settings: always for a newer build, for another Hub
+// address only when it started after every process that attached. On true
+// every attached process is told.
+func (t *claudeTakeover) takeOver(started int64, always bool) bool {
+	if t == nil {
+		return true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !always && started <= t.newest {
+		return false
+	}
+	select {
+	case <-t.over:
+	default:
+		close(t.over)
+	}
+	return true
 }
 
 // claudeHubOf is the Hub address a Worker of a Claude app started with: the
@@ -95,6 +164,12 @@ func (l localExecutor) attach(ctx context.Context, raw json.RawMessage, progress
 		return nil, apiErr(proto.CodeInvalidArgument, "", "the attach takes {\"token\": <32 lower-case hex digits>, \"version\": ..., \"hub\": ...}")
 	}
 	if reason := attachRestart(a, l.appHub, version.Version); reason != "" {
+		if !l.takeover.takeOver(a.Started, reason == "build") {
+			l.log.Info("an extension process that started before the attached ones asked for another Hub address: it is told that newer settings apply")
+			b, _ := json.Marshal(AttachReply{Superseded: true, Reason: reason})
+			progress(b)
+			return json.RawMessage(`{}`), nil
+		}
 		l.log.Info("an extension process with another "+reason+" attached: the Worker stops so that it starts again with it", "reason", reason)
 		b, _ := json.Marshal(AttachReply{Restart: true, Reason: reason})
 		progress(b)
@@ -105,6 +180,7 @@ func (l localExecutor) attach(ctx context.Context, raw json.RawMessage, progress
 		go func() { time.Sleep(200 * time.Millisecond); l.stop() }()
 		return json.RawMessage(`{}`), nil
 	}
+	over := l.takeover.attached(a.Started)
 	name, detach, err := l.app.Attach(a.Token)
 	if err != nil {
 		return nil, apiErr(proto.CodeInvalidArgument, "", err.Error())
@@ -116,7 +192,15 @@ func (l localExecutor) attach(ctx context.Context, raw json.RawMessage, progress
 	}
 	progress(b)
 	l.log.Debug("a Claude app connection attached", "session", name)
-	<-ctx.Done()
+	select {
+	case <-ctx.Done():
+	case <-over:
+		// A process with newer settings takes the Worker over: this one
+		// must not start the Worker again with its own.
+		b, _ := json.Marshal(AttachReply{Superseded: true})
+		progress(b)
+		<-ctx.Done()
+	}
 	l.log.Debug("a Claude app connection detached", "session", name)
 	return nil, ctx.Err()
 }
@@ -200,10 +284,7 @@ func (d claudeIdleDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 func (i *idleStop) end() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if i.cancel != nil {
-		i.cancel()
-		i.cancel = nil
-	}
+	i.disarmLocked()
 }
 
 // idleStop runs stop once the count of attached connections has been zero
@@ -211,30 +292,50 @@ func (i *idleStop) end() {
 type idleStop struct {
 	after     time.Duration
 	afterFunc func(time.Duration, func()) func() bool
-	still     func() bool
-	stop      func()
+	// still reports whether no connection is attached now.
+	still func() bool
+	stop  func()
 
 	mu     sync.Mutex
 	cancel func() bool
+	// gen numbers the armed timer: a timer of an earlier generation that
+	// fires late does nothing.
+	gen uint64
 }
 
-func (i *idleStop) set(attached int) {
+// set is told of every attach and detach. The count it is given may be
+// stale: two connections that detach at once can report in the other order
+// (gate v3 finding 5), so the current count decides, read under the lock of
+// the idle state.
+func (i *idleStop) set(int) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	if attached > 0 {
-		if i.cancel != nil {
-			i.cancel()
-			i.cancel = nil
-		}
+	if !i.still() {
+		i.disarmLocked()
 		return
 	}
 	if i.cancel == nil {
-		i.cancel = i.afterFunc(i.after, i.fire)
+		i.gen++
+		gen := i.gen
+		i.cancel = i.afterFunc(i.after, func() { i.fire(gen) })
 	}
 }
 
-func (i *idleStop) fire() {
+// disarmLocked cancels the pending stop, and a timer of it that fires late.
+func (i *idleStop) disarmLocked() {
+	if i.cancel != nil {
+		i.cancel()
+		i.cancel = nil
+	}
+	i.gen++
+}
+
+func (i *idleStop) fire(gen uint64) {
 	i.mu.Lock()
+	if gen != i.gen || i.cancel == nil {
+		i.mu.Unlock()
+		return
+	}
 	i.cancel = nil
 	i.mu.Unlock()
 	if i.still() {

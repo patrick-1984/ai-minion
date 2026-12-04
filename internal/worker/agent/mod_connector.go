@@ -426,7 +426,21 @@ func (d connectorDeps) autoPair(ctx context.Context, s Settings, hubURL string, 
 	}
 	if _, err := p.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Warn("pairing stopped", "error", err.Error())
+		if private != nil && s.Managed.Claude && hubKnowsKey(err) {
+			// The app shows the recovery (its private status): this Worker
+			// has no terminal for "minion worker pair --new-code".
+			private.setStopped(PairingStoppedKeyKnown)
+		}
 	}
+}
+
+// hubKnowsKey reports whether a pairing ended because the Hub already knows
+// the Worker's key: it has a Worker row for it (already_paired) or removed it
+// (revoked).
+func hubKnowsKey(err error) bool {
+	var kk *knownKeyError
+	var pe *proto.Error
+	return errors.As(err, &kk) || (errors.As(err, &pe) && (pe.Code == proto.CodeAlreadyPaired || pe.Code == proto.CodeRevoked))
 }
 
 // needsAutoPair reports whether the Worker should pair by itself: a Hub
