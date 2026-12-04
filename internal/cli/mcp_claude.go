@@ -344,7 +344,7 @@ func (e *claudeEndpoint) ready(ctx context.Context) error {
 	if st.State == claudeConnected {
 		return nil
 	}
-	return fmt.Errorf("Minion is not ready (%s): %s Call minion_status for details", st.State, st.NextStep)
+	return fmt.Errorf("this Minion connection is not ready (%s): %s Call minion_status for details", st.State, st.NextStep)
 }
 
 // status is the answer of minion_status for the calling client.

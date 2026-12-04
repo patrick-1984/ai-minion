@@ -3,7 +3,6 @@
 package localapi
 
 import (
-	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,5 +49,4 @@ func TestEndpointSocketListensWithTheSameChecks(t *testing.T) {
 	if _, err := Listen(path); err == nil {
 		t.Fatal("a second listener on the installation socket was accepted")
 	}
-	var _ net.Listener = l
 }
