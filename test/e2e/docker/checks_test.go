@@ -439,7 +439,7 @@ func TestHubImageAndNativeWorker(t *testing.T) {
 			}
 			return online()
 		})
-		if n := strings.Count(w.logText(), "docker-e2e, owner"); n != 1 {
+		if n := strings.Count(w.logText(), "Registered as "); n != 1 {
 			t.Fatalf("the Worker enrolled %d times; an approval must not enroll again", n)
 		}
 	})
@@ -520,7 +520,7 @@ func TestHubImageAndNativeWorker(t *testing.T) {
 			s := snapshot(session)
 			return strings.Contains(s, "docker-e2e-before-restart") && strings.Contains(s, "docker-e2e-after-restart")
 		})
-		if n := strings.Count(w.logText(), "docker-e2e, owner"); n != 1 {
+		if n := strings.Count(w.logText(), "Registered as "); n != 1 {
 			t.Fatalf("the Worker enrolled %d times; a restart of the Hub must not enroll again", n)
 		}
 	})
