@@ -84,6 +84,9 @@ type InvitationStore interface {
 	ListInvitationCodes(ctx context.Context, creatorID string) ([]store.InvitationCodeRow, error)
 	RevokeInvitationCode(ctx context.Context, id string, nowMS int64) error
 	EraseSpentInvitationCodes(ctx context.Context, nowMS int64) (int64, error)
+	InvitationCodeSecret(ctx context.Context, id string) (identity.PairingCode, error)
+	InsertRepairInvitationCode(ctx context.Context, r store.InvitationCodeRow, code identity.PairingCode, workerID string) error
+	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
 }
 
 var _ InvitationStore = (*store.Store)(nil)
@@ -107,6 +110,10 @@ type InvitationsConfig struct {
 	RootFunc func(ctx context.Context) (identity.Fingerprint, error)
 	// Auditor records creation and revocation; nil disables it.
 	Auditor Auditor
+	// Online, when set, keeps a Worker from coming online while a repair code
+	// is issued for it ([Invitations.ReissueEnrollment]); without it the
+	// repair is refused.
+	Online OfflineGate
 	// Now is the clock; nil means time.Now.
 	Now    func() time.Time
 	Logger *slog.Logger
@@ -118,11 +125,12 @@ type InvitationsConfig struct {
 // [Invitations.CreateCode] once and is kept sealed with the data key while it
 // can be redeemed.
 type Invitations struct {
-	st    InvitationStore
-	root  func(ctx context.Context) (identity.Fingerprint, error)
-	audit Auditor
-	now   func() time.Time
-	log   *slog.Logger
+	st     InvitationStore
+	root   func(ctx context.Context) (identity.Fingerprint, error)
+	audit  Auditor
+	online OfflineGate
+	now    func() time.Time
+	log    *slog.Logger
 }
 
 // NewInvitations validates cfg and returns the service.
@@ -142,7 +150,7 @@ func NewInvitations(cfg InvitationsConfig) (*Invitations, error) {
 		}
 		root = func(context.Context) (identity.Fingerprint, error) { return fpr(), nil }
 	}
-	s := &Invitations{st: cfg.Store, root: root, audit: cfg.Auditor, now: cfg.Now, log: cfg.Logger}
+	s := &Invitations{st: cfg.Store, root: root, audit: cfg.Auditor, online: cfg.Online, now: cfg.Now, log: cfg.Logger}
 	if s.now == nil {
 		s.now = time.Now
 	}
@@ -306,10 +314,15 @@ func (s *Invitations) Revoke(ctx context.Context, caller InvitationCaller, id st
 }
 
 func (s *Invitations) record(ctx context.Context, c InvitationCaller, action, target, outcome string) {
+	s.recordDetail(ctx, c, action, target, outcome, "")
+}
+
+// recordDetail is record with a detail (see audit.ValidDetail).
+func (s *Invitations) recordDetail(ctx context.Context, c InvitationCaller, action, target, outcome, detail string) {
 	if s.audit == nil {
 		return
 	}
-	ev := audit.Event{Actor: c.Actor, ActingAs: c.ActingAs, Action: action, Target: target, Outcome: outcome}
+	ev := audit.Event{Actor: c.Actor, ActingAs: c.ActingAs, Action: action, Target: target, Outcome: outcome, Detail: detail}
 	if err := s.audit.Record(context.WithoutCancel(ctx), ev); err != nil {
 		s.log.Error("invitation audit write failed", "action", action, "error", err.Error())
 	}
@@ -485,31 +498,48 @@ func (s *Invitations) CreateCode(ctx context.Context, caller InvitationCaller, a
 	if err != nil {
 		return CodeCreated{}, err
 	}
-	var (
-		code identity.PairingCode
-		row  store.InvitationCodeRow
-	)
+	tmpl := store.InvitationCodeRow{
+		CreatorID: caller.UserID, Label: a.Label, WorkerName: a.WorkerName, ApproveAtOnce: a.ApproveAtOnce,
+	}
+	if a.Unlimited {
+		validity = 0
+	}
+	row, code, err := s.makeCode(ctx, tmpl, validity, s.st.InsertInvitationCode)
+	if err != nil {
+		return CodeCreated{}, err
+	}
+	s.record(ctx, caller, AuditInvitationCreate, row.ID, auditSuccess)
+	return codeCreated(row, code), nil
+}
+
+// makeCode makes a new code from the template tmpl (creator, label, Worker
+// name, "approve at once") with the given validity (0: unlimited) and stores
+// it with insert. The code is bound to the Hub root read here, and the insert
+// is conditional on that root still being the stored one; a rotation in
+// between makes it refuse, and the code is then made again for the new root,
+// once. A pairing id that another code has is made again.
+func (s *Invitations) makeCode(ctx context.Context, tmpl store.InvitationCodeRow, validity time.Duration,
+	insert func(ctx context.Context, r store.InvitationCodeRow, code identity.PairingCode) error,
+) (store.InvitationCodeRow, identity.PairingCode, error) {
 	for rootChanges, taken := 0, 0; ; {
 		root, err := s.root(ctx)
 		if err != nil {
-			return CodeCreated{}, err
+			return store.InvitationCodeRow{}, identity.PairingCode{}, err
 		}
 		fpr, err := identity.ParseFingerprint(string(root))
 		if err != nil {
-			return CodeCreated{}, proto.NewError(proto.CodeConflict, "the Hub has no identity yet: set the Hub passphrase first")
+			return store.InvitationCodeRow{}, identity.PairingCode{}, proto.NewError(proto.CodeConflict, "the Hub has no identity yet: set the Hub passphrase first")
 		}
-		code = identity.NewPairingCode()
+		code := identity.NewPairingCode()
 		now := s.now()
-		row = store.InvitationCodeRow{
-			ID: store.NewID(), PairingID: code.PairingID(), CreatorID: caller.UserID, Label: a.Label, WorkerName: a.WorkerName,
-			ApproveAtOnce: a.ApproveAtOnce, RootID: fpr.String(), CreatedAt: store.UnixMS(now),
-		}
-		if !a.Unlimited {
+		row := tmpl
+		row.ID, row.PairingID, row.RootID, row.CreatedAt = store.NewID(), code.PairingID(), fpr.String(), store.UnixMS(now)
+		if validity > 0 {
 			row.ExpiresAt = store.UnixMS(now.Add(validity))
 		}
-		err = s.st.InsertInvitationCode(ctx, row, code)
+		err = insert(ctx, row, code)
 		if err == nil {
-			break
+			return row, code, nil
 		}
 		switch {
 		case errors.Is(err, store.ErrInvitationPairingIDTaken) && taken < codeAttempts-1:
@@ -517,12 +547,15 @@ func (s *Invitations) CreateCode(ctx context.Context, caller InvitationCaller, a
 		case errors.Is(err, store.ErrRootChanged) && rootChanges < 1:
 			rootChanges++
 		case errors.Is(err, store.ErrRootChanged):
-			return CodeCreated{}, proto.NewError(proto.CodeConflict, "the Hub identity changed while the code was created; try again")
+			return store.InvitationCodeRow{}, identity.PairingCode{}, proto.NewError(proto.CodeConflict, "the Hub identity changed while the code was created; try again")
 		default:
-			return CodeCreated{}, fmt.Errorf("workers: create invitation code: %w", err)
+			return store.InvitationCodeRow{}, identity.PairingCode{}, fmt.Errorf("workers: create invitation code: %w", err)
 		}
 	}
-	s.record(ctx, caller, AuditInvitationCreate, row.ID, auditSuccess)
+}
+
+// codeCreated is the answer of a new code.
+func codeCreated(row store.InvitationCodeRow, code identity.PairingCode) CodeCreated {
 	out := CodeCreated{
 		ID: row.ID, PairingID: row.PairingID, Code: code, Label: row.Label, WorkerName: row.WorkerName,
 		CreatedAt: store.FromUnixMS(row.CreatedAt), ApproveAtOnce: row.ApproveAtOnce,
@@ -530,7 +563,7 @@ func (s *Invitations) CreateCode(ctx context.Context, caller InvitationCaller, a
 	if row.ExpiresAt != 0 {
 		out.ExpiresAt = store.FromUnixMS(row.ExpiresAt)
 	}
-	return out, nil
+	return out
 }
 
 // ListCodes returns the caller's invitation codes, newest first. all=true

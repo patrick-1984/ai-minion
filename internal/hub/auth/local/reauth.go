@@ -1,8 +1,10 @@
 package local
 
 import (
+	"context"
 	"errors"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -18,6 +20,42 @@ const AuditActionReauthFailed = "hub_identity.reauth_failed"
 
 // maxReauthBody bounds the body of a re-authentication request.
 const maxReauthBody = 4 << 10
+
+// ErrReauthUnavailable is returned by [Authenticator.CheckSessionPassword] for
+// a session that did not sign in with a local password, or that acts as
+// another user: a password proves nothing for it.
+var ErrReauthUnavailable = errors.New("local: this session did not sign in with a local password")
+
+// CheckSessionPassword is the password re-check of a signed-in session: the
+// account password of the session's own user, checked with
+// [Authenticator.Authenticate] and therefore behind the same rate limit and
+// back-off as a login. It changes nothing on the session: it neither reads
+// nor writes auth_at. [Handler.Reauth] raises the session with it; an
+// operation that needs a credential check for one request alone
+// (invitation_reveal) calls it directly. The password is never logged or
+// audited.
+//
+// It returns nil when the password is right, [ErrReauthUnavailable],
+// [ErrInvalidCredentials] (also when the identifier names another account
+// than the session's), a [*RateLimitedError], or an internal error.
+func (a *Authenticator) CheckSessionPassword(ctx context.Context, sess *session.Session, password string, ip netip.Addr) error {
+	if sess == nil || sess.ActAs != nil || (sess.AuthMethod != "" && sess.AuthMethod != session.AuthMethodLocal) {
+		return ErrReauthUnavailable
+	}
+	if password == "" {
+		return ErrInvalidCredentials
+	}
+	user, err := a.Authenticate(ctx, Credentials{Identifier: sess.Username, Password: password, IP: ip})
+	if err != nil {
+		return err
+	}
+	if user.ID != sess.UserID {
+		// The identifier named another account than the session's: never
+		// accept it.
+		return ErrInvalidCredentials
+	}
+	return nil
+}
 
 // reauthResponse is the success body of POST /auth/reauth.
 type reauthResponse struct {
@@ -45,14 +83,13 @@ func (h *Handler) Reauth(w http.ResponseWriter, r *http.Request) {
 		session.WriteError(w, proto.CodeInvalidArgument, "send the password", nil)
 		return
 	}
-	if sess.ActAs != nil || (sess.AuthMethod != "" && sess.AuthMethod != session.AuthMethodLocal) {
+	err = h.Auth.CheckSessionPassword(r.Context(), sess, req.Password, h.ClientIP(r))
+	var limited *RateLimitedError
+	switch {
+	case errors.Is(err, ErrReauthUnavailable):
 		h.reauthFailed(r, sess, "unavailable")
 		session.WriteError(w, proto.CodeReauthUnavailable, "this session did not sign in with a local password; re-authenticate with your identity provider", nil)
 		return
-	}
-	user, err := h.Auth.Authenticate(r.Context(), Credentials{Identifier: sess.Username, Password: req.Password, IP: h.ClientIP(r)})
-	var limited *RateLimitedError
-	switch {
 	case errors.As(err, &limited):
 		secs := int(limited.RetryAfter/time.Second) + 1
 		w.Header().Set("Retry-After", strconv.Itoa(secs))
@@ -65,12 +102,6 @@ func (h *Handler) Reauth(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		h.fail(w, "re-authenticate", err)
-		return
-	}
-	if user.ID != sess.UserID {
-		// The identifier named another account than the session's: never raise.
-		h.reauthFailed(r, sess, "credentials")
-		session.WriteError(w, proto.CodeReauthRequired, "the password was not accepted", nil)
 		return
 	}
 	at, err := h.Sessions.MarkAuthenticated(r.Context(), sess.ID, session.AuthMethodLocal)

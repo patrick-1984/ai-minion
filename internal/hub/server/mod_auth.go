@@ -37,13 +37,15 @@ func init() {
 //   - wires the user lookup of the authorizer;
 //   - provides the one shared *ratelimit.Limiter of the Hub (AD-19), the
 //     session manager and the session middleware that the REST framework and
-//     the web UI use;
+//     the web UI use, and the local password check (*local.Authenticator)
+//     that an operation which checks a password again for one request uses;
 //   - serves POST /auth/login and POST /auth/logout.
 func registerAuth(r *Registry) {
 	err := r.Register("auth", authModuleOrder, initAuth,
 		DeclaresService[*ratelimit.Limiter](),
 		DeclaresService[*session.Manager](),
 		DeclaresService[*session.Middleware](),
+		DeclaresService[*local.Authenticator](),
 	)
 	if err != nil {
 		panic(err)
@@ -157,8 +159,12 @@ func initAuth(ctx context.Context, env *Env) error {
 		}
 	}
 
+	authn := &local.Authenticator{Store: st, Hasher: hasher, Limiter: limiter, Audit: alog, Log: cfg.logger()}
+	if err := Provide(env, authn); err != nil {
+		return err
+	}
 	h := &local.Handler{
-		Auth:     &local.Authenticator{Store: st, Hasher: hasher, Limiter: limiter, Audit: alog, Log: cfg.logger()},
+		Auth:     authn,
 		Sessions: mgr,
 		Audit:    alog,
 		TTL:      sessionTTL,

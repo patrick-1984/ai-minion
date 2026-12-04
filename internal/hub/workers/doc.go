@@ -74,7 +74,16 @@
 // a removed key, gets the signed revoke. A claim ends when the identity
 // generation of its handshake is no longer admitted. The Hub module registers
 // the mode only while the build switch of epic E1 (proto.EnrollCodeEnabled) is
-// on; no operation or page serves codes yet.
+// on.
+//
+// invitation_reveal.go shows an unused code again to its creator or an admin
+// ([Invitations.RevealCode]); the credential check made for that invitation is
+// the caller's, and every reveal is audited. enrollment_reissue.go issues a
+// repair code for a Worker that enrolled with a code and never connected
+// ([Invitations.ReissueEnrollment]): it is bound to the Worker row and its
+// key, and only that key can use it. The operations that serve codes
+// (internal/hub/api, h_invitation_codes.go) are registered only while the
+// build switch is on.
 //
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

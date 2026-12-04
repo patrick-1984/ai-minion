@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"math"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
@@ -31,9 +34,54 @@ import (
 // Every other outcome is reauth_unavailable and updates nothing: a provider
 // that returns no auth_time, ignores max_age, returns another subject, or a
 // state that is unknown, expired or used is never a fresh credential check.
+//
+// A re-authentication started with the purpose reveal and the id of one
+// invitation (invitation_reveal, H24) shows the code of that invitation
+// instead: the callback applies the same checks, then asks the
+// [InvitationRevealer] for the code and renders it in its own answer, with
+// Cache-Control: no-store. It neither reads nor writes auth_at, so it raises
+// nothing, and its state, used once, shows no other invitation.
 
 // ReauthStartPath is the endpoint that starts a re-authentication.
 const ReauthStartPath = "/auth/reauth/oidc"
+
+// ReauthPurposeReveal is the purpose of a re-authentication made to show the
+// code of one invitation.
+const ReauthPurposeReveal = "reveal"
+
+// RevealStartPath returns the address that starts the re-authentication for
+// the invitation invitationID: a POST of the signed-in session, as for
+// [ReauthStartPath], whose answer names the identity provider's page.
+func RevealStartPath(invitationID string) string {
+	return ReauthStartPath + "?purpose=" + ReauthPurposeReveal + "&invitation_id=" + url.QueryEscape(invitationID)
+}
+
+// revealBackPath is the page the answer of a reveal links back to: the
+// Invitations page of the Hub.
+const revealBackPath = "/invitations"
+
+// InvitationRevealer shows the code of an unused invitation to a user who has
+// just re-authenticated for it. It decides whether that user may see it (the
+// creator or an admin; an unused, valid code) and audits the reveal. It
+// returns the code in its display form MN-XXXX-XXXX, or an error that carries
+// a proto code (not_found, conflict, forbidden).
+type InvitationRevealer interface {
+	RevealInvitationCode(ctx context.Context, userID, invitationID string) (string, error)
+}
+
+// SetInvitationRevealer enables the purpose reveal with r; nil disables it,
+// and a start with that purpose is then refused as reauth_unavailable.
+func (s *Service) SetInvitationRevealer(r InvitationRevealer) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revealer = r
+}
+
+func (s *Service) invitationRevealer() InvitationRevealer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revealer
+}
 
 // ReauthResultPath is the page the callback sends the browser to; the query
 // parameter reauth is "ok" or "unavailable".
@@ -56,6 +104,9 @@ type reauthTx struct {
 	issuer, subject               string
 	nonce, verifier, bindingHash  string
 	startedAt, expiresAt          time.Time
+	// purpose is "" for the re-authentication of the session, or
+	// [ReauthPurposeReveal] with the invitation it was made for.
+	purpose, invitationID string
 }
 
 type reauthTable struct {
@@ -67,8 +118,8 @@ type reauthTable struct {
 // usedReauth remembers a consumed state for reauthTTL so that a replay is
 // recognized as a re-authentication and answered as one.
 type usedReauth struct {
-	userID  string
-	expires time.Time
+	userID, purpose string
+	expires         time.Time
 }
 
 // reauthCookiePrefix marks the binding cookie of a re-authentication, so a
@@ -112,30 +163,32 @@ func (t *reauthTable) take(stateHash string, _ time.Time) (reauthTx, bool) {
 			}
 		}
 		if len(t.used) < 4*maxReauthPending {
-			t.used[stateHash] = usedReauth{userID: tx.userID, expires: now.Add(reauthTTL)}
+			t.used[stateHash] = usedReauth{userID: tx.userID, purpose: tx.purpose, expires: now.Add(reauthTTL)}
 		}
 	}
 	return tx, ok
 }
 
-// wasUsed reports whether stateHash is a consumed re-authentication state.
-func (t *reauthTable) wasUsed(stateHash string) (userID string, ok bool) {
+// wasUsed reports whether stateHash is a consumed re-authentication state,
+// and the user and purpose it was made for.
+func (t *reauthTable) wasUsed(stateHash string) (userID, purpose string, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	u, ok := t.used[stateHash]
 	if !ok || time.Now().After(u.expires) {
-		return "", false
+		return "", "", false
 	}
-	return u.userID, true
+	return u.userID, u.purpose, true
 }
 
 // unknownReauth answers a callback whose state is not in the table when it is
 // a replayed re-authentication state or comes from a browser that started a
 // re-authentication (marked binding cookie): reauth_unavailable and the audit
-// event hub_identity.reauth_failed, nothing updated. It reports whether it
+// event hub_identity.reauth_failed, nothing updated. A replayed state of a
+// reveal gets the reveal's own answer, without a code. It reports whether it
 // answered.
 func (s *Service) unknownReauth(w http.ResponseWriter, r *http.Request, stateHash string) bool {
-	userID, replay := s.reauth.wasUsed(stateHash)
+	userID, purpose, replay := s.reauth.wasUsed(stateHash)
 	if !replay {
 		c, err := r.Cookie(BindingCookie)
 		if err != nil || !strings.HasPrefix(c.Value, reauthCookiePrefix) {
@@ -147,9 +200,40 @@ func (s *Service) unknownReauth(w http.ResponseWriter, r *http.Request, stateHas
 	if replay {
 		reason = "replay"
 	}
-	s.audit(r.Context(), userID, "method=oidc reason="+reason, AuditActionReauthFailed, OutcomeFailed)
+	s.audit(r.Context(), userID, reauthTarget(reason, purpose), AuditActionReauthFailed, OutcomeFailed)
+	if purpose == ReauthPurposeReveal {
+		s.revealPage(w, http.StatusForbidden, "", "This sign-in was already used. Choose \"Show code\" again to show the code once more.")
+		return true
+	}
 	http.Redirect(w, r, ReauthResultPath+"?reauth=unavailable", http.StatusSeeOther)
 	return true
+}
+
+// reauthTarget is the audit target of a failed re-authentication: the method
+// and the reason, and the purpose when it has one. It never holds a value of
+// the request.
+func reauthTarget(reason, purpose string) string {
+	t := "method=oidc reason=" + reason
+	if purpose != "" {
+		t += " purpose=" + purpose
+	}
+	return t
+}
+
+// reauthPurpose reads the purpose of a start from the query of its address:
+// none, or [ReauthPurposeReveal] with the id of the invitation. ok is false
+// for any other purpose, a malformed invitation id, or an invitation id
+// without the purpose.
+func reauthPurpose(r *http.Request) (purpose, invitationID string, ok bool) {
+	q := r.URL.Query()
+	purpose, invitationID = q.Get("purpose"), q.Get("invitation_id")
+	switch purpose {
+	case "":
+		return "", "", invitationID == ""
+	case ReauthPurposeReveal:
+		return purpose, invitationID, ops.ValidUUIDv7(invitationID)
+	}
+	return "", "", false
 }
 
 // loginAuth is the authentication a new OIDC session starts with: the verified
@@ -194,7 +278,10 @@ type reauthStartResponse struct {
 
 // ReauthStart handles POST /auth/reauth/oidc for the signed-in session: it
 // records the one-time state bound to the session and answers the URL of the
-// identity provider that the browser must open.
+// identity provider that the browser must open. The address may name the
+// purpose reveal and an invitation id ([RevealStartPath]); the state then
+// carries both, and its callback shows the code of that invitation and
+// raises nothing.
 func (s *Service) ReauthStart(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sess, ok := session.FromContext(r.Context())
@@ -202,13 +289,22 @@ func (s *Service) ReauthStart(w http.ResponseWriter, r *http.Request) {
 		session.WriteError(w, proto.CodeUnauthenticated, "sign in first", nil)
 		return
 	}
+	purpose, invitationID, ok := reauthPurpose(r)
+	if !ok {
+		session.WriteError(w, proto.CodeInvalidArgument, "unknown purpose or malformed invitation id", nil)
+		return
+	}
 	unavailable := func(msg string) {
-		s.audit(ctx, sess.UserID, "method=oidc reason=start", AuditActionReauthFailed, OutcomeFailed)
+		s.audit(ctx, sess.UserID, reauthTarget("start", purpose), AuditActionReauthFailed, OutcomeFailed)
 		session.WriteError(w, proto.CodeReauthUnavailable, msg, nil)
 	}
 	providerID, isOIDC := cutPrefix(sess.AuthMethod, session.AuthMethodOIDCPrefix)
 	if sess.ActAs != nil || !isOIDC || providerID == "" {
 		unavailable("this session did not sign in through an identity provider; re-authenticate with your password")
+		return
+	}
+	if purpose == ReauthPurposeReveal && s.invitationRevealer() == nil {
+		unavailable("showing an invitation code is not available on this Hub")
 		return
 	}
 	if ok, wait := s.allow(r); !ok {
@@ -252,6 +348,7 @@ func (s *Service) ReauthStart(w http.ResponseWriter, r *http.Request) {
 		sessionID: sess.ID, userID: sess.UserID, providerID: providerID, issuer: issuer, subject: subject,
 		nonce: nonce, verifier: verifier, bindingHash: store.HashValue(binding),
 		startedAt: now, expiresAt: now.Add(reauthTTL),
+		purpose: purpose, invitationID: invitationID,
 	}
 	if !s.reauth.put(store.HashValue(state), tx, now) {
 		w.Header().Set("Retry-After", "60")
@@ -275,14 +372,19 @@ func cutPrefix(s, prefix string) (string, bool) {
 
 // reauthCallback finishes a re-authentication whose state matched. Every
 // failure is audited, updates nothing and sends the browser back to the
-// identity page with reauth=unavailable.
+// identity page with reauth=unavailable; a reveal answers with its own page
+// instead, without a code.
 func (s *Service) reauthCallback(w http.ResponseWriter, r *http.Request, tx reauthTx) {
 	ctx := r.Context()
 	back := func(result string) {
 		http.Redirect(w, r, ReauthResultPath+"?reauth="+result, http.StatusSeeOther)
 	}
 	fail := func(reason string) {
-		s.audit(ctx, tx.userID, "method=oidc reason="+reason, AuditActionReauthFailed, OutcomeFailed)
+		s.audit(ctx, tx.userID, reauthTarget(reason, tx.purpose), AuditActionReauthFailed, OutcomeFailed)
+		if tx.purpose == ReauthPurposeReveal {
+			s.revealPage(w, http.StatusForbidden, "", "The sign-in could not be confirmed, so the code is not shown. Nothing was changed.")
+			return
+		}
 		back("unavailable")
 	}
 	now := s.now()
@@ -336,6 +438,12 @@ func (s *Service) reauthCallback(w http.ResponseWriter, r *http.Request, tx reau
 		fail("not_fresh")
 		return
 	}
+	if tx.purpose == ReauthPurposeReveal {
+		// The proof was made for this invitation alone: it shows its code and
+		// leaves the session as it was.
+		s.reveal(w, r, tx)
+		return
+	}
 	if err := s.markSession(ctx, tx, at); err != nil {
 		if !errors.Is(err, session.ErrNoSession) {
 			s.logger().Error("OIDC re-authentication: record the authentication", "error", err)
@@ -352,4 +460,54 @@ func (s *Service) reauthCallback(w http.ResponseWriter, r *http.Request, tx reau
 func (s *Service) markSession(ctx context.Context, tx reauthTx, at time.Time) error {
 	_, err := s.Sessions.MarkAuthenticatedAt(ctx, tx.sessionID, session.AuthMethodOIDCPrefix+tx.providerID, at)
 	return err
+}
+
+// reveal answers a re-authentication made for one invitation with the code of
+// that invitation, or with the reason it is not shown. The revealer audits
+// both.
+func (s *Service) reveal(w http.ResponseWriter, r *http.Request, tx reauthTx) {
+	rv := s.invitationRevealer()
+	if rv == nil {
+		s.audit(r.Context(), tx.userID, reauthTarget("unavailable", tx.purpose), AuditActionReauthFailed, OutcomeFailed)
+		s.revealPage(w, http.StatusForbidden, "", "Showing an invitation code is not available on this Hub.")
+		return
+	}
+	code, err := rv.RevealInvitationCode(r.Context(), tx.userID, tx.invitationID)
+	if err != nil {
+		switch proto.CodeOf(err) {
+		case proto.CodeNotFound:
+			s.revealPage(w, http.StatusNotFound, "", "This invitation does not exist, or it is not yours.")
+		case proto.CodeConflict:
+			s.revealPage(w, http.StatusConflict, "", "This invitation was used, has expired or was revoked: its code cannot be shown.")
+		case proto.CodeForbidden:
+			s.revealPage(w, http.StatusForbidden, "", "This account may not show the code of this invitation.")
+		default:
+			s.logger().Error("OIDC re-authentication: show the invitation code", "error", err)
+			s.revealPage(w, http.StatusInternalServerError, "", "The code could not be shown. Nothing was changed.")
+		}
+		return
+	}
+	s.revealPage(w, http.StatusOK, code, "")
+}
+
+var revealTemplate = template.Must(template.New("reveal").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Code}}Invitation code{{else}}Code not shown{{end}}</title><link rel="stylesheet" href="/static/minion.css"></head>
+<body><main class="card auth-card">{{if .Code}}<h1>Invitation code</h1>
+<p>You signed in again for this invitation. Type the code on the new Worker when <code>minion worker up</code> asks for it; it enrolls one Worker.</p>
+<p><strong><code>{{.Code}}</code></strong></p>
+<p>It is shown again only after you sign in again for it.</p>{{else}}<h1>Code not shown</h1>
+<p>{{.Message}}</p>{{end}}
+<p><a class="btn" href="{{.Back}}">Back to invitations</a></p></main></body></html>
+`))
+
+// revealPage renders the answer of a reveal: the code, or the message why it
+// is not shown. It is never stored by a cache.
+func (s *Service) revealPage(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := revealTemplate.Execute(w, struct{ Code, Message, Back string }{code, message, revealBackPath}); err != nil {
+		s.logger().Error("render the invitation code page", "error", err)
+	}
 }

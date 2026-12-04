@@ -15,6 +15,11 @@
 //   - login.go: the [Service] with the two HTTP endpoints. The callback turns a
 //     verified identity, (issuer, subject), into an account and its source-idp
 //     roles in one transaction, then into a browser session.
+//   - reauth.go: the re-authentication of a signed-in session (max_age=0,
+//     prompt=login, a fresh auth_time and the same subject), which raises the
+//     session for the Hub identity operations; with the purpose reveal it is
+//     made for one invitation instead, raises nothing and shows that
+//     invitation's code through the [InvitationRevealer] (invitation_reveal).
 //
 // Persistence is the store's: [Store] and [ConfigSource] are the ports, and the
 // tests run the whole flow against an in-process fake issuer over TLS with a

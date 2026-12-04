@@ -6,6 +6,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // Names of the invitation operations (AD-2, AD-7).
@@ -262,6 +264,11 @@ func (a InvitationRevokeArgs) Validate() error {
 var guardInvitationOwned = Guard{Name: "invitation_owned", Class: GuardKeep, Reads: "invitation.creator"}
 
 func init() {
+	// Once the build switch of epic E1 is on, the same names are the
+	// invitation code operations (hub_invitation_codes.go).
+	if proto.EnrollCodeEnabled {
+		return
+	}
 	// The accepted action is operate on the caller's own user resource: the
 	// owner and admins hold it, so every user manages their own keys (R91).
 	// Creating an infrastructure key and listing every user's keys are

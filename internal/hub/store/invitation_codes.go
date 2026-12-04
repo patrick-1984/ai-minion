@@ -123,28 +123,87 @@ func (s *Store) InsertInvitationCode(ctx context.Context, r InvitationCodeRow, c
 		if err := currentRootIs(ctx, tx, r.RootID); err != nil {
 			return err
 		}
-		var expires any
-		if r.ExpiresAt != 0 {
-			expires = r.ExpiresAt
-		}
-		var bound any
-		if r.BoundWorkerPub != nil {
-			bound = r.BoundWorkerPub
-		}
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO invitation_codes (id, pairing_id, code_sealed, creator_id, label, worker_name, approve_at_once,
-			    root_id, created_at, expires_at, request_id, bound_worker_pub)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			r.ID, r.PairingID, sealed, r.CreatorID, r.Label, r.WorkerName, r.ApproveAtOnce,
-			r.RootID, r.CreatedAt, expires, r.RequestID, bound)
-		switch {
-		case err == nil:
-			return nil
-		case strings.Contains(err.Error(), "invitation_codes.pairing_id"):
-			return ErrInvitationPairingIDTaken
-		}
-		return fmt.Errorf("store: insert invitation code: %w", err)
+		return insertInvitationCode(ctx, tx, r, sealed)
 	})
+}
+
+// InsertRepairInvitationCode stores a repair code (H5) for the Worker
+// workerID: a new invitation code bound to that Worker row and to its public
+// key, which is read from the row in the same transaction and stored as
+// r.BoundWorkerPub (r.BoundWorkerPub must be nil). Only that key can redeem
+// the code, and it gets its existing row back ([Store.EnrollWithCode]).
+//
+// One transaction checks, beside the current root of
+// [Store.InsertInvitationCode], that the Worker row exists
+// (ErrWorkerNotFound), that it never completed a connect handshake, that its
+// key was not removed, and that it was enrolled with an invitation code (a
+// code row used by its key); otherwise nothing is stored and
+// ErrRepairNotAllowed is returned.
+func (s *Store) InsertRepairInvitationCode(ctx context.Context, r InvitationCodeRow, code identity.PairingCode, workerID string) error {
+	if code.PairingID() == "" || code.PairingID() != r.PairingID || r.ID == "" || r.RootID == "" || r.BoundWorkerPub != nil {
+		return errors.New("store: malformed invitation code")
+	}
+	sealed, err := s.box.Seal(invitationCodesTable, invitationCodeSealColumn, r.ID, code.Password())
+	if err != nil {
+		return fmt.Errorf("store: seal the invitation code: %w", err)
+	}
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if err := currentRootIs(ctx, tx, r.RootID); err != nil {
+			return err
+		}
+		var (
+			pub       []byte
+			connected bool
+		)
+		err := tx.QueryRowContext(ctx,
+			`SELECT worker_pub, first_connected_at IS NOT NULL FROM workers WHERE id = ?`, workerID).Scan(&pub, &connected)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrWorkerNotFound
+		case err != nil:
+			return fmt.Errorf("store: read the Worker of a repair code: %w", err)
+		case connected:
+			return ErrRepairNotAllowed
+		}
+		var eligible bool
+		err = tx.QueryRowContext(ctx,
+			`SELECT NOT EXISTS (SELECT 1 FROM worker_tombstones t WHERE t.worker_pub = ?1)
+			    AND EXISTS (SELECT 1 FROM invitation_codes c WHERE c.used_by_worker_pub = ?1)`, pub).Scan(&eligible)
+		switch {
+		case err != nil:
+			return fmt.Errorf("store: check the Worker of a repair code: %w", err)
+		case !eligible:
+			return ErrRepairNotAllowed
+		}
+		r.BoundWorkerPub = pub
+		return insertInvitationCode(ctx, tx, r, sealed)
+	})
+}
+
+// insertInvitationCode inserts r with its sealed code; the use, retirement
+// and revocation fields of r are ignored.
+func insertInvitationCode(ctx context.Context, tx *sql.Tx, r InvitationCodeRow, sealed []byte) error {
+	var expires any
+	if r.ExpiresAt != 0 {
+		expires = r.ExpiresAt
+	}
+	var bound any
+	if r.BoundWorkerPub != nil {
+		bound = r.BoundWorkerPub
+	}
+	_, err := tx.ExecContext(ctx,
+		`INSERT INTO invitation_codes (id, pairing_id, code_sealed, creator_id, label, worker_name, approve_at_once,
+		    root_id, created_at, expires_at, request_id, bound_worker_pub)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.PairingID, sealed, r.CreatorID, r.Label, r.WorkerName, r.ApproveAtOnce,
+		r.RootID, r.CreatedAt, expires, r.RequestID, bound)
+	switch {
+	case err == nil:
+		return nil
+	case strings.Contains(err.Error(), "invitation_codes.pairing_id"):
+		return ErrInvitationPairingIDTaken
+	}
+	return fmt.Errorf("store: insert invitation code: %w", err)
 }
 
 // currentRootIs returns ErrRootChanged unless rootID is the fingerprint of the

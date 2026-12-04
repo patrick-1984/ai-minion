@@ -9,6 +9,8 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/api"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
+	"github.com/patrick-1984/ai-minion/internal/hub/auth/local"
+	"github.com/patrick-1984/ai-minion/internal/hub/auth/oidc"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
@@ -20,8 +22,9 @@ import (
 
 // invitationsModuleOrder places the invitations module after the workers
 // module (30), whose identity and connect handler it needs, the auth module
-// (30), whose shared limiter it uses, and the API module (40), whose handler
-// registry it extends.
+// (30), whose shared limiter and password check it uses, the OIDC module
+// (35), whose re-authentication shows an invitation code, and the API module
+// (40), whose handler registry it extends.
 const invitationsModuleOrder = 45
 
 func init() { registerInvitationsModule(DefaultRegistry) }
@@ -33,7 +36,10 @@ func init() { registerInvitationsModule(DefaultRegistry) }
 //     (MINION_INFRA_INVITE_KEY_FILE, infra_default_owner) and loads the
 //     Hub-wide infrastructure key, if one is configured;
 //   - builds the invitation service and registers invitation_create,
-//     invitation_list and invitation_revoke on the REST handler registry;
+//     invitation_list and invitation_revoke on the REST handler registry: the
+//     forms of the invitation keys while the build switch of epic E1
+//     (proto.EnrollCodeEnabled) is off, the forms of the invitation codes,
+//     with invitation_reveal and worker_enrollment_reissue, once it is on;
 //   - builds the enroller (shared limiter, audit log, infrastructure key) and
 //     registers it as the handler of the enroll_invite mode of the Worker
 //     connect endpoint, and of the enroll_code mode once the build switch of
@@ -104,12 +110,19 @@ func initInvitations(_ context.Context, env *Env) error {
 		return err
 	}
 	inv, err := workers.NewInvitations(workers.InvitationsConfig{
-		Store: st, RootFunc: invitationRoot(idsvc), Auditor: alog, Logger: cfg.logger(),
+		Store: st, RootFunc: invitationRoot(idsvc), Auditor: alog, Online: svc.Registry(), Logger: cfg.logger(),
 	})
 	if err != nil {
 		return fmt.Errorf("invitations: %w", err)
 	}
-	if err := api.RegisterInvitationHandlers(handlers, inv, az); err != nil {
+	// The operations of the invitation codes replace those of the keys under
+	// the same names once epic E1 is complete; until then its build switch is
+	// off and the key forms are served.
+	if proto.EnrollCodeEnabled {
+		if err := registerInvitationCodes(env, handlers, inv, az, st); err != nil {
+			return fmt.Errorf("invitations: %w", err)
+		}
+	} else if err := api.RegisterInvitationHandlers(handlers, inv, az); err != nil {
 		return fmt.Errorf("invitations: register the API handlers: %w", err)
 	}
 	enr, err := workers.NewEnroller(workers.EnrollConfig{
@@ -162,4 +175,59 @@ func invitationRoot(svc *hubid.Service) func(ctx context.Context) (identity.Fing
 		}
 		return identity.Fingerprint(fp), nil
 	}
+}
+
+// registerInvitationCodes registers the operations of the invitation codes
+// (epic E1) and lets the OIDC re-authentication show the code of one
+// invitation (invitation_reveal, H24).
+func registerInvitationCodes(env *Env, handlers *api.Registry, inv *workers.Invitations, az *authz.Authorizer, st *store.Store) error {
+	nw, err := Require[*Network](env)
+	if err != nil {
+		return err
+	}
+	passwords, err := Require[*local.Authenticator](env)
+	if err != nil {
+		return err
+	}
+	oidcSvc, err := Require[*oidc.Service](env)
+	if err != nil {
+		return err
+	}
+	err = api.RegisterInvitationCodeHandlers(handlers, api.InvitationCodeConfig{
+		Service: inv, Decider: az, HubURL: nw.BaseURL, Passwords: passwords,
+	})
+	if err != nil {
+		return fmt.Errorf("register the API handlers: %w", err)
+	}
+	oidcSvc.SetInvitationRevealer(invitationRevealer{inv: inv, users: st})
+	return nil
+}
+
+// invitationRevealer shows the code of an invitation at the end of an OIDC
+// re-authentication made for it. The user is the one the re-authentication
+// proved; an inactive user is refused, and an active admin may see every
+// invitation, as in the operation.
+type invitationRevealer struct {
+	inv   *workers.Invitations
+	users interface {
+		UserByID(ctx context.Context, id string) (store.UserRow, error)
+	}
+}
+
+func (r invitationRevealer) RevealInvitationCode(ctx context.Context, userID, invitationID string) (string, error) {
+	u, err := r.users.UserByID(ctx, userID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return "", proto.NewError(proto.CodeForbidden, "unknown account")
+	case err != nil:
+		return "", err
+	case !u.Active:
+		return "", proto.NewError(proto.CodeForbidden, "the account is deactivated")
+	}
+	caller := workers.InvitationCaller{UserID: userID, Actor: userID, Admin: u.Role == string(authz.RoleAdmin)}
+	code, err := r.inv.RevealCode(ctx, caller, invitationID)
+	if err != nil {
+		return "", err
+	}
+	return code.String(), nil
 }

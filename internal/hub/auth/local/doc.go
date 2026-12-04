@@ -13,5 +13,9 @@
 //   - seed.go: [Seeder], the admin seed that runs once on an empty user table;
 //   - login.go: [Authenticator], which checks credentials behind the shared
 //     rate limiter and audits every attempt, and [Handler], the HTTP
-//     endpoints POST /auth/login and POST /auth/logout.
+//     endpoints POST /auth/login and POST /auth/logout;
+//   - reauth.go: POST /auth/reauth, which checks the password of the session's
+//     own user again and raises the session, and
+//     [Authenticator.CheckSessionPassword], the same check for one request
+//     that raises nothing (invitation_reveal).
 package local

@@ -10,7 +10,11 @@
 //   - worker_ops.go: the release-1 Worker operations with their argument and result types.
 //
 // Other stories add operation groups by calling Register from an init function in
-// their own file. REST, wire, MCP and CLI pick new operations up from All.
+// their own file. REST, wire, MCP and CLI pick new operations up from All. An
+// epic behind a build switch (internal/proto/features.go) registers its
+// operations only while the switch is on, and returns their declarations from
+// a function as well, so that tests can build a catalog with them
+// (hub_invitation_codes.go, hub_worker_enrollment_reissue.go).
 //
 // Error and reason codes are declared only in internal/proto/codes.go. This
 // package never invents a code; it exposes sentinel errors that the adapter
