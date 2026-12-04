@@ -280,7 +280,7 @@ var withdrawalTables = map[string]string{
 //
 // In the same transaction every final withdrawal that the database holds and
 // the list lacks is appended to the list: its tombstones, its revoked API
-// keys, invitation keys and codes, the uses of its one-time keys and codes,
+// keys, invitation keys and codes (retired codes among them), the uses of its one-time keys and codes,
 // and the grants its audit log records as revoked. It can be repeated: a
 // second run changes nothing. The Hub runs it at every start, after the
 // migrations and before any endpoint opens, and "minion hub restore" at its
@@ -606,7 +606,10 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 			}},
 		{"invitation_keys", `SELECT id, uses, 0 FROM invitation_keys WHERE mode = 'one_time' AND uses > 0 ORDER BY id`,
 			used(WithdrawalInvitationKeyUsed)},
-		{"invitation_codes", `SELECT id, revoked_at FROM invitation_codes WHERE revoked_at IS NOT NULL ORDER BY revoked_at, id`,
+		// A code that a rotation (or a wrong guess) retired is withdrawn as a
+		// revoked one is.
+		{"invitation_codes", `SELECT id, COALESCE(revoked_at, retired_at) FROM invitation_codes
+			 WHERE revoked_at IS NOT NULL OR retired_at IS NOT NULL ORDER BY 2, id`,
 			revoked(WithdrawalInvitationCodeRevoked)},
 		{"invitation_codes", `SELECT id, uses, COALESCE(used_at, 0) FROM invitation_codes WHERE uses > 0 ORDER BY 3, id`,
 			used(WithdrawalInvitationCodeUsed)},

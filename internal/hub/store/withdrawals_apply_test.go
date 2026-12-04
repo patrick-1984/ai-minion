@@ -495,3 +495,28 @@ func mustRead(t *testing.T, p string) []byte {
 	}
 	return b
 }
+
+// A code that a rotation retired stays withdrawn after a restore of a copy
+// from before the rotation into the same data directory, also when the list
+// is missing: the withdrawals of the database being replaced are kept, and a
+// retired code is one of them.
+func TestWithdrawalsKeepARetiredCode(t *testing.T) {
+	ctx := context.Background()
+	s := openCodeTest(t)
+	r, _ := newCode(t, s, func(r *InvitationCodeRow) { r.ExpiresAt = 0 })
+	before := dbCopy(t, s)
+	if err := s.Tx(ctx, func(tx *sql.Tx) error { return retireInvitationCodes(ctx, tx, 2_000) }); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(s.Dir(), WithdrawalsFile))
+	if n, err := KeepWithdrawals(ctx, s.Dir()); err != nil || n != 1 {
+		t.Fatalf("kept %d, %v", n, err)
+	}
+	restored := restoreCopy(t, s, before)
+	if got := applyWithdrawals(t, restored); got.Applied[WithdrawalInvitationCodeRevoked] != 1 {
+		t.Errorf("apply = %+v", got)
+	}
+	if got := invCodeRow(t, restored, r.ID); got.RevokedAt == 0 && got.RetiredAt == 0 {
+		t.Errorf("the retired code is live again: %+v", got)
+	}
+}
