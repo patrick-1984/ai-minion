@@ -56,6 +56,8 @@ Restore into a stopped Hub. `minion hub restore` recognises an age-encrypted arc
 
 Restore works in two phases. First the archive is verified against its manifest in a private directory and never modified again; an entry the manifest does not list, or a name outside the fixed list of files, is refused. Then a copy is migrated to the schema of this binary (an archive from 0.6.x is classified by its migrated database and files), SQLite is checkpointed and closed (no `-wal` or `-shm` file), the integrity of the database is checked, and the identity files are validated against the state of the database. The files that are installed are checked once more against a plan computed from that transformed copy, so a migrated database is installed although its checksum differs from the manifest, and a file damaged between the check and the installation stops the restore and rolls back.
 
+Before `--force` replaces a database, and only after the archive passed every check, the withdrawals that this database holds and the list lacks (a removal made by a Hub older than v0.27.0, which kept no list) are added to the list. When that database cannot be read, the restore stops and replaces nothing.
+
 **The restore ends by applying the withdrawal list** of the data directory to the restored database ([below](#removals-and-revocations-are-final)), with no option for it and none to skip it, and it prints what it applied, for example:
 
 ```text
@@ -157,7 +159,7 @@ A Worker that was removed never comes back, whatever backup is restored, and the
 The backup archive does not hold the list and `minion hub restore` never replaces it. At the end of every restore, and at every start of the Hub before it serves anything, the Hub applies the list to the database:
 
 - a removed Worker gets its tombstone again, also when the restored database never knew it (a Worker that was enrolled and removed after the backup), so its key cannot enroll again; when it connects, it gets the signed revoke and leaves the Hub, as after any removal;
-- an API key, a grant or an invitation that was revoked after the backup is revoked again;
+- an API key, a grant or an invitation that was revoked after the backup is revoked again; a revoked infrastructure key file (`MINION_INFRA_INVITE_KEY_FILE`) is named in the list by a hash of its secret, so it stays revoked also when the restored database had not loaded it yet;
 - an invitation code or a one-time key that was used after the backup has no more uses left than before the restore.
 
 In the same step every withdrawal that the database holds and the list lacks is added to the list, so a list that is missing is built from the database (the first start of v0.27.0 builds it). Applying the list again changes nothing. There is no option to skip it and nothing to do by hand: the restored Hub starts and serves as before.

@@ -88,17 +88,6 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 	if err != nil {
 		return err
 	}
-	// The withdrawals that only the database being replaced holds (a removal
-	// made by a Hub older than v0.27.0, which kept no list) go to the list
-	// first, so that the restored database gets them too. A database that
-	// cannot be read does not stop the restore.
-	keepNote := ""
-	if force {
-		if _, err := store.KeepWithdrawals(ctx, dir); err != nil {
-			keepNote = fmt.Sprintf("Note: the withdrawals of the database that was replaced could not be read (%v); "+
-				"a Worker removed only in that database is not on the withdrawal list.\n", err)
-		}
-	}
 	res, err := store.Restore(ctx, archive, dir, force, opts...)
 	if err != nil {
 		return err
@@ -106,8 +95,8 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 	// The list is applied before anything is printed; when it fails, the
 	// rest of the report is still printed and the Hub applies it at start.
 	applied, applyErr := applyWithdrawals(ctx, res.Dir)
-	if _, err := fmt.Fprintf(w, "Restored %d files into %s (archive schema %d, written by minion %s; installed schema %d).\n%s",
-		len(res.Files), res.Dir, res.Manifest.SchemaVersion, res.Manifest.Version, res.InstalledSchema, keepNote); err != nil {
+	if _, err := fmt.Fprintf(w, "Restored %d files into %s (archive schema %d, written by minion %s; installed schema %d).\n",
+		len(res.Files), res.Dir, res.Manifest.SchemaVersion, res.Manifest.Version, res.InstalledSchema); err != nil {
 		return err
 	}
 	if applyErr == nil {

@@ -295,7 +295,7 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 		// A self-update restarts the foreground Worker with os.Args: the
 		// invitation code is needed no more and must not be in the argument
 		// list of that new process.
-		os.Args = withoutCodeArg(os.Args)
+		os.Args = withoutCodeArg(cmd.Flags(), os.Args)
 		// The enrollment hook of the foreground Worker must not repeat a
 		// warning that was just printed.
 		run := deps.run

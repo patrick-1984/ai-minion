@@ -149,3 +149,68 @@ func TestWithdrawalsApplyAtRestoreOfAV0260Archive(t *testing.T) {
 		}
 	})
 }
+
+// The withdrawals that only the database being replaced holds are kept with
+// a relative --data-dir too; an archive that does not pass leaves the data
+// directory as it was (no list written); and a database whose withdrawals
+// cannot be read is not replaced.
+func TestWithdrawalsKeptBeforeTheReplace(t *testing.T) {
+	ctx := context.Background()
+	dir, w, _ := restoreFixture(t, store.WithMigrations(migrationsBelow(t, "0046"), "migrations"))
+	archive := backupOf(t, dir)
+	withStore(t, dir, func(s *store.Store) {
+		if err := s.TombstoneWorker(ctx, w.ID, "u1", 5000); err != nil {
+			t.Fatal(err)
+		}
+	})
+	list := filepath.Join(dir, store.WithdrawalsFile)
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+
+	// A wrong passphrase changes nothing in the data directory.
+	pf := writePassphraseFile(t, "not the passphrase\n")
+	enc := filepath.Join(t.TempDir(), "hub.tar.gz.age")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, dir, enc, hubBackupOpts{passphraseFile: writePassphraseFile(t, "right passphrase\n")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := runHubRestore(ctx, &bytes.Buffer{}, hubBackupDeps{}, dir, enc, true, pf, 0); err == nil {
+		t.Fatal("a wrong passphrase restored")
+	}
+	if _, err := os.Stat(list); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a rejected archive wrote the list: %v", err)
+	}
+
+	// A relative --data-dir.
+	t.Chdir(filepath.Dir(dir))
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	if err := runHubRestore(ctx, &out, hostOnly, filepath.Base(dir), archive, true, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "1 applied again (worker_removed 1)") {
+		t.Fatalf("output = %q", out.String())
+	}
+	withStore(t, dir, func(s *store.Store) {
+		if _, err := s.WorkerByID(ctx, w.ID); !errors.Is(err, store.ErrWorkerNotFound) {
+			t.Errorf("the removed Worker is back: %v", err)
+		}
+	})
+
+	// A database that cannot be read is not replaced.
+	db := filepath.Join(dir, store.DBFile)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(db + suffix)
+	}
+	junk := []byte("this is not a database, and it holds a removal")
+	if err := os.WriteFile(db, junk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := runHubRestore(ctx, &bytes.Buffer{}, hostOnly, dir, archive, true, "", 0)
+	if err == nil || !strings.Contains(err.Error(), "nothing was replaced") {
+		t.Fatalf("restore over an unreadable database: %v", err)
+	}
+	if b, _ := os.ReadFile(db); !bytes.Equal(b, junk) {
+		t.Error("the unreadable database was replaced")
+	}
+}

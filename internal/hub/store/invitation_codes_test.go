@@ -348,13 +348,13 @@ func TestInvitationCodeUsedCodeLives24HoursAfterUse(t *testing.T) {
 	if res, err := s.EnrollWithCode(ctx, codeEnroll(r, 1, end-1)); err != nil || !res.Existing {
 		t.Fatalf("retry inside the 24 hours = %+v, %v", res, err)
 	}
-	if n, err := s.EraseSpentInvitationCodes(ctx, end-1); err != nil || n != 0 {
+	if n, err := s.EraseSpentInvitationCodes(ctx, end-1, 0); err != nil || n != 0 {
 		t.Errorf("erased %d, %v before the end of the commit record", n, err)
 	}
 	if _, err := s.EnrollWithCode(ctx, codeEnroll(r, 1, end)); !errors.Is(err, ErrInvitationExpired) {
 		t.Errorf("retry after 24 hours: %v", err)
 	}
-	if n, err := s.EraseSpentInvitationCodes(ctx, end); err != nil || n != 1 {
+	if n, err := s.EraseSpentInvitationCodes(ctx, end, 0); err != nil || n != 1 {
 		t.Errorf("erased %d, %v at the end of the commit record", n, err)
 	}
 	if got := invCodeRow(t, s, r.ID); got.Sealed || got.UsedAt != usedAt {
@@ -366,6 +366,26 @@ func TestInvitationCodeUsedCodeLives24HoursAfterUse(t *testing.T) {
 	// The unused unlimited code is kept sealed.
 	if got := invCodeRow(t, s, live.ID); !got.Sealed {
 		t.Error("an unused unlimited code was erased")
+	}
+}
+
+// A caller that erases every interval erases a used-up code that interval
+// early, so that no sealed value outlives the 24 hours.
+func TestInvitationCodeEraseEarly(t *testing.T) {
+	s := openCodeTest(t)
+	ctx := context.Background()
+	r, _ := newCode(t, s, func(r *InvitationCodeRow) { r.ExpiresAt = 0 })
+	usedAt := int64(1000)
+	if _, err := s.EnrollWithCode(ctx, codeEnroll(r, 1, usedAt)); err != nil {
+		t.Fatal(err)
+	}
+	every := 5 * time.Minute
+	at := usedAt + (CodeCommitLife - every).Milliseconds()
+	if n, err := s.EraseSpentInvitationCodes(ctx, at-1, every); err != nil || n != 0 {
+		t.Errorf("erased %d, %v before the early end", n, err)
+	}
+	if n, err := s.EraseSpentInvitationCodes(ctx, at, every); err != nil || n != 1 {
+		t.Errorf("erased %d, %v at the early end", n, err)
 	}
 }
 
@@ -386,7 +406,7 @@ func TestInvitationCodeCommitRecordEndsWithTheValidity(t *testing.T) {
 	if _, err := s.EnrollWithCode(ctx, codeEnroll(r, 1, expiry)); !errors.Is(err, ErrInvitationExpired) {
 		t.Errorf("retry at the expiry: %v", err)
 	}
-	if n, err := s.EraseSpentInvitationCodes(ctx, expiry); err != nil || n != 2 {
+	if n, err := s.EraseSpentInvitationCodes(ctx, expiry, 0); err != nil || n != 2 {
 		t.Errorf("erased %d, %v at the expiry, want the used and the unused code", n, err)
 	}
 	if invCodeRow(t, s, r.ID).Sealed || invCodeRow(t, s, unused.ID).Sealed {

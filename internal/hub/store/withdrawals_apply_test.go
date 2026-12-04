@@ -1,12 +1,15 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -421,4 +424,74 @@ func TestWithdrawalsApplyCompletesAWithdrawalThatDidNotCommit(t *testing.T) {
 	if ts, err := s.TombstoneByPub(ctx, w.Pub); err != nil || ts.RemovedAt != 5000 {
 		t.Errorf("tombstone = %+v, %v", ts, err)
 	}
+}
+
+// A revoked infrastructure key file stays revoked after a restore of a copy
+// from before the first load of the file: the restored database knows no row
+// of it, the next load creates one under a new id, and the list, which names
+// the secret of the key, revokes it at once. A rotation that revokes the key
+// names it the same way, and so does a list rebuilt from the database.
+func TestWithdrawalsInfraKeyRevokedBeforeTheCopyLoadedIt(t *testing.T) {
+	ctx := context.Background()
+	s := openInviteTest(t)
+	hash := bytes.Repeat([]byte{7}, 32)
+	before := dbCopy(t, s)
+	row, err := s.EnsureInfraKey(ctx, hash, 0, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RevokeInvitation(ctx, row.ID, 2_000); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ReadWithdrawals(s.Dir())
+	if err != nil || len(list) != 1 || list[0].InfraKey != InfraKeyRef(hash) || list[0].ID != row.ID {
+		t.Fatalf("list = %+v err=%v", list, err)
+	}
+	if strings.Contains(string(mustRead(t, filepath.Join(s.Dir(), WithdrawalsFile))), hex.EncodeToString(hash)) {
+		t.Error("the list holds the secret hash")
+	}
+
+	r := restoreCopy(t, s, before)
+	applyWithdrawals(t, r)
+	again, err := r.EnsureInfraKey(ctx, hash, 0, 3_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ID == row.ID || !again.Revoked {
+		t.Fatalf("reloaded key = %+v, want a new id, revoked", again)
+	}
+	p := EnrollParams{SecretHash: hash, Infra: true, OwnerID: "owner", Pub: pub(1), Name: "edge", WorkerID: NewID(), Now: 4_000}
+	if _, err := r.EnrollWithInvitation(ctx, p); !errors.Is(err, ErrInvitationRevoked) {
+		t.Errorf("enroll with the revoked key: %v", err)
+	}
+	// The row under its new id is on the list too; a second apply changes
+	// nothing.
+	if got := applyWithdrawals(t, r); got.Total() != 0 || got.Added != 0 {
+		t.Errorf("second apply = %+v", got)
+	}
+
+	// A row loaded before the list reached the database (the list of a later
+	// revocation) is revoked by the apply.
+	other := bytes.Repeat([]byte{8}, 32)
+	if _, err := r.EnsureInfraKey(ctx, other, 0, 5_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationKeyRevoked, ID: NewID(), InfraKey: InfraKeyRef(other), At: withdrawalAt(5_500)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := applyWithdrawals(t, r); got.Applied[WithdrawalInvitationKeyRevoked] != 1 {
+		t.Errorf("apply by secret = %+v", got)
+	}
+	if k, _ := r.EnsureInfraKey(ctx, other, 0, 6_000); !k.Revoked {
+		t.Errorf("key revoked by its secret = %+v", k)
+	}
+}
+
+func mustRead(t *testing.T, p string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }

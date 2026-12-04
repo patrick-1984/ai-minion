@@ -83,7 +83,7 @@ type InvitationStore interface {
 	InvitationCodeByID(ctx context.Context, id string) (store.InvitationCodeRow, error)
 	ListInvitationCodes(ctx context.Context, creatorID string) ([]store.InvitationCodeRow, error)
 	RevokeInvitationCode(ctx context.Context, id string, nowMS int64) error
-	EraseSpentInvitationCodes(ctx context.Context, nowMS int64) (int64, error)
+	EraseSpentInvitationCodes(ctx context.Context, nowMS int64, early time.Duration) (int64, error)
 	InvitationCodeSecret(ctx context.Context, id string) (identity.PairingCode, error)
 	InsertRepairInvitationCode(ctx context.Context, r store.InvitationCodeRow, code identity.PairingCode, workerID string) error
 	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
@@ -656,10 +656,12 @@ func (s *Invitations) RevokeCode(ctx context.Context, caller InvitationCaller, i
 }
 
 // EraseSpentCodes erases the sealed value of every code that can no longer
-// be redeemed: revoked, retired, expired, or used [store.CodeCommitLife] ago.
-// It returns how many it erased.
-func (s *Invitations) EraseSpentCodes(ctx context.Context) (int64, error) {
-	return s.st.EraseSpentInvitationCodes(ctx, store.UnixMS(s.now()))
+// be redeemed: revoked, retired, expired, or used up [store.CodeCommitLife]
+// minus every ago, so that a caller that runs it every every erases a used-up
+// code within store.CodeCommitLife of its last use. It returns how many it
+// erased.
+func (s *Invitations) EraseSpentCodes(ctx context.Context, every time.Duration) (int64, error) {
+	return s.st.EraseSpentInvitationCodes(ctx, store.UnixMS(s.now()), every)
 }
 
 // codeCaps checks the arguments of a new code and applies the caps by role:

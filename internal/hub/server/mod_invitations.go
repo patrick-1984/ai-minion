@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -147,7 +148,7 @@ func initInvitations(_ context.Context, env *Env) error {
 	started := false
 	env.OnStart(func(context.Context) error {
 		started = true
-		go func() { defer close(done); eraseSpentCodes(run, inv, codeEraseEvery) }()
+		go func() { defer close(done); eraseSpentCodes(run, inv, codeEraseEvery, cfg.logger()) }()
 		return nil
 	})
 	env.OnStop(func(stop context.Context) error {
@@ -165,12 +166,21 @@ func initInvitations(_ context.Context, env *Env) error {
 }
 
 // codeEraseEvery is the interval of the erasure of spent invitation codes.
-const codeEraseEvery = time.Hour
+// A used-up code is erased codeEraseEvery early, so that none keeps its
+// sealed value longer than store.CodeCommitLife (24 hours) after its last
+// use; a short interval keeps nearly all of that day for a retry.
+const codeEraseEvery = 5 * time.Minute
 
 // eraseSpentCodes erases the sealed values of spent invitation codes now and
-// then every interval until ctx ends.
-func eraseSpentCodes(ctx context.Context, inv *workers.Invitations, every time.Duration) {
-	_, _ = inv.EraseSpentCodes(ctx)
+// then every interval until ctx ends. A failure is logged; the next run
+// tries again.
+func eraseSpentCodes(ctx context.Context, inv *workers.Invitations, every time.Duration, log *slog.Logger) {
+	erase := func() {
+		if _, err := inv.EraseSpentCodes(ctx, every); err != nil && ctx.Err() == nil {
+			log.Warn("invitations: the sealed values of spent invitation codes could not be erased; the next run tries again", "error", err.Error())
+		}
+	}
+	erase()
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
@@ -178,7 +188,7 @@ func eraseSpentCodes(ctx context.Context, inv *workers.Invitations, every time.D
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			_, _ = inv.EraseSpentCodes(ctx)
+			erase()
 		}
 	}
 }

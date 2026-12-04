@@ -397,6 +397,16 @@ if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--server runs: w
 if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--server hands the code over on stdin only"; else bad "--server code on stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
 assert_no_file "--server asks for no join consent" "$JL.prepared"
 case "$(cat "$JL.argv" "$JL.stdin" 2>/dev/null)" in *"$TOKEN"*) bad "--server ignores MINION_JOIN" ;; *) ok "--server ignores MINION_JOIN" ;; esac
+# --code - leaves the Worker the caller's standard input.
+rm -f "$JL".*
+SCRIPT_ARGS="--server https://hub.example --code -"
+printf '%s\n' "$CODE" | run_install "$WORK/c1b" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
+if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --server https://hub.example --share-existing all --code - " ]; then
+	ok "--server --code - runs: worker up --server URL --share-existing all --code -"
+else
+	bad "--server --code - arguments" "$(cat "$JL.argv" 2>/dev/null)"
+fi
+if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--code - passes the caller's stdin through"; else bad "--code - stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
 rm -f "$JL".*
 SCRIPT_ARGS="--server https://hub.example"
 run_install "$WORK/c2" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" </dev/null

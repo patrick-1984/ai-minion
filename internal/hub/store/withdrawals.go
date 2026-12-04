@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -63,8 +64,52 @@ type Withdrawal struct {
 	WorkerPub []byte `json:"worker_pub,omitempty"`
 	// Uses is the count of uses of a used code or one-time key.
 	Uses int `json:"uses,omitempty"`
+	// InfraKey names the secret of a revoked infrastructure key file row
+	// ([InfraKeyRef]): its id is new each time the file is first loaded into
+	// a database, so a restored copy from before that load knows the key
+	// under another id.
+	InfraKey string `json:"infra_key,omitempty"`
 	// At is the time of the withdrawal.
 	At ops.Timestamp `json:"at"`
+}
+
+// InfraKeyRef is the name of the infrastructure key with the secret hash
+// hash in the withdrawal list: a hash of the secret hash, which is no secret.
+func InfraKeyRef(hash []byte) string {
+	sum := sha256.Sum256(append([]byte("minion withdrawal infra key\x00"), hash...))
+	return hex.EncodeToString(sum[:])
+}
+
+// infraKeyRevoked reports whether the list in dir holds a revocation of the
+// infrastructure key with the secret hash hash.
+func infraKeyRevoked(dir string, hash []byte) (bool, error) {
+	list, err := ReadWithdrawals(dir)
+	if err != nil {
+		return false, err
+	}
+	ref := InfraKeyRef(hash)
+	for _, w := range list {
+		if w.Kind == WithdrawalInvitationKeyRevoked && w.InfraKey == ref {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// invitationKeyRevoked returns the line of the revocation of the invitation
+// key id, read in tx: the line of the infrastructure key file row also names
+// its secret.
+func invitationKeyRevoked(ctx context.Context, tx *sql.Tx, id string, atMS int64) (Withdrawal, error) {
+	w := Withdrawal{Kind: WithdrawalInvitationKeyRevoked, ID: id, At: withdrawalAt(atMS)}
+	var source string
+	var hash []byte
+	if err := tx.QueryRowContext(ctx, `SELECT source, secret_hash FROM invitation_keys WHERE id = ?`, id).Scan(&source, &hash); err != nil {
+		return Withdrawal{}, fmt.Errorf("store: read invitation key: %w", err)
+	}
+	if source == InvitationSourceInfraFile {
+		w.InfraKey = InfraKeyRef(hash)
+	}
+	return w, nil
 }
 
 // withdrawalAt converts unix milliseconds to the time of a line.
@@ -279,8 +324,9 @@ func (s *Store) ApplyWithdrawals(ctx context.Context) (WithdrawalsApplied, error
 
 // KeepWithdrawals adds to the withdrawal list of the data directory dir the
 // final withdrawals that its database holds and the list lacks, and returns
-// how many it added. It neither migrates nor changes the database. "minion
-// hub restore" runs it before it replaces the database, so that a withdrawal
+// how many it added. It neither migrates nor changes the database. [Restore]
+// runs it once the archive passed and before it replaces the database, and
+// replaces nothing when it fails, so that a withdrawal
 // that only this database holds (a removal made by a Hub older than
 // v0.27.0, which kept no list) is applied to the restored database too. A
 // directory without a database has nothing to keep.
@@ -358,8 +404,12 @@ func (s *Store) applyWithdrawal(ctx context.Context, tx *sql.Tx, w Withdrawal) (
 	case WithdrawalGrantRevoked:
 		return rowsChanged(tx.ExecContext(ctx, `DELETE FROM session_grant WHERE id = ?`, w.ID))
 	case WithdrawalInvitationKeyRevoked:
-		return rowsChanged(tx.ExecContext(ctx,
+		changed, err := rowsChanged(tx.ExecContext(ctx,
 			`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND revoked = 0`, at, w.ID))
+		if err != nil || changed || w.InfraKey == "" {
+			return changed, err
+		}
+		return revokeInfraKeyByRef(ctx, tx, w.InfraKey, at)
 	case WithdrawalInvitationKeyUsed:
 		return rowsChanged(tx.ExecContext(ctx, `UPDATE invitation_keys SET uses = ?1 WHERE id = ?2 AND uses < ?1`, w.Uses, w.ID))
 	case WithdrawalInvitationCodeRevoked:
@@ -372,6 +422,41 @@ func (s *Store) applyWithdrawal(ctx context.Context, tx *sql.Tx, w Withdrawal) (
 			  WHERE id = ?2 AND uses < ?1`, w.Uses, w.ID))
 	}
 	return false, nil
+}
+
+// revokeInfraKeyByRef revokes the live infrastructure key file row whose
+// secret the list names by ref (a row that a later first load of the file
+// created under a new id).
+func revokeInfraKeyByRef(ctx context.Context, tx *sql.Tx, ref string, at int64) (bool, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id, secret_hash FROM invitation_keys WHERE source = ? AND revoked = 0`, InvitationSourceInfraFile)
+	if err != nil {
+		return false, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		var hash []byte
+		if err := rows.Scan(&id, &hash); err != nil {
+			_ = rows.Close()
+			return false, err
+		}
+		if InfraKeyRef(hash) == ref {
+			ids = append(ids, id)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, err
+	}
+	changed := false
+	for _, id := range ids {
+		c, err := rowsChanged(tx.ExecContext(ctx,
+			`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND revoked = 0`, at, id))
+		if err != nil {
+			return false, err
+		}
+		changed = changed || c
+	}
+	return changed, nil
 }
 
 func rowsChanged(res sql.Result, err error) (bool, error) {
@@ -480,6 +565,18 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 		}
 		grantIDs = n == 1
 	}
+	// The secret hash of an infrastructure key file row (schema 0020 and
+	// later) names its secret in the line.
+	infraHash := "NULL"
+	if tables["invitation_keys"] {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('invitation_keys') WHERE name = 'source'`).Scan(&n); err != nil {
+			return nil, err
+		}
+		if n == 1 {
+			infraHash = `CASE WHEN source = '` + InvitationSourceInfraFile + `' THEN secret_hash END`
+		}
+	}
 	type heldQuery struct {
 		table, q string
 		scan     func(*sql.Rows) (Withdrawal, error)
@@ -495,8 +592,18 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 			}},
 		{"api_keys", `SELECT id, revoked_at FROM api_keys WHERE revoked_at IS NOT NULL ORDER BY revoked_at, id`,
 			revoked(WithdrawalAPIKeyRevoked)},
-		{"invitation_keys", `SELECT id, COALESCE(revoked_at, 0) FROM invitation_keys WHERE revoked = 1 ORDER BY 2, id`,
-			revoked(WithdrawalInvitationKeyRevoked)},
+		{"invitation_keys", `SELECT id, COALESCE(revoked_at, 0), ` + infraHash + ` FROM invitation_keys WHERE revoked = 1 ORDER BY 2, id`,
+			func(r *sql.Rows) (Withdrawal, error) {
+				var id string
+				var at int64
+				var hash []byte
+				err := r.Scan(&id, &at, &hash)
+				w := line(WithdrawalInvitationKeyRevoked, id, nil, 0, at)
+				if len(hash) > 0 {
+					w.InfraKey = InfraKeyRef(hash)
+				}
+				return w, err
+			}},
 		{"invitation_keys", `SELECT id, uses, 0 FROM invitation_keys WHERE mode = 'one_time' AND uses > 0 ORDER BY id`,
 			used(WithdrawalInvitationKeyUsed)},
 		{"invitation_codes", `SELECT id, revoked_at FROM invitation_codes WHERE revoked_at IS NOT NULL ORDER BY revoked_at, id`,

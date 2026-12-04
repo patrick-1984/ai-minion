@@ -48,6 +48,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
@@ -243,9 +244,10 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // config file included). It runs before the first-run wizard and before
 // anything is saved, dialed or installed, so that a missing code changes
 // nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
-// already enrolled is not used; notes receives one line about it. A Worker
-// that is already enrolled is not moved to another Hub address by this
-// command: that stops before anything is saved or restarted.
+// already enrolled is not used; notes receives one line about it. Such a code
+// does not move an enrolled Worker to another Hub address either: that stops
+// before anything is saved or restarted. Without a code, the address is
+// handled as it was before invitation codes.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
 	if c == nil || c.have || c.declined {
 		return nil
@@ -276,10 +278,13 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return err
 	}
 	if enrolled {
+		if !c.explicit() {
+			return nil
+		}
 		if err := enrolledElsewhere(res, hub.Server); err != nil {
 			return err
 		}
-		if c.explicit() && notes != nil {
+		if notes != nil {
 			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
 				"To enroll it with another Hub, run the command again with --replace.")
 		}
@@ -293,8 +298,12 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 }
 
 // withoutCodeArg returns args without --code and its value (--code <v> or
-// --code=<v>), up to a "--" that ends the flags.
-func withoutCodeArg(args []string) []string {
+// --code=<v>), up to a "--" that ends the flags. fs is the flag set that
+// parsed args: a token that is the value of another flag (--name --code) is
+// kept with that flag.
+func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
+	// takesValue reports whether f needs a value in the next argument.
+	takesValue := func(f *pflag.Flag) bool { return f != nil && f.NoOptDefVal == "" }
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -306,6 +315,29 @@ func withoutCodeArg(args []string) []string {
 			continue
 		case strings.HasPrefix(a, "--"+codeFlag+"="):
 			continue
+		case strings.HasPrefix(a, "--") && !strings.Contains(a, "="):
+			if takesValue(fs.Lookup(a[2:])) && i+1 < len(args) {
+				out = append(out, a, args[i+1])
+				i++
+				continue
+			}
+		case strings.HasPrefix(a, "-") && len(a) > 1 && a[1] != '-':
+			// Shorthands: the last one may take the next argument.
+			for j := 1; j < len(a); j++ {
+				f := fs.ShorthandLookup(a[j : j+1])
+				if !takesValue(f) {
+					continue
+				}
+				if j == len(a)-1 && i+1 < len(args) {
+					out = append(out, a, args[i+1])
+					i++
+					a = ""
+				}
+				break
+			}
+			if a == "" {
+				continue
+			}
 		}
 		out = append(out, a)
 	}

@@ -599,7 +599,9 @@ var restorePhase2Hook func(verified, transformed string)
 // and the database is integrity-checked in a staging directory before
 // anything is moved into place. Restored files are created with mode 0600 and
 // belong to the calling user. [WithMigrations] sets the schema the binary
-// knows, for tests.
+// knows, for tests. Before an existing database is replaced, its withdrawals
+// are added to the withdrawal list ([KeepWithdrawals]); a restore whose
+// withdrawals cannot be kept replaces nothing.
 func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...Option) (RestoreResult, error) {
 	cfg := openConfig{migrations: embeddedMigrations()}
 	for _, o := range opts {
@@ -709,6 +711,14 @@ func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...O
 		restorePhase2Hook(vstage, p2)
 	}
 	rolledBack := info.Present && existingRootRotatedAway(ctx, dir, info.Pub)
+	// The archive passed. The withdrawals that only the database being
+	// replaced holds (a removal made by a Hub older than v0.27.0, which kept
+	// no list) go to the list before anything is replaced, so that the
+	// restored database gets them too; when they cannot be kept, nothing is
+	// replaced (epic E7).
+	if _, err := KeepWithdrawals(ctx, dir); err != nil {
+		return RestoreResult{}, fmt.Errorf("%w: the withdrawals of the database in %s could not be added to the withdrawal list, so nothing was replaced: %v", ErrBackup, dir, err)
+	}
 
 	// Validation passed: now the destination may be created. The missing
 	// directories this call creates are removed again (when still empty, in

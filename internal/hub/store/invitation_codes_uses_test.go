@@ -129,7 +129,7 @@ func TestInvitationCodeUses(t *testing.T) {
 	if res, err := s.EnrollWithCode(ctx, codeEnroll(r, 2, end-1)); err != nil || !res.Existing || res.Worker.ID != workers[1].ID {
 		t.Errorf("Worker key within the 24 hours = %+v, %v", res, err)
 	}
-	if n, err := s.EraseSpentInvitationCodes(ctx, end-1); err != nil || n != 0 {
+	if n, err := s.EraseSpentInvitationCodes(ctx, end-1, 0); err != nil || n != 0 {
 		t.Errorf("erased %d, %v before the end of the commit record", n, err)
 	}
 	if _, err := s.CheckInvitationCode(ctx, r.PairingID, pub(2), codeRoot, end); !errors.Is(err, ErrInvitationExpired) {
@@ -138,7 +138,7 @@ func TestInvitationCodeUses(t *testing.T) {
 	if _, err := s.EnrollWithCode(ctx, codeEnroll(r, 2, end)); !errors.Is(err, ErrInvitationExpired) {
 		t.Errorf("Worker key after the 24 hours: %v", err)
 	}
-	if n, err := s.EraseSpentInvitationCodes(ctx, end); err != nil || n != 1 {
+	if n, err := s.EraseSpentInvitationCodes(ctx, end, 0); err != nil || n != 1 {
 		t.Errorf("erased %d, %v at the end of the commit record", n, err)
 	}
 	if got := invCodeRow(t, s, r.ID); got.Sealed || got.Uses != 3 || got.UsedAt != last {
@@ -151,7 +151,7 @@ func TestInvitationCodeUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	far := 1500 + 2*CodeCommitLife.Milliseconds()
-	if n, err := s.EraseSpentInvitationCodes(ctx, far); err != nil || n != 0 {
+	if n, err := s.EraseSpentInvitationCodes(ctx, far, 0); err != nil || n != 0 {
 		t.Errorf("erased %d, %v with uses left", n, err)
 	}
 	if res, err := s.EnrollWithCode(ctx, codeEnroll(left, 6, far)); err != nil || res.Existing {

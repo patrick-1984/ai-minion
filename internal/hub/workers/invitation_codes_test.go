@@ -177,11 +177,11 @@ func TestInvitationCodeUnlimitedIsRedeemableAfterAYear(t *testing.T) {
 	}
 	// Its sealed value is erased 24 hours after its use.
 	r.clock.Advance(store.CodeCommitLife - time.Millisecond)
-	if n, err := r.inv.EraseSpentCodes(context.Background()); err != nil || n != 0 {
+	if n, err := r.inv.EraseSpentCodes(context.Background(), 0); err != nil || n != 0 {
 		t.Errorf("erased %d, %v inside the 24 hours", n, err)
 	}
 	r.clock.Advance(time.Millisecond)
-	if n, err := r.inv.EraseSpentCodes(context.Background()); err != nil || n != 1 {
+	if n, err := r.inv.EraseSpentCodes(context.Background(), 0); err != nil || n != 1 {
 		t.Errorf("erased %d, %v after the 24 hours", n, err)
 	}
 }

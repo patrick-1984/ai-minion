@@ -212,7 +212,11 @@ func (s *Store) RevokeInvitation(ctx context.Context, id string, nowMS int64) er
 			}
 			return nil // already revoked
 		}
-		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationKeyRevoked, ID: id, At: withdrawalAt(nowMS)})
+		w, err := invitationKeyRevoked(ctx, tx, id, nowMS)
+		if err != nil {
+			return err
+		}
+		return s.appendWithdrawals(w)
 	})
 }
 
@@ -371,7 +375,9 @@ func enrollName(workerName, announced string) string {
 // as an invitation row keyed by the hash of its secret, and returns the row.
 // The first load creates it with expiresAt (unix milliseconds, 0 for none);
 // every later load returns the row as it is, so reloading the file never resets
-// the expiry or the use counter and never undoes a revocation.
+// the expiry or the use counter and never undoes a revocation. A key that the
+// withdrawal list names as revoked is revoked at once, also when the database
+// holds it under another id (a restore of a copy from before its first load).
 func (s *Store) EnsureInfraKey(ctx context.Context, hash []byte, expiresAt, nowMS int64) (InvitationRow, error) {
 	var out InvitationRow
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -396,6 +402,29 @@ func (s *Store) EnsureInfraKey(ctx context.Context, hash []byte, expiresAt, nowM
 		}
 		if r.Source != InvitationSourceInfraFile {
 			return errors.New("store: the infrastructure key file holds the secret of a user invitation key")
+		}
+		// A key revoked in a database that a restore replaced comes back
+		// under a new id: the withdrawal list names its secret.
+		if !r.Revoked {
+			gone, err := infraKeyRevoked(s.dir, hash)
+			if err != nil {
+				return err
+			}
+			if gone {
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, nowMS, r.ID); err != nil {
+					return fmt.Errorf("store: revoke the infrastructure key: %w", err)
+				}
+				w, err := invitationKeyRevoked(ctx, tx, r.ID, nowMS)
+				if err != nil {
+					return err
+				}
+				if err := s.appendWithdrawals(w); err != nil {
+					return err
+				}
+				r.Revoked = true
+				r.RevokedAt = nowMS
+			}
 		}
 		out = r
 		return nil

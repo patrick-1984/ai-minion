@@ -19,6 +19,8 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 // testInvitationCode is the code of these tests as the Hub shows it, and
@@ -482,6 +484,11 @@ func TestWorkerCodeInputNotUsedByAnEnrolledWorker(t *testing.T) {
 	if len(f.runCalls()) != calls {
 		t.Errorf("a code for another Hub changed the service: %v", f.runCalls())
 	}
+	// Without a code, a new address is handled as before invitation codes
+	// (the same Hub at a new address).
+	if _, err := f.runIn(readFailer{t}, "--server", "https://moved-hub.example"); err != nil && strings.Contains(err.Error(), "already enrolled with the Hub") {
+		t.Errorf("a new address without a code: %v", err)
+	}
 }
 
 // A paused Worker makes no Hub request: the code is not asked and nothing
@@ -735,12 +742,47 @@ func TestWorkerCodeInputReadCodeLine(t *testing.T) {
 }
 
 // The restart of a foreground Worker after a self-update gets its arguments
-// without the code, in both spellings of --code.
+// without the code, in both spellings of --code; a "--code" that the parser
+// took as the value of another option stays with that option.
 func TestWorkerCodeInputNotInRestartArguments(t *testing.T) {
-	in := []string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--code", testInvitationCode, "--code=" + testInvitationCode, "--name", "a"}
-	got := withoutCodeArg(in)
-	want := []string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--name", "a"}
-	if !slices.Equal(got, want) {
-		t.Errorf("withoutCodeArg = %q, want %q", got, want)
+	fs := pflag.NewFlagSet("up", pflag.ContinueOnError)
+	fs.Bool("foreground", false, "")
+	fs.String("server", "", "")
+	fs.StringP("name", "n", "", "")
+	fs.String(codeFlag, "", "")
+	for _, c := range []struct{ in, want []string }{
+		{
+			[]string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--code", testInvitationCode, "--code=" + testInvitationCode, "--name", "a"},
+			[]string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--name", "a"},
+		},
+		{
+			[]string{"minion", "worker", "up", "--foreground", "--name", "--code", "--server", testCodeHub},
+			[]string{"minion", "worker", "up", "--foreground", "--name", "--code", "--server", testCodeHub},
+		},
+		{
+			[]string{"minion", "worker", "up", "-n", "--code", "--code", testInvitationCode, "--name=--code"},
+			[]string{"minion", "worker", "up", "-n", "--code", "--name=--code"},
+		},
+	} {
+		if got := withoutCodeArg(fs, c.in); !slices.Equal(got, c.want) {
+			t.Errorf("withoutCodeArg(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A stray argument is never repeated; only a command that takes --code
+// suggests it.
+func TestWorkerCodeInputStrayArgumentHint(t *testing.T) {
+	with := &cobra.Command{Use: "up"}
+	with.Flags().String(codeFlag, "", "")
+	without := &cobra.Command{Use: "pair"}
+	for _, c := range []struct {
+		cmd  *cobra.Command
+		hint bool
+	}{{with, true}, {without, false}} {
+		err := noArgsRedacted(c.cmd, []string{"ABCD"})
+		if err == nil || strings.Contains(err.Error(), "ABCD") || strings.Contains(err.Error(), "--"+codeFlag) != c.hint {
+			t.Errorf("%s: %v", c.cmd.Use, err)
+		}
 	}
 }

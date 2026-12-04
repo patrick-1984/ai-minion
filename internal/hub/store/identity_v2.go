@@ -443,7 +443,11 @@ func (s *Store) applyRotation(ctx context.Context, tx *sql.Tx, row HubIdentityV2
 	at := withdrawalAt(t.CreatedAt)
 	ws := make([]Withdrawal, 0, len(keys)+len(codes))
 	for _, id := range keys {
-		ws = append(ws, Withdrawal{Kind: WithdrawalInvitationKeyRevoked, ID: id, At: at})
+		w, err := invitationKeyRevoked(ctx, tx, id, t.CreatedAt)
+		if err != nil {
+			return err
+		}
+		ws = append(ws, w)
 	}
 	for _, id := range codes {
 		ws = append(ws, Withdrawal{Kind: WithdrawalInvitationCodeRevoked, ID: id, At: at})

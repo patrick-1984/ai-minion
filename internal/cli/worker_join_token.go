@@ -278,11 +278,14 @@ func noArgsRedacted(cmd *cobra.Command, args []string) error {
 			return fmt.Errorf("%q takes no arguments; an invitation code is never given as an argument (it is not repeated here)", cmd.CommandPath())
 		}
 	}
-	if len(args) > 0 {
-		return fmt.Errorf("%q takes no arguments (they are not repeated here); give an invitation code as --%s <code>, and put a value with spaces in quotes",
-			cmd.CommandPath(), codeFlag)
+	if len(args) == 0 {
+		return nil
 	}
-	return nil
+	if cmd.Flags().Lookup(codeFlag) == nil {
+		return fmt.Errorf("%q takes no arguments (they are not repeated here)", cmd.CommandPath())
+	}
+	return fmt.Errorf("%q takes no arguments (they are not repeated here); give an invitation code as --%s <code>, and put a value with spaces in quotes",
+		cmd.CommandPath(), codeFlag)
 }
 
 // sameHubURL compares two Hub URLs: scheme and host without regard to letter

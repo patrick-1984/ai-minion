@@ -394,17 +394,18 @@ func endInvitationCode(ctx context.Context, ex Execer, column, id string, nowMS 
 
 // EraseSpentInvitationCodes erases the sealed value of every invitation code
 // that can no longer be redeemed at nowMS: revoked, retired, expired, or used
-// up with its last use at least [CodeCommitLife] ago. A code with uses left
-// keeps its sealed value. The rows stay. It returns how many values it
+// up with its last use at least [CodeCommitLife] minus early ago (a caller
+// that runs every early keeps the limit of CodeCommitLife). A code with uses
+// left keeps its sealed value. The rows stay. It returns how many values it
 // erased.
-func (s *Store) EraseSpentInvitationCodes(ctx context.Context, nowMS int64) (int64, error) {
+func (s *Store) EraseSpentInvitationCodes(ctx context.Context, nowMS int64, early time.Duration) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE invitation_codes SET code_sealed = NULL
 		  WHERE code_sealed IS NOT NULL
 		    AND (revoked_at IS NOT NULL OR retired_at IS NOT NULL
 		         OR (expires_at IS NOT NULL AND expires_at <= ?1)
 		         OR (uses >= max_uses AND used_at <= ?1 - ?2))`,
-		nowMS, CodeCommitLife.Milliseconds())
+		nowMS, (CodeCommitLife - max(early, 0)).Milliseconds())
 	if err != nil {
 		return 0, fmt.Errorf("store: erase spent invitation codes: %w", err)
 	}
