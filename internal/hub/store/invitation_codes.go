@@ -1,0 +1,464 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/identity"
+)
+
+// Invitation codes (epic E1, migration 0046). An invitation is a code
+// MN-XXXX-XXXX from the pairing code generator: the first four characters are
+// the public pairing id a Worker names when it enrolls, the whole code is the
+// password of the code exchange. The code is sealed with the data key while it
+// can be redeemed; only the workers domain package writes the table.
+
+const (
+	invitationCodesTable     = "invitation_codes"
+	invitationCodeSealColumn = "code_sealed"
+
+	// CodeCommitLife is the longest time a used code stays the commit record
+	// of the Worker key that used it: within it, and before the code's own
+	// expiry, that key redeems the code again after a lost reply. At its end
+	// the sealed value is erased; the row stays.
+	CodeCommitLife = 24 * time.Hour
+)
+
+// Errors of the invitation codes beside the ones they share with the
+// invitation keys (ErrInvitationNotFound, ErrInvitationRevoked,
+// ErrInvitationExpired, ErrInvitationExhausted, ErrWorkerTombstoned,
+// ErrRootChanged). Callers match them with errors.Is.
+var (
+	// ErrInvitationCodeRetired: the code was retired (a wrong confirmation or
+	// a Hub root rotation) and can never be redeemed again.
+	ErrInvitationCodeRetired = errors.New("store: the invitation code was retired")
+	// ErrInvitationCodeBound: the code was issued for one Worker key (a repair
+	// code) and the presented key is another one, or the code would enroll a
+	// new Worker; nothing was consumed.
+	ErrInvitationCodeBound = errors.New("store: the invitation code is bound to another Worker key")
+	// ErrInvitationCodeErased: the sealed code is no longer stored.
+	ErrInvitationCodeErased = errors.New("store: the invitation code is no longer stored")
+	// ErrInvitationPairingIDTaken: another invitation code has this pairing
+	// id; the caller makes a new code.
+	ErrInvitationPairingIDTaken = errors.New("store: an invitation code with this pairing id exists")
+)
+
+// InvitationCodeRow is one invitation code. It never holds the code: the
+// sealed value is read only by [Store.InvitationCodeSecret].
+type InvitationCodeRow struct {
+	ID        string // UUIDv7
+	PairingID string // the first four characters of the code, canonical
+	// CreatorID owns the Worker the code enrolls; empty for a pre-registration
+	// code (none exists yet).
+	CreatorID string
+	Label     string
+	// WorkerName is the name the enrolled Worker gets, whatever name it
+	// announces; empty leaves the Worker its own name.
+	WorkerName string
+	// ApproveAtOnce inserts the enrolled Worker approved, as long as the
+	// creator is an active admin when the code is redeemed.
+	ApproveAtOnce bool
+	// RootID is the fingerprint of the Hub root the code was made under. The
+	// code is redeemed only while that root is the Hub's current root.
+	RootID    string
+	CreatedAt int64 // unix milliseconds
+	ExpiresAt int64 // unix milliseconds, 0 for an unlimited validity
+	// UsedAt (0 = unused) and UsedByWorkerPub record the Worker key that used
+	// the code.
+	UsedAt          int64
+	UsedByWorkerPub []byte
+	RetiredAt       int64 // 0 = not retired
+	RevokedAt       int64 // 0 = not revoked
+	// RequestID is empty until pre-registration uses it.
+	RequestID string
+	// BoundWorkerPub is the Worker key of a repair code: only that key
+	// redeems it, and it enrolls no new Worker. Nil for an ordinary code.
+	BoundWorkerPub []byte
+
+	// Sealed reports whether the sealed code is still stored (read only).
+	Sealed bool
+	// UsedByWorkerID is the id of the Worker that used the code, also after
+	// its removal; empty while unused (read only).
+	UsedByWorkerID string
+}
+
+const invitationCodeColumns = `c.id, c.pairing_id, c.creator_id, c.label, c.worker_name, c.approve_at_once, c.root_id, c.created_at,
+    COALESCE(c.expires_at, 0), COALESCE(c.used_at, 0), c.used_by_worker_pub, COALESCE(c.retired_at, 0),
+    COALESCE(c.revoked_at, 0), c.request_id, c.bound_worker_pub, c.code_sealed IS NOT NULL,
+    COALESCE((SELECT w.id FROM workers w WHERE w.worker_pub = c.used_by_worker_pub),
+             (SELECT t.worker_id FROM worker_tombstones t WHERE t.worker_pub = c.used_by_worker_pub), '')`
+
+func scanInvitationCode(row interface{ Scan(...any) error }) (InvitationCodeRow, error) {
+	var r InvitationCodeRow
+	err := row.Scan(&r.ID, &r.PairingID, &r.CreatorID, &r.Label, &r.WorkerName, &r.ApproveAtOnce, &r.RootID, &r.CreatedAt,
+		&r.ExpiresAt, &r.UsedAt, &r.UsedByWorkerPub, &r.RetiredAt, &r.RevokedAt, &r.RequestID, &r.BoundWorkerPub, &r.Sealed,
+		&r.UsedByWorkerID)
+	return r, err
+}
+
+// InsertInvitationCode stores a new invitation code with code sealed under
+// the data key. r.PairingID must be the pairing id of code. The insert is
+// conditional on r.RootID being the Hub's current root, read in the same
+// transaction: when it is not (also when no root is recorded) nothing is
+// stored and ErrRootChanged is returned. A pairing id that another code has
+// returns ErrInvitationPairingIDTaken. The use, retirement and revocation
+// fields of r are ignored: a new code is unused.
+func (s *Store) InsertInvitationCode(ctx context.Context, r InvitationCodeRow, code identity.PairingCode) error {
+	if code.PairingID() == "" || code.PairingID() != r.PairingID || r.ID == "" || r.RootID == "" {
+		return errors.New("store: malformed invitation code")
+	}
+	if r.BoundWorkerPub != nil && len(r.BoundWorkerPub) != 32 {
+		return errors.New("store: malformed invitation code")
+	}
+	sealed, err := s.box.Seal(invitationCodesTable, invitationCodeSealColumn, r.ID, code.Password())
+	if err != nil {
+		return fmt.Errorf("store: seal the invitation code: %w", err)
+	}
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if err := currentRootIs(ctx, tx, r.RootID); err != nil {
+			return err
+		}
+		var expires any
+		if r.ExpiresAt != 0 {
+			expires = r.ExpiresAt
+		}
+		var bound any
+		if r.BoundWorkerPub != nil {
+			bound = r.BoundWorkerPub
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO invitation_codes (id, pairing_id, code_sealed, creator_id, label, worker_name, approve_at_once,
+			    root_id, created_at, expires_at, request_id, bound_worker_pub)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			r.ID, r.PairingID, sealed, r.CreatorID, r.Label, r.WorkerName, r.ApproveAtOnce,
+			r.RootID, r.CreatedAt, expires, r.RequestID, bound)
+		switch {
+		case err == nil:
+			return nil
+		case strings.Contains(err.Error(), "invitation_codes.pairing_id"):
+			return ErrInvitationPairingIDTaken
+		}
+		return fmt.Errorf("store: insert invitation code: %w", err)
+	})
+}
+
+// currentRootIs returns ErrRootChanged unless rootID is the fingerprint of the
+// recorded Hub root. A database without a recorded root has no current root.
+func currentRootIs(ctx context.Context, tx *sql.Tx, rootID string) error {
+	var fp string
+	switch err := tx.QueryRowContext(ctx, `SELECT fingerprint FROM hub_identity WHERE id = 1`).Scan(&fp); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrRootChanged
+	case err != nil:
+		return fmt.Errorf("store: read the root fingerprint: %w", err)
+	case fp != rootID:
+		return ErrRootChanged
+	}
+	return nil
+}
+
+// InvitationCodeByID returns the invitation code with the given id, or
+// ErrInvitationNotFound.
+func (s *Store) InvitationCodeByID(ctx context.Context, id string) (InvitationCodeRow, error) {
+	r, err := scanInvitationCode(s.db.QueryRowContext(ctx,
+		`SELECT `+invitationCodeColumns+` FROM invitation_codes c WHERE c.id = ?`, id))
+	return r, invitationErr("read invitation code", err)
+}
+
+// InvitationCodeByPairingID returns the invitation code with the given
+// pairing id, or ErrInvitationNotFound.
+func (s *Store) InvitationCodeByPairingID(ctx context.Context, pairingID string) (InvitationCodeRow, error) {
+	r, err := scanInvitationCode(s.db.QueryRowContext(ctx,
+		`SELECT `+invitationCodeColumns+` FROM invitation_codes c WHERE c.pairing_id = ?`, pairingID))
+	return r, invitationErr("read invitation code", err)
+}
+
+// ListInvitationCodes returns the invitation codes of creatorID, newest
+// first; an empty creatorID returns every code (the admin view).
+func (s *Store) ListInvitationCodes(ctx context.Context, creatorID string) ([]InvitationCodeRow, error) {
+	q := `SELECT ` + invitationCodeColumns + ` FROM invitation_codes c`
+	var args []any
+	if creatorID != "" {
+		q += ` WHERE c.creator_id = ?`
+		args = append(args, creatorID)
+	}
+	q += ` ORDER BY c.created_at DESC, c.id DESC`
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list invitation codes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []InvitationCodeRow
+	for rows.Next() {
+		r, err := scanInvitationCode(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan invitation code: %w", err)
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list invitation codes: %w", err)
+	}
+	return out, nil
+}
+
+// InvitationCodeSecret opens the sealed code of the invitation code id. It
+// returns ErrInvitationNotFound for an unknown id and ErrInvitationCodeErased
+// when the sealed value was erased. It decides nothing about the state of the
+// code: the caller does, from the row.
+func (s *Store) InvitationCodeSecret(ctx context.Context, id string) (identity.PairingCode, error) {
+	var sealed []byte
+	err := s.db.QueryRowContext(ctx, `SELECT code_sealed FROM invitation_codes WHERE id = ?`, id).Scan(&sealed)
+	if err := invitationErr("read invitation code", err); err != nil {
+		return identity.PairingCode{}, err
+	}
+	if sealed == nil {
+		return identity.PairingCode{}, ErrInvitationCodeErased
+	}
+	plain, err := s.box.Open(invitationCodesTable, invitationCodeSealColumn, id, sealed)
+	if err != nil {
+		return identity.PairingCode{}, err
+	}
+	code, err := identity.ParsePairingCode(string(plain))
+	if err != nil {
+		return identity.PairingCode{}, fmt.Errorf("store: the stored invitation code is malformed: %w", ErrDecrypt)
+	}
+	return code, nil
+}
+
+// RevokeInvitationCode revokes the invitation code id and erases its sealed
+// value. It is idempotent: a second revocation keeps the first time. It
+// returns ErrInvitationNotFound for an unknown id. A Worker that the code
+// enrolled is not touched.
+func (s *Store) RevokeInvitationCode(ctx context.Context, id string, nowMS int64) error {
+	return s.endInvitationCode(ctx, `revoked_at`, id, nowMS)
+}
+
+// RetireInvitationCode retires the invitation code id for good (a wrong
+// confirmation in its exchange) and erases its sealed value. It is idempotent
+// and returns ErrInvitationNotFound for an unknown id.
+func (s *Store) RetireInvitationCode(ctx context.Context, id string, nowMS int64) error {
+	return s.endInvitationCode(ctx, `retired_at`, id, nowMS)
+}
+
+func (s *Store) endInvitationCode(ctx context.Context, column, id string, nowMS int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE invitation_codes SET `+column+` = COALESCE(`+column+`, ?), code_sealed = NULL WHERE id = ?`, nowMS, id)
+	if err != nil {
+		return fmt.Errorf("store: end invitation code: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		return ErrInvitationNotFound
+	}
+	return nil
+}
+
+// EraseSpentInvitationCodes erases the sealed value of every invitation code
+// that can no longer be redeemed at nowMS: revoked, retired, expired, or used
+// at least [CodeCommitLife] ago. The rows stay. It returns how many values it
+// erased.
+func (s *Store) EraseSpentInvitationCodes(ctx context.Context, nowMS int64) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE invitation_codes SET code_sealed = NULL
+		  WHERE code_sealed IS NOT NULL
+		    AND (revoked_at IS NOT NULL OR retired_at IS NOT NULL
+		         OR (expires_at IS NOT NULL AND expires_at <= ?1)
+		         OR (used_at IS NOT NULL AND used_at <= ?1 - ?2))`,
+		nowMS, CodeCommitLife.Milliseconds())
+	if err != nil {
+		return 0, fmt.Errorf("store: erase spent invitation codes: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// EnrollCodeParams describes one enrollment with an invitation code whose
+// exchange the Worker has just completed.
+type EnrollCodeParams struct {
+	// PairingID names the code.
+	PairingID string
+	// Pub is the raw public key of the enrolling Worker.
+	Pub []byte
+	// Name is the Worker's wanted name, already cleaned; the Worker name of
+	// the code, when it has a valid one, takes its place. A collision within
+	// the owner's space gets the suffix -2, -3, and so on.
+	Name string
+	// WorkerID is the UUIDv7 of a new Worker row.
+	WorkerID string
+	// Now is the current time in unix milliseconds.
+	Now int64
+	// Addr is the client address the Worker enrolled from.
+	Addr string
+	// Audit, when not nil, is written in the same transaction when a pending
+	// Worker row is created. ApprovedAudit, when not nil, is written in its
+	// place when the Worker is inserted approved at once. The store sets the
+	// target (the Worker id) and adds invitation=<code id> to the detail.
+	Audit         *AuditRow
+	ApprovedAudit *AuditRow
+}
+
+// EnrollWithCode runs the enrollment with an invitation code in one
+// transaction:
+//
+//  1. the code is looked up by its pairing id (ErrInvitationNotFound);
+//  2. a removed Worker key is refused with ErrWorkerTombstoned and nothing
+//     is consumed;
+//  3. a repair code is refused for any key but the one it was issued for
+//     (ErrInvitationCodeBound), and nothing is consumed;
+//  4. the code must be redeemable: not revoked (ErrInvitationRevoked), not
+//     retired (ErrInvitationCodeRetired), made under the Hub's current root
+//     (ErrRootChanged), not expired (ErrInvitationExpired); a used code only
+//     for the Worker key that used it (ErrInvitationExhausted) and only for
+//     [CodeCommitLife] after its use (ErrInvitationExpired); its creator must
+//     be an active user (ErrInvitationRevoked);
+//  5. a Worker key that is already enrolled gets its row back (Existing).
+//     An ordinary code is not consumed by this; a repair code is marked used
+//     by that key;
+//  6. otherwise the code is marked used by the new key and the Worker is
+//     inserted with owner = creator, PENDING, or APPROVED when the code says
+//     "approve at once" and its creator is an active admin now. A repair
+//     code and a used code enroll no new Worker.
+//
+// Two Workers racing on one code cannot both pass step 6 because every
+// transaction takes the write lock when it begins (AD-16).
+func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollResult, error) {
+	var res EnrollResult
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		c, err := scanInvitationCode(tx.QueryRowContext(ctx,
+			`SELECT `+invitationCodeColumns+` FROM invitation_codes c WHERE c.pairing_id = ?`, p.PairingID))
+		if err := invitationErr("read invitation code", err); err != nil {
+			return err
+		}
+		res.InvitationID = c.ID
+		if err := refuseTombstoned(ctx, tx, p.Pub); err != nil {
+			return err
+		}
+		if c.BoundWorkerPub != nil && !bytes.Equal(c.BoundWorkerPub, p.Pub) {
+			return ErrInvitationCodeBound
+		}
+		if err := codeRedeemable(ctx, tx, c, p.Pub, p.Now); err != nil {
+			return err
+		}
+		active, admin, err := codeCreator(ctx, tx, c.CreatorID)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return ErrInvitationRevoked
+		}
+		if w, ok, err := workerOfKey(ctx, tx, p.Pub); err != nil {
+			return err
+		} else if ok {
+			res.Worker, res.Existing = w, true
+			if c.BoundWorkerPub != nil && c.UsedAt == 0 {
+				return markCodeUsed(ctx, tx, c.ID, p.Pub, p.Now)
+			}
+			return nil
+		}
+		switch {
+		case c.BoundWorkerPub != nil:
+			return ErrInvitationCodeBound
+		case c.UsedAt != 0:
+			return ErrInvitationExhausted
+		}
+		if err := markCodeUsed(ctx, tx, c.ID, p.Pub, p.Now); err != nil {
+			return err
+		}
+		approved := c.ApproveAtOnce && admin
+		row := WorkerRow{
+			ID: p.WorkerID, Pub: p.Pub, Name: enrollName(c.WorkerName, p.Name), OwnerID: c.CreatorID,
+			Kind: WorkerKindPrivate, CreatedAt: p.Now, Pending: !approved, EnrollAddr: p.Addr,
+		}
+		audit := p.Audit
+		if approved {
+			row.ApprovedAt, row.ApprovedBy = p.Now, "invitation:"+c.ID
+			if p.ApprovedAudit != nil {
+				audit = p.ApprovedAudit
+			}
+		}
+		w, err := s.insertWorkerNamed(ctx, tx, row)
+		if err != nil {
+			return err
+		}
+		res.Worker = w
+		return s.auditCodeEnroll(ctx, tx, audit, w.ID, c.ID)
+	})
+	if err != nil {
+		// The code id stays known for the audit row of a refusal.
+		return EnrollResult{InvitationID: res.InvitationID}, err
+	}
+	return res, nil
+}
+
+// codeRedeemable applies step 4 of [Store.EnrollWithCode] except the creator.
+func codeRedeemable(ctx context.Context, tx *sql.Tx, c InvitationCodeRow, pub []byte, now int64) error {
+	switch {
+	case c.RevokedAt != 0:
+		return ErrInvitationRevoked
+	case c.RetiredAt != 0:
+		return ErrInvitationCodeRetired
+	}
+	if err := currentRootIs(ctx, tx, c.RootID); err != nil {
+		return err
+	}
+	if c.UsedAt != 0 {
+		if !bytes.Equal(c.UsedByWorkerPub, pub) {
+			return ErrInvitationExhausted
+		}
+		if now >= c.UsedAt+CodeCommitLife.Milliseconds() {
+			return ErrInvitationExpired
+		}
+	}
+	if c.ExpiresAt != 0 && c.ExpiresAt <= now {
+		return ErrInvitationExpired
+	}
+	return nil
+}
+
+// codeCreator reports whether the user id is an active user, and an active
+// admin, at this moment. An empty or unknown id is neither.
+func codeCreator(ctx context.Context, tx *sql.Tx, id string) (active, admin bool, err error) {
+	err = tx.QueryRowContext(ctx,
+		`SELECT u.active <> 0, u.active <> 0 AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = 'admin')
+		   FROM users u WHERE u.id = ?`, id).Scan(&active, &admin)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, false, nil
+	case err != nil:
+		return false, false, fmt.Errorf("store: read invitation creator: %w", err)
+	}
+	return active, admin, nil
+}
+
+// markCodeUsed binds the code to the Worker key that used it. The guard
+// repeats the checks of the transaction, so a code is used at most once.
+func markCodeUsed(ctx context.Context, tx *sql.Tx, id string, pub []byte, now int64) error {
+	r, err := tx.ExecContext(ctx,
+		`UPDATE invitation_codes SET used_at = ?, used_by_worker_pub = ?
+		  WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND retired_at IS NULL`, now, pub, id)
+	if err != nil {
+		return fmt.Errorf("store: mark invitation code used: %w", err)
+	}
+	if n, err := r.RowsAffected(); err != nil || n != 1 {
+		return ErrInvitationExhausted
+	}
+	return nil
+}
+
+func (s *Store) auditCodeEnroll(ctx context.Context, tx *sql.Tx, a *AuditRow, workerID, codeID string) error {
+	if a == nil {
+		return nil
+	}
+	row := *a
+	row.Target = workerID
+	if row.Detail != "" {
+		row.Detail += " "
+	}
+	row.Detail += "invitation=" + codeID
+	return s.InsertAudit(ctx, tx, row)
+}

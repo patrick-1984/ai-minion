@@ -24,15 +24,20 @@ const (
 	InvitationSourceInfraFile = "infra_file"
 )
 
-// Errors of the invitation tables. Callers match them with errors.Is.
+// Errors of the invitation tables (keys and codes). Callers match them with
+// errors.Is.
 var (
-	// ErrInvitationNotFound: no invitation key has this id or secret hash.
+	// ErrInvitationNotFound: no invitation key has this id or secret hash, no
+	// invitation code this id or pairing id.
 	ErrInvitationNotFound = errors.New("store: invitation key not found")
-	// ErrInvitationRevoked: the invitation key was revoked.
+	// ErrInvitationRevoked: the invitation key or code was revoked, or its
+	// creator is not an active user.
 	ErrInvitationRevoked = errors.New("store: invitation key was revoked")
-	// ErrInvitationExpired: the invitation key's TTL ran out.
+	// ErrInvitationExpired: the invitation key's TTL ran out; for a code, its
+	// validity, or the commit record of its use, ended.
 	ErrInvitationExpired = errors.New("store: invitation key has expired")
-	// ErrInvitationExhausted: the invitation key has no uses left.
+	// ErrInvitationExhausted: the invitation key has no uses left; for a code,
+	// it was used by another Worker key.
 	ErrInvitationExhausted = errors.New("store: invitation key has no uses left")
 	// ErrWorkerTombstoned: the Worker key was removed (AD-9) and cannot enroll
 	// again.
@@ -300,7 +305,7 @@ func (s *Store) EnrollWithInvitation(ctx context.Context, p EnrollParams) (Enrol
 			return ErrInvitationExhausted
 		}
 		w, err := s.insertWorkerNamed(ctx, tx, WorkerRow{
-			ID: p.WorkerID, Pub: p.Pub, Name: enrollName(inv, p.Name), OwnerID: owner, Kind: inv.Kind, CreatedAt: p.Now,
+			ID: p.WorkerID, Pub: p.Pub, Name: enrollName(inv.WorkerName, p.Name), OwnerID: owner, Kind: inv.Kind, CreatedAt: p.Now,
 			Pending: true, EnrollAddr: p.Addr,
 		})
 		if err != nil {
@@ -316,14 +321,14 @@ func (s *Store) EnrollWithInvitation(ctx context.Context, p EnrollParams) (Enrol
 	return res, nil
 }
 
-// enrollName is the name a new Worker asks for: the Worker name of the
-// invitation key when it has a valid one (the person who made the key chose
-// it), otherwise the name the Worker announced. Old Workers and clients that
-// were given only the key (the Android app) announce their own name, so the
-// Hub decides here, not the Worker.
-func enrollName(inv InvitationRow, announced string) string {
-	if inv.WorkerName != "" && ops.ValidWorkerName(inv.WorkerName) {
-		return inv.WorkerName
+// enrollName is the name a new Worker asks for: workerName, the Worker name
+// of the invitation key or code, when it is a valid one (the person who made
+// the invitation chose it), otherwise the name the Worker announced. Old
+// Workers and clients that were given only the key (the Android app) announce
+// their own name, so the Hub decides here, not the Worker.
+func enrollName(workerName, announced string) string {
+	if workerName != "" && ops.ValidWorkerName(workerName) {
+		return workerName
 	}
 	return announced
 }
@@ -367,22 +372,41 @@ func (s *Store) EnsureInfraKey(ctx context.Context, hash []byte, expiresAt, nowM
 // existingWorker handles the tombstone and idempotency steps of an
 // enrollment. done is true when the enrollment ends with res filled in.
 func (s *Store) existingWorker(ctx context.Context, tx *sql.Tx, pub []byte, res *EnrollResult) (done bool, err error) {
+	if err := refuseTombstoned(ctx, tx, pub); err != nil {
+		return false, err
+	}
+	w, ok, err := workerOfKey(ctx, tx, pub)
+	if err != nil || !ok {
+		return false, err
+	}
+	res.Worker, res.Existing = w, true
+	return true, nil
+}
+
+// refuseTombstoned returns ErrWorkerTombstoned when the Worker key was
+// removed (AD-9).
+func refuseTombstoned(ctx context.Context, tx *sql.Tx, pub []byte) error {
 	var one int
 	switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM worker_tombstones WHERE worker_pub = ?`, pub).Scan(&one); {
 	case err == nil:
-		return false, ErrWorkerTombstoned
+		return ErrWorkerTombstoned
 	case !errors.Is(err, sql.ErrNoRows):
-		return false, fmt.Errorf("store: read tombstone: %w", err)
+		return fmt.Errorf("store: read tombstone: %w", err)
 	}
-	w, err := scanWorker(tx.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE worker_pub = ?`, pub))
+	return nil
+}
+
+// workerOfKey returns the Worker row of the key; ok is false when the key is
+// not enrolled.
+func workerOfKey(ctx context.Context, tx *sql.Tx, pub []byte) (w WorkerRow, ok bool, err error) {
+	w, err = scanWorker(tx.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE worker_pub = ?`, pub))
 	switch {
 	case err == nil:
-		res.Worker, res.Existing = w, true
-		return true, nil
+		return w, true, nil
 	case errors.Is(err, sql.ErrNoRows):
-		return false, nil
+		return WorkerRow{}, false, nil
 	}
-	return false, fmt.Errorf("store: read worker: %w", err)
+	return WorkerRow{}, false, fmt.Errorf("store: read worker: %w", err)
 }
 
 // insertWorkerNamed inserts w inside tx, trying w.Name, then w.Name-2,

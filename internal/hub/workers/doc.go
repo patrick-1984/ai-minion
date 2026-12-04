@@ -58,5 +58,14 @@
 // pairing_reissue.go lets the owner re-issue the pairing of a Worker that never
 // connected (design 12.2 and 12.3).
 //
+// # Invitation codes
+//
+// invitations.go also makes, lists and revokes invitation codes MN-XXXX-XXXX
+// ([Invitations.CreateCode]): a validity per invitation (one hour by default,
+// at most a week for a non-admin, unlimited for an admin) and, for an admin,
+// "approve at once". The code is kept sealed with the data key while it can
+// be redeemed; the enrollment with a code is store.Store.EnrollWithCode. No
+// operation, page or handshake mode serves codes yet.
+//
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

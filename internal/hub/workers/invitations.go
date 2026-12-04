@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
@@ -76,6 +78,12 @@ type InvitationStore interface {
 	InvitationByID(ctx context.Context, id string) (store.InvitationRow, error)
 	ListInvitationsWithInfra(ctx context.Context, creatorID string, withInfra bool) ([]store.InvitationRow, error)
 	RevokeInvitation(ctx context.Context, id string, nowMS int64) error
+
+	InsertInvitationCode(ctx context.Context, r store.InvitationCodeRow, code identity.PairingCode) error
+	InvitationCodeByID(ctx context.Context, id string) (store.InvitationCodeRow, error)
+	ListInvitationCodes(ctx context.Context, creatorID string) ([]store.InvitationCodeRow, error)
+	RevokeInvitationCode(ctx context.Context, id string, nowMS int64) error
+	EraseSpentInvitationCodes(ctx context.Context, nowMS int64) (int64, error)
 }
 
 var _ InvitationStore = (*store.Store)(nil)
@@ -104,9 +112,11 @@ type InvitationsConfig struct {
 	Logger *slog.Logger
 }
 
-// Invitations creates, lists and revokes invitation keys (AD-7, R91). It
-// holds no secret: a key leaves [Invitations.Create] once and only its
-// SHA-256 is kept.
+// Invitations creates, lists and revokes invitation keys (AD-7, R91) and
+// invitation codes (epic E1). It holds no secret: a key leaves
+// [Invitations.Create] once and only its SHA-256 is kept; a code leaves
+// [Invitations.CreateCode] once and is kept sealed with the data key while it
+// can be redeemed.
 type Invitations struct {
 	st    InvitationStore
 	root  func(ctx context.Context) (identity.Fingerprint, error)
@@ -377,4 +387,293 @@ func invitationCaps(caller InvitationCaller, a ops.InvitationCreateArgs) (int, e
 func mustTTL(label string) time.Duration {
 	d, _ := ops.InvitationTTLDuration(label)
 	return d
+}
+
+// Invitation codes (epic E1). A code MN-XXXX-XXXX from the pairing code
+// generator enrolls one Worker: its first four characters are the public
+// pairing id a Worker names when it enrolls, the whole code is the password
+// of the code exchange. The validity is chosen per invitation (decision D10)
+// and an admin may make an invitation that approves its Worker at once
+// (P15). The enrollment itself is [store.Store.EnrollWithCode].
+
+const (
+	// DefaultCodeValidity is the validity of a code when none is chosen.
+	DefaultCodeValidity = time.Hour
+	// NonAdminMaxCodeValidity is the longest validity a non-admin may
+	// choose, the limit of the invitation keys (ops.NonAdminMaxInvitationTTL).
+	// An admin may choose any validity, and unlimited.
+	NonAdminMaxCodeValidity = 7 * 24 * time.Hour
+	// codeAttempts bounds the search for a pairing id that no code has.
+	codeAttempts = 16
+)
+
+// States of an invitation code in a list. A code that was revoked is revoked
+// whatever else happened to it; a used code stays used after it expired or
+// was retired.
+const (
+	CodeActive  = "active"
+	CodeUsed    = "used"
+	CodeExpired = "expired"
+	CodeRevoked = "revoked"
+	CodeRetired = "retired"
+)
+
+// CodeCreateArgs are the choices of a new invitation code.
+type CodeCreateArgs struct {
+	// Label names the invitation in the list; optional.
+	Label string
+	// WorkerName is the name the enrolled Worker gets, whatever name it
+	// announces; optional. It follows the rules of a Worker name.
+	WorkerName string
+	// Validity is how long the code can be redeemed after its creation; 0
+	// means [DefaultCodeValidity]. A non-admin may choose at most
+	// [NonAdminMaxCodeValidity].
+	Validity time.Duration
+	// Unlimited makes a code without expiry (admins only); Validity is 0
+	// then.
+	Unlimited bool
+	// ApproveAtOnce inserts the enrolled Worker approved instead of pending
+	// (admins only). It takes effect only while the creator is an active
+	// admin when the code is redeemed.
+	ApproveAtOnce bool
+}
+
+// CodeCreated is a new invitation code. Code is available here once; the
+// service never returns it again.
+type CodeCreated struct {
+	ID         string
+	PairingID  string
+	Code       identity.PairingCode
+	Label      string
+	WorkerName string
+	CreatedAt  time.Time
+	// ExpiresAt is the end of the validity; the zero time for an unlimited
+	// code.
+	ExpiresAt     time.Time
+	ApproveAtOnce bool
+}
+
+// CodeInfo describes one invitation code. It never carries the code.
+type CodeInfo struct {
+	ID         string
+	PairingID  string
+	Label      string
+	WorkerName string
+	CreatorID  string
+	// State is CodeActive, CodeUsed, CodeExpired, CodeRevoked or CodeRetired.
+	State     string
+	CreatedAt time.Time
+	// ExpiresAt is the end of the validity; the zero time for an unlimited
+	// code.
+	ExpiresAt     time.Time
+	ApproveAtOnce bool
+	// UsedByWorkerID is the Worker that used the code; empty while unused.
+	UsedByWorkerID string
+}
+
+// CreateCode makes a new invitation code owned by the caller. The validity
+// and "approve at once" follow the caps of [codeCaps]. The code is bound to
+// the Hub root read here, and the insert is conditional on that root still
+// being the stored one; a rotation in between makes it refuse, and the code
+// is then made again for the new root, once. The audit event holds the id of
+// the invitation, never the code.
+func (s *Invitations) CreateCode(ctx context.Context, caller InvitationCaller, a CodeCreateArgs) (CodeCreated, error) {
+	if err := caller.validate(); err != nil {
+		return CodeCreated{}, err
+	}
+	validity, err := codeCaps(caller, a)
+	if err != nil {
+		return CodeCreated{}, err
+	}
+	var (
+		code identity.PairingCode
+		row  store.InvitationCodeRow
+	)
+	for rootChanges, taken := 0, 0; ; {
+		root, err := s.root(ctx)
+		if err != nil {
+			return CodeCreated{}, err
+		}
+		fpr, err := identity.ParseFingerprint(string(root))
+		if err != nil {
+			return CodeCreated{}, proto.NewError(proto.CodeConflict, "the Hub has no identity yet: set the Hub passphrase first")
+		}
+		code = identity.NewPairingCode()
+		now := s.now()
+		row = store.InvitationCodeRow{
+			ID: store.NewID(), PairingID: code.PairingID(), CreatorID: caller.UserID, Label: a.Label, WorkerName: a.WorkerName,
+			ApproveAtOnce: a.ApproveAtOnce, RootID: fpr.String(), CreatedAt: store.UnixMS(now),
+		}
+		if !a.Unlimited {
+			row.ExpiresAt = store.UnixMS(now.Add(validity))
+		}
+		err = s.st.InsertInvitationCode(ctx, row, code)
+		if err == nil {
+			break
+		}
+		switch {
+		case errors.Is(err, store.ErrInvitationPairingIDTaken) && taken < codeAttempts-1:
+			taken++
+		case errors.Is(err, store.ErrRootChanged) && rootChanges < 1:
+			rootChanges++
+		case errors.Is(err, store.ErrRootChanged):
+			return CodeCreated{}, proto.NewError(proto.CodeConflict, "the Hub identity changed while the code was created; try again")
+		default:
+			return CodeCreated{}, fmt.Errorf("workers: create invitation code: %w", err)
+		}
+	}
+	s.record(ctx, caller, AuditInvitationCreate, row.ID, auditSuccess)
+	out := CodeCreated{
+		ID: row.ID, PairingID: row.PairingID, Code: code, Label: row.Label, WorkerName: row.WorkerName,
+		CreatedAt: store.FromUnixMS(row.CreatedAt), ApproveAtOnce: row.ApproveAtOnce,
+	}
+	if row.ExpiresAt != 0 {
+		out.ExpiresAt = store.FromUnixMS(row.ExpiresAt)
+	}
+	return out, nil
+}
+
+// ListCodes returns the caller's invitation codes, newest first. all=true
+// lists the codes of every user and needs an admin, or a caller that manages
+// some users, who sees the codes of those (forbidden otherwise).
+func (s *Invitations) ListCodes(ctx context.Context, caller InvitationCaller, all bool) ([]CodeInfo, error) {
+	if err := caller.validate(); err != nil {
+		return nil, err
+	}
+	creator := caller.UserID
+	if all {
+		if !caller.Admin && caller.Manages == nil {
+			return nil, proto.NewError(proto.CodeForbidden, "only an admin can list every user's invitations")
+		}
+		creator = ""
+	}
+	rows, err := s.st.ListInvitationCodes(ctx, creator)
+	if err != nil {
+		return nil, err
+	}
+	nowMS := store.UnixMS(s.now())
+	out := make([]CodeInfo, 0, len(rows))
+	reach := map[string]bool{}
+	for _, r := range rows {
+		if all && !caller.Admin {
+			ok, seen := reach[r.CreatorID]
+			if !seen {
+				if ok, err = caller.may(ctx, r.CreatorID); err != nil {
+					return nil, err
+				}
+				reach[r.CreatorID] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
+		out = append(out, codeInfo(r, nowMS))
+	}
+	return out, nil
+}
+
+// RevokeCode revokes an invitation code of the caller (or of a creator the
+// caller manages, or any code for an admin) and erases its sealed value. A
+// code that does not exist or belongs to someone else is not_found, so that
+// ids leak nothing. Revoking twice succeeds. A Worker the code enrolled is
+// not affected.
+func (s *Invitations) RevokeCode(ctx context.Context, caller InvitationCaller, id string) error {
+	if err := caller.validate(); err != nil {
+		return err
+	}
+	notFound := proto.NewError(proto.CodeNotFound, "invitation not found")
+	row, err := s.st.InvitationCodeByID(ctx, id)
+	switch {
+	case errors.Is(err, store.ErrInvitationNotFound):
+		return notFound
+	case err != nil:
+		return err
+	}
+	if ok, err := caller.may(ctx, row.CreatorID); err != nil {
+		return err
+	} else if !ok {
+		return notFound
+	}
+	if err := s.st.RevokeInvitationCode(ctx, id, store.UnixMS(s.now())); err != nil {
+		if errors.Is(err, store.ErrInvitationNotFound) {
+			return notFound
+		}
+		return err
+	}
+	s.record(ctx, caller, AuditInvitationRevoke, id, auditSuccess)
+	return nil
+}
+
+// EraseSpentCodes erases the sealed value of every code that can no longer
+// be redeemed: revoked, retired, expired, or used [store.CodeCommitLife] ago.
+// It returns how many it erased.
+func (s *Invitations) EraseSpentCodes(ctx context.Context) (int64, error) {
+	return s.st.EraseSpentInvitationCodes(ctx, store.UnixMS(s.now()))
+}
+
+// codeCaps checks the arguments of a new code and applies the caps by role:
+// a non-admin may choose a validity of at most [NonAdminMaxCodeValidity] and
+// no unlimited one, and may not set ApproveAtOnce. It returns the validity
+// (the default when none was chosen). The messages say what is allowed, so
+// every caller shows the same text.
+func codeCaps(caller InvitationCaller, a CodeCreateArgs) (time.Duration, error) {
+	bad := func(msg string) error { return proto.NewError(proto.CodeInvalidArgument, msg) }
+	switch {
+	case !validCodeLabel(a.Label):
+		return 0, bad(fmt.Sprintf("label: must be valid UTF-8 of at most %d characters without control characters", ops.MaxInvitationNameLen))
+	case a.WorkerName != "" && !ops.ValidWorkerName(a.WorkerName):
+		return 0, bad(fmt.Sprintf("worker_name: must be 1 to %d bytes without ':', whitespace or control characters", ops.MaxWorkerNameLen))
+	case a.Validity < 0:
+		return 0, bad("validity: must be positive")
+	case a.Unlimited && a.Validity != 0:
+		return 0, bad("validity: a code is valid for a time or unlimited, not both")
+	}
+	validity := a.Validity
+	if validity == 0 {
+		validity = DefaultCodeValidity
+	}
+	if !caller.Admin && (a.Unlimited || validity > NonAdminMaxCodeValidity) {
+		return 0, bad("validity: only an admin can create a code that is valid longer than 1 week or without expiry")
+	}
+	if a.ApproveAtOnce && !caller.Admin {
+		return 0, proto.NewError(proto.CodeForbidden, "only an admin can create an invitation that approves the Worker at once")
+	}
+	return validity, nil
+}
+
+// validCodeLabel applies the rules of an invitation name: valid UTF-8, at
+// most ops.MaxInvitationNameLen characters, no control characters.
+func validCodeLabel(s string) bool {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > ops.MaxInvitationNameLen {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func codeInfo(r store.InvitationCodeRow, nowMS int64) CodeInfo {
+	info := CodeInfo{
+		ID: r.ID, PairingID: r.PairingID, Label: r.Label, WorkerName: r.WorkerName, CreatorID: r.CreatorID,
+		CreatedAt: store.FromUnixMS(r.CreatedAt), ApproveAtOnce: r.ApproveAtOnce, UsedByWorkerID: r.UsedByWorkerID,
+	}
+	if r.ExpiresAt != 0 {
+		info.ExpiresAt = store.FromUnixMS(r.ExpiresAt)
+	}
+	switch {
+	case r.RevokedAt != 0:
+		info.State = CodeRevoked
+	case r.UsedAt != 0:
+		info.State = CodeUsed
+	case r.RetiredAt != 0:
+		info.State = CodeRetired
+	case r.ExpiresAt != 0 && r.ExpiresAt <= nowMS:
+		info.State = CodeExpired
+	default:
+		info.State = CodeActive
+	}
+	return info
 }

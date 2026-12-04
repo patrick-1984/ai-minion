@@ -8,7 +8,8 @@ import (
 )
 
 // ErrRootChanged: the Hub root changed between the moment a key was bound to
-// the root fingerprint and its insert.
+// the root fingerprint and its insert; for an invitation code also: the root
+// it was made under is not the Hub's current root when it is redeemed.
 var ErrRootChanged = errors.New("store: the Hub root fingerprint changed")
 
 // InsertInvitationForRoot adds an invitation key like [Store.InsertInvitation],
