@@ -16,22 +16,23 @@
 #
 # Preparation, in the directory that holds this file and bootstrap.sh (download
 # bootstrap.sh from the release, next to this file):
-#   1. Create an invitation key in the Hub (Workers, Add worker, Create an
-#      invitation key) and save it:   printf '%s' 'mnk_...' > invite_key.txt
+#   1. Create an invitation code in the Hub (Workers, Add worker, Invite with
+#      a code) and save it:   printf '%s' 'MN-XXXX-XXXX' > invitation_code.txt
 #   2. export WORKER_UID=$(id -u) WORKER_GID=$(id -g)
 #   3. MINION_SHARE_EXISTING=later docker compose -f worker.yaml up -d --build
 #      (all, none or later; later shares nothing until you choose in the Hub)
-#   4. Approve the new Worker: it starts pending and gets no operations until
-#      its owner or an admin approves it in the Hub (Workers page: compare the
-#      fingerprint and source address, then Approve), or with
-#      minion hub worker approve <fingerprint>.
+#   4. Approve the new Worker: unless the invitation approves it at once, it
+#      starts pending and gets no operations until its owner or an admin
+#      approves it in the Hub (Workers page: compare the fingerprint and source
+#      address, then Approve), or with minion hub worker approve <fingerprint>.
 #
-# The Worker reads the key from a file (MINION_INVITE_KEY_FILE); a literal key
-# on a command line is visible in the process list. The file must be owned by
-# the Worker's user and closed to everyone else: the init service does that.
+# The Worker reads the code from a file (MINION_CODE_FILE); a literal code on a
+# command line is visible in the process list. The file must be owned by the
+# Worker's user and closed to everyone else: the init service does that.
 # After the first start the Worker is enrolled and keeps its identity in
-# ./worker-data; an enrolled Worker ignores the key. KEEP the file: Docker needs
-# the mounted file to exist whenever the container is restarted or recreated.
+# ./worker-data; an enrolled Worker ignores the code. KEEP the file: Docker
+# needs the mounted file to exist whenever the container is restarted or
+# recreated.
 # To erase the secret in place, let the root init service empty the same file:
 #   docker compose -f worker.yaml run --rm --no-deps init sh -c ': > /secret'
 # (do not delete, move or replace the file with an editor; an empty file is safe).
@@ -48,7 +49,7 @@ services:
     volumes:
       - ./worker-data:/data
       - minion-worker-cache:/cache
-      - ./invite_key.txt:/secret
+      - ./invitation_code.txt:/secret
 
   worker:
     build:
@@ -74,7 +75,7 @@ services:
       MINION_CACHE_DIR: /cache
       MINION_STATE_DIR: /data
       MINION_SERVER: ${MINION_SERVER:-https://hub.example.com}
-      MINION_INVITE_KEY_FILE: /run/secrets/minion_invite_key
+      MINION_CODE_FILE: /run/secrets/minion_invitation_code
       # Accept only this Hub (52 characters from minion hub identity --words on the Hub host).
       # MINION_HUB_FINGERPRINT: ${MINION_HUB_FINGERPRINT:-}
       # What the Hub may see: all, none or later. A container has no terminal
@@ -99,11 +100,11 @@ services:
       - minion-worker-cache:/cache
       - /tmp/tmux-${WORKER_UID:-1000}:/tmux
     secrets:
-      - minion_invite_key
+      - minion_invitation_code
 
 secrets:
-  minion_invite_key:
-    file: ./invite_key.txt
+  minion_invitation_code:
+    file: ./invitation_code.txt
 
 volumes:
   minion-worker-cache:

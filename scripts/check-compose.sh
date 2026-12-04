@@ -29,7 +29,7 @@ for f in "${files[@]}"; do
   cp "$f" "$dir/$name"
   # Dummy fixtures for the files the Compose files mount or build from.
   printf '%s' 'dummy-not-a-secret' > "$dir/admin_password.txt"
-  printf '%s' 'mnk_dummy.not-a-secret' > "$dir/invite_key.txt"
+  printf '%s' 'MN-0000-0000' > "$dir/invitation_code.txt"
   printf '%s\n' '#!/bin/sh' > "$dir/bootstrap.sh"
   # Nothing from the caller's environment leaks in: only the documented
   # variables, with dummy values (the Worker file requires WORKER_UID/GID).

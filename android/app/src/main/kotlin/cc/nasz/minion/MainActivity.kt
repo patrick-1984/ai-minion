@@ -213,8 +213,10 @@ class MainActivity : Activity() {
         details.addView(updateStatus, row(8))
 
         done = button("OK, keep running in the background") { keepRunningInBackground() }
-        pair = button("Pair with a Hub") { showJoin(byToken = false) }
-        token = button("Use a join token") { showJoin(byToken = true) }
+        pair = button("Pair with a Hub") { showJoin(Join.PAIR) }
+        // Epic E1: an invitation code replaces the join token once the embedded Worker takes one.
+        token = if (InvitationCode.enabled) button("Use an invitation code") { showJoin(Join.CODE) }
+            else button("Use a join token") { showJoin(Join.TOKEN) }
         start = button("Start Worker") { worker?.start() }
         pause = button("Pause") { worker?.pause(model.status == "Paused") }
         stop = button("Stop Worker") {
@@ -317,7 +319,8 @@ class MainActivity : Activity() {
             null -> ""
         })
         done.visible(value.wanted && !value.busy && value.code.isBlank())
-        pair.visible(!configured && !value.busy)
+        // Once the embedded Worker takes invitation codes it pairs with a pairing code only on a terminal.
+        pair.visible(!configured && !value.busy && !InvitationCode.enabled)
         token.visible(!configured && !value.busy)
         start.visible(configured && !value.wanted && !value.busy)
         pause.visible(value.wanted && !value.busy)
@@ -505,7 +508,14 @@ class MainActivity : Activity() {
         return lines.joinToString("\n")
     }
 
-    private fun showJoin(byToken: Boolean) {
+    // PAIR: the Hub address, then a pairing code on the screen. TOKEN: a join token. CODE: the Hub address and an
+    // invitation code (epic E1). The token and the code are secrets: hidden input, a secure window, no autofill,
+    // no saved state.
+    private enum class Join { PAIR, TOKEN, CODE }
+
+    private fun showJoin(kind: Join) {
+        val byToken = kind == Join.TOKEN
+        val byCode = kind == Join.CODE
         val input = EditText(this).apply {
             hint = if (byToken) "Paste the join token" else "https://hub.example"
             setSingleLine()
@@ -515,6 +525,16 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or if (byToken) {
                 InputType.TYPE_TEXT_VARIATION_PASSWORD
             } else InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
+        val codeInput = EditText(this).apply {
+            id = View.generateViewId()
+            hint = "Invitation code, such as MN-XXXX-XXXX"
+            setSingleLine()
+            filters = arrayOf(InputFilter.LengthFilter(64))
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         val selection = CheckBox(this).apply {
@@ -533,7 +553,7 @@ class MainActivity : Activity() {
         val overrideHelp = TextView(this).apply {
             text = "Advanced: Hub address override (optional)\n" +
                 "Use only when this network's DNS cannot find the Hub. Enter the Hub's IP address, such as 192.0.2.10; " +
-                "the name comes from the Hub URL or the join token. " +
+                (if (byCode) "the name comes from the Hub URL. " else "the name comes from the Hub URL or the join token. ") +
                 "TLS still checks the Hub's certificate name."
             textSize = 16f
         }
@@ -553,6 +573,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(12), dp(22), 0)
             addView(input)
+            if (byCode) addView(codeInput, row(8))
             addView(disclosure, row(12))
             addView(usage, row(8))
             addView(selection, row(12))
@@ -560,12 +581,12 @@ class MainActivity : Activity() {
             addView(overrideInput, row(4))
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(if (byToken) "Join a Hub" else "Pair with a Hub")
+            .setTitle(if (kind == Join.PAIR) "Pair with a Hub" else "Join a Hub")
             .setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("Cancel", null)
-            .setPositiveButton(if (byToken) "Join" else "Show pairing code", null)
+            .setPositiveButton(if (kind == Join.PAIR) "Show pairing code" else "Join", null)
             .create()
-        if (byToken) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (kind != Join.PAIR) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.setOnShowListener {
             val submit = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             submit.setOnClickListener {
@@ -574,6 +595,12 @@ class MainActivity : Activity() {
                     else validServer(value)
                 if (!valid) {
                     input.error = if (byToken) "Paste a Minion join token from the Hub." else "Enter a full Hub URL, such as https://hub.example"
+                    return@setOnClickListener
+                }
+                val code = if (byCode) InvitationCode.parse(codeInput.text.toString().trim()) else null
+                if (byCode && code == null) {
+                    codeInput.error = "Enter the invitation code from the Hub's Add worker page, such as MN-XXXX-XXXX."
+                    codeInput.requestFocus()
                     return@setOnClickListener
                 }
                 val overrideText = overrideInput.text.toString().trim()
@@ -600,9 +627,13 @@ class MainActivity : Activity() {
                 }
                 val target = worker ?: return@setOnClickListener
                 val selectionValue = if (selection.isChecked) "all" else "none"
-                if (byToken) target.join(value, selectionValue, usage.isChecked, dialValue)
-                else target.pair(value, selectionValue, usage.isChecked, dialValue)
+                when (kind) {
+                    Join.TOKEN -> target.join(value, selectionValue, usage.isChecked, dialValue)
+                    Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, selectionValue, usage.isChecked, dialValue)
+                    Join.PAIR -> target.pair(value, selectionValue, usage.isChecked, dialValue)
+                }
                 input.text.clear()
+                codeInput.text.clear()
                 dialog.dismiss()
                 if (!television && Build.VERSION.SDK_INT >= 33 &&
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
@@ -618,9 +649,13 @@ class MainActivity : Activity() {
                 }
             }
             input.setOnEditorActionListener(done)
+            codeInput.setOnEditorActionListener(done)
             overrideInput.setOnEditorActionListener(done)
         }
-        dialog.setOnDismissListener { input.text.clear() }
+        dialog.setOnDismissListener {
+            input.text.clear()
+            codeInput.text.clear()
+        }
         dialog.show()
     }
 

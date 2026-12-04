@@ -20,6 +20,12 @@ require(Regex("[0-9a-f]{64}").matches(signingCert)) { "android/signing-cert.sha2
 // Only a build with -PminionDeviceControl=true (the gate RC) declares its components, permission and native
 // library; every other build, release included, has no reachable device-control entry point.
 val deviceControl = providers.gradleProperty("minionDeviceControl").map { it == "true" }.getOrElse(false)
+// The build switch of epic E1 (invitation codes), read from internal/proto/features.go: the join dialog offers the
+// invitation code exactly when the embedded Worker of this build takes one. The last pull request of the epic
+// removes the switch there, which fails this line until BuildConfig.ENROLL_CODE goes as well.
+val enrollCode = Regex("""(?m)^\s*EnrollCodeEnabled\s*=\s*(true|false)\s*$""")
+    .find(rootProject.file("../internal/proto/features.go").readText())?.groupValues?.get(1)
+    ?: error("internal/proto/features.go has no EnrollCodeEnabled: remove BuildConfig.ENROLL_CODE from the app as well")
 
 android {
     namespace = "cc.nasz.minion"
@@ -53,6 +59,7 @@ android {
     }
 
     defaultConfig.buildConfigField("boolean", "DEVICE_CONTROL", deviceControl.toString())
+    defaultConfig.buildConfigField("boolean", "ENROLL_CODE", enrollCode)
 
     if (deviceControl) {
         ndkVersion = "28.2.13676358"

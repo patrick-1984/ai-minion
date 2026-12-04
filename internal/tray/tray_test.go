@@ -55,6 +55,11 @@ type call struct {
 type fakeDialogs struct {
 	token     string
 	tokenOK   bool
+	tokens    int
+	server    string
+	code      string
+	connectOK bool
+	connects  int
 	confirm   bool
 	confirms  int
 	pickWant  []string
@@ -69,8 +74,12 @@ type fakeDialogs struct {
 	infos     []string
 }
 
-func (d *fakeDialogs) Token() (string, bool) { return d.token, d.tokenOK }
-func (d *fakeDialogs) Confirm(string) bool   { d.confirms++; return d.confirm }
+func (d *fakeDialogs) Token() (string, bool) { d.tokens++; return d.token, d.tokenOK }
+func (d *fakeDialogs) Connect() (string, string, bool) {
+	d.connects++
+	return d.server, d.code, d.connectOK
+}
+func (d *fakeDialogs) Confirm(string) bool { d.confirms++; return d.confirm }
 func (d *fakeDialogs) Pick(_ string, all, checked []string) ([]string, bool) {
 	d.pickAll, d.pickCheck = all, checked
 	return d.pickWant, d.pickOK
@@ -123,7 +132,12 @@ func (r *rig) reply(t *testing.T, args, out string) {
 
 func (r *rig) fail(t *testing.T, args, msg string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(r.dir, strings.ReplaceAll(args, " ", "_")+".fail"), []byte(msg), 0o600); err != nil {
+	// An argument with a slash (a Hub address) makes the key a nested path.
+	key := filepath.Join(r.dir, strings.ReplaceAll(args, " ", "_")+".fail")
+	if err := os.MkdirAll(filepath.Dir(key), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(key, []byte(msg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -342,6 +356,96 @@ func TestSetupFailureShowsMessage(t *testing.T) {
 	r.c.Setup()
 	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "expired") || len(r.d.infos) != 0 {
 		t.Fatal(r.d.errs, r.d.infos)
+	}
+}
+
+// withCodes turns the build switch of epic E1 on for one test.
+func withCodes(t *testing.T) {
+	t.Helper()
+	prev := codesOn
+	codesOn = true
+	t.Cleanup(func() { codesOn = prev })
+}
+
+func TestConnectWithCodeFollowsTheSwitch(t *testing.T) {
+	if title, tip := SetupItem(); codesOn || title != "Set up the Hub..." || tip != "minion worker up --join -" {
+		t.Fatal(title, tip)
+	}
+	withCodes(t)
+	if title, tip := SetupItem(); title != "Connect to a Hub..." || strings.Contains(tip, "--join") || !strings.Contains(tip, "--code -") {
+		t.Fatal(title, tip)
+	}
+	r := newRig(t)
+	r.d.connectOK = false
+	r.c.Setup()
+	if r.d.tokens != 0 || r.d.connects != 1 {
+		t.Fatalf("token dialogs %d, connect dialogs %d", r.d.tokens, r.d.connects)
+	}
+}
+
+func TestConnectWithCodeSendsTheCodeOnStdinOnly(t *testing.T) {
+	withCodes(t)
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = " https://hub.example \n", "  MN-7K3Q-9FXT \n", true, true
+	r.reply(t, "worker status --json", statusJSON)
+	r.c.Setup()
+	cs := r.calls(t)
+	if len(cs) < 2 || !reflect.DeepEqual(cs[1].Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-"}) ||
+		cs[1].Stdin != "MN-7K3Q-9FXT\n" {
+		t.Fatalf("%+v", cs)
+	}
+	for _, c := range cs {
+		if strings.Contains(strings.Join(c.Args, " "), "7K3Q") || strings.Contains(strings.Join(c.Args, " "), "--join") {
+			t.Fatal("code or join token in argv:", c.Args)
+		}
+	}
+	if len(r.d.infos) != 1 || len(r.d.errs) != 0 || strings.Contains(r.d.infos[0], "7K3Q") {
+		t.Fatal(r.d.infos, r.d.errs)
+	}
+}
+
+func TestConnectWithCodeCancelledOrEmptyRunsNothing(t *testing.T) {
+	withCodes(t)
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", false
+	r.c.Setup()
+	r.d.server, r.d.code, r.d.connectOK = "  ", "MN-7K3Q-9FXT", true
+	r.c.Setup()
+	r.d.server, r.d.code = "https://hub.example", " \n"
+	r.c.Setup()
+	if len(r.calls(t)) != 0 || r.d.confirms != 0 {
+		t.Fatal(r.argv(t))
+	}
+}
+
+func TestConnectWithCodeConfirmsWhenItCouldReplaceRunningWorker(t *testing.T) {
+	withCodes(t)
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", true
+	r.reply(t, "worker status --json", statusJSON) // 2 sessions
+	r.c.Setup()                                    // confirm declined
+	if r.d.confirms != 1 {
+		t.Fatal("no confirmation")
+	}
+	for _, c := range r.calls(t) {
+		if len(c.Args) > 1 && c.Args[1] == "up" {
+			t.Fatal("ran up without confirmation")
+		}
+	}
+}
+
+func TestConnectWithCodeFailureShowsMessage(t *testing.T) {
+	withCodes(t)
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "MN-7K3Q-9FXT", true, true
+	r.reply(t, "worker status --json", statusJSON)
+	r.fail(t, "worker up --server=https://hub.example --code -", "enrollment with the invitation code: the invitation code is not valid")
+	r.c.Setup()
+	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "not valid") || len(r.d.infos) != 0 {
+		t.Fatal(r.d.errs, r.d.infos)
+	}
+	if got := r.argv(t); got[len(got)-1] != "worker status --json" {
+		t.Fatal("no refresh after the failure:", got)
 	}
 }
 
