@@ -6,7 +6,7 @@ Every menu item runs a `minion` command (the table below), so anything the tray 
 
 ## Install
 
-Download the archive for your system from the release page (files `minion-tray-<version>-<os>-<arch>`; they are listed in the signed `checksums.txt` of the release, so the verification of the install guides covers them). The tray runs the `minion` that is next to it, else the one on `PATH`, so [install `minion`](../../README.md) first and check it with `minion worker status`. A Worker must be set up (menu item "Set up the Hub...", or `minion worker up --join -`) before Start does anything.
+Download the archive for your system from the release page (files `minion-tray-<version>-<os>-<arch>`; they are listed in the signed `checksums.txt` of the release, so the verification of the install guides covers them). The tray runs the `minion` that is next to it, else the one on `PATH`, so [install `minion`](../../README.md) first and check it with `minion worker status`. A Worker must be set up (menu item "Connect to a Hub...", or `minion worker up --server <address> --code <code>`) before Start does anything.
 
 | System | Archive | Steps |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Download the archive for your system from the release page (files `minion-tray-<
 | Start | `minion worker start` |
 | Stop (asks first when open sessions could end: a counted or unknown number of sessions, the ConPTY host of Windows, or a Windows Worker that did not answer) | `minion worker down` |
 | Pause / Resume | `minion worker pause` / `minion worker resume` |
-| Set up the Hub... (token pasted into a dialog, sent on standard input, never in an argument list; asks first when it could replace a Worker with open sessions) | `minion worker up --join -` |
+| Connect to a Hub... (two dialogs: the Hub address, then the invitation code from the Hub's Add worker page, typed hidden and sent on standard input, never in an argument list; asks first when it could replace a Worker with open sessions) | `minion worker up --server=<address> --code -` |
 | Shared sessions... (dialog: keep / share all / share none, and, when the rule is "select", a checklist of the shared sessions to uncheck; on Windows only keep / all / none) | `minion worker status --json` (the `share` section), then `minion worker config share all`, `share none`, or `share select -- <name>...` (nothing left checked is `share none`) |
 | Allow new sessions (checkbox; a click asks to confirm the opposite of what the box shows; off blocks every new session on this machine, the Hub cannot lift it) | `minion worker config set allow_new_sessions on` / `off` |
 | Refresh | `minion worker status --json` |

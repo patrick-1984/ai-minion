@@ -22,7 +22,7 @@ import (
 type AddWorkerPage struct {
 	MaxName         int
 	UsageDisclosure string
-	// TTLs are the validity choices of "Add a Worker in one step".
+	// TTLs are the validity choices of "One-time key for a small device".
 	TTLs []Choice
 	// AdminTTL is true when the choices go beyond one week (an admin).
 	AdminTTL bool
@@ -32,13 +32,20 @@ type AddWorkerPage struct {
 	// and with this Hub only (block M12a). All three are empty while the Hub
 	// has no root.
 	HubWords, HubFull, JoinCommand string
+	// Validities are the validity choices of "Invite with a code" and MaxUses
+	// the most machines one code may admit; Admin offers the kind, "approve
+	// at once", unlimited and a typed validity.
+	Validities []Choice
+	MaxUses    int
+	Admin      bool
 }
 
 func addWorkerData(r *http.Request, _ OpCaller, u pageUser) (any, error) {
 	warmInstaller()
 	p := AddWorkerPage{
-		MaxName: ops.MaxWorkerNameLen, TTLs: joinTTLChoices(u.Admin), AdminTTL: u.Admin,
+		MaxName: ops.MaxWorkerNameLen, TTLs: keyTTLChoices(u.Admin), AdminTTL: u.Admin,
 		UsageDisclosure: ops.UsageDisclosure,
+		Validities:      codeValidityChoices(u.Admin), MaxUses: maxCodeUses(u.Admin), Admin: u.Admin,
 	}
 	if tag := installerTag(); tag != "" {
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidInstallerLine(tag))
@@ -80,7 +87,7 @@ type addedWorker struct {
 	Warnings []string
 }
 
-var addWorkerFragments = fragments("addworker.html", "_hosted_join.html")
+var addWorkerFragments = fragments("addworker.html", "_hosted_join.html", "_invitation_codes.html")
 
 // workerIDs lists the Worker ids of the user, so that the Worker a claim
 // created can be found afterwards: pairing_claim answers with the outcome only.

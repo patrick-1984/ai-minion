@@ -572,6 +572,9 @@ func foregroundGateEvents(t *testing.T, tty bool, env map[string]string, session
 	}
 	deps.setup = rig.deps
 	deps.setup.lookupEnv = nil // the run dependencies carry the environment
+	// On a terminal the invitation code is asked first; Enter pairs with a
+	// pairing code instead, the way these tests follow.
+	deps.codes.tty = (&codeTTY{typed: "\n", noTTY: !tty}).open
 	return deps, p, events, rig
 }
 

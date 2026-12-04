@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/api"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
+	"github.com/patrick-1984/ai-minion/internal/hub/auth/local"
+	"github.com/patrick-1984/ai-minion/internal/hub/auth/oidc"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
@@ -20,8 +23,9 @@ import (
 
 // invitationsModuleOrder places the invitations module after the workers
 // module (30), whose identity and connect handler it needs, the auth module
-// (30), whose shared limiter it uses, and the API module (40), whose handler
-// registry it extends.
+// (30), whose shared limiter and password check it uses, the OIDC module
+// (35), whose re-authentication shows an invitation code, and the API module
+// (40), whose handler registry it extends.
 const invitationsModuleOrder = 45
 
 func init() { registerInvitationsModule(DefaultRegistry) }
@@ -32,11 +36,14 @@ func init() { registerInvitationsModule(DefaultRegistry) }
 //   - resolves the infrastructure enrollment settings
 //     (MINION_INFRA_INVITE_KEY_FILE, infra_default_owner) and loads the
 //     Hub-wide infrastructure key, if one is configured;
-//   - builds the invitation service and registers invitation_create,
-//     invitation_list and invitation_revoke on the REST handler registry;
+//   - builds the invitation service and registers the operations of the
+//     invitation codes (invitation_create, invitation_list,
+//     invitation_revoke, invitation_reveal and worker_enrollment_reissue) on
+//     the REST handler registry, and provides the service, whose key part
+//     makes one-time keys only, to the web pages;
 //   - builds the enroller (shared limiter, audit log, infrastructure key) and
-//     registers it as the handler of the enroll_invite mode of the Worker
-//     connect endpoint.
+//     registers it as the handler of the enroll_invite and enroll_code modes
+//     of the Worker connect endpoint.
 func registerInvitationsModule(r *Registry) {
 	err := r.Register("invitations", invitationsModuleOrder, initInvitations,
 		DeclaresService[*workers.Invitations](),
@@ -103,13 +110,16 @@ func initInvitations(_ context.Context, env *Env) error {
 		return err
 	}
 	inv, err := workers.NewInvitations(workers.InvitationsConfig{
-		Store: st, RootFunc: invitationRoot(idsvc), Auditor: alog, Logger: cfg.logger(),
+		Store: st, RootFunc: invitationRoot(idsvc), Auditor: alog, Online: svc.Registry(), Logger: cfg.logger(),
 	})
 	if err != nil {
 		return fmt.Errorf("invitations: %w", err)
 	}
-	if err := api.RegisterInvitationHandlers(handlers, inv, az); err != nil {
-		return fmt.Errorf("invitations: register the API handlers: %w", err)
+	// No operation makes a key: the key service, provided below, stays for
+	// the web pages, and the Hub page makes one-time keys for small devices
+	// with it (Q1).
+	if err := registerInvitationCodes(env, handlers, inv, az, st); err != nil {
+		return fmt.Errorf("invitations: %w", err)
 	}
 	enr, err := workers.NewEnroller(workers.EnrollConfig{
 		Store: st, FingerprintFunc: fpr, Limiter: limiter, Auditor: alog,
@@ -121,10 +131,66 @@ func initInvitations(_ context.Context, env *Env) error {
 	if err := workers.RegisterEnroller(svc.Handler(), enr); err != nil {
 		return fmt.Errorf("invitations: register the enroll_invite handler: %w", err)
 	}
+	if err := workers.RegisterCodeEnroller(svc.Handler(), enr); err != nil {
+		return fmt.Errorf("invitations: register the enroll_code handler: %w", err)
+	}
 	if err := Provide(env, inv); err != nil {
 		return err
 	}
-	return Provide(env, enr)
+	if err := Provide(env, enr); err != nil {
+		return err
+	}
+	// The sealed value of a code that can no longer be redeemed (revoked,
+	// retired, expired, or used up for a day) is erased at start and then
+	// every codeEraseEvery (plan 4.1).
+	run, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	started := false
+	env.OnStart(func(context.Context) error {
+		started = true
+		go func() { defer close(done); eraseSpentCodes(run, inv, codeEraseEvery, cfg.logger()) }()
+		return nil
+	})
+	env.OnStop(func(stop context.Context) error {
+		cancel()
+		if !started {
+			return nil
+		}
+		select {
+		case <-done:
+		case <-stop.Done():
+		}
+		return nil
+	})
+	return nil
+}
+
+// codeEraseEvery is the interval of the erasure of spent invitation codes.
+// A used-up code is erased codeEraseEvery early, so that none keeps its
+// sealed value longer than store.CodeCommitLife (24 hours) after its last
+// use; a short interval keeps nearly all of that day for a retry.
+const codeEraseEvery = 5 * time.Minute
+
+// eraseSpentCodes erases the sealed values of spent invitation codes now and
+// then every interval until ctx ends. A failure is logged; the next run
+// tries again.
+func eraseSpentCodes(ctx context.Context, inv *workers.Invitations, every time.Duration, log *slog.Logger) {
+	erase := func() {
+		if _, err := inv.EraseSpentCodes(ctx, every); err != nil && ctx.Err() == nil {
+			log.Warn("invitations: the sealed values of spent invitation codes could not be erased; the next run tries again", "error", err.Error())
+		}
+	}
+	erase()
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			erase()
+		}
+	}
 }
 
 // infraExpiry maps infra_invite_key_days to the lifetime the enroller gives a
@@ -153,4 +219,59 @@ func invitationRoot(svc *hubid.Service) func(ctx context.Context) (identity.Fing
 		}
 		return identity.Fingerprint(fp), nil
 	}
+}
+
+// registerInvitationCodes registers the operations of the invitation codes
+// (epic E1) and lets the OIDC re-authentication show the code of one
+// invitation (invitation_reveal, H24).
+func registerInvitationCodes(env *Env, handlers *api.Registry, inv *workers.Invitations, az *authz.Authorizer, st *store.Store) error {
+	nw, err := Require[*Network](env)
+	if err != nil {
+		return err
+	}
+	passwords, err := Require[*local.Authenticator](env)
+	if err != nil {
+		return err
+	}
+	oidcSvc, err := Require[*oidc.Service](env)
+	if err != nil {
+		return err
+	}
+	err = api.RegisterInvitationCodeHandlers(handlers, api.InvitationCodeConfig{
+		Service: inv, Decider: az, HubURL: nw.BaseURL, Passwords: passwords,
+	})
+	if err != nil {
+		return fmt.Errorf("register the API handlers: %w", err)
+	}
+	oidcSvc.SetInvitationRevealer(invitationRevealer{inv: inv, users: st})
+	return nil
+}
+
+// invitationRevealer shows the code of an invitation at the end of an OIDC
+// re-authentication made for it. The user is the one the re-authentication
+// proved; an inactive user is refused, and an active admin may see every
+// invitation, as in the operation.
+type invitationRevealer struct {
+	inv   *workers.Invitations
+	users interface {
+		UserByID(ctx context.Context, id string) (store.UserRow, error)
+	}
+}
+
+func (r invitationRevealer) RevealInvitationCode(ctx context.Context, userID, invitationID string) (string, error) {
+	u, err := r.users.UserByID(ctx, userID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return "", proto.NewError(proto.CodeForbidden, "unknown account")
+	case err != nil:
+		return "", err
+	case !u.Active:
+		return "", proto.NewError(proto.CodeForbidden, "the account is deactivated")
+	}
+	caller := workers.InvitationCaller{UserID: userID, Actor: userID, Admin: u.Role == string(authz.RoleAdmin)}
+	code, err := r.inv.RevealCode(ctx, caller, invitationID)
+	if err != nil {
+		return "", err
+	}
+	return code.String(), nil
 }

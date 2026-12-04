@@ -46,6 +46,34 @@ var (
 	root  = InvitationCaller{UserID: "u-root", Actor: "u-root", Admin: true}
 )
 
+// preUpgradeKey stores an invitation key as the key service made it before
+// epic E1, which made reusable keys too: such a key enrolls Workers until it
+// expires, is used up or is revoked. maxUses 0 is no limit. The result is the
+// one the service gave then.
+func preUpgradeKey(t *testing.T, st *store.Store, fpr identity.Fingerprint, creator string, a ops.InvitationCreateArgs,
+	maxUses int, now time.Time) ops.InvitationCreateResult {
+	t.Helper()
+	key, err := identity.NewInviteKey(fpr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := key.SecretHash()
+	row := store.InvitationRow{
+		ID: store.NewID(), SecretHash: hash[:], Name: a.Name, Mode: a.Mode, Kind: a.EffectiveKind(), TTL: a.TTL,
+		CreatorID: creator, CreatedAt: store.UnixMS(now), WorkerName: a.WorkerName, MaxUses: maxUses,
+	}
+	if d, _ := ops.InvitationTTLDuration(a.TTL); d > 0 {
+		row.ExpiresAt = store.UnixMS(now.Add(d))
+	}
+	if err := st.InsertInvitation(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	return ops.InvitationCreateResult{
+		ID: row.ID, Key: key.String(), Name: row.Name, WorkerName: row.WorkerName, Mode: row.Mode, Kind: row.Kind, TTL: row.TTL,
+		MaxUses: maxUsesPtr(row.MaxUses), CreatedAt: ops.Timestamp(store.FromUnixMS(row.CreatedAt)), ExpiresAt: optTimestamp(row.ExpiresAt),
+	}
+}
+
 func codeOf(err error) proto.Code {
 	var pe *proto.Error
 	if errors.As(err, &pe) {
@@ -118,7 +146,7 @@ func TestTTLTable(t *testing.T) {
 		t.Fatalf("the TTL table has %d entries, the test %d", len(ops.InvitationTTLs()), len(want))
 	}
 	for ttl, d := range want {
-		res, err := r.inv.Create(ctx, root, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ttl})
+		res, err := r.inv.Create(ctx, root, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ttl})
 		if err != nil {
 			t.Fatalf("%s: %v", ttl, err)
 		}
@@ -154,7 +182,7 @@ func TestCreateRejectsBadArguments(t *testing.T) {
 func TestInfrastructureKeysNeedAnAdmin(t *testing.T) {
 	r := newInvRig(t)
 	ctx := context.Background()
-	a := ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1w, Kind: ops.KindInfrastructure}
+	a := ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1w, Kind: ops.KindInfrastructure}
 	if _, err := r.inv.Create(ctx, alice, a); codeOf(err) != proto.CodeForbidden {
 		t.Fatalf("user: err = %v, want forbidden", err)
 	}
@@ -163,7 +191,7 @@ func TestInfrastructureKeysNeedAnAdmin(t *testing.T) {
 		t.Fatalf("admin: %+v %v", res, err)
 	}
 	row, _ := r.st.InvitationByID(ctx, res.ID)
-	if row.Kind != store.WorkerKindInfrastructure || row.CreatorID != "u-root" || row.MaxUses != 0 {
+	if row.Kind != store.WorkerKindInfrastructure || row.CreatorID != "u-root" || row.MaxUses != 1 {
 		t.Errorf("row = %+v", row)
 	}
 	// An explicit private kind and the default are the same for a user.
@@ -179,7 +207,7 @@ func TestListShowsOwnKeysAndAdminsCanSeeAll(t *testing.T) {
 	ctx := context.Background()
 	mk := func(c InvitationCaller, name string) ops.InvitationCreateResult {
 		t.Helper()
-		res, err := r.inv.Create(ctx, c, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1h, Name: name})
+		res, err := r.inv.Create(ctx, c, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1h, Name: name})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,8 +242,10 @@ func TestListReportsUsesAndState(t *testing.T) {
 	r := newInvRig(t)
 	ctx := context.Background()
 	oneTime, _ := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL24h})
-	reusable, _ := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL8h})
-	revoked, _ := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1w})
+	// A reusable key made before the upgrade is listed while it lasts.
+	reusable := preUpgradeKey(t, r.st, r.fpr, alice.UserID, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL8h},
+		ops.DefaultReusableMaxUses, r.clock.Now())
+	revoked, _ := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1w})
 	if err := r.inv.Revoke(ctx, alice, revoked.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -275,8 +305,8 @@ func rowHash(t *testing.T, st *store.Store, id string) []byte {
 func TestRevoke(t *testing.T) {
 	r := newInvRig(t)
 	ctx := context.Background()
-	mine, _ := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1h})
-	theirs, _ := r.inv.Create(ctx, bob, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1h})
+	mine, _ := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1h})
+	theirs, _ := r.inv.Create(ctx, bob, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1h})
 
 	// Somebody else's key looks like a key that does not exist.
 	if err := r.inv.Revoke(ctx, alice, theirs.ID); codeOf(err) != proto.CodeNotFound {
@@ -344,19 +374,18 @@ func TestNewInvitationsValidatesItsConfig(t *testing.T) {
 	}
 }
 
-// F-02: a non-admin cannot create a key that outlives a week, and a reusable
-// key needs a use limit (default 10, at most 100). Admins are not capped.
+// F-02: a non-admin cannot create a key that outlives a week; admins are not
+// capped. Since epic E1 the service makes one-time keys only: a reusable key
+// is refused for everyone.
 func TestInvitationCapsApplyToNonAdminsOnly(t *testing.T) {
 	r := newInvRig(t)
 	ctx := context.Background()
 	code := func(err error) proto.Code { return codeOf(err) }
 
 	for _, ttl := range []string{ops.TTL1m, ops.TTLUnlimited} {
-		for _, mode := range []string{ops.InvitationOneTime, ops.InvitationReusable} {
-			_, err := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: mode, TTL: ttl})
-			if code(err) != proto.CodeInvalidArgument || !strings.Contains(err.Error(), "1 week") {
-				t.Errorf("non-admin %s %s: %v", mode, ttl, err)
-			}
+		_, err := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ttl})
+		if code(err) != proto.CodeInvalidArgument || !strings.Contains(err.Error(), "1 week") {
+			t.Errorf("non-admin one-time %s: %v", ttl, err)
 		}
 	}
 	for _, ttl := range []string{ops.TTL1h, ops.TTL4h, ops.TTL8h, ops.TTL24h, ops.TTL1w} {
@@ -365,29 +394,17 @@ func TestInvitationCapsApplyToNonAdminsOnly(t *testing.T) {
 		}
 	}
 
-	// Reusable: default 10, explicit values up to 100, nothing above.
-	res, err := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1w})
-	if err != nil || res.MaxUses == nil || *res.MaxUses != 10 {
-		t.Fatalf("default max_uses: %+v err=%v", res, err)
-	}
-	res, err = r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1w, MaxUses: 100})
-	if err != nil || res.MaxUses == nil || *res.MaxUses != 100 {
-		t.Fatalf("max_uses 100: %+v err=%v", res, err)
-	}
-	if _, err := r.inv.Create(ctx, alice, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1w, MaxUses: 101}); code(err) != proto.CodeInvalidArgument ||
-		!strings.Contains(err.Error(), "100") {
-		t.Errorf("max_uses 101: %v", err)
-	}
-	// The stored limit is what the enrollment enforces.
-	list, _ := r.inv.List(ctx, alice, false)
-	limits := map[int]bool{}
-	for _, i := range list.Invitations {
-		if i.Mode == ops.InvitationReusable {
-			limits[*i.MaxUses] = true
+	// No reusable key, whatever the caller, the validity or the limit.
+	for _, c := range []InvitationCaller{alice, root} {
+		for _, a := range []ops.InvitationCreateArgs{
+			{Mode: ops.InvitationReusable, TTL: ops.TTL1w},
+			{Mode: ops.InvitationReusable, TTL: ops.TTL1w, MaxUses: 100},
+			{Mode: ops.InvitationReusable, TTL: ops.TTLUnlimited},
+		} {
+			if _, err := r.inv.Create(ctx, c, a); code(err) != proto.CodeInvalidArgument || !strings.Contains(err.Error(), "invitation code") {
+				t.Errorf("reusable key for admin=%v %+v: %v", c.Admin, a, err)
+			}
 		}
-	}
-	if !limits[10] || !limits[100] {
-		t.Errorf("stored limits = %v", limits)
 	}
 
 	// A one-time key never allows more than one enrollment.
@@ -399,14 +416,13 @@ func TestInvitationCapsApplyToNonAdminsOnly(t *testing.T) {
 		t.Error("a one-time key with max_uses 5 was created (ops validation)")
 	}
 
-	// Admins: every TTL, reusable without a limit stays unlimited, or has the limit given.
-	free, err := r.inv.Create(ctx, root, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTLUnlimited})
-	if err != nil || free.MaxUses != nil || free.ExpiresAt != nil {
-		t.Errorf("admin unlimited reusable: %+v err=%v", free, err)
+	// Admins: every TTL, unlimited too.
+	free, err := r.inv.Create(ctx, root, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTLUnlimited})
+	if err != nil || free.MaxUses == nil || *free.MaxUses != 1 || free.ExpiresAt != nil {
+		t.Errorf("admin unlimited one-time: %+v err=%v", free, err)
 	}
-	lim, err := r.inv.Create(ctx, root, ops.InvitationCreateArgs{Mode: ops.InvitationReusable, TTL: ops.TTL1m, MaxUses: 500})
-	if err != nil || lim.MaxUses == nil || *lim.MaxUses != 500 {
-		t.Errorf("admin max_uses 500: %+v err=%v", lim, err)
+	if _, err := r.inv.Create(ctx, root, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1m}); err != nil {
+		t.Errorf("admin one-time 1m: %v", err)
 	}
 }
 

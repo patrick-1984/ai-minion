@@ -374,6 +374,57 @@ sed '$s/.*/main/' "$SCRIPT" | env PATH="$(fake_uname Linux x86_64):$WORK/install
 	MINION_INSTALL_DIR="$WORK/n4" MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" sh -s -- --join >/dev/null 2>&1
 assert_no_file "a stream cut right after main installs nothing" "$WORK/n4/minion"
 
+# ------------------------------------------------------- --server and --code
+# An invitation code: no join token is read and no join consent is asked for;
+# the Worker runs with --server and the code passed on, or, without --code,
+# asks for the code on the terminal itself.
+CODE=MN-ABCD-EFGH
+rm -f "$JL".*
+SCRIPT_ARGS="--server https://hub.example --code $CODE --name build-1"
+run_install "$WORK/c1" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" </dev/null
+assert_contains "--server installs and sets up: exit 0" "rc=$RC" "rc=0"
+want_argv='worker
+up
+--server
+https://hub.example
+--share-existing
+all
+--code
+-
+--name
+build-1'
+if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--server runs: worker up --server URL --share-existing all --code -"; else bad "--server arguments" "$(cat "$JL.argv" 2>/dev/null)"; fi
+if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--server hands the code over on stdin only"; else bad "--server code on stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
+assert_no_file "--server asks for no join consent" "$JL.prepared"
+case "$(cat "$JL.argv" "$JL.stdin" 2>/dev/null)" in *"$TOKEN"*) bad "--server ignores MINION_JOIN" ;; *) ok "--server ignores MINION_JOIN" ;; esac
+# --code - leaves the Worker the caller's standard input.
+rm -f "$JL".*
+SCRIPT_ARGS="--server https://hub.example --code -"
+printf '%s\n' "$CODE" | run_install "$WORK/c1b" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
+if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --server https://hub.example --share-existing all --code - " ]; then
+	ok "--server --code - runs: worker up --server URL --share-existing all --code -"
+else
+	bad "--server --code - arguments" "$(cat "$JL.argv" 2>/dev/null)"
+fi
+if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--code - passes the caller's stdin through"; else bad "--code - stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
+rm -f "$JL".*
+SCRIPT_ARGS="--server https://hub.example"
+run_install "$WORK/c2" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" </dev/null
+if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --server https://hub.example --share-existing all " ]; then
+	ok "--server without --code leaves the code to the Worker's prompt"
+else
+	bad "--server without --code" "$(cat "$JL.argv" 2>/dev/null)"
+fi
+SCRIPT_ARGS="--code $CODE"
+run_install "$WORK/c3" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
+assert_contains "--code without --server is refused" "$OUT" "--code needs --server"
+assert_no_file "--code without --server installs nothing" "$WORK/c3/minion"
+SCRIPT_ARGS="--join --server https://hub.example"
+run_install "$WORK/c4" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
+assert_contains "--join with --server is refused" "$OUT" "choose either --join"
+assert_no_file "--join with --server installs nothing" "$WORK/c4/minion"
+SCRIPT_ARGS=--join
+
 # The simple one-liner pipes the script into sh: "sh -s -- --join" passes the
 # flag, the token still arrives on stdin of the binary only (stdin of sh is the
 # script), and a pipe cut before the last line runs nothing.

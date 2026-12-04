@@ -153,7 +153,7 @@ func (w *minionWorker) stop(t *testing.T) error {
 
 func TestRealCLIEnrollsWithAnInvitationKeyFileThenRestartsFromItsStateWithoutAKey(t *testing.T) {
 	h := newInviteHub(t)
-	key := h.newKey(t, ops.InvitationReusable)
+	key := h.newKey(t, 0)
 	keyFile := filepath.Join(t.TempDir(), "invite.key")
 	if err := os.WriteFile(keyFile, []byte(key.String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestRealCLIEnrollsWithAnInvitationKeyFileThenRestartsFromItsStateWithoutAKe
 // fingerprint and never prints the token or the key.
 func TestRealCLIJoinsWithAJoinTokenInTheEnvironment(t *testing.T) {
 	h := newInviteHub(t)
-	key := h.newKey(t, ops.InvitationOneTime)
+	key := h.newKey(t, 1)
 	tok, err := identity.NewJoinToken(h.url(), key)
 	if err != nil {
 		t.Fatal(err)

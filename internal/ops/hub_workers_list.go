@@ -119,9 +119,14 @@ type WorkerInfo struct {
 	EnrollAddr string `json:"enroll_addr,omitempty"`
 	// HubCheck is how the connected Worker checked this Hub, as it states in
 	// its signed hello (v0.11.0): "none" (it did not check the Hub's
-	// fingerprint), "fingerprint" or "invite". Empty when unknown (offline,
-	// or an older Worker).
+	// fingerprint), "fingerprint", "invite", "mismatch", "code" (the exchange
+	// of an invitation code) or "tls" (a verified TLS certificate of the Hub's
+	// address). Empty when unknown (offline, or an older Worker).
 	HubCheck string `json:"hub_check,omitempty"`
+	// ApprovedAtOnce is true for a Worker that the invitation code it
+	// enrolled with approved at once, without an approval by a person (the
+	// option "approve at once" of an admin's invitation).
+	ApprovedAtOnce bool `json:"approved_at_once,omitempty"`
 	// EnrolledAt is when the Worker enrolled.
 	EnrolledAt *Timestamp `json:"enrolled_at,omitempty"`
 	// NeverConnected is true while the Worker has never completed a connect

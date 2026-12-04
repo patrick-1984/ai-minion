@@ -7,6 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -229,6 +231,40 @@ func TestRemoveIsAllOrNothing(t *testing.T) {
 				t.Errorf("audit = %+v, want exactly one failed event", page.Events)
 			}
 		})
+	}
+}
+
+// A removal writes its line to the withdrawal list; a line that cannot be
+// written fails the removal, and nothing is removed or revoked.
+func TestWithdrawalListRemove(t *testing.T) {
+	r := newRemoveRig(t)
+	key, w := r.enrol("owner-1", "pi")
+	ctx := context.Background()
+	list := filepath.Join(r.st.Dir(), store.WithdrawalsFile)
+	if err := os.Mkdir(list, 0o700); err != nil { // a directory takes the list's name
+		t.Fatal(err)
+	}
+	if _, err := r.rm.Remove(ctx, RemoveActor{ID: "owner-1"}, w.ID); err == nil {
+		t.Fatal("the removal succeeded without its line")
+	}
+	if _, err := r.st.WorkerByPub(ctx, key.Public()); err != nil {
+		t.Errorf("the Worker is gone after a failed removal: %v", err)
+	}
+	if len(r.live.called()) != 0 {
+		t.Error("a failed removal revoked the Worker")
+	}
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.rm.Remove(ctx, RemoveActor{ID: "owner-1"}, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := store.ReadWithdrawals(r.st.Dir())
+	if err != nil || len(ws) != 1 {
+		t.Fatalf("withdrawal list = %+v, %v", ws, err)
+	}
+	if ws[0].Kind != store.WithdrawalWorkerRemoved || ws[0].ID != w.ID || !bytes.Equal(ws[0].WorkerPub, key.Public()) {
+		t.Errorf("line = %+v", ws[0])
 	}
 }
 

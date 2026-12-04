@@ -40,7 +40,10 @@ func TestCleanFactsKeepsOnlyWellFormedFacts(t *testing.T) {
 
 // The Worker's hub_check fact (v0.11.0) is kept only as one of the known values.
 func TestCleanFactsKeepsAKnownHubCheckOnly(t *testing.T) {
-	for in, want := range map[string]string{"none": "none", "fingerprint": "fingerprint", "invite": "invite", "mismatch": "mismatch", "bogus\x1b": "", "": ""} {
+	// code (an invitation code, epic E1) and tls (self-registration) are the
+	// values of the new admission paths.
+	for in, want := range map[string]string{"none": "none", "fingerprint": "fingerprint", "invite": "invite", "mismatch": "mismatch",
+		"code": "code", "tls": "tls", "bogus\x1b": "", "": ""} {
 		if got := CleanFacts(transport.WorkerFacts{HubCheck: in}).HubCheck; got != want {
 			t.Errorf("%q -> %q, want %q", in, got, want)
 		}

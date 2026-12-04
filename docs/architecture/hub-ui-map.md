@@ -85,7 +85,7 @@ Pages with NO nav entry (reachable only by link or URL):
 Conventions: "Tpl" = file in `W/templates/`; `define X` = named block inside it (line = `grep -n 'define "X"'`, see section 2.0 index). Per-file line numbers of every action-bearing attribute are in Appendix A. "Roles" lists who can open the page; "gated" = how the server enforces it. Flash/ result text = what the user reads after an action.
 
 ### 2.0 Index of template blocks (file:line of each `{{define}}`)
-account.html:1 content; addworker.html:1 join_created, :33 worker_added, :41 content; admin.html:1 content; apikeys.html:1 apikey_secret, :12 content; audit.html:1 content; change_password.html:1 content; debug.html:3 debug_panel; diagnostics.html:1 content; identity.html:1 content, :112 passphrase-policy, :121 proxy-confirm; invitations.html:1 invitation_key, :24 content; layout.html:96 default content (+ whole layout L1-95); login.html:1 content; minion_control.html:1 content, :48 control_row; oidc.html:1 oidc_fields, :37 content; sessioncontrol.html:1 content; session.html:1 panel, :25 result, :39 skiplinks, :41 content; sessionlist.html:1 content; sessions.html:1 dashboard, :33 content; settings.html:1 content; share.html:3 share_panel; updates.html:1 content; users.html:1 user_secret, :8 content, :11 user_list, :58 user_detail; worker.html:1 content; workers.html:1 content; `_lists.html`:1 worker_table, :9 session_table, :17 no_workers, :23 no_sessions, :29 no_match, :35 workers_results, :44 sessions_results, :52 worker_results; `_session_row.html`:1 worker_row, :28 session_row, :38 worker_pending_facts, :45 worker_approval_buttons; `_inspector.html`:1 inspector_kept, :11 inspector; `_pairing_requests.html`:1 pairing_requests, :3 pairing_requests_list; `_pipe_panel.html`:1 pipe_turns, :2 pipe_panel; `_session_panes.html`:1 session_details; `_icons.html`:1 icon, :2 icons (sprite: i-home, i-workers, i-sessions, i-plus, i-invite, i-key, i-users, i-settings, i-shield, i-audit, i-menu, i-close, i-panel, i-copy, i-pause, i-logout), :20 brandmark; `_screen.html`:1 screen (the `<pre id=screen class=term>` terminal).
+account.html:1 content; addworker.html:1 worker_added, content; `_invitation_codes.html` invite_code_panel, code_created, hosted_code, small_key_created, invitation_codes, code_revealed; admin.html:1 content; apikeys.html:1 apikey_secret, :12 content; audit.html:1 content; change_password.html:1 content; debug.html:3 debug_panel; diagnostics.html:1 content; identity.html:1 content, :112 passphrase-policy, :121 proxy-confirm; invitations.html:1 content; layout.html:96 default content (+ whole layout L1-95); login.html:1 content; minion_control.html:1 content, :48 control_row; oidc.html:1 oidc_fields, :37 content; sessioncontrol.html:1 content; session.html:1 panel, :25 result, :39 skiplinks, :41 content; sessionlist.html:1 content; sessions.html:1 dashboard, :33 content; settings.html:1 content; share.html:3 share_panel; updates.html:1 content; users.html:1 user_secret, :8 content, :11 user_list, :58 user_detail; worker.html:1 content; workers.html:1 content; `_lists.html`:1 worker_table, :9 session_table, :17 no_workers, :23 no_sessions, :29 no_match, :35 workers_results, :44 sessions_results, :52 worker_results; `_session_row.html`:1 worker_row, :28 session_row, :38 worker_pending_facts, :45 worker_approval_buttons; `_inspector.html`:1 inspector_kept, :11 inspector; `_pairing_requests.html`:1 pairing_requests, :3 pairing_requests_list; `_pipe_panel.html`:1 pipe_turns, :2 pipe_panel; `_session_panes.html`:1 session_details; `_icons.html`:1 icon, :2 icons (sprite: i-home, i-workers, i-sessions, i-plus, i-invite, i-key, i-users, i-settings, i-shield, i-audit, i-menu, i-close, i-panel, i-copy, i-pause, i-logout), :20 brandmark; `_screen.html`:1 screen (the `<pre id=screen class=term>` terminal).
 
 ### 2.1 Route table (all registered routes)
 
@@ -146,7 +146,8 @@ POST routes behind `gate` (36). "Result" = what answers the htmx call. U = any s
 | POST path | Handler | Role | Op called | Result |
 |---|---|---|---|---|
 | `/workers/add` | `handleAddWorker` (`page_addworker.go:148`) | U | `pairing_claim` | fragment `worker_added` or `form-error` |
-| `/workers/add/join` | `handleAddWorkerJoin` (`page_addworker_join.go:236`) | U | `invitation_create` | fragment `join_created` or error |
+| `/workers/add/code` | `handleAddWorkerCode` (`page_invitation_codes.go`) | U | `invitation_create` | fragment `code_created` or error |
+| `/workers/add/key` | `handleAddWorkerKey` (`page_invitation_codes.go`) | U | none: the key service (`SetOneTimeKeys`), one-time keys only | fragment `small_key_created` or error |
 | `/account/sessions` | `handleAccountSessions` (`page_account.go:150`) | U | `account_prefs_set` | result text; refused while acting as another user |
 | `/workers/{worker}/update` | `handleWorkerUpdate` (`page_worker_update.go:130`) | U (UI shows button to admin only) | `worker_update` | result fragment |
 | `/workers/update-all` | `handleWorkersUpdateAll` (`:131`) | U (UI: admin only) | `worker_update` per Worker | result fragment |
@@ -157,8 +158,9 @@ POST routes behind `gate` (36). "Result" = what answers the htmx call. U = any s
 | `/workers/pairing-requests/{pairing}/reject` | `handlePairingRequestReject` (`:98`) | U | `pairing_request_reject` | result |
 | `/api-keys` | `handleAPIKeyCreate` (`page_apikeys.go:381`) | U | `api_key_create` | fragment `apikey_secret` or `form-error` |
 | `/api-keys/{id}/revoke` | `handleAPIKeyRevoke` (`:382`) | U | `api_key_revoke` | "The API key is revoked." |
-| `/invitations` | `handleInvitationCreate` (`page_invitations.go:660`) | U | `invitation_create` | fragment `invitation_key` or error |
-| `/invitations/{id}/revoke` | `handleInvitationRevoke` (`:661`) | U | `invitation_revoke` | result |
+| `/invitations/{id}/revoke` | `handleInvitationRevoke` (`page_invitations.go`) | U | `invitation_revoke` | result |
+| `/invitations/{id}/reveal` | `handleInvitationReveal` (`page_invitation_codes.go`) | U | `invitation_reveal` (with the password of a local session) | fragment `code_revealed` or error |
+| `/invitations/keys/{id}/revoke` | `handleKeyRevoke` (`page_invitation_codes.go`) | U | none: the key service | result |
 | `/s/{worker}/{session}/text` | `handleSendText` (`page_session.go:847`) | S | `send_text` | `result` fragment + HX-Trigger events |
 | `/s/{worker}/{session}/keys` | `handleSendKey` (`:878`) | S | `send_keys` | same |
 | `/s/{worker}/{session}/task` | `handleSetTask` (`:896`) | S | `set_task` | same (adds `minion-task-saved`) |
@@ -264,16 +266,16 @@ Result lines; `p[data-debug-note]` + `pre[data-debug-command]` when worker disal
 
 ### 2.8 `/workers/add` (addworker.html)
 - Header "Add worker", p "A worker is a machine that hosts terminal sessions. Choose how it joins your space."
-- Panel 1 `[data-join-panel]` "Add a Worker in one step": form `method=post hx-post=/workers/add/join hx-target=#join-result` fields `name` (optional, maxlength `MaxName`), `ttl` select (`TTLs`; label adds "(at most 1 week)" unless `AdminTTL`), submit "Create the join command", `div#join-result`. `<noscript>`. If `.Data.HubFull`: `details[data-hub-fingerprint]` "Pairing with a code instead? Give the Worker this Hub's fingerprint" showing fingerprint words/hex, `pre#hub-join` (`minion worker join <url> --hub-fingerprint <fp>`), button `data-copy="#hub-join"`. `<script src="/onboarding.js">`.
-- Result fragment `join_created` (`div.secret[data-join-created]`): "Join command ... created. It works once and expires: T.", `p[data-join-checks]` (hub fingerprint words/hex, server), "Copy it now..." warning, `input#join-token` readonly + button `data-copy="#join-token"` "Copy the token"; sections with `pre` + copy button: Linux/macOS `#join-unix`; Linux system service (sudo) `#join-system`; Windows PowerShell `#join-windows`; Docker `#join-docker`; Docker Compose `#join-compose`; separate settings `#join-expanded`. Link to `/invitations`.
-- `div.method-grid`: panel "Pair with a code": form `hx-post=/workers/add hx-target=#pair-result` fields `code` (required, placeholder MN-ABCD-EFGH, maxlength 32), `name` (optional), submit "Add the Worker", `div#pair-result`; panel "Use an invitation" with button `a[href=/invitations]` "Create an invitation key".
+- Panel `[data-code-panel]` "Invite with a code" (`_invitation_codes.html` `invite_code_panel`): form `hx-post=/workers/add/code hx-target=#code-result` fields `name` (optional), `validity` select (1 hour preselected; "Unlimited" and a typed `validity_other` for an admin; label adds "(at most 1 week)" otherwise), `max_uses` (1; max 100, admin 1 000 000), admin only `kind` (private/infrastructure) and checkbox `approve_at_once` (unchecked); submit "Create the code". Result fragment `code_created` (`div.secret[data-code-created]`): the code `#code-value`, the one line `pre#code-command` (`minion worker up --server <url> --code <code>`), the usage disclosure, the installer commands of this Hub's release `hosted_code` (`#code-oneliner`, `#code-masked`, `#code-service-install`, `#code-root-install`, verified `#code-verified`, `#code-verified-masked`), each with a copy button.
+- Panel `[data-small-device-key]` "One-time key for a small device (ESP32, OpenWrt)": form `hx-post=/workers/add/key hx-target=#key-result` fields `name`, `ttl` select, admin only `kind`; submit "Create the key". Result fragment `small_key_created`: the key `textarea#small-key` with copy button, the bound Hub words `[data-hub-words]`, no command.
+- `div.method-grid`: panel "Pair with a code": form `hx-post=/workers/add hx-target=#pair-result` fields `code` (required, placeholder MN-ABCD-EFGH, maxlength 32), `name` (optional), submit "Add the Worker", `div#pair-result`; if `.Data.HubFull`: `details[data-hub-fingerprint]` "Give the Worker this Hub's fingerprint" showing fingerprint words/hex, `pre#hub-join` (`minion worker join <url> --hub-fingerprint <fp>`), button `data-copy="#hub-join"`.
 - Result fragment `worker_added` (`notice-positive`): "N is now in your space.", warnings, text "It appears in your workers as pending approval ... approve it" (link `/workers`). Errors via `pairingErrorText` (invalid/expired code, too many attempts, worker offline, rate limited, already paired, not allowed).
 - `{{template "pairing_requests" .}}` at the bottom (admin-only list, polled 5 s) so admin can admit/reject here too.
 
 ### 2.9 `/invitations` (invitations.html)
-- Header "Invitation keys". `Notices` (upgrade notices) `p.notice-warning[data-invitation-notice]`; static note about pending approval.
-- Create form `hx-post=/invitations hx-target=#create-result`: `mode` select (One-time / Reusable), `max_uses` number (min 1, max/placeholder when `MaxUsesLimit`), `ttl` select (label "(at most 1 week)" unless `Admin`), `name` (maxlength 64), `kind` select (private/infrastructure) only `{{if .Data.Admin}}`; submit "Create the key"; `div#create-result`. Result fragment `invitation_key` (`div.secret`): headline with mode/kind/limit/expiry; bound Hub fingerprint note `[data-hub-words]`; `input#invite-key` + `data-copy="#invite-key"`; `pre#invite-oneliner` (copy), `pre#invite-file` (copy), `pre#invite-compose` (copy); link back.
-- List: h2 "Your invitation keys" / "All invitation keys" (`All`); admin toggle link `/invitations` vs `/invitations?all=1` (admin only). Table columns Name (+notice), Use, Kind, Uses, Expires (`<time>`), State, [Created by when All], Actions. Revoke form per row only `.CanRevoke` (`hx-post=/invitations/{id}/revoke`, hx-confirm "Revoke this invitation key? No further Worker can enroll with it.", button "Revoke [name]" btn-danger, `span#revoke-<id>`); else "none". Empty row "There are no invitation keys yet."
+- Header "Invitations", button "Add worker". `Notices` (upgrade notices of keys) `p.notice-warning[data-invitation-notice]`; static note about pending approval and "Approve the Worker at once". No create form: codes and keys are made on `/workers/add`.
+- Codes `section[data-code-list]` (`invitation_codes`): h2 "Your invitation codes" / "Invitation codes of every user" (admin). Columns Invitation (pairing id + label), State, Kind, Uses (`n of m`), Valid until (`<time>` or "unlimited"), Approve at once, [Created by, admin], Actions: "Show code" for an unused live code (local session: password form `hx-post=/invitations/{id}/reveal`; identity provider: button `data-reveal-start`), revoke for a live code (`hx-post=/invitations/{id}/revoke`, hx-confirm). A code is never listed.
+- Keys `section[data-key-list]`: one-time keys for small devices and keys made before invitation codes. Columns Name (+Worker name), Use, Kind, Uses, Expires, State, [Created by, admin], Actions: revoke (`hx-post=/invitations/keys/{id}/revoke`). A key is never listed.
 - Script `/onboarding.js`.
 
 ### 2.10 `/api-keys` (apikeys.html)
@@ -370,19 +372,19 @@ Notation: `[page] element -> POST target`. Page/element names refer to section 2
 4. Success -> navigate to `/`. Warning text on page: all API keys are revoked on change.
 
 ### 3.4 Add a worker
-Entry points: nav "Add worker" (`/workers/add`), "Add worker" buttons on `/`, `/workers`, empty state `no_workers`, link in `join_created`/`worker_added` fragments.
-**A. One-step join command (U)** (`/workers/add`, panel `[data-join-panel]`):
-1. Optional `name`, choose `ttl` (non-admin max 1 week).
-2. Submit "Create the join command" -> `POST /workers/add/join` (`hx-target=#join-result`) -> op `invitation_create` (one-time key bound to Hub fingerprint).
-3. Fragment `join_created`: copy `input#join-token` (`data-copy=#join-token`) or one of the per-platform commands (`#join-unix`, `#join-system`, `#join-windows`, `#join-docker`, `#join-compose`, `#join-expanded`), each with its own `data-copy` button; all copy via `/onboarding.js`.
-4. Run on the machine; new Worker enrolls as **pending**; approve (3.6). If the key is lost: revoke on `/invitations` and create again.
+Entry points: nav "Add worker" (`/workers/add`), "Add worker" buttons on `/`, `/workers`, `/invitations`, empty state `no_workers`, link in `code_created`/`worker_added` fragments.
+**A. Invitation code (U)** (`/workers/add`, panel `[data-code-panel]`):
+1. Optional `name`, choose the validity (non-admin max 1 week; admin also unlimited or typed), the number of machines, and as admin the kind and "Approve the Worker at once".
+2. Submit "Create the code" -> `POST /workers/add/code` (`hx-target=#code-result`) -> op `invitation_create`.
+3. Fragment `code_created`: copy the code `#code-value` or the one line `#code-command`, or an installer command (`hosted_code`); all copy via `/onboarding.js`.
+4. Run on the machine; the new Worker enrolls as **pending** (approved at once only for an admin's invitation with that option); approve (3.6). The code is shown again on `/invitations` (3.7).
 **B. Fingerprint-pinned pairing aid** (`details[data-hub-fingerprint]`): copy `minion worker join <hub> --hub-fingerprint <fp>` (`#hub-join`, `data-copy`), needs Worker >= v0.11.0.
 **C. Pairing code** (`/workers/add`, panel "Pair with a code"):
 1. On the machine: `minion worker pair` shows code `MN-ABCD-EFGH`.
 2. Enter `code` (+ optional `name`) -> `POST /workers/add` (`hx-target=#pair-result`) -> op `pairing_claim`.
 3. Success fragment `worker_added` ("N is now in your space", pending approval, warnings). Failures: invalid/expired code, attempts exceeded, worker offline, rate-limited, already paired, forbidden (`pairingErrorText`, `page_addworker.go`).
 **D. Pairing requests (admin)** (`pairing_requests` partial on `/workers` and `/workers/add`): `hx-get /workers/pairing-requests` on load and every 5 s lists Workers waiting with a code (name, source address, since, Worker fingerprint words+hex, Hub fingerprint shown, pairing id). Admit: form -> `POST /workers/pairing-requests/{pairing}/admit` (hidden `worker_fingerprint`, `hub_fingerprint`; confirm text asks to compare six words of each) -> op `pairing_request_admit`; Reject -> `POST .../{pairing}/reject` (hidden `worker_fingerprint`) -> op `pairing_request_reject`. Results appear in `#pairing-requests-result`. Non-admin: fragment answers HTTP 286 so polling stops (panel stays empty).
-**E. Reusable/infrastructure invitation key**: see 3.7; "Use an invitation" panel button -> `/invitations`.
+**E. One-time key for a small device (U)** (panel `[data-small-device-key]`): `POST /workers/add/key` -> the key service (no operation) -> fragment `small_key_created`, the key once; the device enrolls with it (thin Workers, ESP32 `enroll`).
 **F. Repair pairing** (worker never connected): see 3.6.
 
 ### 3.5 Worker detail and session control
@@ -414,10 +416,9 @@ On `/`, `/workers`, `/sessions`, `/workers/{id}`: click on a `data-inspect` sess
 5. Results land in `#list-result` (live-list pages keep focus via `data-key`/`data-control`).
 
 ### 3.7 Invitations (U; admin extras)
-1. `/invitations` create form -> `POST /invitations` fields `mode` (one-time/reusable), `max_uses` (reusable), `ttl`, `name`, `kind` (admin: private/infrastructure) -> op `invitation_create`.
-2. Fragment `invitation_key`: copy key `#invite-key`; commands `#invite-oneliner`, `#invite-file`, `#invite-compose` (all `data-copy`).
-3. List own keys (admin: `?all=1` toggle shows everyone's, adds "Created by" column). Revoke -> `POST /invitations/{id}/revoke` (op `invitation_revoke`, hx-confirm).
-4. Keys limited by an upgrade show `Notices`/per-row notice. A Worker enrolling with a key waits for approval (3.6).
+1. `/invitations` makes nothing: codes and keys are made on `/workers/add` (3.4).
+2. Codes (`invitation_codes`, op `invitation_list`): own codes (admin: every user's, with "Created by") by pairing id, never the code: state, kind, uses of max, valid until or "unlimited", approve at once. Revoke a live code -> `POST /invitations/{id}/revoke` (op `invitation_revoke`, hx-confirm). "Show code" on an unused code: a local session types its password -> `POST /invitations/{id}/reveal` (op `invitation_reveal`) -> fragment `code_revealed`; a session of an identity provider -> `data-reveal-start` posts to the OIDC re-authentication for that invitation, whose answer page shows the code. Not offered while an admin acts as another user.
+3. Invitation keys (key service, no operation): one-time keys for small devices and keys made before invitation codes, with revoke -> `POST /invitations/keys/{id}/revoke`. Keys limited by an upgrade show `Notices`. A Worker enrolling with a code or key waits for approval (3.6).
 
 ### 3.8 API keys (U)
 1. `/api-keys` create form -> `POST /api-keys`: `name`, `resource` (many), `session` (optional single session; requires exactly one Worker resource), `action` (many; manage only for admin and only for all-reaching key), `bound_worker` (call key; only if `BoundWorkers`), `expires` -> op `api_key_create`.
@@ -638,26 +639,16 @@ Extracted mechanically from `W/templates/*.html` (regex over: `action`, `hx-get/
 - L29: name="allow_hidden_sessions"
 - L49: data-json-action="/auth/logout"; data-next="/login"
 
-### addworker.html (18 lines with action attributes)
+### addworker.html (6 lines with action attributes)
 
-- L4: href="/invitations"
-- L8: data-copy="#join-token"
-- L13: data-copy="#join-unix"
-- L17: data-copy="#join-system"
-- L20: data-copy="#join-windows"
-- L24: data-copy="#join-docker"
-- L27: data-copy="#join-compose"
-- L31: data-copy="#join-expanded"
-- L38: href="/workers"
-- L46: hx-post="/workers/add/join"; hx-target="#join-result"; hx-swap="innerHTML"; hx-disabled-elt="find button[type=submit]"
-- L49: name="name"
-- L54: name="ttl"
-- L67: data-copy="#hub-join"
-- L70: src="/onboarding.js"
-- L76: hx-post="/workers/add"; hx-target="#pair-result"; hx-swap="innerHTML"; hx-disabled-elt="find button[type=submit]"
-- L79: name="code"
-- L84: name="name"
-- L95: href="/invitations"
+The forms of the invitation code and of the one-time key are in `_invitation_codes.html` (`invite_code_panel`).
+
+- L6: href="/workers"
+- L21: href="/workers/esphome"
+- L30: hx-post="/workers/add"; hx-target="#pair-result"; hx-swap="innerHTML"; hx-disabled-elt="find button[type=submit]"
+- L33: name="code"
+- L38: name="name"
+- L50: data-copy="#hub-join"
 
 ### admin.html (1 lines with action attributes)
 
@@ -739,22 +730,12 @@ Extracted mechanically from `W/templates/*.html` (regex over: `action`, `hx-get/
 - L109: src="/static/identity.js"
 - L121: data-confirm-proxy
 
-### invitations.html (14 lines with action attributes)
+### invitations.html (2 lines with action attributes)
 
-- L9: data-copy="#invite-key"
-- L14: data-copy="#invite-oneliner"
-- L17: data-copy="#invite-file"
-- L21: data-copy="#invite-compose"
-- L22: href="/invitations"
-- L31: hx-post="/invitations"; hx-target="#create-result"; hx-swap="innerHTML"; hx-disabled-elt="find button[type=submit]"
-- L34: name="mode"
-- L41: name="max_uses"
-- L45: name="ttl"
-- L52: name="name"
-- L56: name="kind"
-- L68: href="/invitations"; href="/invitations?all=1"
-- L80: hx-post="/invitations/{{.ID}}/revoke"; hx-target="#revoke-{{.ID}}"; hx-swap="innerHTML"; hx-confirm="Revoke this invitation key? No further Worker can enroll with it."; hx-disabled-elt="find button"
-- L91: src="/onboarding.js"
+The lists, "Show code" and the revoke forms are in `_invitation_codes.html` (`invitation_codes`).
+
+- L3: href="/workers/add"
+- L9: src="/onboarding.js"
 
 ### layout.html (21 lines with action attributes)
 

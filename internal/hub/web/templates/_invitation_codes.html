@@ -1,0 +1,181 @@
+{{/* Invitation codes (epic E1): the forms of the Add worker page, their answers, and the lists of the Invitations page.
+A code or a key is in an answer to the post that made it, or to a credential check made for it; no list renders either. */}}
+{{define "invite_code_panel"}}<section class="panel" aria-labelledby="code-invite" data-code-panel>
+  <h2 id="code-invite">Invite with a code</h2>
+  <p class="muted">Creates an invitation code and shows the one line that starts a Worker with it. Run it on the machine that should become a Worker, or run <code>minion worker up --server</code> with this Hub's address and type the code when it asks. The code and this Hub check each other in the exchange; the code never travels.</p>
+  <form method="post" hx-post="/workers/add/code" hx-target="#code-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+    <div class="field">
+      <label for="code-name">Name (optional)</label>
+      <input type="text" id="code-name" name="name" autocomplete="off" spellcheck="false" maxlength="{{.MaxName}}" aria-describedby="code-name-help">
+      <span id="code-name-help" class="muted">The Worker's name and the name of the invitation in the list. A second Worker of the same code gets -2, -3 and so on. Without a name, the Worker announces its host name.</span>
+    </div>
+    <div class="field">
+      <label for="code-validity">Valid for{{if not .Admin}} (at most 1 week){{end}}</label>
+      <select id="code-validity" name="validity">
+        {{range .Validities}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}
+      </select>
+    </div>
+    {{if .Admin}}<div class="field">
+      <label for="code-validity-other">Or another validity (optional)</label>
+      <input type="text" id="code-validity-other" name="validity_other" autocomplete="off" spellcheck="false" maxlength="10" placeholder="e.g. 3d, 6w, 90d" aria-describedby="code-validity-other-help">
+      <span id="code-validity-other-help" class="field-hint">Hours, days or weeks: <code>&lt;n&gt;h</code>, <code>&lt;n&gt;d</code> or <code>&lt;n&gt;w</code>. When filled in, it replaces the choice above.</span>
+    </div>
+    {{end}}<div class="field">
+      <label for="code-uses">Number of machines</label>
+      <input type="number" id="code-uses" name="max_uses" value="1" min="1" max="{{.MaxUses}}" inputmode="numeric" aria-describedby="code-uses-help">
+      <span id="code-uses-help" class="field-hint">At most {{.MaxUses}}. A code for more than one machine is longer: MN-XXXX-XXXX-XXXX.</span>
+    </div>
+    {{if .Admin}}<div class="field">
+      <label for="code-kind">Kind</label>
+      <select id="code-kind" name="kind">
+        <option value="private" selected>Private (the Worker joins your space)</option>
+        <option value="infrastructure">Infrastructure (shared, only an admin can reassign it)</option>
+      </select>
+    </div>
+    <div class="field"><label class="check" for="code-approve"><input type="checkbox" id="code-approve" name="approve_at_once" value="1" aria-describedby="code-approve-help"> Approve the Worker at once</label>
+      <span id="code-approve-help" class="field-hint">A Worker that uses the code is approved without waiting for you, while you are an admin. Leave it off unless you trust every machine that may get the code.</span>
+    </div>
+    {{end}}<button type="submit">{{template "icon" "i-plus"}}<span>Create the code</span></button>
+    <div id="code-result"></div>
+  </form>
+  <noscript><p class="muted">Creating a code needs JavaScript in this browser.</p></noscript>
+  <script src="/onboarding.js" defer></script>
+</section>
+<section class="panel" aria-labelledby="small-device-key" data-small-device-key>
+  <h2 id="small-device-key">One-time key for a small device (ESP32, OpenWrt)</h2>
+  <p class="muted">A small device cannot use an invitation code. This makes a one-time invitation key for it: it enrolls one device and expires. A Worker of this release uses a code instead; the Hub refuses this key from it.</p>
+  <form method="post" hx-post="/workers/add/key" hx-target="#key-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+    <div class="field">
+      <label for="key-name">Name (optional)</label>
+      <input type="text" id="key-name" name="name" autocomplete="off" spellcheck="false" maxlength="{{.MaxName}}" aria-describedby="key-name-help">
+      <span id="key-name-help" class="muted">The device's name and the name of the key in the list. Without a name, the device announces its own.</span>
+    </div>
+    <div class="field">
+      <label for="key-ttl">Valid for{{if not .AdminTTL}} (at most 1 week){{end}}</label>
+      <select id="key-ttl" name="ttl">
+        {{range .TTLs}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}
+      </select>
+    </div>
+    {{if .Admin}}<div class="field">
+      <label for="key-kind">Kind</label>
+      <select id="key-kind" name="kind">
+        <option value="private" selected>Private (the device joins your space)</option>
+        <option value="infrastructure">Infrastructure (shared, only an admin can reassign it)</option>
+      </select>
+    </div>
+    {{end}}<button type="submit">{{template "icon" "i-plus"}}<span>Create the key</span></button>
+    <div id="key-result"></div>
+  </form>
+</section>{{end}}
+{{define "code_created"}}<div class="secret" data-code-created>
+  <p class="sr-only" role="status">The invitation code was created. It is shown below.</p>
+  <p class="notice notice-info" data-code-saved><strong>The invitation is saved.</strong> It is listed on the <a href="/invitations">Invitations</a> page until it expires, is used up or you revoke it. While it is unused, you can show the code there again after you sign in again.</p>
+  <p><strong>Invitation code{{if .Name}} for "{{.Name}}"{{end}} created.</strong> It is for {{.MaxUses}} {{if eq .MaxUses 1}}machine{{else}}machines{{end}}, kind {{.Kind}}, and valid until: {{.Expires}}.</p>
+  <p>{{if .ApproveAtOnce}}A Worker that uses it is approved at once.{{else}}The new Worker starts as <strong>pending</strong>: approve it on the Workers page.{{end}}</p>
+  <div class="field">
+    <label for="code-value">Invitation code</label>
+    <div><div class="copy-field"><code class="copy-value" id="code-value">{{.Code}}</code><button type="button" class="copy-btn" data-copy="#code-value" data-copy-target="#code-value" aria-label="Copy the code" title="Copy">{{template "copy-icons"}}</button></div></div>
+  </div>
+  <h3>Start the Worker</h3>
+  <p class="muted">On a machine with minion installed (Linux, macOS, or PowerShell on Windows). The code is then in the shell history of that machine; without <code>--code</code> and the code, the command asks for it.</p>
+  <div><div class="copy-field"><pre class="copy-value" id="code-command">{{.Command}}</pre><button type="button" class="copy-btn" data-copy="#code-command" data-copy-target="#code-command" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
+  {{template "join_usage_disclosure" .UsageDisclosure}}
+  {{template "hosted_code" .Hosted}}
+  <p><a class="btn" href="/workers/add" data-code-done>Done</a></p>
+</div>{{end}}
+{{define "hosted_code"}}{{if .HasInstaller}}<div data-code-oneline>
+  <h3>Install and start (Linux or macOS)</h3>
+  <p class="muted">Installs minion from this Hub’s release, then starts the Worker with the code, as your account, at boot or login, and shares all tmux sessions initially. Insert <code>--share none</code> after the code to keep existing tmux sessions private.</p>
+  {{template "fold" .OneLiner}}
+  <details><summary>Without the code in shell history</summary>
+  <p class="muted">The Worker asks for the code on the terminal.</p>
+  {{template "fold" .Masked}}
+  </details>
+  <h3>System service for me (Linux)</h3>
+  <p class="muted">Uses sudo to install a systemd service that starts at boot and runs as your account. It needs systemd.</p>
+  {{template "fold" .Service}}
+  <h3>Run as root (Linux)</h3>
+  <p class="muted">Uses sudo to run the Worker as root and serve root’s tmux sessions.</p>
+  {{template "fold" .Root}}
+  {{if .HasVerified}}<details data-code-verified><summary>Verified variant (checks the installer's SHA-256 from the signed release first)</summary>
+  <p class="muted">Downloads the installer to a private file and runs it only if its SHA-256 equals the digest in the signed release manifest of this release.</p>
+  {{template "fold" .Verified}}
+  {{template "fold" .VerifiedMasked}}
+  </details>{{end}}
+  </div>{{end}}{{end}}
+{{define "small_key_created"}}<div class="secret" data-small-key-created>
+  <p class="sr-only" role="status">The one-time key was created. It is shown below.</p>
+  <p><strong>One-time key{{if .Name}} "{{.Name}}"{{end}} created.</strong> It enrolls one device, kind {{.Kind}}, and expires: {{.Expires}}. It is listed on the <a href="/invitations">Invitations</a> page.</p>
+  <p><strong>Copy it now. It is shown only once and cannot be shown again.</strong> If you lose it, revoke it on the Invitations page and create a new one.</p>
+  <div class="field">
+    <label for="small-key">Invitation key</label>
+    <div><div class="copy-field copy-field-wide"><textarea class="copy-value copy-wrap" id="small-key" rows="1" readonly autocomplete="off" spellcheck="false">{{.Key}}</textarea><button type="button" class="copy-btn" data-copy="#small-key" data-copy-target="#small-key" aria-label="Copy the key" title="Copy">{{template "copy-icons"}}</button></div></div>
+  </div>
+  {{if .HubWords}}<p data-hub-words>The key is bound to Hub fingerprint <span class="fp-words">{{.HubWords}}</span>.</p>
+  {{end}}<p>Enter it on the device: on an ESP32 run <code>enroll</code> and paste the key at the hidden prompt (<a href="/workers/esphome">ESP32 and ESPHome setup</a>). The device starts as <strong>pending</strong>: approve it on the Workers page.</p>
+  <p><a class="btn" href="/workers/add" data-small-key-done>Done</a></p>
+</div>{{end}}
+{{define "invitation_codes"}}<section aria-labelledby="code-list" data-code-list>
+  <h2 id="code-list">{{if .Admin}}Invitation codes of every user{{else}}Your invitation codes{{end}}</h2>
+  <p class="muted">A code is never listed. While a code is unused, Show code shows it again after you sign in again, every time.</p>
+  <div class="table-wrap"><table data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Invitation</th><th scope="col" data-sort="text">State</th><th scope="col" data-sort="text">Kind</th><th scope="col">Uses</th><th scope="col" data-sort="text">Valid until</th><th scope="col" data-sort="text">Approve at once</th>{{if .Admin}}<th scope="col" data-sort="text">Created by</th>{{end}}<th scope="col"><span class="muted">Actions</span></th></tr></thead>
+    <tbody>
+    {{range .CodeRows}}<tr data-code-row="{{.ID}}">
+      <th scope="row"><code>{{.PairingID}}</code>{{if .Label}} {{if gt (len .Label) 32}}<span class="cell-clamp" title="{{.Label}}" tabindex="0">{{.Label}}</span>{{else}}{{.Label}}{{end}}{{end}}{{if and .WorkerName (ne .WorkerName .Label)}}<span class="muted"> (Worker: {{.WorkerName}})</span>{{end}}</th>
+      <td>{{.State}}</td>
+      <td>{{.Kind}}</td>
+      <td>{{.Uses}}</td>
+      <td>{{if .ExpiresAt}}<time datetime="{{.ExpiresAt}}">{{.Expires}}</time>{{else}}{{.Expires}}{{end}}</td>
+      <td>{{if .ApproveAtOnce}}yes{{else}}no{{end}}</td>
+      {{if $.Admin}}<td class="cell-clamp" title="{{.Creator}}" tabindex="0">{{.Creator}}</td>{{end}}
+      <td>{{if .Reveal}}{{if .RevealStart}}<div class="row-actions" data-reveal-oidc>
+          <button type="button" class="btn btn-secondary" data-reveal-start="{{.RevealStart}}" data-reveal-result="reveal-{{.ID}}">Show code</button>
+          <span class="muted">You sign in again with your identity provider; its answer page shows the code.</span>
+        </div>{{else}}<form method="post" hx-post="/invitations/{{.ID}}/reveal" hx-target="#reveal-{{.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions" data-reveal-password>
+          <label for="reveal-password-{{.ID}}">Your password</label>
+          <input type="password" id="reveal-password-{{.ID}}" name="password" autocomplete="current-password" required>
+          <button type="submit" class="btn btn-secondary">Show code</button>
+        </form>{{end}}<div id="reveal-{{.ID}}" aria-live="polite"></div>{{end}}{{if .CanRevoke}}<form method="post" hx-post="/invitations/{{.ID}}/revoke" hx-target="#revoke-{{.ID}}" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button">
+          <button type="submit" class="btn-danger">{{template "icon" "i-trash"}}<span>Revoke {{.PairingID}}</span></button>
+          <span id="revoke-{{.ID}}" aria-live="polite"></span>
+        </form>{{end}}{{if not (or .Reveal .CanRevoke)}}<span class="muted">none</span>{{end}}</td>
+    </tr>
+    {{else}}<tr><td colspan="{{if .Admin}}8{{else}}7{{end}}" class="muted">There are no invitation codes yet. <a href="/workers/add">Invite a Worker with a code</a>.</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>
+</section>
+<section aria-labelledby="key-list" data-key-list>
+  <h2 id="key-list">Invitation keys</h2>
+  <p class="muted">One-time keys for small devices (made on the <a href="/workers/add">Add worker</a> page), and keys made before this release while they are valid. A key is never listed.</p>
+  {{if .KeysUnavailable}}<p class="notice notice-warning" role="status">The invitation keys could not be listed.</p>
+  {{else}}<div class="table-wrap"><table data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Name</th><th scope="col" data-sort="text">Use</th><th scope="col" data-sort="text">Kind</th><th scope="col">Uses</th><th scope="col" data-sort="text">Expires</th><th scope="col" data-sort="text">State</th>{{if .Admin}}<th scope="col" data-sort="text">Created by</th>{{end}}<th scope="col"><span class="muted">Actions</span></th></tr></thead>
+    <tbody>
+    {{range .Invitations}}<tr data-key-row="{{.ID}}">
+      <th scope="row">{{if gt (len .Name) 32}}<span class="cell-clamp" title="{{.Name}}" tabindex="0">{{.Name}}</span>{{else}}{{.Name}}{{end}}{{if .WorkerName}}<span class="muted"> (Worker: {{.WorkerName}})</span>{{end}}</th>
+      <td>{{.Mode}}</td>
+      <td>{{.Kind}}</td>
+      <td>{{.Uses}}</td>
+      <td>{{if .ExpiresAt}}<time datetime="{{.ExpiresAt}}">{{.Expires}}</time>{{else}}{{.Expires}}{{end}}</td>
+      <td>{{if eq .Status "exhausted"}}used{{else}}{{.Status}}{{end}}</td>
+      {{if $.Admin}}<td class="cell-clamp" title="{{.CreatorID}}" tabindex="0">{{.CreatorID}}</td>{{end}}
+      <td>{{if .CanRevoke}}<form method="post" hx-post="/invitations/keys/{{.ID}}/revoke" hx-target="#revoke-key-{{.ID}}" hx-swap="innerHTML" hx-confirm="Revoke this invitation key? No further device can enroll with it." hx-disabled-elt="find button">
+          <button type="submit" class="btn-danger">{{template "icon" "i-trash"}}<span>Revoke{{if .Name}} {{.Name}}{{end}}</span></button>
+          <span id="revoke-key-{{.ID}}" aria-live="polite"></span>
+        </form>{{else}}<span class="muted">none</span>{{end}}</td>
+    </tr>
+    {{else}}<tr><td colspan="{{if .Admin}}8{{else}}7{{end}}" class="muted">There are no invitation keys.</td></tr>
+    {{end}}
+    </tbody>
+  </table></div>{{end}}
+</section>{{end}}
+{{define "code_revealed"}}<div class="secret" data-code-revealed>
+  <p class="sr-only" role="status">The invitation code is shown below.</p>
+  <div><div class="copy-field"><code class="copy-value" id="revealed-code-{{.ID}}">{{.Code}}</code><button type="button" class="copy-btn" data-copy="#revealed-code-{{.ID}}" data-copy-target="#revealed-code-{{.ID}}" aria-label="Copy the code" title="Copy">{{template "copy-icons"}}</button></div></div>
+  {{if .Command}}<div><div class="copy-field"><pre class="copy-value" id="revealed-command-{{.ID}}">{{.Command}}</pre><button type="button" class="copy-btn" data-copy="#revealed-command-{{.ID}}" data-copy-target="#revealed-command-{{.ID}}" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
+  {{end}}<p class="muted">It is shown again only after you sign in again for it.</p>
+</div>{{end}}

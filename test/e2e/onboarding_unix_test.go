@@ -13,14 +13,13 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
-	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
 // The two processes Docker runs: provision with a one-use token on stdin,
 // then start a supervised Worker from only the files in the data volume.
 func TestDockerProvisionThenRunFromState(t *testing.T) {
 	h := newInviteHub(t)
-	key := h.newKey(t, ops.InvitationOneTime)
+	key := h.newKey(t, 1)
 	token, err := identity.NewJoinToken(h.url(), key)
 	if err != nil {
 		t.Fatal(err)

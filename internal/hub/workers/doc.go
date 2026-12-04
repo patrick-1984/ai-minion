@@ -58,5 +58,40 @@
 // pairing_reissue.go lets the owner re-issue the pairing of a Worker that never
 // connected (design 12.2 and 12.3).
 //
+// # Invitation codes
+//
+// invitations.go also makes, lists and revokes invitation codes MN-XXXX-XXXX
+// ([Invitations.CreateCode]): a validity per invitation (one hour by default,
+// at most a week for a non-admin, unlimited for an admin), a number of uses
+// (one by default, at most 100 for a non-admin, 1 000 000 for an admin; a
+// code with more than one use has the long form MN-XXXX-XXXX-XXXX) and, for
+// an admin, "approve at once" and the kind infrastructure. The code is kept
+// sealed with the data key while it can be redeemed; the enrollment with a
+// code is store.Store.EnrollWithCode.
+//
+// The invitation keys stay for one use: the Hub page makes one-time keys for
+// small devices that cannot use codes (Q1), and [Invitations.Create] refuses a
+// reusable key. The enroll_invite mode refuses a one-time key from a client
+// whose hello announces
+// proto.FeatureEnrollCode ("use an invitation code"); reusable keys and the
+// infrastructure key file are not affected.
+//
+// enroll.go serves the handshake mode enroll_code ([RegisterCodeEnroller]):
+// the enroll rate limit and the lookup of the code before any key work, one
+// handshake per code at a time (busy for a second one), a wrong code retires
+// a code with one use and is counted on a code with several uses (the 1000th
+// retires it), a handshake that ends before the Worker's confirmation
+// releases it, and a Worker that proved the code is enrolled in one
+// transaction or, for a removed key, gets the signed revoke. A claim ends when the identity
+// generation of its handshake is no longer admitted.
+//
+// invitation_reveal.go shows an unused code again to its creator or an admin
+// ([Invitations.RevealCode]); the credential check made for that invitation is
+// the caller's, and every reveal is audited. enrollment_reissue.go issues a
+// repair code for a Worker that enrolled with a code and never connected
+// ([Invitations.ReissueEnrollment]): it is bound to the Worker row and its
+// key, and only that key can use it. The operations that serve codes are in
+// internal/hub/api (h_invitation_codes.go).
+//
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

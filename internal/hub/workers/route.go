@@ -157,6 +157,9 @@ type WorkerRecord struct {
 	// HubCheck is the hub_check of the Worker's last hello ("" when none was
 	// reported), kept so that an offline pending Worker still shows it.
 	HubCheck string
+	// ApprovedAtOnce is true for a Worker that the invitation code it enrolled
+	// with approved at once (option "approve at once", epic E1).
+	ApprovedAtOnce bool
 }
 
 // Directory lists the enrolled Workers that the Hub may route to: the
@@ -210,6 +213,7 @@ func (d StoreDirectory) AllWorkers(ctx context.Context) ([]WorkerRecord, error) 
 			Pending:     w.Pending, EnrollAddr: w.EnrollAddr,
 			NeverConnected: w.FirstConnectedAt == 0,
 			HubCheck:       w.HubCheck,
+			ApprovedAtOnce: strings.HasPrefix(w.ApprovedBy, store.ApprovedByInvitation),
 		}
 	}
 	return out, nil
@@ -408,7 +412,7 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 		}
 		info := ops.WorkerInfo{ID: w.ID, Number: numbers[w.ID], Name: w.Name, OwnerID: w.OwnerID, Owner: owner, Kind: w.Kind,
 			Pending: w.Pending, Fingerprint: w.Fingerprint, FingerprintWords: identity.Fingerprint(w.Fingerprint).Words(),
-			EnrollAddr: w.EnrollAddr, NeverConnected: w.NeverConnected, HubCheck: w.HubCheck}
+			EnrollAddr: w.EnrollAddr, NeverConnected: w.NeverConnected, HubCheck: w.HubCheck, ApprovedAtOnce: w.ApprovedAtOnce}
 		if !w.CreatedAt.IsZero() {
 			at := ops.Timestamp(w.CreatedAt)
 			info.EnrolledAt = &at

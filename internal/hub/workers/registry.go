@@ -498,7 +498,9 @@ func CleanFacts(f transport.WorkerFacts) transport.WorkerFacts {
 	out.DebugRemote = f.DebugRemote
 	out.LoginStartupOutdated = f.LoginStartupOutdated
 	switch f.HubCheck {
-	case "none", "fingerprint", "invite", "mismatch":
+	// code: checked by the exchange of an invitation code (epic E1); tls: a
+	// verified TLS certificate of the Hub's address (self-registration).
+	case "none", "fingerprint", "invite", "mismatch", "code", "tls":
 		out.HubCheck = f.HubCheck
 	}
 	return out

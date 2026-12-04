@@ -90,26 +90,13 @@ func TestInvitationsPageShowsTheUpgradeNotice(t *testing.T) {
 		ID: "0190a1b2-c3d4-7e5f-8a6b-0000000000f2", Name: "infrastructure key file", Mode: ops.InvitationReusable, Kind: ops.KindInfrastructure,
 		Status: ops.InvitationActive, Source: "infra_file",
 	}}}
-	connect(t, newFakeOps().reply(ops.OpInvitationList, list))
+	for i := range list.Invitations {
+		list.Invitations[i].CreatorID = onbUserID
+	}
+	connect(t, newFakeOps().reply(ops.OpInvitationList, ops.InvitationCodeListResult{}))
+	withKeys(t, &memInvites{list: list.Invitations})
 	body := mainOf(t, onbGet(t, onbAdmin(t), pathInvitations).Body.String())
 	mustHave(t, body, "data-invitation-notice", "Limited by the upgrade to 0.6", "old-key", "MINION_INFRA_INVITE_KEY_FILE", "starts as <strong>pending</strong>")
-}
-
-func TestInvitationCreateSendsMaxUsesOnlyForReusableKeys(t *testing.T) {
-	f := newFakeOps().reply(ops.OpInvitationCreate, ops.InvitationCreateResult{Key: sampleKey, Mode: ops.InvitationReusable, Kind: ops.KindPrivate})
-	connect(t, f)
-	s := onbUser(t)
-	onbPost(t, s, pathInvitations, url.Values{"mode": {"reusable"}, "ttl": {"1w"}, "max_uses": {"25"}})
-	onbPost(t, s, pathInvitations, url.Values{"mode": {"one_time"}, "ttl": {"1h"}, "max_uses": {"25"}})
-	c := f.called(ops.OpInvitationCreate)
-	if len(c) != 2 || c[0].Args["max_uses"] != float64(25) {
-		t.Fatalf("calls = %+v", c)
-	}
-	if _, ok := c[1].Args["max_uses"]; ok {
-		t.Errorf("max_uses was sent for a one-time key: %+v", c[1].Args)
-	}
-	rec := onbPost(t, s, pathInvitations, url.Values{"mode": {"reusable"}, "ttl": {"1w"}, "max_uses": {"many"}})
-	mustHave(t, rec.Body.String(), "whole number")
 }
 
 // Finding 10 of the round-1 review (C2): the approval facts show how the
@@ -119,6 +106,10 @@ func TestApprovalFactsShowTheWorkersHubCheck(t *testing.T) {
 		"none":        "not verified",
 		"fingerprint": "matched the fingerprint of this Hub that its operator gave",
 		"invite":      "from the invitation key",
+		// The values of an invitation code (epic E1) and of a verified TLS
+		// certificate (self-registration).
+		"code": "with the invitation code its operator typed",
+		"tls":  "verified the TLS certificate of this Hub",
 		// Round 2: no report (an offline Worker that never connected) is
 		// shown as unknown, never as nothing.
 		"": "unknown: the Worker has not reported",

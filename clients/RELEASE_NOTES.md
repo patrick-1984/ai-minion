@@ -2,7 +2,8 @@ Preview of the **thin Workers**: small Minion Workers in C for OpenWrt routers a
 existing Worker protocol 3.0, so a Minion Hub 0.8 or later serves them without changes. This is a preview: not
 part of the `v*` releases, not "latest".
 
-**Connect once, works forever.** Enroll with a one-time invitation key, approve in the Hub, done. The device pins
+**Connect once, works forever.** Enroll with a one-time invitation key (on a Hub of v0.27.0 or later: Workers, Add
+worker, One-time key for a small device), approve in the Hub, done. The device pins
 the Hub root key; certificate re-issues, master-key rotations, Hub restarts and proxy certificate renewals need no
 action on the device. Only a signed revoke from the Hub wipes it.
 

@@ -14,6 +14,11 @@ const (
 	WorkerKindInfrastructure = "infrastructure"
 )
 
+// ApprovedByInvitation starts the approved_by of a Worker that an invitation
+// code approved at once (option "approve at once"); the invitation id
+// follows.
+const ApprovedByInvitation = "invitation:"
+
 // Errors of the workers tables. Callers match them with errors.Is.
 var (
 	// ErrWorkerNotFound: no workers-table row matches (distinct from the users
@@ -49,7 +54,8 @@ type WorkerRow struct {
 	// whoever approves it.
 	EnrollAddr string
 	// ApprovedAt (unix milliseconds, 0 while pending) and ApprovedBy (the
-	// approving identity, or "migration") record the approval.
+	// approving identity, "migration", or [ApprovedByInvitation] and the
+	// invitation id) record the approval.
 	ApprovedAt int64
 	ApprovedBy string
 	// FirstConnectedAt (unix milliseconds, 0 = never) is when a connect
@@ -217,30 +223,39 @@ func (s *Store) TombstoneByPub(ctx context.Context, pub []byte) (TombstoneRow, e
 
 // TombstoneWorkerTx turns the Worker row into a tombstone inside tx: the row
 // is deleted and its key, name, owner and kind are kept in worker_tombstones.
-// Story 4.10 calls it in the same transaction that removes the Worker's trust
-// rows and bound keys. It returns ErrWorkerNotFound for an unknown id.
+// The removal is added to the withdrawal list before tx commits; a line that
+// cannot be written fails the removal. Story 4.10 calls it in the same
+// transaction that removes the Worker's trust rows and bound keys. It returns
+// ErrWorkerNotFound for an unknown id.
 func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy string, removedAt int64) error {
 	w, err := scanWorker(tx.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE id = ?`, id))
 	if err := rowErr("read worker", err); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM workers WHERE id = ?`, id); err != nil {
-		return fmt.Errorf("store: delete worker: %w", err)
-	}
-	// What the Worker last declared it shares goes with it: the history of a
-	// removed Worker is not shown (nobody is authorised to read it), and its id
-	// is never reused.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share WHERE worker_id = ?`, id); err != nil {
-		return fmt.Errorf("store: delete worker share: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share_pending WHERE worker_id = ?`, id); err != nil {
-		return fmt.Errorf("store: delete worker share: %w", err)
+	if err := deleteWorkerRow(ctx, tx, id); err != nil {
+		return err
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO worker_tombstones (worker_pub, worker_id, name, owner_id, kind, created_at, removed_at, removed_by)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.Pub, w.ID, w.Name, w.OwnerID, w.Kind, w.CreatedAt, removedAt, removedBy); err != nil {
 		return fmt.Errorf("store: insert tombstone: %w", err)
+	}
+	return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: w.ID, WorkerPub: w.Pub, At: withdrawalAt(removedAt)})
+}
+
+// deleteWorkerRow deletes the Worker row id and what the Worker last declared
+// it shares: the history of a removed Worker is not shown (nobody is
+// authorised to read it), and its id is never reused.
+func deleteWorkerRow(ctx context.Context, tx *sql.Tx, id string) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM workers WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete worker: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share WHERE worker_id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete worker share: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM worker_share_pending WHERE worker_id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete worker share: %w", err)
 	}
 	return nil
 }

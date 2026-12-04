@@ -2,7 +2,7 @@
 """Throw-away Minion Hub for thin-client tests (stdlib only).
 
   hub_harness.py up      --bin MINION --dir DIR [--port 18443]   start a Hub, set its passphrase, sign in
-  hub_harness.py invite  --dir DIR [--ttl 24h] [--mode reusable]   create an invitation key, print it
+  hub_harness.py invite  --dir DIR [--ttl 24h]                     a one-time key from the Hub page, print it
   hub_harness.py workers --dir DIR                                  workers_list (JSON)
   hub_harness.py approve --dir DIR WORKER_ID                        worker_approve
   hub_harness.py op      --dir DIR NAME [JSON]                      any operation with the admin session
@@ -13,16 +13,19 @@ certificate; this harness never verifies it (test only).
 """
 
 import argparse
+import html
 import http.cookiejar
 import json
 import os
 import pty
+import re
 import secrets
 import signal
 import ssl
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 
 PASSWORD = "harness-admin-password-0123"
@@ -66,6 +69,22 @@ def _req(st, method, path, body=None, headers=None):
             return e.code, json.loads(raw), e.headers
         except ValueError:
             return e.code, raw.decode(errors="replace"), e.headers
+
+
+def page_key(st, name, ttl="1h"):
+    """A one-time invitation key from the Hub page's form "One-time key for a small device" (POST /workers/add/key,
+    as the signed-in admin): no operation makes a key, and the page shows the key once, in its answer."""
+    h = {"Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true",
+         "Cookie": st.get("cookie", ""), "X-Minion-CSRF": st.get("csrf", "")}
+    data = urllib.parse.urlencode({"name": name, "ttl": ttl}).encode()
+    scheme = "http" if st.get("plain") else "https"
+    r = urllib.request.Request(f"{scheme}://127.0.0.1:{st['port']}/workers/add/key", data=data, headers=h, method="POST")
+    with urllib.request.urlopen(r, context=_ctx(), timeout=30) as resp:
+        page = resp.read().decode()
+    m = re.search(r'id="small-key"[^>]*>([^<]+)</textarea>', page)
+    if not m or not html.unescape(m.group(1)).startswith("mnk_"):
+        raise RuntimeError("the Hub page answered without a one-time key: " + page[-300:])
+    return html.unescape(m.group(1))
 
 
 def _uuid7():
@@ -154,11 +173,7 @@ def op(a):
 
 def invite(a):
     st = _state(os.path.abspath(a.dir))
-    code, res, _ = _req(st, "POST", "/api/v1/ops/invitation_create",
-                        {"mode": a.mode, "ttl": a.ttl, "kind": "private", "name": "thin-" + secrets.token_hex(3)})
-    if code != 200:
-        sys.exit(f"invitation_create: {code} {res}")
-    print(res["key"])
+    print(page_key(st, "thin-" + secrets.token_hex(3), a.ttl))
 
 
 def down(a):
@@ -177,7 +192,7 @@ def main():
     x.add_argument("--port", type=int, default=18443); x.add_argument("--plain", action="store_true")
     x.set_defaults(f=up)
     x = s.add_parser("invite"); x.add_argument("--dir", required=True); x.add_argument("--ttl", default="24h")
-    x.add_argument("--mode", default="one_time"); x.set_defaults(f=invite)
+    x.set_defaults(f=invite)
     x = s.add_parser("op"); x.add_argument("--dir", required=True); x.add_argument("name")
     x.add_argument("json", nargs="?"); x.add_argument("--write", action="store_true"); x.set_defaults(f=op)
     x = s.add_parser("workers"); x.add_argument("--dir", required=True)

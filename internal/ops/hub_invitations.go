@@ -2,13 +2,17 @@ package ops
 
 import (
 	"encoding/json"
-	"reflect"
 	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
-// Names of the invitation operations (AD-2, AD-7).
+// Names of the invitation operations (AD-2, AD-7). Since epic E1 they are the
+// operations of the invitation codes (hub_invitation_codes.go); no operation
+// makes, lists or revokes an invitation key. The types of this file are those
+// of the invitation key service (workers.Invitations), with which the Hub page
+// makes a one-time key for a small device that cannot use codes (ESP32,
+// OpenWrt) and lists and revokes the keys.
 const (
 	OpInvitationCreate = "invitation_create"
 	OpInvitationList   = "invitation_list"
@@ -94,7 +98,7 @@ const (
 // MaxInvitationNameLen caps an invitation name in characters.
 const MaxInvitationNameLen = 64
 
-// InvitationCreateArgs are the arguments of invitation_create.
+// InvitationCreateArgs are the arguments of a new invitation key.
 type InvitationCreateArgs struct {
 	// Mode is one_time or reusable.
 	Mode string `json:"mode"`
@@ -166,8 +170,8 @@ func validInvitationName(s string) bool {
 	return true
 }
 
-// InvitationCreateResult is the result of invitation_create. Key is the
-// complete invitation key mnk_<hub fingerprint>.<secret>; it is shown only
+// InvitationCreateResult is a new invitation key. Key is the complete
+// invitation key mnk_<hub fingerprint>.<secret>; it is shown only
 // here and cannot be read again. The Hub stores only the hash of its secret.
 type InvitationCreateResult struct {
 	ID   string `json:"id"`
@@ -184,13 +188,6 @@ type InvitationCreateResult struct {
 	// MaxUses is the use limit of the new key: 1 for a one-time key, null
 	// for an admin's reusable key without a limit.
 	MaxUses *int `json:"max_uses"`
-}
-
-// InvitationListArgs are the arguments of invitation_list.
-type InvitationListArgs struct {
-	// All lists the keys of every user instead of the caller's own. Admin
-	// only.
-	All bool `json:"all,omitempty"`
 }
 
 // InvitationInfo describes one invitation key. It never carries the secret or
@@ -225,7 +222,7 @@ type InvitationInfo struct {
 	Notice string `json:"notice,omitempty"`
 }
 
-// InvitationListResult is the result of invitation_list, newest first.
+// InvitationListResult is a list of invitation keys, newest first.
 type InvitationListResult struct {
 	Invitations []InvitationInfo `json:"invitations"`
 }
@@ -239,53 +236,6 @@ func (r InvitationListResult) MarshalJSON() ([]byte, error) {
 	return json.Marshal(plain(r))
 }
 
-// InvitationRevokeArgs are the arguments of invitation_revoke.
-type InvitationRevokeArgs struct {
-	WriteArgs
-	// ID is the invitation id from invitation_create or invitation_list.
-	ID string `json:"id"`
-}
-
-// Validate checks the request id and the invitation id.
-func (a InvitationRevokeArgs) Validate() error {
-	if err := a.WriteArgs.Validate(); err != nil {
-		return err
-	}
-	if !ValidUUIDv7(a.ID) {
-		return invalid("id", "must be a UUIDv7")
-	}
-	return nil
-}
-
-// guardInvitationOwned limits revocation to the creator of the key and to
-// admins. It is KEEP: force does not override it.
+// guardInvitationOwned limits the revocation of an invitation to its creator
+// and to admins. It is KEEP: force does not override it.
 var guardInvitationOwned = Guard{Name: "invitation_owned", Class: GuardKeep, Reads: "invitation.creator"}
-
-func init() {
-	// The accepted action is operate on the caller's own user resource: the
-	// owner and admins hold it, so every user manages their own keys (R91).
-	// Creating an infrastructure key and listing every user's keys are
-	// admin-only and decided by the handler.
-	operate := MustActionSet(ActionOperate)
-
-	// invitation_create changes state but returns the new key, which does not
-	// fit WriteResult, so the catalog cannot mark it as a write op; it is
-	// marked Mutates instead (POST only, so a cross-site GET cannot create a
-	// key without the CSRF check) and the service audits it itself.
-	Register(Op{
-		Name: OpInvitationCreate, Summary: "Create an invitation key for enrolling Workers; the key is shown once.",
-		Scope: ScopeHub, Actions: operate, Mutates: true,
-		Args: reflect.TypeFor[InvitationCreateArgs](), Result: reflect.TypeFor[InvitationCreateResult](),
-	})
-	Register(Op{
-		Name: OpInvitationList, Summary: "List invitation keys with uses, expiry and state.",
-		Scope: ScopeHub, Actions: MustActionSet(ActionRead),
-		Args: reflect.TypeFor[InvitationListArgs](), Result: reflect.TypeFor[InvitationListResult](),
-	})
-	Register(Op{
-		Name: OpInvitationRevoke, Summary: "Revoke an invitation key so that no further Worker can enroll with it.",
-		Scope: ScopeHub, Actions: operate, Write: true,
-		Guards: []Guard{guardInvitationOwned},
-		Args:   reflect.TypeFor[InvitationRevokeArgs](), Result: reflect.TypeFor[WriteResult](),
-	})
-}

@@ -409,6 +409,9 @@ func (d inviteDialer) Enroll(ctx context.Context, p InviteParams) (*InviteOutcom
 		Mode:           transport.ModeEnrollInvite,
 		HubFingerprint: p.Invite.Fingerprint,
 		Clock:          p.Clock,
+		// This Worker can use invitation codes, so the Hub refuses it a
+		// one-time key, which is for small devices that cannot (epic E1).
+		Features: []string{proto.FeatureEnrollCode},
 	})
 	if err != nil {
 		stop()

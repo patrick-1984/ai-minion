@@ -145,6 +145,9 @@ class WorkerService : Service() {
             launch(null, token, share, acceptUsage, dialOverride)
         fun pair(server: String, share: String, acceptUsage: Boolean, dialOverride: String) =
             launch(server, null, share, acceptUsage, dialOverride)
+        // The invitation code of epic E1, handed to the embedded Worker on stdin.
+        fun joinWithCode(server: String, code: String, share: String, acceptUsage: Boolean, dialOverride: String) =
+            launch(server, null, share, acceptUsage, dialOverride, code)
         fun stop() = stopWorker()
         fun pause(paused: Boolean) = runCommand(if (paused) "resume" else "pause")
         fun share(share: Boolean) {
@@ -362,6 +365,7 @@ class WorkerService : Service() {
 
     private fun launch(
         server: String?, token: String?, share: String, acceptUsage: Boolean = false, dialOverride: String? = null,
+        code: String? = null,
     ) {
         ++requestId
         stopping.set(false)
@@ -385,14 +389,15 @@ class WorkerService : Service() {
                     else edit.putString(HubDialOverride.PREFERENCE, dialOverride)
                     check(edit.commit())
                     saveWanted(true)
-                    val completed = runCatching { native.provision(server, token, share, acceptUsage) }.getOrDefault(false)
+                    val completed = runCatching { native.provision(server, token, code, share, acceptUsage) }.getOrDefault(false)
                     if (stopping.get()) return@safely
                     report = native.report()
                     val configured = !report?.optString("hub_url").isNullOrBlank()
-                    val ready = if (token != null) configured && report?.optBoolean("paired") == true
+                    val ready = if (token != null || code != null) configured && report?.optBoolean("paired") == true
                         else completed && configured
                     if (!ready) {
-                        decline("Could not set up the Worker. Check the Hub address or join token and try again.")
+                        decline(if (code != null) "Could not set up the Worker. Check the Hub address and the invitation code and try again."
+                            else "Could not set up the Worker. Check the Hub address or join token and try again.")
                         return@safely
                     }
                 }

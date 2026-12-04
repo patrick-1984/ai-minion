@@ -49,6 +49,7 @@ Restart the Hub after you change environment variables. The same settings, and m
 - The claim may be one string or a list of strings; other values are ignored.
 - Roles are set at each sign-in from the ID token of that sign-in. Between sign-ins they change only as [described below](#background-role-updates).
 - Local grants and Worker pairings are never changed by the IdP.
+- **Show code** on the Invitations page, which shows an unused invitation code again, sends an account of an IdP through the IdP again every time (`prompt=login`, `max_age=0`); the page the sign-in returns to shows the code. A session that is merely signed in shows nothing ([invite a Worker with a code](pairing.md#invite-a-worker-with-a-code)).
 - **An account without any grant has no access.** If an account loses all its IdP roles and holds no local grant, its browser sessions, API keys and Worker identities stop working at once (the account, its keys and its Workers are not deleted). The next valid sign-in that gives a role restores everything. A local grant (for example the user role of an account that also has a local password) is never removed by the IdP and keeps its access.
 - **Admin needs a refresh token.** The Hub grants the IdP admin role only when the IdP issued a refresh token at that sign-in (or one is stored), because only a refresh token lets the Hub notice the removal later. Without one the person gets the other roles they match, or a message that explains the problem when admin was their only role. Allow `offline_access` (refresh tokens) for the client at the IdP.
 

@@ -581,6 +581,10 @@ type RestoreResult struct {
 	// Hub migrates the restored database (Manifest.SchemaVersion) to it at
 	// its next start.
 	InstalledSchema int
+	// WithdrawalsNotKept is why the withdrawals of the replaced database
+	// could not be read; the restore went on because a withdrawal list
+	// already existed. Nil otherwise.
+	WithdrawalsNotKept error
 }
 
 // restorePhase2Hook, when set by a test, runs after phase 2 with the verified
@@ -599,7 +603,9 @@ var restorePhase2Hook func(verified, transformed string)
 // and the database is integrity-checked in a staging directory before
 // anything is moved into place. Restored files are created with mode 0600 and
 // belong to the calling user. [WithMigrations] sets the schema the binary
-// knows, for tests.
+// knows, for tests. Before an existing database is replaced, its withdrawals
+// are added to the withdrawal list ([KeepWithdrawals]); when they cannot be
+// read and the data directory has no list yet, nothing is replaced.
 func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...Option) (RestoreResult, error) {
 	cfg := openConfig{migrations: embeddedMigrations()}
 	for _, o := range opts {
@@ -709,6 +715,22 @@ func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...O
 		restorePhase2Hook(vstage, p2)
 	}
 	rolledBack := info.Present && existingRootRotatedAway(ctx, dir, info.Pub)
+	// The archive passed. The withdrawals that only the database being
+	// replaced holds (a removal made by a Hub older than v0.27.0, which kept
+	// no list) go to the list before anything is replaced, so that the
+	// restored database gets them too; when they cannot be kept, nothing is
+	// replaced (epic E7).
+	// A list that already exists was built from that database at the first
+	// start of a Hub that keeps one, so a database that cannot be read (the
+	// reason for many restores) is replaced then; without a list it may hold
+	// the only record of a withdrawal, and nothing is replaced.
+	var notKept error
+	if _, err := KeepWithdrawals(ctx, dir); err != nil {
+		if _, serr := os.Stat(filepath.Join(dir, WithdrawalsFile)); serr != nil {
+			return RestoreResult{}, fmt.Errorf("%w: the withdrawals of the database in %s could not be added to the withdrawal list, and there is no list yet, so nothing was replaced: %v", ErrBackup, dir, err)
+		}
+		notKept = err
+	}
 
 	// Validation passed: now the destination may be created. The missing
 	// directories this call creates are removed again (when still empty, in
@@ -757,7 +779,7 @@ func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...O
 	return RestoreResult{
 		Manifest: m, Dir: dir, Files: files, Encrypted: encrypted,
 		IdentityState: state, RootFingerprint: info.Fingerprint, Transitions: info.Transitions, RootRolledBack: rolledBack,
-		InstalledSchema: known,
+		InstalledSchema: known, WithdrawalsNotKept: notKept,
 	}, nil
 }
 

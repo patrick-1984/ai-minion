@@ -127,8 +127,9 @@ const (
 	AuditActionGrantApprove = "grant.approve"
 	// AuditActionGrantRevoke is the action of every audit row of grant_revoke:
 	// the row the store writes with the delete and the dispatcher's row of a
-	// refusal. The operation keeps its name.
-	AuditActionGrantRevoke = "grant.revoke"
+	// refusal. The operation keeps its name. The store reads the rows of the
+	// deletes to rebuild the withdrawal list.
+	AuditActionGrantRevoke = store.AuditActionGrantRevoke
 )
 
 // grantAuditOutcome maps a handler error to the audit outcome: a refusal

@@ -92,12 +92,9 @@ internal class NativeWorker(private val context: Context) {
         }
     }.getOrDefault(FILE_TRANSFER_OFF)
 
-    fun provision(server: String?, token: String?, share: String, acceptUsage: Boolean): Boolean {
-        val args = mutableListOf("worker", "up", "--configure-only", "--non-interactive-share", share)
-        if (acceptUsage) args.add("--accept-usage")
-        if (token != null) args.addAll(listOf("--join", "-"))
-        if (server != null) args.addAll(listOf("--server", server))
-        return run("libminion.so", args, token, timeout = 32).success
+    fun provision(server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean): Boolean {
+        val (args, input) = provisioning(server, token, code, share, acceptUsage)
+        return run("libminion.so", args, input, timeout = 32).success
     }
 
     fun workerCommand(vararg args: String): Boolean =
@@ -300,6 +297,21 @@ internal class NativeWorker(private val context: Context) {
         private val FILE_TRANSFER_MODES = setOf(
             FILE_TRANSFER_ON, FILE_TRANSFER_SEND_ONLY, FILE_TRANSFER_RECEIVE_ONLY, FILE_TRANSFER_OFF,
         )
+
+        // The arguments and the stdin line of "worker up --configure-only" for a setup from the app. A join token
+        // (--join -) or an invitation code (--server URL --code -) goes to the embedded Worker on stdin, never into
+        // the argument list.
+        fun provisioning(
+            server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean,
+        ): Pair<List<String>, String?> {
+            require(token == null || code == null) { "a join token or an invitation code, not both" }
+            val args = mutableListOf("worker", "up", "--configure-only", "--non-interactive-share", share)
+            if (acceptUsage) args.add("--accept-usage")
+            if (token != null) args.addAll(listOf("--join", "-"))
+            if (server != null) args.addAll(listOf("--server", server))
+            if (code != null) args.addAll(listOf("--code", "-"))
+            return args to (token ?: code)
+        }
 
         fun reap(process: java.lang.Process?) {
             if (process == null) return

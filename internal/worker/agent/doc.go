@@ -156,5 +156,25 @@
 // if the rule did not change while they ran. share_get and share_set act only on
 // the Worker that names itself in worker_id.
 //
+// # Invitation codes
+//
+// enroll_code.go enrolls the Worker with an invitation code that the Hub made,
+// MN-XXXX-XXXX or, for several machines, MN-XXXX-XXXX-XXXX (epic E1,
+// handshake mode enroll_code): [CodeEnroller] over the [CodeDialer] port,
+// whose production form is [NewCodeDialer]. The code stays in process memory;
+// before sig_worker the enrolment resume record (the Hub address, the root the
+// code exchange authenticated and its certificate memory, the pairing id) is
+// written, and a retry after a lost reply, also
+// after a restart, accepts only that root. A welcome, pending or approved at
+// once, is committed with hub_check code; the commit and a reset end the
+// record. The Worker announces proto.FeatureEnrollCode in this hello and in the
+// hello of enroll_invite, where the Hub then refuses it a one-time invitation
+// key (those are for small devices that cannot use codes). The code comes from
+// `minion worker up` (internal/cli), never from the daemon's settings.
+// hubexpect.go understands the hub_check values code and tls (trusted TLS,
+// epic E2) like fingerprint and invite: [HubCheckText] names them, their
+// anchor counts for a fingerprint after a signed rotation, and [VerifyHub]
+// reports the value it found ([VerifyHubResult].Checked).
+//
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

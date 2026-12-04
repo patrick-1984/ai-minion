@@ -24,16 +24,25 @@ const (
 	InvitationSourceInfraFile = "infra_file"
 )
 
-// Errors of the invitation tables. Callers match them with errors.Is.
+// Errors of the invitation tables (keys and codes). Callers match them with
+// errors.Is.
 var (
-	// ErrInvitationNotFound: no invitation key has this id or secret hash.
+	// ErrInvitationNotFound: no invitation key has this id or secret hash, no
+	// invitation code this id or pairing id.
 	ErrInvitationNotFound = errors.New("store: invitation key not found")
-	// ErrInvitationRevoked: the invitation key was revoked.
+	// ErrInvitationRevoked: the invitation key or code was revoked, or its
+	// creator is not an active user.
 	ErrInvitationRevoked = errors.New("store: invitation key was revoked")
-	// ErrInvitationExpired: the invitation key's TTL ran out.
+	// ErrInvitationExpired: the invitation key's TTL ran out; for a code, its
+	// validity, or the commit record of its use, ended.
 	ErrInvitationExpired = errors.New("store: invitation key has expired")
-	// ErrInvitationExhausted: the invitation key has no uses left.
+	// ErrInvitationExhausted: the invitation key has no uses left; for a code,
+	// it was used by another Worker key.
 	ErrInvitationExhausted = errors.New("store: invitation key has no uses left")
+	// ErrInvitationOneTime: a one-time invitation key was presented by a
+	// client that can use invitation codes (EnrollParams.NoOneTime); a
+	// one-time key is for small devices only (epic E1).
+	ErrInvitationOneTime = errors.New("store: a one-time invitation key is for small devices only")
 	// ErrWorkerTombstoned: the Worker key was removed (AD-9) and cannot enroll
 	// again.
 	ErrWorkerTombstoned = errors.New("store: the Worker key was removed")
@@ -179,17 +188,36 @@ func (s *Store) ListInvitationsWithInfra(ctx context.Context, creatorID string, 
 
 // RevokeInvitation sets the revoked flag. It is idempotent: revoking a revoked
 // key keeps the first revocation time. It returns ErrInvitationNotFound for an
-// unknown id. Workers that already enrolled are not touched.
+// unknown id. Workers that already enrolled are not touched. The revocation
+// is added to the withdrawal list before it commits; a line that cannot be
+// written fails it.
 func (s *Store) RevokeInvitation(ctx context.Context, id string, nowMS int64) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, nowMS, id)
-	if err != nil {
-		return fmt.Errorf("store: revoke invitation key: %w", err)
-	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrInvitationNotFound
-	}
-	return nil
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND revoked = 0`, nowMS, id)
+		if err != nil {
+			return fmt.Errorf("store: revoke invitation key: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: revoke invitation key: %w", err)
+		}
+		if n == 0 {
+			var one int
+			switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM invitation_keys WHERE id = ?`, id).Scan(&one); {
+			case errors.Is(err, sql.ErrNoRows):
+				return ErrInvitationNotFound
+			case err != nil:
+				return fmt.Errorf("store: revoke invitation key: %w", err)
+			}
+			return nil // already revoked
+		}
+		w, err := invitationKeyRevoked(ctx, tx, id, nowMS)
+		if err != nil {
+			return err
+		}
+		return s.appendWithdrawals(w)
+	})
 }
 
 // EnrollResult is the outcome of an enrollment transaction.
@@ -232,6 +260,10 @@ type EnrollParams struct {
 	// OwnerID is the owner of the Worker for an Infra enrollment
 	// (infra_default_owner, resolved by the caller).
 	OwnerID string
+	// NoOneTime refuses a one-time key with ErrInvitationOneTime: the client
+	// can use invitation codes. A reusable key and the key file are not
+	// affected.
+	NoOneTime bool
 }
 
 // EnrollWithInvitation runs the AD-7 enrollment in one transaction:
@@ -242,11 +274,14 @@ type EnrollParams struct {
 //  3. a Worker key that is already enrolled returns the existing row and
 //     consumes nothing, whatever the state of the key (the retry after a
 //     lost reply);
-//  4. the key must not be revoked (ErrInvitationRevoked), expired
+//  4. a one-time key is refused with ErrInvitationOneTime when NoOneTime is
+//     set; the key must not be revoked (ErrInvitationRevoked), expired
 //     (ErrInvitationExpired) and must have a use left
 //     (ErrInvitationExhausted);
 //  5. one use is consumed and the Worker is created PENDING (F-02) with owner
-//     = creator of the key (OwnerID for the key file) and kind from the key.
+//     = creator of the key (OwnerID for the key file) and kind from the key;
+//     the use of a one-time key is added to the withdrawal list before the
+//     commit, and a line that cannot be written fails the enrollment.
 //
 // Two Workers racing on a one-time key cannot both pass step 4 because every
 // transaction takes the write lock when it begins (AD-16).
@@ -270,6 +305,8 @@ func (s *Store) EnrollWithInvitation(ctx context.Context, p EnrollParams) (Enrol
 			return err
 		}
 		switch {
+		case p.NoOneTime && inv.Mode == InvitationOneTime:
+			return ErrInvitationOneTime
 		case inv.Revoked:
 			return ErrInvitationRevoked
 		case inv.ExpiresAt != 0 && inv.ExpiresAt <= p.Now:
@@ -300,14 +337,20 @@ func (s *Store) EnrollWithInvitation(ctx context.Context, p EnrollParams) (Enrol
 			return ErrInvitationExhausted
 		}
 		w, err := s.insertWorkerNamed(ctx, tx, WorkerRow{
-			ID: p.WorkerID, Pub: p.Pub, Name: enrollName(inv, p.Name), OwnerID: owner, Kind: inv.Kind, CreatedAt: p.Now,
+			ID: p.WorkerID, Pub: p.Pub, Name: enrollName(inv.WorkerName, p.Name), OwnerID: owner, Kind: inv.Kind, CreatedAt: p.Now,
 			Pending: true, EnrollAddr: p.Addr,
 		})
 		if err != nil {
 			return err
 		}
 		res.Worker = w
-		return s.auditEnroll(ctx, tx, p.Audit, w.ID)
+		if err := s.auditEnroll(ctx, tx, p.Audit, w.ID); err != nil {
+			return err
+		}
+		if inv.Mode != InvitationOneTime {
+			return nil
+		}
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationKeyUsed, ID: inv.ID, Uses: inv.Uses + 1, At: withdrawalAt(p.Now)})
 	})
 	if err != nil {
 		// The invitation id stays known for the audit row of a refusal.
@@ -316,14 +359,14 @@ func (s *Store) EnrollWithInvitation(ctx context.Context, p EnrollParams) (Enrol
 	return res, nil
 }
 
-// enrollName is the name a new Worker asks for: the Worker name of the
-// invitation key when it has a valid one (the person who made the key chose
-// it), otherwise the name the Worker announced. Old Workers and clients that
-// were given only the key (the Android app) announce their own name, so the
-// Hub decides here, not the Worker.
-func enrollName(inv InvitationRow, announced string) string {
-	if inv.WorkerName != "" && ops.ValidWorkerName(inv.WorkerName) {
-		return inv.WorkerName
+// enrollName is the name a new Worker asks for: workerName, the Worker name
+// of the invitation key or code, when it is a valid one (the person who made
+// the invitation chose it), otherwise the name the Worker announced. Old
+// Workers and clients that were given only the key (the Android app) announce
+// their own name, so the Hub decides here, not the Worker.
+func enrollName(workerName, announced string) string {
+	if workerName != "" && ops.ValidWorkerName(workerName) {
+		return workerName
 	}
 	return announced
 }
@@ -332,7 +375,9 @@ func enrollName(inv InvitationRow, announced string) string {
 // as an invitation row keyed by the hash of its secret, and returns the row.
 // The first load creates it with expiresAt (unix milliseconds, 0 for none);
 // every later load returns the row as it is, so reloading the file never resets
-// the expiry or the use counter and never undoes a revocation.
+// the expiry or the use counter and never undoes a revocation. A key that the
+// withdrawal list names as revoked is revoked at once, also when the database
+// holds it under another id (a restore of a copy from before its first load).
 func (s *Store) EnsureInfraKey(ctx context.Context, hash []byte, expiresAt, nowMS int64) (InvitationRow, error) {
 	var out InvitationRow
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -358,6 +403,29 @@ func (s *Store) EnsureInfraKey(ctx context.Context, hash []byte, expiresAt, nowM
 		if r.Source != InvitationSourceInfraFile {
 			return errors.New("store: the infrastructure key file holds the secret of a user invitation key")
 		}
+		// A key revoked in a database that a restore replaced comes back
+		// under a new id: the withdrawal list names its secret.
+		if !r.Revoked {
+			gone, err := infraKeyRevoked(s.dir, hash)
+			if err != nil {
+				return err
+			}
+			if gone {
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, nowMS, r.ID); err != nil {
+					return fmt.Errorf("store: revoke the infrastructure key: %w", err)
+				}
+				w, err := invitationKeyRevoked(ctx, tx, r.ID, nowMS)
+				if err != nil {
+					return err
+				}
+				if err := s.appendWithdrawals(w); err != nil {
+					return err
+				}
+				r.Revoked = true
+				r.RevokedAt = nowMS
+			}
+		}
 		out = r
 		return nil
 	})
@@ -367,22 +435,41 @@ func (s *Store) EnsureInfraKey(ctx context.Context, hash []byte, expiresAt, nowM
 // existingWorker handles the tombstone and idempotency steps of an
 // enrollment. done is true when the enrollment ends with res filled in.
 func (s *Store) existingWorker(ctx context.Context, tx *sql.Tx, pub []byte, res *EnrollResult) (done bool, err error) {
+	if err := refuseTombstoned(ctx, tx, pub); err != nil {
+		return false, err
+	}
+	w, ok, err := workerOfKey(ctx, tx, pub)
+	if err != nil || !ok {
+		return false, err
+	}
+	res.Worker, res.Existing = w, true
+	return true, nil
+}
+
+// refuseTombstoned returns ErrWorkerTombstoned when the Worker key was
+// removed (AD-9).
+func refuseTombstoned(ctx context.Context, tx *sql.Tx, pub []byte) error {
 	var one int
 	switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM worker_tombstones WHERE worker_pub = ?`, pub).Scan(&one); {
 	case err == nil:
-		return false, ErrWorkerTombstoned
+		return ErrWorkerTombstoned
 	case !errors.Is(err, sql.ErrNoRows):
-		return false, fmt.Errorf("store: read tombstone: %w", err)
+		return fmt.Errorf("store: read tombstone: %w", err)
 	}
-	w, err := scanWorker(tx.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE worker_pub = ?`, pub))
+	return nil
+}
+
+// workerOfKey returns the Worker row of the key; ok is false when the key is
+// not enrolled.
+func workerOfKey(ctx context.Context, q queryRower, pub []byte) (w WorkerRow, ok bool, err error) {
+	w, err = scanWorker(q.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE worker_pub = ?`, pub))
 	switch {
 	case err == nil:
-		res.Worker, res.Existing = w, true
-		return true, nil
+		return w, true, nil
 	case errors.Is(err, sql.ErrNoRows):
-		return false, nil
+		return WorkerRow{}, false, nil
 	}
-	return false, fmt.Errorf("store: read worker: %w", err)
+	return WorkerRow{}, false, fmt.Errorf("store: read worker: %w", err)
 }
 
 // insertWorkerNamed inserts w inside tx, trying w.Name, then w.Name-2,

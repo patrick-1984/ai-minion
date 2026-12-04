@@ -20,10 +20,16 @@ const pollEvery = 5 * time.Second
 // macOS, the zenity program on Linux).
 type dialogs struct{}
 
-func (dialogs) Token() (string, bool) {
-	s, err := zenity.Entry("Paste the join token of your Hub:",
-		zenity.Title("Minion: set up the Hub"), zenity.HideText(), zenity.OKLabel("Set up"))
-	return s, err == nil
+// Connect asks for the Hub address, then for the invitation code (hidden).
+func (dialogs) Connect() (string, string, bool) {
+	server, err := zenity.Entry("The address of your Hub, such as https://hub.example:",
+		zenity.Title("Minion: connect to a Hub"), zenity.OKLabel("Next"))
+	if err != nil {
+		return "", "", false
+	}
+	code, err := zenity.Entry("The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX):",
+		zenity.Title("Minion: connect to a Hub"), zenity.HideText(), zenity.OKLabel("Connect"))
+	return server, code, err == nil
 }
 
 func (dialogs) Confirm(text string) bool {
@@ -159,7 +165,7 @@ func runTray() error {
 		m.stop = systray.AddMenuItem("Stop", "minion worker down")
 		m.pause = systray.AddMenuItem("Pause", "minion worker pause / resume")
 		systray.AddSeparator()
-		m.setup = systray.AddMenuItem("Set up the Hub...", "minion worker up --join -")
+		m.setup = systray.AddMenuItem(tray.SetupItem())
 		m.share = systray.AddMenuItem("Shared sessions...", "minion worker config share")
 		m.newSessions = systray.AddMenuItemCheckbox("Allow new sessions", "minion worker config set allow_new_sessions", true)
 		systray.AddSeparator()

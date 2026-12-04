@@ -1,7 +1,8 @@
 package web
 
-// The hosted installer of a Hub's own release (deploy/install.sh --join). The
-// Add worker page shows one command that downloads install.sh of the release
+// The hosted installer of a Hub's own release (deploy/install.sh with --server
+// and --code for an invitation code). The answer of a new code on the Add
+// worker page shows one command that downloads install.sh of the release
 // this Hub runs to a private file, checks its SHA-256 against the digest in the
 // signed release manifest of that exact tag, and only then runs it. The Hub
 // learns the digest from the signed manifest (version.Updater.VerifiedInstaller,
@@ -70,6 +71,9 @@ var (
 const installerRetry = time.Minute
 
 var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// hubVersion is the version of this Hub; tests replace it.
+var hubVersion = func() string { return version.Version }
 
 // installerTag returns the release tag of this Hub, or "" when the Hub has no
 // release whose installer can join (a development build, or a release older
@@ -168,63 +172,73 @@ func nameArg(name string) string {
 	return " --name " + shellArg(name)
 }
 
-// installLine is the one-line command that downloads the installer of the
+// verifiedLine is the one-line command that downloads the installer of the
 // release to a private file, requires it to be non-empty, checks its SHA-256
-// against the signed digest and runs it with --join. The installer is also
-// told the SHA-256 of the signed checksums.txt, so it authenticates the
-// archive it installs, not only itself. With token the join token is in the
-// environment of the installer only (never in an argument list); without it
-// the variable is set empty (an exported old value is not used) and the
-// installer asks at a masked prompt on the terminal. The file is removed
-// afterwards and the status of the installer is the status of the command.
-func installLine(o InstallerOffer, token, name string) string {
+// against the signed digest and runs it with env (assignments that end in a
+// space, or "") before it and args after it. The installer is also told the
+// SHA-256 of the signed checksums.txt, so it authenticates the archive it
+// installs, not only itself. The file is removed afterwards and the status of
+// the installer is the status of the command.
+func verifiedLine(o InstallerOffer, env, args string) string {
 	var b strings.Builder
 	b.WriteString(`(f=$(mktemp "${TMPDIR:-/tmp}/minion-install.XXXXXX") && curl -fsSL ` + shellArg(o.URL) + ` -o "$f" && [ -s "$f" ] && `)
 	b.WriteString(`{ sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } | grep -q '^` + o.SHA256 + ` ' && `)
-	b.WriteString("MINION_VERSION=" + o.Tag + " MINION_CHECKSUMS_SHA256=" + o.ChecksumsSHA256 + " " + joinEnv(token))
-	b.WriteString(`sh "$f" --join` + nameArg(name) + usageInstallerArgs(o.Tag, "--accept-usage") + `; s=$?; rm -f "$f"; exit $s)`)
+	b.WriteString("MINION_VERSION=" + o.Tag + " MINION_CHECKSUMS_SHA256=" + o.ChecksumsSHA256 + " " + env)
+	b.WriteString(`sh "$f"` + args + usageInstallerArgs(o.Tag, "--accept-usage") + `; s=$?; rm -f "$f"; exit $s)`)
 	return b.String()
 }
 
-// joinEnv is the MINION_JOIN assignment of a command: the token, or empty so
-// that the installer prompts whatever the shell has exported.
-func joinEnv(token string) string {
-	if token == "" {
-		return "MINION_JOIN= "
-	}
-	return "MINION_JOIN=" + shellArg(token) + " "
+// hostedCode holds the hosted installer commands for an invitation code
+// (epic E1, item W3). The installer of this Hub's release installs minion,
+// then runs "minion worker up --server <Hub>" and passes --code on; without
+// --code the Worker asks for the code on the terminal. No command sets
+// MINION_JOIN. OneLiner, Service, Root and Verified carry the code, Masked and
+// VerifiedMasked do not.
+type hostedCode struct {
+	OneLiner, Masked, Service, Root, Verified, VerifiedMasked FoldBlock
+	HasInstaller, HasVerified                                 bool
 }
 
-// pipeLine is the simple command: the versioned installer of this Hub's
-// release over HTTPS, piped into sh. install.sh runs from its last line, so a
-// cut-short download runs nothing, and it verifies the binary against the
-// release checksums.
-func pipeLine(tag, token, name string) string {
-	return installerModeLine(tag, token, name, "--join")
+// hostedCodeCommands renders the installer commands for code and the Hub at
+// server; name is the optional Worker name. Without a release installer it
+// returns none.
+func hostedCodeCommands(server, code, name string) hostedCode {
+	var out hostedCode
+	tag := installerTag()
+	if tag == "" {
+		return out
+	}
+	out.HasInstaller = true
+	out.OneLiner = foldBlock("code-oneliner", "Copy the command", codeInstallerLine(tag, server, code, name, ""))
+	out.Masked = foldBlock("code-masked", "Copy the command", codeInstallerLine(tag, server, "", name, ""))
+	out.Service = foldBlock("code-service-install", "Copy the command", codeInstallerLine(tag, server, code, name, "--service"))
+	out.Root = foldBlock("code-root-install", "Copy the command", codeInstallerLine(tag, server, code, name, "--root"))
+	warmInstaller()
+	if offer, ok := cachedInstaller(); ok {
+		out.HasVerified = true
+		out.Verified = foldBlock("code-verified", "Copy the command", verifiedLine(offer, "", codeArgs(server, code)+nameArg(name)))
+		out.VerifiedMasked = foldBlock("code-verified-masked", "Copy the command", verifiedLine(offer, "", codeArgs(server, "")+nameArg(name)))
+	}
+	return out
 }
 
-func installerModeLine(tag, token, name, mode string) string {
-	return downloadedInstallerLine(tag, "install.sh", "MINION_VERSION="+tag+" "+joinEnv(token)+"sh -s -- "+mode+nameArg(name)+usageInstallerArgs(tag, "--accept-usage"))
+// codeArgs are the installer arguments that set up a Worker of the Hub at
+// server: --server and, when code is not empty, --code with the code.
+func codeArgs(server, code string) string {
+	args := " --server " + shellArg(server)
+	if code != "" {
+		args += " --code " + shellArg(code)
+	}
+	return args
 }
 
-// windowsInstallerLine is the one-line PowerShell command. With token it sets
-// MINION_JOIN for the installer and removes it afterwards (try/finally), even
-// when the download or the installer fails; without it the installer asks at
-// a hidden prompt, with any inherited MINION_JOIN cleared for that call.
-func windowsInstallerLine(tag, token, name string) string {
-	line := `[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; & ([scriptblock]::Create((irm '` + releaseDownloadBase + tag + `/install.ps1'))) -Join -Version ` + tag
-	if name != "" {
-		line += " -Name " + psArg(name)
+// codeInstallerLine is the piped installer of [installerModeLine] for a code:
+// mode is "", --service or --root.
+func codeInstallerLine(tag, server, code, name, mode string) string {
+	if mode != "" {
+		mode = " " + mode
 	}
-	line += usageInstallerArgs(tag, "-AcceptUsage")
-	if token != "" {
-		// finally runs even when the download or the installer fails.
-		return "try { $env:MINION_JOIN='" + token + "'; " + line + " } finally { Remove-Item Env:MINION_JOIN -ErrorAction SilentlyContinue }"
-	}
-	// The masked command must not consume a MINION_JOIN that the shell
-	// inherited (it would enroll against another invitation and skip the
-	// hidden prompt): clear it for the installer and put it back afterwards.
-	return "$j = $env:MINION_JOIN; try { $env:MINION_JOIN=''; " + line + " } finally { $env:MINION_JOIN = $j }"
+	return downloadedInstallerLine(tag, "install.sh", "MINION_VERSION="+tag+" sh -s --"+codeArgs(server, code)+mode+nameArg(name)+usageInstallerArgs(tag, "--accept-usage"))
 }
 
 func androidInstallerLine(tag string) string {

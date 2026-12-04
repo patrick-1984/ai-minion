@@ -40,16 +40,30 @@
 # replace it (default: no, nothing changes and the exit status is 0). Without
 # --join the installer only installs the binary, as before.
 #
+# With --server URL instead of --join the installer sets the machine up as a
+# Worker of the Hub at URL with an invitation code: it runs the installed
+# binary by its absolute path as
+#
+#     minion worker up --server URL --share-existing <share> [--code -]
+#
+# passing a --code given to it on, on the standard input of that one process
+# (--code - leaves the Worker the installer's own standard input); without
+# --code the Worker asks for the code on the terminal. --service and
+# --root work with it as with --join.
+#
 #     --join            install, then join the Hub of the token as a Worker
+#     --server URL      install, then set up a Worker of the Hub at URL
+#     --code CODE       the invitation code from the Hub (only with --server)
 #     --service         install a Linux system service for the invoking user
 #     --root            install and run the Worker as root on Linux
 #     --compose         create a Docker Compose project in this directory
 #     --replace / --keep  answer the existing Worker question without a prompt
 #     --accept-usage    accept the Hub's usage disclosure for this enrollment
-#     --name NAME       the Worker's name in the Hub (only with --join)
+#     --name NAME       the Worker's name in the Hub (only with --join or
+#                       --server)
 #     --share all|none|later
 #                       what the new Worker shares first (default: all; change
-#                       it in the Hub). Only with --join.
+#                       it in the Hub). Only with --join or --server.
 #
 # The Hub's Add worker page offers a command that downloads this script to a
 # private file and checks its SHA-256 against the signed release manifest before
@@ -200,9 +214,9 @@ worker_up() {
 	bin=$1
 	shift
 	case $mode in
-	service) authorized "$bin" worker up --as-user "$target_user" --join - "$@" ;;
-	root) authorized "$bin" worker up --as-user root --join - "$@" ;;
-	*) "$bin" worker up --join - "$@" ;;
+	service) authorized "$bin" worker up --as-user "$target_user" "$@" ;;
+	root) authorized "$bin" worker up --as-user root "$@" ;;
+	*) "$bin" worker up "$@" ;;
 	esac
 }
 
@@ -216,7 +230,7 @@ cleanup() {
 # worker up returns the consent it recorded, which the actual join rechecks.
 check_join() {
 	set -- --prepare-join "$@"
-	consent=$(printf '%s\n' "$tok" | worker_up "$staged" "$@") || return "$?"
+	consent=$(printf '%s\n' "$tok" | worker_up "$staged" --join - "$@") || return "$?"
 	if [ "$consent" = "minion: join skipped: existing Worker kept" ]; then
 		exit 0
 	fi
@@ -229,8 +243,24 @@ check_join() {
 join_worker() {
 	if [ "$accept_usage" = 1 ]; then set -- "$@" --accept-usage; fi
 	printf 'Joining the Hub as a Worker (initial sharing: %s; change it in the Hub)\n' "$share"
-	printf '%s\n' "$tok" | worker_up "$dir/minion" --join-consent "$consent" --share-existing "$share" "$@" || return "$?"
-	tok=
+	if [ -n "$server" ]; then
+		# An invitation code: passed on as given, on the standard input of
+		# that one process (sudo never receives it in its arguments); --code -
+		# leaves the Worker the caller's standard input; without --code the
+		# Worker asks for it on the terminal.
+		if [ -n "$decision" ]; then set -- "$decision" "$@"; fi
+		if [ "$code" = - ]; then
+			worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
+		elif [ -n "$code" ]; then
+			printf '%s\n' "$code" | worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
+			code=
+		else
+			worker_up "$dir/minion" --server "$server" --share-existing "$share" "$@" || return "$?"
+		fi
+	else
+		printf '%s\n' "$tok" | worker_up "$dir/minion" --join - --join-consent "$consent" --share-existing "$share" "$@" || return "$?"
+		tok=
+	fi
 	printf 'install.sh: finished: the Worker is set up (see the summary above).\n'
 }
 
@@ -260,6 +290,9 @@ main() {
 	[ "${1:-}" = --end ] || die "this script was cut short: download it again"
 	shift
 	join=0
+	token=0
+	server=
+	code=
 	mode=user
 	share=all
 	name=
@@ -267,7 +300,20 @@ main() {
 	accept_usage=0
 	while [ $# -gt 0 ]; do
 		case $1 in
-		--join) join=1 ;;
+		--join)
+			join=1
+			token=1
+			;;
+		--server)
+			[ $# -ge 2 ] || die "--server needs the Hub address"
+			server=$2
+			shift
+			;;
+		--code)
+			[ $# -ge 2 ] || die "--code needs the invitation code"
+			code=$2
+			shift
+			;;
 		--accept-usage) accept_usage=1 ;;
 		--service | --root | --compose)
 			[ "$mode" = user ] || die "choose one of --service, --root or --compose"
@@ -289,10 +335,16 @@ main() {
 			name=$2
 			shift
 			;;
-		*) die "unknown option '$1' (supported: --join, --service, --root, --compose, --share all|none|later, --name NAME, --replace, --keep, --accept-usage)" ;;
+		*) die "unknown option '$1' (supported: --join, --server URL, --code CODE, --service, --root, --compose, --share all|none|later, --name NAME, --replace, --keep, --accept-usage)" ;;
 		esac
 		shift
 	done
+	[ -z "$code" ] || [ -n "$server" ] || die "--code needs --server and the Hub address"
+	if [ -n "$server" ]; then
+		[ "$token" = 0 ] || die "choose either --join (a join token) or --server (an invitation code)"
+		[ "$mode" != compose ] || die "--compose takes a join token; with an invitation code, leave out --compose"
+		join=1
+	fi
 	case $share in
 	all | none | later) ;;
 	*) die "--share must be all, none or later" ;;
@@ -316,7 +368,7 @@ main() {
 			;;
 		root) [ "$(uname -s)" = Linux ] || die "--root needs Linux" ;;
 		esac
-		read_token
+		[ -n "$server" ] || read_token
 		case $mode in
 		service | root)
 			if [ "$(id -u)" != 0 ]; then
@@ -383,12 +435,13 @@ main() {
 		authorized install -m 0755 "$tmp/minion" "$staged"
 		;;
 	esac
-	if [ "$join" = 1 ]; then
+	if [ "$join" = 1 ] && [ -z "$server" ]; then
 		if [ -n "$decision" ]; then check_join "$decision" "$@"; else check_join "$@"; fi
 	fi
 	install_tmux
 	if [ "$join" = 1 ]; then
-		command -v tmux >/dev/null 2>&1 || die "tmux is needed for a Worker and could not be installed; install tmux and run this again (nothing was joined, the join token was not used)"
+		if [ -n "$server" ]; then unused="the invitation code was not used"; else unused="the join token was not used"; fi
+		command -v tmux >/dev/null 2>&1 || die "tmux is needed for a Worker and could not be installed; install tmux and run this again (nothing was joined, $unused)"
 	fi
 
 	case $mode in

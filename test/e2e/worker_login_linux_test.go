@@ -14,7 +14,6 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
-	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 )
@@ -26,7 +25,7 @@ func TestLinuxLoginWorkerOnboarding(t *testing.T) {
 		t.Skip("requires a Linux host without systemd")
 	}
 	h := newInviteHub(t)
-	key := h.newKey(t, ops.InvitationOneTime)
+	key := h.newKey(t, 1)
 	token, err := identity.NewJoinToken(h.url(), key)
 	if err != nil {
 		t.Fatal(err)

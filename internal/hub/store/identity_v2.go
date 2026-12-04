@@ -354,8 +354,10 @@ type IssuanceParams struct {
 // last_issued = serial (which must be higher than the recorded last_issued),
 // resets the lockout counters of the scope, and for a rotation also appends
 // the transition, replaces the identity, records the new sealed-root hash,
-// clears migrated_from_06 and revokes every invitation key; the audit rows
-// commit in the same transaction. It does not make the commit durable.
+// clears migrated_from_06, revokes every invitation key and retires every
+// invitation code that has not expired, erasing every sealed code; the audit
+// rows commit in the same transaction. A certificate reissue (no rotation)
+// leaves keys and codes as they are. It does not make the commit durable.
 func (s *Store) CommitIssuance(ctx context.Context, p IssuanceParams) error {
 	if len(p.Cert) != 153 || p.Serial <= 0 {
 		return errors.New("store: malformed certificate commit")
@@ -420,8 +422,71 @@ func (s *Store) applyRotation(ctx context.Context, tx *sql.Tx, row HubIdentityV2
 		r.Identity.Pub, r.Identity.Fingerprint, r.Identity.CreatedAt, r.NewRootSHA256); err != nil {
 		return fmt.Errorf("store: replace hub identity: %w", err)
 	}
+	// The keys and codes the rotation ends are withdrawals (epic E7): they are
+	// added to the withdrawal list before the commit, so that a restore of a
+	// copy from before the rotation does not bring them back.
+	keys, err := idsOf(ctx, tx, `SELECT id FROM invitation_keys WHERE revoked = 0`)
+	if err != nil {
+		return fmt.Errorf("store: read invitation keys: %w", err)
+	}
+	codes, err := idsOf(ctx, tx, `SELECT id FROM invitation_codes
+		  WHERE retired_at IS NULL AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)`, t.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("store: read invitation codes: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE revoked = 0`, t.CreatedAt); err != nil {
 		return fmt.Errorf("store: revoke invitation keys: %w", err)
+	}
+	if err := retireInvitationCodes(ctx, tx, t.CreatedAt); err != nil {
+		return err
+	}
+	at := withdrawalAt(t.CreatedAt)
+	ws := make([]Withdrawal, 0, len(keys)+len(codes))
+	for _, id := range keys {
+		w, err := invitationKeyRevoked(ctx, tx, id, t.CreatedAt)
+		if err != nil {
+			return err
+		}
+		ws = append(ws, w)
+	}
+	for _, id := range codes {
+		ws = append(ws, Withdrawal{Kind: WithdrawalInvitationCodeRevoked, ID: id, At: at})
+	}
+	return s.appendWithdrawals(ws...)
+}
+
+// idsOf returns the first column of the rows of query q in tx.
+func idsOf(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// retireInvitationCodes is the part of a rotation that ends the invitation
+// codes (epic E1): every code that has not expired, was not revoked and was
+// not retired before is retired now, used or not and also when its validity
+// is unlimited, and the sealed value of every code is erased. Each existing
+// code was made under a root that is not the new one, so none can be redeemed
+// again; a used code is no longer a commit record either.
+func retireInvitationCodes(ctx context.Context, tx *sql.Tx, nowMS int64) error {
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE invitation_codes SET retired_at = ?1
+		  WHERE retired_at IS NULL AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)`, nowMS); err != nil {
+		return fmt.Errorf("store: retire invitation codes: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE invitation_codes SET code_sealed = NULL WHERE code_sealed IS NOT NULL`); err != nil {
+		return fmt.Errorf("store: erase invitation codes: %w", err)
 	}
 	return nil
 }

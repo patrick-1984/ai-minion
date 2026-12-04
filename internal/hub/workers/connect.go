@@ -251,6 +251,7 @@ type Handler struct {
 	mu        sync.RWMutex
 	modes     map[transport.Mode]ModeHandler
 	pairing   PairingGate
+	codes     *Enroller // claims the invitation codes of enroll_code (epic E1)
 	done      chan struct{}
 	once      sync.Once
 
@@ -358,6 +359,20 @@ func (h *Handler) pairingGate() PairingGate {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.pairing
+}
+
+// setCodes installs the enroller that claims the invitation code of an
+// enroll_code connection before the Hub answers (epic E1).
+func (h *Handler) setCodes(e *Enroller) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.codes = e
+}
+
+func (h *Handler) codeEnroller() *Enroller {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.codes
 }
 
 // handshakeBudget is the time the AD-6 handshake may take.
@@ -633,17 +648,39 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		hc.PairingPassword = nil
 		hc.PairingWait = h.pairingPassword(ctx, wc, ip, gate, &pairingTicket, snap, func() transport.WorkerHello { return hello })
 	}
+	// enroll_code: the code is claimed for this connection before the Hub
+	// answers, and the claim carries the identity generation of the snapshot.
+	var codeClaim *CodeClaim
+	if e := h.codeEnroller(); e != nil {
+		hc.EnrollCode = func(wh transport.WorkerHello) ([]byte, error) {
+			cl, err := e.claimCode(ctx, wh, ip, snap.RootPub, func() bool { return h.cfg.Identity.Admit(snap.Generation) })
+			if err != nil {
+				return nil, err
+			}
+			codeClaim = cl
+			return cl.password, nil
+		}
+	}
 	res, err := transport.HubHandshake(hsConn, hc)
+	if codeClaim != nil {
+		codeClaim.wipe()
+		// Every end of the connection ends the claim; handshakeFailed and
+		// the mode handler end it earlier.
+		defer codeClaim.release()
+	}
 	if err != nil {
 		if pairingTicket != nil {
 			pairingTicket.HandshakeFailed(err)
+		}
+		if codeClaim != nil {
+			codeClaim.handshakeFailed(err)
 		}
 		// HubHandshake closed conn and told the Worker what it may know.
 		logx.BestEffort(h.log, slog.LevelInfo, "worker connect: handshake failed", "client_ip", ip.String(), "code", string(transport.ErrorCode(err)))
 		return
 	}
 	handshakeOK = true
-	c := &Conn{h: h, res: res, ip: ip, pairing: pairingTicket, snap: snap, hubTLS: hubTLS, tel: ct}
+	c := &Conn{h: h, res: res, ip: ip, pairing: pairingTicket, code: codeClaim, snap: snap, hubTLS: hubTLS, tel: ct}
 	defer c.finish()
 
 	if res.Worker.Mode == transport.ModeConnect {
@@ -762,6 +799,9 @@ type Conn struct {
 	// pairing is the ticket of a pair_code connection (nil otherwise): the
 	// pending entry and claim this connection was bound to during the wait.
 	pairing *PairingTicket
+	// code is the invitation code an enroll_code connection claimed (nil
+	// otherwise).
+	code *CodeClaim
 	// hubTLS is what the welcome states about the path of this request.
 	hubTLS *HubTLS
 	// tel follows the connection for the traffic metrics; nil: none.

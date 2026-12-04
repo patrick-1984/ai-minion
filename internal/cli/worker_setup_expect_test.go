@@ -59,9 +59,11 @@ func TestWorkerSetupAsksForTheHubFingerprintBeforeTheCheck(t *testing.T) {
 }
 
 // Round 2: the owner's command `worker up --foreground --share-existing all
-// --server <url>` skips the wizard; on a terminal a first pairing still asks
-// for the Hub fingerprint before the Worker starts (and dials), and saves it.
-// Without a terminal nothing is asked; with --hub-fingerprint nothing is asked.
+// --server <url>` skips the wizard; on a terminal a first pairing (Enter at
+// the invitation code) still asks for the Hub fingerprint before the Worker
+// starts (and dials), and saves it. Without a terminal nothing is asked and
+// nothing starts: the invitation code has no terminal to be typed on; with
+// --hub-fingerprint nothing is asked.
 func TestWorkerUpWithShareAndServerAsksForTheHubFingerprint(t *testing.T) {
 	fp := fakeHubFingerprint(t)
 	for name, tc := range map[string]struct {
@@ -79,7 +81,7 @@ func TestWorkerUpWithShareAndServerAsksForTheHubFingerprint(t *testing.T) {
 		"blank env":       {tty: true, typed: fp.Words() + "\n", envFP: " \t ", asked: true, saved: fp.Words(), expect: fp.Words(), starts: true},
 		"skip":            {tty: true, typed: "skip\n", asked: true, starts: true},
 		"aborted":         {tty: true, typed: "", asked: true},
-		"no terminal":     {starts: true},
+		"no terminal":     {},
 		"fingerprint set": {tty: true, args: []string{"--hub-fingerprint", fp.Words()}, envFP: "ignored", expect: fp.Words(), starts: true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -129,6 +131,7 @@ func TestWorkerUpUnderSudoAsksForTheHubFingerprint(t *testing.T) {
 	fp := fakeHubFingerprint(t)
 	f := newUpFixture(t, true)
 	f.deps.setup = newSetupRig(t, true).deps
+	f.deps.codes.tty = (&codeTTY{typed: "\n"}).open // Enter: pair with a pairing code
 	f.env["MINION_HUB_FINGERPRINT"] = " \t "
 	var effective string
 	f.hook("capture", func(s agent.Settings) error {

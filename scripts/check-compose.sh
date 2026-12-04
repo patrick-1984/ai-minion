@@ -29,12 +29,12 @@ for f in "${files[@]}"; do
   cp "$f" "$dir/$name"
   # Dummy fixtures for the files the Compose files mount or build from.
   printf '%s' 'dummy-not-a-secret' > "$dir/admin_password.txt"
-  printf '%s' 'mnk_dummy.not-a-secret' > "$dir/invite_key.txt"
+  printf '%s' 'MN-0000-0000' > "$dir/invitation_code.txt"
   printf '%s\n' '#!/bin/sh' > "$dir/bootstrap.sh"
   # Nothing from the caller's environment leaks in: only the documented
   # variables, with dummy values (the Worker file requires WORKER_UID/GID).
   if env -i PATH="$PATH" HOME="$scratch" DOCKER_HOST="unix://$scratch/no-daemon.sock" \
-      WORKER_UID=1000 WORKER_GID=1000 MINION_VERSION=v0.26.0 \
+      WORKER_UID=1000 WORKER_GID=1000 MINION_VERSION=v0.27.0 \
       "$docker_cmd" compose -f "$dir/$name" config --quiet; then
     echo "check-compose: $name ok"
   else

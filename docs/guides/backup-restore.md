@@ -2,13 +2,13 @@
 
 Back to the [README](../../README.md).
 
-The Hub's state is its **data directory** (`MINION_DATA_DIR`): the database (`minion.db`), the data key that protects secrets stored in it, the Hub **identity files** (the sealed root and the operational key, see [what a backup holds](#what-a-backup-holds-per-identity-state)), and the generated TLS certificate and key. Workers keep their own state; there is nothing of theirs to back up on the Hub side, and a Worker that reconnects to a restored Hub with the same identity does not need to pair again.
+The Hub's state is its **data directory** (`MINION_DATA_DIR`): the database (`minion.db`), the data key that protects secrets stored in it, the Hub **identity files** (the sealed root and the operational key, see [what a backup holds](#what-a-backup-holds-per-identity-state)), and the generated TLS certificate and key. Beside the database it holds the **withdrawal list** `withdrawals.log`, which no backup carries and no restore replaces: it keeps removals and revocations final ([below](#removals-and-revocations-are-final)). Workers keep their own state; there is nothing of theirs to back up on the Hub side, and a Worker that reconnects to a restored Hub with the same identity does not need to pair again.
 
 **The backup holds the Hub's secret keys.** A copy of the data key lets whoever holds it read what the Hub stores, and the identity files in it are the key material the Hub signs with (the operational key in plain form, the root sealed with the Hub passphrase, or, on a Hub that has no passphrase yet, the plain root). For that reason `minion hub backup` **encrypts the archive by default** (with [age](https://age-encryption.org), passphrase mode): you must pass `--passphrase-file FILE`, or `--unencrypted` to opt out on purpose. Keep the passphrase apart from the archive, and delete old archives. **Without the passphrase an encrypted backup cannot be restored; there is no recovery.**
 
 ## Back up
 
-`minion hub backup` writes one archive with a consistent copy of the database (`VACUUM INTO`, safe while the Hub runs), the keys (data key, the Hub identity files of the Hub's current state, TLS key), the generated certificate and a manifest (format 2) with the version, the schema version, the identity state, the root fingerprint and the number of root transition records. The whole archive is a tar.gz that is then encrypted with age. It creates the file with mode 0600 and never overwrites an existing file.
+`minion hub backup` writes one archive with a consistent copy of the database (`VACUUM INTO`, safe while the Hub runs), the keys (data key, the Hub identity files of the Hub's current state, TLS key), the generated certificate and a manifest (format 2) with the version, the schema version, the identity state, the root fingerprint and the number of root transition records. The whole archive is a tar.gz that is then encrypted with age. It creates the file with mode 0600 and never overwrites an existing file. The archive does not hold the withdrawal list `withdrawals.log`.
 
 The passphrase file is a private file: a regular file of the user who runs the command, with no access for group or others (mode 0600; on Windows an owner-and-SYSTEM-only ACL), and not a symbolic link. A trailing newline is ignored and an empty file is refused. Create one without putting the passphrase on a command line:
 
@@ -55,6 +55,14 @@ Back up before every update you may want to undo: the Hub upgrades its database 
 Restore into a stopped Hub. `minion hub restore` recognises an age-encrypted archive by its header; give the passphrase with `--passphrase-file FILE` (same rules as for the backup). It also restores a **plain** archive from `minion` 0.5 or from `--unencrypted` without any flag. The whole archive is decrypted, unpacked and checked in a private temporary directory outside the data directory before anything there is touched or even created: a wrong passphrase, a damaged or truncated file, a bad checksum or gzip trailer, or an archive whose identity files do not fit the state recorded in its database (a recorded identity without its root file, a root file that is not the recorded one, an operational key that does not match the certificate, or a file the state does not have) fails with an error, also with `--force`, and leaves the data directory as it was (a data directory that did not exist still does not exist). The data directory is created and filled only after every check passed. Restore also refuses an archive that asks for an unusually expensive passphrase derivation, declares impossible sizes for the small key files, or exceeds `--max-size` (bytes, default 64 GiB; it limits the decrypted size and the total size of the files); the temporary directory is on the system temporary file system (`TMPDIR`), so it needs room for the archive and the database. A data directory that already holds files is refused unless you give `--force`, which replaces the database, the data key, the identity files and the generated TLS material and leaves other files alone. An empty data directory needs no `--force`. An archive written by a newer `minion` (a newer schema) is refused.
 
 Restore works in two phases. First the archive is verified against its manifest in a private directory and never modified again; an entry the manifest does not list, or a name outside the fixed list of files, is refused. Then a copy is migrated to the schema of this binary (an archive from 0.6.x is classified by its migrated database and files), SQLite is checkpointed and closed (no `-wal` or `-shm` file), the integrity of the database is checked, and the identity files are validated against the state of the database. The files that are installed are checked once more against a plan computed from that transformed copy, so a migrated database is installed although its checksum differs from the manifest, and a file damaged between the check and the installation stops the restore and rolls back.
+
+Before `--force` replaces a database, and only after the archive passed every check, the withdrawals that this database holds and the list lacks (a removal made by a Hub older than v0.27.0, which kept no list) are added to the list. When that database cannot be read, the restore goes on if the data directory already has a withdrawal list (built from that database at the first start of v0.27.0) and says so; without a list it stops and replaces nothing.
+
+**The restore ends by applying the withdrawal list** of the data directory to the restored database ([below](#removals-and-revocations-are-final)), with no option for it and none to skip it, and it prints what it applied, for example:
+
+```text
+Withdrawal list (withdrawals.log): 3 applied again (api_key_revoked 1, invitation_key_revoked 1, worker_removed 1), 0 added from the restored database.
+```
 
 **A restore issues no certificate and asks for no passphrase.** The restored Hub is in the state of the backup. If the certificate has expired by then, or Workers refuse its serial, re-issue the certificate on the Hub identity page (or with the recovery command that the Worker logs).
 
@@ -142,13 +150,30 @@ An encrypted archive protects the file at rest. Anyone who learns the archive pa
 A compromised root is not rotated through the signed chain of planned rotations the thief could also sign. The Hub gets a **new identity** and the Workers are **enrolled again**:
 
 1. Stop the Hub and set aside the compromised data directory, or start the Hub with a new empty data directory. Set the Hub passphrase to create the new root; `minion hub identity` prints the new fingerprint.
-2. On each Worker machine, stop the Worker, run `minion worker reset`, and enroll it again with a new invitation key or pairing code, which pins the new Hub identity. Approve each Worker as it arrives ([pairing](pairing.md#approve-a-new-worker)).
+2. On each Worker machine, stop the Worker, run `minion worker reset`, and enroll it again with a new invitation code (a small device: a one-time key), which pins the new Hub identity. Approve each Worker as it arrives ([pairing](pairing.md#approve-a-new-worker)).
+
+## Removals and revocations are final
+
+A Worker that was removed never comes back, whatever backup is restored, and the same holds for what was revoked. The Hub keeps a **withdrawal list**, the file `withdrawals.log` in its data directory beside the database. Every final withdrawal adds one line to it before it takes effect, and a withdrawal whose line cannot be written fails: a removed Worker (with its public key), a revoked API key, a revoked grant, a revoked invitation (code or key), and each use of an invitation code or of a one-time key (with the count of uses). A line holds no secret; the file is private to the Hub's user (mode 0600), like the database.
+
+The backup archive does not hold the list and `minion hub restore` never replaces it. At the end of every restore, and at every start of the Hub before it serves anything, the Hub applies the list to the database:
+
+- a removed Worker gets its tombstone again, also when the restored database never knew it (a Worker that was enrolled and removed after the backup), so its key cannot enroll again; when it connects, it gets the signed revoke and leaves the Hub, as after any removal;
+- an API key, a grant or an invitation that was revoked after the backup is revoked again; a revoked infrastructure key file (`MINION_INFRA_INVITE_KEY_FILE`) is named in the list by a hash of its secret, so it stays revoked also when the restored database had not loaded it yet;
+- an invitation code or a one-time key that was used after the backup has no more uses left than before the restore.
+
+In the same step every withdrawal that the database holds and the list lacks is added to the list, so a list that is missing is built from the database (the first start of v0.27.0 builds it). Applying the list again changes nothing. There is no option to skip it and nothing to do by hand: the restored Hub starts and serves as before.
+
+What the list cannot cover:
+
+- **The list belongs to the data directory.** When the Hub moves to another machine, take `withdrawals.log` along ([next section](#moving-the-hub-to-another-machine)). If the data directory is lost together with its list and an older backup is restored on a new machine, the withdrawals made after that backup are known nowhere: a Worker that was removed after the backup is a Worker again until it is removed once more. Remove such Workers again, and revoke again what was revoked after the backup.
+- **A Hub older than v0.27.0 does not read the list.** After a removal, do not roll the Hub back below v0.27.0. If an older Hub did run on the data directory, start v0.27.0 or later on it again: it withdraws everything again.
 
 ## Moving the Hub to another machine
 
-Back up on the old machine, install the same or a newer version on the new one ([binary](../install/hub-binary.md) or [Docker](../install/hub-docker.md)), restore into its empty data directory, start it, and give it the old name (DNS, or the address of your [reverse proxy](reverse-proxy.md)). Workers reconnect to that address. Stop the old Hub first: two Hubs with one identity answer Workers from two databases.
+Back up on the old machine, install the same or a newer version on the new one ([binary](../install/hub-binary.md) or [Docker](../install/hub-docker.md)), copy the withdrawal list `withdrawals.log` of the old data directory into the new data directory (owned by the Hub's user, mode 0600), restore with `--force` (the directory now holds that file), start it, and give it the old name (DNS, or the address of your [reverse proxy](reverse-proxy.md)). Workers reconnect to that address. Stop the old Hub first: two Hubs with one identity answer Workers from two databases.
 
 ## What a restore does not bring back
 
-- Sessions of browsers are in the database, so users stay signed in only until their session expires; passwords and API keys are in it too, so a restore from before a revocation **brings the revoked key back**. After restoring an old backup, review users, API keys and invitation keys and revoke what should not exist.
+- Sessions of browsers are in the database, so users stay signed in only until their session expires; users, their roles and passwords are in it too, so a password changed or a user deactivated after the backup is as it was at the time of the backup. Removed Workers and revoked API keys, grants and invitations stay withdrawn ([withdrawal list](#removals-and-revocations-are-final)). After restoring an old backup, review users and their roles.
 - The Hub's record of what each Worker shares is part of the database and is also declared again by each Worker when it connects. History that the Hub holds for a session stays hidden until the Worker's current sharing rule says it may be shown, whatever the backup held.

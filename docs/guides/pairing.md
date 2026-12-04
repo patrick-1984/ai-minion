@@ -1,16 +1,38 @@
-# Pairing a Worker and choosing what the Hub sees
+# Adding a Worker and choosing what the Hub sees
 
 Back to the [README](../../README.md).
 
-A Worker runs alone (Solo) until you give it a Hub. Two things join it to a Hub: **pairing** (the Worker shows a code, you type it into the Hub) or an **invitation key** (the Hub gives you a key, the Worker enrolls itself with it). The quickest way is the **join command** of the Hub's Add worker page: one string with the Hub address, its fingerprint and a one-time invitation key ([add a Worker in one step](#add-a-worker-in-one-step)). After that you choose which of the machine's sessions the Hub may see. Install the Worker first: [Linux](../install/worker-linux.md), [macOS](../install/worker-macos.md), [Docker](../install/worker-docker.md), [Windows preview](../install/worker-windows-preview.md).
+A Worker runs alone (Solo) until you give it a Hub. The way to join it to a Hub is an **invitation code**: the Hub's Add worker page makes a code like `MN-7K3Q-9FXT` and shows the one line to run on the new machine, `minion worker up --server <Hub address> --code <code>` ([invite a Worker with a code](#invite-a-worker-with-a-code)). The code and the Hub check each other in the exchange; the code itself never travels. A small device that cannot use a code (ESP32, OpenWrt) joins with a [one-time key for a small device](#a-one-time-key-for-a-small-device), and the Worker can still show a [pairing code](#pair-with-a-pairing-code) that you type into the Hub. After that you choose which of the machine's sessions the Hub may see. Install the Worker first: [Linux](../install/worker-linux.md), [macOS](../install/worker-macos.md), [Docker](../install/worker-docker.md), [Windows preview](../install/worker-windows-preview.md).
 
-## Add a Worker in one step
+## Invite a Worker with a code
 
-In the Hub open **Workers**, **Add worker**, and use **Add a Worker in one step**: choose how long the command stays valid (1 hour unless you choose otherwise; only an administrator can choose more than 1 week) and, if you like, a name. The Hub creates a **one-time invitation key** (it enrolls exactly one Worker and expires) and shows the token and platform commands once.
+In the Hub open **Workers**, **Add worker**, and use **Invite with a code**:
 
-Copy the command for the Worker host. Linux and macOS keep your terminal available to choose what to share. The sudo command also offers `r` to serve root’s sessions. On Windows, run the command in a normal PowerShell window. After startup, compare the Hub and Worker fingerprints in the summary with the Workers page and approve the new Worker. The Worker runs in the background and starts again at boot or login. The native commands use `--non-interactive-share all` on a fresh unattended installation. An existing sharing choice is kept. Without a terminal (Docker, Compose, an unattended install) the Worker therefore shares all sessions; to keep them private, change `all` to `none` or `later` in the command and choose in the Hub. For scripts that provide their own credential on stdin, use `minion worker up --share-existing all --join -` (choose `none` or `later` for a narrower scope).
+- **Name** (optional): the Worker's name and the name of the invitation in the list. The Hub gives the Worker this name whatever name it announces; a second Worker of the same code gets `-2`, `-3` and so on. Without a name the Worker keeps the name it announces.
+- **Valid for**: 1 hour unless you choose otherwise. A user may choose up to 1 week; an administrator may also type any validity in hours, days or weeks (`3d`, `6w`) or choose **Unlimited**. The validity only stops new enrollments: a Worker that has enrolled keeps working.
+- **Number of machines**: 1 unless you choose more, at most 100 (an administrator: 1 000 000). A code for one machine has the form `MN-XXXX-XXXX`; a code for several machines is longer, `MN-XXXX-XXXX-XXXX`.
+- **Kind** (administrators only): **Private** (the Worker joins your space) or **Infrastructure** (a shared Worker that only an administrator can reassign).
+- **Approve the Worker at once** (administrators only, off unless you turn it on): a Worker that uses the code is approved without waiting for you, as long as you are an active administrator when it does. Leave it off unless you trust every machine that may get the code.
 
-The current Hub's join commands show the usage disclosure before the commands
+The page shows the code and the one line with it, with a copy button, and the installer commands of this Hub's release that install `minion` first and pass the code on. Copy the line and run it on the machine that should become a Worker:
+
+```sh
+minion worker up --server https://hub.example.com --code MN-7K3Q-9FXT
+```
+
+The code is then in the shell history and the process list of that machine. To keep it out of them, run the command without `--code`: in a terminal it asks `Invitation code (press Enter to pair with a pairing code instead):` on the controlling terminal, also when its standard input is a pipe, as in `curl ... | sh`. For programs and machines without a terminal:
+
+- `--code -` reads the code from the first line of standard input (the Android app hands the code over this way);
+- `MINION_CODE_FILE=<file>` reads it from a private file of the user who runs the command; the file is read once and left where it is. The environment variable `MINION_CODE` is refused: a code is never taken from the environment or the config file.
+
+Without a terminal and without one of these, `worker up` stops, names them and changes nothing. The Worker keeps the code in memory only; it writes it nowhere and never prints or logs it. It enrolls with the Hub at the address (the code is the password of a CPace exchange, so the Hub that answers is the Hub that made the code, whatever certificate it shows), prints `Hub checked by invitation code. Registered as <name>. Waiting for approval on the Hub.` with the Hub fingerprint as six words, and is **pending** until its owner or an administrator approves it ([Approve a new Worker](#approve-a-new-worker)), unless the invitation approves it at once. `minion worker status` and `minion worker verify-hub` report the Hub check as `code`.
+
+- **Wrong codes.** A wrong code for one machine retires that code at once; a code for several machines is retired after 1000 wrong guesses. A used-up, expired, revoked or retired code fails, and so does a code after a rotation of the Hub's master key ([Hub identity](hub-identity.md)), which retires every code that can still be used. A re-issue of the Hub certificate leaves codes usable.
+- **A lost answer.** When the connection ends after the Hub enrolled the Worker and before the Worker heard it, run the same command again with the same code: the Worker gets its own Worker back, and on a retry it accepts only the Hub it authenticated the first time. The Hub keeps a used code for that for at most 24 hours after its last use. After that, the owner or an administrator issues a new code for that Worker with `minion worker_enrollment_reissue --worker-id <id>` (only for a Worker that never connected); only that Worker's key can use it, and it enrolls nothing new. A Worker that was removed is never admitted again.
+- **Show a code again.** The **Invitations** page lists the codes by their first four characters, with their state, kind, uses and validity, and never shows a code. **Show code** on an unused code shows it again to its creator or an administrator, after a new sign-in made for that invitation every time: a local account types its password, an account of an identity provider signs in at the provider again. A session that is merely signed in shows nothing, an API key never gets a code, and every reveal is in the audit log (`invitation.reveal`). **Revoke** ends a code; Workers that enrolled with it keep working.
+- **From the command line.** `minion invitation_create` (with `--validity`, `--max-uses`, `--kind`, `--approve-at-once`, `--label`, `--worker-name`), `minion invitation_list` and `minion invitation_revoke` against the Hub ([API keys and MCP](api-keys-and-mcp.md)) do the same; `invitation_create` answers with the code and the line to run. No operation makes an invitation key.
+
+The current Hub's commands show the usage disclosure before the commands
 that accept it. Running one with `--accept-usage` (Windows installer
 `-AcceptUsage`) accepts monitoring for that enrollment. The Hub administrator
 and Worker owner can see metadata for shared and unshared sessions, such as
@@ -26,24 +48,17 @@ Workers keep their console access and can accept from the same command.
 Android displays the disclosure and accepts from the app. An older Hub
 keeps its previous enrollment behavior.
 
-The Docker commands enroll a disposable container through standard input, save the enrolled identity and public Hub settings in the data volume, then launch the Worker under Docker’s restart policy. The Compose file can be kept across restarts. Its separate enrollment command contains the one-time token. Both variants report the running Worker's status. [Approve a new Worker](#approve-a-new-worker).
+A Worker older than this release cannot use a code: update it first (the installer commands of the page install the current release). The Hub makes no join token (`mnj1-...`) and no reusable invitation key any more. One made before the upgrade still works until it expires or is revoked, except that a Worker of this release is refused a one-time key, also inside a join token ([one-time key for a small device](#a-one-time-key-for-a-small-device)).
 
-- `--join` sets `--server`, `--hub-fingerprint` and `--invite-key`. Giving one of them as well, by flag or environment, with a different value (also an empty `--server`, which means Solo) is an error that names both; the same value (the fingerprint also as six words) is accepted. A `hub_fingerprint` or `server` already saved in the Worker's config file is never replaced by a token: a different one stops the command before anything is sent or written (run `minion worker config unset server hub_fingerprint` to move the Worker to another Hub). `worker up` saves the Hub address and fingerprint in the config file for the service; the token and the key are never saved, printed or logged.
-- The token is a secret until the Worker has enrolled. On the command line it is visible in the process list (the Worker prints a warning); a token given but empty is an error; `MINION_JOIN_FILE=<file>` reads it from a file instead. The generated commands keep the token out of process arguments and Docker settings. The config file is never a source of the token, and `minion worker config set join` is refused.
-- The format is `mnj1-` followed by the base64url (no padding) of the compact JSON `{"hub":"<Hub URL>","key":"mnk_<fingerprint>.<secret>"}`; the Worker accepts only that canonical form.
-- Use the Worker release matching the Hub for the generated commands. Native Workers have understood the token since v0.12.0. The separate settings command also supports v0.11.0, using `--server`, `--hub-fingerprint` and `--invite-key` with the invitation delivered on a separate descriptor.
-- The page shows the token over the same connection as everything else. If a reverse proxy is in front of the Hub and you do not want to rely on it, create the key on the Hub host instead ([below](#when-you-do-not-want-to-rely-on-the-proxy)).
-- `minion worker join` and `minion worker pair` take no join token: they pair with a code.
+## Pair with a pairing code
 
-## Pair with a code
-
-On the machine that should become a Worker, as the Unix user whose sessions you serve:
+Here the Worker shows a code and you type it into the Hub. On the machine that should become a Worker, as the Unix user whose sessions you serve:
 
 ```sh
 minion worker pair --server https://hub.example.com --hub-fingerprint <the 52 characters from the Hub host>
 ```
 
-In a terminal without `--hub-fingerprint`, the Worker first asks for the Hub's fingerprint ([give the Worker the Hub fingerprint](#give-the-worker-the-hub-fingerprint)). Then it shows a code like `MN-K7Q4-XY12` and waits. A Worker that runs (`minion worker run`, `minion worker up`, the service) with a Hub address, no pairing and no invitation key does the same by itself: it prints the code on the console and in the log, and connects as soon as the code is entered, without a restart. In the Hub, open **Workers**, choose **Add worker**, type the code (capital or small letters, with or without hyphens) and, if you like, a name. The Hub and the Worker confirm each other with the code, and the Worker appears in your space as a **private Worker**: it belongs to you. It starts **pending**: see [Approve a new Worker](#approve-a-new-worker).
+In a terminal without `--hub-fingerprint`, the Worker first asks for the Hub's fingerprint ([give the Worker the Hub fingerprint](#give-the-worker-the-hub-fingerprint)). Then it shows a code like `MN-K7Q4-XY12` and waits. `minion worker up` in a terminal does the same when you press Enter at the invitation code. A Worker that runs (`minion worker run`, the service) with a Hub address, no pairing and no invitation key does the same by itself: it prints the code on the console and in the log, and connects as soon as the code is entered, without a restart. In the Hub, open **Workers**, choose **Add worker**, type the code (capital or small letters, with or without hyphens) and, if you like, a name. The Hub and the Worker confirm each other with the code, and the Worker appears in your space as a **private Worker**: it belongs to you. It starts **pending**: see [Approve a new Worker](#approve-a-new-worker).
 
 - The code box shows the **Hub fingerprint** (six words and 52 characters) of the Hub that answered, "confirmed by the pairing code: the Hub shows the same words on Workers > Add worker", and the **Worker fingerprint**. The code itself confirms the Hub: the code is the password of the CPace exchange, whose session id is the hash of both hellos, and the Hub's hello carries its key, so the code entered in your Hub completes only with your Hub's key. Compare the words with the Add worker page if you like; nothing has to be restarted. A Hub older than 0.12.0 answers only after the code was entered, so the box then has no Hub line.
 - The code is valid for 10 minutes; a fresh one is shown when it expires or the Hub rejects it. It is printed on the console and in the log, so keep those logs private. (The other deliberately printed secret is the Hub's generated first administrator password, see [security](../security.md#credentials).)
@@ -95,7 +110,7 @@ To give up a disputed pairing, remove it (like `ssh-keygen -R`) and pair again:
 minion worker verify-hub --forget --pinned <the 52 characters of the pinned key>
 ```
 
-`--pinned` must name the pinned key exactly (`minion worker status` shows it). The Worker never trusts that key again by itself: the removal is recorded in the state directory, `invite_key` is removed from the config file, and a start does not enroll again from an invitation key that is still configured (a mounted `MINION_INVITE_KEY_FILE`, `--invite-key`); it stops with a message instead. Pair again with `minion worker pair --hub-fingerprint <value>`, or run `minion worker reset` before you enroll with a new invitation key.
+`--pinned` must name the pinned key exactly (`minion worker status` shows it). The Worker never trusts that key again by itself: the removal is recorded in the state directory, `invite_key` is removed from the config file, and a start does not enroll again from an invitation key that is still configured (a mounted `MINION_INVITE_KEY_FILE`, `--invite-key`); it stops with a message instead. Pair again with `minion worker pair --hub-fingerprint <value>`, or run `minion worker reset` before you enroll with a new invitation code.
 
 ### Admit a waiting Worker: Pairing requests
 
@@ -114,19 +129,11 @@ Pairing is **idempotent per pairing code and Worker key**. If the connection end
 
 If the 10 minutes have passed, the Hub has the Worker but the Worker has no pin. The owner (or an administrator) then opens the Worker from the **Workers** list and uses **Re-issue pairing** on its page (shown only while the Worker has never connected), or `minion hub worker repair-pairing <worker>` (the operation `worker_pairing_reissue`). It opens a **10-minute window** in which the Worker's next new code completes the pairing for the same Worker row. It is offered only for a Worker that has **never connected**; for any other Worker, or one that was removed, it answers `conflict`. Run `minion worker pair` on the Worker (or wait for its fresh code) and type the new code in the Hub. If the Worker's key itself is lost, remove the Worker in the Hub and enroll the new key. The Worker's own message for this case is: `The Hub already knows this Worker key. Ask the owner to use Re-issue pairing for this Worker.`
 
-## Enroll with an invitation key
+## A one-time key for a small device
 
-An invitation key lets a machine enroll itself, for example from a script or a Compose file. In the Hub open **Invitations** (or **Add worker**, then **Create an invitation key**) and choose:
+An ESP32 or an OpenWrt router runs the thin Worker, which cannot use an invitation code. In the Hub open **Workers**, **Add worker**, and use **One-time key for a small device (ESP32, OpenWrt)**: an optional name (the device's name), how long the key is valid (1 hour unless you choose otherwise; only an administrator can choose more than **1 week**) and, for an administrator, the kind (private or infrastructure). The key, like `mnk_<fingerprint>.<secret>`, is shown **once**; it enrolls one device and expires. Enter it on the device ([ESP32 and ESPHome](esphome.md), [thin Workers](../../clients/README.md)). The **Invitations** page lists the keys with their state and revokes them. No operation of the API, the command line or MCP makes a key.
 
-- **mode**: `one_time` (enrolls exactly one Worker) or `reusable` (any number, until it expires or is revoked);
-- **lifetime**: 1h, 4h, 8h, 24h, 1w, 1m or unlimited (expiry stops new enrollments only; a Worker that has enrolled is never affected). Only an administrator can create a key that is valid longer than **1 week**;
-- **uses** (reusable keys): the number of Workers the key may enroll. A user's reusable key needs a limit: **10** when none is given, **100** at most. An administrator's reusable key without a limit stays unlimited (`--max-uses` on `invitation_create`);
-- **kind**: `private` (the Worker belongs to the user who creates the key) or `infrastructure` (a shared Worker; administrators only);
-- **Worker name** (optional, `--worker-name` on `invitation_create`): the name the enrolled Worker gets, whatever name it announces, so a Worker set up with the key alone (the Android app, an older Worker) is still named as you chose. It gets your owner prefix; a reusable key names the next Workers `-2`, `-3` and so on. Without it the Worker keeps the name it announces. The name of **Add a Worker in one step** is the Worker name too.
-
-The key, like `mnk_<fingerprint>.<secret>`, is shown **once**, with the commands to start the Worker. Since 0.12.0 every command pins the Hub: `--hub-fingerprint <52 characters>` on the command line and `MINION_HUB_FINGERPRINT` in the Compose project. The same from the command line: `minion invitation_create --mode one_time --ttl 24h` against the Hub ([API keys and MCP](api-keys-and-mcp.md)). Revoke a key on the same page, or with `invitation_revoke`.
-
-On the Worker:
+A Worker of this release uses a code instead: the Hub refuses a one-time key to a client that says it can use codes, with "use an invitation code". Invitation keys made before the upgrade (one-time and reusable) keep enrolling until they expire, are used up or are revoked, and so does the [infrastructure key file](#the-infrastructure-key-file); a Worker of this release uses such a key with `--invite-key`:
 
 ```sh
 printf '%s' 'mnk_...' > invite_key
@@ -134,15 +141,15 @@ chmod 0600 invite_key
 minion worker up --server https://hub.example.com --hub-fingerprint <52 characters> --invite-key ./invite_key --share-existing later
 ```
 
-Prefer the **file**. `--invite-key` takes the key itself, a file that holds it, or `-` to read it from standard input, and the environment form is `MINION_INVITE_KEY_FILE` (a file; `MINION_INVITE_KEY` holds the key itself). A key given literally on the command line is **visible in the process list** of the machine. The file must be owned by the user who runs the Worker and closed to everyone else. A key left on disk is a credential until it expires or you revoke it: delete the file once the Worker is enrolled (for a Worker in Docker, empty it in place instead, as [its guide](../install/worker-docker.md) shows), or revoke the key.
+Prefer the **file**. `--invite-key` takes the key itself, a file that holds it, or `-` to read it from standard input, and the environment form is `MINION_INVITE_KEY_FILE` (a file; `MINION_INVITE_KEY` holds the key itself). A key given literally on the command line is **visible in the process list** of the machine. The file must be owned by the user who runs the Worker and closed to everyone else. A key left on disk is a credential until it expires or you revoke it: delete the file once the Worker is enrolled, or revoke the key.
 
-The key carries the Hub's identity fingerprint, so a Worker that enrolls with it pins the Hub the key names without trusting any TLS certificate. That protects only when the key reaches the Worker without passing through a page a proxy can rewrite: create it on the Hub host ([below](#when-you-do-not-want-to-rely-on-the-proxy)). If the Worker also has `hub_fingerprint`, both must name the same Hub, or it stops before anything is sent.
+The key carries the Hub's identity fingerprint, so a device or Worker that enrolls with it pins the Hub the key names without trusting any TLS certificate. If the Worker also has `hub_fingerprint`, both must name the same Hub, or it stops before anything is sent.
 
 A key does not make a Worker usable by itself: a Worker that enrolls with it is **pending** until you approve it, so a stolen or leaked key cannot operate anything.
 
 ### Approve a new Worker
 
-Every new Worker starts **pending**, whichever way it joined: pairing code, invitation key or the Hub-wide infrastructure key. A pending Worker may connect, and the Hub shows it as such, but the Hub routes no operation to it (it cannot be a target of any user, key or other Worker), and the calls it makes to the Hub are refused with `worker_pending`. The one thing it may still do is retire itself (`minion worker reset` on its machine, or removing it in the Hub).
+Every new Worker starts **pending**, whichever way it joined: invitation code, pairing code, invitation key or the Hub-wide infrastructure key. The one exception is a Worker that uses an invitation code an administrator made with **Approve the Worker at once** ([invite a Worker with a code](#invite-a-worker-with-a-code)); the audit log names that invitation as what approved it. A pending Worker may connect, and the Hub shows it as such, but the Hub routes no operation to it (it cannot be a target of any user, key or other Worker), and the calls it makes to the Hub are refused with `worker_pending`. The one thing it may still do is retire itself (`minion worker reset` on its machine, or removing it in the Hub).
 
 The owner of the Worker, or an administrator, approves it:
 
@@ -156,11 +163,11 @@ Workers that existed when you upgraded to 0.6 were approved by the upgrade. Invi
 
 ### The infrastructure key file
 
-`MINION_INFRA_INVITE_KEY_FILE` names a file with one Hub-wide key that enrolls infrastructure Workers (owned by `infra_default_owner`, or the first administrator). The Hub keeps it as a row of the invitation list, keyed by the hash of its secret, with an **expiry** (`infra_invite_key_days`, default 30 days from the first load; `0` means none and the Hub warns at every start). The setting applies when the Hub first records a key: changing it later does **not** change the expiry of an existing key. To change the lifetime, set `infra_invite_key_days` **and** rotate the secret in the key file (or revoke the existing key), a **use counter** and a **revocation** that sticks. Restarting the Hub with the same file never resets the expiry or the counter and never undoes a revocation. Administrators see the row in **Invitations** and revoke it there (or with `invitation_revoke`) like any key; to rotate, put a new key in the file. Workers it enrolls are pending like all others. The key is bound to the Hub identity, so a Hub that has no root key yet (a new Hub in the state B0, before the passphrase is set) **refuses to start** while `MINION_INFRA_INVITE_KEY_FILE` is set, and its message tells you to unset it, start the Hub, set the Hub passphrase and set the variable again ([Hub identity](hub-identity.md)). A Hub migrated from 0.6 already has its root and starts with the file.
+`MINION_INFRA_INVITE_KEY_FILE` names a file with one Hub-wide key that enrolls infrastructure Workers (owned by `infra_default_owner`, or the first administrator). The Hub keeps it as a row of the invitation list, keyed by the hash of its secret, with an **expiry** (`infra_invite_key_days`, default 30 days from the first load; `0` means none and the Hub warns at every start). The setting applies when the Hub first records a key: changing it later does **not** change the expiry of an existing key. To change the lifetime, set `infra_invite_key_days` **and** rotate the secret in the key file (or revoke the existing key), a **use counter** and a **revocation** that sticks. Restarting the Hub with the same file never resets the expiry or the counter and never undoes a revocation. Administrators see the row in the invitation keys of **Invitations** and revoke it there like any key; to rotate, put a new key in the file. Workers it enrolls are pending like all others. The key is bound to the Hub identity, so a Hub that has no root key yet (a new Hub in the state B0, before the passphrase is set) **refuses to start** while `MINION_INFRA_INVITE_KEY_FILE` is set, and its message tells you to unset it, start the Hub, set the Hub passphrase and set the variable again ([Hub identity](hub-identity.md)). A Hub migrated from 0.6 already has its root and starts with the file.
 
 ## When you do not want to rely on the proxy
 
-Everything a browser shows passes through the proxy in front of the Hub. These steps, run on the Hub host, keep it out of pairing.
+Everything a browser shows passes through the proxy in front of the Hub. These steps, run on the Hub host, keep it out of adding a Worker.
 
 - **Read the fingerprint:** `minion hub identity --words` (Docker: `docker exec <hub container> minion hub identity --words`).
 - **Enter a pairing code on the Hub host**, so that no proxy sees it. The key file is an API key of the user who will own the Worker:
@@ -171,7 +178,7 @@ Everything a browser shows passes through the proxy in front of the Hub. These s
   ```
 
   With `MINION_TLS=off` use `--hub-url http://127.0.0.1:8443` and no CA file.
-- **Create an invitation key there** (`minion invitation_create --mode one_time --ttl 1h`, with the same Hub flags) and copy it to the Worker yourself. The fingerprint inside the key is then authentic, which makes a Docker Worker safe without a prompt.
+- **Create an invitation code there** (`minion invitation_create --validity 1h`, with the same Hub flags) and give it to the Worker yourself. A proxy that never saw the code cannot answer the code exchange in the Hub's place, so the Worker pins the right Hub without a fingerprint and without a prompt.
 - **Approve there:** `minion hub worker approve <the six words from the Worker console>`, with the same Hub flags.
 
 ## Choosing what the Hub sees

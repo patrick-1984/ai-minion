@@ -51,6 +51,8 @@ func TestRemoteSafeMasksEveryForm(t *testing.T) {
 		{"pairing code canonical", func(l *slog.Logger) { l.Info("code MN-K7Q4-XY12") }, []string{"K7Q4", "XY12"}},
 		{"pairing code dash-less", func(l *slog.Logger) { l.Info("x", "text", "code MNK7Q4XY12 now") }, []string{"K7Q4"}},
 		{"pairing code lower case", func(l *slog.Logger) { l.Info("x", "text", "code mn-k7q4-xy12") }, []string{"k7q4"}},
+		{"long invitation code", func(l *slog.Logger) { l.Info("code MN-K7Q4-XY12-AB34") }, []string{"K7Q4", "XY12", "AB34"}},
+		{"long invitation code dash-less", func(l *slog.Logger) { l.Info("x", "text", "code MNK7Q4XY12AB34 now") }, []string{"K7Q4", "AB34"}},
 		{"secret key", func(l *slog.Logger) { l.Info("x", "password", "pw-1", "api_key", "k-2") }, []string{"pw-1", "k-2"}},
 		{"url userinfo and query", func(l *slog.Logger) { l.Info("x", "u", "https://u:p4ss@h/x?tok=q9") }, []string{"p4ss", "q9"}},
 		{"bound attrs", func(l *slog.Logger) { l.With("token", "b0und", "u", "http://bu:bp@h").Info("x") }, []string{"b0und", "bp"}},

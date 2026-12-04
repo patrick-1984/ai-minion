@@ -17,6 +17,7 @@ import (
 	"testing/fstest"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 )
 
 // RC1 release gate, finding 6: restore names the schema of the archive and the
@@ -145,5 +146,117 @@ func TestRunHubRestoreOfAnOlderSchemaArchiveShowsBothSchemas(t *testing.T) {
 	}
 	if n, err := strconv.Atoi(m[2]); err != nil || n < 24 {
 		t.Fatalf("installed schema %q, want 24 or later", m[2])
+	}
+}
+
+// migrationsBelow returns the Hub migrations whose file names sort before
+// below, as an fs for store.WithMigrations.
+func migrationsBelow(t *testing.T, below string) fstest.MapFS {
+	t.Helper()
+	migDir := filepath.Join("..", "hub", "store", "migrations")
+	ents, err := os.ReadDir(migDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mig := fstest.MapFS{}
+	for _, e := range ents {
+		if !strings.HasSuffix(e.Name(), ".sql") || e.Name() >= below {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(migDir, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		mig["migrations/"+e.Name()] = &fstest.MapFile{Data: b}
+	}
+	return mig
+}
+
+// Migration 0046 (invitation codes): an archive of the schema before it
+// (v0.26.0) restores, and the restored Hub gains the table at its next start.
+func TestRunHubRestoreOfASchema45ArchiveGainsInvitationCodes(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, "0046"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`archive schema (\d+), written by minion [^;]+; installed schema (\d+)`).FindStringSubmatch(out.String())
+	if m == nil || m[1] != "45" {
+		t.Fatalf("want archive schema 45 in %q", out.String())
+	}
+	if n, err := strconv.Atoi(m[2]); err != nil || n < 46 {
+		t.Fatalf("installed schema %q, want 46 or later", m[2])
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if list, err := r.ListInvitationCodes(ctx, ""); err != nil || len(list) != 0 {
+		t.Fatalf("invitation codes after the restore = %+v, %v", list, err)
+	}
+}
+
+// Migration 0046 (invitation codes): a code survives a backup and a restore,
+// and its sealed value opens with the restored data key.
+func TestRunHubRestoreCarriesInvitationCodes(t *testing.T) {
+	ctx := context.Background()
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.SaveKey(filepath.Join(src, store.IdentityKeyFile), key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutHubIdentity(ctx, store.HubIdentityRow{Pub: key.Public(), Fingerprint: key.Fingerprint().String(), CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	code := identity.NewPairingCode()
+	row := store.InvitationCodeRow{
+		ID: store.NewID(), PairingID: code.PairingID(), CreatorID: "u1", Label: "lab", RootID: key.Fingerprint().String(),
+		CreatedAt: 1000, ExpiresAt: 2000,
+	}
+	if err := s.InsertInvitationCode(ctx, row, code); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	if err := runHubRestore(ctx, &bytes.Buffer{}, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	got, err := r.InvitationCodeByID(ctx, row.ID)
+	if err != nil || got.PairingID != row.PairingID || got.Label != "lab" || got.RootID != row.RootID || got.ExpiresAt != 2000 || !got.Sealed {
+		t.Fatalf("restored row = %+v, %v", got, err)
+	}
+	open, err := r.InvitationCodeSecret(ctx, row.ID)
+	if err != nil || open.Canonical() != code.Canonical() {
+		t.Fatalf("restored code: %v", err)
 	}
 }

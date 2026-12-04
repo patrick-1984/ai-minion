@@ -6,9 +6,9 @@ Most Workers should run natively ([Linux](worker-linux.md), [macOS](worker-macos
 
 The example [`deploy/compose/worker.yaml`](../../deploy/compose/worker.yaml) runs a Worker in a Debian container. The Hub image `ghcr.io/patrick-1984/minion` is **not** used for this: it has no tmux and no shell. The example installs `tmux` into a small Debian image and fetches the verified `minion` release with `bootstrap.sh` (see its header for the hosts it contacts).
 
-## Quick start: one docker run
+## Quick start
 
-For a self-contained Worker (way B below), open **Workers**, **Add worker**, **Add a Worker in one step**. Paste **Docker Compose** to create and start a project in a new subfolder of your working directory. The Docker CLI and Compose plugin need access to a running Docker daemon. Expand **All commands and files** for the Docker run command or the individual Compose steps. A disposable configuration container reads the one-time credential from standard input. The long-running container starts from the enrolled identity in the data volume, and Docker starts it again under the `unless-stopped` restart policy. The command prints the live Worker and Hub fingerprints for approval and returns to the prompt. [Add a Worker in one step](../guides/pairing.md#add-a-worker-in-one-step).
+In the Hub open **Workers**, **Add worker**, **Invite with a code**, then start the example below with the code in the file `invitation_code.txt` ([Start it](#start-it)). The Worker reads the code from that file (`MINION_CODE_FILE`) on its first start, enrolls, and waits for approval. A container has no terminal to type the code on: give it in a file, or on standard input with `--code -` (`worker up --configure-only --server <Hub address> --code -` in a disposable container that shares the data volume), never as an environment variable. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code).
 
 ## Two ways to use it
 
@@ -32,10 +32,10 @@ What the Hub may see of the sessions is still decided by the sharing choice ([pa
 ## Start it
 
 1. Download `bootstrap.sh` from the release next to the compose file.
-2. In the Hub: Workers, Add worker, Create an invitation key. The key is shown once, with commands. Save it in a file; a literal key on a command line is visible in the process list, so the example reads it from a file:
+2. In the Hub: Workers, Add worker, Invite with a code. Save the code in a file that only you can read (`umask 077` makes it so from the start); a literal code on a command line is visible in the process list, so the example reads it from a file (`MINION_CODE_FILE`):
 
    ```sh
-   printf '%s' 'mnk_...' > invite_key.txt
+   (umask 077 && printf '%s' 'MN-XXXX-XXXX' > invitation_code.txt)
    ```
 
 3. Start:
@@ -48,11 +48,11 @@ What the Hub may see of the sessions is still decided by the sharing choice ([pa
    docker compose -f worker.yaml logs worker
    ```
 
-   A container has no terminal to ask on, so the first start needs `MINION_SHARE_EXISTING`: `all`, `none` or `later` (`all` is what the Hub's generated Docker and Compose commands use; `later` shares nothing until you choose in the Hub). **Give it on the first start only.** The Worker applies the value at every start while it is set, and the value replaces a choice you made in the Hub; start later with `docker compose -f worker.yaml up -d` and no `MINION_SHARE_EXISTING`, and the saved choice, the Hub's included, stays. `MINION_HUB_FINGERPRINT` is optional: with it the Worker accepts only that Hub, and both it and the invitation key must name the same Hub. Uncomment its line in `worker.yaml` to use it. The example builds its image from an inline Dockerfile, which needs a current Docker Compose (v2.17 or newer).
+   A container has no terminal to ask on, so the first start needs `MINION_SHARE_EXISTING`: `all`, `none` or `later` (`all` is what the Hub's generated Docker and Compose commands use; `later` shares nothing until you choose in the Hub). **Give it on the first start only.** The Worker applies the value at every start while it is set, and the value replaces a choice you made in the Hub; start later with `docker compose -f worker.yaml up -d` and no `MINION_SHARE_EXISTING`, and the saved choice, the Hub's included, stays. `MINION_HUB_FINGERPRINT` is optional: with it the Worker accepts only that Hub. Uncomment its line in `worker.yaml` to use it. The example builds its image from an inline Dockerfile, which needs a current Docker Compose (v2.17 or newer).
 
-4. **Approve the Worker.** The first start enrolls the Worker, and a new Worker is **pending**: it connects, but the Hub sends it no operations until its owner or an administrator approves it. Open **Workers** in the Hub, compare the fingerprint (all six words), host name and source address with the container you started, and choose **Approve** (or run `minion hub worker approve <fingerprint>` with an administrator's API key). The Worker's log says `this Worker is waiting for approval` until then; after the approval it reconnects by itself. See [Approve a new Worker](../guides/pairing.md#approve-a-new-worker).
+4. **Approve the Worker.** The first start enrolls the Worker, and a new Worker is **pending** (unless an administrator made the invitation with "Approve the Worker at once"): it connects, but the Hub sends it no operations until its owner or an administrator approves it. Open **Workers** in the Hub, compare the fingerprint (all six words), host name and source address with the container you started, and choose **Approve** (or run `minion hub worker approve <fingerprint>` with an administrator's API key). The Worker's log says `this Worker is waiting for approval` until then; after the approval it reconnects by itself. See [Approve a new Worker](../guides/pairing.md#approve-a-new-worker).
 
-The `init` service runs once as root and gives the Worker's user the state directory, the cache and the key file. The Worker keeps its identity and database in `./worker-data` (`MINION_STATE_DIR=/data`); keep that directory, because the Worker's identity is in it. After the first start the Worker is enrolled and an enrolled Worker ignores the key. A key left in the file is still a credential until it expires or you revoke it in the Hub, but **do not delete the file**: Docker needs the mounted file to exist whenever the container is restarted or recreated, and a missing file stops the start. Empty it in place with the init service (an empty file is safe), or revoke the key on the invitations page:
+The `init` service runs once as root and gives the Worker's user the state directory, the cache and the code file. The Worker keeps its identity and database in `./worker-data` (`MINION_STATE_DIR=/data`); keep that directory, because the Worker's identity is in it. After the first start the Worker is enrolled and an enrolled Worker ignores the code. A code left in the file can still enroll another machine until it is used up, expires or you revoke it on the Invitations page, but **do not delete the file**: Docker needs the mounted file to exist whenever the container is restarted or recreated, and a missing file stops the start. Empty it in place with the init service (an empty file is safe):
 
    ```sh
    docker compose -f worker.yaml run --rm --no-deps init sh -c ': > /secret'

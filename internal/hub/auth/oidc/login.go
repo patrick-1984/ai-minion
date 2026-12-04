@@ -153,6 +153,10 @@ type Service struct {
 	// reauth holds the started re-authentications (reauth.go). It is memory
 	// only: a restart forgets them, which fails closed.
 	reauth reauthTable
+	// revealer shows an invitation code after a re-authentication made for
+	// it (reauth.go, [Service.SetInvitationRevealer]); nil refuses that
+	// purpose. It is guarded by mu.
+	revealer InvitationRevealer
 }
 
 type cachedProvider struct {

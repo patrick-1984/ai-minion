@@ -196,8 +196,9 @@ func orDash(v string) string {
 
 // Dialogs are the native dialogs. A cancelled dialog returns ok false.
 type Dialogs interface {
-	// Token asks for the join token (input hidden).
-	Token() (token string, ok bool)
+	// Connect asks for the Hub address and the invitation code (the code's
+	// input hidden).
+	Connect() (server, code string, ok bool)
 	// Confirm asks a yes/no question.
 	Confirm(text string) bool
 	// Pick shows a checklist; checked names are preselected.
@@ -316,22 +317,30 @@ func (c *Controller) SetPaused(pause bool) {
 	c.refresh()
 }
 
-// Setup asks for a join token and runs `minion worker up --join -` with the
-// token on stdin (never in the argument list).
+// SetupItem is the title and the tooltip of the menu item that runs Setup.
+func SetupItem() (title, tooltip string) {
+	return "Connect to a Hub...", "minion worker up --server <address> --code -"
+}
+
+// Setup connects the Worker to a Hub: it asks for the Hub address and the
+// invitation code and runs `minion worker up --server=<address> --code -`
+// with the code on stdin, never in the argument list. The address goes in one
+// argument with the flag, so that no address is read as an option.
 func (c *Controller) Setup() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	tok, ok := c.D.Token()
-	tok = strings.TrimSpace(tok)
-	if !ok || tok == "" {
+	server, code, ok := c.D.Connect()
+	server, code = strings.TrimSpace(server), strings.TrimSpace(code)
+	if !ok || server == "" || code == "" {
 		return
 	}
 	// `worker up` can replace a Worker that is running.
-	if !c.confirmEnd("Setting up the Hub (it may restart the Worker)") {
+	if !c.confirmEnd("Connecting to a Hub (it may restart the Worker)") {
 		return
 	}
-	if c.do(tok+"\n", "worker", "up", "--join", "-", "--legacy-join") {
-		c.D.Info("The Worker is set up. Check the Hub key words in the menu against the ones your Hub shows.")
+	if c.do(code+"\n", "worker", "up", "--server="+server, "--code", "-") {
+		c.D.Info("The Worker is set up. A new Worker waits until its owner or an admin approves it on the Hub's Workers page, " +
+			"unless its invitation approves it at once.")
 	}
 	c.refresh()
 }

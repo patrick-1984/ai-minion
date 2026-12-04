@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -12,40 +11,15 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
-// InvitationService is what the invitation handlers need from the Hub;
-// *workers.Invitations implements it.
-type InvitationService interface {
-	Create(ctx context.Context, caller workers.InvitationCaller, a ops.InvitationCreateArgs) (ops.InvitationCreateResult, error)
-	List(ctx context.Context, caller workers.InvitationCaller, all bool) (ops.InvitationListResult, error)
-	Revoke(ctx context.Context, caller workers.InvitationCaller, id string) error
-}
-
-var _ InvitationService = (*workers.Invitations)(nil)
-
-// RegisterInvitationHandlers registers invitation_create, invitation_list and
-// invitation_revoke (R91) on r. The dispatcher has already authorised the
-// caller on their own user resource (the owner and admins pass); dec is asked
-// again for the manage action to tell admins apart: an infrastructure key and
-// the list of every user's keys are admin-only. An API key carries a scope, so
+// invitationHandlers derive the caller of the invitation service from an
+// authorised request (R91). The dispatcher has already authorised the caller
+// on their own user resource (the owner and admins pass); dec is asked again
+// for the manage action to tell admins apart. An API key carries a scope, so
 // its reach over other users is decided per creator (manage on that user's
 // resource) instead of being assumed from its owner's role, and only a key
-// whose scope covers the whole Hub creates infrastructure keys.
-func RegisterInvitationHandlers(r *Registry, svc InvitationService, dec Decider) error {
-	if svc == nil || dec == nil {
-		return errors.New("api: the invitation handlers need a service and a decider")
-	}
-	h := invitationHandlers{svc: svc, dec: dec}
-	if err := HandleTyped(r, ops.OpInvitationCreate, h.create); err != nil {
-		return err
-	}
-	if err := HandleTyped(r, ops.OpInvitationList, h.list); err != nil {
-		return err
-	}
-	return HandleTyped(r, ops.OpInvitationRevoke, h.revoke)
-}
-
+// whose scope covers the whole Hub has the admin choices. The handlers of
+// the invitation codes (h_invitation_codes.go) use it.
 type invitationHandlers struct {
-	svc InvitationService
 	dec Decider
 }
 
@@ -109,31 +83,4 @@ func (h invitationHandlers) holdsManage(ctx context.Context, p authz.Principal, 
 		return false, nil
 	}
 	return false, fmt.Errorf("api: decide the admin permission: %w", err)
-}
-
-func (h invitationHandlers) create(ctx context.Context, c *Call, a ops.InvitationCreateArgs) (ops.InvitationCreateResult, error) {
-	caller, err := h.caller(ctx, c)
-	if err != nil {
-		return ops.InvitationCreateResult{}, err
-	}
-	return h.svc.Create(ctx, caller, a)
-}
-
-func (h invitationHandlers) list(ctx context.Context, c *Call, a ops.InvitationListArgs) (ops.InvitationListResult, error) {
-	caller, err := h.caller(ctx, c)
-	if err != nil {
-		return ops.InvitationListResult{}, err
-	}
-	return h.svc.List(ctx, caller, a.All)
-}
-
-func (h invitationHandlers) revoke(ctx context.Context, c *Call, a ops.InvitationRevokeArgs) (ops.WriteResult, error) {
-	caller, err := h.caller(ctx, c)
-	if err != nil {
-		return ops.WriteResult{}, err
-	}
-	if err := h.svc.Revoke(ctx, caller, a.ID); err != nil {
-		return ops.WriteResult{}, err
-	}
-	return ops.WriteResult{Outcome: ops.OutcomeDelivered}, nil
 }

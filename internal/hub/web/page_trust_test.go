@@ -1,11 +1,12 @@
 package web
 
 // W3 (v0.11.0 trust ceremony): the Hub fingerprint as six words on the Add
-// worker page (M12a), in the "invitation key created" block (M12b), on the
+// worker page (M12a), in the answer of a one-time key (M12b), on the
 // identity page, and on the pending Worker row with its confirm texts (M12c).
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -51,18 +53,27 @@ func TestAddWorkerPageShowsTheHubFingerprintBlock(t *testing.T) {
 	mustNotHave(t, body, "data-hub-fingerprint", "--hub-fingerprint")
 }
 
+// The one-time key of a small device names the Hub fingerprint it is bound to.
 func TestInvitationCreatedNamesTheHubWords(t *testing.T) {
 	fp := trustFingerprint(t)
 	key, err := identity.NewInviteKey(fp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	create := ops.InvitationCreateResult{ID: onbInviteID, Key: key.String(), Mode: ops.InvitationOneTime, Kind: ops.KindPrivate,
-		TTL: ops.TTL1w, CreatedAt: onbTime, ExpiresAt: &onbWeek}
-	connect(t, newFakeOps().reply(ops.OpInvitationCreate, create))
-	rec := onbPost(t, onbUser(t), pathInvitations, url.Values{"mode": {"one-time"}, "ttl": {"1w"}})
-	mustHave(t, rec.Body.String(), "This key is bound to Hub fingerprint", fp.Words(),
-		"accepts only that Hub and prints these words", "minion hub identity --words")
+	connect(t, newFakeOps())
+	withKeys(t, &fixedKey{key: key.String()})
+	rec := onbPost(t, onbUser(t), pathAddWorkerKey, url.Values{"ttl": {"1w"}})
+	mustHave(t, rec.Body.String(), "data-hub-words", "The key is bound to Hub fingerprint", fp.Words())
+}
+
+// fixedKey is a key service that makes the one key it holds.
+type fixedKey struct {
+	memInvites
+	key string
+}
+
+func (k *fixedKey) Create(_ context.Context, _ workers.InvitationCaller, a ops.InvitationCreateArgs) (ops.InvitationCreateResult, error) {
+	return ops.InvitationCreateResult{ID: onbInviteID, Key: k.key, Mode: a.Mode, Kind: ops.KindPrivate, TTL: a.TTL, CreatedAt: onbTime, ExpiresAt: &onbWeek}, nil
 }
 
 func TestIdentityPageShowsTheWordsAndTheOperationalKeyNote(t *testing.T) {

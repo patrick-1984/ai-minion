@@ -209,8 +209,9 @@ func (s *Store) apiKeyScopes(ctx context.Context, keyID string) ([]APIKeyScopeRo
 // RevokeAPIKey marks the key revoked at atMS together with the optional audit
 // row, in one transaction. It reports whether this call revoked it: a key that
 // is already revoked keeps its first revocation time and reports false. An
-// unknown id is [ErrAPIKeyNotFound]; the audit row is written only when the key
-// was revoked by this call.
+// unknown id is [ErrAPIKeyNotFound]; the audit row and the line of the
+// withdrawal list are written only when the key was revoked by this call, and
+// a line that cannot be written fails the revocation.
 func (s *Store) RevokeAPIKey(ctx context.Context, id string, atMS int64, audit *AuditRow) (bool, error) {
 	var changed bool
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -234,9 +235,11 @@ func (s *Store) RevokeAPIKey(ctx context.Context, id string, atMS int64, audit *
 		}
 		changed = true
 		if audit != nil {
-			return s.InsertAudit(ctx, tx, *audit)
+			if err := s.InsertAudit(ctx, tx, *audit); err != nil {
+				return err
+			}
 		}
-		return nil
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalAPIKeyRevoked, ID: id, At: withdrawalAt(atMS)})
 	})
 	return changed, err
 }
@@ -265,8 +268,10 @@ WHERE id = ?2 AND (last_used_at IS NULL OR last_used_at <= ?1 - ?3)`, atMS, id, 
 
 // RevokeAPIKeysBoundToWorker revokes every live key bound to the Worker. It
 // runs on ex, the open transaction of the caller, so that reassigning an
-// infrastructure Worker revokes its keys atomically (AD-11, AD-16, AD-17). It
-// returns the number of keys revoked.
+// infrastructure Worker revokes its keys atomically (AD-11, AD-16, AD-17); an
+// ex that is not a transaction gets one of its own. Each revoked key is added
+// to the withdrawal list before the transaction commits. It returns the
+// number of keys revoked.
 func (s *Store) RevokeAPIKeysBoundToWorker(ctx context.Context, ex Execer, workerID string, atMS int64) (int64, error) {
 	return s.revokeWhere(ctx, ex, `bound_worker_id = ?`, workerID, atMS)
 }
@@ -279,16 +284,43 @@ func (s *Store) RevokeAPIKeysOfOwner(ctx context.Context, ex Execer, ownerID str
 }
 
 func (s *Store) revokeWhere(ctx context.Context, ex Execer, cond string, arg string, atMS int64) (int64, error) {
-	if ex == nil {
-		ex = s.db
+	tx, ok := ex.(*sql.Tx)
+	if !ok {
+		var n int64
+		err := s.Tx(ctx, func(tx *sql.Tx) error {
+			var err error
+			n, err = s.revokeWhere(ctx, tx, cond, arg, atMS)
+			return err
+		})
+		return n, err
 	}
-	res, err := ex.ExecContext(ctx, `UPDATE api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND `+cond, atMS, arg)
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM api_keys WHERE revoked_at IS NULL AND `+cond, arg)
+	if err != nil {
+		return 0, fmt.Errorf("store: revoke API keys: %w", err)
+	}
+	var ws []Withdrawal
+	for rows.Next() {
+		w := Withdrawal{Kind: WithdrawalAPIKeyRevoked, At: withdrawalAt(atMS)}
+		if err := rows.Scan(&w.ID); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("store: revoke API keys: %w", err)
+		}
+		ws = append(ws, w)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("store: revoke API keys: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE api_keys SET revoked_at = ? WHERE revoked_at IS NULL AND `+cond, atMS, arg)
 	if err != nil {
 		return 0, fmt.Errorf("store: revoke API keys: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("store: revoke API keys: %w", err)
+	}
+	if err := s.appendWithdrawals(ws...); err != nil {
+		return 0, err
 	}
 	return n, nil
 }

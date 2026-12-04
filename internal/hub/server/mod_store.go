@@ -26,8 +26,10 @@ func registerStore(r *Registry) error {
 }
 
 // initStore opens the Hub database in the data dir (applying the pending
-// migrations), provides it as *store.Store, closes it at stop and adds the
-// readiness check "database".
+// migrations), applies the withdrawal list to it (epic E7), provides it as
+// *store.Store, closes it at stop and adds the readiness check "database".
+// The list is applied before any module can open an endpoint, and a list that
+// cannot be applied stops the start: there is no way to skip it.
 func initStore(ctx context.Context, env *Env) error {
 	cfg, err := Require[*Config](env)
 	if err != nil {
@@ -40,6 +42,14 @@ func initStore(ctx context.Context, env *Env) error {
 	st, err := store.OpenContext(ctx, cfg.DataDir)
 	if err != nil {
 		return err
+	}
+	applied, err := st.ApplyWithdrawals(ctx)
+	if err != nil {
+		_ = st.Close()
+		return err
+	}
+	if applied.Total() > 0 || applied.Added > 0 {
+		cfg.logger().Info("withdrawal list applied", "applied", applied.Total(), "added", applied.Added)
 	}
 	if err := Provide(env, st); err != nil {
 		_ = st.Close()

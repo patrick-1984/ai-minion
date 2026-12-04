@@ -70,10 +70,19 @@ func newEnrollHub(t *testing.T, mutate func(*EnrollConfig)) *enrollHub {
 	return &enrollHub{testHub: h, inv: inv, enr: enr, clock: clock}
 }
 
-// create makes a key for owner through the service.
+// create makes a key for owner through the service; a reusable key, which
+// the service no longer makes, is stored as a key made before the upgrade
+// (epic E1), with the use limit the service gave it then.
 func (h *enrollHub) create(owner string, admin bool, a ops.InvitationCreateArgs) ops.InvitationCreateResult {
 	h.t.Helper()
 	ensureUser(h.t, h.st, owner)
+	if a.Mode == ops.InvitationReusable {
+		limit := a.MaxUses
+		if limit == 0 && !admin {
+			limit = ops.DefaultReusableMaxUses
+		}
+		return preUpgradeKey(h.t, h.st, h.svc.Identity().Fingerprint(), owner, a, limit, h.clock.Now())
+	}
 	res, err := h.inv.Create(context.Background(), InvitationCaller{UserID: owner, Actor: owner, Admin: admin}, a)
 	if err != nil {
 		h.t.Fatal(err)
@@ -118,9 +127,15 @@ func (a answer) code() proto.Code {
 // invite.secret payload (nil sends the standard frame for secret).
 func (h *enrollHub) enroll(key *identity.Key, name string, frame any) answer {
 	h.t.Helper()
+	return h.enrollAnnouncing(key, name, nil, frame)
+}
+
+// enrollAnnouncing is enroll with a hello that announces features.
+func (h *enrollHub) enrollAnnouncing(key *identity.Key, name string, features []string, frame any) answer {
+	h.t.Helper()
 	cfg := transport.WorkerConfig{
 		Key: key, Name: name, Mode: transport.ModeEnrollInvite, HubFingerprint: h.svc.Identity().Fingerprint(),
-		Ops: []string{"send_text"}, Timeout: 10 * time.Second,
+		Ops: []string{"send_text"}, Features: features, Timeout: 10 * time.Second,
 	}
 	res, err := h.dial(cfg)
 	if err != nil {

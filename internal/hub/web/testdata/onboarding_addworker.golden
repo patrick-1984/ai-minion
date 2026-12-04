@@ -5,18 +5,49 @@
   <p><strong>Usage monitoring is part of registration for new Workers that support it.</strong> Your Hub administrator and Worker owner can see usage statistics for every session on this Worker, including unshared sessions. Reports may include session names, folders, harnesses, models, account identifiers, timing, token counts, costs, limits and collection diagnostics. Console sharing and control have separate permissions. How a session signs in is reported as the access kind only (subscription, API key or custom endpoint); no key, URL or host. Minion adds a status-line exporter and lifecycle hooks to Claude Code for tokens, cost, limits and session activity. Your existing status line keeps working. Control the integration with usage_claude_exporter=off. Minion adds lifecycle hooks to Codex profiles on Linux, macOS and Android for session activity. Review and trust them in Codex with /hooks. Disable recording with usage_codex_exporter=off. Lifecycle hooks report event types and timing without prompt or response content.</p>
   <p>Accepting adds no permission to read or control terminals. Session sharing and personal bucket choices do not change usage coverage.</p>
 </div>
-<section class="panel" aria-labelledby="join-one-step" data-join-panel>
-  <h2 id="join-one-step">Add a Worker in one step</h2>
-  <p class="muted">Creates a one-time invitation key and shows one command with everything the new machine needs: this Hub's address, its full fingerprint and the key. Run it on the machine that should become a Worker.</p>
-  <form method="post" hx-post="/workers/add/join" hx-target="#join-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+<section class="panel" aria-labelledby="code-invite" data-code-panel>
+  <h2 id="code-invite">Invite with a code</h2>
+  <p class="muted">Creates an invitation code and shows the one line that starts a Worker with it. Run it on the machine that should become a Worker, or run <code>minion worker up --server</code> with this Hub's address and type the code when it asks. The code and this Hub check each other in the exchange; the code never travels.</p>
+  <form method="post" hx-post="/workers/add/code" hx-target="#code-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
     <div class="field">
-      <label for="join-name">Name (optional)</label>
-      <input type="text" id="join-name" name="name" autocomplete="off" spellcheck="false" maxlength="64" aria-describedby="join-name-help">
-      <span id="join-name-help" class="muted">The Worker's name and the name of the key in the list. The Hub gives the Worker this name even when it is set up with the token alone (the Android app). Without a name, the Worker announces its host name.</span>
+      <label for="code-name">Name (optional)</label>
+      <input type="text" id="code-name" name="name" autocomplete="off" spellcheck="false" maxlength="64" aria-describedby="code-name-help">
+      <span id="code-name-help" class="muted">The Worker's name and the name of the invitation in the list. A second Worker of the same code gets -2, -3 and so on. Without a name, the Worker announces its host name.</span>
     </div>
     <div class="field">
-      <label for="join-ttl">Valid for (at most 1 week)</label>
-      <select id="join-ttl" name="ttl">
+      <label for="code-validity">Valid for (at most 1 week)</label>
+      <select id="code-validity" name="validity">
+        <option value="1h" selected>1 hour</option>
+        <option value="4h">4 hours</option>
+        <option value="8h">8 hours</option>
+        <option value="1d">1 day</option>
+        <option value="1w">1 week</option>
+        
+      </select>
+    </div>
+    <div class="field">
+      <label for="code-uses">Number of machines</label>
+      <input type="number" id="code-uses" name="max_uses" value="1" min="1" max="100" inputmode="numeric" aria-describedby="code-uses-help">
+      <span id="code-uses-help" class="field-hint">At most 100. A code for more than one machine is longer: MN-XXXX-XXXX-XXXX.</span>
+    </div>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span>Create the code</span></button>
+    <div id="code-result"></div>
+  </form>
+  <noscript><p class="muted">Creating a code needs JavaScript in this browser.</p></noscript>
+  <script src="/onboarding.js" defer></script>
+</section>
+<section class="panel" aria-labelledby="small-device-key" data-small-device-key>
+  <h2 id="small-device-key">One-time key for a small device (ESP32, OpenWrt)</h2>
+  <p class="muted">A small device cannot use an invitation code. This makes a one-time invitation key for it: it enrolls one device and expires. A Worker of this release uses a code instead; the Hub refuses this key from it.</p>
+  <form method="post" hx-post="/workers/add/key" hx-target="#key-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+    <div class="field">
+      <label for="key-name">Name (optional)</label>
+      <input type="text" id="key-name" name="name" autocomplete="off" spellcheck="false" maxlength="64" aria-describedby="key-name-help">
+      <span id="key-name-help" class="muted">The device's name and the name of the key in the list. Without a name, the device announces its own.</span>
+    </div>
+    <div class="field">
+      <label for="key-ttl">Valid for (at most 1 week)</label>
+      <select id="key-ttl" name="ttl">
         <option value="1h" selected>1 hour</option>
         <option value="4h">4 hours</option>
         <option value="8h">8 hours</option>
@@ -25,12 +56,9 @@
         
       </select>
     </div>
-    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span>Create the join command</span></button>
-    <div id="join-result"></div>
+    <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span>Create the key</span></button>
+    <div id="key-result"></div>
   </form>
-  <noscript><p class="muted">Creating a join command needs JavaScript in this browser.</p></noscript>
-  
-  <script src="/onboarding.js" defer></script>
 </section>
 <section class="panel" aria-labelledby="other-devices">
   <h2 id="other-devices">Other devices</h2>
@@ -58,11 +86,7 @@
     <div id="pair-result" aria-live="polite"></div>
   </form>
   <noscript><p class="muted">Adding a Worker needs JavaScript in this browser.</p></noscript>
-</section>
-<section class="panel" aria-labelledby="invite-method">
-  <h2 id="invite-method">Use an invitation</h2>
-  <p class="muted">For a reusable key (many machines, for example from a script or an image) or an admin's infrastructure key. The key is shown once when you create it, together with commands that start the Worker and pin this Hub's fingerprint.</p>
-  <a class="btn btn-secondary" href="/invitations"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span>Create an invitation key</span></a>
+  
 </section>
 </div>
 <div data-pairing-requests-panel><div id="pairing-requests" data-pairing-requests hx-get="/workers/pairing-requests" hx-trigger="load, every 5s" hx-swap="innerHTML"></div>

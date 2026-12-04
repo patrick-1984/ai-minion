@@ -53,7 +53,7 @@ Run it in the foreground instead (to try it):
 minion worker up --foreground
 ```
 
-To enroll and start the launchd agent in one step, open **Workers**, **Add worker**, **Add a Worker in one step** in the Hub and paste its macOS command into your terminal. Choose what to share, then compare the fingerprints from the startup summary when approving the Worker. [Add a Worker in one step](../guides/pairing.md#add-a-worker-in-one-step).
+To enroll and start the launchd agent, open **Workers**, **Add worker**, **Invite with a code** in the Hub and paste the one line it shows into your terminal: `minion worker up --server https://hub.example.com --code MN-7K3Q-9FXT`. Without `--code` the command asks for the code; without a terminal give it with `--code -` or `MINION_CODE_FILE`. The Worker waits for approval: compare the fingerprint it prints when approving it on the Workers page. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code).
 
 ## Check and change
 

@@ -661,6 +661,13 @@ func (d *Dispatcher) decode(w http.ResponseWriter, r *http.Request, op ops.Op, r
 			return nil, "", err
 		}
 	}
+	// A member of a retired key form (invitation_create: mode, ttl) is
+	// refused, never ignored: the request is for something else.
+	for _, name := range ops.RetiredMembers(op.Name) {
+		if _, ok := obj[name]; ok {
+			return nil, "", errUnknownMember(name)
+		}
+	}
 	// An internal member (ops.HiddenMember, such as pipe_send's message_id) is
 	// no argument of the public API: like any unknown member it is ignored, so
 	// a caller cannot set what only the Hub sets.

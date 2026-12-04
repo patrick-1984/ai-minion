@@ -35,11 +35,15 @@ type tool struct {
 }
 
 // buildTools derives one tool per op. Write ops are left out unless
-// allowWrites is set. The list keeps the order of list (the catalog is sorted
-// by name).
+// allowWrites is set, and an op that only a browser session may run
+// (SessionOnly, such as invitation_reveal) is never a tool. The list keeps the
+// order of list (the catalog is sorted by name).
 func buildTools(list []ops.Op, allowWrites bool) ([]tool, error) {
 	var out []tool
 	for _, op := range list {
+		if op.SessionOnly {
+			continue
+		}
 		// The read-only server leaves out every op that changes state: a Write
 		// op and an op that Mutates (share_set) alike.
 		if op.ChangesState() && !allowWrites {

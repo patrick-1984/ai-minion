@@ -362,15 +362,15 @@ func TestHubIdentityLifecycleFromAMigratedHubWithARealWorker(t *testing.T) {
 		return p.Seq == 1 && newRoot.Matches(p.Pub) && r.MaxSerial == third.Serial
 	})
 
-	// 6. A new invitation carries the new root's fingerprint.
-	code, body := h.rest(ops.OpInvitationCreate, ops.InvitationCreateArgs{Mode: ops.InvitationOneTime, TTL: ops.TTL1h, Name: "after-rotation"})
-	var inv ops.InvitationCreateResult
+	// 6. A new invitation is made under the new root.
+	code, body := h.rest(ops.OpInvitationCreate, ops.InvitationCodeCreateArgs{Validity: "1h", Label: "after-rotation"})
+	var inv ops.InvitationCodeCreateResult
 	if code != 200 || json.Unmarshal(body, &inv) != nil {
 		t.Fatalf("invitation_create = %d %s", code, body)
 	}
-	pk, err := identity.ParseInviteKey(inv.Key)
-	if err != nil || pk.Fingerprint != newRoot {
-		t.Fatalf("the invitation names %v, want the new root %v (%v)", pk.Fingerprint, newRoot, err)
+	codeRow, err := h.st.InvitationCodeByID(context.Background(), inv.ID)
+	if err != nil || codeRow.RootID != newRoot.String() {
+		t.Fatalf("the invitation was made under %q, want the new root %v (%v)", codeRow.RootID, newRoot, err)
 	}
 
 	// 7. A Hub restart on the same data directory still serves the Worker,

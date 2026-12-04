@@ -67,6 +67,11 @@ type workerSetupDeps struct {
 	assumeSetUp bool
 	// runAsUser runs this binary as the target user (A57); nil runs it for real.
 	runAsUser func(ctx context.Context, t service.Target, binary string, args []string, out io.Writer) error
+	// codeGiven is set by "worker up" when it holds an invitation code for this
+	// Worker (worker_code_input.go): the code enrolls it and authenticates the
+	// Hub, so the wizard offers no pairing code and nothing asks for the Hub
+	// fingerprint.
+	codeGiven bool
 }
 
 func defaultWorkerSetupDeps() workerSetupDeps {
@@ -292,7 +297,7 @@ func (d workerSetupDeps) fingerprintGate(cmd *cobra.Command, res *config.Resolve
 	if err != nil {
 		return err
 	}
-	if hub.Server == "" || hub.Fingerprint != "" {
+	if hub.Server == "" || hub.Fingerprint != "" || d.codeGiven {
 		return nil
 	}
 	if given, _, err := config.InviteKeyGiven(res); err != nil || given {
@@ -456,6 +461,9 @@ func (d workerSetupDeps) runWizard(cmd *cobra.Command, res *config.Resolver, cor
 	if err != nil {
 		return setup.Result{}, err
 	}
+	if d.codeGiven && !explicit {
+		skip = codeSkipMessage
+	}
 	t.SkipPairing = skip
 	if interactive {
 		_, _ = fmt.Fprintln(out, "Minion Worker setup")
@@ -473,6 +481,10 @@ func (d workerSetupDeps) runWizard(cmd *cobra.Command, res *config.Resolver, cor
 	}
 	return result, err
 }
+
+// codeSkipMessage replaces the pairing step of the wizard of "worker up" when
+// the command holds an invitation code for this Worker.
+const codeSkipMessage = "An invitation code was given. This Worker enrolls with it right after this setup, so no pairing code is needed."
 
 // inviteSkipMessage returns the text that replaces the pairing step when an
 // invitation key is configured, and "" when none is. It uses
