@@ -215,6 +215,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)
 		},
 		OnHubPinChanged: rcv.Clear,
+		OnRevoked:       claudeRevoked(s, log, env.RequestStop),
 		Policy:          policy,
 		Dialer:          d.dialer,
 		Clock:           d.clock,

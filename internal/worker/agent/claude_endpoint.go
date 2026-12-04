@@ -141,6 +141,20 @@ func attachRestart(a AttachArgs, hub, own string) string {
 	return "build"
 }
 
+// claudeRevoked is the connector's OnRevoked of the Worker of a Claude app:
+// removed in the Hub, it stops, and the extension starts it again, so that it
+// pairs again and its request appears under Workers > Pairing requests (a
+// normal Worker pairs again at its next start). nil for every other Worker.
+func claudeRevoked(s Settings, log interface{ Info(string, ...any) }, stop func()) func() {
+	if !s.Managed.Claude {
+		return nil
+	}
+	return func() {
+		log.Info("removed by the Hub: the Worker of this Claude app stops; the extension starts it again to ask to be admitted")
+		stop()
+	}
+}
+
 // Module of the idle stop of the Worker of a Claude app: it starts after the
 // local socket and the connector, and the Worker stops [ClaudeIdleStop] after
 // its last connection detached (or after the start, when none attaches).

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -15,6 +16,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // ServerName is the implementation name the server announces.
@@ -104,10 +106,31 @@ func ClaudeAppOps() []ops.Op {
 	var out []ops.Op
 	for _, op := range ops.All() {
 		if keep[op.Name] && !op.Unreleased {
+			if op.Name == ops.OpSessionsList {
+				op.Args = reflect.TypeFor[ClaudeSessionsListArgs]()
+			}
 			out = append(out, op)
 		}
 	}
 	return out
+}
+
+// ClaudeSessionsListArgs are the arguments of sessions_list in the extension
+// of the Claude desktop app: the Worker to list, by its id from workers_list.
+// The extension has no --hub-worker to name one; its Worker sends a listing
+// that names another Worker on to the Hub, which lists only the sessions the
+// app's grants cover there. Empty lists the app's own connections.
+type ClaudeSessionsListArgs struct {
+	WorkerID string `json:"worker_id,omitempty" jsonschema:"Optional. The id (UUIDv7) of the Worker to list, from workers_list. Without it the list shows this app's own connections. Another Worker lists only the sessions this app may reach."`
+}
+
+// Validate refuses a worker_id that is not a Worker id: a name is not
+// resolved.
+func (a *ClaudeSessionsListArgs) Validate() error {
+	if a.WorkerID != "" && !ops.ValidUUIDv7(a.WorkerID) {
+		return proto.NewError(proto.CodeInvalidArgument, "worker_id must be a Worker id (a UUIDv7) from workers_list; a Worker name is not resolved")
+	}
+	return nil
 }
 
 // Server serves the operation catalog as MCP tools (AD-22). Tools are fixed at

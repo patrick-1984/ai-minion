@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -185,5 +186,22 @@ func TestClaudeUpdateBlock(t *testing.T) {
 	b := ManagedUpdateBlock(config.ManagedHost{Claude: true})
 	if !strings.Contains(b, "Claude desktop extension") || len(b) > 160 {
 		t.Fatalf("block %q", b)
+	}
+}
+
+// Removed in the Hub, the Worker of a Claude app stops, so that the
+// extension starts it again and it asks to be admitted; a normal Worker keeps
+// running as before.
+func TestClaudeWorkerStopsWhenRemoved(t *testing.T) {
+	log := &logBuf{}
+	l := slog.New(slog.NewTextHandler(log, nil))
+	if f := claudeRevoked(Settings{}, l, func() { t.Fatal("a normal Worker stopped") }); f != nil {
+		t.Fatal("a normal Worker has a revoke hook")
+	}
+	stopped := false
+	f := claudeRevoked(Settings{WorkerCore: config.WorkerCore{Managed: config.ManagedHost{Claude: true}}}, l, func() { stopped = true })
+	f()
+	if !stopped || !strings.Contains(log.String(), "removed by the Hub") {
+		t.Fatalf("stopped %v, log %s", stopped, log.String())
 	}
 }

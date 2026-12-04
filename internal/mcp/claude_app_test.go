@@ -94,3 +94,36 @@ func TestReadyRefusesBeforeAnythingIsSent(t *testing.T) {
 		t.Fatalf("ready call %s", text(res))
 	}
 }
+
+// The extension's sessions_list takes an optional worker_id (the extension
+// has no --hub-worker): the app finds a Worker with workers_list and lists it.
+// A name is refused before anything is sent; the catalog's sessions_list of
+// every other server keeps its schema.
+func TestClaudeAppSessionsListTakesAWorkerID(t *testing.T) {
+	fb := newFake()
+	fb.results[ops.OpSessionsList] = json.RawMessage(`{"sessions":[]}`)
+	cs := connect(t, Config{Backend: fb, Ops: ClaudeAppOps()})
+	worker := ops.NewUUIDv7()
+	if res := callTool(t, cs, ops.OpSessionsList, map[string]any{"worker_id": worker}); res.IsError {
+		t.Fatalf("sessions_list of another Worker: %s", text(res))
+	}
+	if got := fb.last(t); got.op != ops.OpSessionsList || !strings.Contains(string(got.args), `"worker_id":"`+worker+`"`) {
+		t.Fatalf("backend call %s %s", got.op, got.args)
+	}
+	if res := callTool(t, cs, ops.OpSessionsList, map[string]any{}); res.IsError || strings.Contains(string(fb.last(t).args), "worker_id") {
+		t.Fatalf("sessions_list of the app: %s %s", text(res), fb.last(t).args)
+	}
+	n := fb.callCount()
+	for _, bad := range []any{"box-1", 7} {
+		if res := callTool(t, cs, ops.OpSessionsList, map[string]any{"worker_id": bad}); !res.IsError {
+			t.Fatalf("worker_id %v accepted", bad)
+		}
+	}
+	if fb.callCount() != n {
+		t.Fatal("a refused worker_id reached the backend")
+	}
+	plain := connect(t, Config{Backend: newFake()})
+	if res := callTool(t, plain, ops.OpSessionsList, map[string]any{"worker_id": worker}); !res.IsError {
+		t.Fatal("the catalog's sessions_list took a worker_id")
+	}
+}
