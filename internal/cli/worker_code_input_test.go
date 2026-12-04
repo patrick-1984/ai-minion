@@ -1,0 +1,672 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+// testInvitationCode is the code of these tests as the Hub shows it, and
+// testCodeCanonical its canonical form (the CPace password).
+const (
+	testInvitationCode = "MN-7K3Q-9FXT"
+	testCodeCanonical  = "7K3Q9FXT"
+	testCodeHub        = "https://hub.example:8443"
+)
+
+// fakeCodeDialer stands for the Hub of the enroll_code mode: it records the
+// code and the Hub address of every attempt and welcomes the Worker.
+type fakeCodeDialer struct {
+	mu       sync.Mutex
+	codes    []string
+	hubs     []string
+	approved bool
+	err      error
+}
+
+func (d *fakeCodeDialer) Enroll(_ context.Context, p agent.CodeParams) (*agent.CodeOutcome, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.codes = append(d.codes, p.Code.Canonical())
+	d.hubs = append(d.hubs, p.HubURL)
+	if d.err != nil {
+		return nil, d.err
+	}
+	return &agent.CodeOutcome{
+		Pin: identity.Pin{Pub: ed25519.PublicKey(bytes.Repeat([]byte{9}, 32))},
+		Welcome: agent.HubWelcome{Type: proto.TypeWelcome, WorkerID: "w-code-1", Name: "build-box", Owner: "ann", OwnerID: "u-ann",
+			Kind: "worker", Pending: !d.approved},
+	}, nil
+}
+
+func (d *fakeCodeDialer) seen() (codes, hubs []string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return append([]string(nil), d.codes...), append([]string(nil), d.hubs...)
+}
+
+// codeTTY is the controlling terminal of a test: what the person types, and
+// what the command wrote to it. opened counts the opens; noTTY makes the open
+// fail, as it does without a controlling terminal.
+type codeTTY struct {
+	typed  string
+	noTTY  bool
+	out    bytes.Buffer
+	opened int
+}
+
+func (c *codeTTY) open() (io.ReadWriteCloser, error) {
+	c.opened++
+	if c.noTTY {
+		return nil, errors.New("no controlling terminal")
+	}
+	return fakeTTY{strings.NewReader(c.typed), &c.out}, nil
+}
+
+// codeFixture is a "worker up" for ann with the invitation codes switched on,
+// a fake Hub and a fake controlling terminal.
+func codeFixture(t *testing.T) (*upFixture, *fakeCodeDialer, *codeTTY) {
+	t.Helper()
+	f := newUpFixture(t, false)
+	d := &fakeCodeDialer{}
+	tty := &codeTTY{noTTY: true}
+	f.deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	return f, d, tty
+}
+
+// codeEnrollment reads the enrollment in dir.
+func codeEnrollment(t *testing.T, dir string) (agent.Enrollment, bool) {
+	t.Helper()
+	st, err := store.OpenContext(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	e, ok, err := agent.NewEnrollments(st, dir).Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, ok
+}
+
+// noCodeIn fails the test when one of the texts holds the code in any form.
+func noCodeIn(t *testing.T, texts map[string]string) {
+	t.Helper()
+	for name, s := range texts {
+		up := strings.ToUpper(s)
+		if strings.Contains(up, testInvitationCode) || strings.Contains(up, testCodeCanonical) || strings.Contains(up, "7K3Q-9FXT") {
+			t.Errorf("%s holds the invitation code:\n%s", name, s)
+		}
+	}
+}
+
+// The installer pipes the script into a shell: standard input is a pipe, and
+// the code is asked on the controlling terminal. The Worker enrolls with it
+// before the service is installed and waits for approval; the code is in no
+// output, no argument, no config file and no Worker state.
+func TestWorkerCodeInputPromptsOnTheTerminalWithStdinAPipe(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	tty.noTTY, tty.typed = false, testInvitationCode+"\n"
+	out, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later")
+	if err != nil {
+		t.Fatalf("worker up: %v\nstderr: %s", err, f.stderr)
+	}
+	if !strings.Contains(tty.out.String(), "Invitation code") {
+		t.Errorf("the terminal showed %q", tty.out.String())
+	}
+	codes, hubs := d.seen()
+	if len(codes) != 1 || codes[0] != testCodeCanonical || hubs[0] != testCodeHub {
+		t.Fatalf("the Hub saw codes %v at %v", codes, hubs)
+	}
+	if !strings.Contains(out, "Hub checked by invitation code. Registered as build-box. Waiting for approval on the Hub.") {
+		t.Errorf("output:\n%s", out)
+	}
+	enr, ok := codeEnrollment(t, f.stateDir())
+	if !ok || enr.Check() != store.HubCheckCode || enr.WorkerID != "w-code-1" {
+		t.Fatalf("enrollment %+v (%v)", enr, ok)
+	}
+	calls := f.runCalls()
+	if len(calls) == 0 {
+		t.Fatal("no service was installed after the enrollment")
+	}
+	if got := readWorkerUpConfig(t, filepath.Join(f.stateDir(), "config.json"))[config.KeyServer]; got != testCodeHub {
+		t.Errorf("server = %q", got)
+	}
+	texts := map[string]string{"stdout": out, "stderr": f.stderr.String(), "calls": strings.Join(f.events, "\n")}
+	_ = filepath.WalkDir(f.stateDir(), func(p string, de os.DirEntry, err error) error {
+		if err == nil && !de.IsDir() {
+			if b, rerr := os.ReadFile(p); rerr == nil {
+				texts[p] = string(b)
+			}
+		}
+		return nil
+	})
+	noCodeIn(t, texts)
+}
+
+// The form of the Android app and of Docker: --configure-only with the code
+// on standard input enrolls and saves the settings, and installs nothing.
+func TestWorkerCodeInputConfigureOnly(t *testing.T) {
+	f, d, _ := codeFixture(t)
+	out, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--configure-only", "--server", testCodeHub, "--share-existing", "later",
+		"--code", "-")
+	if err != nil {
+		t.Fatalf("worker up --configure-only: %v\n%s", err, out)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 {
+		t.Errorf("the Hub saw %v", codes)
+	}
+	if enr, ok := codeEnrollment(t, f.stateDir()); !ok || enr.Check() != store.HubCheckCode {
+		t.Errorf("enrollment %+v (%v)", enr, ok)
+	}
+	if len(f.runCalls()) != 0 || !strings.Contains(out, "Settings saved to") {
+		t.Errorf("calls %v, output:\n%s", f.runCalls(), out)
+	}
+}
+
+// An approved-at-once welcome is reported as such.
+func TestWorkerCodeInputApprovedAtOnce(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	d.approved = true
+	tty.noTTY, tty.typed = false, strings.ToLower(testInvitationCode)+"\n"
+	out, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later")
+	if err != nil || !strings.Contains(out, "Registered as build-box, approved at once by the invitation.") {
+		t.Fatalf("worker up: %v\n%s", err, out)
+	}
+}
+
+// --code - reads the first line of standard input and nothing after it; the
+// terminal is not asked.
+func TestWorkerCodeInputFromStdin(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	tty.noTTY = false
+	rest := "this line is never read\n"
+	in := strings.NewReader("  " + strings.ToLower(testInvitationCode) + "  \n" + rest)
+	out, err := f.runIn(in, "--server", testCodeHub, "--share-existing", "later", "--code", "-")
+	if err != nil {
+		t.Fatalf("worker up: %v\nstderr: %s", err, f.stderr)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
+		t.Fatalf("the Hub saw %v", codes)
+	}
+	if left, _ := io.ReadAll(in); string(left) != rest {
+		t.Errorf("more than the first line was read: %q left", left)
+	}
+	if tty.opened != 0 {
+		t.Error("the terminal was asked although --code - gave the code")
+	}
+	noCodeIn(t, map[string]string{"stdout": out, "stderr": f.stderr.String()})
+}
+
+// MINION_CODE_FILE names a private file of the operator: it is read once and
+// left where it is. A file that others can read is refused before anything
+// is sent.
+func TestWorkerCodeInputFromAPrivateFileThatStays(t *testing.T) {
+	f, d, _ := codeFixture(t)
+	path := filepath.Join(t.TempDir(), "code")
+	if err := os.WriteFile(path, []byte(testInvitationCode+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		// A temporary file inherits the access list of its directory there;
+		// identity tests the private check of Windows.
+		f.deps.codes.readFile = os.ReadFile
+	}
+	f.env[codeFileEnv] = path
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+		t.Fatalf("worker up: %v\nstderr: %s", err, f.stderr)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
+		t.Fatalf("the Hub saw %v", codes)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != testInvitationCode+"\n" {
+		t.Fatalf("the operator's file was changed or deleted: %q %v", b, err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return // the mode bits do not make a file readable for others there
+	}
+	g, d2, _ := codeFixture(t)
+	open := filepath.Join(t.TempDir(), "code")
+	if err := os.WriteFile(open, []byte(testInvitationCode+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(open, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g.env[codeFileEnv] = open
+	_, err := g.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later")
+	if err == nil || !strings.Contains(err.Error(), codeFileEnv) || !strings.Contains(err.Error(), "private") {
+		t.Fatalf("a file others can read was accepted: %v", err)
+	}
+	noCodeIn(t, map[string]string{"error": err.Error()})
+	if codes, _ := d2.seen(); len(codes) != 0 || len(g.runCalls()) != 0 {
+		t.Errorf("something was sent or installed: %v %v", codes, g.runCalls())
+	}
+	if _, err := os.Stat(open); err != nil {
+		t.Errorf("the refused file was removed: %v", err)
+	}
+}
+
+// Without a terminal, without --code - and without MINION_CODE_FILE the
+// command concludes nothing: it stops, names both ways, sends nothing,
+// installs nothing and creates no Worker state (G9).
+func TestWorkerCodeInputWithoutTerminalStopsAndNamesTheWays(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	_, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later")
+	if err == nil || !strings.Contains(err.Error(), "--code -") || !strings.Contains(err.Error(), codeFileEnv) {
+		t.Fatalf("err = %v", err)
+	}
+	if tty.opened != 1 {
+		t.Errorf("the terminal was opened %d times", tty.opened)
+	}
+	if codes, _ := d.seen(); len(codes) != 0 || len(f.runCalls()) != 0 {
+		t.Errorf("something was sent or installed: %v %v", codes, f.runCalls())
+	}
+	if _, err := os.Stat(filepath.Join(f.stateDir(), store.DBFile)); err == nil {
+		t.Error("the refusal created the Worker state")
+	}
+}
+
+// The end of the input before an answer is no answer: the command stops.
+func TestWorkerCodeInputEndOfInputIsNoAnswer(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	tty.noTTY = false
+	_, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later")
+	if err == nil || !strings.Contains(err.Error(), "no invitation code was typed") {
+		t.Fatalf("err = %v", err)
+	}
+	if codes, _ := d.seen(); len(codes) != 0 || len(f.runCalls()) != 0 {
+		t.Errorf("something was sent or installed: %v %v", codes, f.runCalls())
+	}
+}
+
+// A mistyped answer repeats the question; an empty answer keeps the pairing
+// code of today: nothing is sent with a code and the service is installed as
+// before.
+func TestWorkerCodeInputPromptAnswers(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	tty.noTTY, tty.typed = false, "MN-7K3Q\n"+testInvitationCode+"\n"
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+		t.Fatalf("worker up: %v", err)
+	}
+	if got := tty.out.String(); strings.Count(got, "Invitation code") != 2 || !strings.Contains(got, "That is not an invitation code") {
+		t.Errorf("the terminal showed %q", got)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
+		t.Fatalf("the Hub saw %v", codes)
+	}
+
+	g, d2, tty2 := codeFixture(t)
+	tty2.noTTY, tty2.typed = false, "\n"
+	if _, err := g.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+		t.Fatalf("worker up after Enter: %v", err)
+	}
+	if codes, _ := d2.seen(); len(codes) != 0 {
+		t.Errorf("a code was sent after Enter: %v", codes)
+	}
+	if len(g.runCalls()) == 0 {
+		t.Error("Enter did not continue as before: no service was installed")
+	}
+	if _, ok := codeEnrollment(t, g.stateDir()); ok {
+		t.Error("an enrollment was stored without a code")
+	}
+}
+
+// No form takes the code as the value of an argument or of an environment
+// variable, and none of the refusals repeats it.
+func TestWorkerCodeInputNeverTakesALiteralValue(t *testing.T) {
+	cases := map[string]func(f *upFixture) []string{
+		"--code with the code": func(*upFixture) []string { return []string{"--code", testInvitationCode} },
+		"argument":             func(*upFixture) []string { return []string{testInvitationCode} },
+		"MINION_CODE": func(f *upFixture) []string {
+			f.env[codeEnv] = testInvitationCode
+			return nil
+		},
+		"MINION_CODE_FILE with the code": func(f *upFixture) []string {
+			f.env[codeFileEnv] = testInvitationCode
+			return nil
+		},
+		"two sources": func(f *upFixture) []string {
+			path := filepath.Join(f.t.TempDir(), "code")
+			if err := os.WriteFile(path, []byte(testInvitationCode), 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+			f.env[codeFileEnv] = path
+			return []string{"--code", "-"}
+		},
+		"with an invitation key": func(*upFixture) []string { return []string{"--code", "-", "--invite-key", "/nonexistent/key"} },
+	}
+	for name, setup := range cases {
+		f, d, _ := codeFixture(t)
+		args := append([]string{"--server", testCodeHub, "--share-existing", "later"}, setup(f)...)
+		_, err := f.runIn(readFailer{t}, args...)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		noCodeIn(t, map[string]string{name + ": error": err.Error(), name + ": stderr": f.stderr.String()})
+		if codes, _ := d.seen(); len(codes) != 0 || len(f.runCalls()) != 0 {
+			t.Errorf("%s: something was sent or installed: %v %v", name, codes, f.runCalls())
+		}
+	}
+}
+
+// A code needs a Hub address; a join token and a code are never mixed.
+func TestWorkerCodeInputNeedsTheHubAndOnlyOneCredential(t *testing.T) {
+	f, d, _ := codeFixture(t)
+	_, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--share-existing", "later", "--code", "-")
+	if err == nil || !strings.Contains(err.Error(), "--server") {
+		t.Fatalf("a code without a Hub: %v", err)
+	}
+	text, _ := testJoinToken(t, testCodeHub)
+	f.env["MINION_JOIN"] = text
+	_, err = f.runIn(strings.NewReader(testInvitationCode+"\n"), "--share-existing", "later", "--code", "-")
+	if err == nil || !strings.Contains(err.Error(), "join token") || strings.Contains(err.Error(), text) {
+		t.Fatalf("a code with a join token: %v", err)
+	}
+	if codes, _ := d.seen(); len(codes) != 0 {
+		t.Errorf("sent: %v", codes)
+	}
+}
+
+// An enrolled Worker is not asked for a code; a code given to it is not read
+// and not used, and the command says so.
+func TestWorkerCodeInputNotUsedByAnEnrolledWorker(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	tty.noTTY, tty.typed = false, testInvitationCode+"\n"
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+		t.Fatal(err)
+	}
+	tty.noTTY = true
+	opened := tty.opened
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub); err != nil {
+		t.Fatalf("worker up of an enrolled Worker: %v", err)
+	}
+	if tty.opened != opened {
+		t.Error("an enrolled Worker was asked for a code")
+	}
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--code", "-"); err != nil {
+		t.Fatalf("worker up --code - of an enrolled Worker: %v", err)
+	}
+	if !strings.Contains(f.stderr.String(), "already enrolled") || !strings.Contains(f.stderr.String(), "--replace") {
+		t.Errorf("stderr: %s", f.stderr)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 {
+		t.Errorf("the Hub saw %v", codes)
+	}
+}
+
+// A paused Worker makes no Hub request: the code is not asked and nothing
+// changes.
+func TestWorkerCodeInputRefusedWhilePaused(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	tty.noTTY = false
+	if err := os.MkdirAll(f.stateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := agent.WritePause(f.stateDir(), true); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later")
+	if err == nil || !strings.Contains(err.Error(), "paused") {
+		t.Fatalf("err = %v", err)
+	}
+	if tty.opened != 0 {
+		t.Error("a paused Worker was asked for a code")
+	}
+	if codes, _ := d.seen(); len(codes) != 0 || len(f.runCalls()) != 0 {
+		t.Errorf("something was sent or installed: %v %v", codes, f.runCalls())
+	}
+}
+
+// A refusal of the Hub stops the command before anything is installed, and
+// the code is not tried again.
+func TestWorkerCodeInputHubRefusal(t *testing.T) {
+	f, d, _ := codeFixture(t)
+	d.err = proto.NewError(proto.CodePairingCodeInvalid, "pairing code invalid")
+	_, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--server", testCodeHub, "--share-existing", "later", "--code", "-")
+	if !errors.Is(err, agent.ErrInvitationCodeInvalid) || !strings.Contains(err.Error(), "no service was installed") {
+		t.Fatalf("err = %v", err)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 {
+		t.Errorf("the Hub saw %v", codes)
+	}
+	if len(f.runCalls()) != 0 {
+		t.Errorf("a service was installed: %v", f.runCalls())
+	}
+	noCodeIn(t, map[string]string{"error": err.Error()})
+}
+
+// With a code the first-run wizard of "worker up" offers no pairing code and
+// does not ask for the Hub fingerprint: the code authenticates the Hub.
+func TestWorkerCodeInputSkipsThePairingStepAndTheFingerprintQuestion(t *testing.T) {
+	f, rig := serviceGate(t, false, true, "build")
+	delete(f.env, "MINION_HUB_FINGERPRINT")
+	d := &fakeCodeDialer{}
+	tty := &codeTTY{typed: testInvitationCode + "\n"}
+	f.deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	// Answers of the wizard on standard input: share all sessions.
+	out, err := f.runIn(strings.NewReader("1\n"), "--server", testCodeHub)
+	if err != nil {
+		t.Fatalf("worker up: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "An invitation code was given") {
+		t.Errorf("the wizard did not skip the pairing step:\n%s", out)
+	}
+	if strings.Contains(out, "Type skip") {
+		t.Errorf("the Hub fingerprint was asked:\n%s", out)
+	}
+	if got := rig.pair.n(); got != 0 {
+		t.Errorf("the wizard paired %d times", got)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 {
+		t.Errorf("the Hub saw %v", codes)
+	}
+}
+
+// --replace works with a code (A13): the decision first, then the code, both
+// before the old Worker is stopped; the new profile enrolls with the code.
+func TestWorkerCodeInputReplace(t *testing.T) {
+	r := newReplaceRig(t)
+	d := &fakeCodeDialer{}
+	r.deps.codes = workerCodeDeps{enabled: true, tty: func() (io.ReadWriteCloser, error) { return nil, errors.New("no tty") }, dialer: d}
+	out, err := r.runIn(strings.NewReader(testInvitationCode+"\n"), "--server", "https://new.example:9443", "--non-interactive-share", "all",
+		"--replace", "--code", "-")
+	if err != nil {
+		t.Fatalf("replace: %v\n%s", err, out)
+	}
+	if _, hubs := d.seen(); len(hubs) != 1 || hubs[0] != "https://new.example:9443" {
+		t.Fatalf("the Hub saw %v", hubs)
+	}
+	cfg := readWorkerUpConfig(t, filepath.Join(r.stateDir(), "config.json"))
+	if cfg[config.KeyServer] != "https://new.example:9443" || cfg[config.KeyHubFingerprint] != "" {
+		t.Errorf("config = %v", cfg)
+	}
+	if enr, ok := codeEnrollment(t, r.stateDir()); !ok || enr.Check() != store.HubCheckCode {
+		t.Errorf("enrollment %+v (%v)", enr, ok)
+	}
+	if _, err := os.Stat(r.stateDir() + replaceBackupSuffix); err == nil {
+		t.Error("backup left after a commit")
+	}
+	if ev := strings.Join(r.events, ","); !strings.Contains(ev, "old: stop") || strings.Contains(ev, "old: start") {
+		t.Errorf("events %v", r.events)
+	}
+}
+
+// The replacement question comes first and names the code as the check of
+// the new Hub; the code is asked after a yes. Without a code nothing is
+// stopped and the old profile stays.
+func TestWorkerCodeInputReplaceAsksFirst(t *testing.T) {
+	r := newReplaceRig(t)
+	r.ttyText = "y\n"
+	d := &fakeCodeDialer{}
+	tty := &codeTTY{typed: testInvitationCode + "\n"}
+	r.deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	if _, err := r.runIn(readFailer{t}, "--server", "https://new.example:9443", "--non-interactive-share", "all", "--interactive-replace"); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if q := r.asked.String(); !strings.Contains(q, "Replace it with https://new.example:9443") || !strings.Contains(q, "invitation code") {
+		t.Errorf("question = %q", q)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 {
+		t.Errorf("the Hub saw %v", codes)
+	}
+
+	r2 := newReplaceRig(t)
+	r2.ttyText = "y\n"
+	d2 := &fakeCodeDialer{}
+	r2.deps.codes = workerCodeDeps{enabled: true, tty: (&codeTTY{noTTY: true}).open, dialer: d2}
+	_, err := r2.runIn(readFailer{t}, "--server", "https://new.example:9443", "--non-interactive-share", "all", "--replace")
+	if err == nil || !strings.Contains(err.Error(), "--code -") {
+		t.Fatalf("err = %v", err)
+	}
+	r2.oldIntact(t)
+	if len(r2.events) != 0 {
+		t.Errorf("the old Worker was touched: %v", r2.events)
+	}
+	if codes, _ := d2.seen(); len(codes) != 0 {
+		t.Errorf("sent: %v", codes)
+	}
+}
+
+// The replacement flags still need a join token or a Hub address with a code,
+// and the installer's consent flags stay with join tokens.
+func TestWorkerCodeInputReplaceNeedsAHub(t *testing.T) {
+	r := newReplaceRig(t)
+	r.deps.codes = workerCodeDeps{enabled: true, tty: (&codeTTY{noTTY: true}).open, dialer: &fakeCodeDialer{}}
+	if _, err := r.runIn(strings.NewReader(""), "--replace"); err == nil || !strings.Contains(err.Error(), "--join") ||
+		!strings.Contains(err.Error(), "invitation code") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := r.runIn(strings.NewReader(""), "--server", "https://new.example:9443", "--prepare-join"); err == nil {
+		t.Fatal("--prepare-join was accepted without a join token")
+	}
+	r.oldIntact(t)
+}
+
+// The foreground Worker enrolls with the code before it starts, and without
+// a terminal or a code it starts nothing.
+func TestWorkerCodeInputForeground(t *testing.T) {
+	env := map[string]string{}
+	deps, p, events := foregroundFixture(t, env)
+	d := &fakeCodeDialer{}
+	tty := &codeTTY{typed: testInvitationCode + "\n"}
+	deps.codes = workerCodeDeps{enabled: true, tty: tty.open, dialer: d}
+	cancel, wait, out := startUp(t, deps, p, "--foreground", "--server", testCodeHub, "--share-existing", "later")
+	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
+		t.Errorf("the Hub saw %v", codes)
+	}
+	if enr, ok := codeEnrollment(t, env["MINION_STATE_DIR"]); !ok || enr.Check() != store.HubCheckCode {
+		t.Errorf("enrollment %+v (%v)", enr, ok)
+	}
+	cancel()
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Hub checked by invitation code") || len(*events) != 1 {
+		t.Errorf("output %q, hooks %v", out.String(), *events)
+	}
+
+	env2 := map[string]string{}
+	deps2, p2, events2 := foregroundFixture(t, env2)
+	d2 := &fakeCodeDialer{}
+	deps2.codes = workerCodeDeps{enabled: true, tty: (&codeTTY{noTTY: true}).open, dialer: d2}
+	_, err := runUp(deps2, context.Background(), readFailer{t}, "--foreground", "--server", testCodeHub, "--share-existing", "later")
+	if err == nil || !strings.Contains(err.Error(), codeFileEnv) {
+		t.Fatalf("err = %v", err)
+	}
+	if codes, _ := d2.seen(); len(codes) != 0 || len(*events2) != 0 || len(p2.log()) != 0 {
+		t.Errorf("something ran: %v %v %v", codes, *events2, p2.log())
+	}
+}
+
+// While the build switch of epic E1 is off, worker up has no --code flag and
+// asks for no code: a Worker with a Hub address and no credential starts as
+// before.
+func TestWorkerCodeInputFollowsTheBuildSwitch(t *testing.T) {
+	cmd := newWorkerUpCmd(defaultWorkerUpDeps(io.Discard))
+	if (cmd.Flags().Lookup(codeFlag) != nil) != proto.EnrollCodeEnabled {
+		t.Errorf("--code with the switch %v: %v", proto.EnrollCodeEnabled, cmd.Flags().Lookup(codeFlag) != nil)
+	}
+	f := newUpFixture(t, false)
+	f.env[codeFileEnv] = filepath.Join(t.TempDir(), "absent")
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+		t.Fatalf("worker up without codes: %v", err)
+	}
+	if _, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--server", testCodeHub, "--code", "-"); err == nil {
+		t.Error("--code was accepted with the codes off")
+	}
+}
+
+// verify-hub understands the hub_check values of E1 and E2: after an
+// enrollment with a code it reports "code" and records the fingerprint check;
+// a pin reached by rotation from the root the code authenticated matches the
+// old fingerprint as an anchor (C10).
+func TestWorkerCodeInputVerifyHubReportsCode(t *testing.T) {
+	f, _, _ := codeFixture(t)
+	if _, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--server", testCodeHub, "--share-existing", "later", "--code", "-"); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runVerifyHub(t, f.stateDir(), testHubFingerprint())
+	if err != nil || !strings.Contains(out, "matches") || !strings.Contains(out, "Checked before:  checked by the invitation code (code)") {
+		t.Fatalf("verify-hub: %v\n%s", err, out)
+	}
+	if enr, _ := codeEnrollment(t, f.stateDir()); enr.Check() != store.HubCheckFingerprint {
+		t.Errorf("hub_check = %q after a match", enr.Check())
+	}
+
+	for _, check := range []string{store.HubCheckCode, store.HubCheckTLS} {
+		dir := t.TempDir()
+		st, err := store.OpenContext(context.Background(), dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := bytes.Repeat([]byte{11}, 32)
+		if err := st.SaveEnrollment(context.Background(), store.Enrollment{
+			HubPub: next, PinSeq: 2, WorkerID: "w-1", Name: "build-box", Owner: "ann", Kind: "worker",
+			HubCheck: check, HubCheckAnchor: testHubFingerprint(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		_ = st.Close()
+		out, err := runVerifyHub(t, dir, testHubFingerprint())
+		if err != nil || !strings.Contains(out, "rotated its master key") || !strings.Contains(out, "("+check+")") {
+			t.Errorf("%s: verify-hub with the anchor: %v\n%s", check, err, out)
+		}
+	}
+	if agent.HubCheckText(store.HubCheckCode) == agent.HubCheckText(store.HubCheckNone) ||
+		agent.HubCheckText(store.HubCheckTLS) == agent.HubCheckText(store.HubCheckNone) {
+		t.Error("code or tls is shown as not verified")
+	}
+}
+
+func TestWorkerCodeInputReadCodeLine(t *testing.T) {
+	r := strings.NewReader(" mn-7k3q-9fxt \nrest")
+	got, err := readCodeLine(r)
+	if err != nil || got != "mn-7k3q-9fxt" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if rest, _ := io.ReadAll(r); string(rest) != "rest" {
+		t.Fatalf("over-read: %q", rest)
+	}
+	for name, in := range map[string]string{"empty": "\n", "too long": strings.Repeat("A", maxCodeInput+1)} {
+		if _, err := readCodeLine(strings.NewReader(in)); err == nil || strings.Contains(err.Error(), "AAAA") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+}

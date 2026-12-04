@@ -273,6 +273,9 @@ func noArgsRedacted(cmd *cobra.Command, args []string) error {
 		if strings.HasPrefix(strings.TrimSpace(a), config.InviteKeyPrefix) {
 			return fmt.Errorf("%q takes no arguments; an invitation key is given as --invite-key <file>", cmd.CommandPath())
 		}
+		if looksLikeCode(a) {
+			return fmt.Errorf("%q takes no arguments; an invitation code is never given as an argument (it is not repeated here)", cmd.CommandPath())
+		}
 	}
 	return cobra.NoArgs(cmd, args)
 }

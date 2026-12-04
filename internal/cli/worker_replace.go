@@ -20,6 +20,15 @@ package cli
 // failure the copy replaces the state directory again and the old supervisor
 // is started again. Callers that give none of the three flags (the tray, for
 // example) keep the behaviour they had.
+//
+// With an invitation code (epic E1) the three flags work the same way:
+// `minion worker up --server <url> --replace` replaces the Worker of this
+// account and enrolls the new one with the code. The code is read (typed at
+// the prompt, --code - or MINION_CODE_FILE) after the decision and before the
+// old Worker is stopped, so that a missing code changes nothing; the cleared
+// profile holds no enrolment resume record of the old Hub any more. The
+// installer's two-step consent (--prepare-join, --join-consent) is for join
+// tokens only.
 
 import (
 	"context"
@@ -301,12 +310,17 @@ func restoreFiles(snaps []fileSnap) error {
 	return first
 }
 
-// addReplaceFlags adds the flags of the replace flow to "worker up".
-func addReplaceFlags(cmd *cobra.Command) {
+// addReplaceFlags adds the flags of the replace flow to "worker up"; codes is
+// the build switch of the invitation codes, which the three flags also go with.
+func addReplaceFlags(cmd *cobra.Command, codes bool) {
+	with := "With --join"
+	if codes {
+		with = "With --join, or with --server and an invitation code"
+	}
 	f := cmd.Flags()
-	f.Bool("replace", false, "With --join: replace an existing Worker of this account without asking")
-	f.Bool("keep", false, "With --join: leave an existing Worker of this account unchanged (exit 0) without asking")
-	f.Bool("interactive-replace", false, "With --join: show an existing Worker of this account and ask on the terminal whether to replace it (used by install.sh)")
+	f.Bool("replace", false, with+": replace an existing Worker of this account without asking")
+	f.Bool("keep", false, with+": leave an existing Worker of this account unchanged (exit 0) without asking")
+	f.Bool("interactive-replace", false, with+": show an existing Worker of this account and ask on the terminal whether to replace it (used by install.sh)")
 	cmd.MarkFlagsMutuallyExclusive("replace", "keep")
 	f.Bool("prepare-join", false, "With --join: check the profile and ask for replacement consent without changing anything")
 	_ = f.MarkHidden("prepare-join")
@@ -442,7 +456,9 @@ func inspectExisting(ctx context.Context, d replaceDeps, account, stateDir strin
 // runWorkerUpReplace is "worker up --join" with --replace, --keep or
 // --interactive-replace (explicit), or a plain join over a Worker that is set
 // up for another Hub (then the question is asked too, unless --legacy-join).
-// handled is false when the caller continues with the ordinary join.
+// Without a join token it is "worker up --server <url>" with one of the three
+// flags and an invitation code (always explicit). handled is false when the
+// caller continues with the ordinary join.
 func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detection, asUser string, configureOnly, explicit bool) (handled bool, err error) {
 	ctx := cmdContext(cmd)
 	out := cmd.OutOrStdout()
@@ -579,8 +595,19 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		return true, err
 	}
 	newHub := joinedSetting(cmd, reg, config.KeyServer)
+	newFingerprint := joinedSetting(cmd, reg, config.KeyHubFingerprint)
 	newWords := "(unknown)"
-	if m, err := agent.ParseHubExpectation(joinedSetting(cmd, reg, config.KeyHubFingerprint)); err == nil && m.Words() != "" {
+	joining := cmd.Annotations[joinAppliedAnnotation] != ""
+	if !joining {
+		// An invitation code: the Hub address is the one of this command
+		// (flag or environment), and the code authenticates the Hub key.
+		hub, err := config.ResolveWorkerHub(plain)
+		if err != nil {
+			return true, err
+		}
+		newHub, newFingerprint, newWords = hub.Server, hub.Fingerprint, "checked with the invitation code"
+	}
+	if m, err := agent.ParseHubExpectation(newFingerprint); err == nil && m.Words() != "" {
 		newWords = m.Words()
 	}
 	// Bind the installer's consent to the inspected account, profile and Hub.
@@ -615,6 +642,13 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	if prepare {
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), stamp)
 		return true, nil
+	}
+	if !joining {
+		// The invitation code is read before the old Worker is stopped or
+		// its profile moved: without one nothing changes.
+		if err := deps.code.read(ctx, cmd); err != nil {
+			return true, err
+		}
 	}
 	return true, replaceTransaction(cmd, deps, det, asUser, configureOnly, old, target, stderr)
 }

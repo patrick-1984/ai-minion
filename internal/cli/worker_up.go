@@ -14,6 +14,8 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -57,8 +59,10 @@ type workerUpDeps struct {
 	// skips that check (tests).
 	liveClient func() client.Backend
 	windows    *windowsUpDeps
+	// ownerHooks runs the enrollment (with the invitation code, when one is
+	// given) and the pre-start hooks as the target user.
+	ownerHooks func(context.Context, *ownerSetup, agent.Settings, *identity.PairingCode, io.Reader, io.Writer) error
 	// readStatus asks the newly started Worker for its onboarding summary.
-	ownerHooks     func(context.Context, *ownerSetup, agent.Settings, io.Reader, io.Writer) error
 	readStatus     upStatusReader
 	stopForeground func(context.Context, string, *ownerSetup) error
 	// replace holds the seams of the existing-Worker flow (--replace, --keep,
@@ -66,6 +70,10 @@ type workerUpDeps struct {
 	// come up an error, so that the replacement can be undone.
 	replace     replaceDeps
 	requireLive bool
+	// codes holds the seams of the invitation code (worker_code_input.go);
+	// code is the code of this run, set by runWorkerUp.
+	codes workerCodeDeps
+	code  *upCode
 }
 
 func (d workerUpDeps) windowsDeps() windowsUpDeps {
@@ -103,6 +111,7 @@ func defaultWorkerUpDeps(stderr io.Writer) workerUpDeps {
 		readStatus:     readUpStatus,
 		ownerHooks:     runOwnerHooks,
 		replace:        defaultReplaceDeps(),
+		codes:          workerCodeDeps{enabled: proto.EnrollCodeEnabled},
 	}
 }
 
@@ -194,7 +203,8 @@ to the mounted file during configuration.`,
 	cmd.Flags().StringVar(&asUser, "as-user", "", "Install the service for this Unix user (needs root; default: the user that ran sudo)")
 	addSettingFlags(cmd, deps.registry(), config.ScopeWorker)
 	addJoinFlag(cmd, deps.registry())
-	addReplaceFlags(cmd)
+	addCodeFlag(cmd, deps.codes)
+	addReplaceFlags(cmd, deps.codes.enabled)
 	return cmd
 }
 
@@ -224,11 +234,29 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 		_, _ = fmt.Fprintln(w, join.Warning)
 	}
 	det := service.Detect(deps.detectEnv)
-	if replaceRequested(cmd) && !join.Applied {
+	// The sources of an invitation code are checked before anything else
+	// happens; the code itself is read once it is known to be needed
+	// (worker_code_input.go).
+	code, err := newUpCode(cmd, deps.codes, deps.registry(), upEnv, join.Applied)
+	if err != nil {
+		return err
+	}
+	deps.code = code
+	codeReplace := false
+	if !join.Applied {
+		if codeReplace, err = code.replaces(cmd, deps.registry(), upEnv); err != nil {
+			return err
+		}
+	}
+	if replaceRequested(cmd) && !join.Applied && !codeReplace {
+		if deps.codes.enabled {
+			return errors.New("--replace, --keep and --interactive-replace go with --join, or with --server and an invitation code: " +
+				"they decide what happens to an existing Worker when it joins a Hub")
+		}
 		return errors.New("--replace, --keep and --interactive-replace go with --join: they decide what happens to an existing Worker when a join token is used")
 	}
 	joinArg, _ := cmd.Flags().GetString("join")
-	if join.Applied && !foreground && (replaceRequested(cmd) || strings.TrimSpace(joinArg) == "-") {
+	if !foreground && (codeReplace || (join.Applied && (replaceRequested(cmd) || strings.TrimSpace(joinArg) == "-"))) {
 		handled, err := runWorkerUpReplace(cmd, deps, det, asUser, configureOnly, replaceRequested(cmd))
 		if handled {
 			if errors.Is(err, errReplaceDeclined) {
@@ -261,7 +289,7 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 			_, _ = fmt.Fprintln(stderr, w)
 		}
 		warnWindowsService(stderr, deps.windowsService)
-		if err := firstRunForeground(cmd, deps, reg, lookupEnv); err != nil {
+		if err := firstRunForeground(cmd, deps, reg, lookupEnv, stderr); err != nil {
 			return err
 		}
 		// The enrollment hook of the foreground Worker must not repeat a
@@ -301,8 +329,10 @@ func warnWindowsService(w io.Writer, query func() (service.WindowsServiceState, 
 }
 
 // firstRunForeground is the first-run gate of the foreground mode: it resolves
-// the settings like "worker run" does and lets the wizard decide.
-func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Registry, lookupEnv func(string) (string, bool)) error {
+// the settings like "worker run" does and lets the wizard decide. A Worker
+// that needs an invitation code gets it read before the wizard and is
+// enrolled with it last, before the foreground Worker starts.
+func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Registry, lookupEnv func(string) (string, bool), stderr io.Writer) error {
 	sd := deps.setupDeps()
 	res := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: changedFlags{cmd: cmd, reg: reg}, LookupEnv: lookupEnv}
 	if sd.loadConfig != nil {
@@ -318,22 +348,40 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		}
 	}
 	if core, err := config.ResolveWorkerCore(res); err == nil {
-		if err := refuseJoinWhilePaused(cmdContext(cmd), cmd, &upState{dir: core.StateDir}); err != nil {
+		st := &upState{dir: core.StateDir}
+		if err := refuseJoinWhilePaused(cmdContext(cmd), cmd, st); err != nil {
 			return err
 		}
+		if err := deps.code.prepare(cmdContext(cmd), cmd, res, st, stderr); err != nil {
+			return err
+		}
+		sd.codeGiven = deps.code.ready()
 	}
 	if err := sd.firstRun(cmd, res, nil, nil); err != nil {
 		return err
 	}
-	accept, _ := cmd.Flags().GetBool("accept-usage")
-	if !accept {
+	if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
+		core, err := config.ResolveWorkerCore(res)
+		if err != nil {
+			return err
+		}
+		if err := prepareUpUsage(cmd, deps, res, core.StateDir, nil); err != nil {
+			return err
+		}
+	}
+	code := deps.code.value()
+	if code == nil {
 		return nil
 	}
 	core, err := config.ResolveWorkerCore(res)
 	if err != nil {
 		return err
 	}
-	return prepareUpUsage(cmd, deps, res, core.StateDir, nil)
+	logger, err := setupLogger(cmd, res, stderr)
+	if err != nil {
+		return err
+	}
+	return enrollWithCode(cmdContext(cmd), agent.Settings{WorkerCore: core, Resolver: res, Logger: logger}, *code, deps.codes.dialer, cmd.OutOrStdout())
 }
 
 // installWorkerService is the service path of "worker up": resolve the
@@ -427,14 +475,25 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	defer st.close()
 	// The target's saved Hub pin wins over a join token: a different one
 	// stops here, before the wizard, the hooks or any write.
-	if saved, err := st.load(); err != nil {
+	saved, err := st.load()
+	if err != nil {
 		return err
-	} else if err := joinFileConflict(cmd, reg, saved); err != nil {
+	}
+	if err := joinFileConflict(cmd, reg, saved); err != nil {
 		return err
 	}
 	if err := refuseJoinWhilePaused(ctx, cmd, st); err != nil {
 		return err
 	}
+	// The invitation code is read here, when this Worker needs one: before
+	// the wizard, the hooks or any write, so that a missing code changes
+	// nothing. A Worker with a code skips the pairing step of the wizard and
+	// the question for the Hub fingerprint: the code authenticates the Hub.
+	codeRes := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: flags, File: saved, LookupEnv: lookupEnv}
+	if err := deps.code.prepare(ctx, cmd, codeRes, st, stderr); err != nil {
+		return err
+	}
+	deps.setup.codeGiven = deps.code.ready()
 
 	// A Worker that was never set up gets the wizard (on a terminal) or a
 	// clear refusal, before anything is installed or changed. The wizard saves
@@ -514,11 +573,18 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		}
 	}
 	hookSettings := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger, InviteArgvWarned: inviteWarned}
+	// An invitation code enrolls the Worker first, where the hooks run: as
+	// the target user when root sets up another user's Worker.
+	code := deps.code.value()
 	if owned && deps.ownerHooks != nil {
 		if err := st.give(); err != nil {
 			return err
 		}
-		err = deps.ownerHooks(ctx, owner, hookSettings, cmd.InOrStdin(), out)
+		err = deps.ownerHooks(ctx, owner, hookSettings, code, cmd.InOrStdin(), out)
+	} else if code != nil {
+		if err = enrollWithCode(ctx, hookSettings, *code, deps.codes.dialer, out); err == nil {
+			err = runUpHooks(ctx, deps, hookSettings, out)
+		}
 	} else {
 		err = runUpHooks(ctx, deps, hookSettings, out)
 	}

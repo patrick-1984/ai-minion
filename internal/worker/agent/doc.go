@@ -167,7 +167,12 @@
 // after a restart, accepts only that root. A welcome, pending or approved at
 // once, is committed with hub_check code; the commit and a reset end the
 // record. The Worker announces proto.FeatureEnrollCode only while the build
-// switch of epic E1 (proto.EnrollCodeEnabled) is on.
+// switch of epic E1 (proto.EnrollCodeEnabled) is on. The code comes from
+// `minion worker up` (internal/cli), never from the daemon's settings.
+// hubexpect.go understands the hub_check values code and tls (trusted TLS,
+// epic E2) like fingerprint and invite: [HubCheckText] names them, their
+// anchor counts for a fingerprint after a signed rotation, and [VerifyHub]
+// reports the value it found ([VerifyHubResult].Checked).
 //
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

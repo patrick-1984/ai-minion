@@ -180,12 +180,14 @@ func runWorkerVerifyHub(cmd *cobra.Command, deps workerVerifyHubDeps, args []str
 		_, _ = fmt.Fprintln(out, "The Hub this Worker is paired with matches the fingerprint you gave.")
 		_, _ = fmt.Fprintln(out, "Hub fingerprint: "+r.Paired.Words())
 		_, _ = fmt.Fprintln(out, "                 "+string(r.Paired))
+		writeCheckedBefore(out, r.Checked)
 		return nil
 	case agent.VerifyRotated:
 		_, _ = fmt.Fprintln(out, "The fingerprint you gave is a Hub key this Worker was checked with; the Hub has rotated its master key")
 		_, _ = fmt.Fprintln(out, "since, and the Worker followed the signed rotation. The Hub key now is:")
 		_, _ = fmt.Fprintln(out, "Hub fingerprint: "+r.Paired.Words())
 		_, _ = fmt.Fprintln(out, "                 "+string(r.Paired))
+		writeCheckedBefore(out, r.Checked)
 		if r.Quarantined {
 			agent.QuarantineNote(out, r.Paired)
 			return &exitCodeError{ExitError}
@@ -208,6 +210,19 @@ func runWorkerVerifyHub(cmd *cobra.Command, deps workerVerifyHubDeps, args []str
 		_, _ = fmt.Fprintln(out, "The running Worker has not confirmed yet that it stopped talking to that Hub; check it with: minion worker status")
 	}
 	return &exitCodeError{ExitError}
+}
+
+// writeCheckedBefore names how the Hub was checked before this command, with
+// the hub_check value: by an invitation code (code), by TLS this computer
+// trusts (tls), by an invitation key (invite), or not at all (none). A check
+// by a fingerprint says nothing new, and a stored mismatch has its own text;
+// an older running Worker does not report the value.
+func writeCheckedBefore(out io.Writer, check string) {
+	switch check {
+	case "", store.HubCheckFingerprint, store.HubCheckMismatch:
+		return
+	}
+	_, _ = fmt.Fprintf(out, "Checked before:  %s (%s)\n", agent.HubCheckText(check), check)
 }
 
 // verifyOfflineHub opens the state while the CLI holds the lifecycle lock.

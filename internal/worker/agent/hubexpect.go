@@ -146,6 +146,10 @@ func HubCheckText(check string) string {
 		return "matched the fingerprint you gave"
 	case store.HubCheckInvite:
 		return "from the invitation key"
+	case store.HubCheckCode:
+		return "checked by the invitation code"
+	case store.HubCheckTLS:
+		return "checked by the Hub's TLS certificate, which this computer trusts"
 	case store.HubCheckMismatch:
 		return "DOES NOT MATCH the fingerprint you gave - not connecting"
 	default:
@@ -161,7 +165,7 @@ func hubCheckLine(enr Enrollment) string {
 	if check == store.HubCheckNone {
 		s += ": compare with the Hub host (minion hub identity --words), then run minion worker verify-hub <the 52 characters>"
 	}
-	if (check == store.HubCheckFingerprint || check == store.HubCheckInvite) && enr.HubCheckAnchor != "" &&
+	if checkHasAnchor(check) && check != store.HubCheckMismatch && enr.HubCheckAnchor != "" &&
 		!identity.Fingerprint(enr.HubCheckAnchor).Matches(enr.Pin.Pub) {
 		s += "; the Hub key was reached by verified rotation from " + identity.Fingerprint(enr.HubCheckAnchor).Words()
 	}
@@ -261,12 +265,23 @@ const (
 	matchAnchor
 )
 
+// checkHasAnchor reports whether a hub_check value names an authenticated
+// anchor in hub_check_anchor: a fingerprint the operator gave, the one inside
+// an invitation key, the root an invitation code exchange authenticated, the
+// root reached over trusted TLS, or the anchor a stored mismatch keeps.
+func checkHasAnchor(check string) bool {
+	switch check {
+	case store.HubCheckFingerprint, store.HubCheckInvite, store.HubCheckCode, store.HubCheckTLS, store.HubCheckMismatch:
+		return true
+	}
+	return false
+}
+
 func matchEnrolled(enr Enrollment, m identity.FingerprintMatcher) hubMatch {
 	if m.Matches(enr.Pin.Pub) {
 		return matchPin
 	}
-	check := enr.Check()
-	if check != store.HubCheckFingerprint && check != store.HubCheckInvite && check != store.HubCheckMismatch || enr.HubCheckAnchor == "" {
+	if !checkHasAnchor(enr.Check()) || enr.HubCheckAnchor == "" {
 		return matchNone
 	}
 	for _, f := range append([]string{enr.HubCheckAnchor}, strings.Fields(enr.HubCheckLineage)...) {
@@ -389,6 +404,10 @@ type VerifyHubResult struct {
 	// Quarantined is true when the Worker stays quarantined (hub_check is
 	// mismatch) after the command.
 	Quarantined bool
+	// Checked is the hub_check value from before the command (none,
+	// fingerprint, invite, code, tls or mismatch); empty from an older
+	// Worker.
+	Checked string
 }
 
 // Outcomes of [VerifyHub]. VerifyNeedFull: the Worker is quarantined and the
@@ -413,7 +432,7 @@ func VerifyHub(ctx context.Context, e *Enrollments, m identity.FingerprintMatche
 	if !ok {
 		return VerifyHubResult{}, ErrNotPaired
 	}
-	res := VerifyHubResult{Paired: fingerprintOfPub(enr.Pin.Pub)}
+	res := VerifyHubResult{Paired: fingerprintOfPub(enr.Pin.Pub), Checked: enr.Check()}
 	quarantined := enr.Check() == store.HubCheckMismatch
 	switch matchEnrolled(enr, m) {
 	case matchPin:
