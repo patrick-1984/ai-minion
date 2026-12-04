@@ -177,6 +177,14 @@ func ReportsInstances(host SessionHost) bool {
 	return ok && r.ReportsInstances()
 }
 
+// StateReporter is an optional port of a SessionHost whose panes have no
+// screen (the host of a Claude desktop app installation): it reports the kind
+// and state of a pane itself, and the Worker reads no screen of such a pane.
+// ok is false for a pane the host does not know (any more).
+type StateReporter interface {
+	PaneState(pane PaneRef) (kind, state string, ok bool)
+}
+
 // MaxPasteBytes is the largest text a host's PasteText accepts. It bounds the
 // memory of one paste; ops limits send_text far below it.
 const MaxPasteBytes = 1 << 20

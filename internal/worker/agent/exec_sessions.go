@@ -247,6 +247,10 @@ func (e *Executor) listShared(ctx context.Context, sel store.ShareState) (any, e
 		info.Window, info.Index = p.Window, p.Index
 		info.Kind, info.State = ops.PaneKindUnknown, ops.PaneStateUnknown
 		out[i].Pane = &info
+		if kind, state, ok := paneStateOf(e.host, p.Ref); ok {
+			info.Kind, info.State, info.InputKind = kind, state, kind
+			continue
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(info *ops.PaneInfo, ref term.PaneRef, session term.Session) {
@@ -264,6 +268,17 @@ func (e *Executor) listShared(ctx context.Context, sel store.ShareState) (any, e
 	}
 	wg.Wait()
 	return withInstanceIDsThatFit(ops.SessionsListResult{Sessions: out}), nil
+}
+
+// paneStateOf returns the kind and state of pane from a host that reports
+// them itself (term.StateReporter, a host without screens); ok is false for
+// every other host, whose panes are read and classified.
+func paneStateOf(host term.SessionHost, pane term.PaneRef) (kind, state string, ok bool) {
+	r, is := host.(term.StateReporter)
+	if !is {
+		return "", "", false
+	}
+	return r.PaneState(pane)
 }
 
 // maxListingWithInstanceIDs is the largest encoded session listing that keeps
