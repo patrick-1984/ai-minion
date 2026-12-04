@@ -1,0 +1,523 @@
+//go:build e2e && unix
+
+package e2e
+
+// A136: the Minion extension of the Claude desktop app, end to end. The real
+// binary runs "minion mcp --allow-writes" with the environment the
+// extension's manifest gives it (MINION_MANAGED_HOST=claude, the state folder
+// of the installation, the Hub address); it starts the app's Worker ("minion
+// worker run", detached) by itself, against a real Hub. The MCP client speaks
+// for the Claude app.
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/client"
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
+	wstore "github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+// appInstall is one installation of the extension: its state folder and the
+// environment the app gives its server.
+type appInstall struct {
+	t     *testing.T
+	state string
+	rt    string
+	env   []string
+}
+
+func newAppInstall(t *testing.T, ph *shareHub) *appInstall {
+	t.Helper()
+	rt, err := os.MkdirTemp("", "ca") // short: unix socket paths are limited
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	return newAppInstallIn(t, ph, rt, filepath.Join(rt, "home"))
+}
+
+// newAppInstallIn is an installation of the OS user whose runtime directory
+// is rt and whose home is home.
+func newAppInstallIn(t *testing.T, ph *shareHub, rt, home string) *appInstall {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	a := &appInstall{t: t, rt: rt, state: filepath.Join(home, ".minion-claude-app")}
+	a.env = []string{"PATH=" + workerPath(t), "HOME=" + home, "XDG_RUNTIME_DIR=" + rt, "TMPDIR=" + rt,
+		"XDG_STATE_HOME=" + filepath.Join(home, "state"), "XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
+		"MINION_MANAGED_HOST=claude", "MINION_STATE_DIR=" + a.state, "MINION_SERVER=https://" + ph.addr}
+	// The detached Worker outlives the server processes by a minute: stop it.
+	t.Cleanup(func() { a.stopWorker() })
+	return a
+}
+
+// socket is the control socket of the installation.
+func (a *appInstall) socket() string {
+	env := config.SystemPathEnv()
+	env.Getenv = func(k string) string {
+		if k == "XDG_RUNTIME_DIR" {
+			return a.rt
+		}
+		return ""
+	}
+	env.TempDir = func() string { return a.rt }
+	p, err := localapi.EndpointSocketPath(env, a.state)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	return p
+}
+
+func (a *appInstall) stopWorker() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = client.Local(client.WithSocketPath(a.socket())).Call(ctx, agent.OpLocalStop, nil)
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(a.socket()); os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// enroll writes the pairing of an already admitted app Worker (named name,
+// owned by ownerID) into the state folder, as a finished pairing leaves it.
+func (a *appInstall) enroll(ph *shareHub, ownerID, name string) string {
+	a.t.Helper()
+	st, err := wstore.Open(a.state)
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	enr := agent.NewEnrollments(st, a.state)
+	key, err := enr.LoadOrCreateKey()
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if err := enr.Commit(context.Background(), agent.Enrollment{Pin: identity.Pin{Pub: ph.wsv.Identity().Public()}}); err != nil {
+		a.t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		a.t.Fatal(err)
+	}
+	wid := store.NewID()
+	if err := ph.st.InsertWorker(context.Background(), nil, store.WorkerRow{ID: wid, Pub: key.Public(), Name: name, OwnerID: ownerID,
+		Kind: store.WorkerKindPrivate, CreatedAt: time.Now().UnixMilli()}); err != nil {
+		a.t.Fatal(err)
+	}
+	return wid
+}
+
+// appServer is one server process of the extension, as the Claude app runs
+// it, with an MCP client that keeps its input open.
+type appServer struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	in     io.WriteCloser
+	stderr lockedBuf
+	mu     sync.Mutex
+	got    map[int]json.RawMessage
+	next   int
+}
+
+// toolResult is the result of a tools/call.
+type toolResult struct {
+	IsError    bool            `json:"isError"`
+	Structured json.RawMessage `json:"structuredContent"`
+	Content    []struct {
+		Text string `json:"text"`
+	} `json:"content"`
+}
+
+func (r toolResult) text() string {
+	var b strings.Builder
+	for _, c := range r.Content {
+		b.WriteString(c.Text)
+	}
+	return b.String()
+}
+
+func (a *appInstall) server() *appServer {
+	a.t.Helper()
+	s := &appServer{t: a.t, got: map[int]json.RawMessage{}, next: 10}
+	s.cmd = exec.Command(minionBinary(a.t), "mcp", "--allow-writes")
+	s.cmd.Env = a.env
+	s.cmd.Stderr = &s.stderr
+	var err error
+	if s.in, err = s.cmd.StdinPipe(); err != nil {
+		a.t.Fatal(err)
+	}
+	out, err := s.cmd.StdoutPipe()
+	if err != nil {
+		a.t.Fatal(err)
+	}
+	if err := s.cmd.Start(); err != nil {
+		a.t.Fatal(err)
+	}
+	go func() {
+		sc := bufio.NewScanner(out)
+		sc.Buffer(make([]byte, 1<<20), 4<<20)
+		for sc.Scan() {
+			var msg struct {
+				ID     *int            `json:"id"`
+				Result json.RawMessage `json:"result"`
+				Error  json.RawMessage `json:"error"`
+			}
+			if json.Unmarshal(sc.Bytes(), &msg) != nil || msg.ID == nil {
+				continue
+			}
+			s.mu.Lock()
+			if msg.Result == nil {
+				msg.Result = msg.Error
+			}
+			s.got[*msg.ID] = msg.Result
+			s.mu.Unlock()
+		}
+	}()
+	a.t.Cleanup(s.close)
+	s.send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-ai","version":"0.1.0"}}}`)
+	s.wait(1)
+	s.send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+	return s
+}
+
+func (s *appServer) send(line string) {
+	if _, err := io.WriteString(s.in, line+"\n"); err != nil {
+		s.t.Fatalf("write to minion mcp: %v\n%s", err, s.stderr.String())
+	}
+}
+
+func (s *appServer) wait(id int) json.RawMessage {
+	s.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		s.mu.Lock()
+		r, ok := s.got[id]
+		s.mu.Unlock()
+		if ok {
+			return r
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	s.t.Fatalf("minion mcp gave no answer to request %d:\n%s", id, s.stderr.String())
+	return nil
+}
+
+func (s *appServer) call(tool string, args any) toolResult {
+	s.t.Helper()
+	s.mu.Lock()
+	s.next++
+	id := s.next
+	s.mu.Unlock()
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": tool, "arguments": args}})
+	s.send(string(b))
+	var r toolResult
+	if err := json.Unmarshal(s.wait(id), &r); err != nil {
+		s.t.Fatal(err)
+	}
+	return r
+}
+
+// status is the answer of minion_status.
+func (s *appServer) status() map[string]string {
+	s.t.Helper()
+	r := s.call("minion_status", map[string]any{})
+	var st map[string]string
+	if r.IsError || json.Unmarshal(r.Structured, &st) != nil {
+		s.t.Fatalf("minion_status: %s", r.text())
+	}
+	return st
+}
+
+// waitState waits until minion_status reports state.
+func (s *appServer) waitState(state string) map[string]string {
+	s.t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	var st map[string]string
+	for time.Now().Before(deadline) {
+		if st = s.status(); st["state"] == state {
+			return st
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	s.t.Fatalf("minion_status stays %v, want %s\n%s", st, state, s.stderr.String())
+	return nil
+}
+
+func (s *appServer) close() {
+	_ = s.in.Close()
+	done := make(chan struct{})
+	go func() { _ = s.cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		_ = s.cmd.Process.Kill()
+		<-done
+	}
+}
+
+func targetOf(wid, session string) map[string]any {
+	return map[string]any{"worker_id": wid, "session_name": session}
+}
+
+func TestClaudeDesktopAppGrantsAndSessions(t *testing.T) {
+	ph := startShareHub(t)
+	e := &shareE2E{t: t, ph: ph}
+	ownerID, owner := e.user("olivia")
+	w2 := startCallPeer(t, ph, ownerID, "w2", "", "x")
+	w2.tmux.SendKeys("=x:", "SCREEN-OF-W2-X", "Enter")
+	w2.tmux.WaitFor("=x:", "SCREEN-OF-W2-X", 5*time.Second)
+
+	app := newAppInstall(t, ph)
+	appID := app.enroll(ph, ownerID, "pc-claude")
+	srv := app.server()
+	st := srv.waitState("connected")
+	if !strings.HasPrefix(st["session"], "app-") || st["worker"] != "pc-claude" || st["client"] != "claude-ai 0.1.0" ||
+		!strings.Contains(st["identity"], "this Claude app installation") {
+		t.Fatalf("status %v", st)
+	}
+	if !ph.wsv.Registry().IsOnline(appID) {
+		t.Fatal("the app's Worker is not online")
+	}
+	session := st["session"]
+	waitFor(t, "the app's session in the Hub", func() bool {
+		ws, ok := ph.events.Sessions(appID)
+		return ok && len(ws.Sessions) == 1 && ws.Sessions[0].Name == session
+	})
+
+	// It announces its listing and its share rule only: no screen, no write,
+	// no usage report (so the Hub asks it for no usage acceptance).
+	code, body := e.rest(owner, ops.OpWorkersList, map[string]any{})
+	var wl ops.WorkersListResult
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &wl) != nil {
+		t.Fatalf("workers_list: %d %s", code, body)
+	}
+	for _, w := range wl.Workers {
+		if w.ID == appID && strings.Join(w.Ops, ",") != strings.Join([]string{ops.OpSessionsList, ops.OpShareGet, ops.OpShareSet}, ",") {
+			t.Fatalf("the app's Worker announces %v", w.Ops)
+		}
+	}
+
+	// No grant: nothing of another Worker is listed or reachable, and nothing
+	// is typed.
+	if r := srv.call(ops.OpWorkersList, map[string]any{}); !r.IsError || !strings.Contains(r.text(), "forbidden") {
+		t.Fatalf("workers_list without a grant: %s", r.text())
+	}
+	if r := srv.call(ops.OpSessionSnapshot, map[string]any{"target": targetOf(w2.wid, "x")}); !r.IsError {
+		t.Fatalf("snapshot without a grant: %s", r.text())
+	}
+	if r := srv.call(ops.OpSendText, map[string]any{"target": targetOf(w2.wid, "x"), "text": "BEFORE-GRANT"}); !r.IsError {
+		t.Fatalf("send_text without a grant: %s", r.text())
+	}
+
+	// A Worker-wide grant at View: reading works, typing does not.
+	code, body = ph.do("POST", "/api/v1/ops/"+ops.OpGrantSet, ops.GrantSetArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+		SourceScope: ops.GrantSourceWorker, SourceWorkerID: appID, TargetWorkerID: w2.wid, Level: ops.GrantLevelView}, owner)
+	var g ops.GrantSetResult
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &g) != nil || g.Grant.ID == "" {
+		t.Fatalf("grant_set: %d %s", code, body)
+	}
+	if r := srv.call(ops.OpWorkersList, map[string]any{}); r.IsError || !strings.Contains(r.text(), w2.wid) {
+		t.Fatalf("workers_list with a grant: %s", r.text())
+	}
+	if r := srv.call(ops.OpSessionsList, map[string]any{"worker_id": w2.wid}); r.IsError || !strings.Contains(r.text(), `"x"`) {
+		t.Fatalf("sessions_list of W2: %s", r.text())
+	}
+	if r := srv.call(ops.OpSessionSnapshot, map[string]any{"target": targetOf(w2.wid, "x")}); r.IsError || !strings.Contains(r.text(), "SCREEN-OF-W2-X") {
+		t.Fatalf("snapshot at View: %s", r.text())
+	}
+	if r := srv.call(ops.OpSendText, map[string]any{"target": targetOf(w2.wid, "x"), "text": "AT-VIEW"}); !r.IsError {
+		t.Fatalf("send_text at View: %s", r.text())
+	}
+
+	// Message: a prompt to the agent in x is sent.
+	code, body = ph.do("POST", "/api/v1/ops/"+ops.OpGrantSet, ops.GrantSetArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+		ID: g.Grant.ID, IfRevision: g.Grant.Revision, SourceScope: ops.GrantSourceWorker, SourceWorkerID: appID, TargetWorkerID: w2.wid,
+		Level: ops.GrantLevelMessage}, owner)
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &g) != nil {
+		t.Fatalf("grant_set message: %d %s", code, body)
+	}
+	if r := srv.call(ops.OpSendText, map[string]any{"target": targetOf(w2.wid, "x"), "text": "TYPED-BY-THE-APP"}); r.IsError {
+		t.Fatalf("send_text at Message: %s", r.text())
+	}
+	waitFor(t, "the text in W2:x", func() bool { return strings.Contains(w2.tmux.Capture("=x:"), "TYPED-BY-THE-APP") })
+	for _, text := range []string{"BEFORE-GRANT", "AT-VIEW"} {
+		if strings.Contains(w2.tmux.Capture("=x:"), text) {
+			t.Fatalf("a refused text %q reached W2:x", text)
+		}
+	}
+
+	// A second app surface is a second session; it ends with its process.
+	other := app.server()
+	if st := other.waitState("connected"); st["session"] == session || st["session"] == "" {
+		t.Fatalf("second connection %v", st)
+	}
+	waitFor(t, "two app sessions in the Hub", func() bool {
+		ws, ok := ph.events.Sessions(appID)
+		return ok && len(ws.Sessions) == 2
+	})
+	other.close()
+	waitFor(t, "one app session in the Hub", func() bool {
+		ws, ok := ph.events.Sessions(appID)
+		return ok && len(ws.Sessions) == 1
+	})
+
+	// As a target the app's Worker lists its sessions and serves nothing else.
+	if code, body := e.rest(owner, ops.OpSessionsList, map[string]any{"worker_id": appID}); code != http.StatusOK || !strings.Contains(body, session) {
+		t.Fatalf("sessions_list of the app: %d %s", code, body)
+	}
+	if code, body := e.rest(owner, ops.OpSessionSnapshot, map[string]any{"target": targetOf(appID, session)}); code == http.StatusOK {
+		t.Fatalf("a snapshot of an app session: %d %s", code, body)
+	}
+
+	// Removing the grant ends access on the next call.
+	code, body = ph.do("POST", "/api/v1/ops/"+ops.OpGrantRevoke, ops.GrantRevokeArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+		ID: g.Grant.ID, IfRevision: g.Grant.Revision}, owner)
+	if code != http.StatusOK {
+		t.Fatalf("grant_revoke: %d %s", code, body)
+	}
+	if r := srv.call(ops.OpSessionSnapshot, map[string]any{"target": targetOf(w2.wid, "x")}); !r.IsError {
+		t.Fatalf("snapshot after the revoke: %s", r.text())
+	}
+}
+
+// The app's Worker pairs by itself, keeps its code private, and is admitted
+// by its words under Workers > Pairing requests; a second installation gets
+// the next free name; removing it in the Hub sends it back to its pairing.
+func TestClaudeDesktopAppIsAdmittedByWords(t *testing.T) {
+	ph := startShareHub(t)
+	hubFP := ph.wsv.Identity().Fingerprint().String()
+	admit := func(a *appInstall) (map[string]string, *appServer) {
+		t.Helper()
+		// The Hub of this test has a self-signed certificate: the Worker
+		// checks the Hub by its fingerprint, which makes it admissible.
+		if err := os.MkdirAll(a.state, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _ := json.Marshal(map[string]string{config.KeyHubFingerprint: hubFP})
+		if err := os.WriteFile(filepath.Join(a.state, config.WorkerConfigFile), cfg, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		srv := a.server()
+		var st map[string]string
+		waitFor(t, "the words of the app's Worker", func() bool {
+			st = srv.status()
+			return st["state"] == "waiting_to_be_admitted" && st["worker_words"] != ""
+		})
+		raw, _ := json.Marshal(st)
+		if strings.Contains(string(raw), "MN-") {
+			t.Fatalf("minion_status shows a pairing code: %s", raw)
+		}
+		var req ops.PairingRequestInfo
+		waitFor(t, "the pairing request in the Hub", func() bool {
+			code, body := ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestsList, map[string]any{}, ph.admin)
+			var l ops.PairingRequestsListResult
+			if code != http.StatusOK || json.Unmarshal([]byte(body), &l) != nil {
+				return false
+			}
+			for _, r := range l.Requests {
+				if r.WorkerFingerprintWords == st["worker_words"] {
+					req = r
+					return true
+				}
+			}
+			return false
+		})
+		code, body := ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestAdmit, ops.PairingRequestAdmitArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+			PairingID: req.PairingID, WorkerFingerprint: req.WorkerFingerprint, HubFingerprint: req.HubFingerprint}, ph.admin)
+		if code != http.StatusOK {
+			t.Fatalf("pairing_request_admit: %d %s", code, body)
+		}
+		return srv.waitState("connected"), srv
+	}
+
+	first := newAppInstall(t, ph)
+	st1, srv1 := admit(first)
+	if !strings.HasSuffix(st1["worker"], config.ClaudeNameSuffix) {
+		t.Fatalf("first app Worker named %q", st1["worker"])
+	}
+	second := newAppInstall(t, ph)
+	st2, _ := admit(second)
+	if st2["worker"] != st1["worker"]+"-2" {
+		t.Fatalf("second app Worker named %q, first %q", st2["worker"], st1["worker"])
+	}
+
+	// Remove the first in the Hub: it drops its pairing and asks again.
+	var wid string
+	rows, err := ph.st.ListWorkers(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range rows {
+		if w.Name == st1["worker"] {
+			wid = w.ID
+		}
+	}
+	if wid == "" {
+		t.Fatalf("no Worker %s in the Hub", st1["worker"])
+	}
+	code, body := ph.do("POST", "/api/v1/ops/"+ops.OpWorkerRemove, ops.WorkerRemoveArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, WorkerID: wid}, ph.admin)
+	if code != http.StatusOK {
+		t.Fatalf("worker_remove: %d %s", code, body)
+	}
+	waitFor(t, "the removed app Worker pairs again", func() bool {
+		st := srv1.status()
+		return st["state"] == "waiting_to_be_admitted" && st["worker_words"] != ""
+	})
+}
+
+// The app's Worker runs beside the normal Worker of the same OS user: both
+// are online, each on its own socket, and the app reaches the sessions of
+// that normal Worker only through a grant, like any other Worker's.
+func TestClaudeDesktopAppBesideANormalWorker(t *testing.T) {
+	ph := startShareHub(t)
+	e := &shareE2E{t: t, ph: ph}
+	ownerID, owner := e.user("olivia")
+	w1 := startController(t, ph, ownerID, "w1", "boss")
+	app := newAppInstallIn(t, ph, w1.rt, w1.home)
+	appID := app.enroll(ph, ownerID, "w1-claude")
+	srv := app.server()
+	session := srv.waitState("connected")["session"]
+	// A call names its session as its source: the Hub has to list it first.
+	waitFor(t, "the app's session in the Hub", func() bool {
+		ws, ok := ph.events.Sessions(appID)
+		return ok && len(ws.Sessions) == 1 && ws.Sessions[0].Name == session
+	})
+	if !ph.wsv.Registry().IsOnline(w1.wid) || !ph.wsv.Registry().IsOnline(appID) {
+		t.Fatal("both Workers must be online")
+	}
+	if app.socket() == filepath.Join(w1.rt, "minion", "worker.sock") || !w1.socketUp() {
+		t.Fatal("the app's Worker took the normal Worker's socket")
+	}
+	if code, out := w1.cli(t, "boss", "sessions_list", "--json"); code != 0 || !strings.Contains(out, `"boss"`) || strings.Contains(out, "app-") {
+		t.Fatalf("the normal Worker's own listing: %d %s", code, out)
+	}
+	if r := srv.call(ops.OpSessionSnapshot, map[string]any{"target": targetOf(w1.wid, "boss")}); !r.IsError {
+		t.Fatalf("a snapshot of the same PC's session without a grant: %s", r.text())
+	}
+	code, body := ph.do("POST", "/api/v1/ops/"+ops.OpGrantSet, ops.GrantSetArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+		SourceScope: ops.GrantSourceWorker, SourceWorkerID: appID, TargetWorkerID: w1.wid, Level: ops.GrantLevelView}, owner)
+	if code != http.StatusOK {
+		t.Fatalf("grant_set: %d %s", code, body)
+	}
+	if r := srv.call(ops.OpSessionsList, map[string]any{"worker_id": w1.wid}); r.IsError || !strings.Contains(r.text(), `"boss"`) {
+		t.Fatalf("sessions_list of the normal Worker with a grant: %s", r.text())
+	}
+}
