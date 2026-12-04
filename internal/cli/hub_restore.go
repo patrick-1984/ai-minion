@@ -99,6 +99,11 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 		len(res.Files), res.Dir, res.Manifest.SchemaVersion, res.Manifest.Version, res.InstalledSchema); err != nil {
 		return err
 	}
+	if res.WithdrawalsNotKept != nil {
+		if _, err := fmt.Fprintf(w, "Note: the replaced database could not be read (%v); the existing withdrawal list was applied.\n", res.WithdrawalsNotKept); err != nil {
+			return err
+		}
+	}
 	if applyErr == nil {
 		if _, err := fmt.Fprintf(w, "%s\nStart the Hub with \"minion hub serve\".\n", withdrawalsLine(applied)); err != nil {
 			return err

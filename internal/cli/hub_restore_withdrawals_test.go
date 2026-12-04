@@ -197,13 +197,35 @@ func TestWithdrawalsKeptBeforeTheReplace(t *testing.T) {
 		}
 	})
 
-	// A database that cannot be read is not replaced.
+	// A database that cannot be read is replaced when a withdrawal list
+	// exists (the removal is on it), and not replaced when there is none.
 	db := filepath.Join(dir, store.DBFile)
 	for _, suffix := range []string{"-wal", "-shm"} {
 		_ = os.Remove(db + suffix)
 	}
 	junk := []byte("this is not a database, and it holds a removal")
 	if err := os.WriteFile(db, junk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := runHubRestore(ctx, &out, hostOnly, dir, archive, true, "", 0); err != nil {
+		t.Fatalf("restore over an unreadable database with a list: %v", err)
+	}
+	if !strings.Contains(out.String(), "could not be read") || !strings.Contains(out.String(), "1 applied again (worker_removed 1)") {
+		t.Fatalf("output = %q", out.String())
+	}
+	withStore(t, dir, func(s *store.Store) {
+		if _, err := s.WorkerByID(ctx, w.ID); !errors.Is(err, store.ErrWorkerNotFound) {
+			t.Errorf("the removed Worker is back: %v", err)
+		}
+	})
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(db + suffix)
+	}
+	if err := os.WriteFile(db, junk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(list); err != nil {
 		t.Fatal(err)
 	}
 	err := runHubRestore(ctx, &bytes.Buffer{}, hostOnly, dir, archive, true, "", 0)
