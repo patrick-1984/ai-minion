@@ -116,3 +116,83 @@ func TestClaudeEndpointStartsAndAttachesToTheWorkerOfItsInstallation(t *testing.
 		time.Sleep(20 * time.Millisecond)
 	}
 }
+
+// Two processes of the extension that start at once give one Worker: the
+// second start finds the state in use, and both attach to the one Worker,
+// each with its own session.
+func TestTwoClaudeEndpointsStartingAtOnceShareOneWorker(t *testing.T) {
+	rt, err := os.MkdirTemp("", "c2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	t.Setenv("TMPDIR", rt)
+	state := filepath.Join(rt, "state")
+	sock, err := localapi.EndpointSocketPath(config.SystemPathEnv(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hub = "https://127.0.0.1:9"
+	var (
+		mu      sync.Mutex
+		workers []*agent.Runtime
+		tries   int
+	)
+	start := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		tries++
+		w := agent.NewRuntime(agent.NewClaudeRegistry(), agent.Options{})
+		err := w.Start(context.Background(), agent.Settings{
+			WorkerCore: config.WorkerCore{StateDir: state, Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
+			Resolver:   &config.Resolver{Role: config.ScopeWorker, LookupEnv: envFrom(map[string]string{"MINION_SERVER": hub})},
+			Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err == nil {
+			workers = append(workers, w)
+		}
+		return err
+	}
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, w := range workers {
+			_ = w.Stop(context.Background())
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	eps := make([]*claudeEndpoint, 2)
+	for i := range eps {
+		token, err := newAttachToken()
+		if err != nil {
+			t.Fatal(err)
+		}
+		eps[i] = &claudeEndpoint{stateDir: state, socket: sock, token: token, hub: hub, name: "pc-claude", ver: version.Version,
+			local: client.Local(client.WithSocketPath(sock), client.WithSourcePane(token)), log: slog.New(slog.NewTextHandler(io.Discard, nil)), start: start}
+		wg.Add(1)
+		go func(ep *claudeEndpoint) { defer wg.Done(); ep.run(ctx) }(eps[i])
+	}
+	defer func() { cancel(); wg.Wait() }()
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		a, _ := eps[0].current()
+		b, _ := eps[1].current()
+		if a != "" && b != "" {
+			if a == b {
+				t.Fatalf("two processes share the session %s", a)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("not both attached: %q %q", a, b)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(workers) != 1 {
+		t.Fatalf("%d Workers run (%d starts)", len(workers), tries)
+	}
+}
