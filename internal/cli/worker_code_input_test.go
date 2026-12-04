@@ -21,11 +21,14 @@ import (
 )
 
 // testInvitationCode is the code of these tests as the Hub shows it, and
-// testCodeCanonical its canonical form (the CPace password).
+// testCodeCanonical its canonical form (the CPace password);
+// testLongInvitationCode is a code for several machines in the long form.
 const (
-	testInvitationCode = "MN-7K3Q-9FXT"
-	testCodeCanonical  = "7K3Q9FXT"
-	testCodeHub        = "https://hub.example:8443"
+	testInvitationCode     = "MN-7K3Q-9FXT"
+	testCodeCanonical      = "7K3Q9FXT"
+	testLongInvitationCode = "MN-4D8R-2HWC-6PJM"
+	testLongCodeCanonical  = "4D8R2HWC6PJM"
+	testCodeHub            = "https://hub.example:8443"
 )
 
 // fakeCodeDialer stands for the Hub of the enroll_code mode: it records the
@@ -103,15 +106,34 @@ func codeEnrollment(t *testing.T, dir string) (agent.Enrollment, bool) {
 	return e, ok
 }
 
-// noCodeIn fails the test when one of the texts holds the code in any form.
+// noCodeIn fails the test when one of the texts holds one of the codes of
+// these tests in any form.
 func noCodeIn(t *testing.T, texts map[string]string) {
 	t.Helper()
+	forms := []string{testInvitationCode, testCodeCanonical, "7K3Q-9FXT", testLongInvitationCode, testLongCodeCanonical, "4D8R-2HWC-6PJM"}
 	for name, s := range texts {
 		up := strings.ToUpper(s)
-		if strings.Contains(up, testInvitationCode) || strings.Contains(up, testCodeCanonical) || strings.Contains(up, "7K3Q-9FXT") {
-			t.Errorf("%s holds the invitation code:\n%s", name, s)
+		for _, form := range forms {
+			if strings.Contains(up, form) {
+				t.Errorf("%s holds the invitation code:\n%s", name, s)
+				break
+			}
 		}
 	}
+}
+
+// stateTexts returns the files of the Worker state directory dir by path.
+func stateTexts(dir string) map[string]string {
+	texts := map[string]string{}
+	_ = filepath.WalkDir(dir, func(p string, de os.DirEntry, err error) error {
+		if err == nil && !de.IsDir() {
+			if b, rerr := os.ReadFile(p); rerr == nil {
+				texts[p] = string(b)
+			}
+		}
+		return nil
+	})
+	return texts
 }
 
 // The installer pipes the script into a shell: standard input is a pipe, and
@@ -146,16 +168,47 @@ func TestWorkerCodeInputPromptsOnTheTerminalWithStdinAPipe(t *testing.T) {
 	if got := readWorkerUpConfig(t, filepath.Join(f.stateDir(), "config.json"))[config.KeyServer]; got != testCodeHub {
 		t.Errorf("server = %q", got)
 	}
-	texts := map[string]string{"stdout": out, "stderr": f.stderr.String(), "calls": strings.Join(f.events, "\n")}
-	_ = filepath.WalkDir(f.stateDir(), func(p string, de os.DirEntry, err error) error {
-		if err == nil && !de.IsDir() {
-			if b, rerr := os.ReadFile(p); rerr == nil {
-				texts[p] = string(b)
-			}
-		}
-		return nil
-	})
+	texts := stateTexts(f.stateDir())
+	texts["stdout"], texts["stderr"], texts["calls"] = out, f.stderr.String(), strings.Join(f.events, "\n")
 	noCodeIn(t, texts)
+}
+
+// The one line of the Hub page: --code takes the code itself (Q3), in the
+// short form and in the long form of a code for several machines. The Worker
+// enrolls with it before the service is installed; the terminal is not
+// asked, standard input is not read, and the code is in no output, no config
+// file and no Worker state.
+func TestWorkerCodeInputFromTheCommand(t *testing.T) {
+	for _, tc := range []struct{ given, canonical string }{
+		{testInvitationCode, testCodeCanonical},
+		{strings.ToLower(testLongInvitationCode), testLongCodeCanonical},
+	} {
+		f, d, tty := codeFixture(t)
+		tty.noTTY = false
+		out, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later", "--code", tc.given)
+		if err != nil {
+			t.Fatalf("worker up --code: %v\nstderr: %s", err, f.stderr)
+		}
+		codes, hubs := d.seen()
+		if len(codes) != 1 || codes[0] != tc.canonical || hubs[0] != testCodeHub {
+			t.Fatalf("the Hub saw codes %v at %v", codes, hubs)
+		}
+		if tty.opened != 0 {
+			t.Error("the terminal was asked although --code gave the code")
+		}
+		if !strings.Contains(out, "Hub checked by invitation code. Registered as build-box. Waiting for approval on the Hub.") {
+			t.Errorf("output:\n%s", out)
+		}
+		if enr, ok := codeEnrollment(t, f.stateDir()); !ok || enr.Check() != store.HubCheckCode {
+			t.Fatalf("enrollment %+v (%v)", enr, ok)
+		}
+		if len(f.runCalls()) == 0 {
+			t.Fatal("no service was installed after the enrollment")
+		}
+		texts := stateTexts(f.stateDir())
+		texts["stdout"], texts["stderr"], texts["calls"] = out, f.stderr.String(), strings.Join(f.events, "\n")
+		noCodeIn(t, texts)
+	}
 }
 
 // The form of the Android app and of Docker: --configure-only with the code
@@ -327,12 +380,14 @@ func TestWorkerCodeInputPromptAnswers(t *testing.T) {
 	}
 }
 
-// No form takes the code as the value of an argument or of an environment
-// variable, and none of the refusals repeats it.
-func TestWorkerCodeInputNeverTakesALiteralValue(t *testing.T) {
+// The code is taken as the value of --code only: a value that is not a
+// code, an argument, MINION_CODE, a MINION_CODE_FILE that holds the code
+// itself, two sources and a code with an invitation key are refused, and none
+// of the refusals repeats what was given.
+func TestWorkerCodeInputRefusesTheOtherForms(t *testing.T) {
 	cases := map[string]func(f *upFixture) []string{
-		"--code with the code": func(*upFixture) []string { return []string{"--code", testInvitationCode} },
-		"argument":             func(*upFixture) []string { return []string{testInvitationCode} },
+		"--code with something that is not a code": func(*upFixture) []string { return []string{"--code", testInvitationCode + "-9"} },
+		"argument": func(*upFixture) []string { return []string{testInvitationCode} },
 		"MINION_CODE": func(f *upFixture) []string {
 			f.env[codeEnv] = testInvitationCode
 			return nil
@@ -348,6 +403,14 @@ func TestWorkerCodeInputNeverTakesALiteralValue(t *testing.T) {
 			}
 			f.env[codeFileEnv] = path
 			return []string{"--code", "-"}
+		},
+		"the code and MINION_CODE_FILE": func(f *upFixture) []string {
+			path := filepath.Join(f.t.TempDir(), "code")
+			if err := os.WriteFile(path, []byte(testInvitationCode), 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+			f.env[codeFileEnv] = path
+			return []string{"--code", testInvitationCode}
 		},
 		"with an invitation key": func(*upFixture) []string { return []string{"--code", "-", "--invite-key", "/nonexistent/key"} },
 	}

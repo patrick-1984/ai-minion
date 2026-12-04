@@ -158,12 +158,13 @@
 //
 // # Invitation codes
 //
-// enroll_code.go enrolls the Worker with an invitation code MN-XXXX-XXXX that
-// the Hub made (epic E1, handshake mode enroll_code): [CodeEnroller] over the
-// [CodeDialer] port, whose production form is [NewCodeDialer]. The code stays
-// in process memory; before sig_worker the enrolment resume record (the Hub
-// address, the root the code exchange authenticated and its certificate
-// memory, the pairing id) is written, and a retry after a lost reply, also
+// enroll_code.go enrolls the Worker with an invitation code that the Hub made,
+// MN-XXXX-XXXX or, for several machines, MN-XXXX-XXXX-XXXX (epic E1,
+// handshake mode enroll_code): [CodeEnroller] over the [CodeDialer] port,
+// whose production form is [NewCodeDialer]. The code stays in process memory;
+// before sig_worker the enrolment resume record (the Hub address, the root the
+// code exchange authenticated and its certificate memory, the pairing id) is
+// written, and a retry after a lost reply, also
 // after a restart, accepts only that root. A welcome, pending or approved at
 // once, is committed with hub_check code; the commit and a reset end the
 // record. The Worker announces proto.FeatureEnrollCode only while the build

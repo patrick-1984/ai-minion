@@ -2,10 +2,13 @@ package cli
 
 // The invitation code of "minion worker up" (epic E1, items C3 and A13).
 //
-// The Hub's "Add worker" page shows a code MN-XXXX-XXXX and the command
-// `minion worker up --server <url>`, which holds no secret. The code reaches
-// this command in one of three ways:
+// The Hub's "Add worker" page shows a code MN-XXXX-XXXX (MN-XXXX-XXXX-XXXX
+// for a code for several machines) and the one line to paste,
+// `minion worker up --server <url> --code <code>`. The code reaches this
+// command in one of four ways:
 //
+//   - --code <code>: the code itself, as the Hub page puts it into the line.
+//     It is then in the shell history and the argument list of this machine;
 //   - typed at the prompt on the controlling terminal (/dev/tty, CONIN$ on
 //     Windows; the terminal --replace asks on), so the prompt also appears
 //     when standard input is a pipe, as in `curl ... | sh`;
@@ -16,21 +19,20 @@ package cli
 //     (identity.OpenPrivate), it is read once and it is left where it is:
 //     whoever put it there removes it.
 //
-// No form takes the code as the value of an argument or of an environment
-// variable (MINION_CODE is refused), and it is never read from the config
-// file. The code stays in the memory of this process: it is handed to the
-// enrollment (agent.CodeEnroller), which sends only its public pairing id,
-// and it is never printed, logged, saved or put into an error. When root
-// sets up the Worker of another user, the enrollment runs as that user in
-// the helper "worker pre-start-owner", which receives the code on its
-// standard input.
+// The code is never taken from an environment variable (MINION_CODE is
+// refused) and never read from the config file. It stays in the memory of
+// this process: it is handed to the enrollment (agent.CodeEnroller), which
+// sends only its public pairing id, and it is never printed, logged, saved
+// or put into an error. When root sets up the Worker of another user, the
+// enrollment runs as that user in the helper "worker pre-start-owner", which
+// receives the code on its standard input.
 //
 // A code is needed when the command has a Hub address, the Worker is not
 // enrolled (or is being replaced: --replace, --keep and --interactive-replace
 // work with a code as they do with a join token), and neither a join token nor
 // an invitation key is given. Then the code is read before the first-run
 // wizard, before any hook, save or service change: without a terminal, and
-// without --code - or MINION_CODE_FILE, the command stops, names both and
+// without --code or MINION_CODE_FILE, the command stops, names them and
 // changes nothing; nothing is concluded from missing input. On the terminal,
 // an empty answer keeps the way of today: the Worker pairs with a pairing
 // code that it shows (until that way is retired).
@@ -58,15 +60,15 @@ import (
 )
 
 const (
-	// codeFlag is the flag of the code on standard input; "-" is its only
-	// value.
+	// codeFlag is the flag of the code: the code itself, or "-" for the
+	// first line of standard input.
 	codeFlag = "code"
 	// codeFileEnv names the private file that holds an invitation code.
 	codeFileEnv = config.EnvPrefix + "CODE_FILE"
 	// codeEnv is refused: an invitation code is never the value of a variable.
 	codeEnv = config.EnvPrefix + "CODE"
 	// maxCodeInput bounds what is read for a code from standard input or a
-	// file: a code is 12 characters.
+	// file: a code has at most 17 characters (MN-XXXX-XXXX-XXXX).
 	maxCodeInput = 256
 	// codePrompt is the question on the controlling terminal.
 	codePrompt = "Invitation code (press Enter to pair with a pairing code instead): "
@@ -75,8 +77,8 @@ const (
 // errNoCodeInput stops a Worker that needs a code when there is no terminal to
 // type it on and no other source was given.
 var errNoCodeInput = fmt.Errorf("this Worker is not enrolled with the Hub yet and there is no terminal to type the invitation code on, "+
-	"so nothing was started. Give the code with --%s - (the first line of standard input) or with %s "+
-	"(the path of a private file that holds it)", codeFlag, codeFileEnv)
+	"so nothing was started. Give the code with --%s <code>, with --%s - (the first line of standard input) or with %s "+
+	"(the path of a private file that holds it)", codeFlag, codeFlag, codeFileEnv)
 
 // workerCodeDeps are the seams of the invitation code of "worker up".
 type workerCodeDeps struct {
@@ -112,17 +114,19 @@ func addCodeFlag(cmd *cobra.Command, deps workerCodeDeps) {
 	if !deps.enabled {
 		return
 	}
-	cmd.Flags().String(codeFlag, "", fmt.Sprintf("With -: read the invitation code (MN-XXXX-XXXX) from the first line of standard input; "+
-		"- is the only value. Without a terminal, give it so or with %s (the path of a private file that holds it); "+
-		"on a terminal worker up asks for it", codeFileEnv))
+	cmd.Flags().String(codeFlag, "", fmt.Sprintf("The invitation code from the Hub's Add worker page (MN-XXXX-XXXX, or MN-XXXX-XXXX-XXXX "+
+		"for several machines), or - to read it from the first line of standard input. Without a terminal, give it so or with %s "+
+		"(the path of a private file that holds it); on a terminal worker up asks for it", codeFileEnv))
 }
 
 // upCode is the invitation code of one run of "worker up": where it comes
 // from and, once read, the code itself. One run reads it at most once.
 type upCode struct {
 	deps workerCodeDeps
-	// stdin is --code -; file is the path MINION_CODE_FILE names.
+	// stdin is --code -; arg is the code given as the value of --code; file
+	// is the path MINION_CODE_FILE names.
 	stdin bool
+	arg   *identity.PairingCode
 	file  string
 	// code is the code once it was read (have); declined is an empty answer
 	// at the prompt (the Worker pairs as before).
@@ -132,22 +136,28 @@ type upCode struct {
 }
 
 // newUpCode checks the sources of the code that this run gives, before
-// anything else happens: --code takes only "-", MINION_CODE is refused, a
-// MINION_CODE_FILE that holds the code itself is refused without repeating it,
-// and two sources, or a code together with a join token or an invitation key,
-// are an error that names both. Nothing is read here.
+// anything else happens: --code takes the code itself or "-", and a value
+// that is not a code is refused without repeating it; MINION_CODE is
+// refused, a MINION_CODE_FILE that holds the code itself is refused without
+// repeating it, and two sources, or a code together with a join token or an
+// invitation key, are an error that names both. Nothing is read here.
 func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lookupEnv func(string) (string, bool), joined bool) (*upCode, error) {
 	c := &upCode{deps: deps}
 	if !deps.enabled {
 		return c, nil
 	}
 	if f := cmd.Flags().Lookup(codeFlag); f != nil && f.Changed {
-		if strings.TrimSpace(f.Value.String()) != "-" {
-			// The value is never repeated: it may be the code.
-			return nil, fmt.Errorf("--%s takes only - (the code is read from the first line of standard input): an invitation code is never "+
-				"given on the command line. Type it at the prompt, or use --%s - or %s", codeFlag, codeFlag, codeFileEnv)
+		if v := strings.TrimSpace(f.Value.String()); v == "-" {
+			c.stdin = true
+		} else {
+			code, err := identity.ParsePairingCode(v)
+			if err != nil {
+				// The value is never repeated: it may be a mistyped code.
+				return nil, fmt.Errorf("--%s: that is not an invitation code (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX); copy it from the Hub's "+
+					"Add worker page, or give - to read it from the first line of standard input", codeFlag)
+			}
+			c.arg = &code
 		}
-		c.stdin = true
 	}
 	if v, ok := lookupEnv(codeEnv); ok && strings.TrimSpace(v) != "" {
 		return nil, fmt.Errorf("%s is not accepted: an invitation code is never taken from an environment variable. "+
@@ -161,20 +171,20 @@ func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lo
 		}
 		c.file = v
 	}
-	if c.stdin && c.file != "" {
-		return nil, fmt.Errorf("--%s - and %s both give an invitation code; give only one", codeFlag, codeFileEnv)
+	if (c.stdin || c.arg != nil) && c.file != "" {
+		return nil, fmt.Errorf("--%s and %s both give an invitation code; give only one", codeFlag, codeFileEnv)
 	}
 	if !c.explicit() {
 		return c, nil
 	}
 	if joined {
-		return nil, fmt.Errorf("a join token and an invitation code (--%s - or %s) were both given; give only one", codeFlag, codeFileEnv)
+		return nil, fmt.Errorf("a join token and an invitation code (--%s or %s) were both given; give only one", codeFlag, codeFileEnv)
 	}
 	res := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: changedFlags{cmd: cmd, reg: reg}, LookupEnv: lookupEnv}
 	if given, _, err := config.InviteKeyGiven(res); err != nil {
 		return nil, err
 	} else if given {
-		return nil, fmt.Errorf("an invitation key (--invite-key or MINION_INVITE_KEY_FILE) and an invitation code (--%s - or %s) were both given; give only one",
+		return nil, fmt.Errorf("an invitation key (--invite-key or MINION_INVITE_KEY_FILE) and an invitation code (--%s or %s) were both given; give only one",
 			codeFlag, codeFileEnv)
 	}
 	return c, nil
@@ -187,9 +197,9 @@ func looksLikeCode(s string) bool {
 	return err == nil
 }
 
-// explicit reports whether this run gives the code by --code - or
+// explicit reports whether this run gives the code by --code or
 // MINION_CODE_FILE.
-func (c *upCode) explicit() bool { return c != nil && (c.stdin || c.file != "") }
+func (c *upCode) explicit() bool { return c != nil && (c.stdin || c.arg != nil || c.file != "") }
 
 // ready reports whether the code was read and is to be used.
 func (c *upCode) ready() bool { return c != nil && c.have }
@@ -245,8 +255,8 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // it does, reads the code. res resolves the settings of the Worker in st (its
 // config file included). It runs before the first-run wizard and before
 // anything is saved, dialed or installed, so that a missing code changes
-// nothing. A code given by --code - or MINION_CODE_FILE to a Worker that is
-// already enrolled is not read and not used; notes receives one line about it.
+// nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
+// already enrolled is not used; notes receives one line about it.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
 	if c == nil || !c.deps.enabled || c.have || c.declined {
 		return nil
@@ -268,7 +278,7 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return err
 	} else if given {
 		if c.explicit() {
-			return fmt.Errorf("the config file holds an invitation key (invite_key) and an invitation code (--%s - or %s) was given; give only one", codeFlag, codeFileEnv)
+			return fmt.Errorf("the config file holds an invitation key (invite_key) and an invitation code (--%s or %s) was given; give only one", codeFlag, codeFileEnv)
 		}
 		return nil
 	}
@@ -290,16 +300,19 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 	return c.read(ctx, cmd)
 }
 
-// read reads the code from its source: the first line of standard input
-// (--code -), the private file MINION_CODE_FILE (read once, never deleted),
-// or the prompt on the controlling terminal. A read that already happened is
-// not repeated.
+// read reads the code from its source: the value of --code, the first line
+// of standard input (--code -), the private file MINION_CODE_FILE (read once,
+// never deleted), or the prompt on the controlling terminal. A read that
+// already happened is not repeated.
 func (c *upCode) read(ctx context.Context, cmd *cobra.Command) error {
 	if c == nil || !c.deps.enabled || c.have || c.declined {
 		return nil
 	}
 	var line, from string
 	switch {
+	case c.arg != nil:
+		c.code, c.have = *c.arg, true
+		return nil
 	case c.stdin:
 		from = "--" + codeFlag + " -"
 		l, err := readCodeLine(cmd.InOrStdin())
@@ -323,7 +336,7 @@ func (c *upCode) read(ctx context.Context, cmd *cobra.Command) error {
 	}
 	code, err := identity.ParsePairingCode(line)
 	if err != nil {
-		return fmt.Errorf("%s: that is not an invitation code (MN-XXXX-XXXX); copy it from the Hub's Add worker page", from)
+		return fmt.Errorf("%s: that is not an invitation code (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX); copy it from the Hub's Add worker page", from)
 	}
 	c.code, c.have = code, true
 	return nil
@@ -354,7 +367,7 @@ func (c *upCode) ask(ctx context.Context) error {
 		}
 		code, perr := identity.ParsePairingCode(line)
 		if perr != nil {
-			_, _ = fmt.Fprintln(tty, "That is not an invitation code: it has the form MN-XXXX-XXXX, as the Hub's Add worker page shows it.")
+			_, _ = fmt.Fprintln(tty, "That is not an invitation code: it has the form MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX, as the Hub's Add worker page shows it.")
 			continue
 		}
 		c.code, c.have = code, true

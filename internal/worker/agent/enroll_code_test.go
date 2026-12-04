@@ -387,6 +387,53 @@ func TestWorkerEnrollCodeKeepsTheCodeInMemoryOnly(t *testing.T) {
 	}
 }
 
+// A code for several machines has 12 characters, and the whole code is the
+// password of the exchange: the Worker enrolls with it and sends only its
+// public pairing id, the code is neither on disk nor in the log, and a code
+// that differs only in its last four characters is refused like any mistyped
+// code.
+func TestWorkerEnrollCodeWithALongCode(t *testing.T) {
+	code := identity.NewLongPairingCode()
+	if len(code.Canonical()) != 12 {
+		t.Fatalf("long code %d characters", len(code.Canonical()))
+	}
+	h := newStubCodeHub(t, code)
+	w := newCodeWorker(t, "")
+	res, err := w.enroller(t, h.url()).Enroll(context.Background(), code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Pending || res.Enrollment.Check() != store.HubCheckCode || !bytes.Equal(res.Enrollment.Pin.Pub, h.hub.RootPub()) {
+		t.Fatalf("result %+v", res)
+	}
+	if hellos := h.seenHellos(); len(hellos) != 1 || hellos[0].PairingID != code.PairingID() {
+		t.Fatalf("hellos %+v", hellos)
+	}
+	if hits := codeOnDisk(t, w.dir, code); len(hits) != 0 {
+		t.Fatalf("the code is on disk after the enrollment: %v", hits)
+	}
+	if strings.Contains(w.logs.String(), code.Canonical()) || strings.Contains(w.logs.String(), code.String()) {
+		t.Fatalf("the code reached the log:\n%s", w.logs.String())
+	}
+
+	tail := "ZZZZ"
+	if code.Canonical()[8:] == tail {
+		tail = "YYYY"
+	}
+	wrong, err := identity.ParsePairingCode(code.Canonical()[:8] + tail)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2 := newStubCodeHub(t, code)
+	w2 := newCodeWorker(t, "")
+	if _, err := w2.enroller(t, h2.url()).Enroll(context.Background(), wrong); !errors.Is(err, ErrInvitationCodeInvalid) {
+		t.Fatalf("a wrong last part: %v", err)
+	}
+	if _, enrolled, _ := w2.enr.Load(context.Background()); enrolled || h2.welcomed.Load() != 0 {
+		t.Fatal("enrolled with a wrong last part")
+	}
+}
+
 // A Worker restarted after a lost reply asks for the code again, and the same
 // code completes the enrollment against the recorded root; the enrollment is
 // stored with hub_check code.

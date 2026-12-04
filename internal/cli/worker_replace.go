@@ -23,8 +23,8 @@ package cli
 //
 // With an invitation code (epic E1) the three flags work the same way:
 // `minion worker up --server <url> --replace` replaces the Worker of this
-// account and enrolls the new one with the code. The code is read (typed at
-// the prompt, --code - or MINION_CODE_FILE) after the decision and before the
+// account and enrolls the new one with the code. The code is read (--code,
+// typed at the prompt, or MINION_CODE_FILE) after the decision and before the
 // old Worker is stopped, so that a missing code changes nothing; the cleared
 // profile holds no enrolment resume record of the old Hub any more. The
 // installer's two-step consent (--prepare-join, --join-consent) is for join

@@ -17,8 +17,9 @@ import (
 
 // Enrollment with an invitation code (epic E1, handshake mode enroll_code).
 //
-// The Hub made a code MN-XXXX-XXXX (Add worker) and a person typed it into
-// this Worker. The order of the steps is the contract:
+// The Hub made a code MN-XXXX-XXXX, or MN-XXXX-XXXX-XXXX for several
+// machines (Add worker), and a person gave it to this Worker. The order of
+// the steps is the contract:
 //
 //  1. under the enrollment lock: the Worker is not enrolled yet, its key pair
 //     is saved (LoadOrCreateKey) and the enrollment generation is read. The
@@ -40,13 +41,14 @@ import (
 //     welcome alike; the commit deletes the resume record in the same
 //     transaction. Only then is the enrollment reported as a success.
 //
-// The code lives in process memory only: it is the CPace password and only
-// its public pairing id leaves the process; it is never written to disk and
-// never logged. A reply lost after step 3 is repaired with the same code: in
-// this run by the next attempt, after a restart by a run with the same code,
-// both only against the recorded root. The record ends with the commit or with
-// a reset (`minion worker reset`, `worker up --replace`), never with an answer
-// that is not authenticated under its root.
+// The code lives in process memory only: the whole code, 8 or 12
+// characters, is the CPace password and only its public pairing id leaves
+// the process; it is never written to disk and never logged. A reply lost
+// after step 3 is repaired with the same code: in this run by the next
+// attempt, after a restart by a run with the same code, both only against the
+// recorded root. The record ends with the commit or with a reset (`minion
+// worker reset`, `worker up --replace`), never with an answer that is not
+// authenticated under its root.
 //
 // What the Worker does by itself: on busy (another handshake holds the code,
 // or the Hub identity changed during the enrollment) it tries again after a
@@ -108,8 +110,8 @@ type CodeParams struct {
 	Features []string
 	// Protocols is the supported protocol range; zero means proto.Current.
 	Protocols proto.Range
-	// Code is the invitation code the person typed: the CPace password. Only
-	// its public pairing id is sent.
+	// Code is the invitation code the person gave: the whole code, 8 or 12
+	// characters, is the CPace password. Only its public pairing id is sent.
 	Code identity.PairingCode
 	// ExpectHub is the Hub fingerprint the operator expects; the zero value
 	// means none. Another root is refused before the first CPace message.
