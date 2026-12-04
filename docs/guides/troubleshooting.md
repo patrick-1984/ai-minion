@@ -77,7 +77,7 @@ Without `--json` the rows about the Hub are:
 | Row | Shows |
 | --- | --- |
 | Hub fingerprint, Hub fingerprint (full) | the pinned Hub key as six words and as 52 characters |
-| Hub check | `not verified`, `matched the fingerprint you gave`, `from the invitation key` or `DOES NOT MATCH the fingerprint you gave - not connecting`; after a master-key rotation it adds `; the Hub key was reached by verified rotation from <words>` |
+| Hub check | `not verified`, `matched the fingerprint you gave`, `from the invitation key`, `checked by the invitation code` or `DOES NOT MATCH the fingerprint you gave - not connecting`; after a master-key rotation it adds `; the Hub key was reached by verified rotation from <words>` |
 | Hub identity | `CHANGED - not connecting`, only while that alarm is on |
 | TLS | the [TLS path](reverse-proxy.md#what-a-worker-reports-behind-a-proxy) and the certificate the running Worker saw |
 | Worker fingerprint, Worker fingerprint (full) | this Worker's key, to compare when you approve it |

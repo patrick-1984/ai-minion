@@ -142,7 +142,7 @@ An encrypted archive protects the file at rest. Anyone who learns the archive pa
 A compromised root is not rotated through the signed chain of planned rotations the thief could also sign. The Hub gets a **new identity** and the Workers are **enrolled again**:
 
 1. Stop the Hub and set aside the compromised data directory, or start the Hub with a new empty data directory. Set the Hub passphrase to create the new root; `minion hub identity` prints the new fingerprint.
-2. On each Worker machine, stop the Worker, run `minion worker reset`, and enroll it again with a new invitation key or pairing code, which pins the new Hub identity. Approve each Worker as it arrives ([pairing](pairing.md#approve-a-new-worker)).
+2. On each Worker machine, stop the Worker, run `minion worker reset`, and enroll it again with a new invitation code (a small device: a one-time key), which pins the new Hub identity. Approve each Worker as it arrives ([pairing](pairing.md#approve-a-new-worker)).
 
 ## Moving the Hub to another machine
 

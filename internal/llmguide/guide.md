@@ -75,19 +75,26 @@ The script verifies the checksum of the release and installs `minion` only. tmux
 (Linux, macOS). On Windows, psmux (`choco install psmux` or `scoop install psmux`) gives sessions that survive a Worker
 restart.
 
-## 3. Start a Worker and pair it with a Hub
+## 3. Start a Worker and join it to a Hub
+
+A person makes an invitation code in the Hub (**Workers > Add worker > Invite with a code**); the page shows the
+code, like `MN-7K3Q-9FXT`, and the one line to run on this machine. Ask the human to run that line, or to give you
+the code, then:
 
 ```sh
-minion worker up --share-existing none --server https://<hub>       # service (sudo on Linux for a system service)
-minion worker up --foreground --share-existing none --server https://<hub>   # in this terminal
+minion worker up --share-existing none --server https://<hub> --code <code>       # service (sudo on Linux for a system service)
+minion worker up --foreground --share-existing none --server https://<hub> --code <code>   # in this terminal
 ```
 
-In the foreground the Worker prints a box `MINION WORKER PAIRING` with a code like `MN-K7Q4-XY12` and its
-fingerprint. As a service it pairs in the background: run `minion worker status` (repeat for a few seconds until
-it shows the pairing code) to read the code and the Worker fingerprint. Give the code to the human: in the Hub they
-open **Workers > Add worker** and enter it. If the Hub asks to approve the
-Worker, the human compares the fingerprint with the box. Then the human chooses which sessions are shared, on
-the Worker's page in the Hub (**Sharing**). Without `--server` the Worker runs Solo.
+The code is a secret until it is used: never type it into a session or a file you did not create for it. The
+Worker prints `Registered as <name>. Waiting for approval on the Hub.` and the Hub fingerprint words. The human
+approves it on the Workers page after comparing the Worker fingerprint (`minion worker status` shows it). Without
+`--code` the command asks for the code on the terminal; without a terminal it stops and names `--code -` (the
+first line of standard input) and `MINION_CODE_FILE` (a private file). Pressing Enter at the prompt pairs with a
+pairing code instead: the Worker shows a code like `MN-K7Q4-XY12` (in the foreground in a box
+`MINION WORKER PAIRING`, as a service in `minion worker status`), and the human enters it in the Hub under
+**Workers > Add worker**. Then the human chooses which sessions are shared, on the Worker's page in the Hub
+(**Sharing**). Without `--server` the Worker runs Solo.
 
 `--share-existing` is saved and applied at every start. Once the human shares sessions in the Hub, remove it
 (with their consent) so that their choice survives restarts: `minion worker config unset share_existing`.

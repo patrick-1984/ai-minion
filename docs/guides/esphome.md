@@ -26,8 +26,10 @@ enroll
 status
 ```
 
-Enter the Wi-Fi password and the Hub invitation key at the board’s hidden
-prompts. Create the invitation from **Invitations** in the Hub. Compare the Hub
+Enter the Wi-Fi password and a one-time invitation key at the board’s hidden
+prompts. Make the key with **One-time key for a small device** on the Hub's
+**Add worker** page ([one-time key for a small device](pairing.md#a-one-time-key-for-a-small-device));
+an ESP32 cannot use an invitation code. Compare the Hub
 fingerprint shown by the board with the fingerprint in the Hub, then approve
 the matching Worker in **Workers**. Use `status` again if Wi-Fi, time sync or
 enrollment is still in progress. The [firmware guide](../../clients/esp32/README.md)

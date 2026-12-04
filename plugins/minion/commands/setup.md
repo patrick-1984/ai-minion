@@ -1,5 +1,5 @@
 ---
-description: Set this machine up for Minion - detect an installed minion, or install it, then start and pair a Worker (asks before every change)
+description: Set this machine up for Minion - detect an installed minion, or install it, then start a Worker and join it to a Hub with an invitation code (asks before every change)
 argument-hint: "[hub URL]"
 ---
 
@@ -12,14 +12,15 @@ Hub URL from the user, if given: $ARGUMENTS
 2. If minion is missing, show the one-line install command for this platform and run it only after the user
    agrees.
 3. If no Hub URL was given, ask for it (or offer Solo mode without a Hub).
-4. Ask whether the Worker should run as a service or in the foreground of a terminal, then run
-   `minion worker up --share-existing none --server <hub URL>` (add `--foreground` for the terminal case; on
-   Linux a system service needs sudo; ask before using sudo).
-5. Get the pairing code and the Worker fingerprint at once: in the foreground they are in the
-   `MINION WORKER PAIRING` box; for a service run `minion worker status` (repeat for up to 30 seconds until it
-   shows the code). Tell the user: in the Hub open Workers > Add worker and enter the code; if the Hub asks to
-   approve, compare the fingerprint.
-6. Wait for the user, then run `minion worker status` again and report: paired to whom, connected, share mode.
+4. Ask the user for an invitation code: in the Hub they open Workers > Add worker > Invite with a code, which
+   shows the code (`MN-XXXX-XXXX`) and the one line to run here. Offer that they run the line themselves; the
+   code is a secret until it is used.
+5. Ask whether the Worker should run as a service or in the foreground of a terminal, then run
+   `minion worker up --share-existing none --server <hub URL> --code <code>` (add `--foreground` for the
+   terminal case; on Linux a system service needs sudo; ask before using sudo). It prints that the Worker is
+   registered and waits for approval: tell the user to approve it on the Hub's Workers page after comparing the
+   Worker fingerprint (`minion worker status` shows it).
+6. Wait for the user, then run `minion worker status` again and report: joined to which Hub, connected, share mode.
    Remind them that nothing is shared until they choose on the Worker's page in the Hub (Sharing). Then, with their
    consent, run `minion worker config unset share_existing` so their Hub choice survives restarts.
 7. Becoming a Minion master needs a master-session nomination and Workers that accept control from this one

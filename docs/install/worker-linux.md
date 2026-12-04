@@ -117,9 +117,15 @@ minion worker up --foreground
 
 ## 4. Join the Hub
 
-The quickest way to join is **Workers**, **Add worker**, **Add a Worker in one step**. Run the Linux command in the terminal of the user whose sessions you want to share. Use the sudo command for a system service. On its first interactive run, the sudo command offers to serve the invoking user’s sessions or root’s sessions. Both commands start the Worker in the background. Compare the words in the startup summary and approve it on the Workers page. [Add a Worker in one step](../guides/pairing.md#add-a-worker-in-one-step).
+In the Hub open **Workers**, **Add worker**, **Invite with a code**. The page shows an invitation code and the one line to run, in the terminal of the user whose sessions you want to share (with `sudo` for a system service):
 
-If the wizard did not already pair the Worker, pair it now: [pairing and sharing](../guides/pairing.md). The wizard and `minion worker pair` ask for the Hub fingerprint first: read it on the Hub host with `minion hub identity --words`, or give it as `--hub-fingerprint` ([pairing](../guides/pairing.md#give-the-worker-the-hub-fingerprint)).
+```sh
+minion worker up --server https://hub.example.com --code MN-7K3Q-9FXT
+```
+
+Or run the command without `--code` and type the code when it asks; the code then stays out of your shell history. Without a terminal, give it with `--code -` (the first line of standard input) or `MINION_CODE_FILE` (the path of a private file that holds it). The page also shows installer commands that install `minion` and pass the code on. The Worker prints "Waiting for approval on the Hub" with the Hub fingerprint: approve it on the Workers page. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code).
+
+Pressing Enter at the code, or running `minion worker pair`, pairs with a pairing code that the Worker shows instead ([pairing and sharing](../guides/pairing.md#pair-with-a-pairing-code)); both ask for the Hub fingerprint first: read it on the Hub host with `minion hub identity --words`, or give it as `--hub-fingerprint` ([pairing](../guides/pairing.md#give-the-worker-the-hub-fingerprint)).
 
 ## Check and change
 

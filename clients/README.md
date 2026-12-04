@@ -13,7 +13,8 @@ Design and review decisions: [docs/architecture/proposals/thin-workers.md](../do
 
 ## Connect once, works forever
 
-1. In the Hub, create an invitation key (Workers, Add worker, Create an invitation key; one-time is fine).
+1. In the Hub, make a one-time key for the device: Workers, Add worker, **One-time key for a small device (ESP32,
+   OpenWrt)**. A thin Worker cannot use an invitation code; the key enrolls one device and expires.
 2. Give it to the device (below). The device enrolls, stores its own key and the Hub's root key, and erases the
    invitation key.
 3. Approve the new Worker in the Hub (it starts pending).
@@ -63,4 +64,5 @@ every package and image; a `thin-v*` tag publishes a prerelease.
 
 ## Not in the preview
 
-Pairing codes (use an invitation key), the pipe (agent messages), session-control calls, OTA updates for ESP32.
+Pairing codes and invitation codes (use a one-time key from the Hub page), the pipe (agent messages),
+session-control calls, OTA updates for ESP32.
