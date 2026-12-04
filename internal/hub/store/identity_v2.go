@@ -422,10 +422,51 @@ func (s *Store) applyRotation(ctx context.Context, tx *sql.Tx, row HubIdentityV2
 		r.Identity.Pub, r.Identity.Fingerprint, r.Identity.CreatedAt, r.NewRootSHA256); err != nil {
 		return fmt.Errorf("store: replace hub identity: %w", err)
 	}
+	// The keys and codes the rotation ends are withdrawals (epic E7): they are
+	// added to the withdrawal list before the commit, so that a restore of a
+	// copy from before the rotation does not bring them back.
+	keys, err := idsOf(ctx, tx, `SELECT id FROM invitation_keys WHERE revoked = 0`)
+	if err != nil {
+		return fmt.Errorf("store: read invitation keys: %w", err)
+	}
+	codes, err := idsOf(ctx, tx, `SELECT id FROM invitation_codes
+		  WHERE retired_at IS NULL AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)`, t.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("store: read invitation codes: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE revoked = 0`, t.CreatedAt); err != nil {
 		return fmt.Errorf("store: revoke invitation keys: %w", err)
 	}
-	return retireInvitationCodes(ctx, tx, t.CreatedAt)
+	if err := retireInvitationCodes(ctx, tx, t.CreatedAt); err != nil {
+		return err
+	}
+	at := withdrawalAt(t.CreatedAt)
+	ws := make([]Withdrawal, 0, len(keys)+len(codes))
+	for _, id := range keys {
+		ws = append(ws, Withdrawal{Kind: WithdrawalInvitationKeyRevoked, ID: id, At: at})
+	}
+	for _, id := range codes {
+		ws = append(ws, Withdrawal{Kind: WithdrawalInvitationCodeRevoked, ID: id, At: at})
+	}
+	return s.appendWithdrawals(ws...)
+}
+
+// idsOf returns the first column of the rows of query q in tx.
+func idsOf(ctx context.Context, tx *sql.Tx, q string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // retireInvitationCodes is the part of a rotation that ends the invitation

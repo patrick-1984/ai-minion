@@ -88,20 +88,32 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 	if err != nil {
 		return err
 	}
+	// The withdrawals that only the database being replaced holds (a removal
+	// made by a Hub older than v0.27.0, which kept no list) go to the list
+	// first, so that the restored database gets them too. A database that
+	// cannot be read does not stop the restore.
+	keepNote := ""
+	if force {
+		if _, err := store.KeepWithdrawals(ctx, dir); err != nil {
+			keepNote = fmt.Sprintf("Note: the withdrawals of the database that was replaced could not be read (%v); "+
+				"a Worker removed only in that database is not on the withdrawal list.\n", err)
+		}
+	}
 	res, err := store.Restore(ctx, archive, dir, force, opts...)
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintf(w, "Restored %d files into %s (archive schema %d, written by minion %s; installed schema %d).\n",
-		len(res.Files), res.Dir, res.Manifest.SchemaVersion, res.Manifest.Version, res.InstalledSchema); err != nil {
+	// The list is applied before anything is printed; when it fails, the
+	// rest of the report is still printed and the Hub applies it at start.
+	applied, applyErr := applyWithdrawals(ctx, res.Dir)
+	if _, err := fmt.Fprintf(w, "Restored %d files into %s (archive schema %d, written by minion %s; installed schema %d).\n%s",
+		len(res.Files), res.Dir, res.Manifest.SchemaVersion, res.Manifest.Version, res.InstalledSchema, keepNote); err != nil {
 		return err
 	}
-	applied, err := applyWithdrawals(ctx, res.Dir)
-	if err != nil {
-		return fmt.Errorf("the files are restored, but the withdrawal list could not be applied (the Hub applies it when it starts): %w", err)
-	}
-	if _, err := fmt.Fprintf(w, "%s\nStart the Hub with \"minion hub serve\".\n", withdrawalsLine(applied)); err != nil {
-		return err
+	if applyErr == nil {
+		if _, err := fmt.Fprintf(w, "%s\nStart the Hub with \"minion hub serve\".\n", withdrawalsLine(applied)); err != nil {
+			return err
+		}
 	}
 	if err := printIdentityNotes(w, res); err != nil {
 		return err
@@ -121,13 +133,18 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 		_, err = fmt.Fprintf(w, "This restore ran inside a container. The Hub image runs as UID %d, so give it the files:\n  chown -R %d:%d <host dir>\nrun it on the host directory mounted at %s\n",
 			containerUID, containerUID, containerUID, res.Dir)
 	}
+	if applyErr != nil {
+		return fmt.Errorf("the files are restored, but the withdrawal list could not be applied (the Hub applies it when it starts): %w", applyErr)
+	}
 	return err
 }
 
 // applyWithdrawals applies the withdrawal list of the restored data directory
-// dir to its database (epic E7), as the Hub does at every start.
+// dir to its database (epic E7), as the Hub does at every start. The
+// reconciliation of IdP admin grants is left to the Hub, whose audit log
+// exports what it changes.
 func applyWithdrawals(ctx context.Context, dir string) (store.WithdrawalsApplied, error) {
-	st, err := store.OpenContext(ctx, dir)
+	st, err := store.OpenContext(ctx, dir, store.WithoutAdminReconcile())
 	if err != nil {
 		return store.WithdrawalsApplied{}, err
 	}

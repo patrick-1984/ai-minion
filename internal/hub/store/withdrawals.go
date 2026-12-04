@@ -40,9 +40,11 @@ const (
 	WithdrawalAPIKeyRevoked = "api_key_revoked"
 	// WithdrawalGrantRevoked is a revoked session grant.
 	WithdrawalGrantRevoked = "grant_revoked"
-	// WithdrawalInvitationKeyRevoked is a revoked invitation key.
+	// WithdrawalInvitationKeyRevoked is a revoked invitation key (also by a
+	// rotation of the Hub root).
 	WithdrawalInvitationKeyRevoked = "invitation_key_revoked"
-	// WithdrawalInvitationCodeRevoked is a revoked invitation code.
+	// WithdrawalInvitationCodeRevoked is a revoked invitation code, or one
+	// that a rotation of the Hub root retired.
 	WithdrawalInvitationCodeRevoked = "invitation_code_revoked"
 	// WithdrawalInvitationKeyUsed is a use of a one-time invitation key, with
 	// the count of its uses after it (Uses).
@@ -275,6 +277,48 @@ func (s *Store) ApplyWithdrawals(ctx context.Context) (WithdrawalsApplied, error
 	return out, nil
 }
 
+// KeepWithdrawals adds to the withdrawal list of the data directory dir the
+// final withdrawals that its database holds and the list lacks, and returns
+// how many it added. It neither migrates nor changes the database. "minion
+// hub restore" runs it before it replaces the database, so that a withdrawal
+// that only this database holds (a removal made by a Hub older than
+// v0.27.0, which kept no list) is applied to the restored database too. A
+// directory without a database has nothing to keep.
+func KeepWithdrawals(ctx context.Context, dir string) (int, error) {
+	dbPath := filepath.Join(dir, DBFile)
+	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	db, err := sql.Open("sqlite", dsn(dbPath))
+	if err != nil {
+		return 0, fmt.Errorf("store: open database: %w", err)
+	}
+	defer func() { _ = db.Close() }()
+	s := &Store{db: db, dir: dir}
+	n := 0
+	err = Tx(ctx, db, func(tx *sql.Tx) error {
+		list, err := ReadWithdrawals(dir)
+		if err != nil {
+			return err
+		}
+		tables, err := schemaTables(ctx, tx)
+		if err != nil {
+			return err
+		}
+		held, err := heldWithdrawals(ctx, tx, tables)
+		if err != nil {
+			return fmt.Errorf("store: read the withdrawals of the database: %w", err)
+		}
+		missing := withdrawalsNotIn(list, held)
+		n = len(missing)
+		return s.appendWithdrawals(missing...)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
 // schemaTables returns the names of the tables of the database.
 func schemaTables(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table'`)
@@ -319,8 +363,9 @@ func (s *Store) applyWithdrawal(ctx context.Context, tx *sql.Tx, w Withdrawal) (
 	case WithdrawalInvitationKeyUsed:
 		return rowsChanged(tx.ExecContext(ctx, `UPDATE invitation_keys SET uses = ?1 WHERE id = ?2 AND uses < ?1`, w.Uses, w.ID))
 	case WithdrawalInvitationCodeRevoked:
+		// A retired code is not live: a rotation retires the codes it ends.
 		return rowsChanged(tx.ExecContext(ctx,
-			`UPDATE invitation_codes SET revoked_at = ?, code_sealed = NULL WHERE id = ? AND revoked_at IS NULL`, at, w.ID))
+			`UPDATE invitation_codes SET revoked_at = ?, code_sealed = NULL WHERE id = ? AND revoked_at IS NULL AND retired_at IS NULL`, at, w.ID))
 	case WithdrawalInvitationCodeUsed:
 		return rowsChanged(tx.ExecContext(ctx,
 			`UPDATE invitation_codes SET uses = ?1, code_sealed = CASE WHEN ?1 >= max_uses THEN NULL ELSE code_sealed END

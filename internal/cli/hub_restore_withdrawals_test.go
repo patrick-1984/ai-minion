@@ -122,7 +122,8 @@ func TestWithdrawalsApplyAtRestore(t *testing.T) {
 
 // A v0.26.0 archive (schema 45, before the list existed) restored into the
 // data directory of the updated Hub: the Worker that Hub removed after the
-// backup stays removed.
+// backup stays removed, also when the removal is only in the database that
+// the restore replaces (a v0.26.0 Hub kept no list).
 func TestWithdrawalsApplyAtRestoreOfAV0260Archive(t *testing.T) {
 	ctx := context.Background()
 	dir, w, _ := restoreFixture(t, store.WithMigrations(migrationsBelow(t, "0046"), "migrations"))
@@ -132,6 +133,9 @@ func TestWithdrawalsApplyAtRestoreOfAV0260Archive(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+	if err := os.Remove(filepath.Join(dir, store.WithdrawalsFile)); err != nil {
+		t.Fatal(err)
+	}
 	out := restoreInto(t, dir, archive, true)
 	if !strings.Contains(out, "archive schema 45") || !strings.Contains(out, "1 applied again (worker_removed 1)") {
 		t.Fatalf("output = %q", out)

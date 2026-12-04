@@ -168,6 +168,18 @@ func TestInvitationCodeRotationRetiresEveryCode(t *testing.T) {
 			t.Errorf("after the rotation the code is %+v, want retired at %d and erased", got, at)
 		}
 	}
+	// The codes the rotation ended are on the withdrawal list (epic E7).
+	ended := map[string]bool{}
+	for _, w := range withdrawalsOf(t, s) {
+		if w.Kind == WithdrawalInvitationCodeRevoked {
+			ended[w.ID] = true
+		}
+	}
+	for _, r := range []InvitationCodeRow{unused, unlimited, used} {
+		if !ended[r.ID] {
+			t.Errorf("the rotation did not add the code %s to the withdrawal list", r.ID)
+		}
+	}
 	if got := invCodeRow(t, s, used.ID); got.UsedAt != 1100 || !bytes.Equal(got.UsedByWorkerPub, pub(1)) {
 		t.Errorf("the rotation changed the use of a code: %+v", got)
 	}

@@ -63,6 +63,9 @@ type openConfig struct {
 	hasPassphrase bool
 	// maxRestoreBytes is the Restore size limit; 0 means the default.
 	maxRestoreBytes int64
+	// noAdminReconcile leaves out the start-up reconciliation of IdP admin
+	// grants (WithoutAdminReconcile).
+	noAdminReconcile bool
 }
 
 // WithMigrations replaces the embedded Hub migrations with the NNNN_name.sql
@@ -81,6 +84,14 @@ func WithRestoreLimit(n int64) Option {
 // WithClock sets the clock that names backups. It exists for tests.
 func WithClock(c Clock) Option {
 	return func(cfg *openConfig) { cfg.clock = c }
+}
+
+// WithoutAdminReconcile makes [Open] leave out the reconciliation of IdP
+// admin grants that a Hub start runs. "minion hub restore" uses it: its
+// store has no audit log to export the suspensions to, so the Hub that serves
+// the restored database runs the reconciliation itself.
+func WithoutAdminReconcile() Option {
+	return func(cfg *openConfig) { cfg.noAdminReconcile = true }
 }
 
 // WithBackupSnapshotHook makes [Backup] call fn after it copied the database
@@ -159,6 +170,9 @@ func OpenContext(ctx context.Context, dir string, opts ...Option) (*Store, error
 	if err := st.normalizeWorkerNames(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: worker names: %w", err)
+	}
+	if cfg.noAdminReconcile {
+		return st, nil
 	}
 	if _, err := st.suspendUnusableIdPAdmins(ctx); err != nil {
 		_ = db.Close()
