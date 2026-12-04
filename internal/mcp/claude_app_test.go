@@ -1,0 +1,96 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+// The extension of the Claude desktop app has exactly nine tools: its status
+// and the session work. No session_create (the Hub does not route it on a
+// Worker's call stream), no pipe, no files, no Worker administration.
+func TestClaudeAppToolList(t *testing.T) {
+	cfg := Config{Backend: newFake(), Ops: ClaudeAppOps(), AllowWrites: true,
+		Status: func(context.Context, string) (any, error) { return map[string]string{}, nil }}
+	srv, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{StatusTool, ops.OpAnswer, ops.OpSendKeys, ops.OpSendText, ops.OpSessionCapture, ops.OpSessionSnapshot,
+		ops.OpSessionsList, ops.OpSetTask, ops.OpWorkersList}
+	if got := srv.ToolNames(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("tools %v, want %v", got, want)
+	}
+	cs := connect(t, cfg)
+	listed := toolNames(listTools(t, cs))
+	if len(listed) != len(want) {
+		t.Fatalf("listed %v", listed)
+	}
+	for _, tl := range listTools(t, cs) {
+		if tl.Name == StatusTool && (tl.Annotations == nil || !tl.Annotations.ReadOnlyHint) {
+			t.Error("minion_status is not read-only")
+		}
+	}
+	// Without write permission only the reads remain.
+	cfg.AllowWrites = false
+	srv, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(srv.ToolNames(), ","); got != strings.Join([]string{StatusTool, ops.OpSessionCapture, ops.OpSessionSnapshot, ops.OpSessionsList, ops.OpWorkersList}, ",") {
+		t.Fatalf("read-only tools %s", got)
+	}
+}
+
+// minion_status answers for the calling client, without the backend.
+func TestStatusToolNamesTheClient(t *testing.T) {
+	fb := newFake()
+	var got string
+	cs := connect(t, Config{Backend: fb, Ops: ClaudeAppOps(), Status: func(_ context.Context, client string) (any, error) {
+		got = client
+		return map[string]string{"state": "connected"}, nil
+	}})
+	res := callTool(t, cs, StatusTool, map[string]any{})
+	if res.IsError || !strings.Contains(text(res), `"state":"connected"`) || got != "test 1" {
+		t.Fatalf("status %s for client %q", text(res), got)
+	}
+	if fb.callCount() != 0 {
+		t.Fatal("minion_status called the backend")
+	}
+	cs = connect(t, Config{Backend: fb, Ops: ClaudeAppOps(), Status: func(context.Context, string) (any, error) {
+		return nil, errors.New("the Worker does not answer")
+	}})
+	if res := callTool(t, cs, StatusTool, map[string]any{}); !res.IsError || !strings.Contains(text(res), "does not answer") {
+		t.Fatalf("failed status %s", text(res))
+	}
+}
+
+// While Ready refuses, no tool call reaches the backend, and the model gets
+// the reason; the server's own instructions replace the default ones.
+func TestReadyRefusesBeforeAnythingIsSent(t *testing.T) {
+	fb := newFake()
+	fb.results[ops.OpWorkersList] = json.RawMessage(`{"workers":[]}`)
+	ready := errors.New("Minion is waiting to be admitted: compare the words in the Hub")
+	cfg := Config{Backend: fb, Ops: ClaudeAppOps(), AllowWrites: true, Instructions: "Claude app instructions",
+		Ready: func(context.Context) error { return ready }}
+	cs := connect(t, cfg)
+	if got := cs.InitializeResult().Instructions; got != "Claude app instructions" {
+		t.Fatalf("instructions %q", got)
+	}
+	res := callTool(t, cs, ops.OpWorkersList, map[string]any{})
+	if !res.IsError || !strings.Contains(text(res), "waiting to be admitted") || fb.callCount() != 0 {
+		t.Fatalf("refused call %s, %d backend calls", text(res), fb.callCount())
+	}
+	res = callTool(t, cs, ops.OpSendText, map[string]any{"target": map[string]any{"session_name": "s"}, "text": "x"})
+	if !res.IsError || fb.callCount() != 0 {
+		t.Fatalf("refused write %s, %d backend calls", text(res), fb.callCount())
+	}
+	ready = nil
+	if res := callTool(t, cs, ops.OpWorkersList, map[string]any{}); res.IsError || fb.callCount() != 1 {
+		t.Fatalf("ready call %s", text(res))
+	}
+}

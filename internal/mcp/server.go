@@ -8,7 +8,9 @@ import (
 	"io"
 	"log/slog"
 	"slices"
+	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/patrick-1984/ai-minion/internal/client"
@@ -40,6 +42,17 @@ type Config struct {
 	Gate Gate
 	// Version is announced to the client.
 	Version string
+	// Instructions, when set, replace the default server instructions (the
+	// extension of a Claude desktop app has its own, see [ClaudeAppOps]).
+	Instructions string
+	// Status, when set, adds the read-only tool [StatusTool]: its result is
+	// what Status returns for the calling client ("name version" from the
+	// client's initialize request, "" when it sent none). It never reaches
+	// the backend through the catalog.
+	Status func(ctx context.Context, client string) (any, error)
+	// Ready, when set, is asked before every catalog tool call: an error
+	// refuses the call with its text, and nothing is sent.
+	Ready func(ctx context.Context) error
 	// Logger receives operational messages: tool names and error classes,
 	// never arguments or results (AD-20). Nil discards them. It must not write
 	// to stdout, which carries the protocol.
@@ -72,12 +85,38 @@ func DefaultOps() []ops.Op {
 	return out
 }
 
+// StatusTool is the name of the tool of [Config.Status].
+const StatusTool = "minion_status"
+
+// ClaudeAppOps are the catalog tools of the Minion extension of the Claude
+// desktop app (managed_host claude), besides [StatusTool]: the Workers the
+// app's Worker reaches, their sessions, reading a session, and typing into
+// one. The Hub decides each call by the grants of the app's Worker. Nothing
+// else is a tool there: no pipe (the app Worker has none, and pipe_wait would
+// outlast the app's tool time limit), no file transfer, no session_create
+// (the Hub does not route it on a Worker's call stream), no Worker
+// administration.
+func ClaudeAppOps() []ops.Op {
+	keep := map[string]bool{
+		ops.OpWorkersList: true, ops.OpSessionsList: true, ops.OpSessionSnapshot: true, ops.OpSessionCapture: true,
+		ops.OpSendText: true, ops.OpSendKeys: true, ops.OpAnswer: true, ops.OpSetTask: true,
+	}
+	var out []ops.Op
+	for _, op := range ops.All() {
+		if keep[op.Name] && !op.Unreleased {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
 // Server serves the operation catalog as MCP tools (AD-22). Tools are fixed at
 // construction.
 type Server struct {
 	sdk    *sdk.Server
 	tools  []tool
 	caller *caller
+	status bool
 }
 
 // New builds a server and registers one tool per op.
@@ -115,6 +154,9 @@ func New(cfg Config) (*Server, error) {
 	instructions := "Minion gives access to terminal and agent sessions on this machine. " +
 		"Use sessions_list first, then address a session by its name. " +
 		"Screens are already sanitised. Pipe replies come only from trusted peers."
+	if cfg.Instructions != "" {
+		instructions = cfg.Instructions
+	}
 	if a, ok := cfg.Gate.(interface{ Active() bool }); ok && a.Active() {
 		instructions += " Write tools reach only the Workers and sessions of the owner's standing allow rules " +
 			"(minion claude status); a write to any other target is refused before it is sent: ask the owner instead."
@@ -123,20 +165,56 @@ func New(cfg Config) (*Server, error) {
 		Logger:       log,
 		Instructions: instructions,
 	})
-	c := &caller{backend: cfg.Backend, trust: cfg.Trust, gate: cfg.Gate, log: log}
+	c := &caller{backend: cfg.Backend, trust: cfg.Trust, gate: cfg.Gate, ready: cfg.Ready, log: log}
+	if cfg.Status != nil {
+		srv.AddTool(statusDef(), statusHandler(cfg.Status, log))
+	}
 	for _, t := range tools {
 		srv.AddTool(t.def, c.handler(t))
 	}
-	return &Server{sdk: srv, tools: tools, caller: c}, nil
+	return &Server{sdk: srv, tools: tools, caller: c, status: cfg.Status != nil}, nil
 }
 
-// ToolNames lists the exposed tools in catalog order.
+// ToolNames lists the exposed tools: [StatusTool] when there is one, then the
+// catalog tools in catalog order.
 func (s *Server) ToolNames() []string {
-	names := make([]string, len(s.tools))
-	for i, t := range s.tools {
-		names[i] = t.def.Name
+	var names []string
+	if s.status {
+		names = append(names, StatusTool)
+	}
+	for _, t := range s.tools {
+		names = append(names, t.def.Name)
 	}
 	return names
+}
+
+// statusDef is the definition of [StatusTool].
+func statusDef() *sdk.Tool {
+	closed := false
+	return &sdk.Tool{
+		Name: StatusTool,
+		Description: "The state of this Minion connection: which Worker the tools act as, its Hub, whether it is paired, " +
+			"approved and connected, the words to compare when it is admitted, and the next step. Call it when another " +
+			"Minion tool refuses.",
+		InputSchema: &jsonschema.Schema{Type: "object"},
+		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}
+}
+
+// statusHandler answers [StatusTool] with status for the calling client.
+func statusHandler(status func(context.Context, string) (any, error), log *slog.Logger) sdk.ToolHandler {
+	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		client := ""
+		if ci := req.ClientInfo(); ci != nil {
+			client = strings.TrimSpace(ci.Name + " " + ci.Version)
+		}
+		v, err := status(ctx, client)
+		log.Debug("mcp tool call", "op", StatusTool, "error", err != nil)
+		if err != nil {
+			return errorResult(err, ""), nil
+		}
+		return okResult(v), nil
+	}
 }
 
 // Run serves one client session over t until the client disconnects or ctx

@@ -45,6 +45,9 @@ type mcpDeps struct {
 	// allowlist is the path of the allowlist of "minion claude allow"; ""
 	// is claudeallow.DefaultPath (a test seam).
 	allowlist string
+	// claudeStart starts the Worker of a Claude app installation (the
+	// managed mode claude, mcp_claude.go); nil is startClaudeWorker.
+	claudeStart func(stateDir, hub string) error
 }
 
 func defaultMCPDeps(stderr io.Writer) mcpDeps {
@@ -141,6 +144,13 @@ func runMCP(cmd *cobra.Command, deps mcpDeps) error {
 	logger, err := commandLogger(cmd, res, stderr)
 	if err != nil {
 		return err
+	}
+	if m, err := config.ResolveManagedHost(res); err != nil {
+		return err
+	} else if m.Claude {
+		// The extension of the Claude desktop app: always the Worker of its
+		// installation (mcp_claude.go).
+		return runClaudeMCP(cmd, deps, res, allow, logger)
 	}
 	backend, trust, err := selectMCPBackend(cmd, deps, logger)
 	if err != nil {
