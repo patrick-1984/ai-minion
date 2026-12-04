@@ -461,7 +461,8 @@ func ClaudeWorkerName(host string) string {
 // of this user would make the app share the key and the pairing of that
 // Worker. The directory of the normal Worker is also refused under another
 // name (a symbolic link or a junction to it, gate v3 finding 8): when both
-// exist, they are compared as files.
+// exist, they are compared as files. Any folder not named
+// [ClaudeStateDirName] is refused too.
 func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	if state.Source == SourceDefault {
 		return fmt.Errorf("setting %q is claude: %q must name the state directory of this app installation (the extension sets it)", KeyManagedHost, KeyStateDir)
@@ -469,21 +470,29 @@ func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	if !filepath.IsAbs(strings.TrimSpace(state.Value)) {
 		return fmt.Errorf("setting %q is claude: %q (%s) must be an absolute path", KeyManagedHost, KeyStateDir, state.Source)
 	}
-	def, err := env.StateDir()
-	if err != nil || def == "" {
-		return nil
+	if def, err := env.StateDir(); err == nil && def != "" {
+		same := filepath.Clean(def) == filepath.Clean(abs)
+		if !same {
+			fa, errA := os.Stat(abs)
+			fd, errD := os.Stat(def)
+			same = errA == nil && errD == nil && os.SameFile(fa, fd)
+		}
+		if same {
+			return fmt.Errorf("setting %q is claude: %q must not be the state directory of the normal Worker (%s)", KeyManagedHost, KeyStateDir, def)
+		}
 	}
-	same := filepath.Clean(def) == filepath.Clean(abs)
-	if !same {
-		fa, errA := os.Stat(abs)
-		fd, errD := os.Stat(def)
-		same = errA == nil && errD == nil && os.SameFile(fa, fd)
-	}
-	if same {
-		return fmt.Errorf("setting %q is claude: %q must not be the state directory of the normal Worker (%s)", KeyManagedHost, KeyStateDir, def)
+	// A custom state directory of a normal Worker, inherited from the
+	// environment, is not the default one either (drift v3 item 1): the app's
+	// folder is the one its manifest names, so only that name is accepted.
+	if filepath.Base(filepath.Clean(abs)) != ClaudeStateDirName {
+		return fmt.Errorf("setting %q is claude: %q (%s) must be a folder named %s, the state folder of this app installation (the extension sets it)", KeyManagedHost, KeyStateDir, state.Source, ClaudeStateDirName)
 	}
 	return nil
 }
+
+// ClaudeStateDirName is the name of the state folder of a Claude desktop app
+// installation; the extension's manifest puts it in the user's home folder.
+const ClaudeStateDirName = ".minion-claude-app"
 
 // validateWorkerName trims the name and checks it is a short single line of
 // printable characters.

@@ -11,6 +11,10 @@ import (
 
 const root = "../.."
 
+// desktopPointer is the paragraph of the guide that the plugin skill leaves
+// out.
+const desktopPointer = "The Claude desktop app has its own Minion extension (a `.mcpb` with nine tools, `minion_status` first): it is a Worker of its own, and its tools reach only what the Hub granted that Worker. See `docs/guides/claude-desktop.md`.\n\n"
+
 // The plugin skill is the guide plus its front matter: one source of truth.
 func TestSkillBodyIsTheGuide(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(root, "plugins/minion/skills/minion/SKILL.md"))
@@ -25,7 +29,10 @@ func TestSkillBodyIsTheGuide(t *testing.T) {
 	if end < 0 {
 		t.Fatal("SKILL.md front matter is not closed")
 	}
-	if body := s[4+end+5:]; body != Text {
+	// The pointer to the Claude desktop app's extension is in the guide of
+	// the binary only: the plugin of Claude Code and Codex is not changed
+	// for it (drift v3 item 14).
+	if body := s[4+end+5:]; body != strings.Replace(Text, desktopPointer, "", 1) {
 		t.Fatal("plugins/minion/skills/minion/SKILL.md differs from internal/llmguide/guide.md below its front matter: " +
 			"regenerate it (front matter + guide.md)")
 	}

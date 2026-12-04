@@ -2,7 +2,10 @@ package claude
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +31,7 @@ func TestAttachListsOneSessionPerConnection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a == b || !strings.HasPrefix(a, SessionPrefix) || len(a) != len(SessionPrefix)+4 {
+	if a == b || !strings.HasPrefix(a, SessionPrefix) || len(a) != len(SessionPrefix)+NameDigits {
 		t.Fatalf("names %q and %q", a, b)
 	}
 	if err := (ops.Target{SessionName: a}).Validate(); err != nil {
@@ -95,12 +98,48 @@ func TestInvalidTokensAreRefused(t *testing.T) {
 	}
 }
 
-// Two tokens whose hashes share the first four digits still get two names.
+// Two tokens whose hashes share the first NameDigits digits still get two
+// names.
 func TestNamesStayUnique(t *testing.T) {
 	h := New()
-	h.byToken[token('x')] = &conn{token: token('x'), name: SessionPrefix + "0000"}
-	if got := h.freeName("0000" + strings.Repeat("1", 60)); got != SessionPrefix+"000011" {
+	zero := strings.Repeat("0", NameDigits)
+	h.byToken[token('x')] = &conn{token: token('x'), name: SessionPrefix + zero}
+	if got := h.freeName(zero + strings.Repeat("1", 64-NameDigits)); got != SessionPrefix+zero+"11" {
 		t.Fatalf("freeName = %q", got)
+	}
+}
+
+// A connection that attaches after another one ended does not get its name
+// when the hashes of the two tokens share the first four digits (the names
+// of an earlier build): a grant from the earlier session cannot reach the
+// new connection while the Hub still lists the earlier one (drift v3 item 2).
+func TestANewConnectionDoesNotTakeTheNameOfAnEndedOne(t *testing.T) {
+	h := New()
+	first, end, err := h.Attach(token('a'))
+	if err != nil {
+		t.Fatal(err)
+	}
+	end()
+	want := strings.TrimPrefix(first, SessionPrefix)[:4]
+	var next string
+	for i := 0; i < 1<<22 && next == ""; i++ {
+		tok := fmt.Sprintf("%032x", i)
+		sum := sha256.Sum256([]byte(tok))
+		if hex.EncodeToString(sum[:])[:4] != want || tok == token('a') {
+			continue
+		}
+		name, endNext, err := h.Attach(tok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next = name
+		endNext()
+	}
+	if next == "" {
+		t.Skip("no token with the same first four digits found")
+	}
+	if next == first {
+		t.Fatalf("the new connection took the name %s of the ended one", first)
 	}
 }
 
@@ -209,13 +248,13 @@ func TestStatusCard(t *testing.T) {
 		}
 		return strings.Join(scr.Lines, "\n")
 	}
-	if c := card(); !strings.Contains(c, name) || !strings.Contains(c, "State: idle") ||
-		!strings.Contains(c, "Attached since: 2026-12-04 10:00:00 UTC") || !strings.Contains(c, "Last tool call: none yet") {
+	// Name and state only: no times, no activity (drift v3 item 7).
+	if c := card(); !strings.Contains(c, name) || !strings.Contains(c, "State: idle") || strings.Contains(c, "2026") {
 		t.Fatalf("idle card:\n%s", c)
 	}
 	at = at.Add(time.Minute)
 	done := h.Begin(token('a'))
-	if c := card(); !strings.Contains(c, "State: busy") || !strings.Contains(c, "Last tool call: 2026-12-04 10:01:00 UTC") {
+	if c := card(); !strings.Contains(c, "State: busy") || strings.Contains(c, "2026") {
 		t.Fatalf("busy card:\n%s", c)
 	}
 	done()

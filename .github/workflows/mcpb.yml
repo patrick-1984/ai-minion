@@ -95,7 +95,7 @@ jobs:
           $psi.UseShellExecute = $false
           $psi.CreateNoWindow = $true
           $psi.Environment["MINION_MANAGED_HOST"] = "claude"
-          $psi.Environment["MINION_STATE_DIR"] = (Join-Path $env:RUNNER_TEMP "minion-claude-app")
+          $psi.Environment["MINION_STATE_DIR"] = (Join-Path $env:RUNNER_TEMP "app\.minion-claude-app")
           $psi.Environment["MINION_SERVER"] = '${user_config.hub_url}'
           $p = [System.Diagnostics.Process]::Start($psi)
           $p.StandardInput.WriteLine('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
@@ -133,7 +133,7 @@ jobs:
           $psi.UseShellExecute = $false
           $psi.CreateNoWindow = $true
           $psi.Environment["MINION_MANAGED_HOST"] = "claude"
-          $psi.Environment["MINION_STATE_DIR"] = (Join-Path $env:RUNNER_TEMP "minion-claude-hub")
+          $psi.Environment["MINION_STATE_DIR"] = (Join-Path $env:RUNNER_TEMP "hub\.minion-claude-app")
           # Nothing listens there: the Worker starts, waits to be admitted.
           $psi.Environment["MINION_SERVER"] = "https://127.0.0.1:9"
           $p = [System.Diagnostics.Process]::Start($psi)
@@ -208,7 +208,7 @@ jobs:
               '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
               '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
               '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"minion_status","arguments":{}}}'; sleep 5; } |
-            env MINION_MANAGED_HOST=claude MINION_STATE_DIR="$d/minion-claude-app" "$bin" mcp --allow-writes)"
+            env MINION_MANAGED_HOST=claude MINION_STATE_DIR="$d/.minion-claude-app" "$bin" mcp --allow-writes)"
           echo "$out" | jq -c 'select(.id == 2) | [.result.tools[].name]'
           [ "$(echo "$out" | jq 'select(.id == 2) | .result.tools | length')" = 9 ]
           [ "$(echo "$out" | jq -r 'select(.id == 3) | .result.structuredContent.state')" = no_hub_address ]
@@ -226,7 +226,7 @@ jobs:
               sleep 1
               printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":$i,\"method\":\"tools/call\",\"params\":{\"name\":\"minion_status\",\"arguments\":{}}}"
             done; } |
-            env MINION_MANAGED_HOST=claude MINION_STATE_DIR="$d/minion-claude-app" MINION_SERVER=https://127.0.0.1:9 "$d/server/minion" mcp --allow-writes)"
+            env MINION_MANAGED_HOST=claude MINION_STATE_DIR="$d/.minion-claude-app" MINION_SERVER=https://127.0.0.1:9 "$d/server/minion" mcp --allow-writes)"
           last="$(echo "$out" | jq -c 'select(.id >= 3) | .result.structuredContent' | tail -n 1)"
           echo "minion_status: $last"
           echo "$last" | jq -e '(.session | startswith("app-")) and (.state == "waiting_to_be_admitted" or .state == "hub_not_reachable")'

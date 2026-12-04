@@ -174,7 +174,7 @@ jobs:
       - name: The extension starts its Worker, which runs from its copy and stops when idle
         shell: pwsh
         run: |
-          $state = Join-Path $env:RUNNER_TEMP "minion-claude-app"
+          $state = Join-Path $env:RUNNER_TEMP "app\.minion-claude-app"
           $psi = New-Object System.Diagnostics.ProcessStartInfo ((Resolve-Path .\minion.exe).Path)
           $psi.Arguments = "mcp --allow-writes"
           $psi.RedirectStandardInput = $true

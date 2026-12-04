@@ -48,6 +48,11 @@ var claudeLocalOps = map[string]bool{
 	ops.OpSendText: true, ops.OpSendKeys: true, ops.OpAnswer: true, ops.OpSetTask: true,
 }
 
+// claudeOwnOps are the ops of [claudeLocalOps] the Worker of a Claude app
+// answers itself; every other one is session work, served only when it names
+// another Worker and so goes to the Hub, which decides it by the grants.
+var claudeOwnOps = map[string]bool{OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true}
+
 // claudeForwardFeatures are the features a request of the extension may rely
 // on when it names another Worker: the Worker of a Claude app forwards it to
 // the Hub as it is, and the Hub routes it only to a target Worker that

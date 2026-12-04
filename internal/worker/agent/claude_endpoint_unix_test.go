@@ -135,11 +135,24 @@ func TestClaudeWorkerServesItsInstallationSocket(t *testing.T) {
 	if typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !strings.HasPrefix(reply.Session, claude.SessionPrefix) || reply.Restart {
 		t.Fatalf("attach: %s %s", typ, data)
 	}
-	typ, data = localRequest(t, sock, localapi.RequestFrame{Op: ops.OpSessionsList, Args: json.RawMessage(`{}`), Pane: tok}).next()
+	raw, err := ex.Execute(context.Background(), Request{Op: ops.OpSessionsList, Actions: allActions, Args: json.RawMessage(`{}`)})
 	var list ops.SessionsListResult
-	if typ != proto.TypeOpResult || json.Unmarshal(data, &list) != nil || len(list.Sessions) != 1 || list.Sessions[0].Name != reply.Session ||
+	if err != nil || json.Unmarshal(raw, &list) != nil || len(list.Sessions) != 1 || list.Sessions[0].Name != reply.Session ||
 		list.Sessions[0].Pane == nil || list.Sessions[0].Pane.Kind != claude.Kind {
-		t.Fatalf("sessions_list: %s %s", typ, data)
+		t.Fatalf("sessions_list (as the Hub asks it): %s, %v", raw, err)
+	}
+	// Its own tools cannot list or read the app's connections: that would
+	// skip the Hub's grant decision (drift v3 item 3).
+	self := ex.policy.WorkerID()
+	for _, rq := range []struct{ op, args string }{
+		{ops.OpSessionsList, `{}`},
+		{ops.OpSessionsList, `{"worker_id":"` + self + `"}`},
+		{ops.OpSessionSnapshot, `{"target":{"session_name":"` + reply.Session + `"}}`},
+		{ops.OpSessionCapture, `{"target":{"worker_id":"` + self + `","session_name":"` + reply.Session + `"}}`},
+	} {
+		if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: rq.op, Args: json.RawMessage(rq.args), Pane: tok}).next(); typ != proto.TypeError || string(data) != `"`+string(proto.CodeUnsupportedOp)+`"` {
+			t.Errorf("%s %s of the app's own connections: %s %s", rq.op, rq.args, typ, data)
+		}
 	}
 	// The status names the Worker, and no other operation is served.
 	typ, data = localRequest(t, sock, localapi.RequestFrame{Op: OpLocalStatus}).next()

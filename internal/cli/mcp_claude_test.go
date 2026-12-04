@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -152,11 +153,16 @@ func TestClaudeStatusStates(t *testing.T) {
 			Pairing: &agent.PairingPresentation{Code: code, WorkerWords: "one two three four five six", Resume: true}}, nil, claudeInterrupted},
 		{"key known", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, PairingStopped: agent.PairingStoppedKeyKnown}, nil, claudeInterrupted},
 	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the home folder of this test is a slash path")
+	}
+	t.Setenv("HOME", "/home/u")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ep := &claudeEndpoint{stateDir: "/home/u/.minion-claude-app", hub: tc.hub, name: "pc-claude", ver: "v0.26.1",
 				local: &fakeStatus{reply: tc.reply, err: tc.err}}
 			ep.setSession("app-1a2b")
+			ep.setErr("cannot start the Worker of this app: open /home/u/.minion-claude-app/worker-launch.log: permission denied")
 			st := ep.status(context.Background(), "claude-ai 0.1.0")
 			if st.State != tc.want || st.NextStep == "" || st.Client != "claude-ai 0.1.0" || st.Version != "v0.26.1" {
 				t.Fatalf("status %+v", st)
@@ -164,6 +170,10 @@ func TestClaudeStatusStates(t *testing.T) {
 			b, _ := json.Marshal(st)
 			if strings.Contains(string(b), code) {
 				t.Fatalf("the pairing code is in the status: %s", b)
+			}
+			// No local path reaches the conversation (drift v3 item 8).
+			if strings.Contains(string(b), "/home/u") {
+				t.Fatalf("a local path is in the status: %s", b)
 			}
 			switch tc.want {
 			case claudeAdmission:
@@ -179,7 +189,7 @@ func TestClaudeStatusStates(t *testing.T) {
 					t.Errorf("unreachable %+v", st)
 				}
 			case claudeInterrupted:
-				if !strings.Contains(st.NextStep, "/home/u/.minion-claude-app") || !strings.Contains(st.NextStep, "remove the Worker pc-claude") {
+				if !strings.Contains(st.NextStep, "~/.minion-claude-app") || !strings.Contains(st.NextStep, "remove the Worker pc-claude") {
 					t.Errorf("interrupted %+v", st)
 				}
 			}
@@ -234,7 +244,7 @@ func TestClaudeMCPWithoutAHubAddress(t *testing.T) {
 	b := &stubBackend{}
 	var starts atomic.Int32
 	deps, _ := testMCPDeps(map[string]string{
-		"MINION_MANAGED_HOST": "claude", "MINION_STATE_DIR": filepath.Join(rt, "state"), "MINION_SERVER": "${user_config.hub_url}",
+		"MINION_MANAGED_HOST": "claude", "MINION_STATE_DIR": filepath.Join(rt, config.ClaudeStateDirName), "MINION_SERVER": "${user_config.hub_url}",
 		"MINION_HUB_URL": "https://hub.example", "MINION_API_KEY_FILE": filepath.Join(rt, "key"),
 	}, b, mcp.TrustAll)
 	deps.allowlist = filepath.Join(rt, "allow.json")

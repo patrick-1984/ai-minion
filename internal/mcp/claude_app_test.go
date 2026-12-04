@@ -95,7 +95,7 @@ func TestReadyRefusesBeforeAnythingIsSent(t *testing.T) {
 	}
 }
 
-// The extension's sessions_list takes an optional worker_id (the extension
+// The extension's sessions_list takes a required worker_id (the extension
 // has no --hub-worker): the app finds a Worker with workers_list and lists it.
 // A name is refused before anything is sent; the catalog's sessions_list of
 // every other server keeps its schema.
@@ -110,11 +110,10 @@ func TestClaudeAppSessionsListTakesAWorkerID(t *testing.T) {
 	if got := fb.last(t); got.op != ops.OpSessionsList || !strings.Contains(string(got.args), `"worker_id":"`+worker+`"`) {
 		t.Fatalf("backend call %s %s", got.op, got.args)
 	}
-	if res := callTool(t, cs, ops.OpSessionsList, map[string]any{}); res.IsError || strings.Contains(string(fb.last(t).args), "worker_id") {
-		t.Fatalf("sessions_list of the app: %s %s", text(res), fb.last(t).args)
-	}
 	n := fb.callCount()
-	for _, bad := range []any{"box-1", 7} {
+	// Without a worker_id nothing is listed: the app's own connections are
+	// not listed to its tools (drift v3 item 3).
+	for _, bad := range []any{"box-1", 7, ""} {
 		if res := callTool(t, cs, ops.OpSessionsList, map[string]any{"worker_id": bad}); !res.IsError {
 			t.Fatalf("worker_id %v accepted", bad)
 		}

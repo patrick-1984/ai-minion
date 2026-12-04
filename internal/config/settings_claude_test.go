@@ -51,6 +51,13 @@ func TestWorkerCoreClaudeStateDirMustBeExplicit(t *testing.T) {
 		t.Fatalf("the normal Worker's state directory %s: err = %v", normal, err)
 	}
 
+	// A custom state directory of a normal Worker that the app inherits
+	// with its mode is refused as well (drift v3 item 1).
+	env["MINION_STATE_DIR"] = filepath.Join(t.TempDir(), "minion-worker")
+	if _, err := ResolveWorkerCore(workerResolver(nil, env, nil)); err == nil || !strings.Contains(err.Error(), ClaudeStateDirName) {
+		t.Fatalf("an inherited custom state directory: err = %v", err)
+	}
+
 	env["MINION_STATE_DIR"] = own
 	wc, err := ResolveWorkerCore(workerResolver(nil, env, nil))
 	if err != nil {
@@ -66,7 +73,7 @@ func TestWorkerCoreClaudeStateDirMustBeExplicit(t *testing.T) {
 
 // A name that is set is kept as it is, and a Worker call key is never used.
 func TestWorkerCoreClaudeKeepsANameAndDropsTheCallKey(t *testing.T) {
-	own := t.TempDir()
+	own := filepath.Join(t.TempDir(), ClaudeStateDirName)
 	key := filepath.Join(own, "call.key")
 	env := map[string]string{"MINION_MANAGED_HOST": "claude", "MINION_STATE_DIR": own, "MINION_NAME": "laptop-app", "MINION_CALL_API_KEY_PATH": key}
 	wc, err := ResolveWorkerCore(workerResolver(nil, env, nil))

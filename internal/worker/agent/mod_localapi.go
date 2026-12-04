@@ -261,6 +261,14 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		if !claudeLocalOps[rq.Op] {
 			return nil, l.protoError(rq.Op, apiErr(proto.CodeUnsupportedOp, "", "the Worker of a Claude app does not serve this operation"))
 		}
+		if !claudeOwnOps[rq.Op] && !forwardsToHub(rq.Op, rq.Args, l.ex.policy.WorkerID()) {
+			// Session work on the app's own connections would skip the
+			// Hub's grant decision: it is not served to the extension
+			// (drift v3 item 3). minion_status names the calling
+			// connection; the Hub reads these sessions with a grant.
+			return nil, l.protoError(rq.Op, apiErr(proto.CodeUnsupportedOp, "",
+				"the sessions of this Claude app are not served to its own tools; name another Worker (workers_list), or call minion_status for this connection"))
+		}
 		if rq.Pane != "" {
 			defer l.app.Begin(rq.Pane)()
 		}

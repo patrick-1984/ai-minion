@@ -51,9 +51,6 @@ type conn struct {
 	attached int
 	// busy counts the tool calls of the connection in flight.
 	busy int
-	// lastCall is when the last tool call of the connection began; zero
-	// before the first.
-	lastCall time.Time
 }
 
 // Host is the session host of a Claude app installation. It is safe for
@@ -124,10 +121,16 @@ func (h *Host) Attach(token string) (string, func(), error) {
 	return name, func() { once.Do(func() { h.detach(token) }) }, nil
 }
 
-// freeName is the shortest name app-<hex prefix of sum> (4 digits first) that
-// no attached connection has.
+// NameDigits is the number of hex digits of the attach token's hash in a
+// session name (48 bits): a new connection does not get the name of an
+// earlier one, so a grant from one session never reaches another connection,
+// even while the Hub still lists the earlier one (drift v3 item 2).
+const NameDigits = 12
+
+// freeName is the shortest name app-<hex prefix of sum> ([NameDigits] digits
+// first) that no attached connection has.
 func (h *Host) freeName(sum string) string {
-	for n := 4; n < len(sum); n += 2 {
+	for n := NameDigits; n < len(sum); n += 2 {
 		name := SessionPrefix + sum[:n]
 		taken := false
 		for _, c := range h.byToken {
@@ -191,7 +194,6 @@ func (h *Host) Begin(token string) func() {
 		return func() {}
 	}
 	c.busy++
-	c.lastCall = h.now()
 	h.mu.Unlock()
 	var once sync.Once
 	return func() {
@@ -279,13 +281,10 @@ func (h *Host) Capture(_ context.Context, pane term.PaneRef, _ int) (ops.Screen,
 	return h.Card(pane)
 }
 
-// cardTime is the form of the times on the status card.
-const cardTime = "2006-01-02 15:04:05 MST"
-
 // Card is the status card of the connection of pane, written by the host:
-// the session, its state, since when it is attached and when its last tool
-// call began. It holds nothing of a conversation, which the Worker never
-// sees. term.ErrNotFound for a pane the host does not know (any more).
+// the session and its state, nothing more (no times, no activity). It holds
+// nothing of a conversation, which the Worker never sees. term.ErrNotFound
+// for a pane the host does not know (any more).
 func (h *Host) Card(pane term.PaneRef) (ops.Screen, error) {
 	h.mu.Lock()
 	c := h.byName(pane.ID)
@@ -293,18 +292,13 @@ func (h *Host) Card(pane term.PaneRef) (ops.Screen, error) {
 		h.mu.Unlock()
 		return ops.Screen{}, fmt.Errorf("session %q: %w", pane.ID, term.ErrNotFound)
 	}
-	state, last := "idle", "none yet"
+	state := "idle"
 	if c.busy > 0 {
 		state = "busy (a tool call runs)"
-	}
-	if !c.lastCall.IsZero() {
-		last = c.lastCall.UTC().Format(cardTime)
 	}
 	lines := []string{
 		"Claude desktop app connection " + c.name,
 		"State: " + state,
-		"Attached since: " + c.created.UTC().Format(cardTime),
-		"Last tool call: " + last,
 		"No screen: the Worker never sees the text of a conversation.",
 	}
 	h.mu.Unlock()

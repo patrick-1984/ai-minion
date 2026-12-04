@@ -382,6 +382,14 @@ func TestClaudeDesktopAppGrantsAndSessions(t *testing.T) {
 		ws, ok := ph.events.Sessions(appID)
 		return ok && len(ws.Sessions) == 2
 	})
+	// Its own tools do not list or read the app's connections: that would
+	// skip the Hub's grant decision (drift v3 item 3).
+	if r := srv.call(ops.OpSessionsList, map[string]any{"worker_id": appID}); !r.IsError || strings.Contains(r.text(), other.status()["session"]) {
+		t.Fatalf("sessions_list of the app's own connections: %s", r.text())
+	}
+	if r := srv.call(ops.OpSessionSnapshot, map[string]any{"target": targetOf(appID, other.status()["session"])}); !r.IsError {
+		t.Fatalf("snapshot of a sibling connection: %s", r.text())
+	}
 	other.close()
 	waitFor(t, "one app session in the Hub", func() bool {
 		ws, ok := ph.events.Sessions(appID)
@@ -519,6 +527,9 @@ func TestClaudeDesktopAppIsAdmittedByWords(t *testing.T) {
 	})
 	waitFor(t, "the recovery of the removed key", func() bool {
 		st := srv1.status()
-		return st["state"] == "pairing_interrupted" && strings.Contains(st["next_step"], first.state)
+		// The folder is named, but no local path reaches the conversation
+		// (drift v3 item 8).
+		return st["state"] == "pairing_interrupted" && strings.Contains(st["next_step"], config.ClaudeStateDirName) &&
+			!strings.Contains(st["next_step"], first.state)
 	})
 }

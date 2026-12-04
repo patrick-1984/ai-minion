@@ -119,15 +119,17 @@ func ClaudeAppOps() []ops.Op {
 // of the Claude desktop app: the Worker to list, by its id from workers_list.
 // The extension has no --hub-worker to name one; its Worker sends a listing
 // that names another Worker on to the Hub, which lists only the sessions the
-// app's grants cover there. Empty lists the app's own connections.
+// app's grants cover there. It is required: the app's own connections are
+// not listed to its tools (drift v3 item 3; minion_status names the calling
+// connection).
 type ClaudeSessionsListArgs struct {
-	WorkerID string `json:"worker_id,omitempty" jsonschema:"Optional. The id (UUIDv7) of the Worker to list, from workers_list. Without it the list shows this app's own connections. Another Worker lists only the sessions this app may reach."`
+	WorkerID string `json:"worker_id" jsonschema:"The id (UUIDv7) of the Worker to list, from workers_list. It lists only the sessions this app may reach."`
 }
 
-// Validate refuses a worker_id that is not a Worker id: a name is not
-// resolved.
+// Validate refuses a worker_id that is missing or not a Worker id: a name is
+// not resolved.
 func (a *ClaudeSessionsListArgs) Validate() error {
-	if a.WorkerID != "" && !ops.ValidUUIDv7(a.WorkerID) {
+	if !ops.ValidUUIDv7(a.WorkerID) {
 		return proto.NewError(proto.CodeInvalidArgument, "worker_id must be a Worker id (a UUIDv7) from workers_list; a Worker name is not resolved")
 	}
 	return nil

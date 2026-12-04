@@ -420,7 +420,7 @@ func (e *claudeEndpoint) ready(ctx context.Context) error {
 func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	session, lastErr, superseded := e.current()
 	st := appStatus{
-		Identity: "These tools act as the Minion Worker of this Claude app installation (its own key, state folder " + e.stateDir +
+		Identity: "These tools act as the Minion Worker of this Claude app installation (its own key, state folder " + claudeShownPath(e.stateDir) +
 			"), not as a normal Minion Worker of this computer.",
 		Worker: e.name, Hub: claudeHubLabel(e.hub), Session: session, Client: caller, Version: e.ver,
 	}
@@ -428,7 +428,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.State = claudeNoHub
 		st.NextStep = "Set the Hub address in Settings > Extensions > Minion > Configure, then start a new conversation."
 		if e.hubErr != nil {
-			st.Detail = e.hubErr.Error()
+			st.Detail = e.scrub(e.hubErr.Error())
 		}
 		return st
 	}
@@ -442,8 +442,8 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	if err != nil {
 		st.State = claudeStarting
 		st.NextStep = "The Minion Worker of this app is starting; ask again in a few seconds. If it stays so, its log is " +
-			filepath.Join(e.stateDir, launchLogName) + "."
-		st.Detail = lastErr
+			claudeShownPath(filepath.Join(e.stateDir, launchLogName)) + "."
+		st.Detail = e.scrub(lastErr)
 		return st
 	}
 	if r.Name != "" {
@@ -477,7 +477,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		// finding 4).
 		st.State = claudeStarting
 		st.NextStep = "This conversation's connection is attaching to the Minion Worker of this app; ask again in a few seconds."
-		st.Detail = lastErr
+		st.Detail = e.scrub(lastErr)
 	case r.State == string(agent.ConnConnected):
 		st.State = claudeConnected
 		st.NextStep = "Ready. Use workers_list, then sessions_list with a worker_id. What this app may reach is set in the Hub: " +
@@ -491,7 +491,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.State = claudeUnreachable
 		st.NextStep = "Check the Hub address (Settings > Extensions > Minion > Configure) and that this computer reaches the Hub; " +
 			"on macOS allow Claude in System Settings > Privacy & Security > Local Network."
-		st.Detail = strings.TrimSpace(strings.Join([]string{r.Reason, r.LastError, r.Alarm}, " "))
+		st.Detail = e.scrub(strings.TrimSpace(strings.Join([]string{r.Reason, r.LastError, r.Alarm}, " ")))
 	}
 	return st
 }
@@ -503,8 +503,36 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 func (e *claudeEndpoint) recovery(worker string) string {
 	return "The pairing of this app's Minion Worker was cut off after the Hub accepted it, or the Worker was removed in the Hub, " +
 		"so the Hub does not admit it again with its present key. In the Hub, remove the Worker " + worker + " under Workers if it is " +
-		"listed there. Then quit the Claude app, delete the folder " + e.stateDir + " (it holds only this app's Minion key and pairing) " +
+		"listed there. Then quit the Claude app, delete the folder " + claudeShownPath(e.stateDir) + " (it holds only this app's Minion key and pairing) " +
 		"and open the app again: the Worker asks to be admitted with a new key, under Workers > Pairing requests."
+}
+
+// claudeShownPath is path as a tool answer shows it: under the user's home
+// folder as ~/..., elsewhere by its last element only. A tool answer goes to
+// Anthropic with the conversation, so it never holds the account name or
+// another local path (drift v3 item 8); the local logs keep the full path.
+func claudeShownPath(path string) string {
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if rel, err := filepath.Rel(home, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "~" + string(filepath.Separator) + rel
+		}
+	}
+	return filepath.Base(path)
+}
+
+// scrub replaces the local paths of this installation in msg (an error text
+// for a tool answer) with their shown form ([claudeShownPath]).
+func (e *claudeEndpoint) scrub(msg string) string {
+	if e.socket != "" {
+		msg = strings.ReplaceAll(msg, e.socket, "the control socket of this app")
+	}
+	if e.stateDir != "" {
+		msg = strings.ReplaceAll(msg, e.stateDir, claudeShownPath(e.stateDir))
+	}
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		msg = strings.ReplaceAll(msg, home, "~")
+	}
+	return msg
 }
 
 // startClaudeWorker starts "minion worker run" of the installation in
