@@ -501,7 +501,7 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 		}
 		audit := p.Audit
 		if approved {
-			row.ApprovedAt, row.ApprovedBy = p.Now, "invitation:"+c.ID
+			row.ApprovedAt, row.ApprovedBy = p.Now, ApprovedByInvitation+c.ID
 			if p.ApprovedAudit != nil {
 				audit = p.ApprovedAudit
 			}

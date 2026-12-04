@@ -266,6 +266,12 @@ func foldJoin(c JoinCommands) joinFolds {
 }
 
 func handleAddWorkerJoin(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
+	// Once the build switch of epic E1 is on, no join token is made: the page
+	// invites with a code.
+	if codesOn {
+		http.NotFound(w, r)
+		return
+	}
 	name := strings.TrimSpace(r.PostFormValue("name"))
 	if name != "" && !ops.ValidWorkerName(name) {
 		writeResultError(w, "The name can have at most "+strconv.Itoa(ops.MaxWorkerNameLen)+" characters, without spaces or colons.")

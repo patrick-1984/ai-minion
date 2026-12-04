@@ -275,6 +275,10 @@ func TestDirectoryHidesPendingWorkersFromRouting(t *testing.T) {
 		if w.ID == pend.ID && (!w.Pending || w.Fingerprint == "" || w.EnrollAddr != "192.0.2.50") {
 			t.Errorf("pending record = %+v", w)
 		}
+		// Neither was approved at once by an invitation code.
+		if w.ApprovedAtOnce {
+			t.Errorf("record %+v is approved at once", w)
+		}
 	}
 }
 
@@ -300,7 +304,8 @@ func (d allDir) AllWorkers(ctx context.Context) ([]WorkerRecord, error) {
 func TestWorkersListShowsPendingButTargetsDoNotResolve(t *testing.T) {
 	fpFresh := newKey(t).Fingerprint()
 	pending := WorkerRecord{ID: ops.NewUUIDv7(), Name: "fresh", OwnerID: idAlice, Kind: "private", Fingerprint: fpFresh.String(), Pending: true, EnrollAddr: "198.51.100.4"}
-	fd := &fakeDir{recs: []WorkerRecord{wAlicePi1, pending}}
+	atOnce := WorkerRecord{ID: ops.NewUUIDv7(), Name: "fleet", OwnerID: idAlice, Kind: "private", Fingerprint: newKey(t).Fingerprint().String(), ApprovedAtOnce: true}
+	fd := &fakeDir{recs: []WorkerRecord{wAlicePi1, pending, atOnce}}
 	az := authz.New(fakeUsers{idAlice: {Role: authz.RoleUser, Active: true}}, fd)
 	rt, err := NewRouter(RouterConfig{Backend: &fakeBackend{online: map[string]Online{}}, Directory: allDir{fd}, Authz: az})
 	if err != nil {
@@ -315,6 +320,10 @@ func TestWorkersListShowsPendingButTargetsDoNotResolve(t *testing.T) {
 	for i := range list {
 		if list[i].ID == pending.ID {
 			found = &list[i]
+		}
+		// The list says which Worker its invitation code approved at once (W8).
+		if list[i].ApprovedAtOnce != (list[i].ID == atOnce.ID) {
+			t.Errorf("approved at once in %+v", list[i])
 		}
 	}
 	// W2: the list carries the six words next to the 52 characters.

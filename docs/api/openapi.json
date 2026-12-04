@@ -6632,6 +6632,9 @@
           "app_update": {
             "type": "string"
           },
+          "approved_at_once": {
+            "type": "boolean"
+          },
           "arch": {
             "type": "string"
           },

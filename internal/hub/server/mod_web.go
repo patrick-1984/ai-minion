@@ -11,6 +11,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/web"
+	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/version"
 )
@@ -134,7 +135,16 @@ func initWeb(_ context.Context, env *Env, wr *web.Registry) error {
 		return up.VerifiedInstaller(ctx, tag)
 	})
 	releaseMon := web.SetMonitoringLevel(monitoringLevelFunc(complianceMonitor(env)))
+	// Once the build switch of epic E1 is on no operation makes an invitation
+	// key: the Add worker page makes the one-time keys of small devices, and
+	// the Invitations page lists and revokes the keys, with the key service
+	// itself (absent in a Hub assembled without the invitations module).
+	releaseKeys := func() {}
+	if inv, err := Require[*workers.Invitations](env); err == nil {
+		releaseKeys = web.SetOneTimeKeys(inv)
+	}
 	env.OnStop(func(context.Context) error {
+		releaseKeys()
 		releaseMon()
 		releaseInstaller()
 		web.DisconnectAdminOps(caller)

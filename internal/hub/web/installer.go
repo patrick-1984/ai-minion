@@ -1,6 +1,7 @@
 package web
 
-// The hosted installer of a Hub's own release (deploy/install.sh --join). The
+// The hosted installer of a Hub's own release (deploy/install.sh --join, and
+// --server with --code for an invitation code). The
 // Add worker page shows one command that downloads install.sh of the release
 // this Hub runs to a private file, checks its SHA-256 against the digest in the
 // signed release manifest of that exact tag, and only then runs it. The Hub
@@ -178,11 +179,17 @@ func nameArg(name string) string {
 // installer asks at a masked prompt on the terminal. The file is removed
 // afterwards and the status of the installer is the status of the command.
 func installLine(o InstallerOffer, token, name string) string {
+	return verifiedLine(o, joinEnv(token), " --join"+nameArg(name))
+}
+
+// verifiedLine is the verified command of [installLine] with env (assignments
+// that end in a space, or "") before the installer and args after it.
+func verifiedLine(o InstallerOffer, env, args string) string {
 	var b strings.Builder
 	b.WriteString(`(f=$(mktemp "${TMPDIR:-/tmp}/minion-install.XXXXXX") && curl -fsSL ` + shellArg(o.URL) + ` -o "$f" && [ -s "$f" ] && `)
 	b.WriteString(`{ sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } | grep -q '^` + o.SHA256 + ` ' && `)
-	b.WriteString("MINION_VERSION=" + o.Tag + " MINION_CHECKSUMS_SHA256=" + o.ChecksumsSHA256 + " " + joinEnv(token))
-	b.WriteString(`sh "$f" --join` + nameArg(name) + usageInstallerArgs(o.Tag, "--accept-usage") + `; s=$?; rm -f "$f"; exit $s)`)
+	b.WriteString("MINION_VERSION=" + o.Tag + " MINION_CHECKSUMS_SHA256=" + o.ChecksumsSHA256 + " " + env)
+	b.WriteString(`sh "$f"` + args + usageInstallerArgs(o.Tag, "--accept-usage") + `; s=$?; rm -f "$f"; exit $s)`)
 	return b.String()
 }
 
@@ -225,6 +232,59 @@ func windowsInstallerLine(tag, token, name string) string {
 	// inherited (it would enroll against another invitation and skip the
 	// hidden prompt): clear it for the installer and put it back afterwards.
 	return "$j = $env:MINION_JOIN; try { $env:MINION_JOIN=''; " + line + " } finally { $env:MINION_JOIN = $j }"
+}
+
+// hostedCode holds the hosted installer commands for an invitation code
+// (epic E1, item W3). The installer of this Hub's release installs minion,
+// then runs "minion worker up --server <Hub>" and passes --code on; without
+// --code the Worker asks for the code on the terminal. No command sets
+// MINION_JOIN. OneLiner, Service, Root and Verified carry the code, Masked and
+// VerifiedMasked do not.
+type hostedCode struct {
+	OneLiner, Masked, Service, Root, Verified, VerifiedMasked FoldBlock
+	HasInstaller, HasVerified                                 bool
+}
+
+// hostedCodeCommands renders the installer commands for code and the Hub at
+// server; name is the optional Worker name. Without a release installer it
+// returns none.
+func hostedCodeCommands(server, code, name string) hostedCode {
+	var out hostedCode
+	tag := installerTag()
+	if tag == "" {
+		return out
+	}
+	out.HasInstaller = true
+	out.OneLiner = foldBlock("code-oneliner", "Copy the command", codeInstallerLine(tag, server, code, name, ""))
+	out.Masked = foldBlock("code-masked", "Copy the command", codeInstallerLine(tag, server, "", name, ""))
+	out.Service = foldBlock("code-service-install", "Copy the command", codeInstallerLine(tag, server, code, name, "--service"))
+	out.Root = foldBlock("code-root-install", "Copy the command", codeInstallerLine(tag, server, code, name, "--root"))
+	warmInstaller()
+	if offer, ok := cachedInstaller(); ok {
+		out.HasVerified = true
+		out.Verified = foldBlock("code-verified", "Copy the command", verifiedLine(offer, "", codeArgs(server, code)+nameArg(name)))
+		out.VerifiedMasked = foldBlock("code-verified-masked", "Copy the command", verifiedLine(offer, "", codeArgs(server, "")+nameArg(name)))
+	}
+	return out
+}
+
+// codeArgs are the installer arguments that set up a Worker of the Hub at
+// server: --server and, when code is not empty, --code with the code.
+func codeArgs(server, code string) string {
+	args := " --server " + shellArg(server)
+	if code != "" {
+		args += " --code " + shellArg(code)
+	}
+	return args
+}
+
+// codeInstallerLine is the piped installer of [installerModeLine] for a code:
+// mode is "", --service or --root.
+func codeInstallerLine(tag, server, code, name, mode string) string {
+	if mode != "" {
+		mode = " " + mode
+	}
+	return downloadedInstallerLine(tag, "install.sh", "MINION_VERSION="+tag+" sh -s --"+codeArgs(server, code)+mode+nameArg(name)+usageInstallerArgs(tag, "--accept-usage"))
 }
 
 func androidInstallerLine(tag string) string {

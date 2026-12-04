@@ -32,6 +32,16 @@ type AddWorkerPage struct {
 	// and with this Hub only (block M12a). All three are empty while the Hub
 	// has no root.
 	HubWords, HubFull, JoinCommand string
+	// Codes is true once the build switch of epic E1 is on: the page offers
+	// "Invite with a code" and "One-time key for a small device" (whose
+	// validity choices are TTLs) instead of the join command and the
+	// invitation keys. Validities are the validity choices of a code and
+	// MaxUses the most machines one code may admit; Admin offers the kind,
+	// "approve at once", unlimited and a typed validity.
+	Codes      bool
+	Validities []Choice
+	MaxUses    int
+	Admin      bool
 }
 
 func addWorkerData(r *http.Request, _ OpCaller, u pageUser) (any, error) {
@@ -39,6 +49,9 @@ func addWorkerData(r *http.Request, _ OpCaller, u pageUser) (any, error) {
 	p := AddWorkerPage{
 		MaxName: ops.MaxWorkerNameLen, TTLs: joinTTLChoices(u.Admin), AdminTTL: u.Admin,
 		UsageDisclosure: ops.UsageDisclosure,
+	}
+	if codesOn {
+		p.Codes, p.Validities, p.MaxUses, p.Admin = true, codeValidityChoices(u.Admin), maxCodeUses(u.Admin), u.Admin
 	}
 	if tag := installerTag(); tag != "" {
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidInstallerLine(tag))
@@ -80,7 +93,7 @@ type addedWorker struct {
 	Warnings []string
 }
 
-var addWorkerFragments = fragments("addworker.html", "_hosted_join.html")
+var addWorkerFragments = fragments("addworker.html", "_hosted_join.html", "_invitation_codes.html")
 
 // workerIDs lists the Worker ids of the user, so that the Worker a claim
 // created can be found afterwards: pairing_claim answers with the outcome only.

@@ -48,7 +48,7 @@
   <p><strong>Usage monitoring is part of registration for new Workers that support it.</strong> {{.Data.UsageDisclosure}}</p>
   <p>Accepting adds no permission to read or control terminals. Session sharing and personal bucket choices do not change usage coverage.</p>
 </div>
-<section class="panel" aria-labelledby="join-one-step" data-join-panel>
+{{if .Data.Codes}}{{template "invite_code_panel" .Data}}{{else}}<section class="panel" aria-labelledby="join-one-step" data-join-panel>
   <h2 id="join-one-step">Add a Worker in one step</h2>
   <p class="muted">Creates a one-time invitation key and shows one command with everything the new machine needs: this Hub's address, its full fingerprint and the key. Run it on the machine that should become a Worker.</p>
   <form method="post" hx-post="/workers/add/join" hx-target="#join-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
@@ -78,7 +78,7 @@
     <div><div class="copy-field"><code class="copy-value" id="cp-add-identity">minion hub identity --words</code><button type="button" class="copy-btn" data-copy-target="#cp-add-identity" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
   </details>{{end}}
   <script src="/onboarding.js" defer></script>
-</section>
+</section>{{end}}
 <section class="panel" aria-labelledby="other-devices">
   <h2 id="other-devices">Other devices</h2>
   {{if .Data.Android.Text}}<h3>Android and Android TV (ADB)</h3>
@@ -109,11 +109,11 @@
   </form>
   <noscript><p class="muted">Adding a Worker needs JavaScript in this browser.</p></noscript>
 </section>
-<section class="panel" aria-labelledby="invite-method">
+{{if not .Data.Codes}}<section class="panel" aria-labelledby="invite-method">
   <h2 id="invite-method">Use an invitation</h2>
   <p class="muted">For a reusable key (many machines, for example from a script or an image) or an admin's infrastructure key. The key is shown once when you create it, together with commands that start the Worker and pin this Hub's fingerprint.</p>
   <a class="btn btn-secondary" href="/invitations">{{template "icon" "i-plus"}}<span>Create an invitation key</span></a>
-</section>
+</section>{{end}}
 </div>
 {{template "pairing_requests" .}}
 {{end}}

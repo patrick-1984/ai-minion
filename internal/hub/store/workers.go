@@ -14,6 +14,11 @@ const (
 	WorkerKindInfrastructure = "infrastructure"
 )
 
+// ApprovedByInvitation starts the approved_by of a Worker that an invitation
+// code approved at once (option "approve at once"); the invitation id
+// follows.
+const ApprovedByInvitation = "invitation:"
+
 // Errors of the workers tables. Callers match them with errors.Is.
 var (
 	// ErrWorkerNotFound: no workers-table row matches (distinct from the users
@@ -49,7 +54,8 @@ type WorkerRow struct {
 	// whoever approves it.
 	EnrollAddr string
 	// ApprovedAt (unix milliseconds, 0 while pending) and ApprovedBy (the
-	// approving identity, or "migration") record the approval.
+	// approving identity, "migration", or [ApprovedByInvitation] and the
+	// invitation id) record the approval.
 	ApprovedAt int64
 	ApprovedBy string
 	// FirstConnectedAt (unix milliseconds, 0 = never) is when a connect

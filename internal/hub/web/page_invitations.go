@@ -254,8 +254,13 @@ func yamlString(s string) string {
 
 // onboardingScript is the only script of the onboarding pages: a delegated
 // handler for buttons with data-copy="#id", which copy the text or value of
-// that element. The Content-Security-Policy allows scripts only from this
-// origin, so it is served by a route instead of being inline.
+// that element, and one for the "Show code" buttons with
+// data-reveal-start="<address>" of a session that signed in through an
+// identity provider: it posts to that address of the Hub, with the CSRF
+// header, and opens the identity provider's page that the answer names; a
+// refusal is shown in the element data-reveal-result names. The
+// Content-Security-Policy allows scripts only from this origin, so it is
+// served by a route instead of being inline.
 const onboardingScript = `(function () {
   'use strict';
   function textOf(el) { return el.value !== undefined ? el.value : el.textContent; }
@@ -282,6 +287,23 @@ const onboardingScript = `(function () {
     } else {
       btn.textContent = 'Press Ctrl+C to copy';
     }
+  });
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target.closest ? ev.target.closest('[data-reveal-start]') : null;
+    if (!btn) { return; }
+    var out = document.getElementById(btn.getAttribute('data-reveal-result'));
+    var meta = document.querySelector('meta[name="csrf-token"]');
+    function fail(text) { btn.disabled = false; if (out) { out.textContent = text; } }
+    btn.disabled = true;
+    fetch(btn.getAttribute('data-reveal-start'), {
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Accept': 'application/json', 'X-Minion-CSRF': meta ? meta.getAttribute('content') : '' }
+    }).then(function (resp) {
+      return resp.json().then(function (d) { return { ok: resp.ok, d: d }; }, function () { return { ok: false, d: null }; });
+    }).then(function (r) {
+      if (r.ok && r.d && r.d.redirect_url) { window.location.assign(r.d.redirect_url); return; }
+      fail(r.d && r.d.error && r.d.error.message ? r.d.error.message : 'The sign-in could not be started.');
+    }, function () { fail('The Hub could not be reached.'); });
   });
 })();
 `
@@ -319,6 +341,13 @@ type InvitationsPage struct {
 	// Notices are the texts the upgrade left on keys it limited (F-02), so the
 	// owner learns why a key now expires or runs out.
 	Notices []InvitationNotice
+	// Codes is true once the build switch of epic E1 is on: the page lists the
+	// invitation codes (CodeRows) and, below them, the invitation keys
+	// (Invitations), and makes no key. KeysUnavailable says that the keys
+	// could not be listed.
+	Codes           bool
+	CodeRows        []CodeRow
+	KeysUnavailable bool
 }
 
 // InvitationNotice is the upgrade notice of one key.
@@ -401,6 +430,13 @@ func invitationsData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 }
 
 func invitationsPage(r *http.Request, c OpCaller, u pageUser, all bool) (InvitationsPage, error) {
+	if codesOn {
+		page := InvitationsPage{Admin: u.Admin}
+		if err := codesPage(r, c, u, &page); err != nil {
+			return InvitationsPage{}, err
+		}
+		return page, nil
+	}
 	var res ops.InvitationListResult
 	if err := c.CallOp(r, ops.OpInvitationList, ops.InvitationListArgs{All: all}, &res); err != nil {
 		return InvitationsPage{}, err
@@ -641,9 +677,15 @@ type inviteFolds struct {
 	OneLiner, FileVariant, Compose FoldBlock
 }
 
-var invitationFragments = fragments("invitations.html", "_hosted_join.html")
+var invitationFragments = fragments("invitations.html", "_hosted_join.html", "_invitation_codes.html")
 
 func handleInvitationCreate(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
+	// Once the build switch of epic E1 is on, this page makes no key: the
+	// Add worker page makes codes and one-time keys for small devices.
+	if codesOn {
+		http.NotFound(w, r)
+		return
+	}
 	args := ops.InvitationCreateArgs{
 		Mode:       r.PostFormValue("mode"),
 		TTL:        r.PostFormValue("ttl"),
@@ -702,6 +744,11 @@ func handleInvitationCreate(w http.ResponseWriter, r *http.Request, c OpCaller, 
 
 func handleInvitationRevoke(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
 	args := ops.InvitationRevokeArgs{WriteArgs: newWriteArgs(), ID: r.PathValue("id")}
+	if codesOn {
+		// The code form of invitation_revoke takes the same arguments.
+		writeOp(w, r, c, ops.OpInvitationRevoke, args, "The invitation is revoked. Workers that already enrolled with it are not affected.")
+		return
+	}
 	writeOp(w, r, c, ops.OpInvitationRevoke, args, "The invitation key is revoked. Workers that already enrolled are not affected.")
 }
 

@@ -62,7 +62,15 @@
   </details>
   <p><a class="btn" href="/invitations{{if .All}}?all=1{{end}}" data-invitation-done>Done</a></p>
 </div>{{end}}
-{{define "content"}}
+{{define "content"}}{{if .Data.Codes}}
+<div class="page-head"><div><h1>Invitations</h1><p>An invitation code lets a machine join as a Worker in your space; an invitation key does the same for a small device. Expiry only stops new enrollments: a Worker that has enrolled keeps working.</p></div>
+  <div class="page-actions"><a class="btn" href="/workers/add">{{template "icon" "i-plus"}}<span>Add worker</span></a></div></div>
+<div class="stack">
+<p class="notice notice-info" role="note">A Worker that enrolls with an invitation starts as <strong>pending</strong> and receives no operations until it is approved on the Workers page, unless an admin made the invitation with "Approve the Worker at once".</p>
+{{template "invitation_codes" .Data}}
+</div>
+<script src="/onboarding.js" defer></script>
+{{else}}
 <div class="page-head"><div><h1>Invitation keys</h1><p>An invitation key lets a machine enroll itself as a Worker in your space. Expiry only stops new enrollments: a Worker that has enrolled keeps working.</p></div></div>
 <div class="stack">
 {{range .Data.Notices}}<p class="notice notice-warning" role="status" data-invitation-notice><strong>{{.Name}}:</strong> {{.Text}}</p>
@@ -115,4 +123,4 @@
 <div id="invitation-list-section">{{template "invitation_list" .Data}}</div>
 </div>
 <script src="/onboarding.js" defer></script>
-{{end}}
+{{end}}{{end}}

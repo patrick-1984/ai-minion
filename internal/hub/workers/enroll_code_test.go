@@ -314,6 +314,11 @@ func TestEnrollCodeHandlerApprovesAtOnceForAnAdminsInvitation(t *testing.T) {
 	if err != nil || len(page.Events) != 1 || page.Events[0].Outcome != auditApproved || page.Events[0].Detail != "invitation="+c.ID {
 		t.Fatalf("audit = %+v, %v", page.Events, err)
 	}
+	// The Workers list says that the invitation approved it (W8).
+	recs, err := StoreDirectory{Store: h.st}.AllWorkers(context.Background())
+	if err != nil || len(recs) != 1 || !recs[0].ApprovedAtOnce {
+		t.Fatalf("directory = %+v, %v", recs, err)
+	}
 }
 
 // The enroll rate limit and the lookup of the code come before any key work:

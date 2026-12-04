@@ -107,9 +107,12 @@ type WorkerRow struct {
 	EnrollAddr       string
 	// HubCheck is how the connected Worker checked this Hub (its signed
 	// hello, v0.11.0); empty when unknown. See HubCheckText.
-	HubCheck   string
-	ApproveURL string
-	RemoveURL  string
+	HubCheck string
+	// ApprovedAtOnce is true for a Worker that the invitation code it
+	// enrolled with approved at once; the Worker page says so.
+	ApprovedAtOnce bool
+	ApproveURL     string
+	RemoveURL      string
 	// NeverConnected is true while the Worker has never connected to the Hub;
 	// RepairURL is then the post of the "Re-issue pairing" button (design
 	// 12.3), filled by [newWorkerView] for the owner or an administrator only.
@@ -1285,7 +1288,7 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 		d.Workers = append(d.Workers, WorkerRow{
 			ID: w.ID, Number: w.Number, Name: w.Name, Owner: w.Owner, Kind: w.Kind, Online: w.Online, Version: w.ProtoVersion,
 			Pending: w.Pending, Fingerprint: w.Fingerprint, FingerprintWords: w.FingerprintWords, EnrollAddr: w.EnrollAddr, NeverConnected: w.NeverConnected,
-			HubCheck: w.HubCheck, Build: w.Build, UpdateBlock: w.UpdateBlock,
+			HubCheck: w.HubCheck, ApprovedAtOnce: w.ApprovedAtOnce, Build: w.Build, UpdateBlock: w.UpdateBlock,
 			SessionHost: w.SessionHost, SessionsHidden: w.SessionsHidden, SessionHostReason: w.SessionHostReason,
 			NewSessionRefused: w.NewSessionRefused,
 			SessionsSynced:    w.SessionsSynced, SessionsListError: w.SessionsListError,
