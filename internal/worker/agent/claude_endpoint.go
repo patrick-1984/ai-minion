@@ -1,0 +1,243 @@
+package agent
+
+// The Worker of one Claude desktop app installation (managed_host claude,
+// A136). The Claude desktop app starts the Minion extension's local server
+// ("minion mcp" in the mode claude) once per surface; every such process
+// attaches to this Worker over the installation's control socket, and each
+// attachment is one session of the Worker (term/claude). The Worker is an
+// ordinary Worker on the wire: it pairs, is approved, granted and removed like
+// any other, and the Hub decides every call it forwards. It differs in what
+// runs: no terminal, no keep list, no master lane, no device control, no pipe,
+// no presence record, no usage exporters, no file transfer and no self-update
+// ([NewClaudeRegistry]); it serves only its session listing and its share rule
+// ([ClaudeAppOps]); its pairing code stays in the private status of its socket
+// while Admit by words stays possible; and it stops [ClaudeIdleStop] after the
+// last connection detached.
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/version"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
+)
+
+// ClaudeAppOps are the only catalog ops the Worker of a Claude app serves to
+// the Hub: the listing of its sessions (the app's connections) and its share
+// rule. A session of the app has no screen and takes no input.
+func ClaudeAppOps() []string {
+	return []string{ops.OpSessionsList, ops.OpShareGet, ops.OpShareSet}
+}
+
+// claudeLocalOps are the ops the local socket of the Worker of a Claude app
+// serves besides [OpLocalAttach]: its status, stop and reconnect, and the
+// session work of the extension's tools, which the Worker forwards to the Hub
+// when it names another Worker (local_forward.go).
+var claudeLocalOps = map[string]bool{
+	OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true,
+	ops.OpWorkersList: true, ops.OpSessionsList: true, ops.OpSessionSnapshot: true, ops.OpSessionCapture: true,
+	ops.OpSendText: true, ops.OpSendKeys: true, ops.OpAnswer: true, ops.OpSetTask: true,
+}
+
+// OpLocalAttach is the op of the local socket of the Worker of a Claude app
+// that attaches one process of the extension (one connection of the app). It
+// is local only, never a catalog op. Args: [AttachArgs]. The Worker answers
+// with one progress element ([AttachReply]) and then holds the request open:
+// the connection is attached until the process closes it or the Worker
+// stops.
+const OpLocalAttach = "claude_attach"
+
+// AttachArgs are the arguments of [OpLocalAttach].
+type AttachArgs struct {
+	// Token is the random token of the process (claude.TokenLength
+	// lower-case hex digits). The process sends it as the pane of its later
+	// requests, which maps them to its session.
+	Token string `json:"token"`
+	// Version is the Minion build of the process.
+	Version string `json:"version"`
+	// Hub is the Hub address the process was given ("" when none).
+	Hub string `json:"hub"`
+}
+
+// AttachReply is the progress element of [OpLocalAttach]: the session of the
+// connection, or Restart when the Worker stops so that the process starts it
+// again with its own build or Hub address (Reason says which).
+type AttachReply struct {
+	Session string `json:"session,omitempty"`
+	Restart bool   `json:"restart,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// claudeHubOf is the Hub address a Worker of a Claude app started with: the
+// value of the setting server, as the extension handed it over.
+func claudeHubOf(s Settings) string {
+	if !s.Managed.Claude || s.Resolver == nil {
+		return ""
+	}
+	r, err := s.Resolver.Resolve(config.KeyServer)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(r.Value)
+}
+
+// attach serves [OpLocalAttach].
+func (l localExecutor) attach(ctx context.Context, raw json.RawMessage, progress func(json.RawMessage)) (json.RawMessage, error) {
+	var a AttachArgs
+	if err := json.Unmarshal(raw, &a); err != nil || !claude.ValidToken(a.Token) {
+		return nil, apiErr(proto.CodeInvalidArgument, "", "the attach takes {\"token\": <32 lower-case hex digits>, \"version\": ..., \"hub\": ...}")
+	}
+	if reason := attachRestart(a, l.appHub, version.Version); reason != "" {
+		l.log.Info("an extension process with another "+reason+" attached: the Worker stops so that it starts again with it", "reason", reason)
+		b, _ := json.Marshal(AttachReply{Restart: true, Reason: reason})
+		progress(b)
+		if l.stop == nil {
+			return nil, apiErr(proto.CodeUnsupportedOp, "", "this Worker cannot be stopped over its control socket")
+		}
+		// Reply first: the stop closes this socket.
+		go func() { time.Sleep(200 * time.Millisecond); l.stop() }()
+		return json.RawMessage(`{}`), nil
+	}
+	name, detach, err := l.app.Attach(a.Token)
+	if err != nil {
+		return nil, apiErr(proto.CodeInvalidArgument, "", err.Error())
+	}
+	defer detach()
+	b, err := json.Marshal(AttachReply{Session: name})
+	if err != nil {
+		return nil, internalErr("encode the attach", err)
+	}
+	progress(b)
+	l.log.Debug("a Claude app connection attached", "session", name)
+	<-ctx.Done()
+	l.log.Debug("a Claude app connection detached", "session", name)
+	return nil, ctx.Err()
+}
+
+// attachRestart says why the Worker (running build own, started with the Hub
+// address hub) must start again for the attaching process a: another Hub
+// address, or a build that is not older than its own. "" keeps it running.
+// A process of an older build attaches to the newer Worker as it is, so two
+// builds of an extension that is being updated never stop each other in turn.
+func attachRestart(a AttachArgs, hub, own string) string {
+	if strings.TrimSpace(a.Hub) != hub {
+		return "Hub address"
+	}
+	if a.Version == "" || a.Version == own {
+		return ""
+	}
+	theirs, err1 := version.ParseVersion(a.Version)
+	ours, err2 := version.ParseVersion(own)
+	if err1 == nil && err2 == nil && theirs.Compare(ours) < 0 {
+		return ""
+	}
+	return "build"
+}
+
+// Module of the idle stop of the Worker of a Claude app: it starts after the
+// local socket and the connector, and the Worker stops [ClaudeIdleStop] after
+// its last connection detached (or after the start, when none attaches).
+const (
+	ModuleClaudeIdle = "claude_idle"
+	OrderClaudeIdle  = 230
+	// ClaudeIdleStop is how long the Worker of a Claude app runs without an
+	// attached connection: the app is closed, so the Worker goes offline in
+	// the Hub, like a laptop that is switched off.
+	ClaudeIdleStop = 60 * time.Second
+)
+
+// claudeIdleDeps are the seams of the idle stop that tests replace.
+type claudeIdleDeps struct {
+	after     time.Duration
+	afterFunc func(time.Duration, func()) func() bool
+}
+
+func (d claudeIdleDeps) start(_ context.Context, env *Env) (StopFunc, error) {
+	app, err := Require[*claude.Host](env)
+	if err != nil {
+		return nil, err
+	}
+	af := d.afterFunc
+	if af == nil {
+		af = realAfterFunc
+	}
+	log := env.Settings().logger()
+	i := &idleStop{after: d.after, afterFunc: af, still: func() bool { return app.Attached() == 0 }, stop: func() {
+		log.Info(fmt.Sprintf("no Claude app connection for %s: the Worker stops", d.after))
+		env.RequestStop()
+	}}
+	app.SetOnChange(i.set)
+	i.set(app.Attached())
+	return func(context.Context) error {
+		app.SetOnChange(nil)
+		i.cancel()
+		return nil
+	}, nil
+}
+
+// idleStop runs stop once the count of attached connections has been zero
+// for after.
+type idleStop struct {
+	after     time.Duration
+	afterFunc func(time.Duration, func()) func() bool
+	still     func() bool
+	stop      func()
+
+	mu     sync.Mutex
+	cancel func() bool
+}
+
+func (i *idleStop) set(attached int) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if attached > 0 {
+		if i.cancel != nil {
+			i.cancel()
+			i.cancel = nil
+		}
+		return
+	}
+	if i.cancel == nil {
+		i.cancel = i.afterFunc(i.after, i.fire)
+	}
+}
+
+func (i *idleStop) fire() {
+	i.mu.Lock()
+	i.cancel = nil
+	i.mu.Unlock()
+	if i.still() {
+		i.stop()
+	}
+}
+
+// NewClaudeRegistry returns the registry of `minion worker run` in the
+// managed mode claude: the lifecycle lock, the core (with the app's session
+// host), the log sinks, the Hub connector, the local socket of the
+// installation, the op server and event stream, the Hub call client and the
+// idle stop. Nothing else of [DefaultRegistry] runs, and no pre-start hook.
+func NewClaudeRegistry() *Registry {
+	r := NewRegistry()
+	for _, err := range []error{
+		RegisterLifecycle(r),
+		RegisterCore(r),
+		RegisterLocalAPI(r),
+		r.Register(ModuleLogSinks, OrderLogSinks, startLogSinks),
+		r.Register(ModuleConnector, OrderConnector, startConnector),
+		r.Register(ModuleOpServer, OrderOpServer, startOpServer),
+		r.Register(ModuleHubPipe, OrderHubPipe, startHubPipe),
+		r.Register(ModuleClaudeIdle, OrderClaudeIdle, claudeIdleDeps{after: ClaudeIdleStop}.start),
+	} {
+		if err != nil {
+			panic(err)
+		}
+	}
+	return r
+}

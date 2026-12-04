@@ -27,6 +27,9 @@ type LiveStatusReply struct {
 	// StateDir is the state directory of the answering Worker, so that a client
 	// asking about another state directory can tell the answer is not its own.
 	StateDir string `json:"state_dir"`
+	// Name is the Worker's name (the Hub's on the current connection, else
+	// the configured one); an older Worker omits it.
+	Name string `json:"name,omitempty"`
 	// Effective runtime values for pane binding, on the local socket only.
 	TmuxSocket string `json:"tmux_socket,omitempty"`
 	TmuxBinary string `json:"tmux_binary,omitempty"`
@@ -114,6 +117,7 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 	c := live.Connector
 	r := LiveStatusReply{
 		StateDir:           stateDir,
+		Name:               live.Name,
 		TmuxSocket:         live.Host.tmuxSocket,
 		TmuxBinary:         live.Host.tmuxBinary,
 		State:              string(c.State),
@@ -214,6 +218,7 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		dl = &LiveDaemon{Instance: daemon.Instance, Version: daemon.Version, StartedAt: daemonStart, PID: daemon.PID}
 	}
 	return LiveStatus{
+		Name:               r.Name,
 		DeviceControl:      r.DeviceControl,
 		Daemon:             dl,
 		Connector:          c,

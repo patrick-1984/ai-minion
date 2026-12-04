@@ -1,0 +1,179 @@
+package agent
+
+import (
+	"context"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
+)
+
+// The Worker of a Claude app runs only what it needs: no terminal, keep,
+// master, device control, pipe, presence, exporters or files, and no
+// pre-start hook (an invitation enrollment).
+func TestClaudeRegistryModules(t *testing.T) {
+	r := NewClaudeRegistry()
+	want := []string{ModuleLifecycle, ModuleCore, ModuleLogSinks, ModuleConnector, ModuleLocalAPI, ModuleOpServer, ModuleHubPipe, ModuleClaudeIdle}
+	if got := r.Names(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("modules %v, want %v", got, want)
+	}
+	if hooks := r.PreStartNames(); len(hooks) != 0 {
+		t.Fatalf("pre-start hooks %v", hooks)
+	}
+	// Every module but the idle stop is the normal Worker's own.
+	for _, name := range want[:len(want)-1] {
+		if !DefaultRegistry.has(name) {
+			t.Errorf("module %s is not a module of the normal Worker", name)
+		}
+	}
+	if DefaultRegistry.has(ModuleClaudeIdle) {
+		t.Error("the normal Worker runs the idle stop of a Claude app")
+	}
+}
+
+// A restricted executor serves (and announces) the listed ops only, also
+// after a later module registers more, and announces no safeguard of an op
+// it does not serve.
+func TestRestrictedExecutorServesTheListOnly(t *testing.T) {
+	e := newEnv(t)
+	normal := e.ex.Features()
+	for _, f := range []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly} {
+		if !slices.Contains(normal, f) {
+			t.Fatalf("the normal executor lost the feature %s: %v", f, normal)
+		}
+	}
+	e.ex.Restrict(ClaudeAppOps()...)
+	e.ex.Handle(ops.OpWorkerUsage, func(context.Context, Request) (any, error) { return nil, nil })
+	want := append([]string(nil), ClaudeAppOps()...)
+	slices.Sort(want)
+	if got := e.ex.Ops(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ops %v, want %v", got, want)
+	}
+	for _, f := range e.ex.Features() {
+		if slices.Contains([]string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly}, f) {
+			t.Errorf("the restricted executor announces %s", f)
+		}
+	}
+	if _, err := e.call(ops.OpSendText, allActions, map[string]any{"request_id": ops.NewUUIDv7(), "target": map[string]any{"session_name": "s"}, "text": "x"}); err == nil {
+		t.Fatal("send_text ran on the restricted executor")
+	}
+}
+
+// The calling session of a local request on the Worker of a Claude app is
+// the session of the attach token the request names as its pane.
+func TestSourceSessionOfAnAppConnection(t *testing.T) {
+	app := claude.New()
+	e := newEnv(t, func(c *Config) { c.Host = app })
+	tok := strings.Repeat("b", claude.TokenLength)
+	name, end, err := app.Attach(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if got := e.ex.sourceSession(ctx, callerPane{Pane: tok}); got != name {
+		t.Fatalf("source session %q, want %q", got, name)
+	}
+	// A pane id, a session name or an unknown token names nobody.
+	for _, pane := range []string{"%1", name, strings.Repeat("c", claude.TokenLength)} {
+		if got := e.ex.sourceSession(ctx, callerPane{Pane: pane, Socket: "/tmp/x"}); got != "" {
+			t.Errorf("pane %q names %q", pane, got)
+		}
+	}
+	end()
+	if got := e.ex.sourceSession(ctx, callerPane{Pane: tok}); got != "" {
+		t.Fatalf("a detached token still names %q", got)
+	}
+}
+
+func TestAttachRestart(t *testing.T) {
+	const own = "v0.26.1"
+	cases := []struct {
+		args AttachArgs
+		hub  string
+		want string
+	}{
+		{AttachArgs{Version: own, Hub: "https://hub"}, "https://hub", ""},
+		{AttachArgs{Version: own, Hub: " https://hub "}, "https://hub", ""},
+		{AttachArgs{Version: own, Hub: "https://other"}, "https://hub", "Hub address"},
+		{AttachArgs{Version: own, Hub: ""}, "https://hub", "Hub address"},
+		{AttachArgs{Version: "v0.26.2", Hub: "https://hub"}, "https://hub", "build"},
+		{AttachArgs{Version: "v0.26.0", Hub: "https://hub"}, "https://hub", ""},
+		{AttachArgs{Version: "dev", Hub: "https://hub"}, "https://hub", "build"},
+		{AttachArgs{Version: "", Hub: "https://hub"}, "https://hub", ""},
+	}
+	for _, tc := range cases {
+		if got := attachRestart(tc.args, tc.hub, own); got != tc.want {
+			t.Errorf("attachRestart(%+v, %q) = %q, want %q", tc.args, tc.hub, got, tc.want)
+		}
+	}
+	if got := attachRestart(AttachArgs{Version: "v0.26.1"}, "", "dev"); got != "build" {
+		t.Errorf("a release attaching to a development build: %q", got)
+	}
+}
+
+// The Worker stops ClaudeIdleStop after the last connection detached, not
+// while one is attached, and a new attachment cancels a pending stop.
+func TestClaudeIdleStop(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		pending []func()
+		stopped int
+		count   int
+	)
+	af := func(d time.Duration, f func()) func() bool {
+		if d != time.Minute {
+			t.Errorf("idle stop after %s", d)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		i := len(pending)
+		pending = append(pending, f)
+		return func() bool { mu.Lock(); defer mu.Unlock(); pending[i] = nil; return true }
+	}
+	fire := func() {
+		mu.Lock()
+		fs := slices.Clone(pending)
+		mu.Unlock()
+		for _, f := range fs {
+			if f != nil {
+				f()
+			}
+		}
+	}
+	i := &idleStop{after: time.Minute, afterFunc: af, still: func() bool { return count == 0 }, stop: func() { stopped++ }}
+	i.set(0) // started without a connection
+	count = 1
+	i.set(1) // one attaches: the stop is cancelled
+	fire()
+	if stopped != 0 {
+		t.Fatal("stopped while a connection was attached")
+	}
+	count = 0
+	i.set(0)
+	i.set(0) // a second report does not start a second timer
+	fire()
+	if stopped != 1 {
+		t.Fatalf("stopped %d times after the last detach", stopped)
+	}
+	// A timer that fires just after a new attachment does not stop.
+	i.set(0)
+	count = 1
+	fire()
+	if stopped != 1 {
+		t.Fatal("stopped although a connection attached in the meantime")
+	}
+}
+
+func TestClaudeUpdateBlock(t *testing.T) {
+	b := ManagedUpdateBlock(config.ManagedHost{Claude: true})
+	if !strings.Contains(b, "Claude desktop extension") || len(b) > 160 {
+		t.Fatalf("block %q", b)
+	}
+}

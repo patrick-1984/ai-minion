@@ -103,6 +103,9 @@ type Executor struct {
 
 	mu       sync.RWMutex
 	handlers map[string]Handler
+	// restrict, when set, names the only ops this executor serves
+	// ([Executor.Restrict]); [Executor.Handle] ignores every other op.
+	restrict map[string]bool
 
 	// shareMu serialises share_set: it reads the saved selection and writes it
 	// back in one step, so that two calls cannot interleave.
@@ -202,10 +205,39 @@ func NewExecutor(c Config) (*Executor, error) {
 
 // Handle registers the handler of an op, replacing an earlier one. It is how
 // further stories (the pipe ops, share_get and share_set) join the executor.
+// An op outside the list of [Executor.Restrict] is ignored.
 func (e *Executor) Handle(op string, h Handler) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.restrict != nil && !e.restrict[op] {
+		return
+	}
 	e.handlers[op] = h
+}
+
+// Restrict limits the executor to the ops names: every other handler is
+// dropped now, and a later [Executor.Handle] of another op is ignored, so the
+// Worker announces (and the Hub routes) only these. The Worker of a Claude
+// app installation serves its session listing and its share rule only.
+func (e *Executor) Restrict(names ...string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.restrict = map[string]bool{}
+	for _, n := range names {
+		e.restrict[n] = true
+	}
+	for op := range e.handlers {
+		if !e.restrict[op] {
+			delete(e.handlers, op)
+		}
+	}
+}
+
+// handles reports whether the executor serves op.
+func (e *Executor) handles(op string) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.handlers[op] != nil
 }
 
 // SetSessionCreateHold refuses new sessions with reason; "" allows them again.

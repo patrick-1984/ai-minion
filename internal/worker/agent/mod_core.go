@@ -15,6 +15,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
 )
 
 // Module names and start orders. A later module (the local socket, the Hub
@@ -83,28 +84,38 @@ func (d coreDeps) start(ctx context.Context, env *Env) (_ StopFunc, err error) {
 		}
 	}()
 
-	spec := s.TmuxSocket
-	var hostInfo SessionHostInfo
-	if d.hostSpec != nil {
-		if spec, hostInfo, err = d.hostSpec(s); err != nil {
-			return nil, fmt.Errorf("choose the terminal host: %w", err)
-		}
-	}
-	if hostInfo.Kind == transport.SessionHostTmux {
-		hostInfo.tmuxSocket, hostInfo.tmuxBinary = spec, s.Managed.TmuxBinary
-	}
-	var host term.SessionHost
-	if s.Managed.Android || s.Managed.TmuxBinary != "" {
-		mk := d.managedHost
-		if mk == nil {
-			mk = newManagedTmuxHost
-		}
-		host, err = mk(spec, s.Managed)
+	var (
+		hostInfo SessionHostInfo
+		host     term.SessionHost
+		app      *claude.Host
+	)
+	if s.Managed.Claude {
+		// The Worker of a Claude app installation has no terminal: its
+		// sessions are the app's connections (term/claude).
+		app = claude.New()
+		host = app
 	} else {
-		host, err = d.newHost(spec)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("start the terminal host: %w", err)
+		spec := s.TmuxSocket
+		if d.hostSpec != nil {
+			if spec, hostInfo, err = d.hostSpec(s); err != nil {
+				return nil, fmt.Errorf("choose the terminal host: %w", err)
+			}
+		}
+		if hostInfo.Kind == transport.SessionHostTmux {
+			hostInfo.tmuxSocket, hostInfo.tmuxBinary = spec, s.Managed.TmuxBinary
+		}
+		if s.Managed.Android || s.Managed.TmuxBinary != "" {
+			mk := d.managedHost
+			if mk == nil {
+				mk = newManagedTmuxHost
+			}
+			host, err = mk(spec, s.Managed)
+		} else {
+			host, err = d.newHost(spec)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("start the terminal host: %w", err)
+		}
 	}
 	if l, ok := host.(interface{ SetLogger(*slog.Logger) }); ok {
 		l.SetLogger(log) // debug lines of every listing (deduplicated)
@@ -127,7 +138,18 @@ func (d coreDeps) start(ctx context.Context, env *Env) (_ StopFunc, err error) {
 		log.Warn("cannot list the sessions of the terminal host", "error", probeErr.Error())
 	}
 
-	sel, err := applyShareExisting(ctx, st, s.ShareExisting)
+	share := s.ShareExisting
+	if app != nil && share == "" {
+		// Only a shared session is a grant source: the connections of a
+		// Claude app are shared until someone decides otherwise (the Hub's
+		// share_set), and that decision is kept.
+		if cur, err := st.LoadShareContext(ctx); err != nil {
+			return nil, err
+		} else if !cur.Configured {
+			share = config.ShareExistingAll
+		}
+	}
+	sel, err := applyShareExisting(ctx, st, share)
 	if err != nil {
 		return nil, err
 	}
@@ -153,8 +175,17 @@ func (d coreDeps) start(ctx context.Context, env *Env) (_ StopFunc, err error) {
 	if err != nil {
 		return nil, err
 	}
-	ex.registerUsage(st)
-	log.Info("Worker usage monitoring", "notice", ops.UsageDisclosure, "registration", "minion worker config usage")
+	if app != nil {
+		// The Worker of a Claude app serves its listing and its share rule:
+		// no screen, no write, no usage report, no update, no debug.
+		ex.Restrict(ClaudeAppOps()...)
+		if err := Provide(env, app); err != nil {
+			return nil, err
+		}
+	} else {
+		ex.registerUsage(st)
+		log.Info("Worker usage monitoring", "notice", ops.UsageDisclosure, "registration", "minion worker config usage")
+	}
 	for _, p := range []func() error{
 		func() error { return Provide(env, st) },
 		func() error { return Provide(env, host) },
@@ -170,7 +201,7 @@ func (d coreDeps) start(ctx context.Context, env *Env) (_ StopFunc, err error) {
 
 	log.Info("worker core started",
 		"name", s.Name, "state_dir", st.Dir(), "tmux_socket", s.TmuxSocket,
-		"session_host", hostInfo.Kind, "managed_host", s.Managed.Android, "tmux_binary", s.Managed.TmuxBinary, "sessions_hidden", hostInfo.Hidden, "session_host_reason", hostInfo.localReason(),
+		"session_host", hostInfo.Kind, "managed_host", s.Managed.Android, "claude_app", s.Managed.Claude, "tmux_binary", s.Managed.TmuxBinary, "sessions_hidden", hostInfo.Hidden, "session_host_reason", hostInfo.localReason(),
 		"share", string(sel.Mode), "preview_only", s.PreviewOnly, "share_lock", s.ShareLock,
 		"pipe_accept_from", s.PipeAcceptFrom.String(), "call_api_key_file", s.CallAPIKeyFile != "")
 	if !sel.Configured || sel.Mode == store.ShareLater {

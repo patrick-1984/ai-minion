@@ -1,0 +1,245 @@
+//go:build unix
+
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/version"
+	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
+)
+
+// localConn is one request on a local socket, read frame by frame.
+type localConn struct {
+	t    *testing.T
+	conn net.Conn
+}
+
+func localRequest(t *testing.T, socket string, f localapi.RequestFrame) *localConn {
+	t.Helper()
+	conn, err := net.DialTimeout("unix", socket, 3*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	f.Type = proto.TypeOpRequest
+	if err := proto.WriteFrame(conn, proto.StreamFrameLimit, f); err != nil {
+		t.Fatal(err)
+	}
+	return &localConn{t: t, conn: conn}
+}
+
+// next reads the next frame: its type and its data (progress), result or
+// error code.
+func (c *localConn) next() (string, json.RawMessage) {
+	c.t.Helper()
+	_ = c.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	raw, err := proto.ReadFrame(c.conn, proto.StreamFrameLimit)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	typ, _ := proto.FrameType(raw)
+	switch typ {
+	case proto.TypeOpProgress:
+		var f localapi.ProgressFrame
+		_ = json.Unmarshal(raw, &f)
+		return typ, f.Data
+	case proto.TypeOpResult:
+		var f localapi.ResultFrame
+		_ = json.Unmarshal(raw, &f)
+		return typ, f.Result
+	}
+	var f proto.ErrorFrame
+	_ = json.Unmarshal(raw, &f)
+	return typ, json.RawMessage(`"` + string(f.Err().Code) + `"`)
+}
+
+// startClaudeWorker runs the registry of the Worker of a Claude app on a
+// fresh state directory, without a Hub, and returns the runtime and the
+// socket of the installation.
+func startClaudeWorker(t *testing.T) (*Runtime, string) {
+	t.Helper()
+	rt0, err := os.MkdirTemp("", "cw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt0) })
+	t.Setenv("XDG_RUNTIME_DIR", rt0)
+	t.Setenv("TMPDIR", rt0)
+	dir := filepath.Join(rt0, "state")
+	rt := NewRuntime(NewClaudeRegistry(), Options{})
+	s := Settings{
+		WorkerCore: config.WorkerCore{StateDir: dir, Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
+		Resolver:   &config.Resolver{Role: config.ScopeWorker, LookupEnv: func(string) (string, bool) { return "", false }},
+		Logger:     slog.New(slog.NewTextHandler(&logBuf{}, nil)),
+	}
+	if err := rt.Start(context.Background(), s); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
+	sock, err := localapi.EndpointSocketPath(config.SystemPathEnv(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rt, sock
+}
+
+func TestClaudeWorkerServesItsInstallationSocket(t *testing.T) {
+	rt, sock := startClaudeWorker(t)
+	if err := localapi.VerifySocket(sock); err != nil {
+		t.Fatalf("installation socket: %v", err)
+	}
+	user, _ := localapi.SocketPath(config.SystemPathEnv())
+	if _, err := os.Stat(user); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the per-user socket %s exists: %v", user, err)
+	}
+	ex, _ := Lookup[*Executor](rt)
+	want := slices.Clone(ClaudeAppOps())
+	slices.Sort(want)
+	if got := ex.Ops(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("announced ops %v, want %v", got, want)
+	}
+	if _, ok := Lookup[term.SessionHost](rt); !ok {
+		t.Fatal("no session host")
+	}
+	if h, _ := Lookup[term.SessionHost](rt); reflect.TypeOf(h) != reflect.TypeOf(&claude.Host{}) {
+		t.Fatalf("session host %T", h)
+	}
+	st, _ := Lookup[*store.Store](rt)
+	if sel, err := st.LoadShareContext(context.Background()); err != nil || !sel.Configured || sel.Mode != store.ShareAll {
+		t.Fatalf("share selection %+v, %v: the connections must be shared", sel, err)
+	}
+
+	// Attach one connection: its session is listed while it stays attached.
+	tok := strings.Repeat("d", claude.TokenLength)
+	att := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{Token: tok, Version: version.Version})})
+	typ, data := att.next()
+	var reply AttachReply
+	if typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !strings.HasPrefix(reply.Session, claude.SessionPrefix) || reply.Restart {
+		t.Fatalf("attach: %s %s", typ, data)
+	}
+	typ, data = localRequest(t, sock, localapi.RequestFrame{Op: ops.OpSessionsList, Args: json.RawMessage(`{}`), Pane: tok}).next()
+	var list ops.SessionsListResult
+	if typ != proto.TypeOpResult || json.Unmarshal(data, &list) != nil || len(list.Sessions) != 1 || list.Sessions[0].Name != reply.Session ||
+		list.Sessions[0].Pane == nil || list.Sessions[0].Pane.Kind != claude.Kind {
+		t.Fatalf("sessions_list: %s %s", typ, data)
+	}
+	// The status names the Worker, and no other operation is served.
+	typ, data = localRequest(t, sock, localapi.RequestFrame{Op: OpLocalStatus}).next()
+	var status LiveStatusReply
+	if typ != proto.TypeOpResult || json.Unmarshal(data, &status) != nil || status.Name != "pc-claude" {
+		t.Fatalf("status: %s %s", typ, data)
+	}
+	for _, op := range []string{ops.OpPipeRead, ops.OpFileList, ops.OpSessionCreate, OpLocalPause, ops.OpShareSet} {
+		if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: op, Args: json.RawMessage(`{}`)}).next(); typ != proto.TypeError || string(data) != `"`+string(proto.CodeUnsupportedOp)+`"` {
+			t.Errorf("%s: %s %s", op, typ, data)
+		}
+	}
+	// Another Worker can only be reached through the Hub, which this one
+	// does not have.
+	if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: ops.OpWorkersList, Args: json.RawMessage(`{}`), Pane: tok}).next(); typ != proto.TypeError || string(data) != `"`+string(proto.CodeWorkerOffline)+`"` {
+		t.Errorf("workers_list without a Hub: %s %s", typ, data)
+	}
+
+	// The session ends with the connection.
+	_ = att.conn.Close()
+	app, _ := Lookup[*claude.Host](rt)
+	eventually(t, func() bool { return app.Attached() == 0 })
+}
+
+// A process with another Hub address makes the Worker stop, so that the
+// process starts it again with its address.
+func TestClaudeWorkerStopsForAnotherHubAddress(t *testing.T) {
+	rt, sock := startClaudeWorker(t)
+	c := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("e", claude.TokenLength), Version: version.Version, Hub: "https://hub.example",
+	})})
+	typ, data := c.next()
+	var reply AttachReply
+	if typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Restart || reply.Reason != "Hub address" {
+		t.Fatalf("attach with another Hub: %s %s", typ, data)
+	}
+	select {
+	case <-rt.stopReq:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Worker did not ask to stop")
+	}
+}
+
+// The Worker of a Claude app keeps its pairing code in the private status of
+// its socket (never on a console, in the log or in the legacy status field)
+// and, unlike the Android app, stays admissible by words: an administrator
+// admits it under Workers > Pairing requests.
+func TestClaudeWorkerPairsPrivatelyAndStaysAdmissible(t *testing.T) {
+	dir, err := os.MkdirTemp("", "cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	pd := &pairScript{steps: []pairStep{pairWaitStep(nil)}}
+	r := NewRegistry()
+	if err := r.Register(ModuleCore, OrderCore, defaultCoreDeps().start); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(ModuleConnector, OrderConnector, connectorDeps{dialer: &scriptDialer{}, pairDialer: pd}.start); err != nil {
+		t.Fatal(err)
+	}
+	deps := defaultLocalAPIDeps()
+	sock := filepath.Join(dir, "ep.sock")
+	deps.endpointPath = func(string) (string, error) { return sock, nil }
+	if err := r.Register(ModuleLocalAPI, OrderLocalAPI, deps.start); err != nil {
+		t.Fatal(err)
+	}
+	out, logs := &syncBuf{}, &logBuf{}
+	env := map[string]string{"MINION_SERVER": "https://hub.example"}
+	rt := NewRuntime(r, Options{})
+	if err := rt.Start(context.Background(), Settings{
+		WorkerCore: config.WorkerCore{StateDir: filepath.Join(dir, "state"), Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
+		Resolver:   &config.Resolver{Role: config.ScopeWorker, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }},
+		Out:        out,
+		Logger:     slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
+
+	eventually(t, func() bool { return pd.nCalls() != 0 })
+	if !pd.call(0).AllowAdmit {
+		t.Fatal("the Worker of a Claude app is not admissible by words")
+	}
+	priv, ok := Lookup[*PairingStatus](rt)
+	if !ok {
+		t.Fatal("no private pairing status")
+	}
+	var cur PairingPresentation
+	eventually(t, func() bool { c, ok := priv.Current(); cur = c; return ok })
+	if !codeRE.MatchString(cur.Code) || cur.WorkerWords == "" {
+		t.Fatalf("presentation %+v", cur)
+	}
+	if strings.Contains(out.String(), cur.Code) || codeRE.MatchString(out.String()) || strings.Contains(logs.String(), cur.Code) {
+		t.Fatal("the pairing code left the private status")
+	}
+	typ, data := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalStatus}).next()
+	var status LiveStatusReply
+	if typ != proto.TypeOpResult || json.Unmarshal(data, &status) != nil || status.PendingPairingCode != "" ||
+		status.Pairing == nil || status.Pairing.WorkerWords != cur.WorkerWords {
+		t.Fatalf("status: %s %s", typ, data)
+	}
+}

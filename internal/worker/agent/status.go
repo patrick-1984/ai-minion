@@ -63,6 +63,9 @@ var ErrNoLiveWorker = errors.New("agent: no running Worker answered")
 // LiveStatus is what only a running Worker knows. The local socket of the
 // Worker (AD-22) serves it; [LiveSource] builds it inside the Worker.
 type LiveStatus struct {
+	// Name is the Worker's name: the one the Hub gave it on the current
+	// connection, else its configured name; empty from an older Worker.
+	Name string
 	// Connector is the snapshot of the Hub connector.
 	Connector Status
 	// HubPreviewOnly is true when the Hub restricts this Worker to preview.
@@ -140,6 +143,8 @@ type LiveSource interface {
 // LiveStatusSource is the [LiveSource] a running Worker builds from its own
 // services; the local socket serves its result.
 type LiveStatusSource struct {
+	// Name is the configured name of the Worker.
+	Name string
 	// Connector is the Hub connector; nil means the Worker has none.
 	Connector *Connector
 	// Policy is the local policy; nil means no Hub restriction is known.
@@ -168,13 +173,16 @@ type LiveStatusSource struct {
 
 // LiveStatus implements [LiveSource].
 func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
-	var out LiveStatus
+	out := LiveStatus{Name: s.Name}
 	if s.DeviceControl != nil {
 		out.DeviceControl = s.DeviceControl(ctx)
 	}
 	if s.Connector != nil {
 		out.Connector = s.Connector.Status()
 		out.ApprovalKnown = true
+		if n := out.Connector.Welcome.Name; n != "" {
+			out.Name = n
+		}
 	}
 	if s.Policy != nil {
 		out.HubPreviewOnly = s.Policy.HubPreviewOnly()

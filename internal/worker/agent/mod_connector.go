@@ -58,8 +58,21 @@ func (e *Executor) Ops() []string {
 // announced only when the host guarantees them. proto.FeatureSessionInstanceV1
 // is never announced: the Worker does not refuse a target of another instance
 // yet.
+//
+// The safeguards of an op are announced only with the op: an executor that
+// does not serve answer, pipe_send or send_text ([Executor.Restrict]) does not
+// announce them.
 func (e *Executor) Features() []string {
-	out := []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly}
+	var out []string
+	if e.handles(ops.OpAnswer) {
+		out = append(out, proto.FeatureAnswerReviewed)
+	}
+	if e.handles(ops.OpPipeSend) {
+		out = append(out, proto.FeaturePipeCausal)
+	}
+	if e.handles(ops.OpSendText) {
+		out = append(out, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly)
+	}
 	if term.IsVerbatim(e.host) {
 		out = append(out, proto.FeatureTextVerbatim)
 	}
@@ -156,6 +169,10 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	rcv := NewReadbackReceiver(log, enr.Moved)
 	rcv.SetGuard(enr.WithEnrollmentIfLive)
 	rcv.SetTombstoneDir(s.StateDir)
+	if s.Managed.Claude {
+		// The Worker of a Claude app has no presence record to publish to.
+		rcv.SetUnavailable()
+	}
 	{
 		baseFeatures := features
 		features = func() []string {
@@ -218,10 +235,11 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	if err := Provide(env, rcv); err != nil {
 		return nil, err
 	}
-	// The managed Android mode shows the pairing code through the private
-	// status of the control socket, never on the console or in the log.
+	// The managed Android mode and the Worker of a Claude app show the
+	// pairing code through the private status of the control socket, never
+	// on the console or in the log.
 	var private *PairingStatus
-	if s.Managed.Android {
+	if s.Managed.Android || s.Managed.Claude {
 		private = NewPairingStatus(d.clock)
 		if err := Provide(env, private); err != nil {
 			return nil, err
@@ -381,7 +399,12 @@ func (d connectorDeps) autoPair(ctx context.Context, s Settings, hubURL string, 
 	}
 	p, err := NewPairer(PairerConfig{
 		HubURL: hubURL, Name: s.Name, Ops: ex.Ops, Features: ex.Features, ExpectHub: expect,
-		Enrollment: enr, Dialer: dialer, Clock: d.clock, Out: s.Out, Logger: log, Private: private, NoAdmit: private != nil,
+		Enrollment: enr, Dialer: dialer, Clock: d.clock, Out: s.Out, Logger: log, Private: private,
+		// The Android app pairs with its code only. The Worker of a Claude
+		// app keeps its code private and stays admissible by words (Workers >
+		// Pairing requests), as every other Worker: it has no other screen
+		// than the conversation, where a code would reach Anthropic.
+		NoAdmit: s.Managed.Android,
 	})
 	if err != nil {
 		log.Warn("cannot start pairing", "error", err.Error())
