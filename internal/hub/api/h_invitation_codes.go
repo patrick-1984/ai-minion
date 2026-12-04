@@ -64,8 +64,9 @@ type InvitationCodeConfig struct {
 // The dispatcher has already authorised the caller with operate on their own
 // user resource (on the Worker, for the re-issue); the decider is asked again
 // for manage, to tell admins apart as for the invitation keys: an admin may
-// choose a validity above one week or unlimited and "approve at once", and
-// lists and reaches every user's invitations.
+// choose a validity above one week or unlimited, "approve at once", the kind
+// infrastructure and more than 100 uses, and lists and reaches every user's
+// invitations.
 func RegisterInvitationCodeHandlers(r *Registry, cfg InvitationCodeConfig) error {
 	if cfg.Service == nil || cfg.Decider == nil || cfg.HubURL == nil {
 		return errors.New("api: the invitation code handlers need a service, a decider and the Hub address")
@@ -103,6 +104,7 @@ func (h codeHandlers) create(ctx context.Context, c *Call, a ops.InvitationCodeC
 	}
 	created, err := h.cfg.Service.CreateCode(ctx, caller, workers.CodeCreateArgs{
 		Label: a.Label, WorkerName: a.WorkerName, Validity: validity, Unlimited: unlimited, ApproveAtOnce: a.ApproveAtOnce,
+		Kind: a.Kind, MaxUses: a.MaxUses,
 	})
 	if err != nil {
 		return ops.InvitationCodeCreateResult{}, err
@@ -110,12 +112,13 @@ func (h codeHandlers) create(ctx context.Context, c *Call, a ops.InvitationCodeC
 	return h.created(c, created), nil
 }
 
-// created is the answer of a new code: the code, its validity and the command
-// that starts a Worker, which holds no secret.
+// created is the answer of a new code: the code, its validity, kind and
+// number of uses, and the one line that starts a Worker with the code.
 func (h codeHandlers) created(c *Call, created workers.CodeCreated) ops.InvitationCodeCreateResult {
 	res := ops.InvitationCodeCreateResult{
 		ID: created.ID, PairingID: created.PairingID, Code: created.Code.String(),
-		ApproveAtOnce: created.ApproveAtOnce, Command: WorkerUpCommand(h.cfg.HubURL(c.Request)),
+		ApproveAtOnce: created.ApproveAtOnce, Kind: created.Kind, MaxUses: created.MaxUses,
+		Command: WorkerUpCommand(h.cfg.HubURL(c.Request), created.Code),
 	}
 	if !created.ExpiresAt.IsZero() {
 		t := ops.Timestamp(created.ExpiresAt)
@@ -142,8 +145,8 @@ func (h codeHandlers) list(ctx context.Context, c *Call, a ops.InvitationCodeLis
 		}
 		row := ops.InvitationCodeInfo{
 			ID: in.ID, PairingID: in.PairingID, Label: in.Label, WorkerName: in.WorkerName, Creator: in.CreatorID,
-			State: in.State, CreatedAt: ops.Timestamp(in.CreatedAt), ApproveAtOnce: in.ApproveAtOnce,
-			UsedByWorkerID: in.UsedByWorkerID,
+			State: in.State, Kind: in.Kind, MaxUses: in.MaxUses, Uses: in.Uses, CreatedAt: ops.Timestamp(in.CreatedAt),
+			ApproveAtOnce: in.ApproveAtOnce, UsedByWorkerID: in.UsedByWorkerID,
 		}
 		if !in.ExpiresAt.IsZero() {
 			t := ops.Timestamp(in.ExpiresAt)
@@ -255,13 +258,13 @@ func (h codeHandlers) reissue(ctx context.Context, c *Call, a ops.WorkerEnrollme
 // shellSafeArg matches a command line argument that needs no quoting.
 var shellSafeArg = regexp.MustCompile(`^[A-Za-z0-9_./:@%+=,\[\]-]+$`)
 
-// WorkerUpCommand is the command that starts a Worker for the Hub at hubURL:
-// it asks for the invitation code on the terminal. It holds no code and no
-// other secret.
-func WorkerUpCommand(hubURL string) string {
+// WorkerUpCommand is the one line that starts a Worker for the Hub at hubURL
+// with the invitation code (Q3): minion worker up --server <url> --code
+// <code>. It holds the code, which needs no quoting.
+func WorkerUpCommand(hubURL string, code identity.PairingCode) string {
 	arg := hubURL
 	if !shellSafeArg.MatchString(arg) {
 		arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 	}
-	return "minion worker up --server " + arg
+	return "minion worker up --server " + arg + " --code " + code.String()
 }

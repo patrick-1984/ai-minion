@@ -60,9 +60,9 @@ func TestInvitationOpsDeclarations(t *testing.T) {
 			t.Errorf("%s has no summary", op.Name)
 		}
 	}
-	// No key form: no mode, ttl, kind or max_uses, and no key in a result.
+	// No key form: no mode or ttl, and no key in a result.
 	for _, op := range all {
-		for _, m := range []string{"mode", "ttl", "kind", "max_uses", "all"} {
+		for _, m := range []string{"mode", "ttl", "all"} {
 			if _, ok := jsonFields(op.Args)[m]; ok {
 				t.Errorf("%s takes %s", op.Name, m)
 			}
@@ -80,10 +80,10 @@ func TestInvitationOpsDeclarations(t *testing.T) {
 	}
 	// The members of the table.
 	for name, members := range map[string][]string{
-		OpInvitationCreate + " args":   {"label", "worker_name", "validity", "approve_at_once"},
-		OpInvitationCreate + " result": {"id", "pairing_id", "code", "expires_at", "approve_at_once", "command"},
-		OpInvitationList + " row": {"id", "pairing_id", "label", "worker_name", "creator", "state", "created_at", "expires_at",
-			"approve_at_once", "used_by_worker_id"},
+		OpInvitationCreate + " args":   {"label", "worker_name", "validity", "approve_at_once", "kind", "max_uses"},
+		OpInvitationCreate + " result": {"id", "pairing_id", "code", "expires_at", "approve_at_once", "kind", "max_uses", "command"},
+		OpInvitationList + " row": {"id", "pairing_id", "label", "worker_name", "creator", "state", "kind", "max_uses", "uses",
+			"created_at", "expires_at", "approve_at_once", "used_by_worker_id"},
 		OpInvitationReveal + " args":        {"id", "password"},
 		OpWorkerEnrollmentReissue + " args": {"worker_id"},
 	} {
@@ -165,6 +165,8 @@ func TestInvitationOpsArgumentChecks(t *testing.T) {
 	ok := []Validator{
 		InvitationCodeCreateArgs{},
 		InvitationCodeCreateArgs{Label: "lab", WorkerName: "pi", Validity: "2w", ApproveAtOnce: true},
+		InvitationCodeCreateArgs{Kind: KindPrivate, MaxUses: 1},
+		InvitationCodeCreateArgs{Kind: KindInfrastructure, MaxUses: MaxInvitationUses},
 		InvitationCodeListArgs{},
 		InvitationCodeRevokeArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, ID: id},
 		InvitationRevealArgs{ID: id},
@@ -187,6 +189,9 @@ func TestInvitationOpsArgumentChecks(t *testing.T) {
 		{InvitationCodeCreateArgs{Label: "a\nb"}, "label"},
 		{InvitationCodeCreateArgs{WorkerName: "a b"}, "worker_name"},
 		{InvitationCodeCreateArgs{Validity: "1y"}, "validity"},
+		{InvitationCodeCreateArgs{Kind: "shared"}, "kind"},
+		{InvitationCodeCreateArgs{MaxUses: -1}, "max_uses"},
+		{InvitationCodeCreateArgs{MaxUses: MaxInvitationUses + 1}, "max_uses"},
 		{InvitationCodeListArgs{State: "exhausted"}, "state"},
 		{InvitationCodeRevokeArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, ID: "nope"}, "id"},
 		{InvitationRevealArgs{ID: "nope"}, "id"},
@@ -207,7 +212,8 @@ func TestInvitationOpsKeepSecretsOutOfLogs(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 	args := InvitationRevealArgs{ID: NewUUIDv7(), Password: pw}
-	log.Info("x", "args", args, "created", InvitationCodeCreateResult{ID: "i", Code: code}, "revealed", InvitationRevealResult{Code: code})
+	created := InvitationCodeCreateResult{ID: "i", Code: code, Command: "minion worker up --server https://hub.example --code " + code}
+	log.Info("x", "args", args, "created", created, "revealed", InvitationRevealResult{Code: code})
 	out := buf.String() + fmt.Sprintf("%v %+v %#v %s", args, args, args, args)
 	if strings.Contains(out, pw) || strings.Contains(out, code) {
 		t.Errorf("a secret leaked: %s", out)
@@ -227,7 +233,9 @@ func TestInvitationOpsListResultIsNeverNull(t *testing.T) {
 }
 
 // TestInvitationOpsDescribeTheirMembers: the members only the code forms
-// have are described for the CLI help and the MCP schema.
+// have are described for the CLI help and the MCP schema; kind and max_uses,
+// which the key forms have too, are described as the code forms mean them
+// while the catalog holds the code forms.
 func TestInvitationOpsDescribeTheirMembers(t *testing.T) {
 	for op, members := range map[string][]string{
 		OpInvitationCreate: {"label", "validity", "approve_at_once"},
@@ -241,6 +249,18 @@ func TestInvitationOpsDescribeTheirMembers(t *testing.T) {
 	}
 	if !strings.Contains(MemberDoc(OpInvitationCreate, "validity"), "unlimited") {
 		t.Errorf("validity = %q", MemberDoc(OpInvitationCreate, "validity"))
+	}
+	shared := invitationCodeSharedMemberDocs[OpInvitationCreate]
+	if d := shared["kind"]; !strings.Contains(d, KindInfrastructure) || !strings.Contains(d, "admins only") {
+		t.Errorf("kind = %q", d)
+	}
+	if d := shared["max_uses"]; !strings.Contains(d, "1 when omitted") || !strings.Contains(d, "100") || !strings.Contains(d, "MN-XXXX-XXXX-XXXX") {
+		t.Errorf("max_uses = %q", d)
+	}
+	for _, m := range []string{"kind", "max_uses"} {
+		if got := MemberDoc(OpInvitationCreate, m) == shared[m]; got != proto.EnrollCodeEnabled {
+			t.Errorf("switch %v: the description of %s is the code form's: %v", proto.EnrollCodeEnabled, m, got)
+		}
 	}
 }
 

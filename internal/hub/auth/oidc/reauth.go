@@ -494,7 +494,7 @@ var revealTemplate = template.Must(template.New("reveal").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{if .Code}}Invitation code{{else}}Code not shown{{end}}</title><link rel="stylesheet" href="/static/minion.css"></head>
 <body><main class="card auth-card">{{if .Code}}<h1>Invitation code</h1>
-<p>You signed in again for this invitation. Type the code on the new Worker when <code>minion worker up</code> asks for it; it enrolls one Worker.</p>
+<p>You signed in again for this invitation. Type the code on the new Worker when <code>minion worker up</code> asks for it.</p>
 <p><strong><code>{{.Code}}</code></strong></p>
 <p>It is shown again only after you sign in again for it.</p>{{else}}<h1>Code not shown</h1>
 <p>{{.Message}}</p>{{end}}

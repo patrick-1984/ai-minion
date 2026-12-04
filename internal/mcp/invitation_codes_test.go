@@ -41,12 +41,15 @@ func TestInvitationOpsTools(t *testing.T) {
 	if err != nil || s == nil {
 		t.Fatal(err)
 	}
-	for _, m := range []string{"label", "worker_name", "validity", "approve_at_once"} {
+	for _, m := range []string{"label", "worker_name", "validity", "approve_at_once", "kind", "max_uses"} {
 		if _, ok := schema.Properties[m]; !ok {
 			t.Errorf("invitation_create has no %s", m)
 		}
 	}
-	for _, m := range []string{"mode", "ttl", "kind", "max_uses"} {
+	if p := schema.Properties["max_uses"]; p == nil || p.Type != "integer" {
+		t.Errorf("max_uses = %+v", p)
+	}
+	for _, m := range []string{"mode", "ttl"} {
 		if _, ok := schema.Properties[m]; ok {
 			t.Errorf("invitation_create still takes %s", m)
 		}

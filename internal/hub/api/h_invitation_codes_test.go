@@ -192,12 +192,16 @@ func TestInvitationOpsCreate(t *testing.T) {
 	if !strings.HasPrefix(res.Code, "MN-") || len(res.Code) != 12 || res.PairingID != res.Code[3:7] || !ops.ValidUUIDv7(res.ID) {
 		t.Fatalf("created = %+v", res)
 	}
-	// The default validity is one hour; approve at once is off.
+	// The default validity is one hour; approve at once is off; the kind is
+	// private and the code has one use.
 	if res.ExpiresAt == nil || time.Time(*res.ExpiresAt).Sub(start) < 59*time.Minute || time.Time(*res.ExpiresAt).Sub(start) > 61*time.Minute || res.ApproveAtOnce {
 		t.Errorf("validity = %+v", res)
 	}
-	// The command holds no secret.
-	if res.Command != "minion worker up --server https://hub.example" || strings.Contains(res.Command, res.Code) || strings.Contains(res.Command, res.Code[8:]) {
+	if res.Kind != ops.KindPrivate || res.MaxUses != 1 {
+		t.Errorf("kind and uses = %+v", res)
+	}
+	// The command is the one line with the code (Q3).
+	if res.Command != "minion worker up --server https://hub.example --code "+res.Code {
 		t.Errorf("command = %q", res.Command)
 	}
 	// A chosen validity.
@@ -279,7 +283,8 @@ func TestInvitationOpsListAndRevoke(t *testing.T) {
 	}
 	row := l.Invitations[1]
 	if row.PairingID != a1.PairingID || row.Label != "one" || row.WorkerName != "pi" || row.Creator != "alice" ||
-		row.State != ops.InvitationActive || row.ExpiresAt == nil || row.ApproveAtOnce || row.UsedByWorkerID != "" {
+		row.State != ops.InvitationActive || row.ExpiresAt == nil || row.ApproveAtOnce || row.UsedByWorkerID != "" ||
+		row.Kind != ops.KindPrivate || row.MaxUses != 1 || row.Uses != 0 {
 		t.Errorf("row = %+v", row)
 	}
 	r.as("root")
@@ -329,7 +334,8 @@ func TestInvitationOpsListAndRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	used := list(t, `{"state":"used"}`)
-	if len(used.Invitations) != 1 || used.Invitations[0].ID != a2.ID || used.Invitations[0].UsedByWorkerID != res.Worker.ID {
+	if len(used.Invitations) != 1 || used.Invitations[0].ID != a2.ID || used.Invitations[0].UsedByWorkerID != res.Worker.ID ||
+		used.Invitations[0].Uses != 1 {
 		t.Errorf("used = %+v", used)
 	}
 	// The list is a read: GET works too.
@@ -497,7 +503,8 @@ func TestInvitationOpsReissue(t *testing.T) {
 	if resp := r.call(t, ops.OpWorkerEnrollmentReissue, `{"worker_id":"`+w.ID+`"}`, &res); resp.Code != 200 {
 		t.Fatalf("re-issue: %d %s", resp.Code, resp.Body)
 	}
-	if !strings.HasPrefix(res.Code, "MN-") || res.ExpiresAt == nil || res.ApproveAtOnce || res.Command != "minion worker up --server https://hub.example" {
+	if !strings.HasPrefix(res.Code, "MN-") || res.ExpiresAt == nil || res.ApproveAtOnce || res.Command != "minion worker up --server https://hub.example --code "+res.Code ||
+		res.Kind != ops.KindPrivate || res.MaxUses != 1 {
 		t.Errorf("repair code = %+v", res)
 	}
 	row, err := r.st.InvitationCodeByID(ctx, res.ID)
@@ -575,14 +582,115 @@ func TestInvitationOpsHandlersFitTheCodeFormsOnly(t *testing.T) {
 }
 
 func TestInvitationOpsWorkerUpCommand(t *testing.T) {
+	short, err := identity.ParsePairingCode("mn-abcd-efgh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for in, want := range map[string]string{
-		"https://hub.example":         "minion worker up --server https://hub.example",
-		"https://[2001:db8::1]:8443":  "minion worker up --server https://[2001:db8::1]:8443",
-		"https://hub.example/a b":     "minion worker up --server 'https://hub.example/a b'",
-		"https://hub.example/it's;rm": `minion worker up --server 'https://hub.example/it'\''s;rm'`,
+		"https://hub.example":         "minion worker up --server https://hub.example --code MN-ABCD-EFGH",
+		"https://[2001:db8::1]:8443":  "minion worker up --server https://[2001:db8::1]:8443 --code MN-ABCD-EFGH",
+		"https://hub.example/a b":     "minion worker up --server 'https://hub.example/a b' --code MN-ABCD-EFGH",
+		"https://hub.example/it's;rm": `minion worker up --server 'https://hub.example/it'\''s;rm' --code MN-ABCD-EFGH`,
 	} {
-		if got := WorkerUpCommand(in); got != want {
+		if got := WorkerUpCommand(in, short); got != want {
 			t.Errorf("WorkerUpCommand(%q) = %q, want %q", in, got, want)
+		}
+	}
+	long, err := identity.ParsePairingCode("ABCDEFGHJKMN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := WorkerUpCommand("https://hub.example", long), "minion worker up --server https://hub.example --code MN-ABCD-EFGH-JKMN"; got != want {
+		t.Errorf("long code: %q, want %q", got, want)
+	}
+}
+
+// TestInvitationOpsKindAndUsesByRole covers the kind and the number of uses
+// of invitation_create (Q2): infrastructure and more than 100 uses only for
+// an admin, the long form for a code with more than one use, and the list
+// rows with kind, max_uses and uses.
+func TestInvitationOpsKindAndUsesByRole(t *testing.T) {
+	r := newCodeRig(t)
+	ctx := context.Background()
+	r.as("alice")
+	for body, want := range map[string]proto.Code{
+		`{"kind":"infrastructure"}`: proto.CodeForbidden,
+		`{"max_uses":101}`:          proto.CodeInvalidArgument,
+		`{"max_uses":1000001}`:      proto.CodeInvalidArgument,
+		`{"max_uses":-1}`:           proto.CodeInvalidArgument,
+		`{"kind":"shared"}`:         proto.CodeInvalidArgument,
+	} {
+		w := r.call(t, ops.OpInvitationCreate, body, nil)
+		if code, _ := apiError(t, w); code != want {
+			t.Errorf("alice %s = %d %s, want %s", body, w.Code, w.Body, want)
+		}
+	}
+	isLong := func(code string) bool {
+		c, err := identity.ParsePairingCode(code)
+		return err == nil && len(c.Canonical()) == 12 && code == c.String()
+	}
+	fleet := r.create(t, `{"max_uses":100,"kind":"private"}`)
+	if fleet.Kind != ops.KindPrivate || fleet.MaxUses != 100 || !isLong(fleet.Code) || fleet.PairingID != fleet.Code[3:7] ||
+		fleet.Command != "minion worker up --server https://hub.example --code "+fleet.Code {
+		t.Errorf("a code for 100 Workers = %+v", fleet)
+	}
+	three := r.create(t, `{"max_uses":3}`)
+	if three.MaxUses != 3 || !isLong(three.Code) {
+		t.Errorf("a code for 3 Workers = %+v", three)
+	}
+	if one := r.create(t, `{"max_uses":1}`); one.MaxUses != 1 || isLong(one.Code) || len(one.Code) != 12 {
+		t.Errorf("a code for one Worker = %+v", one)
+	}
+
+	r.as("root")
+	infra := r.create(t, `{"kind":"infrastructure"}`)
+	if infra.Kind != ops.KindInfrastructure || infra.MaxUses != 1 || isLong(infra.Code) {
+		t.Errorf("an admin's infrastructure code = %+v", infra)
+	}
+	most := r.create(t, `{"kind":"infrastructure","max_uses":1000000}`)
+	if most.Kind != ops.KindInfrastructure || most.MaxUses != 1000000 || !isLong(most.Code) {
+		t.Errorf("an admin's code for 1000000 Workers = %+v", most)
+	}
+	// An infrastructure code makes a shared Worker owned by the admin.
+	res, err := r.st.EnrollWithCode(ctx, store.EnrollCodeParams{
+		PairingID: infra.PairingID, Pub: bytes.Repeat([]byte{7}, 32), Name: "nas", WorkerID: store.NewID(), Now: store.UnixMS(time.Now()),
+	})
+	if err != nil || res.Worker.Kind != store.WorkerKindInfrastructure || res.Worker.OwnerID != "root" {
+		t.Errorf("enrolled with an infrastructure code = %+v, %v", res.Worker, err)
+	}
+
+	// The list rows: each new Worker takes one use; the code is used once
+	// every use is taken.
+	byID := func(id string) ops.InvitationCodeInfo {
+		t.Helper()
+		var l ops.InvitationCodeListResult
+		if w := r.call(t, ops.OpInvitationList, `{}`, &l); w.Code != 200 {
+			t.Fatalf("list: %d %s", w.Code, w.Body)
+		}
+		for _, in := range l.Invitations {
+			if in.ID == id {
+				return in
+			}
+		}
+		t.Fatalf("%s is not listed", id)
+		return ops.InvitationCodeInfo{}
+	}
+	if got := byID(infra.ID); got.Kind != ops.KindInfrastructure || got.MaxUses != 1 || got.Uses != 1 || got.State != ops.InvitationUsed {
+		t.Errorf("the used infrastructure code = %+v", got)
+	}
+	for i := range 3 {
+		if _, err := r.st.EnrollWithCode(ctx, store.EnrollCodeParams{
+			PairingID: three.PairingID, Pub: bytes.Repeat([]byte{byte(20 + i)}, 32), Name: "pi", WorkerID: store.NewID(), Now: store.UnixMS(time.Now()),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		got := byID(three.ID)
+		want := ops.InvitationActive
+		if i == 2 {
+			want = ops.InvitationUsed
+		}
+		if got.Kind != ops.KindPrivate || got.MaxUses != 3 || got.Uses != i+1 || got.State != want || got.UsedByWorkerID != "" {
+			t.Errorf("after %d Workers: %+v", i+1, got)
 		}
 	}
 }

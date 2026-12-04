@@ -11,8 +11,10 @@ import (
 )
 
 // The invitation operations of epic E1 (invitation codes). An invitation is a
-// code MN-XXXX-XXXX that enrolls one Worker; it replaces the invitation keys
-// of hub_invitations.go under the same operation names (invitation_create,
+// code MN-XXXX-XXXX that enrolls one Worker, or MN-XXXX-XXXX-XXXX that enrolls
+// up to its number of uses, private Workers or, made by an admin, shared
+// infrastructure Workers; it replaces the invitation keys of
+// hub_invitations.go under the same operation names (invitation_create,
 // invitation_list, invitation_revoke), with new arguments and results and no
 // key form. invitation_reveal shows an unused code again, and only as the
 // answer to a credential check made for that one invitation.
@@ -107,17 +109,32 @@ type InvitationCodeCreateArgs struct {
 	// (admins only). It takes effect only while the creator is an active
 	// admin when the code is used.
 	ApproveAtOnce bool `json:"approve_at_once,omitempty"`
+	// Kind is the kind of the Workers the code enrolls: private (the default;
+	// the Worker belongs to the creator) or infrastructure (a shared Worker;
+	// admins only).
+	Kind string `json:"kind,omitempty"`
+	// MaxUses is the number of Workers the code enrolls; 1 when omitted. A
+	// non-admin may choose at most [MaxReusableUsesNonAdmin], an admin at
+	// most [MaxInvitationUses]. A code with more than one use has the long
+	// form MN-XXXX-XXXX-XXXX.
+	MaxUses int `json:"max_uses,omitempty"`
 }
 
-// Validate checks the label, the Worker name and the form of the validity.
-// Which validity and whether "approve at once" the caller may choose is
-// decided on the Hub.
+// Validate checks the label, the Worker name, the form of the validity, the
+// kind and the bounds of max_uses. Which validity, kind and number of uses
+// and whether "approve at once" the caller may choose is decided on the Hub.
 func (a InvitationCodeCreateArgs) Validate() error {
 	if !validInvitationName(a.Label) {
 		return invalid("label", "must be valid UTF-8 of at most %d characters without control characters", MaxInvitationNameLen)
 	}
 	if a.WorkerName != "" && !validWorkerName(a.WorkerName) {
 		return invalid("worker_name", "must be 1 to %d bytes without ':', whitespace or control characters", maxWorkerNameLen)
+	}
+	if a.Kind != "" && a.Kind != KindPrivate && a.Kind != KindInfrastructure {
+		return invalid("kind", "must be %s or %s", KindPrivate, KindInfrastructure)
+	}
+	if a.MaxUses < 0 || a.MaxUses > MaxInvitationUses {
+		return invalid("max_uses", "must be between 1 and %d", MaxInvitationUses)
 	}
 	_, _, err := ParseInvitationValidity(a.Validity)
 	return err
@@ -126,18 +143,24 @@ func (a InvitationCodeCreateArgs) Validate() error {
 // InvitationCodeCreateResult is the result of invitation_create and of
 // worker_enrollment_reissue. Code is shown here and, only after a credential
 // check made for this invitation, by invitation_reveal; the Hub keeps it
-// sealed while it can be used. Command is the command that starts the
-// Worker; it holds no code and no other secret.
+// sealed while it can be used. Command is the one line that starts the
+// Worker with the code; it holds the code.
 type InvitationCodeCreateResult struct {
 	ID string `json:"id"`
 	// PairingID is the public part of the code, its first four characters.
 	PairingID string `json:"pairing_id"`
-	// Code is the invitation code MN-XXXX-XXXX.
+	// Code is the invitation code MN-XXXX-XXXX, or MN-XXXX-XXXX-XXXX for a
+	// code with more than one use.
 	Code string `json:"code"`
 	// ExpiresAt is the end of the validity; null for an unlimited code.
 	ExpiresAt     *Timestamp `json:"expires_at"`
 	ApproveAtOnce bool       `json:"approve_at_once"`
-	Command       string     `json:"command"`
+	// Kind is private or infrastructure; MaxUses is the number of Workers
+	// the code enrolls.
+	Kind    string `json:"kind"`
+	MaxUses int    `json:"max_uses"`
+	// Command is `minion worker up --server <url> --code <code>`.
+	Command string `json:"command"`
 }
 
 // LogValue keeps the code out of structured logs (AD-20).
@@ -176,13 +199,20 @@ type InvitationCodeInfo struct {
 	// Creator is the user id of the creator, the owner of the Worker the
 	// code enrolls.
 	Creator string `json:"creator"`
-	// State is active, used, expired, revoked or retired.
-	State     string    `json:"state"`
+	// State is active, used (every use is taken), expired, revoked or
+	// retired.
+	State string `json:"state"`
+	// Kind is private or infrastructure; MaxUses is the number of Workers
+	// the code enrolls and Uses the number it enrolled.
+	Kind      string    `json:"kind"`
+	MaxUses   int       `json:"max_uses"`
+	Uses      int       `json:"uses"`
 	CreatedAt Timestamp `json:"created_at"`
 	// ExpiresAt is the end of the validity; null for an unlimited code.
 	ExpiresAt     *Timestamp `json:"expires_at"`
 	ApproveAtOnce bool       `json:"approve_at_once"`
-	// UsedByWorkerID is the Worker that used the code; omitted while unused.
+	// UsedByWorkerID is the Worker that used a code with one use; omitted
+	// while unused and for a code with several uses.
 	UsedByWorkerID string `json:"used_by_worker_id,omitempty"`
 }
 
@@ -256,7 +286,7 @@ func (a InvitationRevealArgs) GoString() string { return a.String() }
 
 // InvitationRevealResult is the result of invitation_reveal.
 type InvitationRevealResult struct {
-	// Code is the invitation code MN-XXXX-XXXX.
+	// Code is the invitation code MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX.
 	Code string `json:"code"`
 }
 
@@ -279,6 +309,17 @@ var invitationCodeMemberDocs = map[string]map[string]string{
 	},
 }
 
+// invitationCodeSharedMemberDocs describe kind and max_uses as the code forms
+// mean them. The key forms have these members too and mean max_uses
+// otherwise, so the descriptions apply only while the catalog holds the code
+// forms.
+var invitationCodeSharedMemberDocs = map[string]map[string]string{
+	OpInvitationCreate: {
+		"kind":     "The kind of the Workers the code enrolls: private (the default; they belong to you) or infrastructure (shared Workers; admins only).",
+		"max_uses": "How many Workers can enroll with the code; 1 when omitted. At most 100, or 1000000 for an admin. A code for more than one Worker has the long form MN-XXXX-XXXX-XXXX.",
+	},
+}
+
 // InvitationCodeOps returns the declarations of invitation_create,
 // invitation_list, invitation_revoke and invitation_reveal for invitation
 // codes.
@@ -297,7 +338,7 @@ func InvitationCodeOps() []Op {
 		// not fit WriteResult; it is marked Mutates (POST only) and the
 		// service audits it itself.
 		{
-			Name: OpInvitationCreate, Summary: "Create an invitation code that enrolls one Worker; the code is shown once.",
+			Name: OpInvitationCreate, Summary: "Create an invitation code that enrolls one Worker, or as many as max_uses; the code is shown once.",
 			Scope: ScopeHub, Actions: operate, Mutates: true,
 			Args: reflect.TypeFor[InvitationCodeCreateArgs](), Result: reflect.TypeFor[InvitationCodeCreateResult](),
 		},
@@ -323,18 +364,24 @@ func InvitationCodeOps() []Op {
 }
 
 func init() {
-	for op, docs := range invitationCodeMemberDocs {
-		if memberDocs[op] == nil {
-			memberDocs[op] = map[string]string{}
-		}
-		for member, doc := range docs {
-			memberDocs[op][member] = doc
-		}
-	}
+	addMemberDocs(invitationCodeMemberDocs)
 	if !proto.EnrollCodeEnabled {
 		return
 	}
+	addMemberDocs(invitationCodeSharedMemberDocs)
 	for _, op := range InvitationCodeOps() {
 		Register(op)
+	}
+}
+
+// addMemberDocs adds the member descriptions of docs to memberDocs.
+func addMemberDocs(docs map[string]map[string]string) {
+	for op, members := range docs {
+		if memberDocs[op] == nil {
+			memberDocs[op] = map[string]string{}
+		}
+		for member, doc := range members {
+			memberDocs[op][member] = doc
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -240,12 +241,14 @@ func (a codeAttempt) refusedInside(t *testing.T, want proto.Code) {
 	}
 }
 
-// mistypedCode is code with the same pairing id and another secret part.
+// mistypedCode is code with the same pairing id, the same length and another
+// secret part.
 func mistypedCode(t *testing.T, code identity.PairingCode) identity.PairingCode {
 	t.Helper()
-	secret := "ZZZZ"
+	n := len(code.Canonical()) - 4
+	secret := strings.Repeat("Z", n)
 	if code.Canonical()[4:] == secret {
-		secret = "YYYY"
+		secret = strings.Repeat("Y", n)
 	}
 	wrong, err := identity.ParsePairingCode(code.PairingID() + secret)
 	if err != nil {
@@ -418,7 +421,7 @@ func TestEnrollCodeHandlerWrongCodeRetiresTheCode(t *testing.T) {
 	}
 	eventually(t, "the claim of the wrong code to end", func() bool { return h.claimsHeld() == 0 })
 	got := h.row(c.ID)
-	if got.RetiredAt == 0 || got.Sealed || got.UsedAt != 0 {
+	if got.RetiredAt == 0 || got.Sealed || got.UsedAt != 0 || got.WrongGuesses != 0 {
 		t.Fatalf("the code after a wrong code = %+v, want retired and erased", got)
 	}
 	page, err := h.audit.List(context.Background(), audit.Filter{Action: AuditWorkerEnroll})
@@ -428,6 +431,56 @@ func TestEnrollCodeHandlerWrongCodeRetiresTheCode(t *testing.T) {
 	// The right code is refused now, before any key work.
 	h.attempt(key, c.Code, nil).refusedBeforeKeyWork(t, proto.CodePairingCodeInvalid)
 	h.noWorker(key)
+}
+
+// A wrong confirmation on a code with several uses (the long form) is
+// counted and leaves the code usable; the wrong guess that makes
+// store.MaxCodeWrongGuesses retires it.
+func TestEnrollCodeHandlerWrongGuessOnALongCodeIsCounted(t *testing.T) {
+	h := newCodeEnrollHub(t, nil)
+	c := h.code(alice, CodeCreateArgs{MaxUses: 3})
+	if len(c.Code.Canonical()) != 12 {
+		t.Fatalf("a code with several uses is %v, want the long form", c.Code)
+	}
+	key := newKey(t)
+
+	a := h.attempt(key, mistypedCode(t, c.Code), nil)
+	if a.err == nil || proto.CodeOf(a.err) != proto.CodePairingCodeInvalid {
+		t.Fatalf("wrong code: %v", a.err)
+	}
+	eventually(t, "the claim of the wrong code to end", func() bool { return h.claimsHeld() == 0 })
+	if got := h.row(c.ID); got.WrongGuesses != 1 || got.RetiredAt != 0 || !got.Sealed || got.Uses != 0 {
+		t.Fatalf("the code after a wrong guess = %+v, want one wrong guess counted", got)
+	}
+	page, err := h.audit.List(context.Background(), audit.Filter{Action: AuditWorkerEnroll})
+	if err != nil || len(page.Events) != 1 || page.Events[0].Outcome != auditWrongCode || page.Events[0].Target != c.ID {
+		t.Fatalf("audit = %+v, %v", page.Events, err)
+	}
+	// The right code still enrolls: the Hub takes the 12 characters as the
+	// password of the exchange.
+	w := h.attempt(key, c.Code, nil).welcome(t)
+	if row, err := h.st.WorkerByPub(context.Background(), key.Public()); err != nil || row.ID != w.WorkerID {
+		t.Fatalf("enrollment after a wrong guess = %+v, %v", row, err)
+	}
+	if got := h.row(c.ID); got.Uses != 1 || got.RetiredAt != 0 {
+		t.Fatalf("the code after a use = %+v", got)
+	}
+
+	// The wrong guess that makes the limit retires the code.
+	if _, err := h.st.DB().Exec(`UPDATE invitation_codes SET wrong_guesses = ? WHERE id = ?`, store.MaxCodeWrongGuesses-1, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	other := newKey(t)
+	if a := h.attempt(other, mistypedCode(t, c.Code), nil); proto.CodeOf(a.err) != proto.CodePairingCodeInvalid {
+		t.Fatalf("wrong code at the limit: %v", a.err)
+	}
+	eventually(t, "the claim of the last wrong guess to end", func() bool { return h.claimsHeld() == 0 })
+	if got := h.row(c.ID); got.WrongGuesses != store.MaxCodeWrongGuesses || got.RetiredAt == 0 || got.Sealed {
+		t.Fatalf("the code after the last wrong guess = %+v, want retired and erased", got)
+	}
+	// The right code is refused now, before any key work.
+	h.attempt(other, c.Code, nil).refusedBeforeKeyWork(t, proto.CodePairingCodeInvalid)
+	h.noWorker(other)
 }
 
 // A used code is accepted only from the Worker key that used it; a repair

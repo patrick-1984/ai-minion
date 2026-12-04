@@ -52,7 +52,7 @@ func TestInvitationOpsFollowTheBuildSwitch(t *testing.T) {
 	code, body, _ = hc.do("POST", "/api/v1/ops/invitation_create", map[string]string{"validity": "1h"}, hdr)
 	if proto.EnrollCodeEnabled {
 		var res ops.InvitationCodeCreateResult
-		if code != 200 || json.Unmarshal([]byte(body), &res) != nil || !strings.HasPrefix(res.Code, "MN-") || strings.Contains(res.Command, res.Code) {
+		if code != 200 || json.Unmarshal([]byte(body), &res) != nil || !strings.HasPrefix(res.Code, "MN-") || !strings.HasSuffix(res.Command, " --code "+res.Code) {
 			t.Errorf("invitation_create = %d %s", code, body)
 		}
 	} else if errCode(body) != proto.CodeInvalidArgument || !strings.Contains(body, "mode") {

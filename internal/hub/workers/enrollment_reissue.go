@@ -16,10 +16,11 @@ const AuditEnrollmentReissue = "worker.enrollment_reissue"
 // ReissueEnrollment issues a repair code (H5) for a Worker that enrolled with
 // an invitation code and never connected: the Hub committed the enrollment,
 // the Worker never received the answer, and the code it used has ended. The
-// new code is valid for [DefaultCodeValidity], belongs to the Worker's owner
-// and is bound to the Worker row and to the public key read from the row when
-// the code is stored: only that key can use it, it gets its existing row back
-// and nothing new is enrolled (store.Store.EnrollWithCode).
+// new code is valid for [DefaultCodeValidity], has one use and the kind of the
+// Worker, belongs to the Worker's owner and is bound to the Worker row and to
+// the public key read from the row when the code is stored: only that key can
+// use it, it gets its existing row back and nothing new is enrolled
+// (store.Store.EnrollWithCode).
 //
 // The owner, an admin and a caller that manages the owner may issue it; a
 // Worker of someone else is not_found. A Worker that has connected, was
@@ -56,7 +57,7 @@ func (s *Invitations) ReissueEnrollment(ctx context.Context, caller InvitationCa
 			return s.st.InsertRepairInvitationCode(ctx, r, c, w.ID)
 		}
 		var err error
-		row, code, err = s.makeCode(ctx, store.InvitationCodeRow{CreatorID: w.OwnerID}, DefaultCodeValidity, insert)
+		row, code, err = s.makeCode(ctx, store.InvitationCodeRow{CreatorID: w.OwnerID, Kind: w.Kind, MaxUses: 1}, DefaultCodeValidity, insert)
 		return err
 	})
 	switch {

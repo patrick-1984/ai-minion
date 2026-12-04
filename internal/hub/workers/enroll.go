@@ -58,6 +58,7 @@ type EnrollStore interface {
 	InvitationCodeSecret(ctx context.Context, id string) (identity.PairingCode, error)
 	EnrollWithCode(ctx context.Context, p store.EnrollCodeParams) (store.EnrollResult, error)
 	RetireInvitationCode(ctx context.Context, id string, nowMS int64) error
+	CountWrongGuess(ctx context.Context, id string, nowMS int64) (retired bool, err error)
 }
 
 var _ EnrollStore = (*store.Store)(nil)
@@ -418,7 +419,9 @@ func RegisterEnroller(h *Handler, e *Enroller) error {
 // handshake per code runs at a time: a second one gets busy and no handshake
 // message. The end of the handshake decides what happens to the code:
 //
-//   - a wrong confirmation by the Worker retires the code for good;
+//   - a wrong confirmation by the Worker retires a code with one use for
+//     good; on a code with several uses it is counted as a wrong guess, and
+//     the [store.MaxCodeWrongGuesses]th retires the code;
 //   - a handshake that ends before the Worker's confirmation was checked, or
 //     after a right one, releases the claim and counts as nothing;
 //   - a Worker that proved the code and its key runs the enrollment
@@ -438,7 +441,7 @@ const (
 	// auditApproved: the invitation approved the Worker at once.
 	auditApproved = "approved"
 	// auditWrongCode: the Worker's confirmation was wrong; the code is
-	// retired.
+	// retired, or the wrong guess is counted for a code with several uses.
 	auditWrongCode = "wrong_code"
 )
 
@@ -456,7 +459,10 @@ type CodeClaim struct {
 	// still admitted; nil means always.
 	current  func() bool
 	password []byte
-	once     sync.Once
+	// countGuesses: the code has several uses, so a wrong confirmation is
+	// counted instead of retiring it.
+	countGuesses bool
+	once         sync.Once
 }
 
 // RegisterCodeEnroller registers e as the handler of the enroll_code mode on
@@ -484,8 +490,8 @@ func (m codeMode) Handle(ctx context.Context, c *Conn) error { return m.e.handle
 // whether the identity generation of the handshake is still admitted. The
 // errors are the only frame the Worker gets: rate_limited, busy, or
 // pairing_code_invalid for a code that is unknown, revoked, retired, made
-// under another root, expired, used by another Worker key or issued for
-// another one (a repair code); a code that is refused is left as it is.
+// under another root, expired, used up, used by another Worker key or issued
+// for another one (a repair code); a code that is refused is left as it is.
 func (e *Enroller) claimCode(ctx context.Context, wh transport.WorkerHello, ip netip.Addr, root []byte, current func() bool) (*CodeClaim, error) {
 	if e.cfg.Limiter != nil {
 		if ok, _ := e.cfg.Limiter.Allow(ratelimit.PolicyEnroll, ip, string(e.cfg.FingerprintFunc())); !ok {
@@ -526,7 +532,7 @@ func (e *Enroller) claimCode(ctx context.Context, wh transport.WorkerHello, ip n
 		}
 		return nil, pe
 	}
-	cl.codeID, cl.password = row.ID, code.Password()
+	cl.codeID, cl.password, cl.countGuesses = row.ID, code.Password(), row.MaxUses > 1
 	return cl, nil
 }
 
@@ -559,27 +565,43 @@ func (cl *CodeClaim) wipe() { clear(cl.password) }
 func (cl *CodeClaim) admitted() bool { return cl.current == nil || cl.current() }
 
 // handshakeFailed reports a handshake that used the claim's code and did not
-// succeed. A wrong confirmation by the Worker retires the code for good, so a
-// code allows one checked guess; the claim ends only after the retirement, so
-// that no other handshake checks a guess before it. Any other end releases
-// the claim and counts as nothing: the Hub has shown nothing a guess can be
-// checked against. When the retirement cannot be stored the claim is kept,
-// and the code stays busy until the Hub restarts.
+// succeed. A wrong confirmation by the Worker retires a code with one use for
+// good, so such a code allows one checked guess; on a code with several uses
+// (the long form) it is counted, and the [store.MaxCodeWrongGuesses]th wrong
+// guess retires the code. The claim ends only after the retirement or the
+// count is stored, so that no other handshake checks a guess before it. Any
+// other end releases the claim and counts as nothing: the Hub has shown
+// nothing a guess can be checked against. When the retirement or the count
+// cannot be stored the claim is kept, and the code stays busy until the Hub
+// restarts.
 func (cl *CodeClaim) handshakeFailed(hsErr error) {
 	if !errors.Is(hsErr, transport.ErrPairingConfirm) {
 		cl.release()
 		return
 	}
 	e, ctx := cl.e, context.Background()
-	if err := e.cfg.Store.RetireInvitationCode(ctx, cl.codeID, store.UnixMS(e.now())); err != nil {
-		e.log.Error("worker enroll: cannot retire the invitation code after a wrong code; it stays busy", "invitation_id", cl.codeID,
+	var (
+		retired = true
+		err     error
+	)
+	if cl.countGuesses {
+		retired, err = e.cfg.Store.CountWrongGuess(ctx, cl.codeID, store.UnixMS(e.now()))
+	} else {
+		err = e.cfg.Store.RetireInvitationCode(ctx, cl.codeID, store.UnixMS(e.now()))
+	}
+	if err != nil {
+		e.log.Error("worker enroll: cannot record a wrong invitation code; it stays busy", "invitation_id", cl.codeID,
 			"error", err.Error())
 		cl.once.Do(func() {}) // the claim is never released
 		return
 	}
 	cl.release()
 	e.record(ctx, audit.Event{Actor: "worker:" + string(fingerprintOfPub(cl.pub)), Action: AuditWorkerEnroll, Target: cl.codeID, Outcome: auditWrongCode})
-	e.log.Info("worker enroll: wrong invitation code; the code is retired", "invitation_id", cl.codeID)
+	if retired {
+		e.log.Info("worker enroll: wrong invitation code; the code is retired", "invitation_id", cl.codeID)
+	} else {
+		e.log.Info("worker enroll: wrong invitation code; the wrong guess is counted", "invitation_id", cl.codeID)
+	}
 }
 
 // handleCode runs the enrollment of a Worker that proved the invitation code
@@ -663,7 +685,7 @@ func codeError(err error) (*proto.Error, string) {
 	case errors.Is(err, store.ErrRootChanged):
 		return errCodeInvalid(), "made under another Hub root"
 	case errors.Is(err, store.ErrInvitationExhausted):
-		return errCodeInvalid(), "used by another Worker key"
+		return errCodeInvalid(), "used up, or used by another Worker key"
 	case errors.Is(err, store.ErrInvitationCodeBound):
 		return errCodeInvalid(), "a repair code for another Worker key"
 	case errors.Is(err, store.ErrInvitationCodeErased):

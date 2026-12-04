@@ -109,6 +109,21 @@ func TestInvitationOpsRevealNeverShowsAUsedExpiredRevokedOrRetiredCode(t *testin
 	if got, err := r.inv.RevealCode(ctx, root, unlimited.ID); err != nil || got.Canonical() != unlimited.Code.Canonical() {
 		t.Errorf("unlimited code = %v, %v", got, err)
 	}
+	// A code for several Workers is shown while it is unused, and not once
+	// one of its uses is taken.
+	fleet, err := r.inv.CreateCode(ctx, alice, CodeCreateArgs{MaxUses: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.inv.RevealCode(ctx, alice, fleet.ID); err != nil || got.Canonical() != fleet.Code.Canonical() {
+		t.Errorf("unused code for several Workers = %v, %v", got, err)
+	}
+	if _, err := r.redeem(t, fleet, 2); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.inv.CheckReveal(ctx, alice, fleet.ID); proto.CodeOf(err) != proto.CodeConflict {
+		t.Errorf("check of a code with a use taken: %v", err)
+	}
 	// A code whose sealed value was erased is not shown either.
 	erased, _ := r.inv.CreateCode(ctx, alice, CodeCreateArgs{})
 	if _, err := r.st.DB().Exec(`UPDATE invitation_codes SET code_sealed = NULL WHERE id = ?`, erased.ID); err != nil {

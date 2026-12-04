@@ -41,19 +41,20 @@ func TestInvitationOpsCommands(t *testing.T) {
 	b := &fakeOpsBackend{call: func(op string, _ json.RawMessage) (json.RawMessage, error) {
 		switch op {
 		case ops.OpInvitationCreate, ops.OpWorkerEnrollmentReissue:
-			return json.Marshal(ops.InvitationCodeCreateResult{ID: "i", PairingID: "ABCD", Code: "MN-ABCD-EFGH", Command: "minion worker up --server https://hub.example"})
+			return json.Marshal(ops.InvitationCodeCreateResult{ID: "i", PairingID: "ABCD", Code: "MN-ABCD-EFGH", Command: "minion worker up --server https://hub.example --code MN-ABCD-EFGH"})
 		case ops.OpInvitationList:
 			return json.Marshal(ops.InvitationCodeListResult{})
 		}
 		return nil, proto.NewError(proto.CodeUnsupportedOp, op)
 	}}
-	out, err := runCodeOps(t, b, "invitation_create", "--validity", "unlimited", "--approve-at-once", "--label", "lab", "--json")
+	out, err := runCodeOps(t, b, "invitation_create", "--validity", "unlimited", "--approve-at-once", "--label", "lab",
+		"--max-uses", "20", "--kind", "infrastructure", "--json")
 	if err != nil {
 		t.Fatalf("create: %v\n%s", err, out)
 	}
 	var a ops.InvitationCodeCreateArgs
 	if c := b.last(t); c.Op != ops.OpInvitationCreate || json.Unmarshal(c.Args, &a) != nil ||
-		a.Validity != "unlimited" || !a.ApproveAtOnce || a.Label != "lab" {
+		a.Validity != "unlimited" || !a.ApproveAtOnce || a.Label != "lab" || a.MaxUses != 20 || a.Kind != ops.KindInfrastructure {
 		t.Errorf("call = %s %s", c.Op, c.Args)
 	}
 	if !strings.Contains(out, "MN-ABCD-EFGH") {
@@ -64,8 +65,15 @@ func TestInvitationOpsCommands(t *testing.T) {
 	if _, err := runCodeOps(t, b, "invitation_create", "--validity", "1y"); !isUsage(err) || len(b.calls) != n {
 		t.Errorf("--validity 1y: %v, calls %d", err, len(b.calls)-n)
 	}
+	// A kind or a number of uses the catalog does not accept is refused
+	// before any call.
+	for _, bad := range [][]string{{"--kind", "shared"}, {"--max-uses", "-1"}, {"--max-uses", "1000001"}} {
+		if _, err := runCodeOps(t, b, append([]string{"invitation_create"}, bad...)...); !isUsage(err) || len(b.calls) != n {
+			t.Errorf("%v: %v", bad, err)
+		}
+	}
 	// The old key form is an unknown argument.
-	for _, old := range [][]string{{"--mode", "one_time"}, {"--ttl", "1h"}, {"--kind", "private"}, {"--max-uses", "2"}} {
+	for _, old := range [][]string{{"--mode", "one_time"}, {"--ttl", "1h"}} {
 		if _, err := runCodeOps(t, b, append([]string{"invitation_create"}, old...)...); !isUsage(err) || len(b.calls) != n {
 			t.Errorf("%v: %v", old, err)
 		}
@@ -92,7 +100,7 @@ func TestInvitationOpsCommands(t *testing.T) {
 	}
 	// The help names the validity forms.
 	help, _ := runCodeOps(t, b, "invitation_create", "--help")
-	for _, want := range []string{"--validity", "unlimited", "--approve-at-once", "--label", "--worker-name"} {
+	for _, want := range []string{"--validity", "unlimited", "--approve-at-once", "--label", "--worker-name", "--kind", "--max-uses"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("help lacks %q:\n%s", want, help)
 		}

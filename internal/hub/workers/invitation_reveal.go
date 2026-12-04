@@ -107,7 +107,9 @@ func (s *Invitations) revealable(ctx context.Context, caller InvitationCaller, i
 	} else if !ok {
 		return store.InvitationCodeRow{}, notFound
 	}
-	if codeInfo(row, store.UnixMS(s.now())).State != CodeActive || !row.Sealed {
+	// A code with several uses of which some are taken is active, but not
+	// unused.
+	if row.Uses != 0 || codeInfo(row, store.UnixMS(s.now())).State != CodeActive || !row.Sealed {
 		return store.InvitationCodeRow{}, errNotRevealable()
 	}
 	return row, nil
