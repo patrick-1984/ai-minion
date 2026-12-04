@@ -113,7 +113,7 @@ On the owner's PC, with the exact `.mcpb` of the release candidate. Note every r
 6. **A write after the right grant.** Use an agent session `<s>` you can disturb. Still at View, "Send the prompt `say hello` to <s>" is refused. Raise the grant to Message: the prompt arrives and is submitted. Still at Message, "Press Escape in <s>" (`send_keys`, a Control-only action) is refused. Raise the grant to Control: it works.
 7. Remove the grant: the next read from Duet is refused.
 
-## Build it yourself## Build it yourself
+## Build it yourself
 
 `make mcpb VERSION=vX.Y.Z` writes `dist/mcpb/minion-claude-desktop-X.Y.Z.mcpb` on any host (pure Go: the macOS binaries are joined into one universal program). The manifest is `deploy/mcpb/manifest.json`; releases build and check the bundle in the `mcpb` workflow.
 
