@@ -136,7 +136,51 @@ func initInvitations(_ context.Context, env *Env) error {
 	if err := Provide(env, inv); err != nil {
 		return err
 	}
-	return Provide(env, enr)
+	if err := Provide(env, enr); err != nil {
+		return err
+	}
+	// The sealed value of a code that can no longer be redeemed (revoked,
+	// retired, expired, or used up for a day) is erased at start and then
+	// every codeEraseEvery (plan 4.1).
+	run, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	started := false
+	env.OnStart(func(context.Context) error {
+		started = true
+		go func() { defer close(done); eraseSpentCodes(run, inv, codeEraseEvery) }()
+		return nil
+	})
+	env.OnStop(func(stop context.Context) error {
+		cancel()
+		if !started {
+			return nil
+		}
+		select {
+		case <-done:
+		case <-stop.Done():
+		}
+		return nil
+	})
+	return nil
+}
+
+// codeEraseEvery is the interval of the erasure of spent invitation codes.
+const codeEraseEvery = time.Hour
+
+// eraseSpentCodes erases the sealed values of spent invitation codes now and
+// then every interval until ctx ends.
+func eraseSpentCodes(ctx context.Context, inv *workers.Invitations, every time.Duration) {
+	_, _ = inv.EraseSpentCodes(ctx)
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			_, _ = inv.EraseSpentCodes(ctx)
+		}
+	}
 }
 
 // infraExpiry maps infra_invite_key_days to the lifetime the enroller gives a

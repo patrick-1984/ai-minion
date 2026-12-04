@@ -11,8 +11,8 @@
 -- becomes NULL when the code is revoked or retired, when it expired, and once
 -- it was used up: when it expires, at the latest 24 hours after its last use.
 -- A used row of a code with one use stays as the commit record that binds the
--- code to the Worker key that used it. The migration only adds the table; it
--- changes no existing row.
+-- code to the Worker key that used it. The migration adds the table and the
+-- column workers.invitation_code_id; it changes no existing row.
 CREATE TABLE invitation_codes (
     id                 TEXT    PRIMARY KEY,                       -- UUIDv7
     pairing_id         TEXT    NOT NULL UNIQUE CHECK (length(pairing_id) = 4),
@@ -38,3 +38,8 @@ CREATE TABLE invitation_codes (
 );
 
 CREATE INDEX invitation_codes_creator ON invitation_codes (creator_id, created_at);
+
+-- The invitation code a Worker enrolled with (empty for every other way), so
+-- that a Worker of a code with several uses, which binds no Worker key, can
+-- get a repair code (worker_enrollment_reissue) as one of a code with one use.
+ALTER TABLE workers ADD COLUMN invitation_code_id TEXT NOT NULL DEFAULT '';

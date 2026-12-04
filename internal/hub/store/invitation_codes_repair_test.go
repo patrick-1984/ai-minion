@@ -66,6 +66,16 @@ func TestInvitationOpsRepairCodeIsBoundToTheKeyOfTheRow(t *testing.T) {
 	if _, _, err := repairCode(t, s, w.ID); err != nil {
 		t.Errorf("second repair code: %v", err)
 	}
+	// A Worker of a code with several uses, which binds no Worker key, gets
+	// one too.
+	fleet, _ := newLongCode(t, s, func(r *InvitationCodeRow) { r.MaxUses = 2 })
+	many, err := s.EnrollWithCode(ctx, codeEnroll(fleet, 7, 1100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repairCode(t, s, many.Worker.ID); err != nil {
+		t.Errorf("repair code for a Worker of a code with several uses: %v", err)
+	}
 }
 
 func TestInvitationOpsRepairCodeRefusals(t *testing.T) {

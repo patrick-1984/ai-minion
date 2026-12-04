@@ -101,6 +101,16 @@ func (h *codeEnrollHub) claimsHeld() int {
 	return len(h.enr.codes)
 }
 
+// wrongCodeAudited waits for the audit event of a wrong code: it is written
+// after the claim ends.
+func (h *codeEnrollHub) wrongCodeAudited(t *testing.T) {
+	t.Helper()
+	eventually(t, "the audit event of the wrong code", func() bool {
+		page, err := h.audit.List(context.Background(), audit.Filter{Action: AuditWorkerEnroll})
+		return err == nil && len(page.Events) > 0
+	})
+}
+
 // readRec records what the Worker reads from the Hub.
 type readRec struct {
 	net.Conn
@@ -425,6 +435,7 @@ func TestEnrollCodeHandlerWrongCodeRetiresTheCode(t *testing.T) {
 		t.Fatalf("wrong code: %v", a.err)
 	}
 	eventually(t, "the claim of the wrong code to end", func() bool { return h.claimsHeld() == 0 })
+	h.wrongCodeAudited(t)
 	got := h.row(c.ID)
 	if got.RetiredAt == 0 || got.Sealed || got.UsedAt != 0 || got.WrongGuesses != 0 {
 		t.Fatalf("the code after a wrong code = %+v, want retired and erased", got)
@@ -454,6 +465,7 @@ func TestEnrollCodeHandlerWrongGuessOnALongCodeIsCounted(t *testing.T) {
 		t.Fatalf("wrong code: %v", a.err)
 	}
 	eventually(t, "the claim of the wrong code to end", func() bool { return h.claimsHeld() == 0 })
+	h.wrongCodeAudited(t)
 	if got := h.row(c.ID); got.WrongGuesses != 1 || got.RetiredAt != 0 || !got.Sealed || got.Uses != 0 {
 		t.Fatalf("the code after a wrong guess = %+v, want one wrong guess counted", got)
 	}

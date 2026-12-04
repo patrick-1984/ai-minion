@@ -85,16 +85,9 @@ func TestOneTimeKeyService(t *testing.T) {
 
 	// No operation of the catalog makes a key: the invitation operations are
 	// the code forms.
-	catalog := map[string]ops.Op{}
 	for _, op := range ops.All() {
-		catalog[op.Name] = op
-	}
-	for _, op := range append(ops.InvitationCodeOps(), ops.WorkerEnrollmentReissueOp()) {
-		catalog[op.Name] = op
-	}
-	for name, op := range catalog {
 		if op.Result == reflect.TypeFor[ops.InvitationCreateResult]() {
-			t.Errorf("%s makes an invitation key", name)
+			t.Errorf("%s makes an invitation key", op.Name)
 		}
 	}
 }

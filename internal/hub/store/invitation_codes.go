@@ -159,7 +159,8 @@ func (s *Store) InsertInvitationCode(ctx context.Context, r InvitationCodeRow, c
 // [Store.InsertInvitationCode], that the Worker row exists
 // (ErrWorkerNotFound), that it never completed a connect handshake, that its
 // key was not removed, and that it was enrolled with an invitation code (a
-// code row used by its key); otherwise nothing is stored and
+// code row used by its key, or the code recorded on its row by
+// [Store.EnrollWithCode]); otherwise nothing is stored and
 // ErrRepairNotAllowed is returned. A repair code has one use.
 func (s *Store) InsertRepairInvitationCode(ctx context.Context, r InvitationCodeRow, code identity.PairingCode, workerID string) error {
 	if code.PairingID() == "" || code.PairingID() != r.PairingID || r.ID == "" || r.RootID == "" || r.BoundWorkerPub != nil || r.MaxUses > 1 {
@@ -190,7 +191,8 @@ func (s *Store) InsertRepairInvitationCode(ctx context.Context, r InvitationCode
 		var eligible bool
 		err = tx.QueryRowContext(ctx,
 			`SELECT NOT EXISTS (SELECT 1 FROM worker_tombstones t WHERE t.worker_pub = ?1)
-			    AND EXISTS (SELECT 1 FROM invitation_codes c WHERE c.used_by_worker_pub = ?1)`, pub).Scan(&eligible)
+			    AND (EXISTS (SELECT 1 FROM invitation_codes c WHERE c.used_by_worker_pub = ?1)
+			         OR EXISTS (SELECT 1 FROM workers w WHERE w.worker_pub = ?1 AND w.invitation_code_id <> ''))`, pub).Scan(&eligible)
 		switch {
 		case err != nil:
 			return fmt.Errorf("store: check the Worker of a repair code: %w", err)
@@ -531,6 +533,11 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 			return err
 		}
 		res.Worker = w
+		// The code the Worker enrolled with: a code with several uses binds
+		// no Worker key, so the repair code is decided by this.
+		if _, err := tx.ExecContext(ctx, `UPDATE workers SET invitation_code_id = ? WHERE id = ?`, c.ID, w.ID); err != nil {
+			return fmt.Errorf("store: record the invitation code of the worker: %w", err)
+		}
 		if err := s.auditCodeEnroll(ctx, tx, audit, w.ID, c.ID); err != nil {
 			return err
 		}

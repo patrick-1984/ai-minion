@@ -633,7 +633,9 @@ func (ps *Pairings) Claim(ctx context.Context, req ClaimRequest) (ClaimResult, e
 		}
 	}
 	code, err := identity.ParsePairingCode(req.Code)
-	if err != nil {
+	// A pairing code has 8 characters; the long form is an invitation code,
+	// which never pairs, so it uses no attempt of the waiting Worker.
+	if err != nil || len(code.Canonical()) != 8 {
 		return ClaimResult{}, pairingErr(proto.CodePairingCodeInvalid, "this is not a pairing code; it looks like MN-XXXX-XXXX")
 	}
 	actor := req.Actor
