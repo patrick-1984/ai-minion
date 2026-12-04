@@ -51,9 +51,16 @@ func PipeName(sid string) (string, error) {
 }
 
 // ParsePipeName returns the SID of a control pipe name, or an error when name
-// is not exactly \\.\pipe\minion-worker-<SID>.
+// is not exactly \\.\pipe\minion-worker-<SID>, or that name followed by the
+// endpoint tag of a Claude desktop app installation (-ep-<8 hex>, see
+// [EndpointSocketPath]).
 func ParsePipeName(name string) (string, error) {
 	sid, ok := strings.CutPrefix(name, PipeNamePrefix)
+	if ok {
+		if i := strings.LastIndex(sid, "-"+endpointPrefix); i >= 0 && validEndpointTag(sid[i+1:]) {
+			sid = sid[:i]
+		}
+	}
 	if !ok || !ValidSID(sid) {
 		return "", fmt.Errorf("localapi: %q is not a Minion control pipe name (want %s<user SID>)", name, PipeNamePrefix)
 	}
