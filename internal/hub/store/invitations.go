@@ -398,8 +398,8 @@ func refuseTombstoned(ctx context.Context, tx *sql.Tx, pub []byte) error {
 
 // workerOfKey returns the Worker row of the key; ok is false when the key is
 // not enrolled.
-func workerOfKey(ctx context.Context, tx *sql.Tx, pub []byte) (w WorkerRow, ok bool, err error) {
-	w, err = scanWorker(tx.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE worker_pub = ?`, pub))
+func workerOfKey(ctx context.Context, q queryRower, pub []byte) (w WorkerRow, ok bool, err error) {
+	w, err = scanWorker(q.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE worker_pub = ?`, pub))
 	switch {
 	case err == nil:
 		return w, true, nil

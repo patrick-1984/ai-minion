@@ -11,33 +11,44 @@ import (
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 const (
-	pairCodeChars  = 8
-	pairingIDChars = 4
-	pairCodePrefix = "MN"
+	pairCodeChars     = 8
+	longPairCodeChars = 12
+	pairingIDChars    = 4
+	pairCodePrefix    = "MN"
 )
 
 // PairingCode is a pairing code MN-XXXX-XXXX: 8 Crockford base32 characters
-// (AD-8). The first 4 characters are the public pairing id. The canonical
-// form is the 8 uppercase characters without hyphens; it is the CPace
-// password.
+// (AD-8), or an invitation code for several machines in the long form
+// MN-XXXX-XXXX-XXXX: 12 characters. The first 4 characters are the public
+// pairing id. The canonical form is the 8 or 12 uppercase characters without
+// hyphens; it is the CPace password.
 type PairingCode struct {
-	chars string // canonical: 8 uppercase Crockford characters
+	chars string // canonical: 8 or 12 uppercase Crockford characters
 }
 
-// NewPairingCode creates a random pairing code (40 bits).
-func NewPairingCode() PairingCode {
-	b := make([]byte, pairCodeChars)
+// NewPairingCode creates a random pairing code MN-XXXX-XXXX (40 bits).
+func NewPairingCode() PairingCode { return newPairingCode(pairCodeChars) }
+
+// NewLongPairingCode creates a random code in the long form
+// MN-XXXX-XXXX-XXXX (60 bits), the form of an invitation code for several
+// machines: the 8 characters after the public pairing id (40 secret bits)
+// stay hard to guess while its wrong guesses are counted instead of ending it.
+func NewLongPairingCode() PairingCode { return newPairingCode(longPairCodeChars) }
+
+func newPairingCode(n int) PairingCode {
+	b := make([]byte, n)
 	_, _ = rand.Read(b) // never fails since Go 1.24
-	out := make([]byte, pairCodeChars)
+	out := make([]byte, n)
 	for i, v := range b {
 		out[i] = crockford[v&31] // 256 is a multiple of 32: no modulo bias
 	}
 	return PairingCode{chars: string(out)}
 }
 
-// ParsePairingCode accepts any letter case, optional hyphens and spaces, an
-// optional MN prefix, and the Crockford aliases O to 0 and I, L to 1. Any
-// other character, including U, or a wrong length fails with
+// ParsePairingCode accepts a code of 8 or of 12 characters in any letter
+// case, with optional hyphens and spaces, an optional MN prefix, and the
+// Crockford aliases O to 0 and I, L to 1; the length tells the two forms
+// apart. Any other character, including U, or another length fails with
 // ErrPairingCodeInvalid. The error never echoes the input.
 func ParsePairingCode(s string) (PairingCode, error) {
 	var norm []byte
@@ -55,12 +66,13 @@ func ParsePairingCode(s string) (PairingCode, error) {
 		}
 		norm = append(norm, byte(r))
 	}
-	// The prefix "MN" survives normalisation unchanged. A code with 10
+	// The prefix "MN" survives normalisation unchanged. A code with 10 or 14
 	// characters starting with MN carries the prefix.
-	if len(norm) == pairCodeChars+len(pairCodePrefix) && string(norm[:2]) == pairCodePrefix {
+	if (len(norm) == pairCodeChars+len(pairCodePrefix) || len(norm) == longPairCodeChars+len(pairCodePrefix)) &&
+		string(norm[:2]) == pairCodePrefix {
 		norm = norm[2:]
 	}
-	if len(norm) != pairCodeChars {
+	if len(norm) != pairCodeChars && len(norm) != longPairCodeChars {
 		return PairingCode{}, newErr(kindPairingCodeInvalid, "malformed pairing code")
 	}
 	for _, c := range norm {
@@ -71,11 +83,14 @@ func ParsePairingCode(s string) (PairingCode, error) {
 	return PairingCode{chars: string(norm)}, nil
 }
 
-// String returns the display form MN-XXXX-XXXX. It is a secret until used:
-// never log it.
+// String returns the display form MN-XXXX-XXXX, or MN-XXXX-XXXX-XXXX for the
+// long form. It is a secret until used: never log it.
 func (c PairingCode) String() string {
 	if c.chars == "" {
 		return ""
+	}
+	if len(c.chars) == longPairCodeChars {
+		return pairCodePrefix + "-" + c.chars[:4] + "-" + c.chars[4:8] + "-" + c.chars[8:]
 	}
 	return pairCodePrefix + "-" + c.chars[:4] + "-" + c.chars[4:]
 }
@@ -97,7 +112,7 @@ func (c PairingCode) Format(f fmt.State, verb rune) {
 	formatSecret(f, verb, c.String(), c.LogValue().String())
 }
 
-// Canonical returns the 8 uppercase characters without hyphens.
+// Canonical returns the 8 or 12 uppercase characters without hyphens.
 func (c PairingCode) Canonical() string { return c.chars }
 
 // Password returns the CPace password bytes: the canonical form.

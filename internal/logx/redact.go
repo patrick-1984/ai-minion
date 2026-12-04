@@ -37,8 +37,9 @@ var (
 	urlWhole = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://)([^\s/?#"<>]*)[^\s"<>]*`)
 	// urlQuery is the query of a URL inside free text (it can carry a token).
 	urlQuery = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^\s?#"<>]*)\?[^\s#"<>]*`)
-	// pairingCode is a pairing code MN-XXXX-XXXX, also typed without dashes.
-	pairingCode = regexp.MustCompile(`(?i)\bMN-?[0-9A-Z]{4}-?[0-9A-Z]{4}\b`)
+	// pairingCode is a pairing code MN-XXXX-XXXX, or an invitation code in the
+	// long form MN-XXXX-XXXX-XXXX, also typed without dashes.
+	pairingCode = regexp.MustCompile(`(?i)\bMN-?[0-9A-Z]{4}-?[0-9A-Z]{4}(?:-?[0-9A-Z]{4})?\b`)
 	// apiKeyText is a Minion API key: "mn_" plus 52 base32 characters
 	// (internal/identity/apikey.go).
 	apiKeyText = regexp.MustCompile(`(?i)\bmn_[a-z2-7]{52}`)

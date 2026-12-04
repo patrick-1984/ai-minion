@@ -13,7 +13,9 @@
 //   - base64url without padding for binary JSON fields (b64.go)
 //   - invitation keys mnk_<fingerprint>.<secret> (invite.go)
 //   - API keys mn_<base32> (apikey.go)
-//   - pairing codes MN-XXXX-XXXX in Crockford base32 (paircode.go)
+//   - pairing codes MN-XXXX-XXXX in Crockford base32, and the long form
+//     MN-XXXX-XXXX-XXXX of an invitation code for several machines
+//     (paircode.go)
 //   - the Hub key transition record and chain verification (chain.go)
 //   - fingerprint words: six words of the BIP39 English word list for the
 //     first 66 bits of a fingerprint, and the parser for what a human types
