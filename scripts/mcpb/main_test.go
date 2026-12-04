@@ -160,10 +160,12 @@ func TestRepositoryManifest(t *testing.T) {
 		t.Fatalf("escaped manifest %s", out)
 	}
 	for name, edit := range map[string]func(map[string]any){
-		"unknown key":    func(m map[string]any) { m["hub"] = "x" },
-		"other entry":    func(m map[string]any) { m["server"].(map[string]any)["entry_point"] = "server/minion-darwin" },
-		"no claude mode": func(m map[string]any) { delete(m["server"].(map[string]any)["mcp_config"].(map[string]any)["env"].(map[string]any), "MINION_MANAGED_HOST") },
-		"one platform":   func(m map[string]any) { m["compatibility"] = map[string]any{"platforms": []string{"darwin"}} },
+		"unknown key": func(m map[string]any) { m["hub"] = "x" },
+		"other entry": func(m map[string]any) { m["server"].(map[string]any)["entry_point"] = "server/minion-darwin" },
+		"no claude mode": func(m map[string]any) {
+			delete(m["server"].(map[string]any)["mcp_config"].(map[string]any)["env"].(map[string]any), "MINION_MANAGED_HOST")
+		},
+		"one platform": func(m map[string]any) { m["compatibility"] = map[string]any{"platforms": []string{"darwin"}} },
 	} {
 		var mm map[string]any
 		_ = json.Unmarshal(tmpl, &mm)
