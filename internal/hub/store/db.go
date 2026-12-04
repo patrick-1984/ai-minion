@@ -43,6 +43,9 @@ type Store struct {
 	auditExport bool
 	fwdMu       sync.Mutex
 	fwdAgain    atomic.Bool
+	// withdrawMu serializes the appends to the withdrawal list
+	// (withdrawals.go).
+	withdrawMu sync.Mutex
 }
 
 // Option changes how [Open] works. The defaults are what the Hub uses.

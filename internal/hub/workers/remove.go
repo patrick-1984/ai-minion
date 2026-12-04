@@ -148,7 +148,9 @@ type RemoveResult struct {
 // Remove removes a Worker.
 //
 // In one transaction it deletes the Worker's trust rows and bound API keys
-// and replaces the Worker row by a tombstone that keeps the public key. After
+// and replaces the Worker row by a tombstone that keeps the public key; the
+// tombstone adds the removal to the withdrawal list of the store before the
+// commit, and a line that cannot be written fails the removal. After
 // the commit it sends the signed revoke to the Worker if it is online. A
 // Worker that is offline, or that did not take the live revoke, is answered
 // with the same signed revoke when it next connects: the connect endpoint

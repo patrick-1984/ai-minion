@@ -223,8 +223,10 @@ func (s *Store) TombstoneByPub(ctx context.Context, pub []byte) (TombstoneRow, e
 
 // TombstoneWorkerTx turns the Worker row into a tombstone inside tx: the row
 // is deleted and its key, name, owner and kind are kept in worker_tombstones.
-// Story 4.10 calls it in the same transaction that removes the Worker's trust
-// rows and bound keys. It returns ErrWorkerNotFound for an unknown id.
+// The removal is added to the withdrawal list before tx commits; a line that
+// cannot be written fails the removal. Story 4.10 calls it in the same
+// transaction that removes the Worker's trust rows and bound keys. It returns
+// ErrWorkerNotFound for an unknown id.
 func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy string, removedAt int64) error {
 	w, err := scanWorker(tx.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE id = ?`, id))
 	if err := rowErr("read worker", err); err != nil {
@@ -248,7 +250,7 @@ func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy
 		w.Pub, w.ID, w.Name, w.OwnerID, w.Kind, w.CreatedAt, removedAt, removedBy); err != nil {
 		return fmt.Errorf("store: insert tombstone: %w", err)
 	}
-	return nil
+	return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: w.ID, WorkerPub: w.Pub, At: withdrawalAt(removedAt)})
 }
 
 // TombstoneWorker is TombstoneWorkerTx in a transaction of its own.

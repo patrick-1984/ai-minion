@@ -325,16 +325,29 @@ func (s *Store) InvitationCodeSecret(ctx context.Context, id string) (identity.P
 // RevokeInvitationCode revokes the invitation code id and erases its sealed
 // value. It is idempotent: a second revocation keeps the first time. It
 // returns ErrInvitationNotFound for an unknown id. A Worker that the code
-// enrolled is not touched.
+// enrolled is not touched. The first revocation is added to the withdrawal
+// list before it commits; a line that cannot be written fails it.
 func (s *Store) RevokeInvitationCode(ctx context.Context, id string, nowMS int64) error {
-	return s.endInvitationCode(ctx, `revoked_at`, id, nowMS)
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		var revoked bool
+		switch err := tx.QueryRowContext(ctx, `SELECT revoked_at IS NOT NULL FROM invitation_codes WHERE id = ?`, id).Scan(&revoked); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrInvitationNotFound
+		case err != nil:
+			return fmt.Errorf("store: end invitation code: %w", err)
+		}
+		if err := endInvitationCode(ctx, tx, `revoked_at`, id, nowMS); err != nil || revoked {
+			return err
+		}
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationCodeRevoked, ID: id, At: withdrawalAt(nowMS)})
+	})
 }
 
 // RetireInvitationCode retires the invitation code id for good (a wrong
 // confirmation in its exchange) and erases its sealed value. It is idempotent
 // and returns ErrInvitationNotFound for an unknown id.
 func (s *Store) RetireInvitationCode(ctx context.Context, id string, nowMS int64) error {
-	return s.endInvitationCode(ctx, `retired_at`, id, nowMS)
+	return endInvitationCode(ctx, s.db, `retired_at`, id, nowMS)
 }
 
 // CountWrongGuess adds one wrong guess (a wrong confirmation in its exchange)
@@ -365,8 +378,8 @@ func (s *Store) CountWrongGuess(ctx context.Context, id string, nowMS int64) (re
 	return retired, err
 }
 
-func (s *Store) endInvitationCode(ctx context.Context, column, id string, nowMS int64) error {
-	res, err := s.db.ExecContext(ctx,
+func endInvitationCode(ctx context.Context, ex Execer, column, id string, nowMS int64) error {
+	res, err := ex.ExecContext(ctx,
 		`UPDATE invitation_codes SET `+column+` = COALESCE(`+column+`, ?), code_sealed = NULL WHERE id = ?`, nowMS, id)
 	if err != nil {
 		return fmt.Errorf("store: end invitation code: %w", err)
@@ -447,6 +460,10 @@ type EnrollCodeParams struct {
 //     active admin now. A repair code and a used-up code enroll no new
 //     Worker.
 //
+// Every use of a code is added to the withdrawal list, with the count of its
+// uses, before the commit; a line that cannot be written fails the
+// enrollment.
+//
 // Two Workers racing on the last use of a code cannot both pass step 6
 // because every transaction takes the write lock when it begins (AD-16).
 func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollResult, error) {
@@ -481,7 +498,10 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 		if enrolled {
 			res.Worker, res.Existing = existing, true
 			if c.BoundWorkerPub != nil && !codeUsedUp(c) {
-				return markCodeUsed(ctx, tx, c.ID, p.Pub, p.Now)
+				if err := markCodeUsed(ctx, tx, c.ID, p.Pub, p.Now); err != nil {
+					return err
+				}
+				return s.appendWithdrawals(codeUse(c, p.Now))
 			}
 			return nil
 		}
@@ -511,13 +531,23 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 			return err
 		}
 		res.Worker = w
-		return s.auditCodeEnroll(ctx, tx, audit, w.ID, c.ID)
+		if err := s.auditCodeEnroll(ctx, tx, audit, w.ID, c.ID); err != nil {
+			return err
+		}
+		return s.appendWithdrawals(codeUse(c, p.Now))
 	})
 	if err != nil {
 		// The code id stays known for the audit row of a refusal.
 		return EnrollResult{InvitationID: res.InvitationID}, err
 	}
 	return res, nil
+}
+
+// codeUse is the line of the withdrawal list for the use of code c that
+// [markCodeUsed] consumed in this transaction: c was read in it, so its uses
+// are one more now.
+func codeUse(c InvitationCodeRow, now int64) Withdrawal {
+	return Withdrawal{Kind: WithdrawalInvitationCodeUsed, ID: c.ID, Uses: c.Uses + 1, At: withdrawalAt(now)}
 }
 
 // CheckInvitationCode applies, without a transaction and without writing, the

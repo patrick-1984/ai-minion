@@ -188,17 +188,32 @@ func (s *Store) ListInvitationsWithInfra(ctx context.Context, creatorID string, 
 
 // RevokeInvitation sets the revoked flag. It is idempotent: revoking a revoked
 // key keeps the first revocation time. It returns ErrInvitationNotFound for an
-// unknown id. Workers that already enrolled are not touched.
+// unknown id. Workers that already enrolled are not touched. The revocation
+// is added to the withdrawal list before it commits; a line that cannot be
+// written fails it.
 func (s *Store) RevokeInvitation(ctx context.Context, id string, nowMS int64) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, nowMS, id)
-	if err != nil {
-		return fmt.Errorf("store: revoke invitation key: %w", err)
-	}
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrInvitationNotFound
-	}
-	return nil
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND revoked = 0`, nowMS, id)
+		if err != nil {
+			return fmt.Errorf("store: revoke invitation key: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("store: revoke invitation key: %w", err)
+		}
+		if n == 0 {
+			var one int
+			switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM invitation_keys WHERE id = ?`, id).Scan(&one); {
+			case errors.Is(err, sql.ErrNoRows):
+				return ErrInvitationNotFound
+			case err != nil:
+				return fmt.Errorf("store: revoke invitation key: %w", err)
+			}
+			return nil // already revoked
+		}
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationKeyRevoked, ID: id, At: withdrawalAt(nowMS)})
+	})
 }
 
 // EnrollResult is the outcome of an enrollment transaction.
@@ -260,7 +275,9 @@ type EnrollParams struct {
 //     (ErrInvitationExpired) and must have a use left
 //     (ErrInvitationExhausted);
 //  5. one use is consumed and the Worker is created PENDING (F-02) with owner
-//     = creator of the key (OwnerID for the key file) and kind from the key.
+//     = creator of the key (OwnerID for the key file) and kind from the key;
+//     the use of a one-time key is added to the withdrawal list before the
+//     commit, and a line that cannot be written fails the enrollment.
 //
 // Two Workers racing on a one-time key cannot both pass step 4 because every
 // transaction takes the write lock when it begins (AD-16).
@@ -323,7 +340,13 @@ func (s *Store) EnrollWithInvitation(ctx context.Context, p EnrollParams) (Enrol
 			return err
 		}
 		res.Worker = w
-		return s.auditEnroll(ctx, tx, p.Audit, w.ID)
+		if err := s.auditEnroll(ctx, tx, p.Audit, w.ID); err != nil {
+			return err
+		}
+		if inv.Mode != InvitationOneTime {
+			return nil
+		}
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationKeyUsed, ID: inv.ID, Uses: inv.Uses + 1, At: withdrawalAt(p.Now)})
 	})
 	if err != nil {
 		// The invitation id stays known for the audit row of a refusal.

@@ -536,7 +536,9 @@ func (s *Store) DeleteSessionGrant(ctx context.Context, id string) (bool, error)
 // must be the stored revision, which the DELETE itself checks: a zero
 // revision, or a grant changed meanwhile, leaves the grant and the answer is
 // [ErrGrantRevision]. A missing grant is [ErrNotFound]. It returns the deleted
-// row. Revoking only narrows, so the acting user's role is not read here.
+// row. Revoking only narrows, so the acting user's role is not read here. The
+// revocation is added to the withdrawal list before the commit; a line that
+// cannot be written fails it.
 func (s *Store) RevokeSessionGrant(ctx context.Context, id string, ifRevision uint64, w GrantWrite) (SessionGrantRow, error) {
 	if ifRevision == 0 {
 		return SessionGrantRow{}, ErrGrantRevision
@@ -558,7 +560,10 @@ func (s *Store) RevokeSessionGrant(ctx context.Context, id string, ifRevision ui
 			return ErrGrantRevision
 		}
 		out = cur
-		return w.audit(ctx, s, tx, &cur, cur)
+		if err := w.audit(ctx, s, tx, &cur, cur); err != nil {
+			return err
+		}
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalGrantRevoked, ID: id, At: withdrawalAt(NowMS())})
 	})
 	if err != nil {
 		return SessionGrantRow{}, err
