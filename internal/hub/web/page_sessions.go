@@ -199,6 +199,10 @@ func (w WorkerRow) HubCheckText() string {
 		return "the Worker matched the fingerprint of this Hub from the invitation key"
 	case "mismatch":
 		return "the Worker's operator gave a fingerprint that does not match"
+	case "code":
+		return "the Worker checked this Hub with the invitation code its operator typed: the code exchange proved this Hub's key"
+	case "tls":
+		return "the Worker verified the TLS certificate of this Hub's address on a direct connection"
 	}
 	return ""
 }

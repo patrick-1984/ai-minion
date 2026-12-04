@@ -348,3 +348,38 @@ func TestProductionStartupRejectsABrokenInfrastructureKeyFile(t *testing.T) {
 		}
 	})
 }
+
+// TestEnrollCodeHandlerFollowsTheBuildSwitch starts the Hub from its own
+// modules. While the build switch of epic E1 (proto.EnrollCodeEnabled) is off
+// the Hub refuses the handshake mode enroll_code; once it is on, the Hub
+// serves the mode and refuses a code it does not know before any key work.
+func TestEnrollCodeHandlerFollowsTheBuildSwitch(t *testing.T) {
+	t.Setenv("MINION_ADMIN_USERNAME", "root")
+	t.Setenv("MINION_ADMIN_PASSWORD", "invitations-integration-pw-1")
+	h := startHub(t, &Config{DataDir: hubstore.Dir(t)}, DefaultRegistry.Clone())
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	conn, err := transport.Dial(ctx, "https://"+h.srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wk, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := transport.WorkerHandshake(conn, transport.WorkerConfig{
+		Key: wk, Name: "build-box", Mode: transport.ModeEnrollCode, InvitationCode: identity.NewPairingCode(),
+		Ops: []string{"send_text"}, Timeout: 10 * time.Second,
+	})
+	if err == nil {
+		_ = res.Channel.Close()
+		t.Fatal("the Hub completed an enroll_code handshake for a code it does not know")
+	}
+	want := proto.CodeInvalidArgument
+	if proto.EnrollCodeEnabled {
+		want = proto.CodePairingCodeInvalid
+	}
+	if got := proto.CodeOf(err); got != want {
+		t.Fatalf("enroll_code with the switch %v: %v (code %s), want %s", proto.EnrollCodeEnabled, err, got, want)
+	}
+}

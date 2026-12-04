@@ -395,17 +395,75 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 	return res, nil
 }
 
+// CheckInvitationCode applies, without a transaction and without writing, the
+// checks of [Store.EnrollWithCode] that decide whether a Worker may start the
+// exchange of the code with the given pairing id: the code exists
+// (ErrInvitationNotFound); a repair code is presented by the Worker key it
+// was issued for (ErrInvitationCodeBound); it is not revoked or retired; it
+// was made under rootID, the root the exchange presents (ErrRootChanged); it
+// has not expired; a used code only for the Worker key that used it and only
+// within [CodeCommitLife]; its creator is an active user
+// (ErrInvitationRevoked); its sealed value is stored (ErrInvitationCodeErased).
+// It returns the row, also with an error once the row was read.
+//
+// It reads no tombstone: a removed key completes the exchange and is then
+// answered with the signed revoke. EnrollWithCode repeats every check in its
+// transaction; this one spares the key work of an exchange that cannot
+// enroll anything.
+func (s *Store) CheckInvitationCode(ctx context.Context, pairingID string, pub []byte, rootID string, nowMS int64) (InvitationCodeRow, error) {
+	c, err := s.InvitationCodeByPairingID(ctx, pairingID)
+	if err != nil {
+		return InvitationCodeRow{}, err
+	}
+	if c.BoundWorkerPub != nil && !bytes.Equal(c.BoundWorkerPub, pub) {
+		return c, ErrInvitationCodeBound
+	}
+	if err := codeOpen(c); err != nil {
+		return c, err
+	}
+	if c.RootID != rootID {
+		return c, ErrRootChanged
+	}
+	if err := codeInTime(c, pub, nowMS); err != nil {
+		return c, err
+	}
+	active, _, err := codeCreator(ctx, s.db, c.CreatorID)
+	switch {
+	case err != nil:
+		return c, err
+	case !active:
+		return c, ErrInvitationRevoked
+	case !c.Sealed:
+		return c, ErrInvitationCodeErased
+	}
+	return c, nil
+}
+
 // codeRedeemable applies step 4 of [Store.EnrollWithCode] except the creator.
 func codeRedeemable(ctx context.Context, tx *sql.Tx, c InvitationCodeRow, pub []byte, now int64) error {
+	if err := codeOpen(c); err != nil {
+		return err
+	}
+	if err := currentRootIs(ctx, tx, c.RootID); err != nil {
+		return err
+	}
+	return codeInTime(c, pub, now)
+}
+
+// codeOpen refuses a revoked or a retired code.
+func codeOpen(c InvitationCodeRow) error {
 	switch {
 	case c.RevokedAt != 0:
 		return ErrInvitationRevoked
 	case c.RetiredAt != 0:
 		return ErrInvitationCodeRetired
 	}
-	if err := currentRootIs(ctx, tx, c.RootID); err != nil {
-		return err
-	}
+	return nil
+}
+
+// codeInTime refuses a code that is past its validity, and a used code for
+// any key but the one that used it or after its commit record ended.
+func codeInTime(c InvitationCodeRow, pub []byte, now int64) error {
 	if c.UsedAt != 0 {
 		if !bytes.Equal(c.UsedByWorkerPub, pub) {
 			return ErrInvitationExhausted
@@ -422,8 +480,8 @@ func codeRedeemable(ctx context.Context, tx *sql.Tx, c InvitationCodeRow, pub []
 
 // codeCreator reports whether the user id is an active user, and an active
 // admin, at this moment. An empty or unknown id is neither.
-func codeCreator(ctx context.Context, tx *sql.Tx, id string) (active, admin bool, err error) {
-	err = tx.QueryRowContext(ctx,
+func codeCreator(ctx context.Context, q queryRower, id string) (active, admin bool, err error) {
+	err = q.QueryRowContext(ctx,
 		`SELECT u.active <> 0, u.active <> 0 AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id AND r.role = 'admin')
 		   FROM users u WHERE u.id = ?`, id).Scan(&active, &admin)
 	switch {

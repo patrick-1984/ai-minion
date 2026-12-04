@@ -36,7 +36,8 @@ func init() { registerInvitationsModule(DefaultRegistry) }
 //     invitation_list and invitation_revoke on the REST handler registry;
 //   - builds the enroller (shared limiter, audit log, infrastructure key) and
 //     registers it as the handler of the enroll_invite mode of the Worker
-//     connect endpoint.
+//     connect endpoint, and of the enroll_code mode once the build switch of
+//     epic E1 (proto.EnrollCodeEnabled) is on.
 func registerInvitationsModule(r *Registry) {
 	err := r.Register("invitations", invitationsModuleOrder, initInvitations,
 		DeclaresService[*workers.Invitations](),
@@ -120,6 +121,14 @@ func initInvitations(_ context.Context, env *Env) error {
 	}
 	if err := workers.RegisterEnroller(svc.Handler(), enr); err != nil {
 		return fmt.Errorf("invitations: register the enroll_invite handler: %w", err)
+	}
+	// The enroll_code mode of the invitation codes is served only once epic E1
+	// is complete: until then its build switch is off and the Hub refuses the
+	// mode.
+	if proto.EnrollCodeEnabled {
+		if err := workers.RegisterCodeEnroller(svc.Handler(), enr); err != nil {
+			return fmt.Errorf("invitations: register the enroll_code handler: %w", err)
+		}
 	}
 	if err := Provide(env, inv); err != nil {
 		return err

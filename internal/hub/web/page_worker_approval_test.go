@@ -119,6 +119,10 @@ func TestApprovalFactsShowTheWorkersHubCheck(t *testing.T) {
 		"none":        "not verified",
 		"fingerprint": "matched the fingerprint of this Hub that its operator gave",
 		"invite":      "from the invitation key",
+		// The values of an invitation code (epic E1) and of a verified TLS
+		// certificate (self-registration).
+		"code": "with the invitation code its operator typed",
+		"tls":  "verified the TLS certificate of this Hub",
 		// Round 2: no report (an offline Worker that never connected) is
 		// shown as unknown, never as nothing.
 		"": "unknown: the Worker has not reported",

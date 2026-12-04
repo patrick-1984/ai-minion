@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -8,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -49,6 +52,12 @@ type EnrollStore interface {
 	EnrollWithInvitation(ctx context.Context, p store.EnrollParams) (store.EnrollResult, error)
 	EnsureInfraKey(ctx context.Context, hash []byte, expiresAt, nowMS int64) (store.InvitationRow, error)
 	InfraOwnerID(ctx context.Context, name string) (string, error)
+
+	// The invitation codes of the enroll_code mode (epic E1).
+	CheckInvitationCode(ctx context.Context, pairingID string, pub []byte, rootID string, nowMS int64) (store.InvitationCodeRow, error)
+	InvitationCodeSecret(ctx context.Context, id string) (identity.PairingCode, error)
+	EnrollWithCode(ctx context.Context, p store.EnrollCodeParams) (store.EnrollResult, error)
+	RetireInvitationCode(ctx context.Context, id string, nowMS int64) error
 }
 
 var _ EnrollStore = (*store.Store)(nil)
@@ -87,11 +96,22 @@ type EnrollConfig struct {
 }
 
 // Enroller serves the enroll_invite handshake mode (AD-7). Register it with
-// Handler.Handle(transport.ModeEnrollInvite, enroller).
+// Handler.Handle(transport.ModeEnrollInvite, enroller). It also serves the
+// enroll_code mode of the invitation codes (epic E1) once
+// [RegisterCodeEnroller] registered it.
 type Enroller struct {
 	cfg EnrollConfig
 	now func() time.Time
 	log *slog.Logger
+
+	// codeMu guards codes: the invitation codes whose exchange runs now, by
+	// pairing id. One handshake per code at a time.
+	codeMu sync.Mutex
+	codes  map[string]*CodeClaim
+
+	// beforeCodeCommit, when set by a test, runs after an enroll_code
+	// handshake succeeded and before its enrollment transaction.
+	beforeCodeCommit func()
 }
 
 var _ ModeHandler = (*Enroller)(nil)
@@ -108,7 +128,7 @@ func NewEnroller(cfg EnrollConfig) (*Enroller, error) {
 		}
 		cfg.FingerprintFunc = func() identity.Fingerprint { return fpr }
 	}
-	e := &Enroller{cfg: cfg, now: cfg.Now, log: cfg.Logger}
+	e := &Enroller{cfg: cfg, now: cfg.Now, log: cfg.Logger, codes: map[string]*CodeClaim{}}
 	if e.now == nil {
 		e.now = time.Now
 	}
@@ -386,4 +406,296 @@ func (k *InfraKey) matches(hash [sha256.Size]byte) bool {
 // RegisterEnroller registers e as the handler of the enroll_invite mode on h.
 func RegisterEnroller(h *Handler, e *Enroller) error {
 	return h.Handle(transport.ModeEnrollInvite, e)
+}
+
+// Enrollment with an invitation code (epic E1, handshake mode enroll_code).
+//
+// The Worker names the public pairing id of its code in the hello. Before the
+// Hub sends anything, and so before any key agreement or signature, the
+// enroller applies the enroll rate limit, looks the code up
+// ([store.Store.CheckInvitationCode]) and claims it for this connection; the
+// Hub then answers at once, with the code as the CPace password. One
+// handshake per code runs at a time: a second one gets busy and no handshake
+// message. The end of the handshake decides what happens to the code:
+//
+//   - a wrong confirmation by the Worker retires the code for good;
+//   - a handshake that ends before the Worker's confirmation was checked, or
+//     after a right one, releases the claim and counts as nothing;
+//   - a Worker that proved the code and its key runs the enrollment
+//     transaction ([store.Store.EnrollWithCode]), which uses the code, gives
+//     a known key its row back, or refuses a removed key, which then gets the
+//     signed revoke.
+//
+// A claim carries the identity generation of its handshake: once that
+// generation is no longer admitted (a rotation or a certificate reissue was
+// activated) the claim ends without enrolling anything and the Worker tries
+// again. A rotation also retires every invitation code in its own
+// transaction.
+
+// Audit outcomes of an enrollment with an invitation code beside
+// auditPending.
+const (
+	// auditApproved: the invitation approved the Worker at once.
+	auditApproved = "approved"
+	// auditWrongCode: the Worker's confirmation was wrong; the code is
+	// retired.
+	auditWrongCode = "wrong_code"
+)
+
+// CodeClaim is an invitation code claimed for one enroll_code connection. The
+// connect handler keeps it for the connection and reports the end of the
+// handshake through it; the enrollment uses the claim and never looks the
+// pairing id up for another connection.
+type CodeClaim struct {
+	e         *Enroller
+	pairingID string
+	codeID    string
+	// pub is the Worker key of the hello, which the handshake proves.
+	pub []byte
+	// current reports whether the identity generation of the handshake is
+	// still admitted; nil means always.
+	current  func() bool
+	password []byte
+	once     sync.Once
+}
+
+// RegisterCodeEnroller registers e as the handler of the enroll_code mode on
+// h: from then on the Hub claims the code of every enroll_code hello before
+// it answers. While the build switch of epic E1 (proto.EnrollCodeEnabled) is
+// off, the Hub module does not call it and the Hub refuses the mode.
+func RegisterCodeEnroller(h *Handler, e *Enroller) error {
+	if err := h.Handle(transport.ModeEnrollCode, codeMode{e: e}); err != nil {
+		return err
+	}
+	h.setCodes(e)
+	return nil
+}
+
+// codeMode is the [ModeHandler] of enroll_code.
+type codeMode struct{ e *Enroller }
+
+// Handle runs the enrollment of a Worker that proved its invitation code and
+// its key.
+func (m codeMode) Handle(ctx context.Context, c *Conn) error { return m.e.handleCode(ctx, c) }
+
+// claimCode serves HubConfig.EnrollCode for one connection: the enroll rate
+// limit and the lookup of the code, before any key work, then the claim. root
+// is the root key the Hub's hello on this connection carries, current reports
+// whether the identity generation of the handshake is still admitted. The
+// errors are the only frame the Worker gets: rate_limited, busy, or
+// pairing_code_invalid for a code that is unknown, revoked, retired, made
+// under another root, expired, used by another Worker key or issued for
+// another one (a repair code); a code that is refused is left as it is.
+func (e *Enroller) claimCode(ctx context.Context, wh transport.WorkerHello, ip netip.Addr, root []byte, current func() bool) (*CodeClaim, error) {
+	if e.cfg.Limiter != nil {
+		if ok, _ := e.cfg.Limiter.Allow(ratelimit.PolicyEnroll, ip, string(e.cfg.FingerprintFunc())); !ok {
+			e.codeRefused(ip, "", "rate limited")
+			return nil, proto.NewError(proto.CodeRateLimited, "too many enrollment attempts; retry later")
+		}
+	}
+	if !identity.ValidPairingID(wh.PairingID) {
+		e.codeRefused(ip, "", "malformed pairing id")
+		return nil, errCodeInvalid()
+	}
+	if current != nil && !current() {
+		e.codeRefused(ip, "", "the Hub identity changed")
+		return nil, errCodeIdentityChanged()
+	}
+	cl := &CodeClaim{e: e, pairingID: wh.PairingID, pub: bytes.Clone(wh.WorkerPub), current: current}
+	e.codeMu.Lock()
+	if _, held := e.codes[cl.pairingID]; held {
+		e.codeMu.Unlock()
+		e.codeRefused(ip, "", "another handshake holds the code")
+		return nil, errCodeBusy()
+	}
+	e.codes[cl.pairingID] = cl
+	e.codeMu.Unlock()
+
+	row, err := e.cfg.Store.CheckInvitationCode(ctx, cl.pairingID, cl.pub, string(fingerprintOfPub(root)), store.UnixMS(e.now()))
+	var code identity.PairingCode
+	if err == nil {
+		code, err = e.cfg.Store.InvitationCodeSecret(ctx, row.ID)
+	}
+	if err != nil {
+		cl.release()
+		pe, reason := codeError(err)
+		if pe.Code == proto.CodeInternal {
+			e.log.Error("worker enroll: cannot read the invitation code", "error", err.Error())
+		} else {
+			e.codeRefused(ip, row.ID, reason)
+		}
+		return nil, pe
+	}
+	cl.codeID, cl.password = row.ID, code.Password()
+	return cl, nil
+}
+
+// codeRefused logs a refusal before the handshake. It is not audited: the
+// Worker key of the hello is not proven yet and such a refusal costs its
+// sender nothing.
+func (e *Enroller) codeRefused(ip netip.Addr, codeID, reason string) {
+	e.log.Info("worker enroll: invitation code refused before the handshake", "reason", reason, "invitation_id", codeID,
+		"client_ip", addrText(ip))
+}
+
+// release ends the claim: another handshake may claim the code again. It is
+// idempotent.
+func (cl *CodeClaim) release() {
+	cl.once.Do(func() {
+		e := cl.e
+		e.codeMu.Lock()
+		if e.codes[cl.pairingID] == cl {
+			delete(e.codes, cl.pairingID)
+		}
+		e.codeMu.Unlock()
+	})
+}
+
+// wipe zeroes the password once the handshake that used it has ended.
+func (cl *CodeClaim) wipe() { clear(cl.password) }
+
+// admitted reports whether the identity generation of the claim's handshake
+// is still admitted.
+func (cl *CodeClaim) admitted() bool { return cl.current == nil || cl.current() }
+
+// handshakeFailed reports a handshake that used the claim's code and did not
+// succeed. A wrong confirmation by the Worker retires the code for good, so a
+// code allows one checked guess; the claim ends only after the retirement, so
+// that no other handshake checks a guess before it. Any other end releases
+// the claim and counts as nothing: the Hub has shown nothing a guess can be
+// checked against. When the retirement cannot be stored the claim is kept,
+// and the code stays busy until the Hub restarts.
+func (cl *CodeClaim) handshakeFailed(hsErr error) {
+	if !errors.Is(hsErr, transport.ErrPairingConfirm) {
+		cl.release()
+		return
+	}
+	e, ctx := cl.e, context.Background()
+	if err := e.cfg.Store.RetireInvitationCode(ctx, cl.codeID, store.UnixMS(e.now())); err != nil {
+		e.log.Error("worker enroll: cannot retire the invitation code after a wrong code; it stays busy", "invitation_id", cl.codeID,
+			"error", err.Error())
+		cl.once.Do(func() {}) // the claim is never released
+		return
+	}
+	cl.release()
+	e.record(ctx, audit.Event{Actor: "worker:" + string(fingerprintOfPub(cl.pub)), Action: AuditWorkerEnroll, Target: cl.codeID, Outcome: auditWrongCode})
+	e.log.Info("worker enroll: wrong invitation code; the code is retired", "invitation_id", cl.codeID)
+}
+
+// handleCode runs the enrollment of a Worker that proved the invitation code
+// and its key, with the three cases of [store.Store.EnrollWithCode]: a removed
+// key consumes nothing and gets the signed revoke; a known key gets its row
+// back; a new key uses the code and is inserted pending, or approved when the
+// invitation says "approve at once" and its creator is an active admin now.
+// The claim ends with the transaction, before the answer. A claim whose
+// identity generation is no longer admitted enrolls nothing and is answered
+// with busy, so that the Worker tries again on a new connection.
+func (e *Enroller) handleCode(ctx context.Context, c *Conn) error {
+	cl := c.code
+	if cl == nil || cl.e != e {
+		return c.Reject(proto.NewError(proto.CodeInternal, ""))
+	}
+	if e.beforeCodeCommit != nil {
+		e.beforeCodeCommit()
+	}
+	if !cl.admitted() {
+		cl.release()
+		e.refuse(ctx, c, cl.codeID, errCodeIdentityChanged())
+		return nil
+	}
+	now := e.now()
+	pending := e.auditRow(c, now)
+	approved := *pending
+	approved.ID, approved.Outcome = store.NewID(), auditApproved
+	res, err := e.cfg.Store.EnrollWithCode(context.WithoutCancel(ctx), store.EnrollCodeParams{
+		PairingID: cl.pairingID, Pub: []byte(c.WorkerPub()), Name: cleanWorkerName(c.Worker().Name), WorkerID: store.NewID(),
+		Now: store.UnixMS(now), Addr: c.ClientIP().String(), Audit: pending, ApprovedAudit: &approved,
+	})
+	cl.release()
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrWorkerTombstoned):
+		return c.revokeKey(ctx)
+	default:
+		pe, reason := codeError(err)
+		e.refuse(ctx, c, res.InvitationID, pe)
+		if pe.Code == proto.CodeInternal {
+			return fmt.Errorf("enroll with an invitation code: %w", err)
+		}
+		e.log.Info("worker enroll: invitation code refused", "reason", reason, "invitation_id", res.InvitationID)
+		return nil
+	}
+	switch {
+	case res.Existing:
+		e.log.Info("worker enroll: known key enrolled again with an invitation code", "worker_id", res.Worker.ID,
+			"invitation_id", res.InvitationID, "client_ip", c.ClientIP().String())
+	case res.Worker.Pending:
+		e.log.Info("worker enrolled with an invitation code; it is pending until its owner or an admin approves it",
+			"worker_id", res.Worker.ID, "name", res.Worker.Name, "owner", res.Worker.OwnerID, "invitation_id", res.InvitationID,
+			"client_ip", c.ClientIP().String())
+	default:
+		e.log.Info("worker enrolled with an invitation code and approved at once by the invitation", "worker_id", res.Worker.ID,
+			"name", res.Worker.Name, "owner", res.Worker.OwnerID, "invitation_id", res.InvitationID, "client_ip", c.ClientIP().String())
+	}
+	return c.Welcome(ctx, res.Worker)
+}
+
+// record writes an audit event; a failure is logged.
+func (e *Enroller) record(ctx context.Context, ev audit.Event) {
+	if e.cfg.Auditor == nil {
+		return
+	}
+	if err := e.cfg.Auditor.Record(context.WithoutCancel(ctx), ev); err != nil {
+		e.log.Warn("worker enroll: cannot audit", "action", ev.Action, "error", err.Error())
+	}
+}
+
+// codeError maps a store error of an invitation code to the error the Worker
+// gets and to the reason the Hub logs.
+func codeError(err error) (*proto.Error, string) {
+	switch {
+	case errors.Is(err, store.ErrInvitationNotFound):
+		return errCodeInvalid(), "unknown code"
+	case errors.Is(err, store.ErrInvitationRevoked):
+		return errCodeInvalid(), "revoked, or its creator is no longer active"
+	case errors.Is(err, store.ErrInvitationCodeRetired):
+		return errCodeInvalid(), "retired"
+	case errors.Is(err, store.ErrRootChanged):
+		return errCodeInvalid(), "made under another Hub root"
+	case errors.Is(err, store.ErrInvitationExhausted):
+		return errCodeInvalid(), "used by another Worker key"
+	case errors.Is(err, store.ErrInvitationCodeBound):
+		return errCodeInvalid(), "a repair code for another Worker key"
+	case errors.Is(err, store.ErrInvitationCodeErased):
+		return errCodeInvalid(), "no longer stored"
+	case errors.Is(err, store.ErrInvitationExpired):
+		return errCodeExpired(), "expired"
+	}
+	return proto.NewError(proto.CodeInternal, ""), "internal"
+}
+
+// errCodeInvalid is the "code invalid" answer: the Worker stops and asks for a
+// new code.
+func errCodeInvalid() *proto.Error {
+	return proto.NewError(proto.CodePairingCodeInvalid, "the invitation code is not valid; ask for a new code")
+}
+
+// errCodeExpired is "code invalid" with the reason token expired, which a
+// Worker reads also from a Hub it cannot trust yet (transport.PeerReason).
+func errCodeExpired() *proto.Error {
+	e := proto.NewError(proto.CodePairingCodeInvalid, "the invitation code has expired; ask for a new code")
+	e.Details = json.RawMessage(`{"reason":"expired"}`)
+	return e
+}
+
+// errCodeBusy answers a second handshake on a code whose exchange runs: the
+// Worker tries again after a short pause.
+func errCodeBusy() *proto.Error {
+	return proto.NewError(proto.CodeBusy, "another enrollment with this invitation code is in progress; try again in a moment")
+}
+
+// errCodeIdentityChanged answers a handshake whose identity generation is no
+// longer admitted: like busy, the Worker tries again on a new connection.
+func errCodeIdentityChanged() *proto.Error {
+	return proto.NewError(proto.CodeBusy, "the Hub identity changed during the enrollment; try again in a moment")
 }
