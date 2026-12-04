@@ -137,9 +137,10 @@ func TestClaudeIdleStop(t *testing.T) {
 		pending = append(pending, f)
 		return func() bool { mu.Lock(); defer mu.Unlock(); pending[i] = nil; return true }
 	}
-	fire := func() {
+	fire := func() { // every pending timer fires once
 		mu.Lock()
 		fs := slices.Clone(pending)
+		clear(pending)
 		mu.Unlock()
 		for _, f := range fs {
 			if f != nil {
@@ -168,6 +169,15 @@ func TestClaudeIdleStop(t *testing.T) {
 	fire()
 	if stopped != 1 {
 		t.Fatal("stopped although a connection attached in the meantime")
+	}
+	// Ending the module after the timer fired, or with one pending, is safe.
+	i.end()
+	count = 0
+	i.set(0)
+	i.end()
+	fire()
+	if stopped != 1 {
+		t.Fatal("a stop fired after the module ended")
 	}
 }
 

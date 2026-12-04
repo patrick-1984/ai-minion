@@ -177,9 +177,19 @@ func (d claudeIdleDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	i.set(app.Attached())
 	return func(context.Context) error {
 		app.SetOnChange(nil)
-		i.cancel()
+		i.end()
 		return nil
 	}, nil
+}
+
+// end cancels a pending stop.
+func (i *idleStop) end() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.cancel != nil {
+		i.cancel()
+		i.cancel = nil
+	}
 }
 
 // idleStop runs stop once the count of attached connections has been zero
