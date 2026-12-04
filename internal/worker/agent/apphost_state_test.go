@@ -68,7 +68,7 @@ func TestAppHostSessionsReportTheirOwnState(t *testing.T) {
 		}
 		var res ops.SessionSnapshotResult
 		if err := json.Unmarshal(raw, &res); err != nil || len(res.Screen.Lines) == 0 || !strings.Contains(res.Screen.Lines[0], name) ||
-			res.Pane.Kind != claude.Kind || res.Pane.State != ops.PaneStateStable || res.Pane.DialogDigest != "" {
+			res.Pane.Kind != claude.Kind || res.Pane.State != ops.PaneStateStable || res.Pane.DialogDigest != "" || res.Pane.SessionCreated != 0 {
 			t.Fatalf("%s = %s, %v", op, raw, err)
 		}
 	}

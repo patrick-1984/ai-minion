@@ -92,9 +92,9 @@ func (e *Executor) inspect(ctx context.Context, session string, ref term.PaneRef
 	if kind, state, ok := paneStateOf(e.host, ref); ok {
 		// A host without screens (a Claude app connection) reports kind and
 		// state itself; its screen is a status card it wrote, never
-		// classified and never a dialog.
+		// classified and never a dialog. A read of it carries name and
+		// state only, not the attach time (drift v3 item 7).
 		p.info.Kind, p.info.State, p.info.InputKind = kind, state, kind
-		e.locate(ctx, &p.info)
 		return p, nil
 	}
 	p.class = e.classify.Classify(ctx, agentdetect.Input{Command: ref.Command, PID: ref.PID, Screen: scr})

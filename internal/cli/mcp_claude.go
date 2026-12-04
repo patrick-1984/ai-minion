@@ -307,7 +307,9 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 			// Worker; this one only attaches to it when it can.
 		case errors.Is(err, client.ErrWorkerNotRunning):
 			if serr := e.start(); serr != nil {
-				e.setErr("cannot start the Worker of this app: " + serr.Error())
+				// The cause stays in the local log: it may name a local
+				// path (drift v3 item 8).
+				e.setErr("cannot start the Worker of this app; see the Claude app's log of the Minion extension")
 				e.log.Warn("cannot start the Worker of this Claude app installation", "error", serr.Error())
 			} else if e.waitUp(ctx) {
 				continue
