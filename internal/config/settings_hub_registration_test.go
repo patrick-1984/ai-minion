@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestRegistrationStoreSettingsDeclared: the three Hub settings of
@@ -43,10 +44,12 @@ func TestRegistrationStoreSettingsDefaults(t *testing.T) {
 }
 
 // TestRegistrationStoreSettingsWholeNumbers: both numbers take any whole
-// number from 1, without an upper limit, and nothing else.
+// number from 1, without an upper limit, and nothing else; a number beyond the
+// range of int is the largest int on every platform.
 func TestRegistrationStoreSettingsWholeNumbers(t *testing.T) {
 	for _, env := range []string{"MINION_REGISTRATION_PENDING_DAYS", "MINION_REGISTRATION_MAX_OPEN_PER_IDENTITY"} {
-		for in, want := range map[string]int{"1": 1, " 30 ": 30, "100000": 100000, "9223372036854775807": math.MaxInt} {
+		for in, want := range map[string]int{"1": 1, " 30 ": 30, "100000": 100000, "9223372036854775807": math.MaxInt,
+			"9223372036854775808": math.MaxInt, "99999999999999999999999": math.MaxInt} {
 			h, err := ResolveHubRegistration(hubEnv(map[string]string{env: in}))
 			got := h.PendingDays
 			if env == "MINION_REGISTRATION_MAX_OPEN_PER_IDENTITY" {
@@ -56,7 +59,7 @@ func TestRegistrationStoreSettingsWholeNumbers(t *testing.T) {
 				t.Errorf("%s=%q: %d, %v", env, in, got, err)
 			}
 		}
-		for _, bad := range []string{"0", "-1", "1.5", "abc", "7d", "9223372036854775808"} {
+		for _, bad := range []string{"0", "-1", "1.5", "abc", "7d", "-9223372036854775809"} {
 			if _, err := ResolveHubRegistration(hubEnv(map[string]string{env: bad})); err == nil {
 				t.Errorf("%s=%q was accepted", env, bad)
 			}
@@ -77,15 +80,18 @@ func TestRegistrationStoreSettingsWholeNumbers(t *testing.T) {
 }
 
 // TestRegistrationStoreSettingsDeadline: a request waits the configured
-// number of days; a number that does not fit the clock gives the largest
-// time instead of wrapping around.
+// number of days; a number that reaches past the last time the API can carry
+// (9999-12-31) gives that time instead of wrapping around.
 func TestRegistrationStoreSettingsDeadline(t *testing.T) {
 	const now = int64(1_700_000_000_000)
 	if got := (HubRegistration{PendingDays: 7}).PendingDeadline(now); got != now+7*24*60*60*1000 {
 		t.Errorf("7 days: %d", got)
 	}
-	for _, days := range []int{math.MaxInt, math.MaxInt / 2} {
-		if got := (HubRegistration{PendingDays: days}).PendingDeadline(now); got != math.MaxInt64 {
+	if got := time.UnixMilli(MaxRegistrationDeadlineMS).UTC(); got != time.Date(9999, 12, 31, 23, 59, 59, 999e6, time.UTC) {
+		t.Errorf("the largest deadline is %s", got)
+	}
+	for _, days := range []int{math.MaxInt, math.MaxInt / 2, 3_000_000} {
+		if got := (HubRegistration{PendingDays: days}).PendingDeadline(now); got != MaxRegistrationDeadlineMS {
 			t.Errorf("%d days: %d", days, got)
 		}
 	}

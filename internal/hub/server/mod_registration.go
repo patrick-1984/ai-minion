@@ -113,6 +113,22 @@ func initRegistration(_ context.Context, env *Env, catalog *ops.Registry) error 
 	}
 
 	resolver := settings.Resolver()
+	// A value that registration would refuse is refused when it is saved.
+	for key, parse := range map[string]func(string) (int, error){
+		config.KeyRegistrationPendingDays:        config.ParseRegistrationPendingDays,
+		config.KeyRegistrationMaxOpenPerIdentity: config.ParseRegistrationMaxOpenPerIdentity,
+	} {
+		settings.OnChange([]string{key}, func(proposed *config.Resolver) error {
+			res, err := proposed.Resolve(key)
+			if err != nil {
+				return err
+			}
+			if _, err := parse(res.Value); err != nil {
+				return fmt.Errorf("%s must be a whole number from 1", key)
+			}
+			return nil
+		}, nil)
+	}
 	pol := &registrationPolicy{oidc: signIn, store: st,
 		settings: func() (config.HubRegistration, error) { return config.ResolveHubRegistration(resolver) }}
 	regs, err := svc.EnableRegistration(workers.RegistrationOptions{
@@ -173,6 +189,23 @@ func (p *registrationPolicy) domains(ctx context.Context, providerID string) ([]
 	return p.store.RegistrationDomains(ctx, providerID)
 }
 
+// signInDomains returns the domains of the provider for a sign-in that is
+// about to be filed: none when the provider is no longer configured and
+// enabled, so that a sign-in that was started before an administrator turned
+// the provider off cannot register a Worker.
+func (p *registrationPolicy) signInDomains(ctx context.Context, providerID string) ([]string, error) {
+	cfgs, err := p.providers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range cfgs {
+		if c.ID == providerID && !c.Disabled && c.Validate() == nil {
+			return p.domains(ctx, providerID)
+		}
+	}
+	return nil, nil
+}
+
 // registrationSignIn is the sign-in port of the registrations service: the
 // device sign-in of the Hub at the providers through which Workers may
 // register, with the check of the e-mail address against their domains.
@@ -225,7 +258,7 @@ func (s registrationSignIn) StartDevice(ctx context.Context, providerID string) 
 			case err != nil:
 				return workers.SignInIdentity{}, err
 			}
-			domains, err := s.pol.domains(ctx, providerID)
+			domains, err := s.pol.signInDomains(ctx, providerID)
 			if err != nil {
 				return workers.SignInIdentity{}, err
 			}
@@ -253,7 +286,7 @@ func (p registrationPage) PageSignIn(requestID string) (string, bool, bool) {
 }
 
 func (p registrationPage) RegistrationDomains(ctx context.Context, providerID string) ([]string, error) {
-	return p.pol.domains(ctx, providerID)
+	return p.pol.signInDomains(ctx, providerID)
 }
 
 func (p registrationPage) RegistrationSignedIn(ctx context.Context, requestID string, who oidc.RegistrationIdentity) error {

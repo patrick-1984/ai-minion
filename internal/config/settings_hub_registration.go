@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -77,13 +78,18 @@ type HubRegistration struct {
 	DefaultProviderDomainsSet bool
 }
 
+// MaxRegistrationDeadlineMS is the latest deadline of a registration request:
+// 9999-12-31T23:59:59.999Z in unix milliseconds, the last instant the API's
+// timestamps can carry.
+const MaxRegistrationDeadlineMS = int64(253402300799999)
+
 // PendingDeadline returns the deadline of a request that starts waiting for
 // approval at nowMS (unix milliseconds): PendingDays later. A number of days
-// that does not fit the clock gives the largest time instead.
+// that reaches past [MaxRegistrationDeadlineMS] gives that time instead.
 func (h HubRegistration) PendingDeadline(nowMS int64) int64 {
 	days := int64(h.PendingDays)
-	if days > (math.MaxInt64-nowMS)/msPerDay {
-		return math.MaxInt64
+	if nowMS >= MaxRegistrationDeadlineMS || days > (MaxRegistrationDeadlineMS-nowMS)/msPerDay {
+		return MaxRegistrationDeadlineMS
 	}
 	return nowMS + days*msPerDay
 }
@@ -101,8 +107,15 @@ func ParseRegistrationMaxOpenPerIdentity(v string) (int, error) {
 	return parseWholeFromOne(KeyRegistrationMaxOpenPerIdentity, v)
 }
 
+// parseWholeFromOne parses a whole number from 1. A number beyond the range of
+// int (which depends on the platform) is the largest int: every value from 1
+// is accepted on every platform.
 func parseWholeFromOne(key, v string) (int, error) {
 	n, err := strconv.Atoi(strings.TrimSpace(v))
+	var ne *strconv.NumError
+	if errors.As(err, &ne) && errors.Is(ne.Err, strconv.ErrRange) && n == math.MaxInt {
+		err = nil
+	}
 	if err != nil || n < 1 {
 		return 0, fmt.Errorf("config: %s must be a whole number from 1, got %q", key, v)
 	}

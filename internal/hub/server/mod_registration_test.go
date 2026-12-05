@@ -90,4 +90,16 @@ func TestRegistrationModuleServesSelfRegistration(t *testing.T) {
 	if code, body, _ := hc.do("GET", "/registrations", nil, nil); code != 200 || !strings.Contains(body, "Registration requests") {
 		t.Errorf("GET /registrations = %d", code)
 	}
+
+	// The settings take a whole number from 1: another value is refused
+	// when it is saved, not when a Worker registers.
+	for _, key := range []string{"registration_pending_days", "registration_max_open_per_identity"} {
+		code, body, _ := hc.do("POST", "/api/v1/ops/settings_set", map[string]any{"request_id": ops.NewUUIDv7(), "key": key, "value": "0"}, hdr)
+		if code == 200 || errCode(body) != proto.CodeInvalidArgument {
+			t.Errorf("settings_set %s=0 = %d %s", key, code, body)
+		}
+		if code, body, _ := hc.do("POST", "/api/v1/ops/settings_set", map[string]any{"request_id": ops.NewUUIDv7(), "key": key, "value": "30"}, hdr); code != 200 {
+			t.Errorf("settings_set %s=30 = %d %s", key, code, body)
+		}
+	}
 }
