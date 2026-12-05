@@ -495,8 +495,9 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 func (e *claudeEndpoint) recovery(worker string) string {
 	return "The pairing of this app's Minion Worker was cut off after the Hub accepted it, or the Worker was removed in the Hub, " +
 		"so the Hub does not admit it again with its present key. In the Hub, remove the Worker " + worker + " under Workers if it is " +
-		"listed there. Then quit the Claude app, delete the folder " + claudeShownPath(e.stateDir) + " (it holds only this app's Minion key and pairing) " +
-		"and open the app again: the Worker asks to be admitted with a new key, under Workers > Pairing requests."
+		"listed there. Then quit the Claude app, wait two minutes (its Worker stops about a minute later), delete everything in the folder " +
+		claudeShownPath(e.stateDir) + " except " + config.WorkerConfigFile + " (it keeps the Hub address) and open the app again: the Worker asks " +
+		"to be admitted with a new key, under Workers > Pairing requests."
 }
 
 // claudeShownPath is path as a tool answer shows it: under the user's home
