@@ -1,0 +1,75 @@
+{{/* The registration page of a Worker (epic E2, W5). Before the sign-in it shows nothing about the client. The
+confirmation code is in .Data.Request only for an admin. */}}
+{{define "content"}}{{with .Data}}{{if .Request}}{{with .Request}}
+<div class="page-head"><div><h1>Registration request</h1><p>A Worker registered itself after a sign-in and waits for approval.</p></div></div>
+<section class="panel" aria-labelledby="register-request-h" data-register-request>
+  <h2 id="register-request-h">{{.WorkerName}}</h2>
+  <dl class="facts-grid">
+    <div><dt>Account</dt><dd>{{.Account}}</dd></div>
+    <div><dt>Source address</dt><dd>{{if .SourceAddress}}<code>{{.SourceAddress}}</code>{{else}}<span class="muted">-</span>{{end}}</dd></div>
+    <div><dt>Platform</dt><dd>{{.Platform}}</dd></div>
+    <div><dt>Requested</dt><dd>{{.Requested}}</dd></div>
+    <div><dt>Waits until</dt><dd>{{.Expires}}</dd></div>
+    <div><dt>Worker fingerprint</dt><dd><span class="fp-words">{{.FingerprintWords}}</span><br><code>{{.Fingerprint}}</code></dd></div>
+    {{if .ConfirmationCode}}<div><dt>Confirmation code</dt><dd><code data-confirmation-code>{{.ConfirmationCode}}</code></dd></div>{{end}}
+  </dl>
+  <div id="register-decision" aria-live="polite">
+    <form method="post" action="{{.ApproveURL}}" hx-post="{{.ApproveURL}}" hx-target="#register-approve-result" hx-swap="innerHTML" hx-disabled-elt="find button" data-register-approve>
+      <input type="hidden" name="worker_fingerprint" value="{{.Fingerprint}}">
+      {{if .Admin}}<p class="muted">Approve it if the Worker shows the same confirmation code.</p>
+      {{if .OwnerName}}<p>Owner: <strong>{{.OwnerName}}</strong>, the Hub user linked to this account.</p>
+      {{else}}<div class="field">
+        <label for="register-owner">Owner</label>
+        <select id="register-owner" name="owner_id" aria-describedby="register-owner-help">
+          {{range .Owners}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+          {{end}}
+        </select>
+        <span id="register-owner-help" class="field-hint">The account is linked to no Hub user. The Worker joins the space of the owner.</span>
+      </div>
+      {{end}}{{else}}<div class="field">
+        <label for="register-code">Confirmation code shown on the client</label>
+        <input type="text" id="register-code" name="confirmation_code" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="7" required placeholder="e.g. 482-107">
+      </div>
+      {{end}}<button type="submit" data-control="approve">{{template "icon" "i-check"}}<span>Approve</span></button>
+      <div id="register-approve-result"></div>
+    </form>
+    <form method="post" action="{{.RejectURL}}" hx-post="{{.RejectURL}}" hx-target="#register-reject-result" hx-swap="innerHTML" hx-disabled-elt="find button" hx-confirm="Reject the registration request of {{.WorkerName}}? The Worker shows that it was rejected." data-register-reject>
+      <button type="submit" class="btn btn-danger" data-control="reject">Reject</button>
+      <div id="register-reject-result"></div>
+    </form>
+  </div>
+</section>
+{{end}}{{else}}
+<section class="card auth-card" aria-labelledby="register-h" data-register>
+  <h1 id="register-h">Register a Worker</h1>
+  {{if .SignIn}}{{if .Local}}
+  <p>Sign in with the name and password of your Hub account to register the Worker. Afterwards it waits for approval.</p>
+  <form method="post" action="{{.SignInURL}}" hx-post="{{.SignInURL}}" hx-target="#register-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" data-register-local>
+    <div class="field">
+      <label for="register-username">Username or e-mail</label>
+      <input type="text" id="register-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>
+    </div>
+    <div class="field">
+      <label for="register-password">Password</label>
+      <input type="password" id="register-password" name="password" autocomplete="current-password" required>
+    </div>
+    <button type="submit">{{template "icon" "i-login"}}<span>Sign in to register a Worker</span></button>
+    <div id="register-result" aria-live="polite"></div>
+  </form>
+  <noscript><p class="muted">Signing in needs JavaScript in this browser.</p></noscript>
+  {{else}}
+  <p>Sign in at your identity provider to register the Worker. Afterwards it waits for approval.</p>
+  <p><a class="btn" href="{{.StartURL}}" data-register-start>{{template "icon" "i-login"}}<span>Sign in to register a Worker</span></a></p>
+  {{end}}{{else}}
+  <p>A Hub admin approves this registration request under Registration requests.</p>
+  {{if .LoginURL}}<p class="muted">With a Hub account that may approve it, sign in to the Hub to approve it here.</p>
+  <p><a class="btn btn-secondary" href="{{.LoginURL}}">{{template "icon" "i-login"}}<span>Sign in to the Hub</span></a></p>{{end}}
+  {{end}}
+</section>
+{{end}}{{end}}{{end}}
+{{define "register_requested"}}<div role="status" data-register-requested>
+  <p>Registration requested for <strong>{{.Account}}</strong>.</p>
+  <p>The Worker shows this account and a confirmation code, and waits for approval. A Hub admin approves it under Registration requests.</p>
+  <p>To approve it yourself, <a href="{{.LoginURL}}">sign in to the Hub</a> and type the confirmation code the Worker shows.</p>
+</div>{{end}}
+{{define "register_decided"}}<p role="status" data-register-decided>{{.}}</p>{{end}}
