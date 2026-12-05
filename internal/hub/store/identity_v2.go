@@ -354,10 +354,12 @@ type IssuanceParams struct {
 // last_issued = serial (which must be higher than the recorded last_issued),
 // resets the lockout counters of the scope, and for a rotation also appends
 // the transition, replaces the identity, records the new sealed-root hash,
-// clears migrated_from_06, revokes every invitation key and retires every
-// invitation code that has not expired, erasing every sealed code; the audit
+// clears migrated_from_06, revokes every invitation key, retires every
+// invitation code that has not expired, erasing every sealed code, and closes
+// every registration request that waits for approval as expired; the audit
 // rows commit in the same transaction. A certificate reissue (no rotation)
-// leaves keys and codes as they are. It does not make the commit durable.
+// leaves keys, codes and requests as they are. It does not make the commit
+// durable.
 func (s *Store) CommitIssuance(ctx context.Context, p IssuanceParams) error {
 	if len(p.Cert) != 153 || p.Serial <= 0 {
 		return errors.New("store: malformed certificate commit")
@@ -439,6 +441,13 @@ func (s *Store) applyRotation(ctx context.Context, tx *sql.Tx, row HubIdentityV2
 	}
 	if err := retireInvitationCodes(ctx, tx, t.CreatedAt); err != nil {
 		return err
+	}
+	// A registration request is approved only under the root it was made
+	// under (epic E2): every request that waits for approval ends with the
+	// old root. A decided request is not a withdrawal.
+	if _, err := tx.ExecContext(ctx, `UPDATE registration_requests SET state = ?, decided_at = ? WHERE state = ?`,
+		RegistrationExpired, t.CreatedAt, RegistrationAwaitingApproval); err != nil {
+		return fmt.Errorf("store: close registration requests: %w", err)
 	}
 	at := withdrawalAt(t.CreatedAt)
 	ws := make([]Withdrawal, 0, len(keys)+len(codes))
