@@ -26,7 +26,10 @@ package cli
 // account and enrolls the new one with the code. The code is read (--code,
 // typed at the prompt, or MINION_CODE_FILE) after the decision and before the
 // old Worker is stopped, so that a missing code changes nothing; the cleared
-// profile holds no enrolment resume record of the old Hub any more. The
+// profile holds no enrolment resume record of the old Hub any more. With
+// self-registration (epic E2: --register, or Enter at the code prompt) the
+// new Worker registers by a sign-in instead (worker_register.go), and the
+// replacement counts as live once the new Worker shows its request. The
 // installer's two-step consent (--prepare-join, --join-consent) is for join
 // tokens only.
 
@@ -603,6 +606,10 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 			return true, err
 		}
 		newHub, newFingerprint, newWords = hub.Server, hub.Fingerprint, "checked with the invitation code"
+		if deps.code != nil && deps.code.registerFlag {
+			// Self-registration (epic E2): verified TLS or --hub-fingerprint.
+			newWords = "checked by its certificate when this Worker registers"
+		}
 	}
 	if m, err := agent.ParseHubExpectation(newFingerprint); err == nil && m.Words() != "" {
 		newWords = m.Words()

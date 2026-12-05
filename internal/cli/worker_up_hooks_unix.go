@@ -3,11 +3,13 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -16,20 +18,26 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 )
 
+// registerWaitsMarker is what "worker pre-start-owner" writes on its standard
+// output when the Worker it set up waits in a registration.
+const registerWaitsMarker = 'R'
+
 // The owner runs the enrollment hook, so SQLite, its auxiliary files and
 // the private key are opened with the same credentials as the future Worker.
 // Stdout carries one request byte only if the hook actually needs a key, or
-// the enrollment with an invitation code (code, when not nil) needs the code;
-// human output goes to stderr. No token, key or code is in the child's argv or
-// environment.
-func runOwnerHooks(ctx context.Context, owner *ownerSetup, s agent.Settings, code *identity.PairingCode, in io.Reader, out io.Writer) error {
+// the enrollment with an invitation code (code, when not nil) needs the code,
+// and at the end one byte (registerWaitsMarker) when the Worker waits in a
+// registration; human output goes to stderr. No token, key or code is in the
+// child's argv or environment.
+func runOwnerHooks(ctx context.Context, owner *ownerSetup, s agent.Settings, hi ownerHookInput, in io.Reader, out io.Writer) (waits bool, err error) {
+	code := hi.code
 	hub, err := config.ResolveWorkerHub(s.Resolver)
 	if err != nil {
-		return err
+		return false, err
 	}
 	given, _, err := config.InviteKeyGiven(s.Resolver)
 	if err != nil {
-		return err
+		return false, err
 	}
 	keyArg := ""
 	if given && code == nil {
@@ -40,20 +48,21 @@ func runOwnerHooks(ctx context.Context, owner *ownerSetup, s agent.Settings, cod
 	if code != nil {
 		args = append(args, "--"+codeFlag, "-")
 	}
+	args = append(args, hi.helperArgs()...)
 	cmd := commandAsUser(ctx, owner.Target, owner.Binary, args)
 	request, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = request.Close() }()
 	input, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = input.Close() }()
 	cmd.Stderr = out
 	if err := cmd.Start(); err != nil {
-		return err
+		return false, err
 	}
 	var signal [1]byte
 	_, readErr := io.ReadFull(request, signal[:])
@@ -66,20 +75,27 @@ func runOwnerHooks(ctx context.Context, owner *ownerSetup, s agent.Settings, cod
 		if err == nil {
 			_, err = fmt.Fprintln(input, key.Value)
 		}
+	case readErr == nil && signal[0] == registerWaitsMarker:
+		waits = true
 	case readErr != nil && !errors.Is(readErr, io.EOF):
 		err = readErr
 	case readErr == nil:
 		err = errors.New("unexpected request from the enrollment helper")
 	}
 	_ = input.Close()
+	if err == nil && readErr == nil && signal[0] == '?' {
+		// After the code, the helper says whether a registration waits.
+		rest, _ := io.ReadAll(request)
+		waits = bytes.IndexByte(rest, registerWaitsMarker) >= 0
+	}
 	waitErr := cmd.Wait()
 	if err != nil {
-		return err
+		return false, err
 	}
 	if waitErr != nil {
-		return fmt.Errorf("pre-start hooks as %s failed: %w; no service was installed or changed", owner.Target.User, waitErr)
+		return false, fmt.Errorf("pre-start hooks as %s failed: %w; no service was installed or changed", owner.Target.User, waitErr)
 	}
-	return nil
+	return waits, nil
 }
 
 // requestInvite notifies the parent on the first stdin read. The hook checks
@@ -115,6 +131,21 @@ func init() {
 			}
 			request := &requestInvite{}
 			s := agent.Settings{WorkerCore: core, Resolver: res, InviteStdin: request, Logger: logger}
+			ctx, out := cmdContext(cmd), cmd.ErrOrStderr()
+			// The registration follows the rules worker up chose (how long
+			// it runs here, the browser); the terminal is asked directly.
+			untilName, _ := cmd.Flags().GetString("register-until")
+			until, _ := parseRegisterUntil(untilName)
+			hub, err := config.ResolveWorkerHub(res)
+			if err != nil {
+				return err
+			}
+			f := &regFront{out: out, tty: openReplaceTerminal, interactive: until != untilFirstAnswer, until: until,
+				keepRunning: until == untilApproved, name: core.Name, hub: hub.Server, now: time.Now, browser: openBrowser}
+			if noBrowser, _ := cmd.Flags().GetBool(noBrowserFlag); noBrowser {
+				f.browser = nil
+			}
+			waits := false
 			if v, _ := cmd.Flags().GetString(codeFlag); v == "-" {
 				// The parent hands the invitation code over on standard
 				// input, after the request byte, as it hands a key over.
@@ -126,14 +157,45 @@ func init() {
 				if err != nil {
 					return errors.New("the invitation code handed over by worker up is malformed")
 				}
-				if err := enrollWithCode(cmdContext(cmd), s, code, nil, cmd.ErrOrStderr()); err != nil {
+				reg, err := enrollWithCode(ctx, s, code, nil, out)
+				if err != nil {
 					return err
 				}
+				if reg != nil {
+					f.preRegistered = true
+					f.show(*reg)
+					waits = true
+					if until == untilApproved {
+						approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
+						if err != nil {
+							return err
+						}
+						waits = !approved
+					}
+				}
+			} else if register, _ := cmd.Flags().GetBool(registerFlag); register {
+				approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
+				if err != nil {
+					return err
+				}
+				waits = !approved
 			}
-			return runUpHooks(cmdContext(cmd), workerUpDeps{}, s, cmd.ErrOrStderr())
+			if err := runUpHooks(ctx, workerUpDeps{}, s, out); err != nil {
+				return err
+			}
+			if waits {
+				// The parent shows the registration once the service took
+				// it over.
+				_, err := os.Stdout.Write([]byte{registerWaitsMarker})
+				return err
+			}
+			return nil
 		}}
 		addNamedSettingFlags(cmd, config.Default, config.KeyStateDir, config.KeyName, config.KeyServer, config.KeyHubFingerprint, config.KeyInviteKey)
 		cmd.Flags().String(codeFlag, "", "With -: read the invitation code from standard input and enroll with it first")
+		cmd.Flags().Bool(registerFlag, false, "Register the Worker by a sign-in first")
+		cmd.Flags().String("register-until", "", "How long a registration runs here: first, approval or approved")
+		cmd.Flags().Bool(noBrowserFlag, false, "Do not open the sign-in address in a browser")
 		workerCommand(root).AddCommand(cmd)
 	})
 }

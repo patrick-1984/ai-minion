@@ -14,7 +14,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
-	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -59,8 +59,9 @@ type workerUpDeps struct {
 	liveClient func() client.Backend
 	windows    *windowsUpDeps
 	// ownerHooks runs the enrollment (with the invitation code, when one is
-	// given) and the pre-start hooks as the target user.
-	ownerHooks func(context.Context, *ownerSetup, agent.Settings, *identity.PairingCode, io.Reader, io.Writer) error
+	// given) or the registration, and the pre-start hooks as the target user;
+	// waits reports that the Worker waits in a registration.
+	ownerHooks func(context.Context, *ownerSetup, agent.Settings, ownerHookInput, io.Reader, io.Writer) (waits bool, err error)
 	// readStatus asks the newly started Worker for its onboarding summary.
 	readStatus     upStatusReader
 	stopForeground func(context.Context, string, *ownerSetup) error
@@ -110,7 +111,7 @@ func defaultWorkerUpDeps(stderr io.Writer) workerUpDeps {
 		readStatus:     readUpStatus,
 		ownerHooks:     runOwnerHooks,
 		replace:        defaultReplaceDeps(),
-		codes:          workerCodeDeps{},
+		codes:          workerCodeDeps{register: proto.RegisterEnabled},
 	}
 }
 
@@ -206,10 +207,26 @@ to the mounted file during configuration.`,
 	cmd.Flags().StringVar(&asUser, "as-user", "", "Install the service for this Unix user (needs root; default: the user that ran sudo)")
 	addSettingFlags(cmd, deps.registry(), config.ScopeWorker)
 	addJoinFlag(cmd, deps.registry())
-	addCodeFlag(cmd)
+	addCodeFlag(cmd, deps.codes)
 	addReplaceFlags(cmd)
+	if deps.codes.register {
+		cmd.Long += registerHelp
+	}
 	return cmd
 }
+
+// registerHelp is the part of the help of "worker up" about self-registration.
+const registerHelp = `
+
+Without an invitation code, press Enter at the code prompt (or give
+--register, which works without a terminal too) to register the Worker by a
+sign-in: the command shows the identity provider's address and a sign-in
+code, or the address of a Hub page, with a QR code, and opens the address in
+the browser of a graphical session (not with --no-browser). After the sign-in
+it shows the account, the confirmation code and where the request can be
+approved. Once the request waits for approval, the service takes it over and
+the window can be closed. Without a terminal the service takes it over at
+once, and minion worker status shows the sign-in and the confirmation code.`
 
 func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnly bool, asUser string) error {
 	// First of all, before a join token is expanded or any setup runs: the
@@ -263,7 +280,10 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 				_, _ = fmt.Fprintln(cmd.OutOrStdout(), declinedMarker)
 				return nil
 			}
-			return err
+			if err != nil {
+				return err
+			}
+			return deps.code.followUp()
 		}
 		if consent, _ := cmd.Flags().GetString("join-consent"); consent != "" {
 			deps.requireLive = true
@@ -310,9 +330,12 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 			return errors.New("to run the Worker as root, run the command again without --state-dir, MINION_STATE_DIR and XDG_STATE_HOME (they can name a directory of the user); sudo -i gives a clean root environment")
 		}
 		_, _ = fmt.Fprintln(cmd.OutOrStdout(), "The Worker will run as root and serve root's tmux sessions.")
-		return installWorkerService(cmd, deps, det, "root", configureOnly)
+		err = installWorkerService(cmd, deps, det, "root", configureOnly)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	return deps.code.followUp()
 }
 
 // warnWindowsService warns a foreground Worker while the LocalSystem Windows
@@ -359,7 +382,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		if err := deps.code.prepare(cmdContext(cmd), cmd, res, st, stderr); err != nil {
 			return err
 		}
-		sd.codeGiven = deps.code.ready()
+		sd.codeGiven, sd.registering = deps.code.ready(), deps.code.registers()
 	}
 	if err := sd.firstRun(cmd, res, nil, nil); err != nil {
 		return err
@@ -374,10 +397,14 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		}
 	}
 	code := deps.code.value()
-	if code == nil {
+	if code == nil && !deps.code.registers() {
 		return nil
 	}
 	core, err := config.ResolveWorkerCore(res)
+	if err != nil {
+		return err
+	}
+	hub, err := config.ResolveWorkerHub(res)
 	if err != nil {
 		return err
 	}
@@ -385,7 +412,29 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 	if err != nil {
 		return err
 	}
-	return enrollWithCode(cmdContext(cmd), agent.Settings{WorkerCore: core, Resolver: res, Logger: logger}, *code, deps.codes.dialer, cmd.OutOrStdout())
+	s := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger}
+	// A registration that waits is continued by the foreground Worker.
+	var f *regFront
+	approved := false
+	if code != nil {
+		v, err := enrollWithCode(cmdContext(cmd), s, *code, deps.codes.dialer, cmd.OutOrStdout())
+		if err != nil || v == nil {
+			return err
+		}
+		f = deps.registerFront(cmd.OutOrStdout(), core.Name, hub.Server, false, true)
+		f.preRegistered = true
+		f.show(*v)
+	} else {
+		f = deps.registerFront(cmd.OutOrStdout(), core.Name, hub.Server, false, true)
+		if approved, err = deps.codes.registerHere(cmdContext(cmd), s, f); err != nil {
+			return err
+		}
+	}
+	if !approved && !f.interactive {
+		f.printf("The Worker carries on with the registration when it runs: minion worker status shows the sign-in address and " +
+			"code, then the account and the confirmation code.\n")
+	}
+	return nil
 }
 
 // installWorkerService is the service path of "worker up": resolve the
@@ -497,7 +546,7 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	if err := deps.code.prepare(ctx, cmd, codeRes, st, stderr); err != nil {
 		return err
 	}
-	deps.setup.codeGiven = deps.code.ready()
+	deps.setup.codeGiven, deps.setup.registering = deps.code.ready(), deps.code.registers()
 
 	// A Worker that was never set up gets the wizard (on a terminal) or a
 	// clear refusal, before anything is installed or changed. The wizard saves
@@ -577,19 +626,54 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		}
 	}
 	hookSettings := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger, InviteArgvWarned: inviteWarned}
-	// An invitation code enrolls the Worker first, where the hooks run: as
-	// the target user when root sets up another user's Worker.
+	// An invitation code enrolls the Worker first, and a registration runs,
+	// where the hooks run: as the target user when root sets up another
+	// user's Worker. waiting is a registration that waits for approval: the
+	// running Worker takes it over (worker_register.go).
 	code := deps.code.value()
-	if owned && deps.ownerHooks != nil {
+	hubAddr, _ := config.ResolveWorkerHub(res)
+	newFront := func() *regFront { return deps.registerFront(out, core.Name, hubAddr.Server, configureOnly, false) }
+	var waiting *regFront
+	switch {
+	case owned && deps.ownerHooks != nil:
 		if err := st.give(); err != nil {
 			return err
 		}
-		err = deps.ownerHooks(ctx, owner, hookSettings, code, cmd.InOrStdin(), out)
-	} else if code != nil {
-		if err = enrollWithCode(ctx, hookSettings, *code, deps.codes.dialer, out); err == nil {
+		var waits bool
+		in := ownerHookInput{code: code, register: deps.code.registers()}
+		if code != nil || in.register {
+			in.front = newFront()
+		}
+		if waits, err = deps.ownerHooks(ctx, owner, hookSettings, in, cmd.InOrStdin(), out); waits {
+			waiting = in.front
+		}
+	case code != nil:
+		var v *agent.RegistrationView
+		if v, err = enrollWithCode(ctx, hookSettings, *code, deps.codes.dialer, out); err == nil && v != nil {
+			front := newFront()
+			front.preRegistered = true
+			front.show(*v)
+			waiting = front
+			if front.until == untilApproved {
+				var approved bool
+				if approved, err = deps.codes.registerHere(ctx, hookSettings, front); approved {
+					waiting = nil
+				}
+			}
+		}
+		if err == nil {
 			err = runUpHooks(ctx, deps, hookSettings, out)
 		}
-	} else {
+	case deps.code.registers():
+		var approved bool
+		front := newFront()
+		if approved, err = deps.registerUp(ctx, hookSettings, front); err == nil {
+			if !approved {
+				waiting = front
+			}
+			err = runUpHooks(ctx, deps, hookSettings, out)
+		}
+	default:
 		err = runUpHooks(ctx, deps, hookSettings, out)
 	}
 	if err != nil {
@@ -624,16 +708,36 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	}
 	_, _ = fmt.Fprintf(out, "Settings saved to %s.\n", path)
 	if configureOnly {
+		if waiting != nil {
+			waiting.printf("The Worker carries on with the registration when it runs: minion worker status shows the sign-in address " +
+				"and code, then the account and the confirmation code.\n")
+		}
 		return nil
 	}
 
 	// All background managers use the same identity and readiness summary.
+	// A registration that waits is shown once the running Worker took it
+	// over.
+	readStatus := func(ctx context.Context) (agent.StatusReport, error) { return deps.readStatus(ctx, stateDir, owner) }
 	summary := func(ctx context.Context) error {
 		if deps.readStatus == nil {
 			return nil
 		}
 		commands := upNextCommands(det, target, owner != nil, pinState, stateDir)
+		if waiting != nil {
+			report, err := awaitRegistration(ctx, readStatus, deps.codes.pollEvery())
+			report.WriteStartupSummary(out, commands)
+			return err
+		}
 		return showUpStatus(ctx, out, stateDir, owner, deps.readStatus, commands)
+	}
+	// handOver follows a registration that the running Worker took over, at
+	// the end of the command (after a replacement committed).
+	cmdCtx := ctx
+	handOver := func() {
+		if waiting != nil && deps.readStatus != nil {
+			deps.code.after = func() error { return waiting.handedOver(cmdCtx, readStatus, deps.codes.pollEvery()) }
+		}
 	}
 
 	if !owned && deps.liveClient != nil {
@@ -658,6 +762,9 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		})
 		if err == nil && deps.requireLive && summaryErr != nil {
 			return fmt.Errorf("the new Worker did not come up: %w", summaryErr)
+		}
+		if err == nil && summaryErr == nil {
+			handOver()
 		}
 		return err
 	}
@@ -701,7 +808,9 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 			return fmt.Errorf("the new Worker did not come up: %w", err)
 		}
 		_, _ = fmt.Fprintf(stderr, "The Worker was started, but its state could not be shown (%v). Check it with: minion worker status\n", err)
+		return nil
 	}
+	handOver()
 	return nil
 }
 
