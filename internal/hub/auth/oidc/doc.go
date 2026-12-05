@@ -20,6 +20,16 @@
 //     session for the Hub identity operations; with the purpose reveal it is
 //     made for one invitation instead, raises nothing and shows that
 //     invitation's code through the [InvitationRevealer] (invitation_reveal).
+//   - devicegrant.go: the device sign-in of a Worker registration (epic E2):
+//     the OAuth 2.0 Device Authorization Grant (RFC 8628), run by the Hub with
+//     its existing client. [Service.StartDeviceSignIn] returns the address and
+//     the sign-in code that the machine shows and keeps the device code;
+//     [Service.AwaitDeviceSignIn] polls, verifies the ID token and returns the
+//     identity, and drops the tokens. [ErrDeviceUnavailable] tells the caller
+//     to use the Hub sign-in page instead.
+//   - claims.go: the e-mail claims of a registration, from the ID token or,
+//     when it lacks them, from the provider's UserInfo answer for the same
+//     subject.
 //
 // Persistence is the store's: [Store] and [ConfigSource] are the ports, and the
 // tests run the whole flow against an in-process fake issuer over TLS with a

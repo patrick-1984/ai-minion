@@ -178,7 +178,9 @@ type Identity struct {
 	// Issuer and Subject identify the account at the IdP.
 	Issuer, Subject string
 	// Claims holds every claim of the ID token. Only the configured role claim
-	// and preferred_username are ever read from it.
+	// and preferred_username are ever read from it, and the e-mail claims for
+	// account linking and Worker registration. After a device sign-in the
+	// e-mail claims may be those of the provider's UserInfo answer (claims.go).
 	Claims map[string]any
 }
 
@@ -199,6 +201,10 @@ type Provider struct {
 	op       *gooidc.Provider
 	verifier *gooidc.IDTokenVerifier
 	client   *http.Client
+	// deviceAuthURL is the device authorization endpoint of the discovery
+	// document, or "" when it names none that may be used
+	// ([deviceEndpoint]).
+	deviceAuthURL string
 }
 
 // Config returns the configuration the provider was discovered with.
@@ -273,10 +279,11 @@ func Discover(ctx context.Context, cfg Config) (*Provider, error) {
 		return nil, err
 	}
 	return &Provider{
-		cfg:      cfg,
-		op:       op,
-		client:   client,
-		verifier: op.Verifier(&gooidc.Config{ClientID: cfg.ClientID}),
+		cfg:           cfg,
+		op:            op,
+		client:        client,
+		verifier:      op.Verifier(&gooidc.Config{ClientID: cfg.ClientID}),
+		deviceAuthURL: deviceEndpoint(cfg, op),
 	}, nil
 }
 
@@ -297,12 +304,31 @@ func checkEndpoints(cfg Config, op *gooidc.Provider) error {
 	for _, e := range []struct{ name, raw string }{
 		{"authorization_endpoint", ep.AuthURL}, {"token_endpoint", ep.TokenURL}, {"jwks_uri", doc.JWKSURI},
 	} {
-		u, err := url.Parse(e.raw)
-		if err != nil || u.Scheme != "https" || u.Host == "" {
+		if !isHTTPS(e.raw) {
 			return fmt.Errorf("oidc: discovery at %s: %s is not an https URL", cfg.Issuer, e.name)
 		}
 	}
 	return nil
+}
+
+// isHTTPS reports whether raw is an https URL with a host.
+func isHTTPS(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != ""
+}
+
+// deviceEndpoint returns the device authorization endpoint of the discovery
+// document (RFC 8628), or "" when it names none or one that is not https:
+// the device request carries the client secret, so it goes to no other
+// endpoint; the insecure flag lifts the rule, as it does for the other
+// endpoints. Without the endpoint the device sign-in is not available and
+// the Hub page is used (devicegrant.go); the browser login does not need it.
+func deviceEndpoint(cfg Config, op *gooidc.Provider) string {
+	raw := op.Endpoint().DeviceAuthURL
+	if raw == "" || (!cfg.InsecureSkipVerify && !isHTTPS(raw)) {
+		return ""
+	}
+	return raw
 }
 
 func (p *Provider) oauth(redirectURL string) *oauth2.Config {
@@ -360,12 +386,17 @@ func (p *Provider) Exchange(ctx context.Context, redirectURL, code, codeVerifier
 // sanitizeExchangeError keeps the cause of a failed exchange without the
 // response body, which an IdP may fill with details about the request.
 func sanitizeExchangeError(err error) error {
+	return sanitizeEndpointError(err, "token endpoint")
+}
+
+// sanitizeEndpointError is [sanitizeExchangeError] for the named endpoint.
+func sanitizeEndpointError(err error, endpoint string) error {
 	var re *oauth2.RetrieveError
 	if errors.As(err, &re) {
 		if re.ErrorCode != "" {
-			return fmt.Errorf("the token endpoint answered %d (%s)", re.Response.StatusCode, re.ErrorCode)
+			return fmt.Errorf("the %s answered %d (%s)", endpoint, re.Response.StatusCode, re.ErrorCode)
 		}
-		return fmt.Errorf("the token endpoint answered %d", re.Response.StatusCode)
+		return fmt.Errorf("the %s answered %d", endpoint, re.Response.StatusCode)
 	}
 	return err
 }
@@ -385,13 +416,19 @@ var (
 // and that its nonce is wantNonce, and returns the identity it names. The
 // subject is required.
 func (p *Provider) VerifyIDToken(ctx context.Context, raw, wantNonce string) (Identity, error) {
+	return p.verifyIDToken(ctx, raw, true, wantNonce)
+}
+
+// verifyIDToken is [Provider.VerifyIDToken]; with checkNonce false it skips
+// the nonce comparison, for the device grant, which has no nonce.
+func (p *Provider) verifyIDToken(ctx context.Context, raw string, checkNonce bool, wantNonce string) (Identity, error) {
 	ctx, cancel := context.WithTimeout(gooidc.ClientContext(ctx, p.client), p.cfg.timeout())
 	defer cancel()
 	tok, err := p.verifier.Verify(ctx, raw)
 	if err != nil {
 		return Identity{}, fmt.Errorf("%w: %w", ErrInvalidIDToken, err)
 	}
-	if wantNonce == "" || subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(wantNonce)) != 1 {
+	if checkNonce && (wantNonce == "" || subtle.ConstantTimeCompare([]byte(tok.Nonce), []byte(wantNonce)) != 1) {
 		return Identity{}, ErrNonceMismatch
 	}
 	if tok.Subject == "" {

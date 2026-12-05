@@ -1,0 +1,185 @@
+package oidc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"time"
+
+	gooidc "github.com/coreos/go-oidc/v3/oidc"
+	"golang.org/x/oauth2"
+
+	"github.com/patrick-1984/ai-minion/internal/logx"
+)
+
+// The device sign-in of a Worker registration (epic E2, D1, Q5): the OAuth 2.0
+// Device Authorization Grant (RFC 8628), run by the Hub with its existing
+// client of the provider. The Hub asks the provider for a device code and a
+// sign-in code, the machine only shows the address and the sign-in code, and
+// the Hub polls the token endpoint itself. The machine never talks to the
+// provider and never holds a token. The order of the steps follows NetBird's
+// device flow; the HTTP exchange is golang.org/x/oauth2's.
+
+// deviceScopes are the scopes of a device sign-in: a registration needs the
+// subject and the e-mail claims (flow 4.2, step 5).
+var deviceScopes = []string{gooidc.ScopeOpenID, "email"}
+
+// defaultDeviceInterval is the polling interval when the provider names none
+// (RFC 8628, section 3.2).
+const defaultDeviceInterval = 5 * time.Second
+
+// Errors of the device sign-in, matched with [errors.Is].
+var (
+	// ErrDeviceUnavailable is "device login not available": the provider
+	// announces no device authorization endpoint (or one that is not https),
+	// refused or failed the device request or did not answer it within its
+	// deadline, the sign-in code expired before anybody signed in with it,
+	// the polling ended with any other error than the person's refusal, or
+	// the token answer held no ID token that verifies. The caller uses the
+	// Hub sign-in page instead (Q6).
+	ErrDeviceUnavailable = errors.New("oidc: device login is not available")
+	// ErrDeviceRefused is returned when the person refused the sign-in at the
+	// provider (access_denied). It is about the person: the method does not
+	// change.
+	ErrDeviceRefused = errors.New("oidc: the sign-in was refused at the identity provider")
+)
+
+// DeviceSignIn is a started device sign-in. Its exported fields are what the
+// machine shows. The device code stays in the Hub: it is sent only to the
+// provider's token endpoint and is never part of an output.
+type DeviceSignIn struct {
+	// VerificationURI is the address where the person enters the sign-in
+	// code.
+	VerificationURI string
+	// VerificationURIComplete is the address with the sign-in code in it,
+	// or "" when the provider sent none.
+	VerificationURIComplete string
+	// UserCode is the sign-in code the person enters.
+	UserCode string
+	// Expiry is when the device code and the sign-in code expire.
+	Expiry time.Time
+	// Interval is the polling interval the provider asked for.
+	Interval time.Duration
+
+	// poll is behind a pointer, so that fmt prints only its address.
+	poll *devicePoll
+}
+
+// devicePoll is what the Hub keeps to poll for a [DeviceSignIn].
+type devicePoll struct {
+	provider   *Provider
+	deviceCode logx.Secret
+}
+
+// StartDeviceSignIn sends the device authorization request to the enabled
+// provider with the given id, with the Hub's client and under the provider's
+// deadline (10 s by default), and returns the sign-in to show. A failure that
+// makes the device method unusable for this sign-in wraps
+// [ErrDeviceUnavailable]; an unknown or disabled provider is another error.
+func (s *Service) StartDeviceSignIn(ctx context.Context, providerID string) (*DeviceSignIn, error) {
+	cfg, err := s.find(ctx, providerID)
+	if err != nil {
+		return nil, err
+	}
+	p, err := s.provider(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDeviceUnavailable, err)
+	}
+	return p.startDeviceSignIn(ctx)
+}
+
+// AwaitDeviceSignIn polls the provider that started d by the rules of RFC
+// 8628 (authorization_pending: wait; slow_down: a longer interval) until the
+// person signed in, refused, or the sign-in code expired. It verifies the ID
+// token of the answer (signature, issuer, audience, expiry; the device grant
+// has no nonce) and returns the identity it names, with the e-mail claims of
+// the provider's UserInfo answer when the ID token lacks them (claims.go). The
+// tokens of the answer are dropped.
+//
+// The errors are [ErrDeviceRefused], [ErrDeviceUnavailable] (wrapped), an
+// error of the UserInfo request ([ErrUserInfoMismatch] among them), or the
+// error of ctx when the caller gave up.
+func (s *Service) AwaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Identity, error) {
+	if d == nil || d.poll == nil {
+		return Identity{}, errors.New("oidc: no device sign-in was started")
+	}
+	return d.poll.provider.awaitDeviceSignIn(ctx, d)
+}
+
+// deviceOAuth is the client configuration of the device grant. The client
+// authenticates with its secret in the form: the device request cannot carry
+// it in a header (oauth2 sends only the form there), and a fixed style keeps
+// every poll at one request, where the detection of the style would send each
+// pending poll twice.
+func (p *Provider) deviceOAuth() *oauth2.Config {
+	c := p.oauth("")
+	c.Scopes = deviceScopes
+	c.Endpoint.DeviceAuthURL = p.deviceAuthURL
+	c.Endpoint.AuthStyle = oauth2.AuthStyleInParams
+	return c
+}
+
+func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error) {
+	if p.deviceAuthURL == "" {
+		return nil, fmt.Errorf("%w: the provider announces no https device authorization endpoint", ErrDeviceUnavailable)
+	}
+	ctx, cancel := context.WithTimeout(gooidc.ClientContext(ctx, p.client), p.cfg.timeout())
+	defer cancel()
+	var opts []oauth2.AuthCodeOption
+	if secret := p.cfg.ClientSecret.Reveal(); secret != "" {
+		opts = append(opts, oauth2.SetAuthURLParam("client_secret", secret))
+	}
+	da, err := p.deviceOAuth().DeviceAuth(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the device request failed: %w", ErrDeviceUnavailable, sanitizeEndpointError(err, "device authorization endpoint"))
+	}
+	if da.DeviceCode == "" || da.UserCode == "" || da.VerificationURI == "" || da.Expiry.IsZero() {
+		return nil, fmt.Errorf("%w: the device answer lacks a device code, sign-in code, address or expiry", ErrDeviceUnavailable)
+	}
+	interval := defaultDeviceInterval
+	if da.Interval > 0 && da.Interval <= math.MaxInt64/int64(time.Second) {
+		interval = time.Duration(da.Interval) * time.Second
+	}
+	return &DeviceSignIn{
+		VerificationURI:         da.VerificationURI,
+		VerificationURIComplete: da.VerificationURIComplete,
+		UserCode:                da.UserCode,
+		Expiry:                  da.Expiry,
+		Interval:                interval,
+		poll:                    &devicePoll{provider: p, deviceCode: logx.Secret(da.DeviceCode)},
+	}, nil
+}
+
+func (p *Provider) awaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Identity, error) {
+	da := &oauth2.DeviceAuthResponse{
+		DeviceCode: d.poll.deviceCode.Reveal(),
+		Expiry:     d.Expiry,
+		Interval:   int64(d.Interval / time.Second),
+	}
+	// oauth2 polls until the expiry of the sign-in code; each request has
+	// the provider's deadline (the HTTP client's).
+	tok, err := p.deviceOAuth().DeviceAccessToken(gooidc.ClientContext(ctx, p.client), da)
+	if err != nil {
+		if ctx.Err() != nil {
+			return Identity{}, ctx.Err()
+		}
+		var re *oauth2.RetrieveError
+		if errors.As(err, &re) && re.ErrorCode == "access_denied" {
+			return Identity{}, ErrDeviceRefused
+		}
+		if errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(d.Expiry) {
+			return Identity{}, fmt.Errorf("%w: the sign-in code expired before anybody signed in with it", ErrDeviceUnavailable)
+		}
+		return Identity{}, fmt.Errorf("%w: polling failed: %w", ErrDeviceUnavailable, sanitizeExchangeError(err))
+	}
+	raw, _ := tok.Extra("id_token").(string)
+	if raw == "" {
+		return Identity{}, fmt.Errorf("%w: %w", ErrDeviceUnavailable, ErrNoIDToken)
+	}
+	ident, err := p.verifyIDToken(ctx, raw, false, "")
+	if err != nil {
+		return Identity{}, fmt.Errorf("%w: %w", ErrDeviceUnavailable, err)
+	}
+	return p.withEmailClaims(ctx, ident, logx.Secret(tok.AccessToken))
+}
