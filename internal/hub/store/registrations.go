@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -313,6 +314,208 @@ UPDATE registration_requests SET state = ?, decided_by = ?, decided_at = ?
 		}
 		return s.auditIn(ctx, tx, p.Audit)
 	})
+}
+
+// MaxRegistrationWrongCodes is the number of wrong confirmation codes after
+// which typed approval is closed for a request (decision D5); an admin, who
+// approves without a code, can still approve it.
+const MaxRegistrationWrongCodes = 5
+
+// Errors of the approval of a registration request. Callers match them with
+// errors.Is.
+var (
+	// ErrRegistrationNotApprover: the approver does not hold the right to
+	// approve the request now: an active admin approves every request, an
+	// active Hub user only a request whose identity is linked to them.
+	ErrRegistrationNotApprover = errors.New("store: the approver may not approve this registration request")
+	// ErrRegistrationCodeWrong: the typed confirmation code is wrong; the
+	// counter of wrong codes of the request was raised and committed.
+	ErrRegistrationCodeWrong = errors.New("store: the confirmation code is wrong")
+	// ErrRegistrationCodeClosed: the request had MaxRegistrationWrongCodes
+	// wrong codes, so typed approval is closed for it.
+	ErrRegistrationCodeClosed = errors.New("store: typed approval is closed for this registration request")
+	// ErrRegistrationOwnerLinked: an owner was chosen for a request whose
+	// identity is linked to a Hub user, who owns the Worker.
+	ErrRegistrationOwnerLinked = errors.New("store: the identity of the registration request is linked to a Hub user")
+	// ErrRegistrationOwnerInvalid: the chosen owner is not an active Hub user.
+	ErrRegistrationOwnerInvalid = errors.New("store: the chosen owner is not an active Hub user")
+)
+
+// RegistrationLinkedUser returns the Hub user linked to the identity of the
+// request: the user of its OIDC identity (external_identities, by issuer and
+// subject), or the local account that signed in. It returns "" when the
+// identity is linked to no user.
+func (s *Store) RegistrationLinkedUser(ctx context.Context, r RegistrationRequestRow) (string, error) {
+	return registrationLinkedUser(ctx, s.db, r)
+}
+
+func registrationLinkedUser(ctx context.Context, q queryRower, r RegistrationRequestRow) (string, error) {
+	if r.LocalUserID != "" {
+		return r.LocalUserID, nil
+	}
+	var id string
+	err := q.QueryRowContext(ctx, `SELECT user_id FROM external_identities WHERE issuer = ? AND subject = ?`, r.Issuer, r.Subject).Scan(&id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("store: read the user of an identity: %w", err)
+	}
+	return id, nil
+}
+
+// ApproveRegistrationParams describes the approval of a request.
+type ApproveRegistrationParams struct {
+	// ID names the request and WorkerPub its Worker key, which the approver
+	// named by its fingerprint.
+	ID        string
+	WorkerPub []byte
+	// ApproverID is the Hub user who approves. With Admin they approve as an
+	// admin, without a code; otherwise they approve their own request and
+	// CodeOK says whether the code they typed is the request's.
+	ApproverID string
+	Admin      bool
+	CodeOK     bool
+	// OwnerID is the owner an admin chose for a request whose identity is
+	// linked to no Hub user; empty means the approver.
+	OwnerID string
+	// WorkerID is the UUIDv7 of the new Worker row.
+	WorkerID string
+	NowMS    int64
+	// Audit, when not nil, gives the audit row of the approval of the new
+	// Worker, written in the same transaction.
+	Audit func(w WorkerRow) *AuditRow
+}
+
+// ApproveRegistrationResult is what an approval did.
+type ApproveRegistrationResult struct {
+	// Worker is the new Worker row.
+	Worker WorkerRow
+	// WrongCodes is the counter of wrong codes of the request, this one
+	// included after ErrRegistrationCodeWrong.
+	WrongCodes int
+}
+
+// ApproveRegistrationRequest approves the request in one transaction
+// (decisions D3, D4, D5). It takes effect only when
+//
+//   - the request with the id has the Worker key p.WorkerPub
+//     (ErrRegistrationNotFound otherwise);
+//   - the approver is an active Hub user and, as an admin, holds the admin
+//     role, or otherwise is the user linked to the request's identity
+//     (ErrRegistrationNotApprover);
+//   - the request waits for approval and its deadline has not passed
+//     (ErrRegistrationNotOpen), under the recorded Hub root (ErrRootChanged);
+//   - the Worker key was not removed (ErrWorkerTombstoned) and is no Worker
+//     yet (ErrWorkerExists);
+//   - a non-admin typed the right code while typed approval is open: after
+//     MaxRegistrationWrongCodes wrong codes ErrRegistrationCodeClosed, and a
+//     wrong code adds one to the counter, which is committed, and returns
+//     ErrRegistrationCodeWrong.
+//
+// The owner is the user linked to the identity (an admin may name only that
+// one, ErrRegistrationOwnerLinked otherwise); without a linked user it is
+// p.OwnerID, or the approving admin, and must be an active user
+// (ErrRegistrationOwnerInvalid). The Worker is then inserted as approved,
+// private, with the name of the request in the owner's space, the request is
+// closed as approved, and the audit row is written.
+func (s *Store) ApproveRegistrationRequest(ctx context.Context, p ApproveRegistrationParams) (ApproveRegistrationResult, error) {
+	var (
+		res   ApproveRegistrationResult
+		wrong bool
+	)
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		res, wrong = ApproveRegistrationResult{}, false
+		r, err := scanRegistration(tx.QueryRowContext(ctx, `SELECT `+registrationColumns+` FROM registration_requests WHERE id = ?`, p.ID))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrRegistrationNotFound
+		case err != nil:
+			return fmt.Errorf("store: approve registration request: %w", err)
+		case len(p.WorkerPub) == 0 || !bytes.Equal(r.WorkerPub, p.WorkerPub):
+			return ErrRegistrationNotFound
+		}
+		res.WrongCodes = r.WrongCodes
+		linked, err := registrationLinkedUser(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		active, admin, err := codeCreator(ctx, tx, p.ApproverID)
+		switch {
+		case err != nil:
+			return err
+		case !active, p.Admin && !admin, !p.Admin && (linked == "" || linked != p.ApproverID):
+			return ErrRegistrationNotApprover
+		}
+		if r.State != RegistrationAwaitingApproval || !r.Open(p.NowMS) {
+			return ErrRegistrationNotOpen
+		}
+		if err := currentRootIs(ctx, tx, r.RootID); err != nil {
+			return err
+		}
+		if err := refuseTombstoned(ctx, tx, r.WorkerPub); err != nil {
+			return err
+		}
+		if _, enrolled, err := workerOfKey(ctx, tx, r.WorkerPub); err != nil {
+			return err
+		} else if enrolled {
+			return ErrWorkerExists
+		}
+		if !p.Admin {
+			if r.WrongCodes >= MaxRegistrationWrongCodes {
+				return ErrRegistrationCodeClosed
+			}
+			if !p.CodeOK {
+				if _, err := tx.ExecContext(ctx, `UPDATE registration_requests SET wrong_codes = wrong_codes + 1 WHERE id = ?`, r.ID); err != nil {
+					return fmt.Errorf("store: count a wrong confirmation code: %w", err)
+				}
+				res.WrongCodes, wrong = r.WrongCodes+1, true
+				return nil
+			}
+		}
+		owner := linked
+		if linked != "" {
+			if p.OwnerID != "" && p.OwnerID != linked {
+				return ErrRegistrationOwnerLinked
+			}
+		} else {
+			if owner = p.OwnerID; owner == "" {
+				owner = p.ApproverID
+			}
+			ownerActive, _, err := codeCreator(ctx, tx, owner)
+			if err != nil {
+				return err
+			}
+			if !ownerActive {
+				return ErrRegistrationOwnerInvalid
+			}
+		}
+		w, err := s.insertWorkerNamed(ctx, tx, WorkerRow{
+			ID: p.WorkerID, Pub: r.WorkerPub, Name: r.Name, OwnerID: owner, Kind: WorkerKindPrivate, CreatedAt: p.NowMS,
+			EnrollAddr: r.SourceAddr, ApprovedAt: p.NowMS, ApprovedBy: p.ApproverID,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
+UPDATE registration_requests SET state = ?, decided_by = ?, decided_at = ?
+ WHERE id = ? AND state = ? AND expires_at > ?`,
+			RegistrationApproved, p.ApproverID, p.NowMS, r.ID, RegistrationAwaitingApproval, p.NowMS); err != nil {
+			return fmt.Errorf("store: approve registration request: %w", err)
+		}
+		res.Worker = w
+		if p.Audit != nil {
+			return s.auditIn(ctx, tx, p.Audit(w))
+		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return ApproveRegistrationResult{WrongCodes: res.WrongCodes}, err
+	case wrong:
+		return res, ErrRegistrationCodeWrong
+	}
+	return res, nil
 }
 
 // ExpireRegistrationRequests is the sweep: it closes as expired every request
