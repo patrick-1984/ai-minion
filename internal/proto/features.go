@@ -50,8 +50,9 @@ const (
 	FeatureSelfUpdate = "self.update"
 	// FeaturePairAdmit: in pair_code mode the Worker accepts a pair.admit frame
 	// in place of the Hub's pake.msg (a pairing request that an administrator
-	// admitted after comparing the fingerprint words, v0.12.0). The Hub lists
-	// only such Workers under Pairing requests.
+	// admitted after comparing the fingerprint words, v0.12.0). A Hub before
+	// v0.28.0 lists only such Workers under Pairing requests; a Hub of v0.28.0
+	// or later lists none and never sends pair.admit.
 	FeaturePairAdmit = "pair.admit"
 	// FeatureMasterSessionV1 offers the session-bound master control lane.
 	FeatureMasterSessionV1 = "master.session.v1"
