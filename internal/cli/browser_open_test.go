@@ -60,7 +60,7 @@ func TestBrowserOpen(t *testing.T) {
 		{"windows service or remote shell", "windows", map[string]string{"SYSTEMROOT": `C:\Windows`}, false, nil},
 		{"windows SSH_CONNECTION", "windows", map[string]string{"SSH_CONNECTION": ssh}, true, nil},
 		{"windows SSH_CLIENT", "windows", map[string]string{"SSH_CLIENT": "192.0.2.10 50000 22"}, true, nil},
-		{"windows BROWSER on the desktop", "windows", map[string]string{"BROWSER": "firefox"}, true, []string{"firefox", a}},
+		{"windows BROWSER is not honoured", "windows", map[string]string{"BROWSER": "open.bat"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER in a remote shell", "windows", map[string]string{"BROWSER": "firefox"}, false, nil},
 		{"windows display variables do not count", "windows", map[string]string{"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}, false, nil},
 
@@ -90,6 +90,7 @@ func TestBrowserOpenAddress(t *testing.T) {
 		for _, address := range []string{
 			"", "/tmp/page.html", "file:///etc/passwd", `C:\Windows\System32\calc.exe`, "-help",
 			"javascript:alert(1)", "mailto:alice@example.com", "https://", "https:///device", "idp.example/device",
+			"https://:8443/device", "https://user:pass@idp.example/device",
 		} {
 			var started []string
 			if fakeBrowserOpener(goos, env, true, &started).open(address) || started != nil {

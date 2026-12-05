@@ -606,6 +606,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
 | go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploghttp | v0.23.0 |
 | go.opentelemetry.io/contrib/bridges/otelslog | v0.21.0 |
 | go.opentelemetry.io/otel/sdk/metric, otlpmetrichttp (traffic metrics, AM-20) | v1.47.0 |
+| rsc.io/qr (QR code of a sign-in address, `internal/qr`) | v0.2.0 |
 
 The standard library supplies `crypto/ecdh`, `crypto/hkdf`, `crypto/ed25519` and `log/slog`.
 

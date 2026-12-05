@@ -784,4 +784,13 @@ func TestWorkerRegisterCLITraySignInTexts(t *testing.T) {
 			t.Errorf("%s: final %v", tc.status, final)
 		}
 	}
+	// The code is on the first line, the one a native progress window shows.
+	for js, first := range map[string]string{
+		`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1"}}`: "Code: K-1",
+		`{"registration":{"state":"awaiting_approval","account":"alice@example.com","confirmation_code":"482-107"}}`:               "Confirmation code: 482-107",
+	} {
+		if text, _ := SignInText(reg(js)); strings.Split(text, "\n")[0] != first {
+			t.Errorf("%s: first line of %q, want %q", js, text, first)
+		}
+	}
 }

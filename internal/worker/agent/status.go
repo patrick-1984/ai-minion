@@ -683,8 +683,9 @@ func (r StatusReport) WriteText(w io.Writer) error {
 	var b strings.Builder
 	for _, row := range rows {
 		// Values may come from the Hub (owner, worker id) or from rows an
-		// older version stored: one line, no control characters.
-		fmt.Fprintf(&b, "%-*s  %s\n", width+1, row[0]+":", proto.SafeText(row[1], 600))
+		// older version stored: one line, no control characters. The bound
+		// keeps a sign-in address whole (register.pending allows 2048).
+		fmt.Fprintf(&b, "%-*s  %s\n", width+1, row[0]+":", proto.SafeText(row[1], 2100))
 	}
 	for _, p := range r.Problems {
 		fmt.Fprintf(&b, "%-*s  %s\n", width+1, "Problem:", proto.SafeText(p, 600))

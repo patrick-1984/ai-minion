@@ -127,7 +127,7 @@ Or run the command without `--code` and type the code when it asks; the code the
 
 Without a code, press Enter at the question (or give `--register`, also without a terminal) to register the Worker by a sign-in at the Hub's identity provider; the command shows where to sign in, then the account and a confirmation code, and the request waits under **Registration requests** on the Hub. [Register a Worker by a sign-in](../guides/pairing.md#register-a-worker-by-a-sign-in).
 
-Pressing Enter at the code, or running `minion worker pair`, pairs with a pairing code that the Worker shows instead ([pairing and sharing](../guides/pairing.md#pair-with-a-pairing-code)); both ask for the Hub fingerprint first: read it on the Hub host with `minion hub identity --words`, or give it as `--hub-fingerprint` ([pairing](../guides/pairing.md#give-the-worker-the-hub-fingerprint)).
+Running `minion worker pair` pairs with a pairing code that the Worker shows instead ([pairing and sharing](../guides/pairing.md#pair-with-a-pairing-code)); it asks for the Hub fingerprint first: read it on the Hub host with `minion hub identity --words`, or give it as `--hub-fingerprint` ([pairing](../guides/pairing.md#give-the-worker-the-hub-fingerprint)).
 
 ## Check and change
 

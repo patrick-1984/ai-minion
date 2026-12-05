@@ -431,12 +431,14 @@ func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollmen
 	return run, Enrollment{}, false, nil
 }
 
-// registerOutcome is the welcome of a registration.
+// registerOutcome is the welcome of a registration and how the connection
+// authenticated the Hub's root (basis).
 type registerOutcome struct {
 	pin     identity.Pin
 	welcome HubWelcome
 	ratchet transport.Ratchet
 	expiry  *transport.Expiry
+	basis   string
 }
 
 // wait connects until the Hub welcomed the Worker or the run must stop.
@@ -638,7 +640,7 @@ func (r *Registerer) attempt(ctx context.Context, run *registerRun) (out *regist
 			}
 			continue
 		case reply.Type == proto.TypeWelcome:
-			return &registerOutcome{pin: c.res.Pin, welcome: reply.Welcome, ratchet: c.res.Ratchet, expiry: &c.exp}, progress, nil
+			return &registerOutcome{pin: c.res.Pin, welcome: reply.Welcome, ratchet: c.res.Ratchet, expiry: &c.exp, basis: c.basis}, progress, nil
 		case reply.Type == proto.TypeRevoke:
 			return nil, progress, &channelError{err: errRegisterKeyRevoked}
 		}
@@ -715,8 +717,10 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		run.refused = ""
 		v.Account, v.ApproveURL = f.Identity, f.ApproveURL
 		v.ConfirmationCode, _ = identity.ConfirmCode(rec.RootPub, run.key.Public(), rec.Nonce)
+		// The confirmation code is shown on the machine and in the owner's
+		// status, never logged: a log may be exported to other readers.
 		r.log.Info("registration: the request waits for approval on the Hub", "hub", hubLabel(r.cfg.HubURL), "account", v.Account,
-			"confirmation_code", v.ConfirmationCode, "approve_url", v.ApproveURL)
+			"approve_url", v.ApproveURL)
 	case len(f.Providers) > 0:
 		v.Providers, v.Refused = f.Providers, run.refused
 		names := make([]string, 0, len(f.Providers))
@@ -780,9 +784,12 @@ func (r *Registerer) finish(ctx context.Context, run *registerRun, out *register
 	if !validWorkerID(w.WorkerID) {
 		return Enrollment{}, errors.New("the Hub's welcome names no valid Worker id")
 	}
-	check := store.HubCheckTLS
+	check := out.basis
 	if run.rec != nil {
 		check = run.rec.Basis
+	}
+	if check == "" {
+		check = store.HubCheckTLS
 	}
 	enr := Enrollment{
 		Pin: out.pin, WorkerID: w.WorkerID, Name: w.Name, Owner: w.Owner, OwnerID: w.OwnerID, Kind: w.Kind, Policy: w.Policy,

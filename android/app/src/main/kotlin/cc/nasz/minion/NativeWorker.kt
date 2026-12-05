@@ -95,7 +95,9 @@ internal class NativeWorker(private val context: Context) {
 
     fun provision(server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false): Boolean {
         val (args, input) = provisioning(server, token, code, share, acceptUsage, register)
-        return run("libminion.so", args, input, timeout = 32).success
+        // A registration waits up to one minute for the Hub's first answer (worker_register.go, defaultFirstAnswer)
+        // and then saves the settings.
+        return run("libminion.so", args, input, timeout = if (register) 75L else 32L).success
     }
 
     fun workerCommand(vararg args: String): Boolean =

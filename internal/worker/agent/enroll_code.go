@@ -609,7 +609,7 @@ func (c *CodeEnroller) register(ctx context.Context, run *codeRun, out *CodeOutc
 	v := &RegistrationView{State: f.State, Account: f.Identity, ApproveURL: f.ApproveURL}
 	v.ConfirmationCode, _ = identity.ConfirmCode(rec.RootPub, run.key.Public(), nonce)
 	c.log.Info("the invitation code belongs to a pre-registration; the request waits for approval on the Hub", "hub", hubLabel(c.cfg.HubURL),
-		"account", v.Account, "confirmation_code", v.ConfirmationCode, "approve_url", v.ApproveURL)
+		"account", v.Account, "approve_url", v.ApproveURL)
 	return v, nil
 }
 

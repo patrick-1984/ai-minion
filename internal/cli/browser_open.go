@@ -21,10 +21,10 @@ package cli
 //     remoting do not have; on macOS the launchd session Aqua (`launchctl
 //     managername`; an SSH login is StandardIO, a daemon System).
 //
-// The program that opens the address is BROWSER when it is set, as in NetBird,
-// and otherwise xdg-open, open (macOS) or the URL handler of rundll32
-// (Windows). Only an absolute http or https address is opened, so nothing else
-// reaches that program as an argument. The browser is started and not waited
+// The program that opens the address is BROWSER when it is set (not on
+// Windows), as in NetBird, and otherwise xdg-open, open (macOS) or the URL
+// handler of rundll32 (Windows). Only an absolute http or https address with a
+// host name is opened, so nothing else reaches that program as an argument. The browser is started and not waited
 // for; its output goes nowhere.
 
 import (
@@ -97,9 +97,12 @@ func (b browserOpener) remoteShell() bool {
 	return false
 }
 
-// command returns the program that opens address and its arguments.
+// command returns the program that opens address and its arguments. BROWSER
+// is not honoured on Windows, where a batch file named there would pass the
+// address through the command interpreter: the address goes to the URL
+// handler of the system.
 func (b browserOpener) command(address string) (string, []string) {
-	if browser := b.getenv("BROWSER"); browser != "" {
+	if browser := b.getenv("BROWSER"); browser != "" && b.goos != "windows" {
 		return browser, []string{address}
 	}
 	switch b.goos {
@@ -116,10 +119,10 @@ func (b browserOpener) command(address string) (string, []string) {
 }
 
 // webAddress reports whether address is an absolute http or https URL with a
-// host.
+// host name and without credentials.
 func webAddress(address string) bool {
 	u, err := url.Parse(address)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil
 }
 
 // startBrowser starts the program with its standard streams on the null

@@ -477,7 +477,10 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 					return false, err
 				}
 			}
-			if f.reached(v) {
+			// Only a registration that waits is handed over: a view of a
+			// registration that ended (refused, rejected, stopped) waits for
+			// the run's error below.
+			if registering(&v) && f.reached(v) {
 				handOver()
 				return false, nil
 			}
@@ -500,7 +503,8 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 		case <-timeout:
 			handOver()
 			return false, fmt.Errorf("the Hub at %s did not answer the registration within %s; nothing was installed or changed. "+
-				"Check the address and the network, then run the command again", safeURL(f.hub), firstAnswer)
+				"Check the address and the network, then run the command again. A Hub older than v0.28.0 closes the connection "+
+				"without an answer: it must be updated for registration", safeURL(f.hub), firstAnswer)
 		}
 	}
 }
