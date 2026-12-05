@@ -106,8 +106,8 @@ type RegisterChoose struct {
 }
 
 // Check validates the members the state and the sign-in method require.
-// Every address must be an http or https URL with a host, because the Worker
-// may open it in a browser.
+// Every address must be an http or https URL with a host name and without
+// credentials, because the Worker may open it in a browser.
 func (f RegisterPending) Check() *Error {
 	if f.Type != TypeRegisterPending {
 		return badRegister("not a register.pending frame")
@@ -169,8 +169,9 @@ func (f RegisterChoose) Check() *Error {
 
 func badRegister(msg string) *Error { return NewError(CodeInvalidArgument, msg) }
 
-// webURL reports whether s is an absolute http or https URL with a host.
+// webURL reports whether s is an absolute http or https URL with a host name
+// and without credentials.
 func webURL(s string) bool {
 	u, err := url.Parse(s)
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Host != ""
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil
 }

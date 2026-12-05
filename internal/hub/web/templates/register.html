@@ -44,7 +44,7 @@ confirmation code is in .Data.Request only for an admin. */}}
   <h1 id="register-h">Register a Worker</h1>
   {{if .SignIn}}{{if .Local}}
   <p>Sign in with the name and password of your Hub account to register the Worker. Afterwards it waits for approval.</p>
-  <form method="post" action="{{.SignInURL}}" hx-post="{{.SignInURL}}" hx-target="#register-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" data-register-local>
+  <form method="post" action="{{.SignInURL}}" hx-post="{{.SignInURL}}" hx-target="#register-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]"{{if .CSRF}} hx-headers='{"X-Minion-CSRF":"{{.CSRF}}"}'{{end}} data-register-local>
     <div class="field">
       <label for="register-username">Username or e-mail</label>
       <input type="text" id="register-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required autofocus>

@@ -148,6 +148,15 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 		s.registerReply(w, http.StatusGone, registerGone, requestID)
 		return
 	}
+	// The sign-in starts only from the registration page itself: a browser
+	// that another site (or a typed link) sent here is shown the page, so
+	// that a provider that signs a person in without asking cannot file a
+	// request under that person's account without their click on it.
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		w.Header().Set("Cache-Control", "no-store")
+		http.Redirect(w, r, registerPagePath(requestID), http.StatusSeeOther)
+		return
+	}
 	cfg, err := s.find(ctx, id)
 	switch {
 	case errors.Is(err, errUnknownProvider):
@@ -350,6 +359,9 @@ func (s *Service) registerReply(w http.ResponseWriter, status int, a registerAns
 	a.Page = registerPagePath(requestID)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	// The answer is served at the callback address, which holds the
+	// authorization code: it is never sent on as a referrer.
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.WriteHeader(status)
 	if err := registerTemplate.Execute(w, a); err != nil {
 		s.logger().Error("render the registration sign-in answer", "error", err)

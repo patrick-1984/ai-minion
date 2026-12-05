@@ -37,6 +37,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/local"
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/oidc"
+	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/httpbody"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
@@ -163,6 +164,10 @@ type RegisterView struct {
 	// LoginURL is the Hub sign-in that returns to this page, for a visitor
 	// without a session.
 	LoginURL string
+	// CSRF is the token of the session cookie the browser holds, also of a
+	// session whose idle time ran out: the session layer asks for it on the
+	// post of the local sign-in whenever the browser sends a cookie.
+	CSRF string
 }
 
 // RegisterRequestView is a request that waits for approval, as the
@@ -207,13 +212,18 @@ func registerPageData(r *http.Request) (any, error) {
 		d.SignIn, d.Local = true, isLocal
 		if isLocal {
 			d.SignInURL = registerPagePath(id) + "/signin"
+			if c, err := r.Cookie(session.CookieName); err == nil && c.Value != "" {
+				d.CSRF = session.CSRFToken(c.Value)
+			}
 		} else {
 			d.StartURL = oidc.RegisterStartPath(providerID, id)
 		}
 		return d, nil
 	}
 	u, ok := userOf(r)
-	if !ok {
+	if sess, _ := session.FromContext(r.Context()); !ok || sess.MustChangePassword {
+		// A session that must change its password first sees no request:
+		// the Hub sign-in leads to the password change.
 		d.LoginURL = pathLogin + "?next=" + url.QueryEscape(registerPagePath(id))
 		return d, nil
 	}
@@ -351,6 +361,9 @@ func handleRegisterSignIn(w http.ResponseWriter, r *http.Request) {
 		return
 	case err != nil:
 		writeResultError(w, "The sign-in could not be completed. Nothing was changed.")
+		return
+	case user.MustChangePassword:
+		writeResultError(w, "This Hub account has a temporary password. Sign in to the Hub and change it first, then register the Worker.")
 		return
 	}
 	err = p.Requests.SignedIn(r.Context(), id, workers.SignInIdentity{LocalUserID: user.ID})

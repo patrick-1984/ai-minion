@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"time"
 
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
@@ -34,7 +35,8 @@ var (
 	// ErrDeviceUnavailable is "device login not available": the provider
 	// announces no device authorization endpoint (or one that is not https),
 	// refused or failed the device request or did not answer it within its
-	// deadline, the sign-in code expired before anybody signed in with it,
+	// deadline, its answer named no https address to show, the sign-in code
+	// expired before anybody signed in with it,
 	// the polling ended with any other error than the person's refusal, or
 	// the token answer held no ID token that verifies. The caller uses the
 	// Hub sign-in page instead (Q6).
@@ -66,10 +68,12 @@ type DeviceSignIn struct {
 	poll *devicePoll
 }
 
-// devicePoll is what the Hub keeps to poll for a [DeviceSignIn].
+// devicePoll is what the Hub keeps to poll for a [DeviceSignIn]: the device
+// code and the PKCE verifier of the attempt.
 type devicePoll struct {
 	provider   *Provider
 	deviceCode logx.Secret
+	verifier   logx.Secret
 }
 
 // StartDeviceSignIn sends the device authorization request to the enabled
@@ -139,7 +143,12 @@ func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error)
 	}
 	ctx, cancel := context.WithTimeout(gooidc.ClientContext(ctx, p.client), p.cfg.timeout())
 	defer cancel()
-	var opts []oauth2.AuthCodeOption
+	// The attempt carries a PKCE challenge (S256), as the browser login does:
+	// a provider that requires PKCE for the Hub's client (Keycloak with
+	// pkce.code.challenge.method) requires it on the device request too, and
+	// one that does not ignores it.
+	verifier := oauth2.GenerateVerifier()
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
 	if secret := p.cfg.ClientSecret.Reveal(); secret != "" {
 		opts = append(opts, oauth2.SetAuthURLParam("client_secret", secret))
 	}
@@ -149,6 +158,17 @@ func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error)
 	}
 	if da.DeviceCode == "" || da.UserCode == "" || da.VerificationURI == "" || da.Expiry.IsZero() {
 		return nil, fmt.Errorf("%w: the device answer lacks a device code, sign-in code, address or expiry", ErrDeviceUnavailable)
+	}
+	// The machine shows these addresses and may open them in a browser: an
+	// https URL with a host (http only with the insecure flag, as for the
+	// issuer), never one with credentials in it. An address that is not
+	// usable leaves the device sign-in; a complete address that is not is
+	// dropped.
+	if !p.browserURL(da.VerificationURI) {
+		return nil, fmt.Errorf("%w: the device answer's address is not an https URL with a host", ErrDeviceUnavailable)
+	}
+	if da.VerificationURIComplete != "" && !p.browserURL(da.VerificationURIComplete) {
+		da.VerificationURIComplete = ""
 	}
 	interval := defaultDeviceInterval
 	if da.Interval > 0 && da.Interval <= math.MaxInt64/int64(time.Second) {
@@ -160,8 +180,16 @@ func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error)
 		UserCode:                da.UserCode,
 		Expiry:                  da.Expiry,
 		Interval:                interval,
-		poll:                    &devicePoll{provider: p, deviceCode: logx.Secret(da.DeviceCode)},
+		poll:                    &devicePoll{provider: p, deviceCode: logx.Secret(da.DeviceCode), verifier: logx.Secret(verifier)},
 	}, nil
+}
+
+// browserURL reports whether raw is an address of the provider that a person
+// may open: https (or http with the insecure flag), a host, no credentials.
+func (p *Provider) browserURL(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Hostname() != "" && u.User == nil &&
+		(u.Scheme == "https" || (u.Scheme == "http" && p.cfg.InsecureSkipVerify))
 }
 
 func (p *Provider) awaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Identity, error) {
@@ -172,7 +200,8 @@ func (p *Provider) awaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Iden
 	}
 	// oauth2 polls until the expiry of the sign-in code; each request has
 	// the provider's deadline (the HTTP client's).
-	tok, err := p.deviceOAuth().DeviceAccessToken(gooidc.ClientContext(ctx, p.client), da)
+	tok, err := p.deviceOAuth().DeviceAccessToken(gooidc.ClientContext(ctx, p.client), da,
+		oauth2.VerifierOption(d.poll.verifier.Reveal()))
 	if err != nil {
 		if ctx.Err() != nil {
 			return Identity{}, ctx.Err()
