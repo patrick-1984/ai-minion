@@ -417,6 +417,22 @@ func (s *Registrations) SignInRefused(ctx context.Context, requestID, reason str
 	return nil
 }
 
+// PageSignIn reports how the person signs in on the Hub page for the request
+// with the id (H9, W5): through the OIDC provider with providerID, or with a
+// local Hub account (local, P20). ok is false when no request waits for a
+// sign-in on the Hub page under the id. It tells nothing else about the
+// request: the registration page shows nothing about the client before the
+// sign-in.
+func (s *Registrations) PageSignIn(id string) (providerID string, local, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.byID[id]
+	if e == nil || e.ended || e.method != store.RegistrationSignInPage || (!e.local && e.providerID == "") {
+		return "", false, false
+	}
+	return e.providerID, e.local, true
+}
+
 // pageLogin returns the request in memory with the id that waits for a
 // sign-in on the Hub page, or nil.
 func (s *Registrations) pageLogin(id string) *regLogin {

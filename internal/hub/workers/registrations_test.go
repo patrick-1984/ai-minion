@@ -825,3 +825,54 @@ func TestRegistrationServiceRotation(t *testing.T) {
 		}
 	})
 }
+
+// PageSignIn tells the registration page only how the person signs in for a
+// request that waits for a sign-in on the Hub page: through its provider, or
+// with a local Hub account (H9, W5, P20). A device sign-in, a filed request,
+// a request whose time is over and an unknown id wait for no page sign-in.
+func TestRegisterPageSignIn(t *testing.T) {
+	ctx := context.Background()
+	t.Run("provider", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		w := h.connect(newKey(t))
+		p := w.pending()
+		if _, _, ok := h.regs.PageSignIn(p.RequestID); ok {
+			t.Error("a request with a device sign-in waits for a page sign-in")
+		}
+		h.signIn.signIn(t, fakeResult{err: errors.New("polling failed")})
+		if pg := w.pending(); pg.SignIn == nil || pg.SignIn.Method != proto.SignInPage {
+			t.Fatalf("after the failure = %+v", pg)
+		}
+		if id, local, ok := h.regs.PageSignIn(p.RequestID); !ok || local || id != "default" {
+			t.Errorf("PageSignIn = %q %v %v", id, local, ok)
+		}
+		if _, _, ok := h.regs.PageSignIn("no-such-request"); ok {
+			t.Error("an unknown request waits for a page sign-in")
+		}
+		who := aliceIdP
+		who.ProviderID = "default"
+		if err := h.regs.SignedIn(ctx, p.RequestID, who); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, ok := h.regs.PageSignIn(p.RequestID); ok {
+			t.Error("a filed request waits for a page sign-in")
+		}
+	})
+
+	t.Run("local account", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		h.signIn.set(SignInProviders{}, nil)
+		h.settings(func(s *config.HubRegistration) { s.LocalAccounts = true })
+		w := h.connect(newKey(t))
+		p := w.pending()
+		if id, local, ok := h.regs.PageSignIn(p.RequestID); !ok || !local || id != "" {
+			t.Errorf("PageSignIn = %q %v %v", id, local, ok)
+		}
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		w.refused(proto.CodeRegistrationExpired)
+		if _, _, ok := h.regs.PageSignIn(p.RequestID); ok {
+			t.Error("a request whose time is over waits for a page sign-in")
+		}
+	})
+}
