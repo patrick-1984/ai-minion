@@ -163,10 +163,10 @@ func (s *Store) SaveEnrollment(ctx context.Context, e Enrollment) error {
 	if err != nil {
 		return fmt.Errorf("store: save enrollment: %w", err)
 	}
-	// The enrollment commit ends a pairing and an enrollment with an
-	// invitation code: their resume records go in the same transaction
-	// (design section 12.2; epic E1).
-	for _, table := range []string{"pair_resume", "enroll_resume"} {
+	// The enrollment commit ends a pairing, an enrollment with an invitation
+	// code and a registration: their resume records go in the same
+	// transaction (design section 12.2; epics E1 and E2).
+	for _, table := range []string{"pair_resume", "enroll_resume", "register_resume"} {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM `+table); err != nil {
 			return fmt.Errorf("store: save enrollment: %w", err)
 		}
