@@ -14,7 +14,7 @@ const (
 	KeyTmuxBinary = "tmux_binary"
 	// KeyManagedHost names the supervisor that runs the Worker: off (the
 	// default), android (the app owns the tmux server) or claude (the Claude
-	// desktop extension, a Worker without a terminal).
+	// app plugin, a Worker without a terminal).
 	KeyManagedHost = "managed_host"
 	// KeyTmuxConfig is the fixed tmux configuration file of a managed host.
 	KeyTmuxConfig = "tmux_config"
@@ -25,7 +25,7 @@ const (
 	ManagedHostOff     = "off"
 	ManagedHostAndroid = "android"
 	// ManagedHostClaude is the Worker of one Claude desktop app installation
-	// (the Minion desktop extension): it has no terminal, its sessions are
+	// (the Minion app plugin): it has no terminal, its sessions are
 	// the app's connections, and the extension's manifest sets the value.
 	ManagedHostClaude = "claude"
 )
@@ -46,7 +46,7 @@ func declareManagedHost(r *Registry) {
 		Scope:          ScopeWorker,
 		Help: "off (default), android or claude. android: a supervisor (the Android app) owns the tmux server; the Worker then runs every tmux command " +
 			"with -N and the fixed tmux_config, never starts a server, and reports its sessions as hidden. claude: the Worker of one Claude desktop " +
-			"app installation (set by the Minion desktop extension), without a terminal; it needs its own state_dir",
+			"app installation (set by the launcher of the Minion plugin), without a terminal; it needs its own state_dir",
 		Default: ManagedHostOff,
 		Choices: []string{ManagedHostOff, ManagedHostAndroid, ManagedHostClaude},
 	})
@@ -63,7 +63,7 @@ func declareManagedHost(r *Registry) {
 type ManagedHost struct {
 	// Android is true in the Android managed mode.
 	Android bool
-	// Claude is true in the managed mode of the Claude desktop extension:
+	// Claude is true in the managed mode of the Minion app plugin:
 	// the Worker of one app installation, without a terminal host.
 	Claude bool
 	// TmuxBinary is the absolute tmux executable; empty means PATH.

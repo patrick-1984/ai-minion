@@ -154,13 +154,13 @@ jobs:
           grep -q 'minion-worker-S-1-' worker.log
 
   claude-extension:
-    # A136: the Minion extension of the Claude desktop app. "minion mcp" in
+    # A136: the Minion app plugin of the Claude desktop app. "minion mcp" in
     # the mode of the extension starts the Worker of its installation itself:
     # detached, without a window, from a copy of the program in the state
     # folder (so a newer extension can replace its folder), on the user's pipe
     # name with the installation's tag; the state folder is private; the
     # Worker stops about a minute after the last extension process ended.
-    name: Claude desktop extension Worker (detached start, pipe, program copy, idle stop)
+    name: Claude app plugin Worker (detached start, pipe, program copy, idle stop)
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

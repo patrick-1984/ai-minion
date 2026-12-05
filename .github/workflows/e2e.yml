@@ -51,8 +51,6 @@ on:
       - scripts/assert-image-platforms.sh
       - scripts/release-manifest.sh
       - scripts/releasecheck/**
-      - scripts/mcpb/**
-      - scripts/mcpb-package.sh
   push:
     tags:
       - "**"

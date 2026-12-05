@@ -242,7 +242,7 @@ func TestClaudeIdleStopOrdersReports(t *testing.T) {
 
 func TestClaudeUpdateBlock(t *testing.T) {
 	b := ManagedUpdateBlock(config.ManagedHost{Claude: true})
-	if !strings.Contains(b, "Claude desktop extension") || len(b) > 160 {
+	if !strings.Contains(b, "Minion plugin of the Claude app") || len(b) > 160 {
 		t.Fatalf("block %q", b)
 	}
 }

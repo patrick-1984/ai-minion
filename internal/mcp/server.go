@@ -90,7 +90,7 @@ func DefaultOps() []ops.Op {
 // StatusTool is the name of the tool of [Config.Status].
 const StatusTool = "minion_status"
 
-// ClaudeAppOps are the catalog tools of the Minion extension of the Claude
+// ClaudeAppOps are the catalog tools of the Minion app plugin of the Claude
 // desktop app (managed_host claude), besides [StatusTool]: the Workers the
 // app's Worker reaches, their sessions, reading a session, and typing into
 // one. The Hub decides each call by the grants of the app's Worker. Nothing

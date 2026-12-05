@@ -28,8 +28,6 @@ on:
       - scripts/assert-image-platforms.sh
       - scripts/release-manifest.sh
       - scripts/releasecheck/**
-      - scripts/mcpb/**
-      - scripts/mcpb-package.sh
       - Makefile
 
 permissions:
@@ -350,14 +348,6 @@ jobs:
     if: github.ref_type == 'tag'
     uses: ./.github/workflows/tray.yml
 
-  # The Minion extension of the Claude desktop app (mcpb.yml): built,
-  # validated and smoke-tested here, then signed with everything else through
-  # checksums.txt (see mcpb-dist below).
-  mcpb:
-    name: Claude desktop extension (.mcpb)
-    if: github.ref_type == 'tag'
-    uses: ./.github/workflows/mcpb.yml
-
   android-apk:
     name: signed Android Worker APK
     if: github.ref_type == 'tag'
@@ -383,7 +373,6 @@ jobs:
       - tests-e2e
       - e2e-docker
       - tray
-      - mcpb
       - android-apk
     runs-on: ubuntu-latest
     permissions:
@@ -414,13 +403,6 @@ jobs:
           pattern: tray-*
           path: tray-dist
           merge-multiple: true
-      # The extension bundle (named minion-claude-desktop-*, never matching the
-      # minion_* globs) goes into the signed checksums.txt the same way.
-      - name: Claude desktop extension (covered by the signed checksums.txt)
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: mcpb
-          path: mcpb-dist
       - name: Android APK (covered by the signed checksums.txt)
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

@@ -3,8 +3,6 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,6 +36,28 @@ func TestClaudeHubAddress(t *testing.T) {
 		if got, err := claudeHub(res); err == nil || got != "" {
 			t.Errorf("claudeHub(%q) = %q, %v; want an error", bad, got, err)
 		}
+	}
+	// Where the app had no value for the plugin's option, the setting server
+	// of the installation's config file applies; an empty option is unset.
+	file := config.MapSource{config.KeyServer: "https://hub.file.example"}
+	for v, want := range map[string]string{
+		"":                       "https://hub.file.example",
+		"${user_config.hub_url}": "https://hub.file.example",
+		"https://hub.example":    "https://hub.example",
+	} {
+		env := map[string]string{}
+		if v != "" {
+			env["MINION_SERVER"] = v
+		}
+		res := &config.Resolver{Role: config.ScopeWorker, LookupEnv: envFrom(env), File: file}
+		if got, err := claudeHub(res); err != nil || got != want {
+			t.Errorf("claudeHub(%q, file) = %q, %v; want %q", v, got, err, want)
+		}
+	}
+	res := &config.Resolver{Role: config.ScopeWorker, LookupEnv: envFrom(map[string]string{"MINION_SERVER": "${user_config.hub_url}"}),
+		File: config.MapSource{config.KeyServer: "${user_config.hub_url}"}}
+	if got, err := claudeHub(res); err != nil || got != "" {
+		t.Errorf("a placeholder in the file = %q, %v", got, err)
 	}
 	if got := claudeHubLabel("https://user:secret@hub.example/x?k=secret"); strings.Contains(got, "secret") {
 		t.Errorf("label %q shows a credential", got)
@@ -263,7 +283,7 @@ func TestClaudeMCPWithoutAHubAddress(t *testing.T) {
 		Structured appStatus `json:"structuredContent"`
 	}
 	if err := json.Unmarshal(got[3], &status); err != nil || status.Structured.State != claudeNoHub ||
-		!strings.Contains(status.Structured.NextStep, "Settings > Extensions") || status.Structured.Client != "h 1" {
+		!strings.Contains(status.Structured.NextStep, "hub_url") || !strings.Contains(status.Structured.NextStep, "config.json") || status.Structured.Client != "h 1" {
 		t.Errorf("minion_status = %s", got[3])
 	}
 	if s := string(got[4]); !strings.Contains(s, `"isError":true`) || !strings.Contains(s, "not ready") {
@@ -299,53 +319,5 @@ func TestOrdinaryMCPIgnoresManagedTmuxSettings(t *testing.T) {
 	got, _ := rpc(t, deps, nil, listRequest)
 	if names := toolNamesOf(t, got[2]); len(names) == 0 || names[mcp.StatusTool] {
 		t.Fatalf("tools %v", names)
-	}
-}
-
-// The extension's program started without the extension's settings refuses
-// to serve, instead of serving the normal Worker of this computer to the app
-// (gate v3 finding 11); the same program with them is the extension, and a
-// program elsewhere is an ordinary minion mcp.
-func TestTheExtensionProgramFailsClosedWithoutItsSettings(t *testing.T) {
-	ext := t.TempDir()
-	exe := filepath.Join(ext, "server", "minion")
-	if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(exe, nil, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	manifest, err := os.ReadFile(filepath.Join("..", "..", "deploy", "mcpb", "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if runsAsClaudeExtension(exe) {
-		t.Fatal("a program without a manifest above it is the extension")
-	}
-	if err := os.WriteFile(filepath.Join(ext, "manifest.json"), []byte(`{"name":"other","server":{"mcp_config":{"env":{"MINION_MANAGED_HOST":"claude"}}}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if runsAsClaudeExtension(exe) {
-		t.Fatal("the program of another extension is the Minion extension")
-	}
-	if err := os.WriteFile(filepath.Join(ext, "manifest.json"), manifest, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if !runsAsClaudeExtension(exe) {
-		t.Fatal("the program of the Minion extension is not recognised")
-	}
-
-	b := &stubBackend{}
-	deps, _ := testMCPDeps(map[string]string{}, b, mcp.TrustAll)
-	deps.executable = func() (string, error) { return exe, nil }
-	root := mcpRoot(deps)
-	root.SetArgs([]string{"mcp", "--allow-writes"})
-	root.SetIn(strings.NewReader(""))
-	root.SetOut(io.Discard)
-	if err := root.Execute(); !errors.Is(err, errClaudeSettingsMissing) {
-		t.Fatalf("err = %v", err)
-	}
-	if n := len(b.ops()); n != 0 {
-		t.Errorf("the backend was used: %v", b.ops())
 	}
 }

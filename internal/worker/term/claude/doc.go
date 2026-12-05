@@ -2,7 +2,7 @@
 // installation (managed_host claude): a host without terminals whose
 // sessions are the app's connections.
 //
-// The Claude desktop app starts the Minion extension's local server ("minion
+// The Claude desktop app starts the local server of the Minion app plugin ("minion
 // mcp" in the mode claude) once per surface that uses it. Every such process
 // attaches to the one Worker of the installation over its control socket with
 // a random token, and the Worker lists the attachment as a session named

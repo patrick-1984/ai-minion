@@ -48,9 +48,6 @@ type mcpDeps struct {
 	// claudeStart starts the Worker of a Claude app installation (the
 	// managed mode claude, mcp_claude.go); nil is startClaudeWorker.
 	claudeStart func(stateDir, hub string) error
-	// executable is the path of this program; nil is os.Executable (a test
-	// seam of runsAsClaudeExtension).
-	executable func() (string, error)
 }
 
 func defaultMCPDeps(stderr io.Writer) mcpDeps {
@@ -154,16 +151,6 @@ func runMCP(cmd *cobra.Command, deps mcpDeps) error {
 		// The extension of the Claude desktop app: always the Worker of its
 		// installation (mcp_claude.go).
 		return runClaudeMCP(cmd, deps, res, allow, logger)
-	}
-	exe := deps.executable
-	if exe == nil {
-		exe = os.Executable
-	}
-	if p, err := exe(); err == nil && runsAsClaudeExtension(p) {
-		// The extension's program without the extension's settings: it fails
-		// closed rather than serve the normal Worker of this computer to the
-		// app (gate v3 finding 11).
-		return errClaudeSettingsMissing
 	}
 	backend, trust, err := selectMCPBackend(cmd, deps, logger)
 	if err != nil {

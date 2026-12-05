@@ -2,7 +2,7 @@
 
 package e2e
 
-// A136: the Minion extension of the Claude desktop app, end to end. The real
+// A136: the Minion app plugin of the Claude desktop app, end to end. The real
 // binary runs "minion mcp --allow-writes" with the environment the
 // extension's manifest gives it (MINION_MANAGED_HOST=claude, the state folder
 // of the installation, the Hub address); it starts the app's Worker ("minion

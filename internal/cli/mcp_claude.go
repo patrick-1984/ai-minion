@@ -1,10 +1,11 @@
 package cli
 
 // "minion mcp" in the managed mode claude (A136): the local server of the
-// Minion extension of the Claude desktop app. The app starts it once per
-// surface (chat, Cowork, Code) with the environment of the extension's
-// manifest: MINION_MANAGED_HOST=claude, the state directory of the
-// installation and the Hub address the person typed. Every such process
+// Minion app plugin of the Claude desktop app. The app starts the plugin's
+// launcher once per surface (Cowork, Code), and the launcher starts this
+// program with MINION_MANAGED_HOST=claude, the state directory of the
+// installation and the Hub address of the plugin's option (else the setting
+// server of the installation's config file applies). Every such process
 // attaches to the one Worker of the installation ("minion worker run" from the
 // same program, started detached when none runs) over the installation's own
 // control socket, and its tool calls run as that Worker: the Hub decides each
@@ -181,51 +182,40 @@ func runClaudeMCP(cmd *cobra.Command, deps mcpDeps, res *config.Resolver, allow 
 	return nil
 }
 
-// errClaudeSettingsMissing is the refusal of the extension's program when
-// the app started it without the environment of the extension's manifest.
-var errClaudeSettingsMissing = errors.New("this program is the Minion extension of the Claude desktop app, but it was started " +
-	"without the extension's settings (MINION_MANAGED_HOST=claude, MINION_STATE_DIR, MINION_SERVER). It serves nothing, so that it never " +
-	"acts as the normal Minion Worker of this computer. Reinstall the extension; if this stays so, the Claude app does not pass the " +
-	"extension's settings (see the Minion guide for the Claude desktop app)")
-
-// runsAsClaudeExtension reports whether exe is the program of the Minion
-// extension of the Claude desktop app: the folder above its own holds the
-// extension's manifest (deploy/mcpb/manifest.json: name minion, server/ for
-// the programs), which starts it in the managed mode claude. A missing or
-// other file is not the extension.
-func runsAsClaudeExtension(exe string) bool {
-	if real, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = real
-	}
-	b, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(exe)), "manifest.json"))
-	if err != nil {
-		return false
-	}
-	var m struct {
-		Name   string `json:"name"`
-		Server struct {
-			MCPConfig struct {
-				Env map[string]string `json:"env"`
-			} `json:"mcp_config"`
-		} `json:"server"`
-	}
-	setting, _ := config.Default.Lookup(config.KeyManagedHost)
-	return json.Unmarshal(b, &m) == nil && m.Name == "minion" && m.Server.MCPConfig.Env[setting.EnvName()] == config.ManagedHostClaude
-}
-
-// claudeHub returns the Hub address of the manifest: "" when it is empty or
-// still the manifest's placeholder (the app had no value to put in), the
-// error when it is not a Hub URL.
+// claudeHub returns the Hub address: the plugin's option (MINION_SERVER),
+// else the setting server of the installation's config file. A value that
+// still is the bundle's placeholder (the app had no value to put in) counts
+// as not set, as an empty one does. "" when neither is set, the error when
+// the address is not a Hub URL.
 func claudeHub(res *config.Resolver) (string, error) {
 	r, err := res.Resolve(config.KeyServer)
 	if err != nil {
 		return "", err
 	}
 	v := strings.TrimSpace(r.Value)
+	if strings.HasPrefix(v, "${") {
+		v = ""
+		if res.File != nil {
+			fv, ok, err := res.File.Lookup(config.KeyServer)
+			if err != nil {
+				return "", err
+			}
+			if ok {
+				v = strings.TrimSpace(fv)
+			}
+		}
+	}
 	if v == "" || strings.HasPrefix(v, "${") {
 		return "", nil
 	}
 	return config.ValidateServerURL(v)
+}
+
+// claudeHubWays names where the Hub address is set: the plugin's option
+// where the app offers it, else the installation's config file.
+func claudeHubWays(stateDir string) string {
+	return "the option hub_url of the Minion app plugin where the app offers Configure, else \"server\" in " +
+		claudeShownPath(filepath.Join(stateDir, config.WorkerConfigFile)) + ", for example {\"server\": \"https://hub.example.com\"}"
 }
 
 // claudeHubLabel is the Hub address in the form the logs show: a typed
@@ -309,7 +299,7 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 			if serr := e.start(); serr != nil {
 				// The cause stays in the local log: it may name a local
 				// path (drift v3 item 8).
-				e.setErr("cannot start the Worker of this app; see the Claude app's log of the Minion extension")
+				e.setErr("cannot start the Worker of this app; see the Claude app's log of the Minion plugin")
 				e.log.Warn("cannot start the Worker of this Claude app installation", "error", serr.Error())
 			} else if e.waitUp(ctx) {
 				continue
@@ -428,7 +418,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	}
 	if e.hub == "" {
 		st.State = claudeNoHub
-		st.NextStep = "Set the Hub address in Settings > Extensions > Minion > Configure, then start a new conversation."
+		st.NextStep = "Set the Hub address: " + claudeHubWays(e.stateDir) + ". Then quit and reopen the Claude app."
 		if e.hubErr != nil {
 			st.Detail = e.scrub(e.hubErr.Error())
 		}
@@ -458,7 +448,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.NextStep = e.recovery(st.Worker)
 	case superseded && session == "":
 		st.State = claudeSuperseded
-		st.NextStep = "The Claude app started the Minion extension again with another Hub address or a newer version; this conversation " +
+		st.NextStep = "The Claude app started the Minion plugin again with another Hub address or a newer version; this conversation " +
 			"still has the old one. Start a new conversation, or quit and reopen the Claude app."
 	case r.Pairing != nil:
 		st.State = claudeAdmission
@@ -491,7 +481,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 			"in System Settings > Privacy & Security > Local Network)."
 	default:
 		st.State = claudeUnreachable
-		st.NextStep = "Check the Hub address (Settings > Extensions > Minion > Configure) and that this computer reaches the Hub; " +
+		st.NextStep = "Check the Hub address (" + claudeHubWays(e.stateDir) + ") and that this computer reaches the Hub; " +
 			"on macOS allow Claude in System Settings > Privacy & Security > Local Network."
 		st.Detail = e.scrub(strings.TrimSpace(strings.Join([]string{r.Reason, r.LastError, r.Alarm}, " ")))
 	}

@@ -465,7 +465,7 @@ func ClaudeWorkerName(host string) string {
 // [ClaudeStateDirName] is refused too.
 func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	if state.Source == SourceDefault {
-		return fmt.Errorf("setting %q is claude: %q must name the state directory of this app installation (the extension sets it)", KeyManagedHost, KeyStateDir)
+		return fmt.Errorf("setting %q is claude: %q must name the state directory of this app installation (the plugin's launcher sets it)", KeyManagedHost, KeyStateDir)
 	}
 	if !filepath.IsAbs(strings.TrimSpace(state.Value)) {
 		return fmt.Errorf("setting %q is claude: %q (%s) must be an absolute path", KeyManagedHost, KeyStateDir, state.Source)
@@ -485,7 +485,7 @@ func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	// environment, is not the default one either (drift v3 item 1): the app's
 	// folder is the one its manifest names, so only that name is accepted.
 	if filepath.Base(filepath.Clean(abs)) != ClaudeStateDirName {
-		return fmt.Errorf("setting %q is claude: %q (%s) must be a folder named %s, the state folder of this app installation (the extension sets it)", KeyManagedHost, KeyStateDir, state.Source, ClaudeStateDirName)
+		return fmt.Errorf("setting %q is claude: %q (%s) must be a folder named %s, the state folder of this app installation (the plugin's launcher sets it)", KeyManagedHost, KeyStateDir, state.Source, ClaudeStateDirName)
 	}
 	return nil
 }

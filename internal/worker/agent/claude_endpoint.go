@@ -1,7 +1,7 @@
 package agent
 
 // The Worker of one Claude desktop app installation (managed_host claude,
-// A136). The Claude desktop app starts the Minion extension's local server
+// A136). The Claude desktop app starts the local server of the Minion app plugin
 // ("minion mcp" in the mode claude) once per surface; every such process
 // attaches to this Worker over the installation's control socket, and each
 // attachment is one session of the Worker (term/claude). The Worker is an
