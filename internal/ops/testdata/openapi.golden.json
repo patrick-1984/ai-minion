@@ -92,7 +92,8 @@
                             "file_type_refused",
                             "registration_disabled",
                             "signin_refused",
-                            "registration_rejected"
+                            "registration_rejected",
+                            "confirmation_code_wrong"
                           ]
                         }
                       }
@@ -103,7 +104,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected."
+        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected, confirmation_code_wrong."
       },
       "Error404": {
         "content": {
@@ -1811,7 +1812,8 @@
           "too_many_open_requests",
           "registration_rejected",
           "registration_expired",
-          "client_update_required"
+          "client_update_required",
+          "confirmation_code_wrong"
         ],
         "type": "string"
       },

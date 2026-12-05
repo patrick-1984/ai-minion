@@ -141,6 +141,9 @@ type RegistrationStore interface {
 	RegistrationRequestByKey(ctx context.Context, pub []byte) (store.RegistrationRequestRow, error)
 	ListRegistrationRequests(ctx context.Context, state string) ([]store.RegistrationRequestRow, error)
 	ExpireRegistrationRequests(ctx context.Context, nowMS int64, audit func(store.RegistrationRequestRow) *store.AuditRow) ([]store.RegistrationRequestRow, error)
+	RegistrationLinkedUser(ctx context.Context, r store.RegistrationRequestRow) (string, error)
+	ApproveRegistrationRequest(ctx context.Context, p store.ApproveRegistrationParams) (store.ApproveRegistrationResult, error)
+	RejectRegistrationRequest(ctx context.Context, p store.RejectRegistrationParams) error
 }
 
 var _ RegistrationStore = (*store.Store)(nil)

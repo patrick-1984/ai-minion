@@ -132,6 +132,7 @@ func TestRegisterHandshakeFeatureIsAnnounceable(t *testing.T) {
 var registrationCodes = map[Code]int{
 	CodeRegistrationDisabled: 403, CodeSignInRefused: 403, CodeTooManyOpenRequests: 429,
 	CodeRegistrationRejected: 403, CodeRegistrationExpired: 410, CodeClientUpdateRequired: 426,
+	CodeConfirmationCodeWrong: 403,
 }
 
 // TestRegisterHandshakeCodes: the registration codes are declared last, with
@@ -142,6 +143,7 @@ func TestRegisterHandshakeCodes(t *testing.T) {
 		CodeRegistrationDisabled: "registration_disabled", CodeSignInRefused: "signin_refused",
 		CodeTooManyOpenRequests: "too_many_open_requests", CodeRegistrationRejected: "registration_rejected",
 		CodeRegistrationExpired: "registration_expired", CodeClientUpdateRequired: "client_update_required",
+		CodeConfirmationCodeWrong: "confirmation_code_wrong",
 	}
 	all := Codes()
 	for _, c := range all[len(all)-len(registrationCodes):] {

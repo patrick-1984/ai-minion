@@ -73,6 +73,7 @@ const (
 	CodeRegistrationRejected    Code = "registration_rejected"
 	CodeRegistrationExpired     Code = "registration_expired"
 	CodeClientUpdateRequired    Code = "client_update_required"
+	CodeConfirmationCodeWrong   Code = "confirmation_code_wrong"
 )
 
 type codeInfo struct {
@@ -146,6 +147,7 @@ var codeTable = []codeInfo{
 	{CodeRegistrationRejected, 403, "The registration request was rejected."},
 	{CodeRegistrationExpired, 410, "The registration request expired; start the registration again."},
 	{CodeClientUpdateRequired, 426, "This client is too old for what was asked; update it and try again."},
+	{CodeConfirmationCodeWrong, 403, "The confirmation code does not match the one the Worker shows; details.attempts_left says how many tries are left."},
 }
 
 var codeIndex = func() map[Code]codeInfo {

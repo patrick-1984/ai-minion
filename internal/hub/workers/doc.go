@@ -107,7 +107,12 @@
 // rate limit and the pending limits before any key work, then one answer by
 // Worker key (revoke, welcome, the open request, rejected, or the request in
 // memory with the provider choice and the sign-in), and register.pending
-// again whenever the request changes.
+// again whenever the request changes. registration_approve.go decides the
+// requests ([Registrations.Approve], [Registrations.Reject]): an admin every
+// request, with a click; a Hub user their own, with the confirmation code
+// the machine shows, counted and closed after five wrong codes; the approval
+// inserts the Worker in one conditional change and wakes its connection. The
+// operations are in internal/hub/api (h_registration_requests.go).
 //
 // Owner: Story 4.3 and later stories of epic 4.
 package workers
