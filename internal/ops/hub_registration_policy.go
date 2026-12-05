@@ -20,6 +20,12 @@ const (
 type OIDCRegistrationPolicyInfo struct {
 	ProviderID string   `json:"provider_id"`
 	Domains    []string `json:"domains"`
+	// DeviceLogin is true when the provider announces device login: its
+	// discovery document names a device authorization endpoint. A Worker
+	// then signs in at the provider's device page, provided the provider
+	// allows the device grant for the Hub's application; otherwise, and
+	// without the endpoint, the person signs in on the Hub page.
+	DeviceLogin bool `json:"device_login,omitempty"`
 }
 
 // OIDCRegistrationPolicyListArgs are the arguments of
