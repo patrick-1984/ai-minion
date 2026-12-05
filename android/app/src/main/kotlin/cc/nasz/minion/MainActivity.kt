@@ -11,8 +11,10 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
@@ -31,6 +33,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -48,6 +51,9 @@ class MainActivity : Activity() {
     private var drawing = false
     private var television = false
     private var installQuestion: AlertDialog? = null
+    // The QR code on the screen, and the sign-in address the browser opens (phone or tablet); epic E2.
+    private var qrShown: List<List<Boolean>>? = null
+    private var signInPage = ""
 
     private lateinit var status: TextView
     private lateinit var autostart: TextView
@@ -58,6 +64,10 @@ class MainActivity : Activity() {
     private lateinit var hubWords: TextView
     private lateinit var pairing: TextView
     private lateinit var expires: TextView
+    private lateinit var registrationText: TextView
+    private lateinit var registrationCode: TextView
+    private lateinit var registrationAfter: TextView
+    private lateinit var qr: ImageView
     private lateinit var sessions: TextView
     private lateinit var usageStatus: TextView
     private lateinit var updateStatus: TextView
@@ -71,6 +81,9 @@ class MainActivity : Activity() {
     private lateinit var done: Button
     private lateinit var pair: Button
     private lateinit var token: Button
+    private lateinit var signIn: Button
+    private lateinit var chooseProvider: Button
+    private lateinit var openSignIn: Button
     private lateinit var start: Button
     private lateinit var pause: Button
     private lateinit var stop: Button
@@ -197,6 +210,23 @@ class MainActivity : Activity() {
         details.addView(hub)
         dialOverride = label("", 16f, ink)
         details.addView(dialOverride, row(8))
+        // A registration (epic E2): what to do with the address, the sign-in or confirmation code, the state, and on a
+        // television the QR code of the address beside them, all in large type.
+        registrationText = label("", if (television) 22f else 16f, Color.WHITE)
+        registrationCode = label("", if (television) 40f else 26f, mint, true).apply { typeface = Typeface.MONOSPACE }
+        registrationAfter = label("", if (television) 20f else 15f, ink)
+        qr = ImageView(this).apply {
+            contentDescription = "QR code of the sign-in address"
+            visibility = View.GONE
+        }
+        val registrationWords = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        registrationWords.addView(registrationText)
+        registrationWords.addView(registrationCode, row(8))
+        registrationWords.addView(registrationAfter, row(8))
+        val registration = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        registration.addView(registrationWords, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        registration.addView(qr, LinearLayout.LayoutParams(dp(240), dp(240)).apply { marginStart = dp(16) })
+        details.addView(registration, row(8))
         pairing = label("", if (television) 32f else 26f, mint, true).apply { typeface = Typeface.MONOSPACE }
         details.addView(pairing, row(8))
         expires = label("", 15f, ink)
@@ -216,6 +246,10 @@ class MainActivity : Activity() {
         pair = button("Pair with a Hub") { showJoin(Join.PAIR) }
         // Epic E1: the invitation code replaced the join token.
         token = button("Use an invitation code") { showJoin(Join.CODE) }
+        // Epic E2: register this device by signing in, once the embedded Worker registers.
+        signIn = button("Sign in to a Hub") { showJoin(Join.SIGN_IN) }
+        chooseProvider = button("Choose an identity provider") { chooseProvider() }
+        openSignIn = button("Open the sign-in page") { if (signInPage.isNotEmpty()) openSignIn(signInPage) }
         start = button("Start Worker") { worker?.start() }
         pause = button("Pause") { worker?.pause(model.status == "Paused") }
         stop = button("Stop Worker") {
@@ -235,7 +269,8 @@ class MainActivity : Activity() {
         installUpdate = button("Install update") { installUpdateNow() }
         // An app install from Minion files waits for the system confirmation (D-pad: no touch on TV).
         installApp = button("Install app") { worker?.confirmAppInstall() }
-        for (action in listOf(installApp, installUpdate, done, pair, token, start, pause, stop, enable, disable)) page.addView(action, row(10))
+        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, pair, token, signIn, start, pause, stop, enable,
+            disable)) page.addView(action, row(10))
 
         share = CheckBox(this).apply {
             text = "Share terminal sessions with the Hub"
@@ -307,6 +342,12 @@ class MainActivity : Activity() {
             expires.show("Compare the Hub words, then enter this code in Workers > Add worker." +
                 if (deadline == null) "" else " Expires at $deadline.")
         }
+        val registration = value.registration?.screen(television, ZoneId.systemDefault())
+        registrationText.show(registration?.text.orEmpty())
+        registrationCode.show(registration?.code.orEmpty())
+        registrationAfter.show(registration?.after.orEmpty())
+        showQr(if (registration?.qr == true) value.registration?.qr.orEmpty() else emptyList())
+        signInPage = registration?.open.orEmpty()
         hubWords.show(if (value.hubWords.isBlank()) "" else
             "${if (value.paired) "Hub key words" else "Presented Hub key words"}\n${value.hubWords}")
         workerWords.show(if (value.workerWords.isBlank()) "" else "Worker key words\n${value.workerWords}")
@@ -321,6 +362,9 @@ class MainActivity : Activity() {
         // The embedded Worker takes invitation codes, so it pairs with a pairing code only on a terminal.
         pair.visible(false)
         token.visible(!configured && !value.busy)
+        signIn.visible(!configured && !value.busy && Registration.enabled)
+        chooseProvider.visible(registration?.choose == true && !value.busy)
+        openSignIn.visible(signInPage.isNotEmpty() && !value.busy)
         start.visible(configured && !value.wanted && !value.busy)
         pause.visible(value.wanted && !value.busy)
         pause.text = if (value.status == "Paused") "Resume" else "Pause"
@@ -351,8 +395,8 @@ class MainActivity : Activity() {
             it.text = value.deviceControl.ifEmpty { "Device control: off" }
         }
         val controls = listOfNotNull(
-            installApp, installUpdate, done, pair, token, start, pause, stop, enable, disable, share, fileTransfer, reviewUsage, forget, clearOverride,
-            allowInstalls, updatePolicy, deviceControl,
+            chooseProvider, openSignIn, installApp, installUpdate, done, pair, token, signIn, start, pause, stop, enable, disable, share, fileTransfer,
+            reviewUsage, forget, clearOverride, allowInstalls, updatePolicy, deviceControl,
         )
         for (control in controls) control.isEnabled = worker != null
         if (television && currentFocus == null) {
@@ -362,12 +406,58 @@ class MainActivity : Activity() {
         // Default on: unknown ("") shows the Worker's default.
         fileTransfer.isChecked = value.fileTransfer != NativeWorker.FILE_TRANSFER_OFF
         drawing = false
+        // A phone or tablet opens the sign-in in the browser once; back from it, this screen shows the waiting state.
+        if (signInPage.isNotEmpty() && !isFinishing && !isDestroyed && worker?.takeHandOff(signInPage) == true) {
+            openSignIn(signInPage)
+        }
         // Not over a pairing in progress: only once the Hub knows this Worker.
         if (configured && value.paired && value.code.isBlank() && !value.busy && worker != null && installQuestion == null &&
             !update.canInstall && update.selfSigned && update.policy != UpdatePolicy.OFF && !isFinishing && !isDestroyed &&
             !workerPreferences(this).getBoolean(INSTALL_SETUP_ASKED, false)) {
             askInstallSetup()
         }
+    }
+
+    // The QR code of the sign-in address on a television: the modules with the quiet zone of four, one pixel each,
+    // scaled up without smoothing.
+    private fun showQr(modules: List<List<Boolean>>) {
+        if (modules == qrShown) return
+        qrShown = modules
+        if (modules.isEmpty()) {
+            qr.setImageDrawable(null)
+            qr.visibility = View.GONE
+            return
+        }
+        val zone = 4
+        val size = modules.size + 2 * zone
+        val pixels = IntArray(size * size) { Color.WHITE }
+        for ((y, row) in modules.withIndex()) {
+            for ((x, dark) in row.withIndex()) if (dark) pixels[(y + zone) * size + x + zone] = Color.BLACK
+        }
+        val bitmap = Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+        qr.setImageDrawable(BitmapDrawable(resources, bitmap).apply { isFilterBitmap = false })
+        qr.visibility = View.VISIBLE
+    }
+
+    private fun openSignIn(address: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address)).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "No browser opens the sign-in here. Open the address on another device.", Toast.LENGTH_LONG).show()
+        } catch (_: SecurityException) {
+            Toast.makeText(this, "No browser opens the sign-in here. Open the address on another device.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // The registration asks which identity provider to sign in with (D-pad: the list of the dialog).
+    private fun chooseProvider() {
+        val providers = model.registration?.providers.orEmpty()
+        if (providers.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("Sign in with")
+            .setItems(providers.map { it.name.ifBlank { it.id } }.toTypedArray()) { _, which -> worker?.chooseProvider(providers[which].id) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     // The one-time setup step of self-updates: Android asks the user once to
@@ -509,12 +599,13 @@ class MainActivity : Activity() {
 
     // PAIR: the Hub address, then a pairing code on the screen. TOKEN: a join token. CODE: the Hub address and an
     // invitation code (epic E1). The token and the code are secrets: hidden input, a secure window, no autofill,
-    // no saved state.
-    private enum class Join { PAIR, TOKEN, CODE }
+    // no saved state. SIGN_IN: the Hub address, then the sign-in that registers this device (epic E2).
+    private enum class Join { PAIR, TOKEN, CODE, SIGN_IN }
 
     private fun showJoin(kind: Join) {
         val byToken = kind == Join.TOKEN
         val byCode = kind == Join.CODE
+        val bySignIn = kind == Join.SIGN_IN
         val input = EditText(this).apply {
             hint = if (byToken) "Paste the join token" else "https://hub.example"
             setSingleLine()
@@ -552,7 +643,7 @@ class MainActivity : Activity() {
         val overrideHelp = TextView(this).apply {
             text = "Advanced: Hub address override (optional)\n" +
                 "Use only when this network's DNS cannot find the Hub. Enter the Hub's IP address, such as 192.0.2.10; " +
-                (if (byCode) "the name comes from the Hub URL. " else "the name comes from the Hub URL or the join token. ") +
+                (if (byCode || bySignIn) "the name comes from the Hub URL. " else "the name comes from the Hub URL or the join token. ") +
                 "TLS still checks the Hub's certificate name."
             textSize = 16f
         }
@@ -580,12 +671,20 @@ class MainActivity : Activity() {
             addView(overrideInput, row(4))
         }
         val dialog = AlertDialog.Builder(this)
-            .setTitle(if (kind == Join.PAIR) "Pair with a Hub" else "Join a Hub")
+            .setTitle(when (kind) {
+                Join.PAIR -> "Pair with a Hub"
+                Join.SIGN_IN -> "Sign in to a Hub"
+                else -> "Join a Hub"
+            })
             .setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("Cancel", null)
-            .setPositiveButton(if (kind == Join.PAIR) "Show pairing code" else "Join", null)
+            .setPositiveButton(when (kind) {
+                Join.PAIR -> "Show pairing code"
+                Join.SIGN_IN -> "Sign in"
+                else -> "Join"
+            }, null)
             .create()
-        if (kind != Join.PAIR) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (byToken || byCode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.setOnShowListener {
             val submit = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             submit.setOnClickListener {
@@ -630,6 +729,7 @@ class MainActivity : Activity() {
                     Join.TOKEN -> target.join(value, selectionValue, usage.isChecked, dialValue)
                     Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, selectionValue, usage.isChecked, dialValue)
                     Join.PAIR -> target.pair(value, selectionValue, usage.isChecked, dialValue)
+                    Join.SIGN_IN -> target.register(value, selectionValue, usage.isChecked, dialValue)
                 }
                 input.text.clear()
                 codeInput.text.clear()
