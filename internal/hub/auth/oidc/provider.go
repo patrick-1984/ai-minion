@@ -191,6 +191,10 @@ type Tokens struct {
 	IDToken string
 	// RefreshToken is empty when the IdP issued none.
 	RefreshToken logx.Secret
+	// AccessToken is read only by the sign-in of a Worker registration on
+	// the Hub page, for the e-mail claims of the provider's UserInfo answer
+	// (claims.go); it is never stored.
+	AccessToken logx.Secret
 }
 
 // Provider is a discovered OIDC provider: endpoints, key set and an HTTP
@@ -380,7 +384,7 @@ func (p *Provider) Exchange(ctx context.Context, redirectURL, code, codeVerifier
 	if raw == "" {
 		return Tokens{}, ErrNoIDToken
 	}
-	return Tokens{IDToken: raw, RefreshToken: logx.Secret(tok.RefreshToken)}, nil
+	return Tokens{IDToken: raw, RefreshToken: logx.Secret(tok.RefreshToken), AccessToken: logx.Secret(tok.AccessToken)}, nil
 }
 
 // sanitizeExchangeError keeps the cause of a failed exchange without the

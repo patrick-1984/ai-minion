@@ -30,6 +30,12 @@
 //   - claims.go: the e-mail claims of a registration, from the ID token or,
 //     when it lacks them, from the provider's UserInfo answer for the same
 //     subject.
+//   - registerpage.go: the sign-in of a Worker registration on the Hub page,
+//     the fallback of the device sign-in: the purpose register of the sign-in
+//     endpoints ([RegisterStartPath]). Its callback checks the e-mail claims
+//     against the provider's registration domains and files the request
+//     through the [RegistrationPage] port, or tells the machine the refusal;
+//     it makes no session.
 //
 // Persistence is the store's: [Store] and [ConfigSource] are the ports, and the
 // tests run the whole flow against an in-process fake issuer over TLS with a

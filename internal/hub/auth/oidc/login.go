@@ -160,6 +160,14 @@ type Service struct {
 	// it (reauth.go, [Service.SetInvitationRevealer]); nil refuses that
 	// purpose. It is guarded by mu.
 	revealer InvitationRevealer
+
+	// registers holds the started sign-ins of the purpose register
+	// (registerpage.go), in memory like the requests they name.
+	registers registerTable
+	// registration files the registration requests of those sign-ins
+	// ([Service.SetRegistrationPage]); nil refuses the purpose. It is
+	// guarded by mu.
+	registration RegistrationPage
 }
 
 type cachedProvider struct {
@@ -286,6 +294,10 @@ func (s *Service) redirectURL(r *http.Request) string {
 // Hub's sign-in page with the same return path instead of an error page.
 // Everything else (state, nonce, PKCE, the binding, the return path check)
 // is the same as for a sign-in the person starts.
+//
+// With purpose=register and a request_id ([RegisterStartPath]) the sign-in
+// is made to register a Worker instead (registerpage.go): its callback files
+// the registration request and makes no session.
 func (s *Service) Start(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider")
 	ctx := r.Context()
@@ -294,6 +306,15 @@ func (s *Service) Start(w http.ResponseWriter, r *http.Request) {
 		s.record(ctx, anonymousActor, "oidc:"+id, OutcomeRateLimited)
 		w.Header().Set("Retry-After", fmt.Sprint(int(wait/time.Second)+1))
 		s.errorPage(w, r, http.StatusTooManyRequests, "Too many sign-in attempts", "Wait a moment and try again.")
+		return
+	}
+	switch r.URL.Query().Get("purpose") {
+	case "":
+	case PurposeRegister:
+		s.startRegister(w, r, id)
+		return
+	default:
+		s.errorPage(w, r, http.StatusBadRequest, "Sign-in failed", "The sign-in names an unknown purpose.")
 		return
 	}
 	cfg, err := s.find(ctx, id)
@@ -353,7 +374,9 @@ func (s *Service) Start(w http.ResponseWriter, r *http.Request) {
 // use, not expired, same browser); the code exchange; an ID token that is
 // present and verifies, with the nonce of this sign-in; the roles from the one
 // configured claim; the account and its roles in one transaction; no matching
-// rule means no access; the session.
+// rule means no access; the session. The state of a re-authentication
+// (reauth.go) or of a registration sign-in (registerpage.go) is answered by
+// its own callback.
 func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
@@ -375,6 +398,10 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if rt, ok := s.reauth.take(store.HashValue(state), s.now()); ok {
 		s.reauthCallback(w, r, rt)
+		return
+	}
+	if rg, ok := s.registers.take(store.HashValue(state)); ok {
+		s.registerCallback(w, r, rg)
 		return
 	}
 	tx, err := s.Store.ConsumeOIDCLoginTx(ctx, store.HashValue(state), store.UnixMS(s.now()))

@@ -87,8 +87,8 @@ type fakeIdP struct {
 
 	// Recorded: the form of the last device request, the device codes, the
 	// polls of the token endpoint with a device code, the tokens of the last
-	// "ok" answer, and the UserInfo requests with the bearer token of the
-	// last one.
+	// "ok" answer (the access token of the last code exchange), and the
+	// UserInfo requests with the bearer token of the last one.
 	deviceForm    url.Values
 	devices       map[string][]string
 	devicePolls   int
@@ -259,7 +259,9 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	resp := map[string]any{"access_token": "at-" + randomHex(), "token_type": "Bearer", "expires_in": 300}
+	at := "at-" + randomHex()
+	f.issued = []string{at}
+	resp := map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": 300}
 	if f.refreshToken != "" {
 		resp["refresh_token"] = f.refreshToken
 	}
@@ -356,7 +358,7 @@ func (f *fakeIdP) deviceToken(w http.ResponseWriter, code string) {
 }
 
 // userinfo is the UserInfo endpoint. It accepts the access token of the last
-// device answer.
+// device answer or code exchange.
 func (f *fakeIdP) userinfo(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

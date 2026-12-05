@@ -1,0 +1,357 @@
+package oidc
+
+import (
+	"context"
+	"crypto/subtle"
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"golang.org/x/oauth2"
+
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+// The sign-in of a Worker registration on the Hub page (epic E2, H9, the
+// fallback of Q6): when device login is not available, the machine shows the
+// registration page of its request, and the person signs in there with the
+// Hub's own OIDC login (authorization code with PKCE, state and nonce) and
+// the purpose register. The state of such a sign-in carries the purpose and
+// the request id. It is held in Hub memory, like the request it names, which
+// waits for its sign-in in memory only: a restart forgets both.
+//
+// The callback verifies the ID token as a sign-in does, reads the e-mail
+// claims from the ID token or, when it lacks them, from the provider's
+// UserInfo answer for the same subject (claims.go), and checks them against
+// the provider's list of domains that may register Workers
+// ([CheckRegistrationEmail]). A sign-in that may register files the request
+// through the [RegistrationPage] port; a refusal is told to the machine with
+// its reason. It makes no Hub session and changes no existing one: no account,
+// no role and no refresh token is written, and the tokens are dropped.
+
+// PurposeRegister is the purpose of a sign-in made to register a Worker.
+const PurposeRegister = "register"
+
+// RegisterStartPath returns the address that starts the sign-in at the
+// provider for the registration request requestID.
+func RegisterStartPath(providerID, requestID string) string {
+	return LoginPath(providerID) + "?purpose=" + PurposeRegister + "&request_id=" + url.QueryEscape(requestID)
+}
+
+// registerPagePath is the registration page of a request, where the answer
+// of the sign-in leads back to.
+func registerPagePath(requestID string) string { return "/register/" + url.PathEscape(requestID) }
+
+// RegistrationIdentity is who signed in for a registration request: the
+// provider, the identity at it and the verified e-mail address, lower case.
+type RegistrationIdentity struct {
+	ProviderID, Issuer, Subject, Email string
+}
+
+// RegistrationPage is the registrations service as the sign-in on the Hub
+// page uses it; the Hub module connects it ([Service.SetRegistrationPage]).
+type RegistrationPage interface {
+	// PageSignIn reports how the person signs in for the request with the
+	// id: through the provider with providerID, or with a local Hub account
+	// (local). ok is false when no request waits for a sign-in on the Hub
+	// page under the id.
+	PageSignIn(requestID string) (providerID string, local, ok bool)
+	// RegistrationDomains returns the provider's list of e-mail domains that
+	// may register Workers.
+	RegistrationDomains(ctx context.Context, providerID string) ([]string, error)
+	// RegistrationSignedIn files the request: who signed in for it. An error
+	// with the code too_many_open_requests or registration_expired is shown
+	// with its own sentence.
+	RegistrationSignedIn(ctx context.Context, requestID string, who RegistrationIdentity) error
+	// RegistrationRefused tells the machine of the request why the sign-in
+	// may not register it; reason is proto.SignInRefusedDomain,
+	// proto.SignInRefusedEmailUnverified or proto.SignInRefusedAtProvider.
+	RegistrationRefused(ctx context.Context, requestID, reason string) error
+}
+
+// SetRegistrationPage enables the purpose register with p; nil disables it,
+// and a start with that purpose is then refused.
+func (s *Service) SetRegistrationPage(p RegistrationPage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.registration = p
+}
+
+func (s *Service) registrationPage() RegistrationPage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.registration
+}
+
+// maxRegisterPending bounds the started registration sign-ins; a newer start
+// for the same request replaces an older one, so there are never more than
+// requests that wait for a page sign-in.
+const maxRegisterPending = 1024
+
+// registerTx is a started registration sign-in.
+type registerTx struct {
+	requestID, providerID        string
+	nonce, verifier, bindingHash string
+	expiresAt                    time.Time
+}
+
+// registerTable holds the started registration sign-ins by state hash.
+type registerTable struct {
+	mu sync.Mutex
+	m  map[string]registerTx
+}
+
+func (t *registerTable) put(stateHash string, tx registerTx, now time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.m == nil {
+		t.m = map[string]registerTx{}
+	}
+	for k, v := range t.m {
+		if !now.Before(v.expiresAt) || v.requestID == tx.requestID {
+			delete(t.m, k)
+		}
+	}
+	if len(t.m) >= maxRegisterPending {
+		return false
+	}
+	t.m[stateHash] = tx
+	return true
+}
+
+// take removes and returns the sign-in of a state: one use.
+func (t *registerTable) take(stateHash string) (registerTx, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	tx, ok := t.m[stateHash]
+	delete(t.m, stateHash)
+	return tx, ok
+}
+
+// startRegister starts the sign-in at the provider id for the registration
+// request named in the query (request_id). The request must wait for a
+// sign-in on the Hub page through this provider.
+func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id string) {
+	ctx := r.Context()
+	requestID := r.URL.Query().Get("request_id")
+	pages := s.registrationPage()
+	if pages == nil || !ops.ValidUUIDv7(requestID) {
+		s.errorPage(w, r, http.StatusNotFound, "Unknown registration", "This registration request does not exist on this Hub.")
+		return
+	}
+	if providerID, local, ok := pages.PageSignIn(requestID); !ok || local || providerID != id {
+		s.registerReply(w, http.StatusGone, registerGone, requestID)
+		return
+	}
+	cfg, err := s.find(ctx, id)
+	switch {
+	case errors.Is(err, errUnknownProvider):
+		s.errorPage(w, r, http.StatusNotFound, "Unknown sign-in method", "This sign-in method does not exist or is turned off.")
+		return
+	case err != nil:
+		s.fail(w, r, "load providers", "", err)
+		return
+	}
+	prov, err := s.provider(ctx, cfg)
+	if err != nil {
+		s.record(ctx, anonymousActor, "oidc:"+id, OutcomeFailed)
+		s.fail(w, r, "discovery", id, err)
+		return
+	}
+	state, err1 := randomString(32)
+	nonce, err2 := randomString(32)
+	binding, err3 := randomString(32)
+	if err := errors.Join(err1, err2, err3); err != nil {
+		s.fail(w, r, "random values", id, err)
+		return
+	}
+	verifier := oauth2.GenerateVerifier()
+	now := s.now()
+	tx := registerTx{requestID: requestID, providerID: id, nonce: nonce, verifier: verifier,
+		bindingHash: store.HashValue(binding), expiresAt: now.Add(loginTxTTL)}
+	if !s.registers.put(store.HashValue(state), tx, now) {
+		w.Header().Set("Retry-After", "60")
+		s.errorPage(w, r, http.StatusTooManyRequests, "Too many sign-in attempts", "Wait a moment and try again.")
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: BindingCookie, Value: binding, Path: "/auth/oidc",
+		MaxAge: int(loginTxTTL / time.Second), HttpOnly: true,
+		Secure: s.Secure(r), SameSite: http.SameSiteLaxMode,
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, prov.AuthCodeURL(s.redirectURL(r), state, nonce, verifier), http.StatusFound)
+}
+
+// registerCallback finishes a registration sign-in whose state matched. Every
+// failure leaves the request waiting for another sign-in and makes no
+// session.
+func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx registerTx) {
+	ctx := r.Context()
+	target := "oidc:" + tx.providerID
+	fail := func(status int, msg string) {
+		s.record(ctx, anonymousActor, target, OutcomeFailed)
+		s.registerReply(w, status, registerAnswer{Title: "Sign-in failed", Message: msg, Again: true}, tx.requestID)
+	}
+	if !s.now().Before(tx.expiresAt) {
+		fail(http.StatusBadRequest, "The sign-in has expired. Start it again on the registration page.")
+		return
+	}
+	c, err := r.Cookie(BindingCookie)
+	if err != nil || subtle.ConstantTimeCompare([]byte(store.HashValue(c.Value)), []byte(tx.bindingHash)) != 1 {
+		fail(http.StatusBadRequest, "The sign-in was started in another browser. Start it again in this one.")
+		return
+	}
+	pages := s.registrationPage()
+	if pages == nil {
+		fail(http.StatusNotFound, "Registering a Worker is not available on this Hub.")
+		return
+	}
+	q := r.URL.Query()
+	if e := q.Get("error"); e != "" {
+		// The text of the provider's error is not shown or logged: it is
+		// chosen by the sender of the URL. A refusal by the person is told
+		// to the machine.
+		if e == "access_denied" {
+			s.registerRefused(w, r, pages, tx, proto.SignInRefusedAtProvider)
+			return
+		}
+		fail(http.StatusBadGateway, "The identity provider did not sign you in. Try again, or ask your administrator.")
+		return
+	}
+	code := q.Get("code")
+	if code == "" {
+		fail(http.StatusBadRequest, "The sign-in response has no authorization code.")
+		return
+	}
+	if providerID, local, ok := pages.PageSignIn(tx.requestID); !ok || local || providerID != tx.providerID {
+		s.registerReply(w, http.StatusGone, registerGone, tx.requestID)
+		return
+	}
+	cfg, err := s.find(ctx, tx.providerID)
+	if err != nil {
+		fail(http.StatusNotFound, "This sign-in method does not exist or is turned off.")
+		return
+	}
+	prov, err := s.provider(ctx, cfg)
+	if err != nil {
+		s.logger().Error("OIDC registration sign-in failed", "step", "discovery", "provider", cfg.ID, "error", err)
+		fail(http.StatusBadGateway, "The Hub could not reach the identity provider. Try again later.")
+		return
+	}
+	tokens, err := prov.Exchange(ctx, s.redirectURL(r), code, tx.verifier)
+	if err != nil {
+		s.logger().Error("OIDC registration sign-in failed", "step", "code exchange", "provider", cfg.ID, "error", err)
+		fail(http.StatusBadGateway, "The Hub could not complete the sign-in with the identity provider. Try again later.")
+		return
+	}
+	ident, err := prov.VerifyIDToken(ctx, tokens.IDToken, tx.nonce)
+	if err != nil {
+		s.logger().Warn("oidc: ID token refused", "provider", cfg.ID, "error", err)
+		fail(http.StatusUnauthorized, "The ID token from the identity provider could not be verified.")
+		return
+	}
+	ident, err = prov.withEmailClaims(ctx, ident, tokens.AccessToken)
+	if err != nil {
+		s.logger().Warn("oidc: e-mail claims of a registration not read", "provider", cfg.ID, "error", err)
+		fail(http.StatusBadGateway, "The e-mail address of this account could not be read from the identity provider.")
+		return
+	}
+	domains, err := pages.RegistrationDomains(ctx, cfg.ID)
+	if err != nil {
+		s.logger().Error("OIDC registration sign-in failed", "step", "registration domains", "provider", cfg.ID, "error", err)
+		fail(http.StatusInternalServerError, "The sign-in could not be completed. Nothing was changed.")
+		return
+	}
+	email, _, reason := CheckRegistrationEmail(ident.Claims, domains)
+	switch reason {
+	case RegistrationEmailUnverified:
+		s.registerRefused(w, r, pages, tx, proto.SignInRefusedEmailUnverified)
+		return
+	case RegistrationDomainNotAllowed:
+		s.registerRefused(w, r, pages, tx, proto.SignInRefusedDomain)
+		return
+	}
+	err = pages.RegistrationSignedIn(ctx, tx.requestID, RegistrationIdentity{
+		ProviderID: cfg.ID, Issuer: ident.Issuer, Subject: ident.Subject, Email: email,
+	})
+	switch {
+	case err == nil:
+		s.registerReply(w, http.StatusOK, registerAnswer{
+			Title:   "Registration requested",
+			Message: "Registration requested for " + email + ".",
+			Filed:   true,
+		}, tx.requestID)
+	case proto.CodeOf(err) == proto.CodeTooManyOpenRequests:
+		s.registerReply(w, http.StatusTooManyRequests, registerAnswer{Title: "Too many registration requests",
+			Message: "This account already has the most registration requests that may wait for approval. Wait until one is decided, or sign in with another account.",
+			Again:   true}, tx.requestID)
+	case proto.CodeOf(err) == proto.CodeRegistrationExpired:
+		s.registerReply(w, http.StatusGone, registerGone, tx.requestID)
+	default:
+		s.logger().Error("OIDC registration sign-in failed", "step", "file the request", "provider", cfg.ID, "error", err)
+		fail(http.StatusInternalServerError, "The sign-in could not be completed. Nothing was changed.")
+	}
+}
+
+// registerRefused tells the machine why the sign-in may not register it and
+// answers with the reason.
+func (s *Service) registerRefused(w http.ResponseWriter, r *http.Request, pages RegistrationPage, tx registerTx, reason string) {
+	if err := pages.RegistrationRefused(r.Context(), tx.requestID, reason); err != nil {
+		s.logger().Warn("oidc: refusal of a registration not told", "request_id", tx.requestID, "error", err)
+	}
+	msg := "This account may not register a Worker on this Hub."
+	switch reason {
+	case proto.SignInRefusedDomain:
+		msg = "The e-mail address of this account is not in a domain that may register Workers on this Hub."
+	case proto.SignInRefusedEmailUnverified:
+		msg = "The identity provider does not state that the e-mail address of this account is verified."
+	case proto.SignInRefusedAtProvider:
+		msg = "The sign-in was refused at the identity provider."
+	}
+	s.registerReply(w, http.StatusForbidden, registerAnswer{Title: "Registration refused",
+		Message: msg + " The Worker shows the reason. You can sign in with another account.", Again: true}, tx.requestID)
+}
+
+// registerAnswer is what the answer of a registration sign-in says.
+type registerAnswer struct {
+	Title, Message string
+	// Filed: the request was filed and waits for approval.
+	Filed bool
+	// Again: the request still waits for a sign-in on its page.
+	Again bool
+	// Page is the registration page of the request.
+	Page string
+}
+
+// registerGone is the answer for a request that no longer waits for a
+// sign-in on the Hub page.
+var registerGone = registerAnswer{Title: "Registration not waiting",
+	Message: "This registration request no longer waits for a sign-in. Start the registration on the Worker again."}
+
+var registerTemplate = template.Must(template.New("register").Parse(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}</title><link rel="stylesheet" href="/static/minion.css"></head>
+<body><main class="card auth-card"><h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Filed}}
+<p>The Worker shows this account and a confirmation code, and waits for approval. A Hub admin approves it under Registration requests.</p>
+<p>With a Hub account of your own, approve it on the registration page; you are asked for the confirmation code the Worker shows.</p>
+<p><a class="btn" href="{{.Page}}">Open the registration page</a></p>{{else if .Again}}
+<p><a class="btn" href="{{.Page}}">Back to the registration page</a></p>{{end}}</main></body></html>
+`))
+
+// registerReply renders the answer of a registration sign-in. It is never
+// stored by a cache.
+func (s *Service) registerReply(w http.ResponseWriter, status int, a registerAnswer, requestID string) {
+	a.Page = registerPagePath(requestID)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	if err := registerTemplate.Execute(w, a); err != nil {
+		s.logger().Error("render the registration sign-in answer", "error", err)
+	}
+}
