@@ -232,13 +232,16 @@ func (s *Store) RegistrationRequestByID(ctx context.Context, id string) (Registr
 	return s.registrationWhere(ctx, `id = ?`, id)
 }
 
-// RegistrationRequestByKey returns the newest request of the Worker key, in
-// whatever state, or ErrRegistrationNotFound.
+// RegistrationRequestByKey returns the open request of the Worker key (a key
+// has at most one), else its newest request in whatever state, or
+// ErrRegistrationNotFound. The open request comes first also when the clock
+// was set back and a closed one has a later creation time.
 func (s *Store) RegistrationRequestByKey(ctx context.Context, pub []byte) (RegistrationRequestRow, error) {
 	if len(pub) == 0 {
 		return RegistrationRequestRow{}, ErrRegistrationNotFound
 	}
-	return s.registrationWhere(ctx, `worker_pub = ? ORDER BY created_at DESC, id DESC LIMIT 1`, pub)
+	return s.registrationWhere(ctx, `worker_pub = ? ORDER BY state IN (?, ?) DESC, created_at DESC, id DESC LIMIT 1`,
+		pub, RegistrationAwaitingDevice, RegistrationAwaitingApproval)
 }
 
 func (s *Store) registrationWhere(ctx context.Context, where string, args ...any) (RegistrationRequestRow, error) {

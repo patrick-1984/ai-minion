@@ -236,8 +236,7 @@ type regLogin struct {
 	// address and ipKey its client network.
 	name, os, arch, addr, ipKey string
 	// root is the Hub root of the handshake that made the request; current
-	// reports whether the identity generation of that handshake is still
-	// admitted.
+	// reports whether that root is still the Hub's.
 	root    []byte
 	current func() bool
 
@@ -433,19 +432,21 @@ func (s *Registrations) PageSignIn(id string) (providerID string, local, ok bool
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e := s.byID[id]
-	if e == nil || e.ended || e.method != store.RegistrationSignInPage || (!e.local && e.providerID == "") {
+	if e == nil || e.ended || e.method != store.RegistrationSignInPage || (!e.local && e.providerID == "") ||
+		!s.now().Before(e.deadline) {
 		return "", false, false
 	}
 	return e.providerID, e.local, true
 }
 
 // pageLogin returns the request in memory with the id that waits for a
-// sign-in on the Hub page, or nil.
+// sign-in on the Hub page, or nil. A request whose time for the sign-in is
+// over waits for none, also before the sweep ended it.
 func (s *Registrations) pageLogin(id string) *regLogin {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e := s.byID[id]
-	if e == nil || e.ended || e.method != store.RegistrationSignInPage {
+	if e == nil || e.ended || e.method != store.RegistrationSignInPage || !s.now().Before(e.deadline) {
 		return nil
 	}
 	return e
@@ -481,10 +482,18 @@ func (s *Registrations) newLogin(ctx context.Context, c *Conn, key string, curre
 		return nil, proto.NewError(proto.CodeInternal, "")
 	}
 	facts := CleanFacts(c.Worker().WorkerFacts)
+	root := bytes.Clone(c.snap.RootPub)
+	if s.ident != nil {
+		// The request lives as long as the Hub root of its handshake: a
+		// certificate reissue keeps the root and ends nothing, a root
+		// rotation ends it (flow 4.6). The connection itself keeps the
+		// generation fence of its handshake (regConn.current).
+		current = func() bool { return bytes.Equal(s.ident.Public(), root) }
+	}
 	e = &regLogin{
 		id: store.NewID(), nonce: nonce, pub: bytes.Clone(c.WorkerPub()), key: key,
 		name: cleanWorkerName(c.Worker().Name), os: facts.OS, arch: facts.Arch, addr: addrText(c.ClientIP()),
-		ipKey: ratelimit.IPKey(c.ClientIP()), root: bytes.Clone(c.snap.RootPub), current: current,
+		ipKey: ratelimit.IPKey(c.ClientIP()), root: root, current: current,
 		deadline: s.now().Add(RegistrationLoginTTL), local: local,
 	}
 	switch {
@@ -530,14 +539,27 @@ func (s *Registrations) startSignIn(ctx context.Context, e *regLogin) {
 	if err == nil && !usableDevice(e, d) {
 		err = ErrSignInUnavailable
 	}
+	// The change to the Hub page is logged after the lock is released: a
+	// log output that stalls must not hold the registrations.
+	var toPage error
+	defer func() {
+		if toPage != nil {
+			s.log.Info("registration: device sign-in not available; the Hub page is used", "request_id", e.id, "error", toPage.Error())
+		}
+	}()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.starting = false
+	// The connection that shows e now may be another one than the one that
+	// started the sign-in (a reconnect while the provider answered): it is
+	// woken whatever the outcome, so that it shows the sign-in or starts it
+	// again.
+	defer s.wakeLocked(e.key)
 	switch {
 	case e.ended || e.filed:
 	case err != nil && ctx.Err() != nil:
 	case err != nil:
-		s.log.Info("registration: device sign-in not available; the Hub page is used", "request_id", e.id, "error", err.Error())
+		toPage = err
 		s.toPageLocked(e)
 	default:
 		e.method, e.device = store.RegistrationSignInDevice, d
@@ -624,6 +646,13 @@ func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentit
 		s.mu.Unlock()
 		return errRegistrationExpired()
 	}
+	if !s.now().Before(e.deadline) {
+		// The time for this sign-in is over: the request is not filed,
+		// also when the sweep has not ended it yet.
+		s.endLocked(e, errRegistrationExpired())
+		s.mu.Unlock()
+		return errRegistrationExpired()
+	}
 	e.filing = true
 	s.mu.Unlock()
 	perr := s.insert(ctx, e, who, method)
@@ -655,6 +684,18 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 	if err != nil {
 		s.log.Error("registration: read the settings", "error", err.Error())
 		return proto.NewError(proto.CodeInternal, "")
+	}
+	if who.LocalUserID != "" {
+		// A local Hub account registers only while the Hub allows it now
+		// (P20): registration_local_accounts on and no OIDC provider.
+		provs, err := s.signIn.Providers(ctx)
+		if err != nil {
+			s.log.Error("registration: read the identity providers", "error", err.Error())
+			return proto.NewError(proto.CodeInternal, "")
+		}
+		if !set.LocalAccounts || provs.OIDC {
+			return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code.")
+		}
 	}
 	now := store.UnixMS(s.now())
 	row := store.RegistrationRequestRow{
@@ -775,8 +816,8 @@ func (s *Registrations) wakeLocked(key string) {
 	}
 }
 
-// Sweep ends the requests in memory whose time is over or whose handshake's
-// identity generation is no longer admitted (an activation), closes the
+// Sweep ends the requests in memory whose time is over or whose Hub root is
+// no longer the Hub's (a root rotation), closes the
 // stored requests whose deadline passed (audit registration.expire) and
 // wakes the connections concerned. It returns the number of stored requests
 // it closed.

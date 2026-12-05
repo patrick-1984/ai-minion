@@ -126,17 +126,8 @@ func (s *Registrations) Handle(ctx context.Context, c *Conn) error {
 // connection got its answer.
 func (s *Registrations) step(ctx context.Context, rc *regConn) (bool, error) {
 	c := rc.c
-	if t, err := s.store.TombstoneByPub(ctx, rc.pub); err == nil {
-		rc.detach()
-		return true, c.revoke(ctx, t)
-	} else if !errors.Is(err, store.ErrWorkerNotFound) {
-		return true, s.fail(c, "read the tombstone", err)
-	}
-	if w, err := s.store.WorkerByPub(ctx, rc.pub); err == nil {
-		rc.detach()
-		return true, c.Welcome(ctx, w)
-	} else if !errors.Is(err, store.ErrWorkerNotFound) {
-		return true, s.fail(c, "read the Worker", err)
+	if done, err := s.decided(ctx, rc); done {
+		return true, err
 	}
 	now := s.now()
 	nowMS := store.UnixMS(now)
@@ -149,6 +140,12 @@ func (s *Registrations) step(ctx context.Context, rc *regConn) (bool, error) {
 			return s.awaitApproval(ctx, rc, row)
 		case err == nil && row.State == store.RegistrationRejected:
 			return true, c.Reject(errRegistrationRejected())
+		case err == nil && row.State == store.RegistrationApproved:
+			// Approved after the first look at the Worker rows: the
+			// approval wrote the Worker in the same transaction.
+			if done, err := s.decided(ctx, rc); done {
+				return true, err
+			}
 		}
 		return true, c.Reject(errRegistrationExpired())
 	}
@@ -162,8 +159,33 @@ func (s *Registrations) step(ctx context.Context, rc *regConn) (bool, error) {
 		return s.awaitApproval(ctx, rc, row)
 	case row.State == store.RegistrationRejected && nowMS < row.DecidedAt+RegistrationLoginTTL.Milliseconds():
 		return true, c.Reject(errRegistrationRejected())
+	case row.State == store.RegistrationApproved:
+		// As above: approved between the two reads.
+		if done, err := s.decided(ctx, rc); done {
+			return true, err
+		}
 	}
 	return s.stepLogin(ctx, rc)
+}
+
+// decided answers a Worker key that the Hub has decided on: the signed revoke
+// for a removed key, welcome for a Worker. It reports false when the key is
+// neither.
+func (s *Registrations) decided(ctx context.Context, rc *regConn) (bool, error) {
+	c := rc.c
+	if t, err := s.store.TombstoneByPub(ctx, rc.pub); err == nil {
+		rc.detach()
+		return true, c.revoke(ctx, t)
+	} else if !errors.Is(err, store.ErrWorkerNotFound) {
+		return true, s.fail(c, "read the tombstone", err)
+	}
+	if w, err := s.store.WorkerByPub(ctx, rc.pub); err == nil {
+		rc.detach()
+		return true, c.Welcome(ctx, w)
+	} else if !errors.Is(err, store.ErrWorkerNotFound) {
+		return true, s.fail(c, "read the Worker", err)
+	}
+	return false, nil
 }
 
 // awaitApproval shows the stored request that waits for approval.

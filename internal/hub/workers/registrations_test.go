@@ -779,9 +779,10 @@ func TestRegistrationServiceReconnect(t *testing.T) {
 	})
 }
 
-// A rotation of the Hub root closes the requests that wait for approval, and
-// an activation ends the requests in memory; a sign-in under a root that is
-// no longer the recorded one files nothing.
+// A rotation of the Hub root closes the requests that wait for approval and
+// ends the requests in memory, while a certificate reissue under the same
+// root ends nothing (flow 4.6); a sign-in under a root that is no longer the
+// recorded one files nothing.
 func TestRegistrationServiceRotation(t *testing.T) {
 	ctx := context.Background()
 	t.Run("open request", func(t *testing.T) {
@@ -805,12 +806,20 @@ func TestRegistrationServiceRotation(t *testing.T) {
 		key := newKey(t)
 		w := h.connect(key)
 		p := w.pending()
+		// A reissue keeps the root: the request keeps waiting.
 		h.id.Activate(h.hub.Next(t, 2))
 		h.regs.Sweep(ctx)
-		w.refused(proto.CodeRegistrationExpired)
-		if again := h.connect(key).pending(); again.RequestID == p.RequestID {
-			t.Errorf("after the activation = %+v, want a new request", again)
+		if again := h.connect(key).pending(); again.RequestID != p.RequestID {
+			t.Errorf("after the reissue = %+v, want the same request", again)
 		}
+		// A new root ends it.
+		w = h.connect(key)
+		w.pending()
+		next := hubcert.New(t)
+		h.rotateInStore(next)
+		h.id.Activate(next)
+		h.regs.Sweep(ctx)
+		w.refused(proto.CodeRegistrationExpired)
 	})
 
 	t.Run("sign-in after the rotation committed", func(t *testing.T) {
