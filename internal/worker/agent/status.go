@@ -373,8 +373,13 @@ type StatusReport struct {
 	// PairingState is [PairingPending], [PairingNone] or [PairingUnknown].
 	// Only a running Worker knows it, so a report without a live answer says
 	// unknown rather than "none".
-	PairingState string      `json:"pairing_state"`
-	Share        StatusShare `json:"share"`
+	PairingState string `json:"pairing_state"`
+	// Registration is the registration the running Worker waits in or ran
+	// (epic E2): its state, the providers to choose from, the sign-in
+	// address and code, the account, the confirmation code and the approval
+	// address. Absent when there is none or no running Worker answered.
+	Registration *RegistrationView `json:"registration,omitempty"`
+	Share        StatusShare       `json:"share"`
 	// PreviewOnly is the effective flag: the local setting or the Hub's
 	// restriction. PreviewOnlyHub says the Hub contributes to it.
 	PreviewOnly    bool `json:"preview_only"`
@@ -525,6 +530,7 @@ func connectionOf(ctx context.Context, in StatusInputs, r *StatusReport, problem
 	}
 	if live != nil {
 		r.PendingPairingCode = live.PendingPairingCode
+		r.Registration = live.Registration
 		switch {
 		case live.PendingPairingCode != "" || live.Pairing != nil:
 			// A private code (the Android app) is not in this report: the
@@ -643,6 +649,14 @@ func (r StatusReport) WriteText(w io.Writer) error {
 		{"tmux socket", orDash(r.TmuxSocket, "none")},
 		{"Sessions", r.sessionsText()},
 	}
+	if reg := r.registrationRows(); len(reg) > 0 {
+		for i, row := range rows {
+			if row[0] == "Pairing code" {
+				rows = append(rows[:i+1], append(reg, rows[i+1:]...)...)
+				break
+			}
+		}
+	}
 	for _, st := range r.LogSinks {
 		rows = append(rows, [2]string{"Log export (" + st.Name + ")", logSinkText(st)})
 	}
@@ -677,6 +691,82 @@ func (r StatusReport) WriteText(w io.Writer) error {
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+// registrationRows are the rows of the registration the running Worker waits
+// in: the state, the providers to choose from, the sign-in address and code,
+// the account, the confirmation code, the approval address, a refused
+// sign-in and why the registration stopped.
+func (r StatusReport) registrationRows() [][2]string {
+	v := r.Registration
+	if v == nil {
+		return nil
+	}
+	rows := [][2]string{{"Registration", RegistrationStateText(v.State)}}
+	add := func(label, value string) {
+		if value != "" {
+			rows = append(rows, [2]string{label, value})
+		}
+	}
+	if len(v.Providers) > 0 {
+		names := make([]string, 0, len(v.Providers))
+		for _, p := range v.Providers {
+			names = append(names, p.Name)
+		}
+		add("Identity providers", strings.Join(names, ", ")+" (choose one in a terminal: minion worker up --server "+orDash(r.HubURL, "<the Hub address>")+")")
+	}
+	add("Sign-in address", v.Address)
+	if v.AddressComplete != "" && v.AddressComplete != v.Address {
+		add("Sign-in address with code", v.AddressComplete)
+	}
+	if v.SignInCode != "" {
+		code := v.SignInCode
+		if v.SignInExpiresAt != "" {
+			code += " (valid until " + v.SignInExpiresAt + ")"
+		}
+		add("Sign-in code", code)
+	}
+	if v.Refused != "" {
+		add("Sign-in refused", RegistrationRefusalText(v.Refused))
+	}
+	add("Signed in as", v.Account)
+	add("Confirmation code", v.ConfirmationCode)
+	add("Approve at", v.ApproveURL)
+	add("Registration error", v.Error)
+	return rows
+}
+
+// RegistrationStateText is the state of a registration in words.
+func RegistrationStateText(state string) string {
+	switch state {
+	case proto.RegisterAwaitingLogin:
+		return "waiting for the sign-in"
+	case proto.RegisterAwaitingApproval:
+		return "waiting for approval on the Hub"
+	case RegistrationRejected:
+		return "rejected on the Hub"
+	case RegistrationExpired:
+		return "expired on the Hub"
+	case RegistrationStopped:
+		return "stopped"
+	}
+	return state
+}
+
+// RegistrationRefusalText says why a sign-in was refused (proto.SignInRefused*,
+// or too_many_open_requests).
+func RegistrationRefusalText(reason string) string {
+	switch reason {
+	case proto.SignInRefusedDomain:
+		return "the e-mail address of the account is not in a domain that may register Workers on this Hub"
+	case proto.SignInRefusedEmailUnverified:
+		return "the identity provider does not confirm the e-mail address of the account"
+	case proto.SignInRefusedAtProvider:
+		return "the sign-in was refused at the identity provider"
+	case string(proto.CodeTooManyOpenRequests):
+		return "the account has too many registration requests that wait for approval"
+	}
+	return reason
 }
 
 // logSinkText is one remote log sink for a person: off, or the destination
