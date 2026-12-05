@@ -70,14 +70,14 @@ A Worker that does not allow it refuses both with the command to allow it. Both 
 minion worker status --json
 ```
 
-prints the Worker's state for scripts and bug reports: `hub_url`, `paired` (enrolled with a Hub), `worker_id`, `approval` (`approved`, `pending` or `unknown`) and `connection` with `state`, `reason`, `last_error` and `last_error_at`. The connection, the approval and the pairing code are live data: they are known only while the Worker runs, otherwise they say `unknown`. Since 0.11.0 it also has `hub_fingerprint_words`, `worker_fingerprint_words`, `hub_check`, `hub_check_at`, `hub_check_anchor`, `hub_check_text`, `alarm` and `tls` (`state`, `line`).
+prints the Worker's state for scripts and bug reports: `hub_url`, `paired` (enrolled with a Hub), `worker_id`, `approval` (`approved`, `pending` or `unknown`) and `connection` with `state`, `reason`, `last_error` and `last_error_at`. The connection, the approval and the pairing code are live data: they are known only while the Worker runs, otherwise they say `unknown`. Since 0.11.0 it also has `hub_fingerprint_words`, `worker_fingerprint_words`, `hub_check`, `hub_check_at`, `hub_check_anchor`, `hub_check_text`, `alarm` and `tls` (`state`, `line`). While a Worker [registers by a sign-in](pairing.md#register-a-worker-by-a-sign-in), `registration` has the `state` (`awaiting_login`, `awaiting_approval`, then `rejected`, `expired` or `stopped`), the sign-in `method` (`device` or `page`), the `address` and `signin_code` to sign in with, then the `account`, the `confirmation_code` and the `approve_url`, and `refused` or `error` with the reason when a sign-in was refused or the registration stopped.
 
 Without `--json` the rows about the Hub are:
 
 | Row | Shows |
 | --- | --- |
 | Hub fingerprint, Hub fingerprint (full) | the pinned Hub key as six words and as 52 characters |
-| Hub check | `not verified`, `matched the fingerprint you gave`, `from the invitation key`, `checked by the invitation code` or `DOES NOT MATCH the fingerprint you gave - not connecting`; after a master-key rotation it adds `; the Hub key was reached by verified rotation from <words>` |
+| Hub check | `not verified`, `matched the fingerprint you gave`, `from the invitation key`, `checked by the invitation code`, `checked by the Hub's TLS certificate, which this computer trusts` (a Worker that registered by a sign-in) or `DOES NOT MATCH the fingerprint you gave - not connecting`; after a master-key rotation it adds `; the Hub key was reached by verified rotation from <words>` |
 | Hub identity | `CHANGED - not connecting`, only while that alarm is on |
 | TLS | the [TLS path](reverse-proxy.md#what-a-worker-reports-behind-a-proxy) and the certificate the running Worker saw |
 | Worker fingerprint, Worker fingerprint (full) | this Worker's key, to compare when you approve it |

@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A Worker registers itself by a sign-in.** Without an invitation code, `minion worker up --server <Hub address>` and Enter at the code prompt (or `--register`, also without a terminal; `--no-browser` only prints the address) register the Worker at the Hub's identity provider. When the provider allows the device grant for the Hub's application, the machine shows the provider's address, a sign-in code and a QR code, and the Hub runs the sign-in with its existing OIDC client (RFC 8628): the machine never talks to the provider and never holds a token. When device login is not set up or fails, the machine shows the address of a Hub page instead, where the person signs in through the Hub's normal OIDC login (or with a local Hub account on a Hub without OIDC, setting `registration_local_accounts`). After the sign-in the machine asks nothing: it shows the account and a confirmation code and waits for the approval; the service takes the request over, and `minion worker status` shows it. Only an account with a verified e-mail address in a domain the administrator allowed for the provider registers (**Identity & sign-in**, **Domains allowed to register Workers**, operations `oidc_registration_policy_list` and `oidc_registration_policy_set`, or `MINION_OIDC_REGISTRATION_DOMAINS`); a machine that has not signed in appears nowhere. The tray (**Sign in**) and the Android app (**Sign in to a Hub**, also on Android TV with the QR code) do the same. New handshake mode `register`, Worker feature `register`, Hub migration 0047, Worker migration 0016. See [register a Worker by a sign-in](docs/guides/pairing.md#register-a-worker-by-a-sign-in) and [OIDC](docs/guides/oidc.md#workers-that-register-themselves).
+- **Registration requests.** A new menu lists the requests that wait for approval, with a count badge and, for administrators, a notice line on every page; both refresh themselves (event `registration_request`, to administrators only). An administrator approves with one click; the owner is the Hub user the account is linked to, or the approving administrator, who can choose another user. A user approves only their own request, by typing the confirmation code the machine shows; five wrong codes leave the request to an administrator. The registration page of a request has the same controls for a user who may approve it. A request waits `registration_pending_days` days (7 by default) and one account holds at most `registration_max_open_per_identity` open requests (5 by default). Operations `registration_request_list`, `registration_request_approve`, `registration_request_reject` (API, command line, MCP).
+
+### Changed
+
+- **Enter at the code prompt of `minion worker up` signs in** instead of pairing with a pairing code (`Invitation code (press Enter to sign in instead):`); without a terminal the command names `--register` beside `--code -` and `MINION_CODE_FILE`. `minion worker pair` still pairs with a pairing code.
+
+### Removed
+
+- **The Pairing requests panel and its operations.** The Workers page and the Add worker page no longer list Workers that wait with a pairing code, and `pairing_requests_list`, `pairing_request_admit` and `pairing_request_reject` answer `unsupported_op`; both pages link to **Registration requests**. A pairing code is still entered under **Add worker**.
+
 ## v0.27.2
 
 ### Fixed

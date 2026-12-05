@@ -19,7 +19,7 @@ You need a Hub only if you want the web UI, several users or Workers on several 
    [macOS](docs/install/worker-macos.md),
    [Docker](docs/install/worker-docker.md),
    [Windows (preview)](docs/install/worker-windows-preview.md).
-3. **Join the Worker to the Hub**: the Hub's Add worker page gives an invitation code and the one line to run on the machine, `minion worker up --server <Hub address> --code <code>` (or run it without `--code` and type the code when it asks); a small device (ESP32, OpenWrt) gets a one-time key there, and a pairing code works too. Then choose what the Hub may see: [adding a Worker and sharing](docs/guides/pairing.md).
+3. **Join the Worker to the Hub**: the Hub's Add worker page gives an invitation code and the one line to run on the machine, `minion worker up --server <Hub address> --code <code>` (or run it without `--code` and type the code when it asks); without a code, press Enter there to register the Worker by a sign-in at the Hub's identity provider, and approve it under Registration requests; a small device (ESP32, OpenWrt) gets a one-time key there, and a pairing code works too. Then choose what the Hub may see: [adding a Worker and sharing](docs/guides/pairing.md).
 
 ### One-line install
 
@@ -185,7 +185,7 @@ denies later calls from the revoked attachment even if Claude presents a cached 
 | [Desktop tray](docs/guides/tray.md) | Optional tray for Windows, Ubuntu desktop and macOS: start, stop, pause, set up the Hub, shared sessions, block new sessions, Hub key words; the menu-to-command table |
 | [Android app updates](docs/guides/android-updates.md) | The Minion app updates itself from the Hub: the one-time step, Update and Update now, automatic/manual/off per Worker, the device setting, limits |
 | [Installing Android apps](docs/guides/android-apps.md) | Install other apps on an Android Worker from an APK in its Minion files folder (v0.27.2): `minion apps install\|status`, the one press on the device for a first install, silent updates afterwards, checks, who may install (`apps_install`), security trade-offs |
-| [Pairing and sharing](docs/guides/pairing.md) | Invitation codes, pairing codes, one-time keys for small devices, the Hub fingerprint (`--hub-fingerprint`, `minion worker verify-hub`), choosing which sessions the Hub may see, the local share lock |
+| [Pairing and sharing](docs/guides/pairing.md) | Invitation codes, registration by a sign-in and Registration requests, pairing codes, one-time keys for small devices, the Hub fingerprint (`--hub-fingerprint`, `minion worker verify-hub`), choosing which sessions the Hub may see, the local share lock |
 | [Reverse proxy](docs/guides/reverse-proxy.md) | TLS in front of the Hub, WebSocket and event-stream settings, trusted proxies |
 | [No direct route](docs/guides/no-direct-route.md) | A Worker that cannot reach the Hub directly: SSH tunnels |
 | [Sign in with OIDC](docs/guides/oidc.md) | An identity provider with role claims |

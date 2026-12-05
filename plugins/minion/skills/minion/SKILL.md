@@ -94,10 +94,13 @@ The code is a secret until it is used: never type it into a session or a file yo
 Worker prints `Registered as <name>. Waiting for approval on the Hub.` and the Hub fingerprint words. The human
 approves it on the Workers page after comparing the Worker fingerprint (`minion worker status` shows it). Without
 `--code` the command asks for the code on the terminal; without a terminal it stops and names `--code -` (the
-first line of standard input) and `MINION_CODE_FILE` (a private file). Pressing Enter at the prompt pairs with a
-pairing code instead: the Worker shows a code like `MN-K7Q4-XY12` (in the foreground in a box
-`MINION WORKER PAIRING`, as a service in `minion worker status`), and the human enters it in the Hub under
-**Workers > Add worker**. Then the human chooses which sessions are shared, on the Worker's page in the Hub
+first line of standard input) and `MINION_CODE_FILE` (a private file). Without a code, pressing Enter at the
+prompt, or `--register` instead of `--code` (also without a terminal), registers the Worker by a sign-in at the
+Hub's identity provider: the Worker shows the address to sign in at and a sign-in code (on the terminal, or in
+`minion worker status`), then the account that signed in and a confirmation code. The request waits under
+**Registration requests** in the Hub: an admin approves it, or the human approves their own by typing the
+confirmation code. The sign-in and the approval are the human's: give them the address and the code, never sign
+in or approve for them. Then the human chooses which sessions are shared, on the Worker's page in the Hub
 (**Sharing**). Without `--server` the Worker runs Solo.
 
 `--share-existing` is saved and applied at every start. Once the human shares sessions in the Hub, remove it

@@ -55,6 +55,7 @@ Group heading labels: Workspace / Access / Administration (`layout.go:99-103`). 
 | Workspace | 120 | Sessions | `/sessions` | i-sessions | all | - | `page_sessions.go:883` |
 | Access | 590 | Add worker | `/workers/add` | i-plus | all | - | `page_addworker.go:147` |
 | Access | 600 | Invitations | `/invitations` | i-invite | all | - | `page_invitations.go:659` |
+| Access | 605 | Registration requests | `/registrations` | i-check | all | badge: the number of requests the user may decide | `page_registrations.go:314` |
 | Access | 610 | API keys | `/api-keys` | i-key | all | - | `page_apikeys.go:380` |
 | Access | 615 | Access | `/access` | i-sessions | all | - | `page_access.go:281` |
 | Access | 620 | Minion control | `/access/control` | i-sessions | admin | - | `page_minion_control.go:442` |
@@ -85,7 +86,7 @@ Pages with NO nav entry (reachable only by link or URL):
 Conventions: "Tpl" = file in `W/templates/`; `define X` = named block inside it (line = `grep -n 'define "X"'`, see section 2.0 index). Per-file line numbers of every action-bearing attribute are in Appendix A. "Roles" lists who can open the page; "gated" = how the server enforces it. Flash/ result text = what the user reads after an action.
 
 ### 2.0 Index of template blocks (file:line of each `{{define}}`)
-account.html:1 content; addworker.html:1 worker_added, content; `_invitation_codes.html` invite_code_panel, code_created, hosted_code, small_key_created, invitation_codes, code_revealed; admin.html:1 content; apikeys.html:1 apikey_secret, :12 content; audit.html:1 content; change_password.html:1 content; debug.html:3 debug_panel; diagnostics.html:1 content; identity.html:1 content, :112 passphrase-policy, :121 proxy-confirm; invitations.html:1 content; layout.html:96 default content (+ whole layout L1-95); login.html:1 content; minion_control.html:1 content, :48 control_row; oidc.html:1 oidc_fields, :37 content; sessioncontrol.html:1 content; session.html:1 panel, :25 result, :39 skiplinks, :41 content; sessionlist.html:1 content; sessions.html:1 dashboard, :33 content; settings.html:1 content; share.html:3 share_panel; updates.html:1 content; users.html:1 user_secret, :8 content, :11 user_list, :58 user_detail; worker.html:1 content; workers.html:1 content; `_lists.html`:1 worker_table, :9 session_table, :17 no_workers, :23 no_sessions, :29 no_match, :35 workers_results, :44 sessions_results, :52 worker_results; `_session_row.html`:1 worker_row, :28 session_row, :38 worker_pending_facts, :45 worker_approval_buttons; `_inspector.html`:1 inspector_kept, :11 inspector; `_pairing_requests.html`:1 pairing_requests, :3 pairing_requests_list; `_pipe_panel.html`:1 pipe_turns, :2 pipe_panel; `_session_panes.html`:1 session_details; `_icons.html`:1 icon, :2 icons (sprite: i-home, i-workers, i-sessions, i-plus, i-invite, i-key, i-users, i-settings, i-shield, i-audit, i-menu, i-close, i-panel, i-copy, i-pause, i-logout), :20 brandmark; `_screen.html`:1 screen (the `<pre id=screen class=term>` terminal).
+account.html:1 content; addworker.html:1 worker_added, content; `_invitation_codes.html` invite_code_panel, code_created, hosted_code, small_key_created, invitation_codes, code_revealed; admin.html:1 content; apikeys.html:1 apikey_secret, :12 content; audit.html:1 content; change_password.html:1 content; debug.html:3 debug_panel; diagnostics.html:1 content; identity.html:1 content, :112 passphrase-policy, :121 proxy-confirm; invitations.html:1 content; layout.html:96 default content (+ whole layout L1-95); login.html:1 content; minion_control.html:1 content, :48 control_row; oidc.html:1 oidc_fields, :37 content; sessioncontrol.html:1 content; session.html:1 panel, :25 result, :39 skiplinks, :41 content; sessionlist.html:1 content; sessions.html:1 dashboard, :33 content; settings.html:1 content; share.html:3 share_panel; updates.html:1 content; users.html:1 user_secret, :8 content, :11 user_list, :58 user_detail; worker.html:1 content; workers.html:1 content; `_lists.html`:1 worker_table, :9 session_table, :17 no_workers, :23 no_sessions, :29 no_match, :35 workers_results, :44 sessions_results, :52 worker_results; `_session_row.html`:1 worker_row, :28 session_row, :38 worker_pending_facts, :45 worker_approval_buttons; `_inspector.html`:1 inspector_kept, :11 inspector; `_registrations.html` registrations_badge, registrations_badge_count, registrations_notice, registrations_notice_line; registrations.html content, registrations_list; register.html content, register_requested, register_decided; `_pipe_panel.html`:1 pipe_turns, :2 pipe_panel; `_session_panes.html`:1 session_details; `_icons.html`:1 icon, :2 icons (sprite: i-home, i-workers, i-sessions, i-plus, i-invite, i-key, i-users, i-settings, i-shield, i-audit, i-menu, i-close, i-panel, i-copy, i-pause, i-logout), :20 brandmark; `_screen.html`:1 screen (the `<pre id=screen class=term>` terminal).
 
 ### 2.1 Route table (all registered routes)
 
@@ -117,6 +118,8 @@ GET pages (22):
 | 19 | `/admin/diagnostics` | `diagnosticsData` (`page_diagnostics.go:87`) | diagnostics.html | admin |
 | 20 | `/admin/audit` | `auditData` (`page_audit.go:146`) | audit.html | admin |
 | 21 | `/admin/session-control` | `sessionControlData` (`page_sessioncontrol.go:227`) | sessioncontrol.html | admin; NO nav item, no admin card |
+| 21a | `/registrations` | `userPageData(registrationsData)` (`page_registrations.go:314`), op `registration_request_list` | registrations.html | all; an admin sees every request with its confirmation code, a user their own; 404 while the registrations are not connected |
+| 21b | `/register/{id}` | `registerPageData` (`page_register.go:438`) | register.html | public: before the sign-in nothing about the client, "Sign in to register this client" (OIDC start with the purpose `register`, or the local account form); approval controls only for a session that may approve the request |
 | 22 | `/s/{worker}/{session}` | `sessionData` (`page_session.go:985`), `Embeddable` (`?embed=1`) | session.html | all (view-only unless `Operate`) |
 | - | any other path | `handleNotFound` (`page_login.go:123`) -> default layout "content" (`layout.html:96`): h1 message ("That page does not exist.") and hint paragraph | layout.html | anonymous -> login redirect; signed-in 404; 403 text "Your account does not have access to this page. Open another page from the menu." |
 | - | `GET /` fallback | `handleHome` (only if no page owns `/`) "Welcome, {{Username}}" "Use the menu to open a page." | layout.html | n/a (page 3 owns `/`) |
@@ -129,7 +132,7 @@ GET fragments / streams / scripts (12; not full pages):
 | `/live/workers` | `listLiveHandler(listWorkers)` (`:868`) | SSE for `/workers` |
 | `/live/sessions` | `listLiveHandler(listSessions)` (`:874`) | SSE for `/sessions` |
 | `/live/workers/{worker}` | `workerLiveHandler` (`page_worker.go:252`) | SSE for worker page |
-| `/workers/pairing-requests` | `handlePairingRequests` (`page_pairing_requests.go:96`) | pairing requests list fragment (polled every 5 s); admin only (non-admin or failure => HTTP 286 stops polling) |
+| `/live/registrations` (`?list=1`) | `handleRegistrationsLive` (`page_registrations.go:314`) | SSE events `registration_badge`, `registration_notice`, `registration_list` after each `registration_request` of the event feed (admins) |
 | `/onboarding.js` | `handleOnboardingScript` (`page_invitations.go:298`) | copy-button script (`data-copy`) |
 | `/inspector/principal` | `handlePrincipal` (`page_inspector_context.go:149`) | JSON identity context for inspector |
 | `/s/{worker}/{session}/context` | `handleSessionContext` (`:150`) | may-read check for inspector |
@@ -154,8 +157,11 @@ POST routes behind `gate` (36). "Result" = what answers the htmx call. U = any s
 | `/workers/{worker}/approve` | `handleWorkerApprove` (`page_worker_approval.go:49`) | U | `worker_approve` | "The Worker is approved. It reconnects within moments and then receives operations." |
 | `/workers/{worker}/remove` | `handleWorkerRemove` (`:50`) | U | `worker_remove` | "The Worker is removed." |
 | `/workers/{worker}/repair-pairing` | `handleWorkerRepairPairing` (`:51`) | U | `worker_pairing_reissue` | "Pairing re-issued for 10 minutes. Run minion worker pair ..." |
-| `/workers/pairing-requests/{pairing}/admit` | `handlePairingRequestAdmit` (`page_pairing_requests.go:97`) | U (fragment is admin-only) | `pairing_request_admit` | result in `#pairing-requests-result` |
-| `/workers/pairing-requests/{pairing}/reject` | `handlePairingRequestReject` (`:98`) | U | `pairing_request_reject` | result |
+| `/registrations/{id}/approve` | `handleRegistrationApprove` (`page_registrations.go:314`) | U | `registration_request_approve` (an admin with `owner_id`; a user with `confirmation_code`) | the menu reloaded with the outcome; a wrong code says how many attempts are left |
+| `/registrations/{id}/reject` | `handleRegistrationReject` (`:314`) | U | `registration_request_reject` | same |
+| `/register/{id}/signin` | `handleRegisterSignIn` (`page_register.go:438`) | public (cross-origin protected) | none: the local login (`registration_local_accounts`), then the registrations service | result |
+| `/register/{id}/approve`, `/register/{id}/reject` | `handleRegisterApprove`, `handleRegisterReject` (`page_register.go:438`) | U | `registration_request_approve` / `registration_request_reject` | result |
+| `/admin/oidc/providers/{id}/registration` | `handleOIDCRegistrationDomains` (`page_oidc.go:165`) | A | `oidc_registration_policy_set` | result |
 | `/api-keys` | `handleAPIKeyCreate` (`page_apikeys.go:381`) | U | `api_key_create` | fragment `apikey_secret` or `form-error` |
 | `/api-keys/{id}/revoke` | `handleAPIKeyRevoke` (`:382`) | U | `api_key_revoke` | "The API key is revoked." |
 | `/invitations/{id}/revoke` | `handleInvitationRevoke` (`page_invitations.go`) | U | `invitation_revoke` | result |
@@ -220,7 +226,7 @@ Auth/REST endpoints used by the UI JS (outside `W/`, served by other modules): `
 - Header: h1 "Workers", p "Machines that host terminal sessions. Search and filter the list; it updates live."; admin-only certificate badge `a.badge#identity-countdown[data-tone]` -> `/admin/identity` shown when `.Data.IdentityNote` (certificate expiring/expired; `workersCountdown`, admin session only); `a.btn[href=/workers/add]` "Add worker".
 - Scope switch (as 2.4).
 - Search form `form.toolbar method=get action=/workers role=search`: hidden `scope=all` (when scope all), hidden `worker` (when `Filter.Worker`); `q` (search, maxlength 128, placeholder "Name or owner"), `status` select (Any + Online/Offline), `kind` select, `owner` select (only when `.Data.Owners`, i.e. all-scope), button "Search", link "Clear filters" (`ClearURL`) when filter active. `p.filters-active > span.chip` "Worker: name" when `Filter.Worker`.
-- `{{template "pairing_requests" .}}`: `div[data-pairing-requests-panel]` > `div#pairing-requests[hx-get=/workers/pairing-requests][hx-trigger="load, every 5s"][hx-swap=innerHTML]` + `div#pairing-requests-result`. Fragment `pairing_requests_list` (admin only; empty => nothing): section "Pairing requests", explanatory text, table (Name, Source address, Waiting since, Worker fingerprint (words + hex), Hub fingerprint it was shown, Pairing id, Actions) with per row two forms: Admit (`action=AdmitURL`, hidden `worker_fingerprint`, `hub_fingerprint`, `data-control=admit`, hx-confirm "Admit worker N from ADDR? Admit only if the Worker shows these words ...") and Reject (`RejectURL`, hidden `worker_fingerprint`, `data-control=reject`, class btn-danger, hx-confirm "Reject the pairing request of N ..."). Rows carry `data-pairing-request`.
+- `p[data-registrations-link]` "Workers that registered themselves with a sign-in wait for approval under Registration requests" (link `/registrations`).
 - `p#list-announce`, `div#list-result`, `div#results[data-live-list][sse-connect={{LiveURL}} (/live/workers)]` renders `workers_results`:
   - `p.result-count[data-summary]` "N workers" (+ " shown" when filtered).
   - `.Notice`; if `PendingWorkers`: `p.notice-warning[data-pending-banner]` "N worker(s) is/are waiting for approval ... compare all six words of the fingerprint ...".
@@ -270,7 +276,7 @@ Result lines; `p[data-debug-note]` + `pre[data-debug-command]` when worker disal
 - Panel `[data-small-device-key]` "One-time key for a small device (ESP32, OpenWrt)": form `hx-post=/workers/add/key hx-target=#key-result` fields `name`, `ttl` select, admin only `kind`; submit "Create the key". Result fragment `small_key_created`: the key `textarea#small-key` with copy button, the bound Hub words `[data-hub-words]`, no command.
 - `div.method-grid`: panel "Pair with a code": form `hx-post=/workers/add hx-target=#pair-result` fields `code` (required, placeholder MN-ABCD-EFGH, maxlength 32), `name` (optional), submit "Add the Worker", `div#pair-result`; if `.Data.HubFull`: `details[data-hub-fingerprint]` "Give the Worker this Hub's fingerprint" showing fingerprint words/hex, `pre#hub-join` (`minion worker join <url> --hub-fingerprint <fp>`), button `data-copy="#hub-join"`.
 - Result fragment `worker_added` (`notice-positive`): "N is now in your space.", warnings, text "It appears in your workers as pending approval ... approve it" (link `/workers`). Errors via `pairingErrorText` (invalid/expired code, too many attempts, worker offline, rate limited, already paired, not allowed).
-- `{{template "pairing_requests" .}}` at the bottom (admin-only list, polled 5 s) so admin can admit/reject here too.
+- `p[data-registrations-link]` at the bottom: the link to `/registrations`.
 
 ### 2.9 `/invitations` (invitations.html)
 - Header "Invitations", button "Add worker". `Notices` (upgrade notices of keys) `p.notice-warning[data-invitation-notice]`; static note about pending approval and "Approve the Worker at once". No create form: codes and keys are made on `/workers/add`.
@@ -383,7 +389,7 @@ Entry points: nav "Add worker" (`/workers/add`), "Add worker" buttons on `/`, `/
 1. On the machine: `minion worker pair` shows code `MN-ABCD-EFGH`.
 2. Enter `code` (+ optional `name`) -> `POST /workers/add` (`hx-target=#pair-result`) -> op `pairing_claim`.
 3. Success fragment `worker_added` ("N is now in your space", pending approval, warnings). Failures: invalid/expired code, attempts exceeded, worker offline, rate-limited, already paired, forbidden (`pairingErrorText`, `page_addworker.go`).
-**D. Pairing requests (admin)** (`pairing_requests` partial on `/workers` and `/workers/add`): `hx-get /workers/pairing-requests` on load and every 5 s lists Workers waiting with a code (name, source address, since, Worker fingerprint words+hex, Hub fingerprint shown, pairing id). Admit: form -> `POST /workers/pairing-requests/{pairing}/admit` (hidden `worker_fingerprint`, `hub_fingerprint`; confirm text asks to compare six words of each) -> op `pairing_request_admit`; Reject -> `POST .../{pairing}/reject` (hidden `worker_fingerprint`) -> op `pairing_request_reject`. Results appear in `#pairing-requests-result`. Non-admin: fragment answers HTTP 286 so polling stops (panel stays empty).
+**D. Registration requests** (menu `/registrations`, v0.28.0; the Pairing requests panel is removed): a Worker that registered itself with a sign-in is listed with its name, account, source address, platform, time and fingerprint words. Admin: confirmation code, owner field (the linked Hub user, fixed; otherwise this admin, changeable), Approve -> `POST /registrations/{id}/approve` -> op `registration_request_approve`; Reject -> `POST .../{id}/reject` -> op `registration_request_reject`. User: their own requests, field "Confirmation code shown on the client", Approve, Reject. The badge, the admin notice line and the list refresh through `GET /live/registrations`. The registration page `/register/{id}` has the same controls for a session that may approve the request.
 **E. One-time key for a small device (U)** (panel `[data-small-device-key]`): `POST /workers/add/key` -> the key service (no operation) -> fragment `small_key_created`, the key once; the device enrolls with it (thin Workers, ESP32 `enroll`).
 **F. Repair pairing** (worker never connected): see 3.6.
 
@@ -536,17 +542,6 @@ Extracted mechanically from `W/templates/*.html` (regex over: `action`, `hx-get/
 - L81: action="{{.Worker.RemoveURL}}"; hx-post="{{.Worker.RemoveURL}}"; hx-target="#list-result"; hx-swap="innerHTML"; hx-disabled-elt="find button"; hx-confirm="Forget worker {{.Worker.Name}}? It must be paired again to connect to ..."
 - L82: data-control="forget"
 - L87: href="{{.SessionsURL}}"; data-control="session-list"
-
-### _pairing_requests.html (8 lines with action attributes)
-
-- L1: hx-get="/workers/pairing-requests"; hx-trigger="load, every 5s"; hx-swap="innerHTML"
-- L15: action="{{.AdmitURL}}"; hx-post="{{.AdmitURL}}"; hx-target="#pairing-requests-result"; hx-swap="innerHTML"; hx-disabled-elt="find button"; hx-confirm="Admit worker {{.Name}} from {{.SourceAddr}}? Admit only if the Worker ..."
-- L16: name="worker_fingerprint"
-- L17: name="hub_fingerprint"
-- L18: data-control="admit"
-- L20: action="{{.RejectURL}}"; hx-post="{{.RejectURL}}"; hx-target="#pairing-requests-result"; hx-swap="innerHTML"; hx-disabled-elt="find button"; hx-confirm="Reject the pairing request of {{.Name}} from {{.SourceAddr}}? The Work..."
-- L21: name="worker_fingerprint"
-- L22: data-control="reject"
 
 ### _pipe_panel.html (2 lines with action attributes)
 
