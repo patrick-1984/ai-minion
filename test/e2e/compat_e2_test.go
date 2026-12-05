@@ -195,7 +195,10 @@ func startE2Hub(t *testing.T, idp *e2IdP) *e2Hub {
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Run returned %v after shutdown", err)
+			}
 		case <-time.After(30 * time.Second):
 			t.Error("the Hub did not stop")
 		}
