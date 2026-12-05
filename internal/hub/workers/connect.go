@@ -183,7 +183,7 @@ type ModeHandler interface {
 // handler lets the gate hold the connection as pending while it waits.
 type PairingGate interface {
 	// Await registers the pending pairing id of a connection and blocks until
-	// a user claims it or an administrator admits its pairing request. It returns the connection's ticket: the CPace
+	// a user claims it. It returns the connection's ticket: the CPace
 	// password, and the entry and claim that belong to this connection and no
 	// other. The handler keeps the ticket on the [Conn] and reports a failed
 	// handshake through it. Await fails with pairing_id_collision,
@@ -413,9 +413,9 @@ func (h *Handler) handshakeBudget() time.Duration {
 // wait.
 //
 // Since v0.12.0 the wait starts after the Hub hello and the Worker's pake.msg,
-// and it ends with either a claim (the password) or an admission of the
-// pairing request; hello carries the facts the request list shows.
-func (h *Handler) pairingPassword(ctx context.Context, conn *watchConn, ip netip.Addr, gate PairingGate, ticket **PairingTicket, snap hubid.Snapshot, hello func() transport.WorkerHello) func(string) (transport.PairingAnswer, error) {
+// and it ends with a claim (the password); hello carries the Worker key that
+// finds a resumable commit.
+func (h *Handler) pairingPassword(ctx context.Context, conn *watchConn, ip netip.Addr, gate PairingGate, ticket **PairingTicket, hello func() transport.WorkerHello) func(string) (transport.PairingAnswer, error) {
 	return func(id string) (transport.PairingAnswer, error) {
 		budget := h.handshakeBudget()
 		_ = conn.SetDeadline(time.Now().Add(gate.MaxWait() + budget))
@@ -424,14 +424,6 @@ func (h *Handler) pairingPassword(ctx context.Context, conn *watchConn, ip netip
 		conn.watch(cancel)
 		wh := hello()
 		awaitCtx = withWorkerPub(awaitCtx, bytes.Clone(wh.WorkerPub))
-		awaitCtx = withRequestInfo(awaitCtx, RequestInfo{
-			Name: wh.Name, Pub: bytes.Clone(wh.WorkerPub), Admittable: slices.Contains(wh.Features, proto.FeaturePairAdmit),
-			// The root this connection's hello carried: an admission must
-			// name it, and is refused once the identity generation of the
-			// handshake is no longer admitted (a rotation).
-			HubRoot: bytes.Clone(snap.RootPub),
-			Current: func() bool { return h.cfg.Identity.Admit(snap.Generation) },
-		})
 		t, err := gate.Await(awaitCtx, id, ip)
 		if err != nil {
 			return transport.PairingAnswer{}, err
@@ -668,7 +660,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if gate != nil {
 		hc.PairingPassword = nil
-		hc.PairingWait = h.pairingPassword(ctx, wc, ip, gate, &pairingTicket, snap, func() transport.WorkerHello { return hello })
+		hc.PairingWait = h.pairingPassword(ctx, wc, ip, gate, &pairingTicket, func() transport.WorkerHello { return hello })
 	}
 	// enroll_code: the code is claimed for this connection before the Hub
 	// answers, and the claim carries the identity generation of the snapshot.

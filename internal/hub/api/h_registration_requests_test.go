@@ -15,6 +15,9 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
+// testWorkerFP is the fingerprint of a Worker key.
+const testWorkerFP = "to7lcal2ljtsreilmsriq6xqkqhemi67na4jpbthuy5k7slnwe7a"
+
 // fakeRegistrations records the calls of the registration request handlers.
 type fakeRegistrations struct {
 	caller   workers.RegistrationCaller
