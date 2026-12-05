@@ -115,6 +115,14 @@ const (
 	// Hub refuses it a one-time invitation key, which is for small devices
 	// that cannot use codes.
 	FeatureEnrollCode = "enroll.code"
+
+	// RegisterEnabled is the build switch of epic E2 (self-registration and
+	// the registration requests). While it is off the Worker does not
+	// announce the feature register, the Hub refuses the handshake mode
+	// register, and the epic's operations and pages are not registered, so
+	// that a build of main contains only complete epics. The last pull
+	// request of the epic turns it on and removes it.
+	RegisterEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

@@ -260,3 +260,98 @@ func TestRunHubRestoreCarriesInvitationCodes(t *testing.T) {
 		t.Fatalf("restored code: %v", err)
 	}
 }
+
+// Migration 0047 (registration requests): an archive of the schema before it
+// (v0.27.0) restores, and the restored Hub gains the tables at its next start.
+func TestRunHubRestoreOfASchema46ArchiveGainsRegistrationRequests(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, "0047"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`archive schema (\d+), written by minion [^;]+; installed schema (\d+)`).FindStringSubmatch(out.String())
+	if m == nil || m[1] != "46" {
+		t.Fatalf("want archive schema 46 in %q", out.String())
+	}
+	if n, err := strconv.Atoi(m[2]); err != nil || n < 47 {
+		t.Fatalf("installed schema %q, want 47 or later", m[2])
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if list, err := r.ListRegistrationRequests(ctx, ""); err != nil || len(list) != 0 {
+		t.Fatalf("registration requests after the restore = %+v, %v", list, err)
+	}
+	if list, err := r.ListRegistrationDomains(ctx); err != nil || len(list) != 0 {
+		t.Fatalf("registration domains after the restore = %+v, %v", list, err)
+	}
+}
+
+// Migration 0047 (registration requests): a request and a domain list
+// survive a backup and a restore.
+func TestRunHubRestoreCarriesRegistrationRequests(t *testing.T) {
+	ctx := context.Background()
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.SaveKey(filepath.Join(src, store.IdentityKeyFile), key); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutHubIdentity(ctx, store.HubIdentityRow{Pub: key.Public(), Fingerprint: key.Fingerprint().String(), CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	row := store.RegistrationRequestRow{
+		ID: store.NewID(), WorkerPub: bytes.Repeat([]byte{1}, 32), Name: "build-box", RootID: key.Fingerprint().String(),
+		Nonce: bytes.Repeat([]byte{2}, store.RegistrationNonceSize), ProviderID: "default", Issuer: "https://idp.example",
+		Subject: "alice", Email: "alice@example.com", Origin: store.RegistrationOriginClient,
+		SignInMethod: store.RegistrationSignInDevice, State: store.RegistrationAwaitingApproval, CreatedAt: 1000, ExpiresAt: 2000,
+	}
+	if err := s.InsertRegistrationRequest(ctx, store.InsertRegistrationParams{Row: row, MaxOpenPerIdentity: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutRegistrationDomains(ctx, store.PutRegistrationDomainsParams{ProviderID: "default", Domains: []string{"example.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	if err := runHubRestore(ctx, &bytes.Buffer{}, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	got, err := r.RegistrationRequestByID(ctx, row.ID)
+	if err != nil || got.State != store.RegistrationAwaitingApproval || got.Subject != "alice" || !bytes.Equal(got.WorkerPub, row.WorkerPub) {
+		t.Fatalf("restored request = %+v, %v", got, err)
+	}
+	if d, err := r.RegistrationDomains(ctx, "default"); err != nil || len(d) != 1 || d[0] != "example.com" {
+		t.Fatalf("restored domains = %v, %v", d, err)
+	}
+}
