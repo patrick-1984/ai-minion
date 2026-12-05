@@ -907,6 +907,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible { border-color
 .nav-list a .icon { width: 17px; height: 17px; color: var(--nav-muted); }
 :is(.nav-list, .nav-label) a[aria-current="page"] { color: var(--nav-active); background: var(--nav-selected); }
 .nav-list a[aria-current="page"] .icon { color: var(--nav-active); }
+/* The count badge of a menu entry (Registration requests). */
+.nav-badge-slot { margin-left: auto; display: inline-flex; }
+.nav-badge { min-height: 18px; padding: 0 7px; font-size: 11px; }
 :is(.nav-list, .nav-label) a[aria-current="page"]::before { width: 2px; background: var(--nav-active); top: 9px; bottom: 9px; }
 .nav-group .nav-label a[aria-current="page"] { color: inherit; background: transparent; font-weight: inherit;
   text-decoration-thickness: 2px; }

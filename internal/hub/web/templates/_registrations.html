@@ -1,0 +1,7 @@
+{{/* The count badge of the menu "Registration requests" and the notice line of an admin (epic E2, H28; P7, P21). The
+layout includes them with a RegistrationsNotice; for an admin they are swapped in again from the stream of the menu
+(page_registrations.go). The inner parts are never empty, so that an empty count is swapped in too. */}}
+{{define "registrations_badge"}}<span class="nav-badge-slot" data-registrations-badge{{if .LiveURL}} sse-swap="registration_badge" hx-swap="innerHTML"{{end}}>{{template "registrations_badge_count" .}}</span>{{end}}
+{{define "registrations_badge_count"}}{{if .Count}}<span class="badge plain nav-badge" data-tone="warning">{{.Count}}<span class="sr-only"> waiting</span></span>{{else}}<span hidden></span>{{end}}{{end}}
+{{define "registrations_notice"}}<div data-registrations-notice{{if .LiveURL}} sse-swap="registration_notice" hx-swap="innerHTML"{{end}}>{{template "registrations_notice_line" .}}</div>{{end}}
+{{define "registrations_notice_line"}}{{if and .Admin .Count}}<div class="banner banner-info" role="status"><a href="/registrations">{{if eq .Count 1}}1 registration request waits{{else}}{{.Count}} registration requests wait{{end}} for approval</a></div>{{else}}<span hidden></span>{{end}}{{end}}

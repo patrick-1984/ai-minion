@@ -91,6 +91,12 @@ type RegistrationPages struct {
 	Limiter RegistrationLimiter
 	// ClientIP returns the client address of a request.
 	ClientIP func(r *http.Request) netip.Addr
+	// Changes follows the event registration_request of the Hub's event
+	// feed as the signed-in user of r, for the live refresh of the menu
+	// "Registration requests" (page_registrations.go): the channel receives
+	// a value after each one and is closed when the feed ends. nil follows
+	// the event feed in process, through the caller of the admin pages.
+	Changes func(ctx context.Context, r *http.Request) (<-chan struct{}, error)
 }
 
 var registrationPages atomic.Pointer[RegistrationPages]
@@ -223,43 +229,56 @@ func registerPageData(r *http.Request) (any, error) {
 }
 
 // registerRequestOf returns the request with the id when it waits for
-// approval and the user may decide it, else nil. The list operation decides
-// which requests the user sees, and gives the confirmation code to admins
-// only.
+// approval and the user may decide it, else nil.
 func registerRequestOf(r *http.Request, c OpCaller, u pageUser, id string) (*RegisterRequestView, error) {
+	views, err := registrationViews(r, c, u, registerPagePath)
+	if err != nil {
+		return nil, err
+	}
+	for i := range views {
+		if views[i].ID == id {
+			return &views[i], nil
+		}
+	}
+	return nil, nil
+}
+
+// registrationViews returns the requests that wait for approval and that the
+// user may decide, with their approval controls; the decisions post to
+// base(id) + "/approve" and "/reject". The list operation decides which
+// requests the user sees, and gives the confirmation code to admins only.
+func registrationViews(r *http.Request, c OpCaller, u pageUser, base func(id string) string) ([]RegisterRequestView, error) {
 	var res ops.RegistrationRequestListResult
 	if err := c.CallOp(r, ops.OpRegistrationRequestList, ops.RegistrationRequestListArgs{}, &res); err != nil {
 		return nil, err
 	}
-	for _, q := range res.Requests {
-		if q.ID != id {
-			continue
+	names := map[string]string{u.ID: u.Username}
+	var users []ops.UserInfo
+	if u.Admin && len(res.Requests) > 0 {
+		var list ops.UsersListResult
+		if err := c.CallOp(r, ops.OpUsersList, ops.UsersListArgs{}, &list); err == nil {
+			users = list.Users
+			for _, x := range users {
+				names[x.ID] = x.Username
+			}
 		}
-		v := &RegisterRequestView{
+	}
+	nameOf := func(id string) string {
+		if n := names[id]; n != "" {
+			return n
+		}
+		return id
+	}
+	out := make([]RegisterRequestView, 0, len(res.Requests))
+	for _, q := range res.Requests {
+		v := RegisterRequestView{
 			ID: q.ID, WorkerName: q.WorkerName, Platform: q.Platform, SourceAddress: q.SourceAddress,
 			Requested: formatTime(&q.CreatedAt, ""), Expires: formatTime(&q.ExpiresAt, ""),
 			Fingerprint: q.WorkerFingerprint, FingerprintWords: identity.Fingerprint(q.WorkerFingerprint).Words(),
-			Admin: u.Admin, ApproveURL: registerPagePath(id) + "/approve", RejectURL: registerPagePath(id) + "/reject",
+			Admin: u.Admin, ApproveURL: base(q.ID) + "/approve", RejectURL: base(q.ID) + "/reject",
 		}
 		if u.Admin {
 			v.ConfirmationCode = q.ConfirmationCode
-		}
-		names := map[string]string{u.ID: u.Username}
-		var users []ops.UserInfo
-		if u.Admin {
-			var list ops.UsersListResult
-			if err := c.CallOp(r, ops.OpUsersList, ops.UsersListArgs{}, &list); err == nil {
-				users = list.Users
-				for _, x := range users {
-					names[x.ID] = x.Username
-				}
-			}
-		}
-		nameOf := func(id string) string {
-			if n := names[id]; n != "" {
-				return n
-			}
-			return id
 		}
 		v.Account = q.Identity.Email
 		if v.Account == "" && q.LinkedUserID != "" {
@@ -272,9 +291,9 @@ func registerRequestOf(r *http.Request, c OpCaller, u pageUser, id string) (*Reg
 		default:
 			v.Owners = ownerChoices(u, users)
 		}
-		return v, nil
+		out = append(out, v)
 	}
-	return nil, nil
+	return out, nil
 }
 
 // ownerChoices are the active Hub users an admin may choose as the owner of a
@@ -359,17 +378,33 @@ func registerDecided(w http.ResponseWriter, text string) {
 	writeFragmentTemplate(w, registerFragments(), "register_decided", text)
 }
 
-func handleRegisterApprove(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
+// Sentences of a decision on a registration request.
+const (
+	registrationApprovedText = "Approved. The Worker is registered and connects within moments."
+	registrationRejectedText = "Rejected. The Worker shows that its registration request was rejected."
+)
+
+// approveRegistration runs registration_request_approve with the form of the
+// approval controls (the request in the path). It reports whether the
+// request was approved, and otherwise the sentence of the refusal.
+func approveRegistration(r *http.Request, c OpCaller) (refusal string, ok bool) {
 	args := ops.RegistrationRequestApproveArgs{
 		ID: r.PathValue("id"), WorkerFingerprint: r.PostFormValue("worker_fingerprint"),
 		ConfirmationCode: strings.TrimSpace(r.PostFormValue("confirmation_code")), OwnerID: r.PostFormValue("owner_id"),
 	}
 	var res ops.RegistrationRequestApproveResult
 	if err := c.CallOp(r, ops.OpRegistrationRequestApprove, args, &res); err != nil {
-		writeResultError(w, approveFailureText(err))
+		return approveFailureText(err), false
+	}
+	return "", true
+}
+
+func handleRegisterApprove(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
+	if text, ok := approveRegistration(r, c); !ok {
+		writeResultError(w, text)
 		return
 	}
-	registerDecided(w, "Approved. The Worker is registered and connects within moments.")
+	registerDecided(w, registrationApprovedText)
 }
 
 // approveFailureText is the sentence for a refused approval: a wrong
@@ -397,7 +432,7 @@ func handleRegisterReject(w http.ResponseWriter, r *http.Request, c OpCaller, _ 
 		writeResultError(w, "The change was not applied"+reasonSuffix(res.Reason)+".")
 		return
 	}
-	registerDecided(w, "Rejected. The Worker shows that its registration request was rejected.")
+	registerDecided(w, registrationRejectedText)
 }
 
 // registerRegistrationPages adds the registration page and its posts to reg.
