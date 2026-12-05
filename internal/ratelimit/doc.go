@@ -5,9 +5,11 @@
 // Owner: Story 1.8.
 //
 // One Limiter protects every brute-force-prone entry point: login, enroll,
-// Worker connect, pairing and failed API-key attempts. Each named policy has
-// two token buckets, one per client IP address (IPv4 by /32, IPv6 by /64) and
-// one per target (account name, invitation fingerprint, pairing id, key id).
+// Worker connect, pairing, failed API-key attempts and Worker
+// self-registration (the handshake mode register, the registration pages and
+// typed confirmation codes). Each named policy has two token buckets, one per
+// client IP address (IPv4 by /32, IPv6 by /64) and one per target (account
+// name, invitation fingerprint, pairing id, key id, registration request).
 // A request is allowed only when both buckets have a token, and consumes from
 // both only then. Logins also get an exponential back-off per account.
 //

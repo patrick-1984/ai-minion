@@ -10,8 +10,9 @@ import (
 	"time"
 )
 
-// Policy names a set of limits. The five named policies below are the ones
-// the spine requires; callers may register more through Config.Policies.
+// Policy names a set of limits. The first five named policies below are the
+// ones the spine requires, the last three those of Worker self-registration
+// (epic E2); callers may register more through Config.Policies.
 type Policy string
 
 // The named policies of AD-19.
@@ -29,14 +30,24 @@ const (
 	// PolicyAPIKeyFail guards failed API-key attempts. The target is the
 	// key prefix or id presented.
 	PolicyAPIKeyFail Policy = "apikey_fail"
+	// PolicyRegister guards the handshake mode register of Worker
+	// self-registration, by client address after the hello and before any
+	// key work. It has no target.
+	PolicyRegister Policy = "register"
+	// PolicyRegisterPage guards the registration pages (/register/...), by
+	// client address. It has no target.
+	PolicyRegisterPage Policy = "register_page"
+	// PolicyRegisterConfirm guards typed confirmation codes of registration
+	// requests. The target is the registration request.
+	PolicyRegisterConfirm Policy = "register_confirm"
 )
 
 // DefaultMaxEntries is the cap of every LRU table: per policy one table of IP
 // buckets and one of target buckets, plus one table of back-off entries. With
-// five policies that is at most 11 tables of 10000 entries. Measured with all
+// eight policies that is at most 17 tables of 10000 entries. Measured with all
 // tables full, an entry costs about 160 bytes with short keys and about 230
 // bytes with the longest verbatim key (128 bytes), so the defaults bound the
-// limiter at roughly 25 MiB.
+// limiter at roughly 38 MiB.
 //
 // Eviction never erases active protection. An entry is active while its bucket
 // has outstanding token debt or its login back-off has not expired; only idle
@@ -127,6 +138,11 @@ func DefaultPolicies() map[Policy]Spec {
 		PolicyConnect:    {IP: Bucket{30, time.Second}, Target: Bucket{10, 5 * time.Second}},
 		PolicyPairing:    {IP: Bucket{10, 6 * time.Second}, Target: Bucket{5, 30 * time.Second}},
 		PolicyAPIKeyFail: {IP: Bucket{10, 6 * time.Second}, Target: Bucket{5, 12 * time.Second}},
+		// A Worker that waits for approval reconnects in mode register, so
+		// a client network with several waiting Workers needs room.
+		PolicyRegister:        {IP: Bucket{20, 3 * time.Second}, Target: Bucket{20, 3 * time.Second}},
+		PolicyRegisterPage:    {IP: Bucket{20, 3 * time.Second}, Target: Bucket{20, 3 * time.Second}},
+		PolicyRegisterConfirm: {IP: Bucket{10, 6 * time.Second}, Target: Bucket{5, 12 * time.Second}},
 	}
 }
 
