@@ -116,6 +116,15 @@ const (
 	// that cannot use codes.
 	FeatureEnrollCode = "enroll.code"
 
+	// FeatureRegister: the Worker handles register.pending (epic E2): it
+	// shows the sign-in and, once the request waits for approval, the account
+	// and the confirmation code, and keeps waiting for the approval. It is
+	// announced in the hello of the handshake mode register and in the hello
+	// of a code exchange, so that the Hub claims a pre-registration code only
+	// for a Worker that can wait for the approval. Announced only while
+	// [RegisterEnabled] is on.
+	FeatureRegister = "register"
+
 	// RegisterEnabled is the build switch of epic E2 (self-registration and
 	// the registration requests). While it is off the Worker does not
 	// announce the feature register, the Hub refuses the handshake mode

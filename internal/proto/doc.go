@@ -11,6 +11,8 @@
 //   - version.go: the protocol version, ranges and negotiation (AD-4).
 //   - codes.go: the one list of error and reason codes, their descriptions and
 //     their HTTP status mapping. Later stories only append to it.
+//   - register.go: the frames register.pending and register.choose of a
+//     Worker registration (epic E2) and the reasons of a refused sign-in.
 //
 // Owner: Story 1.2.
 package proto

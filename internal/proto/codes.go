@@ -67,6 +67,12 @@ const (
 	CodeTransferTooLarge        Code = "transfer_too_large"
 	CodeIntegrityFailed         Code = "integrity_failed"
 	CodeTransferExpired         Code = "transfer_expired"
+	CodeRegistrationDisabled    Code = "registration_disabled"
+	CodeSignInRefused           Code = "signin_refused"
+	CodeTooManyOpenRequests     Code = "too_many_open_requests"
+	CodeRegistrationRejected    Code = "registration_rejected"
+	CodeRegistrationExpired     Code = "registration_expired"
+	CodeClientUpdateRequired    Code = "client_update_required"
 )
 
 type codeInfo struct {
@@ -134,6 +140,12 @@ var codeTable = []codeInfo{
 	{CodeTransferTooLarge, 413, "The transfer exceeds a size, count, depth, header, manifest or free-space limit."},
 	{CodeIntegrityFailed, 502, "The transferred data failed verification; nothing was published."},
 	{CodeTransferExpired, 410, "The transfer expired or its leg token was already used."},
+	{CodeRegistrationDisabled, 403, "Self-registration of Workers is not enabled on this Hub; ask for an invitation code."},
+	{CodeSignInRefused, 403, "The sign-in may not register a Worker; details.reason says why (domain not allowed, e-mail not verified, refused at the provider)."},
+	{CodeTooManyOpenRequests, 429, "The account already has the most registration requests that may wait for approval at once."},
+	{CodeRegistrationRejected, 403, "The registration request was rejected."},
+	{CodeRegistrationExpired, 410, "The registration request expired; start the registration again."},
+	{CodeClientUpdateRequired, 426, "This client is too old for what was asked; update it and try again."},
 }
 
 var codeIndex = func() map[Code]codeInfo {

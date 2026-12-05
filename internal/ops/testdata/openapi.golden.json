@@ -89,7 +89,10 @@
                             "files_root_refused",
                             "path_protected",
                             "path_sensitive",
-                            "file_type_refused"
+                            "file_type_refused",
+                            "registration_disabled",
+                            "signin_refused",
+                            "registration_rejected"
                           ]
                         }
                       }
@@ -100,7 +103,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused."
+        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected."
       },
       "Error404": {
         "content": {
@@ -211,7 +214,8 @@
                           "enum": [
                             "invite_expired",
                             "invite_exhausted",
-                            "transfer_expired"
+                            "transfer_expired",
+                            "registration_expired"
                           ]
                         }
                       }
@@ -222,7 +226,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: invite_expired, invite_exhausted, transfer_expired."
+        "description": "Error envelope with one of the codes: invite_expired, invite_exhausted, transfer_expired, registration_expired."
       },
       "Error413": {
         "content": {
@@ -267,7 +271,8 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "proto_incompatible"
+                            "proto_incompatible",
+                            "client_update_required"
                           ]
                         }
                       }
@@ -278,7 +283,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: proto_incompatible."
+        "description": "Error envelope with one of the codes: proto_incompatible, client_update_required."
       },
       "Error429": {
         "content": {
@@ -297,7 +302,8 @@
                             "rate_limited",
                             "pairing_attempts_exceeded",
                             "pipe_rate_limited",
-                            "pipe_budget_exceeded"
+                            "pipe_budget_exceeded",
+                            "too_many_open_requests"
                           ]
                         }
                       }
@@ -308,7 +314,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: rate_limited, pairing_attempts_exceeded, pipe_rate_limited, pipe_budget_exceeded."
+        "description": "Error envelope with one of the codes: rate_limited, pairing_attempts_exceeded, pipe_rate_limited, pipe_budget_exceeded, too_many_open_requests."
       },
       "Error500": {
         "content": {
@@ -1799,7 +1805,13 @@
           "file_type_refused",
           "transfer_too_large",
           "integrity_failed",
-          "transfer_expired"
+          "transfer_expired",
+          "registration_disabled",
+          "signin_refused",
+          "too_many_open_requests",
+          "registration_rejected",
+          "registration_expired",
+          "client_update_required"
         ],
         "type": "string"
       },
