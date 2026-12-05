@@ -69,7 +69,27 @@ type fakeDialogs struct {
 	canSelect bool
 	errs      []string
 	infos     []string
+	signIns   int
+	window    *fakeWindow
 }
+
+// fakeWindow is the sign-in window: it records its texts, and each text
+// calls next (which moves the status of the fake minion on).
+type fakeWindow struct {
+	texts    []string
+	complete bool
+	next     func(text string)
+	done     chan struct{}
+}
+
+func (w *fakeWindow) Text(s string) {
+	w.texts = append(w.texts, s)
+	if w.next != nil {
+		w.next(s)
+	}
+}
+func (w *fakeWindow) Complete()             { w.complete = true }
+func (w *fakeWindow) Done() <-chan struct{} { return w.done }
 
 func (d *fakeDialogs) Connect() (string, string, bool) {
 	d.connects++
@@ -87,6 +107,13 @@ func (d *fakeDialogs) Mode(_, _ string, canSelect bool) (string, bool) {
 }
 func (d *fakeDialogs) Info(s string)  { d.infos = append(d.infos, s) }
 func (d *fakeDialogs) Error(s string) { d.errs = append(d.errs, s) }
+func (d *fakeDialogs) SignIn() (Window, bool) {
+	d.signIns++
+	if d.window == nil {
+		return nil, false
+	}
+	return d.window, true
+}
 
 type fakeView struct {
 	s    Status
@@ -634,5 +661,142 @@ func TestMismatchLineKeepsTheWords(t *testing.T) {
 	s := Status{HubWords: "one-two-three-four-five-six", HubCheck: "mismatch"}
 	if got := s.KeysLine(); !strings.Contains(got, "pinned") || !strings.Contains(got, "one-two-three-four-five-six") {
 		t.Fatalf("KeysLine = %q", got)
+	}
+}
+
+// withSignIn turns the build switch of epic E2 on for one test.
+func withSignIn(t *testing.T) {
+	t.Helper()
+	old := signInOn
+	signInOn = true
+	t.Cleanup(func() { signInOn = old })
+}
+
+// An empty code signs in once the switch is on: worker up --register runs
+// with nothing on stdin, then the sign-in window shows the address and the
+// sign-in code, then the account, the confirmation code and the state, until
+// the Worker is registered and connected.
+func TestWorkerRegisterCLITraySignIn(t *testing.T) {
+	withSignIn(t)
+	if title, tip := SetupItem(); title != "Connect to a Hub..." || !strings.Contains(tip, "--register") {
+		t.Fatal(title, tip)
+	}
+	if !strings.Contains(CodeEntryText(), "Sign in to register") || SignInLabel() != "Sign in" {
+		t.Fatal(CodeEntryText(), SignInLabel())
+	}
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", " ", true, true
+	statuses := []string{
+		`{"name":"build-box","hub_url":"https://hub.example","connection":{"live":true,"state":"idle"},"registration":{"state":"awaiting_login",` +
+			`"method":"device","address":"https://idp.example/device","signin_code":"WDJB-MJHT"}}`,
+		`{"name":"build-box","hub_url":"https://hub.example","connection":{"live":true,"state":"idle"},"registration":{"state":"awaiting_approval",` +
+			`"account":"alice@example.com","confirmation_code":"482-107","approve_url":"https://hub.example/register/8f3k2m"}}`,
+		`{"name":"build-box","hub_url":"https://hub.example","paired":true,"connection":{"live":true,"state":"connected"}}`,
+	}
+	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	step := 0
+	r.d.window = &fakeWindow{done: make(chan struct{}), next: func(string) {
+		if step < len(statuses) {
+			r.reply(t, "worker status --json", statuses[step])
+			step++
+		}
+	}}
+	r.c.SignInEvery = time.Millisecond
+	r.c.Setup()
+	cs := r.calls(t)
+	var up *call
+	for i := range cs {
+		if len(cs[i].Args) > 1 && cs[i].Args[1] == "up" {
+			up = &cs[i]
+		}
+	}
+	if up == nil || !reflect.DeepEqual(up.Args, []string{"worker", "up", "--server=https://hub.example", "--register"}) || up.Stdin != "" {
+		t.Fatalf("%+v", cs)
+	}
+	w := r.d.window
+	all := strings.Join(w.texts, "\n---\n")
+	for _, want := range []string{"https://idp.example/device", "Code: WDJB-MJHT", "Signed in as alice@example.com.", "Confirmation code: 482-107",
+		"Waiting for approval", "https://hub.example/register/8f3k2m", "Registered as build-box. Connected."} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the window did not show %q:\n%s", want, all)
+		}
+	}
+	if !w.complete || len(r.d.errs) != 0 {
+		t.Errorf("complete %v, errors %v", w.complete, r.d.errs)
+	}
+}
+
+// A failing worker up is shown and opens no window; a closed window ends the
+// following (the Worker keeps waiting); while the switch is off an empty code
+// runs nothing.
+func TestWorkerRegisterCLITraySignInEnds(t *testing.T) {
+	withSignIn(t)
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
+	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	r.fail(t, "worker up --server=https://hub.example --register", "registration: this Hub must be updated for self-registration")
+	r.d.window = &fakeWindow{done: make(chan struct{})}
+	r.c.Setup()
+	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "must be updated") || r.d.signIns != 0 {
+		t.Fatalf("errors %v, windows %d", r.d.errs, r.d.signIns)
+	}
+
+	g := newRig(t)
+	g.d.server, g.d.code, g.d.connectOK, g.d.confirm = "https://hub.example", "", true, true
+	g.reply(t, "worker status --json", `{"connection":{"live":true},"registration":{"state":"awaiting_login","method":"page",`+
+		`"address":"https://hub.example/register/8f3k2m"}}`)
+	g.d.window = &fakeWindow{done: make(chan struct{})}
+	close(g.d.window.done)
+	g.c.SignInEvery = time.Millisecond
+	g.c.Setup()
+	if len(g.d.window.texts) != 1 || !strings.Contains(g.d.window.texts[0], "https://hub.example/register/8f3k2m") || g.d.window.complete {
+		t.Fatalf("texts %q, complete %v", g.d.window.texts, g.d.window.complete)
+	}
+
+	signInOn = false
+	if SignInLabel() != "" || strings.Contains(CodeEntryText(), "Sign in") {
+		t.Fatal("the switch is off, but sign-in is offered")
+	}
+	h := newRig(t)
+	h.d.server, h.d.code, h.d.connectOK = "https://hub.example", "", true
+	h.c.Setup()
+	if len(h.calls(t)) != 0 || h.d.signIns != 0 {
+		t.Fatal(h.argv(t))
+	}
+}
+
+// The texts of the window for each state of the registration.
+func TestWorkerRegisterCLITraySignInTexts(t *testing.T) {
+	reg := func(js string) Status {
+		var s Status
+		if err := json.Unmarshal([]byte(js), &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		status string
+		want   []string
+		final  bool
+	}{
+		{`{"connection":{"live":true}}`, []string{"Waiting for the Worker"}, false},
+		{`{"hub_url":"https://hub.example","registration":{"state":"awaiting_login","providers":[{"id":"a","name":"Company SSO"},{"id":"b","name":"Partner"}]}}`,
+			[]string{"several identity providers: Company SSO, Partner", "minion worker up --server https://hub.example"}, false},
+		{`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1","refused":"domain_not_allowed"}}`,
+			[]string{"The sign-in was refused (domain not allowed)", "https://idp.example/device", "Code: K-1"}, false},
+		{`{"registration":{"state":"awaiting_login","method":"page","address":"https://hub.example/register/x"}}`,
+			[]string{"Open this address in a browser on any device:", "https://hub.example/register/x"}, false},
+		{`{"registration":{"state":"rejected","error":"the request was rejected"}}`, []string{"The registration ended: the request was rejected"}, true},
+		{`{"name":"box","paired":true,"connection":{"state":"backoff"}}`, []string{"Registered as box. Connecting"}, false},
+	} {
+		text, final := SignInText(reg(tc.status))
+		for _, w := range tc.want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s: %q lacks %q", tc.status, text, w)
+			}
+		}
+		if final != tc.final {
+			t.Errorf("%s: final %v", tc.status, final)
+		}
 	}
 }

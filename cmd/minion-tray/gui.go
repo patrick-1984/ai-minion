@@ -20,17 +20,42 @@ const pollEvery = 5 * time.Second
 // macOS, the zenity program on Linux).
 type dialogs struct{}
 
-// Connect asks for the Hub address, then for the invitation code (hidden).
+// Connect asks for the Hub address, then for the invitation code (hidden);
+// "Sign in", once offered, answers with no code.
 func (dialogs) Connect() (string, string, bool) {
 	server, err := zenity.Entry("The address of your Hub, such as https://hub.example:",
 		zenity.Title("Minion: connect to a Hub"), zenity.OKLabel("Next"))
 	if err != nil {
 		return "", "", false
 	}
-	code, err := zenity.Entry("The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX):",
-		zenity.Title("Minion: connect to a Hub"), zenity.HideText(), zenity.OKLabel("Connect"))
+	opts := []zenity.Option{zenity.Title("Minion: connect to a Hub"), zenity.HideText(), zenity.OKLabel("Connect")}
+	if label := tray.SignInLabel(); label != "" {
+		opts = append(opts, zenity.ExtraButton(label))
+	}
+	code, err := zenity.Entry(tray.CodeEntryText(), opts...)
+	if errors.Is(err, zenity.ErrExtraButton) {
+		return server, "", true
+	}
 	return server, code, err == nil
 }
+
+// SignIn opens the sign-in window: a progress dialog whose text follows the
+// registration.
+func (dialogs) SignIn() (tray.Window, bool) {
+	d, err := zenity.Progress(zenity.Title("Minion: sign in"), zenity.Pulsate(), zenity.CancelLabel("Close"))
+	if err != nil {
+		zenityError(err)
+		return nil, false
+	}
+	return progressWindow{d: d}, true
+}
+
+// progressWindow is the sign-in window.
+type progressWindow struct{ d zenity.ProgressDialog }
+
+func (w progressWindow) Text(text string)      { _ = w.d.Text(text) }
+func (w progressWindow) Complete()             { _ = w.d.Complete() }
+func (w progressWindow) Done() <-chan struct{} { return w.d.Done() }
 
 func (dialogs) Confirm(text string) bool {
 	return zenity.Question(text, zenity.Title("Minion"), zenity.OKLabel("Yes"), zenity.CancelLabel("No")) == nil
