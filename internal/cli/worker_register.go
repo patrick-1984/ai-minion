@@ -42,9 +42,6 @@ package cli
 // The code of a pre-registration (flow 4.3) ends in the same waiting request:
 // its texts and the hand-over are the same. When root sets up another user's
 // Worker, the registration runs as that user in "worker pre-start-owner".
-//
-// While the build switch proto.RegisterEnabled is off there is no --register
-// and no --no-browser, and Enter at the code prompt pairs as before.
 
 import (
 	"context"

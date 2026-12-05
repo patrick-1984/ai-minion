@@ -210,14 +210,14 @@ func TestRegisterPageNoOtherPageReachable(t *testing.T) {
 	}
 }
 
-// The Hub serves the page only once the build switch of epic E2 is on; a
-// public page or route cannot be limited to roles.
-func TestRegisterPageBuildSwitch(t *testing.T) {
+// The Hub serves the page; a public page or route cannot be limited to
+// roles.
+func TestRegisterPageServed(t *testing.T) {
 	DefaultRegistry.mu.Lock()
 	served := DefaultRegistry.hasPattern("GET " + pathRegister + "/{id}")
 	DefaultRegistry.mu.Unlock()
-	if served != proto.RegisterEnabled {
-		t.Errorf("switch %v: the registration page is served: %v", proto.RegisterEnabled, served)
+	if !served {
+		t.Error("the registration page is not served")
 	}
 	reg := NewRegistry()
 	if err := reg.RegisterPage(Page{Pattern: "/p", Public: true, Roles: []authz.Role{authz.RoleAdmin}}); err == nil {

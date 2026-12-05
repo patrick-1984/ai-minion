@@ -5,8 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // TestRegistrationRequestOps: the registration request operations of the
@@ -50,12 +48,12 @@ func TestRegistrationRequestOps(t *testing.T) {
 	}
 }
 
-// TestRegistrationRequestOpsFollowTheBuildSwitch: the Default catalog holds
-// the operations only while the build switch of epic E2 is on.
-func TestRegistrationRequestOpsFollowTheBuildSwitch(t *testing.T) {
+// TestRegistrationRequestOpsInTheCatalog: the Default catalog holds the
+// operations.
+func TestRegistrationRequestOpsInTheCatalog(t *testing.T) {
 	for _, op := range RegistrationRequestOps() {
-		if _, ok := Lookup(op.Name); ok != proto.RegisterEnabled {
-			t.Errorf("switch %v: %s in the catalog %v", proto.RegisterEnabled, op.Name, ok)
+		if _, ok := Lookup(op.Name); !ok {
+			t.Errorf("%s is not in the catalog", op.Name)
 		}
 	}
 }

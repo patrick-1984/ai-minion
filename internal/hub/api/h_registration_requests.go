@@ -25,8 +25,7 @@ var _ RegistrationRequestService = (*workers.Registrations)(nil)
 // RegisterRegistrationRequestHandlers registers the registration request
 // operations of epic E2 on r: registration_request_list,
 // registration_request_approve and registration_request_reject. r's catalog
-// must hold them (ops.RegistrationRequestOps), as the Default catalog does
-// while the build switch of the epic is on.
+// must hold them (ops.RegistrationRequestOps), as the Default catalog does.
 //
 // The dispatcher has already authorised the caller with read or operate on
 // their own user resource; the decider is asked again for manage, to tell

@@ -196,8 +196,7 @@
 // and [OpLocalRegisterChoose] answers the provider choice. After the code
 // exchange of a pre-registration (flow 4.3) [CodeEnroller] turns its
 // enrolment resume record into the registration record with the basis code.
-// The Worker announces proto.FeatureRegister in both hellos only while the
-// build switch proto.RegisterEnabled is on.
+// The Worker announces proto.FeatureRegister in both hellos.
 //
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

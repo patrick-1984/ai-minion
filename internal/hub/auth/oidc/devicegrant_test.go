@@ -119,6 +119,20 @@ func TestDeviceSignIn(t *testing.T) {
 	})
 }
 
+// TestDeviceSignInAnnounced: a provider announces device login when its
+// discovery document names the endpoint; an unknown provider announces none.
+func TestDeviceSignInAnnounced(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := newDeviceService(t, nil)
+	if !svc.AnnouncesDeviceLogin(ctx, "default") || svc.AnnouncesDeviceLogin(ctx, "other") {
+		t.Error("device login with the endpoint, or of an unknown provider")
+	}
+	without, _ := newDeviceService(t, func(f *fakeIdP) { f.noDevice = true })
+	if without.AnnouncesDeviceLogin(ctx, "default") {
+		t.Error("device login without the endpoint")
+	}
+}
+
 // TestDeviceSignInUserInfo: e-mail claims that only the UserInfo endpoint
 // returns are read there with the access token of the same answer; an answer
 // about another subject is refused.

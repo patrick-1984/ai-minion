@@ -415,7 +415,7 @@ class WorkerService : Service() {
                     report = native.report()
                     val configured = !report?.optString("hub_url").isNullOrBlank()
                     val paired = report?.optBoolean("paired") == true
-                    if (!NativeWorker.provisioned(token, code, completed, configured, paired, Registration.enabled)) {
+                    if (!NativeWorker.provisioned(token, code, completed, configured, paired, registers = true)) {
                         decline(when {
                             code != null -> "Could not set up the Worker. Check the Hub address and the invitation code and try again."
                             register -> "Could not start the sign-in. Check the Hub address and try again, or use an invitation code."

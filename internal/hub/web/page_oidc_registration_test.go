@@ -11,7 +11,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/ops"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // regSettings are the Hub settings of the settings list, with those of
@@ -30,7 +29,7 @@ func regSettings() ops.SettingsListResult {
 
 // The Identity & sign-in page has the part of self-registration while the
 // Hub serves the registration requests (W7), and the Hub takes the
-// registration domains there only once the build switch of epic E2 is on: per provider the domains
+// registration domains there: per provider the domains
 // allowed to register Workers and whether it announces device login; the
 // days a request waits and the open requests per identity, and the local
 // accounts only on a Hub without an enabled provider.
@@ -38,8 +37,8 @@ func TestRegistrationsMenuSignInSettings(t *testing.T) {
 	DefaultRegistry.mu.Lock()
 	served := DefaultRegistry.hasPattern("POST " + pathAdminOIDC + "/providers/{id}/registration")
 	DefaultRegistry.mu.Unlock()
-	if served != proto.RegisterEnabled {
-		t.Errorf("switch %v: the registration domains are taken: %v", proto.RegisterEnabled, served)
+	if !served {
+		t.Error("the registration domains are not taken")
 	}
 
 	reg := NewRegistry()

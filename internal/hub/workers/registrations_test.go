@@ -412,8 +412,8 @@ func TestRegistrationServiceLimits(t *testing.T) {
 	}
 
 	t.Run("mode not enabled", func(t *testing.T) {
-		// Without EnableRegistration (the build switch is off) the Hub
-		// refuses the mode before any key work.
+		// Without EnableRegistration (a Hub without the registration
+		// module) the Hub refuses the mode before any key work.
 		h := &regHub{testHub: newTestHub(t, nil)}
 		h.fpr = h.svc.Identity().Fingerprint()
 		h.connect(newKey(t)).refusedBeforeKeyWork(proto.CodeInvalidArgument)

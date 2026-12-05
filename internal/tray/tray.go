@@ -6,9 +6,8 @@
 // Every action is a `minion` command; the tray reads nothing but the output of
 // `minion worker status --json`.
 //
-// "Connect to a Hub..." takes the Hub address and an invitation code. Once the
-// build switch of epic E2 (proto.RegisterEnabled) is on, the button "Sign in"
-// (or an empty code) signs in instead: the tray runs
+// "Connect to a Hub..." takes the Hub address and an invitation code. The
+// button "Sign in" (or an empty code) signs in instead: the tray runs
 // `minion worker up --server=<address> --register`, which hands the
 // registration to the Worker it starts (and opens the sign-in address in the
 // browser), and a window shows what the status says of the
@@ -32,11 +31,6 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
-
-// signInOn is the build switch of epic E2 (proto.RegisterEnabled): once it is
-// on, the Connect dialog can sign in instead of taking a code. A test turns it
-// on.
-var signInOn = proto.RegisterEnabled
 
 // CommandTimeout bounds every `minion` child process.
 const CommandTimeout = 30 * time.Second
@@ -430,10 +424,7 @@ func (c *Controller) SetPaused(pause bool) {
 
 // SetupItem is the title and the tooltip of the menu item that runs Setup.
 func SetupItem() (title, tooltip string) {
-	if signInOn {
-		return "Connect to a Hub...", "minion worker up --server <address> --code -, or --register to sign in"
-	}
-	return "Connect to a Hub...", "minion worker up --server <address> --code -"
+	return "Connect to a Hub...", "minion worker up --server <address> --code -, or --register to sign in"
 }
 
 // SetupArgs are the arguments of the `minion worker up` that Setup runs for
@@ -447,32 +438,24 @@ func SetupArgs(server string) []string {
 }
 
 // CodeEntryText is the question of the Connect dialog for the code, and
-// SignInLabel the label of its button that signs in instead (empty while the
-// build switch of epic E2 is off). Connect answers "Sign in" with an empty
-// code.
+// SignInLabel the label of its button that signs in instead. Connect answers
+// "Sign in" with an empty code.
 func CodeEntryText() string {
-	if signInOn {
-		return "The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX), or Sign in to register " +
-			"this Worker with your account instead:"
-	}
-	return "The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX):"
+	return "The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX), or Sign in to register " +
+		"this Worker with your account instead:"
 }
 
 // SignInLabel is the label of the button of the Connect dialog that signs in.
 func SignInLabel() string {
-	if signInOn {
-		return "Sign in"
-	}
-	return ""
+	return "Sign in"
 }
 
 // Setup connects the Worker to a Hub: it asks for the Hub address and the
 // invitation code and runs `minion worker up` with [SetupArgs], the code on
 // stdin, never in the argument list. The address goes in one argument with
-// the flag, so that no address is read as an option. Once the build switch of
-// epic E2 is on, an empty code signs in: it runs `minion worker up
-// --server=<address> --register --non-interactive-share all` and opens the
-// sign-in window.
+// the flag, so that no address is read as an option. An empty code signs in:
+// it runs `minion worker up --server=<address> --register
+// --non-interactive-share all` and opens the sign-in window.
 func (c *Controller) Setup() {
 	if c.setup() {
 		c.followSignIn()
@@ -486,7 +469,7 @@ func (c *Controller) setup() bool {
 	defer c.mu.Unlock()
 	server, code, ok := c.D.Connect()
 	server, code = strings.TrimSpace(server), strings.TrimSpace(code)
-	if !ok || server == "" || (code == "" && !signInOn) {
+	if !ok || server == "" {
 		return false
 	}
 	// `worker up` can replace a Worker that is running.

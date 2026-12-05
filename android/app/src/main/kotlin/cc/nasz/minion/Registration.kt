@@ -153,10 +153,6 @@ internal data class Registration(
         const val DEVICE = "device"
         const val PAGE = "page"
 
-        // The build switch of epic E2, RegisterEnabled in internal/proto/features.go, which the build reads: the
-        // app offers "Sign in to a Hub" exactly when its embedded Worker registers.
-        val enabled: Boolean get() = BuildConfig.REGISTER
-
         /** Only an http or https address goes to the browser. */
         fun browsable(address: String): Boolean =
             address.startsWith("https://", ignoreCase = true) || address.startsWith("http://", ignoreCase = true)

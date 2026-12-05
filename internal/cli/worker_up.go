@@ -14,7 +14,6 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -111,7 +110,7 @@ func defaultWorkerUpDeps(stderr io.Writer) workerUpDeps {
 		readStatus:     readUpStatus,
 		ownerHooks:     runOwnerHooks,
 		replace:        defaultReplaceDeps(),
-		codes:          workerCodeDeps{register: proto.RegisterEnabled},
+		codes:          workerCodeDeps{},
 	}
 }
 
@@ -207,11 +206,9 @@ to the mounted file during configuration.`,
 	cmd.Flags().StringVar(&asUser, "as-user", "", "Install the service for this Unix user (needs root; default: the user that ran sudo)")
 	addSettingFlags(cmd, deps.registry(), config.ScopeWorker)
 	addJoinFlag(cmd, deps.registry())
-	addCodeFlag(cmd, deps.codes)
+	addCodeFlag(cmd)
 	addReplaceFlags(cmd)
-	if deps.codes.register {
-		cmd.Long += registerHelp
-	}
+	cmd.Long += registerHelp
 	return cmd
 }
 

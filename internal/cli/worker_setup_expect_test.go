@@ -59,28 +59,24 @@ func TestWorkerSetupAsksForTheHubFingerprintBeforeTheCheck(t *testing.T) {
 }
 
 // Round 2: the owner's command `worker up --foreground --share-existing all
-// --server <url>` skips the wizard; on a terminal a first pairing (Enter at
-// the invitation code) still asks for the Hub fingerprint before the Worker
-// starts (and dials), and saves it. Without a terminal nothing is asked and
-// nothing starts: the invitation code has no terminal to be typed on; with
-// --hub-fingerprint nothing is asked.
-func TestWorkerUpWithShareAndServerAsksForTheHubFingerprint(t *testing.T) {
+// --server <url>` skips the wizard. On a terminal Enter at the invitation
+// code registers the Worker by a sign-in, which checks the Hub by verified
+// TLS or the fingerprint given: nothing asks for the Hub fingerprint, and the
+// Worker starts with the fingerprint given, if any. Without a terminal
+// nothing is asked and nothing starts: the invitation code has no terminal
+// to be typed on.
+func TestWorkerUpWithShareAndServerRegistersWithoutTheFingerprintQuestion(t *testing.T) {
 	fp := fakeHubFingerprint(t)
 	for name, tc := range map[string]struct {
 		tty    bool
-		typed  string
 		args   []string
 		envFP  string
-		asked  bool
-		saved  string
 		expect string
 		starts bool
 	}{
-		"words":           {tty: true, typed: "nonsense\n" + fp.Words() + "\n", asked: true, saved: fp.Words(), expect: fp.Words(), starts: true},
-		"empty flag":      {tty: true, typed: fp.Words() + "\n", args: []string{"--hub-fingerprint="}, asked: true, saved: fp.Words(), expect: fp.Words(), starts: true},
-		"blank env":       {tty: true, typed: fp.Words() + "\n", envFP: " \t ", asked: true, saved: fp.Words(), expect: fp.Words(), starts: true},
-		"skip":            {tty: true, typed: "skip\n", asked: true, starts: true},
-		"aborted":         {tty: true, typed: "", asked: true},
+		"terminal":        {tty: true, starts: true},
+		"empty flag":      {tty: true, args: []string{"--hub-fingerprint="}, starts: true},
+		"blank env":       {tty: true, envFP: " \t ", starts: true},
 		"no terminal":     {},
 		"fingerprint set": {tty: true, args: []string{"--hub-fingerprint", fp.Words()}, envFP: "ignored", expect: fp.Words(), starts: true},
 	} {
@@ -92,11 +88,11 @@ func TestWorkerUpWithShareAndServerAsksForTheHubFingerprint(t *testing.T) {
 			out := &syncBuf{}
 			done := make(chan error, 1)
 			args := append([]string{"--foreground", "--share-existing", "all", "--server", "https://hub.example:8443"}, tc.args...)
-			go func() { done <- runUpOut(deps, ctx, strings.NewReader(tc.typed), out, args...) }()
+			go func() { done <- runUpOut(deps, ctx, strings.NewReader(""), out, args...) }()
 			select {
 			case <-p.ready:
 				if !tc.starts {
-					t.Fatal("the Worker started after the prompt was aborted")
+					t.Fatal("the Worker started without a terminal for the invitation code")
 				}
 				cancel()
 				if err := <-done; err != nil {
@@ -111,44 +107,47 @@ func TestWorkerUpWithShareAndServerAsksForTheHubFingerprint(t *testing.T) {
 					t.Fatalf("worker up ended before the Worker started: %v\n%s", err, out)
 				}
 				if err == nil {
-					t.Fatal("an aborted prompt must be an error")
+					t.Fatal("worker up without a terminal for the invitation code must be an error")
 				}
 			case <-time.After(30 * time.Second):
 				t.Fatal("worker up did not start")
 			}
 			got := out.String()
-			if asked := strings.Contains(got, "NEW HUB - ENTER ITS FINGERPRINT"); asked != tc.asked {
-				t.Fatalf("asked = %v, want %v:\n%s", asked, tc.asked, got)
+			if strings.Contains(got, "NEW HUB - ENTER ITS FINGERPRINT") {
+				t.Fatalf("the Hub fingerprint was asked:\n%s", got)
 			}
-			if saved := rig.file()[config.KeyHubFingerprint]; saved != tc.saved {
-				t.Fatalf("saved hub_fingerprint %q, want %q", saved, tc.saved)
+			if saved := rig.file()[config.KeyHubFingerprint]; saved != "" {
+				t.Fatalf("saved hub_fingerprint %q", saved)
 			}
 		})
 	}
 }
 
-func TestWorkerUpUnderSudoAsksForTheHubFingerprint(t *testing.T) {
-	fp := fakeHubFingerprint(t)
+// Under sudo, Enter at the invitation code registers the Worker by a sign-in
+// as well: nothing asks for the Hub fingerprint, and the empty flag leaves
+// the Worker without one.
+func TestWorkerUpUnderSudoRegistersWithoutTheFingerprintQuestion(t *testing.T) {
 	f := newUpFixture(t, true)
 	f.deps.setup = newSetupRig(t, true).deps
-	f.deps.codes.tty = (&codeTTY{typed: "\n"}).open // Enter: pair with a pairing code
+	f.deps.codes.tty = (&codeTTY{typed: "\n"}).open // Enter: register by a sign-in
+	f.deps.codes.registration, f.deps.codes.browser = approvedRegistration(t).make, func(string) bool { return false }
 	f.env["MINION_HUB_FINGERPRINT"] = " \t "
-	var effective string
+	effective := "not captured"
 	f.hook("capture", func(s agent.Settings) error {
 		hub, err := config.ResolveWorkerHub(s.Resolver)
 		effective = hub.Fingerprint
 		return err
 	})
-	out, err := runUp(f.deps, context.Background(), strings.NewReader(fp.Words()+"\n"),
+	out, err := runUp(f.deps, context.Background(), strings.NewReader(""),
 		"--as-user", "ann", "--share-existing", "all", "--server", "https://hub.example:8443", "--hub-fingerprint=")
-	if err != nil || !strings.Contains(out, "NEW HUB - ENTER ITS FINGERPRINT") {
+	if err != nil || strings.Contains(out, "NEW HUB - ENTER ITS FINGERPRINT") || !strings.Contains(out, "Registered as") {
 		t.Fatalf("worker up: %v\n%s", err, out)
 	}
-	if effective != fp.Words() {
-		t.Errorf("pre-start fingerprint = %q, want %q", effective, fp.Words())
+	if effective != "" {
+		t.Errorf("pre-start fingerprint = %q", effective)
 	}
-	if got := readWorkerUpConfig(t, filepath.Join(f.stateDir(), workerConfigName))[config.KeyHubFingerprint]; got != fp.Words() {
-		t.Errorf("service fingerprint = %q, want %q", got, fp.Words())
+	if got := readWorkerUpConfig(t, filepath.Join(f.stateDir(), workerConfigName))[config.KeyHubFingerprint]; got != "" {
+		t.Errorf("service fingerprint = %q", got)
 	}
 }
 

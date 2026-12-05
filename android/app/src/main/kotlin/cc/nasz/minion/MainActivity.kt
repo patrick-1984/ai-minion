@@ -362,7 +362,7 @@ class MainActivity : Activity() {
         // The embedded Worker takes invitation codes, so it pairs with a pairing code only on a terminal.
         pair.visible(false)
         token.visible(!configured && !value.busy)
-        signIn.visible(!configured && !value.busy && Registration.enabled)
+        signIn.visible(!configured && !value.busy)
         chooseProvider.visible(registration?.choose == true && !value.busy)
         openSignIn.visible(signInPage.isNotEmpty() && !value.busy)
         start.visible(configured && !value.wanted && !value.busy)

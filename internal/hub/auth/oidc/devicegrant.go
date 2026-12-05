@@ -89,6 +89,19 @@ func (s *Service) StartDeviceSignIn(ctx context.Context, providerID string) (*De
 	return p.startDeviceSignIn(ctx)
 }
 
+// AnnouncesDeviceLogin reports whether the enabled provider with the given
+// id announces device login: its discovery document names an https device
+// authorization endpoint. An unknown, disabled or unreachable provider
+// announces none.
+func (s *Service) AnnouncesDeviceLogin(ctx context.Context, providerID string) bool {
+	cfg, err := s.find(ctx, providerID)
+	if err != nil {
+		return false
+	}
+	p, err := s.provider(ctx, cfg)
+	return err == nil && p.deviceAuthURL != ""
+}
+
 // AwaitDeviceSignIn polls the provider that started d by the rules of RFC
 // 8628 (authorization_pending: wait; slow_down: a longer interval) until the
 // person signed in, refused, or the sign-in code expired. It verifies the ID

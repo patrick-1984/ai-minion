@@ -34,13 +34,9 @@ package cli
 // wizard, before any hook, save or service change: without a terminal, and
 // without --code or MINION_CODE_FILE, the command stops, names them and
 // changes nothing; nothing is concluded from missing input. On the terminal,
-// an empty answer keeps the way of today: the Worker pairs with a pairing
-// code that it shows (until that way is retired).
-//
-// Once the build switch of epic E2 (proto.RegisterEnabled) is on, an empty
-// answer registers the Worker by a sign-in instead, and --register asks for
-// that without a terminal (worker_register.go); without a terminal, a code or
-// --register the command stops and names all of them.
+// an empty answer registers the Worker by a sign-in instead, and --register
+// asks for that without a terminal (worker_register.go); without a terminal,
+// a code or --register the command stops and names all of them.
 
 import (
 	"bytes"
@@ -74,9 +70,7 @@ const (
 	// maxCodeInput bounds what is read for a code from standard input or a
 	// file: a code has at most 17 characters (MN-XXXX-XXXX-XXXX).
 	maxCodeInput = 256
-	// codePrompt is the question on the controlling terminal; registerPrompt
-	// is the question once self-registration is built in.
-	codePrompt     = "Invitation code (press Enter to pair with a pairing code instead): "
+	// registerPrompt is the question on the controlling terminal.
 	registerPrompt = "Invitation code (press Enter to sign in instead): "
 )
 
@@ -86,15 +80,12 @@ var errNoCodeInput = fmt.Errorf("this Worker is not enrolled with the Hub yet an
 	"so nothing was started. Give the code with --%s <code>, with --%s - (the first line of standard input) or with %s "+
 	"(the path of a private file that holds it)", codeFlag, codeFlag, codeFileEnv)
 
-// errNoCodeOrRegister is errNoCodeInput once self-registration is built in.
+// errNoCodeOrRegister is errNoCodeInput with the self-registration.
 var errNoCodeOrRegister = fmt.Errorf("%w, or register it by a sign-in with --%s", errNoCodeInput, registerFlag)
 
 // workerCodeDeps are the seams of the invitation code of "worker up" and of
 // its self-registration (worker_register.go).
 type workerCodeDeps struct {
-	// register is the build switch of epic E2 (proto.RegisterEnabled): while
-	// it is off there is no self-registration at all. Tests turn it on.
-	register bool
 	// tty opens the controlling terminal; nil opens the real one.
 	tty func() (io.ReadWriteCloser, error)
 	// readFile reads the file MINION_CODE_FILE names; nil reads it with the
@@ -126,15 +117,11 @@ func (d workerCodeDeps) readCodeFile(path string) ([]byte, error) {
 	return readPrivateCodeFile(path)
 }
 
-// addCodeFlag adds --code to "worker up", and --register and --no-browser
-// once self-registration is built in.
-func addCodeFlag(cmd *cobra.Command, deps workerCodeDeps) {
+// addCodeFlag adds --code, --register and --no-browser to "worker up".
+func addCodeFlag(cmd *cobra.Command) {
 	cmd.Flags().String(codeFlag, "", fmt.Sprintf("The invitation code from the Hub's Add worker page (MN-XXXX-XXXX, or MN-XXXX-XXXX-XXXX "+
 		"for several machines), or - to read it from the first line of standard input. Without a terminal, give it so or with %s "+
 		"(the path of a private file that holds it); on a terminal worker up asks for it", codeFileEnv))
-	if !deps.register {
-		return
-	}
 	cmd.Flags().Bool(registerFlag, false, "Register this Worker by a sign-in instead of an invitation code, also without a terminal; "+
 		"minion worker status then shows the sign-in address and code, and later the account and the confirmation code")
 	cmd.Flags().Bool(noBrowserFlag, false, "Do not open the sign-in address in a browser (it is printed in every case)")
@@ -149,14 +136,12 @@ type upCode struct {
 	stdin bool
 	arg   *identity.PairingCode
 	file  string
-	// code is the code once it was read (have); declined is an empty answer
-	// at the prompt (the Worker pairs as before).
-	code     identity.PairingCode
-	have     bool
-	declined bool
+	// code is the code once it was read (have).
+	code identity.PairingCode
+	have bool
 	// registerFlag is --register; registering is the decision that this run
-	// registers the Worker by a sign-in (--register, or Enter at the prompt
-	// once self-registration is built in); asked says it was the prompt.
+	// registers the Worker by a sign-in (--register, or Enter at the prompt);
+	// asked says it was the prompt.
 	registerFlag bool
 	registering  bool
 	asked        bool
@@ -312,7 +297,7 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // address, with a code or without one, does not move an enrolled Worker
 // either: that stops before anything is saved or restarted.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
-	if c == nil || c.have || c.declined || c.registering {
+	if c == nil || c.have || c.registering {
 		return nil
 	}
 	hub, err := config.ResolveWorkerHub(res)
@@ -470,7 +455,7 @@ func enrolledElsewhere(res *config.Resolver, server string, enrolledHub func() (
 // never deleted), or the prompt on the controlling terminal. A read that
 // already happened is not repeated.
 func (c *upCode) read(ctx context.Context, cmd *cobra.Command) error {
-	if c == nil || c.have || c.declined || c.registering {
+	if c == nil || c.have || c.registering {
 		return nil
 	}
 	var line, from string
@@ -511,25 +496,17 @@ func (c *upCode) read(ctx context.Context, cmd *cobra.Command) error {
 }
 
 // ask shows the prompt on the controlling terminal and reads the answer. An
-// invalid answer repeats the question; an empty one keeps the pairing code
-// of today, or registers the Worker by a sign-in once self-registration is
-// built in; the end of the input stops the command. Ctrl-C ends the read
-// (exit status 130). Without a terminal it returns errNoCodeInput.
+// invalid answer repeats the question; an empty one registers the Worker by
+// a sign-in; the end of the input stops the command. Ctrl-C ends the read
+// (exit status 130). Without a terminal it returns errNoCodeOrRegister.
 func (c *upCode) ask(ctx context.Context) error {
 	tty, err := c.deps.openTTY()
 	if err != nil {
-		if c.deps.register {
-			return errNoCodeOrRegister
-		}
-		return errNoCodeInput
+		return errNoCodeOrRegister
 	}
 	defer func() { _ = tty.Close() }()
-	prompt := codePrompt
-	if c.deps.register {
-		prompt = registerPrompt
-	}
 	for {
-		if _, err := io.WriteString(tty, prompt); err != nil {
+		if _, err := io.WriteString(tty, registerPrompt); err != nil {
 			return fmt.Errorf("ask for the invitation code: %w", err)
 		}
 		line, err := readTTYAnswer(ctx, tty, errNoCodeTyped)
@@ -537,12 +514,8 @@ func (c *upCode) ask(ctx context.Context) error {
 			return err
 		}
 		line = strings.TrimSpace(line)
-		if line == "" && c.deps.register {
-			c.registering, c.asked = true, true
-			return nil
-		}
 		if line == "" {
-			c.declined = true
+			c.registering, c.asked = true, true
 			return nil
 		}
 		code, perr := identity.ParsePairingCode(line)

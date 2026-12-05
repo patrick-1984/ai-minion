@@ -418,15 +418,14 @@ func TestRegistrationsMenuDecisions(t *testing.T) {
 	}
 }
 
-// The Hub serves the menu, its posts and its stream only once the build
-// switch of epic E2 is on.
-func TestRegistrationsMenuBuildSwitch(t *testing.T) {
+// The Hub serves the menu, its posts and its stream.
+func TestRegistrationsMenuServed(t *testing.T) {
 	DefaultRegistry.mu.Lock()
 	defer DefaultRegistry.mu.Unlock()
 	for _, p := range []string{"GET " + pathRegistrations, "GET " + pathLiveRegistrations, "POST " + pathRegistrations + "/{id}/approve",
 		"POST " + pathRegistrations + "/{id}/reject"} {
-		if served := DefaultRegistry.hasPattern(p); served != proto.RegisterEnabled {
-			t.Errorf("switch %v: %s is served: %v", proto.RegisterEnabled, p, served)
+		if !DefaultRegistry.hasPattern(p) {
+			t.Errorf("%s is not served", p)
 		}
 	}
 }

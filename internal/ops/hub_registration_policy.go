@@ -3,8 +3,6 @@ package ops
 import (
 	"encoding/json"
 	"reflect"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // Names of the registration policy operations (epic E2, C1): which e-mail
@@ -102,9 +100,6 @@ func RegistrationPolicyOps() []Op {
 }
 
 func init() {
-	if !proto.RegisterEnabled {
-		return
-	}
 	for _, op := range RegistrationPolicyOps() {
 		Register(op)
 	}

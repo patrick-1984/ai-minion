@@ -902,10 +902,7 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 
 // registerFeatures are the features of the hello of a registration.
 func registerFeatures() []string {
-	if proto.RegisterEnabled {
-		return []string{proto.FeatureRegister}
-	}
-	return nil
+	return []string{proto.FeatureRegister}
 }
 
 // next reads the next frame of the Hub. The Hub holds the connection while

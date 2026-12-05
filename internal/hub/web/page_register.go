@@ -22,8 +22,7 @@ package web
 //     visitor without a session is offered the Hub sign-in.
 //
 // The page shows nothing else of the Hub, and never the confirmation code or
-// the nonce to a user who is not an admin. Until the build switch of epic E2
-// is on, the Hub serves neither the page nor its posts.
+// the nonce to a user who is not an admin.
 
 import (
 	"context"
@@ -447,10 +446,4 @@ func registerRegistrationPages(reg *Registry) {
 	must(reg.RegisterRoute(Route{Pattern: "POST " + pathRegister + "/{id}/reject", Handler: userRoute(handleRegisterReject)}))
 }
 
-func init() {
-	// Until the build switch of epic E2 is on, the Hub serves no
-	// registration page.
-	if proto.RegisterEnabled {
-		registerRegistrationPages(DefaultRegistry)
-	}
-}
+func init() { registerRegistrationPages(DefaultRegistry) }

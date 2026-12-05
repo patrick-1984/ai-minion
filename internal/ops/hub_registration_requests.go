@@ -6,8 +6,6 @@ import (
 	"regexp"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // The registration request operations of epic E2 (C4): a Worker that
@@ -238,9 +236,6 @@ func RegistrationRequestOps() []Op {
 
 func init() {
 	addMemberDocs(registrationRequestMemberDocs)
-	if !proto.RegisterEnabled {
-		return
-	}
 	for _, op := range RegistrationRequestOps() {
 		Register(op)
 	}

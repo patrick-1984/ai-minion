@@ -376,7 +376,7 @@ func TestWorkerRegisterDeviceSignIn(t *testing.T) {
 	}
 	hellos := h.seenHellos()
 	if len(hellos) != 1 || hellos[0].Mode != transport.ModeRegister || hellos[0].PairingID != "" || hellos[0].Name != "build-box" ||
-		proto.HasFeature(hellos[0].Features, proto.FeatureRegister) != proto.RegisterEnabled {
+		!proto.HasFeature(hellos[0].Features, proto.FeatureRegister) {
 		t.Fatalf("hellos %+v", hellos)
 	}
 }
@@ -707,7 +707,7 @@ func TestWorkerRegisterAfterCodeExchange(t *testing.T) {
 	}
 	hellos := h.seenHellos()
 	if len(hellos) != 1 || hellos[0].Mode != transport.ModeEnrollCode ||
-		proto.HasFeature(hellos[0].Features, proto.FeatureRegister) != proto.RegisterEnabled {
+		!proto.HasFeature(hellos[0].Features, proto.FeatureRegister) {
 		t.Fatalf("hellos %+v", hellos)
 	}
 

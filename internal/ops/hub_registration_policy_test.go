@@ -6,8 +6,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // TestRegistrationStorePolicyOps: the registration policy operations of the
@@ -46,12 +44,12 @@ func TestRegistrationStorePolicyOps(t *testing.T) {
 	}
 }
 
-// TestRegistrationStorePolicyOpsFollowTheBuildSwitch: the Default catalog
-// holds the operations only while the build switch of epic E2 is on.
-func TestRegistrationStorePolicyOpsFollowTheBuildSwitch(t *testing.T) {
+// TestRegistrationStorePolicyOpsInTheCatalog: the Default catalog holds the
+// operations.
+func TestRegistrationStorePolicyOpsInTheCatalog(t *testing.T) {
 	for _, name := range []string{OpOIDCRegistrationPolicyList, OpOIDCRegistrationPolicySet} {
-		if _, ok := Lookup(name); ok != proto.RegisterEnabled {
-			t.Errorf("switch %v: %s in the catalog %v", proto.RegisterEnabled, name, ok)
+		if _, ok := Lookup(name); !ok {
+			t.Errorf("%s is not in the catalog", name)
 		}
 	}
 }

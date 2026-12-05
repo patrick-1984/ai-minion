@@ -348,13 +348,9 @@ func sameHubAddress(a, b string) bool {
 }
 
 // codeFeatures are the features of the hello of a code exchange: the Worker
-// can wait for the approval of a pre-registration while self-registration is
-// built in.
+// can wait for the approval of a pre-registration.
 func codeFeatures() []string {
-	if proto.RegisterEnabled {
-		return []string{proto.FeatureEnrollCode, proto.FeatureRegister}
-	}
-	return []string{proto.FeatureEnrollCode}
+	return []string{proto.FeatureEnrollCode, proto.FeatureRegister}
 }
 
 // dial runs attempts until the Hub welcomed the Worker or the run must stop.

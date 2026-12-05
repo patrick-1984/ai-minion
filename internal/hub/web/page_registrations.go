@@ -20,10 +20,8 @@ package web
 // badge, the line and the list again after each one. It is no further notice
 // channel.
 //
-// Until the build switch of epic E2 is on, the Hub serves neither the menu,
-// its posts nor its stream; without the registrations connected
-// ([SetRegistrationPages]) the menu answers not found and no page shows the
-// badge or the line.
+// Without the registrations connected ([SetRegistrationPages]) the menu
+// answers not found and no page shows the badge or the line.
 
 import (
 	"bytes"
@@ -35,7 +33,6 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/ops"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // Paths of the menu and its event stream.
@@ -324,9 +321,4 @@ func registerRegistrationsMenu(reg *Registry) {
 	must(reg.RegisterRoute(Route{Pattern: "GET " + pathLiveRegistrations, Handler: http.HandlerFunc(handleRegistrationsLive)}))
 }
 
-func init() {
-	// Until the build switch of epic E2 is on, the Hub serves no menu.
-	if proto.RegisterEnabled {
-		registerRegistrationsMenu(DefaultRegistry)
-	}
-}
+func init() { registerRegistrationsMenu(DefaultRegistry) }

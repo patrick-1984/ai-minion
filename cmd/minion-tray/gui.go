@@ -21,18 +21,15 @@ const pollEvery = 5 * time.Second
 type dialogs struct{}
 
 // Connect asks for the Hub address, then for the invitation code (hidden);
-// "Sign in", once offered, answers with no code.
+// "Sign in" answers with no code.
 func (dialogs) Connect() (string, string, bool) {
 	server, err := zenity.Entry("The address of your Hub, such as https://hub.example:",
 		zenity.Title("Minion: connect to a Hub"), zenity.OKLabel("Next"))
 	if err != nil {
 		return "", "", false
 	}
-	opts := []zenity.Option{zenity.Title("Minion: connect to a Hub"), zenity.HideText(), zenity.OKLabel("Connect")}
-	if label := tray.SignInLabel(); label != "" {
-		opts = append(opts, zenity.ExtraButton(label))
-	}
-	code, err := zenity.Entry(tray.CodeEntryText(), opts...)
+	code, err := zenity.Entry(tray.CodeEntryText(), zenity.Title("Minion: connect to a Hub"), zenity.HideText(),
+		zenity.OKLabel("Connect"), zenity.ExtraButton(tray.SignInLabel()))
 	if errors.Is(err, zenity.ErrExtraButton) {
 		return server, "", true
 	}

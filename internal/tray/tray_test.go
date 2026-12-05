@@ -375,13 +375,13 @@ func TestConnectWithCodeSendsTheCodeOnStdinOnly(t *testing.T) {
 	}
 }
 
+// A cancelled dialog or an empty Hub address runs nothing. (An empty code
+// signs in: TestWorkerRegisterCLITraySignIn.)
 func TestConnectWithCodeCancelledOrEmptyRunsNothing(t *testing.T) {
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", false
 	r.c.Setup()
 	r.d.server, r.d.code, r.d.connectOK = "  ", "MN-7K3Q-9FXT", true
-	r.c.Setup()
-	r.d.server, r.d.code = "https://hub.example", " \n"
 	r.c.Setup()
 	if len(r.calls(t)) != 0 || r.d.confirms != 0 {
 		t.Fatal(r.argv(t))
@@ -664,20 +664,11 @@ func TestMismatchLineKeepsTheWords(t *testing.T) {
 	}
 }
 
-// withSignIn turns the build switch of epic E2 on for one test.
-func withSignIn(t *testing.T) {
-	t.Helper()
-	old := signInOn
-	signInOn = true
-	t.Cleanup(func() { signInOn = old })
-}
-
-// An empty code signs in once the switch is on: worker up --register runs
+// An empty code signs in: worker up --register runs
 // with nothing on stdin, then the sign-in window shows the address and the
 // sign-in code, then the account, the confirmation code and the state, until
 // the Worker is registered and connected.
 func TestWorkerRegisterCLITraySignIn(t *testing.T) {
-	withSignIn(t)
 	if title, tip := SetupItem(); title != "Connect to a Hub..." || !strings.Contains(tip, "--register") {
 		t.Fatal(title, tip)
 	}
@@ -727,10 +718,8 @@ func TestWorkerRegisterCLITraySignIn(t *testing.T) {
 }
 
 // A failing worker up is shown and opens no window; a closed window ends the
-// following (the Worker keeps waiting); while the switch is off an empty code
-// runs nothing.
+// following (the Worker keeps waiting); without a Hub address nothing runs.
 func TestWorkerRegisterCLITraySignInEnds(t *testing.T) {
-	withSignIn(t)
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
 	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
@@ -753,12 +742,8 @@ func TestWorkerRegisterCLITraySignInEnds(t *testing.T) {
 		t.Fatalf("texts %q, complete %v", g.d.window.texts, g.d.window.complete)
 	}
 
-	signInOn = false
-	if SignInLabel() != "" || strings.Contains(CodeEntryText(), "Sign in") {
-		t.Fatal("the switch is off, but sign-in is offered")
-	}
 	h := newRig(t)
-	h.d.server, h.d.code, h.d.connectOK = "https://hub.example", "", true
+	h.d.server, h.d.code, h.d.connectOK = " ", "", true
 	h.c.Setup()
 	if len(h.calls(t)) != 0 || h.d.signIns != 0 {
 		t.Fatal(h.argv(t))

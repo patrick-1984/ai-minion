@@ -22,7 +22,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/ops"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // OIDCLockedText is the text of a provider that the environment or the
@@ -254,9 +253,5 @@ func init() {
 	} {
 		RegisterRoute(Route{Pattern: rt.pattern, Handler: adminRoute(rt.fn)})
 	}
-	// Until the build switch of epic E2 is on, the Hub takes no registration
-	// domains here.
-	if proto.RegisterEnabled {
-		registerOIDCRegistration(DefaultRegistry)
-	}
+	registerOIDCRegistration(DefaultRegistry)
 }

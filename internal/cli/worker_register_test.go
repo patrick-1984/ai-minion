@@ -56,6 +56,13 @@ func newFakeRegistration(t *testing.T, steps ...regStep) *fakeRegistration {
 	return &fakeRegistration{t: t, steps: steps, changed: make(chan struct{})}
 }
 
+// approvedRegistration is a registration that is approved at once.
+func approvedRegistration(t *testing.T) *fakeRegistration {
+	r := newFakeRegistration(t)
+	r.result = &agent.RegisterResult{}
+	return r
+}
+
 func (r *fakeRegistration) make(cfg agent.RegisterConfig) (func(context.Context) (agent.RegisterResult, error), registrationViews, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -225,7 +232,7 @@ func regFixture(t *testing.T, tty *codeTTY, reg *fakeRegistration, status *fakeW
 		tty = &codeTTY{noTTY: true}
 	}
 	b := &browserLog{}
-	f.deps.codes = workerCodeDeps{register: true, tty: tty.open, dialer: &fakeCodeDialer{}, registration: reg.make, browser: b.open,
+	f.deps.codes = workerCodeDeps{tty: tty.open, dialer: &fakeCodeDialer{}, registration: reg.make, browser: b.open,
 		poll: time.Millisecond, firstAnswer: 5 * time.Second}
 	if status != nil {
 		f.deps.readStatus = status.read
@@ -479,8 +486,7 @@ func TestWorkerRegisterCLIErrors(t *testing.T) {
 }
 
 // --register goes with a Hub address and no other admission; it is not used
-// for a Worker that is enrolled already. While the build switch is off there
-// is no --register, and Enter pairs as before.
+// for a Worker that is enrolled already.
 func TestWorkerRegisterCLIFlags(t *testing.T) {
 	cases := map[string][]string{
 		"with --code":     {"--server", regHub, "--register", "--code", testInvitationCode},
@@ -514,21 +520,6 @@ func TestWorkerRegisterCLIFlags(t *testing.T) {
 	out, err := g.runIn(readFailer{t}, "--server", regHub, "--share-existing", "later", "--register")
 	if err != nil || !strings.Contains(g.stderr.String(), "already enrolled with a Hub, so it does not register") {
 		t.Fatalf("err = %v\n%s\n%s", err, out, g.stderr)
-	}
-
-	// The switch off: no flag, and the prompt offers the pairing code.
-	off := newUpFixture(t, false)
-	tty := &codeTTY{typed: "\n"}
-	off.deps.codes = workerCodeDeps{tty: tty.open, dialer: &fakeCodeDialer{}}
-	if _, err := off.runIn(readFailer{t}, "--server", regHub, "--share-existing", "later", "--register"); err == nil ||
-		!strings.Contains(err.Error(), "unknown flag") {
-		t.Fatalf("err = %v", err)
-	}
-	if _, err := off.runIn(readFailer{t}, "--server", regHub, "--share-existing", "later"); err != nil {
-		t.Fatalf("worker up: %v", err)
-	}
-	if !strings.Contains(tty.out.String(), "press Enter to pair with a pairing code instead") {
-		t.Errorf("the terminal showed %q", tty.out.String())
 	}
 }
 
@@ -639,7 +630,7 @@ func TestWorkerRegisterCLIReplace(t *testing.T) {
 	r := newReplaceRig(t)
 	r.ttyText = "y\n"
 	reg := newFakeRegistration(t, regStep{view: deviceView("WDJB-MJHT")}, regStep{view: approvalView()})
-	r.deps.codes = workerCodeDeps{register: true, tty: (&codeTTY{}).open, registration: reg.make, browser: func(string) bool { return false },
+	r.deps.codes = workerCodeDeps{tty: (&codeTTY{}).open, registration: reg.make, browser: func(string) bool { return false },
 		poll: time.Millisecond, firstAnswer: 5 * time.Second}
 	waiting := approvalView()
 	status := &fakeWorkerStatus{reports: []agent.StatusReport{statusOf(false, false, "", nil), statusOf(true, false, "idle", &waiting),

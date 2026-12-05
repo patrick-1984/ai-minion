@@ -121,17 +121,8 @@ const (
 	// and the confirmation code, and keeps waiting for the approval. It is
 	// announced in the hello of the handshake mode register and in the hello
 	// of a code exchange, so that the Hub claims a pre-registration code only
-	// for a Worker that can wait for the approval. Announced only while
-	// [RegisterEnabled] is on.
+	// for a Worker that can wait for the approval.
 	FeatureRegister = "register"
-
-	// RegisterEnabled is the build switch of epic E2 (self-registration and
-	// the registration requests). While it is off the Worker does not
-	// announce the feature register, the Hub refuses the handshake mode
-	// register, and the epic's operations and pages are not registered, so
-	// that a build of main contains only complete epics. The last pull
-	// request of the epic turns it on and removes it.
-	RegisterEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;
