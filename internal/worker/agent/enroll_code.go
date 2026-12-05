@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -40,6 +41,13 @@ import (
 //  5. a welcome is committed with the pin and hub_check code, both kinds of
 //     welcome alike; the commit deletes the resume record in the same
 //     transaction. Only then is the enrollment reported as a success.
+//
+// The code of a pre-registration (epic E2, flow 4.3) is answered with
+// register.pending in place of welcome: the person signed in first and the
+// request now waits for approval. The resume record is then turned into the
+// record of a registration that waits, with the basis code, in one
+// transaction (register.go), and the run reports the request
+// ([CodeResult].Registration); the registration waits from there.
 //
 // The code lives in process memory only: the whole code, 8 or 12
 // characters, is the CPace password and only its public pairing id leaves
@@ -142,6 +150,10 @@ type CodeOutcome struct {
 	// Expiry is the end of the connection the welcome arrived on. Nil means
 	// no enforcement (test doubles only).
 	Expiry *transport.Expiry
+	// Registration is the register.pending the Hub answered in place of
+	// welcome (the code of a pre-registration, flow 4.3); Welcome is empty
+	// then.
+	Registration *proto.RegisterPending
 }
 
 // CodeDialer is the transport port of an enrollment with an invitation code:
@@ -235,6 +247,11 @@ type CodeResult struct {
 	// AlreadyEnrolled is true when the Worker was enrolled before: nothing
 	// was sent.
 	AlreadyEnrolled bool
+	// Registration is the registration request the code led to (flow 4.3):
+	// the account the code stands for, the confirmation code and the
+	// approval address. The Worker is not enrolled yet: the record of the
+	// registration is stored, and [Registerer] waits for the approval.
+	Registration *RegistrationView
 }
 
 // codeRun is the state of one [CodeEnroller.Enroll].
@@ -273,6 +290,13 @@ func (c *CodeEnroller) Enroll(ctx context.Context, code identity.PairingCode) (C
 	out, err := c.dial(ctx, run)
 	if err != nil {
 		return CodeResult{}, err
+	}
+	if out.Registration != nil {
+		v, err := c.register(ctx, run, out)
+		if err != nil {
+			return CodeResult{}, err
+		}
+		return CodeResult{Registration: v, Resumed: resumed}, nil
 	}
 	enr, err := c.finish(ctx, run, out)
 	if err != nil {
@@ -323,9 +347,19 @@ func sameHubAddress(a, b string) bool {
 	return ua == ub
 }
 
+// codeFeatures are the features of the hello of a code exchange: the Worker
+// can wait for the approval of a pre-registration while self-registration is
+// built in.
+func codeFeatures() []string {
+	if proto.RegisterEnabled {
+		return []string{proto.FeatureEnrollCode, proto.FeatureRegister}
+	}
+	return []string{proto.FeatureEnrollCode}
+}
+
 // dial runs attempts until the Hub welcomed the Worker or the run must stop.
 func (c *CodeEnroller) dial(ctx context.Context, run *codeRun) (*CodeOutcome, error) {
-	features := []string{proto.FeatureEnrollCode}
+	features := codeFeatures()
 	wait := c.cfg.RetryWait
 	failures, busy := 0, 0
 	for {
@@ -551,6 +585,38 @@ func (c *CodeEnroller) finish(ctx context.Context, run *codeRun, out *CodeOutcom
 	return enr, nil
 }
 
+// register turns the resume record of the code exchange into the record of a
+// registration that waits (basis code), in one transaction under the
+// generation guard, while the certificate of the connection that carried the
+// answer is still valid.
+func (c *CodeEnroller) register(ctx context.Context, run *codeRun, out *CodeOutcome) (*RegistrationView, error) {
+	f := out.Registration
+	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // decodeRegisterFrame validated it
+	rec := store.RegisterResume{
+		HubURL: c.cfg.HubURL, RootPub: out.Pin.Pub, Serial: out.Ratchet.MaxSerial, CertSHA256: out.Ratchet.CertSHA256,
+		Basis: store.RegisterBasisCode, RequestID: f.RequestID, Nonce: nonce, State: f.State,
+	}
+	var live func() bool
+	if out.Expiry != nil {
+		exp, clk := *out.Expiry, c.cfg.WallMono
+		live = func() bool { return !exp.Expired(clk) }
+	}
+	switch err := c.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, rec, live); {
+	case err == nil:
+	case errors.Is(err, errGuardExpired):
+		return nil, errEnrollExpired
+	case errors.Is(err, ErrEnrollmentChanged):
+		return nil, c.changed(ctx)
+	default:
+		return nil, fmt.Errorf("%w: %w", errRegisterResumeWrite, err)
+	}
+	v := &RegistrationView{State: f.State, Account: f.Identity, ApproveURL: f.ApproveURL}
+	v.ConfirmationCode, _ = identity.ConfirmCode(rec.RootPub, run.key.Public(), nonce)
+	c.log.Info("the invitation code belongs to a pre-registration; the request waits for approval on the Hub", "hub", hubLabel(c.cfg.HubURL),
+		"account", v.Account, "confirmation_code", v.ConfirmationCode, "approve_url", v.ApproveURL)
+	return v, nil
+}
+
 // ------------------------------------------------------------ production dialer
 
 // NewCodeDialer returns the production [CodeDialer]: WSS dial (any certificate
@@ -633,7 +699,7 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 	exp := res.Expiry
 	guard, stopGuard := enrollGuard(&exp, p.Clock, func() { _ = res.Channel.Close() })
 	defer stopGuard()
-	reply, err := readReply(res.Channel)
+	reply, reg, err := readCodeReply(res.Channel)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -643,6 +709,9 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 	if err != nil {
 		return nil, err
 	}
+	if reg != nil {
+		return &CodeOutcome{Pin: res.Pin, Registration: reg, Ratchet: res.Ratchet, Expiry: &exp}, nil
+	}
 	switch reply.Type {
 	case proto.TypeWelcome:
 		return &CodeOutcome{Pin: res.Pin, Welcome: reply.Welcome, Ratchet: res.Ratchet, Expiry: &exp}, nil
@@ -650,4 +719,17 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 		return nil, errCodeKeyRevoked
 	}
 	return nil, fmt.Errorf("the Hub answered the invitation code with %q instead of a welcome", reply.Type)
+}
+
+// readCodeReply reads the Hub's answer to a code exchange: welcome, revoke,
+// an error, or the register.pending of a pre-registration.
+func readCodeReply(ch *transport.Channel) (Reply, *proto.RegisterPending, error) {
+	_ = ch.SetReadDeadline(time.Now().Add(controlTimeout))
+	defer func() { _ = ch.SetReadDeadline(time.Time{}) }()
+	body, err := proto.ReadFrame(ch, proto.StreamFrameLimit)
+	if err != nil {
+		return Reply{}, nil, fmt.Errorf("read the hub's answer: %w", err)
+	}
+	f, reply, err := decodeRegisterFrame(body)
+	return reply, f, err
 }

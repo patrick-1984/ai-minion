@@ -1,0 +1,731 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/qr"
+	"github.com/patrick-1984/ai-minion/internal/testutil/hubcert"
+	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+// --- in-process Hub of the register mode ------------------------------------
+
+// stubRegHub is an in-process Hub made of the shared transport package, as the
+// Hub's connect endpoint uses it for the register mode. Each register
+// connection is handed to the test after the handshake (next), which scripts
+// the Hub's frames. With a code it also serves enroll_code and answers the
+// exchange with codeAnswer. Its TLS certificate is issued for another host
+// name, so no dial to it is verified TLS.
+type stubRegHub struct {
+	t    *testing.T
+	srv  *httptest.Server
+	addr string
+
+	mu         sync.Mutex
+	hub        *hubcert.Hub // replace it to answer with another root
+	hellos     []transport.WorkerHello
+	code       []byte // CPace password of enroll_code; nil: not served
+	codeAnswer any
+
+	conns    chan *regHubConn
+	connects atomic.Int32
+}
+
+func newStubRegHub(t *testing.T) *stubRegHub {
+	t.Helper()
+	h := &stubRegHub{t: t, hub: hubcert.New(t), conns: make(chan *regHubConn, 8)}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+transport.ConnectPath, h.serve)
+	srv := httptest.NewUnstartedServer(mux)
+	_ = srv.Listener.Close()
+	srv.Listener = l
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{wrongNameCert(t)}, MinVersion: tls.VersionTLS13}
+	srv.StartTLS()
+	h.srv, h.addr = srv, l.Addr().String()
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	return h
+}
+
+func (h *stubRegHub) url() string { return "https://" + h.addr }
+
+func (h *stubRegHub) root() *hubcert.Hub {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hub
+}
+
+func (h *stubRegHub) expect() identity.FingerprintMatcher {
+	return identity.MatcherOf(h.root().Root.Fingerprint())
+}
+
+func (h *stubRegHub) seenHellos() []transport.WorkerHello {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]transport.WorkerHello(nil), h.hellos...)
+}
+
+func (h *stubRegHub) serve(w http.ResponseWriter, r *http.Request) {
+	h.connects.Add(1)
+	raw, err := transport.Accept(w, r)
+	if err != nil {
+		return
+	}
+	h.mu.Lock()
+	hc := h.hub.Config()
+	code, answer := h.code, h.codeAnswer
+	h.mu.Unlock()
+	hc.Timeout = 30 * time.Second
+	hc.Admit = func(wh transport.WorkerHello) error {
+		h.mu.Lock()
+		h.hellos = append(h.hellos, wh)
+		h.mu.Unlock()
+		return nil
+	}
+	if code != nil {
+		hc.EnrollCode = func(transport.WorkerHello) ([]byte, error) { return bytes.Clone(code), nil }
+	}
+	res, err := transport.HubHandshake(raw, hc)
+	if err != nil {
+		return
+	}
+	if res.Worker.Mode == transport.ModeEnrollCode {
+		_ = proto.WriteFrame(res.Channel, proto.StreamFrameLimit, answer)
+		_ = res.Channel.Close()
+		return
+	}
+	c := &regHubConn{t: h.t, res: res, done: make(chan struct{})}
+	h.conns <- c
+	<-c.done
+	_ = res.Channel.Close()
+}
+
+// next returns the next register connection after its handshake.
+func (h *stubRegHub) next(t *testing.T) *regHubConn {
+	t.Helper()
+	select {
+	case c := <-h.conns:
+		return c
+	case <-time.After(10 * time.Second):
+		t.Fatal("no register connection")
+		return nil
+	}
+}
+
+// regHubConn is one register connection on the Hub side.
+type regHubConn struct {
+	t    *testing.T
+	res  *transport.HubResult
+	once sync.Once
+	done chan struct{}
+}
+
+func (c *regHubConn) send(v any) {
+	c.t.Helper()
+	if err := proto.WriteFrame(c.res.Channel, proto.StreamFrameLimit, v); err != nil {
+		c.t.Errorf("send %T: %v", v, err)
+	}
+}
+
+func (c *regHubConn) pending(f proto.RegisterPending) {
+	f.Type = proto.TypeRegisterPending
+	c.send(f)
+}
+
+func (c *regHubConn) refuse(code proto.Code, reason string) {
+	e := proto.NewError(code, "refused")
+	if reason != "" {
+		e.Details, _ = json.Marshal(map[string]string{"reason": reason})
+	}
+	c.send(e.Frame())
+	c.close()
+}
+
+func (c *regHubConn) welcome() {
+	c.send(map[string]any{
+		"type": proto.TypeWelcome, "worker_id": "w-build-box", "name": "build-box", "owner": "alice", "owner_id": "u-alice",
+		"kind": "private", "pending": false, "proto_min": "1.0", "proto_max": "1.0",
+	})
+	c.close()
+}
+
+// read returns the next frame the Worker sent.
+func (c *regHubConn) read() json.RawMessage {
+	c.t.Helper()
+	_ = c.res.Channel.SetReadDeadline(time.Now().Add(10 * time.Second))
+	body, err := proto.ReadFrame(c.res.Channel, proto.StreamFrameLimit)
+	if err != nil {
+		c.t.Fatalf("read the Worker's frame: %v", err)
+	}
+	return body
+}
+
+func (c *regHubConn) close() { c.once.Do(func() { close(c.done) }) }
+
+// --- the Worker under test --------------------------------------------------
+
+var (
+	regNonce     = bytes.Repeat([]byte{7}, 32)
+	regNonceText = base64.RawURLEncoding.EncodeToString(regNonce)
+	otherNonce   = bytes.Repeat([]byte{9}, 32)
+)
+
+func deviceFrame(requestID string, code string) proto.RegisterPending {
+	return proto.RegisterPending{RequestID: requestID, RequestNonce: regNonceText, State: proto.RegisterAwaitingLogin,
+		SignIn: &proto.RegisterSignIn{Method: proto.SignInDevice, VerificationURI: "https://idp.example/device",
+			VerificationURIComplete: "https://idp.example/device?user_code=" + code, UserCode: code, ExpiresIn: 600}}
+}
+
+func pageFrame(requestID string) proto.RegisterPending {
+	return proto.RegisterPending{RequestID: requestID, RequestNonce: regNonceText, State: proto.RegisterAwaitingLogin,
+		SignIn: &proto.RegisterSignIn{Method: proto.SignInPage, URL: "https://hub.example/register/" + requestID}}
+}
+
+func approvalFrame(requestID string) proto.RegisterPending {
+	return proto.RegisterPending{RequestID: requestID, RequestNonce: regNonceText, State: proto.RegisterAwaitingApproval,
+		Identity: "alice@example.com", ApproveURL: "https://hub.example/register/" + requestID}
+}
+
+func (w *codeWorker) registerer(t *testing.T, hubURL string, opts ...func(*RegisterConfig)) *Registerer {
+	t.Helper()
+	cfg := RegisterConfig{
+		Enrollment: w.enr, HubURL: hubURL, Name: "build-box", Logger: slogTo(w.logs),
+		Backoff: &transport.Backoff{Initial: time.Millisecond, Max: time.Millisecond},
+	}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	r, err := NewRegisterer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func expecting(m identity.FingerprintMatcher) func(*RegisterConfig) {
+	return func(c *RegisterConfig) { c.ExpectHub = m }
+}
+
+// trustingTLS pretends that every dial was verified TLS to the configured
+// host: the test Hub has no certificate this computer trusts.
+func trustingTLS(c *RegisterConfig) {
+	c.directVerified = func(transport.DialFacts) bool { return true }
+}
+
+type regRun struct {
+	res RegisterResult
+	err error
+}
+
+func startRegister(r *Registerer) (<-chan regRun, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan regRun, 1)
+	go func() {
+		res, err := r.Run(ctx)
+		done <- regRun{res, err}
+	}()
+	return done, cancel
+}
+
+func waitRun(t *testing.T, done <-chan regRun) regRun {
+	t.Helper()
+	select {
+	case out := <-done:
+		return out
+	case <-time.After(15 * time.Second):
+		t.Fatal("the registration did not end")
+		return regRun{}
+	}
+}
+
+// waitView waits until the status shows a view that ok accepts.
+func waitView(t *testing.T, st *RegistrationStatus, ok func(RegistrationView) bool) RegistrationView {
+	t.Helper()
+	deadline := time.After(10 * time.Second)
+	for {
+		ch := st.Changed()
+		if v, has := st.Current(); has && ok(v) {
+			return v
+		}
+		select {
+		case <-ch:
+		case <-deadline:
+			v, _ := st.Current()
+			t.Fatalf("the status never showed the expected view; it shows %+v", v)
+		}
+	}
+}
+
+func inState(state string) func(RegistrationView) bool {
+	return func(v RegistrationView) bool { return v.State == state }
+}
+
+func (w *codeWorker) registerRecord(t *testing.T) (store.RegisterResume, bool) {
+	t.Helper()
+	r, ok, err := w.enr.LoadRegisterResume(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r, ok
+}
+
+func (w *codeWorker) enrolled(t *testing.T) Enrollment {
+	t.Helper()
+	enr, ok, err := w.enr.Load(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("not enrolled: %v", err)
+	}
+	return enr
+}
+
+func qrOf(t *testing.T, text string) [][]bool {
+	t.Helper()
+	c, err := qr.Encode(text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Matrix()
+}
+
+// --- TestWorkerRegister -----------------------------------------------------
+
+// The device sign-in: the first contact with the fingerprint the person gave;
+// the status shows the provider's address, the sign-in code and the QR code
+// of the address with the code; the record is written; then the account, the
+// confirmation code and the approval address; a welcome is committed with
+// hub_check fingerprint and ends the record and the view.
+func TestWorkerRegisterDeviceSignIn(t *testing.T) {
+	h := newStubRegHub(t)
+	w := newCodeWorker(t, "")
+	r := w.registerer(t, h.url(), expecting(h.expect()))
+	done, cancel := startRegister(r)
+	defer cancel()
+
+	c := h.next(t)
+	c.pending(deviceFrame("req-1", "WDJB-MJHT"))
+	v := waitView(t, r.Status(), inState(proto.RegisterAwaitingLogin))
+	if v.Method != proto.SignInDevice || v.Address != "https://idp.example/device" ||
+		v.AddressComplete != "https://idp.example/device?user_code=WDJB-MJHT" || v.SignInCode != "WDJB-MJHT" || v.SignInExpiresAt == "" {
+		t.Fatalf("device sign-in view %+v", v)
+	}
+	if !slices.EqualFunc(v.QR, qrOf(t, v.AddressComplete), slices.Equal) {
+		t.Error("the QR code is not the one of the address with the sign-in code")
+	}
+	rec, ok := w.registerRecord(t)
+	root := h.root().Root.Public()
+	if !ok || rec.HubURL != h.url() || !bytes.Equal(rec.RootPub, root) || rec.Basis != store.RegisterBasisFingerprint ||
+		rec.RequestID != "req-1" || !bytes.Equal(rec.Nonce, regNonce) || rec.State != store.RegisterAwaitingLogin || rec.Serial < 1 {
+		t.Fatalf("record %+v", rec)
+	}
+	if strings.Contains(w.logs.String(), "WDJB-MJHT") {
+		t.Error("the sign-in code is in the log")
+	}
+
+	c.pending(approvalFrame("req-1"))
+	v = waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	key, err := w.enr.LoadKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := identity.ConfirmCode(root, key.Public(), regNonce)
+	if v.Account != "alice@example.com" || v.ConfirmationCode != want || v.ApproveURL != "https://hub.example/register/req-1" || v.SignInCode != "" {
+		t.Fatalf("approval view %+v (code %s)", v, want)
+	}
+	if rec, _ := w.registerRecord(t); rec.State != store.RegisterAwaitingApproval {
+		t.Fatalf("record %+v", rec)
+	}
+
+	c.welcome()
+	out := waitRun(t, done)
+	if out.err != nil || out.res.Resumed || out.res.Enrollment.WorkerID != "w-build-box" {
+		t.Fatalf("run %+v, %v", out.res, out.err)
+	}
+	enr := w.enrolled(t)
+	if !bytes.Equal(enr.Pin.Pub, root) || enr.Check() != store.HubCheckFingerprint || enr.HubURL != h.url() ||
+		enr.HubCheckAnchor != string(fingerprintOfPub(root)) {
+		t.Fatalf("enrollment %+v", enr)
+	}
+	if _, ok := w.registerRecord(t); ok {
+		t.Error("the record outlived the commit")
+	}
+	if _, ok := r.Status().Current(); ok {
+		t.Error("the view outlived the commit")
+	}
+	hellos := h.seenHellos()
+	if len(hellos) != 1 || hellos[0].Mode != transport.ModeRegister || hellos[0].PairingID != "" || hellos[0].Name != "build-box" ||
+		proto.HasFeature(hellos[0].Features, proto.FeatureRegister) != proto.RegisterEnabled {
+		t.Fatalf("hellos %+v", hellos)
+	}
+}
+
+// The Hub changes the sign-in to its page while the connection waits: the
+// status shows the Hub address and its QR code. A first contact over verified
+// TLS stores the enrollment with hub_check tls.
+func TestWorkerRegisterChangeToPage(t *testing.T) {
+	h := newStubRegHub(t)
+	w := newCodeWorker(t, "")
+	r := w.registerer(t, h.url(), trustingTLS)
+	done, cancel := startRegister(r)
+	defer cancel()
+
+	c := h.next(t)
+	c.pending(deviceFrame("req-1", "WDJB-MJHT"))
+	waitView(t, r.Status(), func(v RegistrationView) bool { return v.Method == proto.SignInDevice })
+	c.pending(pageFrame("req-1"))
+	v := waitView(t, r.Status(), func(v RegistrationView) bool { return v.Method == proto.SignInPage })
+	if v.State != proto.RegisterAwaitingLogin || v.Address != "https://hub.example/register/req-1" || v.SignInCode != "" || v.AddressComplete != "" {
+		t.Fatalf("page view %+v", v)
+	}
+	if !slices.EqualFunc(v.QR, qrOf(t, v.Address), slices.Equal) {
+		t.Error("the QR code is not the one of the Hub page")
+	}
+	if rec, _ := w.registerRecord(t); rec.Basis != store.RegisterBasisTLS {
+		t.Fatalf("record %+v", rec)
+	}
+	c.pending(approvalFrame("req-1"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatal(out.err)
+	}
+	if enr := w.enrolled(t); enr.Check() != store.HubCheckTLS {
+		t.Fatalf("enrollment %+v", enr)
+	}
+}
+
+// With several providers the Hub asks which one: the status lists them, a
+// provider the Hub does not offer is refused, and the choice goes to the Hub
+// as register.choose.
+func TestWorkerRegisterProviderChoice(t *testing.T) {
+	h := newStubRegHub(t)
+	w := newCodeWorker(t, "")
+	r := w.registerer(t, h.url(), expecting(h.expect()))
+	if err := r.Status().Choose("corp"); !errors.Is(err, ErrNoProviderChoice) {
+		t.Fatalf("a choice nobody asked for: %v", err)
+	}
+	done, cancel := startRegister(r)
+	defer cancel()
+
+	c := h.next(t)
+	provs := []proto.RegisterProvider{{ID: "default", Name: "Example ID"}, {ID: "corp", Name: "Corp ID"}}
+	c.pending(proto.RegisterPending{RequestID: "req-1", RequestNonce: regNonceText, State: proto.RegisterAwaitingLogin, Providers: provs})
+	v := waitView(t, r.Status(), func(v RegistrationView) bool { return len(v.Providers) > 0 })
+	if !slices.Equal(v.Providers, provs) || v.Method != "" {
+		t.Fatalf("choice view %+v", v)
+	}
+	if err := r.Status().Choose("other"); !errors.Is(err, ErrUnknownProvider) {
+		t.Fatalf("an unknown provider: %v", err)
+	}
+	if err := r.Status().Choose("corp"); err != nil {
+		t.Fatal(err)
+	}
+	var f proto.RegisterChoose
+	if err := json.Unmarshal(c.read(), &f); err != nil || f.Type != proto.TypeRegisterChoose || f.ProviderID != "corp" {
+		t.Fatalf("the Worker sent %+v, %v", f, err)
+	}
+	c.pending(deviceFrame("req-1", "WDJB-MJHT"))
+	waitView(t, r.Status(), func(v RegistrationView) bool { return v.Method == proto.SignInDevice && len(v.Providers) == 0 })
+	c.pending(approvalFrame("req-1"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatal(out.err)
+	}
+}
+
+// A refused sign-in is shown with its reason, and the next connection shows
+// the new sign-in of the same request; a dropped connection is opened again.
+func TestWorkerRegisterRefusedSignIn(t *testing.T) {
+	h := newStubRegHub(t)
+	w := newCodeWorker(t, "")
+	r := w.registerer(t, h.url(), expecting(h.expect()))
+	done, cancel := startRegister(r)
+	defer cancel()
+
+	c := h.next(t)
+	c.pending(deviceFrame("req-1", "WDJB-MJHT"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingLogin))
+	c.refuse(proto.CodeSignInRefused, proto.SignInRefusedDomain)
+	c = h.next(t)
+	c.pending(deviceFrame("req-1", "KQXW-PLMN"))
+	v := waitView(t, r.Status(), func(v RegistrationView) bool { return v.SignInCode == "KQXW-PLMN" })
+	if v.Refused != proto.SignInRefusedDomain {
+		t.Fatalf("view after the refusal %+v", v)
+	}
+	c.close() // the connection drops
+	c = h.next(t)
+	c.pending(approvalFrame("req-1"))
+	if v := waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval)); v.Refused != "" {
+		t.Fatalf("approval view %+v", v)
+	}
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatal(out.err)
+	}
+	if n := len(h.seenHellos()); n != 3 {
+		t.Fatalf("%d connections", n)
+	}
+}
+
+// A restart continues the registration of the record: the view shows its
+// state and confirmation code at once, the reconnect accepts only the recorded
+// root, and every answer of the Hub by Worker key is handled: the state, a
+// welcome (also one whose reply was lost before), rejected, the signed revoke,
+// expired.
+func TestWorkerRegisterResume(t *testing.T) {
+	// waiting returns a Worker whose registration waits for approval at h,
+	// after a restart.
+	waiting := func(t *testing.T, h *stubRegHub) *codeWorker {
+		t.Helper()
+		w := newCodeWorker(t, "")
+		r := w.registerer(t, h.url(), expecting(h.expect()))
+		done, cancel := startRegister(r)
+		c := h.next(t)
+		c.pending(approvalFrame("req-1"))
+		waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+		cancel()
+		c.close()
+		if out := waitRun(t, done); !errors.Is(out.err, context.Canceled) {
+			t.Fatalf("stopped run: %v", out.err)
+		}
+		w.close(t)
+		return newCodeWorker(t, w.dir)
+	}
+
+	t.Run("state, then welcome", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := waiting(t, h)
+		r := w.registerer(t, h.url()) // no fingerprint: the record's root decides
+		done, cancel := startRegister(r)
+		defer cancel()
+		key, _ := w.enr.LoadKey()
+		want, _ := identity.ConfirmCode(h.root().Root.Public(), key.Public(), regNonce)
+		c := h.next(t)
+		if v, _ := r.Status().Current(); v.State != proto.RegisterAwaitingApproval || v.ConfirmationCode != want {
+			t.Fatalf("view before the Hub answered %+v", v)
+		}
+		c.pending(approvalFrame("req-1"))
+		waitView(t, r.Status(), func(v RegistrationView) bool { return v.Account != "" })
+		c.welcome()
+		out := waitRun(t, done)
+		if out.err != nil || !out.res.Resumed {
+			t.Fatalf("run %+v, %v", out.res, out.err)
+		}
+		if enr := w.enrolled(t); enr.Check() != store.HubCheckFingerprint {
+			t.Fatalf("enrollment %+v", enr)
+		}
+	})
+
+	t.Run("welcome at once", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := waiting(t, h)
+		done, cancel := startRegister(w.registerer(t, h.url()))
+		defer cancel()
+		h.next(t).welcome()
+		if out := waitRun(t, done); out.err != nil {
+			t.Fatal(out.err)
+		}
+		w.enrolled(t)
+	})
+
+	t.Run("a new request", func(t *testing.T) {
+		// The Hub knows nothing of the request any more: it answers with a
+		// new one, whose sign-in is shown and written to the record.
+		h := newStubRegHub(t)
+		w := waiting(t, h)
+		r := w.registerer(t, h.url())
+		done, cancel := startRegister(r)
+		defer cancel()
+		c := h.next(t)
+		c.pending(deviceFrame("req-2", "KQXW-PLMN"))
+		v := waitView(t, r.Status(), inState(proto.RegisterAwaitingLogin))
+		if v.SignInCode != "KQXW-PLMN" || v.ConfirmationCode != "" {
+			t.Fatalf("view %+v", v)
+		}
+		if rec, _ := w.registerRecord(t); rec.RequestID != "req-2" || rec.State != store.RegisterAwaitingLogin ||
+			rec.Basis != store.RegisterBasisFingerprint {
+			t.Fatalf("record %+v", rec)
+		}
+		c.close()
+		cancel()
+		waitRun(t, done)
+	})
+
+	for _, tc := range []struct {
+		name   string
+		answer func(c *regHubConn)
+		want   error
+		state  string
+	}{
+		{"rejected", func(c *regHubConn) { c.refuse(proto.CodeRegistrationRejected, "") }, &proto.Error{Code: proto.CodeRegistrationRejected}, RegistrationRejected},
+		{"expired", func(c *regHubConn) { c.refuse(proto.CodeRegistrationExpired, "") }, &proto.Error{Code: proto.CodeRegistrationExpired}, RegistrationExpired},
+		{"revoke", func(c *regHubConn) {
+			c.send(map[string]any{"type": proto.TypeRevoke, "sig": []byte("unsigned")})
+			c.close()
+		}, errRegisterKeyRevoked, RegistrationStopped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newStubRegHub(t)
+			w := waiting(t, h)
+			r := w.registerer(t, h.url())
+			done, cancel := startRegister(r)
+			defer cancel()
+			tc.answer(h.next(t))
+			out := waitRun(t, done)
+			var pe *proto.Error
+			if want, ok := tc.want.(*proto.Error); ok {
+				if !errors.As(out.err, &pe) || pe.Code != want.Code {
+					t.Fatalf("run: %v", out.err)
+				}
+			} else if !errors.Is(out.err, tc.want) {
+				t.Fatalf("run: %v", out.err)
+			}
+			if _, ok := w.registerRecord(t); ok {
+				t.Error("the record outlived the Hub's final answer")
+			}
+			if v, _ := r.Status().Current(); v.State != tc.state || v.Error == "" {
+				t.Errorf("view %+v", v)
+			}
+			if _, ok, _ := w.enr.Load(context.Background()); ok {
+				t.Error("enrolled")
+			}
+		})
+	}
+
+	t.Run("another root", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := waiting(t, h)
+		h.mu.Lock()
+		h.hub = hubcert.New(t)
+		h.mu.Unlock()
+		r := w.registerer(t, h.url())
+		out := waitRun(t, func() <-chan regRun { d, _ := startRegister(r); return d }())
+		if !errors.Is(out.err, transport.ErrResumeRootMismatch) {
+			t.Fatalf("run: %v", out.err)
+		}
+		if rec, ok := w.registerRecord(t); !ok || rec.State != store.RegisterAwaitingApproval {
+			t.Fatalf("the record was not kept: %+v", rec)
+		}
+		if v, _ := r.Status().Current(); v.State != RegistrationStopped {
+			t.Errorf("view %+v", v)
+		}
+	})
+
+	t.Run("another Hub address", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := waiting(t, h)
+		_, err := w.registerer(t, "https://hub.other.example").Run(context.Background())
+		if !errors.Is(err, ErrRegisterResumeOtherHub) || !strings.Contains(err.Error(), "--replace") {
+			t.Fatalf("run: %v", err)
+		}
+	})
+}
+
+// A first contact that can authenticate the Hub neither by verified TLS nor
+// by a fingerprint sends nothing and points to an invitation code.
+func TestWorkerRegisterUnverifiedHub(t *testing.T) {
+	h := newStubRegHub(t)
+	w := newCodeWorker(t, "")
+	r := w.registerer(t, h.url())
+	_, err := r.Run(context.Background())
+	if !errors.Is(err, ErrRegisterHubUnverified) || !strings.Contains(err.Error(), "invitation code") {
+		t.Fatalf("run: %v", err)
+	}
+	if n := len(h.seenHellos()); n != 0 {
+		t.Fatalf("%d hellos sent", n)
+	}
+	if _, ok := w.registerRecord(t); ok {
+		t.Error("a record was written")
+	}
+	if v, _ := r.Status().Current(); v.State != RegistrationStopped {
+		t.Errorf("view %+v", v)
+	}
+}
+
+// The code of a pre-registration is answered with register.pending in place
+// of welcome: the enrolment resume record becomes the record of the
+// registration with the basis code, the result names the account and the
+// confirmation code, and the registration then waits in the mode register
+// against the same root and commits with hub_check code.
+func TestWorkerRegisterAfterCodeExchange(t *testing.T) {
+	h := newStubRegHub(t)
+	code := identity.NewPairingCode()
+	h.mu.Lock()
+	h.code = code.Password()
+	h.codeAnswer = func() proto.RegisterPending {
+		f := approvalFrame("req-pre")
+		f.Type = proto.TypeRegisterPending
+		f.RequestNonce = base64.RawURLEncoding.EncodeToString(otherNonce)
+		return f
+	}()
+	h.mu.Unlock()
+	w := newCodeWorker(t, "")
+	res, err := w.enroller(t, h.url()).Enroll(context.Background(), code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := w.enr.LoadKey()
+	root := h.root().Root.Public()
+	want, _ := identity.ConfirmCode(root, key.Public(), otherNonce)
+	if v := res.Registration; v == nil || v.State != proto.RegisterAwaitingApproval || v.Account != "alice@example.com" ||
+		v.ConfirmationCode != want || v.ApproveURL != "https://hub.example/register/req-pre" {
+		t.Fatalf("result %+v", res)
+	}
+	if _, ok := w.record(t); ok {
+		t.Error("the enrolment resume record was kept")
+	}
+	rec, ok := w.registerRecord(t)
+	if !ok || rec.Basis != store.RegisterBasisCode || !bytes.Equal(rec.RootPub, root) || rec.RequestID != "req-pre" ||
+		rec.State != store.RegisterAwaitingApproval || rec.HubURL != h.url() {
+		t.Fatalf("record %+v", rec)
+	}
+	if _, ok, _ := w.enr.Load(context.Background()); ok {
+		t.Fatal("enrolled before the approval")
+	}
+	hellos := h.seenHellos()
+	if len(hellos) != 1 || hellos[0].Mode != transport.ModeEnrollCode ||
+		proto.HasFeature(hellos[0].Features, proto.FeatureRegister) != proto.RegisterEnabled {
+		t.Fatalf("hellos %+v", hellos)
+	}
+
+	r := w.registerer(t, h.url())
+	done, cancel := startRegister(r)
+	defer cancel()
+	c := h.next(t)
+	if v, _ := r.Status().Current(); v.ConfirmationCode != want {
+		t.Fatalf("view %+v", v)
+	}
+	if hs := h.seenHellos(); hs[len(hs)-1].Mode != transport.ModeRegister {
+		t.Fatalf("hello %+v", hs[len(hs)-1])
+	}
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil || !out.res.Resumed {
+		t.Fatalf("run %+v, %v", out.res, out.err)
+	}
+	if enr := w.enrolled(t); enr.Check() != store.HubCheckCode || !bytes.Equal(enr.Pin.Pub, root) {
+		t.Fatalf("enrollment %+v", enr)
+	}
+}

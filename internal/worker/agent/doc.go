@@ -176,5 +176,28 @@
 // anchor counts for a fingerprint after a signed rotation, and [VerifyHub]
 // reports the value it found ([VerifyHubResult].Checked).
 //
+// # Self-registration
+//
+// register.go registers a Worker that has no invitation (epic E2, handshake
+// mode register): [Registerer]. At first contact it sends its hello only when
+// the Hub's root can be authenticated by verified TLS straight to the
+// configured host or by the fingerprint the person supplied; every
+// register.pending is written to the resume record of the registration
+// (worker store, register_resume: the Hub address, the root with its
+// certificate memory, how the root was authenticated, the request id, nonce
+// and state) and shown in the [RegistrationStatus]: the providers to choose
+// from, the sign-in address, the sign-in code and the QR code of the address,
+// then the account, the confirmation code and the approval address. A
+// reconnect, also after a restart, accepts only the recorded root; the
+// connector module continues a registration whose record exists, so the
+// service keeps waiting. A welcome is committed with the hub_check of the
+// record's basis (tls, fingerprint or code); the Hub's final answers end the
+// record. The local status carries the view (LiveStatusReply.Registration)
+// and [OpLocalRegisterChoose] answers the provider choice. After the code
+// exchange of a pre-registration (flow 4.3) [CodeEnroller] turns its
+// enrolment resume record into the registration record with the basis code.
+// The Worker announces proto.FeatureRegister in both hellos only while the
+// build switch proto.RegisterEnabled is on.
+//
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

@@ -81,6 +81,9 @@ type LiveStatus struct {
 	// pending. When it is false an empty PendingPairingCode means "not known",
 	// not "none pending".
 	PairingKnown bool
+	// Registration is the registration the running Worker waits for or ran
+	// (epic E2); nil when there is none, and from an older Worker.
+	Registration *RegistrationView
 	// RunMode is how the running Worker runs (RunMode*); empty when an older
 	// Worker answered.
 	RunMode string
@@ -157,6 +160,8 @@ type LiveStatusSource struct {
 	// Private is the private pairing presentation of the managed Android
 	// mode; nil in every other mode.
 	Private *PairingStatus
+	// Registration is the registration of this Worker; nil reports none.
+	Registration *RegistrationStatus
 	// Daemon identifies this daemon; nil reports none.
 	Daemon *LiveDaemon
 }
@@ -208,6 +213,9 @@ func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 		if code, ok := s.Pairing(); ok {
 			out.PendingPairingCode = code
 		}
+	}
+	if v, ok := s.Registration.Current(); ok {
+		out.Registration = &v
 	}
 	return out, nil
 }

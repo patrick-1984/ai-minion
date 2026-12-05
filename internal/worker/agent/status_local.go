@@ -56,6 +56,11 @@ type LiveStatusReply struct {
 	// Pairing is the private pairing presentation of the managed Android mode
 	// (code, expiry, Worker words and the Hub words as presented).
 	Pairing *PairingPresentation `json:"pairing,omitempty"`
+	// Registration is the registration the Worker waits for or ran (epic E2):
+	// its state, the providers to choose from, the sign-in to show with the
+	// QR code of its address, the account, the confirmation code and the
+	// approval address. An older Worker omits it.
+	Registration *RegistrationView `json:"registration,omitempty"`
 	// RunMode, the session host and the latest listing error (v0.10.0); an
 	// older Worker omits them.
 	RunMode           string `json:"run_mode,omitempty"`
@@ -121,6 +126,7 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 		PairingKnown:       live.PairingKnown || live.PendingPairingCode != "",
 		PendingPairingCode: live.PendingPairingCode,
 		Pairing:            live.Pairing,
+		Registration:       live.Registration,
 		RunMode:            live.RunMode,
 		SessionHost:        live.Host.Kind,
 		SessionsHidden:     live.Host.Hidden,
@@ -216,6 +222,7 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		PairingKnown:       r.PairingKnown,
 		PendingPairingCode: r.PendingPairingCode,
 		Pairing:            r.Pairing,
+		Registration:       r.Registration,
 		RunMode:            r.RunMode,
 		Host:               SessionHostInfo{Kind: r.SessionHost, Hidden: r.SessionsHidden, Reason: r.SessionHostReason},
 		ListError:          r.SessionsListError,
