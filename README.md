@@ -189,7 +189,7 @@ denies later calls from the revoked attachment even if Claude presents a cached 
 | [Reverse proxy](docs/guides/reverse-proxy.md) | TLS in front of the Hub, WebSocket and event-stream settings, trusted proxies |
 | [No direct route](docs/guides/no-direct-route.md) | A Worker that cannot reach the Hub directly: SSH tunnels |
 | [Sign in with OIDC](docs/guides/oidc.md) | An identity provider with role claims |
-| [Claude desktop app](docs/guides/claude-desktop.md) | The Minion extension of the Claude desktop app (chat, and Duet when it uses the app's extensions): install the `.mcpb`, admit the app's Worker, grant it, what it can do, what leaves your network |
+| [Claude desktop app](docs/guides/claude-desktop.md) | The Minion app plugin of the Claude desktop app (Cowork and Duet): install the plugin, admit the app's Worker, grant it, what it can do, what leaves your network |
 | [API keys and MCP](docs/guides/api-keys-and-mcp.md) | Scoped API keys, the CLI against a Hub, the read-only MCP server |
 | [Claude Code without per-command prompts](docs/guides/claude-code-standing-allow.md) | Using Minion from Claude Code without per-command prompts: `minion claude allow`, `status`, `revoke`, the target limit of `minion mcp`, the audit and the security trade-off |
 | [File transfer](docs/guides/file-transfer.md) | Copy files and folders between session folders, the CLI and the browser (v0.28.0): `minion files ls\|pull\|push`, who may transfer, the off switch `file_transfer` on each Worker, protected and sensitive names, limits, resume, security trade-offs |

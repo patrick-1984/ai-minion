@@ -114,7 +114,7 @@ args = ["mcp"]
 
 Without a Hub the tools run on the **local Worker** through its control socket, so a Worker must be running for this user (`minion worker run`); with `MINION_HUB_URL` and `MINION_API_KEY_FILE` set they call that Hub with that key instead, and the Hub decides which sessions the key may use.
 
-The Minion extension of the [Claude desktop app](claude-desktop.md) runs `minion mcp` in its own mode (set by the extension): it always acts as the Worker of that app installation, never with an API key (`MINION_HUB_URL` and `MINION_API_KEY_FILE` are not used there) and never on the socket of your normal Worker.
+The Minion app plugin of the [Claude desktop app](claude-desktop.md) runs `minion mcp` in its own mode (set by its launcher): it always acts as the Worker of that app installation, never with an API key (`MINION_HUB_URL` and `MINION_API_KEY_FILE` are not used there) and never on the socket of your normal Worker.
 
 ### The default is read-only
 

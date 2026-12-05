@@ -13,7 +13,7 @@ const root = "../.."
 
 // desktopPointer is the paragraph of the guide that the plugin skill leaves
 // out.
-const desktopPointer = "The Claude desktop app has its own Minion extension (a `.mcpb` with nine tools, `minion_status` first): it is a Worker of its own, and its tools reach only what the Hub granted that Worker. See `docs/guides/claude-desktop.md`.\n\n"
+const desktopPointer = "The Claude desktop app has its own Minion plugin (`minion-app`, nine tools, `minion_status` first): it is a Worker of its own, and its tools reach only what the Hub granted that Worker. See `docs/guides/claude-desktop.md`.\n\n"
 
 // The plugin skill is the guide plus its front matter: one source of truth.
 func TestSkillBodyIsTheGuide(t *testing.T) {
