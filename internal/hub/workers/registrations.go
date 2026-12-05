@@ -177,7 +177,12 @@ type RegistrationOptions struct {
 	// SweepInterval is how often the requests are expired; the default is
 	// that of the pairing codes.
 	SweepInterval time.Duration
-	Logger        *slog.Logger
+	// Changed is called after the requests that wait for approval changed:
+	// a request was filed, approved, rejected or expired. The Hub module
+	// publishes the event registration_request with it (H28); nil calls
+	// nothing.
+	Changed func()
+	Logger  *slog.Logger
 }
 
 // Registrations is the Hub side of Worker self-registration (epic E2): the
@@ -193,6 +198,7 @@ type Registrations struct {
 	auditor  Auditor
 	ident    *Identity
 	now      func() time.Time
+	changed  func()
 	log      *slog.Logger
 
 	maxPending int
@@ -321,7 +327,7 @@ func (s *Service) Registrations() *Registrations {
 func newRegistrations(o RegistrationOptions, ident *Identity) *Registrations {
 	r := &Registrations{
 		store: o.Store, signIn: o.SignIn, settings: o.Settings, baseURL: o.BaseURL, limiter: o.Limiter, auditor: o.Auditor,
-		ident: ident, now: o.Clock, log: o.Logger, maxPending: o.MaxPending, maxPerIP: o.MaxPendingPerIP, sweepEvery: o.SweepInterval,
+		ident: ident, now: o.Clock, changed: o.Changed, log: o.Logger, maxPending: o.MaxPending, maxPerIP: o.MaxPendingPerIP, sweepEvery: o.SweepInterval,
 		live: map[string]*regLogin{}, byID: map[string]*regLogin{}, perIP: map[string]int{}, waiters: map[string]*regWaiter{},
 		stop: make(chan struct{}),
 	}
@@ -672,6 +678,7 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 	case err == nil:
 		s.log.Info("registration request filed; it waits for approval", "request_id", e.id, "name", e.name, "method", method,
 			"client_ip", e.addr)
+		s.notify()
 		return nil
 	case errors.Is(err, store.ErrRegistrationIdentityLimit):
 		return proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval")
@@ -798,7 +805,18 @@ func (s *Registrations) Sweep(ctx context.Context) int {
 	for _, r := range closed {
 		s.wake(hex.EncodeToString(r.WorkerPub))
 	}
+	if len(closed) > 0 {
+		s.notify()
+	}
 	return len(closed)
+}
+
+// notify tells the Hub that the requests that wait for approval changed
+// (RegistrationOptions.Changed).
+func (s *Registrations) notify() {
+	if s.changed != nil {
+		s.changed()
+	}
 }
 
 // Start runs [Registrations.Sweep] every SweepInterval until

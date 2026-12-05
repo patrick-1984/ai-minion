@@ -114,7 +114,10 @@
 // their own, with the confirmation code the machine shows, counted and closed
 // after five wrong codes; the approval inserts the Worker in one conditional
 // change and wakes its connection. The operations are in internal/hub/api
-// (h_registration_requests.go).
+// (h_registration_requests.go). After every change of the requests that wait
+// for approval (filed, approved, rejected, expired) the service calls
+// RegistrationOptions.Changed, with which the Hub publishes the event
+// registration_request ([EventHub.PublishRegistrationRequest]).
 //
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

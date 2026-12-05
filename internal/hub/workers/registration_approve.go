@@ -154,6 +154,7 @@ func (s *Registrations) Approve(ctx context.Context, caller RegistrationCaller, 
 		return store.WorkerRow{}, approveError(err, res.WrongCodes)
 	}
 	s.wake(hex.EncodeToString(r.WorkerPub))
+	s.notify()
 	s.log.Info("registration request approved", "request_id", r.ID, "worker_id", res.Worker.ID, "owner_id", res.Worker.OwnerID,
 		"by", caller.UserID)
 	return res.Worker, nil
@@ -186,6 +187,7 @@ func (s *Registrations) Reject(ctx context.Context, caller RegistrationCaller, i
 		return fmt.Errorf("workers: reject registration request: %w", err)
 	}
 	s.wake(hex.EncodeToString(r.WorkerPub))
+	s.notify()
 	s.log.Info("registration request rejected", "request_id", r.ID, "by", caller.UserID)
 	return nil
 }

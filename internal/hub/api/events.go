@@ -13,7 +13,12 @@ package api
 // resource the event is about; a Worker-level event is sent when the principal
 // may read the Worker or any of its known sessions, and a worker_resynced is
 // also sent once for a Worker whose sessions the stream delivered before, so
-// that the client drops the ones the replacement state no longer shows.
+// that the client drops the ones the replacement state no longer shows. The
+// event registration_request (epic E2: the registration requests that wait
+// for approval changed) names no Worker and is sent to admin principals only,
+// on any stream that is not narrowed to one Worker; the Hub's pages refresh
+// the count badge, the notice line and the list of the registration requests
+// with it.
 //
 // Every ReauthInterval the credentials of the request are authenticated again
 // (a revoked key, a logged-out or expired session and a changed credential all
@@ -197,7 +202,10 @@ func (h *EventsHandler) release(user string) {
 	}
 }
 
-var readOnly = ops.MustActionSet(ops.ActionRead)
+var (
+	readOnly   = ops.MustActionSet(ops.ActionRead)
+	manageOnly = ops.MustActionSet(ops.ActionManage)
+)
 
 // ServeHTTP implements http.Handler.
 func (h *EventsHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -467,6 +475,9 @@ func (s *eventStream) visible(ctx context.Context, ev workers.Event) bool {
 	if w := s.q.Worker; w != "" && w != ev.WorkerID && w != ev.Worker {
 		return false
 	}
+	if ev.Type == workers.EventRegistrationRequest {
+		return s.visibleRegistrationRequest(ctx)
+	}
 	if ev.Type == workers.EventPipeChanged {
 		return s.visiblePipeChanged(ctx, ev)
 	}
@@ -545,6 +556,27 @@ func (s *eventStream) visiblePipeChanged(ctx context.Context, ev workers.Event) 
 	pctx, cancel := context.WithTimeout(ctx, pipeChangedProbeTimeout)
 	defer cancel()
 	return h.HistoryVisible(pctx, ev.WorkerID, ev.Session)
+}
+
+// visibleRegistrationRequest decides registration_request, which goes to
+// admin principals only (P7, P21): a principal that holds the admin-only
+// manage action on its own user; an API key only with a scope that reaches
+// every user and never one bound to a Worker, as for the registration request
+// operations. It is decided at the delivery, never cached, and a failed check
+// hides.
+func (s *eventStream) visibleRegistrationRequest(ctx context.Context) bool {
+	p := s.principal()
+	if p.Kind == authz.KindAPIKey && (p.WorkerID != "" || !holdsHubWideManage(p)) {
+		return false
+	}
+	err := s.h.cfg.Authz.Decide(ctx, p, manageOnly, authz.UserResource{ID: p.UserID})
+	if err == nil {
+		return true
+	}
+	if c := proto.CodeOf(err); c != proto.CodeForbidden && c != proto.CodeNotFound {
+		s.h.cfg.Log.Error("event stream: permission check failed", "error", err.Error())
+	}
+	return false
 }
 
 // pipeChangedProbeTimeout bounds the fresh history-policy check of one

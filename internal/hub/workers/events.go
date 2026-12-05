@@ -65,6 +65,13 @@ const (
 	// the Worker and the session and nothing of the conversation. The reader
 	// reads the conversation again through its own authorised read.
 	EventPipeChanged = "pipe_changed"
+	// EventRegistrationRequest is published when the registration requests
+	// that wait for approval changed: one was filed, approved, rejected or
+	// expired (epic E2, P7, P21). It is a wake-up only: it names no request,
+	// Worker or identity. The event feed sends it to admin principals only;
+	// the Hub's pages refresh the count badge, the notice line and the list
+	// of the registration requests with it.
+	EventRegistrationRequest = "registration_request"
 	// EventShareChanged is the event a Worker sends when its share rule changed.
 	// It is consumed by the hub and never published: it holds the rule, which
 	// only the hub's own checks use.
@@ -131,7 +138,7 @@ type WorkerSessions struct {
 
 // Event is one change published to the subscribers. Session is empty for the
 // events about a Worker as a whole (worker_resynced, worker_online,
-// worker_offline).
+// worker_offline); registration_request names no Worker either.
 type Event struct {
 	Type     string `json:"type"`
 	WorkerID string `json:"worker_id"`
@@ -518,6 +525,15 @@ func (h *EventHub) PublishPipeChanged(workerID, session string) {
 		return
 	}
 	h.publishLocked(Event{Type: EventPipeChanged, WorkerID: workerID, Session: session, Time: ops.Timestamp(h.now())})
+}
+
+// PublishRegistrationRequest publishes registration_request, after the
+// registration requests that wait for approval changed. It never blocks: a
+// subscriber whose queue is full is closed, as for every event.
+func (h *EventHub) PublishRegistrationRequest() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.publishLocked(Event{Type: EventRegistrationRequest, Time: ops.Timestamp(h.now())})
 }
 
 // Fenced reports whether what the Hub holds about a session (the pipe history,
