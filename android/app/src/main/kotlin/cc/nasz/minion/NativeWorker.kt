@@ -8,6 +8,7 @@ import android.system.Os
 import android.system.OsConstants
 import cc.nasz.minion.devicecontrol.BridgeToken
 import cc.nasz.minion.devicecontrol.DeviceControl
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -92,8 +93,8 @@ internal class NativeWorker(private val context: Context) {
         }
     }.getOrDefault(FILE_TRANSFER_OFF)
 
-    fun provision(server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean): Boolean {
-        val (args, input) = provisioning(server, token, code, share, acceptUsage)
+    fun provision(server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false): Boolean {
+        val (args, input) = provisioning(server, token, code, share, acceptUsage, register)
         return run("libminion.so", args, input, timeout = 32).success
     }
 
@@ -133,15 +134,31 @@ internal class NativeWorker(private val context: Context) {
 
     // Only the app UID can connect to this filesystem socket. Keep the private
     // pairing fields in memory and verify the UID and state directory before use.
-    fun pairing(): JSONObject? = runCatching {
+    // The live status of the running Worker: its pairing and its registration (epic E2).
+    fun liveStatus(): JSONObject? = runCatching {
+        val frame = localCall(JSONObject().put("type", "op.request").put("op", "worker_status"))
+        val result = frame.optJSONObject("result")
+        if (frame.optString("type") != "op.result" || result?.optString("state_dir") != state.path) null else result
+    }.getOrNull()
+
+    // The person's choice of an identity provider for the registration that asks for one (worker_register_choose).
+    fun chooseProvider(id: String): Boolean = runCatching {
+        val frame = localCall(
+            JSONObject().put("type", "op.request").put("op", "worker_register_choose")
+                .put("args", JSONObject().put("provider_id", id))
+        )
+        frame.optString("type") == "op.result"
+    }.getOrDefault(false)
+
+    private fun localCall(request: JSONObject): JSONObject =
         LocalSocket().use { socket ->
             socket.soTimeout = 750
             socket.connect(LocalSocketAddress(controlSocket.path, LocalSocketAddress.Namespace.FILESYSTEM))
             check(socket.peerCredentials.uid == Process.myUid())
-            val request = """{"type":"op.request","op":"worker_status"}""".toByteArray(UTF_8)
+            val bytes = request.toString().toByteArray(UTF_8)
             DataOutputStream(socket.outputStream).apply {
-                writeInt(request.size)
-                write(request)
+                writeInt(bytes.size)
+                write(bytes)
                 flush()
             }
             val input = DataInputStream(socket.inputStream)
@@ -149,15 +166,8 @@ internal class NativeWorker(private val context: Context) {
             check(size in 1..(1 shl 20))
             val response = ByteArray(size)
             input.readFully(response)
-            val frame = JSONObject(String(response, UTF_8))
-            val result = frame.optJSONObject("result")
-            if (frame.optString("type") != "op.result" || result?.optString("state_dir") != state.path) {
-                null
-            } else {
-                result.optJSONObject("pairing")
-            }
+            JSONObject(String(response, UTF_8))
         }
-    }.getOrNull()
 
     fun cancelCommand() {
         cancellation.incrementAndGet()
@@ -300,17 +310,62 @@ internal class NativeWorker(private val context: Context) {
 
         // The arguments and the stdin line of "worker up --configure-only" for a setup from the app. A join token
         // (--join -) or an invitation code (--server URL --code -) goes to the embedded Worker on stdin, never into
-        // the argument list.
+        // the argument list. A registration (epic E2) is --server URL --register: without a terminal the command
+        // hands the request over after the Hub's first answer, and the Worker the app starts continues it.
         fun provisioning(
-            server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean,
+            server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false,
         ): Pair<List<String>, String?> {
             require(token == null || code == null) { "a join token or an invitation code, not both" }
+            require(!register || server != null && token == null && code == null) { "a registration takes the Hub address only" }
             val args = mutableListOf("worker", "up", "--configure-only", "--non-interactive-share", share)
             if (acceptUsage) args.add("--accept-usage")
             if (token != null) args.addAll(listOf("--join", "-"))
             if (server != null) args.addAll(listOf("--server", server))
             if (code != null) args.addAll(listOf("--code", "-"))
+            if (register) args.add("--register")
             return args to (token ?: code)
+        }
+
+        // Whether "worker up --configure-only" set the Worker up. A join token or an invitation code enrols at once
+        // (paired). The code of a pre-registration (epic E2, while the embedded Worker registers) completes unpaired:
+        // its request waits for approval, and the Worker continues it when it runs. The pairing and a registration
+        // complete with the Hub saved; the Worker continues a registration from its resume record.
+        fun provisioned(token: String?, code: String?, completed: Boolean, configured: Boolean, paired: Boolean, registers: Boolean): Boolean =
+            when {
+                token != null -> configured && paired
+                code != null -> configured && (paired || registers && completed)
+                else -> completed && configured
+            }
+
+        // The registration in the live status (agent.RegistrationView), or null when the Worker reports none.
+        fun registration(json: JSONObject?): Registration? {
+            if (json == null) return null
+            val state = json.optString("state")
+            if (state.isBlank()) return null
+            val providers = json.optJSONArray("providers")?.let { list ->
+                (0 until list.length()).mapNotNull { i ->
+                    list.optJSONObject(i)?.let { Registration.Provider(it.optString("id"), it.optString("name")) }
+                        ?.takeIf { it.id.isNotBlank() }
+                }
+            }.orEmpty()
+            return Registration(
+                state = state, providers = providers, method = json.optString("method"), address = json.optString("address"),
+                addressComplete = json.optString("address_complete"), signInCode = json.optString("signin_code"),
+                signInExpiresAt = json.optString("signin_expires_at"), qr = modules(json.optJSONArray("qr")),
+                account = json.optString("account"), confirmationCode = json.optString("confirmation_code"),
+                approveUrl = json.optString("approve_url"), refused = json.optString("refused"), error = json.optString("error"),
+            )
+        }
+
+        // The QR matrix: square, rows of booleans; anything else is no QR code.
+        private fun modules(rows: JSONArray?): List<List<Boolean>> {
+            if (rows == null || rows.length() !in 21..177) return emptyList()
+            val matrix = (0 until rows.length()).map { y ->
+                val row = rows.optJSONArray(y) ?: return emptyList()
+                if (row.length() != rows.length()) return emptyList()
+                (0 until row.length()).map { x -> row.optBoolean(x) }
+            }
+            return matrix
         }
 
         fun reap(process: java.lang.Process?) {
