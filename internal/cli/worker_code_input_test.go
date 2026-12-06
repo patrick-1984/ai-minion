@@ -484,10 +484,25 @@ func TestWorkerCodeInputNotUsedByAnEnrolledWorker(t *testing.T) {
 	if len(f.runCalls()) != calls {
 		t.Errorf("a code for another Hub changed the service: %v", f.runCalls())
 	}
-	// Without a code, a new address is handled as before invitation codes
-	// (the same Hub at a new address).
-	if _, err := f.runIn(readFailer{t}, "--server", "https://moved-hub.example"); err != nil && strings.Contains(err.Error(), "already enrolled with the Hub") {
-		t.Errorf("a new address without a code: %v", err)
+	// Without a code (the installer's command that leaves the code out of
+	// the shell history) another address stops the same way: the code would
+	// be asked for only after the address was saved. The message names
+	// minion worker config set server for the same Hub at a new address.
+	tty.noTTY = false
+	opened = tty.opened
+	_, err = f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+	if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") || !strings.Contains(err.Error(), "worker config set server") {
+		t.Errorf("another address without a code: %v", err)
+	}
+	if len(f.runCalls()) != calls || tty.opened != opened {
+		t.Errorf("another address without a code changed the service or asked: %v", f.runCalls())
+	}
+	cfg, err := config.LoadFile(filepath.Join(f.stateDir(), workerConfigName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, _, _ := cfg.Lookup(config.KeyServer); saved != testCodeHub {
+		t.Errorf("saved server = %q, want %q", saved, testCodeHub)
 	}
 }
 
