@@ -104,7 +104,9 @@
 // sends a new map about a second later, an expiry of a grant or an API key in
 // the map is marked at its time, and a map that is not acknowledged in time
 // ends the connection. [Registry.OpenOpChecked] opens no op stream towards
-// the Worker until it acknowledged a current map.
+// the Worker until it acknowledged a current map. [Service.WorkerAccess] shows
+// who can access a Worker (worker_access_get): the map the Hub would send it
+// now and the serial its connection acknowledged ([Registry.AckedMap]).
 //
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

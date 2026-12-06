@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -192,6 +193,58 @@ func (l *policyLink) isCurrent() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.current
+}
+
+// ackedSerial returns the serial of the map the Worker acknowledged last on
+// this connection; false before the first.
+func (l *policyLink) ackedSerial() (uint64, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.acked, l.acked != 0
+}
+
+// AckedMap returns the serial of the access map that the current connection
+// of the Worker acknowledged last; false while the Worker is not connected in
+// map enforcement or has acknowledged no map on that connection.
+func (r *Registry) AckedMap(workerID string) (uint64, bool) {
+	r.mu.Lock()
+	e := r.online[workerID]
+	r.mu.Unlock()
+	if e == nil || e.policy == nil {
+		return 0, false
+	}
+	return e.policy.ackedSerial()
+}
+
+// WorkerAccess returns who can access the Worker workerID, for the views of
+// "who can access this Worker" (change map item H30): the access map the Hub
+// would send it now, built as a push builds it from the facts and the policy
+// revision read in one read transaction, and the serial of the map its
+// current connection acknowledged last. A Worker that is not approved gets no
+// map, so the result holds none. Nothing is sent or changed.
+func (s *Service) WorkerAccess(ctx context.Context, workerID string) (ops.WorkerAccessGetResult, error) {
+	var out ops.WorkerAccessGetResult
+	st, ok := s.store.(AccessMapStore)
+	if !ok {
+		return out, errors.New("workers: the store does not read the facts of the access maps")
+	}
+	facts, err := st.AccessMapFacts(ctx)
+	if err != nil {
+		return out, err
+	}
+	if !slices.ContainsFunc(facts.Workers, func(w store.WorkerRow) bool { return w.ID == workerID }) {
+		return out, nil
+	}
+	m, err := authz.BuildAccessMap(accessInputs(facts, workerID, time.Now()))
+	if err != nil {
+		return out, err
+	}
+	v := m.View()
+	out.Map = &v
+	if serial, ok := s.registry.AckedMap(workerID); ok {
+		out.AckedSerial = &serial
+	}
+	return out, nil
 }
 
 // run sends the first map at once and a new one after every change mark the

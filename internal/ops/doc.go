@@ -16,7 +16,8 @@
 // operations only while the switch is on, and returns their declarations from
 // a function as well, so that tests can build a catalog with them; the
 // invitation operations of epic E1 keep such functions
-// (hub_invitation_codes.go, hub_worker_enrollment_reissue.go).
+// (hub_invitation_codes.go, hub_worker_enrollment_reissue.go), and so does
+// worker_access_get of epic E4 (hub_worker_access.go).
 //
 // Error and reason codes are declared only in internal/proto/codes.go. This
 // package never invents a code; it exposes sentinel errors that the adapter

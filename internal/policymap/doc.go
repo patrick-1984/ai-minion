@@ -13,6 +13,10 @@
 // caller intersected with the request's actions. Nothing that the map does not
 // name is allowed; a Worker without a map refuses with not_ready.
 //
+// [Map.View] gives the map in readable form (ops.WorkerAccessMap) for the
+// views of "who can access this Worker": `minion worker status` on the Worker
+// and the Worker page of the Hub.
+//
 // The frames that carry the map (policy.map, policy.ack), the welcome member
 // enforcement and the bounds are in internal/proto (policy.go). The Hub
 // encodes and signs the map it built with this package, and its tests compare

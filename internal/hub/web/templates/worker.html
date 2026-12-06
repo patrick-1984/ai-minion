@@ -38,6 +38,31 @@
   <h2 id="access-h">Access</h2>
   <div id="access-panel" hx-get="{{.Data.AccessURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the access summary...</p></div>
 </section>
+{{end}}{{with .Data.AccessMap}}<section class="panel" aria-labelledby="who-h" id="who-section" data-worker-access-map>
+  <h2 id="who-h">Who can access this Worker</h2>
+  <div class="access-pane">
+  {{if .Error}}<p class="muted" role="status">{{.Error}}</p>
+  {{else if .NoMap}}<p class="muted">This Worker is not approved: it gets no access map, and nobody can reach it through the Hub.</p>
+  {{else}}<p>{{if .Acked}}The Worker acknowledged the access map with serial <strong data-acked-serial>{{.Acked}}</strong>.{{else}}The Worker holds no acknowledged access map on a current connection.{{end}} <span class="muted">The lists below are the map the Hub would send it now; <code>minion worker status</code> on the Worker shows the map it holds.</span></p>
+  <p>This Worker itself: {{.Self}}{{if .PreviewOnly}} <span class="badge plain">preview only</span>{{end}}</p>
+  <h3 id="who-workers-h">Workers</h3>
+  {{if .Peers}}<ul class="access-rows" aria-labelledby="who-workers-h">
+  {{range .Peers}}<li class="access-row"><span class="access-row-who"><strong>{{.Name}}</strong> <span class="muted">{{.ID}}</span></span>{{range .Rules}}
+    <span>{{.}}</span>{{else}}
+    <span class="muted">no session rules: it holds a bound API key listed below</span>{{end}}</li>
+  {{end}}</ul>{{else}}<p class="muted">No other Worker can reach this Worker.</p>{{end}}
+  <h3 id="who-people-h">People</h3>
+  {{if .Users}}<ul class="access-rows" aria-labelledby="who-people-h">
+  {{range .Users}}<li class="access-row"><span class="access-row-who"><strong>{{.Name}}</strong> <span class="muted">{{.ID}}</span></span>
+    <span>{{.Actions}}</span></li>
+  {{end}}</ul>{{else}}<p class="muted">No person can access this Worker.</p>{{end}}
+  <h3 id="who-keys-h">API keys</h3>
+  {{if .Keys}}<ul class="access-rows" aria-labelledby="who-keys-h">
+  {{range .Keys}}<li class="access-row"><span class="access-row-who"><strong>{{.Name}}</strong> <span class="muted">{{.ID}}</span> of {{.User}}</span>
+    <span>{{.Actions}}{{if .HeldBy}}; held by {{.HeldBy}}{{end}}</span></li>
+  {{end}}</ul>{{else}}<p class="muted">No API key can access this Worker.</p>{{end}}
+  {{end}}</div>
+</section>
 {{end}}{{if .Data.ShareURL}}<section class="panel" aria-labelledby="unasked-h" data-unasked-worker="{{.Data.Worker.ID}}" hidden>
   <h2 id="unasked-h">Sending</h2>
   <label><input type="checkbox" id="unasked-worker"> Send without asking, in all sessions of this Worker</label>
