@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // Kind says which backend [Select] chose.
@@ -28,7 +30,9 @@ var ErrNoBackend = errors.New("no Hub is configured and no local Worker is runni
 //     local control socket exists. When it cannot be used (a missing key file,
 //     an unreadable CA, a bad URL) the error is returned: there is no fallback
 //     to the local Worker and no other Hub, because that would run the request
-//     on a different machine than the one the user chose.
+//     on a different machine than the one the user chose. The sign-in of
+//     `minion login` is such a Hub: its URL with the LoginFile, which the
+//     caller names only when neither a URL nor a key file is set.
 //   - Without a Hub the local backend is used. When no Worker runs there, its
 //     error also says that no Hub is configured and how to configure one; the
 //     client never invents a server.
@@ -78,5 +82,15 @@ func hint(err error) error {
 	if err == nil || !errors.Is(err, ErrWorkerNotRunning) || errors.Is(err, ErrNoBackend) {
 		return err
 	}
-	return fmt.Errorf("%w; %w (to use a Hub set MINION_HUB_URL and MINION_API_KEY_FILE)", err, ErrNoBackend)
+	return fmt.Errorf("%w; %w (to use a Hub %s)", err, ErrNoBackend, UseHubAdvice())
+}
+
+// UseHubAdvice says how a command line without a Hub uses one: it signs in
+// with `minion login` (once the build switch of epic E8,
+// proto.CLILoginEnabled, is on), or it names the Hub and the key file.
+func UseHubAdvice() string {
+	if proto.CLILoginEnabled {
+		return "sign in first with `minion login --server <Hub address>`, or set MINION_HUB_URL and MINION_API_KEY_FILE"
+	}
+	return "set MINION_HUB_URL and MINION_API_KEY_FILE"
 }
