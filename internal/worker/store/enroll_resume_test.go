@@ -28,13 +28,19 @@ func TestWorkerEnrollCodeResumeRecordHoldsNoCode(t *testing.T) {
 	if err := s.SaveEnrollResume(ctx, enrollResumeOf(1)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveEnrollResume(ctx, enrollResumeOf(2)); err != nil {
+	// The same root moves its certificate memory on; another root is refused
+	// and the first record stays.
+	want := enrollResumeOf(2)
+	want.RootPub = pubKey(1)
+	if err := s.SaveEnrollResume(ctx, want); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.SaveEnrollResume(ctx, enrollResumeOf(4)); !errors.Is(err, ErrEnrollResumeOtherRoot) {
+		t.Fatalf("a record with another root: %v", err)
 	}
 	_ = s.Close()
 	s = openStore(t, dir)
 	got, err := s.LoadEnrollResume(ctx)
-	want := enrollResumeOf(2)
 	if err != nil || got.HubURL != want.HubURL || got.PairingID != want.PairingID || !bytes.Equal(got.RootPub, want.RootPub) ||
 		got.Serial != want.Serial || !bytes.Equal(got.CertSHA256, want.CertSHA256) {
 		t.Fatalf("got %+v, %v; want %+v", got, err, want)
