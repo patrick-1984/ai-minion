@@ -94,16 +94,21 @@ func (s *Service) registrationPage() RegistrationPage {
 	return s.registration
 }
 
-// maxRegisterPending bounds the started registration sign-ins; a newer start
-// for the same request replaces an older one, so there are never more than
-// requests that wait for a page sign-in.
+// maxRegisterPending bounds the started registration sign-ins and
+// pre-registrations; a newer start for the same request replaces an older
+// one, so there are never more registration sign-ins than requests that
+// wait for a page sign-in.
 const maxRegisterPending = 1024
 
-// registerTx is a started registration sign-in.
+// registerTx is a started registration sign-in, or with preregister the
+// sign-in of a pre-registration (preregister.go), which names no request but
+// the name typed for the machine.
 type registerTx struct {
 	requestID, providerID        string
 	nonce, verifier, bindingHash string
 	expiresAt                    time.Time
+	preregister                  bool
+	name                         string
 }
 
 // registerTable holds the started registration sign-ins by state hash.
@@ -119,7 +124,7 @@ func (t *registerTable) put(stateHash string, tx registerTx, now time.Time) bool
 		t.m = map[string]registerTx{}
 	}
 	for k, v := range t.m {
-		if !now.Before(v.expiresAt) || v.requestID == tx.requestID {
+		if !now.Before(v.expiresAt) || (tx.requestID != "" && v.requestID == tx.requestID) {
 			delete(t.m, k)
 		}
 	}
@@ -143,7 +148,6 @@ func (t *registerTable) take(stateHash string) (registerTx, bool) {
 // request named in the query (request_id). The request must wait for a
 // sign-in on the Hub page through this provider.
 func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id string) {
-	ctx := r.Context()
 	requestID := r.URL.Query().Get("request_id")
 	pages := s.registrationPage()
 	if pages == nil || !ops.ValidUUIDv7(requestID) {
@@ -169,11 +173,19 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, registerPagePath(requestID), http.StatusSeeOther)
 		return
-	case fromRegisterPage(r, requestID), s.startConfirmed(r):
+	case fromPage(r, registerPagePath(requestID)), s.startConfirmed(r):
 	default:
 		s.confirmStart(w, r, id, requestID)
 		return
 	}
+	s.startAtProvider(w, r, id, registerTx{requestID: requestID})
+}
+
+// startAtProvider records the sign-in tx in memory with the state, nonce,
+// PKCE verifier and browser binding of a new sign-in at the provider id, and
+// sends the browser there.
+func (s *Service) startAtProvider(w http.ResponseWriter, r *http.Request, id string, tx registerTx) {
+	ctx := r.Context()
 	cfg, err := s.find(ctx, id)
 	switch {
 	case errors.Is(err, errUnknownProvider):
@@ -198,8 +210,7 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 	}
 	verifier := oauth2.GenerateVerifier()
 	now := s.now()
-	tx := registerTx{requestID: requestID, providerID: id, nonce: nonce, verifier: verifier,
-		bindingHash: store.HashValue(binding), expiresAt: now.Add(loginTxTTL)}
+	tx.providerID, tx.nonce, tx.verifier, tx.bindingHash, tx.expiresAt = id, nonce, verifier, store.HashValue(binding), now.Add(loginTxTTL)
 	if !s.registers.put(store.HashValue(state), tx, now) {
 		w.Header().Set("Retry-After", "60")
 		s.errorPage(w, r, http.StatusTooManyRequests, "Too many sign-in attempts", "Wait a moment and try again.")
@@ -245,11 +256,11 @@ func (s *Service) confirmStart(w http.ResponseWriter, r *http.Request, providerI
 		Start:   RegisterStartPath(providerID, requestID) + "&confirm=" + url.QueryEscape(tok)}, requestID)
 }
 
-// fromRegisterPage reports whether r was sent from the registration page of
-// the request on this Hub, by its Referer.
-func fromRegisterPage(r *http.Request, requestID string) bool {
+// fromPage reports whether r was sent from the page at path on this Hub, by
+// its Referer.
+func fromPage(r *http.Request, path string) bool {
 	u, err := url.Parse(r.Referer())
-	return err == nil && u.Host != "" && u.Host == r.Host && u.Path == registerPagePath(requestID)
+	return err == nil && u.Host != "" && u.Host == r.Host && u.Path == path
 }
 
 // registerCallback finishes a registration sign-in whose state matched. Every
@@ -378,30 +389,41 @@ func (s *Service) registerRefused(w http.ResponseWriter, r *http.Request, pages 
 
 // refusedReply answers that the sign-in may not register the Worker.
 func (s *Service) refusedReply(w http.ResponseWriter, tx registerTx, reason string) {
-	msg := "This account may not register a Worker on this Hub."
-	switch reason {
-	case proto.SignInRefusedDomain:
-		msg = "The e-mail address of this account is not in a domain that may register Workers on this Hub."
-	case proto.SignInRefusedEmailUnverified:
-		msg = "The identity provider does not state that the e-mail address of this account is verified."
-	case proto.SignInRefusedAtProvider:
-		msg = "The sign-in was refused at the identity provider."
-	}
 	s.registerReply(w, http.StatusForbidden, registerAnswer{Title: "Registration refused",
-		Message: msg + " The Worker shows the reason. You can sign in with another account.", Again: true}, tx.requestID)
+		Message: refusalText(reason) + " The Worker shows the reason. You can sign in with another account.", Again: true}, tx.requestID)
 }
 
-// registerAnswer is what the answer of a registration sign-in says.
+// refusalText is the sentence of a sign-in that may not register a Worker,
+// for its reason.
+func refusalText(reason string) string {
+	switch reason {
+	case proto.SignInRefusedDomain:
+		return "The e-mail address of this account is not in a domain that may register Workers on this Hub."
+	case proto.SignInRefusedEmailUnverified:
+		return "The identity provider does not state that the e-mail address of this account is verified."
+	case proto.SignInRefusedAtProvider:
+		return "The sign-in was refused at the identity provider."
+	}
+	return "This account may not register a Worker on this Hub."
+}
+
+// registerAnswer is what the answer of a registration sign-in, or of a
+// pre-registration, says.
 type registerAnswer struct {
 	Title, Message string
 	// Filed: the request was filed and waits for approval.
 	Filed bool
 	// Again: the request still waits for a sign-in on its page.
 	Again bool
-	// Page is the registration page of the request.
+	// Page is the registration page of the request, or the page of a
+	// pre-registration.
 	Page string
 	// Start, when set, is the start link of the sign-in to click.
 	Start string
+	// Code, Command and Expires are the invitation code of a
+	// pre-registration, shown once, the command that uses it and the end of
+	// its validity.
+	Code, Command, Expires string
 }
 
 // registerGone is the answer for a request that no longer waits for a
@@ -412,7 +434,12 @@ var registerGone = registerAnswer{Title: "Registration not waiting",
 var registerTemplate = template.Must(template.New("register").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{.Title}}</title><link rel="stylesheet" href="/static/minion.css"></head>
-<body><main class="card auth-card"><h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Filed}}
+<body><main class="card auth-card"><h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Code}}
+<p>Your registration code, shown only this once: <code data-preregister-code>{{.Code}}</code></p>
+<p>Run this command on the new machine before {{.Expires}}:</p>
+<p><code data-preregister-command>{{.Command}}</code></p>
+<p>The machine then shows this account and a confirmation code, and waits for approval. A Hub admin approves it under Registration requests.</p>
+<p>With a Hub account of your own, approve it on the registration page the machine shows; you are asked for the confirmation code the machine shows.</p>{{else if .Filed}}
 <p>The Worker shows this account and a confirmation code, and waits for approval. A Hub admin approves it under Registration requests.</p>
 <p>With a Hub account of your own, approve it on the registration page; you are asked for the confirmation code the Worker shows.</p>
 <p><a class="btn" href="{{.Page}}">Open the registration page</a></p>{{else if .Start}}
@@ -424,6 +451,11 @@ var registerTemplate = template.Must(template.New("register").Parse(`<!doctype h
 // stored by a cache.
 func (s *Service) registerReply(w http.ResponseWriter, status int, a registerAnswer, requestID string) {
 	a.Page = registerPagePath(requestID)
+	s.answerPage(w, status, a)
+}
+
+// answerPage renders a, which names its page. It is never stored by a cache.
+func (s *Service) answerPage(w http.ResponseWriter, status int, a registerAnswer) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	// The answer is served at the callback address, which holds the

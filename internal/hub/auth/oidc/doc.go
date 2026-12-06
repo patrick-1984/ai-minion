@@ -36,6 +36,12 @@
 //     against the provider's registration domains and files the request
 //     through the [RegistrationPage] port, or tells the machine the refusal;
 //     it makes no session.
+//   - preregister.go: the sign-in of a pre-registration (epic E3), the
+//     purpose preregister, started from the page /register. Its callback
+//     checks the e-mail claims in the same way, files a request that waits
+//     for its machine through the [PreRegistration] port and shows the
+//     invitation code linked to it once, with the command; it makes no
+//     session.
 //
 // Persistence is the store's: [Store] and [ConfigSource] are the ports, and the
 // tests run the whole flow against an in-process fake issuer over TLS with a

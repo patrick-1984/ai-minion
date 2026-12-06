@@ -19,9 +19,10 @@
 //     package builds HTML by string concatenation or uses template.HTML.
 //   - Pages are reachable only with a browser session. A session whose account
 //     must change its password is sent to /account/password first. The one
-//     exception is a page or route marked Public: the registration page of a
-//     Worker (page_register.go), which shows a visitor without a session
-//     nothing but the sign-in of the registration.
+//     exception is a page or route marked Public: the registration pages of
+//     a Worker (page_register.go), which show a visitor without a session
+//     nothing but the sign-in of the registration, or of a pre-registration
+//     on /register.
 //   - htmx requests carry the CSRF header through hx-headers on <body>; forms
 //     that post JSON use static/forms.js, which sends the same header.
 //   - Authorization is not decided here: the role filter of a page or a

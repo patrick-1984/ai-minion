@@ -1,0 +1,21 @@
+{{/* The page of a pre-registration (epic E3, W9): a person signs in first and gets an invitation code for a machine
+that connects later. The answer of the sign-in shows the code. */}}
+{{define "content"}}{{with .Data}}
+<section class="card auth-card" aria-labelledby="preregister-h" data-preregister>
+  <h1 id="preregister-h">Register a machine</h1>
+  {{if .Providers}}
+  <p>Sign in to get a code for a machine that you set up later. The machine runs one command with the code and then waits for approval.</p>
+  <form method="get" action="{{(index .Providers 0).StartURL}}" data-preregister-form>
+    <input type="hidden" name="purpose" value="{{.Purpose}}">
+    <div class="field">
+      <label for="preregister-name">Name of the machine (optional)</label>
+      <input type="text" id="preregister-name" name="name" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. build-box">
+    </div>
+    {{range .Providers}}<button type="submit" formaction="{{.StartURL}}" data-preregister-start>{{template "icon" "i-login"}}<span>{{.Label}}</span></button>
+    {{end}}
+  </form>
+  {{else}}
+  <p data-preregister-off>Registering a machine from the browser is not enabled on this Hub. Ask a Hub administrator for an invitation code.</p>
+  {{end}}
+</section>
+{{end}}{{end}}

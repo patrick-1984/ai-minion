@@ -168,6 +168,11 @@ type Service struct {
 	// ([Service.SetRegistrationPage]); nil refuses the purpose. It is
 	// guarded by mu.
 	registration RegistrationPage
+	// preregistration files the pre-registrations of the sign-ins of the
+	// purpose preregister (preregister.go, [Service.SetPreRegistration]),
+	// which registers holds as well; nil refuses the purpose. It is guarded
+	// by mu.
+	preregistration PreRegistration
 }
 
 type cachedProvider struct {
@@ -297,7 +302,9 @@ func (s *Service) redirectURL(r *http.Request) string {
 //
 // With purpose=register and a request_id ([RegisterStartPath]) the sign-in
 // is made to register a Worker instead (registerpage.go): its callback files
-// the registration request and makes no session.
+// the registration request and makes no session. With purpose=preregister it
+// is made to pre-register a machine (preregister.go): its callback shows an
+// invitation code and makes no session either.
 func (s *Service) Start(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("provider")
 	ctx := r.Context()
@@ -312,6 +319,9 @@ func (s *Service) Start(w http.ResponseWriter, r *http.Request) {
 	case "":
 	case PurposeRegister:
 		s.startRegister(w, r, id)
+		return
+	case PurposePreRegister:
+		s.startPreRegister(w, r, id)
 		return
 	default:
 		s.errorPage(w, r, http.StatusBadRequest, "Sign-in failed", "The sign-in names an unknown purpose.")
@@ -375,8 +385,8 @@ func (s *Service) Start(w http.ResponseWriter, r *http.Request) {
 // present and verifies, with the nonce of this sign-in; the roles from the one
 // configured claim; the account and its roles in one transaction; no matching
 // rule means no access; the session. The state of a re-authentication
-// (reauth.go) or of a registration sign-in (registerpage.go) is answered by
-// its own callback.
+// (reauth.go), of a registration sign-in (registerpage.go) or of a
+// pre-registration (preregister.go) is answered by its own callback.
 func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
@@ -401,7 +411,11 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if rg, ok := s.registers.take(store.HashValue(state)); ok {
-		s.registerCallback(w, r, rg)
+		if rg.preregister {
+			s.preRegisterCallback(w, r, rg)
+		} else {
+			s.registerCallback(w, r, rg)
+		}
 		return
 	}
 	tx, err := s.Store.ConsumeOIDCLoginTx(ctx, store.HashValue(state), store.UnixMS(s.now()))

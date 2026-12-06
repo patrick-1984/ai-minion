@@ -93,8 +93,8 @@ type Page struct {
 	// Public serves the page to a visitor without a session too: no session,
 	// must-change or role check runs before it, and the page decides what
 	// each visitor sees (the session, when there is one, is in the request
-	// context). Only the registration page of a Worker is public (epic E2).
-	// A public page has no Roles.
+	// context). Only the registration pages of a Worker are public (epics E2
+	// and E3). A public page has no Roles.
 	Public bool
 }
 

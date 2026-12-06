@@ -129,6 +129,15 @@ const (
 	// several, it leaves the choice to the Hub's registration page: the Hub
 	// sends the page sign-in, and the page lists the providers.
 	FeatureRegisterPageChoice = "register.page_choice"
+
+	// PreRegisterEnabled is the build switch of epic E3 (the pre-registration
+	// in the browser, flow 4.3), which has no feature of its own: a Worker
+	// that announces FeatureRegister handles its code. While it is off the
+	// Hub serves neither the page /register nor the sign-in with the purpose
+	// preregister, so that no pre-registration code is made and a build of
+	// main contains only complete epics. The last pull request of the epic
+	// turns it on and removes it.
+	PreRegisterEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;
