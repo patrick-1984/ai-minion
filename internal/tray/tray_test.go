@@ -53,24 +53,26 @@ type call struct {
 }
 
 type fakeDialogs struct {
-	server    string
-	code      string
-	connectOK bool
-	connects  int
-	confirm   bool
-	confirms  int
-	pickWant  []string
-	pickOK    bool
-	pickAll   []string
-	pickCheck []string
-	mode      string
-	modeOK    bool
-	modes     int
-	canSelect bool
-	errs      []string
-	infos     []string
-	signIns   int
-	window    *fakeWindow
+	server       string
+	code         string
+	connectOK    bool
+	hubKey       string
+	hubKeyCancel bool
+	connects     int
+	confirm      bool
+	confirms     int
+	pickWant     []string
+	pickOK       bool
+	pickAll      []string
+	pickCheck    []string
+	mode         string
+	modeOK       bool
+	modes        int
+	canSelect    bool
+	errs         []string
+	infos        []string
+	signIns      int
+	window       *fakeWindow
 }
 
 // fakeWindow is the sign-in window: it records its texts, and each text
@@ -95,7 +97,8 @@ func (d *fakeDialogs) Connect() (string, string, bool) {
 	d.connects++
 	return d.server, d.code, d.connectOK
 }
-func (d *fakeDialogs) Confirm(string) bool { d.confirms++; return d.confirm }
+func (d *fakeDialogs) HubKey() (string, bool) { return d.hubKey, !d.hubKeyCancel }
+func (d *fakeDialogs) Confirm(string) bool    { d.confirms++; return d.confirm }
 func (d *fakeDialogs) Pick(_ string, all, checked []string) ([]string, bool) {
 	d.pickAll, d.pickCheck = all, checked
 	return d.pickWant, d.pickOK
@@ -746,6 +749,55 @@ func TestWorkerRegisterCLITraySignInEnds(t *testing.T) {
 	h.d.server, h.d.code, h.d.connectOK = " ", "", true
 	h.c.Setup()
 	if len(h.calls(t)) != 0 || h.d.signIns != 0 {
+		t.Fatal(h.argv(t))
+	}
+}
+
+// The optional Hub key of the Connect dialog goes to worker up as one
+// --hub-fingerprint=<key> argument, for a sign-in and for a code; a
+// cancelled key dialog runs nothing.
+func TestWorkerRegisterCLITrayHubKey(t *testing.T) {
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
+	r.d.hubKey = "  apple banana cherry delta echo fox \n"
+	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	r.d.window = &fakeWindow{done: make(chan struct{})}
+	close(r.d.window.done)
+	r.c.SignInEvery = time.Millisecond
+	r.c.Setup()
+	var up []string
+	for _, c := range r.calls(t) {
+		if len(c.Args) > 1 && c.Args[1] == "up" {
+			up = c.Args
+		}
+	}
+	if !reflect.DeepEqual(up, []string{"worker", "up", "--server=https://hub.example", "--register",
+		"--hub-fingerprint=apple banana cherry delta echo fox"}) {
+		t.Fatalf("worker up %q", up)
+	}
+
+	g := newRig(t)
+	g.d.server, g.d.code, g.d.connectOK, g.d.confirm = "https://hub.example", "MN-7K3Q-9FXT", true, true
+	g.d.hubKey = "apple banana cherry delta echo fox"
+	g.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	g.c.Setup()
+	var codeUp *call
+	cs := g.calls(t)
+	for i := range cs {
+		if len(cs[i].Args) > 1 && cs[i].Args[1] == "up" {
+			codeUp = &cs[i]
+		}
+	}
+	if codeUp == nil || !reflect.DeepEqual(codeUp.Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-",
+		"--hub-fingerprint=apple banana cherry delta echo fox"}) || codeUp.Stdin != "MN-7K3Q-9FXT\n" {
+		t.Fatalf("worker up %+v", codeUp)
+	}
+
+	h := newRig(t)
+	h.d.server, h.d.code, h.d.connectOK, h.d.confirm = "https://hub.example", "", true, true
+	h.d.hubKeyCancel = true
+	h.c.Setup()
+	if len(h.calls(t)) != 0 {
 		t.Fatal(h.argv(t))
 	}
 }

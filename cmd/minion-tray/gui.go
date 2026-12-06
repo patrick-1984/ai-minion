@@ -38,6 +38,12 @@ func (dialogs) Connect() (string, string, bool) {
 	return server, code, err == nil
 }
 
+// HubKey asks for the Hub key; an empty answer leaves it out.
+func (dialogs) HubKey() (string, bool) {
+	key, err := zenity.Entry(tray.HubKeyEntryText(), zenity.Title("Minion: connect to a Hub"), zenity.OKLabel("Next"))
+	return key, err == nil
+}
+
 // SignIn opens the sign-in window: a progress dialog whose text follows the
 // registration. The progress window of Windows shows only the first line of
 // the text: there a text with more lines (the address, the code, the reason of

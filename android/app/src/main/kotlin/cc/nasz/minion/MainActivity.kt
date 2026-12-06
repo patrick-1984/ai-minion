@@ -627,6 +627,18 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
+        // The Hub's key (its six words or 52 characters), optional: needed to sign in at a Hub whose certificate
+        // this device cannot verify. Not a secret; passed as --hub-fingerprint.
+        val keyInput = EditText(this).apply {
+            id = View.generateViewId()
+            hint = "Hub key (optional): its six words or 52 characters"
+            setSingleLine()
+            filters = arrayOf(InputFilter.LengthFilter(256))
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        }
         val selection = CheckBox(this).apply {
             text = "Share this device's terminal sessions with the Hub"
             isChecked = true
@@ -664,6 +676,7 @@ class MainActivity : Activity() {
             setPadding(dp(22), dp(12), dp(22), 0)
             addView(input)
             if (byCode) addView(codeInput, row(8))
+            if (byCode || bySignIn) addView(keyInput, row(8))
             addView(disclosure, row(12))
             addView(usage, row(8))
             addView(selection, row(12))
@@ -727,9 +740,10 @@ class MainActivity : Activity() {
                 val selectionValue = if (selection.isChecked) "all" else "none"
                 when (kind) {
                     Join.TOKEN -> target.join(value, selectionValue, usage.isChecked, dialValue)
-                    Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, selectionValue, usage.isChecked, dialValue)
+                    Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, selectionValue, usage.isChecked, dialValue,
+                        keyInput.text.toString().trim())
                     Join.PAIR -> target.pair(value, selectionValue, usage.isChecked, dialValue)
-                    Join.SIGN_IN -> target.register(value, selectionValue, usage.isChecked, dialValue)
+                    Join.SIGN_IN -> target.register(value, selectionValue, usage.isChecked, dialValue, keyInput.text.toString().trim())
                 }
                 input.text.clear()
                 codeInput.text.clear()
@@ -749,6 +763,7 @@ class MainActivity : Activity() {
             }
             input.setOnEditorActionListener(done)
             codeInput.setOnEditorActionListener(done)
+            keyInput.setOnEditorActionListener(done)
             overrideInput.setOnEditorActionListener(done)
         }
         dialog.setOnDismissListener {

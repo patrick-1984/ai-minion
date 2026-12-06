@@ -298,6 +298,9 @@ type Dialogs interface {
 	// Connect asks for the Hub address and the invitation code (the code's
 	// input hidden).
 	Connect() (server, code string, ok bool)
+	// HubKey asks for the Hub's key (its six words or 52 characters,
+	// hub_fingerprint); empty when the person leaves it out.
+	HubKey() (key string, ok bool)
 	// Confirm asks a yes/no question.
 	Confirm(text string) bool
 	// Pick shows a checklist; checked names are preselected.
@@ -454,6 +457,12 @@ func CodeEntryText() string {
 		"this Worker with your account instead:"
 }
 
+// HubKeyEntryText is the text of the dialog that asks for the Hub key.
+func HubKeyEntryText() string {
+	return "The Hub key (optional): its six words or 52 characters, from minion hub identity --words on the Hub host or " +
+		"from a Hub administrator. Needed to sign in when this computer cannot verify the Hub's certificate:"
+}
+
 // SignInLabel is the label of the button of the Connect dialog that signs in.
 func SignInLabel() string {
 	return "Sign in"
@@ -481,16 +490,27 @@ func (c *Controller) setup() bool {
 	if !ok || server == "" {
 		return false
 	}
+	// The Hub key is optional; a Hub whose certificate this computer cannot
+	// verify needs it for a sign-in (--hub-fingerprint, in one argument with
+	// the flag, so that it is never read as an option).
+	key, ok := c.D.HubKey()
+	if !ok {
+		return false
+	}
+	var keyArg []string
+	if key = strings.TrimSpace(key); key != "" {
+		keyArg = []string{"--hub-fingerprint=" + key}
+	}
 	// `worker up` can replace a Worker that is running.
 	if !c.confirmEnd("Connecting to a Hub (it may restart the Worker)") {
 		return false
 	}
 	if code == "" {
-		started := c.do("", "worker", "up", "--server="+server, "--register", "--non-interactive-share", "all")
+		started := c.do("", append([]string{"worker", "up", "--server=" + server, "--register", "--non-interactive-share", "all"}, keyArg...)...)
 		c.refresh()
 		return started
 	}
-	if c.do(code+"\n", SetupArgs(server)...) {
+	if c.do(code+"\n", append(SetupArgs(server), keyArg...)...) {
 		c.D.Info("The Worker is set up. A new Worker waits until its owner or an admin approves it on the Hub's Workers page, " +
 			"unless its invitation approves it at once.")
 	}

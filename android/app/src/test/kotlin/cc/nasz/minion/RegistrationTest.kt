@@ -26,6 +26,24 @@ class RegistrationTest {
         approveUrl = "https://hub.example/register/8f3k2m",
     )
 
+    // The optional Hub key goes to worker up as one --hub-fingerprint=<key> argument, with a registration and with an
+    // invitation code; an empty key adds nothing.
+    @Test
+    fun theHubKeyIsPassedAsTheHubFingerprint() {
+        val key = "apple banana cherry delta echo fox"
+        val (args, _) = NativeWorker.provisioning("https://hub.example", null, null, "all", true, register = true, hubKey = "  $key ")
+        assertEquals(
+            listOf("worker", "up", "--configure-only", "--non-interactive-share", "all", "--accept-usage",
+                "--server", "https://hub.example", "--register", "--hub-fingerprint=$key"),
+            args,
+        )
+        val (codeArgs, input) = NativeWorker.provisioning("https://hub.example", null, "MN-7K3Q-9FXT", "all", true, hubKey = key)
+        assertEquals("--hub-fingerprint=$key", codeArgs.last())
+        assertEquals("MN-7K3Q-9FXT", input)
+        val (plain, _) = NativeWorker.provisioning("https://hub.example", null, null, "all", true, register = true, hubKey = " ")
+        assertEquals(false, plain.any { it.startsWith("--hub-fingerprint") })
+    }
+
     @Test
     fun theAppStartsTheRegistrationWithTheHubAddressOnly() {
         val (args, input) = NativeWorker.provisioning("https://hub.example", null, null, "all", true, register = true)

@@ -93,8 +93,10 @@ internal class NativeWorker(private val context: Context) {
         }
     }.getOrDefault(FILE_TRANSFER_OFF)
 
-    fun provision(server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false): Boolean {
-        val (args, input) = provisioning(server, token, code, share, acceptUsage, register)
+    fun provision(
+        server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false, hubKey: String? = null,
+    ): Boolean {
+        val (args, input) = provisioning(server, token, code, share, acceptUsage, register, hubKey)
         // A registration waits up to one minute for the Hub's first answer (worker_register.go, defaultFirstAnswer)
         // and then saves the settings.
         return run("libminion.so", args, input, timeout = if (register) 75L else 32L).success
@@ -313,9 +315,12 @@ internal class NativeWorker(private val context: Context) {
         // The arguments and the stdin line of "worker up --configure-only" for a setup from the app. A join token
         // (--join -) or an invitation code (--server URL --code -) goes to the embedded Worker on stdin, never into
         // the argument list. A registration (epic E2) is --server URL --register: without a terminal the command
-        // hands the request over after the Hub's first answer, and the Worker the app starts continues it.
+        // hands the request over after the Hub's first answer, and the Worker the app starts continues it. hubKey is
+        // the Hub's key (six words or 52 characters, hub_fingerprint), optional, for a Hub address with an invitation
+        // code or a registration: one --hub-fingerprint=<key> argument.
         fun provisioning(
             server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false,
+            hubKey: String? = null,
         ): Pair<List<String>, String?> {
             require(token == null || code == null) { "a join token or an invitation code, not both" }
             require(!register || server != null && token == null && code == null) { "a registration takes the Hub address only" }
@@ -325,6 +330,8 @@ internal class NativeWorker(private val context: Context) {
             if (server != null) args.addAll(listOf("--server", server))
             if (code != null) args.addAll(listOf("--code", "-"))
             if (register) args.add("--register")
+            val key = hubKey?.trim().orEmpty()
+            if (key.isNotEmpty() && server != null && token == null) args.add("--hub-fingerprint=$key")
             return args to (token ?: code)
         }
 

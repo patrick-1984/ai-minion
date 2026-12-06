@@ -152,11 +152,11 @@ class WorkerService : Service() {
         fun pair(server: String, share: String, acceptUsage: Boolean, dialOverride: String) =
             launch(server, null, share, acceptUsage, dialOverride)
         // The invitation code of epic E1, handed to the embedded Worker on stdin.
-        fun joinWithCode(server: String, code: String, share: String, acceptUsage: Boolean, dialOverride: String) =
-            launch(server, null, share, acceptUsage, dialOverride, code)
+        fun joinWithCode(server: String, code: String, share: String, acceptUsage: Boolean, dialOverride: String, hubKey: String = "") =
+            launch(server, null, share, acceptUsage, dialOverride, code, hubKey = hubKey)
         // Self-registration (epic E2): worker up --register, which the Worker continues once it runs.
-        fun register(server: String, share: String, acceptUsage: Boolean, dialOverride: String) =
-            launch(server, null, share, acceptUsage, dialOverride, register = true)
+        fun register(server: String, share: String, acceptUsage: Boolean, dialOverride: String, hubKey: String = "") =
+            launch(server, null, share, acceptUsage, dialOverride, register = true, hubKey = hubKey)
         // The identity provider the person chose for the registration that asks for one.
         fun chooseProvider(id: String) {
             queue.execute {
@@ -386,7 +386,7 @@ class WorkerService : Service() {
 
     private fun launch(
         server: String?, token: String?, share: String, acceptUsage: Boolean = false, dialOverride: String? = null,
-        code: String? = null, register: Boolean = false,
+        code: String? = null, register: Boolean = false, hubKey: String = "",
     ) {
         ++requestId
         stopping.set(false)
@@ -410,7 +410,7 @@ class WorkerService : Service() {
                     else edit.putString(HubDialOverride.PREFERENCE, dialOverride)
                     check(edit.commit())
                     saveWanted(true)
-                    val completed = runCatching { native.provision(server, token, code, share, acceptUsage, register) }.getOrDefault(false)
+                    val completed = runCatching { native.provision(server, token, code, share, acceptUsage, register, hubKey) }.getOrDefault(false)
                     if (stopping.get()) return@safely
                     report = native.report()
                     val configured = !report?.optString("hub_url").isNullOrBlank()
@@ -418,7 +418,8 @@ class WorkerService : Service() {
                     if (!NativeWorker.provisioned(token, code, completed, configured, paired, registers = true)) {
                         decline(when {
                             code != null -> "Could not set up the Worker. Check the Hub address and the invitation code and try again."
-                            register -> "Could not start the sign-in. Check the Hub address and try again, or use an invitation code."
+                            register -> "Could not start the sign-in. Check the Hub address (and the Hub key, needed when this " +
+                                "device cannot verify the Hub's certificate) and try again, or use an invitation code."
                             else -> "Could not set up the Worker. Check the Hub address or join token and try again."
                         })
                         return@safely
