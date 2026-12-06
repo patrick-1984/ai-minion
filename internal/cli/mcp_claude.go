@@ -141,7 +141,7 @@ type claudeEndpoint struct {
 	// cancelAttach ends the running attachment (another Hub address was
 	// set: the Worker must start again with it).
 	cancelAttach context.CancelFunc
-	lastErr string
+	lastErr      string
 	// superseded is set when a process with newer settings took the Worker
 	// over: this one then never starts or restarts the Worker again.
 	superseded bool
