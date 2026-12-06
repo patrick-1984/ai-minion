@@ -938,12 +938,14 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	// the value of the connection before it.
 	callSign := callSigns(c.res.Worker.Features)
 	admittedConn := false
+	signsAdmit := func() {}
 	if h.policy != nil && !w.Pending {
-		undo, err := h.policy.callerSigns(ctx, w.ID, callSign)
+		admit, undo, err := h.policy.callerSigns(ctx, w.ID, callSign)
 		if err != nil {
 			_ = c.Reject(proto.NewError(proto.CodeInternal, ""))
 			return fmt.Errorf("mark the access maps: %w", err)
 		}
+		signsAdmit = admit
 		defer func() {
 			if !admittedConn {
 				undo()
@@ -1048,6 +1050,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		return errors.New("workers: the Hub identity changed during the handshake")
 	}
 	admittedConn = true
+	signsAdmit()
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.
 	logx.BestEffort(h.log, slog.LevelInfo, "worker online", "worker_id", w.ID, "name", w.Name, "protocol", c.res.Version.String())

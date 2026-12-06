@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -100,41 +101,88 @@ func callSigns(features []string) bool {
 	return slices.Contains(features, proto.FeatureCallSign)
 }
 
-// callerSigns records whether the latest connection of the approved Worker
-// workerID signs its calls. When that changes, every Worker is marked for a
-// new access map, which lists the Worker with the new signs_calls; a mark
-// that fails restores the record and is returned, so that the next connection
-// marks again. undo restores the record of the connection before, and marks
-// again, for a connection that is not admitted after all: the connection
-// before, if there is one, stays in place.
-func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) (undo func(), err error) {
+// callerSigns records whether the connection of the approved Worker workerID
+// in its handshake signs its calls. When that changes the recorded value,
+// every Worker is marked for a new access map, which lists the Worker with
+// the new signs_calls; a mark that fails restores the record and is returned.
+//
+// The handshake settles the record with admit, once the connection is
+// admitted, or with undo, when it is not: the connection before, if there is
+// one, stays in place. Only the latest handshake of the Worker settles the
+// value; it is then the value of the last admitted connection. A handshake
+// that a later one replaced settles nothing, except that its admit publishes
+// its value when no later handshake is still open. A mark that fails while
+// settling is retried a few times and else made by the next handshake of any
+// Worker, so that no map keeps a value that was taken back.
+func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) (admit, undo func(), err error) {
 	p.mu.Lock()
+	p.signsSeq++
+	tok := p.signsSeq
+	p.signsOwner[workerID] = tok
 	was := p.signs[workerID]
-	if was == signs {
-		p.mu.Unlock()
-		return func() {}, nil
-	}
+	mark := was != signs || p.signsRemark
 	p.setSigns(workerID, signs)
 	p.mu.Unlock()
-	if err := p.st.MarkPolicy(ctx, true); err != nil {
+	if mark {
+		if err := p.st.MarkPolicy(ctx, true); err != nil {
+			p.mu.Lock()
+			if p.signsOwner[workerID] == tok {
+				delete(p.signsOwner, workerID)
+				p.setSigns(workerID, p.signsAdmitted[workerID])
+			}
+			p.signsRemark = true
+			p.mu.Unlock()
+			return nil, nil, err
+		}
 		p.mu.Lock()
-		p.setSigns(workerID, was)
+		p.signsRemark = false
 		p.mu.Unlock()
-		return nil, err
 	}
-	return func() {
+	// settle publishes value when this handshake, or none later that is still
+	// open, owns the record.
+	settle := func(admitted bool) {
 		p.mu.Lock()
-		if p.signs[workerID] != signs {
-			// A later connection recorded its own value.
+		if o, open := p.signsOwner[workerID]; open && o != tok {
+			if admitted {
+				p.signsAdmitted[workerID] = signs
+			}
 			p.mu.Unlock()
 			return
 		}
-		p.setSigns(workerID, was)
-		p.mu.Unlock()
-		if err := p.st.MarkPolicy(context.WithoutCancel(ctx), true); err != nil {
-			p.log.Warn("workers: cannot mark the access maps after a connection that was not admitted", "worker_id", workerID, "error", err.Error())
+		delete(p.signsOwner, workerID)
+		value := p.signsAdmitted[workerID]
+		if admitted {
+			value = signs
+			p.signsAdmitted[workerID] = signs
 		}
-	}, nil
+		changed := p.signs[workerID] != value
+		p.setSigns(workerID, value)
+		p.mu.Unlock()
+		if changed {
+			p.markSettled(ctx, workerID)
+		}
+	}
+	return func() { settle(true) }, func() { settle(false) }, nil
+}
+
+// markSettled marks every Worker for a new access map after the record of
+// workerID was settled to another value. A mark that fails is retried a few
+// times; if it still fails, the next handshake of any Worker marks.
+func (p *policyPush) markSettled(ctx context.Context, workerID string) {
+	ctx = context.WithoutCancel(ctx)
+	var err error
+	for i := range 3 {
+		if i > 0 {
+			time.Sleep(p.debounce)
+		}
+		if err = p.st.MarkPolicy(ctx, true); err == nil {
+			return
+		}
+	}
+	p.mu.Lock()
+	p.signsRemark = true
+	p.mu.Unlock()
+	p.log.Warn("workers: cannot mark the access maps after a change of signs_calls; the next connection marks them", "worker_id", workerID, "error", err.Error())
 }
 
 // setSigns records signs for workerID; the caller holds p.mu.

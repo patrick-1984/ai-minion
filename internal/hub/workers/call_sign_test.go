@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"strconv"
 	"testing"
 	"time"
@@ -396,4 +398,107 @@ func TestCallRelaySignsCalls(t *testing.T) {
 		t.Fatalf("after c reconnected without call.sign: serial %d after %d, signs_calls %t", m3.Serial, m2.Serial, signs(m3))
 	}
 	a.ack(st, m3.Serial)
+}
+
+// signsStore is an AccessMapStore whose MarkPolicy counts the marks and fails
+// while fail is set.
+type signsStore struct {
+	marks int
+	fail  bool
+}
+
+func (s *signsStore) AccessMapFacts(context.Context) (store.AccessMapFacts, error) {
+	return store.AccessMapFacts{}, nil
+}
+
+func (s *signsStore) MarkPolicy(context.Context, bool, ...string) error {
+	if s.fail {
+		return errors.New("store write failed")
+	}
+	s.marks++
+	return nil
+}
+
+func (s *signsStore) SetPolicyObserver(store.PolicyObserver) {}
+
+// TestCallRelaySignsHandshakes: only the latest handshake of a Worker settles
+// signs_calls. A failed handshake that a later admitted one replaced leaves
+// the admitted value; when every handshake fails, the value of the last
+// admitted connection comes back.
+func TestCallRelaySignsHandshakes(t *testing.T) {
+	ctx := t.Context()
+	st := &signsStore{}
+	p := newPolicyPush(st, slog.New(slog.DiscardHandler))
+	p.debounce = time.Millisecond
+	// The connection in place does not sign.
+	admitO, _, err := p.callerSigns(ctx, "w", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitO()
+	// A and B, both of a build that signs, overlap; B is admitted first.
+	_, undoA, err := p.callerSigns(ctx, "w", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitB, _, err := p.callerSigns(ctx, "w", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitB()
+	undoA()
+	if !p.signsCalls("w") {
+		t.Fatal("a failed handshake took back signs_calls of the admitted connection")
+	}
+	// C and D (not signing) overlap and both fail: the admitted value stays.
+	_, undoC, _ := p.callerSigns(ctx, "w", false)
+	_, undoD, _ := p.callerSigns(ctx, "w", false)
+	undoD()
+	undoC()
+	if !p.signsCalls("w") {
+		t.Fatal("failed handshakes left signs_calls of a connection that was not admitted")
+	}
+	// E (signs) fails while F (not signing) is still open; F is admitted.
+	_, undoE, _ := p.callerSigns(ctx, "w", true)
+	admitF, _, _ := p.callerSigns(ctx, "w", false)
+	undoE()
+	admitF()
+	if p.signsCalls("w") {
+		t.Fatal("signs_calls is not the value of the admitted connection")
+	}
+}
+
+// TestCallRelaySignsRemark: a mark that fails when a handshake takes its value
+// back is retried, and else made by the next handshake, even one that does
+// not change signs_calls.
+func TestCallRelaySignsRemark(t *testing.T) {
+	ctx := t.Context()
+	st := &signsStore{}
+	p := newPolicyPush(st, slog.New(slog.DiscardHandler))
+	p.debounce = time.Millisecond
+	_, undo, err := p.callerSigns(ctx, "w", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.fail = true
+	undo()
+	if p.signsCalls("w") {
+		t.Fatal("signs_calls was not taken back")
+	}
+	st.fail = false
+	before := st.marks
+	admit, _, err := p.callerSigns(ctx, "w", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit()
+	if st.marks != before+1 {
+		t.Fatalf("marks after the next handshake = %d, want %d", st.marks, before+1)
+	}
+	// Once marked, a handshake that changes nothing marks nothing.
+	admit, _, _ = p.callerSigns(ctx, "w", false)
+	admit()
+	if st.marks != before+1 {
+		t.Fatalf("marks = %d, want %d", st.marks, before+1)
+	}
 }
