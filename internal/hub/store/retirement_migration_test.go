@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-// TestRetirementMigration (epic E6, items M8 and H33): migration 0048 revokes
+// TestRetirementMigration (epic E6, items M8 and H33): migration 0049 revokes
 // every reusable invitation key a person created, keeps the one-time keys and
 // the row of the infrastructure key file, drops the pairing tables, and leaves
 // the Workers that were paired with a pairing code as they are, so that they
 // reconnect. The revocations reach the withdrawal list at the next start.
 func TestRetirementMigration(t *testing.T) {
 	dir := t.TempDir()
-	old := openBefore(t, dir, "0048")
+	old := openBefore(t, dir, "0049")
 	ctx := context.Background()
 	exec := func(q string, args ...any) {
 		t.Helper()

@@ -10,7 +10,7 @@ import (
 // invitations migrates through 0019 and 0020 and the startup reconciliation:
 // admins whose refresh token is damaged or empty lose the grant and their
 // one-time invitations get the legacy caps; an admin with a valid token keeps
-// them. Their reusable keys are revoked by migration 0048 (epic E6) before the
+// them. Their reusable keys are revoked by migration 0049 (epic E6) before the
 // reconciliation and keep no cap.
 func TestDemotedIdPAdminsInvitationsAreCappedAtStartup(t *testing.T) {
 	files := map[string]string{}

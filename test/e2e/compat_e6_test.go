@@ -82,21 +82,21 @@ func TestCompatE6(t *testing.T) {
 }
 
 // e6Hub is a compatHub whose data directory was made by the release before
-// E6 (schema 0047) and migrated by the Hub when it started.
+// E6 (schema 0048) and migrated by the Hub when it started.
 type e6Hub struct {
 	*compatHub
 	// reusable is a reusable key of alice stored before the upgrade.
 	reusable identity.InviteKey
 }
 
-// newE6Hub prepares a data directory of schema 0047 with alice, root, a
+// newE6Hub prepares a data directory of schema 0048 with alice, root, a
 // reusable key of alice and, when paired is not nil, the Worker row of a
 // Worker paired with a pairing code and its used code. It then starts the Hub
-// on it, which applies migration 0048.
+// on it, which applies migration 0049.
 func newE6Hub(t *testing.T, paired *identity.Key) *e6Hub {
 	t.Helper()
 	dir := t.TempDir()
-	old, err := store.Open(dir, store.WithMigrations(migrationsBefore(t, "0048"), "migrations"))
+	old, err := store.Open(dir, store.WithMigrations(migrationsBefore(t, "0049"), "migrations"))
 	if err != nil {
 		t.Fatal(err)
 	}

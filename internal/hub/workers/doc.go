@@ -70,7 +70,7 @@
 // whose hello announces
 // proto.FeatureEnrollCode ("use an invitation code"); the infrastructure key
 // file is not affected. The reusable keys a person made were revoked by the
-// Hub migration 0048 (epic E6).
+// Hub migration 0049 (epic E6).
 //
 // enroll.go serves the handshake mode enroll_code ([RegisterCodeEnroller]):
 // the enroll rate limit and the lookup of the code before any key work, one

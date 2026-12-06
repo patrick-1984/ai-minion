@@ -903,7 +903,7 @@ func TestA063DatabaseKeepsItsInvitationsThroughTheFullB1Setup(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The 0.7 Hub opens it (migration 0021) and the administrator sets the passphrase.
-	// Migration 0048 (epic E6) revokes the reusable key when the store opens;
+	// Migration 0049 (epic E6) revokes the reusable key when the store opens;
 	// the setup revokes nothing and leaves that revocation as it is.
 	st, err := store.Open(e.dir)
 	if err != nil {
