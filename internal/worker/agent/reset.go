@@ -254,22 +254,35 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 			rep.Leaving = rec.Fingerprint()
 		}
 	}
+	// A reset that fails before the enrollment is deleted leaves the Worker
+	// enrolled: its pending revocation goes again, so that the Worker service
+	// does not retire a Worker that is still enrolled. A second run keeps it
+	// again.
+	keptEnrolled := func(cause error) (ResetReport, error) {
+		if rep.Leaving != "" {
+			if err := NewRetiredStore(o.StateDir).Remove(rep.Leaving); err != nil {
+				cause = errors.Join(cause, fmt.Errorf("drop the pending revocation of the still enrolled identity: %w", err))
+			}
+			rep.Leaving = ""
+		}
+		return rep, cause
+	}
 	// The published presence record and usage document of this profile go
 	// first: the owner data they carry must not outlive the pairing, whatever
 	// fails later, and a second run finishes the job.
 	if l, err := presenceLayout(o.StateDir); err == nil {
 		if err := presence.ClearProfile(l); err != nil {
-			return rep, fmt.Errorf("remove the published presence files: %w", err)
+			return keptEnrolled(fmt.Errorf("remove the published presence files: %w", err))
 		}
 	}
 	// A reset during an update trial: a rollback must not restore the
 	// deleted pairing from the pre-migration database (rollbackTrustHold).
 	if err := protectEnrollmentFromRollback(o.StateDir); err != nil {
-		return rep, err
+		return keptEnrolled(err)
 	}
 	pr, err := o.Store.ResetPairing(ctx)
 	if err != nil {
-		return rep, fmt.Errorf("reset the Worker state: %w", err)
+		return keptEnrolled(fmt.Errorf("reset the Worker state: %w", err))
 	}
 	rep.WasEnrolled, rep.ShareCleared = pr.Enrollment, pr.Share
 	if o.Enrollments != nil {

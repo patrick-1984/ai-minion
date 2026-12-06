@@ -910,10 +910,15 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	// with the backup. Never earlier: until here a failed join brings the old
 	// Worker back.
 	leaving := ""
+	var keepErr error
 	if old.Enrolled {
-		leaving = keepLeavingIdentity(ctx, original, old.StateDir, stderr)
+		leaving, keepErr = keepLeavingIdentity(ctx, original, old.StateDir)
 	}
-	if err := os.RemoveAll(backup); err != nil {
+	if keepErr != nil {
+		// The old identity was not kept: its copy is not deleted either.
+		_, _ = fmt.Fprintf(stderr, "The old Hub cannot be told about the replacement (%v): remove the old Worker there. "+
+			"The old profile copy %s is kept; delete it once the old Worker is removed.\n", keepErr, backup)
+	} else if err := os.RemoveAll(backup); err != nil {
 		_, _ = fmt.Fprintf(stderr, "The new Worker is live. The old profile copy %s could not be deleted (%v); delete it yourself.\n", backup, err)
 	}
 	_, _ = fmt.Fprintln(out, "The Worker was replaced.")
@@ -925,9 +930,9 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 
 // keepLeavingIdentity keeps the identity enrolled in the old profile copy from
 // as a pending revocation of the profile in to, with the reason replace, and
-// returns its fingerprint. It returns "" when there is nothing to revoke, or
-// when the identity could not be kept (it says so on stderr).
-func keepLeavingIdentity(ctx context.Context, from, to string, stderr io.Writer) string {
+// returns its fingerprint. It returns "" when there is nothing to revoke, and
+// an error when the identity could not be kept.
+func keepLeavingIdentity(ctx context.Context, from, to string) (string, error) {
 	rec, ok, err := func() (agent.RetiredIdentity, bool, error) {
 		st, err := store.OpenReadOnlyContext(ctx, from)
 		if err != nil {
@@ -939,14 +944,10 @@ func keepLeavingIdentity(ctx context.Context, from, to string, stderr io.Writer)
 	if err == nil && ok {
 		err = agent.NewRetiredStore(to).Add(rec)
 	}
-	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "The old Hub cannot be told about the replacement (%v): remove the old Worker there.\n", err)
-		return ""
+	if err != nil || !ok {
+		return "", err
 	}
-	if !ok {
-		return ""
-	}
-	return rec.Fingerprint()
+	return rec.Fingerprint(), nil
 }
 
 // resetForJoin clears the profile for a new Hub: the pairing, the share
