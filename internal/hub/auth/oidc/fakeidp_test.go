@@ -83,6 +83,9 @@ type fakeIdP struct {
 	devicePad, deviceCompletePad string
 	deviceAnswers                []string
 	badIDToken                   bool
+	// basicOnly names only client_secret_basic in the discovery document and
+	// refuses a client secret in the form.
+	basicOnly bool
 	// UserInfo answers userInfo plus sub, which is the subject unless
 	// userInfoSub is set.
 	userInfo    map[string]any
@@ -160,7 +163,7 @@ func (f *fakeIdP) discovery(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Unlock()
 	time.Sleep(d)
 	f.mu.Lock()
-	tokenURL, noDevice, deviceURL := f.tokenURL, f.noDevice, f.deviceURL
+	tokenURL, noDevice, deviceURL, basicOnly := f.tokenURL, f.noDevice, f.deviceURL, f.basicOnly
 	f.mu.Unlock()
 	if tokenURL == "" {
 		tokenURL = f.Issuer() + "/token"
@@ -175,6 +178,9 @@ func (f *fakeIdP) discovery(w http.ResponseWriter, _ *http.Request) {
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"code_challenge_methods_supported":      []string{"S256"},
+	}
+	if basicOnly {
+		doc["token_endpoint_auth_methods_supported"] = []string{"client_secret_basic"}
 	}
 	if !noDevice {
 		if deviceURL == "" {
@@ -232,7 +238,10 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, secret, ok := r.BasicAuth()
-	if !ok {
+	f.mu.Lock()
+	basicOnly := f.basicOnly
+	f.mu.Unlock()
+	if !ok && !basicOnly {
 		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
 	if u, err := url.QueryUnescape(id); err == nil {
@@ -283,10 +292,10 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 // secret, in the Authorization header or in the form.
 func (f *fakeIdP) clientAuthenticated(r *http.Request) bool {
 	id, secret, ok := r.BasicAuth()
-	if !ok {
+	if !ok && !f.basicOnly {
 		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
-	return id == f.ClientID && secret == f.ClientSecret
+	return id == f.ClientID && secret == f.ClientSecret && (!f.basicOnly || r.PostForm.Get("client_secret") == "")
 }
 
 // device is the device authorization endpoint. Like a provider with a
