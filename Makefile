@@ -103,7 +103,8 @@ e2e: ## Run the end-to-end tests (build tag e2e)
 
 snapshot: ## goreleaser snapshot build (the pipeline is added by Story 9.1)
 	@if [ -f .goreleaser.yaml ]; then \
-		$(GORELEASER) release --snapshot --clean; \
+		tag=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true); \
+		GORELEASER_CURRENT_TAG=$${GORELEASER_CURRENT_TAG:-$$tag} $(GORELEASER) release --snapshot --clean; \
 	else \
 		echo "snapshot: .goreleaser.yaml does not exist yet (added by Story 9.1); nothing to do"; \
 	fi
