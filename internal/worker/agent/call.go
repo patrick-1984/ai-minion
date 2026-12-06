@@ -284,7 +284,7 @@ func (c *CallClient) run(ctx context.Context, op string, args any, onElement fun
 	if err := c.runRequest(ctx, l, req, isWriteOp(op), onElement, func(b json.RawMessage) { body = b }); err != nil {
 		return err
 	}
-	if err := l.checkOwnEnd(op, req.SourceSession, body); err != nil {
+	if err := l.checkOwnEnd(op, req.SourceSession, req.Caller, body); err != nil {
 		return err
 	}
 	onResult(body)
@@ -294,13 +294,13 @@ func (c *CallClient) run(ctx context.Context, op string, args any, onElement fun
 // checkOwnEnd runs the whole check of design 3.5 at the caller's end of a
 // call with two ends (a file transfer) that this Worker signed on l, over
 // the result of its call, while the call is still open: the result carries
-// the proof the Hub relays to this end; its nonce is the nonce of a call this
-// Worker has open, and it verifies with this Worker's own key over itself as
+// the proof the Hub relays to this end; its nonce is the nonce of this call
+// (own, the proof this Worker sent), which is open, and it verifies with this Worker's own key over itself as
 // the sender, the target Worker it signed that call for, op, the calling
 // session and the digest of the relayed argument bytes. Any other operation
 // passes. A proof that is missing is caller_proof_required, one that does
 // not check out caller_proof_invalid; nothing of the transfer is started.
-func (l *Link) checkOwnEnd(op, session string, result json.RawMessage) error {
+func (l *Link) checkOwnEnd(op, session string, own *proto.CallerProof, result json.RawMessage) error {
 	if row, _ := ops.LookupCallers(op); !row.TwoEnds {
 		return nil
 	}
@@ -316,7 +316,7 @@ func (l *Link) checkOwnEnd(op, session string, result json.RawMessage) error {
 	}
 	invalid := proto.NewError(proto.CodeCallerProofInvalid, "the Hub's admission of this transfer carries no proof of a call this Worker has open")
 	target, open := l.open.target(nonce)
-	if !open || l.key == nil {
+	if own == nil || r.Caller.Nonce != own.Nonce || !open || l.key == nil {
 		return invalid
 	}
 	data, err := proto.CallProofData(l.Welcome.WorkerID, target, op, session, args, nonce)

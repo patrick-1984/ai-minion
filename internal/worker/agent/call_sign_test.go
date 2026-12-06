@@ -477,3 +477,47 @@ func TestCallSignOwnEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestCallSignOwnEndCrossed: the caller's end accepts only the proof of its
+// own call, not the proof of another call that is open on the same
+// connection: two admissions the Hub crosses are both refused.
+func TestCallSignOwnEndCrossed(t *testing.T) {
+	key, self, other := signKey(t), ops.NewUUIDv7(), ops.NewUUIDv7()
+	proofs := make(chan proto.RelayedCallerProof, 2)
+	h := startCallHub(t, func(st *transport.Stream, req map[string]json.RawMessage) {
+		var p proto.CallerProof
+		_ = json.Unmarshal(req["caller"], &p)
+		r, err := p.Relay(req["args"])
+		if err != nil {
+			t.Error(err)
+		}
+		proofs <- r
+		// Wait for the other call, then answer with its proof.
+		var crossed proto.RelayedCallerProof
+		for crossed = range proofs {
+			if crossed.Nonce != r.Nonce {
+				break
+			}
+			proofs <- crossed
+		}
+		proofs <- r
+		reply(st, map[string]any{"type": proto.TypeOpResult, "result": ops.FileTransferResult{
+			Stage: ops.FileStageAdmitted, TransferID: ops.NewUUIDv7(), Kind: ops.FileKindFile, Caller: &crossed}})
+	})
+	c := NewCallClient(CallConfig{})
+	_, end := signLink(t, h, c, HubWelcome{CallSignV1: true}, self, key)
+	defer end()
+
+	errs := make(chan error, 2)
+	for range 2 {
+		go func() {
+			args := ops.FilePullArgs{Target: ops.Target{WorkerID: other, SessionName: "main"}, Path: "a.txt"}
+			errs <- c.Do(WithSourceSession(context.Background(), "main"), ops.OpFilePull, args, nil)
+		}()
+	}
+	for range 2 {
+		if err := <-errs; proto.CodeOf(err) != proto.CodeCallerProofInvalid {
+			t.Fatalf("a crossed admission: %v, want caller_proof_invalid", err)
+		}
+	}
+}

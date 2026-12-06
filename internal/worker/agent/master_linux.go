@@ -505,7 +505,7 @@ func (b *masterBroker) call(ctx context.Context, link *Link, req proto.MasterCal
 	if err == nil && req.Caller != nil {
 		// The caller's end of a transfer checks the proof of its call
 		// (call.go).
-		if err := link.checkOwnEnd(req.Args.Operation, session, res.Result); err != nil {
+		if err := link.checkOwnEnd(req.Args.Operation, session, req.Caller, res.Result); err != nil {
 			return localapi.MasterResponse{}, err
 		}
 	}
