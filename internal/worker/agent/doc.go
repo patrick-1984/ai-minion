@@ -203,6 +203,10 @@
 // read or a stream the map no longer allows is cancelled and ends with
 // forbidden, reason access_withdrawn; a write is decided again at its second
 // policy check, before it reserves its request id, and finishes once past it.
+// access_view.go serves [OpLocalAccess] on the local control socket: the
+// enforcement model of the current connection, the map it holds in readable
+// form and the newest rows of the policy log, for `minion worker status` and
+// `minion worker access log` ("who can access this Worker").
 //
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

@@ -1,0 +1,192 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/patrick-1984/ai-minion/internal/client"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+)
+
+// accessViewReply is the answer of a running Worker in map enforcement with
+// a map that lists one person.
+func accessViewReply(stateDir string) agent.AccessReply {
+	return agent.AccessReply{StateDir: stateDir, Enforcement: agent.AccessMapEnforced, Map: &ops.WorkerAccessMap{
+		Serial: 42, WorkerID: "w1", IssuedAt: ops.Timestamp(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)),
+		Self:  ops.WorkerAccessSelf{WorkerActions: []ops.Action{ops.ActionMessage, ops.ActionRead}},
+		Peers: []ops.WorkerAccessPeer{},
+		Users: []ops.WorkerAccessUser{{UserID: "u1", Name: "alice", Actions: []ops.Action{ops.ActionRead}, Keys: []ops.WorkerAccessKey{}}},
+	}, Log: []agent.AccessLogEntry{}}
+}
+
+// TestAccessViewStatus: `minion worker status` asks the running Worker of its
+// state directory who can access it and shows the section; a Worker that does
+// not run, runs on another state directory or does not report it leaves the
+// section unknown; without the build switch of epic E4 the section is absent.
+func TestAccessViewStatus(t *testing.T) {
+	dir := t.TempDir()
+	enrollWorker(t, dir)
+	live := func(string) agent.LiveSource {
+		return fakeLive{ls: agent.LiveStatus{Connector: agent.Status{State: agent.ConnConnected}, ApprovalKnown: true}}
+	}
+	run := func(sd workerStatusDeps, args ...string) string {
+		t.Helper()
+		out, _, err := runWorkerCmds(t, sd, workerConfigDeps{}, append([]string{"worker", "status", "--state-dir", dir}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	sd := testStatusDeps(nil)
+	sd.live = live
+	asked := 0
+	sd.access = func(context.Context) (agent.AccessReply, error) { asked++; return accessViewReply(dir), nil }
+	out := run(sd)
+	for _, want := range []string{
+		"Who can access this Worker: access map serial 42 of 2026-12-06T10:00:00Z\n",
+		"  This Worker itself: message, read\n",
+		"  Person alice (u1): read\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
+	}
+	var report struct {
+		Access *agent.StatusAccess `json:"access"`
+	}
+	if err := json.Unmarshal([]byte(run(sd, "--json")), &report); err != nil || report.Access == nil ||
+		report.Access.Enforcement != agent.AccessMapEnforced || report.Access.Map == nil || report.Access.Map.Serial != 42 {
+		t.Fatalf("json access = %+v (%v)", report.Access, err)
+	}
+
+	// No running Worker: unknown, and the Worker is not asked.
+	asked = 0
+	sd.live = func(string) agent.LiveSource { return fakeLive{err: agent.ErrNoLiveWorker} }
+	if out := run(sd); !strings.Contains(out, "Who can access this Worker: unknown (only a running Worker knows it)") || asked != 0 {
+		t.Fatalf("asked %d times:\n%s", asked, out)
+	}
+
+	// The running Worker uses another state directory.
+	sd.live = live
+	sd.access = func(context.Context) (agent.AccessReply, error) { return accessViewReply(t.TempDir()), nil }
+	if out := run(sd); !strings.Contains(out, "Who can access this Worker: unknown (the running Worker does not report it)") {
+		t.Fatalf("another state directory:\n%s", out)
+	}
+
+	// An older Worker, and a Worker that stopped since the status.
+	for _, err := range []error{proto.NewError(proto.CodeUnsupportedOp, "unknown op"), client.ErrWorkerNotRunning} {
+		sd.access = func(context.Context) (agent.AccessReply, error) { return agent.AccessReply{}, err }
+		if out := run(sd); !strings.Contains(out, "unknown (the running Worker does not report it)") || strings.Contains(out, "Problem:") {
+			t.Fatalf("%v:\n%s", err, out)
+		}
+	}
+	// Any other failure is a problem of the report.
+	sd.access = func(context.Context) (agent.AccessReply, error) {
+		return agent.AccessReply{}, errors.New("broken pipe")
+	}
+	if out := run(sd); !strings.Contains(out, "Problem:") || !strings.Contains(out, "cannot ask the running Worker who can access it: broken pipe") {
+		t.Fatalf("failure:\n%s", out)
+	}
+
+	// Without the build switch of epic E4.
+	sd.access = nil
+	if out := run(sd); strings.Contains(out, "Who can access") {
+		t.Fatalf("the section without the switch:\n%s", out)
+	}
+	if out := run(sd, "--json"); strings.Contains(out, `"access"`) {
+		t.Fatalf("json without the switch:\n%s", out)
+	}
+	if def := defaultWorkerStatusDeps(); (def.access != nil) != proto.PolicyMapEnabled {
+		t.Fatalf("the default status asks for the access map: %v, switch %v", def.access != nil, proto.PolicyMapEnabled)
+	}
+}
+
+// runAccessCmd runs "minion worker access <args>" with call as the local
+// socket.
+func runAccessCmd(t *testing.T, call func(ctx context.Context, op string, args any) (json.RawMessage, error), args ...string) (string, error) {
+	t.Helper()
+	root := &cobra.Command{Use: "minion", SilenceUsage: true, SilenceErrors: true}
+	workerCommand(root).AddCommand(newWorkerAccessCmd(call))
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs(append([]string{"worker", "access"}, args...))
+	err := root.ExecuteContext(context.Background())
+	return out.String(), err
+}
+
+// TestAccessViewLog: `minion worker access log` prints the rows of the policy
+// log of the running Worker, newest first, with the hash, signature and
+// certificate serial of each; it says so when there are none, when no Worker
+// runs and when the Worker is older. The command exists only with the build
+// switch of epic E4.
+func TestAccessViewLog(t *testing.T) {
+	at := ops.Timestamp(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
+	reply := agent.AccessReply{Enforcement: agent.AccessMapEnforced, Log: []agent.AccessLogEntry{
+		{At: at, Serial: 7, MapSHA256: strings.Repeat("ab", 32), Sig: bytes.Repeat([]byte{1}, 64), CertSerial: 3,
+			Verdict: "applied", Summary: "user added: alice (u1): read"},
+		{At: at, Verdict: "refused", Summary: "the policy.map frame cannot be\x1b]52;c;x\x07 read"},
+	}}
+	var gotOp string
+	call := func(_ context.Context, op string, _ any) (json.RawMessage, error) {
+		gotOp = op
+		return json.Marshal(reply)
+	}
+	out, err := runAccessCmd(t, call, "log")
+	if err != nil || gotOp != agent.OpLocalAccess {
+		t.Fatalf("op %q, err %v", gotOp, err)
+	}
+	for _, want := range []string{
+		"2026-12-06T10:00:00Z  applied  serial 7\n  user added: alice (u1): read\n  map sha256 " + strings.Repeat("ab", 32) +
+			", Hub signature AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ, certificate serial 3\n",
+		"2026-12-06T10:00:00Z  refused\n  the policy.map frame cannot be]52;c;x read\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "Showing the newest") {
+		t.Fatalf("a short log says it is cut:\n%s", out)
+	}
+
+	reply.Log = make([]agent.AccessLogEntry, agent.AccessLogRows)
+	for i := range reply.Log {
+		reply.Log[i] = agent.AccessLogEntry{At: at, Serial: uint64(i + 1), Verdict: "applied", Summary: "change"}
+	}
+	if out, err := runAccessCmd(t, call, "log"); err != nil || !strings.Contains(out, "Showing the newest 100 rows; the Worker keeps the newest 1000.") {
+		t.Fatalf("a full answer:\n%s (%v)", out, err)
+	}
+	reply.Log = []agent.AccessLogEntry{}
+	if out, err := runAccessCmd(t, call, "log"); err != nil || out != "No access map has been logged on this Worker yet.\n" {
+		t.Fatalf("empty log: %q (%v)", out, err)
+	}
+
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{client.ErrWorkerNotRunning, "no Worker is running for this user"},
+		{proto.NewError(proto.CodeUnsupportedOp, "unknown op"), "keeps no log of access maps"},
+		{errors.New("broken pipe"), "the Worker did not answer: broken pipe"},
+	} {
+		_, err := runAccessCmd(t, func(context.Context, string, any) (json.RawMessage, error) { return nil, c.err }, "log")
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: %v", c.err, err)
+		}
+	}
+
+	found, _, err := NewRoot().Find([]string{"worker", "access", "log"})
+	if has := err == nil && found.Name() == "log"; has != proto.PolicyMapEnabled {
+		t.Fatalf("worker access log registered: %v, switch %v", has, proto.PolicyMapEnabled)
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/version"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/presence"
@@ -44,10 +45,14 @@ type workerStatusDeps struct {
 	// windowsService looks at the Worker's Windows service (query only); nil
 	// means service.QueryWindowsService (nothing off Windows).
 	windowsService func() (service.WindowsServiceState, error)
+	// access asks a running Worker who can access it (agent.OpLocalAccess);
+	// nil leaves the section "Who can access this Worker" out, as the build
+	// switch of epic E4 (proto.PolicyMapEnabled) does while it is off.
+	access func(ctx context.Context) (agent.AccessReply, error)
 }
 
 func defaultWorkerStatusDeps() workerStatusDeps {
-	return workerStatusDeps{
+	deps := workerStatusDeps{
 		lookupEnv:  os.LookupEnv,
 		loadConfig: loadWorkerConfig,
 		version:    func() string { return version.Version },
@@ -56,6 +61,50 @@ func defaultWorkerStatusDeps() workerStatusDeps {
 		},
 		sessions: func(socket string) agent.StatusSessions { return tmuxSessions(socket) },
 	}
+	if proto.PolicyMapEnabled {
+		deps.access = func(ctx context.Context) (agent.AccessReply, error) { return localAccess(ctx, client.Local()) }
+	}
+	return deps
+}
+
+// localAccess asks the running Worker of this user who can access it over the
+// local control socket (epic E4, change map item A17).
+func localAccess(ctx context.Context, backend client.Backend) (agent.AccessReply, error) {
+	ctx, cancel := context.WithTimeout(ctx, liveStatusTimeout)
+	defer cancel()
+	raw, err := backend.Call(ctx, agent.OpLocalAccess, nil)
+	if err != nil {
+		return agent.AccessReply{}, err
+	}
+	var reply agent.AccessReply
+	if err := json.Unmarshal(raw, &reply); err != nil {
+		return agent.AccessReply{}, fmt.Errorf("the Worker sent an access map that cannot be read: %w", err)
+	}
+	return reply, nil
+}
+
+// accessOf is the section "Who can access this Worker" of the report. Only a
+// running Worker of this state directory, which answered the status, is
+// asked; anything else is unknown. A failure of the question is returned as a
+// problem.
+func accessOf(ctx context.Context, ask func(context.Context) (agent.AccessReply, error), stateDir string, live bool) (*agent.StatusAccess, string) {
+	unknown := &agent.StatusAccess{Enforcement: agent.AccessUnknown}
+	if !live {
+		return unknown, ""
+	}
+	reply, err := ask(ctx)
+	var pe *proto.Error
+	switch {
+	case errors.Is(err, client.ErrWorkerNotRunning), errors.As(err, &pe) && pe.Code == proto.CodeUnsupportedOp:
+		// Stopped since the status, or older than this command.
+		return unknown, ""
+	case err != nil:
+		return unknown, fmt.Sprintf("cannot ask the running Worker who can access it: %v", err)
+	case reply.StateDir != "" && !sameDir(reply.StateDir, stateDir):
+		return unknown, ""
+	}
+	a := reply.Status()
+	return &a, ""
 }
 
 // liveStatusTimeout bounds the question to a running Worker, so that status
@@ -144,7 +193,7 @@ prints "unknown" for them.
 --json prints the same facts as JSON, with a daemon object (instance, version,
 start time, process id) from the running Worker; "version" stays the version of
 this command. --wait waits up to 30 seconds for the live
-connection status and prints a short startup summary.`,
+connection status and prints a short startup summary.` + accessHelp(deps),
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runWorkerStatus(cmd, deps, asJSON, wait)
@@ -155,6 +204,20 @@ connection status and prints a short startup summary.`,
 	cmd.MarkFlagsMutuallyExclusive("json", "wait")
 	addNamedSettingFlags(cmd, config.Default, config.KeyStateDir, config.KeyTmuxSocket, config.KeyServer)
 	return cmd
+}
+
+// accessHelp is the help of the section "Who can access this Worker", which
+// the status has only with deps.access.
+func accessHelp(deps workerStatusDeps) string {
+	if deps.access == nil {
+		return ""
+	}
+	return `
+
+"Who can access this Worker" lists, from the access map the running Worker
+holds for its connection, the Workers that can reach it with their rules, the
+people with their actions and their API keys, and the serial and time of the
+map. "minion worker access log" prints how the map changed.`
 }
 
 func runWorkerStatus(cmd *cobra.Command, deps workerStatusDeps, asJSON, wait bool) error {
@@ -259,6 +322,13 @@ func (deps workerStatusDeps) report(ctx context.Context, flags config.FlagSource
 	}
 
 	report := agent.BuildStatus(ctx, in)
+	if deps.access != nil {
+		var problem string
+		report.Access, problem = accessOf(ctx, deps.access, core.StateDir, report.Connection.Live)
+		if problem != "" {
+			report.Problems = append(report.Problems, problem)
+		}
+	}
 	report.Problems = append(problems, report.Problems...)
 	return report, nil
 }
