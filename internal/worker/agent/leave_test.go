@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -285,8 +286,8 @@ func committedReset(t *testing.T, r *resetRig) string {
 // a key that cannot be deleted leaves it staged (not pending), and a later
 // run finishes the job.
 func TestWorkerLeaveStagedRecordStaysUntilTheKeyIsGone(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root deletes files in a read-only directory")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("the directory mode does not stop the deletion here")
 	}
 	ctx := context.Background()
 	r, _, _ := leaveRig(t, true)
@@ -444,8 +445,8 @@ func TestWorkerLeaveRetriedResetReportsWhatTheInterruptedOneStaged(t *testing.T)
 // An enrollment Hub address that cannot be read stops the reset before
 // anything is deleted.
 func TestWorkerLeaveResetStopsWhenTheHubAddressCannotBeRead(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads unreadable files")
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Skip("the file mode does not stop the read here")
 	}
 	r, _, _ := leaveRig(t, true)
 	p := filepath.Join(r.dir, enrollmentHubFile)
