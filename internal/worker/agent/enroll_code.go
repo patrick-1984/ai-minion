@@ -130,6 +130,9 @@ type CodeParams struct {
 	// Clock supplies the wall and monotonic clock of the certificate window;
 	// nil means the system clocks.
 	Clock transport.WallMono
+	// Facts are the display facts of the hello (platform, build): the Hub
+	// keeps them with the request of a pre-registration.
+	Facts transport.WorkerFacts
 	// OnExposed is called right before this Worker sends its CPace
 	// confirmation. Nil is allowed.
 	OnExposed func()
@@ -154,6 +157,10 @@ type CodeOutcome struct {
 	// welcome (the code of a pre-registration, flow 4.3); Welcome is empty
 	// then.
 	Registration *proto.RegisterPending
+	// TLSVerified: the dial verified the Hub's certificate for the
+	// configured address (transport.DialFacts.DirectVerified). The code
+	// authenticates the Hub's key, not the address its pages are at.
+	TLSVerified bool
 }
 
 // CodeDialer is the transport port of an enrollment with an invitation code:
@@ -179,6 +186,8 @@ type CodeEnrollerConfig struct {
 	ExpectHub identity.FingerprintMatcher
 	// Protocols is the supported protocol range; zero means proto.Current.
 	Protocols proto.Range
+	// Facts returns the facts of the hello (platform, build); nil sends none.
+	Facts func() transport.WorkerFacts
 	// WallMono supplies the wall and monotonic clock of the certificate
 	// window; nil means the system clocks.
 	WallMono transport.WallMono
@@ -381,6 +390,9 @@ func (c *CodeEnroller) dial(ctx context.Context, run *codeRun) (*CodeOutcome, er
 		}
 		if run.rec != nil {
 			p.Ratchet = transport.Ratchet{Root: run.rec.RootPub, MaxSerial: run.rec.Serial, CertSHA256: run.rec.CertSHA256}
+		}
+		if c.cfg.Facts != nil {
+			p.Facts = c.cfg.Facts()
 		}
 		out, err := c.cfg.Dialer.Enroll(ctx, p)
 		if err == nil {
@@ -594,6 +606,12 @@ func (c *CodeEnroller) finish(ctx context.Context, run *codeRun, out *CodeOutcom
 // answer is still valid.
 func (c *CodeEnroller) register(ctx context.Context, run *codeRun, out *CodeOutcome) (*RegistrationView, error) {
 	f := out.Registration
+	// The approval address comes from the outer connection, which the code
+	// did not authenticate: as in the mode register, it is shown only at the
+	// address the Worker dialled, unless that dial verified the certificate.
+	if err := hubPagesOnCheckedAddress(c.cfg.HubURL, out.TLSVerified, *f); err != nil {
+		return nil, err
+	}
 	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // decodeRegisterFrame validated it
 	rec := store.RegisterResume{
 		HubURL: c.cfg.HubURL, RootPub: out.Pin.Pub, Serial: out.Ratchet.MaxSerial, CertSHA256: out.Ratchet.CertSHA256,
@@ -641,7 +659,7 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 		return nil, err
 	}
 	dialCtx, cancelDial := context.WithTimeout(ctx, d.dialTimeout)
-	raw, err := transport.Dial(dialCtx, p.HubURL)
+	raw, df, err := transport.DialInfo(dialCtx, p.HubURL)
 	// The cause is read before the cancel: after cancelDial the context
 	// always reports "canceled".
 	dialErr := dialCtx.Err()
@@ -667,6 +685,7 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 		ExpectHub:      p.ExpectHub,
 		Ratchet:        p.Ratchet,
 		Clock:          p.Clock,
+		Facts:          p.Facts,
 		Timeout:        d.handshakeTimeout,
 		BeforeSigWorker: func(a transport.HubAuth) error {
 			if a.Expiry.Expired(p.Clock) {
@@ -713,7 +732,7 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 		return nil, err
 	}
 	if reg != nil {
-		return &CodeOutcome{Pin: res.Pin, Registration: reg, Ratchet: res.Ratchet, Expiry: &exp}, nil
+		return &CodeOutcome{Pin: res.Pin, Registration: reg, Ratchet: res.Ratchet, Expiry: &exp, TLSVerified: df.DirectVerified}, nil
 	}
 	switch reply.Type {
 	case proto.TypeWelcome:

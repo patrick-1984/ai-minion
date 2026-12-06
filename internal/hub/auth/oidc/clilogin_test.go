@@ -146,4 +146,42 @@ func TestCLISignInDeviceLoginRefusals(t *testing.T) {
 			t.Error("an account was created")
 		}
 	})
+	t.Run("provider trust changed during the sign-in", func(t *testing.T) {
+		h := newTestHub(t, nil)
+		h.groups("minion-users")
+		await, err := h.deviceLogin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.cfgs.set(func(c *Config) { c.CAFile = "/etc/minion/other-ca.pem" })
+		if _, _, err := await(); !errors.Is(err, ErrDeviceUnavailable) {
+			t.Fatalf("err = %v", err)
+		}
+		if h.countUsers() != 0 {
+			t.Error("an account was created")
+		}
+	})
+	// The e-mail claims come from UserInfo when the ID token lacks them, as
+	// in the device sign-in of a registration (H25): an answer about another
+	// subject ends the sign-in.
+	t.Run("UserInfo about another subject", func(t *testing.T) {
+		h := newTestHub(t, nil)
+		h.groups("minion-users")
+		h.idp.set(func(f *fakeIdP) {
+			delete(f.claims, "email")
+			delete(f.claims, "email_verified")
+			f.userInfo = map[string]any{"email": "mallory@example.com", "email_verified": true}
+			f.userInfoSub = "user-2"
+		})
+		await, err := h.deviceLogin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := await(); !errors.Is(err, ErrUserInfoMismatch) {
+			t.Fatalf("err = %v", err)
+		}
+		if h.countUsers() != 0 {
+			t.Error("an account was created")
+		}
+	})
 }

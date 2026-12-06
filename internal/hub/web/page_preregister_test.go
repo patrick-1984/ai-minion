@@ -50,8 +50,8 @@ func TestPreRegistrationPage(t *testing.T) {
 			t.Fatalf("GET as %q = %d", who, rec.Code)
 		}
 		body := mainOf(t, rec.Body.String())
-		mustHave(t, body, `name="purpose" value="`+oidc.PurposePreRegister+`"`, `name="name"`, `method="get"`,
-			`formaction="`+html.EscapeString(oidc.LoginPath("corp"))+`"`, "Sign in and get a code")
+		mustHave(t, body, `name="name"`, `href="`+html.EscapeString(oidc.PreRegisterStartPath("corp"))+`"`, "Sign in and get a code")
+		mustNotHave(t, body, "<form")
 	}
 	anon := get(t, srv, pathRegister).Body.String()
 	mustNotHave(t, anon, `id="site-nav"`, `href="/workers"`, "data-hub-identity")
@@ -60,7 +60,7 @@ func TestPreRegistrationPage(t *testing.T) {
 	srv = preRegPages(t, []proto.RegisterProvider{{ID: "corp", Name: "Corp ID"}, {ID: "lab", Name: "Lab ID"}})
 	body := mainOf(t, get(t, srv, pathRegister).Body.String())
 	mustHave(t, body, "Sign in with Corp ID and get a code", "Sign in with Lab ID and get a code",
-		`formaction="`+html.EscapeString(oidc.LoginPath("lab"))+`"`)
+		`href="`+html.EscapeString(oidc.PreRegisterStartPath("lab"))+`"`)
 
 	// No provider through which Workers may register: nothing to start.
 	srv = preRegPages(t, nil)

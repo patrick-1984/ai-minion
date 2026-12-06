@@ -323,6 +323,25 @@ func TestPreRegistrationLostReply(t *testing.T) {
 	})
 }
 
+// The code of a pre-registration is shown once, at its sign-in: not even an
+// admin can show it again on the invitations page or by invitation_reveal.
+func TestPreRegistrationCodeNotShownAgain(t *testing.T) {
+	h := newPreRegHub(t)
+	pre := h.preRegister(aliceIdP, "")
+	inv, err := NewInvitations(InvitationsConfig{Store: h.st, HubFingerprint: h.fpr, Auditor: h.audit, Now: h.clock.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	id := h.codeRow(pre).ID
+	if err := inv.CheckReveal(ctx, root, id); proto.CodeOf(err) != proto.CodeConflict {
+		t.Fatalf("check = %v", err)
+	}
+	if code, err := inv.RevealCode(ctx, root, id); proto.CodeOf(err) != proto.CodeConflict || code.PairingID() != "" {
+		t.Fatalf("reveal = %v, %v", code, err)
+	}
+}
+
 // A rotation of the Hub root closes the requests that wait for their device
 // as expired, as those that wait for approval, and retires their codes.
 func TestPreRegistrationRotation(t *testing.T) {

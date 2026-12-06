@@ -394,7 +394,9 @@ func (r *Registerer) Run(ctx context.Context) (RegisterResult, error) {
 		}
 		r.log.Info("continuing the registration against the Hub it authenticated", "hub", hubLabel(r.cfg.HubURL),
 			"hub_fingerprint", string(fingerprintOfPub(run.rec.RootPub)), "state", run.rec.State)
-		r.status.set(r.recordView(run))
+		if run.rec.State != "" {
+			r.status.set(r.recordView(run))
+		}
 	}
 	for {
 		out, err := r.wait(ctx, run)
@@ -730,12 +732,12 @@ func decodeRegisterFrame(body json.RawMessage) (*proto.RegisterPending, Reply, e
 var errRegisterPageOrigin = errors.New("the Hub sent a sign-in address that is not at the Hub address checked with the Hub's key")
 
 // hubPagesOnCheckedAddress refuses the Hub page addresses of f (the page
-// sign-in, the approval page) unless they are at the configured Hub address,
-// when this connection's certificate was not verified (the Hub was
-// authenticated by its key, now or at an earlier dial): the host of those
-// addresses comes from the outer connection, which nothing verified (owner
-// decision of 2026-12-06).
-func (r *Registerer) hubPagesOnCheckedAddress(tlsVerified bool, f proto.RegisterPending) error {
+// sign-in, the approval page) unless they are at the configured Hub address
+// hubURL, when this connection's certificate was not verified (the Hub was
+// authenticated by its key or by an invitation code, now or at an earlier
+// dial): the host of those addresses comes from the outer connection, which
+// nothing verified (owner decision of 2026-12-06).
+func hubPagesOnCheckedAddress(hubURL string, tlsVerified bool, f proto.RegisterPending) error {
 	if tlsVerified {
 		return nil
 	}
@@ -743,12 +745,12 @@ func (r *Registerer) hubPagesOnCheckedAddress(tlsVerified bool, f proto.Register
 	if f.SignIn != nil && f.SignIn.Method == proto.SignInPage {
 		addrs = append(addrs, f.SignIn.URL)
 	}
-	want := browserOrigin(r.cfg.HubURL)
+	want := browserOrigin(hubURL)
 	for _, a := range addrs {
 		if a != "" && browserOrigin(a) != want {
 			return fmt.Errorf("%w (%s, not %s); nothing was shown. Sign in through %s: set MINION_PUBLIC_URL on the Hub to that "+
-				"address, or register with the address the Hub's pages use", errRegisterPageOrigin, hubLabel(a), hubLabel(r.cfg.HubURL),
-				hubLabel(r.cfg.HubURL))
+				"address, or register with the address the Hub's pages use", errRegisterPageOrigin, hubLabel(a), hubLabel(hubURL),
+				hubLabel(hubURL))
 		}
 	}
 	return nil
@@ -783,7 +785,7 @@ func browserOrigin(raw string) string {
 // pending acts on a register.pending: it writes the record, shows the view
 // and, when the Hub offers several providers, sends the person's choice.
 func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerConn, f proto.RegisterPending) error {
-	if err := r.hubPagesOnCheckedAddress(c.tlsVerified, f); err != nil {
+	if err := hubPagesOnCheckedAddress(r.cfg.HubURL, c.tlsVerified, f); err != nil {
 		return err
 	}
 	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // Check validated it

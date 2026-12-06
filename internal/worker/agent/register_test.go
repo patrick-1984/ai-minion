@@ -31,7 +31,7 @@ import (
 // Hub's connect endpoint uses it for the register mode. Each register
 // connection is handed to the test after the handshake (next), which scripts
 // the Hub's frames. With a code it also serves enroll_code and answers the
-// exchange with codeAnswer. Its TLS certificate is issued for another host
+// exchange with codeAnswer (nil: the answer is lost). Its TLS certificate is issued for another host
 // name, so no dial to it is verified TLS.
 type stubRegHub struct {
 	t    *testing.T
@@ -114,7 +114,9 @@ func (h *stubRegHub) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.Worker.Mode == transport.ModeEnrollCode {
-		_ = proto.WriteFrame(res.Channel, proto.StreamFrameLimit, answer)
+		if answer != nil { // nil: the answer is lost
+			_ = proto.WriteFrame(res.Channel, proto.StreamFrameLimit, answer)
+		}
 		_ = res.Channel.Close()
 		return
 	}
@@ -967,4 +969,73 @@ func TestWorkerRegisterOnePendingHub(t *testing.T) {
 			t.Fatalf("convert: %v", err)
 		}
 	})
+}
+
+// The answer of a pre-registration's code is lost and the Worker restarts
+// without the code (flow 4.3): the registration reconnects in the mode
+// register against the root that the code authenticated, the Hub answers by
+// the Worker key, and the welcome commits with hub_check code.
+func TestPreRegistrationWorkerAfterLostAnswer(t *testing.T) {
+	h := newStubRegHub(t)
+	code := identity.NewPairingCode()
+	h.mu.Lock()
+	h.code = code.Password()
+	h.mu.Unlock()
+	w := newCodeWorker(t, "")
+	if _, err := w.enroller(t, h.url(), oneAttempt).Enroll(context.Background(), code); err == nil {
+		t.Fatal("enrolled without an answer")
+	}
+	if _, ok := w.record(t); !ok {
+		t.Fatal("the enrolment resume record was not kept")
+	}
+	root := h.root().Root.Public()
+
+	r := w.registerer(t, h.url())
+	done, cancel := startRegister(r)
+	defer cancel()
+	c := h.next(t)
+	if hs := h.seenHellos(); hs[len(hs)-1].Mode != transport.ModeRegister {
+		t.Fatalf("hello %+v", hs[len(hs)-1])
+	}
+	c.pending(approvalFrame(h.url(), "req-pre"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	if rec, ok := w.registerRecord(t); !ok || rec.Basis != store.RegisterBasisCode || !bytes.Equal(rec.RootPub, root) ||
+		rec.RequestID != "req-pre" {
+		t.Fatalf("record %+v", rec)
+	}
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil || !out.res.Resumed {
+		t.Fatalf("run %+v, %v", out.res, out.err)
+	}
+	if enr := w.enrolled(t); enr.Check() != store.HubCheckCode || !bytes.Equal(enr.Pin.Pub, root) {
+		t.Fatalf("enrollment %+v", enr)
+	}
+}
+
+// The approval address of a pre-registration's code comes from the outer
+// connection, which the code did not authenticate: at another address than
+// the one the Worker dialled, nothing is shown and nothing is converted
+// (owner decision of 2026-12-06).
+func TestPreRegistrationWorkerApprovalAddress(t *testing.T) {
+	h := newStubRegHub(t)
+	code := identity.NewPairingCode()
+	h.mu.Lock()
+	h.code = code.Password()
+	h.codeAnswer = func() proto.RegisterPending {
+		f := approvalFrame("https://other.example", "req-pre")
+		f.Type = proto.TypeRegisterPending
+		return f
+	}()
+	h.mu.Unlock()
+	w := newCodeWorker(t, "")
+	res, err := w.enroller(t, h.url()).Enroll(context.Background(), code)
+	if !errors.Is(err, errRegisterPageOrigin) || res.Registration != nil || !strings.Contains(err.Error(), "MINION_PUBLIC_URL") {
+		t.Fatalf("enroll = %+v, %v", res, err)
+	}
+	if _, ok := w.registerRecord(t); ok {
+		t.Error("a registration record was written")
+	}
+	if _, ok := w.record(t); !ok {
+		t.Error("the enrolment resume record was not kept")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/logx"
 )
 
 // The device sign-in of a command line (epic E8, H36; Q5): `minion login`
@@ -34,11 +35,12 @@ func (s *Service) StartDeviceLogin(ctx context.Context, providerID string) (*Dev
 }
 
 // AwaitDeviceLogin waits for the device sign-in d of a command line, as
-// [Service.AwaitDeviceSignIn] does, and applies to the identity of its
-// verified ID token the Hub's sign-in decision of the browser login, with the
-// refresh token of the same answer; the other tokens are dropped. The
-// provider must still be enabled with the issuer and the client that
-// verified the identity, and its current role rules decide.
+// [Service.AwaitDeviceSignIn] does (the e-mail claims from the ID token, or
+// from UserInfo for the same subject), and applies to that identity the
+// Hub's sign-in decision of the browser login, with the refresh token of the
+// same answer; the other tokens are dropped. The provider must still be
+// enabled with the settings that verified the identity (issuer, client,
+// trust), and its current role rules decide.
 //
 // It returns the account that may sign in, or the refusal of the decision.
 // The errors are [ErrDeviceRefused], [ErrDeviceUnavailable] (wrapped; also
@@ -48,14 +50,18 @@ func (s *Service) AwaitDeviceLogin(ctx context.Context, d *DeviceSignIn) (store.
 	if d == nil || d.poll == nil {
 		return store.UserRow{}, nil, errors.New("oidc: no device sign-in was started")
 	}
-	used := d.Config()
-	tok, ident, err := d.poll.provider.pollDevice(ctx, d)
+	used, p := d.Config(), d.poll.provider
+	tok, ident, err := p.pollDevice(ctx, d)
 	if err != nil {
 		return store.UserRow{}, nil, err
 	}
 	cfg, err := s.find(ctx, used.ID)
-	if err != nil || cfg.Issuer != used.Issuer || cfg.ClientID != used.ClientID {
+	if err != nil || cfg.fingerprint() != used.fingerprint() {
 		return store.UserRow{}, nil, fmt.Errorf("%w: the provider was turned off or changed during the sign-in", ErrDeviceUnavailable)
+	}
+	if ident, err = p.withEmailClaims(ctx, ident, logx.Secret(tok.AccessToken)); err != nil {
+		s.record(ctx, anonymousActor, "oidc:"+cfg.ID, OutcomeFailed)
+		return store.UserRow{}, nil, err
 	}
 	user, refused, err := s.decide(ctx, cfg, ident, tok.RefreshToken)
 	if err != nil {

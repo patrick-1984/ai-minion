@@ -368,15 +368,14 @@ func ownerChoices(u pageUser, users []ops.UserInfo) []Choice {
 
 // PreRegisterView is what preregister.html sees as .Data.
 type PreRegisterView struct {
-	// Purpose is the purpose of the sign-in the form starts.
-	Purpose string
-	// Providers are the sign-ins to start, one button each; none means that
+	// Providers are the sign-ins to start, one link each; none means that
 	// no machine can be pre-registered on this Hub.
 	Providers []PreRegisterProvider
 }
 
-// PreRegisterProvider is the sign-in at one provider: the form is sent to
-// StartURL, the button says Label.
+// PreRegisterProvider is the sign-in at one provider: the link goes to
+// StartURL (ui-extras.js adds the name typed for the machine), and says
+// Label.
 type PreRegisterProvider struct {
 	StartURL, Label string
 }
@@ -393,13 +392,13 @@ func preRegisterPageData(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := PreRegisterView{Purpose: oidc.PurposePreRegister}
+	var d PreRegisterView
 	for _, pr := range provs {
 		label := "Sign in and get a code"
 		if len(provs) > 1 {
 			label = "Sign in with " + pr.Name + " and get a code"
 		}
-		d.Providers = append(d.Providers, PreRegisterProvider{StartURL: oidc.LoginPath(pr.ID), Label: label})
+		d.Providers = append(d.Providers, PreRegisterProvider{StartURL: oidc.PreRegisterStartPath(pr.ID), Label: label})
 	}
 	return d, nil
 }

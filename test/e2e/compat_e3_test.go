@@ -84,7 +84,7 @@ var (
 )
 
 // preRegister pre-registers a machine with the name name as alice's browser
-// does, without a Hub session: the page /register, the click on its button
+// does, without a Hub session: the page /register, the click on its link
 // (the page as the Referer), the Hub's OIDC login with the purpose
 // preregister, the provider, the callback. It returns the code the answer
 // shows once, with the command that uses it.
@@ -97,11 +97,11 @@ func (h *e2Hub) preRegister(t *testing.T, name string) identity.PairingCode {
 	}
 	page, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	start := oidc.LoginPath(oidc.DefaultProviderID)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), `formaction="`+html.EscapeString(start)+`"`) {
+	start := oidc.PreRegisterStartPath(oidc.DefaultProviderID)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(page), `href="`+html.EscapeString(start)+`"`) {
 		t.Fatalf("GET %s = %d %s", oidc.PreRegisterPagePath, resp.StatusCode, page)
 	}
-	req, err := http.NewRequest(http.MethodGet, h.url()+start+"?purpose="+oidc.PurposePreRegister+"&name="+url.QueryEscape(name), nil)
+	req, err := http.NewRequest(http.MethodGet, h.url()+start+"&name="+url.QueryEscape(name), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

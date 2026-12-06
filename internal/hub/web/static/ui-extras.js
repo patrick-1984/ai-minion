@@ -985,6 +985,19 @@
     refreshTimes();
     document.querySelectorAll(liveSelector).forEach(function (list) { paintLive(list); });
   }
+  // The sign-in links of the page /register carry the name typed for the
+  // machine: they are links, not a form, because the sign-in goes on to the
+  // identity provider, which the form-action of the pages does not allow.
+  document.addEventListener('click', function (event) {
+    var link = event.target.closest ? event.target.closest('a[data-preregister-start]') : null;
+    var field = document.querySelector('[data-preregister-name]');
+    if (!link || !field) { return; }
+    var url = new URL(link.getAttribute('href'), window.location.href);
+    var name = field.value.trim();
+    if (name) { url.searchParams.set('name', name); } else { url.searchParams.delete('name'); }
+    link.setAttribute('href', url.pathname + url.search);
+  });
+
   refreshExtras();
   document.addEventListener('htmx:afterSwap', refreshExtras);
   document.addEventListener('htmx:sseMessage', function () { queueMicrotask(refreshExtras); });

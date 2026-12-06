@@ -156,7 +156,9 @@ Messages to other agents go through the pipe, which the receiver must accept: `p
 
 By default a session reaches nothing beyond its own Worker. A person can change that for one session in two ways:
 a **grant** (narrow: this session to that target, at a level) or a **master session** nomination (broad). The
-commands are the same for both. Run them inside the session that holds the access, without `MINION_HUB_URL`:
+commands are the same for both. Run them inside the session that holds the access, without `MINION_HUB_URL`. While
+this user account is signed in with `minion login` (section 7), they go to the Hub with the human's rights instead,
+not through the session's access: ask the human before you act that way.
 
 ```sh
 minion workers_list                                   # the Workers your session reaches, with their ids

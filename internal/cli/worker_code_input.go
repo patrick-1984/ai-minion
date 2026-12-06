@@ -643,7 +643,7 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 	defer func() { _ = st.Close() }()
 	enroller, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
 		Enrollment: agent.NewEnrollments(st, s.StateDir), Dialer: dialer, HubURL: hub.Server, Name: s.Name,
-		ExpectHub: expect, Logger: s.Logger,
+		ExpectHub: expect, Facts: registerFacts, Logger: s.Logger,
 	})
 	if err != nil {
 		return nil, err

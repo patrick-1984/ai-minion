@@ -39,6 +39,14 @@ const PurposePreRegister = "preregister"
 // starts; the sign-in starts only from there.
 const PreRegisterPagePath = "/register"
 
+// PreRegisterStartPath is the start of the sign-in of a pre-registration at
+// the provider; the page links to it (a link, not a form: the sign-in goes on
+// to the provider's origin, which the pages' form-action does not allow), and
+// adds the name typed for the machine as the query member name.
+func PreRegisterStartPath(providerID string) string {
+	return LoginPath(providerID) + "?purpose=" + PurposePreRegister
+}
+
 // PreRegistered is what the answer of a pre-registration shows once.
 type PreRegistered struct {
 	// Code is the invitation code linked to the request, and Command the one
