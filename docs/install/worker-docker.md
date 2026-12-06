@@ -8,7 +8,7 @@ The example [`deploy/compose/worker.yaml`](../../deploy/compose/worker.yaml) run
 
 ## Quick start
 
-In the Hub open **Workers**, **Add worker**, **Invite with a code**, then start the example below with the code in the file `invitation_code.txt` ([Start it](#start-it)). The Worker reads the code from that file (`MINION_CODE_FILE`) on its first start, enrolls, and waits for approval. A container has no terminal to type the code on: give it in a file, or on standard input with `--code -` (`worker up --configure-only --server <Hub address> --code -` in a disposable container that shares the data volume), never as an environment variable. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code).
+In the Hub open **Workers**, **Add worker**, **Invite with a code**, then start the example below with the code in the file `invitation_code.txt` ([Start it](#start-it)). The Worker reads the code from that file (`MINION_CODE_FILE`) on its first start, enrolls, and waits for approval. A container has no terminal to type the code on: give it in a file, or on standard input with `--code -` (`worker up --configure-only --server <Hub address> --code -` in a disposable container that shares the data volume), never as an environment variable. The code's answer on the Add worker page also has a Docker Compose command: the installer with `--compose --server <Hub address> --code <code>` creates a self-contained Worker project in a new subfolder and enrolls it with the code on standard input. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code).
 
 ## Two ways to use it
 

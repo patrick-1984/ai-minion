@@ -96,6 +96,7 @@ func TestAddWorkerShowsTheVerifiedOneLinerAtTheTop(t *testing.T) {
 		"code-masked":          {"sh -s -- --server " + codeHub + " --name build-1 --accept-usage"},
 		"code-service-install": {"--code " + codeShort + " --service --name build-1 --accept-usage"},
 		"code-root-install":    {"--code " + codeShort + " --root --name build-1 --accept-usage"},
+		"code-compose-install": {"sh -s -- --server " + codeHub + " --code " + codeShort + " --compose --name build-1 --accept-usage"},
 	} {
 		for _, part := range parts {
 			if !strings.Contains(p[id], part) || strings.Contains(p[id], "\n") {
@@ -167,7 +168,7 @@ func TestInvitationShowsUsageDisclosureBeforeInstallerCommands(t *testing.T) {
 	mustHave(t, body[disclosure:hosted], "<code>--accept-usage</code>", ops.UsageDisclosure, "no permission to read or control terminals")
 
 	commands := pres(body)
-	for _, id := range []string{"code-oneliner", "code-masked", "code-service-install", "code-root-install", "code-verified", "code-verified-masked"} {
+	for _, id := range []string{"code-oneliner", "code-masked", "code-service-install", "code-root-install", "code-compose-install", "code-verified", "code-verified-masked"} {
 		mustHave(t, commands[id], "--accept-usage")
 	}
 }

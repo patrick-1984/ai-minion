@@ -498,6 +498,25 @@ compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux
 	sh "$SCRIPT" --compose --name 'OrangePi' 2>&1)
 assert_contains "an existing Compose project is untouched" "$compose_out" "minion-worker-orangepi already exists"
 
+# Compose with --server and an invitation code: the code goes to the
+# disposable container on stdin, never into files, arguments or output.
+: >"$WORK/docker.log"
+compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
+	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
+	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'CodeBox' 2>&1)
+assert_contains "Compose with a code runs configure-only via stdin" "$(cat "$WORK/docker.log")" "worker up --configure-only --server https://hub.example --code - --share-existing all --name CodeBox"
+assert_contains "Compose with a code starts in the background" "$(cat "$WORK/docker.log")" "compose up -d"
+assert_contains "Compose receives the code on stdin" "$(cat "$WORK/docker.log.stdin")" "$CODE"
+case "$(cat "$WORK/compose/minion-worker-codebox/compose.yaml" "$WORK/docker.log")$compose_out" in
+*"$CODE"*) bad "Compose keeps the code out of files, arguments and output" ;;
+*) ok "Compose keeps the code out of files, arguments and output" ;;
+esac
+compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
+	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
+	sh "$SCRIPT" --compose --server https://hub.example --name 'NoCode' 2>&1)
+assert_contains "Compose with --server and no code is refused" "$compose_out" "--compose with --server needs the invitation code"
+assert_no_file "Compose without a code creates no project" "$WORK/compose/minion-worker-nocode"
+
 if command -v shellcheck >/dev/null 2>&1; then
 	if SC=$(shellcheck -s sh "$SCRIPT" "$0" 2>&1); then ok "shellcheck"; else bad "shellcheck" "$SC"; fi
 else
