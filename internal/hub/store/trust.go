@@ -229,6 +229,9 @@ func (s *Store) ReassignWorker(ctx context.Context, p ReassignParams) (ReassignR
 		}
 		res = ReassignResult{Worker: w, PreviousOwnerID: w.OwnerID}
 		res.Worker.OwnerID, res.Worker.Name = p.NewOwnerID, newName
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return err
+		}
 		if res.TrustDeleted, err = s.DeleteTrustOfWorker(ctx, tx, p.WorkerID); err != nil {
 			return err
 		}
@@ -299,7 +302,8 @@ func (s *Store) SetWorkerPreviewOnly(ctx context.Context, workerID string, on bo
 		if _, err := tx.ExecContext(ctx, `UPDATE workers SET preview_only = ? WHERE id = ?`, boolInt(on), workerID); err != nil {
 			return fmt.Errorf("store: set worker policy: %w", err)
 		}
-		return nil
+		// The value is also in the self part of the Worker's access map.
+		return s.MarkPolicyTx(ctx, tx, false, workerID)
 	})
 	return changed, err
 }

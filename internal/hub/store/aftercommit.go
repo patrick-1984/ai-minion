@@ -13,6 +13,9 @@ var pending sync.Map // *sql.Tx -> *commitHooks
 type commitHooks struct {
 	mu  sync.Mutex
 	fns []func()
+	// mark is the change mark of the access maps that the transaction took
+	// (policy_marks.go); nil when it took none.
+	mark *PolicyMark
 }
 
 // AfterCommit runs fn once the change written through ex is durable: after

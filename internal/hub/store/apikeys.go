@@ -89,6 +89,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				return fmt.Errorf("store: create API key scope: %w", err)
 			}
 		}
+		if err := s.markKeyTx(ctx, tx, k.Scopes); err != nil {
+			return err
+		}
 		if audit != nil {
 			return s.InsertAudit(ctx, tx, *audit)
 		}
@@ -234,6 +237,13 @@ func (s *Store) RevokeAPIKey(ctx context.Context, id string, atMS int64, audit *
 			return nil // already revoked
 		}
 		changed = true
+		scopes, err := keyScopesTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.markKeyTx(ctx, tx, scopes); err != nil {
+			return err
+		}
 		if audit != nil {
 			if err := s.InsertAudit(ctx, tx, *audit); err != nil {
 				return err
@@ -318,6 +328,11 @@ func (s *Store) revokeWhere(ctx context.Context, ex Execer, cond string, arg str
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("store: revoke API keys: %w", err)
+	}
+	if n > 0 {
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return 0, err
+		}
 	}
 	if err := s.appendWithdrawals(ws...); err != nil {
 		return 0, err

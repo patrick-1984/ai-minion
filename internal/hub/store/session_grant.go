@@ -400,6 +400,9 @@ func (s *Store) PutSessionGrant(ctx context.Context, row SessionGrantRow, ifRevi
 		if out, err = sessionGrantByID(ctx, tx, row.ID); err != nil {
 			return err
 		}
+		if err := s.markGrantsTx(ctx, tx, out); err != nil {
+			return err
+		}
 		return w.audit(ctx, s, tx, old, out)
 	})
 	if err != nil {
@@ -495,6 +498,9 @@ func (s *Store) PutSessionGrants(ctx context.Context, rows []SessionGrantRow, w 
 			}
 			out = append(out, g)
 		}
+		if err := s.markGrantsTx(ctx, tx, out...); err != nil {
+			return err
+		}
 		if w.ReceiptMany == nil {
 			return nil
 		}
@@ -560,6 +566,9 @@ func (s *Store) RevokeSessionGrant(ctx context.Context, id string, ifRevision ui
 			return ErrGrantRevision
 		}
 		out = cur
+		if err := s.markGrantsTx(ctx, tx, cur); err != nil {
+			return err
+		}
 		if err := w.audit(ctx, s, tx, &cur, cur); err != nil {
 			return err
 		}
@@ -601,6 +610,9 @@ func (s *Store) ApproveSessionGrant(ctx context.Context, id string, ifRevision u
 			return fmt.Errorf("store: approve session grant: %w", err)
 		}
 		if out, err = sessionGrantByID(ctx, tx, id); err != nil {
+			return err
+		}
+		if err := s.markGrantsTx(ctx, tx, out); err != nil {
 			return err
 		}
 		return w.audit(ctx, s, tx, &cur, out)
@@ -692,8 +704,10 @@ func (s *Store) PurgeSessionGrants(ctx context.Context, workerID string, goneNam
 	var total int64
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		total, err = purgeSessionGrants(ctx, tx, workerID, func(n string) bool { return set[n] }, asOf)
-		return err
+		if total, err = purgeSessionGrants(ctx, tx, workerID, func(n string) bool { return set[n] }, asOf); err != nil || total == 0 {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, true)
 	})
 	return total, err
 }

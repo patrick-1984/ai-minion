@@ -117,6 +117,9 @@ VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)`,
 		if _, err := tx.ExecContext(ctx, `INSERT INTO user_roles (user_id, role, source) VALUES (?, ?, 'local')`, u.ID, p.Role); err != nil {
 			return fmt.Errorf("store: create user: grant role: %w", err)
 		}
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return err
+		}
 		return s.auditIn(ctx, tx, p.Audit)
 	})
 }
@@ -285,6 +288,9 @@ func (s *Store) SetLocalRole(ctx context.Context, p SetLocalRoleParams) (effecti
 			if _, err := tx.ExecContext(ctx, `INSERT INTO user_roles (user_id, role, source) VALUES (?, ?, 'local')`, p.UserID, p.Role); err != nil {
 				return fmt.Errorf("store: set role: grant: %w", err)
 			}
+			if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET updated_at = ? WHERE id = ?`, p.NowMS, p.UserID); err != nil {
 			return fmt.Errorf("store: set role: touch user: %w", err)
@@ -342,6 +348,9 @@ UPDATE users SET active = 0, credential_version = credential_version + 1, update
 			if err := h(ctx, tx, p.UserID); err != nil {
 				return fmt.Errorf("store: deactivate user: hook: %w", err)
 			}
+		}
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return err
 		}
 		changed = true
 		return s.auditIn(ctx, tx, p.Audit)
