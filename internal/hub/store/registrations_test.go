@@ -18,6 +18,10 @@ func openRegistrationTest(t *testing.T) *Store {
 	if err := s.PutHubIdentity(context.Background(), HubIdentityRow{Pub: pub(200), Fingerprint: codeRoot, CreatedAt: 1}); err != nil {
 		t.Fatal(err)
 	}
+	seedActiveUser(t, s, "admin")
+	if _, err := s.db.Exec(`INSERT INTO user_roles (user_id, role, source) VALUES ('admin', 'admin', 'local')`); err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 
@@ -91,7 +95,7 @@ func TestRegistrationStoreStates(t *testing.T) {
 	local.ProviderID, local.Issuer, local.Subject, local.Email, local.LocalUserID, local.SignInMethod = "", "", "", "", "u1", RegistrationSignInPage
 	insertReg(t, s, local, 5)
 
-	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: r.ID, DecidedBy: "admin", NowMS: 2000}); err != nil {
+	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: r.ID, DecidedBy: "admin", Admin: true, NowMS: 2000}); err != nil {
 		t.Fatal(err)
 	}
 	if got := regByID(t, s, r.ID); got.State != RegistrationRejected || got.DecidedBy != "admin" || got.DecidedAt != 2000 || got.Open(2000) {
@@ -171,7 +175,7 @@ func TestRegistrationStoreOneOpenRequestPerKey(t *testing.T) {
 		t.Errorf("a second open request of the key in the table: %v", err)
 	}
 
-	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: first.ID, DecidedBy: "admin", NowMS: 1500}); err != nil {
+	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: first.ID, DecidedBy: "admin", Admin: true, NowMS: 1500}); err != nil {
 		t.Fatal(err)
 	}
 	insertReg(t, s, again, 5)
@@ -234,7 +238,7 @@ func TestRegistrationStoreLimitPerIdentity(t *testing.T) {
 		t.Fatalf("request beside a browser-first one: %v", err)
 	}
 	// A rejection frees a place; so does a deadline that passed.
-	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: a1.ID, DecidedBy: "admin", NowMS: 1500}); err != nil {
+	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: a1.ID, DecidedBy: "admin", Admin: true, NowMS: 1500}); err != nil {
 		t.Fatal(err)
 	}
 	insertReg(t, s, a3, 2)
@@ -255,7 +259,7 @@ func TestRegistrationStoreConditionalChanges(t *testing.T) {
 	r := regRow(1, "alice")
 	insertReg(t, s, r, 5)
 	reject := func(id string, now int64) error {
-		return s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: id, DecidedBy: "admin", NowMS: now, Audit: regAudit("registration.reject")(r)})
+		return s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: id, DecidedBy: "admin", Admin: true, NowMS: now, Audit: regAudit("registration.reject")(r)})
 	}
 	if err := reject(NewID(), 1500); !errors.Is(err, ErrRegistrationNotFound) {
 		t.Errorf("unknown request: %v", err)
@@ -328,7 +332,7 @@ func TestRegistrationStoreSweep(t *testing.T) {
 	for _, r := range []RegistrationRequestRow{due, later, dev, decided} {
 		insertReg(t, s, r, 5)
 	}
-	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: decided.ID, DecidedBy: "admin", NowMS: 1500}); err != nil {
+	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: decided.ID, DecidedBy: "admin", Admin: true, NowMS: 1500}); err != nil {
 		t.Fatal(err)
 	}
 	closed, err := s.ExpireRegistrationRequests(ctx, due.ExpiresAt, regAudit("registration.expire"))

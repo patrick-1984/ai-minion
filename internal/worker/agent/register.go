@@ -443,6 +443,15 @@ func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollmen
 	}
 	if ok {
 		run.rec = &rec
+	} else if er, ok, err := e.LoadEnrollResume(ctx); err != nil {
+		return nil, Enrollment{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
+	} else if ok {
+		// One pending Hub: an invitation code exchange that waits for its
+		// welcome holds the Hub root the code authenticated; it is finished
+		// with the code or replaced first, also at the same address.
+		return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the enrollment ends. Run the command with the "+
+			"same invitation code again to finish it, or minion worker up --replace (or minion worker reset first) to register instead",
+			ErrEnrollResumeOtherHub, hubLabel(er.HubURL))
 	}
 	return run, Enrollment{}, false, nil
 }
@@ -583,7 +592,7 @@ func refusalReason(pe *proto.Error) string {
 // the state.
 func (r *Registerer) ended(ctx context.Context, run *registerRun, state string, err error) error {
 	if run.rec != nil {
-		if derr := r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen); derr != nil {
+		if derr := r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen, *run.rec); derr != nil {
 			if errors.Is(derr, ErrEnrollmentChanged) {
 				return r.changed(ctx)
 			}
@@ -785,7 +794,7 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 	if run.rec == nil || !sameRegisterResume(*run.rec, rec) {
 		exp, clk := c.exp, r.cfg.WallMono
 		live := func() bool { return !exp.Expired(clk) }
-		switch err := r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, rec, live); {
+		switch err := r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, run.rec, rec, live); {
 		case err == nil:
 		case errors.Is(err, errGuardExpired):
 			return errEnrollExpired

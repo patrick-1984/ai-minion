@@ -795,6 +795,71 @@ func TestWorkerRegisterCLIReplaceWithoutTerminal(t *testing.T) {
 	}
 }
 
+// A replacement without a terminal does not wait without end for a sign-in
+// whose Hub stopped answering after its first answer: after the bound the old
+// Worker is restored (follow-up A2).
+func TestWorkerRegisterCLIReplaceWithoutTerminalIsBounded(t *testing.T) {
+	r := newReplaceRig(t)
+	r.noTTY = true
+	reg := newFakeRegistration(t, regStep{view: deviceView("WDJB-MJHT")}) // then waits
+	r.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, registration: reg.make, browser: func(string) bool { return false },
+		poll: time.Millisecond, firstAnswer: 5 * time.Second, signInWait: 100 * time.Millisecond}
+	signin := deviceView("WDJB-MJHT")
+	r.deps.readStatus = (&fakeWorkerStatus{reports: []agent.StatusReport{statusOf(false, false, "", nil), statusOf(true, false, "idle", &signin)}}).read
+	out, err := r.runIn(readFailer{t}, "--server", "https://new.example:9443", "--non-interactive-share", "all", "--replace",
+		"--register", "--no-browser")
+	if err == nil || !strings.Contains(err.Error(), "did not finish within") {
+		t.Fatalf("replace = %v\n%s", err, out)
+	}
+	if got := readWorkerUpConfig(t, filepath.Join(r.stateDir(), "config.json"))[config.KeyServer]; got != "https://old.example:8443" {
+		t.Errorf("server = %q, want the old Hub", got)
+	}
+	if _, _, cancelled, _ := reg.seen(); !cancelled {
+		t.Error("the registration was not ended")
+	}
+}
+
+// A registration that another run's enrollment at another Hub overtook
+// saves nothing (follow-up C14).
+func TestWorkerRegisterCLIEnrolledElsewhereMeanwhile(t *testing.T) {
+	reg := newFakeRegistration(t)
+	reg.result = &agent.RegisterResult{AlreadyEnrolled: true, Enrollment: agent.Enrollment{HubURL: "https://other.example", Name: "build-box"}}
+	f, _ := regFixture(t, &codeTTY{}, reg, nil)
+	out, err := f.runIn(readFailer{t}, "--configure-only", "--server", regHub, "--share-existing", "later", "--register")
+	if err == nil || !strings.Contains(err.Error(), "was enrolled with the Hub at https://other.example while this command ran") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(f.stateDir(), "config.json")); err == nil {
+		t.Error("settings saved")
+	}
+
+	// The same address, but a Hub whose key is not the given fingerprint.
+	other, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg2 := newFakeRegistration(t)
+	reg2.result = &agent.RegisterResult{AlreadyEnrolled: true, Enrollment: agent.Enrollment{HubURL: regHub, Name: "build-box",
+		Pin: identity.Pin{Pub: other.Public()}}}
+	g, _ := regFixture(t, &codeTTY{}, reg2, nil)
+	pinned, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := identity.FingerprintOf(pinned.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = g.runIn(readFailer{t}, "--configure-only", "--server", regHub, "--share-existing", "later", "--register",
+		"--hub-fingerprint", string(fp))
+	if err == nil || !strings.Contains(err.Error(), "does not match the given Hub fingerprint") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(g.stateDir(), "config.json")); err == nil {
+		t.Error("settings saved")
+	}
+}
+
 // A Worker without a terminal shows the sign-in address and code in
 // worker status, later the account and the confirmation code; --json carries
 // the registration.
@@ -862,6 +927,9 @@ func TestWorkerRegisterCLIHelperArgs(t *testing.T) {
 			[]string{"--register", "--register-until", "first", "--no-browser"}},
 		{ownerHookInput{code: &code, front: &regFront{until: untilApproved, browser: openBrowser}},
 			[]string{"--register-until", "approved"}},
+		// A replacement without a terminal hands its bound over (A2).
+		{ownerHookInput{register: true, front: &regFront{until: untilAwaitingApproval, signInWait: defaultReplaceSignInWait}},
+			[]string{"--register", "--register-until", "approval", "--sign-in-wait", "31m0s", "--no-browser"}},
 	} {
 		if got := tc.in.helperArgs(); !slices.Equal(got, tc.want) {
 			t.Errorf("%+v: %v, want %v", tc.in, got, tc.want)
@@ -874,5 +942,27 @@ func TestWorkerRegisterCLIHelperArgs(t *testing.T) {
 	}
 	if _, ok := parseRegisterUntil("later"); ok {
 		t.Error("an unknown value was accepted")
+	}
+}
+
+// The no-code Compose flow (docs/install/worker-docker.md, follow-up C18):
+// the service's worker up --foreground --register, without a terminal and
+// without MINION_CODE_FILE, runs the registration until the Hub's first
+// answer and then runs the foreground Worker, which continues it.
+func TestWorkerRegisterCLIForegroundForCompose(t *testing.T) {
+	deps, p, _ := foregroundFixture(t, map[string]string{})
+	reg := newFakeRegistration(t, regStep{view: deviceView("WDJB-MJHT")})
+	deps.codes.registration, deps.codes.browser = reg.make, func(string) bool { return false }
+	deps.codes.poll, deps.codes.firstAnswer = time.Millisecond, 5*time.Second
+	cancel, wait, out := startUp(t, deps, p, "--foreground", "--server", regHub, "--share-existing", "later", "--register")
+	if _, _, cancelled, _ := reg.seen(); !cancelled {
+		t.Error("the registration was not handed over to the foreground Worker")
+	}
+	cancel()
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "code: WDJB-MJHT") {
+		t.Errorf("output:\n%s", out)
 	}
 }

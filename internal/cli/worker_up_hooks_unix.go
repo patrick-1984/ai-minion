@@ -145,6 +145,8 @@ func init() {
 			if noBrowser, _ := cmd.Flags().GetBool(noBrowserFlag); noBrowser {
 				f.browser = nil
 			}
+			// The bound of a replacement without a terminal (A2).
+			f.signInWait, _ = cmd.Flags().GetDuration("sign-in-wait")
 			waits := false
 			if v, _ := cmd.Flags().GetString(codeFlag); v == "-" {
 				// The parent hands the invitation code over on standard
@@ -195,6 +197,7 @@ func init() {
 		cmd.Flags().String(codeFlag, "", "With -: read the invitation code from standard input and enroll with it first")
 		cmd.Flags().Bool(registerFlag, false, "Register the Worker by a sign-in first")
 		cmd.Flags().String("register-until", "", "How long a registration runs here: first, approval or approved")
+		cmd.Flags().Duration("sign-in-wait", 0, "The longest time the registration runs here (a replacement without a terminal)")
 		cmd.Flags().Bool(noBrowserFlag, false, "Do not open the sign-in address in a browser")
 		workerCommand(root).AddCommand(cmd)
 	})

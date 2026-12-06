@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -427,5 +429,33 @@ func TestRegistrationsMenuServed(t *testing.T) {
 		if !DefaultRegistry.hasPattern(p) {
 			t.Errorf("%s is not served", p)
 		}
+	}
+}
+
+// A live update of the list keeps the owner an admin chose for a request
+// (A6): run the real live-list.js against a DOM stub; the owner select
+// carries data-keep-value.
+func TestRegistrationsMenuKeepsTheChosenOwner(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	script, err := filepath.Abs(filepath.Join("testdata", "live_list_values_test.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := filepath.Abs(filepath.Join("static", "live-list.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, script, js).CombinedOutput(); err != nil {
+		t.Fatalf("live-list.js: %v\n%s", err, out)
+	}
+	tpl, err := templateFiles.ReadFile("templates/registrations.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(tpl), `data-control="owner" data-keep-value`) {
+		t.Error("the owner select does not keep its value")
 	}
 }

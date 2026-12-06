@@ -73,6 +73,9 @@ type fakeDialogs struct {
 	infos        []string
 	signIns      int
 	window       *fakeWindow
+	provider     int
+	providerOK   bool
+	providers    [][]string
 }
 
 // fakeWindow is the sign-in window: it records its texts, and each text
@@ -110,6 +113,10 @@ func (d *fakeDialogs) Mode(_, _ string, canSelect bool) (string, bool) {
 }
 func (d *fakeDialogs) Info(s string)  { d.infos = append(d.infos, s) }
 func (d *fakeDialogs) Error(s string) { d.errs = append(d.errs, s) }
+func (d *fakeDialogs) ChooseProvider(names []string) (int, bool) {
+	d.providers = append(d.providers, names)
+	return d.provider, d.providerOK
+}
 func (d *fakeDialogs) SignIn() (Window, bool) {
 	d.signIns++
 	if d.window == nil {
@@ -848,5 +855,54 @@ func TestWorkerRegisterCLITraySignInTexts(t *testing.T) {
 		if text, _ := SignInText(reg(js)); strings.Split(text, "\n")[0] != first {
 			t.Errorf("%s: first line of %q, want %q", js, text, first)
 		}
+	}
+}
+
+// Several identity providers: the sign-in window asks for one, once for each
+// offer, and gives the choice to the running Worker (follow-up A12).
+func TestWorkerRegisterCLITrayProviderChoice(t *testing.T) {
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
+	r.d.provider, r.d.providerOK = 1, true
+	offer := `{"hub_url":"https://hub.example","connection":{"live":true},"registration":{"state":"awaiting_login",` +
+		`"providers":[{"id":"sso","name":"Company SSO"},{"id":"partner","name":"Partner"}]}}`
+	device := `{"hub_url":"https://hub.example","connection":{"live":true},"registration":{"state":"awaiting_login","method":"device",` +
+		`"address":"https://idp.example/device","signin_code":"K-1"}}`
+	r.reply(t, "worker status --json", offer)
+	var sent []string
+	r.c.SendChoice = func(_ context.Context, id string) error {
+		sent = append(sent, id)
+		r.reply(t, "worker status --json", device)
+		return nil
+	}
+	r.d.window = &fakeWindow{done: make(chan struct{}), next: func(text string) {
+		if strings.Contains(text, "Code: K-1") {
+			close(r.d.window.done)
+		}
+	}}
+	r.c.SignInEvery = time.Millisecond
+	r.c.Setup()
+	if !reflect.DeepEqual(r.d.providers, [][]string{{"Company SSO", "Partner"}}) || !reflect.DeepEqual(sent, []string{"partner"}) {
+		t.Fatalf("asked %v, sent %v", r.d.providers, sent)
+	}
+	if len(r.d.errs) != 0 {
+		t.Errorf("errors %v", r.d.errs)
+	}
+}
+
+// The address to open of a sign-in text (follow-up A5).
+func TestSignInAddress(t *testing.T) {
+	for text, want := range map[string]string{
+		"Code: K-1\nSign in.\n\nhttps://idp.example/device\n\nWaiting for sign-in...": "https://idp.example/device",
+		"Sign in.\n\nhttps://hub.example/register/x\n":                                "https://hub.example/register/x",
+		"Confirmation code: 482-107\n\nWaiting for approval.":                         "",
+		"file:///etc/passwd\njavascript:alert(1)\nhttps://user:pw@h.example/":         "",
+	} {
+		if got := SignInAddress(text); got != want {
+			t.Errorf("%q: %q, want %q", text, got, want)
+		}
+	}
+	if err := OpenAddress("file:///etc/passwd"); err == nil {
+		t.Error("a file address was opened")
 	}
 }

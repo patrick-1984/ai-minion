@@ -22,7 +22,7 @@ package cli
 //     managername`; an SSH login is StandardIO, a daemon System).
 //
 // The program that opens the address is BROWSER when it is set (on Windows
-// only a program file named with .exe), as in NetBird, and otherwise xdg-open, open (macOS) or the URL
+// only when the program search finds an .exe file for it), as in NetBird, and otherwise xdg-open, open (macOS) or the URL
 // handler of rundll32 (Windows). Only an absolute http or https address with a
 // host name is opened, so nothing else reaches that program as an argument. The browser is started and not waited
 // for; its output goes nowhere.
@@ -51,11 +51,13 @@ type browserOpener struct {
 	desktop func() bool
 	// start starts a program and does not wait for it.
 	start func(name string, args ...string) error
+	// lookPath finds the program file of a name (exec.LookPath).
+	lookPath func(string) (string, error)
 }
 
 // newBrowserOpener returns the opener of this process.
 func newBrowserOpener() browserOpener {
-	return browserOpener{goos: runtime.GOOS, getenv: os.Getenv, desktop: interactiveDesktop, start: startBrowser}
+	return browserOpener{goos: runtime.GOOS, getenv: os.Getenv, desktop: interactiveDesktop, start: startBrowser, lookPath: exec.LookPath}
 }
 
 // openBrowser opens address in the default browser when this process runs in
@@ -98,13 +100,18 @@ func (b browserOpener) remoteShell() bool {
 }
 
 // command returns the program that opens address and its arguments. On
-// Windows BROWSER is honoured only when it names an .exe file: a batch file,
-// or a bare name that the search could resolve to one, would pass the address
-// through the command interpreter, so the address goes to the URL handler of
-// the system instead.
+// Windows BROWSER is honoured only when it names an .exe file and the
+// program search finds an .exe file for it, which is then started by its
+// path: a batch file, also one the search finds for "x.exe" ("x.exe.bat"),
+// would pass the address through the command interpreter, so the address
+// goes to the URL handler of the system instead.
 func (b browserOpener) command(address string) (string, []string) {
-	if browser := b.getenv("BROWSER"); browser != "" && (b.goos != "windows" || strings.EqualFold(windowsExt(browser), ".exe")) {
+	if browser := b.getenv("BROWSER"); browser != "" && b.goos != "windows" {
 		return browser, []string{address}
+	} else if browser != "" && strings.EqualFold(windowsExt(browser), ".exe") && b.lookPath != nil {
+		if path, err := b.lookPath(browser); err == nil && strings.EqualFold(windowsExt(path), ".exe") {
+			return path, []string{address}
+		}
 	}
 	switch b.goos {
 	case "windows":

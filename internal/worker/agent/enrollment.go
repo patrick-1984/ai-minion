@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -586,10 +587,18 @@ func (e *Enrollments) DeletePairResumeIf(ctx context.Context, gen uint64, pairin
 // [ErrEnrollmentChanged]. A nil live always passes. The code enroller sends
 // sig_worker only after it returned. Only the commit of an enrollment and a
 // reset delete the record.
+//
+// The Worker has one pending Hub: a registration resume record of another
+// Hub root refuses the write with [store.ErrEnrollResumeOtherRoot].
 func (e *Enrollments) SaveEnrollResumeIfLive(ctx context.Context, gen uint64, r store.EnrollResume, live func() bool) error {
 	return e.lockedIf(ctx, gen, func() error {
 		if live != nil && !live() {
 			return errGuardExpired
+		}
+		if reg, ok, err := e.LoadRegisterResume(ctx); err != nil {
+			return err
+		} else if ok && !bytes.Equal(reg.RootPub, r.RootPub) {
+			return store.ErrEnrollResumeOtherRoot
 		}
 		return e.repo.SaveEnrollResume(ctx, r)
 	})
@@ -605,27 +614,70 @@ func (e *Enrollments) LoadEnrollResume(ctx context.Context) (r store.EnrollResum
 	return r, err == nil, err
 }
 
+// ErrPendingHubChanged: another registration or enrollment of this Worker
+// that ran at the same time changed its pending Hub (the resume records)
+// since this run read it; this run stops and changes nothing.
+var ErrPendingHubChanged = errors.New("another registration or enrollment of this Worker that ran at the same time changed its pending Hub; " +
+	"run the command again to go on with that Hub, or minion worker up --replace to start over")
+
 // SaveRegisterResumeIfLive stores the resume record of a registration that
 // waits (epic E2) durably for the registration of generation gen, with an
 // expiry check inside the guard, immediately before the write: nothing is
 // stored (errGuardExpired) when live reports false, and a moved generation
 // is [ErrEnrollmentChanged]. A nil live always passes.
-func (e *Enrollments) SaveRegisterResumeIfLive(ctx context.Context, gen uint64, r store.RegisterResume, live func() bool) error {
+//
+// The write is conditional on the record the run observed (prev, nil for
+// none): a record another run wrote or deleted meanwhile, or, for a first
+// record, an enrolment resume record of another Hub root, refuses it with
+// [ErrPendingHubChanged]. The Worker has one pending Hub.
+func (e *Enrollments) SaveRegisterResumeIfLive(ctx context.Context, gen uint64, prev *store.RegisterResume, r store.RegisterResume,
+	live func() bool) error {
 	return e.lockedIf(ctx, gen, func() error {
 		if live != nil && !live() {
 			return errGuardExpired
+		}
+		if err := e.pendingHubIs(ctx, prev, r.RootPub); err != nil {
+			return err
 		}
 		return e.repo.SaveRegisterResume(ctx, r)
 	})
 }
 
+// pendingHubIs checks, under the guard, that the registration resume record
+// is still prev (nil for none) and, without one, that no enrolment resume
+// record names a Hub root other than root.
+func (e *Enrollments) pendingHubIs(ctx context.Context, prev *store.RegisterResume, root []byte) error {
+	cur, ok, err := e.LoadRegisterResume(ctx)
+	switch {
+	case err != nil:
+		return err
+	case ok != (prev != nil), ok && !sameRegisterResume(cur, *prev):
+		return ErrPendingHubChanged
+	case ok:
+		return nil
+	}
+	if er, ok, err := e.LoadEnrollResume(ctx); err != nil {
+		return err
+	} else if ok && !bytes.Equal(er.RootPub, root) {
+		return ErrPendingHubChanged
+	}
+	return nil
+}
+
 // RegisterFromEnrollResumeIfLive turns the enrolment resume record of an
 // invitation code exchange into the registration resume record r (flow 4.3),
-// under the same guard as [Enrollments.SaveRegisterResumeIfLive].
+// under the same guard as [Enrollments.SaveRegisterResumeIfLive]; a
+// registration resume record of another Hub root or request refuses it with
+// [ErrPendingHubChanged].
 func (e *Enrollments) RegisterFromEnrollResumeIfLive(ctx context.Context, gen uint64, r store.RegisterResume, live func() bool) error {
 	return e.lockedIf(ctx, gen, func() error {
 		if live != nil && !live() {
 			return errGuardExpired
+		}
+		if reg, ok, err := e.LoadRegisterResume(ctx); err != nil {
+			return err
+		} else if ok && (!bytes.Equal(reg.RootPub, r.RootPub) || reg.RequestID != r.RequestID) {
+			return ErrPendingHubChanged
 		}
 		return e.repo.RegisterFromEnrollResume(ctx, r)
 	})
@@ -643,9 +695,13 @@ func (e *Enrollments) LoadRegisterResume(ctx context.Context) (r store.RegisterR
 
 // DeleteRegisterResumeIf deletes the resume record of a registration that the
 // Hub ended, under the state guard and only while the generation is still
-// gen.
-func (e *Enrollments) DeleteRegisterResumeIf(ctx context.Context, gen uint64) error {
+// gen and the record is still prev: a record another run wrote meanwhile
+// stays.
+func (e *Enrollments) DeleteRegisterResumeIf(ctx context.Context, gen uint64, prev store.RegisterResume) error {
 	return e.lockedIf(ctx, gen, func() error {
+		if cur, ok, err := e.LoadRegisterResume(ctx); err != nil || !ok || !sameRegisterResume(cur, prev) {
+			return err
+		}
 		_, err := e.repo.DeleteRegisterResume(ctx)
 		return err
 	})

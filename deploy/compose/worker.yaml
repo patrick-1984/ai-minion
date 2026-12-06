@@ -67,6 +67,9 @@ services:
       init:
         condition: service_completed_successfully
     entrypoint: ["/bin/sh", "/usr/local/bin/bootstrap.sh"]
+    # Without an invitation code (a sign-in instead): delete MINION_CODE_FILE
+    # below and use ["worker", "up", "--foreground", "--register"]
+    # (docs/install/worker-docker.md).
     command: ["worker", "up", "--foreground"]
     environment:
       # An exact version, or a channel (0.6, 0, latest). With an exact version

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/http"
 	"net/url"
 	"time"
 
@@ -135,23 +136,55 @@ func (s *Service) AwaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Ident
 }
 
 // deviceOAuth is the client configuration of the device grant. The client
-// authenticates with its secret in the form: the device request cannot carry
-// it in a header (oauth2 sends only the form there), and a fixed style keeps
-// every poll at one request, where the detection of the style would send each
-// pending poll twice.
+// authenticates with its secret in the form, or in the Authorization header
+// when the provider names only client_secret_basic (p.basicAuth); a fixed
+// style keeps every poll at one request, where the detection of the style
+// would send each pending poll twice.
 func (p *Provider) deviceOAuth() *oauth2.Config {
 	c := p.oauth("")
 	c.Scopes = deviceScopes
 	c.Endpoint.DeviceAuthURL = p.deviceAuthURL
 	c.Endpoint.AuthStyle = oauth2.AuthStyleInParams
+	if p.basicAuth {
+		c.Endpoint.AuthStyle = oauth2.AuthStyleInHeader
+	}
 	return c
+}
+
+// deviceClient is the HTTP client of the device request. oauth2 sends only
+// the form there, so with p.basicAuth this client adds the client id and
+// secret as the Authorization header (RFC 6749, section 2.3.1).
+func (p *Provider) deviceClient() *http.Client {
+	secret := p.cfg.ClientSecret.Reveal()
+	if !p.basicAuth || secret == "" {
+		return p.client
+	}
+	c := *p.client
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	c.Transport = basicAuthTransport{base: base, id: url.QueryEscape(p.cfg.ClientID), secret: url.QueryEscape(secret)}
+	return &c
+}
+
+// basicAuthTransport adds HTTP Basic authentication to each request.
+type basicAuthTransport struct {
+	base       http.RoundTripper
+	id, secret string
+}
+
+func (t basicAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.SetBasicAuth(t.id, t.secret)
+	return t.base.RoundTrip(r)
 }
 
 func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error) {
 	if p.deviceAuthURL == "" {
 		return nil, fmt.Errorf("%w: the provider announces no https device authorization endpoint", ErrDeviceUnavailable)
 	}
-	ctx, cancel := context.WithTimeout(gooidc.ClientContext(ctx, p.client), p.cfg.timeout())
+	ctx, cancel := context.WithTimeout(gooidc.ClientContext(ctx, p.deviceClient()), p.cfg.timeout())
 	defer cancel()
 	// The attempt carries a PKCE challenge (S256), as the browser login does:
 	// a provider that requires PKCE for the Hub's client (Keycloak with
@@ -159,7 +192,7 @@ func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error)
 	// one that does not ignores it.
 	verifier := oauth2.GenerateVerifier()
 	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(verifier)}
-	if secret := p.cfg.ClientSecret.Reveal(); secret != "" {
+	if secret := p.cfg.ClientSecret.Reveal(); secret != "" && !p.basicAuth {
 		opts = append(opts, oauth2.SetAuthURLParam("client_secret", secret))
 	}
 	da, err := p.deviceOAuth().DeviceAuth(ctx, opts...)

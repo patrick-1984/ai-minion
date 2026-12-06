@@ -412,6 +412,24 @@ func TestRegistrationServiceLimits(t *testing.T) {
 		})
 	}
 
+	// A filed request leaves the memory: its Worker comes back to it also
+	// while new sign-ins fill the pending limits.
+	t.Run("filed request at the limit", func(t *testing.T) {
+		h := newRegHub(t, func(o *RegistrationOptions) { o.MaxPending = 1 })
+		key := newKey(t)
+		w, p := h.file(key, aliceIdP)
+		w.close()
+		h.connect(newKey(t)).pending()
+		h.connect(newKey(t)).refusedBeforeKeyWork(proto.CodeRateLimited)
+		if again := h.connect(key).pending(); again.RequestID != p.RequestID || again.State != proto.RegisterAwaitingApproval {
+			t.Errorf("reconnect = %+v, want the filed request %s", again, p.RequestID)
+		}
+		// A request whose deadline passed needs a new sign-in: the limits
+		// hold its key before the key work.
+		h.clock.Advance(8 * 24 * time.Hour)
+		h.connect(key).refusedBeforeKeyWork(proto.CodeRateLimited)
+	})
+
 	t.Run("mode not enabled", func(t *testing.T) {
 		// Without EnableRegistration (a Hub without the registration
 		// module) the Hub refuses the mode before any key work.
@@ -500,6 +518,30 @@ func TestRegistrationServicePageMethod(t *testing.T) {
 		}
 		if a := w.pending(); a.State != proto.RegisterAwaitingApproval {
 			t.Fatalf("after the sign-in = %+v", a)
+		}
+	})
+
+	// A device sign-in whose time on the Hub ends while the provider's code
+	// is still valid changes to the Hub page with its own time; the page's
+	// time then ends the request.
+	t.Run("the device sign-in's time is over", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		w := h.connect(newKey(t))
+		p := w.pending()
+		if p.SignIn == nil || p.SignIn.Method != proto.SignInDevice {
+			t.Fatalf("first = %+v", p)
+		}
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		pg := w.pending()
+		if pg.RequestID != p.RequestID || pg.SignIn == nil || pg.SignIn.Method != proto.SignInPage {
+			t.Fatalf("after the device's time = %+v", pg)
+		}
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		w.refused(proto.CodeRegistrationExpired)
+		if rows := h.requests(); len(rows) != 0 {
+			t.Errorf("stored: %+v", rows)
 		}
 	})
 
@@ -604,6 +646,32 @@ func TestRegistrationServiceRefusals(t *testing.T) {
 			}
 		})
 	}
+
+	// The policy is checked again once the filing holds the write lock: a
+	// provider or domain change made meanwhile refuses the sign-in.
+	t.Run("changed while filed", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		key := newKey(t)
+		w := h.connect(key)
+		p := w.pending()
+		who := aliceIdP
+		who.Recheck = func(context.Context) error { return &SignInRefusedError{Reason: proto.SignInRefusedDomain} }
+		h.signIn.signIn(t, fakeResult{who: who})
+		f := w.refused(proto.CodeSignInRefused)
+		var d struct{ Reason string }
+		if json.Unmarshal(f.Details, &d) != nil || d.Reason != proto.SignInRefusedDomain {
+			t.Errorf("details = %s", f.Details)
+		}
+		if rows := h.requests(); len(rows) != 0 {
+			t.Errorf("stored: %+v", rows)
+		}
+		if ev := h.audited(AuditRegistrationSignInRefused); len(ev) != 1 || ev[0].Target != p.RequestID {
+			t.Errorf("audit = %+v", ev)
+		}
+		if again := h.connect(key).pending(); again.RequestID != p.RequestID || again.SignIn == nil {
+			t.Errorf("the next connection = %+v", again)
+		}
+	})
 
 	t.Run("on the page", func(t *testing.T) {
 		h := newRegHub(t, nil)
@@ -779,11 +847,11 @@ func TestRegistrationServiceReconnect(t *testing.T) {
 	})
 
 	t.Run("rejected", func(t *testing.T) {
-		h := newRegHub(t, nil)
+		h := newApprovalHub(t, nil)
 		key := newKey(t)
 		w, p := h.file(key, aliceIdP)
 		reject := func(id string) {
-			if err := h.st.RejectRegistrationRequest(ctx, store.RejectRegistrationParams{ID: id, DecidedBy: root.UserID, NowMS: store.UnixMS(h.clock.Now())}); err != nil {
+			if err := h.st.RejectRegistrationRequest(ctx, store.RejectRegistrationParams{ID: id, DecidedBy: root.UserID, Admin: true, NowMS: store.UnixMS(h.clock.Now())}); err != nil {
 				t.Fatal(err)
 			}
 			h.regs.wake(hex.EncodeToString(key.Public()))
@@ -827,6 +895,10 @@ func TestRegistrationServiceReconnect(t *testing.T) {
 		key := newKey(t)
 		w := h.connect(key)
 		p := w.pending()
+		// The device sign-in's time, then the Hub page's.
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		w.pending()
 		h.clock.Advance(RegistrationLoginTTL)
 		h.regs.Sweep(ctx)
 		w.refused(proto.CodeRegistrationExpired)

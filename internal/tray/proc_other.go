@@ -1,7 +1,12 @@
-//go:build !windows
+//go:build !windows && !unix
 
 package tray
 
-import "os/exec"
+import (
+	"errors"
+	"os/exec"
+)
 
-func hideWindow(*exec.Cmd) {}
+func hideWindow(*exec.Cmd, bool) {}
+
+func openAddress(string) error { return errors.ErrUnsupported }

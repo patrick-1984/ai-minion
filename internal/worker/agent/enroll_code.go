@@ -333,6 +333,13 @@ func (c *CodeEnroller) begin(ctx context.Context, code identity.PairingCode) (ru
 	}
 	if ok {
 		run.rec = &rec
+	} else if reg, ok, err := e.LoadRegisterResume(ctx); err != nil {
+		return nil, Enrollment{}, false, fmt.Errorf("read the registration resume record: %w", err)
+	} else if ok && !sameHubAddress(reg.HubURL, c.cfg.HubURL) {
+		// One pending Hub: a registration that waits at another Hub ends or
+		// is replaced first.
+		return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the registration ends. To enroll with this Hub "+
+			"instead, run minion worker up --replace (or minion worker reset first)", ErrRegisterResumeOtherHub, hubLabel(reg.HubURL))
 	}
 	return run, Enrollment{}, false, nil
 }
@@ -712,6 +719,12 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 	case proto.TypeWelcome:
 		return &CodeOutcome{Pin: res.Pin, Welcome: reply.Welcome, Ratchet: res.Ratchet, Expiry: &exp}, nil
 	case proto.TypeRevoke:
+		// Applied only when the operational key of this connection signed
+		// it for this handshake, as on every other connection (connector.go
+		// applyRevoke): another revoke ends nothing.
+		if err := identity.Verify(res.OpPub, identity.PurposeRevoke, res.TranscriptHash[:], reply.RevokeSig); err != nil {
+			return nil, errors.New("the Hub sent a revoke that the operational key of this connection did not sign for it; it was ignored")
+		}
 		return nil, errCodeKeyRevoked
 	}
 	return nil, fmt.Errorf("the Hub answered the invitation code with %q instead of a welcome", reply.Type)

@@ -52,6 +52,9 @@ type stubCodeHub struct {
 	frames   [][]string // per connection: the handshake frames the Worker sent
 	pending  bool
 	revoke   bool
+	// revokeUnsigned sends that many revokes without a valid signature
+	// before the welcome.
+	revokeUnsigned int
 	// dropBeforeWelcome closes that many authenticated connections without
 	// an answer (a lost reply); afterAuth runs once the Hub has sig_worker.
 	dropBeforeWelcome int
@@ -149,6 +152,10 @@ func (h *stubCodeHub) serve(w http.ResponseWriter, r *http.Request) {
 	if drop {
 		h.dropBeforeWelcome--
 	}
+	unsigned := h.revokeUnsigned > 0
+	if unsigned {
+		h.revokeUnsigned--
+	}
 	h.mu.Unlock()
 	if after != nil {
 		after()
@@ -157,8 +164,14 @@ func (h *stubCodeHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = res.Channel.Close()
 		return
 	}
-	if revoke {
-		_ = proto.WriteFrame(res.Channel, proto.StreamFrameLimit, map[string]any{"type": proto.TypeRevoke, "sig": []byte("unsigned")})
+	if revoke || unsigned {
+		sig := []byte("unsigned")
+		if revoke {
+			if sig, err = hc.Key.Sign(identity.PurposeRevoke, res.TranscriptHash[:]); err != nil {
+				return
+			}
+		}
+		_ = proto.WriteFrame(res.Channel, proto.StreamFrameLimit, map[string]any{"type": proto.TypeRevoke, "sig": identity.B64(sig)})
 		_ = res.Channel.Close()
 		return
 	}
@@ -659,6 +672,23 @@ func TestWorkerEnrollCodeAnswersOfTheHub(t *testing.T) {
 			}
 		})
 	}
+	// A revoke that this connection's operational key did not sign stops
+	// nothing: the run connects again and enrolls (follow-up A13).
+	t.Run("unsigned revoke", func(t *testing.T) {
+		code := identity.NewPairingCode()
+		h := newStubCodeHub(t, code)
+		h.set(func(h *stubCodeHub) { h.revokeUnsigned = 1 })
+		w := newCodeWorker(t, "")
+		if _, err := w.enroller(t, h.url()).Enroll(context.Background(), code); err != nil {
+			t.Fatal(err)
+		}
+		if h.connects.Load() != 2 {
+			t.Fatalf("connects %d", h.connects.Load())
+		}
+		if _, enrolled, _ := w.enr.Load(context.Background()); !enrolled {
+			t.Fatal("not enrolled")
+		}
+	})
 	t.Run("already enrolled", func(t *testing.T) {
 		code := identity.NewPairingCode()
 		h := newStubCodeHub(t, code)
