@@ -86,7 +86,7 @@ type Welcome struct {
 	// that this Hub relays signed calls (epic E5): the Worker signs its calls
 	// that can reach a Worker (proto.CallerProof) and resolves a target given
 	// as text first. An older Hub omits it, and the Worker then calls without
-	// a proof. Not stated while proto.CallSignEnabled is off.
+	// a proof.
 	CallSignV1 bool `json:"call_sign_v1,omitempty"`
 	// HubTLS states how the request of this connection reached the Hub
 	// (v0.11.0, design 4.6): on the Hub's own TLS listener, with the key of

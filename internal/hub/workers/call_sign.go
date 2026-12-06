@@ -29,12 +29,6 @@ import (
 // connection that changes it marks every Worker for a new map before the
 // Worker is welcomed (policy_push.go).
 
-// callSignOn is the build switch of epic E5 on the Hub
-// (proto.CallSignEnabled): while it is off the Hub states no call_sign_v1,
-// relays no proof, serves no target_resolve and lists no peer as signing.
-// Tests switch it on.
-var callSignOn = proto.CallSignEnabled
-
 // callerRelay is the proof of a signed call and the bytes of the caller's
 // arguments it signs, as the call frame carried them.
 type callerRelay struct {
@@ -43,9 +37,9 @@ type callerRelay struct {
 }
 
 // newCallerRelay returns the relay of the proof p over the argument bytes
-// args, nil for a call without a proof or while the build switch is off.
+// args, nil for a call without a proof.
 func newCallerRelay(p *proto.CallerProof, args []byte) *callerRelay {
-	if !callSignOn || p == nil {
+	if p == nil {
 		return nil
 	}
 	return &callerRelay{proof: *p, args: args}
@@ -96,7 +90,7 @@ func hubArgs(op string, args json.RawMessage) (json.RawMessage, error) {
 // callSigns reports whether the Hub relays signed calls of a connection
 // whose hello announced features: it states call_sign_v1 in its welcome.
 func callSigns(features []string) bool {
-	return callSignOn && slices.Contains(features, proto.FeatureCallSign)
+	return slices.Contains(features, proto.FeatureCallSign)
 }
 
 // callerSigns records whether the latest connection of the approved Worker

@@ -156,6 +156,16 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			return proto.NormaliseFeatures(append(baseFeatures(), proto.FeaturePolicyMap))
 		}
 	}
+	// call.sign (epic E5): on a connection whose welcome states call_sign_v1
+	// the call clients of this Worker (the hub pipe module, the master lane)
+	// sign every call that can reach a Worker, and the op server verifies the
+	// proof of a calling Worker on the Hub's requests (call_verify.go).
+	{
+		baseFeatures := features
+		features = func() []string {
+			return proto.NormaliseFeatures(append(baseFeatures(), proto.FeatureCallSign))
+		}
+	}
 	// The read-back receiver exists before the connector dials, so that the
 	// very first signed hello already carries usage_readback_v1: a Hub decides
 	// once per connection whether to deliver, and a hello without the feature

@@ -130,15 +130,8 @@ const (
 	// call-proof (caller.go), and it verifies the proof of a calling Worker
 	// on the requests the Hub relays to it. The Hub states call_sign_v1 only
 	// to a Worker that announced it, and relays a signed call with its proof
-	// only to a target that announced it. Announced only while
-	// [CallSignEnabled] is on.
+	// only to a target that announced it.
 	FeatureCallSign = "call.sign"
-	// CallSignEnabled is the build switch of epic E5 (signed Worker calls).
-	// While it is off the Worker does not announce [FeatureCallSign] and the
-	// Hub does not state call_sign_v1, so that a build of main contains only
-	// complete epics. The last pull request of the epic turns it on and
-	// removes it.
-	CallSignEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

@@ -56,9 +56,8 @@ package workers
 //
 // The target of a call may be written in the human form
 // "worker-name:session-name" (a JSON string); the Hub resolves it in the
-// caller's space exactly as REST does. While the build switch of epic E5 is
-// on, target_resolve answers that resolution itself, for a Worker that signs
-// its calls (call_sign.go).
+// caller's space exactly as REST does. target_resolve (epic E5) answers that
+// resolution itself, for a Worker that signs its calls (call_sign.go).
 
 import (
 	"context"
@@ -325,11 +324,9 @@ func NewCallServer(cfg CallServerConfig) *CallServer {
 		log = slog.Default()
 	}
 	s := &CallServer{cfg: cfg, log: log, telemetry: cfg.Telemetry, handlers: map[string]CallFunc{}, grantOnly: map[string]bool{}, active: map[string]int{}}
-	if callSignOn {
-		// target_resolve (epic E5): the call server answers it with the
-		// resolution of decodeArgs.
-		s.handlers[ops.OpTargetResolve] = resolveTarget
-	}
+	// target_resolve (epic E5): the call server answers it with the
+	// resolution of decodeArgs.
+	s.handlers[ops.OpTargetResolve] = resolveTarget
 	return s
 }
 

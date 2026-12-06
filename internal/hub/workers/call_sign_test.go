@@ -17,14 +17,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
-// switchCallSignOn turns the build switch of epic E5 on for one test.
-func switchCallSignOn(t *testing.T) {
-	t.Helper()
-	was := callSignOn
-	callSignOn = true
-	t.Cleanup(func() { callSignOn = was })
-}
-
 // signCall returns the arguments in the form of the call frame and the proof
 // of key over them, as a Worker that signs its calls makes them.
 func signCall(t *testing.T, key *identity.Key, caller, target, op, source string, args any) (json.RawMessage, proto.CallerProof) {
@@ -88,8 +80,7 @@ func checkRelayed(t *testing.T, req OpRequest, key *identity.Key, caller, target
 }
 
 // TestCallRelayWelcome: the welcome states call_sign_v1 to a Worker that
-// announced call.sign, and to no other Worker; nothing while the build switch
-// is off.
+// announced call.sign, and to no other Worker.
 func TestCallRelayWelcome(t *testing.T) {
 	h := newTestHub(t, nil)
 	owner := seedUser(t, h.st, "alice", false)
@@ -97,10 +88,6 @@ func TestCallRelayWelcome(t *testing.T) {
 	h.enrol(signer, owner, "alice-signer")
 	h.enrol(plain, owner, "alice-plain")
 
-	if w := h.dialMapped(t, signer, proto.FeatureCallSign); w.welcome.CallSignV1 {
-		t.Fatal("call_sign_v1 is stated while the build switch is off")
-	}
-	switchCallSignOn(t)
 	if w := h.dialMapped(t, signer, proto.FeatureCallSign); !w.welcome.CallSignV1 {
 		t.Fatalf("welcome of a Worker that announced call.sign = %+v", w.welcome)
 	}
@@ -117,7 +104,6 @@ func TestCallRelayWelcome(t *testing.T) {
 // not announce the feature gets the request as before. A retry with a new
 // proof is answered from the stored answer: nothing is relayed.
 func TestCallRelayPipeSend(t *testing.T) {
-	switchCallSignOn(t)
 	key := newKey(t)
 	for _, verifies := range []bool{true, false} {
 		t.Run("target verifies="+strconv.FormatBool(verifies), func(t *testing.T) {
@@ -177,7 +163,6 @@ func TestCallRelayPipeSend(t *testing.T) {
 // empty hub_args. A proof that cannot be relayed is refused for a target that
 // verifies, with nothing sent, and not looked at for a target that does not.
 func TestCallRelayHubMembers(t *testing.T) {
-	switchCallSignOn(t)
 	key := newKey(t)
 	r := newSCRig(t)
 	r.targetOnline(proto.NormaliseFeatures([]string{proto.FeatureSendTextAgentOnly, proto.FeatureCallSign})...)
@@ -240,7 +225,6 @@ func TestCallRelayHubMembers(t *testing.T) {
 // that verifies with the proof and the bytes of the arguments of the
 // envelope, and with agent_only and submit of the Hub in hub_args.
 func TestCallRelayMasterLane(t *testing.T) {
-	switchCallSignOn(t)
 	key := newKey(t)
 	r := newMasterRig(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
@@ -275,15 +259,8 @@ func TestCallRelayMasterLane(t *testing.T) {
 // its own Worker for the Worker identity, the Workers of the key's owner for a
 // bound key, the targets of a nomination for a nominated session. A Worker
 // out of reach is not found, a target object is refused, and no Worker is
-// asked. The operation is not served while the build switch is off.
+// asked.
 func TestCallRelayTargetResolve(t *testing.T) {
-	off := newSCRig(t)
-	frames, _ := off.call(t, wAlicePi1.ID, scRequest(ops.OpTargetResolve, map[string]any{"target": "pi-2:main"}, "", ""), nil)
-	if c := errCodeOf(t, frames); c != proto.CodeUnsupportedOp {
-		t.Fatalf("target_resolve with the build switch off: %q, want unsupported_op", c)
-	}
-
-	switchCallSignOn(t)
 	r := newSCRig(t)
 	r.grants.set(t, wRootLab.ID, "boss", gAlicePi2, gBobBuild)
 	cases := []struct {
@@ -328,7 +305,6 @@ func TestCallRelayTargetResolve(t *testing.T) {
 // TestCallRelayHubAnswered: a call the Hub answers itself uses no proof: with
 // a proof it is answered as without one, and no Worker is asked.
 func TestCallRelayHubAnswered(t *testing.T) {
-	switchCallSignOn(t)
 	key := newKey(t)
 	r := newSCRig(t)
 	r.grants.set(t, wRootLab.ID, "boss", gAlicePi2)
@@ -371,7 +347,6 @@ func TestCallRelayHubAnswered(t *testing.T) {
 // the features of its latest connection: a connection that changes it gives
 // the other Workers a new map before it can call, in either direction.
 func TestCallRelaySignsCalls(t *testing.T) {
-	switchCallSignOn(t)
 	f := newMapFixture(t, 0)
 	h := f.h
 	// c may call a: a direct grant of its session main.

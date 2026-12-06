@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -546,7 +547,8 @@ func TestCallServerHandleRejectsBadRegistrations(t *testing.T) {
 	if err := cs.Handle(ops.OpPipeRead, ok); err == nil {
 		t.Error("a duplicate handler was accepted")
 	}
-	if got := cs.Ops(); len(got) != 1 || got[0] != ops.OpPipeRead {
+	// target_resolve (epic E5) is served by every call server.
+	if got := cs.Ops(); len(got) != 2 || !slices.Contains(got, ops.OpPipeRead) || !slices.Contains(got, ops.OpTargetResolve) {
 		t.Errorf("Ops = %v", got)
 	}
 }

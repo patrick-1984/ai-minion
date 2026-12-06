@@ -166,8 +166,9 @@ func TestConnectorModuleConnectsAndAnnouncesTheExecutorOps(t *testing.T) {
 	// the connector dials, so the Hub's once-per-connection decision to deliver
 	// is not made against a hello that lacks it.
 	// policy.map is in it too: the op server module hands the access maps to
-	// this connector (epic E4).
-	wantFeatures := []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeaturePolicyMap, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit, proto.FeatureUsageReadbackV1}
+	// this connector (epic E4); and call.sign: the Worker signs its calls and
+	// verifies its callers (epic E5).
+	wantFeatures := []string{proto.FeatureAnswerReviewed, proto.FeatureCallSign, proto.FeaturePipeCausal, proto.FeaturePolicyMap, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit, proto.FeatureUsageReadbackV1}
 	if !slices.Equal(p.Features, wantFeatures) {
 		t.Errorf("hello features = %v, want %v", p.Features, wantFeatures)
 	}
