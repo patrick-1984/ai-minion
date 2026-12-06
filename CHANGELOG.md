@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Automatic removal of offline Workers (off by default).** With the Hub setting `worker_auto_remove_offline_days` (**Administration > Hub settings**, `MINION_WORKER_AUTO_REMOVE_OFFLINE_DAYS`; `0`, the default, is off) the Hub removes, once an hour, every Worker that has not been connected for more than that many days, exactly as a removal by hand: tombstone, withdrawal list, audit record with the actor `system`, and the signed revoke when the Worker comes back, after which it must be reset and enrolled again. Only the time while the Hub runs counts: at every start the Hub moves each Worker's last-seen time forward over the time it did not run, so a Worker that was connected when the Hub stopped, with or without notice, is not removed for the Hub's downtime. Hub migration 0047. See [after pairing](docs/guides/pairing.md#after-pairing).
+
+### Changed
+
+- **`minion worker reset` and `minion worker up --replace` tell the old Hub.** Before the old identity is deleted it is kept as a pending revocation, and the command asks the old Hub to remove the Worker (`worker_retire` with the reason `reset` or `replace`, recorded in the audit log). When the Hub cannot be reached the reset goes on, the command says so, and the Worker service repeats the request until the Hub answered.
+
 ## v0.27.0
 
 ### Added
