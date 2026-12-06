@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -257,3 +259,19 @@ type nopChowner struct{}
 
 func (nopChowner) ChownDir(*os.File, int, int) error       { return nil }
 func (nopChowner) Lchown(*os.Root, string, int, int) error { return nil }
+
+// enrolledHubURL returns the Hub address that the enrollment of this Worker
+// recorded (agent.EnrollmentHubFile), or "" when there is none.
+func (s *upState) enrolledHubURL() string {
+	var raw []byte
+	var err error
+	if s.root != nil {
+		raw, err = s.root.ReadFile(agent.EnrollmentHubFile)
+	} else {
+		raw, err = os.ReadFile(filepath.Join(s.dir, agent.EnrollmentHubFile))
+	}
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}

@@ -865,3 +865,62 @@ func TestWorkerCodeInputEnrolledMeanwhileWithAnotherHub(t *testing.T) {
 		}
 	}
 }
+
+// The guard against another Hub also holds when the config file has no Hub
+// address (an enrollment in the foreground saves none): the address that the
+// enrollment recorded counts. And an empty answer at the prompt, while another
+// run enrolled the Worker with another Hub, stops before anything is saved.
+func TestWorkerCodeInputAnotherHubByTheEnrollmentAddress(t *testing.T) {
+	t.Run("no saved address", func(t *testing.T) {
+		f, _, tty := codeFixture(t)
+		tty.noTTY, tty.typed = false, testInvitationCode+"\n"
+		if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(f.stateDir(), workerConfigName)
+		cfg, err := config.LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Delete(config.KeyServer)
+		if err := cfg.Save(); err != nil {
+			t.Fatal(err)
+		}
+		calls := len(f.runCalls())
+		_, err = f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+		if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") {
+			t.Fatalf("another Hub without a saved address: %v", err)
+		}
+		if len(f.runCalls()) != calls {
+			t.Errorf("the service was changed: %v", f.runCalls())
+		}
+	})
+	t.Run("empty answer while another run enrolled", func(t *testing.T) {
+		f, d, _ := codeFixture(t)
+		f.deps.codes.tty = func() (io.ReadWriteCloser, error) {
+			st, err := store.OpenContext(context.Background(), f.stateDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			e, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
+				Enrollment: agent.NewEnrollments(st, f.stateDir()), Dialer: d, HubURL: testCodeHub, Name: "build-box",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, _ := identity.ParsePairingCode(testInvitationCode)
+			if _, err := e.Enroll(context.Background(), code); err != nil {
+				t.Fatal(err)
+			}
+			return fakeTTY{strings.NewReader("\n"), &bytes.Buffer{}}, nil
+		}
+		_, err := f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+		if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") {
+			t.Fatalf("empty answer, enrolled meanwhile: %v", err)
+		}
+		if calls := f.runCalls(); len(calls) != 0 {
+			t.Errorf("the service was changed: %v", calls)
+		}
+	})
+}

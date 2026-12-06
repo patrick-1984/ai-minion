@@ -749,7 +749,11 @@ var _ EnrollmentRepo = (*store.Store)(nil)
 // next to the epoch file, not in worker.db, because it is written under the same
 // lock and needs no schema change; it is only read for an enrolled Worker and is
 // replaced or removed by every commit and wipe.
-const enrollmentHubFile = "enrollment.hub"
+const enrollmentHubFile = EnrollmentHubFile
+
+// EnrollmentHubFile is the file in the state directory that records the Hub
+// address of the enrollment.
+const EnrollmentHubFile = "enrollment.hub"
 
 func (e *Enrollments) hubURLPath() string { return filepath.Join(e.stateDir, enrollmentHubFile) }
 

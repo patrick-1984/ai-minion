@@ -215,9 +215,14 @@ func appendWithdrawalLines(p string, buf []byte) (err error) {
 	return f.Sync()
 }
 
+// linkWithdrawals is os.Link; tests replace it to play a file system without
+// hard links.
+var linkWithdrawals = os.Link
+
 // newWithdrawalList writes a new list at p with buf: into a private temporary
-// file beside it, synced, then linked to p, which must not exist (an error
-// that matches os.ErrExist otherwise).
+// file beside it, synced, then linked to p (renamed on a file system without
+// hard links), which must not exist (an error that matches os.ErrExist
+// otherwise).
 func newWithdrawalList(p string, buf []byte) error {
 	tmp, err := createPrivateTemp(filepath.Dir(p), "."+WithdrawalsFile+".new-")
 	if err != nil {
@@ -229,8 +234,18 @@ func newWithdrawalList(p string, buf []byte) error {
 	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
-	if err := os.Link(name, p); err != nil {
+	switch err := linkWithdrawals(name, p); {
+	case errors.Is(err, os.ErrExist):
 		return err
+	case err != nil:
+		// No hard links here: a rename, after the check that the list
+		// still does not exist (its writers hold withdrawMu).
+		if _, serr := os.Lstat(p); serr == nil {
+			return &os.LinkError{Op: "link", Old: name, New: p, Err: os.ErrExist}
+		}
+		if err := os.Rename(name, p); err != nil {
+			return err
+		}
 	}
 	syncWithdrawalsDir(filepath.Dir(p))
 	return nil
