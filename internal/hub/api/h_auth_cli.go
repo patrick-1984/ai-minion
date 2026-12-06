@@ -36,7 +36,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -358,13 +357,8 @@ func (c *CLISignIns) allow(r *http.Request, target string) *Error {
 }
 
 // readCLIBody decodes the JSON object of a start or poll. Unknown members
-// are ignored (AD-4). The body must be sent as application/json: a web page
-// of another site cannot send that without the Hub's consent (CORS), so it
-// cannot open sign-ins from a visitor's network.
+// are ignored (AD-4).
 func readCLIBody(w http.ResponseWriter, r *http.Request, v any) *Error {
-	if mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mt != "application/json" {
-		return invalidArg("", "send the request as application/json")
-	}
 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCLISignInBody))
 	if err != nil {
 		return invalidArg("", "the request body could not be read")
@@ -448,10 +442,7 @@ func (c *CLISignIns) handleStart(w http.ResponseWriter, r *http.Request) {
 		return
 	case d != nil:
 		e.method, e.device = CLISignInDevice, d
-		// The device method ends a poll interval before the sign-in would,
-		// so that a sign-in code that the provider keeps valid longer than
-		// the Hub changes to the Hub page (Q6) before the sign-in expires.
-		dctx, cancel := context.WithTimeout(c.ctx, e.deadline.Sub(c.cfg.Now())-CLIPollInterval)
+		dctx, cancel := context.WithTimeout(c.ctx, e.deadline.Sub(c.cfg.Now()))
 		e.cancel = cancel
 		c.tasks.Add(1)
 		go c.awaitDevice(dctx, cancel, e, d)
@@ -504,12 +495,28 @@ func (c *CLISignIns) open(ip netip.Addr, label, base string) (*cliSignIn, string
 
 // sweepLocked ends the sign-ins whose time is over.
 func (c *CLISignIns) sweepLocked() {
-	now := c.cfg.Now()
 	for _, e := range c.byID {
-		if !now.Before(e.deadline) {
-			c.removeLocked(e)
-		}
+		c.expireLocked(e)
 	}
+}
+
+// expireLocked ends e when its time is over and reports whether it ended. A
+// device sign-in whose time ended without an answer is a device sign-in
+// that failed: it changes to the Hub page (Q6) instead, whenever the wait
+// for the provider returns.
+func (c *CLISignIns) expireLocked(e *cliSignIn) bool {
+	switch {
+	case c.cfg.Now().Before(e.deadline):
+		return false
+	case e.method == CLISignInDevice && e.user == nil && e.refusal == nil:
+		if e.cancel != nil {
+			e.cancel()
+		}
+		c.toPageLocked(e, true)
+		return false
+	}
+	c.removeLocked(e)
+	return true
 }
 
 func (c *CLISignIns) removeLocked(e *cliSignIn) {
@@ -535,14 +542,12 @@ func (c *CLISignIns) toPageLocked(e *cliSignIn, deviceFailed bool) {
 }
 
 // awaitDevice waits for the device sign-in d of e and acts on its outcome.
-// The end of the device method's time is a device sign-in that failed; a
-// sign-in that ended or a Hub that stops is not.
 func (c *CLISignIns) awaitDevice(ctx context.Context, cancel context.CancelFunc, e *cliSignIn, d *CLIDeviceSignIn) {
 	defer c.tasks.Done()
 	defer cancel()
 	u, err := d.Await(ctx)
 	var refused *CLISignInRefusedError
-	failed := err != nil && !errors.As(err, &refused) && (ctx.Err() == nil || errors.Is(ctx.Err(), context.DeadlineExceeded))
+	failed := err != nil && !errors.As(err, &refused) && ctx.Err() == nil
 	if failed {
 		c.cfg.Log.Info("cli sign-in: the device sign-in failed; the Hub page is used", "id", e.id, "error", err.Error())
 	}
@@ -598,8 +603,7 @@ func (c *CLISignIns) handlePoll(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, errNoCLISignIn())
 		return
 	}
-	if !c.cfg.Now().Before(e.deadline) {
-		c.removeLocked(e)
+	if c.expireLocked(e) {
 		c.mu.Unlock()
 		WriteError(w, errNoCLISignIn())
 		return

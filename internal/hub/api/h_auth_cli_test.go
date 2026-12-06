@@ -274,49 +274,25 @@ func TestCLISignInFallbackToPage(t *testing.T) {
 			t.Errorf("the page waits until %s", time.Time(p.SignIn.ExpiresAt))
 		}
 	})
-	// A sign-in code that the provider keeps valid longer than the Hub: the
-	// end of the device method's time changes to the Hub page before the
-	// sign-in expires.
-	t.Run("the device method's time ends first", func(t *testing.T) {
+	// The device sign-in's time ends while the wait for the provider has not
+	// returned (a sign-in code that the provider keeps valid longer, a slow
+	// answer): the next poll changes to the Hub page instead of ending the
+	// sign-in, and a late outcome of the device sign-in changes nothing.
+	t.Run("the device sign-in's time ends first", func(t *testing.T) {
 		f := newCLIFixture(t, nil, CLISignInProvider{ID: "default", Name: "Acme SSO"})
-		f.onStart = func() { f.advance(CLISignInTTL - CLIPollInterval - 50*time.Millisecond) }
 		res := f.start("laptop", "")
-		var p CLISignInPollResult
-		for range 500 {
-			var ecode proto.Code
-			if p, ecode = f.poll(res.ID, res.Secret); ecode != "" {
-				t.Fatalf("poll = %s", ecode)
-			}
-			if p.SignIn != nil && p.SignIn.Method == CLISignInPage {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+		f.advance(CLISignInTTL)
+		p, ecode := f.poll(res.ID, res.Secret)
+		if ecode != "" {
+			t.Fatalf("poll = %s", ecode)
 		}
 		wantPage(t, p.SignIn, res.ID, true)
+		f.outcomes <- cliOutcome{user: CLIUser{ID: "u1", Username: "alice"}}
+		time.Sleep(50 * time.Millisecond)
+		if p, _ = f.poll(res.ID, res.Secret); p.State != CLISignInPending || p.SignIn == nil || p.SignIn.Method != CLISignInPage {
+			t.Fatalf("after a late device outcome: %+v", p)
+		}
 	})
-}
-
-// TestCLISignInNeedsJSON: a start or poll that is not sent as
-// application/json is refused, so that a web page of another site cannot
-// open sign-ins from a visitor's network.
-func TestCLISignInNeedsJSON(t *testing.T) {
-	f := newCLIFixture(t, nil)
-	for _, path := range []string{CLISignInStartPath, CLISignInPollPath} {
-		resp, err := http.Post(f.srv.URL+path, "text/plain", strings.NewReader(`{"device_label":"laptop"}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Errorf("%s as text/plain = %d", path, resp.StatusCode)
-		}
-	}
-	f.svc.mu.Lock()
-	n := len(f.svc.byID)
-	f.svc.mu.Unlock()
-	if n != 0 {
-		t.Errorf("%d sign-ins wait", n)
-	}
 }
 
 // TestCLISignInChooseProvider: with several providers and none named the

@@ -107,7 +107,8 @@ Then the human chooses which sessions are shared, on the Worker's page in the Hu
 
 ## 4. Work with sessions
 
-Inside a Minion session the commands reach the local Worker; no address or key is needed.
+Inside a Minion session the commands reach the local Worker; no address or key is needed. A saved `minion login`
+of this user account (section 7) changes that: see there.
 
 ```sh
 minion sessions_list                                  # sessions this Worker shares
@@ -152,9 +153,9 @@ Messages to other agents go through the pipe, which the receiver must accept: `p
 
 By default a session reaches nothing beyond its own Worker. A person can change that for one session in two ways:
 a **grant** (narrow: this session to that target, at a level) or a **master session** nomination (broad). The
-commands are the same for both. Run them inside the session that holds the access, without `MINION_HUB_URL`. While
-this user account is signed in with `minion login` (section 7), they go to the Hub with the human's rights instead,
-not through the session's access: ask the human before you act that way.
+commands are the same for both. Run them inside the session that holds the access, without `MINION_HUB_URL`. When
+this user account has a saved `minion login` and neither `MINION_HUB_URL` nor `MINION_API_KEY_FILE` is set, they
+go to that Hub with the human's rights instead of through the session's access (section 7).
 
 ```sh
 minion workers_list                                   # the Workers your session reaches, with their ids

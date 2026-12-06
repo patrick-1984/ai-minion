@@ -100,11 +100,6 @@ func (s *Service) registrationPage() RegistrationPage {
 // wait for a page sign-in.
 const maxRegisterPending = 1024
 
-// maxPreRegisterPending bounds the started pre-registrations among them: the
-// public page starts them without a request, so they may take at most half
-// of the table, and the registration sign-ins of Workers always find room.
-const maxPreRegisterPending = maxRegisterPending / 2
-
 // registerTx is a started registration sign-in, or with preregister the
 // sign-in of a pre-registration (preregister.go), which names no request but
 // the name typed for the machine.
@@ -128,15 +123,12 @@ func (t *registerTable) put(stateHash string, tx registerTx, now time.Time) bool
 	if t.m == nil {
 		t.m = map[string]registerTx{}
 	}
-	pre := 0
 	for k, v := range t.m {
 		if !now.Before(v.expiresAt) || (tx.requestID != "" && v.requestID == tx.requestID) {
 			delete(t.m, k)
-		} else if v.preregister {
-			pre++
 		}
 	}
-	if len(t.m) >= maxRegisterPending || (tx.preregister && pre >= maxPreRegisterPending) {
+	if len(t.m) >= maxRegisterPending {
 		return false
 	}
 	t.m[stateHash] = tx

@@ -7,6 +7,8 @@ import (
 	"html"
 	"net/http"
 	"net/netip"
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/oidc"
@@ -82,5 +84,26 @@ func TestPreRegistrationPageServed(t *testing.T) {
 	DefaultRegistry.mu.Unlock()
 	if !served {
 		t.Error("the page /register is not served")
+	}
+}
+
+// TestPreRegistrationLinksCarryTheName runs the real ui-extras.js against a
+// DOM stub: the name typed for the machine is in every sign-in link as it is
+// typed, so that a link opened in a new tab carries it too.
+func TestPreRegistrationLinksCarryTheName(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	script, err := filepath.Abs(filepath.Join("testdata", "preregister_links_test.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	extras, err := filepath.Abs(filepath.Join("static", "ui-extras.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, script, extras).CombinedOutput(); err != nil {
+		t.Fatalf("ui-extras.js: %v\n%s", err, out)
 	}
 }

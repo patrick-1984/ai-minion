@@ -605,12 +605,15 @@ func (c *CodeEnroller) finish(ctx context.Context, run *codeRun, out *CodeOutcom
 // generation guard, while the certificate of the connection that carried the
 // answer is still valid.
 func (c *CodeEnroller) register(ctx context.Context, run *codeRun, out *CodeOutcome) (*RegistrationView, error) {
-	f := out.Registration
+	f := *out.Registration
 	// The approval address comes from the outer connection, which the code
 	// did not authenticate: as in the mode register, it is shown only at the
 	// address the Worker dialled, unless that dial verified the certificate.
-	if err := hubPagesOnCheckedAddress(c.cfg.HubURL, out.TLSVerified, *f); err != nil {
-		return nil, err
+	// The request itself is bound to this Worker key already, so it is kept
+	// and waits; only the address is not shown.
+	if err := hubPagesOnCheckedAddress(c.cfg.HubURL, out.TLSVerified, f); err != nil {
+		c.log.Warn("the approval address of the pre-registration is not shown", "error", err.Error())
+		f.ApproveURL = ""
 	}
 	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // decodeRegisterFrame validated it
 	rec := store.RegisterResume{

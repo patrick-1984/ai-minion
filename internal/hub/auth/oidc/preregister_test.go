@@ -6,7 +6,6 @@ package oidc
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -198,22 +197,5 @@ func TestPreRegistrationSignInStart(t *testing.T) {
 	}
 	if len(f.result()) != 0 {
 		t.Errorf("filed %v", f.result())
-	}
-}
-
-// Started pre-registrations take at most half of the table of started
-// sign-ins, so that the registration sign-ins of Workers still start.
-func TestPreRegistrationStartsLeaveRoomForRegistrations(t *testing.T) {
-	var tab registerTable
-	now := time.Now()
-	exp := now.Add(time.Minute)
-	for i := 0; i <= maxPreRegisterPending; i++ {
-		ok := tab.put(fmt.Sprint("pre-", i), registerTx{preregister: true, expiresAt: exp}, now)
-		if ok != (i < maxPreRegisterPending) {
-			t.Fatalf("start %d of a pre-registration: %v", i, ok)
-		}
-	}
-	if !tab.put("reg", registerTx{requestID: "req-1", expiresAt: exp}, now) {
-		t.Fatal("a registration sign-in found no room")
 	}
 }

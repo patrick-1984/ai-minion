@@ -227,6 +227,14 @@ func (l *lazySetupStore) RegisterFromEnrollResume(ctx context.Context, r store.R
 	return w.RegisterFromEnrollResume(ctx, r)
 }
 
+func (l *lazySetupStore) DeleteEnrollResume(ctx context.Context) (bool, error) {
+	w, err := l.writable(ctx)
+	if err != nil {
+		return false, err
+	}
+	return w.DeleteEnrollResume(ctx)
+}
+
 func (l *lazySetupStore) DeleteRegisterResume(ctx context.Context) (bool, error) {
 	w, err := l.writable(ctx)
 	if err != nil {

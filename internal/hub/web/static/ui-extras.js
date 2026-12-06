@@ -988,15 +988,20 @@
   // The sign-in links of the page /register carry the name typed for the
   // machine: they are links, not a form, because the sign-in goes on to the
   // identity provider, which the form-action of the pages does not allow.
-  document.addEventListener('click', function (event) {
-    var link = event.target.closest ? event.target.closest('a[data-preregister-start]') : null;
-    var field = document.querySelector('[data-preregister-name]');
-    if (!link || !field) { return; }
-    var url = new URL(link.getAttribute('href'), window.location.href);
+  // The links are kept current as the name changes, so that a link opened
+  // in a new tab or from its menu carries the name too.
+  function syncPreregisterLinks(event) {
+    var field = event.target;
+    if (!field.matches || !field.matches('[data-preregister-name]')) { return; }
     var name = field.value.trim();
-    if (name) { url.searchParams.set('name', name); } else { url.searchParams.delete('name'); }
-    link.setAttribute('href', url.pathname + url.search);
-  });
+    document.querySelectorAll('a[data-preregister-start]').forEach(function (link) {
+      var url = new URL(link.getAttribute('href'), window.location.href);
+      if (name) { url.searchParams.set('name', name); } else { url.searchParams.delete('name'); }
+      link.setAttribute('href', url.pathname + url.search);
+    });
+  }
+  document.addEventListener('input', syncPreregisterLinks);
+  document.addEventListener('change', syncPreregisterLinks);
 
   refreshExtras();
   document.addEventListener('htmx:afterSwap', refreshExtras);

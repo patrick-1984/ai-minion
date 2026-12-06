@@ -161,24 +161,43 @@ func TestCLISignInDeviceLoginRefusals(t *testing.T) {
 			t.Error("an account was created")
 		}
 	})
-	// The e-mail claims come from UserInfo when the ID token lacks them, as
-	// in the device sign-in of a registration (H25): an answer about another
-	// subject ends the sign-in.
-	t.Run("UserInfo about another subject", func(t *testing.T) {
+	// Only the provider's trust ends the sign-in: a changed request timeout
+	// does not.
+	t.Run("provider timeout changed during the sign-in", func(t *testing.T) {
 		h := newTestHub(t, nil)
 		h.groups("minion-users")
+		await, err := h.deviceLogin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.cfgs.set(func(c *Config) { c.Timeout = 42 * time.Second })
+		if _, refused, err := await(); err != nil || refused != nil {
+			t.Fatalf("device login = %+v, %v", refused, err)
+		}
+	})
+	// As at the browser login, the decision reads the ID token only: a role
+	// rule on a claim that only UserInfo holds gives no access, and UserInfo
+	// is not read.
+	t.Run("role claim only in UserInfo", func(t *testing.T) {
+		h := newTestHub(t, nil)
+		h.cfgs.set(func(c *Config) { c.RoleClaim, c.UserValues = "email", []string{"user@example.com"} })
 		h.idp.set(func(f *fakeIdP) {
 			delete(f.claims, "email")
 			delete(f.claims, "email_verified")
-			f.userInfo = map[string]any{"email": "mallory@example.com", "email_verified": true}
-			f.userInfoSub = "user-2"
+			f.userInfo = map[string]any{"email": "user@example.com", "email_verified": true}
 		})
 		await, err := h.deviceLogin()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := await(); !errors.Is(err, ErrUserInfoMismatch) {
-			t.Fatalf("err = %v", err)
+		if _, refused, err := await(); err != nil || refused == nil || refused.Reason != RefusalNoAccess {
+			t.Fatalf("refusal = %+v, %v", refused, err)
+		}
+		h.idp.mu.Lock()
+		calls := h.idp.userInfoHits
+		h.idp.mu.Unlock()
+		if calls != 0 {
+			t.Errorf("UserInfo was read %d times", calls)
 		}
 		if h.countUsers() != 0 {
 			t.Error("an account was created")

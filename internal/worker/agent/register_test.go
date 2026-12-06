@@ -971,12 +971,10 @@ func TestWorkerRegisterOnePendingHub(t *testing.T) {
 	})
 }
 
-// The answer of a pre-registration's code is lost and the Worker restarts
-// without the code (flow 4.3): the registration reconnects in the mode
-// register against the root that the code authenticated, the Hub answers by
-// the Worker key, and the welcome commits with hub_check code.
-func TestPreRegistrationWorkerAfterLostAnswer(t *testing.T) {
-	h := newStubRegHub(t)
+// lostCodeAnswer runs a code exchange with h whose answer is lost: the
+// Worker keeps only the enrolment resume record.
+func lostCodeAnswer(t *testing.T, h *stubRegHub) *codeWorker {
+	t.Helper()
 	code := identity.NewPairingCode()
 	h.mu.Lock()
 	h.code = code.Password()
@@ -988,9 +986,22 @@ func TestPreRegistrationWorkerAfterLostAnswer(t *testing.T) {
 	if _, ok := w.record(t); !ok {
 		t.Fatal("the enrolment resume record was not kept")
 	}
+	return w
+}
+
+func resumingCode(c *RegisterConfig) { c.ResumeCodeExchange = true }
+
+// The answer of a pre-registration's code is lost and the Worker restarts
+// without the code (flow 4.3): the registration reconnects in the mode
+// register against the root that the code authenticated, the Hub answers by
+// the Worker key, the enrolment resume record turns into the registration
+// resume record, and the welcome commits with hub_check code.
+func TestPreRegistrationWorkerAfterLostAnswer(t *testing.T) {
+	h := newStubRegHub(t)
+	w := lostCodeAnswer(t, h)
 	root := h.root().Root.Public()
 
-	r := w.registerer(t, h.url())
+	r := w.registerer(t, h.url(), resumingCode)
 	done, cancel := startRegister(r)
 	defer cancel()
 	c := h.next(t)
@@ -1003,6 +1014,9 @@ func TestPreRegistrationWorkerAfterLostAnswer(t *testing.T) {
 		rec.RequestID != "req-pre" {
 		t.Fatalf("record %+v", rec)
 	}
+	if _, ok := w.record(t); ok {
+		t.Error("the enrolment resume record was kept beside the registration")
+	}
 	c.welcome()
 	if out := waitRun(t, done); out.err != nil || !out.res.Resumed {
 		t.Fatalf("run %+v, %v", out.res, out.err)
@@ -1012,10 +1026,120 @@ func TestPreRegistrationWorkerAfterLostAnswer(t *testing.T) {
 	}
 }
 
+// A registration continued from the enrolment resume record of a code
+// exchange: the Hub's end of the request before and after the record was
+// converted deletes what is left; a Hub without a request of the key stops
+// the run without a sign-in and keeps the record for the code; a fresh
+// registration does not read that record at all.
+func TestPreRegistrationWorkerRecoveryEnds(t *testing.T) {
+	t.Run("rejected before the conversion", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		defer cancel()
+		h.next(t).refuse(proto.CodeRegistrationRejected, "")
+		if out := waitRun(t, done); out.err == nil {
+			t.Fatal("run ended without an error")
+		}
+		if _, ok := w.record(t); ok {
+			t.Error("the enrolment resume record was kept")
+		}
+		if _, ok := w.registerRecord(t); ok {
+			t.Error("a registration record was written")
+		}
+	})
+	t.Run("expired after the conversion", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		defer cancel()
+		c := h.next(t)
+		c.pending(approvalFrame(h.url(), "req-pre"))
+		waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+		c.refuse(proto.CodeRegistrationExpired, "")
+		if out := waitRun(t, done); out.err == nil {
+			t.Fatal("run ended without an error")
+		}
+		if _, ok := w.record(t); ok {
+			t.Error("the enrolment resume record came back")
+		}
+		if _, ok := w.registerRecord(t); ok {
+			t.Error("the registration record was kept")
+		}
+	})
+	t.Run("no request at the Hub", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		defer cancel()
+		h.next(t).pending(deviceFrame("req-new", "ABCD-EFGH"))
+		if out := waitRun(t, done); !errors.Is(out.err, errNoCodeRequest) {
+			t.Fatalf("run: %v", out.err)
+		}
+		if _, ok := w.record(t); !ok {
+			t.Error("the enrolment resume record was not kept")
+		}
+		if _, ok := w.registerRecord(t); ok {
+			t.Error("a registration record was written")
+		}
+	})
+	t.Run("a fresh registration", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		n := len(h.seenHellos())
+		if _, err := w.registerer(t, h.url()).Run(context.Background()); !errors.Is(err, ErrEnrollResumeOtherHub) {
+			t.Fatalf("run: %v", err)
+		}
+		if len(h.seenHellos()) != n {
+			t.Error("the registration used the root of the code exchange")
+		}
+		if _, ok := w.record(t); !ok {
+			t.Error("the enrolment resume record was not kept")
+		}
+	})
+}
+
+// The service continues a code exchange whose answer was lost: with only the
+// enrolment resume record it waits for the request of its key and commits the
+// welcome, without the code.
+func TestPreRegistrationServiceAfterLostAnswer(t *testing.T) {
+	h := newStubRegHub(t)
+	w := lostCodeAnswer(t, h)
+	s := Settings{Logger: slogTo(w.logs)}
+	s.Name = "build-box"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan bool, 1)
+	go func() {
+		done <- connectorDeps{}.autoRegister(ctx, s, h.url(), identity.FingerprintMatcher{}, w.enr, nil, nil)
+	}()
+	c := h.next(t)
+	if hs := h.seenHellos(); hs[len(hs)-1].Mode != transport.ModeRegister {
+		t.Fatalf("hello %+v", hs[len(hs)-1])
+	}
+	c.pending(approvalFrame(h.url(), "req-pre"))
+	c.welcome()
+	select {
+	case had := <-done:
+		if !had {
+			t.Fatal("the service did not continue the registration")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the registration did not end")
+	}
+	if enr := w.enrolled(t); enr.Check() != store.HubCheckCode {
+		t.Fatalf("enrollment %+v", enr)
+	}
+}
+
 // The approval address of a pre-registration's code comes from the outer
 // connection, which the code did not authenticate: at another address than
-// the one the Worker dialled, nothing is shown and nothing is converted
-// (owner decision of 2026-12-06).
+// the one the Worker dialled, it is not shown (owner decision of
+// 2026-12-06). The request is bound to the Worker key already: it is kept
+// and waits.
 func TestPreRegistrationWorkerApprovalAddress(t *testing.T) {
 	h := newStubRegHub(t)
 	code := identity.NewPairingCode()
@@ -1029,13 +1153,14 @@ func TestPreRegistrationWorkerApprovalAddress(t *testing.T) {
 	h.mu.Unlock()
 	w := newCodeWorker(t, "")
 	res, err := w.enroller(t, h.url()).Enroll(context.Background(), code)
-	if !errors.Is(err, errRegisterPageOrigin) || res.Registration != nil || !strings.Contains(err.Error(), "MINION_PUBLIC_URL") {
+	if err != nil || res.Registration == nil || res.Registration.ApproveURL != "" ||
+		res.Registration.State != proto.RegisterAwaitingApproval {
 		t.Fatalf("enroll = %+v, %v", res, err)
 	}
-	if _, ok := w.registerRecord(t); ok {
-		t.Error("a registration record was written")
+	if rec, ok := w.registerRecord(t); !ok || rec.RequestID != "req-pre" || rec.Basis != store.RegisterBasisCode {
+		t.Errorf("registration record %+v, %v", rec, ok)
 	}
-	if _, ok := w.record(t); !ok {
-		t.Error("the enrolment resume record was not kept")
+	if _, ok := w.record(t); ok {
+		t.Error("the enrolment resume record was kept")
 	}
 }
