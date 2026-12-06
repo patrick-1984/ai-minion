@@ -740,7 +740,9 @@ func codeInfo(r store.InvitationCodeRow, nowMS int64) CodeInfo {
 	switch {
 	case r.RevokedAt != 0:
 		info.State = CodeRevoked
-	case r.UsedAt != 0 && r.Uses >= r.MaxUses:
+	case r.Uses >= r.MaxUses:
+		// The count of uses decides: a use that a restore took back from the
+		// withdrawal list has no time of use.
 		info.State = CodeUsed
 	case r.RetiredAt != 0:
 		info.State = CodeRetired

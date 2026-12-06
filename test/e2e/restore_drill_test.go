@@ -171,6 +171,27 @@ func TestRestoreDrill(t *testing.T) {
 	if got, err := st.InvitationCodeByID(ctx, codeRow.ID); err != nil || got.Uses != 1 || got.Sealed {
 		t.Errorf("code = %+v, %v", got, err)
 	}
+	// The list of the Hub shows the code as used, as before the restore.
+	codeSvc, err := workers.NewInvitations(workers.InvitationsConfig{Store: st, HubFingerprint: h.fpr()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	codes, err := codeSvc.ListCodes(ctx, workers.InvitationCaller{UserID: "alice", Actor: "alice"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := false
+	for _, c := range codes {
+		if c.ID == codeRow.ID {
+			listed = true
+			if c.State != workers.CodeUsed {
+				t.Errorf("the restored code is listed as %s, want %s", c.State, workers.CodeUsed)
+			}
+		}
+	}
+	if !listed {
+		t.Error("the restored code is not listed")
+	}
 	if _, err := newCodeWorker(t, h.url()).Enroll(ctx, code); err == nil {
 		t.Error("the code used after the backup enrolled a second Worker")
 	}
