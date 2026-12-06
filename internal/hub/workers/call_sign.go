@@ -30,30 +30,37 @@ import (
 // Worker is welcomed (policy_push.go).
 
 // callerRelay is the proof of a signed call and the bytes of the caller's
-// arguments it signs, as the call frame carried them.
+// arguments it signs, as the call frame carried them, with the calling
+// session the call frame named.
 type callerRelay struct {
-	proof proto.CallerProof
-	args  []byte
+	proof   proto.CallerProof
+	args    []byte
+	session string
 }
 
 // newCallerRelay returns the relay of the proof p over the argument bytes
-// args, nil for a call without a proof.
-func newCallerRelay(p *proto.CallerProof, args []byte) *callerRelay {
+// args of a call from the calling session session, nil for a call without a
+// proof.
+func newCallerRelay(p *proto.CallerProof, args []byte, session string) *callerRelay {
 	if p == nil {
 		return nil
 	}
-	return &callerRelay{proof: *p, args: args}
+	return &callerRelay{proof: *p, args: args, session: session}
 }
 
 // signed returns the request f as a target that verifies callers gets it: the
 // caller's proof with the bytes of its arguments, the Hub-owned members of f's
-// arguments in hub_args, and no args. A proof or arguments that cannot be
-// relayed are refused (caller_proof_invalid, frame_too_large), and nothing is
-// sent.
+// arguments in hub_args, and no args. The proof signs the calling session; an
+// origin of an API key cannot name it, so the relayed proof does. A proof or
+// arguments that cannot be relayed are refused (caller_proof_invalid,
+// frame_too_large), and nothing is sent.
 func (r *callerRelay) signed(f OpRequest) (OpRequest, error) {
 	proof, err := r.proof.Relay(r.args)
 	if err != nil {
 		return OpRequest{}, err
+	}
+	if f.Origin.Kind == proto.OriginAPIKey {
+		proof.SourceSession = r.session
 	}
 	hub, err := hubArgs(f.Op, f.Args)
 	if err != nil {
@@ -97,13 +104,15 @@ func callSigns(features []string) bool {
 // workerID signs its calls. When that changes, every Worker is marked for a
 // new access map, which lists the Worker with the new signs_calls; a mark
 // that fails restores the record and is returned, so that the next connection
-// marks again.
-func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) error {
+// marks again. undo restores the record of the connection before, and marks
+// again, for a connection that is not admitted after all: the connection
+// before, if there is one, stays in place.
+func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) (undo func(), err error) {
 	p.mu.Lock()
 	was := p.signs[workerID]
 	if was == signs {
 		p.mu.Unlock()
-		return nil
+		return func() {}, nil
 	}
 	p.setSigns(workerID, signs)
 	p.mu.Unlock()
@@ -111,9 +120,21 @@ func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs boo
 		p.mu.Lock()
 		p.setSigns(workerID, was)
 		p.mu.Unlock()
-		return err
+		return nil, err
 	}
-	return nil
+	return func() {
+		p.mu.Lock()
+		if p.signs[workerID] != signs {
+			// A later connection recorded its own value.
+			p.mu.Unlock()
+			return
+		}
+		p.setSigns(workerID, was)
+		p.mu.Unlock()
+		if err := p.st.MarkPolicy(context.WithoutCancel(ctx), true); err != nil {
+			p.log.Warn("workers: cannot mark the access maps after a connection that was not admitted", "worker_id", workerID, "error", err.Error())
+		}
+	}, nil
 }
 
 // setSigns records signs for workerID; the caller holds p.mu.

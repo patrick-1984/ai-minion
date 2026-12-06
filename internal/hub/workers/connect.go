@@ -934,13 +934,21 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	}
 	// Signed calls (epic E5) for a Worker that announced them. The maps of
 	// the other Workers list an approved one with this value before it can
-	// call (call_sign.go).
+	// call (call_sign.go); a connection that is not admitted below restores
+	// the value of the connection before it.
 	callSign := callSigns(c.res.Worker.Features)
+	admittedConn := false
 	if h.policy != nil && !w.Pending {
-		if err := h.policy.callerSigns(ctx, w.ID, callSign); err != nil {
+		undo, err := h.policy.callerSigns(ctx, w.ID, callSign)
+		if err != nil {
 			_ = c.Reject(proto.NewError(proto.CodeInternal, ""))
 			return fmt.Errorf("mark the access maps: %w", err)
 		}
+		defer func() {
+			if !admittedConn {
+				undo()
+			}
+		}()
 	}
 	if err := c.write(Welcome{
 		MasterSessionV1: masterV1,
@@ -1039,6 +1047,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		adm.detach()
 		return errors.New("workers: the Hub identity changed during the handshake")
 	}
+	admittedConn = true
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.
 	logx.BestEffort(h.log, slog.LevelInfo, "worker online", "worker_id", w.ID, "name", w.Name, "protocol", c.res.Version.String())

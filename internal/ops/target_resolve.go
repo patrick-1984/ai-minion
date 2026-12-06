@@ -14,9 +14,13 @@ import "reflect"
 const OpTargetResolve = "target_resolve"
 
 // TargetResolveArgs are the arguments of target_resolve. The caller gives
-// Target as text; the Hub resolves it before the operation runs.
+// Target as text; the Hub resolves it before the operation runs. Op is the
+// operation of the call the target is resolved for: the Hub resolves it
+// under the credential that call is decided on, so that both find the same
+// target.
 type TargetResolveArgs struct {
 	Target Target `json:"target"`
+	Op     string `json:"op,omitempty"`
 }
 
 // Validate checks the resolved target: it names a Worker and a session.

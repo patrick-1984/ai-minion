@@ -447,7 +447,7 @@ func (c *CallClient) sign(ctx context.Context, l *Link, f *callFrame) (release f
 	if err != nil {
 		return nil, err
 	}
-	proof, release, err := l.prove(f.Op, signedTarget(args, l.Welcome.WorkerID), f.SourceSession, args)
+	proof, release, err := l.prove(f.Op, signedTarget(f.Op, args, l.Welcome.WorkerID), f.SourceSession, args)
 	if err != nil {
 		return nil, err
 	}
@@ -457,9 +457,11 @@ func (c *CallClient) sign(ctx context.Context, l *Link, f *callFrame) (release f
 
 // resolveTarget returns the arguments of the call f with a target given as
 // text replaced by the target that target_resolve returns for it, and other
-// arguments unchanged. The resolution runs on l with the API key and the
-// calling session of f, so that the Hub resolves the target for the caller
-// that makes the call, as it would resolve it inside the call.
+// arguments unchanged. The resolution runs on l with the API key, the calling
+// session and the operation of f, so that the Hub resolves the target for the
+// caller that makes the call, as it would resolve it inside the call. Nothing
+// of the call is sent before it: a resolution that ends with the connection
+// is worker_offline, never an outcome that is unknown.
 func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (json.RawMessage, error) {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(f.Args, &obj) != nil {
@@ -472,11 +474,15 @@ func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (j
 	rf := callFrame{Type: proto.TypeOpRequest, Op: ops.OpTargetResolve, RequestID: ops.NewUUIDv7(),
 		APIKey: f.APIKey, SourceSession: f.SourceSession}
 	var err error
-	if rf.Args, err = json.Marshal(map[string]json.RawMessage{"target": obj["target"]}); err != nil {
+	op, _ := json.Marshal(f.Op)
+	if rf.Args, err = json.Marshal(map[string]json.RawMessage{"target": obj["target"], "op": op}); err != nil {
 		return nil, proto.NewError(proto.CodeInvalidArgument, "the target cannot be encoded")
 	}
 	var raw json.RawMessage
 	if err := c.runRequest(ctx, l, rf, false, nil, func(body json.RawMessage) { raw = body }); err != nil {
+		if lost := (*CallLostError)(nil); errors.As(err, &lost) {
+			return nil, proto.NewError(proto.CodeWorkerOffline, "the connection to the Hub ended before it resolved the target; nothing of the call was sent")
+		}
 		return nil, err
 	}
 	var t ops.Target
@@ -493,24 +499,30 @@ func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (j
 	return b, nil
 }
 
-// signedTarget returns the Worker that a call with the arguments args
-// addresses: target.worker_id of the arguments, or their member worker_id,
-// or self when they name no Worker.
-func signedTarget(args []byte, self string) string {
+// signedTarget returns the Worker that a call of op with the arguments args
+// addresses, from the member the Hub routes op by (the caller inventory):
+// target.worker_id of the arguments, or their member worker_id, or self when
+// they name no Worker.
+func signedTarget(op string, args []byte, self string) string {
 	var a struct {
 		Target   json.RawMessage `json:"target"`
 		WorkerID json.RawMessage `json:"worker_id"`
 	}
 	_ = json.Unmarshal(args, &a)
-	var t struct {
-		WorkerID string `json:"worker_id"`
-	}
-	if json.Unmarshal(a.Target, &t) == nil && t.WorkerID != "" {
-		return t.WorkerID
-	}
-	var id string
-	if json.Unmarshal(a.WorkerID, &id) == nil && id != "" {
-		return id
+	row, _ := ops.LookupCallers(op)
+	switch row.Target {
+	case ops.TargetFromTarget:
+		var t struct {
+			WorkerID string `json:"worker_id"`
+		}
+		if json.Unmarshal(a.Target, &t) == nil && t.WorkerID != "" {
+			return t.WorkerID
+		}
+	case ops.TargetFromWorkerID, ops.TargetFromRequest:
+		var id string
+		if json.Unmarshal(a.WorkerID, &id) == nil && id != "" {
+			return id
+		}
 	}
 	return self
 }
@@ -528,7 +540,7 @@ func (l *Link) signMaster(req *proto.MasterCallRequest, session string) (release
 	if err != nil {
 		return nil, err
 	}
-	proof, release, err := l.prove(req.Args.Operation, signedTarget(args, l.Welcome.WorkerID), session, args)
+	proof, release, err := l.prove(req.Args.Operation, signedTarget(req.Args.Operation, args, l.Welcome.WorkerID), session, args)
 	if err != nil {
 		return nil, err
 	}

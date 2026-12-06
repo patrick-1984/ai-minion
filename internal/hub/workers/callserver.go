@@ -336,6 +336,17 @@ func resolveTarget(_ context.Context, c *CallContext, _ func(any) error) (any, e
 	return c.Args.(*ops.TargetResolveArgs).Target, nil
 }
 
+// resolvedFor returns the operation of the call that the target_resolve with
+// the arguments raw resolves a target for (its member op), "" when it names
+// none.
+func resolvedFor(raw json.RawMessage) string {
+	var a struct {
+		Op string `json:"op"`
+	}
+	_ = json.Unmarshal(raw, &a)
+	return a.Op
+}
+
 // lookupOp returns the declaration of op: an operation of the catalog, or
 // target_resolve, which is in no catalog.
 func (s *CallServer) lookupOp(op string) (ops.Op, bool) {
@@ -541,8 +552,14 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	}
 
 	key := req.APIKey
-	pr, actor, grant, err := s.authenticate(ctx, workerID, key, req.SourceSession, req.Op)
-	direct := directGrantOps[req.Op]
+	// target_resolve (epic E5) is decided on the credential of the call it
+	// resolves the target for, so that it resolves as that call would.
+	authOp := req.Op
+	if op := resolvedFor(req.Args); req.Op == ops.OpTargetResolve && op != "" {
+		authOp = op
+	}
+	pr, actor, grant, err := s.authenticate(ctx, workerID, key, req.SourceSession, authOp)
+	direct := directGrantOps[authOp]
 	switch {
 	case grant != "":
 		credential = "session_control_grant"
@@ -566,7 +583,7 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		return
 	}
 	c := &CallContext{WorkerID: workerID, Principal: pr, Actor: actor, Op: op, Args: args,
-		SourceSession: req.SourceSession, RequestWorkerID: reqWorker, caller: newCallerRelay(req.Caller, req.Args)}
+		SourceSession: req.SourceSession, RequestWorkerID: reqWorker, caller: newCallerRelay(req.Caller, req.Args, req.SourceSession)}
 
 	if grant != "" {
 		c.admit = s.admitGrant(workerID, key, req.SourceSession, req.Op, grant)
@@ -710,7 +727,8 @@ var directGrantOps = map[string]bool{
 	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true,
 	ops.OpAppInstall: true, ops.OpAppInstallStatus: true,
 	// Epic E5: target_resolve resolves a target as the operations above do,
-	// among the Workers the direct grants reach.
+	// among the Workers the direct grants reach, when the call it resolves
+	// for is one of them (resolvedFor).
 	ops.OpTargetResolve: true,
 }
 
@@ -1123,8 +1141,11 @@ func targetOfArgs(args any) (ops.Target, bool) {
 
 func writeAuditOutcome(res any, err error) string {
 	if err != nil {
-		// A refusal is not a failure: the call was not allowed.
-		if c := proto.CodeOf(err); c == proto.CodeForbidden || c == proto.CodeNotFound {
+		// A refusal is not a failure: the call was not allowed. So is the
+		// refusal of a caller proof by the target (epic E5).
+		switch proto.CodeOf(err) {
+		case proto.CodeForbidden, proto.CodeNotFound,
+			proto.CodeCallerProofRequired, proto.CodeCallerProofInvalid, proto.CodeCallerProofReplayed:
 			return "denied"
 		}
 		return "failed"

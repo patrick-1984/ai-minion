@@ -123,7 +123,7 @@ What the signature protects, and what it does not:
 
 - For a call that the target verified: this call, with these arguments, for this target, was made by the holder of that Worker's key. The Hub, or an error in one of its request paths, cannot attribute to a Worker a call that it did not make, move a call to another target, session or operation, or change one of the signed arguments.
 - It does **not** protect against a compromised Hub or a malicious administrator: the Hub writes the access maps, so it can list any key for a Worker and any rule.
-- It does not promise that a signed call is delivered only once: after 10 minutes, or after the target restarted, the same proof is accepted again. Only the Hub could deliver it again, and a write delivered twice is still answered from the record of its request id.
+- It does not promise that a signed call is delivered only once: after 10 minutes, or after the target restarted, the same proof is accepted again. Only the Hub could deliver it again. A write delivered twice is answered from the record of its request id while that record is kept (10 minutes); a write delivered again after that runs again.
 - These stay the Hub's statement for a signed call too: which API key a call uses and that key's scope, that a calling session was Verified by a master lease, and the Hub's own members of the arguments. Apart from a master lease, the calling session is a name that the calling Worker states (Claimed).
 - It adds no confidentiality: the Hub still reads all content it passes on and stores the pipe messages.
 

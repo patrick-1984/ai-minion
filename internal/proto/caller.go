@@ -31,6 +31,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -112,10 +113,11 @@ func CallProofData(callerWorkerID, targetWorkerID, op, sourceSession string, arg
 // compact, with <, >, &, U+2028 and U+2029 escaped). These are the bytes a
 // caller signs: the Hub relays the bytes of the call frame unchanged, so the
 // target digests exactly what was signed. The form does not change when it
-// is encoded again. Anything other than one JSON object is invalid_argument.
+// is encoded again. Anything other than one JSON object, and bytes that are
+// not valid UTF-8 (the frame codec refuses them), is invalid_argument.
 func CallArgsBytes(args json.RawMessage) ([]byte, error) {
 	b, err := json.Marshal(args)
-	if err != nil || len(b) == 0 || b[0] != '{' {
+	if err != nil || len(b) == 0 || b[0] != '{' || !utf8.Valid(b) {
 		return nil, NewError(CodeInvalidArgument, "call proof: the arguments are not a JSON object")
 	}
 	return b, nil
@@ -172,12 +174,16 @@ func (p CallerProof) Relay(args []byte) (RelayedCallerProof, error) {
 // bytes of the arguments of the caller's call frame, base64url without
 // padding. The target decodes exactly these bytes into the argument type of
 // the operation; the request carries the Hub's own members in hub_args and
-// has no member args.
+// has no member args. SourceSession is the calling session of the call frame,
+// which the proof signs, on a request whose origin cannot name it (an API key
+// bound to the calling Worker; proto.Origin names a session only for a
+// Worker origin); it attributes and authorizes nothing.
 type RelayedCallerProof struct {
-	V     int    `json:"v"`
-	Nonce string `json:"nonce"`
-	Sig   string `json:"sig"`
-	Args  string `json:"args"`
+	V             int    `json:"v"`
+	Nonce         string `json:"nonce"`
+	Sig           string `json:"sig"`
+	Args          string `json:"args"`
+	SourceSession string `json:"source_session,omitempty"`
 }
 
 // Decode returns the nonce, the signature and the bytes of the caller's

@@ -26,7 +26,11 @@ package agent
 //     target, the operation of the request, the source Worker and the source
 //     session of the origin, the digest of the caller's bytes, the nonce)
 //     verifies with the peer's key from the map, or with this Worker's own key
-//     for a call to itself, else caller_proof_invalid. On a call with two ends
+//     for a call to itself, else caller_proof_invalid. The origin of an API
+//     key bound to the calling Worker cannot name a session; the session of
+//     such a request is the one the relayed proof names, which the signature
+//     covers. The local checks then name a peer by the key that verified and
+//     the owner of its map entry. On a call with two ends
 //     (a file transfer) that this Worker made to itself, it is also the
 //     caller's end: the nonce must be the nonce of a call it has open on this
 //     connection, signed for itself. No op.request reaches the caller's end
@@ -39,10 +43,14 @@ package agent
 // The request then runs with the caller's arguments and, for each member the
 // operation declares as the Hub's own (ops.HubOwnedMembers), the value of
 // hub_args or the member's default: never a value of the caller's bytes for
-// those, and nothing else. A retry of a write has a new nonce and is answered
-// from the record of its request id, as before.
+// those, and nothing else. submit of send_text stays the caller's (caller
+// inventory, finding 3): the Hub's submit counts only for the prompt of a
+// Message grant, a send_text the access map allows as a prompt and not as the
+// caller signed it ([OpServer.parse]). A retry of a write has a new nonce and
+// is answered from the record of its request id, as before.
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
 	"slices"
@@ -61,24 +69,20 @@ type signedRequest struct {
 	nonce, sig []byte
 	// callerArgs are the bytes of the caller's arguments that the proof signs.
 	callerArgs []byte
+	// session is the calling session the relayed proof names, for an origin
+	// that cannot name it.
+	session string
 }
 
-// readSigned decodes the caller proof of the request f and returns it with
-// the arguments the request runs with: the caller's arguments with the
-// Hub-owned members of f's operation taken from hub_args. A proof that cannot
+// readProof decodes the caller proof of the request f. A proof that cannot
 // be read is caller_proof_invalid (frame_too_large for arguments above
-// proto.MaxCallArgsBytes); hub_args that is not a JSON object is
-// invalid_argument.
-func readSigned(f OpRequestFrame) (*signedRequest, json.RawMessage, *proto.Error) {
+// proto.MaxCallArgsBytes).
+func readProof(f OpRequestFrame) (*signedRequest, *proto.Error) {
 	nonce, sig, callerArgs, err := f.Caller.Decode()
 	if err != nil {
-		return nil, nil, errorAsProto(err)
+		return nil, errorAsProto(err)
 	}
-	args, perr := signedArgs(f.Op, callerArgs, f.HubArgs)
-	if perr != nil {
-		return nil, nil, perr
-	}
-	return &signedRequest{nonce: nonce, sig: sig, callerArgs: callerArgs}, args, nil
+	return &signedRequest{nonce: nonce, sig: sig, callerArgs: callerArgs, session: f.Caller.SourceSession}, nil
 }
 
 // signedArgs returns the arguments of a signed request of op: the members of
@@ -88,24 +92,32 @@ func readSigned(f OpRequestFrame) (*signedRequest, json.RawMessage, *proto.Error
 // member (JSON names match without regard to case) is dropped, so that the
 // executor never reads one. The members are decoded and encoded again as the
 // Hub decodes a call's arguments (callserver.go), so that both read the same
-// values.
-func signedArgs(op string, callerArgs []byte, hubArgs json.RawMessage) (json.RawMessage, *proto.Error) {
+// values. submit of send_text is the caller's; prompt is the arguments with
+// the Hub's submit when hub_args submits what the caller's bytes do not, else
+// nil. hub_args that is not a JSON object is invalid_argument.
+func signedArgs(op string, callerArgs []byte, hubArgs json.RawMessage) (args, prompt json.RawMessage, _ *proto.Error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(callerArgs, &obj); err != nil || obj == nil {
-		return nil, proto.NewError(proto.CodeCallerProofInvalid, "caller proof: the arguments are not a JSON object")
+		return nil, nil, proto.NewError(proto.CodeCallerProofInvalid, "caller proof: the arguments are not a JSON object")
 	}
 	hub := map[string]json.RawMessage{}
 	if t := strings.TrimSpace(string(hubArgs)); t != "" && t != "null" {
 		if err := json.Unmarshal(hubArgs, &hub); err != nil || hub == nil {
-			return nil, proto.NewError(proto.CodeInvalidArgument, "hub_args is not a JSON object")
+			return nil, nil, proto.NewError(proto.CodeInvalidArgument, "hub_args is not a JSON object")
 		}
 	}
 	owned := ops.HubOwnedMembers(op)
-	for name := range obj {
-		if slices.ContainsFunc(owned, func(m string) bool { return strings.EqualFold(name, m) }) {
-			delete(obj, name)
+	if op == ops.OpSendText {
+		owned = slices.DeleteFunc(slices.Clone(owned), func(m string) bool { return m == promptSubmit })
+	}
+	drop := func(names []string) {
+		for name := range obj {
+			if slices.ContainsFunc(names, func(m string) bool { return strings.EqualFold(name, m) }) {
+				delete(obj, name)
+			}
 		}
 	}
+	drop(owned)
 	for _, m := range owned {
 		if v, ok := hub[m]; ok {
 			obj[m] = v
@@ -113,10 +125,27 @@ func signedArgs(op string, callerArgs []byte, hubArgs json.RawMessage) (json.Raw
 	}
 	b, err := json.Marshal(obj)
 	if err != nil {
-		return nil, proto.NewError(proto.CodeInvalidArgument, "the arguments cannot be encoded")
+		return nil, nil, proto.NewError(proto.CodeInvalidArgument, "the arguments cannot be encoded")
 	}
-	return b, nil
+	if op != ops.OpSendText || !bytes.Equal(bytes.TrimSpace(hub[promptSubmit]), []byte("true")) {
+		return b, nil, nil
+	}
+	var a ops.SendTextArgs
+	if json.Unmarshal(b, &a) == nil && a.Submit {
+		return b, nil, nil
+	}
+	drop([]string{promptSubmit})
+	obj[promptSubmit] = json.RawMessage("true")
+	p, err := json.Marshal(obj)
+	if err != nil {
+		return nil, nil, proto.NewError(proto.CodeInvalidArgument, "the arguments cannot be encoded")
+	}
+	return b, p, nil
 }
+
+// promptSubmit is the member of send_text that the Hub sets on the prompt of
+// a Message grant (caller inventory, section 4).
+const promptSubmit = "submit"
 
 // checkCaller runs the steps of design 3.5 that concern the calling Worker of
 // a request on the connection l (nil for none) that holds the access map m
@@ -167,7 +196,13 @@ func (s *OpServer) checkCaller(l *Link, m *policymap.Map, op string, o *proto.Or
 	if pub == nil {
 		return proto.NewError(proto.CodeCallerProofInvalid, "the key of the calling Worker is not known")
 	}
-	data, err := proto.CallProofData(src, own, op, o.SourceSession, sc.callerArgs, sc.nonce)
+	session := o.SourceSession
+	if o.Kind == proto.OriginAPIKey {
+		// A bound key's origin names no session; the proof signs the one the
+		// call named.
+		session = sc.session
+	}
+	data, err := proto.CallProofData(src, own, op, session, sc.callerArgs, sc.nonce)
 	if err != nil || identity.Verify(pub, identity.PurposeCallProof, data, sc.sig) != nil {
 		return proto.NewError(proto.CodeCallerProofInvalid, "the proof of the calling Worker does not verify")
 	}
@@ -180,6 +215,13 @@ func (s *OpServer) checkCaller(l *Link, m *policymap.Map, op string, o *proto.Or
 	}
 	if !s.replay.admit(src, sc.nonce) {
 		return proto.NewError(proto.CodeCallerProofReplayed, "this proof of the calling Worker was accepted before")
+	}
+	if peer != nil && peer.OwnerID != "" {
+		// The local checks (pipe_accept_from) name the peer by the key that
+		// verified and the owner of its map entry, not by the Hub's word.
+		if fp, err := identity.FingerprintOf(pub); err == nil {
+			o.SourceWorkerFP, o.SourceWorkerOwnerID = fp.String(), peer.OwnerID
+		}
 	}
 	return nil
 }

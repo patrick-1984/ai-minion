@@ -225,8 +225,8 @@ func TestCallSignRetrySignsAnew(t *testing.T) {
 }
 
 // TestCallSignResolveFirst: a target given as text is resolved with
-// target_resolve first, with the API key and the calling session of the call
-// and without a proof; the call then names the resolved target, keeps its
+// target_resolve first, with the API key, the calling session and the
+// operation of the call and without a proof; the call then names the resolved target, keeps its
 // other arguments and is signed for the resolved Worker. A target that does
 // not resolve ends the call with the Hub's error, and the call is not sent.
 func TestCallSignResolveFirst(t *testing.T) {
@@ -248,7 +248,7 @@ func TestCallSignResolveFirst(t *testing.T) {
 		t.Fatalf("%d requests, want target_resolve and the call", len(reqs))
 	}
 	res, call := reqs[0], reqs[1]
-	if string(res["op"]) != `"`+ops.OpTargetResolve+`"` || string(res["args"]) != `{"target":"pi-2:main:0.1"}` ||
+	if string(res["op"]) != `"`+ops.OpTargetResolve+`"` || string(res["args"]) != `{"op":"pipe_send","target":"pi-2:main:0.1"}` ||
 		string(res["api_key"]) != `"mn_bound_key"` || string(res["source_session"]) != `"agent"` {
 		t.Fatalf("the resolution = %v", res)
 	}

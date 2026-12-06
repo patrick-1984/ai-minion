@@ -673,15 +673,8 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 	if known && op.Scope != ops.ScopeWorker {
 		known = false
 	}
-	var sc *signedRequest
-	if f.Caller != nil {
-		var perr *proto.Error
-		if sc, f.Args, perr = readSigned(f); perr != nil {
-			return Request{}, nil, nil, perr
-		}
-	}
 	args := f.Args
-	if known && op.Write && f.RequestID != "" && sc == nil {
+	if known && op.Write && f.RequestID != "" && f.Caller == nil {
 		var err error
 		if args, err = withRequestID(args, f.RequestID); err != nil {
 			return Request{}, nil, nil, errorAsProto(err)
@@ -691,13 +684,35 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 	if perr != nil {
 		return Request{}, nil, nil, perr
 	}
+	var sc *signedRequest
+	if f.Caller != nil {
+		if sc, perr = readProof(f); perr != nil {
+			return Request{}, nil, nil, perr
+		}
+	}
 	if perr := s.checkCaller(l, m, f.Op, origin, sc); perr != nil {
 		if known && op.Write && perr.Code == proto.CodeForbidden {
 			// A signed write from a Worker the map does not list leaves its
 			// local audit row, as the map's own refusal does.
-			return Request{}, nil, nil, s.refuseOrigin(f, "access_map", origin, perr)
+			w := f
+			if sc != nil {
+				w.Args = sc.callerArgs
+			}
+			return Request{}, nil, nil, s.refuseOrigin(w, "access_map", origin, perr)
 		}
 		return Request{}, nil, nil, perr
+	}
+	// The arguments of a verified signed request: the caller's, with the
+	// Hub's own members (call_verify.go).
+	var prompt json.RawMessage
+	if sc != nil {
+		if args, prompt, perr = signedArgs(f.Op, sc.callerArgs, f.HubArgs); perr != nil {
+			return Request{}, nil, nil, perr
+		}
+		if m == nil && prompt != nil {
+			args = prompt // the legacy model: the Hub decides the prompt
+		}
+		f.Args = args
 	}
 	actions, granted := f.Actions, origin.Grant
 	var decision *policymap.Decision
@@ -707,6 +722,17 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions,
 			PromptOnly: promptArgs(f.Op, args)}
 		d, err := policymap.Evaluate(m, *mrq)
+		if err != nil && prompt != nil {
+			// The Hub submits the signed send_text of a Message grant as a
+			// prompt (caller inventory, finding 3): it runs as one when the
+			// map allows the prompt and not the text as the caller signed it.
+			p := *mrq
+			p.PromptOnly = promptArgs(f.Op, prompt)
+			if pd, perr := policymap.Evaluate(m, p); perr == nil {
+				d, err, args, mrq = pd, nil, prompt, &p
+				f.Args = args
+			}
+		}
 		if err != nil {
 			if known && op.Write && proto.CodeOf(err) == proto.CodeForbidden {
 				// A write the map refuses leaves its local audit row, as a
