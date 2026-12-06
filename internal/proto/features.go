@@ -129,6 +129,14 @@ const (
 	// several, it leaves the choice to the Hub's registration page: the Hub
 	// sends the page sign-in, and the page lists the providers.
 	FeatureRegisterPageChoice = "register.page_choice"
+
+	// CLILoginEnabled is the build switch of epic E8 (`minion login`, H36),
+	// which has no feature of its own: no Worker takes part. While it is
+	// off the Hub serves neither the CLI sign-in endpoints
+	// (/api/v1/auth/cli/start and /poll) nor the page /login/cli/{id}, so
+	// that no login key is made and a build of main contains only complete
+	// epics. The last pull request of the epic turns it on and removes it.
+	CLILoginEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

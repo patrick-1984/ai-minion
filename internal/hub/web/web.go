@@ -59,7 +59,13 @@ const (
 
 // reservedPrefixes are path prefixes that belong to the REST framework, the
 // auth endpoints and the static assets; a page or route may not claim them.
+// The one exception is the subtree of the pages of command line sign-ins
+// below /login ([cliLoginSubtree]).
 var reservedPrefixes = []string{"/static/", "/api/", "/auth/", "/login", "/account/password", "/healthz", "/readyz"}
+
+// cliLoginSubtree holds the pages of command line sign-ins (epic E8,
+// page_cli_login.go), which /login does not reserve.
+const cliLoginSubtree = pathCLILogin + "/"
 
 var templateName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]*\.html$`)
 
@@ -242,6 +248,9 @@ func checkPattern(pattern string, getOnly bool) (string, error) {
 		return "", fmt.Errorf("web: pattern %q is not a plain path", pattern)
 	}
 	for _, rp := range reservedPrefixes {
+		if rp == pathLogin && strings.HasPrefix(p, cliLoginSubtree) {
+			continue
+		}
 		if p == strings.TrimSuffix(rp, "/") || strings.HasPrefix(p, rp) {
 			return "", fmt.Errorf("web: pattern %q is reserved (%s)", pattern, rp)
 		}

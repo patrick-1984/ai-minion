@@ -11,8 +11,9 @@ import (
 )
 
 // Policy names a set of limits. The first five named policies below are the
-// ones the spine requires, the last three those of Worker self-registration
-// (epic E2); callers may register more through Config.Policies.
+// ones the spine requires, the next three those of Worker self-registration
+// (epic E2), the last one that of the CLI sign-in (epic E8); callers may
+// register more through Config.Policies.
 type Policy string
 
 // The named policies of AD-19.
@@ -40,14 +41,19 @@ const (
 	// PolicyRegisterConfirm guards typed confirmation codes of registration
 	// requests. The target is the registration request.
 	PolicyRegisterConfirm Policy = "register_confirm"
+	// PolicyCLILogin guards the CLI sign-in of `minion login` (epic E8): its
+	// public endpoints start and poll by client address, without a target,
+	// and the codes typed on the page /login/cli/{id}, whose target is the
+	// sign-in.
+	PolicyCLILogin Policy = "cli_login"
 )
 
 // DefaultMaxEntries is the cap of every LRU table: per policy one table of IP
 // buckets and one of target buckets, plus one table of back-off entries. With
-// eight policies that is at most 17 tables of 10000 entries. Measured with all
+// nine policies that is at most 19 tables of 10000 entries. Measured with all
 // tables full, an entry costs about 160 bytes with short keys and about 230
 // bytes with the longest verbatim key (128 bytes), so the defaults bound the
-// limiter at roughly 38 MiB.
+// limiter at roughly 43 MiB.
 //
 // Eviction never erases active protection. An entry is active while its bucket
 // has outstanding token debt or its login back-off has not expired; only idle
@@ -143,6 +149,9 @@ func DefaultPolicies() map[Policy]Spec {
 		PolicyRegister:        {IP: Bucket{20, 3 * time.Second}, Target: Bucket{20, 3 * time.Second}},
 		PolicyRegisterPage:    {IP: Bucket{20, 3 * time.Second}, Target: Bucket{20, 3 * time.Second}},
 		PolicyRegisterConfirm: {IP: Bucket{10, 6 * time.Second}, Target: Bucket{5, 12 * time.Second}},
+		// A command line polls its sign-in every few seconds for up to 15
+		// minutes; the target bucket counts the codes typed for one sign-in.
+		PolicyCLILogin: {IP: Bucket{30, time.Second}, Target: Bucket{5, 12 * time.Second}},
 	}
 }
 

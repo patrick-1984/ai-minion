@@ -1,0 +1,29 @@
+{{/* The page of a command line sign-in (epic E8, W13): a browser with a Hub session types the code the command line
+shows and signs it in, or ends the sign-in. */}}
+{{define "content"}}{{with .Data}}
+<section class="card auth-card" aria-labelledby="cli-login-h" data-cli-login>
+  <h1 id="cli-login-h">Sign in a command line</h1>
+  <p>A command line waits to be signed in to this Hub as <strong>{{.Username}}</strong>. It gets your own rights until it signs out or the key is revoked on the API keys page.</p>
+  <dl class="facts-grid">
+    <div><dt>Device</dt><dd>{{.Device}}</dd></div>
+    <div><dt>Source address</dt><dd>{{if .SourceAddress}}<code>{{.SourceAddress}}</code>{{else}}<span class="muted">-</span>{{end}}</dd></div>
+  </dl>
+  <div id="cli-login-answer" aria-live="polite">
+    <form method="post" action="{{.ConfirmURL}}" hx-post="{{.ConfirmURL}}" hx-target="#cli-login-confirm-result" hx-swap="innerHTML" hx-disabled-elt="find button" data-cli-login-confirm>
+      <div class="field">
+        <label for="cli-login-code">Code shown on the command line</label>
+        <input type="text" id="cli-login-code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" required autofocus placeholder="e.g. 7K3Q-9FXT">
+      </div>
+      <button type="submit" data-control="confirm">{{template "icon" "i-login"}}<span>Sign in this command line</span></button>
+      <div id="cli-login-confirm-result"></div>
+    </form>
+    <form method="post" action="{{.DeclineURL}}" hx-post="{{.DeclineURL}}" hx-target="#cli-login-decline-result" hx-swap="innerHTML" hx-disabled-elt="find button" data-cli-login-decline>
+      <p class="muted">You did not start this sign-in?</p>
+      <button type="submit" class="btn btn-danger" data-control="decline">Not mine</button>
+      <div id="cli-login-decline-result"></div>
+    </form>
+  </div>
+  <noscript><p class="muted">Signing in a command line needs JavaScript in this browser.</p></noscript>
+</section>
+{{end}}{{end}}
+{{define "cli_login_answered"}}<p role="status" data-cli-login-answered>{{.}}</p>{{end}}

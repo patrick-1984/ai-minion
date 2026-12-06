@@ -24,6 +24,10 @@
 //     operations, with the arguments in the query string), resource aliases
 //     such as GET /api/v1/audit, and an enveloped not_found for every other
 //     /api/v1 path.
+//   - h_auth_cli.go: the CLI sign-in of `minion login` (epic E8): the public,
+//     rate-limited endpoints POST /api/v1/auth/cli/start and /poll, which are
+//     not operations of the catalog, and the pending sign-ins in memory
+//     ([CLISignIns]).
 //
 // Authorisation has one path: authz.Decide, with the accepted action set that
 // the catalog declares for the operation. The resource it is decided on comes
