@@ -816,6 +816,14 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		}
 		return "The old Worker is running again."
 	}
+	// A revocation that an interrupted reset staged in the old profile is
+	// settled against its enrollment first (P6): the copy for the new Worker
+	// must not carry it, because there it would find no enrollment and retire
+	// the identity that a failed replacement restores.
+	if err := settleStagedRevocations(ctx, old.StateDir); err != nil {
+		restart(ctx)
+		return fmt.Errorf("the revocations an interrupted reset left in the old profile could not be settled, nothing was changed: %w", err)
+	}
 	// The old owner's published usage must not outlive the profile: clear it
 	// while the old directory is still in place (the public claim follows the
 	// directory's identity, which the move below keeps for the copy only).
@@ -927,6 +935,20 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		tellOldHub(ctx, out, rd.hubDialer, old.StateDir, leaving, old.Name)
 	}
 	return nil
+}
+
+// settleStagedRevocations runs [agent.ReconcileStagedRevocations] on the
+// stopped profile dir; a profile without a database was never paired.
+func settleStagedRevocations(ctx context.Context, dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, store.DBFile)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	st, err := store.OpenReadOnlyContext(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	return agent.ReconcileStagedRevocations(ctx, st, dir)
 }
 
 // keepLeavingIdentity keeps the identity enrolled in the old profile copy from

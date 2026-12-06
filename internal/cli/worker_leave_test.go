@@ -287,3 +287,40 @@ func TestWorkerLeaveReplaceKeepsTheCopyWhenTheIdentityCannotBeKept(t *testing.T)
 		t.Fatal("the old Hub was contacted")
 	}
 }
+
+// A revocation that an interrupted reset staged beside the still valid
+// enrollment is settled in the stopped profile before it is copied: the new
+// Worker never carries it, and the old identity is retired only after the
+// commit.
+func TestWorkerLeaveReplaceSettlesAStagedRevocationBeforeTheCopy(t *testing.T) {
+	r := newReplaceRig(t)
+	dir := r.stateDir()
+	enrollAt(t, dir, "https://old.example:8443")
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, ok, err := agent.LeavingIdentity(context.Background(), st, dir, ops.RetireReasonReset)
+	_ = st.Close()
+	if err != nil || !ok {
+		t.Fatalf("LeavingIdentity = %v, %v", ok, err)
+	}
+	if err := agent.NewRetiredStore(dir).Stage(rec); err != nil {
+		t.Fatal(err)
+	}
+	r.hook("enroll", func(agent.Settings) error {
+		if m, _ := filepath.Glob(filepath.Join(dir, "retired", "*.staged")); len(m) != 0 {
+			return errors.New("the new profile carries a staged revocation")
+		}
+		if p := pendingIn(t, dir); len(p) != 0 {
+			return errors.New("the new profile carries a pending revocation of the enrolled identity")
+		}
+		return errors.New("the invitation was refused")
+	})
+	if _, err := r.run(t, "--replace"); err == nil || !strings.Contains(err.Error(), "the invitation was refused") {
+		t.Fatalf("err = %v", err)
+	}
+	if p := pendingIn(t, dir); len(p) != 0 {
+		t.Fatalf("the restored profile has pending revocations: %+v", p)
+	}
+}

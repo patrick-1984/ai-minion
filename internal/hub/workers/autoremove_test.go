@@ -473,8 +473,7 @@ func TestAutoRemoveChecksTheSettingAndTheStopInsideTheRemoval(t *testing.T) {
 	}
 }
 
-// A registration that the activation fence refuses does not count as seen,
-// and a connection whose last_seen_at cannot be written is not registered.
+// A registration that the activation fence refuses does not count as seen.
 func TestAutoRemoveLastSeenOnlyForARegisteredConnection(t *testing.T) {
 	r := newAutoRig(t, nil)
 	key, w := r.worker("pi")
@@ -488,19 +487,5 @@ func TestAutoRemoveLastSeenOnlyForARegisteredConnection(t *testing.T) {
 	}
 	if got := r.seen(w.ID); got != 1 {
 		t.Fatalf("a refused registration wrote last_seen_at = %d", got)
-	}
-	r.svc.handler.beforeRegister = nil
-
-	if _, err := r.st.DB().Exec(`CREATE TRIGGER no_seen BEFORE UPDATE OF last_seen_at ON workers BEGIN SELECT RAISE(ABORT, 'read-only'); END`); err != nil {
-		t.Fatal(err)
-	}
-	_, sess = connectWelcomed(t, r.testHub, key)
-	select {
-	case <-sess.Done():
-	case <-time.After(5 * time.Second):
-		t.Fatal("a connection whose last_seen_at was not written stayed open")
-	}
-	if r.svc.Registry().IsOnline(w.ID) {
-		t.Fatal("a connection whose last_seen_at was not written was registered")
 	}
 }

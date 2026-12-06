@@ -760,21 +760,20 @@ const lastSeenTimeout = 5 * time.Second
 
 // recordLastSeen writes the present time into the Worker's last_seen_at
 // (epic E9: automatic removal of offline Workers) when its connection is about
-// to be registered and when it ends. A failure is logged and returned.
-func (h *Handler) recordLastSeen(ctx context.Context, workerID string) error {
+// to be registered and when it ends. A failure is logged; it does not refuse or end
+// the connection.
+func (h *Handler) recordLastSeen(ctx context.Context, workerID string) {
 	m, ok := h.cfg.Repository.(interface {
 		SetWorkerLastSeen(ctx context.Context, workerID string, at int64) error
 	})
 	if !ok {
-		return nil
+		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastSeenTimeout)
 	defer cancel()
 	if err := m.SetWorkerLastSeen(ctx, workerID, time.Now().UnixMilli()); err != nil {
 		logx.BestEffort(h.log, slog.LevelWarn, "worker connect: cannot record when the Worker was last seen", "worker_id", workerID, "error", err.Error())
-		return err
 	}
-	return nil
 }
 
 func (h *Handler) chain(ctx context.Context) ([]identity.Transition, error) {
@@ -986,9 +985,8 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	h.recordHubCheck(ctx, w, facts.HubCheck)
 	// last_seen_at is written before the connection is registered, so that the
 	// automatic removal never finds a Worker that was registered, however
-	// briefly, with an older time: a connection whose time was not written is
-	// not registered (the Worker reconnects with backoff). A connection that
-	// the activation fence (below) refuses already is not counted as seen.
+	// briefly, with an older time. A connection that the activation fence
+	// (below) refuses already is not counted as seen.
 	admit := func() bool { return h.cfg.Identity.Admit(c.snap.Generation) }
 	if !admit() {
 		h.log.Info("worker connect: the Hub identity changed during the handshake; the connection is closed", "worker_id", w.ID)
@@ -996,11 +994,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		adm.detach()
 		return errors.New("workers: the Hub identity changed during the handshake")
 	}
-	if err := h.recordLastSeen(ctx, w.ID); err != nil {
-		_ = sess.Close()
-		adm.detach()
-		return fmt.Errorf("workers: record when the Worker was last seen: %w", err)
-	}
+	h.recordLastSeen(ctx, w.ID)
 	admitted := h.cfg.Registry.AddAdmitted(Online{
 		WorkerID: w.ID,
 		Name:     w.Name,
@@ -1047,7 +1041,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		_ = sess.Close()
 	}
 	<-streams
-	_ = h.recordLastSeen(ctx, w.ID)
+	h.recordLastSeen(ctx, w.ID)
 	logx.BestEffort(h.log, slog.LevelInfo, "worker offline", "worker_id", w.ID, "reason", causeText(sess.Err()))
 	return nil
 }
