@@ -186,6 +186,15 @@ type codeAttempt struct {
 // the connection below the recorder.
 func (h *codeEnrollHub) attempt(key *identity.Key, code identity.PairingCode, wrap func(net.Conn) net.Conn) codeAttempt {
 	h.t.Helper()
+	return h.attemptAs(key, code, nil, wrap)
+}
+
+// attemptAs is attempt with the Worker's configuration changed by mutate
+// (its features and facts, for example).
+func (h *codeEnrollHub) attemptAs(key *identity.Key, code identity.PairingCode, mutate func(*transport.WorkerConfig),
+	wrap func(net.Conn) net.Conn,
+) codeAttempt {
+	h.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	conn, err := transport.Dial(ctx, h.srv.URL)
@@ -196,10 +205,14 @@ func (h *codeEnrollHub) attempt(key *identity.Key, code identity.PairingCode, wr
 		conn = wrap(conn)
 	}
 	rec := &readRec{Conn: conn}
-	res, err := transport.WorkerHandshake(rec, transport.WorkerConfig{
+	cfg := transport.WorkerConfig{
 		Key: key, Name: "build-box", Mode: transport.ModeEnrollCode, InvitationCode: code,
 		Ops: []string{"send_text"}, Timeout: 10 * time.Second,
-	})
+	}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	res, err := transport.WorkerHandshake(rec, cfg)
 	a := codeAttempt{res: res, err: err, rec: rec}
 	if err != nil {
 		return a
