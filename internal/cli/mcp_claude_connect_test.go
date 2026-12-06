@@ -83,7 +83,7 @@ func TestClaudeConnect(t *testing.T) {
 	}
 
 	// Equivalent addresses keep the fingerprint; another Hub drops it.
-	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "HTTPS://HUB.example/"}); err != nil {
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "wss://hub.example"}); err != nil {
 		t.Fatal(err)
 	}
 	if st := ep.storedHubSettings(); st.fp != fp {

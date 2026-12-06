@@ -232,8 +232,8 @@ func TestClaudeStatusStates(t *testing.T) {
 					!strings.Contains(st.NextStep, "Registration requests")) {
 					t.Errorf("approval %+v", st)
 				}
-				if strings.Contains(st.NextStep, "http://") {
-					t.Errorf("self-approval offered without HTTPS: %+v", st)
+				if r := tc.reply.Registration; r != nil && strings.HasPrefix(r.ApproveURL, "http://") && !strings.Contains(st.NextStep, "not an HTTPS address") {
+					t.Errorf("no warning for a page without HTTPS: %+v", st)
 				}
 			case claudeHubUnverified:
 				if !strings.Contains(st.NextStep, "hub_fingerprint") {

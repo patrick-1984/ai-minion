@@ -11,7 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -80,9 +80,17 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 	if !running {
 		// No Worker answers: its stored state decides (an enrollment, or a
 		// registration that waits, belongs to the Hub it was made with).
-		enrolled, waiting = claudeStoredState(ctx, e.stateDir)
+		var err error
+		if enrolled, waiting, err = claudeStoredState(ctx, e.stateDir); err != nil {
+			e.log.Warn("minion_connect cannot read the state of this Claude app installation", "error", err.Error())
+			return nil, errors.New("cannot read the state of this app's Minion Worker; ask again in a few seconds")
+		}
 	}
 	stored := e.storedHubSettings()
+	if e.fromOption || stored.hub == "" {
+		// The address in effect: the plugin's option wins over the file.
+		stored.hub = cur
+	}
 	same := sameHubAddress(stored.hub, hub) && (fp == "" || fp == stored.fp)
 	switch {
 	case (enrolled || waiting) && same:
@@ -91,9 +99,9 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 		return nil, errors.New("the Worker of this app has joined its Hub (" + claudeHubLabel(stored.hub) + "); its Hub settings do not change. " +
 			"To join another Hub, remove it there first, quit the Claude app and delete the folder " + claudeShownPath(e.stateDir))
 	case waiting:
-		return nil, errors.New("the Worker of this app has a registration that waits at " + claudeHubLabel(stored.hub) + ": finish it " +
-			"there (minion_status shows how). To use another Hub instead, quit the Claude app, wait two minutes, delete everything in " +
-			"the folder " + claudeShownPath(e.stateDir) + " except " + config.WorkerConfigFile + ", open the app and call minion_connect again")
+		return nil, errors.New("the Worker of this app has a registration that waits at " + claudeHubLabel(stored.hub) + ": finish " +
+			"the sign-in or the approval it waits for (minion_status shows how; an approver can also reject a request under " +
+			"Registration requests), then call minion_connect again")
 	}
 	if err := e.saveHubSettings(hub, fp); err != nil {
 		e.log.Warn("minion_connect cannot write the config file of this Claude app installation", "error", err.Error())
@@ -225,33 +233,34 @@ func (e *claudeEndpoint) storedHubSettings() storedHub {
 	return storedHub{hub: strings.TrimSpace(h), fp: strings.TrimSpace(fp)}
 }
 
-// sameHubAddress reports whether a and b name the same Hub: the scheme and
-// the host compare without case, a trailing slash does not count.
+// sameHubAddress reports whether a and b reach the same Hub endpoint, as
+// the Worker's connection sees it (transport.ConnectURL).
 func sameHubAddress(a, b string) bool {
-	norm := func(s string) string {
-		u, err := url.Parse(strings.TrimSpace(s))
-		if err != nil || u.Host == "" {
-			return strings.TrimRight(strings.TrimSpace(s), "/")
-		}
-		return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/")
-	}
-	return a != "" && b != "" && norm(a) == norm(b)
+	ca, err1 := transport.ConnectURL(a)
+	cb, err2 := transport.ConnectURL(b)
+	return err1 == nil && err2 == nil && ca == cb
 }
 
 // claudeStoredState reads, while no Worker of the installation runs,
 // whether it is enrolled or has a registration that waits. A state folder
 // without a database has neither.
-func claudeStoredState(ctx context.Context, stateDir string) (enrolled, waiting bool) {
-	if _, err := os.Stat(filepath.Join(stateDir, store.DBFile)); err != nil {
-		return false, false
+func claudeStoredState(ctx context.Context, stateDir string) (enrolled, waiting bool, err error) {
+	if _, err := os.Stat(filepath.Join(stateDir, store.DBFile)); errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
 	}
-	st, err := store.Open(stateDir)
+	// Read only: no migration and no other change before minion_connect
+	// decides (the Worker migrates when it starts).
+	st, err := store.OpenReadOnlyContext(ctx, stateDir)
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	defer func() { _ = st.Close() }()
 	enr := agent.NewEnrollments(st, stateDir)
-	_, enrolled, _ = enr.Load(ctx)
-	_, waiting, _ = enr.LoadRegisterResume(ctx)
-	return enrolled, waiting
+	if _, enrolled, err = enr.Load(ctx); err != nil {
+		return false, false, err
+	}
+	if _, waiting, err = enr.LoadRegisterResume(ctx); err != nil {
+		return false, false, err
+	}
+	return enrolled, waiting, nil
 }

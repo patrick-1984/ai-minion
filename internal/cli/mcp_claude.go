@@ -540,9 +540,11 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.Account, st.ConfirmationCode = reg.Account, reg.ConfirmationCode
 		st.NextStep = "Signed in as " + reg.Account + ". A Hub administrator approves the Worker " + st.Worker +
 			" under Registration requests (confirmation code " + reg.ConfirmationCode + ")"
+		st.ApproveURL = reg.ApproveURL
 		if u, err := url.Parse(reg.ApproveURL); err == nil && strings.EqualFold(u.Scheme, "https") {
-			st.ApproveURL = reg.ApproveURL
 			st.NextStep += "; with a Hub account of your own you can approve it at " + reg.ApproveURL + " with that code"
+		} else if reg.ApproveURL != "" {
+			st.NextStep += "; its registration page " + reg.ApproveURL + " is not an HTTPS address: do not type a password there"
 		}
 		st.NextStep += "."
 	case reg != nil:
