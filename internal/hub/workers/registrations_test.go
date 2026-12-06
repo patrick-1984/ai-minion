@@ -412,6 +412,20 @@ func TestRegistrationServiceLimits(t *testing.T) {
 		})
 	}
 
+	// A filed request leaves the memory: its Worker comes back to it also
+	// while new sign-ins fill the pending limits.
+	t.Run("filed request at the limit", func(t *testing.T) {
+		h := newRegHub(t, func(o *RegistrationOptions) { o.MaxPending = 1 })
+		key := newKey(t)
+		w, p := h.file(key, aliceIdP)
+		w.close()
+		h.connect(newKey(t)).pending()
+		h.connect(newKey(t)).refusedBeforeKeyWork(proto.CodeRateLimited)
+		if again := h.connect(key).pending(); again.RequestID != p.RequestID || again.State != proto.RegisterAwaitingApproval {
+			t.Errorf("reconnect = %+v, want the filed request %s", again, p.RequestID)
+		}
+	})
+
 	t.Run("mode not enabled", func(t *testing.T) {
 		// Without EnableRegistration (a Hub without the registration
 		// module) the Hub refuses the mode before any key work.
