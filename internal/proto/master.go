@@ -85,6 +85,10 @@ type MasterCallRequest struct {
 	Op        string         `json:"op"`
 	RequestID string         `json:"request_id"`
 	Args      MasterCallArgs `json:"args"`
+	// Caller is the proof of a Worker that signs its calls (epic E5): it
+	// signs the operation of Args and the bytes of Args.Arguments. A Hub that
+	// relays signed calls passes it on with those bytes (caller.go).
+	Caller *CallerProof `json:"caller,omitempty"`
 }
 
 var masterIdentity = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)

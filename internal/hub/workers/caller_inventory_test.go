@@ -11,8 +11,10 @@ import (
 // TestCallerInventoryCallOps keeps the caller inventory (ops.CallerInventory)
 // equal to what the Hub serves on call streams: every op a call stream serves
 // has a row with the classes its authentication admits, and every row with a
-// call stream class is served there.
+// call stream class is served there. The build switch of epic E5 is on, so
+// that target_resolve is served.
 func TestCallerInventoryCallOps(t *testing.T) {
+	switchCallSignOn(t)
 	cs := NewCallServer(CallServerConfig{})
 	if err := (&Pipe{}).RegisterCalls(cs); err != nil {
 		t.Fatal(err)

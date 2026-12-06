@@ -64,6 +64,10 @@ type callRequest struct {
 	// standing allow rule under which the client sent it (proto.ClientRuleHeader).
 	// An unverified label for the audit event of a write; it never authorizes.
 	ClientRule string `json:"client_rule,omitempty"`
+	// Caller is the proof of a Worker that signs its calls (epic E5) over
+	// the bytes of Args. The Hub relays it to a target that verifies it
+	// (call_sign.go) and does not check it itself.
+	Caller *proto.CallerProof `json:"caller,omitempty"`
 }
 
 // callStreams is the [StreamHandler] of the call streams (KindCall) of one
@@ -161,7 +165,8 @@ func (h *Handler) serveCall(ctx context.Context, w store.WorkerRow, sess callSes
 			return
 		}
 		_ = st.SetDeadline(time.Time{})
-		fn(ctx, Call{Worker: w, Stream: st, RequestID: scoped.RequestID, Master: &scoped.Args, TranscriptHash: master.transcript})
+		fn(ctx, Call{Worker: w, Stream: st, RequestID: scoped.RequestID, Master: &scoped.Args, TranscriptHash: master.transcript,
+			Caller: scoped.Caller})
 		return
 	}
 	if fn := h.callOp(rq.Op); fn != nil {
@@ -170,7 +175,8 @@ func (h *Handler) serveCall(ctx context.Context, w store.WorkerRow, sess callSes
 		// its own write deadlines, its timeout and ctx, which ends with the
 		// session and, with the AfterFunc above, resets the stream.
 		_ = st.SetDeadline(time.Time{})
-		fn(ctx, Call{Worker: w, Stream: st, Args: rq.Args, RequestID: rq.RequestID, APIKey: rq.APIKey, SourceSession: rq.SourceSession, ClientRule: rq.ClientRule})
+		fn(ctx, Call{Worker: w, Stream: st, Args: rq.Args, RequestID: rq.RequestID, APIKey: rq.APIKey, SourceSession: rq.SourceSession,
+			ClientRule: rq.ClientRule, Caller: rq.Caller})
 		return
 	}
 	h.refuseCall(st, proto.NewError(proto.CodeUnsupportedOp, "the Hub does not serve this operation on a call stream"))
@@ -219,6 +225,10 @@ type Call struct {
 	// master operation. Generic Worker, API-key and legacy paths never get them.
 	Master         *proto.MasterCallArgs
 	TranscriptHash []byte
+	// Caller is the optional caller proof of the request (epic E5), over the
+	// bytes of Args, or of Master.Arguments on the master lane. Not checked
+	// by the Hub: it is relayed to a target that verifies it.
+	Caller *proto.CallerProof
 }
 
 // CallOp serves one op of the call streams. It runs on the goroutine of the

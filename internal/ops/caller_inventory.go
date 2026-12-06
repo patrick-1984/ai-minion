@@ -350,6 +350,8 @@ var callerInventory = []OpCallers{
 	{Op: OpShareSet, Classes: []CallerClass{CallerUser, CallerAPIKey},
 		Resource: CallResourceWorker, Target: TargetFromWorkerID, HubMembers: []string{"op_seq", "with_revision"},
 		MaxArgs: proto.StreamFrameLimit, Enforcement: EnforceOpServer},
+	{Op: OpTargetResolve, Classes: []CallerClass{CallerWorkerSelf, CallerNomination, CallerDirectGrant, CallerBoundKey},
+		Resource: CallResourceWorkers, Target: TargetFromNone, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
 	{Op: OpWorkerDebug, Classes: []CallerClass{CallerUser, CallerAPIKey},
 		Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpWorkerLogs, Classes: []CallerClass{CallerUser, CallerAPIKey},

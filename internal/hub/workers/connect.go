@@ -86,7 +86,7 @@ type Welcome struct {
 	// that this Hub relays signed calls (epic E5): the Worker signs its calls
 	// that can reach a Worker (proto.CallerProof) and resolves a target given
 	// as text first. An older Hub omits it, and the Worker then calls without
-	// a proof. Nothing sets it while proto.CallSignEnabled is off.
+	// a proof. Not stated while proto.CallSignEnabled is off.
 	CallSignV1 bool `json:"call_sign_v1,omitempty"`
 	// HubTLS states how the request of this connection reached the Hub
 	// (v0.11.0, design 4.6): on the Hub's own TLS listener, with the key of
@@ -932,6 +932,16 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	if h.policy != nil && slices.Contains(c.res.Worker.Features, proto.FeaturePolicyMap) {
 		enforcement = proto.EnforcementMap
 	}
+	// Signed calls (epic E5) for a Worker that announced them. The maps of
+	// the other Workers list an approved one with this value before it can
+	// call (call_sign.go).
+	callSign := callSigns(c.res.Worker.Features)
+	if h.policy != nil && !w.Pending {
+		if err := h.policy.callerSigns(ctx, w.ID, callSign); err != nil {
+			_ = c.Reject(proto.NewError(proto.CodeInternal, ""))
+			return fmt.Errorf("mark the access maps: %w", err)
+		}
+	}
 	if err := c.write(Welcome{
 		MasterSessionV1: masterV1,
 		FilesV1:         filesV1,
@@ -947,6 +957,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		Pending:         w.Pending,
 		Policy:          pol,
 		Enforcement:     enforcement,
+		CallSignV1:      callSign,
 		HubTLS:          c.hubTLS,
 		Range:           proto.SupportedRange(h.cfg.Current),
 	}); err != nil {

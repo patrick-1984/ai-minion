@@ -113,6 +113,7 @@ the `source_proof` when the request names its calling session.
 | set_task | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
 | share_get | K1 K2 | - | worker | worker_id | with_revision | no | no | no | 64 KiB | op_server |
 | share_set | K1 K2 | - | worker | worker_id | op_seq, with_revision | no | no | no | 1024 KiB | op_server |
+| target_resolve | K3 K4 K5 K6 | - | workers | none | - | yes | no | no | 64 KiB | hub |
 | worker_debug | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_logs | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_retire | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |

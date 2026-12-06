@@ -76,12 +76,16 @@ type policyPush struct {
 
 	mu    sync.Mutex
 	links map[*policyLink]struct{}
+	// signs are the Workers whose latest connection signs its calls (epic
+	// E5, call_sign.go).
+	signs map[string]bool
 }
 
 // newPolicyPush returns the delivery of the access maps and makes it the
 // policy observer of st.
 func newPolicyPush(st AccessMapStore, log *slog.Logger) *policyPush {
-	p := &policyPush{st: st, log: log, debounce: policyDebounce, ackTimeout: policyAckTimeout, links: map[*policyLink]struct{}{}}
+	p := &policyPush{st: st, log: log, debounce: policyDebounce, ackTimeout: policyAckTimeout, links: map[*policyLink]struct{}{},
+		signs: map[string]bool{}}
 	st.SetPolicyObserver(p.observe)
 	return p
 }
@@ -239,7 +243,7 @@ func (s *Service) WorkerAccessOwned(ctx context.Context, workerID string) (out o
 	if i < 0 {
 		return out, "", nil
 	}
-	m, err := authz.BuildAccessMap(accessInputs(facts, workerID, time.Now()))
+	m, err := authz.BuildAccessMap(accessInputs(facts, workerID, time.Now(), s.handler.policy.signsCalls))
 	if err != nil {
 		return out, "", err
 	}
@@ -302,7 +306,7 @@ func (l *policyLink) push(ctx context.Context) error {
 		return err
 	}
 	now := time.Now()
-	m, err := authz.BuildAccessMap(accessInputs(facts, l.workerID, now))
+	m, err := authz.BuildAccessMap(accessInputs(facts, l.workerID, now, l.p.signsCalls))
 	if err != nil {
 		return err
 	}
@@ -420,11 +424,12 @@ func nextExpiry(f store.AccessMapFacts, m policymap.Map, now time.Time) (time.Ti
 }
 
 // accessInputs are the inputs of the map of workerID from the stored facts,
-// judged at now.
-func accessInputs(f store.AccessMapFacts, workerID string, now time.Time) authz.AccessInputs {
+// judged at now; signs tells whether a Worker signs its calls.
+func accessInputs(f store.AccessMapFacts, workerID string, now time.Time, signs func(workerID string) bool) authz.AccessInputs {
 	in := authz.AccessInputs{Revision: f.Revision, WorkerID: workerID, PreviewOnly: f.PreviewOnly[workerID], Now: now}
 	for _, w := range f.Workers {
-		in.Workers = append(in.Workers, authz.AccessWorker{ID: w.ID, Pub: w.Pub, Name: policyLabel(w.Name), OwnerID: w.OwnerID})
+		in.Workers = append(in.Workers, authz.AccessWorker{ID: w.ID, Pub: w.Pub, Name: policyLabel(w.Name), OwnerID: w.OwnerID,
+			SignsCalls: signs(w.ID)})
 	}
 	for _, u := range f.Users {
 		in.Users = append(in.Users, authz.AccessUser{ID: u.ID, Name: policyLabel(u.Username),

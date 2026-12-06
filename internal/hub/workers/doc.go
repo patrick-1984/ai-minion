@@ -108,5 +108,16 @@
 // who can access a Worker (worker_access_get): the map the Hub would send it
 // now and the serial its connection acknowledged ([Registry.AckedMap]).
 //
+// # Signed calls
+//
+// call_sign.go relays the signed Worker calls of epic E5 behind its build
+// switch (proto.CallSignEnabled): the welcome states call_sign_v1 to a Worker
+// that announced proto.FeatureCallSign; the call server answers
+// target_resolve itself; the Router sends a target that announced the feature
+// the caller's proof with the bytes of its arguments unchanged and the Hub's
+// own members in hub_args, in place of the arguments; and the access maps
+// list each peer with signs_calls from its latest connection. The Hub does
+// not check the proof; the target does.
+//
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

@@ -1,0 +1,143 @@
+package workers
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+// Signed Worker calls on the Hub (epic E5, change map items H20 and H31).
+//
+// The welcome states call_sign_v1 to a Worker that announced
+// proto.FeatureCallSign; such a Worker signs every call that can reach a
+// Worker (proto.CallerProof) and resolves a target given as text first, with
+// target_resolve, which the call server answers itself (callserver.go). The
+// Hub authenticates and decides a signed call as any other and does not check
+// the proof. It relays the proof of the attempt it serves to a target whose
+// connection announced the feature: the request carries the proof and the
+// bytes of the caller's arguments unchanged (caller), the members of the
+// arguments that are the Hub's own (ops.HubOwnedMembers) as the Hub set them
+// (hub_args), and no args. A target that did not announce the feature, and a
+// call without a proof, get the request as before. A call the Hub answers
+// itself uses no proof.
+//
+// The access map of every Worker says of each peer whether it signs its calls
+// (signs_calls), from the features of that peer's latest connection; a
+// connection that changes it marks every Worker for a new map before the
+// Worker is welcomed (policy_push.go).
+
+// callSignOn is the build switch of epic E5 on the Hub
+// (proto.CallSignEnabled): while it is off the Hub states no call_sign_v1,
+// relays no proof, serves no target_resolve and lists no peer as signing.
+// Tests switch it on.
+var callSignOn = proto.CallSignEnabled
+
+// callerRelay is the proof of a signed call and the bytes of the caller's
+// arguments it signs, as the call frame carried them.
+type callerRelay struct {
+	proof proto.CallerProof
+	args  []byte
+}
+
+// newCallerRelay returns the relay of the proof p over the argument bytes
+// args, nil for a call without a proof or while the build switch is off.
+func newCallerRelay(p *proto.CallerProof, args []byte) *callerRelay {
+	if !callSignOn || p == nil {
+		return nil
+	}
+	return &callerRelay{proof: *p, args: args}
+}
+
+// signed returns the request f as a target that verifies callers gets it: the
+// caller's proof with the bytes of its arguments, the Hub-owned members of f's
+// arguments in hub_args, and no args. A proof or arguments that cannot be
+// relayed are refused (caller_proof_invalid, frame_too_large), and nothing is
+// sent.
+func (r *callerRelay) signed(f OpRequest) (OpRequest, error) {
+	proof, err := r.proof.Relay(r.args)
+	if err != nil {
+		return OpRequest{}, err
+	}
+	hub, err := hubArgs(f.Op, f.Args)
+	if err != nil {
+		return OpRequest{}, err
+	}
+	f.Args, f.Caller, f.HubArgs = nil, &proof, hub
+	return f, nil
+}
+
+// hubArgs returns the members of the arguments args of op that are the Hub's
+// own (ops.HubOwnedMembers), with the values the Hub set, as one JSON object;
+// a member the arguments leave out is left out, and the target takes its
+// default.
+func hubArgs(op string, args json.RawMessage) (json.RawMessage, error) {
+	members := map[string]json.RawMessage{}
+	if names := ops.HubOwnedMembers(op); len(names) > 0 {
+		var all map[string]json.RawMessage
+		if err := json.Unmarshal(args, &all); err != nil {
+			return nil, proto.NewError(proto.CodeInternal, "the arguments of the request cannot be read")
+		}
+		for _, m := range names {
+			if v, ok := all[m]; ok {
+				members[m] = v
+			}
+		}
+	}
+	b, err := json.Marshal(members)
+	if err != nil {
+		return nil, proto.NewError(proto.CodeInternal, "the Hub members of the request cannot be encoded")
+	}
+	return b, nil
+}
+
+// callSigns reports whether the Hub relays signed calls of a connection
+// whose hello announced features: it states call_sign_v1 in its welcome.
+func callSigns(features []string) bool {
+	return callSignOn && slices.Contains(features, proto.FeatureCallSign)
+}
+
+// callerSigns records whether the latest connection of the approved Worker
+// workerID signs its calls. When that changes, every Worker is marked for a
+// new access map, which lists the Worker with the new signs_calls; a mark
+// that fails restores the record and is returned, so that the next connection
+// marks again.
+func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) error {
+	p.mu.Lock()
+	was := p.signs[workerID]
+	if was == signs {
+		p.mu.Unlock()
+		return nil
+	}
+	p.setSigns(workerID, signs)
+	p.mu.Unlock()
+	if err := p.st.MarkPolicy(ctx, true); err != nil {
+		p.mu.Lock()
+		p.setSigns(workerID, was)
+		p.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// setSigns records signs for workerID; the caller holds p.mu.
+func (p *policyPush) setSigns(workerID string, signs bool) {
+	if signs {
+		p.signs[workerID] = true
+	} else {
+		delete(p.signs, workerID)
+	}
+}
+
+// signsCalls reports whether the latest connection of the Worker workerID
+// signs its calls: signs_calls of its entry in the access maps.
+func (p *policyPush) signsCalls(workerID string) bool {
+	if p == nil {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.signs[workerID]
+}

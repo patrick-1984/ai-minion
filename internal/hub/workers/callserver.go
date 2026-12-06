@@ -56,7 +56,9 @@ package workers
 //
 // The target of a call may be written in the human form
 // "worker-name:session-name" (a JSON string); the Hub resolves it in the
-// caller's space exactly as REST does.
+// caller's space exactly as REST does. While the build switch of epic E5 is
+// on, target_resolve answers that resolution itself, for a Worker that signs
+// its calls (call_sign.go).
 
 import (
 	"context"
@@ -222,6 +224,10 @@ type CallContext struct {
 	// request skip the shell_pane guard, as the Router decided it last; "" for
 	// none. The audit event of the write names it.
 	commandShell string
+	// caller is the proof of the call with the bytes of its arguments (epic
+	// E5), nil for a call without one. A handler that routes the call to a
+	// Worker passes it on (CallRequest.caller).
+	caller *callerRelay
 }
 
 // source is the calling session of the call as its admission knows it: the
@@ -318,7 +324,31 @@ func NewCallServer(cfg CallServerConfig) *CallServer {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &CallServer{cfg: cfg, log: log, telemetry: cfg.Telemetry, handlers: map[string]CallFunc{}, grantOnly: map[string]bool{}, active: map[string]int{}}
+	s := &CallServer{cfg: cfg, log: log, telemetry: cfg.Telemetry, handlers: map[string]CallFunc{}, grantOnly: map[string]bool{}, active: map[string]int{}}
+	if callSignOn {
+		// target_resolve (epic E5): the call server answers it with the
+		// resolution of decodeArgs.
+		s.handlers[ops.OpTargetResolve] = resolveTarget
+	}
+	return s
+}
+
+// resolveTarget answers target_resolve: decodeArgs resolved the target given
+// as text for the caller, as it does for any call.
+func resolveTarget(_ context.Context, c *CallContext, _ func(any) error) (any, error) {
+	return c.Args.(*ops.TargetResolveArgs).Target, nil
+}
+
+// lookupOp returns the declaration of op: an operation of the catalog, or
+// target_resolve, which is in no catalog.
+func (s *CallServer) lookupOp(op string) (ops.Op, bool) {
+	if o, ok := s.cfg.Catalog.Lookup(op); ok {
+		return o, true
+	}
+	if op == ops.OpTargetResolve {
+		return ops.TargetResolveOp(), true
+	}
+	return ops.Op{}, false
 }
 
 // Handle makes op available on call streams. The op must be a Worker-scope
@@ -473,7 +503,8 @@ func (s *CallServer) serveCall(ctx context.Context, op string, c Call) {
 		return
 	}
 	defer s.release(c.Worker.ID)
-	s.serveRequest(ctx, c.Worker.ID, st, callRequest{Type: proto.TypeOpRequest, Op: op, RequestID: c.RequestID, Args: c.Args, APIKey: c.APIKey, SourceSession: c.SourceSession, ClientRule: c.ClientRule})
+	s.serveRequest(ctx, c.Worker.ID, st, callRequest{Type: proto.TypeOpRequest, Op: op, RequestID: c.RequestID, Args: c.Args, APIKey: c.APIKey,
+		SourceSession: c.SourceSession, ClientRule: c.ClientRule, Caller: c.Caller})
 }
 
 // serveRequest serves a call stream whose op.request was read.
@@ -502,7 +533,7 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	s.mu.Lock()
 	fn, grantOnly := s.handlers[req.Op], s.grantOnly[req.Op]
 	s.mu.Unlock()
-	op, known := s.cfg.Catalog.Lookup(req.Op)
+	op, known := s.lookupOp(req.Op)
 	if fn == nil || !known {
 		fail(proto.NewError(proto.CodeUnsupportedOp, "the Hub does not serve this operation on call streams"))
 		return
@@ -538,7 +569,7 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		return
 	}
 	c := &CallContext{WorkerID: workerID, Principal: pr, Actor: actor, Op: op, Args: args,
-		SourceSession: req.SourceSession, RequestWorkerID: reqWorker}
+		SourceSession: req.SourceSession, RequestWorkerID: reqWorker, caller: newCallerRelay(req.Caller, req.Args)}
 
 	if grant != "" {
 		c.admit = s.admitGrant(workerID, key, req.SourceSession, req.Op, grant)
@@ -681,6 +712,9 @@ var directGrantOps = map[string]bool{
 	// v0.26.0: the file and app flags of a grant reach an ordinary session.
 	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true,
 	ops.OpAppInstall: true, ops.OpAppInstallStatus: true,
+	// Epic E5: target_resolve resolves a target as the operations above do,
+	// among the Workers the direct grants reach.
+	ops.OpTargetResolve: true,
 }
 
 // authenticate decides who a call stream speaks for on the operation op. A
@@ -1007,6 +1041,12 @@ func (s *CallServer) decodeArgs(ctx context.Context, pr authz.Principal, workerI
 			return nil, "", proto.NewError(proto.CodeInvalidArgument, "worker_id must be a UUIDv7")
 		}
 	}
+	if op.Name == ops.OpTargetResolve {
+		var human string
+		if t, ok := obj["target"]; !ok || json.Unmarshal(t, &human) != nil {
+			return nil, "", proto.NewError(proto.CodeInvalidArgument, "target_resolve resolves a target given as text")
+		}
+	}
 	if t, ok := obj["target"]; ok {
 		var human string
 		if json.Unmarshal(t, &human) == nil {
@@ -1123,7 +1163,7 @@ func (s *CallServer) auditEvent(ctx context.Context, ev audit.Event) {
 // streams, served by the Hub pipe p.
 func (p *Pipe) RegisterCalls(cs *CallServer) error {
 	if err := cs.Handle(ops.OpPipeSend, func(ctx context.Context, c *CallContext, _ func(any) error) (any, error) {
-		res, err := p.send(ctx, c.Principal, *c.Args.(*ops.PipeSendArgs), c.source(), c.admit)
+		res, err := p.send(ctx, c.Principal, *c.Args.(*ops.PipeSendArgs), c.source(), c.admit, c.caller)
 		if err != nil {
 			return nil, err
 		}

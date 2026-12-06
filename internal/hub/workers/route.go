@@ -67,11 +67,14 @@ const DefaultResultTimeout = 2 * time.Minute
 
 // OpRequest is the op.request frame the Hub sends on an op stream.
 type OpRequest struct {
-	Type      string          `json:"type"`
-	Op        string          `json:"op"`
-	RequestID string          `json:"request_id"`
-	Args      json.RawMessage `json:"args"`
-	Actions   ops.ActionSet   `json:"actions"`
+	Type      string `json:"type"`
+	Op        string `json:"op"`
+	RequestID string `json:"request_id"`
+	// Args are the arguments as the Hub decided them. A signed call to a
+	// target that verifies callers (epic E5) has none: Caller carries the
+	// caller's argument bytes and HubArgs the Hub's own members.
+	Args    json.RawMessage `json:"args,omitempty"`
+	Actions ops.ActionSet   `json:"actions"`
 	// Origin is the server-derived provenance of the request (protocol 2.0,
 	// mandatory). It is built from the authenticated principal and never from
 	// caller JSON (see [Router.originOf]).
@@ -83,6 +86,13 @@ type OpRequest struct {
 	// It is left out when the arguments already name that Worker where the
 	// Worker checks them ([routedTargetWorker]).
 	TargetWorkerID string `json:"target_worker_id,omitempty"`
+	// Caller is the proof of a signed call with the bytes of the caller's
+	// arguments, unchanged, for a target that announced
+	// proto.FeatureCallSign (epic E5, call_sign.go).
+	Caller *proto.RelayedCallerProof `json:"caller,omitempty"`
+	// HubArgs are the members of the arguments that are the Hub's own
+	// (ops.HubOwnedMembers) on a signed call, as the Hub set them.
+	HubArgs json.RawMessage `json:"hub_args,omitempty"`
 }
 
 // OpProgress is an op.progress frame: one element of a streaming op, or
@@ -654,6 +664,10 @@ type CallRequest struct {
 	// (before the dispatch and at the final admission); for the audit of the
 	// caller (the call stream and the REST dispatcher). It decides nothing.
 	CommandShell func(grantID string)
+	// caller is the proof of a signed Worker call with the bytes of its
+	// arguments (epic E5); a target that verifies callers gets them in place
+	// of the arguments the Hub decided on ([callerRelay.signed]).
+	caller *callerRelay
 }
 
 // Call routes a non-streaming op and returns its result as a value of the
@@ -1019,6 +1033,8 @@ type call struct {
 	// CallRequest.CommandShell.
 	shell  bool
 	report func(grantID string)
+	// caller is CallRequest.caller.
+	caller *callerRelay
 	// dispatched is set when the Worker's connection took the op (the
 	// stream opened): from then on it counts as an op sent to that Worker.
 	dispatched atomic.Bool
@@ -1234,6 +1250,7 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 		appBasis:  req.appBasis,
 		shell:     shell,
 		report:    req.CommandShell,
+		caller:    req.caller,
 		frame: OpRequest{
 			Type: proto.TypeOpRequest, Op: op.WireName(), RequestID: id,
 			Args: args, Actions: actions, Origin: origin, TargetWorkerID: routedTargetWorker(op.Name, args, req.WorkerID),
@@ -1485,7 +1502,16 @@ func (rt *Router) exchange(ctx context.Context, c *call, onElement func(json.Raw
 			return nil, err
 		}
 	}
-	if err := st.WriteFrame(c.frame); err != nil {
+	frame := c.frame
+	if c.caller != nil && destination.HasFeature(proto.FeatureCallSign) {
+		// The connection that took the op verifies callers: it gets the
+		// proof of this attempt (epic E5).
+		if frame, err = c.caller.signed(c.frame); err != nil {
+			st.Reset()
+			return nil, err
+		}
+	}
+	if err := st.WriteFrame(frame); err != nil {
 		var pe *proto.Error
 		if errors.As(err, &pe) {
 			// The frame was refused before a byte was written: nothing is sent.

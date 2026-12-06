@@ -638,6 +638,12 @@ func newWorld(t *testing.T, recs ...WorkerRecord) *world {
 // join the host), then the one accept loop.
 func (w *world) connect(t *testing.T, rec WorkerRecord) *worldWorker {
 	t.Helper()
+	return w.connectWith(t, rec, allFeatures())
+}
+
+// connectWith is connect for a Worker that announces features.
+func (w *world) connectWith(t *testing.T, rec WorkerRecord, features []string) *worldWorker {
+	t.Helper()
 	a, b := net.Pipe()
 	hubSide, err := transport.NewSession(a, transport.RoleHub, transport.SessionOptions{})
 	if err != nil {
@@ -653,7 +659,7 @@ func (w *world) connect(t *testing.T, rec WorkerRecord) *worldWorker {
 	host := newHostedSession(hubSide, w.handler.streamAdmission().attach(rec.ID), nil)
 	host.Handle(transport.KindCall, newCallStreams(w.handler, store.WorkerRow{ID: rec.ID, Name: rec.Name, OwnerID: rec.OwnerID}, hubSide))
 	w.reg.Add(Online{WorkerID: rec.ID, Name: rec.Name, OwnerID: rec.OwnerID, Kind: rec.Kind,
-		Ops: []string{ops.OpPipeSend, ops.OpPipeRead, ops.OpPipeWait}, Features: allFeatures()}, host)
+		Ops: []string{ops.OpPipeSend, ops.OpPipeRead, ops.OpPipeWait}, Features: features}, host)
 	served := make(chan struct{})
 	go func() { defer close(served); host.serve(w.ctx) }()
 	ww.served = served
@@ -697,13 +703,19 @@ func (ww *worldWorker) requests() []OpRequest {
 // one op.request, read until the result or error.
 func (ww *worldWorker) call(t *testing.T, op string, args any, key string) (proto.Code, json.RawMessage) {
 	t.Helper()
+	return ww.callFrame(t, request(op, args, key))
+}
+
+// callFrame is call with the op.request frame req.
+func (ww *worldWorker) callFrame(t *testing.T, req any) (proto.Code, json.RawMessage) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	st, err := ww.sess.OpenCall(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.WriteFrame(request(op, args, key)); err != nil {
+	if err := st.WriteFrame(req); err != nil {
 		t.Fatal(err)
 	}
 	for {

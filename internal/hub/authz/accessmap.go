@@ -71,6 +71,9 @@ type AccessWorker struct {
 	Pub     []byte
 	Name    string
 	OwnerID string
+	// SignsCalls is true when the latest connection of the Worker signs its
+	// calls (epic E5): signs_calls of its entry in the maps of others.
+	SignsCalls bool
 }
 
 // AccessUser is a user account and its current state.
@@ -193,7 +196,7 @@ func BuildAccessMap(in AccessInputs) (policymap.Map, error) {
 			rules = []policymap.Rule{}
 		}
 		m.Peers = append(m.Peers, policymap.Peer{WorkerID: w.ID, WorkerPub: identity.B64(slices.Clone(w.Pub)), Name: w.Name,
-			OwnerID: w.OwnerID, Rules: rules})
+			OwnerID: w.OwnerID, SignsCalls: w.SignsCalls, Rules: rules})
 	}
 	return m, nil
 }
