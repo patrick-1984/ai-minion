@@ -25,9 +25,27 @@ package agent
 // request was sent, the error is a [*CallLostError] (code worker_offline): the
 // Hub may or may not have applied the write, and the caller must not repeat
 // it blindly.
+//
+// Signed calls (epic E5, change map item A7). On a connection whose welcome
+// states call_sign_v1 the Worker signs every call that can reach a Worker,
+// also a call to itself, on the call stream and on the master lane, with the
+// identity key of the connection and the purpose call-proof
+// (proto.CallProofData): the proof binds this Worker as the sender, the target
+// Worker, the operation, the calling session and the exact bytes of the
+// arguments in the call frame, with a nonce that is new for every attempt. A
+// retry of a write is a new call with the same request id and the same
+// arguments, so it gets a new proof. A target given as text is resolved with
+// target_resolve first, which the Hub answers itself, and the call names the
+// target it resolved to. A call of an operation the Hub always answers itself
+// (the caller inventory) carries no proof. The nonce of a signed call stays
+// in the open calls of the connection, with the target Worker it was signed
+// for, until the call ends. On a connection without call_sign_v1 the Worker
+// calls as before: no proof and no target_resolve.
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +53,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
@@ -174,6 +193,10 @@ type callFrame struct {
 	// ClientRule is the client rule of the local request this call forwards
 	// ([WithClientRule]): an audit label for the Hub, never authorization.
 	ClientRule string `json:"client_rule,omitempty"`
+	// Caller is the proof of this attempt (epic E5), over the bytes of Args:
+	// on a connection whose welcome states call_sign_v1, for a call that can
+	// reach a Worker.
+	Caller *proto.CallerProof `json:"caller,omitempty"`
 }
 
 type sourceSessionKey struct{}
@@ -248,6 +271,11 @@ func (c *CallClient) run(ctx context.Context, op string, args any, onElement fun
 	if err != nil {
 		return err
 	}
+	release, err := c.sign(ctx, l, &req)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return c.runRequest(ctx, l, req, isWriteOp(op), onElement, onResult)
 }
 
@@ -385,6 +413,187 @@ func (c *CallClient) request(ctx context.Context, op string, args any) (callFram
 		f.APIKey = k
 	}
 	return f, nil
+}
+
+// signsCalls reports whether the calls on l are signed: its welcome states
+// call_sign_v1.
+func (l *Link) signsCalls() bool { return l.Welcome.CallSignV1 }
+
+// signedOp reports whether a call of op can reach a Worker, so that it
+// carries a proof on a connection that signs: the caller inventory has a row
+// for op that the Hub does not always answer itself. The envelope of the
+// master lane is not signed; [Link.signMaster] signs the operation it carries.
+func signedOp(op string) bool {
+	r, ok := ops.LookupCallers(op)
+	return ok && !r.HubAnswers && r.Target != ops.TargetFromInner
+}
+
+// sign gives the call frame f on l its proof when l signs and the call can
+// reach a Worker: a target given as text is resolved first, and the frame
+// then carries the arguments in the form the proof signs. release ends the
+// open call; it is called when the call has its answer or failed. Nothing is
+// sent of the call when sign fails.
+func (c *CallClient) sign(ctx context.Context, l *Link, f *callFrame) (release func(), err error) {
+	if !l.signsCalls() || !signedOp(f.Op) {
+		return func() {}, nil
+	}
+	if bytes.Equal(bytes.TrimSpace(f.Args), []byte("null")) {
+		f.Args = json.RawMessage("{}") // the Hub reads null arguments as none
+	}
+	if f.Args, err = c.resolveTarget(ctx, l, *f); err != nil {
+		return nil, err
+	}
+	args, err := proto.CallArgsBytes(f.Args)
+	if err != nil {
+		return nil, err
+	}
+	proof, release, err := l.prove(f.Op, signedTarget(args, l.Welcome.WorkerID), f.SourceSession, args)
+	if err != nil {
+		return nil, err
+	}
+	f.Args, f.Caller = args, &proof
+	return release, nil
+}
+
+// resolveTarget returns the arguments of the call f with a target given as
+// text replaced by the target that target_resolve returns for it, and other
+// arguments unchanged. The resolution runs on l with the API key and the
+// calling session of f, so that the Hub resolves the target for the caller
+// that makes the call, as it would resolve it inside the call.
+func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (json.RawMessage, error) {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(f.Args, &obj) != nil {
+		return f.Args, nil // not an object: the proof refuses it
+	}
+	var text string
+	if t, ok := obj["target"]; !ok || json.Unmarshal(t, &text) != nil {
+		return f.Args, nil
+	}
+	rf := callFrame{Type: proto.TypeOpRequest, Op: ops.OpTargetResolve, RequestID: ops.NewUUIDv7(),
+		APIKey: f.APIKey, SourceSession: f.SourceSession}
+	var err error
+	if rf.Args, err = json.Marshal(map[string]json.RawMessage{"target": obj["target"]}); err != nil {
+		return nil, proto.NewError(proto.CodeInvalidArgument, "the target cannot be encoded")
+	}
+	var raw json.RawMessage
+	if err := c.runRequest(ctx, l, rf, false, nil, func(body json.RawMessage) { raw = body }); err != nil {
+		return nil, err
+	}
+	var t ops.Target
+	if json.Unmarshal(raw, &t) != nil || t.WorkerID == "" || t.Validate() != nil {
+		return nil, proto.NewError(proto.CodeInternal, "the Hub resolved the target into a target this Worker cannot read")
+	}
+	if obj["target"], err = json.Marshal(t); err != nil {
+		return nil, proto.NewError(proto.CodeInternal, "the resolved target cannot be encoded")
+	}
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return nil, proto.NewError(proto.CodeInvalidArgument, "the arguments cannot be encoded")
+	}
+	return b, nil
+}
+
+// signedTarget returns the Worker that a call with the arguments args
+// addresses: target.worker_id of the arguments, or their member worker_id,
+// or self when they name no Worker.
+func signedTarget(args []byte, self string) string {
+	var a struct {
+		Target   json.RawMessage `json:"target"`
+		WorkerID json.RawMessage `json:"worker_id"`
+	}
+	_ = json.Unmarshal(args, &a)
+	var t struct {
+		WorkerID string `json:"worker_id"`
+	}
+	if json.Unmarshal(a.Target, &t) == nil && t.WorkerID != "" {
+		return t.WorkerID
+	}
+	var id string
+	if json.Unmarshal(a.WorkerID, &id) == nil && id != "" {
+		return id
+	}
+	return self
+}
+
+// signMaster gives the master call req of the calling session session its
+// proof when l signs and the operation the call carries can reach a Worker:
+// the proof covers that operation and the bytes of its arguments, which the
+// frame then carries in the form the proof signs. The arguments of the master
+// lane name their target as an object. release ends the open call.
+func (l *Link) signMaster(req *proto.MasterCallRequest, session string) (release func(), err error) {
+	if !l.signsCalls() || !signedOp(req.Args.Operation) {
+		return func() {}, nil
+	}
+	args, err := proto.CallArgsBytes(req.Args.Arguments)
+	if err != nil {
+		return nil, err
+	}
+	proof, release, err := l.prove(req.Args.Operation, signedTarget(args, l.Welcome.WorkerID), session, args)
+	if err != nil {
+		return nil, err
+	}
+	req.Args.Arguments, req.Caller = args, &proof
+	return release, nil
+}
+
+// prove returns the proof of a call of op for the Worker target from the
+// calling session source with the argument bytes args, signed with the key of
+// l under a new nonce, and records the nonce in the open calls of l until
+// release is called.
+func (l *Link) prove(op, target, source string, args []byte) (proof proto.CallerProof, release func(), err error) {
+	if l.key == nil {
+		return proto.CallerProof{}, nil, proto.NewError(proto.CodeInternal, "the connection has no identity key to sign the call")
+	}
+	nonce := make([]byte, proto.CallProofNonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		return proto.CallerProof{}, nil, proto.NewError(proto.CodeInternal, "no nonce for the call proof")
+	}
+	data, err := proto.CallProofData(l.Welcome.WorkerID, target, op, source, args, nonce)
+	if err != nil {
+		return proto.CallerProof{}, nil, err
+	}
+	sig, err := l.key.Sign(identity.PurposeCallProof, data)
+	if err != nil {
+		return proto.CallerProof{}, nil, proto.NewError(proto.CodeInternal, "the call cannot be signed")
+	}
+	if proof, err = proto.NewCallerProof(nonce, sig); err != nil {
+		return proto.CallerProof{}, nil, err
+	}
+	return proof, l.open.add(nonce, target), nil
+}
+
+// openCalls are the nonces of the signed calls of a connection that are
+// open, each with the target Worker the call was signed for (epic E5): the
+// caller's end of a call with two ends accepts a proof only with the nonce of
+// a call it made itself, for that target. The zero value is empty.
+type openCalls struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+// add records nonce with target until release is called.
+func (o *openCalls) add(nonce []byte, target string) (release func()) {
+	k := string(nonce)
+	o.mu.Lock()
+	if o.m == nil {
+		o.m = map[string]string{}
+	}
+	o.m[k] = target
+	o.mu.Unlock()
+	return func() {
+		o.mu.Lock()
+		delete(o.m, k)
+		o.mu.Unlock()
+	}
+}
+
+// target returns the target Worker of the open call whose proof has nonce;
+// false when no open call has it.
+func (o *openCalls) target(nonce []byte) (string, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	t, ok := o.m[string(nonce)]
+	return t, ok
 }
 
 // readFrameCtx reads one frame and gives up when ctx ends. Resetting a

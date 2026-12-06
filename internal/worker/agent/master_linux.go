@@ -192,7 +192,7 @@ func (b *masterBroker) admitLocalCall(ctx context.Context, process *masterProces
 		b.share.Unlock()
 		return localapi.MasterResponse{}, masterRefused()
 	}
-	link := b.current.link
+	link, session := b.current.link, a.terminal.SessionName
 	frame := proto.MasterCallRequest{Type: proto.TypeOpRequest, Op: proto.OpMasterCallV1, RequestID: request.RequestID,
 		Args: proto.MasterCallArgs{IncarnationID: a.incarnation, Generation: request.Generation, LeaseID: lease.wire.LeaseID,
 			Operation: request.Operation, Arguments: request.Arguments}}
@@ -205,7 +205,7 @@ func (b *masterBroker) admitLocalCall(ctx context.Context, process *masterProces
 	if lease.ctx.Err() != nil {
 		return localapi.MasterResponse{}, masterRefused()
 	}
-	return b.call(callCtx, link, frame)
+	return b.call(callCtx, link, frame, session)
 }
 
 func (b *masterBroker) revokeUnshared(selection store.ShareSelection) {
@@ -484,16 +484,24 @@ func validateLocalMasterCall(req localapi.MasterRequest) error {
 	return invalid
 }
 
-func (b *masterBroker) call(ctx context.Context, link *Link, req proto.MasterCallRequest) (localapi.MasterResponse, error) {
+// call sends the master call req of the calling session session on link. On
+// a connection whose welcome states call_sign_v1 it carries the proof of the
+// call (epic E5, call.go).
+func (b *masterBroker) call(ctx context.Context, link *Link, req proto.MasterCallRequest, session string) (localapi.MasterResponse, error) {
 	var res localapi.MasterResponse
 	if err := req.Validate(); err != nil {
 		return res, err
 	}
+	release, err := link.signMaster(&req, session)
+	if err != nil {
+		return res, err
+	}
+	defer release()
 	if err := proto.WriteFrame(io.Discard, proto.MasterFrameLimit, req); err != nil {
 		return res, err
 	}
 	write := req.Args.Operation == ops.OpSendText
-	err := b.caller.runRequest(ctx, link, req, write, nil, func(body json.RawMessage) { res.Result = body })
+	err = b.caller.runRequest(ctx, link, req, write, nil, func(body json.RawMessage) { res.Result = body })
 	var lost *CallLostError
 	if write && errors.As(err, &lost) {
 		res.Result, _ = json.Marshal(ops.WriteResult{

@@ -106,7 +106,7 @@ func (b *masterBroker) laneCall(ctx context.Context, session string, pid int, op
 	b.share.Unlock()
 	defer cancel()
 	defer stop()
-	res, err := b.call(callCtx, link, frame)
+	res, err := b.call(callCtx, link, frame, session)
 	if err != nil {
 		return true, err
 	}

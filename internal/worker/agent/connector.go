@@ -87,6 +87,10 @@ type HubWelcome struct {
 	// app_install_status of a session on the master lane (v0.25.0); false
 	// from a v0.24 or older Hub.
 	AppInstallV1 bool `json:"app_install_v1,omitempty"`
+	// CallSignV1 says that the Hub relays signed calls (epic E5): on this
+	// connection the Worker signs every call that can reach a Worker
+	// (call.go). False from a Hub of E4 or older.
+	CallSignV1 bool `json:"call_sign_v1,omitempty"`
 	proto.Range
 }
 
@@ -227,6 +231,11 @@ type Link struct {
 	// maps holds the access map of a connection in map enforcement (epic E4,
 	// policymap.go); nil in the legacy model. It ends with the connection.
 	maps *linkMap
+	// key is the identity key this connection was authenticated with: the
+	// key that signs its calls (epic E5, call.go). open holds the nonces of
+	// its signed calls that are open.
+	key  *identity.Key
+	open openCalls
 }
 
 // Context ends when the connection is lost or the Worker stops. For a lost
@@ -963,7 +972,7 @@ func (c *Connector) attempt(ctx context.Context, gen uint64, enr Enrollment, key
 			c.fail("connect", errors.New("welcome without a session"))
 			return true
 		}
-		return c.serve(ctx, gen, att)
+		return c.serve(ctx, gen, att, key)
 	case proto.TypeNotEnrolled:
 		// Non-destructive (AD-9): the Hub does not know this key, for example
 		// after it restored an older backup. Keep everything and retry.
@@ -1151,8 +1160,9 @@ func (c *Connector) applyRevoke(ctx context.Context, gen uint64, opPub ed25519.P
 
 // serve runs a welcomed connection until it ends. It reports true: the
 // backoff wait always follows a connection, so that a Hub that accepts and
-// drops at once is not hammered.
-func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt) (backoff bool) {
+// drops at once is not hammered. key is the identity key the connection was
+// authenticated with.
+func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *identity.Key) (backoff bool) {
 	w := att.Reply.Welcome
 	if w.WorkerID == "" {
 		_ = att.Session.Close()
@@ -1229,7 +1239,7 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt) (backof
 	linkCtx, cancel := context.WithCancelCause(base)
 	r := &running{link: &Link{
 		Welcome: w, Version: att.Version, Session: sess, ctx: linkCtx,
-		pin: att.Pin, transcript: att.TranscriptHash, gen: gen, opPub: att.OpPub, certSerial: att.CertSerial,
+		pin: att.Pin, transcript: att.TranscriptHash, gen: gen, opPub: att.OpPub, certSerial: att.CertSerial, key: key,
 	}, cancel: cancel}
 	if mapEnforced {
 		r.link.maps = &linkMap{}
