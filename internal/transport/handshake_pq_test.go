@@ -207,6 +207,11 @@ func TestMalformedKemMembersAreRefused(t *testing.T) {
 		if v == nil {
 			raw = json.RawMessage("null")
 		}
+		for k := range m {
+			if strings.EqualFold(k, name) {
+				delete(m, k)
+			}
+		}
 		m[name] = raw
 		out, err := json.Marshal(m)
 		if err != nil {
@@ -231,6 +236,8 @@ func TestMalformedKemMembersAreRefused(t *testing.T) {
 		{"null kem_w", true, false, "kem_w", nil, true},
 		{"empty kem_ct", false, false, "kem_ct", []byte{}, false},
 		{"null kem_ct", false, false, "kem_ct", nil, false},
+		{"empty KEM_W", true, false, "KEM_W", []byte{}, true},
+		{"null Kem_Ct", false, false, "Kem_Ct", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wc, hc, _, _ := connectConfigs(t)

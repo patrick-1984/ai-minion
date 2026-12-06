@@ -1165,16 +1165,21 @@ func expectSig(conn net.Conn, pub ed25519.PublicKey, p identity.Purpose, hash []
 	return nil
 }
 
-// memberPresent reports whether the JSON object body has the member name: an
-// empty or null kem_w or kem_ct is refused like any other wrong size, only
-// its absence means an older peer.
+// memberPresent reports whether the JSON object body has the member name,
+// matched without regard to case as encoding/json decodes it: an empty or null
+// kem_w or kem_ct is refused like any other wrong size, only its absence means
+// an older peer.
 func memberPresent(body []byte, name string) bool {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(body, &m) != nil {
 		return false
 	}
-	_, ok := m[name]
-	return ok
+	for k := range m {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // openChannel derives the keys (AD-6 step 6) and wraps conn. peerEph is the
