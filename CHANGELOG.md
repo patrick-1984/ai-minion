@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Each Worker decides who can access it: the access map.** For every approved Worker the Hub computes an access map from the records it decides with (owners, roles, grants, master nominations and acceptances, API keys, preview-only): the Workers whose calls may reach it with their rules, the people with what each may do, and every live API key with what it may do there. The Hub signs the map with its operational key (signature purpose `policy-map`) and sends it right after the welcome and about a second after any of these records changes; it routes nothing to the Worker before the Worker acknowledged its current map. A Worker of this release verifies the signature before it reads the map, keeps the map in memory for its connection, refuses with the retryable `not_ready` until the first map arrives, and decides every request of the Hub by its map before anything else: what the map does not allow is refused with `forbidden`, also when the Hub sent it; the Worker's own rules still apply. Every new map decides the running requests again: a read or a stream whose access was withdrawn ends with `forbidden`, reason `access_withdrawn`; a write past its last check finishes. A revoked or expired API key is refused while the other keys of the same person keep working. A pending Worker gets no map and is in none. Workers of older releases and the thin Workers announce nothing and are decided by the Hub alone, as before; a Worker of this release at an older Hub works as before. New Worker feature `policy.map`, welcome member `enforcement`, frames `policy.map` and `policy.ack`. Hub migration 0047, Worker migration 0016. See [security](docs/security.md#who-can-access-a-worker-the-access-map).
+- **Who can access this Worker.** `minion worker status` shows the access map the running Worker holds: the Workers with their rules, the people and the API keys. `minion worker access log` prints the Worker's log of its access maps: one row for every map that changed who can access it and for every map it refused, with the time, serial, hash, the Hub's signature and certificate serial (the newest 1000 rows are kept). The Worker page of the Hub shows its owner and administrators **Who can access this Worker**: the map the Hub would send now and the serial the Worker acknowledged (new read operation `worker_access_get`).
+
 ## v0.27.0
 
 ### Added

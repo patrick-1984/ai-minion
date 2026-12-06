@@ -75,8 +75,8 @@ Verified proves which terminal process calls. It does not prove what the agent i
 ### What the Hub decides and what the target Worker enforces
 
 - **The Hub decides every call.** It reads the grants of the calling Worker and session from its database on each call and keeps no positive cache. A grant counts only if it covers the target, is not suspended, has not expired, the source Worker still has the owner recorded in the grant, and, for an `admin` grant, the person behind it is an active administrator now. A running call is checked again within 30 seconds and once more right before a request is passed on; a grant that was revoked, changed, suspended or expired ends it. When the Hub cannot read the grants, the call is refused.
-- **The target Worker enforces its own rules whatever the Hub says:** a session that is not shared is refused, and a preview-only Worker refuses every write. The target does not consult `pipe_accept_from` for a request the Hub marks as granted (`origin.grant`).
-- **The target Worker does not learn which session called.** The origin it receives names the source Worker and its owner and says that a grant applies; the source session and the grant are known to the Hub only, and are in the Hub's audit.
+- **The target Worker enforces its own rules whatever the Hub says:** a session that is not shared is refused, and a preview-only Worker refuses every write. A Worker that applies an access map ([below](#who-can-access-a-worker-the-access-map)) also refuses a call that no rule of its map covers, and does not consult `pipe_accept_from` for a call that a rule of its map covers; an older Worker does not consult it for a request the Hub marks as granted (`origin.grant`).
+- **The target Worker knows the calling session only from the Hub.** The origin it receives names the source Worker, its owner and the calling session as the Hub knows it (Claimed or Verified); a Worker that applies an access map looks up the rule of its map for that session. The grants and their decisions are in the Hub's audit.
 
 **Audit.** Every creation, change, approval and revocation of a grant is an audit event with the grant, its source session, level and authority. A write that a session makes on another Worker names the calling session, and a refused one is recorded as `denied`. Audit details are a fixed list of `key=value` facts; they never contain screen content or typed text.
 
@@ -85,10 +85,30 @@ Verified proves which terminal process calls. It does not prove what the agent i
 ### What is not protected
 
 - A **Claimed** source is not an identity (see above). Run agents of different trust levels as different users or in different containers, on different Workers.
-- A **compromised Hub or a malicious administrator** is not stopped by any of this: the Hub makes the decision and supplies the origin.
+- A **compromised Hub or a malicious administrator** is not stopped by any of this: the Hub makes the decision, supplies the origin and computes and signs the access maps.
 - **Message is not harmless.** A prompt to an agent can make that agent run commands with its rights ([next section](#a-message-can-make-an-agent-run-commands)).
 - A grant on **all shared sessions** of a Worker follows that Worker's sharing: a session shared later is reachable at once.
-- Revocation is not instant for a call that is already running: it ends within 30 seconds.
+- Revocation is not instant for a call that is already running. A Worker that applies an access map ends a running read or stream as soon as it has applied the next map, about a second after the change; a write that is past its last check finishes. Otherwise the Hub ends the call within 30 seconds.
+
+## Who can access a Worker: the access map
+
+For every approved Worker the Hub computes an **access map**: the Workers whose calls may reach it, with the rules of their grants and master nominations, the people with what each may do on it, and every live API key with what it may do there. The Hub builds it from the same records it decides with (owners, roles, grants, master nominations and acceptances, API keys, preview-only), sends it right after the Worker connects, and sends a new one about a second after any of these records changes.
+
+- **Both decide.** The Hub still decides every request before it relays it. A Worker that applies an access map then decides the request again by its map, before anything else: what the map does not allow is refused (`forbidden`), also when the Hub sent it. A request may do what the map allows, narrowed by what the Hub sent and by the Worker's own rules (sharing, preview-only, `pipe_accept_from`), which still apply.
+- **Nothing by default.** Until the first map of a connection has arrived the Worker refuses every request of the Hub with the retryable `not_ready`, and the Hub routes nothing to it before it has acknowledged its current map. A caller the map does not name is refused; an empty map refuses everybody. A pending Worker gets no map and is named in none. The map lives in the Worker's memory for one connection, and a map older than the one it holds is ignored.
+- **Withdrawal.** When a grant, a role, a nomination or an API key is withdrawn or expires, the next map no longer has it: new requests are refused, and running reads and streams end with `forbidden`, reason `access_withdrawn`. A write that is past its last check finishes. A revoked or expired API key is refused while the other keys of the same person keep working.
+- **Signed and logged.** The Hub signs every map with its operational key (purpose `policy-map`). The Worker verifies the signature with the key of its connection before it reads anything of the map; a map that does not verify, or that names another Worker, is not applied, is logged as refused and ends the connection. Every map that changes who can access the Worker leaves one row in the Worker's local log (time, serial, hash, the Hub's signature, certificate serial; the newest 1000 rows are kept): `minion worker access log`.
+- **Seeing it.** `minion worker status` shows the map the running Worker holds. The Worker page of the Hub shows the owner and administrators the map the Hub would send now and the serial the Worker acknowledged.
+- **Workers without it.** Workers of older releases and the thin Workers (OpenWrt, ESP32) announce no access map and get none: the Hub alone decides for them, as before. A Worker at a Hub that states no enforcement model (an older Hub, or one rolled back to an older release) is decided by the Hub alone too. A Worker that meets an enforcement model it does not know ends the connection and takes no work until it is updated.
+
+What the access map protects, and what it does not:
+
+- It protects a Worker against a request that the Hub relays although its records do not allow it, for example through an error in one of the Hub's request paths: the Worker refuses what its map does not allow.
+- With the signatures and the log, the owner of a Worker can see afterwards that, when and how the access list of the machine changed, with the signature of the Hub's key for each state.
+- It does **not** protect against a compromised Hub or a malicious administrator: the Hub computes the maps and holds the key that signs them, so it can send any map. A signature proves which map the Hub's key signed, not that the map was right.
+- People and API keys have no key of their own on the Worker: the Hub says which person, API key, Worker and session made a request, and the Worker checks that its map has a rule for that caller.
+- Some facts are not in the map and stay with the Hub's decision, because the Hub knows them only at the time of a call: which sessions a grant reaches at that moment and which terminal it was made for, the incarnation of a Verified session, the user-managed switch, the sessions an API key's scope names, an administrator acting as another user. For these the map can allow more than the Hub would at one moment, never less; the Hub decides first, and the Worker's own rules still apply.
+- The log is kept on the Worker's machine: anything that runs as the Worker's user can change it. It is no proof against that machine.
 
 ## A message can make an agent run commands
 
