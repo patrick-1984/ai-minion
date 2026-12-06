@@ -150,6 +150,11 @@ func TestWorkerRegisterFromEnrollResume(t *testing.T) {
 	if _, err := s.LoadRegisterResume(ctx); !errors.Is(err, ErrNoRegisterResume) {
 		t.Fatalf("a record was written: %v", err)
 	}
+	// The record keeps its first root (v0.27.2): the exchange with root 1
+	// starts over without it.
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM enroll_resume`); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.SaveEnrollResume(ctx, enrollResumeOf(1)); err != nil {
 		t.Fatal(err)
 	}

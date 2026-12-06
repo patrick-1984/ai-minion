@@ -362,10 +362,10 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return errors.New("this Worker is paused, so it makes no Hub request and cannot use an invitation code; nothing was changed. " +
 			"Run minion worker resume, then run this command again")
 	}
-	if err := c.read(ctx, cmd); err != nil || !c.declined {
+	if err := c.read(ctx, cmd); err != nil || !c.registering {
 		return err
 	}
-	// An empty answer pairs as before. Another run may have enrolled this
+	// An empty answer signs in (epic E2). Another run may have enrolled this
 	// Worker with another Hub while the prompt waited: that stops here.
 	if enrolled, err := st.enrolled(ctx); err != nil || !enrolled {
 		return err

@@ -704,7 +704,7 @@ func TestWorkerRegisterCLITraySignIn(t *testing.T) {
 			up = &cs[i]
 		}
 	}
-	if up == nil || !reflect.DeepEqual(up.Args, []string{"worker", "up", "--server=https://hub.example", "--register"}) || up.Stdin != "" {
+	if up == nil || !reflect.DeepEqual(up.Args, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all"}) || up.Stdin != "" {
 		t.Fatalf("%+v", cs)
 	}
 	w := r.d.window
@@ -726,7 +726,7 @@ func TestWorkerRegisterCLITraySignInEnds(t *testing.T) {
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
 	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
-	r.fail(t, "worker up --server=https://hub.example --register", "registration: this Hub must be updated for self-registration")
+	r.fail(t, "worker up --server=https://hub.example --register --non-interactive-share all", "registration: this Hub must be updated for self-registration")
 	r.d.window = &fakeWindow{done: make(chan struct{})}
 	r.c.Setup()
 	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "must be updated") || r.d.signIns != 0 {
@@ -771,7 +771,7 @@ func TestWorkerRegisterCLITrayHubKey(t *testing.T) {
 			up = c.Args
 		}
 	}
-	if !reflect.DeepEqual(up, []string{"worker", "up", "--server=https://hub.example", "--register",
+	if !reflect.DeepEqual(up, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all",
 		"--hub-fingerprint=apple banana cherry delta echo fox"}) {
 		t.Fatalf("worker up %q", up)
 	}
@@ -788,7 +788,7 @@ func TestWorkerRegisterCLITrayHubKey(t *testing.T) {
 			codeUp = &cs[i]
 		}
 	}
-	if codeUp == nil || !reflect.DeepEqual(codeUp.Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-",
+	if codeUp == nil || !reflect.DeepEqual(codeUp.Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-", "--non-interactive-share", "all",
 		"--hub-fingerprint=apple banana cherry delta echo fox"}) || codeUp.Stdin != "MN-7K3Q-9FXT\n" {
 		t.Fatalf("worker up %+v", codeUp)
 	}
