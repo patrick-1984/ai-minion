@@ -556,7 +556,16 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 	if err != nil {
 		return fmt.Errorf("enrollment with the invitation code: %w; no service was installed or changed", err)
 	}
-	if res.AlreadyEnrolled || out == nil {
+	if res.AlreadyEnrolled {
+		// Another run enrolled this Worker meanwhile (while this one waited
+		// at the prompt, for example): with another Hub nothing is saved.
+		if enrolled := res.Enrollment.HubURL; enrolled != "" && !sameHubURL(enrolled, hub.Server) {
+			return fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
+				"nothing was changed. To enroll it with that Hub, run the command again with --replace", safeURL(enrolled), safeURL(hub.Server))
+		}
+		return nil
+	}
+	if out == nil {
 		return nil
 	}
 	name := proto.SafeText(res.Enrollment.Name, 255)

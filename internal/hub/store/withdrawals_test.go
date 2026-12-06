@@ -419,3 +419,32 @@ func TestWithdrawalsApplyCreatesAnEmptyList(t *testing.T) {
 		t.Fatalf("list after a second start = %v, %v", st, err)
 	}
 }
+
+// A new list gets its name only once its lines are written and synced: a list
+// that exists is never one whose first lines were cut short, and no
+// temporary file stays behind. A list that exists is appended to.
+func TestWithdrawalListNewIsWrittenWhole(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, WithdrawalsFile)
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"1\"}\n{\"kind\":\"a\",\"id\":\"2\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"3\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := ReadWithdrawals(dir); err != nil || len(ws) != 3 {
+		t.Fatalf("list = %+v, %v", ws, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("directory = %v, %v; want the list only", entries, err)
+	}
+	if runtime.GOOS != "windows" {
+		if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+			t.Errorf("mode = %v", st.Mode().Perm())
+		}
+	}
+	if err := newWithdrawalList(p, nil); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a new list over an existing one: %v", err)
+	}
+}

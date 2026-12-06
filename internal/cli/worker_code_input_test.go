@@ -827,3 +827,41 @@ func TestWorkerCodeInputTraySetupOnACleanProfile(t *testing.T) {
 		t.Error("the Worker is not enrolled")
 	}
 }
+
+// A Worker that another run enrolled with another Hub while this run waited at
+// the code prompt is not moved: the enrollment it finds stops the run before
+// the address is saved or the service is changed.
+func TestWorkerCodeInputEnrolledMeanwhileWithAnotherHub(t *testing.T) {
+	f, d, _ := codeFixture(t)
+	f.deps.codes.tty = func() (io.ReadWriteCloser, error) {
+		// The other run: it enrolls this Worker with the Hub at testCodeHub.
+		st, err := store.OpenContext(context.Background(), f.stateDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		e, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
+			Enrollment: agent.NewEnrollments(st, f.stateDir()), Dialer: d, HubURL: testCodeHub, Name: "build-box",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _ := identity.ParsePairingCode(testInvitationCode)
+		if _, err := e.Enroll(context.Background(), code); err != nil {
+			t.Fatal(err)
+		}
+		return fakeTTY{strings.NewReader(testInvitationCode + "\n"), &bytes.Buffer{}}, nil
+	}
+	_, err := f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+	if err == nil || !strings.Contains(err.Error(), "while this command ran") {
+		t.Fatalf("worker up for another Hub: %v", err)
+	}
+	if calls := f.runCalls(); len(calls) != 0 {
+		t.Errorf("the service was changed: %v", calls)
+	}
+	if cfg, err := config.LoadFile(filepath.Join(f.stateDir(), workerConfigName)); err == nil {
+		if saved, _, _ := cfg.Lookup(config.KeyServer); saved == "https://other-hub.example" {
+			t.Errorf("the other Hub's address was saved")
+		}
+	}
+}
