@@ -244,10 +244,9 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // config file included). It runs before the first-run wizard and before
 // anything is saved, dialed or installed, so that a missing code changes
 // nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
-// already enrolled is not used; notes receives one line about it. Such a code
-// does not move an enrolled Worker to another Hub address either: that stops
-// before anything is saved or restarted. Without a code, the address is
-// handled as it was before invitation codes.
+// already enrolled is not used; notes receives one line about it. Another Hub
+// address, with a code or without one, does not move an enrolled Worker
+// either: that stops before anything is saved or restarted.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
 	if c == nil || c.have || c.declined {
 		return nil
@@ -278,11 +277,13 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return err
 	}
 	if enrolled {
-		if !c.explicit() {
-			return nil
-		}
+		// Another Hub address stops here, with a code or without one (the
+		// code would be asked for only after the address was saved).
 		if err := enrolledElsewhere(res, hub.Server); err != nil {
 			return err
+		}
+		if !c.explicit() {
+			return nil
 		}
 		if notes != nil {
 			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
