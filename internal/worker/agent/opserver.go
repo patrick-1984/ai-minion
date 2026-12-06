@@ -78,9 +78,11 @@ type OpRequestFrame struct {
 	// operations ([Executor.requireTargetWorker]).
 	TargetWorkerID string `json:"target_worker_id,omitempty"`
 	// Caller is the proof of a calling Worker that signs its calls, with the
-	// bytes of its arguments (epic E5, call_verify.go); nil for a request
-	// without one.
-	Caller *proto.RelayedCallerProof `json:"caller,omitempty"`
+	// bytes of its arguments (epic E5, call_verify.go,
+	// proto.RelayedCallerProof); empty for a request without one. It is kept
+	// raw so that a proof of the wrong JSON type is refused after the origin
+	// checks, as an invalid proof, not as an unreadable frame.
+	Caller json.RawMessage `json:"caller,omitempty"`
 	// HubArgs are the members of the arguments that are the Hub's own
 	// (ops.HubOwnedMembers) on a request with Caller.
 	HubArgs json.RawMessage `json:"hub_args,omitempty"`
@@ -674,7 +676,7 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		known = false
 	}
 	args := f.Args
-	if known && op.Write && f.RequestID != "" && f.Caller == nil {
+	if known && op.Write && f.RequestID != "" && !hasProof(f) {
 		var err error
 		if args, err = withRequestID(args, f.RequestID); err != nil {
 			return Request{}, nil, nil, errorAsProto(err)
@@ -685,7 +687,7 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		return Request{}, nil, nil, perr
 	}
 	var sc *signedRequest
-	if f.Caller != nil {
+	if hasProof(f) {
 		if sc, perr = readProof(f); perr != nil {
 			return Request{}, nil, nil, perr
 		}
@@ -960,6 +962,13 @@ func (s *OpServer) checkSource(f OpRequestFrame, origin *proto.Origin, granted b
 // and returns the refusal: err when it is a protocol error, else
 // pipe_origin_refused with reason.
 func (s *OpServer) refuseOrigin(f OpRequestFrame, reason string, origin *proto.Origin, err error) *proto.Error {
+	if len(f.Args) == 0 && hasProof(f) {
+		// A signed request carries the caller's arguments in its proof: the
+		// row names what they name, when the proof can be read.
+		if sc, perr := readProof(f); perr == nil {
+			f.Args = sc.callerArgs
+		}
+	}
 	if a, ok := s.cfg.Executor.(OriginRefusalAuditor); ok {
 		a.AuditOriginRefusal(context.WithoutCancel(s.stopCtx), f.Op, f.Args, origin, reason)
 	}

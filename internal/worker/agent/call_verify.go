@@ -78,11 +78,21 @@ type signedRequest struct {
 // be read is caller_proof_invalid (frame_too_large for arguments above
 // proto.MaxCallArgsBytes).
 func readProof(f OpRequestFrame) (*signedRequest, *proto.Error) {
-	nonce, sig, callerArgs, err := f.Caller.Decode()
+	var p proto.RelayedCallerProof
+	if err := json.Unmarshal(f.Caller, &p); err != nil {
+		return nil, proto.NewError(proto.CodeCallerProofInvalid, "caller proof: the member caller cannot be read")
+	}
+	nonce, sig, callerArgs, err := p.Decode()
 	if err != nil {
 		return nil, errorAsProto(err)
 	}
-	return &signedRequest{nonce: nonce, sig: sig, callerArgs: callerArgs, session: f.Caller.SourceSession}, nil
+	return &signedRequest{nonce: nonce, sig: sig, callerArgs: callerArgs, session: p.SourceSession}, nil
+}
+
+// hasProof reports whether the request f carries the member caller.
+func hasProof(f OpRequestFrame) bool {
+	t := bytes.TrimSpace(f.Caller)
+	return len(t) > 0 && string(t) != "null"
 }
 
 // signedArgs returns the arguments of a signed request of op: the members of

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -521,4 +522,66 @@ func TestCallVerifyMixedVersions(t *testing.T) {
 			t.Fatalf("%s %s", typ, code)
 		}
 	})
+}
+
+// refusalExec is a fakeExec that records the local audit rows of requests
+// refused for their origin.
+type refusalExec struct {
+	fakeExec
+	mu   sync.Mutex
+	rows []refusalRow
+}
+
+type refusalRow struct {
+	op, reason string
+	args       json.RawMessage
+}
+
+func (e *refusalExec) AuditOriginRefusal(_ context.Context, op string, args json.RawMessage, _ *proto.Origin, reason string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.rows = append(e.rows, refusalRow{op: op, reason: reason, args: args})
+}
+
+// TestCallVerifyOriginFirst: the origin is checked before the proof is read.
+// A request without an origin leaves its local audit row whatever its member
+// caller holds, and the row names the caller's arguments when the proof can
+// be read; a proof of the wrong JSON type with a valid origin is
+// caller_proof_invalid.
+func TestCallVerifyOriginFirst(t *testing.T) {
+	ex := &refusalExec{}
+	p := NewPolicy(nil)
+	p.SetWorkerID(selfWorker)
+	srv := newOpServer(t, ex, func(c *OpServerConfig) { c.Policy = p })
+	peer := signKey(t)
+	l := verifyLink(t, signKey(t), true, verifyMap(peer))
+
+	args := callArgs(t, map[string]any{"request_id": ops.NewUUIDv7(), "target": workTarget(), "text": "hi"})
+	proof := callProof{key: peer, caller: peerWorker, target: selfWorker, op: ops.OpPipeSend, source: "agent", args: args, nonce: newNonce(t)}
+	for _, c := range []struct {
+		name     string
+		caller   any
+		wantArgs []byte
+	}{
+		{"proof of the wrong type", 5, nil},
+		{"readable proof", proof.relayed(t), args},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rq := map[string]any{"type": proto.TypeOpRequest, "op": ops.OpPipeSend, "actions": verifyActions, "caller": c.caller, "hub_args": map[string]any{}}
+			if typ, code := serveOn(t, srv, l, rq); typ != proto.TypeError || code != proto.CodePipeOriginRefused {
+				t.Fatalf("%s %s, want pipe_origin_refused", typ, code)
+			}
+			ex.mu.Lock()
+			row := ex.rows[len(ex.rows)-1]
+			ex.mu.Unlock()
+			if row.reason != "missing_origin" || string(row.args) != string(c.wantArgs) {
+				t.Fatalf("audit row %+v, want missing_origin with %s", row, c.wantArgs)
+			}
+		})
+	}
+	rq := relayedRequest(ops.OpPipeSend, workerSession(peerWorker, ownerB, "agent"), nil, nil)
+	rq["caller"], rq["hub_args"] = "proof", map[string]any{}
+	if typ, code := serveOn(t, srv, l, rq); typ != proto.TypeError || code != proto.CodeCallerProofInvalid {
+		t.Fatalf("%s %s, want caller_proof_invalid", typ, code)
+	}
 }
