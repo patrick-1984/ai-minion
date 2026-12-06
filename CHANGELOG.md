@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Hybrid post-quantum key exchange in the Worker handshake.** The Worker's encrypted channel to the Hub (AD-6) now combines X25519 with ML-KEM-1024 (FIPS 203): the Worker sends a fresh ML-KEM-1024 key in its hello (`kem_w`), the Hub answers with a ciphertext (`kem_ct`), and the channel keys come from both secrets (and the code's CPace key in the code modes) under new labels (`minion-hs-v2`). Traffic recorded today stays secret against a future quantum computer also where the outer TLS is classical, ends at a reverse proxy or is inspected. Both members are in the signed transcript, so they cannot be removed on the way without failing the handshake. On by default in every handshake mode, with no setting. An older Hub ignores `kem_w` and an older Worker sends none: both keep working with the classical key exchange, and protocol 3.0 is unchanged. The thin Workers (ESP32, OpenWrt) send `kem_w` too, with the vendored mlkem-native 2.0.0 (portable C, Apache-2.0 OR ISC OR MIT).
+
 ## v0.27.0
 
 ### Added

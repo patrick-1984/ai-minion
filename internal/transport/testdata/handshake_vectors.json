@@ -1,5 +1,5 @@
 {
-  "comment": "Independent vectors (Python, hashlib/hmac/cryptography). Transcript: SHA-256 over 'minion-hs-v1', then uint32-BE length and bytes of the worker hello, then of the hub hello. KDF: HKDF-SHA256, IKM = X25519 secret || CPace ISK (pair_code only), salt = transcript_hash, info = 'minion-hs-v1 key worker-to-hub' / 'minion-hs-v1 key hub-to-worker', 32 bytes each. Record: 12-byte nonce = 4 zero bytes || uint64-BE counter; AAD = the 4-byte big-endian ciphertext length; wire = length || ciphertext.",
+  "comment": "Independent vectors (Python, hashlib/hmac/cryptography). Transcript: SHA-256 over 'minion-hs-v1', then uint32-BE length and bytes of the worker hello, then of the hub hello. KDF: HKDF-SHA256, IKM = X25519 secret || CPace ISK (pair_code only), salt = transcript_hash, info = 'minion-hs-v1 key worker-to-hub' / 'minion-hs-v1 key hub-to-worker', 32 bytes each. Record: 12-byte nonce = 4 zero bytes || uint64-BE counter; AAD = the 4-byte big-endian ciphertext length; wire = length || ciphertext. Hybrid (kdf_hybrid): IKM = X25519 secret || ML-KEM-1024 shared secret (kem_ss) || CPace ISK (code modes only), info = 'minion-hs-v2 key worker-to-hub' / 'minion-hs-v2 key hub-to-worker'. mlkem1024: FIPS 203 ML-KEM-1024 with seed = d || z (64 bytes) and encapsulation randomness m (Go crypto/mlkem and mlkemtest; checked against mlkem-native in the thin Worker tests).",
   "transcript": [
     {
       "name": "connect",
@@ -64,6 +64,44 @@
       "counter": 4294967295,
       "plaintext": "78",
       "wire": "00000011251e1679c9283749a90cc823264ce3015b"
+    }
+  ],
+  "kdf_hybrid": [
+    {
+      "name": "connect-hybrid",
+      "eph_w_priv": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "eph_h_priv": "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828384",
+      "eph_w_pub": "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c",
+      "eph_h_pub": "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36",
+      "dh": "c9ea6a3f79a000b60b076d4afc990b272f3f0b5aaa3f0b8713c209273e363863",
+      "isk": "",
+      "transcript_hash": "596cf92223aafaf284c98ab0109871967fcb7e9768238c4c279c45b06d6913e1",
+      "worker_to_hub": "506e3c82192826a99ad7b7b3f47a208eefbcba90772382ceb4eb579f29297bbb",
+      "hub_to_worker": "6dbf4936afaa6eede9d41a75029b257c36735b059bd5281449e4f3bcc7ea0c68",
+      "kem_ss": "eeae92ec67876696dc13884978f412f76fe9d4eb05b635ff3cf5149b475caa8c"
+    },
+    {
+      "name": "pair_code-hybrid",
+      "eph_w_priv": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "eph_h_priv": "65666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f8081828384",
+      "eph_w_pub": "07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7c",
+      "eph_h_pub": "5714769d116bf76436ae74bc793d2c30ad1903c59ac5273805c7e2698b410c36",
+      "dh": "c9ea6a3f79a000b60b076d4afc990b272f3f0b5aaa3f0b8713c209273e363863",
+      "isk": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bc",
+      "transcript_hash": "596cf92223aafaf284c98ab0109871967fcb7e9768238c4c279c45b06d6913e1",
+      "worker_to_hub": "4bdd99ff655791e8b7ad2badfbdf9b12f683ccfca659bc8b85397fdb17ed27eb",
+      "hub_to_worker": "2bba1dae0a6850724320dfd021887c6f31abb85a648b1402dd175b38a328e1c0",
+      "kem_ss": "eeae92ec67876696dc13884978f412f76fe9d4eb05b635ff3cf5149b475caa8c"
+    }
+  ],
+  "mlkem1024": [
+    {
+      "name": "derand",
+      "seed": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f",
+      "m": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+      "ek_sha256": "b88cea32bb54ed0f4224e9a3d9256a636505c22e339d1e1dbba7307a82823bc0",
+      "ct_sha256": "f63d0f331bb7d616cb6cd4df333bf85119181d76d0d860073ea8bca864e88866",
+      "ss": "eeae92ec67876696dc13884978f412f76fe9d4eb05b635ff3cf5149b475caa8c"
     }
   ]
 }

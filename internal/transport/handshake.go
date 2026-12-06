@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ecdh"
 	"crypto/ed25519"
+	"crypto/mlkem"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -156,6 +157,12 @@ type WorkerHello struct {
 	WorkerFacts
 	WorkerPub identity.B64 `json:"worker_pub"`
 	EphW      identity.B64 `json:"eph_w"`
+	// KemW is the Worker's ephemeral ML-KEM-1024 encapsulation key (1568
+	// bytes) of the hybrid key exchange. It is part of the signed hello, so it
+	// cannot be removed on the way without failing both signatures. An older
+	// Worker omits it and an older Hub ignores it: the handshake then stays
+	// classical (X25519 only).
+	KemW      identity.B64 `json:"kem_w,omitempty"`
 	Nonce     identity.B64 `json:"nonce"`
 	Mode      Mode         `json:"mode"`
 	Name      string       `json:"name"`
@@ -224,13 +231,16 @@ type WorkerFacts struct {
 // in every mode. The certificate is part of the hello, so the transcript hash
 // binds it before any CPace message and any signature.
 type HubHello struct {
-	Type    string                `json:"type"`
-	Version proto.Version         `json:"version"`
-	HubPub  identity.B64          `json:"hub_pub"`
-	HubCert identity.B64          `json:"hub_cert"`
-	EphH    identity.B64          `json:"eph_h"`
-	Nonce   identity.B64          `json:"nonce"`
-	Chain   []identity.Transition `json:"chain,omitempty"`
+	Type    string        `json:"type"`
+	Version proto.Version `json:"version"`
+	HubPub  identity.B64  `json:"hub_pub"`
+	HubCert identity.B64  `json:"hub_cert"`
+	EphH    identity.B64  `json:"eph_h"`
+	// KemCT is the ML-KEM-1024 ciphertext (1568 bytes) to the Worker's KemW.
+	// The Hub sends it exactly when the Worker hello carried KemW.
+	KemCT identity.B64          `json:"kem_ct,omitempty"`
+	Nonce identity.B64          `json:"nonce"`
+	Chain []identity.Transition `json:"chain,omitempty"`
 }
 
 type sigFrame struct {
@@ -326,10 +336,15 @@ type WorkerConfig struct {
 	// Timeout bounds the whole handshake; zero means
 	// DefaultHandshakeTimeout.
 	Timeout time.Duration
+	// classical leaves out kem_w, as a Worker before the hybrid key exchange
+	// did (tests only).
+	classical bool
 }
 
 // WorkerResult is the outcome of a successful Worker handshake.
 type WorkerResult struct {
+	// hybrid is true when the keys came from X25519 and ML-KEM-1024.
+	hybrid bool
 	// Channel is the encrypted channel over the same connection.
 	Channel *Channel
 	// HubPub is the authenticated Hub identity key.
@@ -442,6 +457,12 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 	if err != nil {
 		return nil, err
 	}
+	var kem *mlkem.DecapsulationKey1024
+	if !cfg.classical {
+		if kem, err = mlkem.GenerateKey1024(); err != nil {
+			return nil, err
+		}
+	}
 	hello := WorkerHello{
 		Type:        proto.TypeHello,
 		Range:       cfg.Protocols,
@@ -453,6 +474,9 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		Nonce:       make([]byte, NonceSize),
 		Mode:        cfg.Mode,
 		Name:        cfg.Name,
+	}
+	if kem != nil {
+		hello.KemW = kem.EncapsulationKey().Bytes()
 	}
 	if hello.Ops == nil {
 		hello.Ops = []string{}
@@ -477,7 +501,7 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		return nil, err
 	}
 	// Step a: shape, including the certificate's structure.
-	cert, err := checkHubHello(&hub, cfg.Mode, cfg.Protocols)
+	cert, err := checkHubHello(&hub, cfg.Mode, cfg.Protocols, kem != nil)
 	if err != nil {
 		return nil, err
 	}
@@ -598,11 +622,18 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		return nil, err
 	}
 
-	ch, err := openChannel(conn, eph, hub.EphH, session, hash[:], true)
+	var kemSS []byte
+	if len(hub.KemCT) > 0 {
+		if kemSS, err = kem.Decapsulate(hub.KemCT); err != nil {
+			return nil, fmt.Errorf("%w: kem_ct: %w", ErrProtocol, err)
+		}
+	}
+	ch, err := openChannel(conn, eph, hub.EphH, kemSS, session, hash[:], true)
 	if err != nil {
 		return nil, err
 	}
 	return &WorkerResult{
+		hybrid:         kemSS != nil,
 		Channel:        ch,
 		HubPub:         hubPub,
 		Version:        hub.Version,
@@ -624,7 +655,7 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 // range, the chain only in connect mode, and a present, well-formed
 // certificate (the structural part of step c is in the shape tier of the
 // precedence, so a malformed certificate wins over a root mismatch).
-func checkHubHello(h *HubHello, mode Mode, own proto.Range) (*identity.HubCert, error) {
+func checkHubHello(h *HubHello, mode Mode, own proto.Range, sentKem bool) (*identity.HubCert, error) {
 	if err := checkLens(map[string]struct {
 		got  int
 		want int
@@ -634,6 +665,12 @@ func checkHubHello(h *HubHello, mode Mode, own proto.Range) (*identity.HubCert, 
 		"nonce":   {len(h.Nonce), NonceSize},
 	}); err != nil {
 		return nil, err
+	}
+	// kem_ct answers kem_w: present only when the Worker sent kem_w. Without
+	// it the Hub is an older one and the key exchange stays classical; the
+	// signed transcript holds both hellos, so it cannot be removed on the way.
+	if len(h.KemCT) > 0 && (!sentKem || len(h.KemCT) != mlkem.CiphertextSize1024) {
+		return nil, fmt.Errorf("%w: kem_ct must be %d bytes and only answer kem_w", ErrProtocol, mlkem.CiphertextSize1024)
 	}
 	if !own.Contains(h.Version) {
 		return nil, proto.NewError(proto.CodeProtoIncompatible,
@@ -797,6 +834,9 @@ type HubConfig struct {
 	// Timeout bounds the whole handshake; zero means
 	// DefaultHandshakeTimeout.
 	Timeout time.Duration
+	// classical ignores kem_w, as a Hub before the hybrid key exchange did
+	// (tests only).
+	classical bool
 }
 
 // PairingAnswer is the decision on a waiting pair_code connection: exactly
@@ -809,6 +849,8 @@ type PairingAnswer struct {
 
 // HubResult is the outcome of a successful Hub handshake.
 type HubResult struct {
+	// hybrid is true when the keys came from X25519 and ML-KEM-1024.
+	hybrid bool
 	// Channel is the encrypted channel over the same connection.
 	Channel *Channel
 	// Worker is the Worker hello as received; the Worker proved possession
@@ -855,6 +897,12 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 	}
 	if err := checkWorkerHello(&wh); err != nil {
 		return nil, err
+	}
+	var kemEK *mlkem.EncapsulationKey1024
+	if len(wh.KemW) > 0 && !cfg.classical {
+		if kemEK, err = mlkem.NewEncapsulationKey1024(wh.KemW); err != nil {
+			return nil, fmt.Errorf("%w: kem_w: %w", ErrProtocol, err)
+		}
 	}
 	version, err := proto.Negotiate(wh.Range, proto.Supported(cfg.Current))
 	if err != nil {
@@ -905,6 +953,10 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 	}
 	if _, err := rand.Read(hh.Nonce); err != nil {
 		return nil, err
+	}
+	var kemSS []byte
+	if kemEK != nil {
+		kemSS, hh.KemCT = kemEK.Encapsulate()
 	}
 	if wh.Mode == ModeConnect {
 		hh.Chain = cfg.Chain
@@ -974,11 +1026,11 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 		return nil, err
 	}
 
-	ch, err := openChannel(conn, eph, wh.EphW, session, hash[:], false)
+	ch, err := openChannel(conn, eph, wh.EphW, kemSS, session, hash[:], false)
 	if err != nil {
 		return nil, err
 	}
-	return &HubResult{Channel: ch, Worker: wh, WorkerPub: workerPub, Version: version, TranscriptHash: hash, Admitted: admitted}, nil
+	return &HubResult{hybrid: kemSS != nil, Channel: ch, Worker: wh, WorkerPub: workerPub, Version: version, TranscriptHash: hash, Admitted: admitted}, nil
 }
 
 // pairingAnswer waits for the decision on a pair_code connection through
@@ -1021,6 +1073,9 @@ func checkWorkerHello(h *WorkerHello) error {
 		"nonce":      {len(h.Nonce), NonceSize},
 	}); err != nil {
 		return err
+	}
+	if len(h.KemW) > 0 && len(h.KemW) != mlkem.EncapsulationKeySize1024 {
+		return fmt.Errorf("%w: kem_w must be %d bytes", ErrProtocol, mlkem.EncapsulationKeySize1024)
 	}
 	if !h.Mode.Valid() {
 		return fmt.Errorf("%w: unknown mode %q", ErrProtocol, h.Mode)
@@ -1105,9 +1160,10 @@ func expectSig(conn net.Conn, pub ed25519.PublicKey, p identity.Purpose, hash []
 }
 
 // openChannel derives the keys (AD-6 step 6) and wraps conn. peerEph is the
-// peer's ephemeral X25519 key; session is the CPace session in pair_code mode
-// and nil otherwise.
-func openChannel(conn net.Conn, eph *ecdh.PrivateKey, peerEph []byte, session *pake.Session, hash []byte, worker bool) (*Channel, error) {
+// peer's ephemeral X25519 key; kemSS is the ML-KEM-1024 shared secret of a
+// hybrid handshake and nil otherwise; session is the CPace session in
+// pair_code and enroll_code mode and nil otherwise.
+func openChannel(conn net.Conn, eph *ecdh.PrivateKey, peerEph, kemSS []byte, session *pake.Session, hash []byte, worker bool) (*Channel, error) {
 	pub, err := ecdh.X25519().NewPublicKey(peerEph)
 	if err != nil {
 		return nil, fmt.Errorf("%w: ephemeral key: %w", ErrProtocol, err)
@@ -1122,7 +1178,8 @@ func openChannel(conn net.Conn, eph *ecdh.PrivateKey, peerEph []byte, session *p
 		defer clear(isk)
 	}
 	defer clear(dh)
-	keys, err := deriveKeys(dh, isk, hash)
+	defer clear(kemSS)
+	keys, err := deriveKeys(dh, kemSS, isk, hash)
 	if err != nil {
 		return nil, err
 	}
