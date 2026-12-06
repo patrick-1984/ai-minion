@@ -11,6 +11,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // A new access map decides the running requests of the Hub again (epic E4,
@@ -272,6 +273,68 @@ func TestAccessWithdrawn(t *testing.T) {
 		close(done)
 		if err := decideWriteAgain(ctx); err == nil || !c.withdrawn.Load() {
 			t.Fatalf("closed transport: %v, want access withdrawn", err)
+		}
+	})
+
+	t.Run("a queued write whose actions shrank is refused", func(t *testing.T) {
+		// pipe_send needs message; the first decision also gave operate,
+		// which the executor checks the pane with. A map that keeps message
+		// but drops operate refuses the write at its second check.
+		lm := &linkMap{}
+		m := mapOf(5, reader(all...))
+		lm.cur.Store(&m)
+		rq := policymap.Request{Op: ops.OpPipeSend, Origin: proto.Origin{Kind: proto.OriginUser, UserID: "user-1"},
+			Session: "work", Actions: all}
+		d, err := policymap.Evaluate(&m, rq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := &mapCall{maps: lm, link: context.Background(), rq: rq, actions: d.Actions}
+		ctx := context.WithValue(context.Background(), mapCallKey{}, c)
+		if err := decideWriteAgain(ctx); err != nil {
+			t.Fatalf("unchanged map: %v", err)
+		}
+		less := mapOf(6, reader(ops.ActionMessage, ops.ActionRead))
+		lm.cur.Store(&less)
+		if _, err := policymap.Evaluate(&less, rq); err != nil {
+			t.Fatalf("the smaller map should still allow pipe_send: %v", err)
+		}
+		if err := decideWriteAgain(ctx); err == nil {
+			t.Fatal("a write kept operate after the map withdrew it")
+		}
+	})
+
+	t.Run("a withdrawn read releases what it prepared", func(t *testing.T) {
+		r := newMapRig(t, 1, mapEnforcement)
+		released := make(chan struct{})
+		started, start := onceSignal()
+		r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+			mapCallOf(ctx).release = func() { close(released) }
+			start()
+			<-ctx.Done()
+			return json.RawMessage(`{"stage":"admitted"}`), nil
+		})
+		r.sendMap(0, mapOf(5, reader(ops.ActionRead, ops.ActionFileRead)))
+		frames := r.startOp(0, opRequest(ops.OpFilePull, []ops.Action{ops.ActionFileRead},
+			map[string]any{"target": map[string]any{"session_name": "work"}, "path": "a.txt"}))
+		awaitSignal(t, started, "the preparation")
+		r.sendMap(0, mapOf(6, reader()))
+		wantWithdrawn(t, streamFrames(t, frames)[0])
+		awaitSignal(t, released, "the release of the preparation")
+	})
+
+	t.Run("a queued share change is refused", func(t *testing.T) {
+		e := shareEnv(t, store.ShareSelection{Mode: store.ShareNone}, "a")
+		lm := &linkMap{}
+		m := mapOf(6, reader()) // the caller's operate was withdrawn
+		lm.cur.Store(&m)
+		c := &mapCall{maps: lm, link: context.Background(),
+			rq: policymap.Request{Op: ops.OpShareSet, Origin: proto.Origin{Kind: proto.OriginUser, UserID: "user-1"}, Actions: operateActions}}
+		ctx := context.WithValue(context.Background(), mapCallKey{}, c)
+		_, err := e.ex.Execute(ctx, Request{Op: ops.OpShareSet, Actions: operateActions, Args: mustJSON(t, shareSetArgs("all"))})
+		wantAPIError(t, err, "forbidden", "access_withdrawn")
+		if got := e.saved(); got.Mode != store.ShareNone {
+			t.Fatalf("the refused change was saved: %+v", got)
 		}
 	})
 

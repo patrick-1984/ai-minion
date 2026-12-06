@@ -718,6 +718,95 @@ func TestFilesPushWithdrawnBeforeThePublish(t *testing.T) {
 	fx.noParts()
 }
 
+// A push whose connection's transport ended (its map ended with it) while
+// the body arrived publishes nothing either.
+func TestFilesPushTransportEndedBeforeThePublish(t *testing.T) {
+	var (
+		armed atomic.Bool
+		done  = make(chan struct{})
+	)
+	fx := newFxFixture(t, func(c *FilesConfig) {
+		mode := c.Mode
+		c.Mode = func() string {
+			if armed.CompareAndSwap(true, false) {
+				close(done)
+			}
+			return mode()
+		}
+	})
+	_, c := fx.mapped(ops.OpFilePush, fileWrite)
+	c.done = done
+	srv := fx.legServer(fx.link)
+	content := []byte("pushed content\n")
+	_, leg, err := fx.push("in.txt", ops.FileKindFile, int64(len(content)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	resp, rc := fx.put(srv, leg, "in.txt", content, nil, false)
+	if rc.Outcome != ops.OutcomeFailedNotSent || rc.Reason != string(proto.CodeForbidden) {
+		t.Fatalf("transport ended mid-push: %d %+v", resp.StatusCode, rc)
+	}
+	if _, err := os.Stat(filepath.Join(fx.dir, "in.txt")); err == nil {
+		t.Fatal("published after the transport ended")
+	}
+}
+
+// A prepared pull gives its request a release, which the op server calls
+// when it does not answer the preparation (withdrawn after it was made).
+func TestFilesPullPreparationRelease(t *testing.T) {
+	fx := newFxFixture(t)
+	fx.write("a.txt", "hello")
+	_, c := fx.mapped(ops.OpFilePull, fileRead)
+	if _, _, err := fx.pull("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if c.release == nil {
+		t.Fatal("no release for the prepared pull")
+	}
+	c.release()
+	fx.files.mu.Lock()
+	n := len(fx.files.prepared)
+	fx.files.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d transfers left prepared after the release", n)
+	}
+}
+
+// A pull leg that sends is cut off when its access is withdrawn (a write
+// blocked on the receiver does not see its context end); one refused at its
+// opening is answered, not cut off.
+func TestFilesPullLegCutOffOnWithdrawal(t *testing.T) {
+	fx := newFxFixture(t)
+	fx.write("a.txt", "hello")
+	lm, _ := fx.mapped(ops.OpFilePull, fileRead)
+	if _, _, err := fx.pull("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	fx.files.mu.Lock()
+	var tr *fxTransfer
+	for _, p := range fx.files.prepared {
+		tr = p
+	}
+	fx.files.mu.Unlock()
+	var cut atomic.Int32
+	ctx, done, withdrawn := watchLeg(context.Background(), tr, func() { cut.Add(1) })
+	defer done()
+	if withdrawn || cut.Load() != 0 {
+		t.Fatalf("withdrawn %v, cut %d at the opening", withdrawn, cut.Load())
+	}
+	withdraw(lm)
+	if ctx.Err() == nil || cut.Load() != 1 {
+		t.Fatalf("after the withdrawal: context %v, cut %d", ctx.Err(), cut.Load())
+	}
+	// Opened after the withdrawal: refused, not cut off.
+	_, done2, withdrawn := watchLeg(context.Background(), tr, func() { cut.Add(1) })
+	defer done2()
+	if !withdrawn || cut.Load() != 1 {
+		t.Fatalf("opened after the withdrawal: withdrawn %v, cut %d", withdrawn, cut.Load())
+	}
+}
+
 // A pull whose access is withdrawn while it is prepared answers access
 // withdrawn and leaves no prepared transfer: its leg cannot open.
 func TestFilesPullWithdrawnWhilePrepared(t *testing.T) {

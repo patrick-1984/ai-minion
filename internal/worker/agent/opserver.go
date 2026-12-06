@@ -444,7 +444,10 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	progress := out.progress
 	var call *mapCall
 	if mrq != nil {
-		call = &mapCall{maps: l.maps, rq: *mrq, link: linkCtx, shellOK: rq.Map != nil && rq.Map.ShellOK}
+		call = &mapCall{maps: l.maps, rq: *mrq, link: linkCtx}
+		if rq.Map != nil {
+			call.shellOK, call.actions = rq.Map.ShellOK, rq.Map.Actions
+		}
 		if l.Session != nil {
 			call.done = l.Session.Done()
 		}
@@ -492,7 +495,10 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	raw, err := s.cfg.Executor.Execute(ctx, rq)
 	if readLike && call != nil && call.withdrawn.Load() {
 		// A new access map withdrew the read: it ends with the withdrawal,
-		// whatever it produced.
+		// whatever it produced, and what it prepared is released.
+		if call.release != nil {
+			call.release()
+		}
 		s.log.Info("ended a running read: the access map no longer allows it", "op", rq.Op)
 		out.fail(s.errorOf(rq, held, errAccessWithdrawn()))
 		return
@@ -711,6 +717,13 @@ type mapCall struct {
 	link    context.Context
 	done    <-chan struct{}
 	shellOK bool
+	// actions are the actions of the first decision, which the executor
+	// checks the request with.
+	actions []ops.Action
+	// release undoes what the request prepared when its result is not
+	// answered (a withdrawn file_pull drops its prepared transfer); nil for
+	// most requests. It is set and called on the request's goroutine.
+	release func()
 	// withdrawn is set once a later map no longer allows the request.
 	withdrawn atomic.Bool
 }
@@ -778,7 +791,9 @@ func (c *mapCall) decideAgain(m *policymap.Map) {
 // longer allows is refused with forbidden, reason access_withdrawn. So is a
 // write whose connection has ended (its map ended with it), and one that the
 // first decision let skip the shell guard (ShellOK) while the map in force no
-// longer has that command shell rule. It returns nil for a request of the
+// longer has that command shell rule, or whose actions the map in force no
+// longer all gives (the executor checks the write with the actions of the
+// first decision). It returns nil for a request of the
 // legacy model and for a local caller.
 func decideWriteAgain(ctx context.Context) error {
 	c := mapCallOf(ctx)
@@ -786,11 +801,21 @@ func decideWriteAgain(ctx context.Context) error {
 		return nil
 	}
 	d, err := policymap.Evaluate(c.maps.cur.Load(), c.rq)
-	if err != nil || c.link != nil && c.link.Err() != nil || closed(c.done) || c.shellOK && !d.ShellOK {
+	if err != nil || c.link != nil && c.link.Err() != nil || closed(c.done) || c.shellOK && !d.ShellOK || !holdsAll(d.Actions, c.actions) {
 		c.withdrawn.Store(true)
 		return errAccessWithdrawn()
 	}
 	return nil
+}
+
+// holdsAll reports whether have contains every action of want.
+func holdsAll(have, want []ops.Action) bool {
+	for _, a := range want {
+		if !slices.Contains(have, a) {
+			return false
+		}
+	}
+	return true
 }
 
 // closed reports whether ch is closed; a nil ch never is.

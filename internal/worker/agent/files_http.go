@@ -29,9 +29,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"github.com/patrick-1984/ai-minion/internal/filexfer"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -45,6 +47,10 @@ import (
 func (f *Files) ServeLeg(ctx context.Context, l *Link, st *transport.Stream) {
 	c := transport.NewLegConn(st)
 	srv := transport.NewLegServer(f.LegHandler(l))
+	// The handler can cut the leg off (a pull whose access is withdrawn).
+	srv.ConnContext = func(ctx context.Context, _ net.Conn) context.Context {
+		return context.WithValue(ctx, legConnKey{}, c)
+	}
 	if err := transport.ServeLeg(ctx, srv, c); err != nil && !errors.Is(err, context.Canceled) {
 		f.log.Debug("data leg ended", "error", err.Error())
 	}
@@ -76,7 +82,11 @@ func (f *Files) LegHandler(conn any) http.Handler {
 			return
 		}
 		defer f.release(t)
-		ctx, done, withdrawn := watchLeg(r.Context(), t)
+		var abort func()
+		if c, ok := r.Context().Value(legConnKey{}).(*transport.LegConn); ok {
+			abort = func() { _ = c.Close() }
+		}
+		ctx, done, withdrawn := watchLeg(r.Context(), t, abort)
 		defer done()
 		if withdrawn {
 			f.log.Info("data leg refused: the access map no longer allows it", "transfer", id)
@@ -96,9 +106,10 @@ func (f *Files) LegHandler(conn any) http.Handler {
 // connection that prepared it, when its data leg opens (epic E4, change map
 // item A18); withdrawn reports that the map no longer allows it. A pull,
 // which sends, is then a running read of that connection: a later map that
-// no longer allows it ends ctx, and the send stops. A push, which writes,
-// finishes once it started. done ends the watch.
-func watchLeg(ctx context.Context, t *fxTransfer) (_ context.Context, done func(), withdrawn bool) {
+// no longer allows it ends ctx and calls abort (nil: none), which cuts the
+// leg off, so that a write blocked on the receiver stops too. A push, which
+// writes, is decided again before its publish. done ends the watch.
+func watchLeg(ctx context.Context, t *fxTransfer, abort func()) (_ context.Context, done func(), withdrawn bool) {
 	if t.basis == nil {
 		return ctx, func() {}, false
 	}
@@ -107,14 +118,32 @@ func watchLeg(ctx context.Context, t *fxTransfer) (_ context.Context, done func(
 		return ctx, func() {}, err != nil
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	c := &mapCall{maps: t.basis.maps, rq: t.basis.rq, cancel: cancel}
+	// A leg refused at its opening is answered; one that sends is cut off.
+	var sending atomic.Bool
+	c := &mapCall{maps: t.basis.maps, rq: t.basis.rq}
+	c.cancel = func() {
+		cancel()
+		if sending.Load() && abort != nil {
+			abort()
+		}
+	}
 	untrack := c.maps.track(c, nil)
 	done = func() {
 		untrack()
 		cancel()
 	}
-	return ctx, done, c.withdrawn.Load()
+	if c.withdrawn.Load() {
+		return ctx, done, true
+	}
+	sending.Store(true)
+	if c.withdrawn.Load() && abort != nil {
+		abort() // withdrawn between the two looks
+	}
+	return ctx, done, false
 }
+
+// legConnKey is the context key of the data leg's connection.
+type legConnKey struct{}
 
 // writeLegError answers a leg with the status of code and the JSON error.
 func writeLegError(w http.ResponseWriter, code proto.Code, msg string) {
@@ -178,11 +207,15 @@ func (f *Files) sendDir(w http.ResponseWriter, r *http.Request, t *fxTransfer) {
 		f.log.Info("folder send failed", "transfer", t.id, "code", string(filexfer.ProtoError(err).Code))
 		abortLeg()
 	}
+	// A leg whose context ended (a map that withdrew the pull, watchLeg)
+	// flushes nothing more and gets no trailers: the receiver can verify
+	// nothing.
+	if r.Context().Err() != nil {
+		abortLeg()
+	}
 	if err := cw.Close(); err != nil {
 		abortLeg()
 	}
-	// A leg whose context ended (a map that withdrew the pull, watchLeg)
-	// gets no trailers: the receiver can verify nothing.
 	digest, err := res.Manifest.Digest()
 	if err != nil || r.Context().Err() != nil || f.requireEffect(ops.FileEffectSend) != nil {
 		abortLeg()
@@ -419,11 +452,11 @@ func (f *Files) receive(r *http.Request, t *fxTransfer) (ops.FileReceipt, int) {
 	if err := f.requireEffect(ops.FileEffectReceive); err != nil {
 		return failedReceipt(err)
 	}
-	// So is the access map in force (epic E4, A18): a push it no longer
-	// allows publishes nothing.
+	// So is the push, by the access map in force and the connection that
+	// prepared it (epic E4, A18): one they no longer allow publishes nothing.
 	if t.basis != nil {
-		if _, err := policymap.Evaluate(t.basis.maps.cur.Load(), t.basis.rq); err != nil {
-			return failedReceipt(errAccessWithdrawn())
+		if err := decideWriteAgain(context.WithValue(r.Context(), mapCallKey{}, t.basis)); err != nil {
+			return failedReceipt(err)
 		}
 	}
 	if r.Context().Err() != nil {

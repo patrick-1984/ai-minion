@@ -520,10 +520,14 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 	})
 	// A map that withdrew the pull while it was prepared (a running read,
 	// opserver.go): the prepared transfer is released and nothing of it is
-	// answered.
-	if c := mapCallOf(ctx); err == nil && c != nil && c.withdrawn.Load() {
-		f.forget(res.TransferID)
-		return nil, errAccessWithdrawn()
+	// answered, also when the withdrawal comes before the answer is sent.
+	if c := mapCallOf(ctx); err == nil && c != nil {
+		id := res.TransferID
+		if c.withdrawn.Load() {
+			f.forget(id)
+			return nil, errAccessWithdrawn()
+		}
+		c.release = func() { f.forget(id) }
 	}
 	return res, err
 }
