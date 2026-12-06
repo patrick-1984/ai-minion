@@ -96,6 +96,7 @@ func (h *stubRegHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Lock()
 	hc := h.hub.Config()
+	op := h.hub.Op
 	code, answer := h.code, h.codeAnswer
 	h.mu.Unlock()
 	hc.Timeout = 30 * time.Second
@@ -117,7 +118,7 @@ func (h *stubRegHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = res.Channel.Close()
 		return
 	}
-	c := &regHubConn{t: h.t, res: res, done: make(chan struct{})}
+	c := &regHubConn{t: h.t, res: res, op: op, done: make(chan struct{})}
 	h.conns <- c
 	<-c.done
 	_ = res.Channel.Close()
@@ -139,8 +140,19 @@ func (h *stubRegHub) next(t *testing.T) *regHubConn {
 type regHubConn struct {
 	t    *testing.T
 	res  *transport.HubResult
+	op   *identity.Key // the operational key of the Hub of the connection
 	once sync.Once
 	done chan struct{}
+}
+
+// revoke sends a revoke signed by op for this connection's handshake.
+func (c *regHubConn) revoke(op *identity.Key) {
+	c.t.Helper()
+	sig, err := op.Sign(identity.PurposeRevoke, c.res.TranscriptHash[:])
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.send(map[string]any{"type": proto.TypeRevoke, "sig": identity.B64(sig)})
 }
 
 func (c *regHubConn) send(v any) {
@@ -517,6 +529,33 @@ func TestWorkerRegisterResume(t *testing.T) {
 		return newCodeWorker(t, w.dir)
 	}
 
+	// A record made over verified TLS does not lift the Hub page address
+	// check of a later dial whose certificate is not verified.
+	t.Run("page address after a dial without verified TLS", func(t *testing.T) {
+		h := newStubRegHub(t)
+		first := newCodeWorker(t, "")
+		r := first.registerer(t, h.url(), trustingTLS)
+		done, cancel := startRegister(r)
+		c := h.next(t)
+		c.pending(approvalFrame(h.url(), "req-1"))
+		waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+		cancel()
+		c.close()
+		waitRun(t, done)
+		if rec, _ := first.registerRecord(t); rec.Basis != store.RegisterBasisTLS {
+			t.Fatalf("record %+v", rec)
+		}
+		first.close(t)
+		w := newCodeWorker(t, first.dir)
+		r = w.registerer(t, h.url())
+		done, cancel = startRegister(r)
+		defer cancel()
+		h.next(t).pending(approvalFrame("https://other.example", "req-1"))
+		if out := waitRun(t, done); !errors.Is(out.err, errRegisterPageOrigin) {
+			t.Fatalf("run: %v", out.err)
+		}
+	})
+
 	t.Run("state, then welcome", func(t *testing.T) {
 		h := newStubRegHub(t)
 		w := waiting(t, h)
@@ -585,7 +624,7 @@ func TestWorkerRegisterResume(t *testing.T) {
 		{"rejected", func(c *regHubConn) { c.refuse(proto.CodeRegistrationRejected, "") }, &proto.Error{Code: proto.CodeRegistrationRejected}, RegistrationRejected},
 		{"expired", func(c *regHubConn) { c.refuse(proto.CodeRegistrationExpired, "") }, &proto.Error{Code: proto.CodeRegistrationExpired}, RegistrationExpired},
 		{"revoke", func(c *regHubConn) {
-			c.send(map[string]any{"type": proto.TypeRevoke, "sig": []byte("unsigned")})
+			c.revoke(c.op)
 			c.close()
 		}, errRegisterKeyRevoked, RegistrationStopped},
 	} {
@@ -616,6 +655,28 @@ func TestWorkerRegisterResume(t *testing.T) {
 			}
 		})
 	}
+
+	// A revoke that the operational key of the connection did not sign for
+	// this handshake ends nothing: the record stays and the Worker connects
+	// again.
+	t.Run("unsigned revoke", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := waiting(t, h)
+		r := w.registerer(t, h.url())
+		done, cancel := startRegister(r)
+		defer cancel()
+		c := h.next(t)
+		c.revoke(hubcert.New(t).Op)
+		c.close()
+		h.next(t).close() // the Worker connected again
+		cancel()
+		if out := waitRun(t, done); errors.Is(out.err, errRegisterKeyRevoked) {
+			t.Fatalf("run: %v", out.err)
+		}
+		if _, ok := w.registerRecord(t); !ok {
+			t.Error("the record was deleted by an unsigned revoke")
+		}
+	})
 
 	t.Run("another root", func(t *testing.T) {
 		h := newStubRegHub(t)

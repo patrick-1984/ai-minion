@@ -649,6 +649,15 @@ func (r *Registerer) attempt(ctx context.Context, run *registerRun) (out *regist
 		case reply.Type == proto.TypeWelcome:
 			return &registerOutcome{pin: c.res.Pin, welcome: reply.Welcome, ratchet: c.res.Ratchet, expiry: &c.exp, basis: c.basis}, progress, nil
 		case reply.Type == proto.TypeRevoke:
+			// Applied only when the operational key of this connection signed
+			// it for this handshake, as on every other connection
+			// (connector.go applyRevoke): another revoke ends nothing and
+			// the record stays.
+			if err := identity.Verify(c.res.OpPub, identity.PurposeRevoke, c.res.TranscriptHash[:], reply.RevokeSig); err != nil {
+				r.log.Warn("registration: ignored a revoke that the operational key of this connection did not sign for it; "+
+					"nothing was deleted", "hub", hubLabel(r.cfg.HubURL))
+				return nil, progress, errors.New("ignored an invalid revoke")
+			}
 			return nil, progress, &channelError{err: errRegisterKeyRevoked}
 		}
 		return nil, progress, fmt.Errorf("the Hub answered the registration with %q", reply.Type)
@@ -703,11 +712,12 @@ var errRegisterPageOrigin = errors.New("the Hub sent a sign-in address that is n
 
 // hubPagesOnCheckedAddress refuses the Hub page addresses of f (the page
 // sign-in, the approval page) unless they are at the configured Hub address,
-// when the connection authenticated the Hub by its key rather than by a
-// verified certificate: the host of those addresses comes from the outer
-// connection, which nothing verified (owner decision of 2026-12-06).
-func (r *Registerer) hubPagesOnCheckedAddress(basis string, f proto.RegisterPending) error {
-	if basis == store.RegisterBasisTLS {
+// when this connection's certificate was not verified (the Hub was
+// authenticated by its key, now or at an earlier dial): the host of those
+// addresses comes from the outer connection, which nothing verified (owner
+// decision of 2026-12-06).
+func (r *Registerer) hubPagesOnCheckedAddress(tlsVerified bool, f proto.RegisterPending) error {
+	if tlsVerified {
 		return nil
 	}
 	addrs := []string{f.ApproveURL}
@@ -754,7 +764,7 @@ func browserOrigin(raw string) string {
 // pending acts on a register.pending: it writes the record, shows the view
 // and, when the Hub offers several providers, sends the person's choice.
 func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerConn, f proto.RegisterPending) error {
-	if err := r.hubPagesOnCheckedAddress(c.basis, f); err != nil {
+	if err := r.hubPagesOnCheckedAddress(c.tlsVerified, f); err != nil {
 		return err
 	}
 	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // Check validated it
@@ -902,10 +912,13 @@ type registerConn struct {
 	exp transport.Expiry
 	// basis is how this connection authenticated the root: the record's on
 	// a reconnect, otherwise fingerprint or tls.
-	basis     string
-	guard     *expiryGuard
-	stopGuard func()
-	stopCtx   func() bool
+	basis string
+	// tlsVerified: this dial verified the Hub's certificate for the
+	// configured address (not the record's basis of an earlier dial).
+	tlsVerified bool
+	guard       *expiryGuard
+	stopGuard   func()
+	stopCtx     func() bool
 }
 
 // dial dials the Hub and runs the handshake in the mode register: against the
@@ -964,7 +977,7 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 		return nil, err
 	}
 	stop()
-	c := &registerConn{res: res, exp: res.Expiry, basis: basis}
+	c := &registerConn{res: res, exp: res.Expiry, basis: basis, tlsVerified: r.cfg.directVerified(df)}
 	c.stopCtx = context.AfterFunc(ctx, func() { _ = res.Channel.Close() })
 	// The channel is closed at the end of the certificate; the next
 	// connection gets a fresh one.
