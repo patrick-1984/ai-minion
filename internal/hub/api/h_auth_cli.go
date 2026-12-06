@@ -503,16 +503,20 @@ func (c *CLISignIns) sweepLocked() {
 // expireLocked ends e when its time is over and reports whether it ended. A
 // device sign-in whose time ended without an answer is a device sign-in
 // that failed: it changes to the Hub page (Q6) instead, whenever the wait
-// for the provider returns.
+// for the provider returns; the page's time counts from the end of the
+// device sign-in, so an abandoned one is not kept alive by a later sweep.
 func (c *CLISignIns) expireLocked(e *cliSignIn) bool {
+	now := c.cfg.Now()
 	switch {
-	case c.cfg.Now().Before(e.deadline):
+	case now.Before(e.deadline):
 		return false
-	case e.method == CLISignInDevice && e.user == nil && e.refusal == nil:
+	case e.method == CLISignInDevice && e.user == nil && e.refusal == nil && now.Before(e.deadline.Add(CLISignInTTL)):
 		if e.cancel != nil {
 			e.cancel()
 		}
+		end := e.deadline
 		c.toPageLocked(e, true)
+		e.deadline = end.Add(CLISignInTTL)
 		return false
 	}
 	c.removeLocked(e)

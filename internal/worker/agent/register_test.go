@@ -1086,6 +1086,39 @@ func TestPreRegistrationWorkerRecoveryEnds(t *testing.T) {
 			t.Error("a registration record was written")
 		}
 	})
+	t.Run("registration switched off at the Hub", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		defer cancel()
+		h.next(t).refuse(proto.CodeRegistrationDisabled, "")
+		if out := waitRun(t, done); !errors.Is(out.err, errNoCodeRequest) {
+			t.Fatalf("run: %v", out.err)
+		}
+		if _, ok := w.record(t); !ok {
+			t.Error("the enrolment resume record was not kept")
+		}
+	})
+	// The Hub repeats an approval address at another origin than the one
+	// the Worker dialled (unverified TLS): the code-bound request keeps
+	// waiting without it and the welcome commits.
+	t.Run("approval address at another origin", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		defer cancel()
+		c := h.next(t)
+		c.pending(approvalFrame("https://other.example", "req-pre"))
+		if v := waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval)); v.ApproveURL != "" {
+			t.Fatalf("view %+v", v)
+		}
+		c.welcome()
+		if out := waitRun(t, done); out.err != nil {
+			t.Fatalf("run: %v", out.err)
+		}
+	})
 	t.Run("a fresh registration", func(t *testing.T) {
 		h := newStubRegHub(t)
 		w := lostCodeAnswer(t, h)

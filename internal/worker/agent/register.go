@@ -581,6 +581,11 @@ func (r *Registerer) answered(ctx context.Context, run *registerRun, err error) 
 		}
 		return r.stopped(err)
 	}
+	if run.fromCode && (pe.Code == proto.CodeRegistrationDisabled || pe.Code == proto.CodeClientUpdateRequired) {
+		// No request of this key can be continued here; the enrolment
+		// resume record stays for the code.
+		return r.stopped(fmt.Errorf("%w (%s)", errNoCodeRequest, pe.Message))
+	}
 	switch pe.Code {
 	case proto.CodeSignInRefused, proto.CodeTooManyOpenRequests:
 		// The request keeps waiting for another sign-in, which the next
@@ -828,7 +833,14 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		return errNoCodeRequest
 	}
 	if err := hubPagesOnCheckedAddress(r.cfg.HubURL, c.tlsVerified, f); err != nil {
-		return err
+		// A request that an invitation code bound to this Worker key (flow
+		// 4.3) keeps waiting; only its approval address is not shown, as
+		// in the code exchange.
+		if f.State != proto.RegisterAwaitingApproval || run.rec == nil || run.rec.Basis != store.RegisterBasisCode {
+			return err
+		}
+		r.log.Warn("the approval address of the pre-registration is not shown", "error", err.Error())
+		f.ApproveURL = ""
 	}
 	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // Check validated it
 	rec := store.RegisterResume{

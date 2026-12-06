@@ -293,6 +293,17 @@ func TestCLISignInFallbackToPage(t *testing.T) {
 			t.Fatalf("after a late device outcome: %+v", p)
 		}
 	})
+	// An abandoned device sign-in is not revived by a sweep long after its
+	// time: the page's time counts from the end of the device sign-in.
+	t.Run("an abandoned device sign-in ends", func(t *testing.T) {
+		f := newCLIFixture(t, nil, CLISignInProvider{ID: "default", Name: "Acme SSO"})
+		res := f.start("laptop", "")
+		f.advance(2 * CLISignInTTL)
+		f.start("desktop", "")
+		if _, ecode := f.poll(res.ID, res.Secret); ecode != proto.CodeNotFound {
+			t.Fatalf("poll = %s, want not_found", ecode)
+		}
+	})
 }
 
 // TestCLISignInChooseProvider: with several providers and none named the
