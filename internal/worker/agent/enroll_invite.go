@@ -658,6 +658,14 @@ func (d inviteHookDeps) run(ctx context.Context, s Settings) error {
 		return nil
 	}
 
+	// What an interrupted reset staged is settled before the key can be used
+	// for an enrollment (P6): the key of a reset that committed goes.
+	if e, ok := state.(*Enrollments); ok {
+		if err := ReconcileStagedRevocations(ctx, e.repo, s.StateDir); err != nil {
+			return fmt.Errorf("settle the revocations an interrupted reset left: %w", err)
+		}
+	}
+
 	// A pairing removed with `verify-hub --forget` is not restored from an
 	// invitation key that is still configured: the key's source is not read.
 	if forgotten, err := ForgottenHubs(s.StateDir); err != nil {

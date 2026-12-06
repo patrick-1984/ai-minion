@@ -220,4 +220,45 @@ func TestWorkerLeaveInterruptedResetIsReconciledAgainstTheEnrollment(t *testing.
 	if p, _ := rs.List(); len(p) != 1 || p[0].Fingerprint() != string(key.Fingerprint()) || p[0].Reason != ops.RetireReasonReset {
 		t.Fatalf("pending = %+v", p)
 	}
+	// The key that the committed reset did not delete yet goes, so that no
+	// enrollment can use it again.
+	if _, err := os.Stat(filepath.Join(r.dir, WorkerKeyFile)); !os.IsNotExist(err) {
+		t.Fatalf("the key of the committed reset stays: %v", err)
+	}
+}
+
+// A pairing that started before the reset cannot commit afterwards: the reset
+// advances the enrollment generation.
+func TestWorkerLeaveResetEndsAPairingThatStartedBefore(t *testing.T) {
+	r := newResetRig(t)
+	gen, _ := r.enr.Watch()
+	r.resetLeaving()
+	hub, _ := identity.GenerateKey()
+	err := r.enr.CommitIf(context.Background(), gen, Enrollment{Pin: identity.Pin{Pub: hub.Public()}, WorkerID: "w1", HubURL: "https://hub.example"})
+	if !errors.Is(err, ErrEnrollmentChanged) {
+		t.Fatalf("CommitIf after the reset = %v", err)
+	}
+}
+
+// An enrollment whose welcome was lost (only its resume record is stored) is
+// still told about: the Hub may already hold the Worker.
+func TestWorkerLeaveResetCoversAnEnrollmentWhoseWelcomeWasLost(t *testing.T) {
+	r := newResetRig(t)
+	key, err := r.enr.LoadOrCreateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, _ := identity.GenerateKey()
+	res := store.EnrollResume{HubURL: "https://hub.example:8443", PairingID: "7K3Q", RootPub: hub.Public(), Serial: 3, CertSHA256: make([]byte, 32)}
+	if err := r.st.SaveEnrollResume(context.Background(), res); err != nil {
+		t.Fatal(err)
+	}
+	rep := r.resetLeaving()
+	if rep.Leaving != string(key.Fingerprint()) {
+		t.Fatalf("report = %+v", rep)
+	}
+	p, _ := NewRetiredStore(r.dir).List()
+	if len(p) != 1 || p[0].HubURL != res.HubURL || string(p[0].Pin.Pub) != string(hub.Public()) || p[0].MaxSerial != 3 {
+		t.Fatalf("pending = %+v", p)
+	}
 }

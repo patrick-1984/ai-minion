@@ -167,6 +167,11 @@ func (a *AutoRemover) RunOnce(ctx context.Context) ([]string, error) {
 					if d, err := a.cfg.Days(); err != nil || d != days {
 						return true, nil
 					}
+					// A connection that ended in this process counts even
+					// when its last_seen_at could not be written.
+					if at, ok := a.cfg.Registry.goneAt(id); ok && store.UnixMS(at) >= cutoff {
+						return true, nil
+					}
 					seenBefore, err := a.cfg.Store.WorkerSeenBeforeTx(txCtx, tx, id, cutoff)
 					return !seenBefore, err
 				})

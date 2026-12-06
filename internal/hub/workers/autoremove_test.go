@@ -489,3 +489,28 @@ func TestAutoRemoveLastSeenOnlyForARegisteredConnection(t *testing.T) {
 		t.Fatalf("a refused registration wrote last_seen_at = %d", got)
 	}
 }
+
+// A connection that ended while last_seen_at could not be written still
+// counts: the removal honours the end the registry saw.
+func TestAutoRemoveHonoursADisconnectWhoseStampFailed(t *testing.T) {
+	r := newAutoRig(t, nil)
+	r.days = 1
+	key, w := r.worker("pi")
+	sess := r.admitted(key)
+	eventually(t, "online", func() bool { return r.svc.Registry().IsOnline(w.ID) })
+	r.setSeen(w.ID, r.now.Add(-3*day))
+	if _, err := r.st.DB().Exec(`CREATE TRIGGER no_seen BEFORE UPDATE OF last_seen_at ON workers BEGIN SELECT RAISE(ABORT, 'read-only'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_ = sess.Close()
+	eventually(t, "offline", func() bool { return !r.svc.Registry().IsOnline(w.ID) })
+	eventually(t, "the failed disconnect stamp", func() bool {
+		return strings.Contains(r.logs.String(), "cannot record when the Worker was last seen")
+	})
+	if _, err := r.st.DB().Exec(`DROP TRIGGER no_seen`); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.run(); len(got) != 0 || !r.exists(w.ID) {
+		t.Fatalf("removed %v right after its connection ended", got)
+	}
+}
