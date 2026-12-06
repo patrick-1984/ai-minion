@@ -503,6 +503,30 @@ func TestRegistrationServicePageMethod(t *testing.T) {
 		}
 	})
 
+	// A device sign-in whose time on the Hub ends while the provider's code
+	// is still valid changes to the Hub page with its own time; the page's
+	// time then ends the request.
+	t.Run("the device sign-in's time is over", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		w := h.connect(newKey(t))
+		p := w.pending()
+		if p.SignIn == nil || p.SignIn.Method != proto.SignInDevice {
+			t.Fatalf("first = %+v", p)
+		}
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		pg := w.pending()
+		if pg.RequestID != p.RequestID || pg.SignIn == nil || pg.SignIn.Method != proto.SignInPage {
+			t.Fatalf("after the device's time = %+v", pg)
+		}
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		w.refused(proto.CodeRegistrationExpired)
+		if rows := h.requests(); len(rows) != 0 {
+			t.Errorf("stored: %+v", rows)
+		}
+	})
+
 	t.Run("the page's time is over", func(t *testing.T) {
 		h := newRegHub(t, nil)
 		h.signIn.set(oneIdP, ErrSignInUnavailable)
@@ -824,6 +848,10 @@ func TestRegistrationServiceReconnect(t *testing.T) {
 		key := newKey(t)
 		w := h.connect(key)
 		p := w.pending()
+		// The device sign-in's time, then the Hub page's.
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		w.pending()
 		h.clock.Advance(RegistrationLoginTTL)
 		h.regs.Sweep(ctx)
 		w.refused(proto.CodeRegistrationExpired)

@@ -598,8 +598,18 @@ func (s *Registrations) awaitDevice(ctx context.Context, cancel context.CancelFu
 	case errors.As(err, &refused):
 		s.refused(s.ctx, e, refused.Reason)
 	case ctx.Err() != nil:
-		// The request ended, or its time for this method is over (the sweep
-		// ends it).
+		// The request ended, or its time for the device sign-in is over: a
+		// device sign-in that still waits then changes to the Hub page, as
+		// the sweep does when it comes first.
+		s.mu.Lock()
+		toPage := s.deviceTimedOutLocked(e, d)
+		if toPage {
+			s.toPageLocked(e)
+		}
+		s.mu.Unlock()
+		if toPage {
+			s.log.Info("registration: the time for the device sign-in is over; the Hub page is used", "request_id", e.id)
+		}
 	default:
 		s.log.Info("registration: the device sign-in failed; the Hub page is used", "request_id", e.id, "error", err.Error())
 		s.mu.Lock()
@@ -608,6 +618,14 @@ func (s *Registrations) awaitDevice(ctx context.Context, cancel context.CancelFu
 		}
 		s.mu.Unlock()
 	}
+}
+
+// deviceTimedOutLocked reports whether the device sign-in d of e still waits
+// while the time for it is over; e then changes to the Hub page (Q6), with a
+// time of its own, instead of ending. Under s.mu.
+func (s *Registrations) deviceTimedOutLocked(e *regLogin, d *DeviceSignIn) bool {
+	return !e.ended && !e.filed && !e.filing && d != nil && e.device == d && e.method == store.RegistrationSignInDevice &&
+		e.current() && !s.now().Before(e.deadline)
 }
 
 // toPageLocked changes e to the sign-in on the Hub page, which gets its time
@@ -867,11 +885,19 @@ func (s *Registrations) wakeLocked(key string) {
 // it closed.
 func (s *Registrations) Sweep(ctx context.Context) int {
 	now := s.now()
+	var toPage []string
 	s.mu.Lock()
 	for _, e := range s.live {
 		// A request that is being filed is left to its transaction, which
 		// checks the root itself.
-		if !e.filing && (!now.Before(e.deadline) || !e.current()) {
+		switch {
+		case s.deviceTimedOutLocked(e, e.device):
+			if e.cancel != nil {
+				e.cancel()
+			}
+			toPage = append(toPage, e.id)
+			s.toPageLocked(e)
+		case !e.filing && (!now.Before(e.deadline) || !e.current()):
 			s.endLocked(e, errRegistrationExpired())
 		}
 	}
@@ -881,6 +907,9 @@ func (s *Registrations) Sweep(ctx context.Context) int {
 		}
 	}
 	s.mu.Unlock()
+	for _, id := range toPage {
+		s.log.Info("registration: the time for the device sign-in is over; the Hub page is used", "request_id", id)
+	}
 	nowMS := store.UnixMS(now)
 	closed, err := s.store.ExpireRegistrationRequests(ctx, nowMS, expireAudit(nowMS))
 	if err != nil {
