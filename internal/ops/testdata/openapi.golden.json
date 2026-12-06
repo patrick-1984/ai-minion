@@ -2175,6 +2175,9 @@
           "bytes": {
             "type": "integer"
           },
+          "caller": {
+            "$ref": "#/components/schemas/RelayedCallerProof"
+          },
           "caller_root": {
             "type": "string"
           },
@@ -4065,6 +4068,30 @@
         },
         "required": [
           "target"
+        ],
+        "type": "object"
+      },
+      "RelayedCallerProof": {
+        "properties": {
+          "args": {},
+          "nonce": {
+            "type": "string"
+          },
+          "sig": {
+            "type": "string"
+          },
+          "source_session": {
+            "type": "string"
+          },
+          "v": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "args",
+          "nonce",
+          "sig",
+          "v"
         ],
         "type": "object"
       },

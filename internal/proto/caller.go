@@ -26,6 +26,7 @@ package proto
 // nothing about the members the Hub owns.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -40,10 +41,12 @@ const (
 	// CallProofNonceLen is the length of the nonce of a proof: random bytes,
 	// new for every attempt, also for the retry of a write.
 	CallProofNonceLen = 16
-	// MaxCallArgsBytes bounds the arguments of a signed call. In base64url,
-	// with the rest of the request the Hub relays, they stay below
-	// StreamFrameLimit.
-	MaxCallArgsBytes = 512 << 10
+	// MaxCallArgsBytes bounds the arguments of a signed call: the frame
+	// limit. The caller's frame and the request the Hub relays carry the
+	// arguments as the same raw JSON, so a signed call fits where the
+	// unsigned call fits, less the bytes of the proof; the frame codec
+	// refuses a larger frame before anything is sent.
+	MaxCallArgsBytes = StreamFrameLimit
 	// CallReplayWindow is how long a target keeps the nonce of a proof it
 	// accepted, measured by its own running time. The window lives in memory
 	// only and is empty after a restart.
@@ -162,7 +165,7 @@ func (p CallerProof) Decode() (nonce, sig []byte, err error) {
 // this proof unchanged, with args, the bytes of the arguments of the call
 // frame unchanged. It refuses what RelayedCallerProof.Decode refuses.
 func (p CallerProof) Relay(args []byte) (RelayedCallerProof, error) {
-	r := RelayedCallerProof{V: p.V, Nonce: p.Nonce, Sig: p.Sig, Args: policyB64.EncodeToString(args)}
+	r := RelayedCallerProof{V: p.V, Nonce: p.Nonce, Sig: p.Sig, Args: json.RawMessage(bytes.Clone(args))}
 	if _, _, _, err := r.Decode(); err != nil {
 		return RelayedCallerProof{}, err
 	}
@@ -171,34 +174,34 @@ func (p CallerProof) Relay(args []byte) (RelayedCallerProof, error) {
 
 // RelayedCallerProof is the member caller of the request the Hub relays to a
 // target that announced [FeatureCallSign]: the caller's proof, and in Args the
-// bytes of the arguments of the caller's call frame, base64url without
-// padding. The target decodes exactly these bytes into the argument type of
+// bytes of the arguments of the caller's call frame, as the same raw JSON
+// ([CallArgsBytes]: the frame codec writes them unchanged). The target decodes exactly these bytes into the argument type of
 // the operation; the request carries the Hub's own members in hub_args and
 // has no member args. SourceSession is the calling session of the call frame,
 // which the proof signs, on a request whose origin cannot name it (an API key
 // bound to the calling Worker; proto.Origin names a session only for a
 // Worker origin); it attributes and authorizes nothing.
 type RelayedCallerProof struct {
-	V             int    `json:"v"`
-	Nonce         string `json:"nonce"`
-	Sig           string `json:"sig"`
-	Args          string `json:"args"`
-	SourceSession string `json:"source_session,omitempty"`
+	V             int             `json:"v"`
+	Nonce         string          `json:"nonce"`
+	Sig           string          `json:"sig"`
+	Args          json.RawMessage `json:"args"`
+	SourceSession string          `json:"source_session,omitempty"`
 }
 
 // Decode returns the nonce, the signature and the bytes of the caller's
 // arguments. It refuses what CallerProof.Decode refuses, and arguments that
-// are empty or not canonical base64url (caller_proof_invalid) or larger than
-// MaxCallArgsBytes (frame_too_large).
+// are not one JSON object of valid UTF-8 (caller_proof_invalid) or larger
+// than MaxCallArgsBytes (frame_too_large).
 func (r RelayedCallerProof) Decode() (nonce, sig, args []byte, err error) {
 	if nonce, sig, err = (CallerProof{V: r.V, Nonce: r.Nonce, Sig: r.Sig}).Decode(); err != nil {
 		return nil, nil, nil, err
 	}
-	if len(r.Args) > policyB64.EncodedLen(MaxCallArgsBytes) {
+	if len(r.Args) > MaxCallArgsBytes {
 		return nil, nil, nil, NewError(CodeFrameTooLarge, fmt.Sprintf("caller proof: the arguments are larger than %d bytes", MaxCallArgsBytes))
 	}
-	if args, err = decodePolicyB64(r.Args); err != nil || len(args) == 0 {
-		return nil, nil, nil, NewError(CodeCallerProofInvalid, "caller proof: the arguments are not a base64url value")
+	if len(r.Args) == 0 || r.Args[0] != '{' || !utf8.Valid(r.Args) || !json.Valid(r.Args) {
+		return nil, nil, nil, NewError(CodeCallerProofInvalid, "caller proof: the arguments are not a JSON object")
 	}
-	return nonce, sig, args, nil
+	return nonce, sig, bytes.Clone(r.Args), nil
 }

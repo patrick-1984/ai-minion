@@ -258,7 +258,8 @@ The map decision can be wider than the Hub's decision at one moment, never narro
    operation is the column "Hub members", not `hiddenMembers`.
 5. `send_text` is the only call operation that reaches a Worker with a member bounded by the frame only (`text`):
    up to 1024 KiB on a call stream, 128 KiB on the master lane. A limit of 512 KiB on signed call arguments
-   (design 3.5) would refuse a `send_text` call that is accepted today. The path members of the file operations
+   (design 3.5) would refuse a `send_text` call that is accepted today; E5 therefore bounds signed arguments by
+   the frame and relays them as raw JSON, so a signed call fits where it fits today, less the proof. The path members of the file operations
    are bounded by the frame at the Hub and by 4096 bytes (`proto.MaxPathBytes`) at each end. Every other call
    operation that reaches a Worker stays under 64 KiB.
 6. No `op.request` reaches the caller's end of a transfer (section 5). Design 3.5 lets the caller's Worker check

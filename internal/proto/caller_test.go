@@ -173,8 +173,9 @@ func TestCallProofVectorsBounds(t *testing.T) {
 
 // TestCallProofVectorsMembers: the member caller of the call frame holds the
 // version, the nonce and the signature; the member caller of the relayed
-// request holds them unchanged with the caller's argument bytes. Both are
-// base64url without padding, and a malformed one is caller_proof_invalid.
+// request holds them unchanged with the caller's argument bytes as raw JSON.
+// The nonce and the signature are base64url without padding, and a malformed
+// member is caller_proof_invalid.
 func TestCallProofVectorsMembers(t *testing.T) {
 	nonce, sig := bytes.Repeat([]byte{1}, CallProofNonceLen), bytes.Repeat([]byte{7}, 64)
 	p, err := NewCallerProof(nonce, sig)
@@ -196,7 +197,7 @@ func TestCallProofVectorsMembers(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, _ = json.Marshal(r)
-	want = `{"v":1,"nonce":"` + p.Nonce + `","sig":"` + p.Sig + `","args":"` + base64.RawURLEncoding.EncodeToString(args) + `"}`
+	want = `{"v":1,"nonce":"` + p.Nonce + `","sig":"` + p.Sig + `","args":` + string(args) + `}`
 	if string(body) != want {
 		t.Fatalf("relayed caller = %s", body)
 	}
@@ -204,23 +205,6 @@ func TestCallProofVectorsMembers(t *testing.T) {
 		t.Fatalf("Decode = %x, %x, %s, %v", n, s, a, err)
 	}
 
-	// The largest arguments fit into one request frame of the Hub, with an
-	// origin and Hub members at their bounds; one byte more is refused.
-	big, err := p.Relay(bytes.Repeat([]byte{'a'}, MaxCallArgsBytes))
-	if err != nil {
-		t.Fatal(err)
-	}
-	member := strings.Repeat("m", MaxOriginFieldLen)
-	request := map[string]any{
-		"type": TypeOpRequest, "op": "send_text", "request_id": member, "actions": []string{"read", "message", "operate"},
-		"origin": map[string]any{"kind": OriginWorker, "source_worker_id": member, "source_worker_fp": member,
-			"source_worker_owner_id": member, "source_session": member, "source_proof": OriginProofVerified, "grant": true, "grant_id": member},
-		"target_worker_id": member, "caller": big,
-		"hub_args": map[string]any{"transfer_id": member, "leg_token": member, "max_bytes": int64(1) << 62, "max_entries": int64(1) << 62},
-	}
-	if _, err := EncodeFrame(StreamFrameLimit, request); err != nil {
-		t.Fatalf("the largest signed call does not fit a stream frame: %v", err)
-	}
 	if _, err := p.Relay(bytes.Repeat([]byte{'a'}, MaxCallArgsBytes+1)); !errors.Is(err, ErrFrameTooLarge) {
 		t.Fatalf("arguments over the bound: %v", err)
 	}
@@ -244,8 +228,8 @@ func TestCallProofVectorsMembers(t *testing.T) {
 			t.Errorf("%s relayed: %v", name, err)
 		}
 	}
-	for name, a := range map[string]string{"no arguments": "", "padding": r.Args + "=", "line break": r.Args[:4] + "\n" + r.Args[4:]} {
-		bad := RelayedCallerProof{V: 1, Nonce: p.Nonce, Sig: p.Sig, Args: a}
+	for name, a := range map[string]string{"no arguments": "", "not an object": `[1]`, "cut": `{"text":`, "a string": `"e30"`} {
+		bad := RelayedCallerProof{V: 1, Nonce: p.Nonce, Sig: p.Sig, Args: json.RawMessage(a)}
 		if _, _, _, err := bad.Decode(); CodeOf(err) != CodeCallerProofInvalid {
 			t.Errorf("relayed arguments %s: %v", name, err)
 		}
@@ -258,10 +242,11 @@ func TestCallProofVectorsMembers(t *testing.T) {
 	}
 }
 
-// TestCallProofVectorsConstants: the bounds of design 3.5 and the wire name
+// TestCallProofVectorsConstants: the bounds of design 3.5 (the signed
+// arguments bounded by the frame, owner decision: no send_text regression) and the wire name
 // of the feature, which passes the filter of the signed hello.
 func TestCallProofVectorsConstants(t *testing.T) {
-	if CallProofV1 != 1 || CallProofNonceLen != 16 || MaxCallArgsBytes != 512<<10 ||
+	if CallProofV1 != 1 || CallProofNonceLen != 16 || MaxCallArgsBytes != StreamFrameLimit ||
 		CallReplayWindow != 10*time.Minute || CallReplayEntries != 100000 {
 		t.Fatal("a bound of the caller proof changed")
 	}
@@ -291,5 +276,72 @@ func TestCallProofVectorsCodes(t *testing.T) {
 		if names[c] != string(c) {
 			t.Errorf("code %q: the wire name is %q", c, names[c])
 		}
+	}
+}
+
+// TestCallProofSendTextBoundary: a signed send_text fits where the unsigned
+// one fits today, less the bytes of the proof. The caller's frame and the
+// request the Hub relays carry the arguments as the same raw JSON; each frame
+// grows only by the proof (and the Hub's own members beside it), at most
+// callProofFrameCost bytes, at the largest text the frame takes today.
+func TestCallProofSendTextBoundary(t *testing.T) {
+	const callProofFrameCost = 512
+	p, err := NewCallerProof(bytes.Repeat([]byte{1}, CallProofNonceLen), bytes.Repeat([]byte{7}, 64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, worker := "0190a8a4-0000-7000-8000-000000000001", "0190a8a4-0000-7000-8000-000000000002"
+	argsOf := func(n int) []byte {
+		b, err := json.Marshal(map[string]any{"request_id": id, "target": map[string]any{"worker_id": worker, "session_name": "main"},
+			"text": strings.Repeat("a", n), "submit": true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	origin := map[string]any{"kind": OriginWorker, "source_worker_id": worker, "source_worker_fp": strings.Repeat("f", 52),
+		"source_worker_owner_id": id, "source_session": "main", "source_proof": OriginProofClaimed}
+	callFrame := func(args []byte, proof any) map[string]any {
+		f := map[string]any{"type": TypeOpRequest, "op": "send_text", "request_id": id, "args": json.RawMessage(args), "source_session": "main"}
+		if proof != nil {
+			f["caller"] = proof
+		}
+		return f
+	}
+	hubFrame := func(args []byte) map[string]any {
+		return map[string]any{"type": TypeOpRequest, "op": "send_text", "request_id": id, "args": json.RawMessage(args),
+			"actions": []string{"operate"}, "origin": origin}
+	}
+	relayed := func(args []byte) map[string]any {
+		r, err := p.Relay(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"type": TypeOpRequest, "op": "send_text", "request_id": id, "actions": []string{"operate"},
+			"origin": origin, "caller": r, "hub_args": map[string]any{"agent_only": true, "submit": true}}
+	}
+	fits := func(f map[string]any) bool { _, err := EncodeFrame(StreamFrameLimit, f); return err == nil }
+	// The largest text an unsigned call carries today: both of its frames fit.
+	lo, hi := 0, StreamFrameLimit
+	for lo < hi {
+		n := (lo + hi + 1) / 2
+		if a := argsOf(n); fits(callFrame(a, nil)) && fits(hubFrame(a)) {
+			lo = n
+		} else {
+			hi = n - 1
+		}
+	}
+	today := lo
+	a := argsOf(today - callProofFrameCost)
+	if !fits(callFrame(a, p)) || !fits(relayed(a)) {
+		t.Fatalf("a signed send_text of %d bytes (today's largest %d less %d) does not fit", today-callProofFrameCost, today, callProofFrameCost)
+	}
+	if today < 1000<<10 {
+		t.Fatalf("today's largest send_text is %d bytes", today)
+	}
+	// Larger than the frame: refused by the frame codec, before anything is
+	// sent.
+	if fits(relayed(argsOf(today + 1))) {
+		t.Fatal("a relayed request larger than the frame was accepted")
 	}
 }
