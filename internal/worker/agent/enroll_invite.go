@@ -731,7 +731,7 @@ func (d inviteHookDeps) run(ctx context.Context, s Settings) error {
 // the pairing was removed with `minion worker verify-hub --forget`.
 const ForgottenInviteMessage = "the pairing of this Worker was removed with minion worker verify-hub --forget; " +
 	"the invitation key that is still configured (--invite-key, MINION_INVITE_KEY_FILE or invite_key) is not used to enroll again " +
-	"by itself. Remove it from the configuration. To pair again, run minion worker pair --hub-fingerprint <value from the Hub host>; " +
+	"by itself. Remove it from the configuration. To pair again, run minion worker up with an invitation code or a sign-in; " +
 	"to enroll with a new invitation key, run minion worker reset first"
 
 // forgetStoredInviteKey removes invite_key from the config file once the

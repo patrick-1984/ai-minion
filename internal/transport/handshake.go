@@ -33,14 +33,12 @@ const (
 	// checked against the fingerprint in the invitation. The invitation
 	// secret itself is sent later, inside the channel.
 	ModeEnrollInvite Mode = "enroll_invite"
-	// ModePairCode pairs with a pairing code: the Hub is authenticated by
-	// CPace key confirmation (AD-8).
-	ModePairCode Mode = "pair_code"
 	// ModeEnrollCode enrolls with an invitation code that the Hub made and a
-	// person typed into the Worker (epic E1): the exchange of pair_code, with
-	// the code as the CPace password, except that the Hub holds the code
-	// already. It claims the code before it sends anything and answers at
-	// once instead of waiting for a person; there is no pair.admit.
+	// person typed into the Worker (epic E1): the Hub is authenticated by
+	// CPace key confirmation (AD-8), with the code as the CPace password. The
+	// Hub claims the code before it sends anything and answers at once. The
+	// mode pair_code of the retired pairing code (a code the Worker showed) is
+	// no handshake mode any more (epic E6).
 	ModeEnrollCode Mode = "enroll_code"
 	// ModeRegister registers a Worker that has no invitation (epic E2): no
 	// code and no CPace. At first contact the Worker accepts the Hub's root
@@ -55,13 +53,13 @@ const (
 
 // Valid reports whether m is one of the handshake modes.
 func (m Mode) Valid() bool {
-	return m == ModeConnect || m == ModeEnrollInvite || m == ModePairCode || m == ModeEnrollCode || m == ModeRegister
+	return m == ModeConnect || m == ModeEnrollInvite || m == ModeEnrollCode || m == ModeRegister
 }
 
 // usesCode reports whether m authenticates the Hub by CPace with a code and
-// carries the code's public pairing id in the hello: pair_code (the pairing
-// code the Worker shows) and enroll_code (an invitation code).
-func (m Mode) usesCode() bool { return m == ModePairCode || m == ModeEnrollCode }
+// carries the code's public pairing id in the hello: enroll_code (an
+// invitation code).
+func (m Mode) usesCode() bool { return m == ModeEnrollCode }
 
 const (
 	// NonceSize is the size of the random nonce in each hello.
@@ -85,7 +83,7 @@ var (
 	ErrUnexpectedChain = errors.New("transport: transition chain is only allowed in connect mode")
 	// ErrFingerprintMismatch: the Hub key is not the one the invitation names.
 	ErrFingerprintMismatch = errors.New("transport: hub key does not match the invitation fingerprint")
-	// ErrExpectedHubMismatch: in pair_code, enroll_code or enroll_invite mode
+	// ErrExpectedHubMismatch: in enroll_code, enroll_invite or register mode
 	// the Hub root is not the one the operator said to expect
 	// (WorkerConfig.ExpectHub).
 	ErrExpectedHubMismatch = errors.New("transport: hub key does not match the expected fingerprint")
@@ -301,8 +299,8 @@ type WorkerConfig struct {
 	// HubFingerprint is the fingerprint from the invitation key
 	// (enroll_invite).
 	HubFingerprint identity.Fingerprint
-	// ExpectHub is the Hub fingerprint the operator expects (pair_code,
-	// enroll_code, enroll_invite and register): when set, the Hub root must
+	// ExpectHub is the Hub fingerprint the operator expects (enroll_code,
+	// enroll_invite and register): when set, the Hub root must
 	// match it before the first CPace message and before anything is
 	// accepted. It is ignored in connect mode, where the pin decides.
 	ExpectHub identity.FingerprintMatcher
@@ -312,50 +310,28 @@ type WorkerConfig struct {
 	// for that host, with no redirect and no proxy. A first registration
 	// needs it or ExpectHub (decision D9).
 	DirectVerified bool
-	// PairingCode is the code shown by this Worker (pair_code).
-	PairingCode identity.PairingCode
 	// InvitationCode is the invitation code the person typed (enroll_code).
 	// It is the CPace password; only its public pairing id is sent. The
 	// handshake keeps it in memory and writes it nowhere.
 	InvitationCode identity.PairingCode
 	// Ratchet is the stored certificate memory: in connect mode the
 	// enrollment's max_serial and cert_sha256 (its Root defaults to Pin.Pub);
-	// in pair_code mode the pair_resume record (candidate root, serial and
-	// hash), whose non-empty Root also binds the Hub's root (section 11.2 4b);
 	// in enroll_code mode the enrolment resume record of an earlier exchange
 	// with the same code, whose non-empty Root is the only root accepted; in
 	// register mode the root of the register_resume record, or of the
 	// enrolment resume record of a code exchange that led to a registration
 	// request, again the only root accepted. Empty in enroll_invite mode and
-	// for a first pairing, enrolment or registration.
+	// for a first enrolment or registration.
 	Ratchet Ratchet
 	// Clock supplies the wall clock and the monotonic clock of the window
 	// check; nil means SystemWallMono.
 	Clock WallMono
 	// BeforeSigWorker, when set, runs after the Hub is authenticated and no
-	// serial refusal is pending, and before sig_worker is sent. A pair_code
-	// Worker writes its pair_resume record here, durably, and an enroll_code
-	// Worker its enrolment resume record; an error aborts the handshake and
-	// sig_worker is never sent (section 12.2).
+	// serial refusal is pending, and before sig_worker is sent. An
+	// enroll_code Worker writes its enrolment resume record here, durably;
+	// an error aborts the handshake and sig_worker is never sent (section
+	// 12.2).
 	BeforeSigWorker func(HubAuth) error
-	// OnHubHello, when set, is called in pair_code mode with the root key of
-	// the Hub hello once its certificate verified under that root, before the
-	// first CPace message. It is display information only: the key is not
-	// authenticated yet (the CPace confirmation, or an admitted request and
-	// sig_hub, authenticate it later, and the transcript binds it).
-	// An error aborts the handshake before any CPace message is sent.
-	OnHubHello func(root ed25519.PublicKey) error
-	// AllowAdmit lets a pair_code handshake accept the Hub's pair.admit in
-	// place of its pake.msg (an administrator admitted this Worker's pairing
-	// request). The caller sets it only when it announces
-	// proto.FeaturePairAdmit, which it does only when the Hub root is checked
-	// some other way than by the code (see agent.PairParams.AllowAdmit). An
-	// enroll_code handshake never accepts pair.admit.
-	AllowAdmit bool
-	// AdmitAllowed, when set, is asked after OnHubHello: false refuses an
-	// admission on this connection although AllowAdmit is set (the code
-	// still pairs).
-	AdmitAllowed func() bool
 	// Timeout bounds the whole handshake; zero means
 	// DefaultHandshakeTimeout.
 	Timeout time.Duration
@@ -399,10 +375,6 @@ type WorkerResult struct {
 	RatchetChanged bool
 	// Expiry is the end of this connection (section 11.3).
 	Expiry Expiry
-	// Admitted is true for a pair_code handshake that the Hub completed with
-	// pair.admit instead of CPace: the Hub was authenticated by sig_hub
-	// against the root of its hello, not by the pairing code.
-	Admitted bool
 }
 
 func (cfg *WorkerConfig) validate() error {
@@ -420,10 +392,6 @@ func (cfg *WorkerConfig) validate() error {
 	case ModeEnrollInvite:
 		if cfg.HubFingerprint == "" {
 			return fmt.Errorf("%w: enroll_invite mode needs the invitation fingerprint", ErrConfig)
-		}
-	case ModePairCode:
-		if cfg.PairingCode.PairingID() == "" {
-			return fmt.Errorf("%w: pair_code mode needs a pairing code", ErrConfig)
 		}
 	case ModeEnrollCode:
 		if cfg.InvitationCode.PairingID() == "" {
@@ -446,27 +414,18 @@ func (cfg *WorkerConfig) validate() error {
 	return cfg.Protocols.Validate()
 }
 
-// code returns the code of a CPace mode: the pairing code in pair_code mode,
-// the invitation code in enroll_code mode.
-func (cfg *WorkerConfig) code() identity.PairingCode {
-	if cfg.Mode == ModeEnrollCode {
-		return cfg.InvitationCode
-	}
-	return cfg.PairingCode
-}
-
 // WorkerHandshake runs the Worker side of the AD-6 handshake over conn and
 // returns the encrypted channel. conn carries raw handshake frames until the
 // handshake ends and then the channel's records. On any error conn is closed.
 //
 // sig_worker (purpose hs-worker) is sent only after the Hub is authenticated,
 // in every mode: in connect and enroll_invite mode the Hub key is checked
-// against the pin or the fingerprint first, in pair_code and enroll_code mode
+// against the pin or the fingerprint first, in enroll_code mode
 // the Hub's pake.confirm (CPace tag and pake-confirm signature) must verify
 // first, in register mode the root must be the recorded or the expected one,
 // or the dial must have been verified TLS to the configured host.
 //
-// In pair_code and enroll_code mode the Worker does send its own pake.confirm
+// In enroll_code mode the Worker does send its own pake.confirm
 // (the CPace tag and the Ed25519 pake-confirm signature over
 // transcript_hash || tag) before the Hub has proved that it knows the code.
 // The Worker confirms first on purpose: the Hub, which alone counts attempts
@@ -517,7 +476,7 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		return nil, err
 	}
 	if cfg.Mode.usesCode() {
-		hello.PairingID = cfg.code().PairingID()
+		hello.PairingID = cfg.InvitationCode.PairingID()
 	}
 	workerBytes, err := sendFrame(conn, hello)
 	if err != nil {
@@ -564,7 +523,7 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		if !cfg.ExpectHub.IsZero() && !cfg.ExpectHub.Matches(hubPub) {
 			return nil, &HubKeyError{Presented: bytes.Clone(hubPub), Err: ErrExpectedHubMismatch}
 		}
-	case ModePairCode, ModeEnrollCode, ModeRegister:
+	case ModeEnrollCode, ModeRegister:
 		// A resume record holds the root an earlier exchange with this code,
 		// or the first contact of this registration, authenticated: no other
 		// root is accepted, before any CPace message or signature.
@@ -613,14 +572,8 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 	verdict := scope.verdict(candidate, cert.Serial, certHashV)
 
 	var session *pake.Session
-	admitted := false
 	if cfg.Mode.usesCode() {
-		if cfg.Mode == ModePairCode && cfg.OnHubHello != nil {
-			if err := cfg.OnHubHello(bytes.Clone(hubPub)); err != nil {
-				return nil, err
-			}
-		}
-		if session, admitted, err = workerPake(conn, cfg, hash[:], cert.OpPub); err != nil {
+		if session, err = workerPake(conn, cfg, hash[:], cert.OpPub); err != nil {
 			return nil, err
 		}
 	}
@@ -643,7 +596,6 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		Mode: cfg.Mode, Root: candidate, Pin: identity.Pin{Pub: bytes.Clone(pin.Pub), Seq: pin.Seq},
 		Cert: cert, CertSHA256: certHashV, Ratchet: newRatchet,
 		RatchetChanged: cfg.Mode != ModeConnect || !newRatchet.Equal(configured), Expiry: expiry,
-		Admitted: admitted,
 	}
 	if cfg.BeforeSigWorker != nil {
 		if err := cfg.BeforeSigWorker(auth); err != nil {
@@ -689,7 +641,6 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		Ratchet:        newRatchet,
 		RatchetChanged: auth.RatchetChanged,
 		Expiry:         expiry,
-		Admitted:       admitted,
 	}, nil
 }
 
@@ -767,58 +718,34 @@ func resolvePin(pin identity.Pin, hubPub ed25519.PublicKey, chain []identity.Tra
 // pake.confirm in both directions, with the code of the mode as the password.
 // It returns the CPace session once the Hub's confirmation tag and
 // pake-confirm signature verified.
-//
-// In pair_code mode with cfg.AllowAdmit the Hub may answer the Worker's
-// pake.msg with pair.admit instead (an administrator admitted the pairing
-// request): then no CPace follows, nothing about the code was exposed (the
-// Worker's confirmation is never sent), and admitted is true. The caller still
-// requires sig_hub over the transcript, made by the operational key certified
-// by the root of the hello.
-func workerPake(conn net.Conn, cfg WorkerConfig, hash []byte, opPub ed25519.PublicKey) (session *pake.Session, admitted bool, err error) {
-	params := pake.Params{Password: cfg.code().Password(), SessionID: hash}
+func workerPake(conn net.Conn, cfg WorkerConfig, hash []byte, opPub ed25519.PublicKey) (*pake.Session, error) {
+	params := pake.Params{Password: cfg.InvitationCode.Password(), SessionID: hash}
 	init, msgA, err := pake.Start(params)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if _, err := sendFrame(conn, pakeMsgFrame{Type: proto.TypePakeMsg, Msg: msgA}); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	wants := []string{proto.TypePakeMsg}
-	if cfg.Mode == ModePairCode && cfg.AllowAdmit && (cfg.AdmitAllowed == nil || cfg.AdmitAllowed()) {
-		wants = append(wants, proto.TypePairAdmit)
-	}
-	body, got, err := expectFrameOf(conn, wants...)
+	body, err := expectFrame(conn, proto.TypePakeMsg)
 	if err != nil {
-		return nil, false, err
-	}
-	if got == proto.TypePairAdmit {
-		var f pairAdmitFrame
-		if err := decode(body, &f); err != nil {
-			return nil, false, err
-		}
-		return nil, true, nil
+		return nil, err
 	}
 	var msgB pakeMsgFrame
 	if err := decode(body, &msgB); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	session, err = init.Finish(msgB.Msg)
+	session, err := init.Finish(msgB.Msg)
 	if err != nil {
-		return nil, false, fmt.Errorf("%w: %w", ErrProtocol, err)
+		return nil, fmt.Errorf("%w: %w", ErrProtocol, err)
 	}
 	if err := sendConfirm(conn, session, cfg.Key, hash); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := expectConfirm(conn, session, opPub, hash); err != nil {
-		return nil, false, err
+		return nil, err
 	}
-	return session, false, nil
-}
-
-// pairAdmitFrame is the Hub's pair.admit: it carries nothing but its type. What
-// authenticates the Hub afterwards is sig_hub over the transcript hash.
-type pairAdmitFrame struct {
-	Type string `json:"type"`
+	return session, nil
 }
 
 // ------------------------------------------------------------------- Hub
@@ -844,19 +771,8 @@ type HubConfig struct {
 	// Admit, when set, is called with the validated Worker hello before
 	// anything else is sent. Returning an error aborts the handshake; a
 	// *proto.Error is also sent to the Worker as an error frame (use it for
-	// rate limiting and pairing id collisions).
+	// rate limiting).
 	Admit func(WorkerHello) error
-	// PairingPassword returns the CPace password of the live pairing code
-	// with the given public pairing id. An error aborts the handshake and is
-	// sent like an Admit error. PairingWait, when set, is used instead.
-	PairingPassword func(pairingID string) ([]byte, error)
-	// PairingWait waits for the decision on a pair_code connection: the
-	// password of a claimed code, or an administrator's admission of the
-	// pairing request. The Hub calls it after it sent its hello and read the
-	// Worker's first pake.msg, so that the waiting Worker can show the Hub's
-	// fingerprint. An error aborts the handshake and is sent like an Admit
-	// error. One of PairingWait and PairingPassword is required for pair_code.
-	PairingWait func(pairingID string) (PairingAnswer, error)
 	// EnrollCode serves the enroll_code mode. It is called with the validated
 	// Worker hello, after Admit and before the Hub sends anything, and returns
 	// the CPace password of the invitation code with the hello's pairing id,
@@ -881,14 +797,6 @@ type HubConfig struct {
 	classical bool
 }
 
-// PairingAnswer is the decision on a waiting pair_code connection: exactly
-// one of Password (a user claimed the code) and Admit (an administrator
-// admitted the pairing request) is set.
-type PairingAnswer struct {
-	Password []byte
-	Admit    bool
-}
-
 // HubResult is the outcome of a successful Hub handshake.
 type HubResult struct {
 	// hybrid is true when the keys came from X25519 and ML-KEM-1024.
@@ -905,13 +813,10 @@ type HubResult struct {
 	Version proto.Version
 	// TranscriptHash identifies this handshake; signed revocations use it.
 	TranscriptHash [TranscriptHashSize]byte
-	// Admitted is true for a pair_code handshake completed by pair.admit (no
-	// CPace): the Worker proved its key with sig_worker only.
-	Admitted bool
 }
 
 // HubHandshake runs the Hub side of the AD-6 handshake (protocol 3.0) over conn. On any
-// error conn is closed. In pair_code and enroll_code mode a failed confirmation
+// error conn is closed. In enroll_code mode a failed confirmation
 // returns ErrPairingConfirm after an error frame pairing_code_invalid was sent,
 // so the caller can count the attempt (AD-8).
 func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
@@ -983,10 +888,6 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 	if now().UnixMilli() >= cfg.Cert.NotAfterMs {
 		return nil, abortWith(conn, proto.NewError(proto.CodeHubCertExpired, "the Hub certificate has expired"))
 	}
-	if wh.Mode == ModePairCode && cfg.PairingWait == nil && cfg.PairingPassword == nil {
-		return nil, abortWith(conn, proto.NewError(proto.CodePairingCodeInvalid, "pairing is not available"))
-	}
-
 	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
@@ -1017,38 +918,7 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 	workerPub := ed25519.PublicKey(wh.WorkerPub)
 
 	var session *pake.Session
-	admitted := false
-	switch wh.Mode {
-	case ModePairCode:
-		// The hello goes out at once (v0.12.0), so that the waiting Worker can
-		// show the Hub's fingerprint; the transcript binds it into CPace. The
-		// Worker answers with its pake.msg, which reveals nothing about the
-		// code, and the Hub then waits for the claim or the admission.
-		msgA, err := readPakeMsg(conn)
-		if err != nil {
-			return nil, err
-		}
-		ans, err := cfg.pairingAnswer(wh.PairingID)
-		if err != nil {
-			return nil, abortWith(conn, err)
-		}
-		// The wait can be long: no signature leaves after the certificate's
-		// end.
-		if now().UnixMilli() >= cfg.Cert.NotAfterMs {
-			return nil, abortWith(conn, proto.NewError(proto.CodeHubCertExpired, "the Hub certificate has expired"))
-		}
-		if ans.Admit {
-			if !hasFeature(wh.Features, proto.FeaturePairAdmit) {
-				return nil, abortWith(conn, proto.NewError(proto.CodeInvalidArgument, "this Worker cannot be admitted without its code"))
-			}
-			if _, err := sendFrame(conn, pairAdmitFrame{Type: proto.TypePairAdmit}); err != nil {
-				return nil, err
-			}
-			admitted = true
-		} else if session, err = hubPake(conn, cfg.Key, ans.Password, hash[:], workerPub, msgA); err != nil {
-			return nil, err
-		}
-	case ModeEnrollCode:
+	if wh.Mode == ModeEnrollCode {
 		// The code was claimed before the hello: the Hub answers the Worker's
 		// pake.msg at once. Its confirmation leaves only after the Worker's
 		// verified (hubPake), so a wrong code learns nothing but the error
@@ -1078,27 +948,7 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 	if err != nil {
 		return nil, err
 	}
-	return &HubResult{hybrid: kemSS != nil, Channel: ch, Worker: wh, WorkerPub: workerPub, Version: version, TranscriptHash: hash, Admitted: admitted}, nil
-}
-
-// pairingAnswer waits for the decision on a pair_code connection through
-// PairingWait, or PairingPassword when only that one is set.
-func (cfg *HubConfig) pairingAnswer(id string) (PairingAnswer, error) {
-	if cfg.PairingWait != nil {
-		return cfg.PairingWait(id)
-	}
-	pw, err := cfg.PairingPassword(id)
-	return PairingAnswer{Password: pw}, err
-}
-
-// hasFeature reports whether the hello's feature list names f.
-func hasFeature(features []string, f string) bool {
-	for _, x := range features {
-		if x == f {
-			return true
-		}
-	}
-	return false
+	return &HubResult{hybrid: kemSS != nil, Channel: ch, Worker: wh, WorkerPub: workerPub, Version: version, TranscriptHash: hash}, nil
 }
 
 // readPakeMsg reads the Worker's pake.msg.
@@ -1132,7 +982,7 @@ func checkWorkerHello(h *WorkerHello) error {
 		return fmt.Errorf("%w: name longer than %d bytes", ErrProtocol, maxNameLen)
 	}
 	if h.Mode.usesCode() != (h.PairingID != "") || len(h.PairingID) > maxPairingIDLen {
-		return fmt.Errorf("%w: pairing_id is required in pair_code and enroll_code mode and only there", ErrProtocol)
+		return fmt.Errorf("%w: pairing_id is required in enroll_code mode and only there", ErrProtocol)
 	}
 	return nil
 }
@@ -1261,7 +1111,7 @@ func memberPresent(body []byte, name string) bool {
 // openChannel derives the keys (AD-6 step 6) and wraps conn. peerEph is the
 // peer's ephemeral X25519 key; kemSS is the ML-KEM-1024 shared secret of a
 // hybrid handshake and nil otherwise; session is the CPace session in
-// pair_code and enroll_code mode and nil otherwise.
+// enroll_code mode and nil otherwise.
 func openChannel(conn net.Conn, eph *ecdh.PrivateKey, peerEph, kemSS []byte, session *pake.Session, hash []byte, worker bool) (*Channel, error) {
 	pub, err := ecdh.X25519().NewPublicKey(peerEph)
 	if err != nil {
@@ -1372,8 +1222,7 @@ func expectFrameOf(r io.Reader, wants ...string) ([]byte, string, error) {
 // travels. Tokens are lower-case ASCII; anything else is ignored.
 var peerReasons = map[proto.Code]map[string]string{
 	proto.CodePairingCodeInvalid: {
-		"expired":  "the pairing code expired; the Worker shows a new one",
-		"rejected": "the pairing request was rejected on the Hub; the Worker shows a new code",
+		"expired": "the invitation code expired; ask for a new code",
 	},
 }
 

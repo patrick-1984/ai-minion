@@ -94,8 +94,5 @@ func printHubLine(cmd *cobra.Command, w io.Writer, lookupEnv func(string) (strin
 	if cmd.Name() == "up" && strings.HasPrefix(line, "Hub key: none") {
 		return
 	}
-	if cmd.Name() == "join" || cmd.Name() == "pair" || cmd.Flags().Changed("join") {
-		line = "Before this command: " + line
-	}
 	_, _ = fmt.Fprintln(w, line)
 }

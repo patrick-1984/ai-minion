@@ -24,8 +24,6 @@
   "worker_id": "w1",
   "approval": "approved",
   "owner": "alice",
-  "pending_pairing_code": "",
-  "pairing_state": "none",
   "share": {
     "mode": "select",
     "configured": true,

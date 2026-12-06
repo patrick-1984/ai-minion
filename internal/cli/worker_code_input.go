@@ -29,9 +29,8 @@ package cli
 //
 // A code is needed when the command has a Hub address, the Worker is not
 // enrolled (or is being replaced: --replace, --keep and --interactive-replace
-// work with a code as they do with a join token; or gets a new key with
-// --new-key, worker_up_newkey.go), and neither a join token nor
-// an invitation key is given. Then the code is read before the first-run
+// work with a code; or gets a new key with --new-key, worker_up_newkey.go),
+// and no invitation key is given. Then the code is read before the first-run
 // wizard, before any hook, save or service change: without a terminal, and
 // without --code or MINION_CODE_FILE, the command stops, names them and
 // changes nothing; nothing is concluded from missing input. On the terminal,
@@ -46,6 +45,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -166,9 +166,9 @@ type upCode struct {
 // anything else happens: --code takes the code itself or "-", and a value
 // that is not a code is refused without repeating it; MINION_CODE is
 // refused, a MINION_CODE_FILE that holds the code itself is refused without
-// repeating it, and two sources, or a code together with a join token or an
-// invitation key, are an error that names both. Nothing is read here.
-func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lookupEnv func(string) (string, bool), joined bool) (*upCode, error) {
+// repeating it, and two sources, or a code together with an invitation key,
+// are an error that names both. Nothing is read here.
+func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lookupEnv func(string) (string, bool)) (*upCode, error) {
 	c := &upCode{deps: deps}
 	if f := cmd.Flags().Lookup(codeFlag); f != nil && f.Changed {
 		if v := strings.TrimSpace(f.Value.String()); v == "-" {
@@ -211,7 +211,7 @@ func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lo
 		c.newKey = f.Value.String() == "true"
 	}
 	if c.newKey {
-		if err := refuseNewKeyWith(cmd, reg, lookupEnv, joined); err != nil {
+		if err := refuseNewKeyWith(cmd, reg, lookupEnv); err != nil {
 			return nil, err
 		}
 	}
@@ -221,9 +221,6 @@ func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lo
 		what = "--" + registerFlag
 	case !c.explicit():
 		return c, nil
-	}
-	if joined {
-		return nil, fmt.Errorf("a join token and %s were both given; give only one", what)
 	}
 	res := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: changedFlags{cmd: cmd, reg: reg}, LookupEnv: lookupEnv}
 	if given, _, err := config.InviteKeyGiven(res); err != nil {
@@ -271,8 +268,7 @@ func (c *upCode) value() *identity.PairingCode {
 
 // replaces reports whether the replacement flags of this run (--replace, --keep,
 // --interactive-replace) go with an invitation code: the command names a Hub
-// address by flag or environment, and gives no invitation key. The
-// installer's flags of a join token (--prepare-join, --join-consent) never do.
+// address by flag or environment, and gives no invitation key.
 func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv func(string) (string, bool)) (bool, error) {
 	if c == nil {
 		return false, nil
@@ -281,11 +277,6 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 	for _, n := range []string{"replace", "keep", "interactive-replace"} {
 		if f := cmd.Flags().Lookup(n); f != nil && f.Changed {
 			asked = true
-		}
-	}
-	for _, n := range []string{"prepare-join", "join-consent"} {
-		if f := cmd.Flags().Lookup(n); f != nil && f.Changed {
-			return false, nil
 		}
 	}
 	if !asked {
@@ -334,9 +325,6 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		if c.explicit() {
 			return errors.New("an invitation code was given, but no Hub address; add --server <url> with the address of the Hub's Add worker page")
 		}
-		return nil
-	}
-	if cmd.Annotations[joinAppliedAnnotation] != "" {
 		return nil
 	}
 	if given, _, err := config.InviteKeyGiven(res); err != nil {
@@ -714,4 +702,51 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 		_, _ = fmt.Fprintf(out, "Hub fingerprint: %s\n", fp.Words())
 	}
 	return nil, nil
+}
+
+// safeURL is a Hub URL for a message: scheme, host and path, without a user
+// name, password, query or fragment, which may carry a credential.
+func safeURL(v string) string {
+	u, err := url.Parse(strings.TrimSpace(v))
+	if err != nil || u.Host == "" {
+		return "(an address that is not a valid URL)"
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}
+
+// noArgsRedacted is cobra.NoArgs that never repeats an argument: it may be a
+// secret pasted without its flag (an invitation key, a join token of an older
+// release) or a part of an invitation code split from --code by a space.
+func noArgsRedacted(cmd *cobra.Command, args []string) error {
+	for _, a := range args {
+		if identity.LooksLikeJoinToken(a) {
+			return fmt.Errorf("%q takes no arguments; join tokens are no longer taken: enroll with an invitation code (--%s) or a registration", cmd.CommandPath(), codeFlag)
+		}
+		if strings.HasPrefix(strings.TrimSpace(a), config.InviteKeyPrefix) {
+			return fmt.Errorf("%q takes no arguments; an invitation key is given as --invite-key <file>", cmd.CommandPath())
+		}
+		if looksLikeCode(a) {
+			return fmt.Errorf("%q takes no arguments; an invitation code is never given as an argument (it is not repeated here)", cmd.CommandPath())
+		}
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	if cmd.Flags().Lookup(codeFlag) == nil {
+		return fmt.Errorf("%q takes no arguments (they are not repeated here)", cmd.CommandPath())
+	}
+	return fmt.Errorf("%q takes no arguments (they are not repeated here); give an invitation code as --%s <code>, and put a value with spaces in quotes",
+		cmd.CommandPath(), codeFlag)
+}
+
+// sameHubURL compares two Hub URLs: scheme and host without regard to letter
+// case, the path without a trailing slash.
+func sameHubURL(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) &&
+		strings.TrimRight(ua.Path, "/") == strings.TrimRight(ub.Path, "/")
 }

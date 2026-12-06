@@ -151,8 +151,8 @@ type WorkerRecord struct {
 	Pending    bool
 	EnrollAddr string
 	// NeverConnected is true while the Worker has never completed a connect
-	// handshake (no first_connected_at): the owner may re-issue its pairing
-	// (design 12.3).
+	// handshake (no first_connected_at): a Worker that enrolled with a code
+	// may then get a repair code (worker_enrollment_reissue).
 	NeverConnected bool
 	// HubCheck is the hub_check of the Worker's last hello ("" when none was
 	// reported), kept so that an offline pending Worker still shows it.

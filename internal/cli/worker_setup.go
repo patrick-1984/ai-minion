@@ -15,9 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
-	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/logx"
-	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/setup"
@@ -56,12 +54,6 @@ type workerSetupDeps struct {
 	sessions func(socket string) setup.SessionLister
 	// checker builds the Hub address check; nil builds the real one.
 	checker func(hub config.WorkerHub) (setup.HubChecker, error)
-	// dialer is the pairing transport; nil means agent.NewPairDialer().
-	dialer agent.PairDialer
-	// clock, backoff and newCode are the pairer's seams (see workerPairDeps).
-	clock   transport.Clock
-	backoff *transport.Backoff
-	newCode func() identity.PairingCode
 	// assumeSetUp skips the first-run gate of "worker up". It is for tests
 	// of other behavior of "worker up" that need no state of a first run.
 	assumeSetUp bool
@@ -69,13 +61,11 @@ type workerSetupDeps struct {
 	runAsUser func(ctx context.Context, t service.Target, binary string, args []string, out io.Writer) error
 	// codeGiven is set by "worker up" when it holds an invitation code for this
 	// Worker (worker_code_input.go): the code enrolls it and authenticates the
-	// Hub, so the wizard offers no pairing code and nothing asks for the Hub
-	// fingerprint.
+	// Hub, so nothing asks for the Hub fingerprint.
 	codeGiven bool
 	// registering is set by "worker up" when it registers this Worker by a
 	// sign-in (worker_register.go): the Hub is checked by verified TLS or the
-	// given fingerprint, so the wizard offers no pairing code and nothing
-	// asks for the Hub fingerprint either.
+	// given fingerprint, so nothing asks for the Hub fingerprint either.
 	registering bool
 }
 
@@ -119,7 +109,7 @@ func (d workerSetupDeps) open(ctx context.Context, stateDir string) (setupStore,
 func newWorkerSetupCmd(deps workerSetupDeps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "setup",
-		Short: "Guided first-run setup: what to share, the Hub address and a pairing code",
+		Short: "Guided first-run setup: what to share and the Hub address",
 		Long: `Set up this Worker in three short steps:
 
   1. What may the Hub see? It shows how many tmux sessions it sees and lets
@@ -130,10 +120,9 @@ func newWorkerSetupCmd(deps workerSetupDeps) *cobra.Command {
      certificate) and the protocol, and explains each result. If the check
      fails you can correct the address or save it anyway. Press Enter to skip
      it and run the Worker alone (Solo).
-  3. The pairing code. It is shown here, with the instructions to type it into
-     the Hub ("Add worker"), and the wizard ends with "paired to <user>" when
-     the pairing completes while it is open. Press Enter to leave without
-     waiting; "minion worker pair" shows a code later.
+  3. The pairing. A Worker that is not paired yet is paired by "minion worker
+     up": it asks for the invitation code from the Hub ("Add worker"), and
+     Enter there registers it by a sign-in instead.
 
 Nothing is saved before step 2 is done, and ending the wizard before then
 (Ctrl-C) changes nothing.
@@ -141,7 +130,7 @@ Nothing is saved before step 2 is done, and ending the wizard before then
 Every question can be answered with a flag or an environment variable instead,
 for example --share-existing all and --server https://hub.example:8443. A
 question that is answered that way is not asked. Without a terminal the wizard
-asks nothing: it needs --share-existing, and it does not pair.`,
+asks nothing: it needs --share-existing.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runWorkerSetup(cmd, deps)
@@ -180,12 +169,9 @@ const (
 )
 
 // serverHint is the part of a message that names --server, only when no Hub
-// address or join token is given yet (A58: no advice that does not apply).
+// address is given yet (A58: no advice that does not apply).
 func serverHint(res *config.Resolver) string {
 	if hub, err := config.ResolveWorkerHub(res); err == nil && hub.Server != "" {
-		return ""
-	}
-	if r, err := res.Resolve(config.KeyJoin); err == nil && r.Value != "" {
 		return ""
 	}
 	return " (and --server <url> to use a Hub)"
@@ -428,7 +414,7 @@ func (d workerSetupDeps) runWizard(cmd *cobra.Command, res *config.Resolver, cor
 	defer stop()
 
 	// The state is opened for writing (and migrated) only when the wizard
-	// saves or pairs: a wizard cancelled before changes nothing on disk.
+	// saves: a wizard cancelled before changes nothing on disk.
 	st := &lazySetupStore{dir: core.StateDir, open: d.open}
 	defer func() { _ = st.Close() }()
 
@@ -446,18 +432,11 @@ func (d workerSetupDeps) runWizard(cmd *cobra.Command, res *config.Resolver, cor
 	} else if s := tmuxSessions(core.TmuxSocket); s != nil {
 		lister = s
 	}
-	dialer := d.dialer
-	if dialer == nil {
-		dialer = agent.NewPairDialer()
-	}
 	w := setup.New(setup.Config{
-		Sessions: lister,
-		Persist:  &setupPersister{stateDir: core.StateDir, st: st},
-		Check:    checker,
-		Pairing: &setupPairing{
-			enr: agent.NewEnrollments(st, core.StateDir), name: core.Name, dialer: dialer,
-			clock: d.clock, backoff: d.backoff, newCode: d.newCode,
-		},
+		Sessions:          lister,
+		Persist:           &setupPersister{stateDir: core.StateDir, st: st},
+		Check:             checker,
+		Pairing:           &setupPairing{enr: agent.NewEnrollments(st, core.StateDir)},
 		Provided:          provided,
 		AskHubFingerprint: true,
 	})
@@ -480,12 +459,6 @@ func (d workerSetupDeps) runWizard(cmd *cobra.Command, res *config.Resolver, cor
 	switch {
 	case errors.Is(err, setup.ErrNeedsTerminal):
 		return result, fmt.Errorf("there is no terminal to ask in. %s", setupFlagsHint)
-	case errors.Is(err, context.Canceled) && result.Summary.Share.Mode != "":
-		// Stopped while waiting for the pairing, after the settings were saved:
-		// "setup" is finished (the dialog said so); "worker up" stops here.
-		if explicit {
-			return result, nil
-		}
 	}
 	return result, err
 }
@@ -721,14 +694,9 @@ func (p *setupPersister) Save(ctx context.Context, s setup.Settings) error {
 	return nil
 }
 
-// setupPairing runs the existing pairing flow for the wizard.
+// setupPairing tells the wizard whether the Worker is paired.
 type setupPairing struct {
-	enr     *agent.Enrollments
-	name    string
-	dialer  agent.PairDialer
-	clock   transport.Clock
-	backoff *transport.Backoff
-	newCode func() identity.PairingCode
+	enr *agent.Enrollments
 }
 
 func (p *setupPairing) Paired(ctx context.Context) (setup.Paired, bool, error) {
@@ -737,33 +705,4 @@ func (p *setupPairing) Paired(ctx context.Context) (setup.Paired, bool, error) {
 		return setup.Paired{}, false, err
 	}
 	return setup.Paired{Owner: e.Owner, Hub: e.HubURL}, true, nil
-}
-
-// Pair uses the Worker's pairer as "minion worker pair" does: it shows the
-// code on out and waits for the Hub. The pairer's log is discarded here
-// because the human sees the code on out; the code is printed once.
-func (p *setupPairing) Pair(ctx context.Context, hubURL, fingerprint string, out io.Writer) (setup.Paired, error) {
-	expect, err := agent.ParseHubExpectation(fingerprint)
-	if err != nil {
-		return setup.Paired{}, err
-	}
-	pr, err := agent.NewPairer(agent.PairerConfig{
-		ExpectHub:  expect,
-		HubURL:     hubURL,
-		Name:       p.name,
-		Enrollment: p.enr,
-		Dialer:     p.dialer,
-		Clock:      p.clock,
-		Backoff:    p.backoff,
-		NewCode:    p.newCode,
-		Out:        out,
-	})
-	if err != nil {
-		return setup.Paired{}, err
-	}
-	enr, err := pr.Run(ctx)
-	if err != nil {
-		return setup.Paired{}, err
-	}
-	return setup.Paired{Owner: enr.Owner}, nil
 }

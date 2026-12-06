@@ -60,10 +60,8 @@ type WorkerRow struct {
 	ApprovedBy string
 	// FirstConnectedAt (unix milliseconds, 0 = never) is when a connect
 	// handshake first registered the Worker; rows that existed at migration
-	//  0023 carry their created_at. RepairUntil (0 = none) is the end of the
-	// owner's pairing re-issue window (hub-identity-v2 12.3).
+	//  0023 carry their created_at.
 	FirstConnectedAt int64
-	RepairUntil      int64
 	// HubCheck is the hub_check of the Worker's last hello ("" when it never
 	// reported one), see [Store.SetWorkerHubCheck].
 	HubCheck string
@@ -142,12 +140,24 @@ func (s *Store) InsertWorker(ctx context.Context, ex Execer, w WorkerRow) error 
 	return nil
 }
 
-const workerColumns = `id, worker_pub, name, owner_id, kind, created_at, approval = 'pending', enroll_addr, COALESCE(approved_at, 0), approved_by, COALESCE(first_connected_at, 0), repair_until, hub_check`
+const workerColumns = `id, worker_pub, name, owner_id, kind, created_at, approval = 'pending', enroll_addr, COALESCE(approved_at, 0), approved_by, COALESCE(first_connected_at, 0), hub_check`
 
 func scanWorker(row interface{ Scan(...any) error }) (WorkerRow, error) {
 	var w WorkerRow
-	err := row.Scan(&w.ID, &w.Pub, &w.Name, &w.OwnerID, &w.Kind, &w.CreatedAt, &w.Pending, &w.EnrollAddr, &w.ApprovedAt, &w.ApprovedBy, &w.FirstConnectedAt, &w.RepairUntil, &w.HubCheck)
+	err := row.Scan(&w.ID, &w.Pub, &w.Name, &w.OwnerID, &w.Kind, &w.CreatedAt, &w.Pending, &w.EnrollAddr, &w.ApprovedAt, &w.ApprovedBy, &w.FirstConnectedAt, &w.HubCheck)
 	return w, err
+}
+
+// MarkFirstConnected records the first connect handshake of a Worker; later
+// calls change nothing. It reports whether this call set it.
+func (s *Store) MarkFirstConnected(ctx context.Context, workerID string, at int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE workers SET first_connected_at = ? WHERE id = ? AND first_connected_at IS NULL`, at, workerID)
+	if err != nil {
+		return false, fmt.Errorf("store: mark first connect: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
 }
 
 // SetWorkerHubCheck records the hub_check that the Worker reported in its

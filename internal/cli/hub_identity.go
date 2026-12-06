@@ -113,7 +113,7 @@ func writeHubIdentityWords(out io.Writer, fp string, hs config.HubServer) error 
 	fmt.Fprintf(&b, "Hub fingerprint:  %s\n", words)
 	fmt.Fprintf(&b, "Full:             %s\n\n", fp)
 	b.WriteString("For a new Worker (it then accepts only this Hub):\n")
-	fmt.Fprintf(&b, "  minion worker join %s --hub-fingerprint %s\n", url, fp)
+	fmt.Fprintf(&b, "  minion worker up --server %s --hub-fingerprint %s\n", url, fp)
 	fmt.Fprintf(&b, "  MINION_HUB_FINGERPRINT=%s\n", fp)
 	b.WriteString("For a Worker that is already paired, run on the Worker:\n")
 	fmt.Fprintf(&b, "  minion worker verify-hub %s\n", fp)

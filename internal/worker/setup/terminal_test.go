@@ -87,18 +87,6 @@ func (u *typist) typeLines(lines ...string) {
 	}()
 }
 
-// press writes one line now (for example Enter during the pairing wait).
-func (u *typist) press(t *testing.T, line string) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() { defer close(done); _, _ = io.WriteString(u.w, line+"\n") }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("nobody read the key press")
-	}
-}
-
 type outcome struct {
 	res Result
 	err error
@@ -195,20 +183,18 @@ func TestTerminalHappyPathNarrative(t *testing.T) {
 		"(I added https:// in front: https://hub.example:8443)",
 		"DNS", "TCP", "TLS", "Protocol",
 		"Step 3 of 3: Pairing",
-		"Pairing code: MN-K7Q4-XY12",
+		"Run `minion worker up` to pair this Worker",
 		"Your choices are saved.",
-		"  Pairing: paired to alice",
+		"  Pairing: not paired yet (run `minion worker up`)",
 	)
-	if n := strings.Count(o.out, "paired to alice"); n != 2 { // the pairing line and the summary
-		t.Errorf("\"paired to alice\" appears %d times, want 2 (pairing line, summary):\n%s", n, o.out)
-	}
+	lacks(t, o.out, "Pairing code:")
 	if got := r.per.saved(); len(got) != 1 || got[0].Share.Mode != store.ShareAll || got[0].Server != "https://hub.example:8443" {
 		t.Errorf("saved = %+v", got)
 	}
 	if got := r.chk.called(); len(got) != 1 || got[0] != "https://hub.example:8443" {
 		t.Errorf("checked = %v", got)
 	}
-	if !o.res.Pairing.Paired || o.res.Pairing.Owner != "alice" {
+	if o.res.Pairing.Paired || o.res.Pairing.Skipped != "not paired" {
 		t.Errorf("result = %+v", o.res)
 	}
 }
@@ -235,9 +221,6 @@ func TestTerminalChooseNowTicksAndSavesTheChosenNames(t *testing.T) {
 	}
 	if got[0].Server != "" {
 		t.Errorf("Solo must save no Hub address: %q", got[0].Server)
-	}
-	if len(r.pair.calls()) != 0 {
-		t.Error("a Solo Worker must not pair")
 	}
 }
 
@@ -323,25 +306,18 @@ func TestTerminalFailedCheckCorrectOrSaveAnyway(t *testing.T) {
 	r := newRig([]string{"a"}, Provided{})
 	r.chk.reports["https://bad.example:1"] = failedReport("")
 	u := newTypist(t)
-	// share all; a bad address; "c" to correct; a good address; pairing waits
+	// share all; a bad address; "c" to correct; a good address
 	u.typeLines("1", "https://bad.example:1", "c", "https://hub.example:8443")
-	r.pair.wait = true
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	out, done := startDialog(t, ctx, r.w, u.r)
-	<-r.pair.started
-	u.press(t, "") // Enter: finish without waiting
-	o := waitDone(t, done)
+	o := runDialog(t, r.w, u.r, true)
 	if o.err != nil {
 		t.Fatalf("err = %v\n%s", o.err, o.out)
 	}
-	_ = out
 	contains(t, o.out,
 		"FAILED",
 		"nothing listens on port 1",
 		"skipped",
 		"Type c to correct the address, or s to save it anyway [c]:",
-		"Pairing skipped. Run `minion worker pair`",
+		"Run `minion worker up` to pair this Worker",
 	)
 	if got := r.per.saved(); len(got) != 1 || got[0].Server != "https://hub.example:8443" {
 		t.Errorf("saved = %+v; the corrected address must be the one that is saved", got)
@@ -350,7 +326,7 @@ func TestTerminalFailedCheckCorrectOrSaveAnyway(t *testing.T) {
 		t.Errorf("checked = %v", got)
 	}
 	if o.res.Pairing.Paired {
-		t.Error("skipping the wait must not claim a pairing")
+		t.Error("the wizard must not claim a pairing")
 	}
 }
 
@@ -359,22 +335,13 @@ func TestTerminalSaveAnywayWithAFailedCheck(t *testing.T) {
 	r.chk.reports["https://bad.example:1"] = failedReport("")
 	u := newTypist(t)
 	u.typeLines("1", "https://bad.example:1", "x", "s") // "x" is neither c nor s
-	r.pair.wait = true
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	_, done := startDialog(t, ctx, r.w, u.r)
-	<-r.pair.started
-	u.press(t, "")
-	o := waitDone(t, done)
+	o := runDialog(t, r.w, u.r, true)
 	if o.err != nil {
 		t.Fatalf("err = %v\n%s", o.err, o.out)
 	}
 	contains(t, o.out, "Please type c or s.", "Saved anyway.")
 	if got := r.per.saved(); len(got) != 1 || got[0].Server != "https://bad.example:1" {
 		t.Errorf("saved = %+v", got)
-	}
-	if calls := r.pair.calls(); len(calls) != 1 || calls[0] != "https://bad.example:1" {
-		t.Errorf("pairing calls = %v", calls)
 	}
 }
 
@@ -393,7 +360,10 @@ func TestTerminalSelfSignedHubShowsTheFingerprintWithoutAQuestion(t *testing.T) 
 	lacks(t, o.out, "Type c to correct")
 }
 
-func TestTerminalPairingWaitsAndEndsWithPairedTo(t *testing.T) {
+// TestRetirementTerminalShowsNoPairingCode (epic E6): a Worker with a Hub that
+// is not paired gets no pairing code; the step says that `minion worker up`
+// pairs it with an invitation code or a registration.
+func TestRetirementTerminalShowsNoPairingCode(t *testing.T) {
 	r := newRig([]string{"a"}, Provided{})
 	u := newTypist(t)
 	u.typeLines("1", "https://hub.example:8443")
@@ -401,13 +371,8 @@ func TestTerminalPairingWaitsAndEndsWithPairedTo(t *testing.T) {
 	if o.err != nil {
 		t.Fatalf("err = %v\n%s", o.err, o.out)
 	}
-	idx := strings.LastIndex(o.out, "paired to alice")
-	if idx < 0 {
-		t.Fatalf("no \"paired to alice\" in:\n%s", o.out)
-	}
-	if !strings.Contains(o.out[:idx], "Pairing code: MN-K7Q4-XY12") {
-		t.Error("the code must be shown before the pairing completes")
-	}
+	contains(t, strings.Join(strings.Fields(o.out), " "), "Run `minion worker up` to pair this Worker: it asks for the invitation code from the Hub")
+	lacks(t, o.out, "Pairing code:", "minion worker pair", "MN-")
 }
 
 func TestTerminalAlreadyPaired(t *testing.T) {
@@ -420,10 +385,7 @@ func TestTerminalAlreadyPaired(t *testing.T) {
 		t.Fatalf("err = %v\n%s", o.err, o.out)
 	}
 	contains(t, o.out, "This Worker is already paired to bob.", "Pairing: paired to bob")
-	lacks(t, o.out, "Pairing code:")
-	if len(r.pair.calls()) != 0 {
-		t.Error("no code may be offered to a paired Worker")
-	}
+	lacks(t, o.out, "Pairing code:", "Run `minion worker up` to pair")
 }
 
 // Ctrl-D, a closed input or Ctrl-C before the settings are saved change nothing.
@@ -461,27 +423,6 @@ func TestTerminalCancelledContextBeforeSaveChangesNothing(t *testing.T) {
 	}
 }
 
-// Ctrl-C while waiting for the Hub, after the save: the settings stay and the
-// error is the context's.
-func TestTerminalCancelWhilePairingKeepsTheSavedSettings(t *testing.T) {
-	r := newRig([]string{"a"}, Provided{})
-	r.pair.wait = true
-	u := newTypist(t)
-	u.typeLines("1", "https://hub.example:8443")
-	ctx, cancel := context.WithCancel(context.Background())
-	_, done := startDialog(t, ctx, r.w, u.r)
-	<-r.pair.started
-	cancel()
-	o := waitDone(t, done)
-	if !errors.Is(o.err, context.Canceled) {
-		t.Errorf("err = %v", o.err)
-	}
-	contains(t, o.out, "Stopped. Your settings are saved.")
-	if got := r.per.saved(); len(got) != 1 {
-		t.Errorf("saved = %+v", got)
-	}
-}
-
 func TestTerminalSaveFailureIsAnError(t *testing.T) {
 	r := newRig([]string{"a"}, Provided{})
 	r.per.saveErr = errors.New("disk full")
@@ -492,9 +433,6 @@ func TestTerminalSaveFailureIsAnError(t *testing.T) {
 		t.Fatalf("err = %v", o.err)
 	}
 	lacks(t, o.out, "Your choices are saved.")
-	if len(r.pair.calls()) != 0 {
-		t.Error("pairing started after a failed save")
-	}
 }
 
 // R85: everything given as a flag or environment variable means no question.
@@ -506,33 +444,12 @@ func TestTerminalAllValuesProvidedAsksNothingAndReadsNothing(t *testing.T) {
 			prov := Provided{Share: store.ShareAll, Server: "https://hub.example:8443", HasServer: true}
 			r := newRig([]string{"a", "b"}, prov)
 			in := &countingReader{t: t}
-			if interactive {
-				// In a terminal the pairing step waits for Enter; that is the
-				// only read, and it is not a question.
-				u := newTypist(t)
-				r.pair.wait = true
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				defer cancel()
-				_, done := startDialog(t, ctx, r.w, u.r)
-				<-r.pair.started
-				u.press(t, "")
-				o := waitDone(t, done)
-				if o.err != nil {
-					t.Fatalf("err = %v\n%s", o.err, o.out)
-				}
-				lacks(t, o.out, "Your choice [", "Hub address:", "Type c to correct")
-				contains(t, o.out, "Sharing: share all tmux sessions", "given as a setting, so nothing is asked")
-			} else {
-				o := runDialog(t, r.w, in, false)
-				if o.err != nil {
-					t.Fatalf("err = %v\n%s", o.err, o.out)
-				}
-				lacks(t, o.out, "Your choice [", "Hub address:")
-				contains(t, o.out, "Not pairing now, because there is no terminal")
-				if len(r.pair.calls()) != 0 {
-					t.Error("without a terminal the wizard must not start pairing")
-				}
+			o := runDialog(t, r.w, in, interactive)
+			if o.err != nil {
+				t.Fatalf("err = %v\n%s", o.err, o.out)
 			}
+			lacks(t, o.out, "Your choice [", "Hub address:", "Type c to correct")
+			contains(t, o.out, "Sharing: share all tmux sessions", "given as a setting, so nothing is asked", "Run `minion worker up` to pair")
 			got := r.per.saved()
 			if len(got) != 1 || got[0].Share.Mode != store.ShareAll || got[0].Server != "https://hub.example:8443" {
 				t.Errorf("saved = %+v", got)
@@ -589,7 +506,7 @@ func TestTerminalWithoutATerminalNeedsTheValues(t *testing.T) {
 	if !errors.Is(o.err, ErrNeedsTerminal) {
 		t.Fatalf("err = %v, want ErrNeedsTerminal", o.err)
 	}
-	if len(r.per.saved()) != 0 || len(r.pair.calls()) != 0 {
+	if len(r.per.saved()) != 0 {
 		t.Error("something happened without a terminal")
 	}
 }
@@ -708,8 +625,8 @@ func TestTerminalSkipPairingExplainsInsteadOfOfferingACode(t *testing.T) {
 	}
 	contains(t, out.String(), "An invitation key was given; no pairing code is needed.")
 	lacks(t, out.String(), "Pairing code:")
-	if res.Pairing.Skipped != "invitation" || len(r.pair.calls()) != 0 {
-		t.Errorf("pairing = %+v calls %v", res.Pairing, r.pair.calls())
+	if res.Pairing.Skipped != "invitation" {
+		t.Errorf("pairing = %+v", res.Pairing)
 	}
 }
 

@@ -16,7 +16,6 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
-	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/setup"
@@ -113,17 +112,6 @@ func (k *keys) typeLines(lines ...string) {
 	}()
 }
 
-func (k *keys) enter(t *testing.T) {
-	t.Helper()
-	done := make(chan struct{})
-	go func() { defer close(done); _, _ = io.WriteString(k.w, "\n") }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("nobody read the Enter key")
-	}
-}
-
 // setupRig is "minion worker setup" with every outside effect replaced except
 // the Worker state, which is real (a store and a config file in a temp dir).
 type setupRig struct {
@@ -131,14 +119,13 @@ type setupRig struct {
 	state  string
 	env    map[string]string
 	deps   workerSetupDeps
-	pair   *fakePairDialer
 	check  *okChecker
 	stdout *syncBuf
 }
 
 func newSetupRig(t *testing.T, tty bool, sessions ...string) *setupRig {
 	t.Helper()
-	r := &setupRig{t: t, state: t.TempDir(), pair: &fakePairDialer{result: okPairResult("alice")}, check: &okChecker{}, stdout: &syncBuf{}}
+	r := &setupRig{t: t, state: t.TempDir(), check: &okChecker{}, stdout: &syncBuf{}}
 	// The expected Hub fingerprint is given as a setting, so the wizard does
 	// not ask for it (worker_setup_expect_test.go covers the question).
 	r.env = map[string]string{"MINION_STATE_DIR": r.state, "MINION_TMUX_SOCKET": filepath.Join(r.state, "no-tmux.sock"),
@@ -149,12 +136,6 @@ func newSetupRig(t *testing.T, tty bool, sessions ...string) *setupRig {
 		interactive: func(io.Reader, io.Writer) bool { return tty },
 		sessions:    func(string) setup.SessionLister { return listerOf(sessions) },
 		checker:     func(config.WorkerHub) (setup.HubChecker, error) { return r.check, nil },
-		dialer:      r.pair,
-		backoff:     &transport.Backoff{Initial: time.Millisecond, Max: 5 * time.Millisecond},
-		newCode: func() identity.PairingCode {
-			pc, _ := identity.ParsePairingCode("K7Q4XY12")
-			return pc
-		},
 	}
 	return r
 }
@@ -211,8 +192,9 @@ func (r *setupRig) dbExists() bool {
 // ---- worker setup ----
 
 // The whole wizard on the real state: choose one session, give a Hub address,
-// get paired. What is saved is read back from the database and the file.
-func TestWorkerSetupInteractiveSavesChoicesAndPairs(t *testing.T) {
+// and learn that "worker up" pairs the Worker (the pairing code was retired in
+// epic E6). What is saved is read back from the database and the file.
+func TestWorkerSetupInteractiveSavesChoices(t *testing.T) {
 	r := newSetupRig(t, true, "build", "docs")
 	k := newKeys(t)
 	k.typeLines("2", "2", "", "https://hub.example:8443") // choose; tick docs; done; Hub
@@ -222,7 +204,7 @@ func TestWorkerSetupInteractiveSavesChoicesAndPairs(t *testing.T) {
 		t.Fatalf("worker setup: %v\n%s", err, r.stdout)
 	}
 	out := r.stdout.String()
-	for _, want := range []string{"I see 2 tmux sessions:", "[x] 2  docs", "MN-K7Q4-XY12 (valid for", "paired to alice", "Pairing: paired to alice"} {
+	for _, want := range []string{"I see 2 tmux sessions:", "[x] 2  docs", "Run `minion worker up` to pair", "Pairing: not paired yet (run `minion worker up`)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -237,11 +219,11 @@ func TestWorkerSetupInteractiveSavesChoicesAndPairs(t *testing.T) {
 	if got := r.file()[config.KeyServer]; got != "https://hub.example:8443" {
 		t.Errorf("saved server = %q", got)
 	}
-	if e, ok := r.enrollment(); !ok || e.Owner != "alice" {
-		t.Errorf("enrollment = %+v %v", e, ok)
+	if e, ok := r.enrollment(); ok {
+		t.Errorf("the wizard paired the Worker: %+v", e)
 	}
-	if r.pair.n() != 1 {
-		t.Errorf("pairing calls = %d", r.pair.n())
+	if strings.Contains(out, "MN-") {
+		t.Errorf("a pairing code was shown:\n%s", out)
 	}
 	if got := r.check.calls(); len(got) != 1 || got[0] != "https://hub.example:8443" {
 		t.Errorf("checked = %v", got)
@@ -249,7 +231,7 @@ func TestWorkerSetupInteractiveSavesChoicesAndPairs(t *testing.T) {
 }
 
 // R85: with the answers given as flags, no question is asked and nothing is
-// read, and without a terminal the wizard does not pair.
+// read, and the wizard does not pair.
 func TestWorkerSetupWithAllFlagsAsksNothingAndReadsNothing(t *testing.T) {
 	r := newSetupRig(t, false, "build")
 	if err := r.run(context.Background(), readFailer{t}, "--share-existing", "none", "--server", "https://hub.example:8443"); err != nil {
@@ -259,7 +241,7 @@ func TestWorkerSetupWithAllFlagsAsksNothingAndReadsNothing(t *testing.T) {
 	if strings.Contains(out, "Your choice [") || strings.Contains(out, "Hub address:") {
 		t.Errorf("a question was printed:\n%s", out)
 	}
-	if !strings.Contains(out, "Not pairing now") {
+	if !strings.Contains(out, "Run `minion worker up` to pair") {
 		t.Errorf("output lacks the pairing note:\n%s", out)
 	}
 	if sel := r.share(); !sel.Configured || sel.Mode != store.ShareNone {
@@ -267,9 +249,6 @@ func TestWorkerSetupWithAllFlagsAsksNothingAndReadsNothing(t *testing.T) {
 	}
 	if got := r.file()[config.KeyServer]; got != "https://hub.example:8443" {
 		t.Errorf("server = %q", got)
-	}
-	if r.pair.n() != 0 {
-		t.Error("without a terminal the wizard must not start pairing")
 	}
 	if _, ok := r.enrollment(); ok {
 		t.Error("no pairing may be recorded")
@@ -323,9 +302,6 @@ func TestWorkerSetupWithoutTerminalOrFlagsRefuses(t *testing.T) {
 	if r.dbExists() {
 		t.Error("a refused wizard must not create the Worker state")
 	}
-	if r.pair.n() != 0 {
-		t.Error("pairing started")
-	}
 }
 
 // An invalid value is an error before anything is saved.
@@ -362,64 +338,6 @@ func TestWorkerSetupCancelBeforeSaveChangesNothing(t *testing.T) {
 	}
 	if _, ok := r.file()[config.KeyServer]; ok {
 		t.Error("a cancelled wizard saved a Hub address")
-	}
-}
-
-// Enter during the pairing wait finishes setup with the settings saved and no
-// pairing; the Worker can pair later.
-func TestWorkerSetupEnterSkipsThePairingWait(t *testing.T) {
-	r := newSetupRig(t, true, "build")
-	r.pair.block = true
-	k := newKeys(t)
-	k.typeLines("1", "https://hub.example:8443")
-	done := make(chan error, 1)
-	go func() { done <- r.run(context.Background(), k.r) }()
-	waitForOutput(t, r.stdout, "MN-K7Q4-XY12 (valid for")
-	k.enter(t)
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("worker setup: %v\n%s", err, r.stdout)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("worker setup did not end")
-	}
-	if !strings.Contains(r.stdout.String(), "Pairing skipped") {
-		t.Errorf("output:\n%s", r.stdout)
-	}
-	if _, ok := r.enrollment(); ok {
-		t.Error("skipping the wait must not record a pairing")
-	}
-	if sel := r.share(); !sel.Configured || sel.Mode != store.ShareAll {
-		t.Errorf("share = %+v", sel)
-	}
-}
-
-// Ctrl-C during the pairing wait of "setup" ends it cleanly: the settings were
-// saved before pairing started.
-func TestWorkerSetupInterruptWhilePairingKeepsTheSettings(t *testing.T) {
-	r := newSetupRig(t, true, "build")
-	r.pair.block = true
-	k := newKeys(t)
-	k.typeLines("3", "https://hub.example:8443")
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- r.run(ctx, k.r) }()
-	waitForOutput(t, r.stdout, "MN-K7Q4-XY12 (valid for")
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("an interrupted setup after the save must end cleanly: %v", err)
-		}
-	case <-time.After(20 * time.Second):
-		t.Fatal("worker setup did not end")
-	}
-	if sel := r.share(); !sel.Configured || sel.Mode != store.ShareLater || sel.Includes("build") {
-		t.Errorf("share = %+v, want later with nothing shared", sel)
-	}
-	if got := r.file()[config.KeyServer]; got != "https://hub.example:8443" {
-		t.Errorf("server = %q", got)
 	}
 }
 
@@ -835,20 +753,15 @@ func TestWorkerUpServiceUnderSudoWithTheChoiceGivenInstalls(t *testing.T) {
 // into the state directory, and the installation then uses what it saved.
 func TestWorkerUpServiceOnATerminalRunsTheWizardBeforeInstalling(t *testing.T) {
 	f, rig := serviceGate(t, false, true, "build", "docs")
-	rig.pair.block = true
 	k := newKeys(t)
 	k.typeLines("1", "https://hub.example:8443")
 	var out syncBuf
-	done := make(chan error, 1)
-	go func() { done <- runUpOut(f.deps, context.Background(), k.r, &out) }()
-	// The wizard waits for the pairing; nothing may be installed before it ends.
-	waitForOutput(t, &out, "MN-K7Q4-XY12 (valid for")
-	if calls := f.runCalls(); len(calls) != 0 {
-		t.Errorf("service commands ran while the wizard was still open: %v", calls)
-	}
-	k.enter(t)
-	if err := <-done; err != nil {
+	if err := runUpOut(f.deps, context.Background(), k.r, &out); err != nil {
 		t.Fatalf("worker up: %v\n%s", err, &out)
+	}
+	// The wizard ends before anything is installed.
+	if wizard, saved := strings.Index(out.String(), "Setup is done."), strings.Index(out.String(), "Settings saved to"); wizard < 0 || saved < wizard {
+		t.Errorf("the installation did not follow the wizard:\n%s", &out)
 	}
 	if len(f.runCalls()) == 0 {
 		t.Error("the service was not installed after the wizard")
@@ -875,7 +788,7 @@ func TestWorkerUpWithAnInvitationKeyOffersNoPairingCode(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg.env["MINION_STATE_DIR"] = t.TempDir()
-			deps, p, rig := foregroundGate(t, true, cfg.env, "build")
+			deps, p, _ := foregroundGate(t, true, cfg.env, "build")
 			k := newKeys(t)
 			k.typeLines("1") // share all; the Hub address comes from the flag below
 			ctx, cancel := context.WithCancel(context.Background())
@@ -897,9 +810,6 @@ func TestWorkerUpWithAnInvitationKeyOffersNoPairingCode(t *testing.T) {
 			}
 			if strings.Contains(out.String(), "Pairing code:") || !strings.Contains(out.String(), "An invitation key was given") {
 				t.Errorf("output:\n%s", &out)
-			}
-			if rig.pair.n() != 0 {
-				t.Error("pairing started although an invitation key was given")
 			}
 		})
 	}

@@ -85,9 +85,9 @@ func sampleCodes() ops.InvitationCodeListResult {
 	}}
 }
 
-// The Add worker page offers the code form with its fields by role, the
-// one-time key form for small devices, and the pairing code form; no join
-// token form and no invitation key form (W1).
+// The Add worker page offers the code form with its fields by role and the
+// one-time key form for small devices; no join token form, no invitation key
+// form (W1) and, since epic E6, no pairing code form (W12).
 func TestWebInvitationCodeFormsByRole(t *testing.T) {
 	withCodes(t)
 	connect(t, newFakeOps())
@@ -95,10 +95,10 @@ func TestWebInvitationCodeFormsByRole(t *testing.T) {
 	mustHave(t, user, "data-code-panel", `hx-post="/workers/add/code"`, `name="validity"`,
 		`<option value="1h" selected>1 hour</option>`, `<option value="1w">1 week</option>`, "(at most 1 week)",
 		`name="max_uses" value="1" min="1" max="100"`,
-		"data-small-device-key", `hx-post="/workers/add/key"`, "One-time key for a small device (ESP32, OpenWrt)", `name="ttl"`,
-		`hx-post="/workers/add"`, `name="code"`)
+		"data-small-device-key", `hx-post="/workers/add/key"`, "One-time key for a small device (ESP32, OpenWrt)", `name="ttl"`)
 	mustNotHave(t, user, `value="unlimited"`, `name="validity_other"`, `name="kind"`, `name="approve_at_once"`,
-		"data-join-panel", "/workers/add/join", "Join token", "invite-method", "Create an invitation key", "Reusable", "mnj1-", "mnk_")
+		"data-join-panel", "/workers/add/join", "Join token", "invite-method", "Create an invitation key", "Reusable", "mnj1-", "mnk_",
+		`hx-post="/workers/add"`, `name="code"`)
 
 	admin := mainOf(t, onbGet(t, onbAdmin(t), pathAddWorker).Body.String())
 	mustHave(t, admin, `<option value="unlimited">Unlimited</option>`, `name="validity_other"`, `max="1000000"`,

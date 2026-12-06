@@ -24,8 +24,8 @@ import (
 
 // Revoking a replaced Worker identity (AD-8, AD-9, Story 4.7).
 //
-// `minion worker up --new-key` and `minion worker pair --new-code` give the
-// Worker a new key ([RenewWorkerIdentity]). The old key is
+// `minion worker up --new-key` gives the Worker a new key
+// ([RenewWorkerIdentity]). The old key is
 // still enrolled at the old Hub, and anyone who kept a copy of it could connect
 // as this Worker. So the old identity is retired at its Hub: the Worker
 // connects once more with the OLD key, authenticated by the old pin like any

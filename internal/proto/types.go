@@ -18,12 +18,6 @@ const (
 	TypeWelcome      = "welcome"
 	TypeRevoke       = "revoke"
 	TypeNotEnrolled  = "not_enrolled"
-	// TypePairAdmit replaces the Hub's pake.msg in pair_code mode when an
-	// administrator admitted the waiting Worker's pairing request (v0.12.0):
-	// no CPace follows, the Hub's sig over the transcript authenticates it
-	// against the root the Worker showed. Sent only to a Worker that
-	// announced [FeaturePairAdmit].
-	TypePairAdmit = "pair.admit"
 	// TypeRegisterPending is the Hub's answer inside the channel while a
 	// registration waits for a sign-in or for an approval (epic E2): after a
 	// handshake in mode register, and in place of welcome after a code

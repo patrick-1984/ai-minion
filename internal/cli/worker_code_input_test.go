@@ -417,18 +417,12 @@ func TestWorkerCodeInputRefusesTheOtherForms(t *testing.T) {
 	}
 }
 
-// A code needs a Hub address; a join token and a code are never mixed.
-func TestWorkerCodeInputNeedsTheHubAndOnlyOneCredential(t *testing.T) {
+// A code needs a Hub address.
+func TestWorkerCodeInputNeedsTheHub(t *testing.T) {
 	f, d, _ := codeFixture(t)
 	_, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--share-existing", "later", "--code", "-")
 	if err == nil || !strings.Contains(err.Error(), "--server") {
 		t.Fatalf("a code without a Hub: %v", err)
-	}
-	text, _ := testJoinToken(t, testCodeHub)
-	f.env["MINION_JOIN"] = text
-	_, err = f.runIn(strings.NewReader(testInvitationCode+"\n"), "--share-existing", "later", "--code", "-")
-	if err == nil || !strings.Contains(err.Error(), "join token") || strings.Contains(err.Error(), text) {
-		t.Fatalf("a code with a join token: %v", err)
 	}
 	if codes, _ := d.seen(); len(codes) != 0 {
 		t.Errorf("sent: %v", codes)
@@ -535,7 +529,7 @@ func TestWorkerCodeInputHubRefusal(t *testing.T) {
 // With a code the first-run wizard of "worker up" offers no pairing code and
 // does not ask for the Hub fingerprint: the code authenticates the Hub.
 func TestWorkerCodeInputSkipsThePairingStepAndTheFingerprintQuestion(t *testing.T) {
-	f, rig := serviceGate(t, false, true, "build")
+	f, _ := serviceGate(t, false, true, "build")
 	delete(f.env, "MINION_HUB_FINGERPRINT")
 	d := &fakeCodeDialer{}
 	tty := &codeTTY{typed: testInvitationCode + "\n"}
@@ -550,9 +544,6 @@ func TestWorkerCodeInputSkipsThePairingStepAndTheFingerprintQuestion(t *testing.
 	}
 	if strings.Contains(out, "Type skip") {
 		t.Errorf("the Hub fingerprint was asked:\n%s", out)
-	}
-	if got := rig.pair.n(); got != 0 {
-		t.Errorf("the wizard paired %d times", got)
 	}
 	if codes, _ := d.seen(); len(codes) != 1 {
 		t.Errorf("the Hub saw %v", codes)
@@ -624,17 +615,12 @@ func TestWorkerCodeInputReplaceAsksFirst(t *testing.T) {
 	}
 }
 
-// The replacement flags still need a join token or a Hub address with a code,
-// and the installer's consent flags stay with join tokens.
+// The replacement flags still need a Hub address with a code.
 func TestWorkerCodeInputReplaceNeedsAHub(t *testing.T) {
 	r := newReplaceRig(t)
 	r.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, dialer: &fakeCodeDialer{}}
-	if _, err := r.runIn(strings.NewReader(""), "--replace"); err == nil || !strings.Contains(err.Error(), "--join") ||
-		!strings.Contains(err.Error(), "invitation code") {
+	if _, err := r.runIn(strings.NewReader(""), "--replace"); err == nil || !strings.Contains(err.Error(), "invitation code") {
 		t.Fatalf("err = %v", err)
-	}
-	if _, err := r.runIn(strings.NewReader(""), "--server", "https://new.example:9443", "--prepare-join"); err == nil {
-		t.Fatal("--prepare-join was accepted without a join token")
 	}
 	r.oldIntact(t)
 }
@@ -933,5 +919,22 @@ func TestWorkerCodeInputAnotherHubWithAKeyInTheConfig(t *testing.T) {
 	}
 	if len(f.runCalls()) != calls {
 		t.Errorf("the service was changed: %v", f.runCalls())
+	}
+}
+
+func TestSameHubURL(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"https://hub.example", "https://hub.example/", true},
+		{"HTTPS://Hub.Example:8443/x", "https://hub.example:8443/x/", true},
+		{"https://hub.example", "http://hub.example", false},
+		{"https://hub.example/a", "https://hub.example/A", false},
+		{"https://hub.example:8443", "https://hub.example", false},
+	} {
+		if got := sameHubURL(c.a, c.b); got != c.want {
+			t.Errorf("sameHubURL(%q, %q) = %v", c.a, c.b, got)
+		}
 	}
 }

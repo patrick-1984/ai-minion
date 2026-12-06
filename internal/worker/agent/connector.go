@@ -30,7 +30,7 @@ const (
 	// link handlers to wind down before the reconnect starts.
 	DefaultHandlerGrace = 2 * time.Second
 	// DefaultEpochPoll is how often a connection checks whether another
-	// process (`minion worker pair --new-code`, a reset) changed the
+	// process (`minion worker up --new-key`, a reset) changed the
 	// enrollment, so that the old Hub's connection is dropped promptly.
 	DefaultEpochPoll = time.Second
 )
@@ -687,8 +687,8 @@ var errPaused = errors.New("agent: the Worker was paused")
 // The generation, its change channel and the enrollment are taken as one
 // snapshot, so that a commit or wipe after the read is never missed: it ends
 // the idle wait and drops the attempt or connection that relies on the old
-// enrollment. The generation is shared with other processes, so a re-pairing
-// by `minion worker pair --new-code` ends the connection within the epoch poll
+// enrollment. The generation is shared with other processes, so a new key
+// from `minion worker up --new-key` ends the connection within the epoch poll
 // interval, and the old Hub's revoke can no longer delete the replacement.
 func (c *Connector) cycle(ctx context.Context) (backoff bool) {
 	gen, moved, enr, enrolled, err := c.cfg.Enrollment.Snapshot(ctx)
@@ -995,8 +995,9 @@ func (c *Connector) identityChanged(enr Enrollment, hk *transport.HubKeyError, e
 		"  computer and the Hub answers in its place. Check the proxy",
 		"  and the network. Do nothing on the Worker.",
 		"- It shows other words because the Hub was reinstalled or",
-		"  restored with another identity: pair again with",
-		"  minion worker pair --new-code --hub-fingerprint <value>",
+		"  restored with another identity: run minion worker reset and",
+		"  pair again with minion worker up (an invitation code or a",
+		"  sign-in)",
 	)
 	writeConsoleBox(c.cfg.Out, "HUB IDENTITY CHANGED - NOT CONNECTING", lines...)
 }

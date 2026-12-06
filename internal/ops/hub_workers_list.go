@@ -131,7 +131,7 @@ type WorkerInfo struct {
 	EnrolledAt *Timestamp `json:"enrolled_at,omitempty"`
 	// NeverConnected is true while the Worker has never completed a connect
 	// handshake with the Hub; only such a Worker is eligible for
-	// worker_pairing_reissue.
+	// worker_enrollment_reissue.
 	NeverConnected bool `json:"never_connected,omitempty"`
 }
 

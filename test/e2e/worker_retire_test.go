@@ -16,7 +16,7 @@ import (
 // Story 4.7 integration test (blocker 2 of the round-2 review): the Worker's
 // Retirer (production dialer, production wire) against the REAL Hub endpoint
 // (internal/hub/workers, the ops-catalog op worker_retire, amendment A-16).
-// After `minion worker pair --new-code`, the old key must be refused by the Hub.
+// After `minion worker up --new-key`, the old key must be refused by the Hub.
 func TestRetirerAgainstTheRealHubRemovesTheOldKeyAndTheNextConnectGetsASignedRevoke(t *testing.T) {
 	h := newConnHub(t)
 	oldKey, err := identity.GenerateKey()

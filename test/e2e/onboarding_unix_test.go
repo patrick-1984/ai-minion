@@ -15,15 +15,12 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 )
 
-// The two processes Docker runs: provision with a one-use token on stdin,
-// then start a supervised Worker from only the files in the data volume.
+// The two processes Docker runs: provision with an invitation key for one use
+// on stdin, then start a supervised Worker from only the files in the data
+// volume.
 func TestDockerProvisionThenRunFromState(t *testing.T) {
 	h := newInviteHub(t)
 	key := h.newKey(t, 1)
-	token, err := identity.NewJoinToken(h.url(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := minionBinary(t)
 	dir, err := os.MkdirTemp("", "onboard")
 	if err != nil {
@@ -38,10 +35,11 @@ func TestDockerProvisionThenRunFromState(t *testing.T) {
 			"MINION_STATE_DIR=" + filepath.Join(dir, "state"), "MINION_TMUX_SOCKET=" + filepath.Join(dir, "tmux.sock")}
 		return cmd
 	}
-	up := command("up", "--configure-only", "--non-interactive-share", "later", "--accept-usage", "--join", "-")
-	up.Stdin = strings.NewReader(token.Encode() + "\n")
+	up := command("up", "--configure-only", "--non-interactive-share", "later", "--accept-usage",
+		"--server", h.url(), "--hub-fingerprint", string(key.Fingerprint), "--invite-key", "-")
+	up.Stdin = strings.NewReader(key.String() + "\n")
 	out, err := up.CombinedOutput()
-	if strings.Contains(string(out), token.Encode()) || strings.Contains(string(out), key.String()) {
+	if strings.Contains(string(out), key.String()) {
 		t.Fatal("worker up printed the credential")
 	}
 	if err != nil {

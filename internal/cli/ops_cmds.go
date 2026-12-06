@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // Every op of the catalog (internal/ops) is a subcommand of `minion` and of
@@ -684,4 +686,28 @@ func unknownOutcome(cmd *cobra.Command, out printer, op ops.Op, requestID string
 	}
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "The outcome is unknown. Do not retry blindly. Repeating the command with --request-id %s within %s is safe, because the Worker answers a duplicate from its cache. After that the Worker has forgotten the id and would deliver again: look at the session first (for example with session_capture) and only then repeat the command.\n", requestID, retryWindow)
 	return &exitCodeError{ExitPartial}
+}
+
+// readPairing reads the enrollment of the state in stateDir without creating
+// or migrating the database (none means not paired).
+func readPairing(ctx context.Context, stateDir string) (agent.Enrollment, bool, error) {
+	if _, err := os.Stat(filepath.Join(stateDir, store.DBFile)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return agent.Enrollment{}, false, nil
+		}
+		return agent.Enrollment{}, false, fmt.Errorf("look at the Worker state in %s: %w", stateDir, err)
+	}
+	st, err := store.OpenReadOnlyContext(ctx, stateDir)
+	if err != nil {
+		return agent.Enrollment{}, false, fmt.Errorf("open the Worker state in %s: %w", stateDir, err)
+	}
+	defer func() { _ = st.Close() }()
+	enr, ok, err := agent.NewEnrollments(st, stateDir).Load(ctx)
+	switch {
+	case err != nil && strings.Contains(err.Error(), "no such table"):
+		return agent.Enrollment{}, false, nil // a state of a release before pairing
+	case err != nil:
+		return agent.Enrollment{}, false, fmt.Errorf("read the enrollment: %w", err)
+	}
+	return enr, ok, nil
 }

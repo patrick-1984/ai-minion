@@ -3,12 +3,9 @@ package setup
 import (
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
@@ -108,53 +105,19 @@ func selfSignedReport(u string) Report {
 	return r
 }
 
-// fakePairing is the pairing port. With wait set it prints a code and holds
-// until its context ends; otherwise it pairs at once.
+// fakePairing is the pairing port: it reports the Worker as paired to already
+// when that is set.
 type fakePairing struct {
-	mu       sync.Mutex
-	already  *Paired
-	owner    string
-	wait     bool
-	err      error
-	started  chan struct{}
-	pairCall []string
-	// fingerprints are the expected Hub fingerprints of the Pair calls.
-	fingerprints []string
+	already *Paired
 }
 
-func newFakePairing() *fakePairing {
-	return &fakePairing{owner: "alice", started: make(chan struct{}, 8)}
-}
+func newFakePairing() *fakePairing { return &fakePairing{} }
 
 func (p *fakePairing) Paired(context.Context) (Paired, bool, error) {
 	if p.already != nil {
 		return *p.already, true, nil
 	}
 	return Paired{}, false, nil
-}
-
-func (p *fakePairing) Pair(ctx context.Context, hubURL, fingerprint string, out io.Writer) (Paired, error) {
-	p.mu.Lock()
-	p.pairCall = append(p.pairCall, hubURL)
-	p.fingerprints = append(p.fingerprints, fingerprint)
-	p.mu.Unlock()
-	_, _ = fmt.Fprintf(out, "Pairing code: MN-K7Q4-XY12\nEnter this code in the Hub (Add worker) within 10 minutes. Hub: %s\n", hubURL)
-	p.started <- struct{}{}
-	if p.err != nil {
-		return Paired{}, p.err
-	}
-	if p.wait {
-		<-ctx.Done()
-		return Paired{}, ctx.Err()
-	}
-	_, _ = fmt.Fprintf(out, "paired to %s\n", p.owner)
-	return Paired{Owner: p.owner}, nil
-}
-
-func (p *fakePairing) calls() []string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return append([]string(nil), p.pairCall...)
 }
 
 type rig struct {
@@ -196,7 +159,7 @@ func TestStepsAreEnforcedInOrder(t *testing.T) {
 	if err := r.w.Save(ctx); !errors.Is(err, ErrOutOfOrder) {
 		t.Errorf("Save before the Hub step: %v", err)
 	}
-	if _, err := r.w.Pair(ctx, io.Discard); !errors.Is(err, ErrOutOfOrder) {
+	if _, err := r.w.Pair(ctx); !errors.Is(err, ErrOutOfOrder) {
 		t.Errorf("Pair before Save: %v", err)
 	}
 	if len(r.per.saved()) != 0 {
@@ -384,7 +347,7 @@ func TestSaveErrorIsReportedAndNothingIsClaimedSaved(t *testing.T) {
 	if err := r.w.Save(ctx); err == nil || !strings.Contains(err.Error(), "disk full") {
 		t.Fatalf("err = %v", err)
 	}
-	if _, err := r.w.Pair(ctx, io.Discard); !errors.Is(err, ErrOutOfOrder) {
+	if _, err := r.w.Pair(ctx); !errors.Is(err, ErrOutOfOrder) {
 		t.Errorf("pairing must not start after a failed save: %v", err)
 	}
 }
@@ -395,12 +358,9 @@ func TestPairSoloDoesNothing(t *testing.T) {
 	_ = r.w.ChooseShare(ctx, store.ShareSelection{Mode: store.ShareAll})
 	_ = r.w.SkipHub()
 	_ = r.w.Save(ctx)
-	out, err := r.w.Pair(ctx, io.Discard)
+	out, err := r.w.Pair(ctx)
 	if err != nil || out.Skipped != "solo" || out.Paired {
 		t.Errorf("outcome %+v err %v", out, err)
-	}
-	if len(r.pair.calls()) != 0 {
-		t.Error("a Solo Worker must not start pairing")
 	}
 }
 
@@ -412,12 +372,9 @@ func TestPairAlreadyPaired(t *testing.T) {
 	_, _ = r.w.CheckHub(ctx, "https://hub.example")
 	_ = r.w.UseHub()
 	_ = r.w.Save(ctx)
-	out, err := r.w.Pair(ctx, io.Discard)
+	out, err := r.w.Pair(ctx)
 	if err != nil || !out.Paired || !out.Already || out.Owner != "bob" {
 		t.Errorf("outcome %+v err %v", out, err)
-	}
-	if len(r.pair.calls()) != 0 {
-		t.Error("an already paired Worker must not be offered a code")
 	}
 }
 
@@ -428,53 +385,24 @@ func TestPairUnavailableWithoutAPairingPort(t *testing.T) {
 	_, _ = w.CheckHub(ctx, "https://hub.example")
 	_ = w.UseHub()
 	_ = w.Save(ctx)
-	out, err := w.Pair(ctx, io.Discard)
+	out, err := w.Pair(ctx)
 	if err != nil || out.Skipped != "unavailable" {
 		t.Errorf("outcome %+v err %v", out, err)
 	}
 }
 
-func TestPairWaitsAndStopsWithTheContext(t *testing.T) {
-	r := newRig(nil, Provided{})
-	r.pair.wait = true
+// A Worker with a Hub that is not paired yet is enrolled by `minion worker
+// up`: the wizard shows no pairing code (epic E6).
+func TestPairOfAWorkerThatIsNotPairedLeavesItToWorkerUp(t *testing.T) {
 	ctx := context.Background()
+	r := newRig(nil, Provided{})
 	_ = r.w.ChooseShare(ctx, store.ShareSelection{Mode: store.ShareAll})
 	_, _ = r.w.CheckHub(ctx, "https://hub.example")
 	_ = r.w.UseHub()
 	_ = r.w.Save(ctx)
-
-	pctx, cancel := context.WithCancel(ctx)
-	type result struct {
-		out PairOutcome
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		o, e := r.w.Pair(pctx, io.Discard)
-		done <- result{o, e}
-	}()
-	<-r.pair.started // the code is showing and the pairing waits
-	cancel()
-	select {
-	case res := <-done:
-		if res.err != nil || res.out.Paired {
-			t.Errorf("a stopped pairing is not an error and not paired: %+v %v", res.out, res.err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("Pair did not return after its context ended")
-	}
-}
-
-func TestPairErrorIsReported(t *testing.T) {
-	r := newRig(nil, Provided{})
-	r.pair.err = errors.New("the Hub removed this Worker key")
-	ctx := context.Background()
-	_ = r.w.ChooseShare(ctx, store.ShareSelection{Mode: store.ShareAll})
-	_, _ = r.w.CheckHub(ctx, "https://hub.example")
-	_ = r.w.UseHub()
-	_ = r.w.Save(ctx)
-	if _, err := r.w.Pair(ctx, io.Discard); err == nil || !strings.Contains(err.Error(), "removed this Worker key") {
-		t.Errorf("err = %v", err)
+	out, err := r.w.Pair(ctx)
+	if err != nil || out.Paired || out.Skipped != "not paired" {
+		t.Errorf("outcome %+v err %v", out, err)
 	}
 }
 

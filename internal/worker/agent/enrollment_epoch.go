@@ -16,7 +16,7 @@ import (
 
 // The enrollment generation is kept across processes (Story 4.7).
 //
-// The Worker service and `minion worker pair` are two processes with their own
+// The Worker service and `minion worker up` are two processes with their own
 // [Enrollments] value over one state directory. A generation that lives only in
 // memory would let the service keep an old Hub's connection, and an old Hub's
 // signed revoke, after the CLI replaced the enrollment. So the generation is the

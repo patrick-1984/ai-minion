@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
-	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 )
@@ -26,10 +25,6 @@ func TestLinuxLoginWorkerOnboarding(t *testing.T) {
 	}
 	h := newInviteHub(t)
 	key := h.newKey(t, 1)
-	token, err := identity.NewJoinToken(h.url(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := minionBinary(t)
 	dir, err := os.MkdirTemp("", "mn-login-")
 	if err != nil {
@@ -52,7 +47,7 @@ func TestLinuxLoginWorkerOnboarding(t *testing.T) {
 		c.Env = env
 		c.Stdin = strings.NewReader(in)
 		out, err := c.CombinedOutput()
-		if strings.Contains(string(out), token.Encode()) || strings.Contains(string(out), key.String()) {
+		if strings.Contains(string(out), key.String()) {
 			t.Fatal("output leaked enrollment credential")
 		}
 		if err != nil {
@@ -83,13 +78,16 @@ func TestLinuxLoginWorkerOnboarding(t *testing.T) {
 	defer func() { _, _ = cmd("down").CombinedOutput() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
 	defer cancel()
-	// The native Hub command opens the token on descriptor 3 so the
-	// terminal remains available for choosing the sessions to share.
-	join := exec.CommandContext(ctx, "sh", "-c", `MINION_JOIN_FILE=/dev/fd/3 exec "$1" worker up --accept-usage --non-interactive-share all 3<&0 </dev/null`, "sh", bin)
+	// The one-use key comes in a private file (the join token that carried it
+	// was retired in epic E6).
+	keyFile := filepath.Join(dir, "invite.key")
+	if err := os.WriteFile(keyFile, []byte(key.String()+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	join := exec.CommandContext(ctx, bin, "worker", "up", "--accept-usage", "--non-interactive-share", "all", "--server", h.url(), "--invite-key", keyFile)
 	join.Env = env
-	join.Stdin = strings.NewReader(token.Encode() + "\n")
 	summary, err := join.CombinedOutput()
-	if strings.Contains(string(summary), key.String()) || strings.Contains(string(summary), token.Encode()) {
+	if strings.Contains(string(summary), key.String()) {
 		t.Fatal("join leaked the enrollment credential")
 	}
 	if err != nil {

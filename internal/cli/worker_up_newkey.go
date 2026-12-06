@@ -22,8 +22,8 @@ package cli
 // another user, the renewal runs as that user in "worker pre-start-owner",
 // where the enrollment runs.
 //
-// --new-key does not go with a join token, an invitation key or the
-// replacement flags: they set up a Worker, they do not renew its key.
+// --new-key does not go with an invitation key or the replacement flags: they
+// set up a Worker, they do not renew its key.
 
 import (
 	"context"
@@ -74,13 +74,9 @@ func addNewKeyFlag(cmd *cobra.Command) {
 		"invitation code or a registration (asks first when the Worker is enrolled)")
 }
 
-// refuseNewKeyWith refuses --new-key together with a join token, the
-// replacement flags or an invitation key given by flag or environment, before
-// anything else happens.
-func refuseNewKeyWith(cmd *cobra.Command, reg *config.Registry, lookupEnv func(string) (string, bool), joined bool) error {
-	if joined {
-		return fmt.Errorf("a join token and --%s were both given; --%s enrolls the new key with an invitation code or a registration", newKeyFlag, newKeyFlag)
-	}
+// refuseNewKeyWith refuses --new-key together with the replacement flags or an
+// invitation key given by flag or environment, before anything else happens.
+func refuseNewKeyWith(cmd *cobra.Command, reg *config.Registry, lookupEnv func(string) (string, bool)) error {
 	for _, n := range []string{"replace", "keep", "interactive-replace"} {
 		if f := cmd.Flags().Lookup(n); f != nil && f.Changed {
 			return fmt.Errorf("--%s and --%s were both given; --%s renews the key of this Worker at the Hub it is enrolled with, "+

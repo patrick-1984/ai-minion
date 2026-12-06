@@ -143,7 +143,7 @@ func TestHubHelloCarriesRootAndCertificate(t *testing.T) {
 }
 
 func TestEveryHubHelloModeCarriesACertificate(t *testing.T) {
-	for _, name := range []string{"enroll_invite", "pair_code"} {
+	for _, name := range []string{"enroll_invite", "enroll_code"} {
 		t.Run(name, func(t *testing.T) {
 			var o outcome
 			if name == "enroll_invite" {
@@ -628,7 +628,7 @@ func TestInvitationFingerprintIsComparedWithTheRootNotTheOperationalKey(t *testi
 	onlyHello(t, o)
 }
 
-func TestPairResumeBindsTheRootAndTheSerial(t *testing.T) {
+func TestCodeResumeBindsTheRootAndTheSerial(t *testing.T) {
 	// (e) a Hub with a different root answers the resume: refused before any
 	// CPace message and before sig_worker, even though it knows the code.
 	wc, hc, code := pairConfigs(t)
@@ -652,9 +652,9 @@ func TestPairResumeBindsTheRootAndTheSerial(t *testing.T) {
 	hub.reissue(5)
 	pw := identity.NewPairingCode()
 	mk := func(r Ratchet) outcome {
-		wc := WorkerConfig{Key: mustKey(t), Name: "p", Mode: ModePairCode, PairingCode: pw, Ratchet: r}
+		wc := WorkerConfig{Key: mustKey(t), Name: "p", Mode: ModeEnrollCode, InvitationCode: pw, Ratchet: r}
 		hc := hub.cfg()
-		hc.PairingPassword = func(string) ([]byte, error) { return pw.Password(), nil }
+		hc.EnrollCode = func(WorkerHello) ([]byte, error) { return pw.Password(), nil }
 		return runPair(t, wc, hc, nil)
 	}
 	root := hub.root.Public()
@@ -680,7 +680,7 @@ func TestPairResumeBindsTheRootAndTheSerial(t *testing.T) {
 	}
 }
 
-func TestPairCodeConfirmationIsSignedByTheOperationalKey(t *testing.T) {
+func TestEnrollCodeConfirmationIsSignedByTheOperationalKey(t *testing.T) {
 	wc, hc, _ := pairConfigs(t)
 	var cap helloCapture
 	o := runPair(t, wc, hc, func(fromWorker bool, idx int, body []byte) []byte {
@@ -797,14 +797,14 @@ func TestErrorCodesOfTheCertificateReasons(t *testing.T) {
 	}
 }
 
-func TestHubRechecksTheDeadlineAfterABlockingPairingPassword(t *testing.T) {
+func TestHubChecksTheDeadlineAfterABlockingCodeClaim(t *testing.T) {
 	wc, hc, code := pairConfigs(t)
 	na := hc.Cert.NotAfterMs
 	var mu sync.Mutex
 	nowMs := na - 1000
 	hc.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return time.UnixMilli(nowMs) }
-	hc.PairingPassword = func(string) ([]byte, error) {
-		// The user claims the code a moment later: the certificate ended meanwhile.
+	hc.EnrollCode = func(WorkerHello) ([]byte, error) {
+		// The claim of the code blocks: the certificate ended meanwhile.
 		mu.Lock()
 		nowMs = na
 		mu.Unlock()
@@ -814,11 +814,10 @@ func TestHubRechecksTheDeadlineAfterABlockingPairingPassword(t *testing.T) {
 	if proto.CodeOf(o.hubErr) != proto.CodeHubCertExpired {
 		t.Fatalf("hub error %v", o.hubErr)
 	}
-	// Since v0.12.0 the hello goes out before the wait (the Worker shows the
-	// Hub's fingerprint while it waits); after the deadline nothing but the
-	// error frame follows: no pake.msg, no signature.
-	if got := strings.Join(frameTypes(t, o.hWire), ","); got != "hello,error" {
-		t.Errorf("hub sent %s, want the hello and then only the error frame (nothing signed after the deadline)", got)
+	// The code is claimed before the hello, so after the deadline nothing
+	// but the error frame goes out: no hello, no pake.msg, no signature.
+	if got := strings.Join(frameTypes(t, o.hWire), ","); got != "error" {
+		t.Errorf("hub sent %s, want only the error frame (nothing signed after the deadline)", got)
 	}
 }
 

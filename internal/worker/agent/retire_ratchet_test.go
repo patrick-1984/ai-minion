@@ -55,40 +55,40 @@ func TestRetiredMetadataIsVersionTwoAndCarriesTheRatchet(t *testing.T) {
 }
 
 func TestIdentityReplacementCarriesTheRatchetAndFailedAddAbortsBeforeTheWipe(t *testing.T) {
-	f := newPairFixture(t)
-	if _, err := f.enr.LoadOrCreateKey(); err != nil {
+	enrs, _, _ := newEnrollments(t)
+	if _, err := enrs.LoadOrCreateKey(); err != nil {
 		t.Fatal(err)
 	}
 	hash := bytes.Repeat([]byte{9}, 32)
 	enr := Enrollment{Pin: identity.Pin{Pub: bytes.Repeat([]byte{3}, 32)}, Owner: "alice", HubURL: "https://old-hub.example",
 		Ratchet: transport.Ratchet{Root: bytes.Repeat([]byte{3}, 32), MaxSerial: 33, CertSHA256: hash}}
-	if err := f.enr.Commit(context.Background(), enr); err != nil {
+	if err := enrs.Commit(context.Background(), enr); err != nil {
 		t.Fatal(err)
 	}
 	// An Add that fails (the retired directory cannot be created) aborts the
 	// replacement before the wipe: the enrollment and the ratchet stay.
-	blocker := filepath.Join(f.enr.stateDir, retiredDirName)
+	blocker := filepath.Join(enrs.stateDir, retiredDirName)
 	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RenewWorkerIdentity(context.Background(), f.enr); err == nil {
+	if _, err := RenewWorkerIdentity(context.Background(), enrs); err == nil {
 		t.Fatal("the replacement succeeded although the old identity could not be kept")
 	}
-	got, ok, _ := f.enr.Load(context.Background())
+	got, ok, _ := enrs.Load(context.Background())
 	if !ok || got.Ratchet.MaxSerial != 33 {
 		t.Fatalf("the enrollment was wiped despite the failed Add: %+v ok %v", got, ok)
 	}
 	if err := os.Remove(blocker); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := RenewWorkerIdentity(context.Background(), f.enr); err != nil {
+	if _, err := RenewWorkerIdentity(context.Background(), enrs); err != nil {
 		t.Fatal(err)
 	}
-	pending := loadRetired(t, f.enr.RetiredStore())
+	pending := loadRetired(t, enrs.RetiredStore())
 	if pending.MaxSerial != 33 || !bytes.Equal(pending.CertSHA256, hash) {
 		t.Fatalf("the ratchet was not carried: %+v", pending)
 	}
-	if _, ok, _ := f.enr.Load(context.Background()); ok {
+	if _, ok, _ := enrs.Load(context.Background()); ok {
 		t.Fatal("the enrollment was not wiped")
 	}
 }

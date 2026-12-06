@@ -152,7 +152,7 @@ func TestStatusDaemonStoppedHasNone(t *testing.T) {
 
 func TestStatusDaemonGolden(t *testing.T) {
 	in := pairedInputs(t)
-	in.Live = fakeLive{ls: LiveStatus{PairingKnown: true, ApprovalKnown: true,
+	in.Live = fakeLive{ls: LiveStatus{ApprovalKnown: true,
 		Daemon:    &LiveDaemon{Instance: "22222222-2222-4222-8222-222222222222", Version: "v0.19.0", StartedAt: statusTime.Add(-5 * time.Minute), PID: 4242},
 		Connector: Status{State: ConnConnected, ConnectedSince: statusTime}}}
 	text, js := render(t, BuildStatus(context.Background(), in))

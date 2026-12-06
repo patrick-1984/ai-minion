@@ -94,7 +94,7 @@ func TestWorkerRegisterServiceKeepsWaiting(t *testing.T) {
 		HubURL: h.url(), RootPub: root.Root.Public(), Serial: root.Cert.Serial, CertSHA256: certHash[:], Basis: store.RegisterBasisTLS,
 		RequestID: "req-1", Nonce: regNonce, State: store.RegisterAwaitingLogin,
 	}
-	_, pd, _, rt := startAutoPairRuntimeOpts(t, map[string]string{"MINION_SERVER": h.url()}, func(_ string, st *store.Store) {
+	_, _, rt := startUnenrolledRuntime(t, map[string]string{"MINION_SERVER": h.url()}, func(_ string, st *store.Store) {
 		if err := st.SaveRegisterResume(context.Background(), rec); err != nil {
 			t.Fatal(err)
 		}
@@ -135,9 +135,6 @@ func TestWorkerRegisterServiceKeepsWaiting(t *testing.T) {
 	want, _ := identity.ConfirmCode(root.Root.Public(), key.Public(), regNonce)
 	if v.Account != "alice@example.com" || v.ConfirmationCode != want || v.ApproveURL == "" {
 		t.Fatalf("approval view %+v", v)
-	}
-	if n := pd.nCalls(); n != 0 {
-		t.Fatalf("a pairing code was shown (%d pairing calls)", n)
 	}
 
 	c.welcome()

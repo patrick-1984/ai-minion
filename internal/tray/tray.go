@@ -128,7 +128,6 @@ type Status struct {
 	HubCheck     string `json:"hub_check"`
 	HubCheckText string `json:"hub_check_text"`
 	Alarm        string `json:"alarm"`
-	PairingState string `json:"pairing_state"`
 	Approval     string `json:"approval"`
 	// Registration is the registration the running Worker waits in (epic
 	// E2); nil when there is none.

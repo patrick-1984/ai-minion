@@ -48,9 +48,55 @@ func runVerifyHubWith(t *testing.T, state string, tune func(*workerVerifyHubDeps
 	return out.String(), err
 }
 
+// verifyState is a Worker state directory for "worker verify-hub".
+type verifyState struct {
+	t     *testing.T
+	state string
+}
+
+func newVerifyState(t *testing.T) *verifyState {
+	t.Helper()
+	return &verifyState{t: t, state: t.TempDir()}
+}
+
+// pair enrolls the Worker with the fake Hub (the key of 32 bytes 0x09), owner
+// alice, without a Hub check.
+func (c *verifyState) pair() {
+	c.t.Helper()
+	st, err := store.Open(c.state)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	e := agent.NewEnrollments(st, c.state)
+	if _, err := e.LoadOrCreateKey(); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := e.Commit(context.Background(), agent.Enrollment{
+		Pin: identity.Pin{Pub: bytes.Repeat([]byte{9}, 32)}, WorkerID: "w-1", Name: "pi", Owner: "alice",
+		HubURL: "https://hub.example:8443",
+	}); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *verifyState) enrollment() (agent.Enrollment, bool) {
+	c.t.Helper()
+	st, err := store.Open(c.state)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	enr, ok, err := agent.NewEnrollments(st, c.state).Load(context.Background())
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return enr, ok
+}
+
 func TestWorkerVerifyHub(t *testing.T) {
 	fp := fakeHubFingerprint(t)
-	c := newPairCLI(t, nil)
+	c := newVerifyState(t)
 
 	out, err := runVerifyHub(t, c.state, fp.Words())
 	if ee, ok := err.(*exitCodeError); !ok || ee.code != ExitError || !strings.Contains(out, "not paired") {
@@ -153,7 +199,7 @@ func verifyHubDaemon(t *testing.T, reply *agent.LiveStatusReply) func(context.Co
 // Finding 4 of the round-1 review: verify-hub against a running Worker.
 func TestWorkerVerifyHubWithARunningWorker(t *testing.T) {
 	fp := fakeHubFingerprint(t)
-	c := newPairCLI(t, nil)
+	c := newVerifyState(t)
 	c.pair()
 	other, _ := identity.GenerateKey()
 	reply := agent.LiveStatusReply{StateDir: c.state, State: "connected"}
@@ -218,7 +264,7 @@ func TestWorkerVerifyHubWithARunningWorker(t *testing.T) {
 }
 
 func TestWorkerVerifyHubRefusesAChangedWorker(t *testing.T) {
-	c := newPairCLI(t, nil)
+	c := newVerifyState(t)
 	c.pair()
 	other, _ := identity.GenerateKey()
 	reply := agent.LiveStatusReply{StateDir: c.state, State: "connected", Instance: "first", HubCheckAware: true}
@@ -248,7 +294,7 @@ func TestWorkerVerifyHubForgetNeedsAcknowledgment(t *testing.T) {
 	fp := fakeHubFingerprint(t)
 	for _, name := range []string{"connected", "replacement", "acknowledged"} {
 		t.Run(name, func(t *testing.T) {
-			c := newPairCLI(t, nil)
+			c := newVerifyState(t)
 			c.pair()
 			reply := agent.LiveStatusReply{StateDir: c.state, State: "connected", Instance: "first", HubCheckAware: true}
 			daemon := verifyHubDaemon(t, &reply)
@@ -280,7 +326,7 @@ func TestWorkerVerifyHubForgetNeedsAcknowledgment(t *testing.T) {
 // and records the removal.
 func TestWorkerVerifyHubForgetRemovesTheStoredInvitationKey(t *testing.T) {
 	fp := fakeHubFingerprint(t)
-	c := newPairCLI(t, nil)
+	c := newVerifyState(t)
 	c.pair()
 	if _, err := writeWorkerSettings(c.state, map[string]string{"invite_key": "mnk_placeholder.secret"}); err != nil {
 		t.Fatal(err)
@@ -302,7 +348,7 @@ func TestWorkerVerifyHubForgetRemovesTheStoredInvitationKey(t *testing.T) {
 // the check, the migration and the write: a Worker that starts meanwhile (a
 // supervised older one) cannot take it, and the lock is released at the end.
 func TestWorkerVerifyHubHoldsTheLifecycleLock(t *testing.T) {
-	c := newPairCLI(t, nil)
+	c := newVerifyState(t)
 	c.pair()
 	other, _ := identity.GenerateKey()
 	var during error

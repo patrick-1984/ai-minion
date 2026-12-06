@@ -10,12 +10,28 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/ratelimit"
 )
+
+// RateLimitError is a rate_limited refusal that says when to retry.
+type RateLimitError struct {
+	Err   *proto.Error
+	After time.Duration
+}
+
+// Error implements error.
+func (e *RateLimitError) Error() string { return e.Err.Error() }
+
+// Unwrap lets errors.As find the *proto.Error.
+func (e *RateLimitError) Unwrap() error { return e.Err }
+
+// RetryAfter returns how long the caller must wait.
+func (e *RateLimitError) RetryAfter() time.Duration { return e.After }
 
 // The decisions on registration requests (epic E2): who lists, approves and
 // rejects which request (decision D4), and the approval (decisions D3 and

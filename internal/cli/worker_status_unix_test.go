@@ -112,7 +112,7 @@ func TestWorkerStatusAsksTheRunningWorkerOverItsSocket(t *testing.T) {
 	if r.Connection.State != string(agent.ConnIdle) || !strings.Contains(r.Connection.Reason, "enrolled") {
 		t.Fatalf("connection = %+v", r.Connection)
 	}
-	if r.Mode != agent.ModeHub || r.PairingState != agent.PairingUnknown || r.PendingPairingCode != "" {
+	if r.Mode != agent.ModeHub {
 		t.Fatalf("report = %+v", r)
 	}
 

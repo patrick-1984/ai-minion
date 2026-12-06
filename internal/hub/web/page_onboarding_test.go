@@ -2,7 +2,6 @@ package web
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -250,26 +249,6 @@ func TestAPIKeyRowStates(t *testing.T) {
 	}
 	if r := apiKeyRow(ops.APIKeyInfo{}, "", nil, onbNow); r.LastUsed != "never used" || r.Expires != "never" || r.State != "active" {
 		t.Errorf("plain row = %+v", r)
-	}
-}
-
-func TestPairingErrorText(t *testing.T) {
-	for code, want := range map[proto.Code]string{
-		proto.CodePairingCodeInvalid:      "not right or has expired",
-		proto.CodePairingAttemptsExceeded: "no longer works",
-		proto.CodeWorkerOffline:           "not connected",
-		proto.CodeRateLimited:             "Wait a minute",
-		proto.CodeAlreadyPaired:           "already paired",
-		proto.CodeForbidden:               "Sign in again",
-		proto.CodeInvalidArgument:         "the Hub says so",
-	} {
-		got := pairingErrorText(&OpError{Status: 400, Code: string(code), Message: "the Hub says so"})
-		if !strings.Contains(got, want) {
-			t.Errorf("%s: %q does not contain %q", code, got, want)
-		}
-	}
-	if got := pairingErrorText(errors.New("boom")); strings.Contains(got, "boom") {
-		t.Errorf("a plain error leaks its text: %q", got)
 	}
 }
 
@@ -606,134 +585,6 @@ func TestAddWorkerPageGolden(t *testing.T) {
 	golden(t, "onboarding_addworker", mainOf(t, rec.Body.String()))
 }
 
-// claimOps answers workers_list before and after the claim, like the Hub does.
-func claimOps(claimed bool, claim func(map[string]any) (any, error)) *fakeOps {
-	f := newFakeOps()
-	f.on(ops.OpWorkersList, func(map[string]any) (any, error) {
-		list := ops.WorkersListResult{Workers: []ops.WorkerInfo{{ID: onbWorkerID, Name: "pi", OwnerID: onbUserID}}}
-		// Every request lists twice: before the claim and after it.
-		f.mu.Lock()
-		lists := 0
-		for _, c := range f.calls {
-			if c.Op == ops.OpWorkersList {
-				lists++
-			}
-		}
-		f.mu.Unlock()
-		if claimed && lists%2 == 0 {
-			list.Workers = append(list.Workers, ops.WorkerInfo{ID: onbWorker2ID, Name: "kitchen-nuc", OwnerID: onbUserID})
-		}
-		return list, nil
-	})
-	f.on(ops.OpPairingClaim, claim)
-	return f
-}
-
-func TestAddWorkerSuccessNamesTheWorker(t *testing.T) {
-	f := claimOps(true, func(map[string]any) (any, error) { return delivered, nil })
-	connect(t, f)
-	s := onbUser(t)
-	for _, typed := range []string{"MN-7K2M-Q9XP", "mn-7k2m-q9xp", "mn7k2mq9xp", " 7k2m q9xp ", "MN-7K2M-Q9XP\n"} {
-		rec := onbPost(t, s, pathAddWorker, url.Values{"code": {typed}})
-		if rec.Code != 200 {
-			t.Fatalf("%q: POST = %d", typed, rec.Code)
-		}
-		mustHave(t, rec.Body.String(), "<strong>kitchen-nuc is now in your space.</strong>")
-		mustNotHave(t, rec.Body.String(), "7K2M", "form-error")
-	}
-	c := f.called(ops.OpPairingClaim)
-	if len(c) != 5 {
-		t.Fatalf("claims = %d", len(c))
-	}
-	for _, cl := range c {
-		if cl.Args["code"] != "MN-7K2M-Q9XP" || !ops.ValidUUIDv7(cl.Args["request_id"].(string)) {
-			t.Errorf("claim args = %+v", cl.Args)
-		}
-		if _, has := cl.Args["name"]; has {
-			t.Errorf("a name was sent without being typed: %+v", cl.Args)
-		}
-	}
-}
-
-func TestAddWorkerSuccessGolden(t *testing.T) {
-	f := claimOps(true, func(map[string]any) (any, error) {
-		return ops.WriteResult{Outcome: ops.OutcomeDelivered, Warnings: []ops.Warning{{Code: ops.WarnWorkerRenamed,
-			Message: "the name was already in use in your space; the Worker is called kitchen-nuc"}}}, nil
-	})
-	connect(t, f)
-	rec := onbPost(t, onbUser(t), pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}, "name": {"kitchen"}})
-	golden(t, "onboarding_worker_added", rec.Body.String())
-	if c := f.called(ops.OpPairingClaim); len(c) != 1 || c[0].Args["name"] != "kitchen" {
-		t.Errorf("claims = %+v", c)
-	}
-}
-
-func TestAddWorkerFallsBackToTheTypedName(t *testing.T) {
-	f := newFakeOps().reply(ops.OpPairingClaim, delivered).on(ops.OpWorkersList, func(map[string]any) (any, error) {
-		return nil, &OpError{Status: 500, Code: "internal", Message: "x"}
-	})
-	connect(t, f)
-	s := onbUser(t)
-	mustHave(t, onbPost(t, s, pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}, "name": {"attic"}}).Body.String(), "attic is now in your space.")
-	mustHave(t, onbPost(t, s, pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}}).Body.String(), "The Worker is now in your space.")
-}
-
-func TestAddWorkerErrorsArePlainEnglishAndNeverEchoTheCode(t *testing.T) {
-	cases := map[string]string{
-		"pairing_code_invalid":      "not right or has expired",
-		"pairing_attempts_exceeded": "Too many wrong attempts",
-		"worker_offline":            "not connected to the Hub",
-		"rate_limited":              "Wait a minute",
-	}
-	for code, want := range cases {
-		f := claimOps(false, func(map[string]any) (any, error) {
-			return nil, &OpError{Status: 400, Code: code, Message: "raw hub text MN-7K2M-Q9XP"}
-		})
-		connect(t, f)
-		rec := onbPost(t, onbUser(t), pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}})
-		body := rec.Body.String()
-		mustHave(t, body, `<p class="form-error" role="alert">`, want)
-		mustNotHave(t, body, "7K2M", "raw hub text", "is now in your space")
-		if fl := flashesOf(rec); len(fl) != 0 {
-			t.Errorf("%s: flashes = %+v", code, fl)
-		}
-	}
-}
-
-func TestAddWorkerRejectsMalformedInputWithoutCallingTheHub(t *testing.T) {
-	f := newFakeOps().reply(ops.OpPairingClaim, delivered)
-	connect(t, f)
-	s := onbUser(t)
-	for _, code := range []string{"", "MN-1234", "MN-1234-56789", "MN-UUUU-UUUU", "hello world!"} {
-		rec := onbPost(t, s, pathAddWorker, url.Values{"code": {code}})
-		mustHave(t, rec.Body.String(), "That is not a pairing code")
-		if code != "" {
-			mustNotHave(t, rec.Body.String(), code)
-		}
-	}
-	rec := onbPost(t, s, pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}, "name": {"has space"}})
-	mustHave(t, rec.Body.String(), "without spaces or colons")
-	if f.total() != 0 {
-		t.Errorf("the Hub was called: %+v", f.calls)
-	}
-}
-
-func TestAddWorkerUndeliveredOutcome(t *testing.T) {
-	f := newFakeOps().reply(ops.OpPairingClaim, ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: "worker_offline"}).
-		reply(ops.OpWorkersList, ops.WorkersListResult{})
-	connect(t, f)
-	mustHave(t, onbPost(t, onbUser(t), pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}}).Body.String(), "could not be added (worker offline)")
-}
-
-func TestAddWorkerEscapesTheNameInTheAnswer(t *testing.T) {
-	f := claimOps(false, func(map[string]any) (any, error) { return delivered, nil })
-	connect(t, f)
-	f.on(ops.OpWorkersList, func(map[string]any) (any, error) { return nil, &OpError{Status: 500, Code: "internal", Message: "x"} })
-	rec := onbPost(t, onbUser(t), pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}, "name": {"<b>x</b>"}})
-	mustNotHave(t, rec.Body.String(), "<b>x</b>")
-	mustHave(t, rec.Body.String(), "&lt;b&gt;x&lt;/b&gt;")
-}
-
 // -- integration: the real REST pipeline --------------------------------------
 
 // onbAuthn authenticates the browser session of user bob like the Hub does.
@@ -916,9 +767,9 @@ func (m *memKeys) Revoke(_ context.Context, _ authz.Principal, id string) error 
 	return api.NewError(proto.CodeNotFound, "no such key")
 }
 
-// Integration: an HTTP flow creates an invitation code and an API key and adds
-// a Worker through the real REST dispatcher; the pages show the results on the
-// next load, and the secrets only in the answers that created them.
+// Integration: an HTTP flow creates an invitation code and an API key through
+// the real REST dispatcher; the pages show the results on the next load, and
+// the secrets only in the answers that created them.
 func TestOnboardingFlowOverTheRESTPipeline(t *testing.T) {
 	invites, keys := &memCodes{}, &memKeys{}
 	handlers := api.NewRegistry(ops.Default)
@@ -933,25 +784,8 @@ func TestOnboardingFlowOverTheRESTPipeline(t *testing.T) {
 	if err := api.RegisterAPIKeyHandlers(handlers, keys); err != nil {
 		t.Fatal(err)
 	}
-	var claimed []api.PairingClaim
-	if err := api.RegisterPairing(handlers, api.PairingClaimFunc(func(_ context.Context, c api.PairingClaim) (api.PairingClaimed, error) {
-		if c.Code != "MN-7K2M-Q9XP" {
-			return api.PairingClaimed{}, proto.NewError(proto.CodePairingCodeInvalid, "wrong code")
-		}
-		claimed = append(claimed, c)
-		return api.PairingClaimed{WorkerID: onbWorker2ID, Name: "kitchen-nuc"}, nil
-	})); err != nil {
-		t.Fatal(err)
-	}
-	listed := func() ops.WorkersListResult {
-		out := sampleWorkers()
-		if len(claimed) > 0 {
-			out.Workers = append(out.Workers, ops.WorkerInfo{ID: "0190a1b2-c3d4-7e5f-8a6b-0000000000c3", Name: "kitchen-nuc", OwnerID: onbUserID})
-		}
-		return out
-	}
 	if err := api.HandleTyped(handlers, ops.OpWorkersList, func(context.Context, *api.Call, ops.WorkersListArgs) (ops.WorkersListResult, error) {
-		return listed(), nil
+		return sampleWorkers(), nil
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1014,16 +848,6 @@ func TestOnboardingFlowOverTheRESTPipeline(t *testing.T) {
 		t.Fatalf("revoke key = %d %q", rec.Code, rec.Body)
 	}
 	mustHave(t, do("GET", pathAPIKeys, nil).Body.String(), "revoked")
-
-	// Add worker: a wrong code is refused in plain English, the right one pairs.
-	rec = do("POST", pathAddWorker, url.Values{"code": {"MN-0000-0000"}})
-	mustHave(t, rec.Body.String(), "not right or has expired")
-	mustNotHave(t, rec.Body.String(), "0000-0000")
-	rec = do("POST", pathAddWorker, url.Values{"code": {"mn7k2mq9xp"}, "name": {"kitchen"}})
-	mustHave(t, rec.Body.String(), "kitchen-nuc is now in your space.")
-	if len(claimed) != 1 || claimed[0].UserID != onbUserID || claimed[0].Name != "kitchen" {
-		t.Errorf("claims = %+v", claimed)
-	}
 
 	// Without the session cookie the API refuses and the pages never show data.
 	req := httptest.NewRequest("GET", pathInvitations, nil)

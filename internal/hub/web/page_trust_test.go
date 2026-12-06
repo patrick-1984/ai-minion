@@ -1,8 +1,9 @@
 package web
 
-// W3 (v0.11.0 trust ceremony): the Hub fingerprint as six words on the Add
-// worker page (M12a), in the answer of a one-time key (M12b), on the
-// identity page, and on the pending Worker row with its confirm texts (M12c).
+// W3 (v0.11.0 trust ceremony): the Hub fingerprint as six words in the answer
+// of a one-time key (M12b), on the identity page, and on the pending Worker
+// row with its confirm texts (M12c). The block of the Add worker page (M12a)
+// went with the pairing code form (epic E6).
 
 import (
 	"bytes"
@@ -32,25 +33,24 @@ func trustFingerprint(t *testing.T) identity.Fingerprint {
 	return fp
 }
 
-func TestAddWorkerPageShowsTheHubFingerprintBlock(t *testing.T) {
+// TestRetirementAddWorkerPageHasNoPairingCodeForm (epic E6, item W12): the
+// Add worker page no longer takes the pairing code a Worker shows, nor offers
+// "minion worker pair" or "minion worker join"; it still has the one-time key
+// form for a small device, and a post of a pairing code finds no form.
+func TestRetirementAddWorkerPageHasNoPairingCodeForm(t *testing.T) {
 	fp := trustFingerprint(t)
 	connect(t, newFakeOps())
 	SetPublicURL(func(*http.Request) string { return "https://hub.example.com" })
 	t.Cleanup(func() { SetPublicURL(nil) })
 	release := SetHubFingerprint(func() string { return fp.String() })
 	t.Cleanup(release)
-	body := onbGet(t, onbUser(t), pathAddWorker).Body.String()
-	mustHave(t, body, "Give the Worker this Hub's fingerprint", `class="fp-words">`+fp.Words()+`<`,
-		"minion worker join https://hub.example.com --hub-fingerprint "+fp.String(), `data-copy="#hub-join"`,
-		"The Worker then pairs only with this Hub", "minion hub identity --words", "Worker v0.11.0 or later")
-	mustNotHave(t, body, "0.10 or newer")
-
-	// No root: no block.
-	release()
-	SetHubFingerprint(func() string { return "" })
-	t.Cleanup(func() { SetHubFingerprint(nil) })
-	body = onbGet(t, onbUser(t), pathAddWorker).Body.String()
-	mustNotHave(t, body, "data-hub-fingerprint", "--hub-fingerprint")
+	body := mainOf(t, onbGet(t, onbUser(t), pathAddWorker).Body.String())
+	mustHave(t, body, "data-small-device-key", `hx-post="/workers/add/key"`)
+	mustNotHave(t, body, "Pairing code", "Pair with a code", "minion worker pair", "minion worker join", `hx-post="/workers/add"`,
+		`name="code"`, "data-hub-fingerprint", "Give the Worker this Hub's fingerprint")
+	if rec := onbPost(t, onbUser(t), pathAddWorker, url.Values{"code": {"MN-7K2M-Q9XP"}}); rec.Code == http.StatusOK {
+		t.Errorf("a post of a pairing code = %d %q, want no form behind it", rec.Code, rec.Body)
+	}
 }
 
 // The one-time key of a small device names the Hub fingerprint it is bound to.

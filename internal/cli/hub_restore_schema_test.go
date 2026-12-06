@@ -355,3 +355,50 @@ func TestRunHubRestoreCarriesRegistrationRequests(t *testing.T) {
 		t.Fatalf("restored domains = %v, %v", d, err)
 	}
 }
+
+// Migration 0048 (retirement of the pairing code, epic E6): an archive of the
+// schema before it (v0.28.0) restores, and at its next start the restored Hub
+// has no pairing tables and no reusable key a person created.
+func TestRunHubRestoreOfASchema47ArchiveRetiresPairing(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, "0048"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO invitation_keys (id, secret_hash, mode, kind, ttl, creator_id, created_at)
+		VALUES ('k-reusable', randomblob(32), 'reusable', 'private', 'unlimited', 'u1', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`archive schema (\d+), written by minion [^;]+; installed schema (\d+)`).FindStringSubmatch(out.String())
+	if m == nil || m[1] != "47" {
+		t.Fatalf("want archive schema 47 in %q", out.String())
+	}
+	if n, err := strconv.Atoi(m[2]); err != nil || n < 48 {
+		t.Fatalf("installed schema %q, want 48 or later", m[2])
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	var revoked bool
+	if err := r.DB().QueryRowContext(ctx, `SELECT revoked FROM invitation_keys WHERE id = 'k-reusable'`).Scan(&revoked); err != nil || !revoked {
+		t.Fatalf("the reusable key after the restore: revoked %v, %v", revoked, err)
+	}
+	var tables int
+	if err := r.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('pending_pairings', 'used_pairing_codes')`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("pairing tables after the restore: %d, %v", tables, err)
+	}
+}

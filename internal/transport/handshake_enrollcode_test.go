@@ -2,7 +2,6 @@ package transport
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -102,7 +101,7 @@ func TestEnrollCodeHandshake(t *testing.T) {
 			t.Fatalf("the Hub claimed %+v, want one claim of pairing id %s for the Worker key", claims, code.PairingID())
 		}
 		if o.hub.Worker.Mode != ModeEnrollCode || o.hub.Worker.PairingID != code.PairingID() ||
-			!bytes.Equal(o.hub.WorkerPub, wc.Key.Public()) || o.hub.Admitted || o.worker.Admitted {
+			!bytes.Equal(o.hub.WorkerPub, wc.Key.Public()) {
 			t.Errorf("hub result %+v", o.hub)
 		}
 		if !bytes.Equal(o.worker.Pin.Pub, hc.Cert.RootPub) || o.worker.Pin.Seq != 0 || !o.worker.PinChanged {
@@ -114,7 +113,7 @@ func TestEnrollCodeHandshake(t *testing.T) {
 			auth.Ratchet.MaxSerial != hc.Cert.Serial || !bytes.Equal(auth.Ratchet.Root, hc.Cert.RootPub) {
 			t.Errorf("HubAuth before sig_worker %+v", auth)
 		}
-		// The exchange of pair_code: hellos, pake.msg both ways, the Worker's
+		// The CPace exchange: hellos, pake.msg both ways, the Worker's
 		// confirmation first, then the signatures.
 		if got := strings.Join(frameTypes(t, o.wWire), ","); got != "hello,pake.msg,pake.confirm,sig" {
 			t.Errorf("worker frames %s", got)
@@ -273,15 +272,13 @@ func TestEnrollCodeHandshakeRefusalIsTheOnlyFrame(t *testing.T) {
 	}
 }
 
-// TestEnrollCodeHandshakeNeverTakesPairAdmit: an admission cannot replace the
-// invitation code, also for a Worker that would accept one in pair_code mode.
+// TestEnrollCodeHandshakeNeverTakesPairAdmit: an admission (the pair.admit
+// frame of the retired pairing code) cannot replace the invitation code.
 func TestEnrollCodeHandshakeNeverTakesPairAdmit(t *testing.T) {
 	wc, hc, _, _ := codeConfigs(t)
-	wc.AllowAdmit = true
 	o := runPair(t, wc, hc, func(fromWorker bool, idx int, body []byte) []byte {
 		if !fromWorker && idx == 1 { // the Hub's pake.msg
-			out, _ := json.Marshal(pairAdmitFrame{Type: proto.TypePairAdmit})
-			return out
+			return []byte(`{"type":"pair.admit"}`)
 		}
 		return body
 	})
@@ -294,7 +291,7 @@ func TestEnrollCodeHandshakeNeverTakesPairAdmit(t *testing.T) {
 }
 
 // TestEnrollCodeHandshakeHelloAndConfig: the hello of enroll_code carries the
-// pairing id and only that mode or pair_code may; a Worker needs a code.
+// pairing id and only that mode may; a Worker needs a code.
 func TestEnrollCodeHandshakeHelloAndConfig(t *testing.T) {
 	if !ModeEnrollCode.Valid() || ModeEnrollCode != "enroll_code" {
 		t.Fatalf("mode %q", ModeEnrollCode)
@@ -303,12 +300,6 @@ func TestEnrollCodeHandshakeHelloAndConfig(t *testing.T) {
 	a, b := net.Pipe()
 	if _, err := WorkerHandshake(a, WorkerConfig{Key: k, Mode: ModeEnrollCode}); !errors.Is(err, ErrConfig) {
 		t.Errorf("enroll_code without a code: %v", err)
-	}
-	_ = b.Close()
-	// A pairing code given in the field of the other mode is not used.
-	a, b = net.Pipe()
-	if _, err := WorkerHandshake(a, WorkerConfig{Key: k, Mode: ModeEnrollCode, PairingCode: identity.NewPairingCode()}); !errors.Is(err, ErrConfig) {
-		t.Errorf("enroll_code with only a pairing code: %v", err)
 	}
 	_ = b.Close()
 

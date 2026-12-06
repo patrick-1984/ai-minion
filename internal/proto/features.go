@@ -48,12 +48,6 @@ const (
 	// only when the install method allows it (not a package, not a container,
 	// not disabled with remote_update=off).
 	FeatureSelfUpdate = "self.update"
-	// FeaturePairAdmit: in pair_code mode the Worker accepts a pair.admit frame
-	// in place of the Hub's pake.msg (a pairing request that an administrator
-	// admitted after comparing the fingerprint words, v0.12.0). A Hub before
-	// v0.28.0 lists only such Workers under Pairing requests; a Hub of v0.28.0
-	// or later lists none and never sends pair.admit.
-	FeaturePairAdmit = "pair.admit"
 	// FeatureMasterSessionV1 offers the session-bound master control lane.
 	FeatureMasterSessionV1 = "master.session.v1"
 	// FeatureSendTextAgentOnly protects the resolved pane under the local lock.

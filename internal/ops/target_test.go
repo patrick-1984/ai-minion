@@ -122,3 +122,11 @@ func TestTargetJSON(t *testing.T) {
 		t.Fatalf("String() = %q", got)
 	}
 }
+
+func TestValidWorkerNameIsTheTargetRule(t *testing.T) {
+	for name, want := range map[string]bool{"pi": true, "build-box_2": true, "": false, "a b": false, "a:b": false, "tab\t": false} {
+		if got := ValidWorkerName(name); got != want {
+			t.Errorf("ValidWorkerName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

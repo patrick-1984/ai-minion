@@ -132,14 +132,13 @@ func newWorkerStatusCmd(deps workerStatusDeps) *cobra.Command {
 		Short: "Show the state of this Worker",
 		Long: `Show the state of this Worker: version, mode (Solo or Hub), Hub URL,
 connection state and last error, pinned Hub fingerprint, Worker fingerprint,
-owner, pending pairing code, share mode, preview-only flag, tmux socket and the
-number of tmux sessions.
+owner, share mode, preview-only flag, tmux socket and the number of tmux
+sessions.
 
 Status reads the Worker's state directory, so it works whether or not the
-Worker is running. The connection state, the last error and the pairing code
-are live data: status asks the running Worker for them over its local socket.
-When no Worker answers (or it cannot tell, as for the pairing code), status
-prints "unknown" for them.
+Worker is running. The connection state and the last error are live data:
+status asks the running Worker for them over its local socket. When no Worker
+answers, status prints "unknown" for them.
 
 --json prints the same facts as JSON, with a daemon object (instance, version,
 start time, process id) from the running Worker; "version" stays the version of
