@@ -292,6 +292,20 @@ minion workers_list
 minion session_snapshot --target <worker-id>:<session>
 ```
 
+Or the human signs this command line in, without a key file:
+
+```sh
+minion login --server https://<hub>     # shows an address and a code; the human signs in there
+minion workers_list
+minion logout                           # ends the sign-in: the key is revoked and its file deleted
+```
+
+The sign-in is the human's: give them the address and the code, never sign in for them. The Hub then gives this
+command line a login key with the human's own rights, kept in a private file (never printed). While it exists,
+every command and `minion mcp` of this user account go to that Hub with that key whenever neither `MINION_HUB_URL`
+nor `MINION_API_KEY_FILE` is set, also inside a Minion session: they then act with the human's rights, not through
+the local Worker.
+
 ## 8. When something fails
 
 - Add `-v` to any command for debug logs; `minion worker status` shows the last connection error.
