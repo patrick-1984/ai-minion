@@ -381,8 +381,9 @@ func TestCallSignMasterEnvelope(t *testing.T) {
 	}
 }
 
-// TestCallSignRoutingSpelling: a call whose arguments name worker_id or
-// target in another spelling is refused before anything is sent, so that the
+// TestCallSignRoutingSpelling: a sessions_list on the call stream whose
+// arguments name worker_id in another spelling is refused before anything is
+// sent (the call server reads worker_id by its exact name), so that the
 // Worker signs no target the Hub could read differently.
 func TestCallSignRoutingSpelling(t *testing.T) {
 	key, self, a, b := signKey(t), ops.NewUUIDv7(), ops.NewUUIDv7(), ops.NewUUIDv7()
@@ -399,10 +400,6 @@ func TestCallSignRoutingSpelling(t *testing.T) {
 		if proto.CodeOf(err) != proto.CodeInvalidArgument {
 			t.Fatalf("%s: err = %v, want invalid_argument", args, err)
 		}
-	}
-	args := `{"request_id":"` + ops.NewUUIDv7() + `","Target":{"worker_id":"` + a + `","session_name":"main"},"text":"hi"}`
-	if err := c.Do(context.Background(), ops.OpPipeSend, json.RawMessage(args), nil); proto.CodeOf(err) != proto.CodeInvalidArgument {
-		t.Fatalf("pipe_send with Target: err = %v, want invalid_argument", err)
 	}
 	if n := len(requestsOf(h)); n != 0 {
 		t.Fatalf("%d requests reached the Hub", n)

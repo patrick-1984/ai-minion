@@ -159,7 +159,7 @@ The columns:
 |---|---|---|---|
 | pipe_send | message_id | Always, the id of the message it stored | internal/hub/workers/pipe.go:451 |
 | send_text | agent_only | Always on the master lane; on a call stream for a caller whose only right on the target is a Message grant | master_calls.go:538; session_control_calls.go:148-167 |
-| send_text | submit | Set to true in the same Message grant case; the master lane refuses a prompt without it. On a signed call (E5) the exception to the Hub members: the target keeps the caller's signed `submit`, and the Hub's `submit` applies only to a `send_text` the target's map allows as the prompt of a Message grant and not as signed | same |
+| send_text | submit | Set to true in the same Message grant case; the master lane refuses a prompt without it. On a signed call (E5) the exception to the Hub members: the target keeps the caller's signed `submit`; in map enforcement the Hub's `submit` applies only to a `send_text` the target's map allows as the prompt of a Message grant and not as signed, and in the legacy model (no map) the Hub's `submit` applies | same |
 | share_get, share_set | with_revision | Always | internal/hub/api/h_share.go:77-81 |
 | share_set | op_seq | Always, the Hub's own order of its changes | h_share.go:88 |
 | worker_usage | after_event | Always, the Hub's cursor of the Worker | internal/hub/server/usage_collection.go:37 |

@@ -436,7 +436,6 @@ func TestCallRelaySignsHandshakes(t *testing.T) {
 	ctx := t.Context()
 	st := &signsStore{}
 	p := newPolicyPush(st, slog.New(slog.DiscardHandler))
-	p.debounce = time.Millisecond
 	// The connection in place does not sign.
 	admitO, _, err := p.callerSigns(ctx, "w", false)
 	if err != nil {
@@ -492,13 +491,12 @@ func TestCallRelaySignsHandshakes(t *testing.T) {
 }
 
 // TestCallRelaySignsRemark: a mark that fails when a handshake takes its value
-// back is retried, and else made by the next handshake, even one that does
-// not change signs_calls.
+// back is made by the next handshake, even one that does not change
+// signs_calls.
 func TestCallRelaySignsRemark(t *testing.T) {
 	ctx := t.Context()
 	st := &signsStore{}
 	p := newPolicyPush(st, slog.New(slog.DiscardHandler))
-	p.debounce = time.Millisecond
 	_, undo, err := p.callerSigns(ctx, "w", true)
 	if err != nil {
 		t.Fatal(err)

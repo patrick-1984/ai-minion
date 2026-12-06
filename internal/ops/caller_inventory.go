@@ -405,8 +405,9 @@ func LookupCallers(op string) (OpCallers, bool) {
 // the target takes each of them from hub_args, or its default, and never
 // from the caller's signed bytes, and every other member from those bytes
 // only. One exception: submit of send_text stays the caller's signed member;
-// the Hub's submit counts only for the prompt of a Message grant, a send_text
-// the target's access map allows as that prompt and not as signed (caller
+// in map enforcement the Hub's submit counts only for the prompt of a Message
+// grant, a send_text the target's access map allows as that prompt and not as
+// signed, and in the legacy model (no map) the Hub's submit applies (caller
 // inventory, finding 3). nil for an operation that has none or no row.
 func HubOwnedMembers(op string) []string {
 	r, ok := LookupCallers(op)

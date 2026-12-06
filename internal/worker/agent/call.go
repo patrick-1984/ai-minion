@@ -448,7 +448,7 @@ func (c *CallClient) sign(ctx context.Context, l *Link, f *callFrame) (release f
 	if err != nil {
 		return nil, err
 	}
-	target, err := signedTarget(f.Op, args, l.Welcome.WorkerID)
+	target, err := signedTarget(f.Op, args, l.Welcome.WorkerID, true)
 	if err != nil {
 		return nil, err
 	}
@@ -507,17 +507,18 @@ func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (j
 // signedTarget returns the Worker that a call of op with the arguments args
 // addresses, from the member the Hub routes op by (the caller inventory):
 // target.worker_id of the arguments, or their member worker_id, or self when
-// they name no Worker. A member that names target or worker_id in another
-// spelling is invalid_argument: JSON names match without regard to case
-// here, while the Hub reads some of them by their exact name, so the two
-// could read different Workers.
-func signedTarget(op string, args []byte, self string) (string, error) {
-	var obj map[string]json.RawMessage
-	_ = json.Unmarshal(args, &obj)
-	for name := range obj {
-		for _, m := range []string{"target", "worker_id"} {
-			if name != m && strings.EqualFold(name, m) {
-				return "", proto.NewError(proto.CodeInvalidArgument, fmt.Sprintf("the member %q of the arguments must be written %q", name, m))
+// they name no Worker. The call server reads worker_id of sessions_list by
+// its exact name, while JSON names match here without regard to case: a
+// sessions_list on the call stream (callStream) that names worker_id in
+// another spelling is invalid_argument, so that the two cannot read
+// different Workers.
+func signedTarget(op string, args []byte, self string, callStream bool) (string, error) {
+	if callStream && op == ops.OpSessionsList {
+		var obj map[string]json.RawMessage
+		_ = json.Unmarshal(args, &obj)
+		for name := range obj {
+			if name != "worker_id" && strings.EqualFold(name, "worker_id") {
+				return "", proto.NewError(proto.CodeInvalidArgument, fmt.Sprintf("the member %q of the arguments must be written \"worker_id\"", name))
 			}
 		}
 	}
@@ -557,7 +558,7 @@ func (l *Link) signMaster(req *proto.MasterCallRequest, session string) (release
 	if err != nil {
 		return nil, err
 	}
-	target, err := signedTarget(req.Args.Operation, args, l.Welcome.WorkerID)
+	target, err := signedTarget(req.Args.Operation, args, l.Welcome.WorkerID, false)
 	if err != nil {
 		return nil, err
 	}

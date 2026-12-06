@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
-	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -113,8 +112,8 @@ func callSigns(features []string) bool {
 // value; it is then the value of the last admitted connection. A handshake
 // that a later one replaced settles nothing, except that its admit publishes
 // its value when no later handshake is still open. A mark that fails while
-// settling is retried a few times and else made by the next handshake of any
-// Worker, so that no map keeps a value that was taken back.
+// settling is made by the next handshake of any Worker, so that no map keeps
+// a value that was taken back.
 func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) (admit func() (mark func()), undo func(), err error) {
 	p.mu.Lock()
 	p.signsSeq++
@@ -172,23 +171,15 @@ func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs boo
 }
 
 // markSettled marks every Worker for a new access map after the record of
-// workerID was settled to another value. A mark that fails is retried a few
-// times; if it still fails, the next handshake of any Worker marks.
+// workerID was settled to another value. If the mark fails, the next
+// handshake of any Worker marks.
 func (p *policyPush) markSettled(ctx context.Context, workerID string) {
-	ctx = context.WithoutCancel(ctx)
-	var err error
-	for i := range 3 {
-		if i > 0 {
-			time.Sleep(p.debounce)
-		}
-		if err = p.st.MarkPolicy(ctx, true); err == nil {
-			return
-		}
+	if err := p.st.MarkPolicy(context.WithoutCancel(ctx), true); err != nil {
+		p.mu.Lock()
+		p.signsRemark = true
+		p.mu.Unlock()
+		p.log.Warn("workers: cannot mark the access maps after a change of signs_calls; the next connection marks them", "worker_id", workerID, "error", err.Error())
 	}
-	p.mu.Lock()
-	p.signsRemark = true
-	p.mu.Unlock()
-	p.log.Warn("workers: cannot mark the access maps after a change of signs_calls; the next connection marks them", "worker_id", workerID, "error", err.Error())
 }
 
 // setSigns records signs for workerID; the caller holds p.mu.
