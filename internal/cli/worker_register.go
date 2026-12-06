@@ -547,6 +547,8 @@ func (f *regFront) followWorker(ctx context.Context, read func(context.Context) 
 				return true, nil
 			case v != nil && !registering(v):
 				return false, registrationEnded(*v)
+			case v != nil && v.Saved:
+				// Not yet answered by the Hub: wait for its answer.
 			case v != nil:
 				f.show(*v)
 				if v.State == proto.RegisterAwaitingLogin && len(v.Providers) > 0 && f.until != untilFirstAnswer {
@@ -643,7 +645,9 @@ func awaitRegistration(ctx context.Context, read func(context.Context) (agent.St
 			return last, err
 		}
 		last = r
-		if r.Connection.Live && (r.Paired || registering(r.Registration)) {
+		// A registration counts once the Hub answered it: the saved view
+		// that a Worker shows before it reached the Hub does not.
+		if r.Connection.Live && (r.Paired || registering(r.Registration) && !r.Registration.Saved) {
 			return r, nil
 		}
 		select {

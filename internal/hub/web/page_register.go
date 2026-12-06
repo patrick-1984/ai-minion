@@ -91,6 +91,11 @@ type RegistrationPages struct {
 	Limiter RegistrationLimiter
 	// ClientIP returns the client address of a request.
 	ClientIP func(r *http.Request) netip.Addr
+	// EffectiveHTTPS reports whether the browser's request arrived over
+	// HTTPS (directly or through a trusted proxy): the local account form,
+	// which takes a Hub password, is offered and accepted only then. nil
+	// checks nothing (tests).
+	EffectiveHTTPS func(r *http.Request) bool
 	// Changes follows the event registration_request of the Hub's event
 	// feed as the signed-in user of r, for the live refresh of the menu
 	// "Registration requests" (page_registrations.go): the channel receives
@@ -158,6 +163,9 @@ type RegisterView struct {
 	StartURL  string
 	Local     bool
 	SignInURL string
+	// LocalNeedsHTTPS: the local account form is not offered, because the
+	// page was not opened over HTTPS.
+	LocalNeedsHTTPS bool
 	// Request is the request with its approval controls, for a session
 	// that may decide it; nil otherwise.
 	Request *RegisterRequestView
@@ -199,6 +207,16 @@ type RegisterRequested struct {
 	LoginURL string
 }
 
+// registerHTTPSText says why the local account form is not used over plain
+// HTTP.
+const registerHTTPSText = "A Hub password is taken only over HTTPS. Open this page through the Hub's https address, " +
+	"or ask a Hub administrator for an invitation code."
+
+// https reports whether r may carry a Hub password.
+func (p *RegistrationPages) https(r *http.Request) bool {
+	return p.EffectiveHTTPS == nil || p.EffectiveHTTPS(r)
+}
+
 func registerPageData(r *http.Request) (any, error) {
 	p, id := registrationPagesFor(r)
 	if p == nil {
@@ -210,7 +228,9 @@ func registerPageData(r *http.Request) (any, error) {
 	d := RegisterView{ID: id}
 	if providerID, isLocal, ok := p.Requests.PageSignIn(id); ok {
 		d.SignIn, d.Local = true, isLocal
-		if isLocal {
+		if isLocal && !p.https(r) {
+			d.LocalNeedsHTTPS = true
+		} else if isLocal {
 			d.SignInURL = registerPagePath(id) + "/signin"
 			if c, err := r.Cookie(session.CookieName); err == nil && c.Value != "" {
 				d.CSRF = session.CSRFToken(c.Value)
@@ -343,6 +363,10 @@ func handleRegisterSignIn(w http.ResponseWriter, r *http.Request) {
 	}
 	if _, isLocal, ok := p.Requests.PageSignIn(id); !ok || !isLocal || p.Passwords == nil {
 		writeResultError(w, registerGoneText)
+		return
+	}
+	if !p.https(r) {
+		writeResultError(w, registerHTTPSText)
 		return
 	}
 	name, password := strings.TrimSpace(r.PostFormValue("username")), r.PostFormValue("password")

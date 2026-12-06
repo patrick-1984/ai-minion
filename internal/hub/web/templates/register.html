@@ -42,7 +42,9 @@ confirmation code is in .Data.Request only for an admin. */}}
 {{end}}{{else}}
 <section class="card auth-card" aria-labelledby="register-h" data-register>
   <h1 id="register-h">Register a Worker</h1>
-  {{if .SignIn}}{{if .Local}}
+  {{if .SignIn}}{{if .LocalNeedsHTTPS}}
+  <p data-register-https>A Hub password is taken only over HTTPS. Open this page through the Hub's https address, or ask a Hub administrator for an invitation code.</p>
+  {{else if .Local}}
   <p>Sign in with the name and password of your Hub account to register the Worker. Afterwards it waits for approval.</p>
   <form method="post" action="{{.SignInURL}}" hx-post="{{.SignInURL}}" hx-target="#register-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]"{{if .CSRF}} hx-headers='{"X-Minion-CSRF":"{{.CSRF}}"}'{{end}} data-register-local>
     <div class="field">

@@ -144,7 +144,7 @@ func initRegistration(_ context.Context, env *Env, catalog *ops.Registry) error 
 	}
 	signIn.SetRegistrationPage(registrationPage{regs: regs, pol: pol})
 	release := web.SetRegistrationPages(&web.RegistrationPages{
-		Requests: regs, Passwords: passwords, Limiter: limiter, ClientIP: nw.ClientIP,
+		Requests: regs, Passwords: passwords, Limiter: limiter, ClientIP: nw.ClientIP, EffectiveHTTPS: nw.EffectiveHTTPS,
 	})
 	env.OnStop(func(context.Context) error {
 		release()

@@ -151,8 +151,9 @@ type RegistrationView struct {
 	// Error says why the registration stopped.
 	Error string `json:"error,omitempty"`
 	// Saved is true for the view of the resume record that a run shows
-	// before the Hub answered it: it is not an answer of the Hub.
-	Saved bool `json:"-"`
+	// before the Hub answered it: it is not an answer of the Hub, and a
+	// command does not hand over or commit a replacement on it.
+	Saved bool `json:"saved,omitempty"`
 }
 
 // Errors of [RegistrationStatus.Choose].

@@ -742,6 +742,33 @@ func TestWorkerRegisterCLIReplace(t *testing.T) {
 	}
 }
 
+// awaitRegistration counts the running Worker's registration only once the
+// Hub answered it: the saved view it shows before it reached the Hub does
+// not let a replacement commit.
+func TestWorkerRegisterCLIAwaitNeedsTheHubsAnswer(t *testing.T) {
+	saved, fresh := approvalView(), approvalView()
+	saved.Saved = true
+	status := &fakeWorkerStatus{reports: []agent.StatusReport{statusOf(true, false, "connecting", &saved),
+		statusOf(true, false, "connecting", &saved), statusOf(true, false, "idle", &fresh)}}
+	read := func(ctx context.Context) (agent.StatusReport, error) { return status.read(ctx, "", nil) }
+	rep, err := awaitRegistration(context.Background(), read, time.Millisecond)
+	if err != nil || rep.Registration == nil || rep.Registration.Saved || status.calls != 3 {
+		t.Fatalf("report %+v after %d reads, %v", rep.Registration, status.calls, err)
+	}
+	only := &fakeWorkerStatus{reports: []agent.StatusReport{statusOf(true, false, "connecting", &saved)}}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := awaitRegistration(ctx, func(ctx context.Context) (agent.StatusReport, error) { return only.read(ctx, "", nil) },
+		time.Millisecond); err == nil {
+		t.Fatal("a saved view counted as the Hub's answer")
+	}
+	// The saved flag reaches the local status JSON.
+	b, _ := json.Marshal(saved)
+	if !strings.Contains(string(b), `"saved":true`) {
+		t.Errorf("status JSON %s", b)
+	}
+}
+
 // A replacement without a terminal keeps the old profile until the new
 // Worker's sign-in is done: a sign-in that ends without one restores the old
 // Worker.

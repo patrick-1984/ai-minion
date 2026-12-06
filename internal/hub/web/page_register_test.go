@@ -409,3 +409,20 @@ func TestRegisterPageLocalAccount(t *testing.T) {
 		t.Errorf("cross-site POST = %d, password checks %d -> %d", rec.Code, n, pw.count())
 	}
 }
+
+// Over plain HTTP the local account form is not offered, and a posted
+// password is refused before it is checked.
+func TestRegisterPageLocalAccountNeedsHTTPS(t *testing.T) {
+	srv, _, pw := regPages(t, map[string]string{regID: ""})
+	p := registrationPages.Load()
+	plain := *p
+	plain.EffectiveHTTPS = func(*http.Request) bool { return false }
+	t.Cleanup(SetRegistrationPages(&plain))
+	body := mainOf(t, get(t, srv, registerPagePath(regID)).Body.String())
+	mustHave(t, body, "data-register-https", "only over HTTPS")
+	mustNotHave(t, body, "data-register-local", `name="password"`)
+	rec := serve(srv, httptestPost(registerPagePath(regID)+"/signin", url.Values{"username": {"jordan"}, "password": {"right"}}))
+	if !strings.Contains(rec.Body.String(), "only over HTTPS") || pw.count() != 0 {
+		t.Fatalf("POST = %d %s, password checks %d", rec.Code, rec.Body, pw.count())
+	}
+}
