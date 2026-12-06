@@ -130,6 +130,10 @@ type RemoveActor struct {
 	ID string
 	// ActingAs is the user an admin acts as; empty otherwise.
 	ActingAs string
+	// Reason is the reason a Worker that retires itself gives
+	// (ops.RetireReasonReset or ops.RetireReasonReplace), recorded as
+	// reason=<value>; empty otherwise.
+	Reason string
 }
 
 // RemoveResult describes what a removal did.
@@ -232,7 +236,17 @@ func notFound(err error) error {
 func (r *Remover) event(a RemoveActor, workerID, outcome string) audit.Event {
 	return audit.Event{
 		Actor: a.ID, ActingAs: a.ActingAs, Action: AuditActionWorkerRemove, Target: workerID, Outcome: outcome,
+		Detail: reasonDetail(a.Reason),
 	}
+}
+
+// reasonDetail is the audit detail of a Worker's reason for leaving: empty for
+// none.
+func reasonDetail(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return "reason=" + reason
 }
 
 // RegistryRevoker is the production [LiveRevoker]: it sends the signed revoke

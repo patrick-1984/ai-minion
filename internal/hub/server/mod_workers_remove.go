@@ -102,12 +102,13 @@ func initWorkersRemove(_ context.Context, env *Env) error {
 }
 
 // retireRemoval adapts the remover to the removal function of the worker_retire
-// call. The actor is the retiring Worker ("worker:<id>"). The Remover writes the
-// ok audit record in its transaction; not_found (removed meanwhile, or by a
-// duplicate call) is the success of an idempotent retirement.
+// call. The actor is the retiring Worker ("worker:<id>"), with its reason for
+// leaving (reset or replace) when it gave one. The Remover writes the ok audit
+// record in its transaction; not_found (removed meanwhile, or by a duplicate
+// call) is the success of an idempotent retirement.
 func retireRemoval(rm *workers.Remover) workers.RemoveWorkerFunc {
-	return func(ctx context.Context, workerID, removedBy string, _ int64) error {
-		_, err := rm.Remove(ctx, workers.RemoveActor{ID: removedBy}, workerID)
+	return func(ctx context.Context, workerID, removedBy, reason string, _ int64) error {
+		_, err := rm.Remove(ctx, workers.RemoveActor{ID: removedBy, Reason: reason}, workerID)
 		if proto.CodeOf(err) == proto.CodeNotFound {
 			return nil
 		}

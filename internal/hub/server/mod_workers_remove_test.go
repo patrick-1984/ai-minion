@@ -323,7 +323,7 @@ func TestWorkerRetireOnTheRealHubRevokesBoundKeysAndDeletesTrust(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := retireRemoval(rm)(ctx, w.ID, "worker:"+w.ID, 0); err != nil {
+	if err := retireRemoval(rm)(ctx, w.ID, "worker:"+w.ID, "", 0); err != nil {
 		t.Errorf("retiring an already removed Worker = %v, want success", err)
 	}
 }

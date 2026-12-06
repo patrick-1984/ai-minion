@@ -1189,7 +1189,9 @@ func NewService(_ context.Context, o ServiceOptions) (*Service, error) {
 	if ts, ok := o.Store.(interface {
 		TombstoneWorker(ctx context.Context, id, removedBy string, removedAt int64) error
 	}); ok && o.RemoveWorker == nil {
-		o.RemoveWorker = ts.TombstoneWorker
+		o.RemoveWorker = func(ctx context.Context, id, removedBy, _ string, removedAt int64) error {
+			return ts.TombstoneWorker(ctx, id, removedBy, removedAt)
+		}
 	}
 	chain := o.Chain
 	if rs, ok := o.Store.(interface {
