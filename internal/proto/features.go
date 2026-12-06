@@ -115,6 +115,20 @@ const (
 	// Hub refuses it a one-time invitation key, which is for small devices
 	// that cannot use codes.
 	FeatureEnrollCode = "enroll.code"
+
+	// FeaturePolicyMap: the Worker applies an access map (epic E4). It reads
+	// the welcome member enforcement (absent: legacy; EnforcementMap: map
+	// enforcement; any other value ends the connection), verifies and
+	// applies the signed policy.map frames, answers policy.ack, and in map
+	// enforcement decides every request of the Hub by its map. Announced
+	// only while [PolicyMapEnabled] is on.
+	FeaturePolicyMap = "policy.map"
+	// PolicyMapEnabled is the build switch of epic E4 (access map). While it
+	// is off the Worker does not announce [FeaturePolicyMap], and the Hub
+	// states no enforcement in the welcome and sends no map, so that a build
+	// of main contains only complete epics. The last pull request of the
+	// epic turns it on and removes it.
+	PolicyMapEnabled = false
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

@@ -408,7 +408,8 @@
                           "enum": [
                             "worker_offline",
                             "hub_cert_expired",
-                            "paused"
+                            "paused",
+                            "not_ready"
                           ]
                         }
                       }
@@ -419,7 +420,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: worker_offline, hub_cert_expired, paused."
+        "description": "Error envelope with one of the codes: worker_offline, hub_cert_expired, paused, not_ready."
       }
     },
     "schemas": {
@@ -1799,7 +1800,8 @@
           "file_type_refused",
           "transfer_too_large",
           "integrity_failed",
-          "transfer_expired"
+          "transfer_expired",
+          "not_ready"
         ],
         "type": "string"
       },

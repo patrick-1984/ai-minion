@@ -67,6 +67,7 @@ const (
 	CodeTransferTooLarge        Code = "transfer_too_large"
 	CodeIntegrityFailed         Code = "integrity_failed"
 	CodeTransferExpired         Code = "transfer_expired"
+	CodeNotReady                Code = "not_ready"
 )
 
 type codeInfo struct {
@@ -134,6 +135,7 @@ var codeTable = []codeInfo{
 	{CodeTransferTooLarge, 413, "The transfer exceeds a size, count, depth, header, manifest or free-space limit."},
 	{CodeIntegrityFailed, 502, "The transferred data failed verification; nothing was published."},
 	{CodeTransferExpired, 410, "The transfer expired or its leg token was already used."},
+	{CodeNotReady, 503, "The Worker has no access map from the Hub on this connection yet; retry shortly."},
 }
 
 var codeIndex = func() map[Code]codeInfo {

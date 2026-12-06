@@ -15,6 +15,9 @@ const (
 	PurposeRevoke          Purpose = "revoke"
 	PurposePAKEConfirm     Purpose = "pake-confirm"
 	PurposeHubCert         Purpose = "hub-cert"
+	// PurposePolicyMap signs the SHA-256 digest of an encoded access map
+	// with the Hub's operational key (epic E4, internal/policymap).
+	PurposePolicyMap Purpose = "policy-map"
 )
 
 const signPrefix = "minion/v1/"
@@ -22,7 +25,8 @@ const signPrefix = "minion/v1/"
 // Valid reports whether p is one of the accepted purposes.
 func (p Purpose) Valid() bool {
 	switch p {
-	case PurposeHandshakeHub, PurposeHandshakeWorker, PurposeTransition, PurposeRevoke, PurposePAKEConfirm, PurposeHubCert:
+	case PurposeHandshakeHub, PurposeHandshakeWorker, PurposeTransition, PurposeRevoke, PurposePAKEConfirm, PurposeHubCert,
+		PurposePolicyMap:
 		return true
 	}
 	return false

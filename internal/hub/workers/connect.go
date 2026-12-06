@@ -76,6 +76,12 @@ type Welcome struct {
 	// the connection, and the reconnect is welcomed without it.
 	Pending bool   `json:"pending,omitempty"`
 	Policy  Policy `json:"policy"`
+	// Enforcement states the enforcement model of this connection to a
+	// Worker that announced proto.FeaturePolicyMap (epic E4):
+	// proto.EnforcementMap, to a pending Worker too. Absent means the legacy
+	// model; a Worker ends the connection on any other value
+	// (proto.ParseEnforcement).
+	Enforcement string `json:"enforcement,omitempty"`
 	// HubTLS states how the request of this connection reached the Hub
 	// (v0.11.0, design 4.6): on the Hub's own TLS listener, with the key of
 	// the certificate served on that connection, or not. The Worker compares
