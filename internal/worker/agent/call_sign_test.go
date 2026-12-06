@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"sync"
 	"testing"
@@ -32,6 +33,16 @@ func signHub(t *testing.T, resolved ops.Target, resolveErr *proto.Error, check f
 		}
 		if check != nil {
 			check(req)
+		}
+		if row, _ := ops.LookupCallers(op); row.TwoEnds {
+			// The caller's end of a transfer gets the proof of its call.
+			var p proto.CallerProof
+			if json.Unmarshal(req["caller"], &p) == nil {
+				if r, err := p.Relay(req["args"]); err == nil {
+					reply(st, map[string]any{"type": proto.TypeOpResult, "result": map[string]any{"outcome": ops.OutcomeDelivered, "caller": r}})
+					return
+				}
+			}
 		}
 		reply(st, map[string]any{"type": proto.TypeOpResult, "result": ops.WriteResult{Outcome: ops.OutcomeDelivered}})
 	})
@@ -409,4 +420,60 @@ func TestCallSignRoutingSpelling(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkProof(t, h.requestAt(0), key, self, a, "")
+}
+
+// TestCallSignOwnEnd: the caller's end of a file transfer between two
+// Workers runs the whole check of design 3.5 over the admission of its call:
+// the proof the Hub relays back must be of the call this Worker has open,
+// verify with its own key over itself, the target it signed for, the
+// operation, the calling session and the relayed argument bytes. Otherwise
+// the call fails and no admission is returned.
+func TestCallSignOwnEnd(t *testing.T) {
+	key, self, other := signKey(t), ops.NewUUIDv7(), ops.NewUUIDv7()
+	var mode string
+	h := startCallHub(t, func(st *transport.Stream, req map[string]json.RawMessage) {
+		var p proto.CallerProof
+		_ = json.Unmarshal(req["caller"], &p)
+		args := []byte(req["args"])
+		res := ops.FileTransferResult{Stage: ops.FileStageAdmitted, TransferID: ops.NewUUIDv7(), Kind: ops.FileKindFile}
+		switch mode {
+		case "changed args":
+			args = bytes.Replace(args, []byte(`a.txt`), []byte(`b.txt`), 1)
+		case "other nonce":
+			n := make([]byte, proto.CallProofNonceLen)
+			p.Nonce = base64.RawURLEncoding.EncodeToString(n)
+		}
+		if mode != "missing" {
+			r, err := p.Relay(args)
+			if err != nil {
+				t.Error(err)
+			}
+			res.Caller = &r
+		}
+		reply(st, map[string]any{"type": proto.TypeOpResult, "result": res})
+	})
+	c := NewCallClient(CallConfig{})
+	_, end := signLink(t, h, c, HubWelcome{CallSignV1: true}, self, key)
+	defer end()
+
+	args := ops.FilePullArgs{Target: ops.Target{WorkerID: other, SessionName: "main"}, Path: "a.txt"}
+	for _, c2 := range []struct {
+		mode string
+		want proto.Code
+	}{{"", ""}, {"missing", proto.CodeCallerProofRequired}, {"changed args", proto.CodeCallerProofInvalid}, {"other nonce", proto.CodeCallerProofInvalid}} {
+		mode = c2.mode
+		var res ops.FileTransferResult
+		err := c.Do(WithSourceSession(context.Background(), "main"), ops.OpFilePull, args, &res)
+		if (c2.want == "") != (err == nil) || (err != nil && proto.CodeOf(err) != c2.want) {
+			t.Fatalf("%q: err = %v, want %q", c2.mode, err, c2.want)
+		}
+		if c2.want == "" && res.TransferID == "" {
+			t.Fatalf("%q: no admission", c2.mode)
+		}
+	}
+	// A call without two ends is not checked.
+	mode = "missing"
+	if err := c.Do(context.Background(), ops.OpSessionSnapshot, map[string]any{"target": map[string]any{"worker_id": other, "session_name": "main"}}, nil); err != nil {
+		t.Fatal(err)
+	}
 }

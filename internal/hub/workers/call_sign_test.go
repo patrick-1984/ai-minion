@@ -504,3 +504,31 @@ func TestCallRelayProofRefusalAudit(t *testing.T) {
 		t.Fatalf("forbidden: %q", got)
 	}
 }
+
+// TestCallRelayOwnEnd: the admission of a signed file transfer carries the
+// proof of the call with the caller's argument bytes, for the caller's end;
+// an unsigned call and any other result get nothing.
+func TestCallRelayOwnEnd(t *testing.T) {
+	key := newKey(t)
+	args := map[string]any{"target": target(wAlicePi1, "main"), "path": "a.txt"}
+	raw, proof := signCall(t, key, wAlicePi1.ID, wAlicePi2.ID, ops.OpFilePull, "main", args)
+	adm := ops.FileTransferResult{Stage: ops.FileStageAdmitted, TransferID: ops.NewUUIDv7()}
+	out, err := newCallerRelay(&proof, raw, "main").ownEnd(adm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := out.(ops.FileTransferResult)
+	nonce, sig, b, err := got.Caller.Decode()
+	if err != nil || !bytes.Equal(b, raw) || got.TransferID != adm.TransferID {
+		t.Fatalf("admission %+v: %v", got, err)
+	}
+	if n, s, _ := proof.Decode(); !bytes.Equal(n, nonce) || !bytes.Equal(s, sig) {
+		t.Fatal("the relayed proof is not the proof of the call")
+	}
+	if out, _ := (*callerRelay)(nil).ownEnd(adm); out.(ops.FileTransferResult).Caller != nil {
+		t.Fatal("an unsigned call got a proof")
+	}
+	if out, _ := newCallerRelay(&proof, raw, "main").ownEnd(ops.WriteResult{Outcome: ops.OutcomeDelivered}); out.(ops.WriteResult).Outcome != ops.OutcomeDelivered {
+		t.Fatalf("another result was changed: %+v", out)
+	}
+}

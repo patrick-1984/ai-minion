@@ -502,6 +502,13 @@ func (b *masterBroker) call(ctx context.Context, link *Link, req proto.MasterCal
 	}
 	write := req.Args.Operation == ops.OpSendText
 	err = b.caller.runRequest(ctx, link, req, write, nil, func(body json.RawMessage) { res.Result = body })
+	if err == nil && req.Caller != nil {
+		// The caller's end of a transfer checks the proof of its call
+		// (call.go).
+		if err := link.checkOwnEnd(req.Args.Operation, session, res.Result); err != nil {
+			return localapi.MasterResponse{}, err
+		}
+	}
 	var lost *CallLostError
 	if write && errors.As(err, &lost) {
 		res.Result, _ = json.Marshal(ops.WriteResult{

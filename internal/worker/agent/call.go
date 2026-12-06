@@ -277,7 +277,53 @@ func (c *CallClient) run(ctx context.Context, op string, args any, onElement fun
 		return err
 	}
 	defer release()
-	return c.runRequest(ctx, l, req, isWriteOp(op), onElement, onResult)
+	if req.Caller == nil {
+		return c.runRequest(ctx, l, req, isWriteOp(op), onElement, onResult)
+	}
+	var body json.RawMessage
+	if err := c.runRequest(ctx, l, req, isWriteOp(op), onElement, func(b json.RawMessage) { body = b }); err != nil {
+		return err
+	}
+	if err := l.checkOwnEnd(op, req.SourceSession, body); err != nil {
+		return err
+	}
+	onResult(body)
+	return nil
+}
+
+// checkOwnEnd runs the whole check of design 3.5 at the caller's end of a
+// call with two ends (a file transfer) that this Worker signed on l, over
+// the result of its call, while the call is still open: the result carries
+// the proof the Hub relays to this end; its nonce is the nonce of a call this
+// Worker has open, and it verifies with this Worker's own key over itself as
+// the sender, the target Worker it signed that call for, op, the calling
+// session and the digest of the relayed argument bytes. Any other operation
+// passes. A proof that is missing is caller_proof_required, one that does
+// not check out caller_proof_invalid; nothing of the transfer is started.
+func (l *Link) checkOwnEnd(op, session string, result json.RawMessage) error {
+	if row, _ := ops.LookupCallers(op); !row.TwoEnds {
+		return nil
+	}
+	var r struct {
+		Caller *proto.RelayedCallerProof `json:"caller"`
+	}
+	if json.Unmarshal(result, &r) != nil || r.Caller == nil {
+		return proto.NewError(proto.CodeCallerProofRequired, "the Hub's admission of this transfer carries no proof of this Worker's call")
+	}
+	nonce, sig, args, err := r.Caller.Decode()
+	if err != nil {
+		return err
+	}
+	invalid := proto.NewError(proto.CodeCallerProofInvalid, "the Hub's admission of this transfer carries no proof of a call this Worker has open")
+	target, open := l.open.target(nonce)
+	if !open || l.key == nil {
+		return invalid
+	}
+	data, err := proto.CallProofData(l.Welcome.WorkerID, target, op, session, args, nonce)
+	if err != nil || identity.Verify(l.key.Public(), identity.PurposeCallProof, data, sig) != nil {
+		return invalid
+	}
+	return nil
 }
 
 // runRequest writes a request on exactly the supplied link. The master broker

@@ -70,6 +70,23 @@ func (r *callerRelay) signed(f OpRequest) (OpRequest, error) {
 	return f, nil
 }
 
+// ownEnd returns the admission res of a file transfer with the proof of the
+// call r and the bytes of its arguments (caller), for the caller's end of the
+// transfer, which checks it as its own call (design 3.5, two ends). Any
+// other result, and a call without a proof (r nil), is returned as it is.
+func (r *callerRelay) ownEnd(res any) (any, error) {
+	adm, ok := res.(ops.FileTransferResult)
+	if !ok || r == nil {
+		return res, nil
+	}
+	p, err := r.proof.Relay(r.args)
+	if err != nil {
+		return nil, err
+	}
+	adm.Caller = &p
+	return adm, nil
+}
+
 // hubArgs returns the members of the arguments args of op that are the Hub's
 // own (ops.HubOwnedMembers), with the values the Hub set, as one JSON object;
 // a member the arguments leave out is left out, and the target takes its

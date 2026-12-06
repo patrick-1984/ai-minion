@@ -874,7 +874,10 @@ func (rt *Router) callFile(ctx context.Context, req CallRequest, out **call) (an
 		}
 	}
 	res, err := rt.callRouted(ctx, req, out)
-	return d.Finish(ctx, res, err)
+	if res, err = d.Finish(ctx, res, err); err != nil {
+		return res, err
+	}
+	return req.caller.ownEnd(res)
 }
 
 func (rt *Router) callRouted(ctx context.Context, req CallRequest, out **call) (any, error) {

@@ -33,7 +33,9 @@ package agent
 //     (a file transfer) that this Worker made to itself, it is also the
 //     caller's end: the nonce must be the nonce of a call it has open on this
 //     connection, signed for itself. No op.request reaches the caller's end
-//     of a transfer to another Worker; its end is its own call.
+//     of a transfer to another Worker: the Hub relays the proof back in the
+//     admission of the call, and the caller's end runs the same check over
+//     it before it starts the transfer ([Link.checkOwnEnd]).
 //  4. Replay window: a nonce this Worker accepted from the same calling Worker
 //     within the last [proto.CallReplayWindow] of its running time is
 //     caller_proof_replayed; otherwise it is kept, in memory only, at most
