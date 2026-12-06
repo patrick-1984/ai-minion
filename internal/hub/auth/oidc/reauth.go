@@ -39,8 +39,9 @@ import (
 // invitation (invitation_reveal, H24) shows the code of that invitation
 // instead: the callback applies the same checks, then asks the
 // [InvitationRevealer] for the code and renders it in its own answer, with
-// Cache-Control: no-store. It neither reads nor writes auth_at, so it raises
-// nothing, and its state, used once, shows no other invitation.
+// Cache-Control: no-store, and only while the session that started it is
+// still valid. It neither reads nor writes auth_at, so it raises nothing, and
+// its state, used once, shows no other invitation.
 
 // ReauthStartPath is the endpoint that starts a re-authentication.
 const ReauthStartPath = "/auth/reauth/oidc"
@@ -439,6 +440,12 @@ func (s *Service) reauthCallback(w http.ResponseWriter, r *http.Request, tx reau
 		return
 	}
 	if tx.purpose == ReauthPurposeReveal {
+		// The session that started the reveal must still be valid: one that
+		// was signed out or revoked meanwhile shows no code.
+		if !s.startedBySession(r, tx) {
+			fail("session")
+			return
+		}
 		// The proof was made for this invitation alone: it shows its code and
 		// leaves the session as it was.
 		s.reveal(w, r, tx)
@@ -452,6 +459,24 @@ func (s *Service) reauthCallback(w http.ResponseWriter, r *http.Request, tx reau
 		return
 	}
 	back("ok")
+}
+
+// startedBySession reports whether the request carries the session that
+// started tx and that session is still valid (not signed out, revoked,
+// expired, or of a deactivated account).
+func (s *Service) startedBySession(r *http.Request, tx reauthTx) bool {
+	c, err := r.Cookie(session.CookieName)
+	if err != nil || c.Value == "" {
+		return false
+	}
+	sess, err := s.Sessions.Resolve(r.Context(), c.Value)
+	if err != nil {
+		if !errors.Is(err, session.ErrNoSession) {
+			s.logger().Error("OIDC re-authentication: check the session", "error", err)
+		}
+		return false
+	}
+	return sess.ID == tx.sessionID && sess.UserID == tx.userID && sess.ActAs == nil
 }
 
 // markSession stores the verified auth_time of the ID token as the session's

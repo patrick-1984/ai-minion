@@ -260,3 +260,34 @@ func TestInvitationOpsRevealStartRefusals(t *testing.T) {
 		t.Errorf("RevealStartPath = %q", got)
 	}
 }
+
+// A session that is revoked while its reveal waits at the identity provider
+// shows no code: the callback checks the session that started the reveal.
+func TestInvitationOpsRevealNeedsTheSessionThatStartedIt(t *testing.T) {
+	h, rv := newRevealHub(t)
+	idpURL, status, _ := h.startPath(t, RevealStartPath(revealA))
+	if status != http.StatusOK {
+		t.Fatalf("start = %d", status)
+	}
+	h.setAuthTime(time.Now().Unix())
+	cb := h.walk(t, idpURL)
+	if err := session.NewManager(h.st).Revoke(context.Background(), h.token); err != nil {
+		t.Fatal(err)
+	}
+	code, body, _ := h.callback(t, cb)
+	if code == http.StatusOK || strings.Contains(body, codeA) {
+		t.Fatalf("callback after the revocation = %d %s", code, body)
+	}
+	if calls := rv.callList(); len(calls) != 0 {
+		t.Errorf("the revealer was asked: %v", calls)
+	}
+	audited := false
+	for _, ev := range h.aud.all() {
+		if ev.Action == AuditActionReauthFailed && strings.Contains(ev.Target, "reason=session") && strings.Contains(ev.Target, "purpose=reveal") {
+			audited = true
+		}
+	}
+	if !audited {
+		t.Error("the refusal was not audited")
+	}
+}
