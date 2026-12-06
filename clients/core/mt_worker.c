@@ -12,6 +12,8 @@
 #include "mt_keys.h"
 
 #define HS_TIMEOUT_MS 30000
+#define HELLO_CAP 3200        /* the Worker hello with its 1568-byte kem_w (2091 base64 characters) */
+#define HS_WIRE_MIN (HELLO_CAP + 4)
 #define KEEPALIVE_MS 30000
 #define DEAD_AFTER_MS 120000
 #define KIND_TIMEOUT_MS 10000
@@ -262,7 +264,7 @@ mt_worker *mt_worker_new(const mt_platform *p, const mt_config *cfg)
 	w->out = malloc(w->cfg.out_cap);
 	w->tx_cap = cfg->tx_rec_cap >= 512 && cfg->tx_rec_cap <= MT_REC_MAX_PLAIN ? cfg->tx_rec_cap : MT_REC_MAX_PLAIN;
 	w->rec = malloc(w->tx_cap);
-	w->wire = malloc(w->tx_cap + 20 > 1100 ? w->tx_cap + 20 : 1100); /* also carries the plaintext hello */
+	w->wire = malloc(w->tx_cap + 20 > HS_WIRE_MIN ? w->tx_cap + 20 : HS_WIRE_MIN); /* also carries the plaintext hello */
 	w->ctl_buf = malloc(4096);
 	w->streams = calloc((size_t)w->cfg.max_streams, sizeof(stream));
 	w->frame_pool = malloc(w->cfg.frame_cap * (size_t)w->cfg.max_streams);
@@ -301,7 +303,7 @@ void mt_worker_status(const mt_worker *w, mt_status *st)
 static int hs_send(mt_worker *w, const char *json, size_t n)
 {
 	uint8_t *b = w->wire;
-	if (n + 4 > (w->tx_cap + 20 > 1100 ? w->tx_cap + 20 : 1100))
+	if (n + 4 > (w->tx_cap + 20 > HS_WIRE_MIN ? w->tx_cap + 20 : HS_WIRE_MIN))
 		return -1;
 	put_be32(b, (uint32_t)n);
 	memcpy(b + 4, json, n);
@@ -335,12 +337,25 @@ static int get_b64(const char *js, const mt_jtok *t, int nt, int obj, const char
 	return mt_b64url_decode(out, want, js + t[i].start, (size_t)(t[i].end - t[i].start)) == (int)want ? 0 : -1;
 }
 
+/* The heap part of the handshake: the ML-KEM-1024 key pair of the hybrid key exchange and the hello. */
+typedef struct {
+	uint8_t dk[MT_MLKEM1024_DK];
+	uint8_t ek_ct[MT_MLKEM1024_EK]; /* kem_w on the way out, then the Hub's kem_ct (same size) */
+	char hello[HELLO_CAP];
+} hs_mem;
+
 /* Returns 0 when the handshake succeeded and the channel keys are set. On a refused certificate/pin the error
- * text is in last_error. */
+ * text is in last_error.
+ *
+ * The hello always carries kem_w (ML-KEM-1024). A Hub that answers kem_ct gets the hybrid key exchange (X25519 and
+ * ML-KEM-1024); an older Hub answers without it and the channel stays classical. Both hellos are in the signed
+ * transcript, so kem_w or kem_ct removed on the way fails the Hub signature. */
 static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 {
-	uint8_t eph[32], ephp[32], nonce[32], ephh[32], hub_pub[32], certb[200], sig[64], dh[32];
-	char hello[1024], type[24], *hh;
+	uint8_t eph[32], ephp[32], nonce[32], ephh[32], hub_pub[32], certb[200], sig[64], dh[32], kem_ss[32], seed[64];
+	char type[24], *hh, *hello;
+	int hybrid = 0;
+	hs_mem *m = malloc(sizeof *m);
 	/* the stream frame pool is idle during the handshake: its tokens hold the Hub hello (a 128-link chain
 	 * needs about 1500) without a large static array */
 	mt_jtok *t = (mt_jtok *)(void *)w->frame_pool;
@@ -350,10 +365,22 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 	mt_jw jw;
 	mt_pin pin_now;
 
+	if (!m) {
+		logf_(w, MT_LOG_WARN, "handshake: out of memory%s", NULL, 0);
+		return -1;
+	}
 	w->p->random(w->p->ctx, eph, 32);
 	mt_x25519_public(ephp, eph);
 	w->p->random(w->p->ctx, nonce, 32);
-	mt_jw_init(&jw, hello, sizeof hello);
+	hello = m->hello;
+	w->p->random(w->p->ctx, seed, sizeof seed);
+	r = mt_mlkem1024_keypair(m->ek_ct, m->dk, seed);
+	mt_wipe(seed, sizeof seed);
+	if (r) {
+		logf_(w, MT_LOG_WARN, "handshake: cannot make the ML-KEM key%s", NULL, 0);
+		goto fail;
+	}
+	mt_jw_init(&jw, hello, HELLO_CAP);
 	mt_jw_obj(&jw);
 	mt_jw_kstr(&jw, "type", "hello");
 	mt_jw_kstr(&jw, "proto_min", "3.0");
@@ -370,6 +397,7 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 	mt_jw_arr_end(&jw);
 	mt_jw_kb64(&jw, "worker_pub", w->pub, 32);
 	mt_jw_kb64(&jw, "eph_w", ephp, 32);
+	mt_jw_kb64(&jw, "kem_w", m->ek_ct, MT_MLKEM1024_EK);
 	mt_jw_kb64(&jw, "nonce", nonce, 32);
 	mt_jw_kstr(&jw, "mode", enroll ? "enroll_invite" : "connect");
 	mt_jw_kstr(&jw, "name", w->cfg.name);
@@ -397,6 +425,15 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 		logf_(w, MT_LOG_WARN, "handshake: malformed Hub hello%s", NULL, 0);
 		goto fail;
 	}
+	/* kem_ct: present only from a Hub with the hybrid key exchange, then exactly 1568 bytes */
+	if (mt_json_get(hh, t, nt, 0, "kem_ct") >= 0) {
+		if (get_b64(hh, t, nt, 0, "kem_ct", m->ek_ct, MT_MLKEM1024_CT) ||
+		    mt_mlkem1024_decaps(kem_ss, m->ek_ct, m->dk) != 0) {
+			logf_(w, MT_LOG_WARN, "handshake: malformed Hub hello (kem_ct)%s", NULL, 0);
+			goto fail;
+		}
+		hybrid = 1;
+	}
 	i = mt_json_get(hh, t, nt, 0, "hub_cert");
 	if (i < 0 || t[i].type != MT_JT_STR ||
 	    (n = mt_b64url_decode(certb, sizeof certb, hh + t[i].start, (size_t)(t[i].end - t[i].start))) < 0) {
@@ -417,6 +454,7 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 		goto fail;
 	}
 	mt_transcript(w->transcript, (const uint8_t *)hello, jw.len, (const uint8_t *)hh, (size_t)len);
+	mt_wipe(m->dk, sizeof m->dk);
 	/* (b) root */
 	if (enroll) {
 		uint8_t fh[32];
@@ -547,13 +585,19 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 		logf_(w, MT_LOG_WARN, "handshake: invalid Hub ephemeral key%s", NULL, 0);
 		goto fail;
 	}
-	mt_derive_keys(w->w2h.key, w->h2w.key, w->transcript, dh, NULL, 0);
+	mt_derive_keys(w->w2h.key, w->h2w.key, w->transcript, dh, hybrid ? kem_ss : NULL, NULL, 0);
 	w->w2h.counter = w->h2w.counter = 0;
 	mt_wipe(eph, sizeof eph);
 	mt_wipe(dh, sizeof dh);
+	mt_wipe(kem_ss, sizeof kem_ss);
+	mt_wipe(m, sizeof *m);
+	free(m);
 	return 0;
 fail:
 	mt_wipe(eph, sizeof eph);
+	mt_wipe(kem_ss, sizeof kem_ss);
+	mt_wipe(m, sizeof *m);
+	free(m);
 	return -1;
 }
 

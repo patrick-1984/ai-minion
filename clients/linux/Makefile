@@ -12,7 +12,7 @@ MT_CFLAGS = $(CFLAGS) -std=c99 -Wall -Wextra $(WERROR) -ffunction-sections -fdat
 MT_LDFLAGS = $(LDFLAGS) -Wl,--gc-sections
 MT_LDLIBS = $(LDLIBS) -lutil
 SRCS     = main.c $(CORE)/mt_worker.c $(CORE)/mt_ws.c $(CORE)/mt_proto.c $(CORE)/mt_crypto.c $(CORE)/mt_enc.c \
-           $(CORE)/mt_json.c $(CORE)/mt_vt.c $(CORE)/mt_keys.c \
+           $(CORE)/mt_json.c $(CORE)/mt_vt.c $(CORE)/mt_keys.c $(CORE)/mt_mlkem.c \
            $(CORE)/third_party/monocypher/monocypher.c $(CORE)/third_party/monocypher/monocypher-ed25519.c
 ifeq ($(MBEDTLS),1)
 MT_CFLAGS += -DMT_WITH_MBEDTLS
@@ -26,7 +26,7 @@ $(BUILD)/minion-thin: $(SRCS) $(wildcard $(CORE)/*.h)
 	@mkdir -p $(BUILD)
 	$(CC) $(MT_CFLAGS) -D_GNU_SOURCE $(MT_LDFLAGS) -o $@ $(SRCS) $(MT_LDLIBS)
 
-TESTCORE = $(CORE)/mt_proto.c $(CORE)/mt_crypto.c $(CORE)/mt_enc.c $(CORE)/mt_json.c \
+TESTCORE = $(CORE)/mt_proto.c $(CORE)/mt_crypto.c $(CORE)/mt_enc.c $(CORE)/mt_json.c $(CORE)/mt_mlkem.c \
            $(CORE)/third_party/monocypher/monocypher.c $(CORE)/third_party/monocypher/monocypher-ed25519.c
 
 tests: $(BUILD)/test_proto $(BUILD)/test_vt $(BUILD)/test_keys

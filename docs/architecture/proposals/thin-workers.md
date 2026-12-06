@@ -93,6 +93,7 @@ clients/
   core/            portable C99, no OS calls; unit-tested on the host
     sha256.c hmac/hkdf      own (small, RFC vectors)
     third_party/monocypher  X25519, Ed25519 (SHA-512 variant), ChaCha20-Poly1305 (IETF)
+    third_party/mlkem-native ML-KEM-1024 (FIPS 203, mlkem-native 2.0.0, portable C) for the hybrid key exchange (v0.27.1)
     b64.c b32.c json.c      strict base64url, base32 (fingerprints, invite keys), jsmn-style parser + emitter
     ws.c                    RFC 6455 client: upgrade, masking, binary, ping/pong/close, reassembly
     hs.c cert.c chain.c     handshake (connect + enroll_invite), 153-byte cert, ratchet, root transitions

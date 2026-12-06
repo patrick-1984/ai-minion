@@ -1,8 +1,8 @@
 /* Minion thin Worker: cryptographic primitives used by the Worker protocol 3.0.
  *
  * SHA-256, HMAC-SHA-256 and HKDF-SHA-256 are implemented here; X25519, Ed25519 (RFC 8032, SHA-512) and
- * ChaCha20-Poly1305 (RFC 8439) come from the vendored Monocypher 4.0.2. Every function is constant-time where
- * secrets are involved (Monocypher) and allocation-free. */
+ * ChaCha20-Poly1305 (RFC 8439) come from the vendored Monocypher 4.0.2, ML-KEM-1024 (FIPS 203) from the vendored
+ * mlkem-native 2.0.0 (mt_mlkem.c). Every function is constant-time where secrets are involved and allocation-free. */
 #ifndef MT_CRYPTO_H
 #define MT_CRYPTO_H
 
@@ -40,6 +40,16 @@ void mt_aead_seal(uint8_t *out, const uint8_t key[32], const uint8_t nonce[12], 
                   const uint8_t *plain, size_t len);
 int mt_aead_open(uint8_t *out, const uint8_t key[32], const uint8_t nonce[12], const uint8_t *ad, size_t ad_len,
                  const uint8_t *cipher, size_t len_with_tag); /* 0 = ok; out gets len_with_tag-16 bytes */
+
+/* ML-KEM-1024 (FIPS 203). seed = d || z (64 bytes, ML-KEM.KeyGen_internal), m = the 32-byte encapsulation
+ * randomness. Return 0 on success, -1 on failure (encaps: an invalid encapsulation key). */
+#define MT_MLKEM1024_EK 1568
+#define MT_MLKEM1024_DK 3168
+#define MT_MLKEM1024_CT 1568
+int mt_mlkem1024_keypair(uint8_t ek[MT_MLKEM1024_EK], uint8_t dk[MT_MLKEM1024_DK], const uint8_t seed[64]);
+int mt_mlkem1024_encaps(uint8_t ct[MT_MLKEM1024_CT], uint8_t ss[32], const uint8_t ek[MT_MLKEM1024_EK],
+                        const uint8_t m[32]);
+int mt_mlkem1024_decaps(uint8_t ss[32], const uint8_t ct[MT_MLKEM1024_CT], const uint8_t dk[MT_MLKEM1024_DK]);
 
 void mt_wipe(void *p, size_t n);
 int mt_ct_equal(const uint8_t *a, const uint8_t *b, size_t n); /* 1 when equal, constant time */
