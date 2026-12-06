@@ -336,8 +336,8 @@ class MainActivity : Activity() {
             null -> ""
         })
         done.visible(value.wanted && !value.busy)
-        // A saved Hub without an enrollment or a registration (a pairing that never finished before the pairing code
-        // was retired, epic E6): the stopped Worker enrolls again.
+        // A saved Hub without an enrollment or a registration, saved or running (a pairing that never finished
+        // before the pairing code was retired, epic E6): the stopped Worker enrolls again.
         val enroll = !value.busy && (!configured || (value.reported && !value.wanted && !value.paired && registration == null))
         token.visible(enroll)
         signIn.visible(enroll)

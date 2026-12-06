@@ -70,7 +70,7 @@ make_release() {
 		if [ "$kind" = join ]; then
 			# "worker up" records its arguments and its standard input.
 			# shellcheck disable=SC2016 # the fake binary expands its own variables
-			printf '#!/bin/sh\nif [ "$1 $2" = "worker up" ]; then\n  printf "%%s\\n" "$@" >"$JOINLOG.argv"\n  cat >"$JOINLOG.stdin"\n  exit "${FAKE_RC:-0}"\nfi\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
+			printf '#!/bin/sh\nif [ "$1 $2" = "worker up" ]; then\n  printf "%%s\\n" "$@" >"$JOINLOG.argv"\n  env | grep "^MINION_JOIN" >"$JOINLOG.env"\n  cat >"$JOINLOG.stdin"\n  exit "${FAKE_RC:-0}"\nfi\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
 		else
 			printf '#!/bin/sh\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
 		fi
@@ -315,6 +315,13 @@ run_install "$WORK/j2b" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
 assert_contains "a bad --share is refused" "$OUT" "--share must be all, none or later"
 assert_no_file "a bad --share installs nothing" "$WORK/j2b/minion"
 
+# A join token left in the environment is not passed on to the Worker.
+SCRIPT_ARGS=$SA
+rm -f "$JL".*
+run_install "$WORK/j-env" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="mnj1-AAAAAAAA.BBBBBBBB-secret-token-text" MINION_JOIN_FILE=/run/secrets/minion_join JOINLOG="$JL"
+assert_contains "an invitation code sets up with a join token in the environment" "rc=$RC" "rc=0"
+if [ -f "$JL.env" ] && [ ! -s "$JL.env" ]; then ok "the Worker gets no join token from the environment"; else bad "the Worker gets no join token from the environment" "$(cat "$JL.env" 2>/dev/null)"; fi
+
 SCRIPT_ARGS=$SA
 rm -f "$JL".*
 run_install "$WORK/j3" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" FAKE_RC=3
@@ -333,6 +340,19 @@ assert_no_file "--service without systemd installs nothing" "$WORK/nosd-service/
 mkdir -p "$WORK/rootid-nosd"
 printf '#!/bin/sh\necho 0\n' >"$WORK/rootid-nosd/id"
 chmod +x "$WORK/rootid-nosd/id"
+# mktemp stages under the test directory instead of /var/tmp and stops at
+# /usr/local/bin, so nothing of the host is touched.
+mkdir -p "$WORK/vartmp"
+real_mktemp=$(command -v mktemp)
+cat >"$WORK/rootid-nosd/mktemp" <<FAKE
+#!/bin/sh
+case "\$*" in
+*/usr/local/bin/*) echo "fake mktemp: \$*" >&2; exit 1 ;;
+"-d /var/tmp/"*) exec "$real_mktemp" -d "$WORK/vartmp/\${2#/var/tmp/}" ;;
+esac
+exec "$real_mktemp" "\$@"
+FAKE
+chmod +x "$WORK/rootid-nosd/mktemp"
 SCRIPT_ARGS="$SA --root"
 rm -f "$JL".*
 run_install "$WORK/nosd-root" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" MINION_SYSTEMD_DIR="$WORK/no-such-systemd" PATH="$WORK/rootid-nosd:$(fake_uname Linux x86_64):$WORK/installed:$PATH"
@@ -340,7 +360,7 @@ case $OUT in
 *"does not run systemd"*) bad "--root without systemd is not refused by the installer" "$OUT" ;;
 *) ok "--root without systemd is not refused by the installer" ;;
 esac
-assert_contains "--root without systemd goes on to install" "$OUT" "Downloading minion_1.6.0_linux_amd64.tar.gz"
+assert_contains "--root without systemd goes on to install into /usr/local/bin" "$OUT" "fake mktemp: /usr/local/bin/.minion."
 SCRIPT_ARGS=$SA
 
 # root is refused: the Worker is the user's.

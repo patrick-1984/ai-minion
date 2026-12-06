@@ -225,6 +225,7 @@ func (deps workerStatusDeps) report(ctx context.Context, flags config.FlagSource
 	// Without a database nothing was ever stored: the Worker never started.
 	// Opening one here would create the state directory.
 	var problems []string
+	registrationSaved := false
 	enr := agent.NewEnrollments(nil, core.StateDir)
 	in.Keys = enr
 	if _, err := os.Stat(filepath.Join(core.StateDir, store.DBFile)); err == nil {
@@ -239,6 +240,11 @@ func (deps workerStatusDeps) report(ctx context.Context, flags config.FlagSource
 				problems = append(problems, fmt.Sprintf("cannot read the pending join: %v", err))
 			} else if ok {
 				in.HubURL = rec.URL
+			}
+			if _, ok, err := enr.LoadRegisterResume(ctx); err != nil {
+				problems = append(problems, fmt.Sprintf("cannot read the registration: %v", err))
+			} else {
+				registrationSaved = ok
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -258,6 +264,7 @@ func (deps workerStatusDeps) report(ctx context.Context, flags config.FlagSource
 	}
 
 	report := agent.BuildStatus(ctx, in)
+	report.RegistrationSaved = registrationSaved
 	report.Problems = append(problems, report.Problems...)
 	return report, nil
 }

@@ -414,20 +414,50 @@ func TestWorkerNewKeyKeepsTheKeyOfAnEnrollmentUnderWay(t *testing.T) {
 	inOrder(t, out, "Kept the Worker key", "Hub checked by invitation code.")
 }
 
-// An enrolled Worker whose key file is missing has no old key to retire: the
-// output says so instead of a revocation.
+// An enrolled Worker whose key file is missing has no old key to retire at
+// the Hub: --new-key stops and changes nothing.
 func TestWorkerNewKeyWithoutTheOldKeyFile(t *testing.T) {
-	f, _, _, hub, _ := newKeyFixture(t, "y\n")
+	f, kd, _, hub, _ := newKeyFixture(t, "y\n")
 	if err := os.Remove(filepath.Join(f.stateDir(), agent.WorkerKeyFile)); err != nil {
 		t.Fatal(err)
 	}
 	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(f.stateDir(), agent.WorkerKeyFile)); !os.IsNotExist(err) || len(kd.keys) != 0 || hub.calls() != 0 {
+		t.Errorf("a new key was created or enrolled: %v\n%s", err, out)
+	}
+	if _, ok := codeEnrollment(t, f.stateDir()); !ok {
+		t.Error("the enrollment was ended")
+	}
+}
+
+// A registration that waits is no reason to keep the key for a fresh
+// invitation code: the code enrolls a new key.
+func TestWorkerNewKeyWithACodeNextToAWaitingRegistration(t *testing.T) {
+	f, kd, _, _, oldKey := newKeyFixture(t, "")
+	st, err := store.OpenContext(context.Background(), f.stateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.NewEnrollments(st, f.stateDir()).Wipe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRegisterResume(context.Background(), store.RegisterResume{HubURL: testCodeHub, RootPub: bytes.Repeat([]byte{9}, 32),
+		Serial: 1, CertSHA256: bytes.Repeat([]byte{1}, 32), Basis: store.RegisterBasisTLS, RequestID: "req-1",
+		Nonce: bytes.Repeat([]byte{2}, 32), State: store.RegisterAwaitingApproval}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
 	if err != nil {
 		t.Fatalf("worker up --new-key: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "was not retired at the Hub") || strings.Contains(out, "revoked at the Hub") || hub.calls() != 0 {
-		t.Errorf("output:\n%s", out)
+	if bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey) || len(kd.keys) != 1 || bytes.Equal(kd.keys[0], oldKey) {
+		t.Fatal("the code enrolled the old key")
 	}
+	inOrder(t, out, "Created a new Worker key.", "Hub checked by invitation code.")
 }
 
 // The foreground --new-key stops before the renewal while a Worker runs on
@@ -455,5 +485,27 @@ func TestWorkerNewKeyForegroundNextToARunningWorker(t *testing.T) {
 	}
 	if !bytes.Equal(workerKeyIn(t, dir), oldKey) || hub.calls() != 0 {
 		t.Error("the Worker key was replaced next to a running Worker")
+	}
+}
+
+// Settings that name another Hub by the time of the renewal (changed while
+// the question was open) stop it before the old key is retired.
+func TestWorkerNewKeyRechecksTheHubAtTheRenewal(t *testing.T) {
+	dir := t.TempDir()
+	enrollForTest(t, dir)
+	oldKey := workerKeyIn(t, dir)
+	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
+	s := agent.Settings{WorkerCore: config.WorkerCore{StateDir: dir, Name: "build-box"},
+		Resolver: &config.Resolver{Role: config.ScopeWorker, Flags: config.MapSource{config.KeyServer: "https://other.example:9443"}}}
+	var out bytes.Buffer
+	err := renewWorkerKey(context.Background(), s, workerCodeDeps{hubDialer: hub, retireWait: time.Second}, false, &out)
+	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("err = %v\n%s", err, &out)
+	}
+	if !bytes.Equal(workerKeyIn(t, dir), oldKey) || hub.calls() != 0 {
+		t.Error("the Worker key was replaced")
+	}
+	if _, ok := codeEnrollment(t, dir); !ok {
+		t.Error("the enrollment was ended")
 	}
 }

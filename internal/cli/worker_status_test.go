@@ -161,6 +161,41 @@ func TestWorkerStatusJSONHasTheSameFacts(t *testing.T) {
 	}
 }
 
+// A registration that waits is reported from the Worker state when no Worker
+// runs (the Android app offers a new enrollment only without one).
+func TestWorkerStatusJSONReportsASavedRegistration(t *testing.T) {
+	dir := t.TempDir()
+	status := func() agent.StatusReport {
+		t.Helper()
+		out, _, err := runWorkerCmds(t, testStatusDeps(map[string]string{"MINION_SERVER": "https://hub.example"}), workerConfigDeps{},
+			"worker", "status", "--json", "--state-dir", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r agent.StatusReport
+		if err := json.Unmarshal([]byte(out), &r); err != nil {
+			t.Fatalf("not JSON: %v\n%s", err, out)
+		}
+		return r
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := status(); r.RegistrationSaved {
+		t.Fatal("a registration was reported without one")
+	}
+	if err := st.SaveRegisterResume(context.Background(), store.RegisterResume{HubURL: "https://hub.example",
+		RootPub: bytes.Repeat([]byte{9}, 32), Serial: 1, CertSHA256: bytes.Repeat([]byte{1}, 32), Basis: store.RegisterBasisTLS,
+		RequestID: "req-1", Nonce: bytes.Repeat([]byte{2}, 32), State: store.RegisterAwaitingApproval}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	if r := status(); !r.RegistrationSaved || r.Paired {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
 func TestWorkerStatusOfANeverStartedWorkerCreatesNothing(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	out, _, err := runWorkerCmds(t, testStatusDeps(nil), workerConfigDeps{}, "worker", "status", "--state-dir", dir)

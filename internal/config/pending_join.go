@@ -37,17 +37,18 @@ func PendingJoin(res *Resolver) (server, fingerprint string, ok bool) {
 	return server, fingerprint, ok && server != "" && fingerprint != ""
 }
 
-// LegacyJoinEnv reports whether no server was explicitly set and the
-// environment still names a join token (MINION_JOIN or MINION_JOIN_FILE): a
-// Worker in a container of an earlier release that took its Hub from the
-// token at every start. The token is not read; join tokens were retired in
-// epic E6.
+// LegacyJoinEnv reports whether no server is set (absent or empty, as a
+// container of an earlier release could save it) and the environment still
+// names a join token (MINION_JOIN or MINION_JOIN_FILE): a Worker in a
+// container of an earlier release that took its Hub from the token at every
+// start and refused only another, nonempty server. The token is not read;
+// join tokens were retired in epic E6.
 func LegacyJoinEnv(res *Resolver) bool {
 	if res == nil {
 		return false
 	}
 	set, err := res.Resolve(KeyServer)
-	if err != nil || set.Source != SourceDefault {
+	if err != nil || strings.TrimSpace(set.Value) != "" {
 		return false
 	}
 	for _, name := range []string{EnvPrefix + "JOIN", EnvPrefix + "JOIN_FILE"} {

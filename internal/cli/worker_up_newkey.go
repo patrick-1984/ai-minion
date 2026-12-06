@@ -157,8 +157,9 @@ func (c *upCode) newKeyBound(ctx context.Context, st *upState) error {
 // and makes the first attempt to retire the old key at the Hub of its
 // enrollment. It runs right before the enrollment with the code or the
 // registration; an error stops the command with nothing installed or
-// changed.
-func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, out io.Writer) error {
+// changed. register is the path of the enrollment: a registration, or else an
+// invitation code.
+func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, register bool, out io.Writer) error {
 	// The Hub fingerprint that the enrollment checks: a malformed one stops
 	// here, before the old key is retired.
 	hub, err := config.ResolveWorkerHub(s.Resolver)
@@ -177,40 +178,47 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, out
 	}
 	defer func() { _ = st.Close() }()
 	enr := agent.NewEnrollments(st, s.StateDir)
-	_, enrolled, err := enr.Load(ctx)
+	cur, enrolled, err := enr.Load(ctx)
 	if err != nil {
 		return fmt.Errorf("read the enrollment: %w", err)
 	}
+	if enrolled && !sameHubURL(cur.HubURL, hub.Server) {
+		// The settings changed since the question: the old key is retired at
+		// the Hub of the enrollment, the new one would enroll elsewhere.
+		return fmt.Errorf("this Worker is enrolled with the Hub at %s, and its settings name the Hub at %s; --%s renews the key "+
+			"at the Hub the Worker is enrolled with, so nothing was changed", safeURL(cur.HubURL), safeURL(hub.Server), newKeyFlag)
+	}
 	if !enrolled {
-		// An enrollment or a registration of the current key that is under
+		// An enrollment of the current key on the same path that is under
 		// way (the Hub admitted the key and its reply was lost, or the
-		// request waits) keeps that key: the code or the request belongs to
-		// it, and running the same command again finishes it.
-		_, enrolling, err := enr.LoadEnrollResume(ctx)
+		// request waits) keeps that key: running the same command again
+		// finishes it. A record of the other path does not.
+		er, enrolling, err := enr.LoadEnrollResume(ctx)
 		if err != nil {
 			return err
 		}
-		_, registering, err := enr.LoadRegisterResume(ctx)
+		rec, registering, err := enr.LoadRegisterResume(ctx)
 		if err != nil {
 			return err
 		}
-		if enrolling || registering {
+		enrolling = enrolling && sameHubURL(er.HubURL, hub.Server)
+		registering = registering && sameHubURL(rec.HubURL, hub.Server)
+		byCode := registering && rec.Basis == store.RegisterBasisCode
+		if register && registering && !byCode || !register && (enrolling || byCode) {
 			_, _ = fmt.Fprintln(out, "Kept the Worker key: its enrollment with the Hub is under way with that key.")
 			return nil
 		}
 	}
-	_, keyErr := enr.LoadKey()
+	if _, keyErr := enr.LoadKey(); enrolled && errors.Is(keyErr, agent.ErrNoWorkerKey) {
+		// Without the old key, the Hub cannot be asked to retire it.
+		return errors.New("the key of this enrolled Worker is missing on this machine, so it cannot be retired at the Hub; " +
+			"nothing was changed. Remove this Worker on the Hub's Workers page, then run minion worker reset and enroll it again")
+	}
 	if _, err := agent.RenewWorkerIdentity(ctx, enr); err != nil {
 		return fmt.Errorf("new Worker key: %w; no service was installed or changed", err)
 	}
 	if !enrolled {
 		_, _ = fmt.Fprintln(out, "Created a new Worker key.")
-		return nil
-	}
-	if errors.Is(keyErr, agent.ErrNoWorkerKey) {
-		// Nothing was queued: there was no old key to retire.
-		_, _ = fmt.Fprintln(out, "Created a new Worker key and ended the old enrollment. The old key is missing on this machine, so it "+
-			"was not retired at the Hub: remove the old Worker on the Hub's Workers page.")
 		return nil
 	}
 	_, _ = fmt.Fprintln(out, "Created a new Worker key and ended the old enrollment.")

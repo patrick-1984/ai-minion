@@ -240,6 +240,7 @@ join_worker() {
 
 main() {
 	set -eu
+	unset MINION_JOIN MINION_JOIN_FILE
 	[ "${1:-}" = --end ] || die "this script was cut short: download it again"
 	shift
 	join=0

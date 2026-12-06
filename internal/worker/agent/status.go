@@ -334,7 +334,10 @@ type StatusReport struct {
 	// address and code, the account, the confirmation code and the approval
 	// address. Absent when there is none or no running Worker answered.
 	Registration *RegistrationView `json:"registration,omitempty"`
-	Share        StatusShare       `json:"share"`
+	// RegistrationSaved says the Worker state holds a registration that
+	// waits (its resume record), running Worker or not.
+	RegistrationSaved bool        `json:"registration_saved,omitempty"`
+	Share             StatusShare `json:"share"`
 	// PreviewOnly is the effective flag: the local setting or the Hub's
 	// restriction. PreviewOnlyHub says the Hub contributes to it.
 	PreviewOnly    bool `json:"preview_only"`

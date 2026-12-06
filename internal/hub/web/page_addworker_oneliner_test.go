@@ -130,7 +130,7 @@ func TestAddWorkerShowsTheVerifiedOneLinerAtTheTop(t *testing.T) {
 		t.Error("the code and its line must come above the installer commands")
 	}
 	mustHave(t, body, "shares all tmux sessions", "--share none", "data-join-usage", "no permission to read or control terminals")
-	mustNotHave(t, body, "MINION_JOIN", "--join", "mnj1-")
+	mustNotHave(t, body, "MINION_JOIN", "--join", "mnj1-", "-AcceptUsage")
 	if strings.Index(body, "data-join-usage") > strings.Index(body, `id="code-oneliner"`) {
 		t.Fatal("the usage disclosure must appear before commands that accept it")
 	}
