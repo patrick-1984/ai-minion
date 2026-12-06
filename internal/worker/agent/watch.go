@@ -299,6 +299,12 @@ func (o *HostObserver) observeOnce(ctx context.Context) (View, store.ShareState,
 		if !ok {
 			continue
 		}
+		if kind, state, ok := paneStateOf(o.cfg.Host, p.Ref); ok {
+			// A host without screens (a Claude app connection) reports kind
+			// and state itself; there is no screen to hash.
+			states[i].Kind, states[i].State = kind, state
+			continue
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(st *SessionState, ref term.PaneRef, session term.Session) {

@@ -192,20 +192,38 @@ func (p *registrationPolicy) domains(ctx context.Context, providerID string) ([]
 // signInDomains returns the domains of the provider for a sign-in that is
 // about to be filed, whose identity the provider configuration used verified:
 // none when that provider is no longer configured and enabled with the same
-// issuer and client, so that a sign-in that was started before an
-// administrator turned the provider off or replaced it cannot register a
-// Worker.
+// issuer, client and TLS trust settings, so that a sign-in that was started
+// before an administrator turned the provider off or changed it cannot
+// register a Worker.
 func (p *registrationPolicy) signInDomains(ctx context.Context, used oidc.Config) ([]string, error) {
 	cfgs, err := p.providers(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range cfgs {
-		if c.ID == used.ID && !c.Disabled && c.Validate() == nil && c.Issuer == used.Issuer && c.ClientID == used.ClientID {
+		if !c.Disabled && c.Validate() == nil && c.SameVerification(used) {
 			return p.domains(ctx, c.ID)
 		}
 	}
 	return nil, nil
+}
+
+// recheck is the check of a sign-in by the provider configuration used, with
+// the e-mail address email, while its request is filed: the provider is
+// still the one that verified it and the domain of email is still allowed.
+func (p *registrationPolicy) recheck(used oidc.Config, email string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		domains, err := p.signInDomains(ctx, used)
+		if err != nil {
+			return err
+		}
+		// The address was verified at the sign-in; only its domain is checked
+		// against the list as it is now.
+		if _, _, reason := oidc.CheckRegistrationEmail(map[string]any{"email": email, "email_verified": true}, domains); reason != oidc.RegistrationAllowed {
+			return &workers.SignInRefusedError{Reason: proto.SignInRefusedDomain}
+		}
+		return nil
+	}
 }
 
 // registrationSignIn is the sign-in port of the registrations service: the
@@ -271,7 +289,8 @@ func (s registrationSignIn) StartDevice(ctx context.Context, providerID string) 
 			case oidc.RegistrationDomainNotAllowed:
 				return workers.SignInIdentity{}, &workers.SignInRefusedError{Reason: proto.SignInRefusedDomain}
 			}
-			return workers.SignInIdentity{ProviderID: providerID, Issuer: ident.Issuer, Subject: ident.Subject, Email: email}, nil
+			return workers.SignInIdentity{ProviderID: providerID, Issuer: ident.Issuer, Subject: ident.Subject, Email: email,
+				Recheck: s.pol.recheck(d.Config(), email)}, nil
 		},
 	}, nil
 }
@@ -287,6 +306,10 @@ func (p registrationPage) PageSignIn(requestID string) (string, bool, bool) {
 	return p.regs.PageSignIn(requestID)
 }
 
+func (p registrationPage) PageProviders(requestID string) []proto.RegisterProvider {
+	return p.regs.PageProviders(requestID)
+}
+
 func (p registrationPage) RegistrationDomains(ctx context.Context, cfg oidc.Config) ([]string, error) {
 	return p.pol.signInDomains(ctx, cfg)
 }
@@ -294,6 +317,7 @@ func (p registrationPage) RegistrationDomains(ctx context.Context, cfg oidc.Conf
 func (p registrationPage) RegistrationSignedIn(ctx context.Context, requestID string, who oidc.RegistrationIdentity) error {
 	return p.regs.SignedIn(ctx, requestID, workers.SignInIdentity{
 		ProviderID: who.ProviderID, Issuer: who.Issuer, Subject: who.Subject, Email: who.Email,
+		Recheck: p.pol.recheck(who.Config, who.Email),
 	})
 }
 

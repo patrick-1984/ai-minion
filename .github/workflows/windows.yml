@@ -68,14 +68,14 @@ jobs:
           store='^(TestOpenCreatesProtectedDatabaseInPermissiveDir|TestOpenProtectsExistingPermissiveStateDir|TestMigrationBackupIsPrivateInPermissiveDir|TestApplyPrivateDACLForAPinnedUserGrantsThatUserAndSystem)$'
           service='^(TestSCM|TestPipeUserSIDEnv|TestWindows|TestIsAccessDenied|TestAutostart|TestLegacyService)'
           hubstore='^(TestRestoreRefusesAnArchiveWithoutTheRecordedIdentityKey|TestRestoreRefusesAMismatchedIdentityKey|TestRestoreRefusesAnExcessiveScryptWorkFactorWithoutRunningIt|TestRestoreRefusesDeclaredSizesOfSmallFiles|TestRestoreEnforcesTheTotalSizeLimit|TestRestoreWithACancelledContextStopsAndLeavesNothing|TestRestoreRequiresAVerifiedGzipEnd|TestARejectedRestoreLeavesAnAbsentDestinationAbsent|TestEncryptedBackupRoundTripDecryptsTheOIDCSecret|TestRestoreCountsExtensionHeadersAgainstTheBudget|TestRestoreStopsOnACancelledContextWhileReadingExtensionHeaders|TestRestoreRefusesADecryptedStreamOverTheLimitWithSmallManifestTotals|TestFailedRestoreRemovesTheAncestorDirectoriesItCreated)$'
-          cli='^(TestHubRestoreMaxSizeRefusesAnOversizedArchive|TestHubBackupWithoutAnEncryptionChoiceIsRefused|TestOpenLaunchLogRotationNeverKeepsAPermissiveCopy|TestOpenLaunchLogRotatesAPrivateLog|TestOpenLaunchLogIsPrivate|TestOpenLaunchLogRefusesWhenAReadableBackupCannotBeDeleted|TestReplaceWindowsRollbackRetainsPrivateACL)$'
+          cli='^(TestHubRestoreMaxSizeRefusesAnOversizedArchive|TestHubBackupWithoutAnEncryptionChoiceIsRefused|TestOpenLaunchLogRotationNeverKeepsAPermissiveCopy|TestOpenLaunchLogRotatesAPrivateLog|TestOpenLaunchLogIsPrivate|TestOpenLaunchLogRefusesWhenAReadableBackupCannotBeDeleted|TestReplaceWindowsRollbackRetainsPrivateACL|TestClaudeWorkerExecutableOnWindowsIsACopy|TestClaudeHubAddress|TestClaudeWorkerEnv|TestClaudeStatusStates)$'
           CGO_ENABLED=0 go test -count=1 -v -run "$identity" ./internal/identity/
           CGO_ENABLED=0 go test -count=1 -v -run "$hubstore" ./internal/hub/store/
           CGO_ENABLED=0 go test -count=1 -v -run "$cli" ./internal/cli/
           CGO_ENABLED=0 go test -count=1 -v -run "$store" ./internal/worker/store/
           CGO_ENABLED=0 go test -count=1 -v -run "$service" ./internal/worker/service/
           CGO_ENABLED=0 go test -count=1 -v ./internal/worker/localapi/ ./internal/client/
-          agent='^(TestHubPipeModuleCallsWithTheWorkerCallKeyFile|TestCallKeySourceRereadsAndChecksTheKeyFile|TestSessionHostSpec.*)$'
+          agent='^(TestHubPipeModuleCallsWithTheWorkerCallKeyFile|TestCallKeySourceRereadsAndChecksTheKeyFile|TestSessionHostSpec.*|TestClaudeRegistryModules|TestClaudeIdleStop|TestClaudeUpdateBlock|TestClaudeWorkerStopsWhenRemoved|TestAppHostSessionsReportTheirOwnState|TestRestrictedExecutorServesTheListOnly|TestSourceSessionOfAnAppConnection|TestAttachRestart)$'
           version='^(TestCheckTrustedDirInheritableACEs|TestCheckTrustedDirAncestorInheritOnly|TestCacheStagingBoundary|TestNewFileInheritedACL|TestReplaceBinaryInstallDirBoundary|TestDefaultUserInstallPath|TestReplaceBinary|TestCheckTrustedExecutable.*)$'
           CGO_ENABLED=0 go test -count=1 -v -run "$agent" ./internal/worker/agent/
           CGO_ENABLED=0 go test -count=1 -v -run "$version" ./internal/version/
@@ -87,7 +87,7 @@ jobs:
           store='^(TestOpenCreatesProtectedDatabaseInPermissiveDir|TestOpenProtectsExistingPermissiveStateDir|TestMigrationBackupIsPrivateInPermissiveDir|TestApplyPrivateDACLForAPinnedUserGrantsThatUserAndSystem)$'
           service='^(TestSCM|TestPipeUserSIDEnv|TestWindows|TestIsAccessDenied|TestAutostart|TestLegacyService)'
           hubstore='^(TestRestoreRefusesAnArchiveWithoutTheRecordedIdentityKey|TestRestoreRefusesAMismatchedIdentityKey|TestRestoreRefusesAnExcessiveScryptWorkFactorWithoutRunningIt|TestRestoreRefusesDeclaredSizesOfSmallFiles|TestRestoreEnforcesTheTotalSizeLimit|TestRestoreWithACancelledContextStopsAndLeavesNothing|TestRestoreRequiresAVerifiedGzipEnd|TestARejectedRestoreLeavesAnAbsentDestinationAbsent|TestEncryptedBackupRoundTripDecryptsTheOIDCSecret|TestRestoreCountsExtensionHeadersAgainstTheBudget|TestRestoreStopsOnACancelledContextWhileReadingExtensionHeaders|TestRestoreRefusesADecryptedStreamOverTheLimitWithSmallManifestTotals|TestFailedRestoreRemovesTheAncestorDirectoriesItCreated)$'
-          cli='^(TestHubRestoreMaxSizeRefusesAnOversizedArchive|TestHubBackupWithoutAnEncryptionChoiceIsRefused|TestOpenLaunchLogRotationNeverKeepsAPermissiveCopy|TestOpenLaunchLogRotatesAPrivateLog|TestOpenLaunchLogIsPrivate|TestOpenLaunchLogRefusesWhenAReadableBackupCannotBeDeleted|TestReplaceWindowsRollbackRetainsPrivateACL)$'
+          cli='^(TestHubRestoreMaxSizeRefusesAnOversizedArchive|TestHubBackupWithoutAnEncryptionChoiceIsRefused|TestOpenLaunchLogRotationNeverKeepsAPermissiveCopy|TestOpenLaunchLogRotatesAPrivateLog|TestOpenLaunchLogIsPrivate|TestOpenLaunchLogRefusesWhenAReadableBackupCannotBeDeleted|TestReplaceWindowsRollbackRetainsPrivateACL|TestClaudeWorkerExecutableOnWindowsIsACopy|TestClaudeHubAddress|TestClaudeWorkerEnv|TestClaudeStatusStates)$'
           CGO_ENABLED=1 go test -race -count=1 -run "$identity" ./internal/identity/
           CGO_ENABLED=1 go test -race -count=1 -run "$hubstore" ./internal/hub/store/
           CGO_ENABLED=1 go test -race -count=1 -run "$cli" ./internal/cli/
@@ -152,6 +152,75 @@ jobs:
           grep -q '"preview": true' status.json
           grep -q 'control socket listening' worker.log
           grep -q 'minion-worker-S-1-' worker.log
+
+  claude-extension:
+    # A136: the Minion app plugin of the Claude desktop app. "minion mcp" in
+    # the mode of the extension starts the Worker of its installation itself:
+    # detached, without a window, from a copy of the program in the state
+    # folder (so a newer extension can replace its folder), on the user's pipe
+    # name with the installation's tag; the state folder is private; the
+    # Worker stops about a minute after the last extension process ended.
+    name: Claude app plugin Worker (detached start, pipe, program copy, idle stop)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Build minion.exe (CGO_ENABLED=0, as released)
+        shell: bash
+        run: CGO_ENABLED=0 go build -o minion.exe ./cmd/minion
+      - name: The extension starts its Worker, which runs from its copy and stops when idle
+        shell: pwsh
+        run: |
+          $state = Join-Path $env:RUNNER_TEMP "app\.minion-claude-app"
+          $psi = New-Object System.Diagnostics.ProcessStartInfo ((Resolve-Path .\minion.exe).Path)
+          $psi.Arguments = "mcp --allow-writes"
+          $psi.RedirectStandardInput = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.UseShellExecute = $false
+          $psi.CreateNoWindow = $true
+          $psi.Environment["MINION_MANAGED_HOST"] = "claude"
+          $psi.Environment["MINION_STATE_DIR"] = $state
+          # A Hub address nobody answers on: the Worker starts and waits.
+          $psi.Environment["MINION_SERVER"] = "https://127.0.0.1:9"
+          $p = [System.Diagnostics.Process]::Start($psi)
+          function Send([string]$line) { $p.StandardInput.WriteLine($line); $p.StandardInput.Flush() }
+          function Answer([int]$id) {
+            while ($true) {
+              $l = $p.StandardOutput.ReadLine()
+              if ($null -eq $l) { throw "minion mcp ended early" }
+              $m = $l | ConvertFrom-Json
+              if ($m.id -eq $id) { return $m }
+            }
+          }
+          Send '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+          Answer 1 | Out-Null
+          Send '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+          $session = ""
+          for ($i = 10; $i -lt 70 -and -not $session.StartsWith("app-"); $i++) {
+            Send ('{"jsonrpc":"2.0","id":' + $i + ',"method":"tools/call","params":{"name":"minion_status","arguments":{}}}')
+            $st = (Answer $i).result.structuredContent
+            if ($st.session) { $session = $st.session } else { Start-Sleep -Milliseconds 500 }
+          }
+          Write-Output "session $session, state $($st.state)"
+          if (-not $session.StartsWith("app-")) { throw "the extension did not attach to the Worker of its installation" }
+          $copy = Get-ChildItem (Join-Path $state "bin") -Filter "minion-*.exe"
+          if (@($copy).Count -ne 1) { throw "expected one program copy in the state folder" }
+          $worker = Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $copy.FullName }
+          if (-not $worker) { throw "the Worker does not run from its copy in the state folder" }
+          if (-not ([System.IO.Directory]::GetFiles("\\.\pipe\") | Where-Object { $_ -match "minion-worker-S-1-.*-ep-[0-9a-f]{8}$" })) { throw "no pipe of the installation" }
+          $open = (Get-Acl $state).Access | Where-Object { $_.AccessControlType -eq "Allow" -and $_.IdentityReference -match "Everyone|\\Users$|Authenticated Users" }
+          if ($open) { throw "the state folder is open to other users: $($open.IdentityReference)" }
+          $p.StandardInput.Close()
+          if (-not $p.WaitForExit(15000)) { $p.Kill(); throw "minion mcp did not end at the end of its input" }
+          $deadline = (Get-Date).AddSeconds(150)
+          while (Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $copy.FullName }) {
+            if ((Get-Date) -gt $deadline) { throw "the Worker did not stop after the last extension process ended" }
+            Start-Sleep -Seconds 2
+          }
+          Get-Content (Join-Path $state "worker-launch.log") | Select-String "no Claude app connection"
 
   worker-logon:
     # Security fix S1: the Windows Worker runs as the user, started at logon

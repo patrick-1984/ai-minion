@@ -77,7 +77,7 @@ func (d opServerDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg := EventConfig{Observer: obs, Interval: interval, Clock: d.clock, Logger: log}
+	cfg := EventConfig{Observer: obs, Interval: interval, Clock: d.clock, Logger: log, TrackPublished: env.Settings().Managed.Claude}
 	if health, err := Require[*SessionListHealth](env); err == nil {
 		cfg.OnObserve = health.Set
 	}

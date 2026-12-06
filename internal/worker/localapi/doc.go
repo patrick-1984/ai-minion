@@ -37,7 +37,11 @@
 //   - pipe_windows.go: [Listen] on the named pipe (exclusive first instance,
 //     remote clients refused), [VerifySocket], [VerifyConn] (the client checks
 //     the pipe owner on the open connection), [Dial] and [DialContext];
-//   - pipe_other.go: [Dial] and [DialContext] on unix systems.
+//   - pipe_other.go: [Dial] and [DialContext] on unix systems;
+//   - endpoint.go: the socket of the Worker of one Claude desktop app
+//     installation ([EndpointSocketPath]): <runtime dir>/ep-<tag>/worker.sock,
+//     or the user's pipe name with -ep-<tag> on Windows, never the per-user
+//     socket of the normal Worker.
 //
 // Owner: Stories 2.8 (unix) and 8.2 (Windows named pipe).
 package localapi

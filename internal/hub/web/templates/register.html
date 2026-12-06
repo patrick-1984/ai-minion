@@ -59,7 +59,10 @@ confirmation code is in .Data.Request only for an admin. */}}
     <div id="register-result" aria-live="polite"></div>
   </form>
   <noscript><p class="muted">Signing in needs JavaScript in this browser.</p></noscript>
-  {{else}}
+  {{else if .Choices}}
+  <p>Choose the identity provider of your account and sign in there to register the Worker. Afterwards it waits for approval.</p>
+  {{range .Choices}}<p><a class="btn" href="{{.StartURL}}" data-register-start>{{template "icon" "i-login"}}<span>Sign in with {{.Name}}</span></a></p>
+  {{end}}{{else}}
   <p>Sign in at your identity provider to register the Worker. Afterwards it waits for approval.</p>
   <p><a class="btn" href="{{.StartURL}}" data-register-start>{{template "icon" "i-login"}}<span>Sign in to register a Worker</span></a></p>
   {{end}}{{else}}

@@ -94,13 +94,14 @@ type workerCodeDeps struct {
 	// dialer is the transport of the enrollment; nil means the production
 	// dialer (agent.NewCodeDialer).
 	dialer agent.CodeDialer
-	// registration, browser, choose, poll and firstAnswer are the seams of
-	// the self-registration (worker_register.go).
+	// registration, browser, choose, poll, firstAnswer and signInWait are
+	// the seams of the self-registration (worker_register.go).
 	registration newRegistration
 	browser      func(address string) bool
 	choose       func(ctx context.Context, providerID string) error
 	poll         time.Duration
 	firstAnswer  time.Duration
+	signInWait   time.Duration
 }
 
 func (d workerCodeDeps) openTTY() (io.ReadWriteCloser, error) {

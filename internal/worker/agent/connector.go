@@ -339,6 +339,11 @@ type ConnectorConfig struct {
 	// was committed, before the reply is handled: what was published for the
 	// previous pin is withdrawn.
 	OnHubPinChanged func()
+	// OnRevoked, when set, is called after a valid signed revoke of the Hub
+	// wiped the enrollment (the Worker was removed in the Hub). The Worker of
+	// a Claude app stops then, so that it starts again and asks to be
+	// admitted.
+	OnRevoked func()
 	// HubURL is the configured Hub URL; empty means the Worker runs alone and
 	// the connector stays idle.
 	HubURL string
@@ -1126,6 +1131,9 @@ func (c *Connector) applyRevoke(ctx context.Context, gen uint64, opPub ed25519.P
 	c.lastLog = ""
 	c.mu.Unlock()
 	c.log.Info("removed by the hub: the pin and the enrollment were wiped; the sessions are untouched")
+	if c.cfg.OnRevoked != nil {
+		c.cfg.OnRevoked()
+	}
 	return true, false
 }
 

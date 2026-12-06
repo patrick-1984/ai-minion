@@ -1,0 +1,272 @@
+package cli
+
+// minion_connect of the Minion app plugin (SCOPE REVISION 6): the person
+// tells the Hub address in the conversation, once. It is kept as the setting
+// server of the installation's config file (with hub_fingerprint when given),
+// and the Worker of the installation starts again with it, so that it
+// registers at that Hub like every Worker without an invitation: the Hub runs
+// a sign-in, and minion_status shows its address and code.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/mcp"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+// claudeConnectWait bounds how long minion_connect waits for the Worker to
+// show the sign-in before it answers with the status as it is.
+var claudeConnectWait = 15 * time.Second
+
+// settings returns the Hub address and the start time this process attaches
+// with.
+func (e *claudeEndpoint) settings() (hub string, started int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.hub, e.started
+}
+
+// claudeHubFromOption reports whether the plugin's option (MINION_SERVER) set
+// the Hub address; then it wins over the config file.
+func claudeHubFromOption(res *config.Resolver) bool {
+	r, err := res.Resolve(config.KeyServer)
+	if err != nil || r.Source != config.SourceEnv {
+		return false
+	}
+	v := strings.TrimSpace(r.Value)
+	return v != "" && !strings.HasPrefix(v, "${")
+}
+
+// connect serves minion_connect: it checks the address and the fingerprint,
+// keeps them in the config file of the installation, makes the Worker start
+// again with them unless it is connected to that Hub already, and answers
+// with the status once the Worker shows its registration (or after
+// claudeConnectWait).
+func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.ConnectArgs) (any, error) {
+	hub, err := config.ValidateServerURL(a.HubURL)
+	if err != nil {
+		return nil, err
+	}
+	if hub == "" {
+		return nil, errors.New("hub_url is required: the address of the Minion Hub, for example https://hub.example.com")
+	}
+	fp := strings.TrimSpace(a.HubFingerprint)
+	if fp != "" {
+		if _, err := identity.ParseFingerprintInput(fp); err != nil {
+			return nil, errors.New("hub_fingerprint must be the Hub's fingerprint: 52 characters or six words, as Administration > " +
+				"Hub identity shows it")
+		}
+	}
+	cur, _ := e.settings()
+	if e.fromOption && cur != hub {
+		return nil, errors.New("the Minion app plugin's option hub_url is set (" + claudeHubLabel(cur) + ") and wins over minion_connect: " +
+			"change it in the plugin's settings")
+	}
+	running, live := e.liveStatus(ctx)
+	enrolled := running && live.Registration == nil && live.Reason != agent.ReasonNotEnrolled
+	waiting := running && live.Registration != nil &&
+		(live.Registration.State == proto.RegisterAwaitingLogin || live.Registration.State == proto.RegisterAwaitingApproval)
+	if !running {
+		// No Worker answers: its stored state decides (an enrollment, or a
+		// registration that waits, belongs to the Hub it was made with).
+		var err error
+		if enrolled, waiting, err = claudeStoredState(ctx, e.stateDir); err != nil {
+			e.log.Warn("minion_connect cannot read the state of this Claude app installation", "error", err.Error())
+			return nil, errors.New("cannot read the state of this app's Minion Worker; ask again in a few seconds")
+		}
+	}
+	stored := e.storedHubSettings()
+	if e.fromOption || stored.hub == "" {
+		// The address in effect: the plugin's option wins over the file.
+		stored.hub = cur
+	}
+	same := sameHubAddress(stored.hub, hub) && (fp == "" || fp == stored.fp)
+	switch {
+	case (enrolled || waiting) && same:
+		return e.status(ctx, caller), nil
+	case enrolled:
+		return nil, errors.New("the Worker of this app has joined its Hub (" + claudeHubLabel(stored.hub) + "); its Hub settings do not change. " +
+			"To join another Hub, remove it there first, quit the Claude app and delete the folder " + claudeShownPath(e.stateDir))
+	case waiting:
+		return nil, errors.New("the Worker of this app has a registration that waits at " + claudeHubLabel(stored.hub) + ": finish " +
+			"the sign-in or the approval it waits for (minion_status shows how; an approver can also reject a request under " +
+			"Registration requests), then call minion_connect again")
+	}
+	if err := e.saveHubSettings(hub, fp); err != nil {
+		e.log.Warn("minion_connect cannot write the config file of this Claude app installation", "error", err.Error())
+		return nil, errors.New("cannot keep the Hub address in " + claudeShownPath(filepath.Join(e.stateDir, config.WorkerConfigFile)) +
+			"; see the Claude app's log of the Minion plugin")
+	}
+	e.mu.Lock()
+	e.hub, e.hubErr, e.superseded = hub, nil, false
+	// The settings of this call are the newest: an attachment with them
+	// makes a Worker that runs with older ones start again.
+	e.started = time.Now().UnixNano()
+	e.mu.Unlock()
+	select {
+	case e.hubSet <- struct{}{}:
+	default:
+	}
+	if running {
+		// The Worker reads its settings when it starts; the attachment
+		// loop starts it again with these.
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, err := e.local.Call(cctx, agent.OpLocalStop, nil)
+		cancel()
+		if err != nil {
+			e.log.Warn("minion_connect: stop the Worker of this Claude app installation", "error", err.Error())
+			return nil, errors.New("the Hub address was kept, but the Worker of this app did not stop: quit and reopen the Claude app")
+		}
+		// Answer only from a Worker that runs with the new settings.
+		e.waitGone(ctx, 15*time.Second)
+	}
+	e.log.Info("minion_connect: the Hub address of this Claude app installation was set", "hub", claudeHubLabel(hub),
+		"hub_fingerprint", fp != "")
+	deadline := time.Now().Add(claudeConnectWait)
+	for {
+		st := e.status(ctx, caller)
+		switch st.State {
+		case claudeSignIn, claudeApproval, claudeConnected, claudeHubUnverified, claudeRegStopped, claudeRemoved:
+			return st, nil
+		}
+		if time.Now().After(deadline) || !waitCtx(ctx, 250*time.Millisecond) {
+			return st, nil
+		}
+	}
+}
+
+// liveStatus asks the Worker of the installation for its status; running is
+// false when none answers.
+func (e *claudeEndpoint) liveStatus(ctx context.Context) (running bool, r agent.LiveStatusReply) {
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	raw, err := e.local.Call(cctx, agent.OpLocalStatus, nil)
+	if err != nil {
+		return false, r
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return true, agent.LiveStatusReply{}
+	}
+	return true, r
+}
+
+// saveHubSettings keeps server (and hub_fingerprint when given) in the config
+// file of the installation, private like the rest of its state folder.
+func (e *claudeEndpoint) saveHubSettings(hub, fp string) error {
+	if err := os.MkdirAll(e.stateDir, 0o700); err != nil {
+		return err
+	}
+	if err := store.ProtectStateDir(e.stateDir); err != nil {
+		return err
+	}
+	f, err := config.LoadFile(filepath.Join(e.stateDir, config.WorkerConfigFile))
+	if err != nil {
+		return err
+	}
+	if old, _, _ := f.Lookup(config.KeyServer); fp == "" && !sameHubAddress(old, hub) {
+		// The fingerprint of another Hub never applies to this one.
+		f.Delete(config.KeyHubFingerprint)
+	}
+	f.Set(config.KeyServer, hub)
+	if fp != "" {
+		f.Set(config.KeyHubFingerprint, fp)
+	}
+	return f.Save()
+}
+
+// reloadHub takes the Hub address that minion_connect of another process of
+// this installation kept in the config file, unless the plugin's option set
+// it here. A new address counts as newer settings.
+func (e *claudeEndpoint) reloadHub() {
+	if e.fromOption || e.stateDir == "" {
+		return
+	}
+	f, err := config.LoadFile(filepath.Join(e.stateDir, config.WorkerConfigFile))
+	if err != nil {
+		return
+	}
+	v, ok, err := f.Lookup(config.KeyServer)
+	if err != nil || !ok {
+		return
+	}
+	hub, err := config.ValidateServerURL(v)
+	if err != nil || hub == "" {
+		return
+	}
+	e.mu.Lock()
+	changed := hub != e.hub
+	if changed {
+		e.hub, e.hubErr, e.started = hub, nil, time.Now().UnixNano()
+		// The attachment to a Worker of the old address ends: the
+		// next one carries this address (the Worker starts again with it),
+		// and until then this conversation is not ready.
+		if e.cancelAttach != nil {
+			e.cancelAttach()
+		}
+	}
+	e.mu.Unlock()
+	if changed {
+		select {
+		case e.hubSet <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// storedHub is the Hub address and fingerprint kept in the config file.
+type storedHub struct{ hub, fp string }
+
+// storedHubSettings reads server and hub_fingerprint of the config file of
+// the installation; empty when it has none.
+func (e *claudeEndpoint) storedHubSettings() storedHub {
+	f, err := config.LoadFile(filepath.Join(e.stateDir, config.WorkerConfigFile))
+	if err != nil {
+		return storedHub{}
+	}
+	h, _, _ := f.Lookup(config.KeyServer)
+	fp, _, _ := f.Lookup(config.KeyHubFingerprint)
+	return storedHub{hub: strings.TrimSpace(h), fp: strings.TrimSpace(fp)}
+}
+
+// sameHubAddress reports whether a and b reach the same Hub endpoint, as
+// the Worker's connection sees it (transport.ConnectURL).
+func sameHubAddress(a, b string) bool {
+	ca, err1 := transport.ConnectURL(a)
+	cb, err2 := transport.ConnectURL(b)
+	return err1 == nil && err2 == nil && ca == cb
+}
+
+// claudeStoredState reads, while no Worker of the installation runs,
+// whether it is enrolled or has a registration that waits. A state folder
+// without a database has neither.
+func claudeStoredState(ctx context.Context, stateDir string) (enrolled, waiting bool, err error) {
+	if _, err := os.Stat(filepath.Join(stateDir, store.DBFile)); errors.Is(err, os.ErrNotExist) {
+		return false, false, nil
+	}
+	// Read only: no migration and no other change before minion_connect
+	// decides (the Worker migrates when it starts).
+	st, err := store.OpenReadOnlyContext(ctx, stateDir)
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = st.Close() }()
+	enr := agent.NewEnrollments(st, stateDir)
+	if _, enrolled, err = enr.Load(ctx); err != nil {
+		return false, false, err
+	}
+	if _, waiting, err = enr.LoadRegisterResume(ctx); err != nil {
+		return false, false, err
+	}
+	return enrolled, waiting, nil
+}

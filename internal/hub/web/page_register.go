@@ -62,6 +62,9 @@ type RegistrationRequests interface {
 	// PageSignIn reports how the person signs in for the request with the
 	// id while it waits for a sign-in on the Hub page.
 	PageSignIn(requestID string) (providerID string, local, ok bool)
+	// PageProviders returns the providers to choose from on the page, while
+	// the request's Worker leaves the choice to it.
+	PageProviders(requestID string) []proto.RegisterProvider
 	// SignedIn files the request: who signed in for it.
 	SignedIn(ctx context.Context, requestID string, who workers.SignInIdentity) error
 }
@@ -159,8 +162,11 @@ type RegisterView struct {
 	// SignIn: the request waits for a sign-in on this page. StartURL starts
 	// the sign-in at the identity provider; with Local the form of a local
 	// Hub account posts to SignInURL instead.
-	SignIn    bool
-	StartURL  string
+	SignIn   bool
+	StartURL string
+	// Choices are the providers to choose from, each with the address that
+	// starts the sign-in there, when the Worker leaves the choice to the page.
+	Choices   []RegisterChoice
 	Local     bool
 	SignInURL string
 	// LocalNeedsHTTPS: the local account form is not offered, because the
@@ -201,6 +207,12 @@ type RegisterRequestView struct {
 	ApproveURL, RejectURL string
 }
 
+// RegisterChoice is one identity provider to choose on the registration page.
+type RegisterChoice struct {
+	Name     string
+	StartURL string
+}
+
 // RegisterRequested is what the answer of a local account sign-in shows.
 type RegisterRequested struct {
 	Account  string
@@ -237,6 +249,13 @@ func registerPageData(r *http.Request) (any, error) {
 			}
 		} else {
 			d.StartURL = oidc.RegisterStartPath(providerID, id)
+		}
+		return d, nil
+	}
+	if provs := p.Requests.PageProviders(id); len(provs) > 0 {
+		d.SignIn = true
+		for _, pr := range provs {
+			d.Choices = append(d.Choices, RegisterChoice{Name: pr.Name, StartURL: oidc.RegisterStartPath(pr.ID, id)})
 		}
 		return d, nil
 	}

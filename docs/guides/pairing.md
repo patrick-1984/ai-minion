@@ -78,6 +78,8 @@ In a graphical session the command also opens the address in the default browser
 
 An approved Worker is usable at once, with nothing more to do on the machine; it connects and shows `Registered as <name>. Connected.` **Reject** is shown on the machine. A request that nobody decides expires after `registration_pending_days` days. The Worker keeps no secret while it waits and continues the same request after a restart or a lost connection.
 
+The Worker of the [Claude desktop app](claude-desktop.md) registers the same way: its `minion_connect` and `minion_status` tools show the address, the sign-in code and later the account and the confirmation code in the conversation.
+
 The tray ("Connect to a Hub...", **Sign in**) and the Android app ("Sign in to a Hub") run the same registration and show the address, the sign-in code and later the account and the confirmation code; on Android TV they are shown with the QR code on the screen ([tray](tray.md)).
 
 The client and the browser need: the machine reaches the Hub; the browser that signs in reaches the provider (device page) or the Hub (Hub page); the Hub reaches the provider. The guarantees and limits are in [security](../security.md#self-registration).

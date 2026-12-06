@@ -1,0 +1,96 @@
+//go:build unix
+
+package localapi
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// The installation socket is served and checked like the per-user one: its
+// directory is created private, and a second listener is refused.
+func TestEndpointSocketListensWithTheSameChecks(t *testing.T) {
+	skipOnWindows(t)
+	rt, err := os.MkdirTemp("", "ep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	env := unixEnv(runtime.GOOS, rt)
+	env.TempDir = func() string { return rt }
+	path, err := EndpointSocketPath(env, filepath.Join(rt, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	if err := VerifySocket(path); err != nil {
+		t.Fatalf("VerifySocket: %v", err)
+	}
+	fi, err := os.Stat(filepath.Dir(path))
+	if err != nil || fi.Mode().Perm() != DirMode || !strings.HasPrefix(filepath.Base(filepath.Dir(path)), endpointPrefix) {
+		t.Fatalf("socket directory %s: %v %v", filepath.Dir(path), fi, err)
+	}
+	if _, err := Listen(path); err == nil {
+		t.Fatal("a second listener on the installation socket was accepted")
+	}
+}
+
+// The runtime directory above the installation's ep-<tag> folder is checked
+// like the folder of the per-user socket: a listener tightens its own one,
+// and a client refuses a socket below one that other users can change (gate
+// v3 finding 10).
+func TestEndpointSocketChecksTheRuntimeDirectory(t *testing.T) {
+	skipOnWindows(t)
+	rt, err := os.MkdirTemp("", "er")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	env := unixEnv(runtime.GOOS, rt)
+	env.TempDir = func() string { return rt }
+	path, err := EndpointSocketPath(env, filepath.Join(rt, "state"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(filepath.Dir(path))
+	if err := os.MkdirAll(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	l, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	if fi, err := os.Stat(root); err != nil || fi.Mode().Perm() != DirMode {
+		t.Fatalf("runtime directory %s after Listen: %v %v", root, fi, err)
+	}
+	if err := VerifySocket(path); err != nil {
+		t.Fatalf("VerifySocket: %v", err)
+	}
+	if err := os.Chmod(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifySocket(path); !errors.Is(err, ErrUntrusted) || !strings.Contains(err.Error(), root) {
+		t.Fatalf("VerifySocket below an open runtime directory: %v", err)
+	}
+}

@@ -90,6 +90,13 @@ func (l localExecutor) forwardSessionControl(ctx context.Context, rq Request, ca
 	return forwardCall(ctx, cc, op, rq.Args)
 }
 
+// appConnections is the port of the session host of a Claude app
+// installation (term/claude) that maps the attach token of a connection to
+// its session; "" for a token that is not attached.
+type appConnections interface {
+	SessionOf(token string) string
+}
+
 // tmuxServerHost is the optional port of a terminal host that serves one tmux
 // server: Socket is the absolute path of the socket of that server, or "" when
 // the host has no single server to name. The tmux host implements it.
@@ -123,6 +130,12 @@ func (e *Executor) sourceSession(ctx context.Context, c callerPane) string {
 	pane, socket := c.Pane, c.Socket
 	if pane == "" {
 		return ""
+	}
+	if a, ok := e.host.(appConnections); ok {
+		// The Worker of a Claude app: the pane is the attach token of the
+		// calling connection, which names its session; there is no tmux
+		// server to compare.
+		return a.SessionOf(pane)
 	}
 	if socket == "" && c.SocketUnknown {
 		if e.psmuxHost() {

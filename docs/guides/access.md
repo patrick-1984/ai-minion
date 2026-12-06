@@ -159,6 +159,10 @@ What it changes, and nothing else:
 
 Trade-off in plain words: a command shell lets the master session run any command in that shell without a second "are you sure". Mark only a shell you would let that master use anyway, prefer an end date on the grant, and keep the master Verified where you can.
 
+### Let the Claude desktop app reach sessions
+
+The [Claude desktop app](claude-desktop.md) is a Worker of its own (`<computer>-claude`), and its sessions are the app's connections. Give it a grant like any Worker: **From** "Every shared session on a Worker" = the app's Worker, **To** the sessions it may use. Its sessions are Claimed, and what a tool reads goes to Anthropic with the conversation.
+
 ### Find out why a call is refused
 
 1. Open **Access > Why?**, pick the source session and the target session, **Check**. Or click the cell of the pair in the matrix.

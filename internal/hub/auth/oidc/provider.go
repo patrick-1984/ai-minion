@@ -125,6 +125,14 @@ func (c Config) fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// SameVerification reports whether o is the provider c with the same issuer,
+// client and TLS trust settings (CA file, insecure flag), so that an identity
+// one of them verified counts for the other.
+func (c Config) SameVerification(o Config) bool {
+	return c.ID == o.ID && c.Issuer == o.Issuer && c.ClientID == o.ClientID && c.CAFile == o.CAFile &&
+		c.InsecureSkipVerify == o.InsecureSkipVerify
+}
+
 // DefaultProviderID is the id of the provider that the environment or the
 // settings describe (MINION_OIDC_*).
 const DefaultProviderID = "default"
@@ -209,6 +217,10 @@ type Provider struct {
 	// document, or "" when it names none that may be used
 	// ([deviceEndpoint]).
 	deviceAuthURL string
+	// basicAuth: the discovery document names client_secret_basic and not
+	// client_secret_post among the token endpoint's client authentication
+	// methods, so the device grant sends the secret in the header.
+	basicAuth bool
 }
 
 // Config returns the configuration the provider was discovered with.
@@ -288,7 +300,21 @@ func Discover(ctx context.Context, cfg Config) (*Provider, error) {
 		client:        client,
 		verifier:      op.Verifier(&gooidc.Config{ClientID: cfg.ClientID}),
 		deviceAuthURL: deviceEndpoint(cfg, op),
+		basicAuth:     basicOnly(op),
 	}, nil
+}
+
+// basicOnly reports whether the discovery document names client_secret_basic
+// and not client_secret_post as a client authentication method of the token
+// endpoint. Without the list the secret goes in the form, as before.
+func basicOnly(op *gooidc.Provider) bool {
+	var doc struct {
+		Methods []string `json:"token_endpoint_auth_methods_supported"`
+	}
+	if op.Claims(&doc) != nil {
+		return false
+	}
+	return slices.Contains(doc.Methods, "client_secret_basic") && !slices.Contains(doc.Methods, "client_secret_post")
 }
 
 // checkEndpoints refuses a discovery document whose authorization, token or

@@ -159,7 +159,7 @@ type regWorker struct {
 
 // connect runs the Worker side of a register handshake, as a Worker that
 // checked the Hub's fingerprint.
-func (h *regHub) connect(key *identity.Key) *regWorker {
+func (h *regHub) connect(key *identity.Key, features ...string) *regWorker {
 	h.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -170,7 +170,7 @@ func (h *regHub) connect(key *identity.Key) *regWorker {
 	rec := &readRec{Conn: conn}
 	res, err := transport.WorkerHandshake(rec, transport.WorkerConfig{
 		Key: key, Name: "build-box", Mode: transport.ModeRegister, ExpectHub: identity.MatcherOf(h.fpr),
-		Features: []string{proto.FeatureRegister}, Facts: transport.WorkerFacts{OS: "linux", Arch: "amd64"}, Timeout: 10 * time.Second,
+		Features: append([]string{proto.FeatureRegister}, features...), Facts: transport.WorkerFacts{OS: "linux", Arch: "amd64"}, Timeout: 10 * time.Second,
 	})
 	if err == nil {
 		h.t.Cleanup(func() { _ = res.Channel.Close() })
@@ -412,6 +412,24 @@ func TestRegistrationServiceLimits(t *testing.T) {
 		})
 	}
 
+	// A filed request leaves the memory: its Worker comes back to it also
+	// while new sign-ins fill the pending limits.
+	t.Run("filed request at the limit", func(t *testing.T) {
+		h := newRegHub(t, func(o *RegistrationOptions) { o.MaxPending = 1 })
+		key := newKey(t)
+		w, p := h.file(key, aliceIdP)
+		w.close()
+		h.connect(newKey(t)).pending()
+		h.connect(newKey(t)).refusedBeforeKeyWork(proto.CodeRateLimited)
+		if again := h.connect(key).pending(); again.RequestID != p.RequestID || again.State != proto.RegisterAwaitingApproval {
+			t.Errorf("reconnect = %+v, want the filed request %s", again, p.RequestID)
+		}
+		// A request whose deadline passed needs a new sign-in: the limits
+		// hold its key before the key work.
+		h.clock.Advance(8 * 24 * time.Hour)
+		h.connect(key).refusedBeforeKeyWork(proto.CodeRateLimited)
+	})
+
 	t.Run("mode not enabled", func(t *testing.T) {
 		// Without EnableRegistration (a Hub without the registration
 		// module) the Hub refuses the mode before any key work.
@@ -500,6 +518,30 @@ func TestRegistrationServicePageMethod(t *testing.T) {
 		}
 		if a := w.pending(); a.State != proto.RegisterAwaitingApproval {
 			t.Fatalf("after the sign-in = %+v", a)
+		}
+	})
+
+	// A device sign-in whose time on the Hub ends while the provider's code
+	// is still valid changes to the Hub page with its own time; the page's
+	// time then ends the request.
+	t.Run("the device sign-in's time is over", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		w := h.connect(newKey(t))
+		p := w.pending()
+		if p.SignIn == nil || p.SignIn.Method != proto.SignInDevice {
+			t.Fatalf("first = %+v", p)
+		}
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		pg := w.pending()
+		if pg.RequestID != p.RequestID || pg.SignIn == nil || pg.SignIn.Method != proto.SignInPage {
+			t.Fatalf("after the device's time = %+v", pg)
+		}
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		w.refused(proto.CodeRegistrationExpired)
+		if rows := h.requests(); len(rows) != 0 {
+			t.Errorf("stored: %+v", rows)
 		}
 	})
 
@@ -605,6 +647,32 @@ func TestRegistrationServiceRefusals(t *testing.T) {
 		})
 	}
 
+	// The policy is checked again once the filing holds the write lock: a
+	// provider or domain change made meanwhile refuses the sign-in.
+	t.Run("changed while filed", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		key := newKey(t)
+		w := h.connect(key)
+		p := w.pending()
+		who := aliceIdP
+		who.Recheck = func(context.Context) error { return &SignInRefusedError{Reason: proto.SignInRefusedDomain} }
+		h.signIn.signIn(t, fakeResult{who: who})
+		f := w.refused(proto.CodeSignInRefused)
+		var d struct{ Reason string }
+		if json.Unmarshal(f.Details, &d) != nil || d.Reason != proto.SignInRefusedDomain {
+			t.Errorf("details = %s", f.Details)
+		}
+		if rows := h.requests(); len(rows) != 0 {
+			t.Errorf("stored: %+v", rows)
+		}
+		if ev := h.audited(AuditRegistrationSignInRefused); len(ev) != 1 || ev[0].Target != p.RequestID {
+			t.Errorf("audit = %+v", ev)
+		}
+		if again := h.connect(key).pending(); again.RequestID != p.RequestID || again.SignIn == nil {
+			t.Errorf("the next connection = %+v", again)
+		}
+	})
+
 	t.Run("on the page", func(t *testing.T) {
 		h := newRegHub(t, nil)
 		h.signIn.set(oneIdP, ErrSignInUnavailable)
@@ -649,6 +717,35 @@ func TestRegistrationServiceProviderChoice(t *testing.T) {
 		t.Fatalf("after the sign-in = %+v", a)
 	}
 	if row := h.request(p.RequestID); row.ProviderID != "corp" {
+		t.Errorf("stored request = %+v", row)
+	}
+
+	// A Worker that leaves the choice to the Hub page: it is not asked; it
+	// gets the page sign-in, and the page lists the providers. The asked
+	// Worker above has none on its page.
+	if got := h.regs.PageProviders(p.RequestID); len(got) != 0 {
+		t.Fatalf("an asked Worker's request lists providers on the page: %+v", got)
+	}
+	paged := h.connect(newKey(t), proto.FeatureRegisterPageChoice)
+	pp := paged.pending()
+	if pp.State != proto.RegisterAwaitingLogin || len(pp.Providers) != 0 || pp.SignIn == nil || pp.SignIn.Method != proto.SignInPage ||
+		!strings.HasSuffix(pp.SignIn.URL, RegisterPagePath(pp.RequestID)) {
+		t.Fatalf("the page sign-in = %+v", pp)
+	}
+	if got := h.regs.PageProviders(pp.RequestID); !slices.Equal(got, two.Registering) {
+		t.Fatalf("page providers = %+v", got)
+	}
+	if _, _, ok := h.regs.PageSignIn(pp.RequestID); ok {
+		t.Error("a provider was chosen before the person chose")
+	}
+	if err := h.regs.SignedIn(context.Background(), pp.RequestID, SignInIdentity{ProviderID: "corp", Issuer: aliceIdP.Issuer,
+		Subject: aliceIdP.Subject, Email: aliceIdP.Email}); err != nil {
+		t.Fatal(err)
+	}
+	if a := paged.pending(); a.State != proto.RegisterAwaitingApproval {
+		t.Fatalf("after the page sign-in = %+v", a)
+	}
+	if row := h.request(pp.RequestID); row.ProviderID != "corp" {
 		t.Errorf("stored request = %+v", row)
 	}
 
@@ -750,11 +847,11 @@ func TestRegistrationServiceReconnect(t *testing.T) {
 	})
 
 	t.Run("rejected", func(t *testing.T) {
-		h := newRegHub(t, nil)
+		h := newApprovalHub(t, nil)
 		key := newKey(t)
 		w, p := h.file(key, aliceIdP)
 		reject := func(id string) {
-			if err := h.st.RejectRegistrationRequest(ctx, store.RejectRegistrationParams{ID: id, DecidedBy: root.UserID, NowMS: store.UnixMS(h.clock.Now())}); err != nil {
+			if err := h.st.RejectRegistrationRequest(ctx, store.RejectRegistrationParams{ID: id, DecidedBy: root.UserID, Admin: true, NowMS: store.UnixMS(h.clock.Now())}); err != nil {
 				t.Fatal(err)
 			}
 			h.regs.wake(hex.EncodeToString(key.Public()))
@@ -798,6 +895,10 @@ func TestRegistrationServiceReconnect(t *testing.T) {
 		key := newKey(t)
 		w := h.connect(key)
 		p := w.pending()
+		// The device sign-in's time, then the Hub page's.
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.Sweep(ctx)
+		w.pending()
 		h.clock.Advance(RegistrationLoginTTL)
 		h.regs.Sweep(ctx)
 		w.refused(proto.CodeRegistrationExpired)

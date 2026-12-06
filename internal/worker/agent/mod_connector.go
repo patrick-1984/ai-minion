@@ -58,8 +58,21 @@ func (e *Executor) Ops() []string {
 // announced only when the host guarantees them. proto.FeatureSessionInstanceV1
 // is never announced: the Worker does not refuse a target of another instance
 // yet.
+//
+// The safeguards of an op are announced only with the op: an executor that
+// does not serve answer, pipe_send or send_text ([Executor.Restrict]) does not
+// announce them.
 func (e *Executor) Features() []string {
-	out := []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly}
+	var out []string
+	if e.handles(ops.OpAnswer) {
+		out = append(out, proto.FeatureAnswerReviewed)
+	}
+	if e.handles(ops.OpPipeSend) {
+		out = append(out, proto.FeaturePipeCausal)
+	}
+	if e.handles(ops.OpSendText) {
+		out = append(out, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly)
+	}
 	if term.IsVerbatim(e.host) {
 		out = append(out, proto.FeatureTextVerbatim)
 	}
@@ -156,6 +169,10 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	rcv := NewReadbackReceiver(log, enr.Moved)
 	rcv.SetGuard(enr.WithEnrollmentIfLive)
 	rcv.SetTombstoneDir(s.StateDir)
+	if s.Managed.Claude {
+		// The Worker of a Claude app has no presence record to publish to.
+		rcv.SetUnavailable()
+	}
 	{
 		baseFeatures := features
 		features = func() []string {
@@ -198,6 +215,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)
 		},
 		OnHubPinChanged: rcv.Clear,
+		OnRevoked:       claudeRevoked(s, log, env.RequestStop),
 		Policy:          policy,
 		Dialer:          d.dialer,
 		Clock:           d.clock,
@@ -312,7 +330,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			if !ok {
 				continue
 			}
-			if !d.autoRegister(pctx, s, hub.Server, expect, enr, facts, registration) {
+			// The Worker of a Claude app only registers: it has no screen
+			// for a pairing code but the conversation.
+			if !d.autoRegister(pctx, s, hub.Server, expect, enr, facts, registration) && !s.Managed.Claude {
 				d.autoPair(pctx, s, hub.Server, expect, enr, ex, private)
 			}
 			if !end() {
@@ -346,12 +366,21 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	if _, enrolled, err := enr.Load(ctx); err != nil || enrolled {
 		return false
 	}
-	if _, ok, err := enr.LoadRegisterResume(ctx); err != nil || !ok {
+	// The Worker of a Claude app registers like a Worker that runs
+	// "minion worker up" without a code: it has no screen for a pairing code
+	// but the conversation, where only the sign-in is shown.
+	if _, ok, err := enr.LoadRegisterResume(ctx); err != nil || (!ok && !s.Managed.Claude) {
+		if err != nil && s.Managed.Claude {
+			status.set(&RegistrationView{State: RegistrationStopped, Error: "read the registration record: " + err.Error()})
+			<-ctx.Done()
+			return true
+		}
 		return false
 	}
 	log := s.logger()
 	r, err := NewRegisterer(RegisterConfig{
 		Enrollment: enr, HubURL: hubURL, Name: s.Name, Facts: facts, ExpectHub: expect, Status: status, Clock: d.clock, Logger: log,
+		PageChoice: s.Managed.Claude,
 	})
 	if err != nil {
 		log.Warn("cannot continue the registration", "error", err.Error())
@@ -361,6 +390,16 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 		"hub", hubLabel(hubURL))
 	if _, err := r.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Warn("registration stopped", "error", err.Error())
+		if s.Managed.Claude {
+			// The status shows why (also for a stop before the first
+			// view, such as a record of another Hub); the app's Worker
+			// starts over only when it starts again (minion_connect, the
+			// next start of the app).
+			if v, ok := status.Current(); !ok || (v.State != RegistrationStopped && v.State != RegistrationRejected && v.State != RegistrationExpired) {
+				status.set(&RegistrationView{State: RegistrationStopped, Error: err.Error()})
+			}
+			<-ctx.Done()
+		}
 	}
 	return true
 }

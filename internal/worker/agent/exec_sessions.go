@@ -89,6 +89,14 @@ func (e *Executor) inspect(ctx context.Context, session string, ref term.PaneRef
 		incomplete = true
 	}
 	p := &pane{ref: ref, screen: scr, info: basicInfo(session, ref), incomplete: incomplete}
+	if kind, state, ok := paneStateOf(e.host, ref); ok {
+		// A host without screens (a Claude app connection) reports kind and
+		// state itself; its screen is a status card it wrote, never
+		// classified and never a dialog. A read of it carries name and
+		// state only, not the attach time (drift v3 item 7).
+		p.info.Kind, p.info.State, p.info.InputKind = kind, state, kind
+		return p, nil
+	}
 	p.class = e.classify.Classify(ctx, agentdetect.Input{Command: ref.Command, PID: ref.PID, Screen: scr})
 	p.info.Kind, p.info.State, p.info.InputKind = p.class.Shown(), p.class.State, p.class.Kind // Shown is for display; authorization reads p.class.Kind
 	if !incomplete {
@@ -247,6 +255,10 @@ func (e *Executor) listShared(ctx context.Context, sel store.ShareState) (any, e
 		info.Window, info.Index = p.Window, p.Index
 		info.Kind, info.State = ops.PaneKindUnknown, ops.PaneStateUnknown
 		out[i].Pane = &info
+		if kind, state, ok := paneStateOf(e.host, p.Ref); ok {
+			info.Kind, info.State, info.InputKind = kind, state, kind
+			continue
+		}
 		wg.Add(1)
 		sem <- struct{}{}
 		go func(info *ops.PaneInfo, ref term.PaneRef, session term.Session) {
@@ -264,6 +276,17 @@ func (e *Executor) listShared(ctx context.Context, sel store.ShareState) (any, e
 	}
 	wg.Wait()
 	return withInstanceIDsThatFit(ops.SessionsListResult{Sessions: out}), nil
+}
+
+// paneStateOf returns the kind and state of pane from a host that reports
+// them itself (term.StateReporter, a host without screens); ok is false for
+// every other host, whose panes are read and classified.
+func paneStateOf(host term.SessionHost, pane term.PaneRef) (kind, state string, ok bool) {
+	r, is := host.(term.StateReporter)
+	if !is {
+		return "", "", false
+	}
+	return r.PaneState(pane)
 }
 
 // maxListingWithInstanceIDs is the largest encoded session listing that keeps
@@ -302,7 +325,7 @@ func (e *Executor) readTarget(ctx context.Context, t ops.Target) (*pane, error) 
 		return nil, err
 	}
 	p, err := e.inspect(ctx, t.SessionName, ref)
-	if err == nil {
+	if _, reports := e.host.(term.StateReporter); err == nil && !reports {
 		reader, _ := e.state.(nativeStateReader)
 		reportState(ctx, reader, e.classify, &p.info, p.screen, p.info.SessionCreated, p.class.Background)
 	}

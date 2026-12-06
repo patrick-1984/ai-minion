@@ -111,6 +111,23 @@ func TestDeviceSignIn(t *testing.T) {
 			t.Errorf("polls = %d, want 2", idp.devicePolls)
 		}
 	})
+	// A confidential client that the provider authenticates only with HTTP
+	// Basic: the device request and the polls send the secret in the header.
+	t.Run("client_secret_basic only", func(t *testing.T) {
+		t.Parallel()
+		svc, idp := newDeviceService(t, func(f *fakeIdP) {
+			f.basicOnly = true
+			f.deviceAnswers = []string{"pending", "ok"}
+		})
+		if _, ident, err := deviceSignIn(t, svc); err != nil || ident.Subject != "user-1" {
+			t.Fatalf("sign-in = %+v, %v", ident, err)
+		}
+		idp.mu.Lock()
+		defer idp.mu.Unlock()
+		if idp.deviceForm.Get("client_secret") != "" || idp.devicePolls != 2 {
+			t.Errorf("secret in the form %v, polls %d", idp.deviceForm.Get("client_secret") != "", idp.devicePolls)
+		}
+	})
 	t.Run("ID token verified", func(t *testing.T) {
 		t.Parallel()
 		svc, _ := newDeviceService(t, func(f *fakeIdP) { f.badIDToken = true })

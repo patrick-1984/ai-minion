@@ -63,6 +63,9 @@ var ErrNoLiveWorker = errors.New("agent: no running Worker answered")
 // LiveStatus is what only a running Worker knows. The local socket of the
 // Worker (AD-22) serves it; [LiveSource] builds it inside the Worker.
 type LiveStatus struct {
+	// Name is the Worker's name: the one the Hub gave it on the current
+	// connection, else its configured name; empty from an older Worker.
+	Name string
 	// Connector is the snapshot of the Hub connector.
 	Connector Status
 	// HubPreviewOnly is true when the Hub restricts this Worker to preview.
@@ -84,6 +87,11 @@ type LiveStatus struct {
 	// Registration is the registration the running Worker waits for or ran
 	// (epic E2); nil when there is none, and from an older Worker.
 	Registration *RegistrationView
+	// HubSessions are the sessions of a Claude app's Worker that the Hub
+	// was told about on the running event stream; HubSessionsKnown is false
+	// for every other Worker.
+	HubSessions      []string
+	HubSessionsKnown bool
 	// RunMode is how the running Worker runs (RunMode*); empty when an older
 	// Worker answered.
 	RunMode string
@@ -140,6 +148,8 @@ type LiveSource interface {
 // LiveStatusSource is the [LiveSource] a running Worker builds from its own
 // services; the local socket serves its result.
 type LiveStatusSource struct {
+	// Name is the configured name of the Worker.
+	Name string
 	// Connector is the Hub connector; nil means the Worker has none.
 	Connector *Connector
 	// Policy is the local policy; nil means no Hub restriction is known.
@@ -162,19 +172,28 @@ type LiveStatusSource struct {
 	Private *PairingStatus
 	// Registration is the registration of this Worker; nil reports none.
 	Registration *RegistrationStatus
+	// HubSessions returns the sessions the Hub was told about (a Claude
+	// app's Worker); nil reports none known.
+	HubSessions func() []string
 	// Daemon identifies this daemon; nil reports none.
 	Daemon *LiveDaemon
 }
 
 // LiveStatus implements [LiveSource].
 func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
-	var out LiveStatus
+	out := LiveStatus{Name: s.Name}
+	if s.HubSessions != nil {
+		out.HubSessions, out.HubSessionsKnown = s.HubSessions(), true
+	}
 	if s.DeviceControl != nil {
 		out.DeviceControl = s.DeviceControl(ctx)
 	}
 	if s.Connector != nil {
 		out.Connector = s.Connector.Status()
 		out.ApprovalKnown = true
+		if n := out.Connector.Welcome.Name; n != "" {
+			out.Name = n
+		}
 	}
 	if s.Policy != nil {
 		out.HubPreviewOnly = s.Policy.HubPreviewOnly()

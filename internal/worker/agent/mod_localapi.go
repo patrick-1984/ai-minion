@@ -16,6 +16,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/version"
 	"github.com/patrick-1984/ai-minion/internal/worker/devctl"
 	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
 )
 
 // Module name and start order of the local control socket. It starts after the
@@ -36,13 +37,19 @@ func init() {
 // localAPIDeps are the seams of the module that tests replace.
 type localAPIDeps struct {
 	socketPath func() (string, error)
-	listen     func(path string) (net.Listener, error)
+	// endpointPath is the socket of the Worker of a Claude app installation
+	// (managed_host claude), named after its state directory.
+	endpointPath func(stateDir string) (string, error)
+	listen       func(path string) (net.Listener, error)
 }
 
 func defaultLocalAPIDeps() localAPIDeps {
 	return localAPIDeps{
 		socketPath: func() (string, error) { return localapi.SocketPath(config.SystemPathEnv()) },
-		listen:     localapi.Listen,
+		endpointPath: func(stateDir string) (string, error) {
+			return localapi.EndpointSocketPath(config.SystemPathEnv(), stateDir)
+		},
+		listen: localapi.Listen,
 	}
 }
 
@@ -64,7 +71,15 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	}
 	log := env.Settings().logger()
 
-	path, err := d.socketPath()
+	// The Worker of a Claude app installation serves the socket of its
+	// installation, never the per-user socket of the normal Worker.
+	app, _ := lookupService[*claude.Host](env.rt)
+	var path string
+	if app != nil {
+		path, err = d.endpointPath(env.Settings().StateDir)
+	} else {
+		path, err = d.socketPath()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("find the local control socket path: %w", err)
 	}
@@ -89,8 +104,30 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	registration, _ := lookupService[*RegistrationStatus](env.rt)
 	instance := env.rt.Instance()
 	daemon := &LiveDaemon{Instance: instance, Version: version.Version, StartedAt: env.rt.StartedAt(), PID: os.Getpid()}
-	live := LiveStatusSource{Daemon: daemon, Private: private, Registration: registration, Connector: conn, Policy: ex.Policy(),
+	live := LiveStatusSource{Name: env.Settings().Name, Daemon: daemon, Private: private, Registration: registration, Connector: conn, Policy: ex.Policy(),
 		RunMode: workerRunMode(), Host: hostInfo, Health: health, LogSinks: env.Settings().LogSinks, Pause: pause}
+	if app != nil {
+		// The Claude app's tools say "connected" only once the Hub knows
+		// the calling connection's session (a grant names it).
+		rt := env.rt
+		live.HubSessions = func() []string {
+			pub, ok := lookupService[*EventPublisher](rt)
+			if !ok {
+				return nil
+			}
+			list, err := app.ListSessions(context.Background())
+			if err != nil {
+				return nil
+			}
+			var out []string
+			for _, s := range list {
+				if pub.Published(s.Name) {
+					out = append(out, s.Name)
+				}
+			}
+			return out
+		}
+	}
 	if svc := ex.DeviceControl(); svc != nil {
 		live.DeviceControl = func(ctx context.Context) *ops.DeviceControlStatus {
 			st := toOpsStatus(svc.Report(ctx))
@@ -126,6 +163,7 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	srv, err := localapi.New(localapi.Config{
 		Executor: localExecutor{
 			ex: ex, log: log, live: live, stateDir: env.Settings().StateDir, pipe: pipeSvc, calls: calls, stop: env.RequestStop,
+			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app, claudeLaunchStarted()),
 			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn, registration: registration,
 			master: func() masterFiles {
 				if m := masterFeature(env); m != nil {
@@ -189,6 +227,24 @@ type localExecutor struct {
 	// masterApps returns the master lane's sender of a calling session's app
 	// install ops (v0.25.0), or nil; looked up per call.
 	masterApps func() masterFiles
+	// app is the session host of the Worker of a Claude app installation
+	// (claude_endpoint.go), nil for every other Worker; appHub is the Hub
+	// address that Worker started with.
+	app    *claude.Host
+	appHub string
+	// takeover orders the extension processes of that installation that
+	// attach with other settings (claude_endpoint.go); nil for every other
+	// Worker.
+	takeover *claudeTakeover
+}
+
+// appTakeover is the [claudeTakeover] of the Worker of a Claude app
+// installation, nil for every other Worker.
+func appTakeover(app *claude.Host, launcherStarted int64) *claudeTakeover {
+	if app == nil {
+		return nil
+	}
+	return newClaudeTakeover(launcherStarted)
 }
 
 func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progress func(json.RawMessage)) (json.RawMessage, error) {
@@ -201,12 +257,43 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		// The local socket also forwards session control (local_forward.go).
 		// So does it app installs on another Worker (local_apps.go).
 		have := proto.NormaliseFeatures(append(l.ex.Features(), proto.FeatureSessionForward, proto.FeatureAppInstallForward))
+		if l.app != nil && forwardsToHub(base, rq.Args, l.ex.policy.WorkerID()) {
+			// The Worker of a Claude app serves no write itself: it sends a
+			// request that names another Worker on to the Hub unchanged, and
+			// the Hub checks what the request needs against that Worker
+			// (ops.RequiredFeatures). What it forwards is not limited by what
+			// it serves as a target.
+			have = proto.NormaliseFeatures(append(have, claudeForwardFeatures...))
+		}
 		for _, f := range need {
 			if !proto.HasFeature(have, f) {
 				return nil, l.protoError(base, apiErr(proto.CodeUnsupportedOp, "", fmt.Sprintf("this Worker does not announce the feature %q that %s needs; nothing was sent", f, base)))
 			}
 		}
 		rq.Op = base
+	}
+	if l.app != nil {
+		// The Worker of a Claude app installation: its local socket serves
+		// the attachments of the app's connections and their session work
+		// only (claude_endpoint.go).
+		if rq.Op == OpLocalAttach {
+			raw, err := l.attach(ctx, rq.Args, progress)
+			return raw, l.protoError(rq.Op, err)
+		}
+		if !claudeLocalOps[rq.Op] {
+			return nil, l.protoError(rq.Op, apiErr(proto.CodeUnsupportedOp, "", "the Worker of a Claude app does not serve this operation"))
+		}
+		if !claudeOwnOps[rq.Op] && !forwardsToHub(rq.Op, rq.Args, l.ex.policy.WorkerID()) {
+			// Session work on the app's own connections would skip the
+			// Hub's grant decision: it is not served to the extension
+			// (drift v3 item 3). minion_status names the calling
+			// connection; the Hub reads these sessions with a grant.
+			return nil, l.protoError(rq.Op, apiErr(proto.CodeUnsupportedOp, "",
+				"the sessions of this Claude app are not served to its own tools; name another Worker (workers_list), or call minion_status for this connection"))
+		}
+		if rq.Pane != "" {
+			defer l.app.Begin(rq.Pane)()
+		}
 	}
 	if rq.Op == OpLocalStop {
 		if l.stop == nil {

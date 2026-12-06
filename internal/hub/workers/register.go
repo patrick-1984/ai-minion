@@ -45,7 +45,10 @@ import (
 
 // admit applies the limits of the register mode to a hello, before the Hub
 // sends anything: the register rate limit by client address, and the pending
-// limits for a Worker key that has no request in memory yet.
+// limits for a Worker key that has no request in memory yet. A key whose
+// filed request waits for approval, or that is a Worker, is not held by the
+// pending limits: it needs no sign-in, only its answer, and its handshake
+// proves the key.
 func (s *Registrations) admit(wh transport.WorkerHello, ip netip.Addr) error {
 	if s.limiter != nil {
 		if ok, _ := s.limiter.Allow(ratelimit.PolicyRegister, ip, ""); !ok {
@@ -55,16 +58,35 @@ func (s *Registrations) admit(wh transport.WorkerHello, ip netip.Addr) error {
 	key := hex.EncodeToString(wh.WorkerPub)
 	ipKey := ratelimit.IPKey(ip)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	switch {
 	case s.closed:
+		s.mu.Unlock()
 		return proto.NewError(proto.CodeWorkerOffline, "the Hub is shutting down")
 	case s.live[key] != nil:
+		s.mu.Unlock()
 		return nil
-	case len(s.live) >= s.maxPending || s.perIP[ipKey] >= s.maxPerIP:
-		return errTooManyRegistering()
+	case len(s.live) < s.maxPending && s.perIP[ipKey] < s.maxPerIP:
+		s.mu.Unlock()
+		return nil
 	}
-	return nil
+	s.mu.Unlock()
+	if s.storedKey(wh.WorkerPub) {
+		return nil
+	}
+	return errTooManyRegistering()
+}
+
+// storedKey reports whether the Worker key has a filed request that waits
+// for approval, or is a Worker.
+func (s *Registrations) storedKey(pub []byte) bool {
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	if r, err := s.store.RegistrationRequestByKey(ctx, pub); err == nil && r.State == store.RegistrationAwaitingApproval &&
+		r.Open(store.UnixMS(s.now())) {
+		return true
+	}
+	_, err := s.store.WorkerByPub(ctx, pub)
+	return err == nil
 }
 
 // regConn is one register connection.
@@ -237,7 +259,7 @@ func (s *Registrations) stepLogin(ctx context.Context, rc *regConn) (bool, error
 		s.mu.Unlock()
 		return true, c.Reject(perr)
 	}
-	choose := e.providerID == "" && !e.local
+	choose := e.providerID == "" && !e.local && e.method != store.RegistrationSignInPage
 	s.mu.Unlock()
 	if choose {
 		if done, err := s.choose(ctx, rc, e); done {
@@ -265,6 +287,16 @@ func (s *Registrations) choose(ctx context.Context, rc *regConn, e *regLogin) (b
 	}
 	if len(provs.Registering) == 0 {
 		return true, c.Reject(proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."))
+	}
+	if len(provs.Registering) > 1 && slices.Contains(c.res.Worker.Features, proto.FeatureRegisterPageChoice) {
+		// The Worker has no screen to choose: the person chooses on the
+		// Hub page, which the page sign-in names (loginFrame).
+		s.mu.Lock()
+		if e.providerID == "" {
+			e.method, e.choices = store.RegistrationSignInPage, slices.Clone(provs.Registering)
+		}
+		s.mu.Unlock()
+		return false, nil
 	}
 	if len(provs.Registering) > 1 {
 		if err := c.sendPending(proto.RegisterPending{

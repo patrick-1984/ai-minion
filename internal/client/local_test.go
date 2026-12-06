@@ -109,6 +109,25 @@ func TestTheRequestCarriesAWellFormedTmuxPane(t *testing.T) {
 	}
 }
 
+// TestWithSourcePaneSendsThatPaneAndNoTmuxServer: a client of a Claude app
+// extension names its connection, whatever $TMUX_PANE and $TMUX say.
+func TestWithSourcePaneSendsThatPaneAndNoTmuxServer(t *testing.T) {
+	var got localapi.Request
+	path := startWorker(t, localapi.ExecutorFunc(func(_ context.Context, rq localapi.Request, _ func(json.RawMessage)) (json.RawMessage, error) {
+		got = rq
+		return json.RawMessage(`{}`), nil
+	}))
+	t.Setenv("TMUX_PANE", "%3")
+	t.Setenv("TMUX", "/tmp/tmux-1000/default,123,0")
+	tok := strings.Repeat("a", 32)
+	if _, err := Local(WithSocketPath(path), WithSourcePane(tok)).Call(context.Background(), ops.OpWorkersList, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.Pane != tok || got.TmuxSocket != "" || got.TmuxServerPID != 0 || got.TmuxSocketUnknown {
+		t.Fatalf("request %+v", got)
+	}
+}
+
 // TestTheRequestCarriesTheTmuxServerOfThePane: the socket and the pid of $TMUX
 // travel next to the pane id (a pane id is only meaningful on its own tmux
 // server), and only with one. A $TMUX that is set but not

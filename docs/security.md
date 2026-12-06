@@ -84,6 +84,7 @@ Verified proves which terminal process calls. It does not prove what the agent i
 
 ### What is not protected
 
+- **The Claude desktop app** ([guide](guides/claude-desktop.md)) is a Worker whose sessions are Claimed: any program of the OS user can use its grants through its local socket. Whatever its tools return (the screens of the sessions it may read) goes to Anthropic's cloud and stays in the stored conversation, and text on a screen can try to steer the model. Keep its grants at View or Message where you can.
 - A **Claimed** source is not an identity (see above). Run agents of different trust levels as different users or in different containers, on different Workers.
 - A **compromised Hub or a malicious administrator** is not stopped by any of this: the Hub makes the decision and supplies the origin.
 - **Message is not harmless.** A prompt to an agent can make that agent run commands with its rights ([next section](#a-message-can-make-an-agent-run-commands)).

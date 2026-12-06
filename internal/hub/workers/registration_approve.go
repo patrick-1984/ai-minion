@@ -140,12 +140,11 @@ func (s *Registrations) Approve(ctx context.Context, caller RegistrationCaller, 
 		}
 		codeOK = sameConfirmCode(confirmCodeOf(s.ident.Public(), r), a.ConfirmationCode)
 	}
-	now := store.UnixMS(s.now())
 	res, err := s.store.ApproveRegistrationRequest(ctx, store.ApproveRegistrationParams{
 		ID: r.ID, WorkerPub: r.WorkerPub, ApproverID: caller.UserID, Admin: caller.Admin, CodeOK: codeOK, OwnerID: a.OwnerID,
-		WorkerID: store.NewID(), NowMS: now,
+		WorkerID: store.NewID(), Now: func() int64 { return store.UnixMS(s.now()) },
 		Audit: func(w store.WorkerRow) *store.AuditRow {
-			return &store.AuditRow{ID: store.NewID(), TS: now, Actor: caller.Actor, ActingAs: caller.ActingAs,
+			return &store.AuditRow{ID: store.NewID(), TS: w.ApprovedAt, Actor: caller.Actor, ActingAs: caller.ActingAs,
 				Action: AuditRegistrationApprove, Target: r.ID, Outcome: store.RegistrationApproved,
 				Detail: "worker=" + w.ID + " owner=" + w.OwnerID}
 		},
@@ -168,19 +167,20 @@ func (s *Registrations) Reject(ctx context.Context, caller RegistrationCaller, i
 	if err != nil {
 		return err
 	}
-	now := store.UnixMS(s.now())
 	detail := ""
 	if reason != "" {
 		detail = "reason=" + strconv.Quote(reason)
 	}
 	err = s.store.RejectRegistrationRequest(ctx, store.RejectRegistrationParams{
-		ID: r.ID, DecidedBy: caller.UserID, NowMS: now,
-		Audit: &store.AuditRow{ID: store.NewID(), TS: now, Actor: caller.Actor, ActingAs: caller.ActingAs,
+		ID: r.ID, DecidedBy: caller.UserID, Admin: caller.Admin, Now: func() int64 { return store.UnixMS(s.now()) },
+		Audit: &store.AuditRow{ID: store.NewID(), Actor: caller.Actor, ActingAs: caller.ActingAs,
 			Action: AuditRegistrationReject, Target: r.ID, Outcome: store.RegistrationRejected, Detail: detail},
 	})
 	switch {
 	case errors.Is(err, store.ErrRegistrationNotFound):
 		return proto.NewError(proto.CodeNotFound, "not found")
+	case errors.Is(err, store.ErrRegistrationNotApprover):
+		return proto.NewError(proto.CodeForbidden, "you may not reject this registration request")
 	case errors.Is(err, store.ErrRegistrationNotOpen):
 		return errNotWaiting()
 	case err != nil:

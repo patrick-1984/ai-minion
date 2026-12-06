@@ -154,6 +154,11 @@ func runWorkerRun(cmd *cobra.Command, deps workerRunDeps) error {
 	reg := deps.registry
 	if reg == nil {
 		reg = agent.DefaultRegistry
+		if core.Managed.Claude {
+			// The Worker of a Claude app installation runs its own module
+			// set: no terminal, no exporters, no pre-start hook.
+			reg = agent.NewClaudeRegistry()
+		}
 	}
 	rt := agent.NewRuntime(reg, deps.options)
 	// The exporter installer runs inside the locked runtime (the exporter
@@ -183,8 +188,10 @@ func runWorkerRun(cmd *cobra.Command, deps workerRunDeps) error {
 	// Login blocks of v0.20.5 and earlier print shell job lines. The Worker
 	// never changes a startup file: it only reports them (log, Hub) so that
 	// the user runs "minion worker up", which replaces them.
-	outdated := outdatedLoginStartup()
-	if len(outdated) > 0 {
+	var outdated []string
+	if core.Managed.Claude {
+		startExporter = nil // the Worker of a Claude app touches no file of Claude Code or Codex
+	} else if outdated = outdatedLoginStartup(); len(outdated) > 0 {
 		logger.Info(loginOutdatedNotice, "files", strings.Join(outdated, ", "))
 	}
 	err = rt.Run(cmd.Context(), agent.Settings{

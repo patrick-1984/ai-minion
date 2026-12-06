@@ -126,6 +126,9 @@ func openerOf(s Session) EventOpener {
 // EventConfig configures an [EventPublisher]. Observer is required.
 type EventConfig struct {
 	Observer Observer
+	// TrackPublished keeps which sessions the Hub was told about
+	// ([EventPublisher.Published]); only the Worker of a Claude app reads it.
+	TrackPublished bool
 	// Interval is the poll interval; zero means [DefaultPollInterval].
 	Interval time.Duration
 	// Clock is the time source of the poll and the reopen wait; nil means the
@@ -165,6 +168,67 @@ type EventPublisher struct {
 
 	mu       sync.Mutex
 	handlers map[string][]func(body json.RawMessage)
+	// published are the sessions the Hub was told about on the event
+	// stream that runs now, at least one poll interval ago (sent are the
+	// ones told since): the snapshot's, then added ones. The protocol has no
+	// acknowledgement of an event; the interval lets the Hub apply the frame
+	// before a tool call relies on it.
+	published, sent map[string]bool
+}
+
+// Published reports whether the session with the name was sent to the Hub
+// on the event stream that runs now (its snapshot or a later event), at
+// least one poll interval ago. False while no stream runs.
+func (p *EventPublisher) Published(name string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.published[name]
+}
+
+// setPublished records what the Hub was told on the running stream; nil
+// clears it.
+func (p *EventPublisher) setPublished(update func(m map[string]bool)) {
+	if !p.cfg.TrackPublished {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if update == nil {
+		p.published, p.sent = nil, nil
+		return
+	}
+	if p.sent == nil {
+		p.sent = map[string]bool{}
+	}
+	update(p.sent)
+}
+
+// unpublish drops a removed session at once.
+func (p *EventPublisher) unpublish(name string) {
+	if !p.cfg.TrackPublished {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.sent, name)
+	delete(p.published, name)
+}
+
+// settlePublished counts what was sent until the last interval as known to
+// the Hub.
+func (p *EventPublisher) settlePublished() {
+	if !p.cfg.TrackPublished {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sent == nil {
+		return
+	}
+	p.published = make(map[string]bool, len(p.sent))
+	for name := range p.sent {
+		p.published[name] = true
+	}
 }
 
 // OnFrame registers fn for the frames of type frameType that the Hub sends on
@@ -322,6 +386,7 @@ func (p *EventPublisher) wait(ctx context.Context, d time.Duration) bool {
 // run publishes on one stream and reports whether the link is over. It
 // returns false when only the stream ended and a new one should be opened.
 func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, declared *ops.ShareDecl) (linkDone bool) {
+	defer p.setPublished(nil)
 	var seq uint64
 	snap := SnapshotFrame{Type: proto.TypeEventsSnap, Time: ops.Timestamp(p.clk.Now()), Sessions: view.Sorted(), Share: declared}
 	if err := p.write(st, snap); err != nil {
@@ -333,6 +398,12 @@ func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, dec
 	if declared != nil {
 		mode = declared.Rule.Mode
 	}
+	p.setPublished(func(m map[string]bool) {
+		clear(m)
+		for name := range view {
+			m[name] = true
+		}
+	})
 	p.log.Debug("event stream open; snapshot sent", "sessions", len(snap.Sessions), "share_mode", mode)
 
 	gone := make(chan struct{})
@@ -350,6 +421,7 @@ func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, dec
 			return ctx.Err() != nil
 		case <-p.clk.After(p.cfg.Interval):
 		}
+		p.settlePublished()
 		cur, d, ok := p.observe(ctx)
 		if !ok && so != nil && declared != nil {
 			// The sessions cannot be listed (a failing terminal), but a change
@@ -390,6 +462,11 @@ func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, dec
 				p.log.Debug("cannot send the session events", "changes", len(changes), "sent", i, "error", errString(err))
 				st.Reset()
 				return ctx.Err() != nil
+			}
+			if c.Event == EventSessionRemoved {
+				p.unpublish(c.Session.Name)
+			} else {
+				p.setPublished(func(m map[string]bool) { m[c.Session.Name] = true })
 			}
 			if newRule != nil {
 				declared, newRule = newRule, nil

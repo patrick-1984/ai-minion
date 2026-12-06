@@ -27,6 +27,9 @@ type LiveStatusReply struct {
 	// StateDir is the state directory of the answering Worker, so that a client
 	// asking about another state directory can tell the answer is not its own.
 	StateDir string `json:"state_dir"`
+	// Name is the Worker's name (the Hub's on the current connection, else
+	// the configured one); an older Worker omits it.
+	Name string `json:"name,omitempty"`
 	// Effective runtime values for pane binding, on the local socket only.
 	TmuxSocket string `json:"tmux_socket,omitempty"`
 	TmuxBinary string `json:"tmux_binary,omitempty"`
@@ -61,6 +64,11 @@ type LiveStatusReply struct {
 	// QR code of its address, the account, the confirmation code and the
 	// approval address. An older Worker omits it.
 	Registration *RegistrationView `json:"registration,omitempty"`
+	// HubSessions are the sessions of a Claude app's Worker that the Hub
+	// was told about; HubSessionsKnown is false for every other Worker and
+	// from an older one.
+	HubSessions      []string `json:"hub_sessions,omitempty"`
+	HubSessionsKnown bool     `json:"hub_sessions_known,omitempty"`
 	// RunMode, the session host and the latest listing error (v0.10.0); an
 	// older Worker omits them.
 	RunMode           string `json:"run_mode,omitempty"`
@@ -114,6 +122,7 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 	c := live.Connector
 	r := LiveStatusReply{
 		StateDir:           stateDir,
+		Name:               live.Name,
 		TmuxSocket:         live.Host.tmuxSocket,
 		TmuxBinary:         live.Host.tmuxBinary,
 		State:              string(c.State),
@@ -127,6 +136,8 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 		PendingPairingCode: live.PendingPairingCode,
 		Pairing:            live.Pairing,
 		Registration:       live.Registration,
+		HubSessions:        live.HubSessions,
+		HubSessionsKnown:   live.HubSessionsKnown,
 		RunMode:            live.RunMode,
 		SessionHost:        live.Host.Kind,
 		SessionsHidden:     live.Host.Hidden,
@@ -214,6 +225,7 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		dl = &LiveDaemon{Instance: daemon.Instance, Version: daemon.Version, StartedAt: daemonStart, PID: daemon.PID}
 	}
 	return LiveStatus{
+		Name:               r.Name,
 		DeviceControl:      r.DeviceControl,
 		Daemon:             dl,
 		Connector:          c,
@@ -223,6 +235,8 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		PendingPairingCode: r.PendingPairingCode,
 		Pairing:            r.Pairing,
 		Registration:       r.Registration,
+		HubSessions:        r.HubSessions,
+		HubSessionsKnown:   r.HubSessionsKnown,
 		RunMode:            r.RunMode,
 		Host:               SessionHostInfo{Kind: r.SessionHost, Hidden: r.SessionsHidden, Reason: r.SessionHostReason},
 		ListError:          r.SessionsListError,

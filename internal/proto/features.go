@@ -124,6 +124,11 @@ const (
 	// of a code exchange, so that the Hub claims a pre-registration code only
 	// for a Worker that can wait for the approval.
 	FeatureRegister = "register"
+	// FeatureRegisterPageChoice: the Worker has no screen to choose an
+	// identity provider (the Worker of a Claude app). When the Hub offers
+	// several, it leaves the choice to the Hub's registration page: the Hub
+	// sends the page sign-in, and the page lists the providers.
+	FeatureRegisterPageChoice = "register.page_choice"
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

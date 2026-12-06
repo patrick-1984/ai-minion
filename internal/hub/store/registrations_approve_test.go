@@ -209,7 +209,7 @@ func TestRegistrationApprovalStoreConditions(t *testing.T) {
 		p := approval(r, "admin", true, false)
 		p.NowMS = r.ExpiresAt
 		refused(t, s, p, ErrRegistrationNotOpen)
-		if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: r.ID, DecidedBy: "admin", NowMS: 1400}); err != nil {
+		if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: r.ID, DecidedBy: "admin", Admin: true, NowMS: 1400}); err != nil {
 			t.Fatal(err)
 		}
 		refused(t, s, approval(r, "admin", true, false), ErrRegistrationNotOpen)
@@ -292,6 +292,65 @@ func TestRegistrationApprovalStoreRaces(t *testing.T) {
 		if want := map[string]int{RegistrationApproved: 1, RegistrationRejected: 0}[got.State]; n != want ||
 			(got.State != RegistrationApproved && got.State != RegistrationRejected) {
 			t.Fatalf("race %d: state %s, %d Workers", i, got.State, n)
+		}
+	}
+}
+
+// TestRegistrationDecisionUnderTheLock: the decision time is read once the
+// transaction holds the write lock, so a decision that waited past the
+// deadline is refused; the rejecting caller's right is checked in the same
+// transaction (an admin demoted or a link removed meanwhile is refused).
+func TestRegistrationDecisionUnderTheLock(t *testing.T) {
+	s := openApprovalTest(t)
+	ctx := context.Background()
+	late := func() int64 { return 1000 + hourMS }
+
+	r := regRow(1, "bob")
+	insertReg(t, s, r, 5)
+	p := approval(r, "admin", true, false)
+	p.Now = late
+	if _, err := s.ApproveRegistrationRequest(ctx, p); !errors.Is(err, ErrRegistrationNotOpen) {
+		t.Errorf("approval after the deadline: %v", err)
+	}
+	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: r.ID, DecidedBy: "admin", Admin: true, NowMS: 1500, Now: late}); !errors.Is(err, ErrRegistrationNotOpen) {
+		t.Errorf("rejection after the deadline: %v", err)
+	}
+	p.Now = func() int64 { return 1600 }
+	if res, err := s.ApproveRegistrationRequest(ctx, p); err != nil || res.Worker.ApprovedAt != 1600 {
+		t.Fatalf("approval = %+v, %v", res.Worker, err)
+	}
+
+	// Alice's request, linked to u1.
+	a := regRow(2, "alice")
+	insertReg(t, s, a, 5)
+	for _, c := range []struct {
+		name, by string
+		admin    bool
+	}{{"not linked", "u2", false}, {"not an admin", "u1", true}, {"unknown", "nobody", true}} {
+		if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: a.ID, DecidedBy: c.by, Admin: c.admin, NowMS: 1500}); !errors.Is(err, ErrRegistrationNotApprover) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	if _, err := s.db.Exec(`DELETE FROM user_roles WHERE user_id = 'admin'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: a.ID, DecidedBy: "admin", Admin: true, NowMS: 1500}); !errors.Is(err, ErrRegistrationNotApprover) {
+		t.Errorf("demoted admin: %v", err)
+	}
+	if err := s.RejectRegistrationRequest(ctx, RejectRegistrationParams{ID: a.ID, DecidedBy: "u1", NowMS: 1500, Now: func() int64 { return 1700 },
+		Audit: &AuditRow{ID: NewID(), TS: 1, Actor: "u1", Action: "registration.reject", Target: a.ID, Outcome: "rejected"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := regByID(t, s, a.ID); got.State != RegistrationRejected || got.DecidedAt != 1700 {
+		t.Errorf("request = %+v", got)
+	}
+	rows, err := s.ListAudit(ctx, AuditQuery{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Action == "registration.reject" && row.TS != 1700 {
+			t.Errorf("audit time = %d", row.TS)
 		}
 	}
 }

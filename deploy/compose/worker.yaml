@@ -67,12 +67,15 @@ services:
       init:
         condition: service_completed_successfully
     entrypoint: ["/bin/sh", "/usr/local/bin/bootstrap.sh"]
+    # Without an invitation code (a sign-in instead): delete MINION_CODE_FILE
+    # below and use ["worker", "up", "--foreground", "--register"]
+    # (docs/install/worker-docker.md).
     command: ["worker", "up", "--foreground"]
     environment:
       # An exact version, or a channel (0.6, 0, latest). With an exact version
       # you may add MINION_SHA256, the archive checksum from checksums.txt of
       # that release; without it the signature of the release is verified.
-      MINION_VERSION: ${MINION_VERSION:-v0.28.0}
+      MINION_VERSION: ${MINION_VERSION:-v0.28.1}
       MINION_CACHE_DIR: /cache
       MINION_STATE_DIR: /data
       MINION_SERVER: ${MINION_SERVER:-https://hub.example.com}

@@ -56,6 +56,9 @@ func ManagedUpdateBlock(m config.ManagedHost) string {
 	if m.Android {
 		return "this is the Minion Android app: install the new APK instead; the binary inside the app is never replaced"
 	}
+	if m.Claude {
+		return "managed by the Minion plugin of the Claude app: an update of the plugin brings the newer Minion"
+	}
 	return ""
 }
 

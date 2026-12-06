@@ -30,6 +30,9 @@ const DefaultDialTimeout = 5 * time.Second
 type LocalBackend struct {
 	socket      string
 	dialTimeout time.Duration
+	// pane, when set, is sent as the pane of every request instead of
+	// $TMUX_PANE ([WithSourcePane]).
+	pane string
 }
 
 var _ Backend = (*LocalBackend)(nil)
@@ -41,6 +44,13 @@ type LocalOption func(*LocalBackend)
 // ones (see [Local]). The same safety checks apply to it.
 func WithSocketPath(path string) LocalOption {
 	return func(b *LocalBackend) { b.socket = path }
+}
+
+// WithSourcePane sends pane as the pane of every request, and no tmux server,
+// instead of $TMUX_PANE and $TMUX: the extension of a Claude app names its
+// connection this way (its attach token), which is not a tmux pane.
+func WithSourcePane(pane string) LocalOption {
+	return func(b *LocalBackend) { b.pane = pane }
 }
 
 // WithDialTimeout changes the bound of the connect.
@@ -156,7 +166,7 @@ func (b *LocalBackend) Stream(ctx context.Context, op string, args any, onProgre
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 
-	res, err := exchange(conn, wire, raw, ClientRule(ctx), onProgress)
+	res, err := exchange(conn, wire, raw, ClientRule(ctx), b.pane, onProgress)
 	if err != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -269,10 +279,14 @@ func allDigits(s string) bool {
 	return s != ""
 }
 
-// exchange runs one request on conn.
-func exchange(conn net.Conn, op string, args json.RawMessage, rule string, onProgress func(json.RawMessage) error) (json.RawMessage, error) {
-	req := localapi.RequestFrame{Type: proto.TypeOpRequest, Op: op, Args: args, Pane: sourcePane(), ClientRule: rule}
-	if req.Pane != "" {
+// exchange runs one request on conn. pane, when set, is the pane of the
+// request ([WithSourcePane]); otherwise it is $TMUX_PANE with its tmux server.
+func exchange(conn net.Conn, op string, args json.RawMessage, rule, pane string, onProgress func(json.RawMessage) error) (json.RawMessage, error) {
+	req := localapi.RequestFrame{Type: proto.TypeOpRequest, Op: op, Args: args, Pane: pane, ClientRule: rule}
+	if pane == "" {
+		req.Pane = sourcePane()
+	}
+	if pane == "" && req.Pane != "" {
 		// Only with a pane: the socket and pid say which server the pane id is
 		// of. A $TMUX the client cannot read is said, so that the Worker does
 		// not take the client for one that predates the members and map the

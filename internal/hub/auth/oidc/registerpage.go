@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -51,6 +52,8 @@ func registerPagePath(requestID string) string { return "/register/" + url.PathE
 // provider, the identity at it and the verified e-mail address, lower case.
 type RegistrationIdentity struct {
 	ProviderID, Issuer, Subject, Email string
+	// Config is the provider configuration that verified the sign-in.
+	Config Config
 }
 
 // RegistrationPage is the registrations service as the sign-in on the Hub
@@ -61,6 +64,9 @@ type RegistrationPage interface {
 	// (local). ok is false when no request waits for a sign-in on the Hub
 	// page under the id.
 	PageSignIn(requestID string) (providerID string, local, ok bool)
+	// PageProviders returns the providers the person chooses from on the
+	// page, for a request whose Worker left the choice to it.
+	PageProviders(requestID string) []proto.RegisterProvider
 	// RegistrationDomains returns the provider's list of e-mail domains that
 	// may register Workers.
 	RegistrationDomains(ctx context.Context, cfg Config) ([]string, error)
@@ -144,19 +150,28 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 		s.errorPage(w, r, http.StatusNotFound, "Unknown registration", "This registration request does not exist on this Hub.")
 		return
 	}
-	if providerID, local, ok := pages.PageSignIn(requestID); !ok || local || providerID != id {
+	if !pageOffers(pages, requestID, id) {
 		s.registerReply(w, http.StatusGone, registerGone, requestID)
 		return
 	}
-	// The sign-in starts only from the registration page itself: a browser
-	// that another site (or a typed link) sent here is shown the page, so
-	// that a provider that signs a person in without asking cannot file a
-	// request under that person's account without their click on it. A
+	// The sign-in starts only from a click on a Hub page: a browser that
+	// another site (or a typed link) sent here is shown the registration
+	// page, so that a provider that signs a person in without asking cannot
+	// file a request under that person's account without their click. A
 	// browser that sends no Fetch Metadata (a Hub on plain http) shows the
-	// page as the Referer: the Hub's pages send it to their own origin only.
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "same-origin" && (site != "" || !fromRegisterPage(r, requestID)) {
+	// page as the Referer (the Hub's pages send it to their own origin
+	// only); without a matching Referer (turned off in the browser, or a
+	// proxy that rewrites Host) it confirms with a click on a start link
+	// that holds the token of a SameSite=Strict cookie set with it.
+	switch site := r.Header.Get("Sec-Fetch-Site"); {
+	case site == "same-origin":
+	case site != "":
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, registerPagePath(requestID), http.StatusSeeOther)
+		return
+	case fromRegisterPage(r, requestID), s.startConfirmed(r):
+	default:
+		s.confirmStart(w, r, id, requestID)
 		return
 	}
 	cfg, err := s.find(ctx, id)
@@ -197,6 +212,37 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, prov.AuthCodeURL(s.redirectURL(r), state, nonce, verifier), http.StatusFound)
+}
+
+// startCookie holds the token of the start link of a registration sign-in
+// that a browser without Fetch Metadata confirms with a click.
+const startCookie = "minion_register_start"
+
+// startConfirmed reports whether r carries the token of the start cookie in
+// its query (confirm): a same-site click on the start link of confirmStart.
+func (s *Service) startConfirmed(r *http.Request) bool {
+	c, err := r.Cookie(startCookie)
+	tok := r.URL.Query().Get("confirm")
+	return err == nil && c.Value != "" && tok != "" && subtle.ConstantTimeCompare([]byte(c.Value), []byte(tok)) == 1
+}
+
+// confirmStart answers a start that came without a sign of a click on a Hub
+// page with a start link to click, bound to this browser by a SameSite=Strict
+// cookie that another site's link does not carry.
+func (s *Service) confirmStart(w http.ResponseWriter, r *http.Request, providerID, requestID string) {
+	tok, err := randomString(32)
+	if err != nil {
+		s.fail(w, r, "random values", providerID, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: startCookie, Value: tok, Path: "/auth/oidc",
+		MaxAge: int(loginTxTTL / time.Second), HttpOnly: true,
+		Secure: s.Secure(r), SameSite: http.SameSiteStrictMode,
+	})
+	s.registerReply(w, http.StatusOK, registerAnswer{Title: "Sign in to register a Worker",
+		Message: "Sign in with your account to register the Worker that showed you this address.",
+		Start:   RegisterStartPath(providerID, requestID) + "&confirm=" + url.QueryEscape(tok)}, requestID)
 }
 
 // fromRegisterPage reports whether r was sent from the registration page of
@@ -247,7 +293,7 @@ func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx re
 		fail(http.StatusBadRequest, "The sign-in response has no authorization code.")
 		return
 	}
-	if providerID, local, ok := pages.PageSignIn(tx.requestID); !ok || local || providerID != tx.providerID {
+	if !pageOffers(pages, tx.requestID, tx.providerID) {
 		s.registerReply(w, http.StatusGone, registerGone, tx.requestID)
 		return
 	}
@@ -296,7 +342,7 @@ func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx re
 		return
 	}
 	err = pages.RegistrationSignedIn(ctx, tx.requestID, RegistrationIdentity{
-		ProviderID: cfg.ID, Issuer: ident.Issuer, Subject: ident.Subject, Email: email,
+		ProviderID: cfg.ID, Issuer: ident.Issuer, Subject: ident.Subject, Email: email, Config: cfg,
 	})
 	switch {
 	case err == nil:
@@ -311,6 +357,10 @@ func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx re
 			Again:   true}, tx.requestID)
 	case proto.CodeOf(err) == proto.CodeRegistrationExpired:
 		s.registerReply(w, http.StatusGone, registerGone, tx.requestID)
+	case proto.CodeOf(err) == proto.CodeSignInRefused:
+		// The Hub stopped allowing the sign-in while it was filed; the
+		// machine was told.
+		s.refusedReply(w, tx, proto.SignInRefusedDomain)
 	default:
 		s.logger().Error("OIDC registration sign-in failed", "step", "file the request", "provider", cfg.ID, "error", err)
 		fail(http.StatusInternalServerError, "The sign-in could not be completed. Nothing was changed.")
@@ -323,6 +373,11 @@ func (s *Service) registerRefused(w http.ResponseWriter, r *http.Request, pages 
 	if err := pages.RegistrationRefused(r.Context(), tx.requestID, reason); err != nil {
 		s.logger().Warn("oidc: refusal of a registration not told", "request_id", tx.requestID, "error", err)
 	}
+	s.refusedReply(w, tx, reason)
+}
+
+// refusedReply answers that the sign-in may not register the Worker.
+func (s *Service) refusedReply(w http.ResponseWriter, tx registerTx, reason string) {
 	msg := "This account may not register a Worker on this Hub."
 	switch reason {
 	case proto.SignInRefusedDomain:
@@ -345,6 +400,8 @@ type registerAnswer struct {
 	Again bool
 	// Page is the registration page of the request.
 	Page string
+	// Start, when set, is the start link of the sign-in to click.
+	Start string
 }
 
 // registerGone is the answer for a request that no longer waits for a
@@ -358,7 +415,8 @@ var registerTemplate = template.Must(template.New("register").Parse(`<!doctype h
 <body><main class="card auth-card"><h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Filed}}
 <p>The Worker shows this account and a confirmation code, and waits for approval. A Hub admin approves it under Registration requests.</p>
 <p>With a Hub account of your own, approve it on the registration page; you are asked for the confirmation code the Worker shows.</p>
-<p><a class="btn" href="{{.Page}}">Open the registration page</a></p>{{else if .Again}}
+<p><a class="btn" href="{{.Page}}">Open the registration page</a></p>{{else if .Start}}
+<p><a class="btn" href="{{.Start}}">Sign in to register a Worker</a></p>{{else if .Again}}
 <p><a class="btn" href="{{.Page}}">Back to the registration page</a></p>{{end}}</main></body></html>
 `))
 
@@ -375,4 +433,15 @@ func (s *Service) registerReply(w http.ResponseWriter, status int, a registerAns
 	if err := registerTemplate.Execute(w, a); err != nil {
 		s.logger().Error("render the registration sign-in answer", "error", err)
 	}
+}
+
+// pageOffers reports whether the request waits for a sign-in on the Hub page
+// through the provider id: the request's provider, or one of the providers
+// the person chooses from there. Nothing is chosen until the sign-in files
+// the request.
+func pageOffers(pages RegistrationPage, requestID, id string) bool {
+	if providerID, local, ok := pages.PageSignIn(requestID); ok {
+		return !local && providerID == id
+	}
+	return slices.ContainsFunc(pages.PageProviders(requestID), func(p proto.RegisterProvider) bool { return p.ID == id })
 }

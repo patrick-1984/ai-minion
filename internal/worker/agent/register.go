@@ -99,6 +99,11 @@ var errRegisterKeyRevoked = errors.New("the Hub has removed this Worker's identi
 // stops.
 var errRegisterResumeWrite = errors.New("store the registration resume record")
 
+// errRegisterNoPageChoice ends the run of a Worker without a screen (a
+// Claude app) that a Hub asks to choose an identity provider.
+var errRegisterNoPageChoice = errors.New("this Hub offers several identity providers and asks this Worker to choose one, which it " +
+	"cannot: update the Hub (its registration page then offers the choice)")
+
 // errRegisterStateChanged ends a run whose enrollment state changed meanwhile.
 var errRegisterStateChanged = errors.New("the Worker's enrollment state changed while it registered; nothing was stored")
 
@@ -284,6 +289,10 @@ type RegisterConfig struct {
 	WallMono transport.WallMono
 	// Status receives the view; nil makes one ([Registerer.Status]).
 	Status *RegistrationStatus
+	// PageChoice leaves the choice of an identity provider to the Hub's
+	// registration page (proto.FeatureRegisterPageChoice): the Worker of a
+	// Claude app has no screen to ask on.
+	PageChoice bool
 	// Clock is the time source of the pauses and of the sign-in expiry; nil
 	// means the system clock. Backoff produces the pauses; nil means
 	// 2 seconds doubling up to 1 minute.
@@ -434,6 +443,15 @@ func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollmen
 	}
 	if ok {
 		run.rec = &rec
+	} else if er, ok, err := e.LoadEnrollResume(ctx); err != nil {
+		return nil, Enrollment{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
+	} else if ok {
+		// One pending Hub: an invitation code exchange that waits for its
+		// welcome holds the Hub root the code authenticated; it is finished
+		// with the code or replaced first, also at the same address.
+		return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the enrollment ends. Run the command with the "+
+			"same invitation code again to finish it, or minion worker up --replace (or minion worker reset first) to register instead",
+			ErrEnrollResumeOtherHub, hubLabel(er.HubURL))
 	}
 	return run, Enrollment{}, false, nil
 }
@@ -501,7 +519,7 @@ func (r *Registerer) classify(ctx context.Context, run *registerRun, err error) 
 		}
 		return r.stopped(err)
 	case errors.Is(err, ErrRegisterHubUnverified), errors.Is(err, errRegisterStateChanged), errors.Is(err, errRegisterResumeWrite),
-		errors.Is(err, errRegisterPageOrigin):
+		errors.Is(err, errRegisterPageOrigin), errors.Is(err, errRegisterNoPageChoice):
 		return r.stopped(err)
 	case errors.Is(err, transport.ErrResumeRootMismatch):
 		r.log.Warn("a Hub with another identity answered the registration; refused before anything was sent, the record of the Hub "+
@@ -574,7 +592,7 @@ func refusalReason(pe *proto.Error) string {
 // the state.
 func (r *Registerer) ended(ctx context.Context, run *registerRun, state string, err error) error {
 	if run.rec != nil {
-		if derr := r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen); derr != nil {
+		if derr := r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen, *run.rec); derr != nil {
 			if errors.Is(derr, ErrEnrollmentChanged) {
 				return r.changed(ctx)
 			}
@@ -776,7 +794,7 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 	if run.rec == nil || !sameRegisterResume(*run.rec, rec) {
 		exp, clk := c.exp, r.cfg.WallMono
 		live := func() bool { return !exp.Expired(clk) }
-		switch err := r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, rec, live); {
+		switch err := r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, run.rec, rec, live); {
 		case err == nil:
 		case errors.Is(err, errGuardExpired):
 			return errEnrollExpired
@@ -797,6 +815,10 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		// status, never logged: a log may be exported to other readers.
 		r.log.Info("registration: the request waits for approval on the Hub", "hub", hubLabel(r.cfg.HubURL), "account", v.Account,
 			"approve_url", v.ApproveURL)
+	case len(f.Providers) > 0 && r.cfg.PageChoice:
+		// A Hub that does not leave the choice to its page: this Worker has
+		// no screen to ask on.
+		return errRegisterNoPageChoice
 	case len(f.Providers) > 0:
 		v.Providers, v.Refused = f.Providers, run.refused
 		names := make([]string, 0, len(f.Providers))
@@ -941,7 +963,7 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 		return nil, fmt.Errorf("dial the hub: %w", err)
 	}
 	cfg := transport.WorkerConfig{
-		Key: run.key, Name: r.cfg.Name, Features: registerFeatures(), Protocols: r.cfg.Protocols, Mode: transport.ModeRegister,
+		Key: run.key, Name: r.cfg.Name, Features: registerFeatures(r.cfg.PageChoice), Protocols: r.cfg.Protocols, Mode: transport.ModeRegister,
 		ExpectHub: r.cfg.ExpectHub, Clock: r.cfg.WallMono, Timeout: handshakeTimeout,
 		BeforeSigWorker: func(a transport.HubAuth) error {
 			if a.Expiry.Expired(r.cfg.WallMono) {
@@ -987,7 +1009,10 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 }
 
 // registerFeatures are the features of the hello of a registration.
-func registerFeatures() []string {
+func registerFeatures(pageChoice bool) []string {
+	if pageChoice {
+		return []string{proto.FeatureRegister, proto.FeatureRegisterPageChoice}
+	}
 	return []string{proto.FeatureRegister}
 }
 

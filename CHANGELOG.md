@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.28.1
+
+### Added
+
+- **The Minion app plugin of the Claude desktop app** (`minion-app` in the marketplace `patrick-1984/marketplace`, for Windows and macOS): Cowork, Duet and Claude Code on that PC work with your Minion sessions. Install it in **Customize > Plugins** and tell Claude your Hub's address: its tool `minion_connect` keeps it (with the Hub's fingerprint when the PC cannot verify the Hub's certificate) in `~/.minion-claude-app/config.json`, and the app's Worker registers like every Worker without an invitation code: `minion_status` shows the sign-in address and code, then the account and the confirmation code, and an approver approves it under **Registration requests**. The plugin holds no program: its launcher downloads the release archive of the Minion version it is pinned to and refuses it unless it matches that release's signed `checksums.txt`; later starts need no network. The app is a Worker of its own (`<computer>-claude`, own key in `~/.minion-claude-app`), granted under **Access > Grants** from "Every shared session on a Worker". Ten tools: `minion_status`, `minion_connect`, `workers_list`, `sessions_list`, `session_snapshot`, `session_capture`, `send_text`, `send_keys`, `answer`, `set_task`; the write tools are on and the Hub decides every call by the grants. Its sessions are the app's connections (`app-1a2b`), not its conversations. The Hub stays internal: the only connection is the Worker's outbound one. Online only while the app is open, updated with the plugin; no pipe, files, app install, usage figures or new sessions. The classic chat ignores a plugin's local server. What its tools read goes to Anthropic with the conversation. See [Claude desktop app](docs/guides/claude-desktop.md).
+- The Hub's registration page lets the person choose the identity provider when the Hub offers several and the Worker leaves the choice to the page (the Worker of the Claude app, which has no screen of its own); other Workers choose as before.
+- `managed_host` takes the value `claude` (set by the plugin's launcher only). A Worker announces the safeguard features of `answer`, `pipe_send` and `send_text` only with those operations (every normal Worker has them). The local status of a Worker names it (`name`).
+
+### Fixed
+
+- **Registration decisions under the write lock.** Approval and rejection of a registration request read the decision time once the database write lock is held, so a decision that waited past the request's deadline is refused, and a rejection checks the caller's current admin role or identity link in the same transaction, as the approval does.
+- **A provider changed during a sign-in.** A registration sign-in counts only while its identity provider still has the same issuer, client and TLS trust settings (CA file, insecure flag), and the provider, the e-mail domain (or the rule for local Hub accounts) are checked again when the request is filed; a change made meanwhile refuses the sign-in and the request keeps waiting for another one.
+- **Device sign-in that outlives the Hub's 15 minutes** changes to the Hub page with its own 15 minutes instead of ending as expired.
+- **Device sign-in with a provider that takes only HTTP Basic client authentication** (its discovery names `client_secret_basic` and not `client_secret_post`): the device request and the polls send the client secret in the header.
+- **A filed registration reconnects while the sign-in queue is full**: the pending limits before the key work apply only to keys that still need a sign-in.
+- **Registration requests:** a live refresh of the list keeps the owner an administrator chose for a request.
+- **Registration page without Fetch Metadata or Referer** (referrers turned off on a plain-HTTP Hub, or a proxy that rewrites Host): the sign-in no longer loops back to the page; a start link to click, bound to the browser by a SameSite=Strict cookie, starts it.
+- **One pending Hub per Worker profile.** Two registrations that run at the same time on one profile no longer overwrite or delete each other's resume record (the second stops), a registration does not start while an invitation code exchange waits for its welcome (also at the same address), and a code exchange does not start while a registration waits at another Hub.
+- **`worker up --replace` without a terminal** waits at most 31 minutes for the new Worker's sign-in, then restores the old Worker; a registration that another run's enrollment overtook saves nothing when that enrollment is at another Hub or at a Hub whose key does not match `--hub-fingerprint`.
+- **Windows `BROWSER`** is used only when the program search finds an `.exe` file for it (never a batch file such as `x.exe.bat`), which is then started by its path. The invitation code exchange ignores a revoke that the connection's Hub key did not sign, as the registration does.
+- **Tray:** the sign-in window asks which identity provider to use when the Hub offers several; on Windows a newer sign-in text replaces the open message box, which has **Open in browser**; on Linux and macOS a tray started from a terminal no longer makes `worker up` wait for the sign-in on that terminal.
+- **Docker Compose without a code:** the guide and `worker.yaml` say how the Worker registers by a sign-in (no `MINION_CODE_FILE`, command `worker up --foreground --register`).
+
 ## v0.28.0
 
 ### Added
