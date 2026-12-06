@@ -750,11 +750,11 @@ func TestRegistrationServiceReconnect(t *testing.T) {
 	})
 
 	t.Run("rejected", func(t *testing.T) {
-		h := newRegHub(t, nil)
+		h := newApprovalHub(t, nil)
 		key := newKey(t)
 		w, p := h.file(key, aliceIdP)
 		reject := func(id string) {
-			if err := h.st.RejectRegistrationRequest(ctx, store.RejectRegistrationParams{ID: id, DecidedBy: root.UserID, NowMS: store.UnixMS(h.clock.Now())}); err != nil {
+			if err := h.st.RejectRegistrationRequest(ctx, store.RejectRegistrationParams{ID: id, DecidedBy: root.UserID, Admin: true, NowMS: store.UnixMS(h.clock.Now())}); err != nil {
 				t.Fatal(err)
 			}
 			h.regs.wake(hex.EncodeToString(key.Public()))

@@ -293,19 +293,52 @@ func (s *Store) ListRegistrationRequests(ctx context.Context, state string) ([]R
 
 // RejectRegistrationParams describes the rejection of a request.
 type RejectRegistrationParams struct {
-	ID        string
+	ID string
+	// DecidedBy is the Hub user who rejects; with Admin they reject as an
+	// admin, otherwise only a request whose identity is linked to them.
 	DecidedBy string
+	Admin     bool
 	NowMS     int64
+	// Now, when not nil, gives the time of the decision once the transaction
+	// holds the write lock; it replaces NowMS and the time of the audit row.
+	Now func() int64
 	// Audit, when not nil, is written in the same transaction.
 	Audit *AuditRow
 }
 
 // RejectRegistrationRequest rejects the request, a conditional change: it
 // takes effect only while the request waits for approval and its deadline
-// has not passed. It returns ErrRegistrationNotFound or
+// has not passed, and while the caller may decide it (an active admin, or
+// the active user linked to its identity). It returns
+// ErrRegistrationNotFound, ErrRegistrationNotApprover or
 // ErrRegistrationNotOpen.
 func (s *Store) RejectRegistrationRequest(ctx context.Context, p RejectRegistrationParams) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if p.Now != nil {
+			p.NowMS = p.Now()
+			if p.Audit != nil {
+				a := *p.Audit
+				a.TS, p.Audit = p.NowMS, &a
+			}
+		}
+		r, err := scanRegistration(tx.QueryRowContext(ctx, `SELECT `+registrationColumns+` FROM registration_requests WHERE id = ?`, p.ID))
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrRegistrationNotFound
+		case err != nil:
+			return fmt.Errorf("store: reject registration request: %w", err)
+		}
+		linked, err := registrationLinkedUser(ctx, tx, r)
+		if err != nil {
+			return err
+		}
+		active, admin, err := codeCreator(ctx, tx, p.DecidedBy)
+		switch {
+		case err != nil:
+			return err
+		case !active, p.Admin && !admin, !p.Admin && (linked == "" || linked != p.DecidedBy):
+			return ErrRegistrationNotApprover
+		}
 		res, err := tx.ExecContext(ctx, `
 UPDATE registration_requests SET state = ?, decided_by = ?, decided_at = ?
  WHERE id = ? AND state = ? AND expires_at > ?`,
@@ -316,11 +349,6 @@ UPDATE registration_requests SET state = ?, decided_by = ?, decided_at = ?
 		if n, err := res.RowsAffected(); err != nil {
 			return fmt.Errorf("store: reject registration request: %w", err)
 		} else if n == 0 {
-			if ok, err := rowExists(ctx, tx, `SELECT 1 FROM registration_requests WHERE id = ?`, p.ID); err != nil {
-				return fmt.Errorf("store: reject registration request: %w", err)
-			} else if !ok {
-				return ErrRegistrationNotFound
-			}
 			return ErrRegistrationNotOpen
 		}
 		return s.auditIn(ctx, tx, p.Audit)
@@ -393,6 +421,9 @@ type ApproveRegistrationParams struct {
 	// WorkerID is the UUIDv7 of the new Worker row.
 	WorkerID string
 	NowMS    int64
+	// Now, when not nil, gives the time of the decision once the transaction
+	// holds the write lock; it replaces NowMS (the Worker's ApprovedAt).
+	Now func() int64
 	// Audit, when not nil, gives the audit row of the approval of the new
 	// Worker, written in the same transaction.
 	Audit func(w WorkerRow) *AuditRow
@@ -437,6 +468,9 @@ func (s *Store) ApproveRegistrationRequest(ctx context.Context, p ApproveRegistr
 	)
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		res, wrong = ApproveRegistrationResult{}, false
+		if p.Now != nil {
+			p.NowMS = p.Now()
+		}
 		r, err := scanRegistration(tx.QueryRowContext(ctx, `SELECT `+registrationColumns+` FROM registration_requests WHERE id = ?`, p.ID))
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
