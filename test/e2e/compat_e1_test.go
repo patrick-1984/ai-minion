@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -103,9 +105,17 @@ func TestCompatE1(t *testing.T) {
 	})
 
 	t.Run("at a Hub older than E1 a code fails at the first frame", func(t *testing.T) {
-		old := newCompatHub(t, false)
+		// The tagged v0.26.0 Hub reads the hello, refuses the unknown mode
+		// and closes the connection without an error frame.
 		code := h.code(t) // a code of another Hub: the old Hub refuses the mode before the code matters
-		_, err := newCodeWorker(t, old.url()).Enroll(ctx, code)
+		_, err := newCodeWorker(t, v026FirstFrameHub(t)).Enroll(ctx, code)
+		if err == nil || !strings.Contains(err.Error(), "must be updated for invitation codes") {
+			t.Fatalf("a code at a v0.26.0 Hub: %v", err)
+		}
+		// A Hub of this release with the code mode switched off answers
+		// invalid_argument: the same advice.
+		old := newCompatHub(t, false)
+		_, err = newCodeWorker(t, old.url()).Enroll(ctx, code)
 		if !errors.Is(err, wagent.ErrHubWithoutCodes) || !strings.Contains(err.Error(), "this Hub must be updated for invitation codes") {
 			t.Fatalf("a code at an old Hub: %v", err)
 		}
@@ -131,6 +141,24 @@ func TestCompatE1(t *testing.T) {
 			t.Errorf("invitation_create = %+v", create)
 		}
 	})
+}
+
+// v026FirstFrameHub is the first frame of a v0.26.0 Hub as a Worker of this
+// release meets it with the enroll_code mode: v0.26.0 reads the hello, refuses
+// the unknown mode in checkWorkerHello and closes the connection without
+// sending a frame. It returns the Hub's address.
+func v026FirstFrameHub(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := transport.Accept(w, r)
+		if err != nil {
+			return
+		}
+		_, _ = proto.ReadFrame(conn, proto.HandshakeFrameLimit)
+		_ = conn.Close()
+	}))
+	t.Cleanup(srv.Close)
+	return "https://" + srv.Listener.Addr().String()
 }
 
 // compatHub is the real Hub with the enroll_invite mode, the infrastructure key

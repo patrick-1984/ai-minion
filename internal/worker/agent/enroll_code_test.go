@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"math"
@@ -754,5 +755,32 @@ func TestWorkerEnrollCodeConcurrentRunsKeepTheFirstRoot(t *testing.T) {
 	}
 	if rec, ok := first.record(t); !ok || !bytes.Equal(rec.RootPub, rootA) {
 		t.Fatalf("record = %v %x, want the root of Hub A", ok, rec.RootPub)
+	}
+}
+
+// A Hub that closes the connection before its hello (as a v0.26.0 Hub does
+// with the enroll_code mode) is tried again like any network failure; once the
+// attempts are used up, the error advises updating a Hub older than v0.27.0.
+// Another network failure gets no such advice.
+func TestWorkerEnrollCodeClosedBeforeTheHubHello(t *testing.T) {
+	code := identity.NewPairingCode()
+	run := func(fail error) (error, int) {
+		w := newCodeWorker(t, "")
+		d := &scriptedCodeDialer{steps: []func(CodeParams) (*CodeOutcome, error){
+			func(CodeParams) (*CodeOutcome, error) { return nil, fail },
+		}}
+		_, err := w.enroller(t, "https://hub.invalid", func(c *CodeEnrollerConfig) { c.Dialer = d }).Enroll(context.Background(), code)
+		return err, d.calls
+	}
+	err, calls := run(fmt.Errorf("%w: %w", transport.ErrClosedBeforeHello, io.EOF))
+	if !errors.Is(err, transport.ErrClosedBeforeHello) || !strings.Contains(err.Error(), "must be updated for invitation codes") ||
+		calls != DefaultInviteAttempts {
+		t.Fatalf("closed before the hello: %v after %d attempts", err, calls)
+	}
+	if errors.Is(err, ErrHubWithoutCodes) {
+		t.Error("a closed connection was taken for a Hub without codes")
+	}
+	if err, _ := run(io.ErrUnexpectedEOF); strings.Contains(err.Error(), "must be updated") {
+		t.Errorf("another network failure: %v", err)
 	}
 }
