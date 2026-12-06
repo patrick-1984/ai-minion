@@ -279,7 +279,7 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 	if enrolled {
 		// Another Hub address stops here, with a code or without one (the
 		// code would be asked for only after the address was saved).
-		if err := enrolledElsewhere(res, hub.Server); err != nil {
+		if err := enrolledElsewhere(res, hub.Server, st.enrolledHubURL()); err != nil {
 			return err
 		}
 		if !c.explicit() {
@@ -295,7 +295,15 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return errors.New("this Worker is paused, so it makes no Hub request and cannot use an invitation code; nothing was changed. " +
 			"Run minion worker resume, then run this command again")
 	}
-	return c.read(ctx, cmd)
+	if err := c.read(ctx, cmd); err != nil || !c.declined {
+		return err
+	}
+	// An empty answer pairs as before. Another run may have enrolled this
+	// Worker with another Hub while the prompt waited: that stops here.
+	if enrolled, err := st.enrolled(ctx); err != nil || !enrolled {
+		return err
+	}
+	return enrolledElsewhere(res, hub.Server, st.enrolledHubURL())
 }
 
 // withoutCodeArg returns args without --code and its value (--code <v> or
@@ -348,15 +356,22 @@ func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
 // enrolledElsewhere refuses a Hub address that is not the one saved in the
 // config file of an enrolled Worker: saving it would point the Worker, with
 // its pin of the old Hub, at another Hub, which it could not reach.
-func enrolledElsewhere(res *config.Resolver, server string) error {
-	if res.File == nil {
-		return nil
+func enrolledElsewhere(res *config.Resolver, server, enrolledHub string) error {
+	saved := ""
+	if res.File != nil {
+		v, ok, err := res.File.Lookup(config.KeyServer)
+		if err != nil {
+			return fmt.Errorf("setting %q (%s): %w", config.KeyServer, config.SourceFile, err)
+		}
+		if ok {
+			saved = strings.TrimSpace(v)
+		}
 	}
-	saved, ok, err := res.File.Lookup(config.KeyServer)
-	if err != nil {
-		return fmt.Errorf("setting %q (%s): %w", config.KeyServer, config.SourceFile, err)
+	// Without a saved address, the address the enrollment recorded.
+	if saved == "" {
+		saved = enrolledHub
 	}
-	if !ok || strings.TrimSpace(saved) == "" || sameHubURL(saved, server) {
+	if saved == "" || sameHubURL(saved, server) {
 		return nil
 	}
 	return fmt.Errorf("this Worker is already enrolled with the Hub at %s, and this command names the Hub at %s; nothing was changed. "+

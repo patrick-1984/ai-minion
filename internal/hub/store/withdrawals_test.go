@@ -448,3 +448,31 @@ func TestWithdrawalListNewIsWrittenWhole(t *testing.T) {
 		t.Errorf("a new list over an existing one: %v", err)
 	}
 }
+
+// On a file system without hard links a new list is renamed into place, still
+// whole; an existing list is not replaced.
+func TestWithdrawalListNewWithoutHardLinks(t *testing.T) {
+	old := linkWithdrawals
+	linkWithdrawals = func(string, string) error { return &os.LinkError{Op: "link", Err: errors.ErrUnsupported} }
+	t.Cleanup(func() { linkWithdrawals = old })
+	dir := t.TempDir()
+	p := filepath.Join(dir, WithdrawalsFile)
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"1\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"2\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := ReadWithdrawals(dir); err != nil || len(ws) != 2 {
+		t.Fatalf("list = %+v, %v", ws, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("directory = %v; want the list only", entries)
+	}
+	if err := newWithdrawalList(p, nil); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a new list over an existing one: %v", err)
+	}
+	if ws, _ := ReadWithdrawals(dir); len(ws) != 2 {
+		t.Errorf("the existing list was replaced: %+v", ws)
+	}
+}
