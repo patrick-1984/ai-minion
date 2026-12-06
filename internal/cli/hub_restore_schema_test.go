@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
@@ -258,5 +259,61 @@ func TestRunHubRestoreCarriesInvitationCodes(t *testing.T) {
 	open, err := r.InvitationCodeSecret(ctx, row.ID)
 	if err != nil || open.Canonical() != code.Canonical() {
 		t.Fatalf("restored code: %v", err)
+	}
+}
+
+// The Hub migration of the automatic removal (epic E9; 0047 on this branch,
+// found by its name): an archive of the schema before it restores, and the
+// restored Hub's Workers start with the time of the migration, as does the
+// Hub value last_alive_at.
+func TestRunHubRestoreOfAnArchiveBeforeLastSeenGainsIt(t *testing.T) {
+	ctx := context.Background()
+	names, err := filepath.Glob(filepath.Join("..", "hub", "store", "migrations", "*_worker_last_seen.sql"))
+	if err != nil || len(names) != 1 {
+		t.Fatalf("migration *_worker_last_seen.sql: %v, %v", names, err)
+	}
+	prefix := filepath.Base(names[0])[:4]
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, prefix), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := bytes.Repeat([]byte{7}, 32)
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO workers (id, worker_pub, name, owner_id, kind, created_at) VALUES ('w1', ?, 'pi', 'u1', 'private', 1000)`, pub); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	before := time.Now().Truncate(time.Second).UnixMilli()
+	if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`archive schema (\d+), written by minion [^;]+; installed schema (\d+)`).FindStringSubmatch(out.String())
+	want, _ := strconv.Atoi(prefix)
+	if m == nil || m[1] != strconv.Itoa(want-1) {
+		t.Fatalf("want archive schema %d in %q", want-1, out.String())
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	after := time.Now().UnixMilli()
+	var seen int64
+	if err := r.DB().QueryRowContext(ctx, `SELECT last_seen_at FROM workers WHERE id = 'w1'`).Scan(&seen); err != nil || seen < before || seen > after {
+		t.Fatalf("restored last_seen_at = %d, %v; want the time of the migration (%d to %d)", seen, err, before, after)
+	}
+	var alive string
+	if err := r.DB().QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, store.LastAliveAtKey).Scan(&alive); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := strconv.ParseInt(alive, 10, 64); err != nil || n < before || n > after {
+		t.Fatalf("restored last_alive_at = %q, %v", alive, err)
 	}
 }
