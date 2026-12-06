@@ -12,6 +12,9 @@
 //  - the scroll position of the page and of every scrollable table container is
 //    restored; a disclosure (details[data-keep-open], the sessions of a worker row)
 //    that was open is open again;
+//  - a choice the person made in a select[data-keep-value] (the owner of a
+//    registration request) is chosen again, matched by the select's id, while
+//    the new list still offers it;
 //  - the filter form lives outside the swapped region and is never touched;
 //  - a polite status line announces only the short summary ("3 of 7 workers"),
 //    and only when it changed; the list itself is not a live region.
@@ -100,12 +103,36 @@
     return out;
   }
 
+  // keptValues lists the values of the select[data-keep-value] by their id.
+  function keptValues(list) {
+    var out = [];
+    var found = list.querySelectorAll('select[data-keep-value]');
+    for (var i = 0; i < found.length; i++) {
+      if (found[i].id) { out.push({ id: found[i].id, value: found[i].value }); }
+    }
+    return out;
+  }
+
+  function restoreValues(list, values) {
+    for (var i = 0; i < values.length; i++) {
+      var found = list.querySelectorAll('select[data-keep-value]');
+      for (var j = 0; j < found.length; j++) {
+        if (found[j].id !== values[i].id) { continue; }
+        var opts = found[j].options || [];
+        for (var k = 0; k < opts.length; k++) {
+          if (opts[k].value === values[i].value) { found[j].value = values[i].value; break; }
+        }
+      }
+    }
+  }
+
   document.body.addEventListener('htmx:sseBeforeMessage', function (ev) {
     var list = ev.target;
     if (!isList(list)) { return; }
     saved = {
       list: list,
       focus: focusKey(list, document.activeElement),
+      values: keptValues(list),
       open: openDetails(list),
       wraps: wraps(list),
       x: window.scrollX || 0,
@@ -119,6 +146,7 @@
     var s = saved;
     saved = null;
     reopen(list, s.open || []);
+    restoreValues(list, s.values || []);
     if (s.focus) { focusIt(restoreFocus(list, s.focus)); }
     var now = list.querySelectorAll('.table-wrap');
     for (var j = 0; j < now.length && j < s.wraps.length; j++) {
