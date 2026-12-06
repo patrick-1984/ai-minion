@@ -1,0 +1,280 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+// A new access map decides the running requests of the Hub again (epic E4,
+// change map item A18; design 3.6): a read and a stream the map no longer
+// allows are cancelled and end with forbidden, reason access_withdrawn; a
+// write is refused at its second policy check and finishes once past it; a
+// request whose entry stays in the map runs on.
+
+// startOp opens an op stream on connection i, sends rq and returns the frames
+// the Worker writes on it. The channel is closed when the stream ends.
+func (r *mapRig) startOp(i int, rq any) <-chan json.RawMessage {
+	r.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := r.hubs[i].hubSess.OpenOp(ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(st.Reset)
+	_ = st.SetDeadline(time.Now().Add(30 * time.Second))
+	if err := st.WriteFrame(rq); err != nil {
+		r.t.Fatal(err)
+	}
+	out := make(chan json.RawMessage, 16)
+	go func() {
+		defer close(out)
+		for {
+			body, err := st.ReadFrame()
+			if err != nil {
+				return
+			}
+			out <- body
+		}
+	}()
+	return out
+}
+
+// streamFrames waits for the end of a stream of startOp and returns its
+// frames.
+func streamFrames(t *testing.T, ch <-chan json.RawMessage) []json.RawMessage {
+	t.Helper()
+	var out []json.RawMessage
+	deadline := time.After(30 * time.Second)
+	for {
+		select {
+		case f, ok := <-ch:
+			if !ok {
+				if len(out) == 0 {
+					t.Fatal("the stream ended without a frame")
+				}
+				return out
+			}
+			out = append(out, f)
+		case <-deadline:
+			t.Fatalf("the stream did not end; frames so far: %s", out)
+		}
+	}
+}
+
+// wantWithdrawn asserts that frame is the end of a withdrawn request:
+// forbidden with the reason access_withdrawn.
+func wantWithdrawn(t *testing.T, frame json.RawMessage) {
+	t.Helper()
+	var e proto.ErrorFrame
+	if err := json.Unmarshal(frame, &e); err != nil || e.Type != proto.TypeError || e.Code != proto.CodeForbidden {
+		t.Fatalf("final frame %s, want forbidden", frame)
+	}
+	var d map[string]string
+	if err := json.Unmarshal(e.Details, &d); err != nil || d[ErrorDetailReason] != proto.CodeAccessWithdrawn.String() {
+		t.Fatalf("details %s, want the reason access_withdrawn", e.Details)
+	}
+}
+
+// setRun sets the script of the rig's executor.
+func (r *mapRig) setRun(run func(ctx context.Context, rq Request) (json.RawMessage, error)) {
+	r.ex.mu.Lock()
+	defer r.ex.mu.Unlock()
+	r.ex.run = run
+}
+
+// onceSignal returns a channel and a function that closes it once.
+func onceSignal() (chan struct{}, func()) {
+	ch := make(chan struct{})
+	var once sync.Once
+	return ch, func() { once.Do(func() { close(ch) }) }
+}
+
+func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("%s did not happen", what)
+	}
+}
+
+// writeEnv is an executor with an agent session "work" and a request lock wait
+// that outlasts the steps of a test.
+func writeEnv(t *testing.T) *env {
+	t.Helper()
+	e := newEnv(t, func(c *Config) { c.LockWait = 30 * time.Second })
+	ref := e.host.addSession("work", "claude")
+	e.host.setScreen(ref, "prompt")
+	e.cls.set("claude", "agent:claude", ops.PaneStateStable)
+	return e
+}
+
+// lockRefs returns the holders and waiters of the lock named key.
+func lockRefs(l *Locks, key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if e := l.m[key]; e != nil {
+		return e.refs
+	}
+	return 0
+}
+
+func TestAccessWithdrawn(t *testing.T) {
+	read := []ops.Action{ops.ActionRead}
+	all := []ops.Action{ops.ActionMessage, ops.ActionOperate, ops.ActionRead}
+
+	t.Run("a running read ends", func(t *testing.T) {
+		r := newMapRig(t, 1, mapEnforcement)
+		started, start := onceSignal()
+		cancelled, cancelSeen := onceSignal()
+		r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+			start()
+			<-ctx.Done()
+			cancelSeen()
+			return nil, ctx.Err()
+		})
+		r.sendMap(0, mapOf(5, reader()))
+		frames := r.startOp(0, opRequest(ops.OpSessionsList, read, nil))
+		awaitSignal(t, started, "the read")
+		if got := r.sendMap(0, mapOf(6)); got != 6 {
+			t.Fatalf("acknowledged %d, want 6", got)
+		}
+		got := streamFrames(t, frames)
+		wantWithdrawn(t, got[len(got)-1])
+		awaitSignal(t, cancelled, "the cancellation of the read")
+		if typ, code := r.request(0); typ != proto.TypeError || code != proto.CodeForbidden {
+			t.Fatalf("a new request after the withdrawal = %s %s, want forbidden", typ, code)
+		}
+	})
+
+	t.Run("a running stream ends and sends nothing more", func(t *testing.T) {
+		r := newMapRig(t, 1, mapEnforcement)
+		started, start := onceSignal()
+		r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+			_ = EmitProgress(ctx, map[string]string{"line": "before"})
+			start()
+			<-ctx.Done()
+			// A handler that reports once more before it notices the end.
+			_ = EmitProgress(ctx, map[string]string{"line": "after"})
+			return nil, ctx.Err()
+		})
+		r.sendMap(0, mapOf(5, reader()))
+		frames := r.startOp(0, opRequest(ops.OpSessionsList, read, nil))
+		awaitSignal(t, started, "the stream")
+		r.sendMap(0, mapOf(6))
+		got := streamFrames(t, frames)
+		if typ, _ := proto.FrameType(got[0]); typ != proto.TypeOpProgress || !bytes.Contains(got[0], []byte("before")) {
+			t.Fatalf("first frame %s, want the progress before the withdrawal", got[0])
+		}
+		for _, f := range got {
+			if bytes.Contains(f, []byte("after")) {
+				t.Fatalf("a progress frame after the withdrawal reached the Hub: %s", f)
+			}
+		}
+		wantWithdrawn(t, got[len(got)-1])
+	})
+
+	t.Run("a write before its second policy check is refused", func(t *testing.T) {
+		e := writeEnv(t)
+		r := newMapRig(t, 1, mapEnforcement, func(c *OpServerConfig) { c.Executor, c.Policy = e.ex, e.policy })
+		r.sendMap(0, mapOf(5, reader(all...)))
+		args := sendText("work", "hi", false)
+		key := requestKey(args.RequestID)
+		unlock, err := e.ex.locks.Lock(context.Background(), key, time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames := r.startOp(0, opRequest(ops.OpSendText, all, args))
+		// The write passed the map and its first policy check and waits for
+		// the lock of its request id.
+		eventually(t, func() bool { return lockRefs(e.ex.locks, key) == 2 })
+		r.sendMap(0, mapOf(6, reader()))
+		unlock()
+		got := streamFrames(t, frames)
+		wantWithdrawn(t, got[len(got)-1])
+		if n := len(e.host.pastes()); n != 0 {
+			t.Fatalf("the refused write pasted %d times", n)
+		}
+		if _, hit, err := e.st.GetResult(context.Background(), args.RequestID); err != nil || hit {
+			t.Fatalf("the request id of the refused write was reserved: hit %v, err %v", hit, err)
+		}
+	})
+
+	t.Run("a write past its second policy check finishes", func(t *testing.T) {
+		e := writeEnv(t)
+		pasting, paste := onceSignal()
+		release, letGo := onceSignal()
+		t.Cleanup(letGo)
+		e.host.onPaste = func() { paste(); <-release }
+		r := newMapRig(t, 1, mapEnforcement, func(c *OpServerConfig) { c.Executor, c.Policy = e.ex, e.policy })
+		r.sendMap(0, mapOf(5, reader(all...)))
+		frames := r.startOp(0, opRequest(ops.OpSendText, all, sendText("work", "hi", false)))
+		awaitSignal(t, pasting, "the paste")
+		r.sendMap(0, mapOf(6, reader()))
+		letGo()
+		got := streamFrames(t, frames)
+		last := got[len(got)-1]
+		if typ, _ := proto.FrameType(last); typ != proto.TypeOpResult {
+			t.Fatalf("final frame %s, want the write result", last)
+		}
+		if res := writeOutcome(t, last); res.Outcome != ops.OutcomeDelivered {
+			t.Fatalf("write result %+v, want delivered", res)
+		}
+	})
+
+	t.Run("a read whose entry stays runs on", func(t *testing.T) {
+		r := newMapRig(t, 1, mapEnforcement)
+		started := make(chan string, 2)
+		release, letGo := onceSignal()
+		t.Cleanup(letGo)
+		r.setRun(func(ctx context.Context, rq Request) (json.RawMessage, error) {
+			started <- rq.Origin.KeyID
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-release:
+				return json.RawMessage(`{"sessions":[]}`), nil
+			}
+		})
+		keys := func(ids ...string) policymap.User {
+			u := reader()
+			for _, id := range ids {
+				u.Keys = append(u.Keys, policymap.Key{KeyID: id, Name: id, Actions: read})
+			}
+			return u
+		}
+		byKey := func(id string) map[string]any {
+			rq := opRequest(ops.OpSessionsList, read, nil)
+			rq["origin"] = proto.Origin{Kind: proto.OriginAPIKey, UserID: "user-1", KeyID: id}
+			return rq
+		}
+		r.sendMap(0, mapOf(5, keys("key-a", "key-b")))
+		revoked := r.startOp(0, byKey("key-a"))
+		live := r.startOp(0, byKey("key-b"))
+		for range 2 {
+			select {
+			case <-started:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the reads did not start")
+			}
+		}
+		// The key key-a is revoked; key-b of the same user stays.
+		r.sendMap(0, mapOf(6, keys("key-b")))
+		got := streamFrames(t, revoked)
+		wantWithdrawn(t, got[len(got)-1])
+		letGo()
+		got = streamFrames(t, live)
+		if typ, _ := proto.FrameType(got[len(got)-1]); typ != proto.TypeOpResult {
+			t.Fatalf("the read of the live key ended with %s, want its result", got[len(got)-1])
+		}
+	})
+}

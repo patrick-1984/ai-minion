@@ -193,7 +193,7 @@ var fileCodes = map[Code]int{
 }
 
 // accessMapCodes are the codes of the access map (epic E4), declared last.
-var accessMapCodes = map[Code]int{CodeNotReady: 503}
+var accessMapCodes = map[Code]int{CodeNotReady: 503, CodeAccessWithdrawn: 403}
 
 func TestFileCodesAreDeclaredLastWithTheirStatuses(t *testing.T) {
 	names := map[Code]string{

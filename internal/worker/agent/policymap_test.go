@@ -30,7 +30,10 @@ type mapRig struct {
 // mapCertSerial is the certificate serial the maps of the tests name.
 const mapCertSerial = 3
 
-func newMapRig(t *testing.T, conns int, welcome func(*HubWelcome)) *mapRig {
+// newMapRig returns a rig with conns connections, each welcomed with what
+// welcome sets; mut changes the configuration of the op server (for example
+// its executor).
+func newMapRig(t *testing.T, conns int, welcome func(*HubWelcome), mut ...func(*OpServerConfig)) *mapRig {
 	t.Helper()
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) { c.PolicyLog = f.st })
@@ -47,7 +50,7 @@ func newMapRig(t *testing.T, conns int, welcome func(*HubWelcome)) *mapRig {
 		})
 	}
 	f.dial.script(steps...)
-	srv := newOpServer(t, r.ex, func(c *OpServerConfig) { c.Maps = f.conn })
+	srv := newOpServer(t, r.ex, append([]func(*OpServerConfig){func(c *OpServerConfig) { c.Maps = f.conn }}, mut...)...)
 	f.conn.OnLink("op-server", srv.Serve)
 	f.conn.OnLink("capture", func(l *Link) { r.link.Store(l) })
 	f.run()

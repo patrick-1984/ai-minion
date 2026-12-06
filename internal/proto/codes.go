@@ -68,6 +68,7 @@ const (
 	CodeIntegrityFailed         Code = "integrity_failed"
 	CodeTransferExpired         Code = "transfer_expired"
 	CodeNotReady                Code = "not_ready"
+	CodeAccessWithdrawn         Code = "access_withdrawn"
 )
 
 type codeInfo struct {
@@ -136,6 +137,7 @@ var codeTable = []codeInfo{
 	{CodeIntegrityFailed, 502, "The transferred data failed verification; nothing was published."},
 	{CodeTransferExpired, 410, "The transfer expired or its leg token was already used."},
 	{CodeNotReady, 503, "The Worker has no access map from the Hub on this connection yet; retry shortly."},
+	{CodeAccessWithdrawn, 403, "A new access map of the Worker no longer allows the running request, so the Worker ended it."},
 }
 
 var codeIndex = func() map[Code]codeInfo {

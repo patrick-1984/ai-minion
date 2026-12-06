@@ -198,7 +198,11 @@
 // map does not allow is refused with forbidden; otherwise the executor runs
 // with what the map allows intersected with the request's actions, then the
 // local policy as a separate step ([Request].Map). The map's rules take the
-// place of origin.grant (pipe_accept_from) and origin.shell_ok.
+// place of origin.grant (pipe_accept_from) and origin.shell_ok. Every new map
+// decides the running requests of the Hub again before it is acknowledged: a
+// read or a stream the map no longer allows is cancelled and ends with
+// forbidden, reason access_withdrawn; a write is decided again at its second
+// policy check, before it reserves its request id, and finishes once past it.
 //
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

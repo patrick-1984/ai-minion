@@ -89,8 +89,14 @@ func (e *Executor) writeChecked(ctx context.Context, op ops.Op, wa ops.WriteArgs
 	}
 	defer unlock()
 
-	// The policy may have changed while the request waited for its lock.
+	// The policy may have changed while the request waited for its lock, and
+	// so may the access map of a Hub request (epic E4): a write the map in
+	// force no longer allows is refused here, before its request id is
+	// reserved. Past this point a write finishes.
 	if err = policy(ctx); err != nil {
+		return res, err
+	}
+	if err = decideWriteAgain(ctx); err != nil {
 		return res, err
 	}
 

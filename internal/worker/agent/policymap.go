@@ -32,10 +32,12 @@ import (
 // operational key of this connection's certificate (purpose policy-map)
 // before it reads anything of the map, checks that the map is for this
 // Worker, ignores a map older than the one it holds, swaps the map, writes
-// the log row of the change and answers policy.ack with the serial it holds.
-// A map that does not verify or is not for this Worker is not applied, is
-// logged as refused and ends the connection. Until the first map arrives the
-// op server refuses every request of the Hub with not_ready.
+// the log row of the change, decides the running reads of the Hub again (the
+// op server ends those the new map no longer allows, change map item A18) and
+// answers policy.ack with the serial it holds. A map that does not verify or
+// is not for this Worker is not applied, is logged as refused and ends the
+// connection. Until the first map arrives the op server refuses every request
+// of the Hub with not_ready.
 
 // mapLogTimeout bounds the write of one row of the policy log.
 const mapLogTimeout = 10 * time.Second
@@ -64,6 +66,10 @@ type linkMap struct {
 	// mu makes the serial check, the swap and the log row of a map one step.
 	mu  sync.Mutex
 	cur atomic.Pointer[policymap.Map]
+	// runMu guards running: the reads of the Hub in flight on this
+	// connection, which every new map decides again (opserver.go).
+	runMu   sync.Mutex
+	running map[*mapCall]struct{}
 }
 
 // accessMap returns the map the connection holds: nil in the legacy model and
@@ -149,6 +155,7 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 	}
 	l.maps.cur.Store(&m)
 	c.logAppliedMap(l, row, &m)
+	l.maps.decideRunning()
 	answer(proto.PolicyAck{Type: proto.TypePolicyAck, Serial: m.Serial})
 }
 

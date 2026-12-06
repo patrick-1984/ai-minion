@@ -161,6 +161,13 @@ type OpServerConfig struct {
 // read does not hold one of the [OpServerConfig.MaxOps] slots. In both cases
 // the Hub sees the lost stream as outcome unknown.
 //
+// On a connection in map enforcement (epic E4) every new access map decides
+// the running requests of the Hub again (change map item A18): a read, a
+// stream among them, that the new map no longer allows is cancelled and ends
+// with forbidden, reason access_withdrawn. A write is decided again by the map
+// in force at its second policy check, before it reserves its request id, and
+// is refused there; once past it, it finishes.
+//
 // The admission budget belongs to the server, not to a link: a write that
 // outlives its link keeps its slot, so a reconnect does not grant a fresh
 // allowance on top of it. [OpServer.Stop] ends admission and waits for the
@@ -391,7 +398,8 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		out.fail(errNotReady())
 		return
 	}
-	rq, held, perr := s.parse(body, l.accessMap())
+	m := l.accessMap()
+	rq, held, mrq, perr := s.parse(body, m)
 	if perr != nil {
 		out.fail(perr)
 		return
@@ -424,7 +432,31 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		// A read also ends when the server stops.
 		defer context.AfterFunc(s.stopCtx, cancel)()
 	}
-	ctx = WithProgress(ctx, out.progress)
+	// A request the access map decided is decided again by every later map
+	// of its connection (change map item A18): a read is tracked and
+	// cancelled when a new map no longer allows it; a write is decided again
+	// at its second policy check ([decideWriteAgain]).
+	progress := out.progress
+	var call *mapCall
+	if mrq != nil {
+		call = &mapCall{maps: l.maps, rq: *mrq}
+		ctx = context.WithValue(ctx, mapCallKey{}, call)
+		if !write {
+			call.cancel = cancel
+			defer l.maps.track(call, m)()
+			if call.withdrawn.Load() {
+				out.fail(s.errorOf(rq, held, errAccessWithdrawn()))
+				return
+			}
+			progress = func(data json.RawMessage) {
+				// Nothing more of a withdrawn read reaches the Hub.
+				if !call.withdrawn.Load() {
+					out.progress(data)
+				}
+			}
+		}
+	}
+	ctx = WithProgress(ctx, progress)
 	ctx = context.WithValue(ctx, replySentKey{}, (<-chan struct{})(out.sent))
 
 	// The Hub resets the stream when its caller goes away and sends nothing
@@ -450,6 +482,13 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	defer out.end()
 
 	raw, err := s.cfg.Executor.Execute(ctx, rq)
+	if !write && call != nil && call.withdrawn.Load() {
+		// A new access map withdrew the read: it ends with the withdrawal,
+		// whatever it produced.
+		s.log.Info("ended a running read: the access map no longer allows it", "op", rq.Op)
+		out.fail(s.errorOf(rq, held, errAccessWithdrawn()))
+		return
+	}
 	if err != nil {
 		if linkCtx.Err() != nil || (abandoned.Load() && !write) {
 			// The Hub is gone and sees the stream as lost (outcome unknown).
@@ -587,18 +626,18 @@ func (s *OpServer) servePolicyMap(linkCtx context.Context, out *opOutput, body j
 // operation, intersected with the request's actions; policymap.Evaluate), and a
 // request the map does not allow is refused with forbidden before anything
 // else; the local policy is applied to what the map allows, as a separate
-// step. In the legacy model the local policy is applied to the request's
-// actions.
-func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, held []ops.Action, _ *proto.Error) {
+// step. mrq is then what the decision was made on, nil in the legacy model. In
+// the legacy model the local policy is applied to the request's actions.
+func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, held []ops.Action, mrq *policymap.Request, _ *proto.Error) {
 	if typ, _ := proto.FrameType(body); typ != proto.TypeOpRequest {
-		return Request{}, nil, proto.NewError(proto.CodeInvalidArgument, "the first frame of an op stream must be op.request")
+		return Request{}, nil, nil, proto.NewError(proto.CodeInvalidArgument, "the first frame of an op stream must be op.request")
 	}
 	var f OpRequestFrame
 	if err := proto.DecodeFrame(body, &f); err != nil {
-		return Request{}, nil, errorAsProto(err)
+		return Request{}, nil, nil, errorAsProto(err)
 	}
 	if f.Op == "" {
-		return Request{}, nil, proto.NewError(proto.CodeInvalidArgument, "op.request has no op")
+		return Request{}, nil, nil, proto.NewError(proto.CodeInvalidArgument, "op.request has no op")
 	}
 	op, known := ops.Lookup(f.Op)
 	if known && op.Scope != ops.ScopeWorker {
@@ -608,26 +647,27 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 	if known && op.Write && f.RequestID != "" {
 		var err error
 		if args, err = withRequestID(args, f.RequestID); err != nil {
-			return Request{}, nil, errorAsProto(err)
+			return Request{}, nil, nil, errorAsProto(err)
 		}
 	}
 	origin, perr := s.checkOrigin(f)
 	if perr != nil {
-		return Request{}, nil, perr
+		return Request{}, nil, nil, perr
 	}
 	actions, granted := f.Actions, origin.Grant
 	var decision *policymap.Decision
 	if m != nil {
 		// The map replaces origin.grant and origin.shell_ok: the Worker reads
 		// the rule from its map and not the Hub's flag.
-		d, err := policymap.Evaluate(m, policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions})
+		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions}
+		d, err := policymap.Evaluate(m, *mrq)
 		if err != nil {
-			return Request{}, nil, errorAsProto(err)
+			return Request{}, nil, nil, errorAsProto(err)
 		}
 		decision, actions, granted = &d, d.Actions, d.Granted
 	}
 	if perr := s.checkSource(f, origin, granted); perr != nil {
-		return Request{}, nil, perr
+		return Request{}, nil, nil, perr
 	}
 	held = IntersectActions(actions, nil)
 	eff := IntersectActions(actions, s.cfg.Policy)
@@ -637,7 +677,86 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 		// only the owner or an administrator, and the Worker its opt-in).
 		eff = held
 	}
-	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID, Map: decision}, held, nil
+	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID, Map: decision}, held, mrq, nil
+}
+
+// mapCall is one request of the Hub in flight on a connection in map
+// enforcement (epic E4, change map item A18): what its map decision was made
+// on, so that a later map of the connection decides it again.
+type mapCall struct {
+	maps *linkMap
+	rq   policymap.Request
+	// cancel ends a read; nil for a write, which is never cut off (AD-15).
+	cancel context.CancelFunc
+	// withdrawn is set once a later map no longer allows the request.
+	withdrawn atomic.Bool
+}
+
+type mapCallKey struct{}
+
+// errAccessWithdrawn is the end of a request that a later access map of its
+// connection no longer allows: forbidden, reason access_withdrawn.
+func errAccessWithdrawn() *APIError {
+	return apiErr(proto.CodeForbidden, proto.CodeAccessWithdrawn, "access withdrawn: this Worker's access list no longer allows it")
+}
+
+// track adds the read c, decided on the map on, to the running reads of the
+// connection and returns the function that removes it. When the map of the
+// connection changed since the decision, c is decided again at once by the
+// map in force, so a read is never missed by a swap that came between its
+// decision and its tracking.
+func (lm *linkMap) track(c *mapCall, on *policymap.Map) (untrack func()) {
+	lm.runMu.Lock()
+	defer lm.runMu.Unlock()
+	if lm.running == nil {
+		lm.running = map[*mapCall]struct{}{}
+	}
+	lm.running[c] = struct{}{}
+	if m := lm.cur.Load(); m != on {
+		c.decideAgain(m)
+	}
+	return func() {
+		lm.runMu.Lock()
+		defer lm.runMu.Unlock()
+		delete(lm.running, c)
+	}
+}
+
+// decideRunning decides every running read of the connection again by the
+// map in force and cancels those it no longer allows. The connector calls it
+// after every swap, before it acknowledges the map.
+func (lm *linkMap) decideRunning() {
+	lm.runMu.Lock()
+	defer lm.runMu.Unlock()
+	m := lm.cur.Load()
+	for c := range lm.running {
+		c.decideAgain(m)
+	}
+}
+
+// decideAgain decides the read c again by the map m and cancels it when m no
+// longer allows it.
+func (c *mapCall) decideAgain(m *policymap.Map) {
+	if _, err := policymap.Evaluate(m, c.rq); err != nil && !c.withdrawn.Swap(true) {
+		c.cancel()
+	}
+}
+
+// decideWriteAgain decides the write of ctx again by the access map in force
+// on its connection (change map item A18). The write path calls it at its
+// second policy check, before it reserves the request id; a write the map no
+// longer allows is refused with forbidden, reason access_withdrawn. It returns
+// nil for a request of the legacy model and for a local caller.
+func decideWriteAgain(ctx context.Context) error {
+	c, _ := ctx.Value(mapCallKey{}).(*mapCall)
+	if c == nil {
+		return nil
+	}
+	if _, err := policymap.Evaluate(c.maps.cur.Load(), c.rq); err != nil {
+		c.withdrawn.Store(true)
+		return errAccessWithdrawn()
+	}
+	return nil
 }
 
 // targetSession returns the target session that the arguments name
