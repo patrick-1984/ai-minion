@@ -750,14 +750,21 @@ func TestWorkerUpServiceUnderSudoWithTheChoiceGivenInstalls(t *testing.T) {
 }
 
 // Unconfigured on a terminal: the wizard runs before the installation, saves
-// into the state directory, and the installation then uses what it saved.
+// into the state directory, and the installation then uses what it saved. The
+// Hub address it asked for is followed by the invitation code, which enrolls
+// the Worker at that Hub before the service starts.
 func TestWorkerUpServiceOnATerminalRunsTheWizardBeforeInstalling(t *testing.T) {
 	f, rig := serviceGate(t, false, true, "build", "docs")
+	d := &fakeCodeDialer{}
+	f.deps.codes = workerCodeDeps{tty: (&codeTTY{typed: testInvitationCode + "\n"}).open, dialer: d}
 	k := newKeys(t)
 	k.typeLines("1", "https://hub.example:8443")
 	var out syncBuf
 	if err := runUpOut(f.deps, context.Background(), k.r, &out); err != nil {
 		t.Fatalf("worker up: %v\n%s", err, &out)
+	}
+	if _, hubs := d.seen(); len(hubs) != 1 || hubs[0] != "https://hub.example:8443" {
+		t.Errorf("enrolled at %v, want the Hub of the wizard once", hubs)
 	}
 	// The wizard ends before anything is installed.
 	if wizard, saved := strings.Index(out.String(), "Setup is done."), strings.Index(out.String(), "Settings saved to"); wizard < 0 || saved < wizard {

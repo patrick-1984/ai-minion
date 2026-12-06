@@ -9,7 +9,7 @@
 ### Removed
 
 - **The pairing code.** A Worker no longer shows a code to type into the Hub: `minion worker pair`, `minion worker join`, the pairing code of the Worker service and of the Android app, the form of the Add worker page that took the code, **Re-issue pairing** and `minion hub worker repair-pairing` are gone, and the operations `pairing_claim` and `worker_pairing_reissue` answer `unsupported_op`. The Hub refuses the handshake mode `pair_code`: `minion worker pair` of an older Worker fails at the first message. Workers paired with a code before the upgrade reconnect as before. Hub migration 0048 drops the tables of the pairing codes.
-- **The join token.** `--join`, `MINION_JOIN` and `MINION_JOIN_FILE` are unknown to `minion worker up` and `minion worker run`, and the Android app no longer takes a join token. `--invite-key` and the infrastructure key file stay.
+- **The join token.** `--join`, `MINION_JOIN` and `MINION_JOIN_FILE` are unknown to `minion worker up` and `minion worker run`, the installers refuse `--join` (`install.sh`) and `-Join` (`install.ps1`), and the Android app no longer takes a join token. A container of an earlier release that still sets `MINION_JOIN` or `MINION_JOIN_FILE` and names no server keeps the Hub it is enrolled with; the token is not read. `--invite-key` and the infrastructure key file stay.
 - **Reusable invitation keys.** Hub migration 0048 revokes every reusable invitation key a person made; the row of the infrastructure key file and the one-time keys for small devices stay. See [what was retired](docs/guides/pairing.md#what-was-retired).
 
 ## v0.28.0

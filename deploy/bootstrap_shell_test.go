@@ -65,19 +65,20 @@ func TestDeviceInstallShellHarness(t *testing.T) {
 	}
 }
 
-// install.ps1 -Join takes the token from MINION_JOIN (and clears it) before it
-// falls back to the hidden prompt. No PowerShell runs in this test.
-func TestInstallPS1ReadsTheJoinTokenFromTheEnvironment(t *testing.T) {
+// install.ps1 -Join is refused as retired (epic E6) before anything is
+// downloaded, and MINION_JOIN is not read. No PowerShell runs in this test.
+func TestInstallPS1RefusesTheRetiredJoinToken(t *testing.T) {
 	b, err := os.ReadFile("install.ps1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := string(b)
-	env := strings.Index(s, "$env:MINION_JOIN")
-	clear := strings.Index(s, "Remove-Item Env:MINION_JOIN")
-	prompt := strings.Index(s, "Read-Host")
-	check := strings.Index(s, "'^mnj1-")
-	if env < 0 || clear < env || prompt < clear || check < prompt {
-		t.Fatalf("install.ps1 must read and clear MINION_JOIN, then prompt, then validate (%d %d %d %d)", env, clear, prompt, check)
+	refuse := strings.Index(s, "if ($Join -or $AcceptUsage) {")
+	download := strings.Index(s, "Invoke-RestMethod")
+	if refuse < 0 || download < refuse || !strings.Contains(s, "were retired in v0.30.0") {
+		t.Fatalf("install.ps1 must refuse -Join before it downloads (%d %d)", refuse, download)
+	}
+	if strings.Contains(s, "$env:MINION_JOIN") || strings.Contains(s, "--join") {
+		t.Fatal("install.ps1 still reads the join token or passes --join on")
 	}
 }

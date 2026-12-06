@@ -155,8 +155,12 @@ type upCode struct {
 	// noBrowser is --no-browser: the sign-in address is only printed.
 	noBrowser bool
 	// newKey is --new-key: the Worker gets a new key before the code or the
-	// registration enrolls it (worker_up_newkey.go).
-	newKey bool
+	// registration enrolls it (worker_up_newkey.go). renewDir and
+	// renewEnrolled are the Worker it was checked for: its state directory,
+	// and whether it was enrolled (and so asked); see newKeyBound.
+	newKey        bool
+	renewDir      string
+	renewEnrolled bool
 	// after follows a registration that the running Worker took over; the
 	// command runs it last (followUp).
 	after func() error
@@ -308,7 +312,14 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // address, with a code or without one, does not move an enrolled Worker
 // either: that stops before anything is saved or restarted.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
-	if c == nil || c.have || c.registering {
+	if c == nil {
+		return nil
+	}
+	// The code was read, or the registration chosen, for another Worker (the
+	// wizard chose to run it as root): --new-key checks this one again, and
+	// asks when it is enrolled. Nothing is read again.
+	recheck := c.newKey && (c.have || c.registering) && c.renewDir != st.dir
+	if (c.have || c.registering) && !recheck {
 		return nil
 	}
 	hub, err := config.ResolveWorkerHub(res)
@@ -381,9 +392,15 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 	}
 	if enrolled {
 		// --new-key on an enrolled Worker: asked before the code is read.
-		if err := c.confirmNewKey(ctx, st); err != nil {
+		if err := c.confirmNewKey(ctx, st, hub.Server); err != nil {
 			return err
 		}
+	}
+	if c.newKey {
+		c.renewDir, c.renewEnrolled = st.dir, enrolled
+	}
+	if recheck {
+		return nil
 	}
 	if err := c.read(ctx, cmd); err != nil || !c.registering {
 		return err
@@ -397,9 +414,10 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 }
 
 // withoutCodeArg returns args without --code and its value (--code <v> or
-// --code=<v>), up to a "--" that ends the flags. fs is the flag set that
-// parsed args: a token that is the value of another flag (--name --code) is
-// kept with that flag.
+// --code=<v>) and without --new-key (--new-key or --new-key=<v>), up to a
+// "--" that ends the flags: a restart must neither hold the code nor renew
+// the key again. fs is the flag set that parsed args: a token that is the
+// value of another flag (--name --code) is kept with that flag.
 func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
 	// takesValue reports whether f needs a value in the next argument.
 	takesValue := func(f *pflag.Flag) bool { return f != nil && f.NoOptDefVal == "" }
@@ -413,6 +431,8 @@ func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
 			i++ // its value
 			continue
 		case strings.HasPrefix(a, "--"+codeFlag+"="):
+			continue
+		case a == "--"+newKeyFlag || strings.HasPrefix(a, "--"+newKeyFlag+"="):
 			continue
 		case strings.HasPrefix(a, "--") && !strings.Contains(a, "="):
 			if takesValue(fs.Lookup(a[2:])) && i+1 < len(args) {

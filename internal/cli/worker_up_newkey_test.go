@@ -12,6 +12,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
@@ -340,5 +343,117 @@ func TestWorkerNewKeyHelperArgs(t *testing.T) {
 		if got := tc.in.helperArgs(); !slices.Equal(got, tc.want) {
 			t.Errorf("%+v: %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+// Gate fixes of E6: what --new-key checks before it changes the Worker.
+func TestWorkerNewKeyChecksBeforeTheRenewal(t *testing.T) {
+	// A malformed Hub fingerprint stops before the old key is retired.
+	f, kd, _, hub, oldKey := newKeyFixture(t, "y\n")
+	if _, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--hub-fingerprint", "not-a-fingerprint",
+		"--share-existing", "later", "--code", testInvitationCode); err == nil {
+		t.Fatal("a malformed Hub fingerprint was accepted")
+	}
+	unchanged(t, f, kd, hub, oldKey)
+
+	// Settings that name another Hub than the enrollment recorded: the old key
+	// would be retired at one Hub and the new one enrolled at another.
+	f, kd, tty, hub, oldKey := newKeyFixture(t, "y\n")
+	file, err := config.LoadFile(filepath.Join(f.stateDir(), workerConfigName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Set(config.KeyServer, "https://other.example:9443")
+	if err := file.Save(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.runIn(readFailer{t}, "--new-key", "--share-existing", "later", "--code", testInvitationCode)
+	if err == nil || !strings.Contains(err.Error(), "enrolled with the Hub at "+testCodeHub) || tty.opened != 0 {
+		t.Fatalf("err = %v, asked %d times", err, tty.opened)
+	}
+	unchanged(t, f, kd, hub, oldKey)
+
+	// Enrolled after the check found it not enrolled (and so did not ask).
+	dir := t.TempDir()
+	c := &upCode{newKey: true, renewDir: dir}
+	if err := c.newKeyBound(context.Background(), &upState{dir: dir}); err != nil {
+		t.Fatal(err)
+	}
+	enrollForTest(t, dir)
+	if err := c.newKeyBound(context.Background(), &upState{dir: dir}); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := c.newKeyBound(context.Background(), &upState{dir: t.TempDir()}); err == nil {
+		t.Fatal("another state directory passed")
+	}
+}
+
+// A retry of an enrollment whose reply was lost keeps the key the Hub
+// admitted: the code belongs to it.
+func TestWorkerNewKeyKeepsTheKeyOfAnEnrollmentUnderWay(t *testing.T) {
+	f, kd, _, hub, oldKey := newKeyFixture(t, "")
+	st, err := store.OpenContext(context.Background(), f.stateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.NewEnrollments(st, f.stateDir()).Wipe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveEnrollResume(context.Background(), store.EnrollResume{HubURL: testCodeHub, PairingID: mustCode(t).PairingID(),
+		RootPub: bytes.Repeat([]byte{9}, 32), Serial: 1, CertSHA256: bytes.Repeat([]byte{1}, 32)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err != nil {
+		t.Fatalf("worker up --new-key: %v\n%s", err, out)
+	}
+	if !bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey) || len(kd.keys) != 1 || !bytes.Equal(kd.keys[0], oldKey) || hub.calls() != 0 {
+		t.Fatal("the key of the enrollment under way must be kept and enrolled")
+	}
+	inOrder(t, out, "Kept the Worker key", "Hub checked by invitation code.")
+}
+
+// An enrolled Worker whose key file is missing has no old key to retire: the
+// output says so instead of a revocation.
+func TestWorkerNewKeyWithoutTheOldKeyFile(t *testing.T) {
+	f, _, _, hub, _ := newKeyFixture(t, "y\n")
+	if err := os.Remove(filepath.Join(f.stateDir(), agent.WorkerKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err != nil {
+		t.Fatalf("worker up --new-key: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "was not retired at the Hub") || strings.Contains(out, "revoked at the Hub") || hub.calls() != 0 {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+// The foreground --new-key stops before the renewal while a Worker runs on
+// the same state.
+func TestWorkerNewKeyForegroundNextToARunningWorker(t *testing.T) {
+	env := map[string]string{}
+	deps, _, _ := foregroundFixture(t, env)
+	dir := env["MINION_STATE_DIR"]
+	enrollForTest(t, dir)
+	oldKey := workerKeyIn(t, dir)
+	lock, err := agent.LockLifecycle(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
+	deps.codes = workerCodeDeps{tty: (&codeTTY{typed: "y\n"}).open, dialer: &fakeCodeDialer{}, hubDialer: hub, retireWait: time.Second}
+	root := &cobra.Command{Use: "minion", SilenceUsage: true, SilenceErrors: true}
+	workerCommand(root).AddCommand(newWorkerUpCmd(deps))
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs([]string{"worker", "up", "--foreground", "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode})
+	if err := root.ExecuteContext(context.Background()); !errors.Is(err, agent.ErrStateInUse) {
+		t.Fatalf("err = %v", err)
+	}
+	if !bytes.Equal(workerKeyIn(t, dir), oldKey) || hub.calls() != 0 {
+		t.Error("the Worker key was replaced next to a running Worker")
 	}
 }

@@ -118,3 +118,42 @@ func TestConnectorKeepsAConfiguredHubOverTheRecoveredOne(t *testing.T) {
 		t.Errorf("dialed %q", got)
 	}
 }
+
+// A Worker in a container of an earlier release took its Hub from a join
+// token at every start (MINION_JOIN or MINION_JOIN_FILE, retired in epic E6):
+// it keeps the Hub of its enrollment and the fingerprint that was checked,
+// without reading the token. An explicit Solo still wins.
+func TestRecoverHubKeepsTheHubOfALegacyJoinTokenContainer(t *testing.T) {
+	hub, _ := identity.GenerateKey()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	e := NewEnrollments(st, dir)
+	file, err := config.LoadFile(filepath.Join(dir, "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"MINION_JOIN_FILE": "/run/secrets/minion_join"}
+	res := &config.Resolver{Role: config.ScopeWorker, File: file, LookupEnv: func(k string) (string, bool) { v, ok := env[k]; return v, ok }}
+	if _, ok, err := e.RecoverHub(context.Background(), res); ok || err != nil {
+		t.Fatal("recovered a Hub without an enrollment")
+	}
+	url := "https://hub.example:8443"
+	joinCommittedState(t, hub, url)(dir, st)
+	rec, ok, err := e.RecoverHub(context.Background(), res)
+	if err != nil || !ok || rec.URL != url || rec.Fingerprint != hub.Fingerprint().String() {
+		t.Fatalf("recovery = %+v, %v, %v", rec, ok, err)
+	}
+	file.Set(config.KeyServer, "")
+	if _, ok, err := e.RecoverHub(context.Background(), res); ok || err != nil {
+		t.Fatal("explicit Solo did not suppress recovery")
+	}
+	file.Delete(config.KeyServer)
+	delete(env, "MINION_JOIN_FILE")
+	if _, ok, err := e.RecoverHub(context.Background(), res); ok || err != nil {
+		t.Fatal("recovered an old enrollment without a join token in the environment")
+	}
+}

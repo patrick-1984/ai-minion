@@ -814,9 +814,19 @@ type RecoveredHub struct {
 // enrollment but was interrupted before saving its settings. Both the marker
 // and the committed, checked Hub must match; an old enrollment alone never
 // reconnects a Worker that was deliberately switched to Solo.
+//
+// A Worker whose container still names a join token (config.LegacyJoinEnv:
+// a container of an earlier release took the Hub address and fingerprint from
+// the token at every start) gets the Hub its committed, checked enrollment
+// recorded, and the fingerprint that was checked: what the token gave. The
+// token itself is not read.
 func (e *Enrollments) RecoverHub(ctx context.Context, res *config.Resolver) (RecoveredHub, bool, error) {
 	server, want, pending := config.PendingJoin(res)
-	if !pending || validateHubURL(server) != nil {
+	legacy := !pending && config.LegacyJoinEnv(res)
+	if !pending && !legacy {
+		return RecoveredHub{}, false, nil
+	}
+	if pending && validateHubURL(server) != nil {
 		return RecoveredHub{}, false, nil
 	}
 	enr, ok, err := e.Load(ctx)
@@ -824,6 +834,13 @@ func (e *Enrollments) RecoverHub(ctx context.Context, res *config.Resolver) (Rec
 		return RecoveredHub{}, false, err
 	}
 	check := enr.Check()
+	if legacy {
+		if validateHubURL(enr.HubURL) != nil || (check != store.HubCheckInvite && check != store.HubCheckFingerprint) ||
+			enr.HubCheckAnchor == "" {
+			return RecoveredHub{}, false, nil
+		}
+		return RecoveredHub{URL: enr.HubURL, Fingerprint: enr.HubCheckAnchor}, true, nil
+	}
 	if enr.HubURL != server || (check != store.HubCheckInvite && check != store.HubCheckFingerprint) ||
 		enr.HubCheckAnchor != want || fingerprintOfPub(enr.Pin.Pub).String() != want {
 		return RecoveredHub{}, false, nil

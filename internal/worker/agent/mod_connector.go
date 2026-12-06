@@ -123,7 +123,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		if hub.Fingerprint == "" {
 			hub.Fingerprint = rec.Fingerprint
 		}
-		log.Info("recovered the Hub address from the enrollment (the join did not finish saving its settings)", "hub", hubLabel(rec.URL))
+		log.Info("recovered the Hub address from the enrollment (a join that did not finish saving its settings, or a join token of an earlier release)", "hub", hubLabel(rec.URL))
 	}
 	// A configured hub_fingerprint that is malformed refuses the start: it is
 	// never read as "absent" (the operator asked for a check).

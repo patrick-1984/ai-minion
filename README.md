@@ -19,7 +19,7 @@ You need a Hub only if you want the web UI, several users or Workers on several 
    [macOS](docs/install/worker-macos.md),
    [Docker](docs/install/worker-docker.md),
    [Windows (preview)](docs/install/worker-windows-preview.md).
-3. **Join the Worker to the Hub**: the Hub's Add worker page gives an invitation code and the one line to run on the machine, `minion worker up --server <Hub address> --code <code>` (or run it without `--code` and type the code when it asks); without a code, press Enter there to register the Worker by a sign-in at the Hub's identity provider, and approve it under Registration requests; a small device (ESP32, OpenWrt) gets a one-time key there, and a pairing code works too. Then choose what the Hub may see: [adding a Worker and sharing](docs/guides/pairing.md).
+3. **Join the Worker to the Hub**: the Hub's Add worker page gives an invitation code and the one line to run on the machine, `minion worker up --server <Hub address> --code <code>` (or run it without `--code` and type the code when it asks); without a code, press Enter there to register the Worker by a sign-in at the Hub's identity provider, and approve it under Registration requests; a small device (ESP32, OpenWrt) gets a one-time key there. Then choose what the Hub may see: [adding a Worker and sharing](docs/guides/pairing.md).
 
 ### One-line install
 

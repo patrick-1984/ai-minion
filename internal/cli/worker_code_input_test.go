@@ -736,7 +736,12 @@ func TestWorkerCodeInputNotInRestartArguments(t *testing.T) {
 	fs.String("server", "", "")
 	fs.StringP("name", "n", "", "")
 	fs.String(codeFlag, "", "")
+	fs.Bool(newKeyFlag, false, "")
 	for _, c := range []struct{ in, want []string }{
+		{
+			[]string{"minion", "worker", "up", "--foreground", "--new-key", "--server", testCodeHub, "--new-key=true"},
+			[]string{"minion", "worker", "up", "--foreground", "--server", testCodeHub},
+		},
 		{
 			[]string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--code", testInvitationCode, "--code=" + testInvitationCode, "--name", "a"},
 			[]string{"minion", "worker", "up", "--foreground", "--server", testCodeHub, "--name", "a"},

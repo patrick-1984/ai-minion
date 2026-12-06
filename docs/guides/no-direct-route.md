@@ -21,7 +21,7 @@ Point the Worker at the forwarded port:
 minion worker up --server https://127.0.0.1:18443
 ```
 
-Use the same address (`https://127.0.0.1:18443`) for `minion worker up --server ...` and the Worker service, because that is the address the Worker connects to from then on. The Hub's TLS certificate is not checked for this connection, so the certificate not matching `127.0.0.1` does not matter.
+Use the same address (`https://127.0.0.1:18443`) for `minion worker up --server ...` and the Worker service, because that is the address the Worker connects to from then on. With an invitation code (`--code`), the Hub's TLS certificate is not checked for this connection, so the certificate not matching `127.0.0.1` does not matter. To register the Worker by a sign-in instead, give the Hub's key too (`--hub-fingerprint`, from `minion hub identity --words` on the Hub host): a Worker registers only with a Hub it can check.
 
 ## The Hub is private and cannot be reached by the jump host
 

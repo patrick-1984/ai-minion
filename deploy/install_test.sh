@@ -70,7 +70,7 @@ make_release() {
 		if [ "$kind" = join ]; then
 			# "worker up" records its arguments and its standard input.
 			# shellcheck disable=SC2016 # the fake binary expands its own variables
-			printf '#!/bin/sh\nif [ "$1 $2" = "worker up" ]; then\n  if [ "$5" = "--prepare-join" ]; then\n    printf "%%s\\n" "$@" >"$JOINLOG.prepare-argv"\n    cat >"$JOINLOG.prepared"\n    if [ -n "${FAKE_DECLINE:-}" ]; then\n      echo "minion: join skipped: existing Worker kept"\n    else\n      echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n    fi\n    exit 0\n  fi\n  printf "%%s\\n" "$@" >"$JOINLOG.argv"\n  cat >"$JOINLOG.stdin"\n  exit "${FAKE_RC:-0}"\nfi\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
+			printf '#!/bin/sh\nif [ "$1 $2" = "worker up" ]; then\n  printf "%%s\\n" "$@" >"$JOINLOG.argv"\n  cat >"$JOINLOG.stdin"\n  exit "${FAKE_RC:-0}"\nfi\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
 		else
 			printf '#!/bin/sh\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
 		fi
@@ -220,169 +220,17 @@ assert_contains "reinstall replaces the binary" "$OUT" "fake-minion v1.2.0 linux
 left=$(find "$WORK/i1" -name '.minion.*')
 if [ -z "$left" ]; then ok "no staging file is left behind"; else bad "no staging file is left behind" "$left"; fi
 
-# --------------------------------------------------------------------- --join
-TOKEN="mnj1-AAAAAAAA.BBBBBBBB-secret-token-text"
-JL="$WORK/joinlog"
-SCRIPT_ARGS=--join
-rm -f "$JL".*
-run_install "$WORK/j1" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
-assert_contains "--join installs and joins: exit 0" "rc=$RC" "rc=0"
-assert_contains "--join announces the share default" "$OUT" "initial sharing: all"
-want_argv='worker
-up
---join
--
---join-consent
-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
---share-existing
-all'
-if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--join runs: worker up --join - --join-consent (decision) --share-existing all"; else bad "--join arguments" "$(cat "$JL.argv" 2>/dev/null)"; fi
-if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$TOKEN" ]; then ok "the token arrives on standard input"; else bad "the token arrives on standard input" "$(cat "$JL.stdin" 2>/dev/null)"; fi
-case "$(cat "$JL.argv")$OUT" in
-*"$TOKEN"*) bad "the token is in no argument list and no output" ;;
-*) ok "the token is in no argument list and no output" ;;
-esac
-assert_contains "--join ran the installed binary by absolute path" "$OUT" "Installed $WORK/j1/minion"
-
-# Acceptance is explicit, disclosed, and carried only to the actual join.
-SCRIPT_ARGS="--join --accept-usage"
-rm -f "$JL".*
-run_install "$WORK/j-usage" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
-assert_contains "usage acceptance still joins" "rc=$RC" "rc=0"
-assert_contains "usage disclosure covers unshared sessions" "$OUT" "including unshared sessions"
-assert_contains "usage disclosure covers folder, model and token metadata" "$OUT" "session names, folders, models, account identifiers, timing, token counts"
-assert_contains "usage disclosure grants no terminal access" "$OUT" "grants no terminal content or control access"
-assert_contains "usage disclosure names the exporter opt-out" "$OUT" "Control the integration with usage_claude_exporter=off."
-if [ "$(grep -xc -- '--accept-usage' "$JL.argv")" = 1 ] &&
-	! grep -Fq -- '--accept-usage' "$JL.prepare-argv"; then
-	ok "only the actual join receives one acceptance flag"
-else
-	bad "only the actual join receives one acceptance flag"
-fi
-case "$(cat "$JL.argv" "$JL.prepare-argv")$OUT" in
-*"$TOKEN"*) bad "usage acceptance does not expose the join token" ;;
-*) ok "usage acceptance does not expose the join token" ;;
-esac
-SCRIPT_ARGS="--accept-usage"
-run_install "$WORK/usage-no-join" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
-assert_contains "usage acceptance alone is refused" "$OUT" "--accept-usage needs an enrollment mode"
-assert_no_file "usage acceptance alone installs nothing" "$WORK/usage-no-join/minion"
-SCRIPT_ARGS="--join --accept-usage"
-
-# A declined staged preflight leaves the prior binary untouched and does not join.
-rm -f "$JL".*
-run_install "$WORK/i1" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" FAKE_DECLINE=1
-assert_contains "decline exits successfully" "rc=$RC" "rc=0"
-assert_contains "decline keeps the prior binary" "$("$WORK/i1/minion" version)" "fake-minion v1.2.0"
-assert_no_file "decline does not join" "$JL.argv"
-case "$OUT" in *"install.sh: finished"*) bad "decline reports a join" ;; *) ok "decline omits success summary" ;; esac
-
-rm -f "$JL".*
-SCRIPT_ARGS="--join --share later"
-run_install "$WORK/j2" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" MINION_SHARE_EXISTING=all JOINLOG="$JL"
-assert_contains "--share later is passed on" "$(cat "$JL.argv" 2>/dev/null | tr '\n' ' ')" "--share-existing later"
-SCRIPT_ARGS="--join --share everything"
-run_install "$WORK/j2b" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
-assert_contains "a bad --share is refused" "$OUT" "--share must be all, none or later"
-assert_no_file "a bad --share installs nothing" "$WORK/j2b/minion"
-
-SCRIPT_ARGS=--join
-rm -f "$JL".*
-run_install "$WORK/j3" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" FAKE_RC=3
-assert_contains "a failing join keeps its exit status" "rc=$RC" "rc=3"
-
-# A system service needs systemd: without it the refusal says why and names
-# "Run as me", before anything is downloaded or installed.
-SCRIPT_ARGS="--join --service"
-run_install "$WORK/nosd-service" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" MINION_SYSTEMD_DIR="$WORK/no-such-systemd"
-assert_contains "--service without systemd says so" "$OUT" "does not run systemd (for example a container such as a Coder workspace)"
-assert_contains "--service without systemd names the working command" "$OUT" "run the same command with --join instead of --service; it starts the Worker now and again at login"
-assert_no_file "--service without systemd installs nothing" "$WORK/nosd-service/minion"
-
-# --root keeps working without systemd: the Worker's own root login fallback
-# serves root's sessions, so the installer must hand over instead of refusing.
-mkdir -p "$WORK/rootid-nosd"
-printf '#!/bin/sh\necho 0\n' >"$WORK/rootid-nosd/id"
-chmod +x "$WORK/rootid-nosd/id"
-SCRIPT_ARGS="--join --root"
-rm -f "$JL".*
-run_install "$WORK/nosd-root" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" MINION_SYSTEMD_DIR="$WORK/no-such-systemd" PATH="$WORK/rootid-nosd:$(fake_uname Linux x86_64):$WORK/installed:$PATH"
-case $OUT in
-*"does not run systemd"*) bad "--root without systemd is not refused by the installer" "$OUT" ;;
-*) ok "--root without systemd is not refused by the installer" ;;
-esac
-if grep -Fxq -- 'root' "$JL.argv" 2>/dev/null; then ok "--root without systemd hands over to worker up as root"; else bad "--root without systemd hands over to worker up as root" "$(cat "$JL.argv" 2>/dev/null)"; fi
-SCRIPT_ARGS=--join
-
-run_install "$WORK/j4" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="not-a-token" JOINLOG="$JL"
-assert_contains "something that is not a token is refused" "$OUT" "not a join token"
-case "$OUT" in *"not-a-token"*) bad "the refusal repeats the input" ;; *) ok "the refusal does not repeat the input" ;; esac
-assert_no_file "nothing is installed for a bad token" "$WORK/j4/minion"
-
-# Without a token and without a terminal there is nothing to ask on.
-if command -v setsid >/dev/null 2>&1; then
-	OUT=$(env PATH="$(fake_uname Linux x86_64):$WORK/installed:$PATH" HOME="$WORK/home" MINION_RELEASE_BASE="file://$REL" \
-		MINION_INSTALL_DIR="$WORK/j5" MINION_VERSION=v1.6.0 setsid -w sh "$SCRIPT" --join </dev/null 2>&1)
-	assert_contains "no token and no terminal: refused" "$OUT" "needs the join token"
-	assert_no_file "nothing is installed without a token" "$WORK/j5/minion"
-else
-	printf 'skip the no-terminal case (setsid is not installed)\n'
-fi
-
-# root is refused: the Worker is the user's.
-mkdir "$WORK/rootid"
-printf '#!/bin/sh\necho 0\n' >"$WORK/rootid/id"
-chmod +x "$WORK/rootid/id"
-run_install "$WORK/j6" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" PATH="$WORK/rootid:$(fake_uname Linux x86_64):$WORK/installed:$PATH"
-assert_contains "--join as root is refused" "$OUT" "without sudo"
-assert_no_file "nothing is installed as root" "$WORK/j6/minion"
-
-# A tampered or truncated archive is rejected before the binary exists, so the
-# token is never handed over.
-for bad in tampered truncated; do
-	nv=v1.7.$([ "$bad" = tampered ] && echo 0 || echo 1)
-	mkdir -p "$REL/$nv"
-	for f in "$REL"/v1.6.0/*.tar.gz; do cp "$f" "$REL/$nv/$(basename "$f" | sed "s/1\.6\.0/${nv#v}/")"; done
-	sed "s/1\.6\.0/${nv#v}/" "$REL/v1.6.0/checksums.txt" >"$REL/$nv/checksums.txt"
-	a="$REL/$nv/minion_${nv#v}_linux_amd64.tar.gz"
-	if [ "$bad" = tampered ]; then printf 'evil' >>"$a"; else head -c 100 "$a" >"$a.cut" && mv "$a.cut" "$a"; fi
-	rm -f "$JL".*
-	run_install "$WORK/j-$bad" Linux x86_64 MINION_VERSION="$nv" MINION_JOIN="$TOKEN" JOINLOG="$JL"
-	assert_contains "$bad archive refused with --join" "$OUT" "checksum mismatch"
-	assert_no_file "$bad archive: nothing installed" "$WORK/j-$bad/minion"
-	assert_no_file "$bad archive: the join never ran" "$JL.argv"
-done
-
-# --name reaches "worker up" as two arguments; the signed checksums digest is enforced.
-rm -f "$JL".*
-SCRIPT_ARGS="--join --name build-1"
-run_install "$WORK/n1" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
-assert_contains "--name is passed to worker up" "$(tr '\n' ' ' <"$JL.argv")" "--share-existing all --name build-1"
-SCRIPT_ARGS=--join
-rm -f "$JL".*
-run_install "$WORK/n2" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" MINION_CHECKSUMS_SHA256="$(sha "$REL/v1.6.0/checksums.txt")"
-assert_contains "the signed checksums digest is accepted" "rc=$RC" "rc=0"
-assert_contains "a finished join says so" "$OUT" "install.sh: finished"
-rm -f "$JL".*
-run_install "$WORK/n3" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" MINION_CHECKSUMS_SHA256="$(printf 'x' | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)"
-assert_contains "a checksums.txt that is not the signed one is refused" "$OUT" "does not match the signed release"
-assert_no_file "…nothing installed" "$WORK/n3/minion"
-assert_no_file "…and the join never ran" "$JL.argv"
-# A stream cut right after "main" runs nothing.
-rm -f "$JL".*
-sed '$s/.*/main/' "$SCRIPT" | env PATH="$(fake_uname Linux x86_64):$WORK/installed:$PATH" HOME="$WORK/home" MINION_RELEASE_BASE="file://$REL" \
-	MINION_INSTALL_DIR="$WORK/n4" MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" sh -s -- --join >/dev/null 2>&1
-assert_no_file "a stream cut right after main installs nothing" "$WORK/n4/minion"
-
 # ------------------------------------------------------- --server and --code
-# An invitation code: no join token is read and no join consent is asked for;
-# the Worker runs with --server and the code passed on, or, without --code,
-# asks for the code on the terminal itself.
+# An invitation code: the Worker runs with --server and the code passed on, or,
+# without --code, asks for the code on the terminal itself. The join token was
+# retired in v0.30.0: --join is refused before anything is downloaded.
 CODE=MN-ABCD-EFGH
+JL="$WORK/joinlog"
 rm -f "$JL".*
 SCRIPT_ARGS="--server https://hub.example --code $CODE --name build-1"
-run_install "$WORK/c1" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" </dev/null
+run_install "$WORK/c1" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" </dev/null
 assert_contains "--server installs and sets up: exit 0" "rc=$RC" "rc=0"
+assert_contains "--server announces the share default" "$OUT" "initial sharing: all"
 want_argv='worker
 up
 --server
@@ -395,8 +243,11 @@ all
 build-1'
 if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--server runs: worker up --server URL --share-existing all --code -"; else bad "--server arguments" "$(cat "$JL.argv" 2>/dev/null)"; fi
 if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--server hands the code over on stdin only"; else bad "--server code on stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
-assert_no_file "--server asks for no join consent" "$JL.prepared"
-case "$(cat "$JL.argv" "$JL.stdin" 2>/dev/null)" in *"$TOKEN"*) bad "--server ignores MINION_JOIN" ;; *) ok "--server ignores MINION_JOIN" ;; esac
+case "$(cat "$JL.argv")$OUT" in
+*"$CODE"*) bad "the code is in no argument list and no output" ;;
+*) ok "the code is in no argument list and no output" ;;
+esac
+assert_contains "--server ran the installed binary by absolute path" "$OUT" "Installed $WORK/c1/minion"
 # --code - leaves the Worker the caller's standard input.
 rm -f "$JL".*
 SCRIPT_ARGS="--server https://hub.example --code -"
@@ -419,44 +270,155 @@ SCRIPT_ARGS="--code $CODE"
 run_install "$WORK/c3" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
 assert_contains "--code without --server is refused" "$OUT" "--code needs --server"
 assert_no_file "--code without --server installs nothing" "$WORK/c3/minion"
-SCRIPT_ARGS="--join --server https://hub.example"
-run_install "$WORK/c4" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
-assert_contains "--join with --server is refused" "$OUT" "choose either --join"
-assert_no_file "--join with --server installs nothing" "$WORK/c4/minion"
-SCRIPT_ARGS=--join
 
-# The simple one-liner pipes the script into sh: "sh -s -- --join" passes the
-# flag, the token still arrives on stdin of the binary only (stdin of sh is the
-# script), and a pipe cut before the last line runs nothing.
+# The retired join token: --join is refused, and MINION_JOIN is not read.
+for args in "--join" "--join --server https://hub.example"; do
+	SCRIPT_ARGS=$args
+	run_install "$WORK/c4" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="mnj1-AAAAAAAA.BBBBBBBB-secret-token-text" JOINLOG="$JL"
+	assert_contains "$args is refused as retired" "$OUT" "were retired in v0.30.0"
+	assert_no_file "$args installs nothing" "$WORK/c4/minion"
+done
+for mode in --service --root --compose; do
+	SCRIPT_ARGS=$mode
+	run_install "$WORK/c5" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" MINION_SYSTEMD_DIR="$WORK"
+	assert_contains "$mode without --server is refused" "$OUT" "needs --server and the Hub address"
+	assert_no_file "$mode without --server installs nothing" "$WORK/c5/minion"
+done
+
+SA="--server https://hub.example --code $CODE"
+
+# Acceptance is explicit, disclosed, and carried to the Worker once.
+SCRIPT_ARGS="$SA --accept-usage"
+rm -f "$JL".*
+run_install "$WORK/j-usage" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
+assert_contains "usage acceptance still sets up" "rc=$RC" "rc=0"
+assert_contains "usage disclosure covers unshared sessions" "$OUT" "including unshared sessions"
+assert_contains "usage disclosure covers folder, model and token metadata" "$OUT" "session names, folders, models, account identifiers, timing, token counts"
+assert_contains "usage disclosure grants no terminal access" "$OUT" "grants no terminal content or control access"
+assert_contains "usage disclosure names the exporter opt-out" "$OUT" "Control the integration with usage_claude_exporter=off."
+if [ "$(grep -xc -- '--accept-usage' "$JL.argv")" = 1 ]; then
+	ok "the Worker receives one acceptance flag"
+else
+	bad "the Worker receives one acceptance flag"
+fi
+SCRIPT_ARGS="--accept-usage"
+run_install "$WORK/usage-no-join" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
+assert_contains "usage acceptance alone is refused" "$OUT" "--accept-usage needs an enrollment mode"
+assert_no_file "usage acceptance alone installs nothing" "$WORK/usage-no-join/minion"
+
+rm -f "$JL".*
+SCRIPT_ARGS="$SA --share later"
+run_install "$WORK/j2" Linux x86_64 MINION_VERSION=v1.6.0 MINION_SHARE_EXISTING=all JOINLOG="$JL"
+assert_contains "--share later is passed on" "$(cat "$JL.argv" 2>/dev/null | tr '\n' ' ')" "--share-existing later"
+SCRIPT_ARGS="$SA --share everything"
+run_install "$WORK/j2b" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
+assert_contains "a bad --share is refused" "$OUT" "--share must be all, none or later"
+assert_no_file "a bad --share installs nothing" "$WORK/j2b/minion"
+
+SCRIPT_ARGS=$SA
+rm -f "$JL".*
+run_install "$WORK/j3" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" FAKE_RC=3
+assert_contains "a failing set-up keeps its exit status" "rc=$RC" "rc=3"
+
+# A system service needs systemd: without it the refusal says why and names
+# "Run as me", before anything is downloaded or installed.
+SCRIPT_ARGS="$SA --service"
+run_install "$WORK/nosd-service" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" MINION_SYSTEMD_DIR="$WORK/no-such-systemd"
+assert_contains "--service without systemd says so" "$OUT" "does not run systemd (for example a container such as a Coder workspace)"
+assert_contains "--service without systemd names the working command" "$OUT" "run the same command without --service; it starts the Worker now and again at login"
+assert_no_file "--service without systemd installs nothing" "$WORK/nosd-service/minion"
+
+# --root keeps working without systemd: the Worker's own root login fallback
+# serves root's sessions, so the installer must hand over instead of refusing.
+mkdir -p "$WORK/rootid-nosd"
+printf '#!/bin/sh\necho 0\n' >"$WORK/rootid-nosd/id"
+chmod +x "$WORK/rootid-nosd/id"
+SCRIPT_ARGS="$SA --root"
+rm -f "$JL".*
+run_install "$WORK/nosd-root" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" MINION_SYSTEMD_DIR="$WORK/no-such-systemd" PATH="$WORK/rootid-nosd:$(fake_uname Linux x86_64):$WORK/installed:$PATH"
+case $OUT in
+*"does not run systemd"*) bad "--root without systemd is not refused by the installer" "$OUT" ;;
+*) ok "--root without systemd is not refused by the installer" ;;
+esac
+assert_contains "--root without systemd goes on to install" "$OUT" "Downloading minion_1.6.0_linux_amd64.tar.gz"
+SCRIPT_ARGS=$SA
+
+# root is refused: the Worker is the user's.
+mkdir "$WORK/rootid"
+printf '#!/bin/sh\necho 0\n' >"$WORK/rootid/id"
+chmod +x "$WORK/rootid/id"
+run_install "$WORK/j6" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" PATH="$WORK/rootid:$(fake_uname Linux x86_64):$WORK/installed:$PATH"
+assert_contains "set-up as root is refused" "$OUT" "without sudo"
+assert_no_file "nothing is installed as root" "$WORK/j6/minion"
+
+# A tampered or truncated archive is rejected before the binary exists, so the
+# code is never handed over.
+for bad in tampered truncated; do
+	nv=v1.7.$([ "$bad" = tampered ] && echo 0 || echo 1)
+	mkdir -p "$REL/$nv"
+	for f in "$REL"/v1.6.0/*.tar.gz; do cp "$f" "$REL/$nv/$(basename "$f" | sed "s/1\.6\.0/${nv#v}/")"; done
+	sed "s/1\.6\.0/${nv#v}/" "$REL/v1.6.0/checksums.txt" >"$REL/$nv/checksums.txt"
+	a="$REL/$nv/minion_${nv#v}_linux_amd64.tar.gz"
+	if [ "$bad" = tampered ]; then printf 'evil' >>"$a"; else head -c 100 "$a" >"$a.cut" && mv "$a.cut" "$a"; fi
+	rm -f "$JL".*
+	run_install "$WORK/j-$bad" Linux x86_64 MINION_VERSION="$nv" JOINLOG="$JL"
+	assert_contains "$bad archive refused with --server" "$OUT" "checksum mismatch"
+	assert_no_file "$bad archive: nothing installed" "$WORK/j-$bad/minion"
+	assert_no_file "$bad archive: the set-up never ran" "$JL.argv"
+done
+
+# The signed checksums digest is enforced.
+rm -f "$JL".*
+run_install "$WORK/n2" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" MINION_CHECKSUMS_SHA256="$(sha "$REL/v1.6.0/checksums.txt")"
+assert_contains "the signed checksums digest is accepted" "rc=$RC" "rc=0"
+assert_contains "a finished set-up says so" "$OUT" "install.sh: finished"
+rm -f "$JL".*
+run_install "$WORK/n3" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" MINION_CHECKSUMS_SHA256="$(printf 'x' | { sha256sum 2>/dev/null || shasum -a 256; } | cut -d' ' -f1)"
+assert_contains "a checksums.txt that is not the signed one is refused" "$OUT" "does not match the signed release"
+assert_no_file "…nothing installed" "$WORK/n3/minion"
+assert_no_file "…and the set-up never ran" "$JL.argv"
+# A stream cut right after "main" runs nothing.
+rm -f "$JL".*
+# shellcheck disable=SC2086 # SA is split into words on purpose
+sed '$s/.*/main/' "$SCRIPT" | env PATH="$(fake_uname Linux x86_64):$WORK/installed:$PATH" HOME="$WORK/home" MINION_RELEASE_BASE="file://$REL" \
+	MINION_INSTALL_DIR="$WORK/n4" MINION_VERSION=v1.6.0 JOINLOG="$JL" sh -s -- $SA >/dev/null 2>&1
+assert_no_file "a stream cut right after main installs nothing" "$WORK/n4/minion"
+
+# The simple one-liner pipes the script into sh: "sh -s -- --server URL --code
+# CODE" passes the flags, the code still arrives on stdin of the binary only
+# (stdin of sh is the script), and a pipe cut before the last line runs nothing.
 SCRIPT_ARGS=
 rm -f "$JL".*
+# shellcheck disable=SC2086 # SA is split into words on purpose
 OUT=$(cat "$SCRIPT" | env PATH="$(fake_uname Linux x86_64):$WORK/installed:$PATH" HOME="$WORK/home" MINION_RELEASE_BASE="file://$REL" \
-	MINION_INSTALL_DIR="$WORK/p1" MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" sh -s -- --join 2>&1)
-if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$TOKEN" ] && [ "$(sed -n 3p "$JL.argv")" = "--join" ]; then ok "piped: sh -s -- --join joins, token on stdin of the binary"; else bad "piped join" "$OUT"; fi
-case "$(cat "$JL.argv")$OUT" in *"$TOKEN"*) bad "piped: the token is in argv or output" ;; *) ok "piped: the token is in no argument list and no output" ;; esac
+	MINION_INSTALL_DIR="$WORK/p1" MINION_VERSION=v1.6.0 JOINLOG="$JL" sh -s -- $SA 2>&1)
+if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ] && [ "$(sed -n 3p "$JL.argv")" = "--server" ]; then ok "piped: sh -s -- --server sets up, code on stdin of the binary"; else bad "piped set-up" "$OUT"; fi
+case "$(cat "$JL.argv")$OUT" in *"$CODE"*) bad "piped: the code is in argv or output" ;; *) ok "piped: the code is in no argument list and no output" ;; esac
 rm -f "$JL".*
+# shellcheck disable=SC2086 # SA is split into words on purpose
 OUT=$(sed '$d' "$SCRIPT" | env PATH="$(fake_uname Linux x86_64):$WORK/installed:$PATH" HOME="$WORK/home" MINION_RELEASE_BASE="file://$REL" \
-	MINION_INSTALL_DIR="$WORK/p2" MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" sh -s -- --join 2>&1)
+	MINION_INSTALL_DIR="$WORK/p2" MINION_VERSION=v1.6.0 JOINLOG="$JL" sh -s -- $SA 2>&1)
 assert_no_file "piped, truncated before the last line: nothing installed" "$WORK/p2/minion"
-assert_no_file "piped, truncated: the join never ran" "$JL.argv"
+assert_no_file "piped, truncated: the set-up never ran" "$JL.argv"
+# shellcheck disable=SC2086 # SA is split into words on purpose
 head -c 3000 "$SCRIPT" | env PATH="$(fake_uname Linux x86_64):$WORK/installed:$PATH" HOME="$WORK/home" MINION_RELEASE_BASE="file://$REL" \
-	MINION_INSTALL_DIR="$WORK/p3" MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" sh -s -- --join >/dev/null 2>&1
+	MINION_INSTALL_DIR="$WORK/p3" MINION_VERSION=v1.6.0 JOINLOG="$JL" sh -s -- $SA >/dev/null 2>&1
 assert_no_file "piped, cut mid-script: nothing installed" "$WORK/p3/minion"
-SCRIPT_ARGS=--join
+SCRIPT_ARGS=$SA
 
-# Missing tmux stops a join before anything is installed or used.
-run_install "$WORK/j7" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL" PATH="$depbin"
-assert_contains "--join without tmux stops" "$OUT" "tmux is needed for a Worker"
-assert_no_file "--join without tmux installs nothing" "$WORK/j7/minion"
+# Missing tmux stops a set-up before anything is installed or used.
+run_install "$WORK/j7" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" PATH="$depbin"
+assert_contains "--server without tmux stops" "$OUT" "tmux is needed for a Worker"
+assert_no_file "--server without tmux installs nothing" "$WORK/j7/minion"
 
-# An unknown option is refused; without --join nothing joins.
+# An unknown option is refused; without --server nothing is set up.
 SCRIPT_ARGS=--bogus
 run_install "$WORK/j8" Linux x86_64 MINION_VERSION=v1.6.0
 assert_contains "unknown option refused" "$OUT" "unknown option '--bogus'"
 SCRIPT_ARGS=
 rm -f "$JL".*
-run_install "$WORK/j9" Linux x86_64 MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" JOINLOG="$JL"
-assert_no_file "without --join nothing joins" "$JL.argv"
+run_install "$WORK/j9" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
+assert_no_file "without --server nothing is set up" "$JL.argv"
 
 # The whole script runs from its last line: a copy cut short runs nothing.
 sed '$d' "$SCRIPT" >"$WORK/cut.sh"
@@ -473,38 +435,23 @@ if [ "$2" = run ]; then cat >"$DOCKER_LOG.stdin"; fi
 EOF
 chmod +x "$WORK/dockerbin/docker"
 real_docker=$(command -v docker || true)
-compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
-	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" DOCKER_LOG="$WORK/docker.log" \
-	sh "$SCRIPT" --compose --name 'OrangePi' --share none --accept-usage 2>&1)
-assert_contains "Compose runs configure-only via stdin" "$(cat "$WORK/docker.log")" "worker up --configure-only --join - --share-existing none --name OrangePi --accept-usage"
-assert_contains "Compose starts in the background" "$(cat "$WORK/docker.log")" "compose up -d"
-assert_contains "Compose receives the token on stdin" "$(cat "$WORK/docker.log.stdin")" "$TOKEN"
-assert_contains "Compose prints the project directory" "$compose_out" "minion-worker-orangepi"
-project="$WORK/compose/minion-worker-orangepi"
-if grep -Fq -- '--accept-usage' "$project/compose.yaml"; then
-	bad "Compose keeps acceptance out of the persistent startup"
-else
-	ok "Compose keeps acceptance out of the persistent startup"
-fi
-case "$(cat "$project/compose.yaml" "$WORK/docker.log")$compose_out" in
-*"$TOKEN"*) bad "Compose keeps the token out of files, arguments and output" ;;
-*) ok "Compose keeps the token out of files, arguments and output" ;;
-esac
-if [ -n "$real_docker" ] && "$real_docker" compose version >/dev/null 2>&1; then
-	if "$real_docker" compose -f "$project/compose.yaml" config -q; then ok "generated Compose file validates"; else bad "generated Compose file validates"; fi
-fi
-compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
-	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 MINION_JOIN="$TOKEN" DOCKER_LOG="$WORK/docker.log" \
-	sh "$SCRIPT" --compose --name 'OrangePi' 2>&1)
-assert_contains "an existing Compose project is untouched" "$compose_out" "minion-worker-orangepi already exists"
 
 # Compose with --server and an invitation code: the code goes to the
 # disposable container on stdin, never into files, arguments or output.
 : >"$WORK/docker.log"
 compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
 	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
-	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'CodeBox' 2>&1)
-assert_contains "Compose with a code runs configure-only via stdin" "$(cat "$WORK/docker.log")" "worker up --configure-only --server https://hub.example --code - --share-existing all --name CodeBox"
+	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'CodeBox' --share none --accept-usage 2>&1)
+assert_contains "Compose with a code runs configure-only via stdin" "$(cat "$WORK/docker.log")" "worker up --configure-only --server https://hub.example --code - --share-existing none --name CodeBox --accept-usage"
+assert_contains "Compose prints the project directory" "$compose_out" "minion-worker-codebox"
+if grep -Fq -- '--accept-usage' "$WORK/compose/minion-worker-codebox/compose.yaml"; then
+	bad "Compose keeps acceptance out of the persistent startup"
+else
+	ok "Compose keeps acceptance out of the persistent startup"
+fi
+if [ -n "$real_docker" ] && "$real_docker" compose version >/dev/null 2>&1; then
+	if "$real_docker" compose -f "$WORK/compose/minion-worker-codebox/compose.yaml" config -q; then ok "generated Compose file validates"; else bad "generated Compose file validates"; fi
+fi
 assert_contains "Compose with a code starts in the background" "$(cat "$WORK/docker.log")" "compose up -d"
 assert_contains "Compose receives the code on stdin" "$(cat "$WORK/docker.log.stdin")" "$CODE"
 case "$(cat "$WORK/compose/minion-worker-codebox/compose.yaml" "$WORK/docker.log")$compose_out" in
@@ -516,6 +463,10 @@ compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux
 	sh "$SCRIPT" --compose --server https://hub.example --name 'NoCode' 2>&1)
 assert_contains "Compose with --server and no code is refused" "$compose_out" "--compose with --server needs the invitation code"
 assert_no_file "Compose without a code creates no project" "$WORK/compose/minion-worker-nocode"
+compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
+	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
+	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'CodeBox' 2>&1)
+assert_contains "an existing Compose project is untouched" "$compose_out" "minion-worker-codebox already exists"
 
 if command -v shellcheck >/dev/null 2>&1; then
 	if SC=$(shellcheck -s sh "$SCRIPT" "$0" 2>&1); then ok "shellcheck"; else bad "shellcheck" "$SC"; fi

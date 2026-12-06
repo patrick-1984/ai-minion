@@ -100,14 +100,19 @@ func (c *upCode) renews() bool { return c != nil && c.newKey && (c.have || c.reg
 // confirmNewKey asks on the controlling terminal before --new-key replaces the
 // key of the enrolled Worker in st. An enrollment that did not record its Hub
 // is refused first: its old key could not be retired there
-// (agent.ErrUnknownEnrollmentHub).
-func (c *upCode) confirmNewKey(ctx context.Context, st *upState) error {
+// (agent.ErrUnknownEnrollmentHub); so is a Hub address (server) that is not
+// the one the enrollment recorded, where the old key is retired.
+func (c *upCode) confirmNewKey(ctx context.Context, st *upState, server string) error {
 	hubURL, err := st.enrolledHubURL()
 	if err != nil {
 		return err
 	}
 	if hubURL == "" {
 		return agent.ErrUnknownEnrollmentHub
+	}
+	if !sameHubURL(hubURL, server) {
+		return fmt.Errorf("this Worker is enrolled with the Hub at %s, and its settings name the Hub at %s; --%s renews the key "+
+			"at the Hub the Worker is enrolled with, so nothing was changed", safeURL(hubURL), safeURL(server), newKeyFlag)
 	}
 	tty, err := c.deps.openTTY()
 	if err != nil {
@@ -129,12 +134,40 @@ func (c *upCode) confirmNewKey(ctx context.Context, st *upState) error {
 	return errNewKeyDeclined
 }
 
+// newKeyBound checks, right before the renewal, that the Worker in st is the
+// one --new-key was checked for (prepare): the same state directory, and not
+// enrolled meanwhile when it was not enrolled (and so not asked) then.
+func (c *upCode) newKeyBound(ctx context.Context, st *upState) error {
+	if st.dir != c.renewDir {
+		return fmt.Errorf("--%s was checked for the Worker in %s, not for the one in %s; nothing was changed. Run the command again",
+			newKeyFlag, c.renewDir, st.dir)
+	}
+	enrolled, err := st.enrolled(ctx)
+	if err != nil {
+		return err
+	}
+	if enrolled && !c.renewEnrolled {
+		return fmt.Errorf("this Worker was enrolled with a Hub while the command ran, so --%s did not replace its key; nothing "+
+			"was changed. Run the command again to be asked", newKeyFlag)
+	}
+	return nil
+}
+
 // renewWorkerKey gives the Worker of s a new key (agent.RenewWorkerIdentity)
 // and makes the first attempt to retire the old key at the Hub of its
 // enrollment. It runs right before the enrollment with the code or the
 // registration; an error stops the command with nothing installed or
 // changed.
 func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, out io.Writer) error {
+	// The Hub fingerprint that the enrollment checks: a malformed one stops
+	// here, before the old key is retired.
+	hub, err := config.ResolveWorkerHub(s.Resolver)
+	if err != nil {
+		return err
+	}
+	if _, err := agent.ParseHubExpectation(hub.Fingerprint); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
 		return fmt.Errorf("create the state directory %s: %w", s.StateDir, err)
 	}
@@ -148,11 +181,36 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, out
 	if err != nil {
 		return fmt.Errorf("read the enrollment: %w", err)
 	}
+	if !enrolled {
+		// An enrollment or a registration of the current key that is under
+		// way (the Hub admitted the key and its reply was lost, or the
+		// request waits) keeps that key: the code or the request belongs to
+		// it, and running the same command again finishes it.
+		_, enrolling, err := enr.LoadEnrollResume(ctx)
+		if err != nil {
+			return err
+		}
+		_, registering, err := enr.LoadRegisterResume(ctx)
+		if err != nil {
+			return err
+		}
+		if enrolling || registering {
+			_, _ = fmt.Fprintln(out, "Kept the Worker key: its enrollment with the Hub is under way with that key.")
+			return nil
+		}
+	}
+	_, keyErr := enr.LoadKey()
 	if _, err := agent.RenewWorkerIdentity(ctx, enr); err != nil {
 		return fmt.Errorf("new Worker key: %w; no service was installed or changed", err)
 	}
 	if !enrolled {
 		_, _ = fmt.Fprintln(out, "Created a new Worker key.")
+		return nil
+	}
+	if errors.Is(keyErr, agent.ErrNoWorkerKey) {
+		// Nothing was queued: there was no old key to retire.
+		_, _ = fmt.Fprintln(out, "Created a new Worker key and ended the old enrollment. The old key is missing on this machine, so it "+
+			"was not retired at the Hub: remove the old Worker on the Hub's Workers page.")
 		return nil
 	}
 	_, _ = fmt.Fprintln(out, "Created a new Worker key and ended the old enrollment.")

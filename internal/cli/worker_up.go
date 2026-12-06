@@ -336,6 +336,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		}
 		res.File = file
 	}
+	hubBefore, _ := config.ResolveWorkerHub(res)
 	if core, err := config.ResolveWorkerCore(res); err == nil {
 		st := &upState{dir: core.StateDir}
 		if err := deps.code.prepare(cmdContext(cmd), cmd, res, st, stderr); err != nil {
@@ -345,6 +346,20 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 	}
 	if err := sd.firstRun(cmd, res, nil, nil); err != nil {
 		return err
+	}
+	// A Hub address that the wizard asked for: the code is read, or the
+	// sign-in chosen, now.
+	if hubBefore.Server == "" && sd.loadConfig != nil {
+		file, err := loadConfigFile(res, sd.loadConfig)
+		if err != nil {
+			return err
+		}
+		res.File = file
+		if core, err := config.ResolveWorkerCore(res); err == nil {
+			if err := deps.code.prepare(cmdContext(cmd), cmd, res, &upState{dir: core.StateDir}, stderr); err != nil {
+				return err
+			}
+		}
 	}
 	if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
 		core, err := config.ResolveWorkerCore(res)
@@ -373,6 +388,14 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 	}
 	s := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger}
 	if deps.code.renews() {
+		// A Worker that runs on this state (the service) would lose its key
+		// to this one, which could not start next to it.
+		if !agent.LifecycleAvailable(core.StateDir) {
+			return fmt.Errorf("--%s: %w; nothing was changed", newKeyFlag, agent.ErrStateInUse)
+		}
+		if err := deps.code.newKeyBound(cmdContext(cmd), &upState{dir: core.StateDir}); err != nil {
+			return err
+		}
 		if err := renewWorkerKey(cmdContext(cmd), s, deps.codes, cmd.OutOrStdout()); err != nil {
 			return err
 		}
@@ -499,6 +522,7 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	// nothing. A Worker with a code skips the pairing step of the wizard and
 	// the question for the Hub fingerprint: the code authenticates the Hub.
 	codeRes := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: flags, File: saved, LookupEnv: lookupEnv}
+	hubBefore, _ := config.ResolveWorkerHub(codeRes)
 	if err := deps.code.prepare(ctx, cmd, codeRes, st, stderr); err != nil {
 		return err
 	}
@@ -537,6 +561,13 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	file, err := st.load()
 	if err != nil {
 		return err
+	}
+	// A Hub address that the wizard asked for: the code is read, or the
+	// sign-in chosen, now, before any hook, save or service change.
+	if hubBefore.Server == "" {
+		if err := deps.code.prepare(ctx, cmd, &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: flags, File: file, LookupEnv: lookupEnv}, st, stderr); err != nil {
+			return err
+		}
 	}
 	withFile := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: flags, File: file, LookupEnv: lookupEnv}
 	res := &config.Resolver{
@@ -580,6 +611,11 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	// --new-key gives the Worker its new key right before the enrollment,
 	// where the enrollment runs (as the target user: in the helper).
 	helper := owned && deps.ownerHooks != nil
+	if deps.code.renews() {
+		if err := deps.code.newKeyBound(ctx, st); err != nil {
+			return err
+		}
+	}
 	if deps.code.renews() && !helper {
 		if err := renewWorkerKey(ctx, hookSettings, deps.codes, out); err != nil {
 			return err

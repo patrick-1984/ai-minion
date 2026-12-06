@@ -33,8 +33,8 @@ Without a terminal and without one of these (or `--register`), `worker up` stops
 - **From the command line.** `minion invitation_create` (with `--validity`, `--max-uses`, `--kind`, `--approve-at-once`, `--label`, `--worker-name`), `minion invitation_list` and `minion invitation_revoke` against the Hub ([API keys and MCP](api-keys-and-mcp.md)) do the same; `invitation_create` answers with the code and the line to run. No operation makes an invitation key.
 
 The current Hub's commands show the usage disclosure before the commands
-that accept it. Running one with `--accept-usage` (Windows installer
-`-AcceptUsage`) accepts monitoring for that enrollment. The Hub administrator
+that accept it. Running one with `--accept-usage` accepts monitoring for
+that enrollment. The Hub administrator
 and Worker owner can see metadata for shared and unshared sessions, such as
 names, folders, models, timing, token counts and usage limits. This acceptance
 grants no access to terminal content or controls. Sharing and personal
@@ -87,7 +87,7 @@ The client and the browser need: the machine reaches the Hub; the browser that s
 These ways to add a Worker are retired:
 
 - **The pairing code**, where the Worker showed a code like `MN-K7Q4-XY12` and you typed it into the Hub: `minion worker pair`, `minion worker join`, the form of the Add worker page that took the code, the operation `pairing_claim`, and the repair of an interrupted pairing (**Re-issue pairing**, `minion hub worker repair-pairing`, the operation `worker_pairing_reissue`). A Worker no longer shows a pairing code, neither on its console nor in the Android app. A Worker of an earlier release that runs `minion worker pair` against this Hub fails at the first message: update it and use an invitation code or a registration.
-- **The join token** (`mnj1-...`): `--join`, `MINION_JOIN` and `MINION_JOIN_FILE` are unknown to `minion worker up` and `minion worker run`.
+- **The join token** (`mnj1-...`): `--join`, `MINION_JOIN` and `MINION_JOIN_FILE` are unknown to `minion worker up` and `minion worker run`, and the installers refuse `--join` (`install.sh`) and `-Join` (`install.ps1`). The token is not read any more: a container of an earlier release that still sets `MINION_JOIN` or `MINION_JOIN_FILE` and names no server keeps the Hub it is enrolled with.
 - **Reusable invitation keys**: the upgrade revoked every reusable key a person made. The [infrastructure key file](#the-infrastructure-key-file) is not affected, and neither are one-time keys, which still enroll a [small device](#a-one-time-key-for-a-small-device) until they are used or expire.
 
 Workers that were paired or enrolled before the upgrade keep their key and their Hub and reconnect without any step.
