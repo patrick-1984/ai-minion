@@ -197,8 +197,32 @@ static void test_handshake_vectors(void)
 		mt_x25519_public(p, v->ew);
 		CHECK(!memcmp(p, v->ewp, 32), "%s eph_w pub", v->name);
 		CHECK(mt_x25519(dh, v->ew, v->ehp) == 0 && !memcmp(dh, v->dh, 32), "%s dh", v->name);
-		mt_derive_keys(w2h, h2w, v->th, v->dh, v->isk_len ? v->isk : NULL, v->isk_len);
+		mt_derive_keys(w2h, h2w, v->th, v->dh, NULL, v->isk_len ? v->isk : NULL, v->isk_len);
 		CHECK(!memcmp(w2h, v->w2h, 32) && !memcmp(h2w, v->h2w, 32), "%s keys", v->name);
+	}
+	for (i = 0; i < NELEM(KDF_HYBRID_VECS); i++) {
+		const kdf_hybrid_vec *v = &KDF_HYBRID_VECS[i];
+		uint8_t w2h[32], h2w[32], c2h[32], c2w[32];
+		mt_derive_keys(w2h, h2w, v->th, v->dh, v->kem_ss, v->isk_len ? v->isk : NULL, v->isk_len);
+		CHECK(!memcmp(w2h, v->w2h, 32) && !memcmp(h2w, v->h2w, 32), "%s keys", v->name);
+		mt_derive_keys(c2h, c2w, v->th, v->dh, NULL, v->isk_len ? v->isk : NULL, v->isk_len);
+		CHECK(memcmp(c2h, w2h, 32) && memcmp(c2w, h2w, 32), "%s: the ML-KEM secret changes both keys", v->name);
+	}
+	for (i = 0; i < NELEM(MLKEM_VECS); i++) {
+		const mlkem_vec *v = &MLKEM_VECS[i];
+		static uint8_t ek[MT_MLKEM1024_EK], dk[MT_MLKEM1024_DK], ct[MT_MLKEM1024_CT];
+		uint8_t ss[32], ss2[32], h[32];
+		CHECK(mt_mlkem1024_keypair(ek, dk, v->seed) == 0, "%s keypair", v->name);
+		mt_sha256(ek, sizeof ek, h);
+		CHECK(!memcmp(h, v->ek_sha, 32), "%s encapsulation key", v->name);
+		CHECK(mt_mlkem1024_encaps(ct, ss, ek, v->m) == 0, "%s encaps", v->name);
+		mt_sha256(ct, sizeof ct, h);
+		CHECK(!memcmp(h, v->ct_sha, 32) && !memcmp(ss, v->ss, 32), "%s ciphertext and secret", v->name);
+		CHECK(mt_mlkem1024_decaps(ss2, ct, dk) == 0 && !memcmp(ss2, v->ss, 32), "%s decaps", v->name);
+		ct[7] ^= 1; /* implicit rejection: another secret, no error */
+		CHECK(mt_mlkem1024_decaps(ss2, ct, dk) == 0 && memcmp(ss2, v->ss, 32), "%s decaps of a changed ciphertext", v->name);
+		memset(ek, 0xff, sizeof ek); /* coefficients not reduced mod q: refused (FIPS 203 input check) */
+		CHECK(mt_mlkem1024_encaps(ct, ss, ek, v->m) != 0, "%s invalid encapsulation key", v->name);
 	}
 	for (i = 0; i < NELEM(REC_VECS); i++) {
 		const rec_vec *v = &REC_VECS[i];

@@ -2,7 +2,7 @@
 set(core ../../../core)
 idf_component_register(
     SRCS ${core}/mt_worker.c ${core}/mt_ws.c ${core}/mt_proto.c ${core}/mt_crypto.c ${core}/mt_enc.c
-         ${core}/mt_json.c ${core}/mt_vt.c ${core}/mt_keys.c
+         ${core}/mt_json.c ${core}/mt_vt.c ${core}/mt_keys.c ${core}/mt_mlkem.c
          ${core}/third_party/monocypher/monocypher.c ${core}/third_party/monocypher/monocypher-ed25519.c
     INCLUDE_DIRS ${core}
     REQUIRES mbedtls)

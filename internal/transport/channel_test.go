@@ -457,6 +457,23 @@ type vectorFile struct {
 		WorkerToHub    string `json:"worker_to_hub"`
 		HubToWorker    string `json:"hub_to_worker"`
 	} `json:"kdf"`
+	KDFHybrid []struct {
+		Name           string `json:"name"`
+		DH             string `json:"dh"`
+		KemSS          string `json:"kem_ss"`
+		ISK            string `json:"isk"`
+		TranscriptHash string `json:"transcript_hash"`
+		WorkerToHub    string `json:"worker_to_hub"`
+		HubToWorker    string `json:"hub_to_worker"`
+	} `json:"kdf_hybrid"`
+	MLKEM1024 []struct {
+		Name     string `json:"name"`
+		Seed     string `json:"seed"`
+		M        string `json:"m"`
+		EKSHA256 string `json:"ek_sha256"`
+		CTSHA256 string `json:"ct_sha256"`
+		SS       string `json:"ss"`
+	} `json:"mlkem1024"`
 	Records []struct {
 		Key       string `json:"key"`
 		Counter   uint64 `json:"counter"`

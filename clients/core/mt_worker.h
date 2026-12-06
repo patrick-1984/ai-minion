@@ -10,7 +10,7 @@
 #include "mt_vt.h"
 #include "mt_ws.h"
 
-#define MT_VERSION "0.1.0-preview.1"
+#define MT_VERSION "0.1.0-preview.2"
 
 /* A session the Worker serves: a PTY, a UART bridge, a built-in console. Owned by the platform. */
 typedef struct mt_session {

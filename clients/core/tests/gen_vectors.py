@@ -82,6 +82,23 @@ def main():
             carr(isk), len(isk), carr(bytes.fromhex(v["transcript_hash"])), carr(bytes.fromhex(v["worker_to_hub"])),
             carr(bytes.fromhex(v["hub_to_worker"]))))
     L.append("};")
+    L.append("typedef struct { const char *name; uint8_t dh[32], kem_ss[32]; uint8_t isk[64]; size_t isk_len; "
+             "uint8_t th[32], w2h[32], h2w[32]; } kdf_hybrid_vec;")
+    L.append("static const kdf_hybrid_vec KDF_HYBRID_VECS[] = {")
+    for v in hs["kdf_hybrid"]:
+        isk = bytes.fromhex(v.get("isk") or "")
+        L.append("  {%s, %s, %s, %s, %d, %s, %s, %s}," % (
+            cstr(v["name"]), carr(bytes.fromhex(v["dh"])), carr(bytes.fromhex(v["kem_ss"])), carr(isk), len(isk),
+            carr(bytes.fromhex(v["transcript_hash"])), carr(bytes.fromhex(v["worker_to_hub"])),
+            carr(bytes.fromhex(v["hub_to_worker"]))))
+    L.append("};")
+    L.append("typedef struct { const char *name; uint8_t seed[64], m[32], ek_sha[32], ct_sha[32], ss[32]; } mlkem_vec;")
+    L.append("static const mlkem_vec MLKEM_VECS[] = {")
+    for v in hs["mlkem1024"]:
+        L.append("  {%s, %s, %s, %s, %s, %s}," % (
+            cstr(v["name"]), carr(bytes.fromhex(v["seed"])), carr(bytes.fromhex(v["m"])),
+            carr(bytes.fromhex(v["ek_sha256"])), carr(bytes.fromhex(v["ct_sha256"])), carr(bytes.fromhex(v["ss"]))))
+    L.append("};")
     L.append("typedef struct { uint8_t key[32]; uint64_t counter; uint8_t plain[1024]; size_t plen; "
              "uint8_t wire[1100]; size_t wlen; } rec_vec;")
     L.append("static const rec_vec REC_VECS[] = {")

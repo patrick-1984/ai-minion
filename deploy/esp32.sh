@@ -6,7 +6,7 @@ esp_main() {
 	port=
 	update=0
 	replace=0
-	version=0.1.0-preview.1
+	version=0.1.0-preview.2
 	while [ "$#" -gt 0 ]; do
 		case $1 in
 		--port) [ "$#" -ge 2 ] || esp_die "--port needs a serial device"; port=$2; shift ;;

@@ -246,7 +246,7 @@ func TestKeyDerivationVectors(t *testing.T) {
 		if !bytes.Equal(dhW, dec(kv.DH)) || !bytes.Equal(dhH, dec(kv.DH)) {
 			t.Fatalf("%s: X25519 secret differs from the vector", kv.Name)
 		}
-		keys, err := deriveKeys(dhW, dec(kv.ISK), dec(kv.TranscriptHash))
+		keys, err := deriveKeys(dhW, nil, dec(kv.ISK), dec(kv.TranscriptHash))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,11 +255,11 @@ func TestKeyDerivationVectors(t *testing.T) {
 		}
 	}
 	// The CPace ISK and the transcript each change both keys.
-	base, _ := deriveKeys([]byte("dh"), nil, []byte("hash"))
+	base, _ := deriveKeys([]byte("dh"), nil, nil, []byte("hash"))
 	for name, k := range map[string]func() (channelKeys, error){
-		"isk":  func() (channelKeys, error) { return deriveKeys([]byte("dh"), []byte("isk"), []byte("hash")) },
-		"hash": func() (channelKeys, error) { return deriveKeys([]byte("dh"), nil, []byte("hash2")) },
-		"dh":   func() (channelKeys, error) { return deriveKeys([]byte("dh2"), nil, []byte("hash")) },
+		"isk":  func() (channelKeys, error) { return deriveKeys([]byte("dh"), nil, []byte("isk"), []byte("hash")) },
+		"hash": func() (channelKeys, error) { return deriveKeys([]byte("dh"), nil, nil, []byte("hash2")) },
+		"dh":   func() (channelKeys, error) { return deriveKeys([]byte("dh2"), nil, nil, []byte("hash")) },
 	} {
 		got, err := k()
 		if err != nil {
@@ -272,7 +272,7 @@ func TestKeyDerivationVectors(t *testing.T) {
 	if base.workerToHub == base.hubToWorker {
 		t.Error("the two directions share a key")
 	}
-	if _, err := deriveKeys(nil, nil, []byte("h")); err == nil {
+	if _, err := deriveKeys(nil, nil, nil, []byte("h")); err == nil {
 		t.Error("empty DH secret accepted")
 	}
 }

@@ -80,9 +80,11 @@ int mt_resolve_pin(const mt_pin *pin, const uint8_t hub_pub[32], const mt_transi
 
 /* Transcript: SHA-256("minion-hs-v1" || be32(len wh) || wh || be32(len hh) || hh). */
 void mt_transcript(uint8_t out[32], const uint8_t *wh, size_t wh_len, const uint8_t *hh, size_t hh_len);
-/* Keys: prk = HKDF-Extract(salt = transcript, ikm = dh [|| isk]); w2h/h2w = HKDF-Expand(prk, label, 32). */
+/* Keys: prk = HKDF-Extract(salt = transcript, ikm = dh [|| kem_ss] [|| isk]); w2h/h2w = HKDF-Expand(prk, label, 32).
+ * kem_ss is the 32-byte ML-KEM-1024 shared secret of the hybrid handshake (NULL: classical); the hybrid handshake
+ * uses the "minion-hs-v2" labels, the classical one "minion-hs-v1". */
 void mt_derive_keys(uint8_t w2h[32], uint8_t h2w[32], const uint8_t transcript[32], const uint8_t dh[32],
-                    const uint8_t *isk, size_t isk_len);
+                    const uint8_t *kem_ss, const uint8_t *isk, size_t isk_len);
 
 /* Record layer: wire = be32(n) || ciphertext(n), n <= 16384 + 16; nonce = 4 zero bytes || be64(counter);
  * AAD = the 4-byte header. One record per WebSocket message. */

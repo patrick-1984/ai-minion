@@ -262,19 +262,24 @@ void mt_transcript(uint8_t out[32], const uint8_t *wh, size_t wh_len, const uint
 }
 
 void mt_derive_keys(uint8_t w2h[32], uint8_t h2w[32], const uint8_t transcript[32], const uint8_t dh[32],
-                    const uint8_t *isk, size_t isk_len)
+                    const uint8_t *kem_ss, const uint8_t *isk, size_t isk_len)
 {
 	static const char lw[] = "minion-hs-v1 key worker-to-hub", lh[] = "minion-hs-v1 key hub-to-worker";
-	uint8_t ikm[32 + 64], prk[32];
+	static const char lw2[] = "minion-hs-v2 key worker-to-hub", lh2[] = "minion-hs-v2 key hub-to-worker";
+	uint8_t ikm[32 + 32 + 64], prk[32];
 	size_t n = 32;
 	memcpy(ikm, dh, 32);
+	if (kem_ss) {
+		memcpy(ikm + n, kem_ss, 32);
+		n += 32;
+	}
 	if (isk && isk_len && isk_len <= 64) {
-		memcpy(ikm + 32, isk, isk_len);
+		memcpy(ikm + n, isk, isk_len);
 		n += isk_len;
 	}
 	mt_hkdf_extract(transcript, 32, ikm, n, prk);
-	mt_hkdf_expand(prk, (const uint8_t *)lw, sizeof lw - 1, w2h, 32);
-	mt_hkdf_expand(prk, (const uint8_t *)lh, sizeof lh - 1, h2w, 32);
+	mt_hkdf_expand(prk, (const uint8_t *)(kem_ss ? lw2 : lw), sizeof lw - 1, w2h, 32);
+	mt_hkdf_expand(prk, (const uint8_t *)(kem_ss ? lh2 : lh), sizeof lh - 1, h2w, 32);
 	mt_wipe(ikm, sizeof ikm);
 	mt_wipe(prk, sizeof prk);
 }
