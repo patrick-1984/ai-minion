@@ -66,7 +66,7 @@ func TestBrowserOpen(t *testing.T) {
 		{"windows BROWSER batch file", "windows", map[string]string{"BROWSER": "open.bat"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER bare name", "windows", map[string]string{"BROWSER": "firefox"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER bare .exe", "windows", map[string]string{"BROWSER": "firefox.exe"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
-		{"windows BROWSER relative .exe", "windows", map[string]string{"BROWSER": `appsirefox.exe`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
+		{"windows BROWSER relative .exe", "windows", map[string]string{"BROWSER": `apps\firefox.exe`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER missing .exe", "windows", map[string]string{"BROWSER": `C:\missing\firefox.exe`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER UNC program", "windows", map[string]string{"BROWSER": `\\server\apps\firefox.exe`}, true, []string{`\\server\apps\firefox.exe`, a}},
 		{"windows BROWSER .exe folder", "windows", map[string]string{"BROWSER": `C:\x.exe\open.cmd`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},

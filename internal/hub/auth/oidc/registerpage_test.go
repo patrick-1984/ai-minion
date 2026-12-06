@@ -199,7 +199,7 @@ func TestRegisterPageStartConfirmedByAClick(t *testing.T) {
 		t.Errorf("a wrong token = %d", resp.StatusCode)
 	}
 	// The cookie of the last answer goes with its link: the click starts.
-	resp, body = do(cl, start)
+	_, body = do(cl, start)
 	m = regexp.MustCompile(`href="([^"]*confirm=[^"]*)"`).FindStringSubmatch(body)
 	if m == nil {
 		t.Fatal("no start link")
