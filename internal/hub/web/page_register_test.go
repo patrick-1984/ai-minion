@@ -43,6 +43,13 @@ type fakeRegRequests struct {
 	waiting map[string]string
 	err     error
 	filed   []string
+	choices map[string][]proto.RegisterProvider
+}
+
+func (f *fakeRegRequests) PageProviders(id string) []proto.RegisterProvider {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.choices[id]
 }
 
 func (f *fakeRegRequests) PageSignIn(id string) (string, bool, bool) {
@@ -425,4 +432,19 @@ func TestRegisterPageLocalAccountNeedsHTTPS(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "only over HTTPS") || pw.count() != 0 {
 		t.Fatalf("POST = %d %s, password checks %d", rec.Code, rec.Body, pw.count())
 	}
+}
+
+// A request whose Worker leaves the provider choice to the page lists the
+// providers, each with the start of its sign-in, and nothing about the client.
+func TestRegisterPageProviderChoice(t *testing.T) {
+	srv, reqs, _ := regPages(t, map[string]string{})
+	reqs.choices = map[string][]proto.RegisterProvider{regID: {{ID: "default", Name: "Example ID"}, {ID: "corp", Name: "Corp ID"}}}
+	rec := get(t, srv, registerPagePath(regID))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET = %d", rec.Code)
+	}
+	body := mainOf(t, rec.Body.String())
+	mustHave(t, body, "Sign in with Example ID", "Sign in with Corp ID",
+		`href="`+html.EscapeString(oidc.RegisterStartPath("default", regID))+`"`, `href="`+html.EscapeString(oidc.RegisterStartPath("corp", regID))+`"`)
+	mustNotHave(t, body, regName, regSource, "Approve")
 }

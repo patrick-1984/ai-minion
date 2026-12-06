@@ -287,6 +287,10 @@ func (p registrationPage) PageSignIn(requestID string) (string, bool, bool) {
 	return p.regs.PageSignIn(requestID)
 }
 
+func (p registrationPage) PageProviders(requestID string) []proto.RegisterProvider {
+	return p.regs.PageProviders(requestID)
+}
+
 func (p registrationPage) RegistrationDomains(ctx context.Context, cfg oidc.Config) ([]string, error) {
 	return p.pol.signInDomains(ctx, cfg)
 }

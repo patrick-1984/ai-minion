@@ -380,6 +380,7 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	log := s.logger()
 	r, err := NewRegisterer(RegisterConfig{
 		Enrollment: enr, HubURL: hubURL, Name: s.Name, Facts: facts, ExpectHub: expect, Status: status, Clock: d.clock, Logger: log,
+		PageChoice: s.Managed.Claude,
 	})
 	if err != nil {
 		log.Warn("cannot continue the registration", "error", err.Error())

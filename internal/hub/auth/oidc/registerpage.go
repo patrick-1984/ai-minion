@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -61,6 +62,9 @@ type RegistrationPage interface {
 	// (local). ok is false when no request waits for a sign-in on the Hub
 	// page under the id.
 	PageSignIn(requestID string) (providerID string, local, ok bool)
+	// PageProviders returns the providers the person chooses from on the
+	// page, for a request whose Worker left the choice to it.
+	PageProviders(requestID string) []proto.RegisterProvider
 	// RegistrationDomains returns the provider's list of e-mail domains that
 	// may register Workers.
 	RegistrationDomains(ctx context.Context, cfg Config) ([]string, error)
@@ -144,7 +148,7 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 		s.errorPage(w, r, http.StatusNotFound, "Unknown registration", "This registration request does not exist on this Hub.")
 		return
 	}
-	if providerID, local, ok := pages.PageSignIn(requestID); !ok || local || providerID != id {
+	if !pageOffers(pages, requestID, id) {
 		s.registerReply(w, http.StatusGone, registerGone, requestID)
 		return
 	}
@@ -247,7 +251,7 @@ func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx re
 		fail(http.StatusBadRequest, "The sign-in response has no authorization code.")
 		return
 	}
-	if providerID, local, ok := pages.PageSignIn(tx.requestID); !ok || local || providerID != tx.providerID {
+	if !pageOffers(pages, tx.requestID, tx.providerID) {
 		s.registerReply(w, http.StatusGone, registerGone, tx.requestID)
 		return
 	}
@@ -375,4 +379,15 @@ func (s *Service) registerReply(w http.ResponseWriter, status int, a registerAns
 	if err := registerTemplate.Execute(w, a); err != nil {
 		s.logger().Error("render the registration sign-in answer", "error", err)
 	}
+}
+
+// pageOffers reports whether the request waits for a sign-in on the Hub page
+// through the provider id: the request's provider, or one of the providers
+// the person chooses from there. Nothing is chosen until the sign-in files
+// the request.
+func pageOffers(pages RegistrationPage, requestID, id string) bool {
+	if providerID, local, ok := pages.PageSignIn(requestID); ok {
+		return !local && providerID == id
+	}
+	return slices.ContainsFunc(pages.PageProviders(requestID), func(p proto.RegisterProvider) bool { return p.ID == id })
 }

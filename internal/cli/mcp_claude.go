@@ -528,6 +528,13 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		} else if st.SignInCode != "" {
 			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device, check that it shows the code " + st.SignInCode +
 				", and sign in with your account. Then ask for the Minion status again."
+		} else if len(reg.Providers) > 0 {
+			names := make([]string, 0, len(reg.Providers))
+			for _, p := range reg.Providers {
+				names = append(names, p.Name)
+			}
+			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device, choose the sign-in provider of your account there (" +
+				strings.Join(names, ", ") + ") and sign in. Then ask for the Minion status again."
 		} else {
 			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device and sign in with your account. Then ask for the " +
 				"Minion status again."

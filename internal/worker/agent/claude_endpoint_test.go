@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -276,6 +277,39 @@ func TestClaudeRegistrationCause(t *testing.T) {
 	} {
 		if got := ClaudeRegistrationCause(c.v); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.v, got, c.want)
+		}
+	}
+}
+
+// The Worker of a Claude app leaves the provider choice to the Hub's
+// registration page: it asks nothing, shows the page's address with the
+// providers, and goes on with the Hub's next frame.
+func TestClaudeRegisterProviderChoiceOnTheHubPage(t *testing.T) {
+	h := newStubRegHub(t)
+	w := newCodeWorker(t, "")
+	r := w.registerer(t, h.url(), expecting(h.expect()), func(c *RegisterConfig) { c.PageChoice = true })
+	done, cancel := startRegister(r)
+	defer cancel()
+	c := h.next(t)
+	provs := []proto.RegisterProvider{{ID: "default", Name: "Example ID"}, {ID: "corp", Name: "Corp ID"}}
+	c.pending(proto.RegisterPending{RequestID: "req-1", RequestNonce: regNonceText, State: proto.RegisterAwaitingLogin, Providers: provs})
+	v := waitView(t, r.Status(), func(v RegistrationView) bool { return len(v.Providers) > 0 })
+	if v.Method != proto.SignInPage || v.Address != registrationPageAddress(h.url(), "req-1") || !strings.HasSuffix(v.Address, "/register/req-1") ||
+		!strings.HasPrefix(v.Address, "http") {
+		t.Fatalf("view %+v", v)
+	}
+	if err := r.Status().Choose("corp"); !errors.Is(err, ErrNoProviderChoice) {
+		t.Fatalf("the Worker asked for a choice: %v", err)
+	}
+	c.pending(approvalFrame("req-1"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatal(out.err)
+	}
+	for in, want := range map[string]string{"wss://hub.example/": "https://hub.example/register/r", "https://u:p@hub.example/base?x=1": "https://hub.example/base/register/r"} {
+		if got := registrationPageAddress(in, "r"); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
 		}
 	}
 }

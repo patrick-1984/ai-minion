@@ -29,10 +29,31 @@ type fakeRegistrations struct {
 	filed     []RegistrationIdentity
 	refusals  []string
 	domainsOf []string
+	// choices: request id -> providers to choose from on the page.
+	choices map[string][]proto.RegisterProvider
 }
 
 func newFakeRegistrations() *fakeRegistrations {
 	return &fakeRegistrations{waiting: map[string]string{regRequestID: "default"}, local: map[string]bool{}, domains: []string{"example.com"}}
+}
+
+func (f *fakeRegistrations) ChooseOnPage(id, providerID string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, p := range f.choices[id] {
+		if p.ID == providerID {
+			delete(f.choices, id)
+			f.waiting[id] = providerID
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeRegistrations) PageProviders(id string) []proto.RegisterProvider {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.choices[id]
 }
 
 func (f *fakeRegistrations) PageSignIn(id string) (string, bool, bool) {
@@ -351,6 +372,28 @@ func TestRegisterPageStartAndFiling(t *testing.T) {
 		t.Errorf("not waiting at the callback = %d %s", r.status, r.body)
 	}
 	if filed, _ := f.result(); len(filed) != 0 {
+		t.Errorf("filed = %+v", filed)
+	}
+}
+
+// A request whose Worker leaves the provider choice to the page: the start of
+// the sign-in at one of its providers chooses it, then files as usual; a
+// provider it does not offer is refused, and a start from another site only
+// leads to the page.
+func TestRegisterPageProviderChosenOnThePage(t *testing.T) {
+	h, f := newRegisterHub(t)
+	f.mu.Lock()
+	delete(f.waiting, regRequestID)
+	f.choices = map[string][]proto.RegisterProvider{regRequestID: {{ID: "default", Name: "Example ID"}, {ID: "corp", Name: "Corp ID"}}}
+	f.mu.Unlock()
+	if r := h.get(h.client, h.srv.URL+RegisterStartPath("nope", regRequestID)); r.status != http.StatusGone {
+		t.Fatalf("a provider the request does not offer = %d", r.status)
+	}
+	cb, _ := h.begin(RegisterStartPath("default", regRequestID))
+	if r := h.get(h.client, cb); r.status != http.StatusOK {
+		t.Fatalf("callback = %d %s", r.status, r.body)
+	}
+	if filed, _ := f.result(); len(filed) != 1 || filed[0].ProviderID != "default" {
 		t.Errorf("filed = %+v", filed)
 	}
 }

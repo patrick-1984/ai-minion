@@ -284,6 +284,11 @@ type RegisterConfig struct {
 	WallMono transport.WallMono
 	// Status receives the view; nil makes one ([Registerer.Status]).
 	Status *RegistrationStatus
+	// PageChoice leaves the choice of an identity provider to the Hub's
+	// registration page: the Worker asks nothing and shows the page's
+	// address with the providers (the Worker of a Claude app, which has no
+	// screen of its own).
+	PageChoice bool
 	// Clock is the time source of the pauses and of the sign-in expiry; nil
 	// means the system clock. Backoff produces the pauses; nil means
 	// 2 seconds doubling up to 1 minute.
@@ -797,6 +802,10 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		// status, never logged: a log may be exported to other readers.
 		r.log.Info("registration: the request waits for approval on the Hub", "hub", hubLabel(r.cfg.HubURL), "account", v.Account,
 			"approve_url", v.ApproveURL)
+	case len(f.Providers) > 0 && r.cfg.PageChoice:
+		v.Providers, v.Refused, v.Method = f.Providers, run.refused, proto.SignInPage
+		v.Address = registrationPageAddress(r.cfg.HubURL, f.RequestID)
+		r.log.Info("registration: choose the identity provider on the Hub's registration page", "address", v.Address)
 	case len(f.Providers) > 0:
 		v.Providers, v.Refused = f.Providers, run.refused
 		names := make([]string, 0, len(f.Providers))
@@ -1017,4 +1026,24 @@ func (c *registerConn) close() {
 	c.stopGuard()
 	c.stopCtx()
 	_ = c.res.Channel.Close()
+}
+
+// registrationPageAddress is the address of the Hub's registration page of a
+// request (/register/<id>) under the Hub address the Worker uses, as a
+// browser opens it.
+func registrationPageAddress(hubURL, requestID string) string {
+	u, err := url.Parse(strings.TrimSpace(hubURL))
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "wss":
+		u.Scheme = "https"
+	case "ws":
+		u.Scheme = "http"
+	}
+	u.User, u.RawQuery, u.Fragment = nil, "", ""
+	u.Path = strings.TrimRight(u.Path, "/") + "/register/" + url.PathEscape(requestID)
+	u.RawPath = ""
+	return u.String()
 }

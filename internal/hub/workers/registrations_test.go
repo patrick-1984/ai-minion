@@ -652,6 +652,30 @@ func TestRegistrationServiceProviderChoice(t *testing.T) {
 		t.Errorf("stored request = %+v", row)
 	}
 
+	// A Worker that leaves the choice to the Hub page: the person chooses
+	// there, and the sign-in runs on the page through that provider.
+	paged := h.connect(newKey(t))
+	pp := paged.pending()
+	if got := h.regs.PageProviders(pp.RequestID); !slices.Equal(got, two.Registering) {
+		t.Fatalf("page providers = %+v", got)
+	}
+	if h.regs.ChooseOnPage(pp.RequestID, "nope") {
+		t.Fatal("a provider the Hub does not offer was taken")
+	}
+	if !h.regs.ChooseOnPage(pp.RequestID, "corp") || h.regs.ChooseOnPage(pp.RequestID, "default") {
+		t.Fatal("the page choice")
+	}
+	if s := paged.pending(); s.RequestID != pp.RequestID || s.SignIn == nil || s.SignIn.Method != proto.SignInPage ||
+		!strings.HasSuffix(s.SignIn.URL, RegisterPagePath(pp.RequestID)) {
+		t.Fatalf("after the page choice = %+v", s)
+	}
+	if id, local, ok := h.regs.PageSignIn(pp.RequestID); !ok || local || id != "corp" {
+		t.Fatalf("page sign-in %q %v %v", id, local, ok)
+	}
+	if len(h.regs.PageProviders(pp.RequestID)) != 0 {
+		t.Error("providers are still offered after the choice")
+	}
+
 	other := h.connect(newKey(t))
 	other.pending()
 	if err := proto.WriteFrame(other.res.Channel, proto.StreamFrameLimit, proto.RegisterChoose{Type: proto.TypeRegisterChoose, ProviderID: "nope"}); err != nil {

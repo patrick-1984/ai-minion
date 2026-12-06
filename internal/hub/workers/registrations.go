@@ -252,6 +252,11 @@ type regLogin struct {
 	starting, filing bool
 	// cancel ends the running device sign-in.
 	cancel context.CancelFunc
+	// choices are the providers the Worker is asked to choose from, while
+	// it is asked; chosen is closed when the person chose one on the Hub
+	// page instead ([Registrations.ChooseOnPage]).
+	choices []proto.RegisterProvider
+	chosen  chan struct{}
 	// refusal is a refused sign-in that the machine has not been told yet.
 	refusal *proto.Error
 	ended   bool
@@ -437,6 +442,38 @@ func (s *Registrations) PageSignIn(id string) (providerID string, local, ok bool
 		return "", false, false
 	}
 	return e.providerID, e.local, true
+}
+
+// PageProviders returns the providers to choose from on the Hub page for the
+// request with the id, while its Worker is asked to choose one (several
+// providers): a Worker without a screen of its own (the Claude app) leaves
+// the choice to the page. Empty otherwise.
+func (s *Registrations) PageProviders(id string) []proto.RegisterProvider {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.byID[id]
+	if e == nil || e.ended || e.filed || e.providerID != "" || !s.now().Before(e.deadline) {
+		return nil
+	}
+	return slices.Clone(e.choices)
+}
+
+// ChooseOnPage records the provider the person chose on the Hub page for the
+// request with the id, while its Worker is asked to choose: the sign-in then
+// runs on the Hub page through that provider. It reports whether the choice
+// was taken.
+func (s *Registrations) ChooseOnPage(id, providerID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.byID[id]
+	if e == nil || e.ended || e.filed || e.providerID != "" || e.chosen == nil || !s.now().Before(e.deadline) ||
+		!slices.ContainsFunc(e.choices, func(p proto.RegisterProvider) bool { return p.ID == providerID }) {
+		return false
+	}
+	e.providerID, e.method, e.choices = providerID, store.RegistrationSignInPage, nil
+	close(e.chosen)
+	e.chosen = nil
+	return true
 }
 
 // pageLogin returns the request in memory with the id that waits for a
