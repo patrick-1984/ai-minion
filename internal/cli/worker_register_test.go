@@ -915,3 +915,25 @@ func TestWorkerRegisterCLIHelperArgs(t *testing.T) {
 		t.Error("an unknown value was accepted")
 	}
 }
+
+// The no-code Compose flow (docs/install/worker-docker.md, follow-up C18):
+// the service's worker up --foreground --register, without a terminal and
+// without MINION_CODE_FILE, runs the registration until the Hub's first
+// answer and then runs the foreground Worker, which continues it.
+func TestWorkerRegisterCLIForegroundForCompose(t *testing.T) {
+	deps, p, _ := foregroundFixture(t, map[string]string{})
+	reg := newFakeRegistration(t, regStep{view: deviceView("WDJB-MJHT")})
+	deps.codes.registration, deps.codes.browser = reg.make, func(string) bool { return false }
+	deps.codes.poll, deps.codes.firstAnswer = time.Millisecond, 5*time.Second
+	cancel, wait, out := startUp(t, deps, p, "--foreground", "--server", regHub, "--share-existing", "later", "--register")
+	if _, _, cancelled, _ := reg.seen(); !cancelled {
+		t.Error("the registration was not handed over to the foreground Worker")
+	}
+	cancel()
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "code: WDJB-MJHT") {
+		t.Errorf("output:\n%s", out)
+	}
+}
