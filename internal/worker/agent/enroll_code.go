@@ -371,6 +371,12 @@ func (c *CodeEnroller) dial(ctx context.Context, run *codeRun) (*CodeOutcome, er
 				if run.rec != nil {
 					return nil, fmt.Errorf("%w; the Worker keeps the Hub it authenticated: run the command again and type the same code", err)
 				}
+				if errors.Is(err, transport.ErrClosedBeforeHello) {
+					// A Hub older than v0.27.0 closes the connection so; a
+					// network failure looks the same, so this is advice only.
+					return nil, fmt.Errorf("%w. A Hub older than v0.27.0 does that with an invitation code: such a Hub must be updated "+
+						"for invitation codes. Otherwise check the Hub address and the network", err)
+				}
 				return nil, err
 			}
 			c.log.Info("enrollment attempt failed, retrying with the same code", "attempt", failures, "error", err.Error(),

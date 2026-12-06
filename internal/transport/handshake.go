@@ -87,6 +87,11 @@ var (
 	ErrProtocol = errors.New("transport: handshake protocol violation")
 	// ErrConfig: an unusable handshake configuration.
 	ErrConfig = errors.New("transport: invalid handshake configuration")
+	// ErrClosedBeforeHello: the Hub closed the connection after the
+	// Worker's hello, before its own (a Hub that refuses the mode of the
+	// hello without an error frame, as v0.26.0 does with enroll_code, or a
+	// network failure). The error also matches the read error (io.EOF).
+	ErrClosedBeforeHello = errors.New("transport: the Hub closed the connection before its hello")
 	// ErrExpiredBeforeSigWorker is returned when the Hub certificate reached
 	// its not_after (either clock) after the window check and before sig_worker
 	// was sent: the handshake ends without sig_worker. It wraps
@@ -469,6 +474,9 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 	}
 
 	hubBytes, err := expectFrame(conn, proto.TypeHello)
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return nil, fmt.Errorf("%w: %w", ErrClosedBeforeHello, err)
+	}
 	if err != nil {
 		return nil, err
 	}
