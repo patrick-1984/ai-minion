@@ -368,3 +368,39 @@ func TestTouchAPIKeyRecordsTheLastUseAndThrottlesWrites(t *testing.T) {
 		t.Errorf("unknown key: wrote = %v, err = %v", wrote, err)
 	}
 }
+
+// Migration 0048 (epic E8): a login key keeps its origin and the label of its
+// device; a key a person made has neither, and the table refuses a login key
+// without a label, a label without the origin and an unknown origin.
+func TestLoginKeyOriginAndDeviceLabel(t *testing.T) {
+	s, owner := keyFixture(t)
+	ctx := context.Background()
+	login := sampleKey(owner, 90, 100)
+	login.Scopes = []APIKeyScopeRow{{Kind: "everything"}}
+	login.Origin, login.DeviceLabel = APIKeyOriginLogin, "laptop"
+	if err := s.CreateAPIKey(ctx, login, nil); err != nil {
+		t.Fatal(err)
+	}
+	plain := sampleKey(owner, 91, 101)
+	if err := s.CreateAPIKey(ctx, plain, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.APIKeyByID(ctx, login.ID)
+	if err != nil || got.Origin != APIKeyOriginLogin || got.DeviceLabel != "laptop" {
+		t.Fatalf("login key = %+v, %v", got, err)
+	}
+	if got, err := s.APIKeyByID(ctx, plain.ID); err != nil || got.Origin != "" || got.DeviceLabel != "" {
+		t.Fatalf("key of a person = %+v, %v", got, err)
+	}
+	for name, mod := range map[string]func(k *APIKeyRow){
+		"login key without a label": func(k *APIKeyRow) { k.Origin = APIKeyOriginLogin },
+		"label without the origin":  func(k *APIKeyRow) { k.DeviceLabel = "laptop" },
+		"unknown origin":            func(k *APIKeyRow) { k.Origin, k.DeviceLabel = "other", "laptop" },
+	} {
+		k := sampleKey(owner, 92, 102)
+		mod(&k)
+		if err := s.CreateAPIKey(ctx, k, nil); err == nil {
+			t.Errorf("%s: stored", name)
+		}
+	}
+}

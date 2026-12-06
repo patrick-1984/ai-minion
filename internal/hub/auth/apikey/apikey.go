@@ -341,9 +341,16 @@ func (s *Service) List(ctx context.Context, p authz.Principal, args ops.APIKeyLi
 // Revoke revokes the key at once. The owner and admins may revoke it; for
 // anyone else the key does not exist (not_found). Revoking a revoked key
 // succeeds and keeps the first revocation time.
+//
+// A login key may also revoke itself, and no other key: that is how
+// `minion logout` signs its command line out (epic E8). Every other key is
+// refused, as for every key operation.
 func (s *Service) Revoke(ctx context.Context, p authz.Principal, id string) error {
-	if err := requireHuman(p, true); err != nil {
-		return err
+	self := p.Kind == authz.KindAPIKey && p.KeyID != "" && p.KeyID == id
+	if !self {
+		if err := requireHuman(p, true); err != nil {
+			return err
+		}
 	}
 	row, err := s.repo.APIKeyByID(ctx, id)
 	if errors.Is(err, store.ErrAPIKeyNotFound) {
@@ -351,6 +358,9 @@ func (s *Service) Revoke(ctx context.Context, p authz.Principal, id string) erro
 	}
 	if err != nil {
 		return fmt.Errorf("apikey: revoke: %w", err)
+	}
+	if self && row.Origin != store.APIKeyOriginLogin {
+		return requireHuman(p, true)
 	}
 	if err := s.authz.Decide(ctx, p, ops.MustActionSet(ops.ActionOperate), authz.UserResource{ID: row.OwnerID}); err != nil {
 		return err
@@ -505,6 +515,8 @@ func info(r store.APIKeyRow) ops.APIKeyInfo {
 		Actions:       actionsOf(r.Actions),
 		BoundWorkerID: r.BoundWorkerID,
 		CreatedAt:     ops.Timestamp(store.FromUnixMS(r.CreatedAt)),
+		Origin:        r.Origin,
+		DeviceLabel:   strings.ToValidUTF8(r.DeviceLabel, "�"),
 	}
 	if r.ExpiresAt != 0 {
 		t := ops.Timestamp(store.FromUnixMS(r.ExpiresAt))

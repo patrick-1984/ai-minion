@@ -355,3 +355,83 @@ func TestRunHubRestoreCarriesRegistrationRequests(t *testing.T) {
 		t.Fatalf("restored domains = %v, %v", d, err)
 	}
 }
+
+// Migration 0048 (origin of API keys): an archive of the schema before it
+// (v0.28.0) restores, and the restored Hub gains the columns at its next
+// start.
+func TestRunHubRestoreOfASchema47ArchiveGainsLoginKeyColumns(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, "0048"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`archive schema (\d+), written by minion [^;]+; installed schema (\d+)`).FindStringSubmatch(out.String())
+	if m == nil || m[1] != "47" {
+		t.Fatalf("want archive schema 47 in %q", out.String())
+	}
+	if n, err := strconv.Atoi(m[2]); err != nil || n < 48 {
+		t.Fatalf("installed schema %q, want 48 or later", m[2])
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	if list, err := r.ListAPIKeys(ctx, ""); err != nil || len(list) != 0 {
+		t.Fatalf("API keys after the restore = %+v, %v", list, err)
+	}
+}
+
+// Migration 0048 (origin of API keys): a login key survives a backup and a
+// restore with its origin and device label.
+func TestRunHubRestoreCarriesLoginKeys(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := store.NewID()
+	if _, err := s.SeedAdmin(ctx, store.SeedAdminParams{User: store.UserRow{ID: owner, Username: "alice", Active: true}, Marker: "admin_seed"}); err != nil {
+		t.Fatal(err)
+	}
+	key := store.APIKeyRow{
+		ID: store.NewID(), OwnerID: owner, Name: "laptop", Hash: bytes.Repeat([]byte{7}, 32), Hint: "abcdefgh",
+		Actions: []string{"read"}, CreatedAt: 1000, Scopes: []store.APIKeyScopeRow{{Kind: "everything"}},
+		Origin: store.APIKeyOriginLogin, DeviceLabel: "laptop",
+	}
+	if err := s.CreateAPIKey(ctx, key, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	if err := runHubRestore(ctx, &bytes.Buffer{}, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	got, err := r.APIKeyByID(ctx, key.ID)
+	if err != nil || got.Origin != store.APIKeyOriginLogin || got.DeviceLabel != "laptop" || got.ExpiresAt != 0 {
+		t.Fatalf("restored key = %+v, %v", got, err)
+	}
+}
