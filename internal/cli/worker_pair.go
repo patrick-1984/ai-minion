@@ -340,26 +340,12 @@ func revokeOldIdentity(ctx context.Context, deps workerPairDeps, enr *agent.Enro
 	if dialer == nil {
 		dialer = agent.NewHubDialer()
 	}
-	ret, err := agent.NewRetirer(agent.RetirerConfig{
+	ret := retireOldIdentity(ctx, agent.RetirerConfig{
 		Store: enr.RetiredStore(), Dialer: dialer, Name: name, Clock: deps.clock, Backoff: deps.backoff, Logger: logger,
-	})
-	if err != nil {
-		_, _ = fmt.Fprintf(out, "Could not start revoking the old identity: %v\n", err)
+	}, deps.revokeWait, out, ", and this command retries while it waits for the code.")
+	if ret == nil {
 		return func() {}
 	}
-	wait := deps.revokeWait
-	if wait <= 0 {
-		wait = 10 * time.Second
-	}
-	first, cancelFirst := context.WithTimeout(ctx, wait)
-	remaining, _ := ret.RunOnce(first)
-	cancelFirst()
-	if remaining == 0 {
-		_, _ = fmt.Fprintln(out, "The old identity was revoked at the Hub.")
-		return func() {}
-	}
-	_, _ = fmt.Fprintln(out, "The Hub could not revoke the old identity yet. It is kept until the Hub confirms: the Worker service retries\n"+
-		"whenever it runs (`minion worker run`), and this command retries while it waits for the code.")
 	bg, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); ret.Run(bg) }()

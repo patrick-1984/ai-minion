@@ -207,8 +207,9 @@ to the mounted file during configuration.`,
 	addSettingFlags(cmd, deps.registry(), config.ScopeWorker)
 	addJoinFlag(cmd, deps.registry())
 	addCodeFlag(cmd)
+	addNewKeyFlag(cmd)
 	addReplaceFlags(cmd)
-	cmd.Long += registerHelp
+	cmd.Long += registerHelp + newKeyHelp
 	return cmd
 }
 
@@ -410,6 +411,11 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		return err
 	}
 	s := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger}
+	if deps.code.renews() {
+		if err := renewWorkerKey(cmdContext(cmd), s, deps.codes, cmd.OutOrStdout()); err != nil {
+			return err
+		}
+	}
 	// A registration that waits is continued by the foreground Worker.
 	var f *regFront
 	approved := false
@@ -631,13 +637,21 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	hubAddr, _ := config.ResolveWorkerHub(res)
 	newFront := func() *regFront { return deps.registerFront(out, core.Name, hubAddr.Server, configureOnly, false) }
 	var waiting *regFront
+	// --new-key gives the Worker its new key right before the enrollment,
+	// where the enrollment runs (as the target user: in the helper).
+	helper := owned && deps.ownerHooks != nil
+	if deps.code.renews() && !helper {
+		if err := renewWorkerKey(ctx, hookSettings, deps.codes, out); err != nil {
+			return err
+		}
+	}
 	switch {
-	case owned && deps.ownerHooks != nil:
+	case helper:
 		if err := st.give(); err != nil {
 			return err
 		}
 		var waits bool
-		in := ownerHookInput{code: code, register: deps.code.registers()}
+		in := ownerHookInput{code: code, register: deps.code.registers(), newKey: deps.code.renews()}
 		if code != nil || in.register {
 			in.front = newFront()
 		}

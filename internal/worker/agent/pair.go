@@ -1492,10 +1492,12 @@ func (p *Pairer) logFail(err error) {
 
 func (p *Pairer) clearFail() { p.lastFail = "" }
 
-// RenewWorkerIdentity is `minion worker pair --new-code` on a Worker (AD-8): it
-// creates a new Worker key, wipes the pin and the enrollment, and keeps the old
-// identity as a pending revocation, so that pairing starts from scratch with a
-// new identity and the old enrollment is revoked at its Hub (see [Retirer]).
+// RenewWorkerIdentity is the key renewal of `minion worker up --new-key` and of
+// `minion worker pair --new-code` on a Worker (AD-8): it creates a new Worker
+// key, wipes the pin and the enrollment, and keeps the old identity as a
+// pending revocation, so that the Worker enrolls from scratch with a new
+// identity (an invitation code, a registration or a pairing code) and the old
+// enrollment is revoked at its Hub (see [Retirer]).
 // The Hub to revoke at is the one recorded with the enrollment
 // ([Enrollment.HubURL]); an enrollment that did not record it (stored by an
 // older version) is refused with [ErrUnknownEnrollmentHub], because no other

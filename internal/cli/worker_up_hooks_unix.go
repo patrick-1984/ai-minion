@@ -146,6 +146,14 @@ func init() {
 				f.browser = nil
 			}
 			waits := false
+			// --new-key: the new key comes right before the enrollment.
+			newKey, _ := cmd.Flags().GetBool(newKeyFlag)
+			renew := func() error {
+				if !newKey {
+					return nil
+				}
+				return renewWorkerKey(ctx, s, workerCodeDeps{}, out)
+			}
 			if v, _ := cmd.Flags().GetString(codeFlag); v == "-" {
 				// The parent hands the invitation code over on standard
 				// input, after the request byte, as it hands a key over.
@@ -156,6 +164,9 @@ func init() {
 				code, err := identity.ParsePairingCode(line)
 				if err != nil {
 					return errors.New("the invitation code handed over by worker up is malformed")
+				}
+				if err := renew(); err != nil {
+					return err
 				}
 				reg, err := enrollWithCode(ctx, s, code, nil, out)
 				if err != nil {
@@ -174,6 +185,9 @@ func init() {
 					}
 				}
 			} else if register, _ := cmd.Flags().GetBool(registerFlag); register {
+				if err := renew(); err != nil {
+					return err
+				}
 				approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
 				if err != nil {
 					return err
@@ -194,6 +208,7 @@ func init() {
 		addNamedSettingFlags(cmd, config.Default, config.KeyStateDir, config.KeyName, config.KeyServer, config.KeyHubFingerprint, config.KeyInviteKey)
 		cmd.Flags().String(codeFlag, "", "With -: read the invitation code from standard input and enroll with it first")
 		cmd.Flags().Bool(registerFlag, false, "Register the Worker by a sign-in first")
+		cmd.Flags().Bool(newKeyFlag, false, "With --code - or --register: give the Worker a new key first and retire the old one at its Hub")
 		cmd.Flags().String("register-until", "", "How long a registration runs here: first, approval or approved")
 		cmd.Flags().Bool(noBrowserFlag, false, "Do not open the sign-in address in a browser")
 		workerCommand(root).AddCommand(cmd)

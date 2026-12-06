@@ -29,7 +29,8 @@ package cli
 //
 // A code is needed when the command has a Hub address, the Worker is not
 // enrolled (or is being replaced: --replace, --keep and --interactive-replace
-// work with a code as they do with a join token), and neither a join token nor
+// work with a code as they do with a join token; or gets a new key with
+// --new-key, worker_up_newkey.go), and neither a join token nor
 // an invitation key is given. Then the code is read before the first-run
 // wizard, before any hook, save or service change: without a terminal, and
 // without --code or MINION_CODE_FILE, the command stops, names them and
@@ -101,6 +102,12 @@ type workerCodeDeps struct {
 	choose       func(ctx context.Context, providerID string) error
 	poll         time.Duration
 	firstAnswer  time.Duration
+	// hubDialer is the connect transport that retires the old key of
+	// --new-key at its Hub, and retireWait bounds the first attempt
+	// (worker_up_newkey.go); nil and zero mean agent.NewHubDialer() and
+	// defaultRetireWait.
+	hubDialer  agent.Dialer
+	retireWait time.Duration
 }
 
 func (d workerCodeDeps) openTTY() (io.ReadWriteCloser, error) {
@@ -147,6 +154,9 @@ type upCode struct {
 	asked        bool
 	// noBrowser is --no-browser: the sign-in address is only printed.
 	noBrowser bool
+	// newKey is --new-key: the Worker gets a new key before the code or the
+	// registration enrolls it (worker_up_newkey.go).
+	newKey bool
 	// after follows a registration that the running Worker took over; the
 	// command runs it last (followUp).
 	after func() error
@@ -196,6 +206,14 @@ func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lo
 	}
 	if c.registerFlag && c.explicit() {
 		return nil, fmt.Errorf("--%s and an invitation code (--%s or %s) were both given; give only one", registerFlag, codeFlag, codeFileEnv)
+	}
+	if f := cmd.Flags().Lookup(newKeyFlag); f != nil && f.Changed {
+		c.newKey = f.Value.String() == "true"
+	}
+	if c.newKey {
+		if err := refuseNewKeyWith(cmd, reg, lookupEnv, joined); err != nil {
+			return nil, err
+		}
 	}
 	what := fmt.Sprintf("an invitation code (--%s or %s)", codeFlag, codeFileEnv)
 	switch {
@@ -293,7 +311,9 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // config file included). It runs before the first-run wizard and before
 // anything is saved, dialed or installed, so that a missing code changes
 // nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
-// already enrolled is not used; notes receives one line about it. Another Hub
+// already enrolled is not used; notes receives one line about it. With
+// --new-key an enrolled Worker is asked first, and then enrolls again with a
+// code or a registration (worker_up_newkey.go). Another Hub
 // address, with a code or without one, does not move an enrolled Worker
 // either: that stops before anything is saved or restarted.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
@@ -308,6 +328,9 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		if c.registerFlag {
 			return fmt.Errorf("--%s was given, but no Hub address; add --server <url> with the address of the Hub", registerFlag)
 		}
+		if c.newKey {
+			return fmt.Errorf("--%s was given, but no Hub address; add --server <url> with the address of the Hub", newKeyFlag)
+		}
 		if c.explicit() {
 			return errors.New("an invitation code was given, but no Hub address; add --server <url> with the address of the Hub's Add worker page")
 		}
@@ -321,6 +344,9 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 	} else if given {
 		if c.registerFlag {
 			return fmt.Errorf("the config file holds an invitation key (invite_key) and --%s was given; give only one", registerFlag)
+		}
+		if c.newKey {
+			return fmt.Errorf("the config file holds an invitation key (invite_key) and --%s was given; give only one", newKeyFlag)
 		}
 		if c.explicit() {
 			return fmt.Errorf("the config file holds an invitation key (invite_key) and an invitation code (--%s or %s) was given; give only one", codeFlag, codeFileEnv)
@@ -342,17 +368,20 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		if err := enrolledElsewhere(res, hub.Server, st.enrolledHubURL); err != nil {
 			return err
 		}
-		if !c.explicit() && !c.registerFlag {
+		// --new-key enrolls the Worker again: on to the question below.
+		if !c.newKey {
+			if !c.explicit() && !c.registerFlag {
+				return nil
+			}
+			if notes != nil && c.registerFlag {
+				_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so it does not register. "+
+					"To register it with another Hub, run the command again with --replace.")
+			} else if notes != nil {
+				_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
+					"To enroll it with another Hub, run the command again with --replace.")
+			}
 			return nil
 		}
-		if notes != nil && c.registerFlag {
-			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so it does not register. "+
-				"To register it with another Hub, run the command again with --replace.")
-		} else if notes != nil {
-			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
-				"To enroll it with another Hub, run the command again with --replace.")
-		}
-		return nil
 	}
 	if paused, _ := agent.ReadPause(st.dir); paused {
 		if c.registerFlag {
@@ -361,6 +390,12 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		}
 		return errors.New("this Worker is paused, so it makes no Hub request and cannot use an invitation code; nothing was changed. " +
 			"Run minion worker resume, then run this command again")
+	}
+	if enrolled {
+		// --new-key on an enrolled Worker: asked before the code is read.
+		if err := c.confirmNewKey(ctx, st); err != nil {
+			return err
+		}
 	}
 	if err := c.read(ctx, cmd); err != nil || !c.registering {
 		return err

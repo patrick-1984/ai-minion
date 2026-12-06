@@ -1,0 +1,344 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+// retireDialer is the Hub of the old key: it records the key, the Hub address
+// and the pin of every connect, and answers with reply, or fails with err when
+// reply is nil (a Hub that cannot be reached).
+type retireDialer struct {
+	mu    sync.Mutex
+	keys  [][]byte
+	urls  []string
+	pins  []identity.Pin
+	reply *agent.Reply
+	err   error
+}
+
+func (d *retireDialer) Connect(_ context.Context, p agent.ConnectParams) (*agent.Attempt, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.keys = append(d.keys, append([]byte(nil), p.Key.Public()...))
+	d.urls = append(d.urls, p.HubURL)
+	d.pins = append(d.pins, p.Pin)
+	if d.reply == nil {
+		return nil, d.err
+	}
+	return &agent.Attempt{Pin: p.Pin, Reply: *d.reply}, nil
+}
+
+func (d *retireDialer) calls() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.keys)
+}
+
+// keyCodeDialer is a fakeCodeDialer that records the Worker key of every
+// enrollment.
+type keyCodeDialer struct {
+	*fakeCodeDialer
+	mu   sync.Mutex
+	keys [][]byte
+}
+
+func (d *keyCodeDialer) Enroll(ctx context.Context, p agent.CodeParams) (*agent.CodeOutcome, error) {
+	d.mu.Lock()
+	d.keys = append(d.keys, append([]byte(nil), p.Key.Public()...))
+	d.mu.Unlock()
+	return d.fakeCodeDialer.Enroll(ctx, p)
+}
+
+// workerKeyIn returns the public Worker key of the state in dir.
+func workerKeyIn(t *testing.T, dir string) []byte {
+	t.Helper()
+	k, err := identity.LoadKey(filepath.Join(dir, agent.WorkerKeyFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return k.Public()
+}
+
+// newKeyFixture is a "worker up" for ann whose Worker is enrolled with the
+// Hub of the tests, a terminal on which the person types typed (none when
+// typed is empty), the Hub of the code and the Hub of the old key, which knows
+// the old key no more (the old key needs no retirement there).
+func newKeyFixture(t *testing.T, typed string) (*upFixture, *keyCodeDialer, *codeTTY, *retireDialer, []byte) {
+	t.Helper()
+	f, d, tty := codeFixture(t)
+	tty.typed, tty.noTTY = typed, typed == ""
+	kd := &keyCodeDialer{fakeCodeDialer: d}
+	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
+	f.deps.codes.dialer, f.deps.codes.hubDialer, f.deps.codes.retireWait = kd, hub, time.Second
+	enrollForTest(t, f.stateDir())
+	return f, kd, tty, hub, workerKeyIn(t, f.stateDir())
+}
+
+// unchanged fails the test when the Worker in f was touched: its key, its
+// enrollment, the Hubs or the service.
+func unchanged(t *testing.T, f *upFixture, kd *keyCodeDialer, hub *retireDialer, oldKey []byte) {
+	t.Helper()
+	if !bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey) {
+		t.Error("the Worker key was replaced")
+	}
+	if _, ok := codeEnrollment(t, f.stateDir()); !ok {
+		t.Error("the enrollment was removed")
+	}
+	if codes, _ := kd.seen(); len(codes) != 0 || hub.calls() != 0 {
+		t.Errorf("the Hub was asked: codes %v, retirements %d", codes, hub.calls())
+	}
+	if len(f.runCalls()) != 0 {
+		t.Errorf("the service was changed: %v", f.runCalls())
+	}
+}
+
+// --new-key with an invitation code: the command asks first, gives the Worker
+// a new key, retires the old key at the Hub of the enrollment (connecting with
+// the old key and the old pin), and enrolls the new key with the code before
+// the service is installed.
+func TestWorkerNewKeyRenewsRetiresAndEnrollsWithACode(t *testing.T) {
+	f, kd, tty, hub, oldKey := newKeyFixture(t, "y\n")
+	oldEnr, _ := codeEnrollment(t, f.stateDir())
+	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err != nil {
+		t.Fatalf("worker up --new-key: %v\nstderr: %s\n%s", err, f.stderr, out)
+	}
+	if q := tty.out.String(); !strings.Contains(q, "This Worker is enrolled with the Hub at "+testCodeHub) || !strings.Contains(q, "Continue? [y/N]") {
+		t.Errorf("the terminal showed %q", q)
+	}
+	newKey := workerKeyIn(t, f.stateDir())
+	if bytes.Equal(newKey, oldKey) {
+		t.Fatal("the Worker key was not replaced")
+	}
+	if hub.calls() != 1 || !bytes.Equal(hub.keys[0], oldKey) || hub.urls[0] != testCodeHub || !bytes.Equal(hub.pins[0].Pub, oldEnr.Pin.Pub) {
+		t.Fatalf("the old key must be retired once at its Hub with its pin: keys %x urls %v", hub.keys, hub.urls)
+	}
+	if pending, err := agent.NewRetiredStore(f.stateDir()).List(); err != nil || len(pending) != 0 {
+		t.Errorf("pending revocations %v, %v", pending, err)
+	}
+	if codes, _ := kd.seen(); len(codes) != 1 || codes[0] != testCodeCanonical || len(kd.keys) != 1 || !bytes.Equal(kd.keys[0], newKey) {
+		t.Fatalf("the code must enroll the new key: codes %v", codes)
+	}
+	if enr, ok := codeEnrollment(t, f.stateDir()); !ok || enr.Check() != store.HubCheckCode {
+		t.Errorf("enrollment %+v (%v)", enr, ok)
+	}
+	inOrder(t, out, "Created a new Worker key and ended the old enrollment.", "The old identity was revoked at the Hub.",
+		"Hub checked by invitation code.", "Settings saved to")
+	if len(f.runCalls()) == 0 {
+		t.Error("no service was installed after the enrollment")
+	}
+	texts := stateTexts(f.stateDir())
+	texts["stdout"], texts["stderr"], texts["tty"] = out, f.stderr.String(), tty.out.String()
+	noCodeIn(t, texts)
+}
+
+// --new-key with a registration: the old key is retired, and the registration
+// runs with the new key.
+func TestWorkerNewKeyRenewsRetiresAndRegisters(t *testing.T) {
+	tty := &codeTTY{typed: "y\n"}
+	reg := approvedRegistration(t)
+	reg.result = &agent.RegisterResult{Enrollment: agent.Enrollment{Name: "build-box"}}
+	f, _ := regFixture(t, tty, reg, nil)
+	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
+	f.deps.codes.hubDialer, f.deps.codes.retireWait = hub, time.Second
+	var regKey []byte
+	f.deps.codes.registration = func(cfg agent.RegisterConfig) (func(context.Context) (agent.RegisterResult, error), registrationViews, error) {
+		if k, err := cfg.Enrollment.LoadKey(); err == nil {
+			regKey = k.Public()
+		}
+		return reg.make(cfg)
+	}
+	enrollForTest(t, f.stateDir())
+	oldKey := workerKeyIn(t, f.stateDir())
+	out, err := f.runIn(readFailer{t}, "--new-key", "--register", "--server", regHub, "--share-existing", "later", "--name", "build-box")
+	if err != nil {
+		t.Fatalf("worker up --new-key --register: %v\nstderr: %s\n%s", err, f.stderr, out)
+	}
+	if !strings.Contains(tty.out.String(), "Continue? [y/N]") {
+		t.Errorf("the terminal showed %q", tty.out.String())
+	}
+	newKey := workerKeyIn(t, f.stateDir())
+	if bytes.Equal(newKey, oldKey) || !bytes.Equal(regKey, newKey) {
+		t.Fatal("the registration must run with a new Worker key")
+	}
+	if hub.calls() != 1 || !bytes.Equal(hub.keys[0], oldKey) || hub.urls[0] != regHub {
+		t.Fatalf("the old key must be retired once at its Hub: keys %x urls %v", hub.keys, hub.urls)
+	}
+	if _, started, _, _ := reg.seen(); started != 1 {
+		t.Errorf("registrations started: %d", started)
+	}
+	inOrder(t, out, "Created a new Worker key and ended the old enrollment.", "The old identity was revoked at the Hub.",
+		"Registered as build-box.", "Settings saved to")
+	if len(f.runCalls()) == 0 {
+		t.Error("no service was installed after the registration")
+	}
+}
+
+// The question comes first: No, the end of the input, or no terminal at all
+// change nothing, read no code and ask no Hub.
+func TestWorkerNewKeyAsksFirst(t *testing.T) {
+	for _, typed := range []string{"n\n", "\n", "nope"} {
+		f, kd, _, hub, oldKey := newKeyFixture(t, typed)
+		_, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+		if !errors.Is(err, errNewKeyDeclined) {
+			t.Fatalf("%q: err = %v", typed, err)
+		}
+		unchanged(t, f, kd, hub, oldKey)
+	}
+
+	f, kd, _, hub, oldKey := newKeyFixture(t, "")
+	_, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err == nil || !strings.Contains(err.Error(), "no terminal") || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("without a terminal: err = %v", err)
+	}
+	unchanged(t, f, kd, hub, oldKey)
+}
+
+// A Hub that cannot be reached keeps the old key as a pending revocation for
+// the Worker service; the new key is enrolled all the same.
+func TestWorkerNewKeyKeepsTheRevocationPendingWhileTheHubIsUnreachable(t *testing.T) {
+	f, kd, _, hub, oldKey := newKeyFixture(t, "y\n")
+	hub.reply, hub.err = nil, errors.New("dial the hub: connection refused")
+	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err != nil {
+		t.Fatalf("worker up --new-key: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "could not revoke the old identity yet") || !strings.Contains(out, "whenever it runs (`minion worker run`).") {
+		t.Errorf("output:\n%s", out)
+	}
+	pending, err := agent.NewRetiredStore(f.stateDir()).List()
+	if err != nil || len(pending) != 1 || !bytes.Equal(pending[0].Key.Public(), oldKey) || pending[0].HubURL != testCodeHub {
+		t.Fatalf("pending = %+v, %v", pending, err)
+	}
+	if codes, _ := kd.seen(); len(codes) != 1 || bytes.Equal(kd.keys[0], oldKey) {
+		t.Fatalf("the new key must be enrolled: codes %v", codes)
+	}
+}
+
+// A Worker that is not enrolled is not asked: it gets a new key, and no Hub
+// is asked to retire anything.
+func TestWorkerNewKeyOnAWorkerThatIsNotEnrolled(t *testing.T) {
+	f, kd, tty, hub, oldKey := newKeyFixture(t, "")
+	st, err := store.OpenContext(context.Background(), f.stateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.NewEnrollments(st, f.stateDir()).Wipe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err != nil {
+		t.Fatalf("worker up --new-key: %v\n%s", err, out)
+	}
+	if tty.opened != 0 || hub.calls() != 0 {
+		t.Errorf("asked %d times, retirements %d", tty.opened, hub.calls())
+	}
+	if newKey := workerKeyIn(t, f.stateDir()); bytes.Equal(newKey, oldKey) || len(kd.keys) != 1 || !bytes.Equal(kd.keys[0], newKey) {
+		t.Fatal("the code must enroll a new key")
+	}
+	inOrder(t, out, "Created a new Worker key.", "Hub checked by invitation code.")
+}
+
+// --new-key renews the key at the Hub the Worker is enrolled with, and only
+// with a code or a registration: everything else is refused before anything
+// is asked, read or changed.
+func TestWorkerNewKeyRefusals(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		"with --replace":        {args: []string{"--server", testCodeHub, "--replace"}, want: "--replace"},
+		"with an invite key":    {env: map[string]string{"MINION_INVITE_KEY_FILE": "/run/secrets/invite"}, args: []string{"--server", testCodeHub}, want: "invitation key"},
+		"another Hub":           {args: []string{"--server", "https://other.example:9443"}, want: "already enrolled with the Hub at " + testCodeHub},
+		"without a Hub address": {want: "no Hub address"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, kd, tty, hub, oldKey := newKeyFixture(t, "y\n")
+			for k, v := range tc.env {
+				f.env[k] = v
+			}
+			args := append([]string{"--new-key", "--share-existing", "later", "--code", testInvitationCode}, tc.args...)
+			if _, err := f.runIn(readFailer{t}, args...); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+			if tty.opened != 0 {
+				t.Error("the terminal was asked")
+			}
+			unchanged(t, f, kd, hub, oldKey)
+		})
+	}
+
+	// An enrollment that recorded no Hub (an older release) cannot retire its
+	// key there: refused before the question.
+	f, kd, tty, hub, oldKey := newKeyFixture(t, "y\n")
+	if err := os.Remove(filepath.Join(f.stateDir(), agent.EnrollmentHubFile)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if !errors.Is(err, agent.ErrUnknownEnrollmentHub) || tty.opened != 0 {
+		t.Fatalf("err = %v, asked %d times", err, tty.opened)
+	}
+	unchanged(t, f, kd, hub, oldKey)
+}
+
+// The foreground Worker gets its new key and is enrolled with the code before
+// it starts.
+func TestWorkerNewKeyForeground(t *testing.T) {
+	env := map[string]string{}
+	deps, p, _ := foregroundFixture(t, env)
+	dir := env["MINION_STATE_DIR"]
+	enrollForTest(t, dir)
+	oldKey := workerKeyIn(t, dir)
+	kd := &keyCodeDialer{fakeCodeDialer: &fakeCodeDialer{}}
+	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
+	deps.codes = workerCodeDeps{tty: (&codeTTY{typed: "y\n"}).open, dialer: kd, hubDialer: hub, retireWait: time.Second}
+	cancel, wait, out := startUp(t, deps, p, "--foreground", "--new-key", "--server", testCodeHub, "--share-existing", "later",
+		"--code", testInvitationCode)
+	cancel()
+	if err := wait(); err != nil {
+		t.Fatal(err)
+	}
+	newKey := workerKeyIn(t, dir)
+	if bytes.Equal(newKey, oldKey) || len(kd.keys) != 1 || !bytes.Equal(kd.keys[0], newKey) {
+		t.Fatal("the code must enroll a new key")
+	}
+	if hub.calls() != 1 || !bytes.Equal(hub.keys[0], oldKey) {
+		t.Fatalf("the old key must be retired once: %x", hub.keys)
+	}
+	inOrder(t, out.String(), "Created a new Worker key and ended the old enrollment.", "Hub checked by invitation code")
+}
+
+// The helper that enrolls another user's Worker as that user is told to
+// renew the key first, only together with a code or a registration.
+func TestWorkerNewKeyHelperArgs(t *testing.T) {
+	code := mustCode(t)
+	front := &regFront{until: untilAwaitingApproval, browser: openBrowser}
+	for _, tc := range []struct {
+		in   ownerHookInput
+		want []string
+	}{
+		{ownerHookInput{newKey: true}, nil},
+		{ownerHookInput{code: &code, newKey: true, front: front}, []string{"--new-key", "--register-until", "approval"}},
+		{ownerHookInput{register: true, newKey: true, front: front}, []string{"--register", "--new-key", "--register-until", "approval"}},
+	} {
+		if got := tc.in.helperArgs(); !slices.Equal(got, tc.want) {
+			t.Errorf("%+v: %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
