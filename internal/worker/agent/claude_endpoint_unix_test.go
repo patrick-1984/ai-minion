@@ -284,12 +284,11 @@ func TestClaudeWorkerRegistersInsteadOfPairing(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	pd := &pairScript{steps: []pairStep{pairWaitStep(nil)}}
 	r := NewRegistry()
 	if err := r.Register(ModuleCore, OrderCore, defaultCoreDeps().start); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Register(ModuleConnector, OrderConnector, connectorDeps{dialer: &scriptDialer{}, pairDialer: pd}.start); err != nil {
+	if err := r.Register(ModuleConnector, OrderConnector, connectorDeps{dialer: &scriptDialer{}}.start); err != nil {
 		t.Fatal(err)
 	}
 	deps := defaultLocalAPIDeps()
@@ -316,15 +315,12 @@ func TestClaudeWorkerRegistersInsteadOfPairing(t *testing.T) {
 		t.Fatal("no registration status")
 	}
 	time.Sleep(300 * time.Millisecond)
-	if n := pd.nCalls(); n != 0 {
-		t.Fatalf("the Worker of a Claude app paired %d times", n)
-	}
-	if codeRE.MatchString(out.String()) || strings.Contains(logs.String(), "pairing code") {
+	if strings.Contains(out.String(), "pairing code") || strings.Contains(logs.String(), "pairing code") {
 		t.Fatal("a pairing code was shown")
 	}
 	typ, data := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalStatus}).next()
 	var status LiveStatusReply
-	if typ != proto.TypeOpResult || json.Unmarshal(data, &status) != nil || status.PendingPairingCode != "" || status.Pairing != nil {
+	if typ != proto.TypeOpResult || json.Unmarshal(data, &status) != nil {
 		t.Fatalf("status: %s %s", typ, data)
 	}
 }

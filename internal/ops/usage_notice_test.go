@@ -6,8 +6,9 @@ import (
 	"testing"
 )
 
-// The exporter disclosure must read the same in the Go constant, both installers
-// and the Android string.
+// The exporter disclosure must read the same in the Go constant, install.sh
+// and the Android string. install.ps1 accepts no usage any more: its -Join
+// and -AcceptUsage were retired with the join token (epic E6).
 func TestUsageExporterNoticeMirrors(t *testing.T) {
 	if !strings.HasSuffix(UsageDisclosure, " "+UsageExporterNotice) || !strings.Contains(UsageExporterNotice, "usage_claude_exporter=off") {
 		t.Fatalf("UsageDisclosure must end with the exporter notice: %q", UsageDisclosure)
@@ -15,7 +16,7 @@ func TestUsageExporterNoticeMirrors(t *testing.T) {
 	if !strings.Contains(UsageDisclosure, UsageAccessNotice) || strings.Contains(UsageDisclosure, "endpoint host") {
 		t.Fatalf("UsageDisclosure must carry the access notice: %q", UsageDisclosure)
 	}
-	for _, f := range []string{"../../deploy/install.sh", "../../deploy/install.ps1", "../../android/app/src/main/res/values/styles.xml"} {
+	for _, f := range []string{"../../deploy/install.sh", "../../android/app/src/main/res/values/styles.xml"} {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

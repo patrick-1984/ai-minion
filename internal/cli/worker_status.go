@@ -132,14 +132,13 @@ func newWorkerStatusCmd(deps workerStatusDeps) *cobra.Command {
 		Short: "Show the state of this Worker",
 		Long: `Show the state of this Worker: version, mode (Solo or Hub), Hub URL,
 connection state and last error, pinned Hub fingerprint, Worker fingerprint,
-owner, pending pairing code, share mode, preview-only flag, tmux socket and the
-number of tmux sessions.
+owner, share mode, preview-only flag, tmux socket and the number of tmux
+sessions.
 
 Status reads the Worker's state directory, so it works whether or not the
-Worker is running. The connection state, the last error and the pairing code
-are live data: status asks the running Worker for them over its local socket.
-When no Worker answers (or it cannot tell, as for the pairing code), status
-prints "unknown" for them.
+Worker is running. The connection state and the last error are live data:
+status asks the running Worker for them over its local socket. When no Worker
+answers, status prints "unknown" for them.
 
 --json prints the same facts as JSON, with a daemon object (instance, version,
 start time, process id) from the running Worker; "version" stays the version of
@@ -226,6 +225,7 @@ func (deps workerStatusDeps) report(ctx context.Context, flags config.FlagSource
 	// Without a database nothing was ever stored: the Worker never started.
 	// Opening one here would create the state directory.
 	var problems []string
+	registrationSaved := false
 	enr := agent.NewEnrollments(nil, core.StateDir)
 	in.Keys = enr
 	if _, err := os.Stat(filepath.Join(core.StateDir, store.DBFile)); err == nil {
@@ -240,6 +240,11 @@ func (deps workerStatusDeps) report(ctx context.Context, flags config.FlagSource
 				problems = append(problems, fmt.Sprintf("cannot read the pending join: %v", err))
 			} else if ok {
 				in.HubURL = rec.URL
+			}
+			if _, ok, err := enr.LoadRegisterResume(ctx); err != nil {
+				problems = append(problems, fmt.Sprintf("cannot read the registration: %v", err))
+			} else {
+				registrationSaved = ok
 			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -259,6 +264,7 @@ func (deps workerStatusDeps) report(ctx context.Context, flags config.FlagSource
 	}
 
 	report := agent.BuildStatus(ctx, in)
+	report.RegistrationSaved = registrationSaved
 	report.Problems = append(problems, report.Problems...)
 	return report, nil
 }

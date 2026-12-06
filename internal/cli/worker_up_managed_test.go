@@ -42,29 +42,29 @@ func managedEnv(f *upFixture, bin string) {
 
 // The provisioning command of the Android service works on a fresh state with
 // pipes only: the first-run gate checks the bundled tmux (never PATH), the
-// sharing choice is saved once, the token is read from stdin and the Hub and
-// its pin are saved. The managed settings are never written to the config
-// file: the path of the binary moves with every APK update.
-func TestWorkerUpConfigureOnlyJoinOnAFreshManagedState(t *testing.T) {
+// sharing choice is saved once, the invitation code is read from stdin and the
+// Hub is saved. The managed settings are never written to the config file:
+// the path of the binary moves with every APK update.
+func TestWorkerUpConfigureOnlyCodeOnAFreshManagedState(t *testing.T) {
 	f, _ := serviceGate(t, false, false)
 	bin, log := fakeManagedTmux(t)
 	managedEnv(f, bin)
 	f.deps.setup.checkTerminal = checkTerminalHost
-	var seen joinSeen
-	joinHook(t, f, &seen)
-	text, _ := testJoinToken(t, "https://hub.example:8443")
-	_, err := f.runIn(strings.NewReader(text+"\n"), "--configure-only", "--non-interactive-share", "all", "--join", "-")
+	d := &fakeCodeDialer{}
+	f.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, dialer: d}
+	_, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--configure-only", "--non-interactive-share", "all",
+		"--server", "https://hub.example:8443", "--code", "-")
 	if err != nil {
 		t.Fatalf("worker up: %v\nstderr: %s", err, f.stderr)
 	}
-	if seen.hub.Server != "https://hub.example:8443" {
-		t.Errorf("the hook saw %+v", seen.hub)
+	if _, hubs := d.seen(); len(hubs) != 1 || hubs[0] != "https://hub.example:8443" {
+		t.Errorf("the code went to %v", hubs)
 	}
 	if got := shareOf(t, f.stateDir()); !got.Configured || got.Mode != store.ShareAll {
 		t.Errorf("share = %+v", got)
 	}
 	cfg := readConfig(t, f.stateDir())
-	if cfg["server"] != "https://hub.example:8443" || cfg["hub_fingerprint"] != testHubFingerprint() {
+	if cfg["server"] != "https://hub.example:8443" {
 		t.Errorf("config = %v", cfg)
 	}
 	for _, k := range []string{"tmux_binary", "managed_host", "tmux_config", "share_existing"} {
@@ -96,9 +96,9 @@ func TestWorkerUpGateWithoutTheManagedBinaryProbesPATH(t *testing.T) {
 	}
 }
 
-// A join killed between the enrollment commit and the config save: the next
-// "worker up" (without any token) finishes it from the committed enrollment,
-// keeping the Worker key and never needing the used token again.
+// A join of an older release killed between the enrollment commit and the
+// config save left a pending-join marker: the next "worker up" (without any
+// token) finishes it from the committed enrollment, keeping the Worker key.
 func TestWorkerUpRecoversAnInterruptedJoin(t *testing.T) {
 	f, _ := serviceGate(t, false, false)
 	bin, _ := fakeManagedTmux(t)
@@ -108,40 +108,35 @@ func TestWorkerUpRecoversAnInterruptedJoin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var keyBefore []byte
-	f.hook("enroll", func(s agent.Settings) error {
-		st, err := store.Open(s.StateDir)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = st.Close() }()
-		e := agent.NewEnrollments(st, s.StateDir)
-		if _, err := e.LoadOrCreateKey(); err != nil {
-			return err
-		}
-		keyBefore, _ = os.ReadFile(e.KeyPath())
-		if err := e.Commit(context.Background(), agent.Enrollment{
-			Pin: identity.Pin{Pub: hub.Public()}, WorkerID: "w-1", HubURL: "https://hub.example:8443",
-			HubCheck: store.HubCheckInvite, HubCheckAnchor: hub.Fingerprint().String(),
-		}); err != nil {
-			return err
-		}
-		return os.ErrDeadlineExceeded // the process died here
-	})
-	key, err := identity.NewInviteKey(hub.Fingerprint())
+	if err := os.MkdirAll(f.stateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(f.stateDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := identity.NewJoinToken("https://hub.example:8443", key)
+	e := agent.NewEnrollments(st, f.stateDir())
+	if _, err := e.LoadOrCreateKey(); err != nil {
+		t.Fatal(err)
+	}
+	keyBefore, _ := os.ReadFile(e.KeyPath())
+	if err := e.Commit(context.Background(), agent.Enrollment{
+		Pin: identity.Pin{Pub: hub.Public()}, WorkerID: "w-1", HubURL: "https://hub.example:8443",
+		HubCheck: store.HubCheckInvite, HubCheckAnchor: hub.Fingerprint().String(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveShareContext(context.Background(), store.ShareSelection{Mode: store.ShareAll}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	file, err := config.LoadFile(filepath.Join(f.stateDir(), workerConfigName))
 	if err != nil {
 		t.Fatal(err)
 	}
-	text := token.Encode()
-	if _, err := f.runIn(strings.NewReader(text+"\n"), "--configure-only", "--non-interactive-share", "all", "--join", "-"); err == nil {
-		t.Fatal("the interrupted join reported success")
-	}
-	if cfg := readConfig(t, f.stateDir()); cfg["server"] != "" {
-		t.Fatalf("the interrupted run saved the Hub: %v", cfg)
+	file.SetPendingJoin("https://hub.example:8443", hub.Fingerprint().String())
+	if err := file.Save(); err != nil {
+		t.Fatal(err)
 	}
 
 	sd := testStatusDeps(map[string]string{"MINION_STATE_DIR": f.stateDir()})

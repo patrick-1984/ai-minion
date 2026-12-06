@@ -24,7 +24,8 @@ import (
 
 // Revoking a replaced Worker identity (AD-8, AD-9, Story 4.7).
 //
-// `minion worker pair --new-code` gives the Worker a new key. The old key is
+// `minion worker up --new-key` gives the Worker a new key
+// ([RenewWorkerIdentity]). The old key is
 // still enrolled at the old Hub, and anyone who kept a copy of it could connect
 // as this Worker. So the old identity is retired at its Hub: the Worker
 // connects once more with the OLD key, authenticated by the old pin like any
@@ -352,6 +353,11 @@ type RetirerConfig struct {
 	// Logger receives operational messages, never key material. Nil discards
 	// them.
 	Logger *slog.Logger
+	// Done, when set, is called after a pending revocation ended with the
+	// Hub's answer: "retired" or "already_revoked" (the Hub holds a
+	// tombstone of the key), or "not_enrolled" (the Hub does not know the
+	// key, so nothing was revoked there).
+	Done func(id RetiredIdentity, result string)
 }
 
 // Retirer carries out the pending revocations of replaced Worker identities.
@@ -432,6 +438,9 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 		}
 		r.clearFail(fp)
 		r.log.Info("revoked the old Worker identity at the hub", "hub", hubLabel(id.HubURL), "old_fingerprint", fp, "result", done)
+		if r.cfg.Done != nil {
+			r.cfg.Done(id, done)
+		}
 	}
 	return remaining, nil
 }

@@ -3819,28 +3819,6 @@
         ],
         "type": "object"
       },
-      "PairingClaimArgs": {
-        "properties": {
-          "code": {
-            "type": "string"
-          },
-          "force": {
-            "type": "boolean"
-          },
-          "name": {
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "code",
-          "force",
-          "request_id"
-        ],
-        "type": "object"
-      },
       "PaneInfo": {
         "properties": {
           "command": {
@@ -6938,25 +6916,6 @@
           "level",
           "lines",
           "remote"
-        ],
-        "type": "object"
-      },
-      "WorkerPairingReissueArgs": {
-        "properties": {
-          "force": {
-            "type": "boolean"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "force",
-          "request_id",
-          "worker_id"
         ],
         "type": "object"
       },
@@ -14080,96 +14039,6 @@
         "x-minion-write": true
       }
     },
-    "/api/v1/ops/pairing_claim": {
-      "post": {
-        "operationId": "pairing_claim",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PairingClaimArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Enter the pairing code a Worker shows, so that the Worker appears in your space as a private Worker.",
-        "x-minion-actions": [
-          "operate"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "pairing_live",
-            "reads": "pairing.pending"
-          },
-          {
-            "class": "WARN",
-            "name": "pairing_name_free",
-            "reads": "owner.workers"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
-      }
-    },
     "/api/v1/ops/password_change": {
       "post": {
         "operationId": "password_change",
@@ -19347,91 +19216,6 @@
         "x-minion-session-only": false,
         "x-minion-stream": false,
         "x-minion-write": false
-      }
-    },
-    "/api/v1/ops/worker_pairing_reissue": {
-      "post": {
-        "operationId": "worker_pairing_reissue",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/WorkerPairingReissueArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Re-issue pairing for a Worker that never connected: for 10 minutes the next new pairing code of that Worker completes the pairing for the same Worker row.",
-        "x-minion-actions": [
-          "operate"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "worker_never_connected",
-            "reads": "worker.first_connected_at"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
       }
     },
     "/api/v1/ops/worker_reassign": {

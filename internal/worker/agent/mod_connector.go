@@ -93,9 +93,8 @@ func (e *Executor) Features() []string {
 
 // connectorDeps are the seams of the connector module that tests replace.
 type connectorDeps struct {
-	dialer     Dialer
-	pairDialer PairDialer
-	clock      transport.Clock
+	dialer Dialer
+	clock  transport.Clock
 }
 
 // startConnector is the module start function. It provides *Enrollments and
@@ -137,7 +136,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		if hub.Fingerprint == "" {
 			hub.Fingerprint = rec.Fingerprint
 		}
-		log.Info("recovered the Hub address from the enrollment (the join did not finish saving its settings)", "hub", hubLabel(rec.URL))
+		log.Info("recovered the Hub address from the enrollment (a join that did not finish saving its settings, or a join token of an earlier release)", "hub", hubLabel(rec.URL))
 	}
 	// A configured hub_fingerprint that is malformed refuses the start: it is
 	// never read as "absent" (the operator asked for a check).
@@ -236,15 +235,6 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	if err := Provide(env, rcv); err != nil {
 		return nil, err
 	}
-	// The managed Android mode shows the pairing code through the private
-	// status of the control socket, never on the console or in the log.
-	var private *PairingStatus
-	if s.Managed.Android {
-		private = NewPairingStatus(d.clock)
-		if err := Provide(env, private); err != nil {
-			return nil, err
-		}
-	}
 	// The registration that waits shows itself through the local status, and
 	// its provider choice comes back through the control socket.
 	registration := NewRegistrationStatus()
@@ -287,7 +277,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		defer close(done)
 		c.Run(loopCtx)
 	}()
-	// Old identities that `minion worker pair --new-code` replaced are revoked
+	// Old identities that `minion worker up --new-key` replaced are revoked
 	// at their Hub from here, with the same dialer (Story 4.7).
 	ret, err := NewRetirer(RetirerConfig{
 		Store: enr.RetiredStore(), Dialer: d.dialer, Name: s.Name, Clock: d.clock, Pause: pause.Gate(),
@@ -317,11 +307,12 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			return connectorHealth(c.Status(), s.StateDir)
 		}, tick.C)
 	}()
-	pairDone := make(chan struct{})
+	regDone := make(chan struct{})
 	go func() {
-		defer close(pairDone)
-		// Pairing talks to the Hub: it waits for the resume, and a pause during
-		// it ends the attempt, which starts over after the resume.
+		defer close(regDone)
+		// A registration talks to the Hub: it waits for the resume, and a
+		// pause during it ends the attempt, which starts over after the
+		// resume.
 		for loopCtx.Err() == nil {
 			if waitUnpaused(loopCtx, pause.Gate()) != nil {
 				return
@@ -330,11 +321,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			if !ok {
 				continue
 			}
-			// The Worker of a Claude app only registers: it has no screen
-			// for a pairing code but the conversation.
-			if !d.autoRegister(pctx, s, hub.Server, expect, enr, facts, registration) && !s.Managed.Claude {
-				d.autoPair(pctx, s, hub.Server, expect, enr, ex, private)
-			}
+			d.autoRegister(pctx, s, hub.Server, expect, enr, facts, registration)
 			if !end() {
 				return
 			}
@@ -342,7 +329,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	}()
 	return func(stopCtx context.Context) error {
 		cancel()
-		for _, ch := range []chan struct{}{done, retDone, pairDone, commitDone} {
+		for _, ch := range []chan struct{}{done, retDone, regDone, commitDone} {
 			select {
 			case <-ch:
 			case <-stopCtx.Done():
@@ -359,7 +346,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 // registration in the local status. That record may also be the enrolment
 // resume record of a code exchange whose answer was lost (flow 4.3), when
 // the Hub holds a request of this Worker key. It reports whether there was
-// such a record; then no pairing code is shown.
+// such a record.
 func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL string, expect identity.FingerprintMatcher, enr *Enrollments,
 	facts func() transport.WorkerFacts, status *RegistrationStatus) bool {
 	if hubURL == "" || enr == nil {
@@ -423,66 +410,10 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	return true
 }
 
-// autoPair pairs a Worker that has a Hub address but no enrollment and no
-// invitation key: it shows a pairing code (console and log), exactly like
-// "minion worker pair", and the connector connects as soon as the pairing is
-// stored. Without it such a Worker only idled as "not enrolled" and showed
-// nothing to type into the Hub.
-func (d connectorDeps) autoPair(ctx context.Context, s Settings, hubURL string, expect identity.FingerprintMatcher, enr *Enrollments, ex *Executor, private *PairingStatus) {
-	if !needsAutoPair(ctx, s, hubURL, enr) {
-		return
-	}
-	log := s.logger()
-	dialer := d.pairDialer
-	if dialer == nil {
-		dialer = NewPairDialer()
-	}
-	p, err := NewPairer(PairerConfig{
-		HubURL: hubURL, Name: s.Name, Ops: ex.Ops, Features: ex.Features, ExpectHub: expect,
-		Enrollment: enr, Dialer: dialer, Clock: d.clock, Out: s.Out, Logger: log, Private: private, NoAdmit: private != nil,
-	})
-	if err != nil {
-		log.Warn("cannot start pairing", "error", err.Error())
-		return
-	}
-	if private != nil {
-		log.Info("this Worker is not paired: the pairing code is in the private status of the app (never in this log)")
-	} else {
-		log.Info("this Worker is not paired: showing a pairing code; enter it in the Hub (Workers > Add worker)")
-	}
-	if expect.IsZero() {
-		// First use without an expectation stays allowed (as before) and is
-		// still reported as hub_check=none ("not verified") in the status and
-		// on the Hub. The code itself authenticates the Hub it is entered in
-		// (the CPace transcript binds the Hub's key), which the box shows.
-		log.Info("no hub_fingerprint is set: the pairing code confirms the Hub's key; the box shows the Hub's words, "+
-			"which the Hub shows on Workers > Add worker", "hub", hubLabel(hubURL), "hub_check", "none")
-	}
-	if _, err := p.Run(ctx); err != nil && ctx.Err() == nil {
-		log.Warn("pairing stopped", "error", err.Error())
-	}
-}
-
-// needsAutoPair reports whether the Worker should pair by itself: a Hub
-// address, no enrollment and no invitation key (that one enrolls in the
-// pre-start hook instead).
-func needsAutoPair(ctx context.Context, s Settings, hubURL string, enr *Enrollments) bool {
-	if hubURL == "" || enr == nil {
-		return false
-	}
-	if s.Resolver != nil {
-		if given, _, err := config.InviteKeyGiven(s.Resolver); err != nil || given {
-			return false
-		}
-	}
-	_, enrolled, err := enr.Load(ctx)
-	return err == nil && !enrolled
-}
-
 // connectorHealth is the crash guard's view of the connector: connected, or
 // idle on purpose because the operator quarantined the Hub, or because the
-// Worker is not enrolled (the pairing was removed here with --forget or by the
-// Hub, or it waits to be paired). Not enrolled is a deliberate state of a
+// Worker is not enrolled (the enrollment was removed here with --forget or by
+// the Hub, or it waits to be enrolled). Not enrolled is a deliberate state of a
 // working binary that read its enrollment: the update is committed, since a
 // rollback would restore the pre-migration database and lose a pairing made
 // meanwhile. An unreachable Hub (backoff) stays healthNone.

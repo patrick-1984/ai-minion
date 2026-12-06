@@ -458,48 +458,21 @@ func (d *dialog) pairStep(ctx context.Context) (PairOutcome, error) {
 		d.say("%s", wrapAfter("", d.t.SkipPairing))
 		return PairOutcome{Skipped: "invitation"}, nil
 	}
-	if !d.t.Interactive {
-		d.say("Not pairing now, because there is no terminal to show the code on.")
-		d.say("Run `minion worker pair` in a terminal when you want a pairing code.")
-		return PairOutcome{Skipped: "no terminal"}, nil
-	}
-	d.say("The pairing code will appear here when the Hub is reachable. Type it into the Hub")
-	d.say("under \"Add worker\". Press Enter to finish without waiting.")
-
-	pctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		// Enter (or Ctrl-D) ends the wait; the wizard itself stays alive.
-		if _, err := d.rd.next(pctx); err == nil || errors.Is(err, io.EOF) {
-			cancel()
-		}
-	}()
-
-	tw := &trackWriter{w: d.t.Out}
-	out, err := d.w.Pair(pctx, tw)
-	cancel()
+	out, err := d.w.Pair(ctx)
 	if err != nil {
-		return out, fmt.Errorf("pairing failed: %w", err)
+		return out, err
 	}
-	if ctx.Err() != nil {
-		d.say("")
-		d.say("Stopped. Your settings are saved. Run `minion worker pair` to get a pairing code later.")
-		return out, ctx.Err()
-	}
-	switch {
-	case out.Paired && out.Already:
+	if out.Paired {
 		d.say("This Worker is already paired to %s.", proto.SafeText(out.Owner, 128))
-	case out.Paired:
-		if !tw.sawPaired() {
-			d.say("paired to %s", proto.SafeText(out.Owner, 128))
-		}
-	case out.Skipped == "unavailable":
-		d.say("Pairing is not available here. Run `minion worker pair` to get a pairing code.")
-	default:
-		d.say("Pairing skipped. Run `minion worker pair` whenever you want a pairing code.")
+		return out, nil
 	}
+	d.say("%s", wrapAfter("", enrollHint))
 	return out, nil
 }
+
+// enrollHint tells how a Worker that is not paired joins its Hub.
+const enrollHint = "Run `minion worker up` to pair this Worker: it asks for the invitation code from the Hub " +
+	"(\"Add worker\"), and Enter there registers it by a sign-in instead."
 
 func (d *dialog) finish(res Result) {
 	d.say("")
@@ -514,31 +487,8 @@ func (d *dialog) finish(res Result) {
 	case res.Pairing.Paired:
 		d.say("  Pairing: paired to %s", proto.SafeText(res.Pairing.Owner, 128))
 	case res.Summary.Server != "":
-		d.say("  Pairing: not paired yet (run `minion worker pair`)")
+		d.say("  Pairing: not paired yet (run `minion worker up`)")
 	}
-}
-
-// trackWriter forwards to w and remembers whether the pairing flow already
-// printed its "paired to <user>" line, so that the dialog never prints it twice.
-type trackWriter struct {
-	mu   sync.Mutex
-	w    io.Writer
-	seen bool
-}
-
-func (t *trackWriter) Write(p []byte) (int, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if strings.Contains(string(p), "paired to ") {
-		t.seen = true
-	}
-	return t.w.Write(p)
-}
-
-func (t *trackWriter) sawPaired() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.seen
 }
 
 // lineReader reads one line from in per question, on a goroutine that starts

@@ -33,16 +33,6 @@ const ConnUnknown = "unknown"
 // ConnNone is the connection state of a Worker without a Hub URL.
 const ConnNone = "none"
 
-// The values of [StatusReport.PairingState].
-const (
-	// PairingPending: the Worker shows a pairing code and waits for it.
-	PairingPending = "pending"
-	// PairingNone: a running Worker has no pairing code pending.
-	PairingNone = "none"
-	// PairingUnknown: no running Worker answered, or it cannot tell.
-	PairingUnknown = "unknown"
-)
-
 // The values of [StatusReport.Approval].
 const (
 	// ApprovalApproved: the Worker is connected and the Hub serves it.
@@ -70,20 +60,10 @@ type LiveStatus struct {
 	Connector Status
 	// HubPreviewOnly is true when the Hub restricts this Worker to preview.
 	HubPreviewOnly bool
-	// PendingPairingCode is the pairing code the Worker shows and waits for,
-	// empty when there is none. It is printed for the human (AD-20).
-	PendingPairingCode string
 	// ApprovalKnown is true when Connector.Welcome.Pending is reported: a
 	// Worker of an older version does not send it, and its false then means
 	// "not known", not "approved".
 	ApprovalKnown bool
-	// Pairing is the private presentation (code, expiry, words) of the managed
-	// Android mode; nil otherwise. It is the only place that code is shown there.
-	Pairing *PairingPresentation
-	// PairingKnown is true when the Worker can tell whether a pairing code is
-	// pending. When it is false an empty PendingPairingCode means "not known",
-	// not "none pending".
-	PairingKnown bool
 	// Registration is the registration the running Worker waits for or ran
 	// (epic E2); nil when there is none, and from an older Worker.
 	Registration *RegistrationView
@@ -154,8 +134,6 @@ type LiveStatusSource struct {
 	Connector *Connector
 	// Policy is the local policy; nil means no Hub restriction is known.
 	Policy *Policy
-	// Pairing returns the pending pairing code, if any; nil means none.
-	Pairing func() (code string, ok bool)
 	// RunMode is how this Worker runs; Host its session host; Health the
 	// outcome of its latest look at the sessions. Each may be empty or nil.
 	RunMode string
@@ -167,9 +145,6 @@ type LiveStatusSource struct {
 	DeviceControl func(context.Context) *ops.DeviceControlStatus
 	// Pause is the pause of the Hub traffic; nil means the Worker cannot pause.
 	Pause *PauseService
-	// Private is the private pairing presentation of the managed Android
-	// mode; nil in every other mode.
-	Private *PairingStatus
 	// Registration is the registration of this Worker; nil reports none.
 	Registration *RegistrationStatus
 	// HubSessions returns the sessions the Hub was told about (a Claude
@@ -219,19 +194,6 @@ func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 	out.ListError = s.Health.LocalText()
 	if s.LogSinks != nil {
 		out.LogSinks = s.LogSinks()
-	}
-	if s.Private != nil {
-		// The code is in the Pairing field only, never in the legacy field.
-		out.PairingKnown = true
-		if p, ok := s.Private.Current(); ok && !out.Paused {
-			out.Pairing = &p
-		}
-	}
-	if s.Pairing != nil {
-		out.PairingKnown = true
-		if code, ok := s.Pairing(); ok {
-			out.PendingPairingCode = code
-		}
 	}
 	if v, ok := s.Registration.Current(); ok {
 		out.Registration = &v
@@ -386,19 +348,15 @@ type StatusReport struct {
 	// Owner is the Hub user the Worker belongs to, empty until the first
 	// welcome.
 	Owner string `json:"owner"`
-	// PendingPairingCode is the code the Worker waits for, empty when there is
-	// none or when it is not known (see PairingState).
-	PendingPairingCode string `json:"pending_pairing_code"`
-	// PairingState is [PairingPending], [PairingNone] or [PairingUnknown].
-	// Only a running Worker knows it, so a report without a live answer says
-	// unknown rather than "none".
-	PairingState string `json:"pairing_state"`
 	// Registration is the registration the running Worker waits in or ran
 	// (epic E2): its state, the providers to choose from, the sign-in
 	// address and code, the account, the confirmation code and the approval
 	// address. Absent when there is none or no running Worker answered.
 	Registration *RegistrationView `json:"registration,omitempty"`
-	Share        StatusShare       `json:"share"`
+	// RegistrationSaved says the Worker state holds a registration that
+	// waits (its resume record), running Worker or not.
+	RegistrationSaved bool        `json:"registration_saved,omitempty"`
+	Share             StatusShare `json:"share"`
 	// PreviewOnly is the effective flag: the local setting or the Hub's
 	// restriction. PreviewOnlyHub says the Hub contributes to it.
 	PreviewOnly    bool `json:"preview_only"`
@@ -449,8 +407,7 @@ func BuildStatus(ctx context.Context, in StatusInputs) StatusReport {
 		TmuxSocket: in.TmuxSocket,
 		Share:      StatusShare{Mode: string(store.ShareLater), Sessions: []string{}},
 
-		PairingState: PairingUnknown,
-		Approval:     ApprovalUnknown,
+		Approval: ApprovalUnknown,
 	}
 	if in.HubURL != "" {
 		r.Mode = ModeHub
@@ -548,16 +505,7 @@ func connectionOf(ctx context.Context, in StatusInputs, r *StatusReport, problem
 		}
 	}
 	if live != nil {
-		r.PendingPairingCode = live.PendingPairingCode
 		r.Registration = live.Registration
-		switch {
-		case live.PendingPairingCode != "" || live.Pairing != nil:
-			// A private code (the Android app) is not in this report: the
-			// state says pending, the app shows the code.
-			r.PairingState = PairingPending
-		case live.PairingKnown:
-			r.PairingState = PairingNone
-		}
 		r.PreviewOnlyHub = live.HubPreviewOnly
 		if live.PauseKnown {
 			r.Paused = live.Paused
@@ -658,7 +606,6 @@ func (r StatusReport) WriteText(w io.Writer) error {
 		{"Owner", r.ownerText()},
 		{"Worker id", orDash(r.WorkerID, "none yet (given at the first welcome)")},
 		{"Approval", r.approvalText()},
-		{"Pairing code", r.pairingText()},
 		{"Share mode", r.shareText()},
 		{"Preview only", r.previewText()},
 		{"Paused", r.pausedText()},
@@ -670,7 +617,7 @@ func (r StatusReport) WriteText(w io.Writer) error {
 	}
 	if reg := r.registrationRows(); len(reg) > 0 {
 		for i, row := range rows {
-			if row[0] == "Pairing code" {
+			if row[0] == "Approval" {
 				rows = append(rows[:i+1], append(reg, rows[i+1:]...)...)
 				break
 			}
@@ -859,24 +806,6 @@ func (r StatusReport) lastErrorText() string {
 		return "unknown"
 	}
 	return orDash(r.Connection.LastError, "none")
-}
-
-// pairingText says "unknown" where no running Worker could tell, and never
-// turns missing data into "none pending".
-func (r StatusReport) pairingText() string {
-	switch r.PairingState {
-	case PairingPending:
-		if r.PendingPairingCode == "" {
-			return "pending (the code is shown privately in the Minion app)"
-		}
-		return r.PendingPairingCode
-	case PairingNone:
-		return "none pending"
-	}
-	if r.Connection.Live {
-		return "unknown (the running Worker does not report a pairing code)"
-	}
-	return "unknown (only a running Worker knows it)"
 }
 
 func (r StatusReport) approvalText() string {

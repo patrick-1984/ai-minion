@@ -502,14 +502,14 @@ func TestRealLimiterAppliesTheConnectPolicyPerIP(t *testing.T) {
 
 func TestUnservedModesAreRefused(t *testing.T) {
 	h := newTestHub(t, nil)
-	for _, mode := range []transport.Mode{transport.ModeEnrollInvite, transport.ModePairCode} {
+	for _, mode := range []transport.Mode{transport.ModeEnrollInvite, transport.ModeEnrollCode} {
 		t.Run(string(mode), func(t *testing.T) {
 			cfg := transport.WorkerConfig{Key: newKey(t), Name: "w", Mode: mode, Timeout: 10 * time.Second}
 			switch mode {
 			case transport.ModeEnrollInvite:
 				cfg.HubFingerprint = h.svc.Identity().Fingerprint()
-			case transport.ModePairCode:
-				cfg.PairingCode = identity.NewPairingCode()
+			case transport.ModeEnrollCode:
+				cfg.InvitationCode = identity.NewPairingCode()
 			}
 			_, err := h.dial(cfg)
 			if proto.CodeOf(err) != proto.CodeInvalidArgument {

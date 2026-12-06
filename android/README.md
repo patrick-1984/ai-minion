@@ -12,17 +12,17 @@ authorized to operate this Worker.
 2. Open the APK on the device or run `adb install -r minion-android-<version>.apk`
    against the intended device. Find **Minion Worker** in the phone or Android
    TV launcher.
-3. For a join token, copy a token from **Workers > Add worker** on the Hub,
-   choose **Use a join token** in the app and paste the token. For a TV remote,
-   choose **Pair with a Hub**, enter the full Hub URL and compare the Hub key
-   words shown on both screens. Enter the device code in **Workers > Add
-   worker**, then approve the Worker on the Hub.
+3. Make an invitation code under **Workers > Add worker** on the Hub, choose
+   **Use an invitation code** in the app and enter the Hub URL and the code;
+   or choose **Sign in to a Hub**, enter the Hub URL and sign in (on Android
+   TV with the QR code). Then approve the Worker on the Hub. The pairing code
+   and the join token of earlier releases are retired.
 4. To create a shell, enable hidden sessions in **Account > Sessions** if
    your Hub allows that choice. The device's terminal server is private to the
    app. Its sessions count as hidden, and a Hub administrator can disable them.
 
 The Android app asks you to review and accept usage monitoring when you
-pair or enter a join token. On Hubs that support it, the Hub administrator
+use an invitation code or sign in. On Hubs that support it, the Hub administrator
 and Worker owner can see usage for every session, including unshared
 sessions. That includes session names, folders, models, timing, token counts
 and usage limits. This grants no access to terminal content or controls.
@@ -58,9 +58,8 @@ connection uses its own TLS and proxy settings.
 
 **Hub address override.** On a network whose DNS cannot resolve the Hub's
 name, enter the Hub's IP address (for example `192.0.2.10`) in the optional
-**Advanced: Hub address override** field of **Pair with a Hub** or **Use a
-join token**. The app takes the hostname from the Hub URL or the join token
-and passes `MINION_HUB_DIAL_ADDRESS=<hostname>=<address>` to the Worker on
+**Advanced: Hub address override** field of **Use an invitation code** or
+**Sign in to a Hub**. The app takes the hostname from the Hub URL and passes `MINION_HUB_DIAL_ADDRESS=<hostname>=<address>` to the Worker on
 every start, so it survives Worker, app and device restarts. Only the dial
 address changes, with the same port: TLS SNI, the certificate name check and
 the HTTP Host stay the hostname, and other hosts and a configured proxy are

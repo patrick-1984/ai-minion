@@ -3,6 +3,7 @@ package workers
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -25,6 +26,26 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ratelimit"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
+
+// addrText is the client address as shown, "" when unknown.
+func addrText(ip netip.Addr) string {
+	if !ip.IsValid() {
+		return ""
+	}
+	return ip.String()
+}
+
+// fingerprintOfPub is the fingerprint of a raw key, "" for a malformed one.
+func fingerprintOfPub(pub []byte) identity.Fingerprint {
+	if len(pub) != ed25519.PublicKeySize {
+		return ""
+	}
+	fp, err := identity.FingerprintOf(ed25519.PublicKey(pub))
+	if err != nil {
+		return ""
+	}
+	return fp
+}
 
 // InviteSecretFrame is the frame a Worker sends inside the secure channel in
 // enroll_invite mode, after it verified the Hub against the fingerprint of the

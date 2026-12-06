@@ -17,7 +17,6 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
-	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -225,40 +224,5 @@ func TestRealCLIEnrollsWithAnInvitationKeyFileThenRestartsFromItsStateWithoutAKe
 	}
 	if err := again.stop(t); err != nil {
 		t.Fatalf("the restarted CLI Worker did not exit cleanly: %v\n%s", err, again.out.String())
-	}
-}
-
-// v0.12.0: the join token of the Add worker page. The real binary gets only
-// MINION_JOIN (no --server, no --hub-fingerprint, no key file), enrolls with
-// the one-time key at the Hub the token names, checks the Hub with the full
-// fingerprint and never prints the token or the key.
-func TestRealCLIJoinsWithAJoinTokenInTheEnvironment(t *testing.T) {
-	h := newInviteHub(t)
-	key := h.newKey(t, 1)
-	tok, err := identity.NewJoinToken(h.url(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	state := t.TempDir()
-	w := startMinionWorker(t, "", state, "", "MINION_JOIN="+tok.Encode())
-	eventually(t, "the CLI Worker to enroll with the join token and be online", func() bool {
-		rows, _ := h.st.ListWorkers(context.Background())
-		return len(rows) == 1 && h.service().Registry().IsOnline(rows[0].ID)
-	})
-	eventually(t, "the CLI to report the enrollment", func() bool {
-		return strings.Contains(w.out.String(), "enrolled as alice-pi, owner alice")
-	})
-	out := w.out.String()
-	if strings.Contains(out, tok.Encode()) || strings.Contains(out, key.String()) {
-		t.Fatalf("the CLI printed the token or the key:\n%s", out)
-	}
-	if strings.Contains(out, config.InviteKeyArgvWarning) || strings.Contains(out, "--invite-key was given") {
-		t.Fatalf("the CLI warned about a literal key the user never typed:\n%s", out)
-	}
-	if !strings.Contains(out, key.Fingerprint.Words()) {
-		t.Fatalf("the CLI did not name the Hub fingerprint:\n%s", out)
-	}
-	if err := w.stop(t); err != nil {
-		t.Fatalf("the CLI Worker did not exit cleanly: %v\n%s", err, out)
 	}
 }

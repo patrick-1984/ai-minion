@@ -31,8 +31,6 @@ func pqModes(t *testing.T) map[string]func() (WorkerConfig, HubConfig) {
 	return map[string]func() (WorkerConfig, HubConfig){
 		"connect":       func() (WorkerConfig, HubConfig) { wc, hc, _, _ := connectConfigs(t); return wc, hc },
 		"enroll_invite": func() (WorkerConfig, HubConfig) { wc, hc, _ := enrollConfigs(t); return wc, hc },
-		"pair_code":     func() (WorkerConfig, HubConfig) { wc, hc, _ := pairConfigs(t); return wc, hc },
-		"pair_admit":    func() (WorkerConfig, HubConfig) { return admitConfigs(t) },
 		"enroll_code":   func() (WorkerConfig, HubConfig) { wc, hc, _, _ := codeConfigs(t); return wc, hc },
 		"register":      func() (WorkerConfig, HubConfig) { wc, hc, _ := registerConfigs(t); return wc, hc },
 	}
@@ -316,14 +314,14 @@ func TestHybridKeyDerivationVectors(t *testing.T) {
 	}
 }
 
-// TestHybridPairCodeChannelKeys: a scripted Hub answers kem_w in pair_code
-// mode; the Worker's channel keys are HKDF-SHA256 over X25519 secret ||
+// TestHybridEnrollCodeChannelKeys: a scripted Hub answers kem_w in
+// enroll_code mode; the Worker's channel keys are HKDF-SHA256 over X25519 secret ||
 // ML-KEM-1024 secret || CPace ISK with the v2 labels, derived independently.
-func TestHybridPairCodeChannelKeys(t *testing.T) {
+func TestHybridEnrollCodeChannelKeys(t *testing.T) {
 	code := identity.NewPairingCode()
 	hub := newHub(t)
 	hubKey := hub.op
-	wc := WorkerConfig{Key: mustKey(t), Name: "scripted", Mode: ModePairCode, PairingCode: code, Timeout: 5 * time.Second}
+	wc := WorkerConfig{Key: mustKey(t), Name: "scripted", Mode: ModeEnrollCode, InvitationCode: code, Timeout: 5 * time.Second}
 
 	wEnd, hEnd := net.Pipe()
 	defer hEnd.Close()

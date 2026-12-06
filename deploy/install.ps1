@@ -17,8 +17,11 @@
 # to verify it too, follow the manual install in
 # docs/install/worker-windows-preview.md.
 #
+# Set up the Worker afterwards with "minion worker up --server <Hub address>":
+# it asks for the invitation code from the Hub's Add worker page. -Join and the
+# join token were retired in v0.30.0.
+#
 # Environment (all optional):
-#   MINION_JOIN         with -Join: the join token (else a hidden prompt asks)
 #   MINION_VERSION      the release to install (v0.8.1 or 0.8.1); default: latest
 #   MINION_INSTALL_DIR  where to put minion.exe instead of the default above
 #   MINION_RELEASE_BASE, MINION_RELEASE_API
@@ -31,37 +34,15 @@
 param(
     [switch]$Join,
     [switch]$AcceptUsage,
-    [string]$Version,
-    [string]$Name,
-    [ValidateSet('all', 'none', 'later')][string]$Share = 'all'
+    [string]$Version
 )
 
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue' # Invoke-WebRequest is slow with a progress bar in 5.1
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-    $token = $null
-    if ($AcceptUsage) {
-        if (-not $Join) { throw 'install.ps1: -AcceptUsage requires -Join' }
-        Write-Host 'Usage monitoring for this enrollment'
-        Write-Host 'The Hub administrator and Worker owner can see usage for every session, including unshared sessions.'
-        Write-Host 'Reports may include session names, folders, models, account identifiers, timing, token counts, costs and usage limits.'
-        Write-Host 'This grants no terminal content or control access. Sharing and bucket choices do not change usage coverage.'
-        Write-Host 'How a session signs in is reported as the access kind only (subscription, API key or custom endpoint); no key, URL or host.'
-        Write-Host 'Minion adds a status-line exporter and lifecycle hooks to Claude Code for tokens, cost, limits and session activity. Your existing status line keeps working. Control the integration with usage_claude_exporter=off. Minion adds lifecycle hooks to Codex profiles on Linux, macOS and Android for session activity. Review and trust them in Codex with /hooks. Disable recording with usage_codex_exporter=off. Lifecycle hooks report event types and timing without prompt or response content.'
-    }
-    if ($Join) {
-        if ($env:MINION_JOIN) {
-            # The Hub's command puts the token here; read it once and clear it.
-            $token = $env:MINION_JOIN
-            Remove-Item Env:MINION_JOIN -ErrorAction SilentlyContinue
-        } else {
-            $secret = Read-Host 'Join token from the Hub Add worker page' -AsSecureString
-            $buffer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secret)
-            try { $token = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($buffer) }
-            finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($buffer); $secret.Dispose() }
-        }
-        if ($token -notmatch '^mnj1-[A-Za-z0-9_.-]+$') { throw 'install.ps1: paste the full join token from the Hub Add worker page' }
+    if ($Join -or $AcceptUsage) {
+        throw 'install.ps1: -Join and join tokens were retired in v0.30.0. Install without -Join, then run: minion worker up --server <Hub address> (it asks for the invitation code from the Hub''s Add worker page)'
     }
     $repo = 'patrick-1984/ai-minion'
 
@@ -107,15 +88,6 @@ param(
         $exe = Join-Path $unpacked 'minion.exe'
         if (-not (Test-Path -LiteralPath $exe)) { throw "install.ps1: $zip holds no minion.exe" }
 
-        $workerArgs = @('worker', 'up', '--join', '-')
-        if ($Name) { $workerArgs += @('--name', $Name) }
-        if ($Join) {
-            $consent = $token | & $exe @workerArgs --prepare-join
-            if ($LASTEXITCODE -ne 0) { throw "install.ps1: Worker inspection failed (exit $LASTEXITCODE)" }
-            if ($consent -eq 'minion: join skipped: existing Worker kept') { return }
-            if ($consent -notmatch '^[0-9a-f]{64}$') { throw 'install.ps1: could not get the Worker profile decision' }
-        }
-
         # A newly installed WinGet link may not be on this PowerShell's PATH yet.
         $psmuxLink = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links\psmux.exe'
         function Find-Psmux {
@@ -145,11 +117,6 @@ param(
         }
 
         $dir = if ($env:MINION_INSTALL_DIR) { $env:MINION_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Programs\minion' }
-        if ($Join) {
-            # The incumbent may still be using its executable. Keep the
-            # candidate at a separate path so rollback can restart the old one.
-            $dir = Join-Path $dir "releases\$ver-$($got.Substring(0, 12))"
-        }
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         $installed = Join-Path $dir 'minion.exe'
         try {
@@ -162,12 +129,6 @@ param(
         Write-Host "Installed $installed"
 
         & $installed version
-        if ($Join) {
-            if ($AcceptUsage) { $workerArgs += '--accept-usage' }
-            $token | & $installed @workerArgs --join-consent $consent --share-existing $Share
-            $token = $null
-            if ($LASTEXITCODE -ne 0) { throw "install.ps1: Worker setup failed (exit $LASTEXITCODE)" }
-        }
 
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         # @() keeps a PATH with one entry a list, so that + appends an element.

@@ -134,7 +134,7 @@ func TestUnauthenticatedPeerErrorKeepsOnlyClosedSetDetails(t *testing.T) {
 	}
 	// A known reason token is rendered from the local sentence.
 	err := send(proto.CodePairingCodeInvalid, `{"reason":"expired","attempts_left":2}`)
-	if !strings.Contains(err.Error(), "the pairing code expired") || !strings.Contains(err.Error(), "(2 attempts left)") {
+	if !strings.Contains(err.Error(), "the invitation code expired") || !strings.Contains(err.Error(), "(2 attempts left)") {
 		t.Errorf("the useful details were lost: %v", err)
 	}
 	assertTerminalSafe(t, "details", err.Error())

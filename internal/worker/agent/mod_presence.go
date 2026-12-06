@@ -51,15 +51,20 @@ func startPresence(ctx context.Context, env *Env) (StopFunc, error) {
 	// pending, disconnected, none) is wired before the first record is written,
 	// so that a reader of a public record can tell a working Worker from one
 	// that waits for its approval or local usage registration.
-	var hubLink func() string
+	var hubLink, hubURL func() string
 	if conn, ok := lookupService[*Connector](env.rt); ok && conn != nil {
-		hubLink = conn.HubLink
+		hubLink, hubURL = conn.HubLink, conn.HubURL
 	}
 	pub, err := presence.New(presence.Options{
 		HubLink: hubLink,
 		Layout:  layout, Instance: env.rt.Instance(), Version: version.Version,
 		StartedAt: env.rt.StartedAt(), PID: os.Getpid(), Logger: log,
 		HubOrigin: func() string {
+			// The address the connector dials: also one recovered from the
+			// enrollment (a join token container of an earlier release).
+			if hubURL != nil {
+				return hubURL()
+			}
 			if s.Resolver == nil {
 				return ""
 			}

@@ -1,12 +1,13 @@
 package cli
 
-// "minion worker up --join" on a machine that already has a Worker (v0.17).
+// "minion worker up" with an invitation code on a machine that already has a
+// Worker (v0.17 for the join token, which epic E6 retired; epic E1 for the
+// code).
 //
-// The hosted installer (deploy/install.sh --join) runs the installed binary
-// as `minion worker up --join - --interactive-replace`. Before anything is
+// With --replace, --keep or --interactive-replace, before anything is
 // installed, stopped or saved, the command looks at the target read-only,
 // shows what is there (account, state path, name, Hub and Hub key words) and
-// asks on the terminal, not on standard input (which carries the token),
+// asks on the terminal, not on standard input (which may carry the code),
 // whether the new Hub replaces it. The default is No: nothing changes and the
 // exit status is 0. --replace and --keep answer for a script; with neither
 // and without a terminal the command refuses and names the flags.
@@ -21,7 +22,6 @@ package cli
 // is started again. Callers that give none of the three flags (the tray, for
 // example) keep the behaviour they had.
 //
-// With an invitation code (epic E1) the three flags work the same way:
 // `minion worker up --server <url> --replace` replaces the Worker of this
 // account and enrolls the new one with the code. The code is read (--code,
 // typed at the prompt, or MINION_CODE_FILE) after the decision and before the
@@ -29,13 +29,10 @@ package cli
 // profile holds no enrolment resume record of the old Hub any more. With
 // self-registration (epic E2: --register, or Enter at the code prompt) the
 // new Worker registers by a sign-in instead (worker_register.go), and the
-// replacement counts as live once the new Worker shows its request. The
-// installer's two-step consent (--prepare-join, --join-consent) is for join
-// tokens only.
+// replacement counts as live once the new Worker shows its request.
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -314,25 +311,18 @@ func restoreFiles(snaps []fileSnap) error {
 }
 
 // addReplaceFlags adds the flags of the replace flow to "worker up"; they go
-// with a join token or with an invitation code.
+// with an invitation code.
 func addReplaceFlags(cmd *cobra.Command) {
-	const with = "With --join, or with --server and an invitation code"
+	const with = "With --server and an invitation code"
 	f := cmd.Flags()
 	f.Bool("replace", false, with+": replace an existing Worker of this account without asking")
 	f.Bool("keep", false, with+": leave an existing Worker of this account unchanged (exit 0) without asking")
 	f.Bool("interactive-replace", false, with+": show an existing Worker of this account and ask on the terminal whether to replace it (used by install.sh)")
 	cmd.MarkFlagsMutuallyExclusive("replace", "keep")
-	f.Bool("prepare-join", false, "With --join: check the profile and ask for replacement consent without changing anything")
-	_ = f.MarkHidden("prepare-join")
-	f.String("join-consent", "", "With --join: use consent from --prepare-join")
-	_ = f.MarkHidden("join-consent")
-	cmd.MarkFlagsMutuallyExclusive("join-consent", "prepare-join")
-	f.Bool("legacy-join", false, "With --join: keep the old behaviour for a Worker that is set up for another Hub (an error), without the replace question (used by the tray)")
-	_ = f.MarkHidden("legacy-join")
 }
 
 func replaceRequested(cmd *cobra.Command) bool {
-	for _, n := range []string{"replace", "keep", "interactive-replace", "prepare-join", "join-consent"} {
+	for _, n := range []string{"replace", "keep", "interactive-replace"} {
 		if f := cmd.Flags().Lookup(n); f != nil && f.Changed {
 			return true
 		}
@@ -355,7 +345,7 @@ type existingWorker struct {
 	rawURL, rawWords, workerID string
 }
 
-// sameHub reports whether the saved Hub is the one of the join token.
+// sameHub reports whether the saved Hub is the new one.
 func (e existingWorker) sameHub(url, words string) bool {
 	return e.rawURL != "" && e.rawWords != "" && sameHubURL(e.rawURL, url) && e.rawWords == words
 }
@@ -453,28 +443,15 @@ func inspectExisting(ctx context.Context, d replaceDeps, account, stateDir strin
 	return e, nil
 }
 
-// runWorkerUpReplace is "worker up --join" with --replace, --keep or
-// --interactive-replace (explicit), or a plain join over a Worker that is set
-// up for another Hub (then the question is asked too, unless --legacy-join).
-// Without a join token it is "worker up --server <url>" with one of the three
-// flags and an invitation code (always explicit). handled is false when the
-// caller continues with the ordinary join.
+// runWorkerUpReplace is "worker up --server <url>" with --replace, --keep or
+// --interactive-replace (explicit) and an invitation code or a registration.
+// handled is false when the caller continues with the ordinary enrollment.
 func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detection, asUser string, configureOnly, explicit bool) (handled bool, err error) {
 	ctx := cmdContext(cmd)
 	out := cmd.OutOrStdout()
-	prepare := boolFlag(cmd, "prepare-join")
-	consent, _ := cmd.Flags().GetString("join-consent")
 	stderr := deps.run.stderr
 	if stderr == nil {
 		stderr = cmd.ErrOrStderr()
-	}
-	if prepare {
-		out = stderr
-		if det.Manager == service.ManagerWindows {
-			if err := windowsPreflight(ctx, deps.windowsDeps(), out, false); err != nil {
-				return true, err
-			}
-		}
 	}
 	if configureOnly {
 		if explicit {
@@ -482,7 +459,7 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		}
 		return false, nil
 	}
-	if !explicit && (deps.targetEnv.EUID == 0 || boolFlag(cmd, "legacy-join")) {
+	if !explicit && deps.targetEnv.EUID == 0 {
 		return false, nil
 	}
 	target, err := service.ResolveTarget(deps.targetEnv, asUser)
@@ -562,7 +539,7 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	// Check the parent even when the state directory is absent. Another
 	// replacement can be between moving the old tree and creating the new one.
 	parent := filepath.Dir(stateDir)
-	if _, err := os.Stat(parent); err == nil && !prepare && !privilegedForAnotherUser {
+	if _, err := os.Stat(parent); err == nil && !privilegedForAnotherUser {
 		unlock, err := lockConfigFileContext(ctx, filepath.Join(parent, ".minion-replace.lock"))
 		if err != nil {
 			return true, err
@@ -594,43 +571,22 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	if err != nil {
 		return true, err
 	}
-	newHub := joinedSetting(cmd, reg, config.KeyServer)
-	newFingerprint := joinedSetting(cmd, reg, config.KeyHubFingerprint)
-	newWords := "(unknown)"
-	joining := cmd.Annotations[joinAppliedAnnotation] != ""
-	if !joining {
-		// An invitation code: the Hub address is the one of this command
-		// (flag or environment), and the code authenticates the Hub key.
-		hub, err := config.ResolveWorkerHub(plain)
-		if err != nil {
-			return true, err
-		}
-		newHub, newFingerprint, newWords = hub.Server, hub.Fingerprint, "checked with the invitation code"
-		if deps.code != nil && deps.code.registerFlag {
-			// Self-registration (epic E2): verified TLS or --hub-fingerprint.
-			newWords = "checked by its certificate when this Worker registers"
-		}
+	// An invitation code: the Hub address is the one of this command (flag
+	// or environment), and the code authenticates the Hub key.
+	hub, err := config.ResolveWorkerHub(plain)
+	if err != nil {
+		return true, err
 	}
-	if m, err := agent.ParseHubExpectation(newFingerprint); err == nil && m.Words() != "" {
+	newHub, newWords := hub.Server, "checked with the invitation code"
+	if deps.code != nil && deps.code.registerFlag {
+		// Self-registration (epic E2): verified TLS or --hub-fingerprint.
+		newWords = "checked by its certificate when this Worker registers"
+	}
+	if m, err := agent.ParseHubExpectation(hub.Fingerprint); err == nil && m.Words() != "" {
 		newWords = m.Words()
 	}
-	// Bind the installer's consent to the inspected account, profile and Hub.
-	// A Worker appearing or changing while the binary is staged needs fresh consent.
-	stamp := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%#v|%s|%s", old, newHub, newWords))))
-	if consent != "" {
-		if consent != stamp {
-			return true, errors.New("the Worker profile changed after inspection. Run the installer again to review the current profile")
-		}
-		if !old.present() {
-			return false, nil
-		}
-		return true, replaceTransaction(cmd, deps, det, asUser, configureOnly, old, target, stderr)
-	}
 	if !old.present() || (!explicit && (old.sameHub(newHub, newWords) || (!old.Configured && !old.Enrolled && !old.HasKey))) {
-		if prepare {
-			_, _ = fmt.Fprintln(cmd.OutOrStdout(), stamp)
-		}
-		return prepare, nil
+		return false, nil
 	}
 	_, _ = fmt.Fprintf(out, "A Minion Worker is already set up here:\n  Account:    %s\n  State path: %s\n  Name:       %s\n  Hub:        %s\n  Hub key:    %s\n  State:      %s\n",
 		old.Account, old.StateDir, old.Name, old.HubURL, old.HubWords, old.states())
@@ -643,16 +599,10 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		_, _ = fmt.Fprintln(out, "Nothing was changed: the existing Worker stays as it is.")
 		return true, errReplaceDeclined
 	}
-	if prepare {
-		_, _ = fmt.Fprintln(cmd.OutOrStdout(), stamp)
-		return true, nil
-	}
-	if !joining {
-		// The invitation code is read before the old Worker is stopped or
-		// its profile moved: without one nothing changes.
-		if err := deps.code.read(ctx, cmd); err != nil {
-			return true, err
-		}
+	// The invitation code is read before the old Worker is stopped or its
+	// profile moved: without one nothing changes.
+	if err := deps.code.read(ctx, cmd); err != nil {
+		return true, err
 	}
 	return true, replaceTransaction(cmd, deps, det, asUser, configureOnly, old, target, stderr)
 }
@@ -682,18 +632,6 @@ func canonicalStateDir(dir string, d replaceDeps) (string, error) {
 		return "", fmt.Errorf("the state directory %s is a link to %s, which you do not control; nothing was changed", dir, real)
 	}
 	return real, nil
-}
-
-// joinedSetting reads the value a join token set as a flag of cmd.
-func joinedSetting(cmd *cobra.Command, reg *config.Registry, key string) string {
-	s, ok := reg.Lookup(key)
-	if !ok {
-		return ""
-	}
-	if f := cmd.Flags().Lookup(s.FlagName()); f != nil {
-		return f.Value.String()
-	}
-	return ""
 }
 
 // decideReplace answers the question from the flags or, without one, on the

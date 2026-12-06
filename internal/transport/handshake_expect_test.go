@@ -23,7 +23,7 @@ func matcherFor(t *testing.T, fp identity.Fingerprint, words bool) identity.Fing
 	return m
 }
 
-func TestPairCodeExpectHubMismatchSendsNoPakeMessage(t *testing.T) {
+func TestEnrollCodeExpectHubMismatchSendsNoPakeMessage(t *testing.T) {
 	wc, hc, _ := pairConfigs(t)
 	other := mustKey(t)
 	wc.ExpectHub = matcherFor(t, other.Fingerprint(), true)
@@ -43,7 +43,7 @@ func TestPairCodeExpectHubMismatchSendsNoPakeMessage(t *testing.T) {
 	}
 }
 
-func TestPairCodeExpectHubMatchPasses(t *testing.T) {
+func TestEnrollCodeExpectHubMatchPasses(t *testing.T) {
 	for _, words := range []bool{false, true} {
 		wc, hc, _ := pairConfigs(t)
 		fp, err := identity.FingerprintOf(hc.Cert.RootPub)

@@ -1,11 +1,3 @@
-{{define "worker_added"}}<div class="notice notice-positive" role="status">
-  <div>
-  <p><strong>{{.Name}} is now in your space.</strong></p>
-  {{range .Warnings}}<p class="muted">{{.}}</p>
-  {{end}}
-  <p>It appears in your <a href="/workers">workers</a> as <strong>pending approval</strong>. Check its fingerprint and source address there and approve it; until then the Hub sends it no operations. To add another one, enter its code below.</p>
-  </div>
-</div>{{end}}
 {{define "content"}}
 <div class="page-head"><div><h1>Add worker</h1><p>A worker is a machine that hosts terminal sessions. Choose how it joins your space.</p></div></div>
 <div class="notice notice-info" data-enrollment-usage>
@@ -16,42 +8,9 @@
 <section class="panel" aria-labelledby="other-devices">
   <h2 id="other-devices">Other devices</h2>
   {{if .Data.Android.Text}}<h3>Android and Android TV (ADB)</h3>
-  <p>Run on a computer with ADB after enabling debugging on the device. Review and accept usage monitoring in the app when you pair or use an invitation code.</p>
+  <p>Run on a computer with ADB after enabling debugging on the device. Review and accept usage monitoring in the app when you use an invitation code or sign in.</p>
   {{template "fold" .Data.Android}}
   {{end}}<p><a href="/workers/esphome">ESP32 and ESPHome setup</a></p>
 </section>
-<div class="method-grid">
-<section class="panel" aria-labelledby="pair-form">
-  <h2 id="pair-form">Pair with a code <button type="button" class="info-btn" popovertarget="help-pairing-code" aria-label="About pairing codes">{{template "icon" "i-info"}}</button></h2>
-  <div class="info-pop" id="help-pairing-code" popover><p>The Worker shows a code that you enter here to confirm pairing. The code is valid for 10 minutes.</p></div>
-  <p class="muted">Start pairing on the machine that should become a Worker, for example with:</p>
-  <div><div class="copy-field"><code class="copy-value" id="cp-worker-pair">minion worker pair</code><button type="button" class="copy-btn" data-copy-target="#cp-worker-pair" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
-  <p class="muted">It shows a code like <code>MN-ABCD-EFGH</code>. Enter that code here. On the Worker, review usage monitoring with <code>minion worker config usage</code> and accept this enrollment with <code>minion worker config usage --accept</code>. On Android, review and accept in the app.</p>
-  <form method="post" hx-post="/workers/add" hx-target="#pair-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
-    <div class="field">
-      <label for="pair-code">Pairing code</label>
-      <input type="text" id="pair-code" name="code" placeholder="e.g. MN-ABCD-EFGH" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="32" aria-describedby="pair-code-help">
-      <span id="pair-code-help" class="muted">Capital or small letters, with or without hyphens.</span>
-    </div>
-    <div class="field">
-      <label for="pair-name">Name (optional)</label>
-      <input type="text" id="pair-name" name="name" autocomplete="off" spellcheck="false" maxlength="{{.Data.MaxName}}" aria-describedby="pair-name-help" placeholder="e.g. jordan-laptop">
-      <span id="pair-name-help" class="muted">Without a name, the Worker keeps the name it announces.</span>
-    </div>
-    <button type="submit">{{template "icon" "i-plus"}}<span>Add the Worker</span></button>
-    <div id="pair-result" aria-live="polite"></div>
-  </form>
-  <noscript><p class="muted">Adding a Worker needs JavaScript in this browser.</p></noscript>
-  {{if .Data.HubFull}}<details data-hub-fingerprint>
-    <summary>Give the Worker this Hub's fingerprint</summary>
-    <p>Hub fingerprint:</p>
-    <div><div class="copy-field"><code class="copy-value" id="cp-add-hub-words"><span class="fp-words">{{.Data.HubWords}}</span></code><button type="button" class="copy-btn" data-copy-target="#cp-add-hub-words" aria-label="Copy the Hub fingerprint words" title="Copy">{{template "copy-icons"}}</button></div></div>
-    <div><div class="copy-field"><code class="copy-value" id="cp-add-hub-full">{{.Data.HubFull}}</code><button type="button" class="copy-btn" data-copy-target="#cp-add-hub-full" aria-label="Copy the Hub fingerprint" title="Copy">{{template "copy-icons"}}</button></div></div>
-    <div><div class="copy-field"><pre class="copy-value" id="hub-join">{{.Data.JoinCommand}}</pre><button type="button" class="copy-btn" data-copy="#hub-join" data-copy-target="#hub-join" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
-    <p class="muted">The Worker then pairs only with this Hub, whatever answers at the address. The command needs Worker v0.11.0 or later (an older Worker does not know --hub-fingerprint: update it first). This page reached you over the same connection as everything else: if a reverse proxy is in front of the Hub and you do not want to rely on it, read the fingerprint on the Hub host instead:</p>
-    <div><div class="copy-field"><code class="copy-value" id="cp-add-identity">minion hub identity --words</code><button type="button" class="copy-btn" data-copy-target="#cp-add-identity" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
-  </details>{{end}}
-</section>
-</div>
 <p class="muted" data-registrations-link>Workers that registered themselves with a sign-in wait for approval under <a href="/registrations">Registration requests</a>.</p>
 {{end}}

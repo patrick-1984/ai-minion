@@ -729,11 +729,13 @@ func (f *regFront) handedOver(ctx context.Context, read func(context.Context) (a
 
 // ownerHookInput is what the enrollment helper of another user's Worker
 // ("worker pre-start-owner") is given: the invitation code, whether it
-// registers the Worker, and the front end whose rules it follows (how long it
-// runs a registration, the browser).
+// registers the Worker, whether it gives the Worker a new key first
+// (--new-key), and the front end whose rules it follows (how long it runs a
+// registration, the browser).
 type ownerHookInput struct {
 	code     *identity.PairingCode
 	register bool
+	newKey   bool
 	front    *regFront
 }
 
@@ -742,6 +744,9 @@ func (in ownerHookInput) helperArgs() []string {
 	var args []string
 	if in.register {
 		args = append(args, "--"+registerFlag)
+	}
+	if in.newKey && (in.register || in.code != nil) {
+		args = append(args, "--"+newKeyFlag)
 	}
 	if in.front != nil && (in.register || in.code != nil) {
 		args = append(args, "--register-until", registerUntilNames[in.front.until])

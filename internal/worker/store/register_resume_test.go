@@ -97,9 +97,6 @@ func TestWorkerRegisterResumeEnds(t *testing.T) {
 		}
 	}
 	save()
-	if _, err := s.DeletePairResume(ctx); err != nil || !has() {
-		t.Fatalf("the pairing resume delete took the record: %v", err)
-	}
 	if err := s.SaveEnrollResume(ctx, enrollResumeOf(1)); err != nil || !has() {
 		t.Fatalf("an enrolment resume record took the record: %v", err)
 	}

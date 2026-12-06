@@ -731,7 +731,7 @@ func (d inviteHookDeps) run(ctx context.Context, s Settings) error {
 // the pairing was removed with `minion worker verify-hub --forget`.
 const ForgottenInviteMessage = "the pairing of this Worker was removed with minion worker verify-hub --forget; " +
 	"the invitation key that is still configured (--invite-key, MINION_INVITE_KEY_FILE or invite_key) is not used to enroll again " +
-	"by itself. Remove it from the configuration. To pair again, run minion worker pair --hub-fingerprint <value from the Hub host>; " +
+	"by itself. Remove it from the configuration. To pair again, run minion worker up with an invitation code or a sign-in; " +
 	"to enroll with a new invitation key, run minion worker reset first"
 
 // forgetStoredInviteKey removes invite_key from the config file once the
@@ -814,9 +814,19 @@ type RecoveredHub struct {
 // enrollment but was interrupted before saving its settings. Both the marker
 // and the committed, checked Hub must match; an old enrollment alone never
 // reconnects a Worker that was deliberately switched to Solo.
+//
+// A Worker whose container still names a join token (config.LegacyJoinEnv:
+// a container of an earlier release took the Hub address and fingerprint from
+// the token at every start) gets the Hub its committed, checked enrollment
+// recorded, and the fingerprint that was checked: what the token gave. The
+// token itself is not read.
 func (e *Enrollments) RecoverHub(ctx context.Context, res *config.Resolver) (RecoveredHub, bool, error) {
 	server, want, pending := config.PendingJoin(res)
-	if !pending || validateHubURL(server) != nil {
+	legacy := !pending && config.LegacyJoinEnv(res)
+	if !pending && !legacy {
+		return RecoveredHub{}, false, nil
+	}
+	if pending && validateHubURL(server) != nil {
 		return RecoveredHub{}, false, nil
 	}
 	enr, ok, err := e.Load(ctx)
@@ -824,6 +834,13 @@ func (e *Enrollments) RecoverHub(ctx context.Context, res *config.Resolver) (Rec
 		return RecoveredHub{}, false, err
 	}
 	check := enr.Check()
+	if legacy {
+		if validateHubURL(enr.HubURL) != nil || (check != store.HubCheckInvite && check != store.HubCheckFingerprint) ||
+			enr.HubCheckAnchor == "" {
+			return RecoveredHub{}, false, nil
+		}
+		return RecoveredHub{URL: enr.HubURL, Fingerprint: enr.HubCheckAnchor}, true, nil
+	}
 	if enr.HubURL != server || (check != store.HubCheckInvite && check != store.HubCheckFingerprint) ||
 		enr.HubCheckAnchor != want || fingerprintOfPub(enr.Pin.Pub).String() != want {
 		return RecoveredHub{}, false, nil

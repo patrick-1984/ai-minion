@@ -903,11 +903,24 @@ func TestA063DatabaseKeepsItsInvitationsThroughTheFullB1Setup(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The 0.7 Hub opens it (migration 0021) and the administrator sets the passphrase.
+	// Migration 0048 (epic E6) revokes the reusable key when the store opens;
+	// the setup revokes nothing and leaves that revocation as it is.
 	st, err := store.Open(e.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e.st = st
+	revokedAt := map[string]int64{}
+	before, err := st.ListInvitations(bg, admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range before {
+		if g.Revoked != (g.Mode == store.InvitationReusable) {
+			t.Fatalf("invitation %q after the migrations: revoked %v", g.Name, g.Revoked)
+		}
+		revokedAt[g.Name] = g.RevokedAt
+	}
 	s := e.svc()
 	if s.State() != StatePlain || !e.row().MigratedFrom06 {
 		t.Fatalf("state %v migrated %v", s.State(), e.row().MigratedFrom06)
@@ -925,7 +938,7 @@ func TestA063DatabaseKeepsItsInvitationsThroughTheFullB1Setup(t *testing.T) {
 		t.Fatalf("invitations: %d %v", len(got), err)
 	}
 	for _, g := range got {
-		if g.Revoked || g.RevokedAt != 0 {
+		if g.Revoked != (g.Mode == store.InvitationReusable) || g.RevokedAt != revokedAt[g.Name] {
 			t.Fatalf("invitation %q was revoked by the setup", g.Name)
 		}
 	}
@@ -936,7 +949,12 @@ func TestA063DatabaseKeepsItsInvitationsThroughTheFullB1Setup(t *testing.T) {
 	e.reopen()
 	e.svc()
 	got, _ = e.st.ListInvitations(bg, admin.ID)
-	if len(got) != len(inv) || got[0].Revoked || got[1].Revoked {
+	if len(got) != len(inv) {
 		t.Fatal("invitations after the restart")
+	}
+	for _, g := range got {
+		if g.RevokedAt != revokedAt[g.Name] {
+			t.Fatalf("invitation %q after the restart", g.Name)
+		}
 	}
 }

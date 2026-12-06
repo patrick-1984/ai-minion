@@ -30,7 +30,6 @@ internal object WorkerStatusLine {
         val identityAlarm: Boolean = false,
         /** The status line of the registration the running Worker reports (Registration.status); "" for none. */
         val registration: String = "",
-        val pairing: Boolean = false,
         val usageRequired: Boolean = false,
         val workerAlive: Boolean = false,
         /** A report of the running Worker was read. */
@@ -52,7 +51,6 @@ internal object WorkerStatusLine {
         i.paused -> "Paused"
         i.identityAlarm -> "Hub identity changed"
         i.registration.isNotEmpty() -> i.registration
-        i.pairing -> "Ready to pair"
         i.usageRequired -> "Usage acceptance required"
         !i.workerAlive || !i.reportAvailable -> if (i.networkUp == false) WAITING_FOR_NETWORK else STARTING
         i.state == "connected" -> when {

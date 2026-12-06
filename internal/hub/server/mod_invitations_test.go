@@ -180,7 +180,8 @@ func TestProductionStartupCreatesAnInvitationAndEnrollsAWorker(t *testing.T) {
 	// A Worker enrolls with the key; a one-time key is then exhausted.
 	typ, ans := enrollWorker(t, h.srv.Addr(), hubFpr, "edge-1", secretPart(t, created.Key))
 	var w workers.Welcome
-	if typ != proto.TypeWelcome || json.Unmarshal(ans, &w) != nil || w.WorkerID == "" || w.Kind != "private" {
+	// The owner name is the username, not the user id: the lookup is wired.
+	if typ != proto.TypeWelcome || json.Unmarshal(ans, &w) != nil || w.WorkerID == "" || w.Kind != "private" || w.Owner != "root" {
 		t.Fatalf("enrollment answer = %s", ans)
 	}
 	typ, ans = enrollWorker(t, h.srv.Addr(), hubFpr, "edge-2", secretPart(t, created.Key))

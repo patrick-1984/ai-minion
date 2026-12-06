@@ -80,7 +80,7 @@ Caddy upgrades WebSocket connections by itself, gets and renews the certificate,
 Point Workers at the public name:
 
 ```sh
-minion worker pair --server https://hub.example.com
+minion worker up --server https://hub.example.com
 ```
 
 A Worker does not use the proxy's certificate to trust the Hub: pairing and enrollment pin the Hub's identity key, so a change of the proxy certificate, or of the proxy, does not break paired Workers. To keep a proxy that turns malicious from pairing your Workers with a Hub of its own, give each Worker the fingerprint read on the Hub host (`--hub-fingerprint`, see [pairing](pairing.md#give-the-worker-the-hub-fingerprint)). Give the Hub a host name of its own. A Worker keeps a path in its Hub URL when it connects, but serving the Hub under a path prefix is not a setup this guide documents.

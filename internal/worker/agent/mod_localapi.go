@@ -93,18 +93,16 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	}
 	// The connector is optional here: it starts earlier (same order, name
 	// sorts first) in a real Worker, and a Worker without one reports an idle
-	// connector. The pairing code has no source in the Worker yet, so the
-	// status says "unknown" for it instead of "none".
+	// connector.
 	conn, _ := lookupService[*Connector](env.rt)
 	enrollments, _ := lookupService[*Enrollments](env.rt)
 	hostInfo, _ := lookupService[*SessionHostInfo](env.rt)
 	health, _ := lookupService[*SessionListHealth](env.rt)
 	pause, _ := lookupService[*PauseService](env.rt)
-	private, _ := lookupService[*PairingStatus](env.rt)
 	registration, _ := lookupService[*RegistrationStatus](env.rt)
 	instance := env.rt.Instance()
 	daemon := &LiveDaemon{Instance: instance, Version: version.Version, StartedAt: env.rt.StartedAt(), PID: os.Getpid()}
-	live := LiveStatusSource{Name: env.Settings().Name, Daemon: daemon, Private: private, Registration: registration, Connector: conn, Policy: ex.Policy(),
+	live := LiveStatusSource{Name: env.Settings().Name, Daemon: daemon, Registration: registration, Connector: conn, Policy: ex.Policy(),
 		RunMode: workerRunMode(), Host: hostInfo, Health: health, LogSinks: env.Settings().LogSinks, Pause: pause}
 	if app != nil {
 		// The Claude app's tools say "connected" only once the Hub knows

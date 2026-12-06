@@ -109,8 +109,8 @@ func TestAPIKeyPageShowsTheRealLastUse(t *testing.T) {
 }
 
 // W3: the Hub's web module gives the Add worker page the root fingerprint of
-// the identity service: the words and the join command with the 52
-// characters (M12a).
+// the identity service: its words. The join command of the pairing code
+// (M12a) went with the pairing code (epic E6).
 func TestAddWorkerPageShowsTheHubFingerprintOfTheIdentity(t *testing.T) {
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
 	t.Setenv("MINION_ADMIN_PASSWORD", "onboarding-integration-1")
@@ -127,8 +127,7 @@ func TestAddWorkerPageShowsTheHubFingerprintOfTheIdentity(t *testing.T) {
 	}
 	code, body, _ := formDo(hc, "GET", "/workers/add", csrf, nil)
 	body = html.UnescapeString(body)
-	if code != 200 || !strings.Contains(body, fp.Words()) ||
-		!strings.Contains(body, "minion worker join https://hub.public.example --hub-fingerprint "+fp.String()) {
+	if code != 200 || !strings.Contains(body, fp.Words()) || strings.Contains(body, "minion worker join") {
 		t.Errorf("GET /workers/add = %d\n%s", code, body)
 	}
 }

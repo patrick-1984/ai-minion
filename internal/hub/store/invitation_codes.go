@@ -151,6 +151,10 @@ func (s *Store) InsertInvitationCode(ctx context.Context, r InvitationCodeRow, c
 	})
 }
 
+// ErrRepairNotAllowed: the Worker is not (or no longer) eligible for a repair
+// code.
+var ErrRepairNotAllowed = errors.New("store: the Worker is not eligible for a re-issue")
+
 // InsertRepairInvitationCode stores a repair code (H5) for the Worker
 // workerID: a new invitation code bound to that Worker row and to its public
 // key, which is read from the row in the same transaction and stored as

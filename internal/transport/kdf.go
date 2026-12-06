@@ -27,8 +27,8 @@ type channelKeys struct {
 
 // deriveKeys derives the directional keys (AD-6 step 6): HKDF-SHA256 with
 // input keying material X25519(eph_w, eph_h), then the ML-KEM-1024 shared
-// secret (hybrid handshake only; nil otherwise), then the CPace ISK (pair_code
-// and enroll_code mode only; nil otherwise), salt = transcript_hash and one
+// secret (hybrid handshake only; nil otherwise), then the CPace ISK
+// (enroll_code mode only; nil otherwise), salt = transcript_hash and one
 // info label per direction. The hybrid handshake uses the v2 labels.
 func deriveKeys(dh, kemSS, isk, transcriptHash []byte) (channelKeys, error) {
 	var k channelKeys

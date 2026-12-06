@@ -194,11 +194,6 @@ func newWorkerView(d Dashboard, all bool, id string, operate bool) WorkerView {
 		// "Forget this Worker" (A22): any Worker, approved or not.
 		out.Worker.RemoveURL = WorkerRemovePath(id)
 	}
-	if operate && out.Worker.NeverConnected && !out.Worker.Online {
-		// Re-issue pairing (design 12.3): the owner or an administrator, and
-		// only for a Worker that has never connected.
-		out.Worker.RepairURL = WorkerRepairPairingPath(id)
-	}
 	out.SessionsText = countText(len(out.Sessions), len(out.Sessions), "session", "sessions")
 	out.SessionsURL = out.Worker.SessionsURL
 	return out

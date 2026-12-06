@@ -58,7 +58,7 @@ They run as the Hub's user (or root) and talk to the running Hub over the **loca
 minion hub identity --words
 ```
 
-prints the Hub fingerprint as six words, the 52 characters, ready lines for a Worker (`minion worker join <url> --hub-fingerprint <52 characters>`, `MINION_HUB_FINGERPRINT=<52 characters>`, `minion worker verify-hub <52 characters>`) and a `TLS key pin: sha256//<base64>` line for the CLI and MCP clients ([API keys and MCP](api-keys-and-mcp.md#use-a-key)). Bare `minion hub identity` is unchanged. Read it here, on the Hub host, when you do not want to rely on a proxy ([pairing](pairing.md#when-you-do-not-want-to-rely-on-the-proxy)). The web UI shows the same words and 52 characters on this page, on **Add worker** and when an invitation key is created.
+prints the Hub fingerprint as six words, the 52 characters, ready lines for a Worker (`minion worker up --server <url> --hub-fingerprint <52 characters>`, `MINION_HUB_FINGERPRINT=<52 characters>`, `minion worker verify-hub <52 characters>`) and a `TLS key pin: sha256//<base64>` line for the CLI and MCP clients ([API keys and MCP](api-keys-and-mcp.md#use-a-key)). Bare `minion hub identity` is unchanged. Read it here, on the Hub host, when you do not want to rely on a proxy ([pairing](pairing.md#when-you-do-not-want-to-rely-on-the-proxy)). The web UI shows the same words and 52 characters on this page, in its top bar and when an invitation key is created.
 
 The Hub also logs a line with the message `hub identity` and the fields `fingerprint_words` and `fingerprint` at start, after every activation (first certificate, re-issue, rotation) and once a day. To find it: `docker logs <hub container> 2>&1 | grep '"msg":"hub identity"'` (or grep for `msg="hub identity"` in text logs).
 

@@ -59,7 +59,7 @@ android_main() {
 	[ -n "$want" ] && [ "$(android_sha "$tmp/$apk")" = "$want" ] || android_die "APK checksum mismatch. Nothing was installed"
 	adb -s "$device" install -r "$tmp/$apk"
 	adb -s "$device" shell am start -n cc.nasz.minion/.MainActivity
-	printf '%s\n' 'Complete setup in the Minion app. Paste the Hub join token on the device, or pair with a code on Android TV.'
+	printf '%s\n' 'Complete setup in the Minion app: use an invitation code from the Hub, or sign in to the Hub.'
 }
 
 android_sha() {

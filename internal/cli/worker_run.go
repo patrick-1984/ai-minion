@@ -84,7 +84,6 @@ Sessions are shared only when you say so: --share-existing all|none|later.`,
 		},
 	}
 	addSettingFlags(cmd, config.Default, config.ScopeWorker)
-	addJoinFlag(cmd, config.Default)
 	return cmd
 }
 
@@ -98,22 +97,6 @@ func runWorkerRun(cmd *cobra.Command, deps workerRunDeps) error {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
-	join, err := expandJoinToken(cmd, config.Default, lookupEnv)
-	if err != nil {
-		return err
-	}
-	if join.Applied {
-		if join.Warning != "" {
-			w := deps.stderr
-			if w == nil {
-				w = cmd.ErrOrStderr()
-			}
-			_, _ = fmt.Fprintln(w, join.Warning)
-		}
-		// The invitation key came from the token: the enrollment hook must
-		// not warn about a literal --invite-key that the user never typed.
-		deps.inviteArgvWarned = true
-	}
 	res := &config.Resolver{
 		Role:      config.ScopeWorker,
 		Flags:     changedFlags{cmd: cmd, reg: config.Default},
@@ -125,9 +108,6 @@ func runWorkerRun(cmd *cobra.Command, deps workerRunDeps) error {
 			return err
 		}
 		res.File = file
-		if err := joinFileConflict(cmd, config.Default, file); err != nil {
-			return err
-		}
 	}
 
 	stderr := deps.stderr
@@ -241,8 +221,7 @@ func onlyCanceled(err error) bool { return agent.OnlyCanceled(err) }
 // means true.
 func addSettingFlags(cmd *cobra.Command, reg *config.Registry, role config.Scope) {
 	for _, s := range reg.ForScope(role) {
-		// --join is added only to the commands that expand it (addJoinFlag).
-		if !s.HasFlag() || s.Key == config.KeyVerbose || s.Key == config.KeyJoin || cmd.Flags().Lookup(s.FlagName()) != nil {
+		if !s.HasFlag() || s.Key == config.KeyVerbose || cmd.Flags().Lookup(s.FlagName()) != nil {
 			continue
 		}
 		help := s.Help

@@ -29,8 +29,8 @@ package cli
 //
 // A code is needed when the command has a Hub address, the Worker is not
 // enrolled (or is being replaced: --replace, --keep and --interactive-replace
-// work with a code as they do with a join token), and neither a join token nor
-// an invitation key is given. Then the code is read before the first-run
+// work with a code; or gets a new key with --new-key, worker_up_newkey.go),
+// and no invitation key is given. Then the code is read before the first-run
 // wizard, before any hook, save or service change: without a terminal, and
 // without --code or MINION_CODE_FILE, the command stops, names them and
 // changes nothing; nothing is concluded from missing input. On the terminal,
@@ -41,10 +41,12 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -103,7 +105,16 @@ type workerCodeDeps struct {
 	choose       func(ctx context.Context, providerID string) error
 	poll         time.Duration
 	firstAnswer  time.Duration
-	signInWait   time.Duration
+	// hubDialer is the connect transport that retires the old key of
+	// --new-key at its Hub, and retireWait bounds the first attempt
+	// (worker_up_newkey.go); nil and zero mean agent.NewHubDialer() and
+	// defaultRetireWait.
+	hubDialer  agent.Dialer
+	retireWait time.Duration
+	// probe checks the Hub before --new-key retires the old key; nil means
+	// agent.ProbeAdmission.
+	probe      func(ctx context.Context, hubURL string, root ed25519.PublicKey, code *identity.PairingCode) error
+	signInWait time.Duration
 }
 
 func (d workerCodeDeps) openTTY() (io.ReadWriteCloser, error) {
@@ -150,6 +161,13 @@ type upCode struct {
 	asked        bool
 	// noBrowser is --no-browser: the sign-in address is only printed.
 	noBrowser bool
+	// newKey is --new-key: the Worker gets a new key before the code or the
+	// registration enrolls it (worker_up_newkey.go). renewDir and
+	// renewEnrolled are the Worker it was checked for: its state directory,
+	// and whether it was enrolled (and so asked); see newKeyBound.
+	newKey        bool
+	renewDir      string
+	renewEnrolled bool
 	// after follows a registration that the running Worker took over; the
 	// command runs it last (followUp).
 	after func() error
@@ -159,9 +177,9 @@ type upCode struct {
 // anything else happens: --code takes the code itself or "-", and a value
 // that is not a code is refused without repeating it; MINION_CODE is
 // refused, a MINION_CODE_FILE that holds the code itself is refused without
-// repeating it, and two sources, or a code together with a join token or an
-// invitation key, are an error that names both. Nothing is read here.
-func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lookupEnv func(string) (string, bool), joined bool) (*upCode, error) {
+// repeating it, and two sources, or a code together with an invitation key,
+// are an error that names both. Nothing is read here.
+func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lookupEnv func(string) (string, bool)) (*upCode, error) {
 	c := &upCode{deps: deps}
 	if f := cmd.Flags().Lookup(codeFlag); f != nil && f.Changed {
 		if v := strings.TrimSpace(f.Value.String()); v == "-" {
@@ -200,15 +218,20 @@ func newUpCode(cmd *cobra.Command, deps workerCodeDeps, reg *config.Registry, lo
 	if c.registerFlag && c.explicit() {
 		return nil, fmt.Errorf("--%s and an invitation code (--%s or %s) were both given; give only one", registerFlag, codeFlag, codeFileEnv)
 	}
+	if f := cmd.Flags().Lookup(newKeyFlag); f != nil && f.Changed {
+		c.newKey = f.Value.String() == "true"
+	}
+	if c.newKey {
+		if err := refuseNewKeyWith(cmd, reg, lookupEnv); err != nil {
+			return nil, err
+		}
+	}
 	what := fmt.Sprintf("an invitation code (--%s or %s)", codeFlag, codeFileEnv)
 	switch {
 	case c.registerFlag:
 		what = "--" + registerFlag
 	case !c.explicit():
 		return c, nil
-	}
-	if joined {
-		return nil, fmt.Errorf("a join token and %s were both given; give only one", what)
 	}
 	res := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: changedFlags{cmd: cmd, reg: reg}, LookupEnv: lookupEnv}
 	if given, _, err := config.InviteKeyGiven(res); err != nil {
@@ -256,8 +279,7 @@ func (c *upCode) value() *identity.PairingCode {
 
 // replaces reports whether the replacement flags of this run (--replace, --keep,
 // --interactive-replace) go with an invitation code: the command names a Hub
-// address by flag or environment, and gives no invitation key. The
-// installer's flags of a join token (--prepare-join, --join-consent) never do.
+// address by flag or environment, and gives no invitation key.
 func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv func(string) (string, bool)) (bool, error) {
 	if c == nil {
 		return false, nil
@@ -266,11 +288,6 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 	for _, n := range []string{"replace", "keep", "interactive-replace"} {
 		if f := cmd.Flags().Lookup(n); f != nil && f.Changed {
 			asked = true
-		}
-	}
-	for _, n := range []string{"prepare-join", "join-consent"} {
-		if f := cmd.Flags().Lookup(n); f != nil && f.Changed {
-			return false, nil
 		}
 	}
 	if !asked {
@@ -296,11 +313,20 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // config file included). It runs before the first-run wizard and before
 // anything is saved, dialed or installed, so that a missing code changes
 // nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
-// already enrolled is not used; notes receives one line about it. Another Hub
+// already enrolled is not used; notes receives one line about it. With
+// --new-key an enrolled Worker is asked first, and then enrolls again with a
+// code or a registration (worker_up_newkey.go). Another Hub
 // address, with a code or without one, does not move an enrolled Worker
 // either: that stops before anything is saved or restarted.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
-	if c == nil || c.have || c.registering {
+	if c == nil {
+		return nil
+	}
+	// The code was read, or the registration chosen, for another Worker (the
+	// wizard chose to run it as root): --new-key checks this one again, and
+	// asks when it is enrolled. Nothing is read again.
+	recheck := c.newKey && (c.have || c.registering) && c.renewDir != st.dir
+	if (c.have || c.registering) && !recheck {
 		return nil
 	}
 	hub, err := config.ResolveWorkerHub(res)
@@ -311,12 +337,12 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		if c.registerFlag {
 			return fmt.Errorf("--%s was given, but no Hub address; add --server <url> with the address of the Hub", registerFlag)
 		}
+		if c.newKey {
+			return fmt.Errorf("--%s was given, but no Hub address; add --server <url> with the address of the Hub", newKeyFlag)
+		}
 		if c.explicit() {
 			return errors.New("an invitation code was given, but no Hub address; add --server <url> with the address of the Hub's Add worker page")
 		}
-		return nil
-	}
-	if cmd.Annotations[joinAppliedAnnotation] != "" {
 		return nil
 	}
 	if given, _, err := config.InviteKeyGiven(res); err != nil {
@@ -324,6 +350,9 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 	} else if given {
 		if c.registerFlag {
 			return fmt.Errorf("the config file holds an invitation key (invite_key) and --%s was given; give only one", registerFlag)
+		}
+		if c.newKey {
+			return fmt.Errorf("the config file holds an invitation key (invite_key) and --%s was given; give only one", newKeyFlag)
 		}
 		if c.explicit() {
 			return fmt.Errorf("the config file holds an invitation key (invite_key) and an invitation code (--%s or %s) was given; give only one", codeFlag, codeFileEnv)
@@ -345,17 +374,20 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		if err := enrolledElsewhere(res, hub.Server, st.enrolledHubURL); err != nil {
 			return err
 		}
-		if !c.explicit() && !c.registerFlag {
+		// --new-key enrolls the Worker again: on to the question below.
+		if !c.newKey {
+			if !c.explicit() && !c.registerFlag {
+				return nil
+			}
+			if notes != nil && c.registerFlag {
+				_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so it does not register. "+
+					"To register it with another Hub, run the command again with --replace.")
+			} else if notes != nil {
+				_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
+					"To enroll it with another Hub, run the command again with --replace.")
+			}
 			return nil
 		}
-		if notes != nil && c.registerFlag {
-			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so it does not register. "+
-				"To register it with another Hub, run the command again with --replace.")
-		} else if notes != nil {
-			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
-				"To enroll it with another Hub, run the command again with --replace.")
-		}
-		return nil
 	}
 	if paused, _ := agent.ReadPause(st.dir); paused {
 		if c.registerFlag {
@@ -364,6 +396,18 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		}
 		return errors.New("this Worker is paused, so it makes no Hub request and cannot use an invitation code; nothing was changed. " +
 			"Run minion worker resume, then run this command again")
+	}
+	if enrolled {
+		// --new-key on an enrolled Worker: asked before the code is read.
+		if err := c.confirmNewKey(ctx, st, hub.Server); err != nil {
+			return err
+		}
+	}
+	if c.newKey {
+		c.renewDir, c.renewEnrolled = st.dir, enrolled
+	}
+	if recheck {
+		return nil
 	}
 	if err := c.read(ctx, cmd); err != nil || !c.registering {
 		return err
@@ -377,9 +421,10 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 }
 
 // withoutCodeArg returns args without --code and its value (--code <v> or
-// --code=<v>), up to a "--" that ends the flags. fs is the flag set that
-// parsed args: a token that is the value of another flag (--name --code) is
-// kept with that flag.
+// --code=<v>) and without --new-key (--new-key or --new-key=<v>), up to a
+// "--" that ends the flags: a restart must neither hold the code nor renew
+// the key again. fs is the flag set that parsed args: a token that is the
+// value of another flag (--name --code) is kept with that flag.
 func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
 	// takesValue reports whether f needs a value in the next argument.
 	takesValue := func(f *pflag.Flag) bool { return f != nil && f.NoOptDefVal == "" }
@@ -393,6 +438,8 @@ func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
 			i++ // its value
 			continue
 		case strings.HasPrefix(a, "--"+codeFlag+"="):
+			continue
+		case a == "--"+newKeyFlag || strings.HasPrefix(a, "--"+newKeyFlag+"="):
 			continue
 		case strings.HasPrefix(a, "--") && !strings.Contains(a, "="):
 			if takesValue(fs.Lookup(a[2:])) && i+1 < len(args) {
@@ -688,4 +735,51 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 		_, _ = fmt.Fprintf(out, "Hub fingerprint: %s\n", fp.Words())
 	}
 	return nil, nil
+}
+
+// safeURL is a Hub URL for a message: scheme, host and path, without a user
+// name, password, query or fragment, which may carry a credential.
+func safeURL(v string) string {
+	u, err := url.Parse(strings.TrimSpace(v))
+	if err != nil || u.Host == "" {
+		return "(an address that is not a valid URL)"
+	}
+	return (&url.URL{Scheme: u.Scheme, Host: u.Host, Path: u.Path}).String()
+}
+
+// noArgsRedacted is cobra.NoArgs that never repeats an argument: it may be a
+// secret pasted without its flag (an invitation key, a join token of an older
+// release) or a part of an invitation code split from --code by a space.
+func noArgsRedacted(cmd *cobra.Command, args []string) error {
+	for _, a := range args {
+		if identity.LooksLikeJoinToken(a) {
+			return fmt.Errorf("%q takes no arguments; join tokens are no longer taken: enroll with an invitation code (--%s) or a registration", cmd.CommandPath(), codeFlag)
+		}
+		if strings.HasPrefix(strings.TrimSpace(a), config.InviteKeyPrefix) {
+			return fmt.Errorf("%q takes no arguments; an invitation key is given as --invite-key <file>", cmd.CommandPath())
+		}
+		if looksLikeCode(a) {
+			return fmt.Errorf("%q takes no arguments; an invitation code is never given as an argument (it is not repeated here)", cmd.CommandPath())
+		}
+	}
+	if len(args) == 0 {
+		return nil
+	}
+	if cmd.Flags().Lookup(codeFlag) == nil {
+		return fmt.Errorf("%q takes no arguments (they are not repeated here)", cmd.CommandPath())
+	}
+	return fmt.Errorf("%q takes no arguments (they are not repeated here); give an invitation code as --%s <code>, and put a value with spaces in quotes",
+		cmd.CommandPath(), codeFlag)
+}
+
+// sameHubURL compares two Hub URLs: scheme and host without regard to letter
+// case, the path without a trailing slash.
+func sameHubURL(a, b string) bool {
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	if errA != nil || errB != nil {
+		return false
+	}
+	return strings.EqualFold(ua.Scheme, ub.Scheme) && strings.EqualFold(ua.Host, ub.Host) &&
+		strings.TrimRight(ua.Path, "/") == strings.TrimRight(ub.Path, "/")
 }

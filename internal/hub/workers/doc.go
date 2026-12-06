@@ -7,7 +7,7 @@
 //   - identity.go: [Identity], the Hub's two-tier identity as this package sees
 //     it (design hub-identity-v2, protocol 3.0): the ROOT key that Workers pin
 //     and an OPERATIONAL key with its certificate, which signs sig_hub, the
-//     pairing confirmation and every revoke. The keys live in the Hub identity
+//     CPace confirmation of a code and every revoke. The keys live in the Hub identity
 //     service (internal/hub/hubid); a connection takes the snapshot (root,
 //     operational key, certificate, activation generation) once, and the
 //     registry admits it only while its generation is current. [ReadIdentity]
@@ -40,8 +40,10 @@
 // the Hub's supported protocol range (current minor and N-1) that
 // "minion update" compares against (AD-4).
 //
-// Only the connect handshake mode is served here. Stories 4.5 (enroll_invite)
-// and 4.8 (pair_code) register their [ModeHandler] on the [Handler].
+// Only the connect handshake mode is served here. enroll_invite (Story 4.5),
+// enroll_code (epic E1) and register (epic E2) register their [ModeHandler] on
+// the [Handler]. The mode pair_code of the retired pairing code is unknown
+// since epic E6.
 //
 // # Transition chain
 //
@@ -50,13 +52,6 @@
 // connection's snapshot; a Worker pinned to any older root follows it (the
 // transport handshake skips the links before the pinned root and verifies the
 // rest). The master-key rotation itself is hubid.Service.RotateMaster.
-//
-// # Pairing recovery
-//
-// pairing.go resumes a pairing the Hub committed but the Worker never recorded
-// (same code, same Worker key, same owner, until the code's expiry), and
-// pairing_reissue.go lets the owner re-issue the pairing of a Worker that never
-// connected (design 12.2 and 12.3).
 //
 // # Invitation codes
 //
@@ -73,8 +68,9 @@
 // small devices that cannot use codes (Q1), and [Invitations.Create] refuses a
 // reusable key. The enroll_invite mode refuses a one-time key from a client
 // whose hello announces
-// proto.FeatureEnrollCode ("use an invitation code"); reusable keys and the
-// infrastructure key file are not affected.
+// proto.FeatureEnrollCode ("use an invitation code"); the infrastructure key
+// file is not affected. The reusable keys a person made were revoked by the
+// Hub migration 0048 (epic E6).
 //
 // enroll.go serves the handshake mode enroll_code ([RegisterCodeEnroller]):
 // the enroll rate limit and the lookup of the code before any key work, one

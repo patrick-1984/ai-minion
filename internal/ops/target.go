@@ -108,6 +108,14 @@ func validSessionName(s string) bool {
 	return validName(s, maxSessionNameLen, ":.", true)
 }
 
+// MaxWorkerNameLen caps a Worker name in bytes.
+const MaxWorkerNameLen = maxWorkerNameLen
+
+// ValidWorkerName reports whether name can name a Worker: the rule of the
+// human target "worker:session", so non-empty, at most MaxWorkerNameLen bytes,
+// without ":", whitespace or control characters.
+func ValidWorkerName(name string) bool { return validWorkerName(name) }
+
 // validWorkerName accepts non-empty names without ":", whitespace or control
 // characters.
 func validWorkerName(s string) bool {

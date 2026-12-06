@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"sort"
 	"strings"
@@ -25,7 +24,8 @@ const (
 	StepShare Step = iota + 1
 	// StepHub asks for the Hub address and checks it (R76).
 	StepHub
-	// StepPair shows the pairing code and waits for the Hub (R77).
+	// StepPair says whether the Worker is paired and, when it is not, how it
+	// enrolls (R77). The pairing code it showed was retired in epic E6.
 	StepPair
 )
 
@@ -41,8 +41,7 @@ var (
 	ErrInvalidChoice = errors.New("that is not a valid choice")
 	// ErrHubChange means the Worker is already paired with another Hub than
 	// the address chosen. Nothing was changed: pairing is permanent for its
-	// Hub, and only the explicit re-pairing (`minion worker join <address>
-	// --new-code`) or `minion worker reset` replaces it.
+	// Hub, and only `minion worker reset` replaces it.
 	ErrHubChange = errors.New("this Worker is paired with a different Hub")
 )
 
@@ -112,17 +111,12 @@ type Paired struct {
 	Hub string
 }
 
-// Pairing is the pairing port: the existing pairing flow of the Worker. The
-// wizard adds no pairing logic and no cryptography of its own.
+// Pairing is the pairing port: it tells whether the Worker is enrolled with a
+// Hub. The wizard enrolls nothing itself: `minion worker up` does, with an
+// invitation code or a registration.
 type Pairing interface {
 	// Paired reports whether the Worker is already paired, and to whom.
 	Paired(ctx context.Context) (Paired, bool, error)
-	// Pair shows a pairing code on out (or the reason none is available yet)
-	// and waits for the Hub to confirm it. It returns when the pairing
-	// completes or ctx ends. out receives the code and the "paired to" line.
-	// fingerprint is the expected Hub fingerprint ("" for none): any other
-	// Hub is refused before the code is used.
-	Pair(ctx context.Context, hubURL, fingerprint string, out io.Writer) (Paired, error)
 }
 
 // Provided holds the values that flags or environment variables already
@@ -453,8 +447,8 @@ func (w *Wizard) Summary() (Summary, error) {
 // pin of the pairing belongs to that Hub: saving a different address would
 // leave a Worker that cannot authenticate it, and would report the old pairing
 // as done. The previous settings stay as they are until the user decides with
-// `minion worker join <address> --new-code` (re-pairing) or `minion worker
-// reset`. The Hub of the pairing is the recorded one, else the saved address.
+// `minion worker reset`. The Hub of the pairing is the recorded one, else the
+// saved address.
 func (w *Wizard) checkHubChange(ctx context.Context, addr string) error {
 	if addr == "" || w.cfg.Pairing == nil {
 		return nil
@@ -481,8 +475,8 @@ func (w *Wizard) checkHubChange(ctx context.Context, addr string) error {
 		who += " (paired to " + DisplayName(p.Owner) + ")"
 	}
 	return hubChangeError{msg: fmt.Sprintf("%s is paired with the Hub at %s, not the one at %s. Nothing was changed. "+
-		"To use the new Hub, pair again with `minion worker join <address> --new-code` (it revokes the old pairing), "+
-		"or forget this Worker's Hub with `minion worker reset`", who, redact(known), redact(addr))}
+		"To use the new Hub, forget this Worker's Hub with `minion worker reset`, then enroll it there with "+
+		"`minion worker up --server <address>`", who, redact(known), redact(addr))}
 }
 
 // hubChangeError is [ErrHubChange] with the explanation for the user. The
@@ -556,17 +550,17 @@ type PairOutcome struct {
 	Owner string
 	// Already is true when the Worker was paired before the wizard asked.
 	Already bool
-	// Skipped says why no pairing ran: "solo" for a Worker without a Hub, and
-	// "unavailable" when this wizard has no pairing.
+	// Skipped says why the Worker is not paired: "solo" for a Worker without
+	// a Hub, "unavailable" when this wizard has no pairing port, and
+	// "not paired" for a Worker that `minion worker up` enrolls.
 	Skipped string
 }
 
 // Pair runs step 3 after [Wizard.Save]. For a Worker without a Hub it does
-// nothing; for a Worker that is already paired it says so; otherwise it shows
-// the pairing code on out and waits for the Hub to confirm it, until ctx ends.
-// A pairing that ends with ctx is not an error: the settings are saved and the
-// Worker can be paired later with `minion worker pair`.
-func (w *Wizard) Pair(ctx context.Context, out io.Writer) (PairOutcome, error) {
+// nothing; for a Worker that is already paired it says so; otherwise the
+// Worker is not paired yet, and `minion worker up` enrolls it with an
+// invitation code or a registration.
+func (w *Wizard) Pair(ctx context.Context) (PairOutcome, error) {
 	if !w.persisted {
 		return PairOutcome{}, ErrOutOfOrder
 	}
@@ -581,14 +575,7 @@ func (w *Wizard) Pair(ctx context.Context, out io.Writer) (PairOutcome, error) {
 	} else if ok {
 		return PairOutcome{Paired: true, Owner: p.Owner, Already: true}, nil
 	}
-	p, err := w.cfg.Pairing.Pair(ctx, w.hubURL, w.hubFingerprint(), out)
-	if err != nil {
-		if ctx.Err() != nil {
-			return PairOutcome{}, nil
-		}
-		return PairOutcome{}, err
-	}
-	return PairOutcome{Paired: true, Owner: p.Owner}, nil
+	return PairOutcome{Skipped: "not paired"}, nil
 }
 
 func intersect(names, have []string) []string {

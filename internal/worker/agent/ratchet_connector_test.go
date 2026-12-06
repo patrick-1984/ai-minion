@@ -12,7 +12,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/testutil/hubcert"
 	"github.com/patrick-1984/ai-minion/internal/transport"
-	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 func (w *hubWorker) stored(t *testing.T) Enrollment {
@@ -204,15 +203,16 @@ func TestACandidateRootThatFailsLaterStepsLeavesTheRatchetUntouched(t *testing.T
 	}
 }
 
-// The connect mode is not a pairing: it neither reads nor changes the
-// pair_resume record, and the record's root and serial never scope its ratchet.
+// The connect mode is not a pairing: a pair_resume record that a pairing
+// code left before its retirement (epic E6; the table stays, unused) is
+// neither read nor changed, and its root and serial never scope the ratchet.
 func TestConnectModeIgnoresThePairResumeRecord(t *testing.T) {
 	h := newStubHub(t)
 	h.reissue(4)
 	w := newHubWorker(t, h.url(), identity.Pin{Pub: h.key.Public()})
-	rec := store.PairResume{Code: "MN-AAAA-BBBB", PairingID: "AAAA", ExpiresAt: time.Now().Add(time.Hour),
-		RootPub: bytes.Repeat([]byte{5}, 32), Serial: 900, CertSHA256: bytes.Repeat([]byte{6}, 32)}
-	if err := w.st.SavePairResume(context.Background(), rec); err != nil {
+	if _, err := w.st.DB().ExecContext(context.Background(),
+		`INSERT INTO pair_resume (id, code, pairing_id, expires_at, root_pub, chain_position, serial, cert_sha256) VALUES (1, ?, ?, ?, ?, 0, ?, ?)`,
+		"MN-AAAA-BBBB", "AAAA", time.Now().Add(time.Hour).UnixMilli(), bytes.Repeat([]byte{5}, 32), 900, bytes.Repeat([]byte{6}, 32)); err != nil {
 		t.Fatal(err)
 	}
 	h.enrol(w.key.Public())
@@ -220,8 +220,8 @@ func TestConnectModeIgnoresThePairResumeRecord(t *testing.T) {
 	if e := w.stored(t); e.Ratchet.MaxSerial != 4 {
 		t.Fatalf("the record's serial scoped the connect ratchet: %+v", e.Ratchet)
 	}
-	got, err := w.st.LoadPairResume(context.Background())
-	if err != nil || got.Code != rec.Code || got.Serial != 900 {
-		t.Fatalf("connect mode touched the record: %+v %v", got, err)
+	var serial int64
+	if err := w.st.DB().QueryRowContext(context.Background(), `SELECT serial FROM pair_resume WHERE id = 1`).Scan(&serial); err != nil || serial != 900 {
+		t.Fatalf("connect mode touched the record: %d %v", serial, err)
 	}
 }

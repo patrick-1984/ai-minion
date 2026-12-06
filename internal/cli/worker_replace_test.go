@@ -25,7 +25,8 @@ type replaceRig struct {
 	noTTY   bool
 	asked   *bytes.Buffer
 	live    bool
-	hubSeen joinSeen
+	// code is the Hub of the invitation code the new Worker enrolls with.
+	code *fakeCodeDialer
 }
 
 type fakeTTY struct {
@@ -42,7 +43,8 @@ func newReplaceRig(t *testing.T) *replaceRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := &replaceRig{upFixture: f, oldFP: string(fp), asked: &bytes.Buffer{}, live: true}
+	r := &replaceRig{upFixture: f, oldFP: string(fp), asked: &bytes.Buffer{}, live: true, code: &fakeCodeDialer{}}
+	f.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, dialer: r.code}
 	dir := f.stateDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -85,10 +87,12 @@ func newReplaceRig(t *testing.T) *replaceRig {
 	return r
 }
 
+// run runs "worker up" for the Hub at https://new.example:9443 with an
+// invitation code on standard input and args.
 func (r *replaceRig) run(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	text, _ := testJoinToken(t, "https://new.example:9443")
-	return r.runIn(strings.NewReader(text+"\n"), append([]string{"--join", "-", "--non-interactive-share", "all"}, args...)...)
+	return r.runIn(strings.NewReader(testInvitationCode+"\n"),
+		append([]string{"--server", "https://new.example:9443", "--code", "-", "--non-interactive-share", "all"}, args...)...)
 }
 
 func (r *replaceRig) oldIntact(t *testing.T) {
@@ -106,14 +110,6 @@ func (r *replaceRig) oldIntact(t *testing.T) {
 	if _, err := os.Stat(r.stateDir() + replaceBackupSuffix); err == nil {
 		t.Error("the backup copy was left behind")
 	}
-}
-
-func (r *replaceRig) enrolledHook() {
-	r.hook("enroll", func(s agent.Settings) error {
-		var err error
-		r.hubSeen.hub, err = config.ResolveWorkerHub(s.Resolver)
-		return err
-	})
 }
 
 func TestReplaceDeclineIsANoOpWithExitZero(t *testing.T) {
@@ -136,7 +132,7 @@ func TestReplaceDeclineIsANoOpWithExitZero(t *testing.T) {
 			t.Errorf("no message:\n%s", out)
 		}
 		r.oldIntact(t)
-		if len(r.runCalls()) != 0 || strings.Contains(strings.Join(r.events, ","), "old:") || r.hubSeen.hub.Server != "" {
+		if codes, _ := r.code.seen(); len(r.runCalls()) != 0 || strings.Contains(strings.Join(r.events, ","), "old:") || len(codes) != 0 {
 			t.Errorf("answer %q changed something: %v", answer, r.events)
 		}
 	}
@@ -172,16 +168,15 @@ func TestReplaceYesJoinsWithAClearedProfile(t *testing.T) {
 	for name, args := range map[string][]string{"prompt": {"--interactive-replace"}, "flag": {"--replace"}} {
 		r := newReplaceRig(t)
 		r.ttyText = "y\n"
-		r.enrolledHook()
 		out, err := r.run(t, args...)
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", name, err, out)
 		}
-		if r.hubSeen.hub.Server != "https://new.example:9443" || r.hubSeen.hub.Fingerprint != testHubFingerprint() {
-			t.Errorf("%s: the hook saw %+v", name, r.hubSeen.hub)
+		if _, hubs := r.code.seen(); len(hubs) != 1 || hubs[0] != "https://new.example:9443" {
+			t.Errorf("%s: the code went to %v", name, hubs)
 		}
 		cfg := readWorkerUpConfig(t, filepath.Join(r.stateDir(), "config.json"))
-		if cfg[config.KeyServer] != "https://new.example:9443" || cfg[config.KeyHubFingerprint] != testHubFingerprint() {
+		if cfg[config.KeyServer] != "https://new.example:9443" || cfg[config.KeyHubFingerprint] != "" {
 			t.Errorf("%s: config = %v", name, cfg)
 		}
 		if p, _ := agent.ReadPause(r.stateDir()); p {
@@ -199,10 +194,9 @@ func TestReplaceYesJoinsWithAClearedProfile(t *testing.T) {
 func TestReplaceFailureRestoresTheOldProfileAndRestartsIt(t *testing.T) {
 	cases := map[string]func(r *replaceRig){
 		"enrollment fails": func(r *replaceRig) {
-			r.hook("enroll", func(agent.Settings) error { return errors.New("the invitation was refused") })
+			r.code.err = errors.New("the invitation was refused")
 		},
 		"worker never comes up": func(r *replaceRig) {
-			r.enrolledHook()
 			r.deps.readStatus = func(context.Context, string, *ownerSetup) (agent.StatusReport, error) {
 				return agent.StatusReport{}, errors.New("no answer")
 			}
@@ -226,65 +220,26 @@ func TestReplaceFailureRestoresTheOldProfileAndRestartsIt(t *testing.T) {
 	}
 }
 
-func TestReplaceFlagsNeedAJoinToken(t *testing.T) {
+func TestReplaceFlagsNeedAHubAndACode(t *testing.T) {
 	r := newReplaceRig(t)
 	_, err := r.runIn(strings.NewReader(""), "--replace")
-	if err == nil || !strings.Contains(err.Error(), "--join") {
+	if err == nil || !strings.Contains(err.Error(), "invitation code") || strings.Contains(err.Error(), "--join") {
 		t.Fatalf("err = %v", err)
 	}
 	r.oldIntact(t)
 }
 
-// Without any of the three flags, an existing profile is handled exactly as
-// before (the tray keeps its behaviour).
-func TestJoinWithoutReplaceFlagsKeepsTheOldBehaviour(t *testing.T) {
-	r := newReplaceRig(t)
-	r.enrolledHook()
-	_, err := r.run(t, "--legacy-join")
-	if err == nil {
-		t.Fatal("a join over a pinned Hub must still be refused without the flags")
-	}
-	if r.asked.Len() != 0 || strings.Contains(strings.Join(r.events, ","), "old:") {
-		t.Errorf("the replace flow ran: %v", r.events)
-	}
-}
-
-func TestReplaceOnAFreshMachineJustJoins(t *testing.T) {
+func TestReplaceOnAFreshMachineJustEnrolls(t *testing.T) {
 	f := newUpFixture(t, false)
-	var seen joinSeen
-	joinHook(t, f, &seen)
+	d := &fakeCodeDialer{}
+	f.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, dialer: d}
 	f.deps.replace.tty = func() (io.ReadWriteCloser, error) { t.Fatal("asked on a fresh machine"); return nil, nil }
-	text, _ := testJoinToken(t, "https://new.example:9443")
-	if _, err := f.runIn(strings.NewReader(text+"\n"), "--join", "-", "--interactive-replace", "--non-interactive-share", "all"); err != nil {
+	if _, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), "--server", "https://new.example:9443", "--code", "-",
+		"--interactive-replace", "--non-interactive-share", "all"); err != nil {
 		t.Fatal(err)
 	}
-	if seen.hub.Server != "https://new.example:9443" {
-		t.Errorf("hook saw %+v", seen.hub)
-	}
-}
-
-func TestReplacePreparationRechecksConsent(t *testing.T) {
-	r := newReplaceRig(t)
-	out, err := r.run(t, "--prepare-join", "--replace")
-	if err != nil {
-		t.Fatal(err)
-	}
-	consent := strings.TrimSpace(out)
-	if len(consent) != 64 {
-		t.Fatalf("consent = %q", out)
-	}
-	r.oldIntact(t)
-	if _, err := os.Stat(filepath.Join(filepath.Dir(r.stateDir()), ".minion-replace.lock")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("inspection created a lock: %v", err)
-	}
-	if err = agent.WritePause(r.stateDir(), false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.run(t, "--join-consent", consent); err == nil || !strings.Contains(err.Error(), "profile changed") {
-		t.Fatalf("stale consent accepted: %v", err)
-	}
-	if !r.live || len(r.runCalls()) != 0 || len(r.events) != 0 {
-		t.Fatalf("stale consent touched the incumbent: %v", r.events)
+	if _, hubs := d.seen(); len(hubs) != 1 || hubs[0] != "https://new.example:9443" {
+		t.Errorf("the code went to %v", hubs)
 	}
 }
 

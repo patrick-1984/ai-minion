@@ -40,9 +40,7 @@ import android.widget.TextView
 import android.widget.Toast
 import cc.nasz.minion.devicecontrol.DeviceControl
 import java.net.URI
-import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 class MainActivity : Activity() {
     private var worker: WorkerService.LocalBinder? = null
@@ -62,8 +60,6 @@ class MainActivity : Activity() {
     private lateinit var dialOverride: TextView
     private lateinit var workerWords: TextView
     private lateinit var hubWords: TextView
-    private lateinit var pairing: TextView
-    private lateinit var expires: TextView
     private lateinit var registrationText: TextView
     private lateinit var registrationCode: TextView
     private lateinit var registrationAfter: TextView
@@ -79,7 +75,6 @@ class MainActivity : Activity() {
     private lateinit var fileTransfer: CheckBox
     private lateinit var filesFolder: TextView
     private lateinit var done: Button
-    private lateinit var pair: Button
     private lateinit var token: Button
     private lateinit var signIn: Button
     private lateinit var chooseProvider: Button
@@ -227,10 +222,6 @@ class MainActivity : Activity() {
         registration.addView(registrationWords, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         registration.addView(qr, LinearLayout.LayoutParams(dp(240), dp(240)).apply { marginStart = dp(16) })
         details.addView(registration, row(8))
-        pairing = label("", if (television) 32f else 26f, mint, true).apply { typeface = Typeface.MONOSPACE }
-        details.addView(pairing, row(8))
-        expires = label("", 15f, ink)
-        details.addView(expires, row(4))
         hubWords = label("", 18f, Color.WHITE)
         details.addView(hubWords, row(10))
         workerWords = label("", 18f, Color.WHITE)
@@ -243,7 +234,6 @@ class MainActivity : Activity() {
         details.addView(updateStatus, row(8))
 
         done = button("OK, keep running in the background") { keepRunningInBackground() }
-        pair = button("Pair with a Hub") { showJoin(Join.PAIR) }
         // Epic E1: the invitation code replaced the join token.
         token = button("Use an invitation code") { showJoin(Join.CODE) }
         // Epic E2: register this device by signing in, once the embedded Worker registers.
@@ -269,7 +259,7 @@ class MainActivity : Activity() {
         installUpdate = button("Install update") { installUpdateNow() }
         // An app install from Minion files waits for the system confirmation (D-pad: no touch on TV).
         installApp = button("Install app") { worker?.confirmAppInstall() }
-        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, pair, token, signIn, start, pause, stop, enable,
+        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, token, signIn, start, pause, stop, enable,
             disable)) page.addView(action, row(10))
 
         share = CheckBox(this).apply {
@@ -329,19 +319,6 @@ class MainActivity : Activity() {
         hub.show(if (value.hub.isBlank()) "No Hub configured" else "Hub\n${value.hub}")
         dialOverride.show(if (value.dialOverride.isBlank()) "" else
             "Hub address override\n${HubDialOverride.describe(value.dialOverride)} (TLS still checks the name)")
-        if (value.code.isBlank()) {
-            pairing.show("")
-            expires.show("")
-            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        } else {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-            pairing.show(value.code)
-            val deadline = runCatching {
-                DateTimeFormatter.ofPattern("h:mm a").withZone(ZoneId.systemDefault()).format(Instant.parse(value.expires))
-            }.getOrNull()
-            expires.show("Compare the Hub words, then enter this code in Workers > Add worker." +
-                if (deadline == null) "" else " Expires at $deadline.")
-        }
         val registration = value.registration?.screen(television, ZoneId.systemDefault())
         registrationText.show(registration?.text.orEmpty())
         registrationCode.show(registration?.code.orEmpty())
@@ -358,11 +335,14 @@ class MainActivity : Activity() {
             false -> if (value.usage.required) "Usage monitoring pending local acceptance" else "Usage monitoring acceptance is available"
             null -> ""
         })
-        done.visible(value.wanted && !value.busy && value.code.isBlank())
-        // The embedded Worker takes invitation codes, so it pairs with a pairing code only on a terminal.
-        pair.visible(false)
-        token.visible(!configured && !value.busy)
-        signIn.visible(!configured && !value.busy)
+        done.visible(value.wanted && !value.busy)
+        // A saved Hub without an enrollment or a registration, saved or running (a pairing that never finished
+        // before the pairing code was retired, epic E6): the stopped Worker enrolls again.
+        // A saved registration that waits is never replaced by a new enrollment.
+        val enroll = !value.busy && !value.registrationSaved &&
+            (!configured || (value.reported && !value.wanted && !value.paired && registration == null))
+        token.visible(enroll)
+        signIn.visible(enroll)
         chooseProvider.visible(registration?.choose == true && !value.busy)
         openSignIn.visible(signInPage.isNotEmpty() && !value.busy)
         start.visible(configured && !value.wanted && !value.busy)
@@ -378,7 +358,8 @@ class MainActivity : Activity() {
         fileTransfer.visible(!value.busy)
         filesFolder.show(if (value.busy) "" else filesLine(value))
         reviewUsage.visible(value.usage?.accepted == false && !value.busy)
-        forget.visible(configured && !value.wanted && !value.busy)
+        // A saved registration without a saved Hub (a first setup that stopped in between) can be dropped here.
+        forget.visible((configured || value.registrationSaved) && !value.wanted && !value.busy)
         clearOverride.visible(value.dialOverride.isNotBlank() && !value.wanted && !value.busy)
         val update = value.update
         updateStatus.show(if (configured) updateText(update) else "")
@@ -395,7 +376,7 @@ class MainActivity : Activity() {
             it.text = value.deviceControl.ifEmpty { "Device control: off" }
         }
         val controls = listOfNotNull(
-            chooseProvider, openSignIn, installApp, installUpdate, done, pair, token, signIn, start, pause, stop, enable, disable, share, fileTransfer,
+            chooseProvider, openSignIn, installApp, installUpdate, done, token, signIn, start, pause, stop, enable, disable, share, fileTransfer,
             reviewUsage, forget, clearOverride, allowInstalls, updatePolicy, deviceControl,
         )
         for (control in controls) control.isEnabled = worker != null
@@ -410,8 +391,8 @@ class MainActivity : Activity() {
         if (signInPage.isNotEmpty() && !isFinishing && !isDestroyed && worker?.takeHandOff(signInPage) == true) {
             openSignIn(signInPage)
         }
-        // Not over a pairing in progress: only once the Hub knows this Worker.
-        if (configured && value.paired && value.code.isBlank() && !value.busy && worker != null && installQuestion == null &&
+        // Only once the Hub knows this Worker.
+        if (configured && value.paired && !value.busy && worker != null && installQuestion == null &&
             !update.canInstall && update.selfSigned && update.policy != UpdatePolicy.OFF && !isFinishing && !isDestroyed &&
             !workerPreferences(this).getBoolean(INSTALL_SETUP_ASKED, false)) {
             askInstallSetup()
@@ -597,24 +578,20 @@ class MainActivity : Activity() {
         return lines.joinToString("\n")
     }
 
-    // PAIR: the Hub address, then a pairing code on the screen. TOKEN: a join token. CODE: the Hub address and an
-    // invitation code (epic E1). The token and the code are secrets: hidden input, a secure window, no autofill,
-    // no saved state. SIGN_IN: the Hub address, then the sign-in that registers this device (epic E2).
-    private enum class Join { PAIR, TOKEN, CODE, SIGN_IN }
+    // CODE: the Hub address and an invitation code (epic E1). The code is a secret: hidden input, a secure window,
+    // no autofill, no saved state. SIGN_IN: the Hub address, then the sign-in that registers this device (epic E2).
+    // The pairing code and the join token were retired (epic E6).
+    private enum class Join { CODE, SIGN_IN }
 
     private fun showJoin(kind: Join) {
-        val byToken = kind == Join.TOKEN
         val byCode = kind == Join.CODE
-        val bySignIn = kind == Join.SIGN_IN
         val input = EditText(this).apply {
-            hint = if (byToken) "Paste the join token" else "https://hub.example"
+            hint = "https://hub.example"
             setSingleLine()
-            filters = arrayOf(InputFilter.LengthFilter(if (byToken) 4096 else 1024))
+            filters = arrayOf(InputFilter.LengthFilter(1024))
             isSaveEnabled = false
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
-            inputType = InputType.TYPE_CLASS_TEXT or if (byToken) {
-                InputType.TYPE_TEXT_VARIATION_PASSWORD
-            } else InputType.TYPE_TEXT_VARIATION_URI
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
         val codeInput = EditText(this).apply {
@@ -655,7 +632,7 @@ class MainActivity : Activity() {
         val overrideHelp = TextView(this).apply {
             text = "Advanced: Hub address override (optional)\n" +
                 "Use only when this network's DNS cannot find the Hub. Enter the Hub's IP address, such as 192.0.2.10; " +
-                (if (byCode || bySignIn) "the name comes from the Hub URL. " else "the name comes from the Hub URL or the join token. ") +
+                "the name comes from the Hub URL. " +
                 "TLS still checks the Hub's certificate name."
             textSize = 16f
         }
@@ -676,7 +653,7 @@ class MainActivity : Activity() {
             setPadding(dp(22), dp(12), dp(22), 0)
             addView(input)
             if (byCode) addView(codeInput, row(8))
-            if (byCode || bySignIn) addView(keyInput, row(8))
+            addView(keyInput, row(8))
             addView(disclosure, row(12))
             addView(usage, row(8))
             addView(selection, row(12))
@@ -685,27 +662,23 @@ class MainActivity : Activity() {
         }
         val dialog = AlertDialog.Builder(this)
             .setTitle(when (kind) {
-                Join.PAIR -> "Pair with a Hub"
                 Join.SIGN_IN -> "Sign in to a Hub"
-                else -> "Join a Hub"
+                Join.CODE -> "Join a Hub"
             })
             .setView(ScrollView(this).apply { addView(form) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton(when (kind) {
-                Join.PAIR -> "Show pairing code"
                 Join.SIGN_IN -> "Sign in"
-                else -> "Join"
+                Join.CODE -> "Join"
             }, null)
             .create()
-        if (byToken || byCode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (byCode) dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         dialog.setOnShowListener {
             val submit = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             submit.setOnClickListener {
                 val value = input.text.toString().trim()
-                val valid = if (byToken) value.startsWith("mnj1-") && value.none(Char::isWhitespace)
-                    else validServer(value)
-                if (!valid) {
-                    input.error = if (byToken) "Paste a Minion join token from the Hub." else "Enter a full Hub URL, such as https://hub.example"
+                if (!validServer(value)) {
+                    input.error = "Enter a full Hub URL, such as https://hub.example"
                     return@setOnClickListener
                 }
                 val code = if (byCode) InvitationCode.parse(codeInput.text.toString().trim()) else null
@@ -717,7 +690,7 @@ class MainActivity : Activity() {
                 val overrideText = overrideInput.text.toString().trim()
                 var dialValue = ""
                 if (overrideText.isNotEmpty()) {
-                    val host = if (byToken) HubDialOverride.hostOfToken(value) else HubDialOverride.hostOfServer(value)
+                    val host = HubDialOverride.hostOfServer(value)
                     val address = HubDialOverride.address(overrideText)
                     if (host == null) {
                         overrideInput.error = "The Hub address has no hostname to override. Leave this field empty."
@@ -739,10 +712,8 @@ class MainActivity : Activity() {
                 val target = worker ?: return@setOnClickListener
                 val selectionValue = if (selection.isChecked) "all" else "none"
                 when (kind) {
-                    Join.TOKEN -> target.join(value, selectionValue, usage.isChecked, dialValue)
                     Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, selectionValue, usage.isChecked, dialValue,
                         keyInput.text.toString().trim())
-                    Join.PAIR -> target.pair(value, selectionValue, usage.isChecked, dialValue)
                     Join.SIGN_IN -> target.register(value, selectionValue, usage.isChecked, dialValue, keyInput.text.toString().trim())
                 }
                 input.text.clear()
