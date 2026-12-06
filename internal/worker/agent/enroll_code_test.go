@@ -764,15 +764,15 @@ func TestWorkerEnrollCodeConcurrentRunsKeepTheFirstRoot(t *testing.T) {
 // Another network failure gets no such advice.
 func TestWorkerEnrollCodeClosedBeforeTheHubHello(t *testing.T) {
 	code := identity.NewPairingCode()
-	run := func(fail error) (error, int) {
+	run := func(fail error) (int, error) {
 		w := newCodeWorker(t, "")
 		d := &scriptedCodeDialer{steps: []func(CodeParams) (*CodeOutcome, error){
 			func(CodeParams) (*CodeOutcome, error) { return nil, fail },
 		}}
 		_, err := w.enroller(t, "https://hub.invalid", func(c *CodeEnrollerConfig) { c.Dialer = d }).Enroll(context.Background(), code)
-		return err, d.calls
+		return d.calls, err
 	}
-	err, calls := run(fmt.Errorf("%w: %w", transport.ErrClosedBeforeHello, io.EOF))
+	calls, err := run(fmt.Errorf("%w: %w", transport.ErrClosedBeforeHello, io.EOF))
 	if !errors.Is(err, transport.ErrClosedBeforeHello) || !strings.Contains(err.Error(), "must be updated for invitation codes") ||
 		calls != DefaultInviteAttempts {
 		t.Fatalf("closed before the hello: %v after %d attempts", err, calls)
@@ -780,7 +780,7 @@ func TestWorkerEnrollCodeClosedBeforeTheHubHello(t *testing.T) {
 	if errors.Is(err, ErrHubWithoutCodes) {
 		t.Error("a closed connection was taken for a Hub without codes")
 	}
-	if err, _ := run(io.ErrUnexpectedEOF); strings.Contains(err.Error(), "must be updated") {
+	if _, err := run(io.ErrUnexpectedEOF); strings.Contains(err.Error(), "must be updated") {
 		t.Errorf("another network failure: %v", err)
 	}
 }
