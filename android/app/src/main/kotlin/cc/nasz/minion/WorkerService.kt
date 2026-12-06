@@ -52,9 +52,10 @@ internal data class WorkerView(
     val appInstall: AppInstallView = AppInstallView(),
     // The registration the running Worker reports (epic E2); null when there is none.
     val registration: Registration? = null,
-    // Whether the Worker status (paired among it) could be read and names no registration that waits, saved or
-    // running.
+    // Whether the Worker status (paired among it) could be read.
     val reported: Boolean = false,
+    // Whether the Worker state holds a registration that waits, running Worker or not.
+    val registrationSaved: Boolean = false,
 )
 
 internal fun workerPreferences(context: Context): SharedPreferences =
@@ -624,8 +625,8 @@ class WorkerService : Service() {
             share?.optString("mode") != "none", autostartEnabled(preferences),
             usage, preferences.getString(HubDialOverride.PREFERENCE, null).orEmpty(), updater.view,
             if (DeviceControl.available && DeviceControl.get(this).enabled) DeviceControl.get(this).statusLine() else "",
-            fileTransfer, native.minionFilesPath, filesUnavailable(r), appInstaller.view, registration,
-            r != null && !r.optBoolean("registration_saved"),
+            fileTransfer, native.minionFilesPath, filesUnavailable(r), appInstaller.view, registration, r != null,
+            r?.optBoolean("registration_saved") == true,
         )
         main.post {
             if (v != view) {

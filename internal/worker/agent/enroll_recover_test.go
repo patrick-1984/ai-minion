@@ -159,6 +159,11 @@ func TestRecoverHubKeepsTheHubOfALegacyJoinTokenContainer(t *testing.T) {
 		t.Fatal("a configured server did not suppress recovery")
 	}
 	file.Delete(config.KeyServer)
+	// An empty server given by flag stays Solo.
+	solo := &config.Resolver{Role: config.ScopeWorker, File: file, Flags: config.MapSource{config.KeyServer: ""}, LookupEnv: res.LookupEnv}
+	if _, ok, err := e.RecoverHub(context.Background(), solo); ok || err != nil {
+		t.Fatal("an explicit empty --server did not keep Solo")
+	}
 	delete(env, "MINION_JOIN_FILE")
 	if _, ok, err := e.RecoverHub(context.Background(), res); ok || err != nil {
 		t.Fatal("recovered an old enrollment without a join token in the environment")

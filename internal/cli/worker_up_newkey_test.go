@@ -498,7 +498,7 @@ func TestWorkerNewKeyRechecksTheHubAtTheRenewal(t *testing.T) {
 	s := agent.Settings{WorkerCore: config.WorkerCore{StateDir: dir, Name: "build-box"},
 		Resolver: &config.Resolver{Role: config.ScopeWorker, Flags: config.MapSource{config.KeyServer: "https://other.example:9443"}}}
 	var out bytes.Buffer
-	err := renewWorkerKey(context.Background(), s, workerCodeDeps{hubDialer: hub, retireWait: time.Second}, false, &out)
+	err := renewWorkerKey(context.Background(), s, workerCodeDeps{hubDialer: hub, retireWait: time.Second}, nil, &out)
 	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("err = %v\n%s", err, &out)
 	}
@@ -507,5 +507,42 @@ func TestWorkerNewKeyRechecksTheHubAtTheRenewal(t *testing.T) {
 	}
 	if _, ok := codeEnrollment(t, dir); !ok {
 		t.Error("the enrollment was ended")
+	}
+}
+
+// The key of an enrollment under way is kept only for the same invitation
+// code at the same Hub endpoint (https and wss name one endpoint); another
+// code gets the new key.
+func TestWorkerNewKeyMatchesTheEnrollmentUnderWay(t *testing.T) {
+	for _, tc := range []struct {
+		name, hub, pairingID string
+		keep                 bool
+	}{
+		{"the same code at the wss address", "wss://hub.example:8443", mustCode(t).PairingID(), true},
+		{"another code at the same Hub", testCodeHub, identity.NewPairingCode().PairingID(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, kd, _, _, oldKey := newKeyFixture(t, "")
+			st, err := store.OpenContext(context.Background(), f.stateDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := agent.NewEnrollments(st, f.stateDir()).Wipe(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.SaveEnrollResume(context.Background(), store.EnrollResume{HubURL: tc.hub, PairingID: tc.pairingID,
+				RootPub: bytes.Repeat([]byte{9}, 32), Serial: 1, CertSHA256: bytes.Repeat([]byte{1}, 32)}); err != nil {
+				t.Fatal(err)
+			}
+			_ = st.Close()
+			out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+			if err != nil {
+				t.Fatalf("worker up --new-key: %v\n%s", err, out)
+			}
+			if kept := bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey); kept != tc.keep || len(kd.keys) != 1 ||
+				bytes.Equal(kd.keys[0], oldKey) != tc.keep {
+				t.Fatalf("old key kept = %v, want %v\n%s", kept, tc.keep, out)
+			}
+		})
 	}
 }

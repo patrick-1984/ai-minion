@@ -396,7 +396,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		if err := deps.code.newKeyBound(cmdContext(cmd), &upState{dir: core.StateDir}); err != nil {
 			return err
 		}
-		if err := renewWorkerKey(cmdContext(cmd), s, deps.codes, deps.code.registers(), cmd.OutOrStdout()); err != nil {
+		if err := renewWorkerKey(cmdContext(cmd), s, deps.codes, code, cmd.OutOrStdout()); err != nil {
 			return err
 		}
 	}
@@ -617,7 +617,7 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		}
 	}
 	if deps.code.renews() && !helper {
-		if err := renewWorkerKey(ctx, hookSettings, deps.codes, deps.code.registers(), out); err != nil {
+		if err := renewWorkerKey(ctx, hookSettings, deps.codes, code, out); err != nil {
 			return err
 		}
 	}

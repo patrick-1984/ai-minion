@@ -37,6 +37,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -157,9 +159,9 @@ func (c *upCode) newKeyBound(ctx context.Context, st *upState) error {
 // and makes the first attempt to retire the old key at the Hub of its
 // enrollment. It runs right before the enrollment with the code or the
 // registration; an error stops the command with nothing installed or
-// changed. register is the path of the enrollment: a registration, or else an
-// invitation code.
-func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, register bool, out io.Writer) error {
+// changed. code is the invitation code that enrolls the new key; nil means a
+// registration.
+func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, code *identity.PairingCode, out io.Writer) error {
 	// The Hub fingerprint that the enrollment checks: a malformed one stops
 	// here, before the old key is retired.
 	hub, err := config.ResolveWorkerHub(s.Resolver)
@@ -189,10 +191,11 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, reg
 			"at the Hub the Worker is enrolled with, so nothing was changed", safeURL(cur.HubURL), safeURL(hub.Server), newKeyFlag)
 	}
 	if !enrolled {
-		// An enrollment of the current key on the same path that is under
-		// way (the Hub admitted the key and its reply was lost, or the
-		// request waits) keeps that key: running the same command again
-		// finishes it. A record of the other path does not.
+		// An enrollment of the current key that is under way at the same
+		// Hub, with the same invitation code or by a registration as now
+		// (the Hub admitted the key and its reply was lost, or the request
+		// waits), keeps that key: running the same command again finishes
+		// it. Another code, the other path or another Hub does not.
 		er, enrolling, err := enr.LoadEnrollResume(ctx)
 		if err != nil {
 			return err
@@ -201,10 +204,10 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, reg
 		if err != nil {
 			return err
 		}
-		enrolling = enrolling && sameHubURL(er.HubURL, hub.Server)
-		registering = registering && sameHubURL(rec.HubURL, hub.Server)
+		enrolling = enrolling && code != nil && er.PairingID == code.PairingID() && sameHubEndpoint(er.HubURL, hub.Server)
+		registering = registering && sameHubEndpoint(rec.HubURL, hub.Server)
 		byCode := registering && rec.Basis == store.RegisterBasisCode
-		if register && registering && !byCode || !register && (enrolling || byCode) {
+		if code == nil && registering && !byCode || code != nil && (enrolling || byCode) {
 			_, _ = fmt.Fprintln(out, "Kept the Worker key: its enrollment with the Hub is under way with that key.")
 			return nil
 		}
@@ -257,4 +260,15 @@ func retireOldIdentity(ctx context.Context, cfg agent.RetirerConfig, wait time.D
 	_, _ = fmt.Fprintln(out, "The Hub could not revoke the old identity yet. It is kept until the Hub confirms: the Worker service retries\n"+
 		"whenever it runs (`minion worker run`)"+after)
 	return ret
+}
+
+// sameHubEndpoint reports whether two Hub addresses name the same endpoint,
+// as the enrollment compares them (https and wss are one endpoint).
+func sameHubEndpoint(a, b string) bool {
+	ua, errA := transport.ConnectURL(a)
+	ub, errB := transport.ConnectURL(b)
+	if errA != nil || errB != nil {
+		return a == b
+	}
+	return ua == ub
 }

@@ -148,11 +148,11 @@ func init() {
 			waits := false
 			// --new-key: the new key comes right before the enrollment.
 			newKey, _ := cmd.Flags().GetBool(newKeyFlag)
-			renew := func(register bool) error {
+			renew := func(code *identity.PairingCode) error {
 				if !newKey {
 					return nil
 				}
-				return renewWorkerKey(ctx, s, workerCodeDeps{}, register, out)
+				return renewWorkerKey(ctx, s, workerCodeDeps{}, code, out)
 			}
 			if v, _ := cmd.Flags().GetString(codeFlag); v == "-" {
 				// The parent hands the invitation code over on standard
@@ -165,7 +165,7 @@ func init() {
 				if err != nil {
 					return errors.New("the invitation code handed over by worker up is malformed")
 				}
-				if err := renew(false); err != nil {
+				if err := renew(&code); err != nil {
 					return err
 				}
 				reg, err := enrollWithCode(ctx, s, code, nil, out)
@@ -185,7 +185,7 @@ func init() {
 					}
 				}
 			} else if register, _ := cmd.Flags().GetBool(registerFlag); register {
-				if err := renew(true); err != nil {
+				if err := renew(nil); err != nil {
 					return err
 				}
 				approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
