@@ -347,24 +347,50 @@ func (s *Store) RevokeInvitationCode(ctx context.Context, id string, nowMS int64
 
 // RetireInvitationCode retires the invitation code id for good (a wrong
 // confirmation in its exchange) and erases its sealed value. It is idempotent
-// and returns ErrInvitationNotFound for an unknown id.
+// and returns ErrInvitationNotFound for an unknown id. The first end of the
+// code is added to the withdrawal list before it commits, as a revocation
+// is; a line that cannot be written fails it.
 func (s *Store) RetireInvitationCode(ctx context.Context, id string, nowMS int64) error {
-	return endInvitationCode(ctx, s.db, `retired_at`, id, nowMS)
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		ended, err := invitationCodeEnded(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := endInvitationCode(ctx, tx, `retired_at`, id, nowMS); err != nil || ended {
+			return err
+		}
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationCodeRevoked, ID: id, At: withdrawalAt(nowMS)})
+	})
+}
+
+// invitationCodeEnded reports whether the invitation code id is revoked or
+// retired; ErrInvitationNotFound for an unknown id.
+func invitationCodeEnded(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var ended bool
+	err := tx.QueryRowContext(ctx,
+		`SELECT revoked_at IS NOT NULL OR retired_at IS NOT NULL FROM invitation_codes WHERE id = ?`, id).Scan(&ended)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return false, ErrInvitationNotFound
+	case err != nil:
+		return false, fmt.Errorf("store: read invitation code: %w", err)
+	}
+	return ended, nil
 }
 
 // CountWrongGuess adds one wrong guess (a wrong confirmation in its exchange)
 // to the invitation code id. The guess that makes [MaxCodeWrongGuesses]
 // retires the code for good and erases its sealed value, as
-// [Store.RetireInvitationCode] does. It reports whether the code is retired
+// [Store.RetireInvitationCode] does, and adds it to the withdrawal list. It reports whether the code is retired
 // now and returns ErrInvitationNotFound for an unknown id.
 func (s *Store) CountWrongGuess(ctx context.Context, id string, nowMS int64) (retired bool, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE invitation_codes SET wrong_guesses = wrong_guesses + 1 WHERE id = ?`, id)
+		ended, err := invitationCodeEnded(ctx, tx, id)
 		if err != nil {
-			return fmt.Errorf("store: count a wrong guess: %w", err)
+			return err
 		}
-		if n, err := res.RowsAffected(); err == nil && n == 0 {
-			return ErrInvitationNotFound
+		if _, err := tx.ExecContext(ctx, `UPDATE invitation_codes SET wrong_guesses = wrong_guesses + 1 WHERE id = ?`, id); err != nil {
+			return fmt.Errorf("store: count a wrong guess: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE invitation_codes SET retired_at = COALESCE(retired_at, ?), code_sealed = NULL
@@ -374,6 +400,10 @@ func (s *Store) CountWrongGuess(ctx context.Context, id string, nowMS int64) (re
 		if err := tx.QueryRowContext(ctx,
 			`SELECT retired_at IS NOT NULL FROM invitation_codes WHERE id = ?`, id).Scan(&retired); err != nil {
 			return fmt.Errorf("store: read a guessed code: %w", err)
+		}
+		// The guess that retires the code adds it to the withdrawal list.
+		if retired && !ended {
+			return s.appendWithdrawals(Withdrawal{Kind: WithdrawalInvitationCodeRevoked, ID: id, At: withdrawalAt(nowMS)})
 		}
 		return nil
 	})
