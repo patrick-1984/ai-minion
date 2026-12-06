@@ -725,9 +725,9 @@ func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...O
 	// start of a Hub that keeps one, so a database that cannot be read (the
 	// reason for many restores) is replaced then; without a list it may hold
 	// the only record of a withdrawal, and nothing is replaced.
-	// Only a list that existed before this restore counts: one that the
-	// failed keep created is removed again. A list that cannot be read or
-	// written replaces nothing either.
+	// Only a list that existed before this restore counts (a new list is
+	// published only whole, so a failed keep leaves none). A list that cannot
+	// be read or written replaces nothing either.
 	var notKept error
 	listPath := filepath.Join(dir, WithdrawalsFile)
 	_, lerr := os.Stat(listPath)
@@ -735,7 +735,6 @@ func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...O
 		var listErr withdrawalListError
 		switch {
 		case errors.Is(lerr, fs.ErrNotExist):
-			_ = os.Remove(listPath)
 			return RestoreResult{}, fmt.Errorf("%w: the withdrawals of the database in %s could not be added to the withdrawal list, and there is no list yet, so nothing was replaced: %v", ErrBackup, dir, err)
 		case lerr != nil || errors.As(err, &listErr):
 			return RestoreResult{}, fmt.Errorf("%w: the withdrawals of the database in %s could not be added to the withdrawal list, so nothing was replaced: %v", ErrBackup, dir, err)
