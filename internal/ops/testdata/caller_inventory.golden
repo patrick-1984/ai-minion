@@ -1,0 +1,44 @@
+| Class | Path | Device | Origin | Source Worker | Source proof | Rules |
+|---|---|---|---|---|---|---|
+| K1 | rest | none | user | none | - | user |
+| K2 | rest | none | apikey | none | - | api_key |
+| K3 | call_stream | calling_worker | worker | caller | claimed | own_worker |
+| K4 | call_stream | calling_worker | worker | caller | claimed | nomination, acceptance_flags |
+| K5 | call_stream | calling_worker | worker | caller | claimed | direct_grant |
+| K6 | call_stream | calling_worker | apikey | caller | - | api_key |
+| K7 | master_lane | calling_worker | worker | caller | verified | bound_nomination, acceptance_flags, direct_grant, pinned_grant |
+| K9 | hub | hub | worker | receiver | - | hub |
+
+| Operation | Classes | Flag | Resource | Target Worker from | Hub members | Hub answers | Two ends | Several Workers | Max arguments | Enforcement |
+|---|---|---|---|---|---|---|---|---|---|---|
+| adb_disable | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| adb_status | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| answer | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
+| app_install | K1 K2 K4 K5 K7 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| app_install_status | K1 K2 K4 K5 K7 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| file_list | K1 K2 K4 K5 K7 | files_pull | session | target | - | no | no | no | 1024 KiB | file_end |
+| file_pull | K1 K2 K4 K5 K7 | files_pull | session | target | leg_token, max_bytes, max_entries, transfer_id | no | yes | no | 1024 KiB | file_end |
+| file_push | K1 K2 K4 K5 K7 | files_push | session | target | leg_token, max_bytes, max_entries, transfer_id | no | yes | no | 1024 KiB | file_end |
+| file_receipt | K1 K2 K3 | - | session | transfer | - | yes | no | no | 1024 KiB | hub |
+| local_audit_v1 | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
+| master_call_v1 | K7 | - | inner | inner | - | no | no | no | 128 KiB | inner |
+| pipe_read | K1 K2 K3 K4 K6 | - | session | target | - | yes | no | no | 64 KiB | hub |
+| pipe_send | K1 K2 K3 K4 K6 | - | session | target | message_id | no | no | no | 64 KiB | op_server |
+| pipe_wait | K1 K2 K3 K4 K6 | - | session | target | - | yes | no | no | 64 KiB | hub |
+| send_keys | K1 K2 K4 K5 | command_shell | session | target | - | no | no | no | 64 KiB | op_server |
+| send_text | K1 K2 K4 K5 K7 | command_shell | session | target | agent_only, submit | no | no | no | 1024 KiB | op_server |
+| session_capture | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
+| session_create | K1 K2 | - | worker | request | - | no | no | no | 1024 KiB | op_server |
+| session_keep_set | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
+| session_snapshot | K1 K2 K4 K5 K7 | - | session | target | - | no | no | no | 64 KiB | op_server |
+| sessions_list | K1 K2 K4 K5 K7 | - | worker | request | - | no | no | no | 64 KiB | op_server |
+| set_task | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
+| share_get | K1 K2 | - | worker | worker_id | with_revision | no | no | no | 64 KiB | op_server |
+| share_set | K1 K2 | - | worker | worker_id | op_seq, with_revision | no | no | no | 1024 KiB | op_server |
+| worker_debug | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| worker_logs | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| worker_retire | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
+| worker_update | K1 K2 | - | worker | worker_id | - | no | no | no | 1024 KiB | op_server |
+| worker_update_status | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| worker_usage | K1 K2 K9 | - | worker | worker_id | account_id, after_event | no | no | no | 64 KiB | op_server |
+| workers_list | K1 K2 K4 K5 K7 | - | workers | none | - | yes | no | no | 64 KiB | hub |
