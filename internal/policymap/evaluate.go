@@ -20,6 +20,11 @@ type Request struct {
 	// Actions are the actions of the request: what the Hub computed for this
 	// caller on this target.
 	Actions []ops.Action
+	// PromptOnly is set for a send_text whose arguments make it a prompt:
+	// agent-only, submitted and not forced. A Message grant may send it
+	// (design D3): the Hub accepts message or operate for it and adds operate
+	// for the executor, whose agent-only guard keeps it a prompt.
+	PromptOnly bool
 }
 
 // Decision is what the map allows for one request.
@@ -85,7 +90,7 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 	}
 	in := func(c ops.CallerClass) bool { return slices.Contains(row.Classes, c) }
 	var own, ruled []ops.Action
-	shell := false
+	shell, prompt := false, false
 	switch o.Kind {
 	case proto.OriginUser:
 		if u := m.user(o.UserID); u != nil && in(ops.CallerUser) {
@@ -125,14 +130,28 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 				ruled = append(ruled, acts...)
 				shell = shell || shellRule && row.Flag == ops.FlagCommandShell &&
 					slices.Contains(intersect(acts, rq.Actions), ops.ActionOperate)
+				prompt = prompt || r.Kind == KindDirect && slices.Contains(intersect(acts, rq.Actions), ops.ActionMessage)
 			}
 		}
 	}
+	accepted := op.Actions
+	// A prompt of a direct grant that gives message (a Message grant) is
+	// accepted as the Hub accepts it (route.go, requestDecision).
+	prompt = prompt && rq.PromptOnly && rq.Op == ops.OpSendText
+	if prompt {
+		accepted = ops.MustActionSet(ops.ActionOperate, ops.ActionMessage)
+	}
 	eff := intersect(append(slices.Clone(own), ruled...), rq.Actions)
-	if !op.Actions.Permits(eff...) {
+	if !accepted.Permits(eff...) {
 		return Decision{}, refuse()
 	}
-	return Decision{Actions: eff, Granted: op.Actions.Permits(intersect(ruled, rq.Actions)...), ShellOK: shell}, nil
+	granted := accepted.Permits(intersect(ruled, rq.Actions)...)
+	if prompt && !slices.Contains(eff, ops.ActionOperate) && slices.Contains(rq.Actions, ops.ActionOperate) {
+		// The executor sends the prompt under the operate the Hub added; its
+		// agent-only guard keeps it a prompt to an agent pane.
+		eff = intersect(append(eff, ops.ActionOperate), rq.Actions)
+	}
+	return Decision{Actions: eff, Granted: granted, ShellOK: shell}, nil
 }
 
 // refuse is the refusal of the map: the existing forbidden error shape.

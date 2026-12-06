@@ -51,7 +51,9 @@ the `source_proof` when the request names its calling session.
   needed (decide.go:144-146, 367). The origin names the caller, which is the receiver. At a Worker it arrives
   only as `pipe_send`; every other operation served to it is answered by the Hub.
 - **K4, a session-control nomination.** The name-only nomination of the calling session (table
-  `session_control`, `lookupGrant`, internal/hub/workers/callserver.go:757). It wins over an `api_key` of the same
+  `master_session`, into which migration 0025 moved the rows of `session_control`; `lookupGrant`,
+  internal/hub/workers/callserver.go:757). A migrated row keeps its saved targets (`legacy_targets_json`), which
+  narrow the targets its acceptances give it. It wins over an `api_key` of the same
   call. Rule `nomination`: read, operate and message, intersected with the owner's standing, on the targets that
   the acceptances of the target Workers give it (`accept_all` or a `control_accept` row, with its session
   limits). Rule `acceptance_flags`: the files_pull, files_push and apps_install flags of the target's acceptance

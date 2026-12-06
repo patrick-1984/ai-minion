@@ -11,7 +11,9 @@ package proto
 // either frame.
 
 import (
+	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math"
 )
@@ -133,16 +135,20 @@ func (a PolicyAck) Validate() error {
 	return nil
 }
 
-// ParseEnforcement reads the member enforcement of a welcome. An empty value
-// (the member is absent: an older Hub) is the legacy model, EnforcementMap is
-// map enforcement. Any other value is proto_incompatible with a message that
-// names it: the Worker then ends the connection and takes no work. It is never
-// treated as legacy.
-func ParseEnforcement(v string) (mapEnforcement bool, err error) {
-	switch v {
-	case "":
+// ParseEnforcement reads the member enforcement of a welcome as it arrived
+// (raw: its JSON value, empty when the member is absent). An absent member (an
+// older Hub) is the legacy model, the string EnforcementMap is map
+// enforcement. Any other value, the empty string and null included, is
+// proto_incompatible with a message that names it: the Worker then ends the
+// connection and takes no work. It is never treated as legacy.
+func ParseEnforcement(raw json.RawMessage) (mapEnforcement bool, err error) {
+	if len(raw) == 0 {
 		return false, nil
-	case EnforcementMap:
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		v = string(raw)
+	} else if v == EnforcementMap {
 		return true, nil
 	}
 	return false, NewError(CodeProtoIncompatible, fmt.Sprintf(

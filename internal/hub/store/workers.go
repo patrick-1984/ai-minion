@@ -255,8 +255,11 @@ func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy
 		w.Pub, w.ID, w.Name, w.OwnerID, w.Kind, w.CreatedAt, removedAt, removedBy); err != nil {
 		return fmt.Errorf("store: insert tombstone: %w", err)
 	}
-	if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
-		return err
+	// A pending Worker is in no access map, so its removal changes none.
+	if !w.Pending {
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return err
+		}
 	}
 	return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: w.ID, WorkerPub: w.Pub, At: withdrawalAt(removedAt)})
 }

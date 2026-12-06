@@ -31,9 +31,9 @@ import (
 // (proto.TypePolicyMap). The Worker verifies the signature with the
 // operational key of this connection's certificate (purpose policy-map)
 // before it reads anything of the map, checks that the map is for this
-// Worker, ignores a map older than the one it holds, swaps the map, writes
-// the log row of the change, decides the running reads of the Hub again (the
-// op server ends those the new map no longer allows, change map item A18) and
+// Worker, ignores a map older than the one it holds, swaps the map, decides
+// the running reads of the Hub again (the op server ends those the new map no
+// longer allows, change map item A18), writes the log row of the change and
 // answers policy.ack with the serial it holds. A map that does not verify or
 // is not for this Worker is not applied, is logged as refused and ends the
 // connection. Until the first map arrives the op server refuses every request
@@ -137,6 +137,11 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 			"the signature does not verify with the operational key of this connection")
 		return
 	}
+	if f.CertSerial != l.certSerial {
+		refuse(proto.NewError(proto.CodeForbidden, "the access map names another certificate than the one of this connection"),
+			"the map names another certificate than the one of this connection")
+		return
+	}
 	m, err := policymap.Decode(doc)
 	if err != nil {
 		refuse(errorAsProto(err), "the map is not a valid access map")
@@ -154,8 +159,10 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 		return
 	}
 	l.maps.cur.Store(&m)
-	c.logAppliedMap(l, row, &m)
+	// The running reads are decided again with the swap, before the log row
+	// is written: a read the map withdrew does not finish during that write.
 	l.maps.decideRunning()
+	c.logAppliedMap(l, row, &m)
 	answer(proto.PolicyAck{Type: proto.TypePolicyAck, Serial: m.Serial})
 }
 

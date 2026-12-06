@@ -234,6 +234,11 @@ func (s *Service) WorkerAccess(ctx context.Context, workerID string) (ops.Worker
 	if err != nil {
 		return out, err
 	}
+	// A map that a push could not send (its bounds, its size) is not shown
+	// as the map of the Worker.
+	if _, err := policymap.Encode(m); err != nil {
+		return out, err
+	}
 	v := m.View()
 	out.Map = &v
 	if serial, ok := s.registry.AckedMap(workerID); ok {

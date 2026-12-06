@@ -1123,7 +1123,7 @@ func (s *CallServer) auditEvent(ctx context.Context, ev audit.Event) {
 // streams, served by the Hub pipe p.
 func (p *Pipe) RegisterCalls(cs *CallServer) error {
 	if err := cs.Handle(ops.OpPipeSend, func(ctx context.Context, c *CallContext, _ func(any) error) (any, error) {
-		res, err := p.Send(ctx, c.Principal, *c.Args.(*ops.PipeSendArgs))
+		res, err := p.send(ctx, c.Principal, *c.Args.(*ops.PipeSendArgs), c.source())
 		if err != nil {
 			return nil, err
 		}

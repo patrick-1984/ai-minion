@@ -73,6 +73,16 @@ func (h workerAccessHandler) get(ctx context.Context, c *Call, a ops.WorkerAcces
 			}
 			return ops.WorkerAccessGetResult{}, errWorkerAccessNotAllowed
 		}
+		return h.src.WorkerAccess(ctx, a.WorkerID)
 	}
-	return h.src.WorkerAccess(ctx, a.WorkerID)
+	res, err := h.src.WorkerAccess(ctx, a.WorkerID)
+	if err != nil {
+		return ops.WorkerAccessGetResult{}, err
+	}
+	// The map is read after the owner: a Worker reassigned in between shows
+	// the new owner's people and keys, which the former owner may not see.
+	if now, err := h.st.WorkerOwner(ctx, a.WorkerID); err != nil || now != owner {
+		return ops.WorkerAccessGetResult{}, errWorkerAccessNotAllowed
+	}
+	return res, nil
 }

@@ -320,6 +320,11 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	req := appInstallRequest{Schema: 1, ID: id, Path: filepath.Join(a.confine, filepath.FromSlash(args.Path)), RelPath: args.Path,
 		SHA256: digest, Size: size, AllowNew: args.AllowNew, CreatedAt: created.UTC(),
 		ExpiresAt: created.Add(a.timing(a.ttl, appInstallTTL)).UTC()}
+	// The access map may have changed while the APK was inspected (epic E4,
+	// A18): an install it no longer allows is not handed to the app.
+	if err := decideWriteAgain(ctx); err != nil {
+		return nil, err
+	}
 	if err := a.writeRequest(req); err != nil {
 		return nil, internalErr("hand the APK to the app", err)
 	}

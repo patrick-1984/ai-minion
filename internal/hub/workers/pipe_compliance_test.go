@@ -186,10 +186,11 @@ func TestRouterComplianceSkipsPipeOpsAndForeignContent(t *testing.T) {
 	mon.SetMode(compliance.Full)
 	r := newRig(t, func(c *RouterConfig) {
 		c.Monitor = mon
-		// Control is allowed when the call is checked (no person may call a
-		// Worker that is not user-managed, a master session's grant may) and
-		// the Worker reads as not user-managed when content is asked for.
-		answers := []bool{true, true, false} // the pipe_send check, the send_text check, its content
+		// Control is allowed when the call is checked and again when it is
+		// sent (no person may call a Worker that is not user-managed, a
+		// master session's grant may) and the Worker reads as not
+		// user-managed when content is asked for.
+		answers := []bool{true, true, true, true, false} // pipe_send: check, send; send_text: check, send; its content
 		c.UserManaged = func(context.Context, string) (bool, error) {
 			a := answers[0]
 			answers = answers[1:]

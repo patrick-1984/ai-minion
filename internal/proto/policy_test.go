@@ -87,26 +87,32 @@ func TestPolicyMapAck(t *testing.T) {
 }
 
 // TestPolicyMapEnforcement: the welcome member enforcement is stated, never
-// guessed: absent is legacy, "map" is map enforcement, and any other value is
-// an error that names it and is never read as legacy.
+// guessed: absent is legacy, "map" is map enforcement, and any other value
+// (the empty string and null included) is an error that names it and is
+// never read as legacy.
 func TestPolicyMapEnforcement(t *testing.T) {
-	if on, err := ParseEnforcement(""); on || err != nil {
+	member := func(v string) json.RawMessage { b, _ := json.Marshal(v); return b }
+	if on, err := ParseEnforcement(nil); on || err != nil {
 		t.Fatalf("absent = %v, %v", on, err)
 	}
-	if on, err := ParseEnforcement(EnforcementMap); !on || err != nil || EnforcementMap != "map" {
+	if on, err := ParseEnforcement(member(EnforcementMap)); !on || err != nil || EnforcementMap != "map" {
 		t.Fatalf("map = %v, %v", on, err)
 	}
-	for _, v := range []string{"Map", "map2", " map", "none", "\x1b[31mred"} {
+	values := []json.RawMessage{json.RawMessage("null"), json.RawMessage("1")}
+	for _, v := range []string{"", "Map", "map2", " map", "none", "\x1b[31mred"} {
+		values = append(values, member(v))
+	}
+	for _, v := range values {
 		on, err := ParseEnforcement(v)
 		if on || CodeOf(err) != CodeProtoIncompatible {
-			t.Errorf("%q = %v, %v", v, on, err)
+			t.Errorf("%s = %v, %v", v, on, err)
 			continue
 		}
 		if strings.ContainsRune(err.Error(), '\x1b') {
-			t.Errorf("%q: the message carries a control character", v)
+			t.Errorf("%s: the message carries a control character", v)
 		}
 	}
-	if _, err := ParseEnforcement("map2"); !strings.Contains(err.Error(), `"map2"`) {
+	if _, err := ParseEnforcement(member("map2")); !strings.Contains(err.Error(), `"map2"`) {
 		t.Errorf("the error does not name the value: %v", err)
 	}
 }

@@ -45,7 +45,7 @@ func newMapRig(t *testing.T, conns int, welcome func(*HubWelcome), mut ...func(*
 		steps = append(steps, func(p ConnectParams) (*Attempt, error) {
 			w := okWelcome()
 			welcome(&w)
-			return &Attempt{Pin: p.Pin, OpPub: p.Pin.Pub, TranscriptHash: live.hash, Version: proto.Current,
+			return &Attempt{Pin: p.Pin, OpPub: p.Pin.Pub, CertSerial: mapCertSerial, TranscriptHash: live.hash, Version: proto.Current,
 				Reply: Reply{Type: proto.TypeWelcome, Welcome: w}, Session: live.workerSess}, nil
 		})
 	}
@@ -59,7 +59,7 @@ func newMapRig(t *testing.T, conns int, welcome func(*HubWelcome), mut ...func(*
 	return r
 }
 
-func mapEnforcement(w *HubWelcome) { w.Enforcement = proto.EnforcementMap }
+func mapEnforcement(w *HubWelcome) { w.Enforcement = json.RawMessage(`"` + proto.EnforcementMap + `"`) }
 
 // mapOf is a map of the rig's Worker with the users given.
 func mapOf(serial uint64, users ...policymap.User) policymap.Map {
@@ -154,7 +154,7 @@ func TestWorkerMapUnknownEnforcement(t *testing.T) {
 	f.conn.OnLink("capture", func(*Link) { served.Store(true) })
 	sess := newFakeSession()
 	w := okWelcome()
-	w.Enforcement = "per-request"
+	w.Enforcement = json.RawMessage(`"per-request"`)
 	f.dial.script(f.welcomeStep(sess, w))
 	f.run()
 	f.waitState(ConnBackoff)

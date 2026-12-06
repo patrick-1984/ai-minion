@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -64,11 +65,12 @@ type HubWelcome struct {
 	// retiring itself) until its owner or an admin approves it.
 	Pending bool      `json:"pending,omitempty"`
 	Policy  HubPolicy `json:"policy"`
-	// Enforcement is the enforcement model of this connection (epic E4):
-	// absent (an older Hub) is the legacy model, proto.EnforcementMap is map
-	// enforcement, and any other value ends the connection
+	// Enforcement is the enforcement model of this connection (epic E4), as
+	// the member arrived: absent (an older Hub) is the legacy model, the
+	// string proto.EnforcementMap is map enforcement, and any other value,
+	// the empty string and null included, ends the connection
 	// (proto.ParseEnforcement).
-	Enforcement string `json:"enforcement,omitempty"`
+	Enforcement json.RawMessage `json:"enforcement,omitempty"`
 	// HubTLS is what the Hub states about the TLS of this connection
 	// (v0.11.0); nil from an older Hub.
 	HubTLS *HubTLSInfo `json:"hub_tls,omitempty"`
@@ -159,6 +161,9 @@ type Attempt struct {
 	// OpPub is the operational key of the certificate validated in this
 	// handshake: the only key whose revoke counts on this connection.
 	OpPub ed25519.PublicKey
+	// CertSerial is the serial of that certificate: the one the access maps
+	// of this connection name (epic E4).
+	CertSerial uint64
 	// Ratchet is the certificate memory after this connection and RatchetChanged
 	// says that it differs from the stored one (a commit is needed also when only
 	// the serial rose). The connector stores it with the pin before it relies on
@@ -215,8 +220,10 @@ type Link struct {
 	transcript []byte
 	gen        uint64
 	// opPub is the operational key of the certificate of this connection: the
-	// signer of a revoke on it (section 12.4) and of its access maps.
-	opPub ed25519.PublicKey
+	// signer of a revoke on it (section 12.4) and of its access maps;
+	// certSerial is the serial of that certificate.
+	opPub      ed25519.PublicKey
+	certSerial uint64
 	// maps holds the access map of a connection in map enforcement (epic E4,
 	// policymap.go); nil in the legacy model. It ends with the connection.
 	maps *linkMap
@@ -1222,7 +1229,7 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt) (backof
 	linkCtx, cancel := context.WithCancelCause(base)
 	r := &running{link: &Link{
 		Welcome: w, Version: att.Version, Session: sess, ctx: linkCtx,
-		pin: att.Pin, transcript: att.TranscriptHash, gen: gen, opPub: att.OpPub,
+		pin: att.Pin, transcript: att.TranscriptHash, gen: gen, opPub: att.OpPub, certSerial: att.CertSerial,
 	}, cancel: cancel}
 	if mapEnforced {
 		r.link.maps = &linkMap{}

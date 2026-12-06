@@ -35,6 +35,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/filexfer"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
@@ -75,12 +76,44 @@ func (f *Files) LegHandler(conn any) http.Handler {
 			return
 		}
 		defer f.release(t)
+		ctx, done, withdrawn := watchLeg(r.Context(), t)
+		defer done()
+		if withdrawn {
+			f.log.Info("data leg refused: the access map no longer allows it", "transfer", id)
+			writeLegError(w, proto.CodeForbidden, errAccessWithdrawn().Message)
+			return
+		}
+		r = r.WithContext(ctx)
 		if direction == ops.FileDirectionPull {
 			f.serveSend(w, r, t)
 			return
 		}
 		f.serveReceive(w, r, t)
 	})
+}
+
+// watchLeg decides the transfer t again by the access map in force on the
+// connection that prepared it, when its data leg opens (epic E4, change map
+// item A18); withdrawn reports that the map no longer allows it. A pull,
+// which sends, is then a running read of that connection: a later map that
+// no longer allows it ends ctx, and the send stops. A push, which writes,
+// finishes once it started. done ends the watch.
+func watchLeg(ctx context.Context, t *fxTransfer) (_ context.Context, done func(), withdrawn bool) {
+	if t.basis == nil {
+		return ctx, func() {}, false
+	}
+	if t.direction != ops.FileDirectionPull {
+		_, err := policymap.Evaluate(t.basis.maps.cur.Load(), t.basis.rq)
+		return ctx, func() {}, err != nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	c := &mapCall{maps: t.basis.maps, rq: t.basis.rq, cancel: cancel}
+	untrack := c.maps.track(c, nil)
+	done = func() {
+		untrack()
+		cancel()
+	}
+	return ctx, done, c.withdrawn.Load()
 }
 
 // writeLegError answers a leg with the status of code and the JSON error.
@@ -214,7 +247,9 @@ func (f *Files) sendFile(w http.ResponseWriter, r *http.Request, t *fxTransfer) 
 	if size == 0 {
 		n = 0
 	}
-	if _, err := filexfer.CopyFile(io.MultiWriter(cw, repr), io.NewSectionReader(src.File, start, n), n); err != nil {
+	// The read ends with the leg's context: a map that withdraws the pull
+	// stops it (watchLeg).
+	if _, err := filexfer.CopyFile(io.MultiWriter(cw, repr), ctxReader{ctx: r.Context(), r: io.NewSectionReader(src.File, start, n)}, n); err != nil {
 		abortLeg()
 	}
 	if err := cw.Close(); err != nil {

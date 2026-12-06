@@ -439,7 +439,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	progress := out.progress
 	var call *mapCall
 	if mrq != nil {
-		call = &mapCall{maps: l.maps, rq: *mrq}
+		call = &mapCall{maps: l.maps, rq: *mrq, link: linkCtx, shellOK: rq.Map != nil && rq.Map.ShellOK}
 		ctx = context.WithValue(ctx, mapCallKey{}, call)
 		if !write {
 			call.cancel = cancel
@@ -659,9 +659,17 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 	if m != nil {
 		// The map replaces origin.grant and origin.shell_ok: the Worker reads
 		// the rule from its map and not the Hub's flag.
-		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions}
+		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions,
+			PromptOnly: promptArgs(f.Op, args)}
 		d, err := policymap.Evaluate(m, *mrq)
 		if err != nil {
+			if known && op.Write && proto.CodeOf(err) == proto.CodeForbidden {
+				// A write the map refuses leaves its local audit row, as a
+				// write refused for its actions does (AD-20).
+				w := f
+				w.Args = args
+				return Request{}, nil, nil, s.refuseOrigin(w, "access_map", origin, err)
+			}
 			return Request{}, nil, nil, errorAsProto(err)
 		}
 		decision, actions, granted = &d, d.Actions, d.Granted
@@ -688,11 +696,23 @@ type mapCall struct {
 	rq   policymap.Request
 	// cancel ends a read; nil for a write, which is never cut off (AD-15).
 	cancel context.CancelFunc
+	// link is the context of the connection the request came on: its map
+	// ends with it. shellOK is the command shell rule of the first decision
+	// (policymap.Decision.ShellOK), which let the write skip the shell guard.
+	link    context.Context
+	shellOK bool
 	// withdrawn is set once a later map no longer allows the request.
 	withdrawn atomic.Bool
 }
 
 type mapCallKey struct{}
+
+// mapCallOf returns the request of ctx that the access map decided; nil in
+// the legacy model and for a local caller.
+func mapCallOf(ctx context.Context) *mapCall {
+	c, _ := ctx.Value(mapCallKey{}).(*mapCall)
+	return c
+}
 
 // errAccessWithdrawn is the end of a request that a later access map of its
 // connection no longer allows: forbidden, reason access_withdrawn.
@@ -745,18 +765,30 @@ func (c *mapCall) decideAgain(m *policymap.Map) {
 // decideWriteAgain decides the write of ctx again by the access map in force
 // on its connection (change map item A18). The write path calls it at its
 // second policy check, before it reserves the request id; a write the map no
-// longer allows is refused with forbidden, reason access_withdrawn. It returns
-// nil for a request of the legacy model and for a local caller.
+// longer allows is refused with forbidden, reason access_withdrawn. So is a
+// write whose connection has ended (its map ended with it), and one that the
+// first decision let skip the shell guard (ShellOK) while the map in force no
+// longer has that command shell rule. It returns nil for a request of the
+// legacy model and for a local caller.
 func decideWriteAgain(ctx context.Context) error {
-	c, _ := ctx.Value(mapCallKey{}).(*mapCall)
+	c := mapCallOf(ctx)
 	if c == nil {
 		return nil
 	}
-	if _, err := policymap.Evaluate(c.maps.cur.Load(), c.rq); err != nil {
+	d, err := policymap.Evaluate(c.maps.cur.Load(), c.rq)
+	if err != nil || c.link != nil && c.link.Err() != nil || c.shellOK && !d.ShellOK {
 		c.withdrawn.Store(true)
 		return errAccessWithdrawn()
 	}
 	return nil
+}
+
+// promptArgs reports whether the arguments of op make a prompt: a send_text
+// that is agent-only, submitted and not forced (policymap.Request.PromptOnly),
+// decoded as the executor decodes them.
+func promptArgs(op string, args json.RawMessage) bool {
+	var a ops.SendTextArgs
+	return op == ops.OpSendText && json.Unmarshal(args, &a) == nil && a.AgentOnly && a.Submit && !a.Force
 }
 
 // targetSession returns the target session that the arguments name

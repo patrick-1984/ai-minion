@@ -114,8 +114,10 @@ const (
 	// Worker and that Worker's sessions.
 	RuleOwnWorker RuleKind = "own_worker"
 	// RuleNomination is the session-control nomination of a calling session by
-	// its name (store table session_control): read, operate and message on
-	// the targets the acceptances of the other Workers give it.
+	// its name (store table master_session; a row migrated from
+	// session_control keeps its saved targets, which narrow them): read,
+	// operate and message on the targets the acceptances of the other Workers
+	// give it.
 	RuleNomination RuleKind = "nomination"
 	// RuleBoundNomination is the bound master nomination of one verified
 	// incarnation of a session (store table bound_master_session), with its

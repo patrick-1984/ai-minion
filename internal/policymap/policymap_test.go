@@ -441,6 +441,28 @@ func TestPolicyMapEvaluate(t *testing.T) {
 		}
 	}
 
+	// A Message grant sends a prompt (agent-only, submitted, not forced) as
+	// the Hub routes it: message accepts it, and the executor gets the
+	// operate the Hub added. Nothing else gets the prompt rule.
+	pm := sampleMap()
+	pm.Peers[1].Rules = append(pm.Peers[1].Rules, Rule{SourceSession: "msg", TargetSession: "t5", Kind: KindDirect, Level: LevelMessage}) // peer A
+	routed := []ops.Action{ops.ActionMessage, ops.ActionOperate, ops.ActionRead}
+	prompt := Request{Op: ops.OpSendText, Origin: workerOrigin(peerA, "msg", claimed), Session: "t5", Actions: routed, PromptOnly: true}
+	if d, err := Evaluate(&pm, prompt); err != nil || !slices.Equal(d.Actions, routed) || !d.Granted || d.ShellOK {
+		t.Errorf("Message grant prompt: %+v, %v", d, err)
+	}
+	for name, rq := range map[string]Request{
+		"typed text of a Message grant":  {Op: ops.OpSendText, Origin: prompt.Origin, Session: "t5", Actions: routed},
+		"prompt of a message nomination": {Op: ops.OpSendText, Origin: workerOrigin(peerA, "bm", verified), Session: "t3", Actions: routed, PromptOnly: true},
+		"prompt of a key with message":   {Op: ops.OpSendText, Origin: keyOrigin("u-alice", "k-msg", ""), Session: "t1", Actions: routed, PromptOnly: true},
+		"keys of a Message grant":        {Op: ops.OpSendKeys, Origin: prompt.Origin, Session: "t5", Actions: routed, PromptOnly: true},
+		"prompt of a view grant":         {Op: ops.OpSendText, Origin: workerOrigin(peerA, "s9", claimed), Session: "t2", Actions: routed, PromptOnly: true},
+	} {
+		if d, err := Evaluate(&pm, rq); proto.CodeOf(err) != proto.CodeForbidden {
+			t.Errorf("%s: %+v, %v; want forbidden", name, d, err)
+		}
+	}
+
 	// Without a map every request is not ready (retryable); an empty map
 	// allows nothing, for no class.
 	rq := Request{Op: ops.OpSessionSnapshot, Origin: userOrigin("u-alice"), Session: "t1", Actions: all}

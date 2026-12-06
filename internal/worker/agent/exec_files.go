@@ -121,6 +121,10 @@ type fxTransfer struct {
 	src      *filexfer.SourceFile // pull of a single file
 	limits   ops.FileTransferLimits
 	overwrit bool
+	// basis is what the access map decided the op that prepared the
+	// transfer on (epic E4); nil in the legacy model. Its leg is decided
+	// again by the map in force (files_http.go, watchLeg).
+	basis *mapCall
 }
 
 // close releases the handles of a transfer.
@@ -506,7 +510,7 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 		t := &fxTransfer{
 			id: args.TransferID, token: args.LegToken, direction: ops.FileDirectionPull, conn: conn,
 			root: root, rootPath: rootPath, path: args.Path, srcName: filexfer.BaseName(args.Path),
-			limits: limitsOf(args.FileLegArgs),
+			limits: limitsOf(args.FileLegArgs), basis: mapCallOf(ctx),
 		}
 		if err := f.inspectSource(ctx, t); err != nil {
 			t.close()
@@ -650,7 +654,7 @@ func (f *Files) filePush(ctx context.Context, rq Request) (any, error) {
 		t := &fxTransfer{
 			id: args.TransferID, token: args.LegToken, direction: ops.FileDirectionPush, conn: conn,
 			root: root, rootPath: rootPath, path: dest, kind: args.Kind, size: args.Size, entries: args.Entries,
-			srcName: filexfer.BaseName(args.Path), limits: lim, overwrit: args.Overwrite,
+			srcName: filexfer.BaseName(args.Path), limits: lim, overwrit: args.Overwrite, basis: mapCallOf(ctx),
 		}
 		if t.srcName == "" || filexfer.CheckPath(args.Path, false) != nil {
 			t.srcName = filexfer.BaseName(dest)

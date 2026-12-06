@@ -1005,11 +1005,13 @@ type call struct {
 	// hidden-session refusal of session_create).
 	check func(Online) error
 	admit func(context.Context, Online) (authz.Principal, error)
-	// accepted and res are what the request was decided on; granted is
-	// CallRequest.granted. The final admission decides again on them.
-	accepted ops.ActionSet
-	res      authz.Resource
-	granted  func(ids []string)
+	// principal, accepted and res are what the request was decided on;
+	// granted is CallRequest.granted. The final admission decides again on
+	// them.
+	principal authz.Principal
+	accepted  ops.ActionSet
+	res       authz.Resource
+	granted   func(ids []string)
 	// appBasis is CallRequest.appBasis.
 	appBasis func(authz.FileBasis)
 	// shell is set for a request that may carry shell_ok (shellCandidate);
@@ -1220,17 +1222,18 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 		id = w.RequestID
 	}
 	return &call{
-		op:       op,
-		workerID: req.WorkerID,
-		need:     requiredFeatures(op.Name, args),
-		check:    check,
-		admit:    req.admit,
-		accepted: accepted,
-		res:      res,
-		granted:  req.granted,
-		appBasis: req.appBasis,
-		shell:    shell,
-		report:   req.CommandShell,
+		op:        op,
+		workerID:  req.WorkerID,
+		need:      requiredFeatures(op.Name, args),
+		check:     check,
+		admit:     req.admit,
+		principal: req.Principal,
+		accepted:  accepted,
+		res:       res,
+		granted:   req.granted,
+		appBasis:  req.appBasis,
+		shell:     shell,
+		report:    req.CommandShell,
 		frame: OpRequest{
 			Type: proto.TypeOpRequest, Op: op.WireName(), RequestID: id,
 			Args: args, Actions: actions, Origin: origin, TargetWorkerID: routedTargetWorker(op.Name, args, req.WorkerID),
@@ -1286,7 +1289,34 @@ func (rt *Router) checkUserManaged(ctx context.Context, p authz.Principal, op, w
 		return fmt.Errorf("workers: read the Minion control of the Worker: %w", err)
 	}
 	if !ok {
-		return proto.NewError(proto.CodeForbidden, "this Worker is not user-managed: only master sessions of the Workers it accepts control it (Access > Minion control)")
+		return errNotUserManaged()
+	}
+	return nil
+}
+
+func errNotUserManaged() error {
+	return proto.NewError(proto.CodeForbidden, "this Worker is not user-managed: only master sessions of the Workers it accepts control it (Access > Minion control)")
+}
+
+// checkUserManagedAgain holds the request c of a person or an API key to the
+// user-managed switch as it is when the request is sent, on its sessions and
+// in its session operations (the checks of authz held and checkUserManaged).
+// The access map leaves the switch to the Hub (epic E4), and a change of it
+// marks the Worker: a request may have waited for the Worker's new map since
+// it was decided.
+func (rt *Router) checkUserManagedAgain(ctx context.Context, c *call) error {
+	if rt.userMgd == nil || c.principal.Kind == authz.KindWorker {
+		return nil
+	}
+	if _, onSession := c.res.(authz.SessionResource); !onSession && !userControlOps[c.op.Name] {
+		return nil
+	}
+	ok, err := rt.userMgd(ctx, c.workerID)
+	if err != nil {
+		return fmt.Errorf("workers: read the Minion control of the Worker: %w", err)
+	}
+	if !ok {
+		return errNotUserManaged()
 	}
 	return nil
 }
@@ -1446,6 +1476,10 @@ func (rt *Router) exchange(ctx context.Context, c *call, onElement func(json.Raw
 	lost := func(err error) error {
 		st.Reset()
 		return &lostError{cause: err, timeout: errors.Is(ctx.Err(), context.DeadlineExceeded)}
+	}
+	if err := rt.checkUserManagedAgain(ctx, c); err != nil {
+		st.Reset()
+		return nil, err
 	}
 	if c.admit != nil {
 		if err := rt.admit(ctx, c, destination); err != nil {
