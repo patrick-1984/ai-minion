@@ -58,7 +58,9 @@ var _ OpExecutor = (*Executor)(nil)
 // (AD-3, AD-12). Actions is the caller's effective set computed by the Hub
 // for the resolved target. RequestID is optional redundancy for a write: the
 // request id is part of the arguments (ops.WriteArgs), and a top-level value
-// that the arguments lack is added to them.
+// that the arguments lack is added to them. A signed call (epic E5) has no
+// Args: Caller carries the caller's arguments and HubArgs the Hub's own
+// members, and its request id is the one of the caller's arguments.
 type OpRequestFrame struct {
 	Type      string          `json:"type"`
 	Op        string          `json:"op"`
@@ -75,6 +77,13 @@ type OpRequestFrame struct {
 	// arguments and feeds only the target-Worker check of the session
 	// operations ([Executor.requireTargetWorker]).
 	TargetWorkerID string `json:"target_worker_id,omitempty"`
+	// Caller is the proof of a calling Worker that signs its calls, with the
+	// bytes of its arguments (epic E5, call_verify.go); nil for a request
+	// without one.
+	Caller *proto.RelayedCallerProof `json:"caller,omitempty"`
+	// HubArgs are the members of the arguments that are the Hub's own
+	// (ops.HubOwnedMembers) on a request with Caller.
+	HubArgs json.RawMessage `json:"hub_args,omitempty"`
 }
 
 // OpProgressFrame is an "op.progress" frame: a short status of a long op.
@@ -178,6 +187,9 @@ type OpServer struct {
 
 	sem       chan struct{} // MaxOps slots, held until an op ends
 	refuseSem chan struct{} // MaxRefused slots, held until a refused stream is gone
+	// replay holds the nonces of the caller proofs accepted lately (epic E5,
+	// call_verify.go); it outlives the links and ends with the process.
+	replay *replayWindow
 
 	stopCtx    context.Context // ends with Stop; cancels reads
 	stopCancel context.CancelFunc
@@ -213,6 +225,7 @@ func NewOpServer(cfg OpServerConfig) (*OpServer, error) {
 	s := &OpServer{
 		cfg: cfg, log: cfg.Logger,
 		sem: make(chan struct{}, cfg.MaxOps), refuseSem: make(chan struct{}, cfg.MaxRefused),
+		replay: newReplayWindow(),
 	}
 	s.stopCtx, s.stopCancel = context.WithCancel(context.Background())
 	if s.log == nil {
@@ -399,7 +412,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		return
 	}
 	m := l.accessMap()
-	rq, held, mrq, perr := s.parse(body, m)
+	rq, held, mrq, perr := s.parse(l, body, m)
 	if perr != nil {
 		out.fail(perr)
 		return
@@ -642,7 +655,10 @@ func (s *OpServer) servePolicyMap(linkCtx context.Context, out *opOutput, body j
 // else; the local policy is applied to what the map allows, as a separate
 // step. mrq is then what the decision was made on, nil in the legacy model. In
 // the legacy model the local policy is applied to the request's actions.
-func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, held []ops.Action, mrq *policymap.Request, _ *proto.Error) {
+// Before the map decides, the calling Worker of the request is checked on the
+// connection l (epic E5, [OpServer.checkCaller]): a signed request runs with
+// the caller's arguments and the Hub's own members only.
+func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Request, held []ops.Action, mrq *policymap.Request, _ *proto.Error) {
 	if typ, _ := proto.FrameType(body); typ != proto.TypeOpRequest {
 		return Request{}, nil, nil, proto.NewError(proto.CodeInvalidArgument, "the first frame of an op stream must be op.request")
 	}
@@ -657,8 +673,15 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 	if known && op.Scope != ops.ScopeWorker {
 		known = false
 	}
+	var sc *signedRequest
+	if f.Caller != nil {
+		var perr *proto.Error
+		if sc, f.Args, perr = readSigned(f); perr != nil {
+			return Request{}, nil, nil, perr
+		}
+	}
 	args := f.Args
-	if known && op.Write && f.RequestID != "" {
+	if known && op.Write && f.RequestID != "" && sc == nil {
 		var err error
 		if args, err = withRequestID(args, f.RequestID); err != nil {
 			return Request{}, nil, nil, errorAsProto(err)
@@ -666,6 +689,14 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 	}
 	origin, perr := s.checkOrigin(f)
 	if perr != nil {
+		return Request{}, nil, nil, perr
+	}
+	if perr := s.checkCaller(l, m, f.Op, origin, sc); perr != nil {
+		if known && op.Write && perr.Code == proto.CodeForbidden {
+			// A signed write from a Worker the map does not list leaves its
+			// local audit row, as the map's own refusal does.
+			return Request{}, nil, nil, s.refuseOrigin(f, "access_map", origin, perr)
+		}
 		return Request{}, nil, nil, perr
 	}
 	actions, granted := f.Actions, origin.Grant

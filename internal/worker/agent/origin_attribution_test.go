@@ -179,10 +179,14 @@ func TestOriginWithUnknownMembersIsAccepted(t *testing.T) {
 // frame of a local call (call.go) has its own SourceSession member, which is
 // not the origin's. The result cache (exec_write.go) reads the origin's
 // SourceSession only to tell two calling sessions' request ids apart, which can
-// turn a replay into a conflict and never allows anything.
+// turn a replay into a conflict and never allows anything. The check of the
+// caller proof (call_verify.go, epic E5) reads the origin's SourceSession as a
+// part of the signed data and to tell the Hub's own request from a call of the
+// Worker itself; it only adds refusals to what the access map allows.
 func TestNoWorkerCodeReadsTheAttributionMembers(t *testing.T) {
 	read := regexp.MustCompile(`\.(SourceSession|SourceProof|GrantID)\b`)
-	other := map[string]string{filepath.Join("..", "agent", "call.go"): "SourceSession", filepath.Join("..", "agent", "exec_write.go"): "SourceSession"}
+	other := map[string]string{filepath.Join("..", "agent", "call.go"): "SourceSession", filepath.Join("..", "agent", "exec_write.go"): "SourceSession",
+		filepath.Join("..", "agent", "call_verify.go"): "SourceSession"}
 	files := 0
 	err := filepath.WalkDir("..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
