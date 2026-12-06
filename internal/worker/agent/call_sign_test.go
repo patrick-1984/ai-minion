@@ -380,3 +380,36 @@ func TestCallSignMasterEnvelope(t *testing.T) {
 		release()
 	}
 }
+
+// TestCallSignRoutingSpelling: a call whose arguments name worker_id or
+// target in another spelling is refused before anything is sent, so that the
+// Worker signs no target the Hub could read differently.
+func TestCallSignRoutingSpelling(t *testing.T) {
+	key, self, a, b := signKey(t), ops.NewUUIDv7(), ops.NewUUIDv7(), ops.NewUUIDv7()
+	h := signHub(t, ops.Target{}, nil, nil)
+	c := NewCallClient(CallConfig{})
+	_, end := signLink(t, h, c, HubWelcome{CallSignV1: true}, self, key)
+	defer end()
+
+	for _, args := range []string{
+		`{"worker_id":"` + a + `","Worker_ID":"` + b + `"}`,
+		`{"WORKER_ID":"` + b + `"}`,
+	} {
+		err := c.Do(context.Background(), ops.OpSessionsList, json.RawMessage(args), nil)
+		if proto.CodeOf(err) != proto.CodeInvalidArgument {
+			t.Fatalf("%s: err = %v, want invalid_argument", args, err)
+		}
+	}
+	args := `{"request_id":"` + ops.NewUUIDv7() + `","Target":{"worker_id":"` + a + `","session_name":"main"},"text":"hi"}`
+	if err := c.Do(context.Background(), ops.OpPipeSend, json.RawMessage(args), nil); proto.CodeOf(err) != proto.CodeInvalidArgument {
+		t.Fatalf("pipe_send with Target: err = %v, want invalid_argument", err)
+	}
+	if n := len(requestsOf(h)); n != 0 {
+		t.Fatalf("%d requests reached the Hub", n)
+	}
+	// The exact spelling is signed for the Worker it names.
+	if err := c.Do(context.Background(), ops.OpSessionsList, json.RawMessage(`{"worker_id":"`+a+`"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	checkProof(t, h.requestAt(0), key, self, a, "")
+}

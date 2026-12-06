@@ -50,6 +50,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -447,7 +448,11 @@ func (c *CallClient) sign(ctx context.Context, l *Link, f *callFrame) (release f
 	if err != nil {
 		return nil, err
 	}
-	proof, release, err := l.prove(f.Op, signedTarget(f.Op, args, l.Welcome.WorkerID), f.SourceSession, args)
+	target, err := signedTarget(f.Op, args, l.Welcome.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	proof, release, err := l.prove(f.Op, target, f.SourceSession, args)
 	if err != nil {
 		return nil, err
 	}
@@ -502,8 +507,20 @@ func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (j
 // signedTarget returns the Worker that a call of op with the arguments args
 // addresses, from the member the Hub routes op by (the caller inventory):
 // target.worker_id of the arguments, or their member worker_id, or self when
-// they name no Worker.
-func signedTarget(op string, args []byte, self string) string {
+// they name no Worker. A member that names target or worker_id in another
+// spelling is invalid_argument: JSON names match without regard to case
+// here, while the Hub reads some of them by their exact name, so the two
+// could read different Workers.
+func signedTarget(op string, args []byte, self string) (string, error) {
+	var obj map[string]json.RawMessage
+	_ = json.Unmarshal(args, &obj)
+	for name := range obj {
+		for _, m := range []string{"target", "worker_id"} {
+			if name != m && strings.EqualFold(name, m) {
+				return "", proto.NewError(proto.CodeInvalidArgument, fmt.Sprintf("the member %q of the arguments must be written %q", name, m))
+			}
+		}
+	}
 	var a struct {
 		Target   json.RawMessage `json:"target"`
 		WorkerID json.RawMessage `json:"worker_id"`
@@ -516,15 +533,15 @@ func signedTarget(op string, args []byte, self string) string {
 			WorkerID string `json:"worker_id"`
 		}
 		if json.Unmarshal(a.Target, &t) == nil && t.WorkerID != "" {
-			return t.WorkerID
+			return t.WorkerID, nil
 		}
 	case ops.TargetFromWorkerID, ops.TargetFromRequest:
 		var id string
 		if json.Unmarshal(a.WorkerID, &id) == nil && id != "" {
-			return id
+			return id, nil
 		}
 	}
-	return self
+	return self, nil
 }
 
 // signMaster gives the master call req of the calling session session its
@@ -540,7 +557,11 @@ func (l *Link) signMaster(req *proto.MasterCallRequest, session string) (release
 	if err != nil {
 		return nil, err
 	}
-	proof, release, err := l.prove(req.Args.Operation, signedTarget(req.Args.Operation, args, l.Welcome.WorkerID), session, args)
+	target, err := signedTarget(req.Args.Operation, args, l.Welcome.WorkerID)
+	if err != nil {
+		return nil, err
+	}
+	proof, release, err := l.prove(req.Args.Operation, target, session, args)
 	if err != nil {
 		return nil, err
 	}
