@@ -200,8 +200,9 @@ func TestNamedPoliciesAreIndependentAndRegistered(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := []Policy{PolicyLogin, PolicyEnroll, PolicyConnect, PolicyPairing, PolicyAPIKeyFail}
-	wantNames := []string{"login", "enroll", "connect", "pairing", "apikey_fail"}
+	named := []Policy{PolicyLogin, PolicyEnroll, PolicyConnect, PolicyPairing, PolicyAPIKeyFail,
+		PolicyRegister, PolicyRegisterPage, PolicyRegisterConfirm}
+	wantNames := []string{"login", "enroll", "connect", "pairing", "apikey_fail", "register", "register_page", "register_confirm"}
 	for i, p := range named {
 		if string(p) != wantNames[i] {
 			t.Fatalf("policy constant %d = %q, want %q", i, p, wantNames[i])

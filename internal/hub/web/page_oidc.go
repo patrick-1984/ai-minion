@@ -5,12 +5,21 @@ package web
 // settings describe is shown read-only; panel providers can be edited. While
 // TLS verification is off for an enabled provider, a warning that cannot be
 // dismissed stays on the page.
+//
+// While the Hub serves the registration requests (epic E2, W7), the page also
+// has the part of Worker self-registration: per provider the e-mail domains
+// allowed to register Workers (empty: off; oidc_registration_policy_set) and
+// one line that says whether the provider announces device login; and the
+// Hub settings of self-registration, saved as one section through
+// settings_set (the days a request waits, the open requests per identity and,
+// on a Hub without an enabled provider, whether local accounts may register).
 
 import (
 	"fmt"
 	"net/http"
 	"strings"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -33,6 +42,17 @@ type OIDCPage struct {
 	InsecureTLSWarning string
 	// NewProvider holds the defaults of the "add a provider" form.
 	NewProvider OIDCRow
+	// Registration is the part of Worker self-registration; nil while the
+	// Hub serves no registration requests.
+	Registration *OIDCRegistration
+}
+
+// OIDCRegistration is the part of the page about Worker self-registration.
+type OIDCRegistration struct {
+	// Settings are the Hub settings of self-registration: the days a request
+	// waits (D13), the open requests per identity (P7) and, on a Hub without
+	// an enabled OIDC provider, whether local accounts may register (P20).
+	Settings []SettingRow
 }
 
 // OIDCRow is one provider as the page shows it.
@@ -48,6 +68,12 @@ type OIDCRow struct {
 	LockedText string
 	// Prefix makes the ids of the form fields unique on the page.
 	Prefix string
+	// RegistrationDomains are the e-mail domains that may register Workers
+	// through the provider, one per line (empty: none), and DeviceLogin
+	// tells whether the provider announces device login; the page shows
+	// them with its Registration part.
+	RegistrationDomains string
+	DeviceLogin         bool
 }
 
 func oidcRows(res ops.OIDCProviderListResult) OIDCPage {
@@ -77,7 +103,67 @@ func oidcData(r *http.Request, c OpCaller) (any, error) {
 	if err := c.CallOp(r, ops.OpOIDCProviderList, ops.OIDCProviderListArgs{}, &res); err != nil {
 		return nil, err
 	}
-	return oidcRows(res), nil
+	page := oidcRows(res)
+	if registrationsConnected() {
+		if err := oidcRegistration(r, c, &page); err != nil {
+			return nil, err
+		}
+	}
+	return page, nil
+}
+
+// oidcRegistration adds the part of Worker self-registration to page: the
+// registration domains and the device login of each provider, and the Hub
+// settings of self-registration.
+func oidcRegistration(r *http.Request, c OpCaller, page *OIDCPage) error {
+	var pol ops.OIDCRegistrationPolicyListResult
+	if err := c.CallOp(r, ops.OpOIDCRegistrationPolicyList, ops.OIDCRegistrationPolicyListArgs{}, &pol); err != nil {
+		return err
+	}
+	byID := map[string]ops.OIDCRegistrationPolicyInfo{}
+	for _, p := range pol.Policies {
+		byID[p.ProviderID] = p
+	}
+	enabled := false
+	for i := range page.Providers {
+		p := byID[page.Providers[i].ID]
+		page.Providers[i].RegistrationDomains = strings.Join(p.Domains, "\n")
+		page.Providers[i].DeviceLogin = p.DeviceLogin
+		enabled = enabled || page.Providers[i].Enabled
+	}
+	var set ops.SettingsListResult
+	if err := c.CallOp(r, ops.OpSettingsList, ops.SettingsListArgs{}, &set); err != nil {
+		return err
+	}
+	keys := []string{config.KeyRegistrationPendingDays, config.KeyRegistrationMaxOpenPerIdentity}
+	if !enabled {
+		keys = append(keys, config.KeyRegistrationLocalAccounts)
+	}
+	rows := settingRows(set.Settings)
+	reg := &OIDCRegistration{}
+	for _, k := range keys {
+		for _, row := range rows {
+			if row.Key == k {
+				reg.Settings = append(reg.Settings, row)
+			}
+		}
+	}
+	page.Registration = reg
+	return nil
+}
+
+// handleOIDCRegistrationDomains replaces the e-mail domains that may register
+// Workers through a provider, one per line; an empty field turns
+// self-registration through it off.
+func handleOIDCRegistrationDomains(w http.ResponseWriter, r *http.Request, c OpCaller) {
+	id := r.PathValue("id")
+	args := ops.OIDCRegistrationPolicySetArgs{WriteArgs: newWriteArgs(), ProviderID: id, Domains: formLines(r.PostFormValue("domains"))}
+	writeOp(w, r, c, ops.OpOIDCRegistrationPolicySet, args, "The registration domains of "+id+" are saved.")
+}
+
+// registerOIDCRegistration adds the post of the registration domains to reg.
+func registerOIDCRegistration(reg *Registry) {
+	must(reg.RegisterRoute(Route{Pattern: "POST " + pathAdminOIDC + "/providers/{id}/registration", Handler: adminRoute(handleOIDCRegistrationDomains)}))
 }
 
 // formLines splits a textarea into its non-empty trimmed lines.
@@ -167,4 +253,5 @@ func init() {
 	} {
 		RegisterRoute(Route{Pattern: rt.pattern, Handler: adminRoute(rt.fn)})
 	}
+	registerOIDCRegistration(DefaultRegistry)
 }

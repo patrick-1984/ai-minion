@@ -1,0 +1,43 @@
+{{/* The menu "Registration requests" (epic E2, W4). .Data.Requests are the requests that wait for approval and that
+the user may decide; the confirmation code is in them for an admin only. For an admin the list is swapped in again
+from the stream of the menu (page_registrations.go). */}}
+{{define "content"}}
+<div class="page-head"><div><h1>Registration requests</h1><p>Workers that registered themselves after a sign-in and wait for approval. {{if .Data.Admin}}Compare the confirmation code with the one the Worker shows before you approve.{{else}}You can approve your own Workers with the confirmation code each one shows.{{end}}</p></div></div>
+<div id="registrations" data-live-list{{if .Data.Admin}} sse-swap="registration_list" hx-swap="innerHTML"{{end}}>{{template "registrations_list" .Data}}</div>
+<script src="/static/live-list.js" defer></script>
+{{end}}
+{{define "registrations_list"}}{{if .Requests}}<div class="stack">{{range .Requests}}
+<section class="panel" data-key="{{.ID}}" aria-labelledby="reg-h-{{.ID}}" data-registration-request="{{.ID}}">
+  <h2 id="reg-h-{{.ID}}">{{.WorkerName}}</h2>
+  <dl class="facts-grid">
+    <div><dt>Account</dt><dd>{{.Account}}</dd></div>
+    <div><dt>Source address</dt><dd>{{if .SourceAddress}}<code>{{.SourceAddress}}</code>{{else}}<span class="muted">-</span>{{end}}</dd></div>
+    <div><dt>Platform</dt><dd>{{.Platform}}</dd></div>
+    <div><dt>Requested</dt><dd>{{.Requested}}</dd></div>
+    <div><dt>Waits until</dt><dd>{{.Expires}}</dd></div>
+    <div><dt>Worker fingerprint</dt><dd><span class="fp-words">{{.FingerprintWords}}</span><br><code>{{.Fingerprint}}</code></dd></div>
+    {{if .ConfirmationCode}}<div><dt>Confirmation code</dt><dd><code data-confirmation-code>{{.ConfirmationCode}}</code></dd></div>{{end}}
+  </dl>
+  <form method="post" action="{{.ApproveURL}}" hx-post="{{.ApproveURL}}" hx-target="#reg-result-{{.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button" data-registration-approve>
+    <input type="hidden" name="worker_fingerprint" value="{{.Fingerprint}}">
+    {{if .Admin}}{{if .OwnerName}}<p>Owner: <strong>{{.OwnerName}}</strong>, the Hub user linked to this account.</p>
+    {{else}}<div class="field">
+      <label for="reg-owner-{{.ID}}">Owner</label>
+      <select id="reg-owner-{{.ID}}" name="owner_id" aria-describedby="reg-owner-help-{{.ID}}" data-control="owner">
+        {{range .Owners}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>
+        {{end}}
+      </select>
+      <span id="reg-owner-help-{{.ID}}" class="field-hint">The account is linked to no Hub user. The Worker joins the space of the owner.</span>
+    </div>
+    {{end}}{{else}}<div class="field">
+      <label for="reg-code-{{.ID}}">Confirmation code shown on the client</label>
+      <input type="text" id="reg-code-{{.ID}}" name="confirmation_code" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="7" required placeholder="e.g. 482-107" data-control="code">
+    </div>
+    {{end}}<button type="submit" data-control="approve" aria-label="Approve the registration request of {{.WorkerName}}">{{template "icon" "i-check"}}<span>Approve</span></button>
+  </form>
+  <form method="post" action="{{.RejectURL}}" hx-post="{{.RejectURL}}" hx-target="#reg-result-{{.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button" hx-confirm="Reject the registration request of {{.WorkerName}}? The Worker shows that it was rejected." data-registration-reject>
+    <button type="submit" class="btn btn-danger" data-control="reject" aria-label="Reject the registration request of {{.WorkerName}}">Reject</button>
+  </form>
+  <div id="reg-result-{{.ID}}" aria-live="polite"></div>
+</section>{{end}}
+</div>{{else}}<p class="muted" data-registrations-empty>No registration request waits for approval.</p>{{end}}{{end}}

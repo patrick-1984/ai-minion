@@ -86,10 +86,11 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	health, _ := lookupService[*SessionListHealth](env.rt)
 	pause, _ := lookupService[*PauseService](env.rt)
 	private, _ := lookupService[*PairingStatus](env.rt)
+	registration, _ := lookupService[*RegistrationStatus](env.rt)
 	instance := env.rt.Instance()
 	daemon := &LiveDaemon{Instance: instance, Version: version.Version, StartedAt: env.rt.StartedAt(), PID: os.Getpid()}
-	live := LiveStatusSource{Daemon: daemon, Private: private, Connector: conn, Policy: ex.Policy(), RunMode: workerRunMode(), Host: hostInfo, Health: health,
-		LogSinks: env.Settings().LogSinks, Pause: pause}
+	live := LiveStatusSource{Daemon: daemon, Private: private, Registration: registration, Connector: conn, Policy: ex.Policy(),
+		RunMode: workerRunMode(), Host: hostInfo, Health: health, LogSinks: env.Settings().LogSinks, Pause: pause}
 	if svc := ex.DeviceControl(); svc != nil {
 		live.DeviceControl = func(ctx context.Context) *ops.DeviceControlStatus {
 			st := toOpsStatus(svc.Report(ctx))
@@ -125,7 +126,7 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	srv, err := localapi.New(localapi.Config{
 		Executor: localExecutor{
 			ex: ex, log: log, live: live, stateDir: env.Settings().StateDir, pipe: pipeSvc, calls: calls, stop: env.RequestStop,
-			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn,
+			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn, registration: registration,
 			master: func() masterFiles {
 				if m := masterFeature(env); m != nil {
 					return m.files
@@ -176,6 +177,9 @@ type localExecutor struct {
 	pause *PauseService
 	// conn is the Hub connector (OpLocalReconnect); nil refuses it.
 	conn *Connector
+	// registration is the registration of this Worker
+	// (OpLocalRegisterChoose); nil refuses the choice.
+	registration *RegistrationStatus
 	// receipts is the outbox of the receipts of this Worker's pulls
 	// (files_receipts.go); nil sends each receipt once.
 	receipts *ReceiptOutbox
@@ -231,6 +235,10 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 	}
 	if rq.Op == OpLocalReconnect {
 		raw, err := l.reconnect(rq.Args)
+		return raw, l.protoError(rq.Op, err)
+	}
+	if rq.Op == OpLocalRegisterChoose {
+		raw, err := l.registerChoose(rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
 	if rq.Op == OpLocalStatus && l.live != nil {
@@ -395,6 +403,31 @@ func (l localExecutor) reconnect(args json.RawMessage) (json.RawMessage, error) 
 		reason = "local request"
 	}
 	return json.Marshal(map[string]string{"result": l.conn.Reconnect(reason)})
+}
+
+// OpLocalRegisterChoose is the op of the local control socket that answers
+// the choice of an identity provider that a registration asks for (epic E2):
+// the CLI, the tray and the Android app read the providers from the local
+// status (registration.providers) and send the person's choice here. Args:
+// {"provider_id": "..."}. Reply: {"provider_id": "..."}.
+const OpLocalRegisterChoose = "worker_register_choose"
+
+func (l localExecutor) registerChoose(args json.RawMessage) (json.RawMessage, error) {
+	var a struct {
+		ProviderID string `json:"provider_id"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.ProviderID == "" {
+		return nil, apiErr(proto.CodeInvalidArgument, "", `the register choose op takes {"provider_id": "..."}`)
+	}
+	switch err := l.registration.Choose(a.ProviderID); {
+	case errors.Is(err, ErrNoProviderChoice):
+		return nil, apiErr(proto.CodeConflict, "", err.Error())
+	case errors.Is(err, ErrUnknownProvider):
+		return nil, apiErr(proto.CodeInvalidArgument, "", err.Error())
+	case err != nil:
+		return nil, apiErr(proto.CodeInternal, "", err.Error())
+	}
+	return json.Marshal(map[string]string{"provider_id": a.ProviderID})
 }
 
 // setPause serves OpLocalPause: {"paused": true|false}. The reply comes after

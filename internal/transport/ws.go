@@ -118,7 +118,8 @@ type DialFacts struct {
 	// over wss on the TLS connection to the dialled host itself, with no
 	// proxy and no redirect, and that certificate verified for the dialled
 	// host name against the system roots. It is the only TLS fact a pairing
-	// may rely on (an admitted pairing request); everything else is display.
+	// (an admitted pairing request) or the first contact of a registration
+	// (mode register) may rely on; everything else is display.
 	DirectVerified bool
 }
 

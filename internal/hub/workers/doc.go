@@ -93,5 +93,31 @@
 // key, and only that key can use it. The operations that serve codes are in
 // internal/hub/api (h_invitation_codes.go).
 //
+// # Self-registration
+//
+// registrations.go is the service of Worker self-registration (epic E2,
+// [Service.EnableRegistration]): a request waits in memory for a sign-in,
+// under the pending limits, and is never listed or stored before it;
+// the Hub runs the provider's device sign-in through the port
+// [RegistrationSignIn] and changes to the Hub page when device login is not
+// available, where [Registrations.PageSignIn] says how the person signs in
+// and [Registrations.SignedIn] files the request; a sign-in that may register
+// is filed in one transaction with the limit per identity, as a request that
+// waits for approval until its deadline; the sweep expires requests, and a
+// rotation of the Hub root closes the open ones. register.go serves the
+// handshake mode register: the register rate limit and the pending limits
+// before any key work, then one answer by Worker key (revoke, welcome, the
+// open request, rejected, or the request in memory with the provider choice
+// and the sign-in), and register.pending again whenever the request changes.
+// registration_approve.go decides the requests ([Registrations.Approve],
+// [Registrations.Reject]): an admin every request, with a click; a Hub user
+// their own, with the confirmation code the machine shows, counted and closed
+// after five wrong codes; the approval inserts the Worker in one conditional
+// change and wakes its connection. The operations are in internal/hub/api
+// (h_registration_requests.go). After every change of the requests that wait
+// for approval (filed, approved, rejected, expired) the service calls
+// RegistrationOptions.Changed, with which the Hub publishes the event
+// registration_request ([EventHub.PublishRegistrationRequest]).
+//
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

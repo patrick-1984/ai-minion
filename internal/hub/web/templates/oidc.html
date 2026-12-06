@@ -69,7 +69,18 @@
     </div>
     {{if .Editable}}<button type="submit">{{template "icon" "i-save"}}<span>Save the role rules</span></button>{{end}}
     <div id="roles-{{.ID}}" aria-live="polite"></div>
-  </form>
+  </form>{{if $.Data.Registration}}
+  <h3>Worker self-registration</h3>
+  <p class="muted" data-device-login="{{.DeviceLogin}}">Device login: {{if .DeviceLogin}}announced{{else}}not announced{{end}} by this provider. A Worker that registers itself uses the provider's device page only when device login is announced and the provider allows the device grant for the Hub's application; otherwise the person signs in on the Hub page.</p>
+  <form method="post" hx-post="/admin/oidc/providers/{{.ID}}/registration" hx-target="#registration-{{.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button">
+    <div class="field">
+      <label for="{{.ID}}-registration-domains">Domains allowed to register Workers</label>
+      <textarea id="{{.ID}}-registration-domains" name="domains" rows="3" spellcheck="false" aria-describedby="{{.ID}}-registration-help">{{.RegistrationDomains}}</textarea>
+      <span id="{{.ID}}-registration-help" class="field-hint">One per line, for example example.com. A person whose verified e-mail address is in one of them can register a Worker after signing in here. Empty: nobody registers a Worker through this provider.</span>
+    </div>
+    <button type="submit">{{template "icon" "i-save"}}<span>Save the registration domains</span></button>
+    <div id="registration-{{.ID}}" aria-live="polite"></div>
+  </form>{{end}}
   {{if .Editable}}
   <form method="post" hx-post="/admin/oidc/providers/{{.ID}}/delete" hx-target="#delete-{{.ID}}" hx-swap="innerHTML" hx-confirm="Delete this provider? People can no longer sign in with it." hx-disabled-elt="find button">
     <button type="submit" class="btn-danger">{{template "icon" "i-trash"}}<span>Delete the provider</span></button>
@@ -79,7 +90,28 @@
 </section>
 {{else}}<p class="muted">No provider is configured.</p>
 {{end}}
-<section class="panel" aria-labelledby="add-provider">
+{{with .Data.Registration}}<section class="panel" aria-labelledby="registration-settings-h" data-registration-settings>
+  <h2 id="registration-settings-h">Worker self-registration</h2>
+  <p class="muted">A Worker that registers itself after a sign-in waits under Registration requests until it is approved.</p>
+  <form method="post" hx-post="/admin/settings-section" hx-target="#registration-settings-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+    <input type="hidden" name="section" value="Worker self-registration">
+    {{range .Settings}}<div class="field">
+      <label for="reg-set-{{.Key}}">{{.Help}}</label>
+      {{if .Locked}}<input type="text" id="reg-set-{{.Key}}" value="{{.Value}}" disabled aria-describedby="reg-set-why-{{.Key}}">
+      <span id="reg-set-why-{{.Key}}" class="field-hint">{{.LockedText}}</span>
+      {{else if .Choices}}<select id="reg-set-{{.Key}}" name="v.{{.Key}}">
+        {{$v := .Value}}{{range .Choices}}<option value="{{.}}"{{if eq . $v}} selected{{end}}>{{.}}</option>
+        {{end}}
+      </select>
+      {{else}}<input type="text" id="reg-set-{{.Key}}" name="v.{{.Key}}" value="{{.Value}}" inputmode="numeric" autocomplete="off" spellcheck="false">{{end}}
+      {{if not .Locked}}<input type="hidden" name="rev.{{.Key}}" value="{{.Revision}}">{{end}}
+      <span class="field-hint">Setting <code>{{.Key}}</code>, environment variable <code>{{.Env}}</code>.</span>
+    </div>
+    {{end}}<button type="submit">{{template "icon" "i-save"}}<span>Save the registration settings</span></button>
+    <div id="registration-settings-result" aria-live="polite"></div>
+  </form>
+</section>
+{{end}}<section class="panel" aria-labelledby="add-provider">
   <h2 id="add-provider">Add a provider</h2>
   <form method="post" hx-post="/admin/oidc/providers" hx-target="#save-new" hx-swap="innerHTML" hx-disabled-elt="find button">
     <div class="field">

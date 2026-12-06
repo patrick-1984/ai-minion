@@ -55,6 +55,8 @@ type OpError struct {
 	Message string
 	// Field is the argument that was refused, when the API named one.
 	Field string
+	// Details are the details of the envelope, nil for none.
+	Details map[string]any
 }
 
 // Error implements error.
@@ -191,7 +193,7 @@ func decodeOpError(status int, body []byte) *OpError {
 	if json.Unmarshal(body, &env) != nil || env.Error.Code == "" {
 		return e
 	}
-	e.Code, e.Message = env.Error.Code, env.Error.Message
+	e.Code, e.Message, e.Details = env.Error.Code, env.Error.Message, env.Error.Details
 	if f, ok := env.Error.Details["field"].(string); ok {
 		e.Field = f
 	}

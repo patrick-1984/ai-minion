@@ -20,6 +20,9 @@
 //   - fingerprint words: six words of the BIP39 English word list for the
 //     first 66 bits of a fingerprint, and the parser for what a human types
 //     (words.go)
+//   - the confirmation code NNN-NNN of a registration request, computed by
+//     Hub and Worker from the Hub root, the Worker key and the request's
+//     public nonce (confirm.go)
 //
 // Word list: bip39_english.txt is the English word list of BIP-0039, copied
 // unchanged from github.com/bitcoin/bips (bip-0039/english.txt, SHA-256

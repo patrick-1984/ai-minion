@@ -89,7 +89,11 @@
                             "files_root_refused",
                             "path_protected",
                             "path_sensitive",
-                            "file_type_refused"
+                            "file_type_refused",
+                            "registration_disabled",
+                            "signin_refused",
+                            "registration_rejected",
+                            "confirmation_code_wrong"
                           ]
                         }
                       }
@@ -100,7 +104,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused."
+        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected, confirmation_code_wrong."
       },
       "Error404": {
         "content": {
@@ -211,7 +215,8 @@
                           "enum": [
                             "invite_expired",
                             "invite_exhausted",
-                            "transfer_expired"
+                            "transfer_expired",
+                            "registration_expired"
                           ]
                         }
                       }
@@ -222,7 +227,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: invite_expired, invite_exhausted, transfer_expired."
+        "description": "Error envelope with one of the codes: invite_expired, invite_exhausted, transfer_expired, registration_expired."
       },
       "Error413": {
         "content": {
@@ -267,7 +272,8 @@
                       "properties": {
                         "code": {
                           "enum": [
-                            "proto_incompatible"
+                            "proto_incompatible",
+                            "client_update_required"
                           ]
                         }
                       }
@@ -278,7 +284,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: proto_incompatible."
+        "description": "Error envelope with one of the codes: proto_incompatible, client_update_required."
       },
       "Error429": {
         "content": {
@@ -297,7 +303,8 @@
                             "rate_limited",
                             "pairing_attempts_exceeded",
                             "pipe_rate_limited",
-                            "pipe_budget_exceeded"
+                            "pipe_budget_exceeded",
+                            "too_many_open_requests"
                           ]
                         }
                       }
@@ -308,7 +315,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: rate_limited, pairing_attempts_exceeded, pipe_rate_limited, pipe_budget_exceeded."
+        "description": "Error envelope with one of the codes: rate_limited, pairing_attempts_exceeded, pipe_rate_limited, pipe_budget_exceeded, too_many_open_requests."
       },
       "Error500": {
         "content": {
@@ -1799,7 +1806,14 @@
           "file_type_refused",
           "transfer_too_large",
           "integrity_failed",
-          "transfer_expired"
+          "transfer_expired",
+          "registration_disabled",
+          "signin_refused",
+          "too_many_open_requests",
+          "registration_rejected",
+          "registration_expired",
+          "client_update_required",
+          "confirmation_code_wrong"
         ],
         "type": "string"
       },
@@ -3734,6 +3748,71 @@
         ],
         "type": "object"
       },
+      "OIDCRegistrationPolicyInfo": {
+        "properties": {
+          "device_login": {
+            "type": "boolean"
+          },
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "provider_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "domains",
+          "provider_id"
+        ],
+        "type": "object"
+      },
+      "OIDCRegistrationPolicyListArgs": {
+        "properties": {},
+        "type": "object"
+      },
+      "OIDCRegistrationPolicyListResult": {
+        "properties": {
+          "policies": {
+            "items": {
+              "$ref": "#/components/schemas/OIDCRegistrationPolicyInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "policies"
+        ],
+        "type": "object"
+      },
+      "OIDCRegistrationPolicySetArgs": {
+        "properties": {
+          "domains": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "provider_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "domains",
+          "force",
+          "provider_id",
+          "request_id"
+        ],
+        "type": "object"
+      },
       "PairingClaimArgs": {
         "properties": {
           "code": {
@@ -3753,120 +3832,6 @@
           "code",
           "force",
           "request_id"
-        ],
-        "type": "object"
-      },
-      "PairingRequestAdmitArgs": {
-        "properties": {
-          "force": {
-            "type": "boolean"
-          },
-          "hub_fingerprint": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "pairing_id": {
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "worker_fingerprint": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "force",
-          "hub_fingerprint",
-          "pairing_id",
-          "request_id",
-          "worker_fingerprint"
-        ],
-        "type": "object"
-      },
-      "PairingRequestInfo": {
-        "properties": {
-          "expires_at": {
-            "type": "string"
-          },
-          "hub_fingerprint": {
-            "type": "string"
-          },
-          "hub_fingerprint_words": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "pairing_id": {
-            "type": "string"
-          },
-          "source_addr": {
-            "type": "string"
-          },
-          "waiting_since": {
-            "type": "string"
-          },
-          "worker_fingerprint": {
-            "type": "string"
-          },
-          "worker_fingerprint_words": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "expires_at",
-          "hub_fingerprint",
-          "hub_fingerprint_words",
-          "name",
-          "pairing_id",
-          "source_addr",
-          "waiting_since",
-          "worker_fingerprint",
-          "worker_fingerprint_words"
-        ],
-        "type": "object"
-      },
-      "PairingRequestRejectArgs": {
-        "properties": {
-          "force": {
-            "type": "boolean"
-          },
-          "pairing_id": {
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "worker_fingerprint": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "force",
-          "pairing_id",
-          "request_id",
-          "worker_fingerprint"
-        ],
-        "type": "object"
-      },
-      "PairingRequestsListArgs": {
-        "properties": {},
-        "type": "object"
-      },
-      "PairingRequestsListResult": {
-        "properties": {
-          "requests": {
-            "items": {
-              "$ref": "#/components/schemas/PairingRequestInfo"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "requests"
         ],
         "type": "object"
       },
@@ -4055,6 +4020,161 @@
         },
         "required": [
           "target"
+        ],
+        "type": "object"
+      },
+      "RegistrationIdentity": {
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "provider"
+        ],
+        "type": "object"
+      },
+      "RegistrationRequestApproveArgs": {
+        "properties": {
+          "confirmation_code": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "worker_fingerprint": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "worker_fingerprint"
+        ],
+        "type": "object"
+      },
+      "RegistrationRequestApproveResult": {
+        "properties": {
+          "owner_id": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_id",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "RegistrationRequestInfo": {
+        "properties": {
+          "confirmation_code": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/RegistrationIdentity"
+          },
+          "linked_user_id": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "signin_method": {
+            "type": "string"
+          },
+          "source_address": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "worker_fingerprint": {
+            "type": "string"
+          },
+          "worker_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "created_at",
+          "expires_at",
+          "id",
+          "identity",
+          "linked_user_id",
+          "origin",
+          "platform",
+          "signin_method",
+          "source_address",
+          "state",
+          "worker_fingerprint",
+          "worker_name"
+        ],
+        "type": "object"
+      },
+      "RegistrationRequestListArgs": {
+        "properties": {
+          "state": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RegistrationRequestListResult": {
+        "properties": {
+          "requests": {
+            "items": {
+              "$ref": "#/components/schemas/RegistrationRequestInfo"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests"
+        ],
+        "type": "object"
+      },
+      "RegistrationRequestRejectArgs": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "force",
+          "id",
+          "request_id"
         ],
         "type": "object"
       },
@@ -13714,6 +13834,246 @@
         "x-minion-write": true
       }
     },
+    "/api/v1/ops/oidc_registration_policy_list": {
+      "get": {
+        "operationId": "oidc_registration_policy_list_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OIDCRegistrationPolicyListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List the e-mail domains that may register Workers through each OIDC provider.",
+        "x-minion-actions": [
+          "manage"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "oidc_registration_policy_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OIDCRegistrationPolicyListArgs"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OIDCRegistrationPolicyListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "List the e-mail domains that may register Workers through each OIDC provider.",
+        "x-minion-actions": [
+          "manage"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/oidc_registration_policy_set": {
+      "post": {
+        "operationId": "oidc_registration_policy_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OIDCRegistrationPolicySetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Set the e-mail domains that may register Workers through an OIDC provider; an empty list turns self-registration through it off.",
+        "x-minion-actions": [
+          "manage"
+        ],
+        "x-minion-guards": [
+          {
+            "class": "KEEP",
+            "name": "oidc_provider_exists",
+            "reads": "oidc.provider"
+          }
+        ],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": true
+      }
+    },
     "/api/v1/ops/pairing_claim": {
       "post": {
         "operationId": "pairing_claim",
@@ -13802,336 +14162,6 @@
         "x-minion-session-only": false,
         "x-minion-stream": false,
         "x-minion-write": true
-      }
-    },
-    "/api/v1/ops/pairing_request_admit": {
-      "post": {
-        "operationId": "pairing_request_admit",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PairingRequestAdmitArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Admit a waiting Worker without its code; it joins your space approved. Admit only if the Worker's console shows this Worker fingerprint and this Hub's fingerprint words (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "pairing_request_open",
-            "reads": "pairing.pending"
-          },
-          {
-            "class": "WARN",
-            "name": "pairing_name_free",
-            "reads": "owner.workers"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
-      }
-    },
-    "/api/v1/ops/pairing_request_reject": {
-      "post": {
-        "operationId": "pairing_request_reject",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PairingRequestRejectArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Reject a waiting Worker's pairing request; the Worker shows that it was rejected and a new code (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "pairing_request_open",
-            "reads": "pairing.pending"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
-      }
-    },
-    "/api/v1/ops/pairing_requests_list": {
-      "get": {
-        "operationId": "pairing_requests_list_get",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PairingRequestsListResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "security": [
-          {
-            "bearerApiKey": []
-          },
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "List the Workers that wait with a pairing code and can be admitted without it: name, source address, waiting since, the Worker fingerprint and the public pairing id (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": false
-      },
-      "post": {
-        "operationId": "pairing_requests_list",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PairingRequestsListArgs"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PairingRequestsListResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "List the Workers that wait with a pairing code and can be admitted without it: name, source address, waiting since, the Worker fingerprint and the public pairing id (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": false
       }
     },
     "/api/v1/ops/password_change": {
@@ -14743,6 +14773,334 @@
         "x-minion-session-only": false,
         "x-minion-stream": true,
         "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/registration_request_approve": {
+      "post": {
+        "operationId": "registration_request_approve",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequestApproveArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationRequestApproveResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Approve a registration request: the Worker joins approved. An admin approves any request; you approve your own by typing the confirmation code the Worker shows.",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/registration_request_list": {
+      "get": {
+        "operationId": "registration_request_list_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationRequestListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List the registration requests of Workers that registered themselves after a sign-in: all of them for an admin, your own otherwise.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "registration_request_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequestListArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationRequestListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "List the registration requests of Workers that registered themselves after a sign-in: all of them for an admin, your own otherwise.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/registration_request_reject": {
+      "post": {
+        "operationId": "registration_request_reject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegistrationRequestRejectArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Reject a registration request; the Worker is told that it was rejected.",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [
+          {
+            "class": "KEEP",
+            "name": "registration_request_open",
+            "reads": "registration.state"
+          }
+        ],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": true
       }
     },
     "/api/v1/ops/role_rule_set": {

@@ -265,7 +265,9 @@ func TestWorkerUpGateHonoursAStoredInvitationKeyAndAnEmptyFlag(t *testing.T) {
 	})
 	t.Run("an empty --invite-key hides the stored key", func(t *testing.T) {
 		out, rig := run(t, "--invite-key", "")
-		if rig.pair.n() != 1 || strings.Contains(out, "An invitation key was given") {
+		// Without the key the Worker registers by a sign-in (Enter at the
+		// invitation code).
+		if rig.pair.n() != 0 || strings.Contains(out, "An invitation key was given") || !strings.Contains(out, "Registered as") {
 			t.Errorf("pairings = %d, output:\n%s", rig.pair.n(), out)
 		}
 	})

@@ -53,6 +53,8 @@ internal data class WorkerView(
     val filesUnavailable: String = "",
     // An app install from Minion files (app_install) and whether it waits for a confirmation here.
     val appInstall: AppInstallView = AppInstallView(),
+    // The registration the running Worker reports (epic E2); null when there is none.
+    val registration: Registration? = null,
 )
 
 internal fun workerPreferences(context: Context): SharedPreferences =
@@ -108,6 +110,8 @@ class WorkerService : Service() {
     private var usage: UsageRegistration? = null
     private var fileTransfer = ""
     private var nextUsageReport = 0L
+    // The registration of the last report, for Registration.follow.
+    private var lastRegistration: Registration? = null
     private var restartAt = 0L
     private var nextReport = 0L
     private var backoff = 1L
@@ -128,6 +132,8 @@ class WorkerService : Service() {
     private var view = WorkerView()
     private var foreground = false
     private var requestId = 0L
+    // Main thread: the sign-in addresses the screen opened in the browser.
+    private val handOff = SignInHandOff()
 
     internal inner class LocalBinder : Binder() {
         fun observe(observer: ((WorkerView) -> Unit)?) {
@@ -146,8 +152,23 @@ class WorkerService : Service() {
         fun pair(server: String, share: String, acceptUsage: Boolean, dialOverride: String) =
             launch(server, null, share, acceptUsage, dialOverride)
         // The invitation code of epic E1, handed to the embedded Worker on stdin.
-        fun joinWithCode(server: String, code: String, share: String, acceptUsage: Boolean, dialOverride: String) =
-            launch(server, null, share, acceptUsage, dialOverride, code)
+        fun joinWithCode(server: String, code: String, share: String, acceptUsage: Boolean, dialOverride: String, hubKey: String = "") =
+            launch(server, null, share, acceptUsage, dialOverride, code, hubKey = hubKey)
+        // Self-registration (epic E2): worker up --register, which the Worker continues once it runs.
+        fun register(server: String, share: String, acceptUsage: Boolean, dialOverride: String, hubKey: String = "") =
+            launch(server, null, share, acceptUsage, dialOverride, register = true, hubKey = hubKey)
+        // The identity provider the person chose for the registration that asks for one.
+        fun chooseProvider(id: String) {
+            queue.execute {
+                if (busy) return@execute
+                val chosen = runCatching { native.chooseProvider(id) }.getOrDefault(false)
+                notice = if (chosen) "" else "The Worker could not take the choice of the identity provider. Try again."
+                nextReport = 0
+                tick()
+            }
+        }
+        // Whether the screen opens this sign-in address in the browser now (once per address).
+        fun takeHandOff(address: String): Boolean = handOff.take(address)
         fun stop() = stopWorker()
         fun pause(paused: Boolean) = runCommand(if (paused) "resume" else "pause")
         fun share(share: Boolean) {
@@ -365,7 +386,7 @@ class WorkerService : Service() {
 
     private fun launch(
         server: String?, token: String?, share: String, acceptUsage: Boolean = false, dialOverride: String? = null,
-        code: String? = null,
+        code: String? = null, register: Boolean = false, hubKey: String = "",
     ) {
         ++requestId
         stopping.set(false)
@@ -389,15 +410,18 @@ class WorkerService : Service() {
                     else edit.putString(HubDialOverride.PREFERENCE, dialOverride)
                     check(edit.commit())
                     saveWanted(true)
-                    val completed = runCatching { native.provision(server, token, code, share, acceptUsage) }.getOrDefault(false)
+                    val completed = runCatching { native.provision(server, token, code, share, acceptUsage, register, hubKey) }.getOrDefault(false)
                     if (stopping.get()) return@safely
                     report = native.report()
                     val configured = !report?.optString("hub_url").isNullOrBlank()
-                    val ready = if (token != null || code != null) configured && report?.optBoolean("paired") == true
-                        else completed && configured
-                    if (!ready) {
-                        decline(if (code != null) "Could not set up the Worker. Check the Hub address and the invitation code and try again."
-                            else "Could not set up the Worker. Check the Hub address or join token and try again.")
+                    val paired = report?.optBoolean("paired") == true
+                    if (!NativeWorker.provisioned(token, code, completed, configured, paired, registers = true)) {
+                        decline(when {
+                            code != null -> "Could not set up the Worker. Check the Hub address and the invitation code and try again."
+                            register -> "Could not start the sign-in. Check the Hub address (and the Hub key, needed when this " +
+                                "device cannot verify the Hub's certificate) and try again, or use an invitation code."
+                            else -> "Could not set up the Worker. Check the Hub address or join token and try again."
+                        })
                         return@safely
                     }
                 }
@@ -572,7 +596,10 @@ class WorkerService : Service() {
     private fun publish() {
         val r = report
         val connection = r?.optJSONObject("connection")
-        val pairing = if (wanted && !busy && !stopping.get() && worker?.isAlive == true) native.pairing() else null
+        val live = if (wanted && !busy && !stopping.get() && worker?.isAlive == true) native.liveStatus() else null
+        val pairing = live?.optJSONObject("pairing")
+        val registration = NativeWorker.registration(live?.optJSONObject("registration"))?.follow(lastRegistration)
+        lastRegistration = registration
         val expires = pairing?.optString("expires_at").orEmpty()
         val livePairing = pairing?.takeIf { runCatching { Instant.now().isBefore(Instant.parse(expires)) }.getOrDefault(false) }
         val paused = r?.optBoolean("paused") == true
@@ -580,6 +607,7 @@ class WorkerService : Service() {
             WorkerStatusLine.Input(
                 busy = busy, wanted = wanted, paused = paused,
                 identityAlarm = r?.optString("alarm") == "hub_identity_changed",
+                registration = registration?.status.orEmpty(),
                 pairing = livePairing != null,
                 usageRequired = usage?.let { it.required && !it.accepted } == true,
                 workerAlive = worker?.isAlive == true,
@@ -611,7 +639,7 @@ class WorkerService : Service() {
             livePairing?.optString("code").orEmpty(), if (livePairing != null) expires else "",
             usage, preferences.getString(HubDialOverride.PREFERENCE, null).orEmpty(), updater.view,
             if (DeviceControl.available && DeviceControl.get(this).enabled) DeviceControl.get(this).statusLine() else "",
-            fileTransfer, native.minionFilesPath, filesUnavailable(r), appInstaller.view,
+            fileTransfer, native.minionFilesPath, filesUnavailable(r), appInstaller.view, registration,
         )
         main.post {
             if (v != view) {

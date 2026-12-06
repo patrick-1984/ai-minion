@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -20,17 +22,79 @@ const pollEvery = 5 * time.Second
 // macOS, the zenity program on Linux).
 type dialogs struct{}
 
-// Connect asks for the Hub address, then for the invitation code (hidden).
+// Connect asks for the Hub address, then for the invitation code (hidden);
+// "Sign in" answers with no code.
 func (dialogs) Connect() (string, string, bool) {
 	server, err := zenity.Entry("The address of your Hub, such as https://hub.example:",
 		zenity.Title("Minion: connect to a Hub"), zenity.OKLabel("Next"))
 	if err != nil {
 		return "", "", false
 	}
-	code, err := zenity.Entry("The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX):",
-		zenity.Title("Minion: connect to a Hub"), zenity.HideText(), zenity.OKLabel("Connect"))
+	code, err := zenity.Entry(tray.CodeEntryText(), zenity.Title("Minion: connect to a Hub"), zenity.HideText(),
+		zenity.OKLabel("Connect"), zenity.ExtraButton(tray.SignInLabel()))
+	if errors.Is(err, zenity.ErrExtraButton) {
+		return server, "", true
+	}
 	return server, code, err == nil
 }
+
+// HubKey asks for the Hub key; an empty answer leaves it out.
+func (dialogs) HubKey() (string, bool) {
+	key, err := zenity.Entry(tray.HubKeyEntryText(), zenity.Title("Minion: connect to a Hub"), zenity.OKLabel("Next"))
+	return key, err == nil
+}
+
+// SignIn opens the sign-in window: a progress dialog whose text follows the
+// registration. The progress window of Windows shows only the first line of
+// the text: there a text with more lines (the address, the code, the reason of
+// a refusal) is also shown whole in a message box, the newest one after the
+// box that is open is closed.
+func (dialogs) SignIn() (tray.Window, bool) {
+	d, err := zenity.Progress(zenity.Title("Minion: sign in"), zenity.Pulsate(), zenity.CancelLabel("Close"))
+	if err != nil {
+		zenityError(err)
+		return nil, false
+	}
+	w := progressWindow{d: d}
+	if runtime.GOOS == "windows" {
+		w.details = make(chan string, 1)
+		go func() {
+			for {
+				select {
+				case <-d.Done():
+					return
+				case text := <-w.details:
+					_ = zenity.Info(text, zenity.Title("Minion: sign in"))
+				}
+			}
+		}()
+	}
+	return w, true
+}
+
+// progressWindow is the sign-in window; details, when not nil, takes the
+// texts for the message box.
+type progressWindow struct {
+	d       zenity.ProgressDialog
+	details chan string
+}
+
+func (w progressWindow) Text(text string) {
+	_ = w.d.Text(text)
+	if w.details == nil || !strings.Contains(text, "\n") {
+		return
+	}
+	select { // only the newest text waits
+	case <-w.details:
+	default:
+	}
+	select {
+	case w.details <- text:
+	default:
+	}
+}
+func (w progressWindow) Complete()             { _ = w.d.Complete() }
+func (w progressWindow) Done() <-chan struct{} { return w.d.Done() }
 
 func (dialogs) Confirm(text string) bool {
 	return zenity.Question(text, zenity.Title("Minion"), zenity.OKLabel("Yes"), zenity.CancelLabel("No")) == nil

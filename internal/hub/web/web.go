@@ -90,6 +90,12 @@ type Page struct {
 	// Inspector marks a list page that hosts the inspector frame: its CSP allows
 	// frames of this origin (frame-src 'self'). Every other page forbids frames.
 	Inspector bool
+	// Public serves the page to a visitor without a session too: no session,
+	// must-change or role check runs before it, and the page decides what
+	// each visitor sees (the session, when there is one, is in the request
+	// context). Only the registration page of a Worker is public (epic E2).
+	// A public page has no Roles.
+	Public bool
 }
 
 // Route is a handler that is not a full page: an htmx fragment, a form post, an
@@ -101,6 +107,8 @@ type Route struct {
 	// Roles limits the route to these roles. Empty means every signed-in user.
 	Roles   []authz.Role
 	Handler http.Handler
+	// Public serves the route without a session too, as for [Page.Public].
+	Public bool
 }
 
 // NavItem is one entry of the navigation bar.
@@ -270,6 +278,9 @@ func (r *Registry) RegisterPage(p Page) error {
 	if err := checkRoles(p.Roles); err != nil {
 		return err
 	}
+	if p.Public && len(p.Roles) > 0 {
+		return fmt.Errorf("web: public page %q cannot be limited to roles", p.Pattern)
+	}
 	p.Pattern = pat
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -291,6 +302,9 @@ func (r *Registry) RegisterRoute(rt Route) error {
 	}
 	if err := checkRoles(rt.Roles); err != nil {
 		return err
+	}
+	if rt.Public && len(rt.Roles) > 0 {
+		return fmt.Errorf("web: public route %q cannot be limited to roles", rt.Pattern)
 	}
 	rt.Pattern = pat
 	r.mu.Lock()
@@ -545,9 +559,17 @@ func (s *Server) buildRoutes() (h http.Handler, err error) {
 		if p.Pattern == "GET /" || p.Pattern == "GET /{$}" {
 			haveHome = true
 		}
+		if p.Public {
+			mux.Handle(p.Pattern, s.pageHandler(p))
+			continue
+		}
 		mux.Handle(p.Pattern, s.gate(p.Roles, false, s.pageHandler(p)))
 	}
 	for _, rt := range s.snap.routes {
+		if rt.Public {
+			mux.Handle(rt.Pattern, rt.Handler)
+			continue
+		}
 		mux.Handle(rt.Pattern, s.gate(rt.Roles, false, rt.Handler))
 	}
 	if !haveHome {

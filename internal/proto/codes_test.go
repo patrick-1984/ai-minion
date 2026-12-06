@@ -149,9 +149,10 @@ func TestHubIdentityCodesAreDeclaredAfterTheOlderOnes(t *testing.T) {
 		CodeTLSRequired: 403, CodePassphraseInvalid: 403,
 	}
 	all := Codes()
-	// The tray codes of 0.15.0 (paused, new_sessions_blocked) and the file
-	// transfer codes of 0.24.0 follow them.
-	all = all[:len(all)-len(trayCodes)-len(fileCodes)]
+	// The tray codes of 0.15.0 (paused, new_sessions_blocked), the file
+	// transfer codes of 0.24.0 and the registration codes of 0.28.0 follow
+	// them.
+	all = all[:len(all)-len(trayCodes)-len(fileCodes)-len(registrationCodes)]
 	tail := all[len(all)-len(want):]
 	for _, c := range tail {
 		st, ok := want[c]
@@ -174,7 +175,7 @@ var trayCodes = map[Code]int{CodePaused: 503, CodeNewSessionsBlocked: 403}
 
 func TestTrayCodesAreDeclaredBeforeTheFileCodes(t *testing.T) {
 	all := Codes()
-	all = all[:len(all)-len(fileCodes)]
+	all = all[:len(all)-len(fileCodes)-len(registrationCodes)]
 	for _, c := range all[len(all)-len(trayCodes):] {
 		st, ok := trayCodes[c]
 		if !ok || HTTPStatus(c) != st {
@@ -184,7 +185,7 @@ func TestTrayCodesAreDeclaredBeforeTheFileCodes(t *testing.T) {
 }
 
 // fileCodes are the codes of the file transfer (files.v1, 0.24.0) with the
-// HTTP statuses of BRD section 5.10, declared last.
+// HTTP statuses of BRD section 5.10, declared before the registration codes.
 var fileCodes = map[Code]int{
 	CodeFilesDisabled: 403, CodeFilesRootUnknown: 409, CodeFilesRootRefused: 403,
 	CodePathOutsideRoot: 400, CodePathProtected: 403, CodePathSensitive: 403,
@@ -201,6 +202,7 @@ func TestFileCodesAreDeclaredLastWithTheirStatuses(t *testing.T) {
 		CodeIntegrityFailed: "integrity_failed", CodeTransferExpired: "transfer_expired",
 	}
 	all := Codes()
+	all = all[:len(all)-len(registrationCodes)]
 	for _, c := range all[len(all)-len(fileCodes):] {
 		st, ok := fileCodes[c]
 		if !ok || HTTPStatus(c) != st {

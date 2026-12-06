@@ -572,9 +572,11 @@ func foregroundGateEvents(t *testing.T, tty bool, env map[string]string, session
 	}
 	deps.setup = rig.deps
 	deps.setup.lookupEnv = nil // the run dependencies carry the environment
-	// On a terminal the invitation code is asked first; Enter pairs with a
-	// pairing code instead, the way these tests follow.
+	// On a terminal the invitation code is asked first; Enter registers the
+	// Worker by a sign-in instead, with a registration of the test that is
+	// approved at once.
 	deps.codes.tty = (&codeTTY{typed: "\n", noTTY: !tty}).open
+	deps.codes.registration, deps.codes.browser = approvedRegistration(t).make, func(string) bool { return false }
 	return deps, p, events, rig
 }
 

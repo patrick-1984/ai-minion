@@ -50,8 +50,9 @@ const (
 	FeatureSelfUpdate = "self.update"
 	// FeaturePairAdmit: in pair_code mode the Worker accepts a pair.admit frame
 	// in place of the Hub's pake.msg (a pairing request that an administrator
-	// admitted after comparing the fingerprint words, v0.12.0). The Hub lists
-	// only such Workers under Pairing requests.
+	// admitted after comparing the fingerprint words, v0.12.0). A Hub before
+	// v0.28.0 lists only such Workers under Pairing requests; a Hub of v0.28.0
+	// or later lists none and never sends pair.admit.
 	FeaturePairAdmit = "pair.admit"
 	// FeatureMasterSessionV1 offers the session-bound master control lane.
 	FeatureMasterSessionV1 = "master.session.v1"
@@ -115,6 +116,14 @@ const (
 	// Hub refuses it a one-time invitation key, which is for small devices
 	// that cannot use codes.
 	FeatureEnrollCode = "enroll.code"
+
+	// FeatureRegister: the Worker handles register.pending (epic E2): it
+	// shows the sign-in and, once the request waits for approval, the account
+	// and the confirmation code, and keeps waiting for the approval. It is
+	// announced in the hello of the handshake mode register and in the hello
+	// of a code exchange, so that the Hub claims a pre-registration code only
+	// for a Worker that can wait for the approval.
+	FeatureRegister = "register"
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

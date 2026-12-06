@@ -5,6 +5,15 @@
 //
 // Every action is a `minion` command; the tray reads nothing but the output of
 // `minion worker status --json`.
+//
+// "Connect to a Hub..." takes the Hub address and an invitation code. The
+// button "Sign in" (or an empty code) signs in instead: the tray runs
+// `minion worker up --server=<address> --register`, which hands the
+// registration to the Worker it starts (and opens the sign-in address in the
+// browser), and a window shows what the status says of the
+// registration: the address and the sign-in code, then the account, the
+// confirmation code and the state, until the Worker is registered and
+// connected or the window is closed.
 package tray
 
 import (
@@ -19,10 +28,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // CommandTimeout bounds every `minion` child process.
 const CommandTimeout = 30 * time.Second
+
+// signInEvery is the pause between two looks at the status while the sign-in
+// window is open.
+const signInEvery = 2 * time.Second
 
 // Runner runs one `minion` command: argv without the program, optional stdin.
 type Runner interface {
@@ -115,6 +130,9 @@ type Status struct {
 	Alarm        string `json:"alarm"`
 	PairingState string `json:"pairing_state"`
 	Approval     string `json:"approval"`
+	// Registration is the registration the running Worker waits in (epic
+	// E2); nil when there is none.
+	Registration *Registration `json:"registration"`
 	Share        struct {
 		Mode     string   `json:"mode"`
 		Sessions []string `json:"sessions"`
@@ -123,6 +141,87 @@ type Status struct {
 		State string `json:"state"`
 		Live  bool   `json:"live"`
 	} `json:"connection"`
+}
+
+// Registration is the part of the registration in `minion worker status
+// --json` that the sign-in window shows.
+type Registration struct {
+	State     string `json:"state"`
+	Providers []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"providers"`
+	Method           string `json:"method"`
+	Address          string `json:"address"`
+	SignInCode       string `json:"signin_code"`
+	Account          string `json:"account"`
+	ConfirmationCode string `json:"confirmation_code"`
+	ApproveURL       string `json:"approve_url"`
+	Refused          string `json:"refused"`
+	Error            string `json:"error"`
+}
+
+// SignInText is what the sign-in window shows for s; final is true when the
+// registration is over (registered and connected, or ended). A code the
+// person needs is on the first line, with the reason of a refused sign-in and
+// the account that signed in: the native progress windows of Windows and
+// macOS show only that line (Windows also the whole text in a message box).
+func SignInText(s Status) (text string, final bool) {
+	r := s.Registration
+	name := s.Name
+	if name == "" {
+		name = "this Worker"
+	}
+	switch {
+	case s.Paired && s.Connection.State == "connected":
+		return "Registered as " + name + ". Connected.", true
+	case s.Paired:
+		return "Registered as " + name + ". Connecting to the Hub...", false
+	case r == nil:
+		return "Waiting for the Worker to show the sign-in...", false
+	}
+	refused, why := "", ""
+	if r.Refused != "" {
+		why = "the sign-in was refused (" + strings.ReplaceAll(r.Refused, "_", " ") + "); sign in again"
+		refused = "The sign-in was refused (" + strings.ReplaceAll(r.Refused, "_", " ") + "). Sign in again.\n\n"
+	}
+	switch {
+	case r.State == proto.RegisterAwaitingApproval:
+		var b strings.Builder
+		b.WriteString("Confirmation code: " + r.ConfirmationCode)
+		if r.Account != "" {
+			b.WriteString(", signed in as " + r.Account)
+		}
+		b.WriteString("\n")
+		b.WriteString("\nWaiting for approval. A Hub admin approves it under \"Registration requests\".")
+		if r.ApproveURL != "" {
+			b.WriteString("\nWith a Hub account of your own you can approve it at " + r.ApproveURL +
+				"\n(you will be asked for the confirmation code above).")
+		}
+		return b.String(), false
+	case r.State != proto.RegisterAwaitingLogin:
+		why := r.Error
+		if why == "" {
+			why = r.State
+		}
+		return "The registration ended: " + why, true
+	case len(r.Providers) > 0:
+		names := make([]string, 0, len(r.Providers))
+		for _, p := range r.Providers {
+			names = append(names, p.Name)
+		}
+		return refused + "This Hub offers several identity providers: " + strings.Join(names, ", ") +
+			".\nChoose one in a terminal: minion worker up --server " + s.HubURL, false
+	case r.Method == proto.SignInDevice:
+		first := "Code: " + r.SignInCode
+		if why != "" {
+			first += " - " + why
+		}
+		return first + "\n" + refused + "Sign in to register this Worker.\nOpen this address in a browser on any device and " +
+			"enter the code above:\n\n" + r.Address + "\n\nWaiting for sign-in...", false
+	}
+	return refused + "Sign in to register this Worker.\nOpen this address in a browser on any device:\n\n" + r.Address +
+		"\n\nWaiting for sign-in...", false
 }
 
 // Mismatch is true when the pinned Hub key was recorded as a mismatch or the
@@ -199,6 +298,9 @@ type Dialogs interface {
 	// Connect asks for the Hub address and the invitation code (the code's
 	// input hidden).
 	Connect() (server, code string, ok bool)
+	// HubKey asks for the Hub's key (its six words or 52 characters,
+	// hub_fingerprint); empty when the person leaves it out.
+	HubKey() (key string, ok bool)
 	// Confirm asks a yes/no question.
 	Confirm(text string) bool
 	// Pick shows a checklist; checked names are preselected.
@@ -208,6 +310,18 @@ type Dialogs interface {
 	Mode(text, current string, canSelect bool) (mode string, ok bool)
 	Info(text string)
 	Error(text string)
+	// SignIn opens the sign-in window; ok is false when it cannot be shown.
+	SignIn() (w Window, ok bool)
+}
+
+// Window is a dialog whose text changes until the person closes it.
+type Window interface {
+	Text(text string)
+	// Complete shows that the last text is final; the person closes the
+	// window.
+	Complete()
+	// Done is closed when the person closed the window.
+	Done() <-chan struct{}
 }
 
 // View receives what the menu should show.
@@ -223,6 +337,9 @@ type Controller struct {
 
 	// GOOS is the host system; empty means runtime.GOOS.
 	GOOS string
+	// SignInEvery is the pause between two looks at the status while the
+	// sign-in window is open; zero means 2 seconds.
+	SignInEvery time.Duration
 
 	mu   sync.Mutex // one action at a time
 	last Status
@@ -319,7 +436,7 @@ func (c *Controller) SetPaused(pause bool) {
 
 // SetupItem is the title and the tooltip of the menu item that runs Setup.
 func SetupItem() (title, tooltip string) {
-	return "Connect to a Hub...", "minion worker up --server <address> --code -"
+	return "Connect to a Hub...", "minion worker up --server <address> --code -, or --register to sign in"
 }
 
 // SetupArgs are the arguments of the `minion worker up` that Setup runs for
@@ -332,27 +449,108 @@ func SetupArgs(server string) []string {
 	return []string{"worker", "up", "--server=" + server, "--code", "-", "--non-interactive-share", "all"}
 }
 
+// CodeEntryText is the question of the Connect dialog for the code, and
+// SignInLabel the label of its button that signs in instead. Connect answers
+// "Sign in" with an empty code.
+func CodeEntryText() string {
+	return "The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX), or Sign in to register " +
+		"this Worker with your account instead:"
+}
+
+// HubKeyEntryText is the text of the dialog that asks for the Hub key.
+func HubKeyEntryText() string {
+	return "The Hub key (optional): its six words or 52 characters, from minion hub identity --words on the Hub host or " +
+		"from a Hub administrator. Needed to sign in when this computer cannot verify the Hub's certificate:"
+}
+
+// SignInLabel is the label of the button of the Connect dialog that signs in.
+func SignInLabel() string {
+	return "Sign in"
+}
+
 // Setup connects the Worker to a Hub: it asks for the Hub address and the
 // invitation code and runs `minion worker up` with [SetupArgs], the code on
 // stdin, never in the argument list. The address goes in one argument with
-// the flag, so that no address is read as an option.
+// the flag, so that no address is read as an option. An empty code signs in:
+// it runs `minion worker up --server=<address> --register
+// --non-interactive-share all` and opens the sign-in window.
 func (c *Controller) Setup() {
+	if c.setup() {
+		c.followSignIn()
+	}
+}
+
+// setup is the part of Setup that runs `worker up`; it reports whether a
+// registration was started.
+func (c *Controller) setup() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	server, code, ok := c.D.Connect()
 	server, code = strings.TrimSpace(server), strings.TrimSpace(code)
-	if !ok || server == "" || code == "" {
-		return
+	if !ok || server == "" {
+		return false
+	}
+	// The Hub key is optional; a Hub whose certificate this computer cannot
+	// verify needs it for a sign-in (--hub-fingerprint, in one argument with
+	// the flag, so that it is never read as an option).
+	key, ok := c.D.HubKey()
+	if !ok {
+		return false
+	}
+	var keyArg []string
+	if key = strings.TrimSpace(key); key != "" {
+		keyArg = []string{"--hub-fingerprint=" + key}
 	}
 	// `worker up` can replace a Worker that is running.
 	if !c.confirmEnd("Connecting to a Hub (it may restart the Worker)") {
-		return
+		return false
 	}
-	if c.do(code+"\n", SetupArgs(server)...) {
+	if code == "" {
+		started := c.do("", append([]string{"worker", "up", "--server=" + server, "--register", "--non-interactive-share", "all"}, keyArg...)...)
+		c.refresh()
+		return started
+	}
+	if c.do(code+"\n", append(SetupArgs(server), keyArg...)...) {
 		c.D.Info("The Worker is set up. A new Worker waits until its owner or an admin approves it on the Hub's Workers page, " +
 			"unless its invitation approves it at once.")
 	}
 	c.refresh()
+	return false
+}
+
+// followSignIn shows the registration of the Worker in the sign-in window
+// until it is over or the person closes the window. The Worker keeps waiting
+// when the window is closed.
+func (c *Controller) followSignIn() {
+	w, ok := c.D.SignIn()
+	if !ok {
+		return
+	}
+	every := c.SignInEvery
+	if every <= 0 {
+		every = signInEvery
+	}
+	last := ""
+	for {
+		c.mu.Lock()
+		c.refresh()
+		s := c.last
+		c.mu.Unlock()
+		text, final := SignInText(s)
+		if text != last {
+			w.Text(text)
+			last = text
+		}
+		if final {
+			w.Complete()
+			return
+		}
+		select {
+		case <-w.Done():
+			return
+		case <-time.After(every):
+		}
+	}
 }
 
 // ShareSessions is the sharing dialog. The current rule and the names come

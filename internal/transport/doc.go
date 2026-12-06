@@ -4,12 +4,18 @@
 //
 //   - handshake.go: the Worker and Hub state machines of the AD-6 handshake,
 //     WorkerHandshake and HubHandshake, for the modes connect, enroll_invite,
-//     pair_code and enroll_code. They run on any net.Conn (a WebSocket
-//     NetConn, net.Pipe in tests), exchange raw handshake frames (uint32
-//     length plus JSON, at most 64 KiB) and return a Channel. Trust never
-//     depends on TLS: the Worker checks the Hub key against its pin (after
-//     applying the Hub's transition chain), against the invitation
-//     fingerprint, or through CPace confirmation (AD-8, internal/pake).
+//     pair_code, enroll_code and register. They run on any net.Conn (a
+//     WebSocket NetConn, net.Pipe in tests), exchange raw handshake frames
+//     (uint32 length plus JSON, at most 64 KiB) and return a Channel. The
+//     Worker checks the Hub key against its pin (after applying the Hub's
+//     transition chain), against the invitation fingerprint, or through CPace
+//     confirmation (AD-8, internal/pake). Trust depends on TLS only where no
+//     code and no fingerprint from the person authenticates the Hub: an
+//     admitted pairing request (pair.admit) and the first contact of register
+//     mode (epic E2) accept the Hub's root on a dial that was verified TLS
+//     straight to the configured host (DialFacts.DirectVerified, decision
+//     D9). register mode has no code and no CPace; a Worker that reconnects
+//     in it accepts only the root of its resume record.
 //     sig_worker is sent only after the Hub is authenticated, in every mode.
 //     In the CPace modes the Worker's pake.confirm goes first, because the
 //     Hub, which alone counts attempts, never reveals its tag to an
@@ -22,11 +28,11 @@
 //     as hub_pub and the 153-byte certificate of its operational key as
 //     hub_cert, in every mode. The Worker validates in this order and stops
 //     at the first failure: shape, root (pin chain, invitation fingerprint,
-//     or the root of a pair_resume or enrolment resume record), certificate
-//     under that candidate root, wall-clock window, serial scope (verdict
-//     kept), then sig_hub with the operational key (and, in the CPace modes,
-//     the CPace confirmation signed by the operational key). sig_worker
-//     follows only when no verdict is pending.
+//     or the root of a pair_resume, enrolment or registration resume record),
+//     certificate under that candidate root, wall-clock window, serial scope
+//     (verdict kept), then sig_hub with the operational key (and, in the
+//     CPace modes, the CPace confirmation signed by the operational key).
+//     sig_worker follows only when no verdict is pending.
 //     Ratchet is the Worker's certificate memory; Expiry fixes the end of the
 //     connection on both the wall and the monotonic clock.
 //   - transcript.go: transcript_hash over the raw hello bytes as sent.

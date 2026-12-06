@@ -20,6 +20,8 @@ func (r StatusReport) WriteStartupSummary(w io.Writer, commands []string) {
 		state = "waiting for approval"
 	case r.PairingState == PairingPending:
 		state = "waiting for pairing"
+	case r.Registration != nil && !r.Paired:
+		state = "registration " + RegistrationStateText(r.Registration.State)
 	}
 	lines := []string{"State: " + state}
 	if r.RunMode != "" && r.RunMode != RunModeForeground {
@@ -30,7 +32,7 @@ func (r StatusReport) WriteStartupSummary(w io.Writer, commands []string) {
 	} else if r.Mode == ModeHub {
 		lines = append(lines, "Hub key: unavailable")
 	}
-	if r.Approval == ApprovalPending || r.PairingState == PairingPending {
+	if r.Approval == ApprovalPending || r.PairingState == PairingPending || (r.Registration != nil && !r.Paired) {
 		lines = append(lines, "", "Worker fingerprint (approve on the Hub's Workers page only if it shows this):",
 			"  "+orDash(r.WorkerFingerprintWords, "unavailable"))
 	}

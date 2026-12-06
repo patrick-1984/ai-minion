@@ -674,7 +674,7 @@ func TestEnrollCodeHandlerRotationDuringRedemption(t *testing.T) {
 
 // rotateInStore commits a rotation of the Hub root to next in the store, as
 // the rotation's transaction does, without activating it.
-func (h *codeEnrollHub) rotateInStore(next *hubcert.Hub) {
+func (h *testHub) rotateInStore(next *hubcert.Hub) {
 	h.t.Helper()
 	ctx := context.Background()
 	row, ok, err := h.st.HubIdentityV2(ctx)

@@ -57,6 +57,10 @@ var sectionOf = map[string]struct {
 	"infra_default_owner":          {SectionWorkers, 1},
 	"infra_invite_key_days":        {SectionWorkers, 1},
 
+	"registration_local_accounts":        {SectionWorkers, 1},
+	"registration_max_open_per_identity": {SectionWorkers, 1},
+	"registration_pending_days":          {SectionWorkers, 1},
+
 	"pipe_budget_per_day": {SectionPipe, 1},
 
 	"update_channel": {SectionUpdates, 0},

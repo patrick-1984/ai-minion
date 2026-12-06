@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,9 +67,47 @@ type fakeIdP struct {
 	// document.
 	tokenURL string
 
+	// The device grant (RFC 8628). noDevice leaves the device authorization
+	// endpoint out of the discovery document; deviceURL, when not empty,
+	// replaces it. deviceRefuse makes the device endpoint answer
+	// unauthorized_client. deviceAnswers are the answers of the token
+	// endpoint to the polls of a device code, in order, the last one
+	// repeated: "pending", "slow_down", "access_denied", "expired_token",
+	// "error" (500) or "ok" (the person signed in). badIDToken breaks the
+	// signature of the ID token of an "ok" answer.
+	noDevice     bool
+	deviceURL    string
+	deviceRefuse bool
+	// devicePad, when set, is appended to the address (padURI) or to the
+	// complete address of the device answer.
+	devicePad, deviceCompletePad string
+	deviceAnswers                []string
+	badIDToken                   bool
+	// UserInfo answers userInfo plus sub, which is the subject unless
+	// userInfoSub is set.
+	userInfo    map[string]any
+	userInfoSub string
+
+	// Recorded: the form of the last device request, the device codes, the
+	// polls of the token endpoint with a device code, the tokens of the last
+	// "ok" answer (the access token of the last code exchange), and the
+	// UserInfo requests with the bearer token of the last one.
+	deviceForm    url.Values
+	devices       map[string][]string
+	devicePolls   int
+	issued        []string
+	userInfoHits  int
+	userInfoToken string
+
 	codes     map[string]authRequest
 	tokenHits int
 }
+
+// deviceGrantType is the grant type of a device token request.
+const deviceGrantType = "urn:ietf:params:oauth:grant-type:device_code"
+
+// fakeUserCode is the sign-in code of every device request.
+const fakeUserCode = "WDJB-MJHT"
 
 type authRequest struct {
 	nonce, challenge, redirectURI string
@@ -83,6 +122,7 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	f := &fakeIdP{
 		t: t, key: key, ClientID: "minion", ClientSecret: "s3cret-for-tests",
 		subject: "user-1", refreshToken: "rt-default", codes: map[string]authRequest{}, claims: map[string]any{},
+		devices: map[string][]string{},
 	}
 	ca, caKey := newCA(t)
 	leaf := newLeaf(t, ca, caKey)
@@ -96,6 +136,8 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	mux.HandleFunc("GET /authorize", f.authorize)
 	mux.HandleFunc("POST /token", f.token)
 	mux.HandleFunc("GET /jwks", f.jwks)
+	mux.HandleFunc("POST /device", f.device)
+	mux.HandleFunc("GET /userinfo", f.userinfo)
 	f.srv = httptest.NewUnstartedServer(mux)
 	f.srv.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS12}
 	f.srv.StartTLS()
@@ -118,21 +160,29 @@ func (f *fakeIdP) discovery(w http.ResponseWriter, _ *http.Request) {
 	f.mu.Unlock()
 	time.Sleep(d)
 	f.mu.Lock()
-	tokenURL := f.tokenURL
+	tokenURL, noDevice, deviceURL := f.tokenURL, f.noDevice, f.deviceURL
 	f.mu.Unlock()
 	if tokenURL == "" {
 		tokenURL = f.Issuer() + "/token"
 	}
-	writeJSON(w, map[string]any{
+	doc := map[string]any{
 		"issuer":                                f.Issuer(),
 		"authorization_endpoint":                f.Issuer() + "/authorize",
 		"token_endpoint":                        tokenURL,
 		"jwks_uri":                              f.Issuer() + "/jwks",
+		"userinfo_endpoint":                     f.Issuer() + "/userinfo",
 		"id_token_signing_alg_values_supported": []string{"RS256"},
 		"response_types_supported":              []string{"code"},
 		"subject_types_supported":               []string{"public"},
 		"code_challenge_methods_supported":      []string{"S256"},
-	})
+	}
+	if !noDevice {
+		if deviceURL == "" {
+			deviceURL = f.Issuer() + "/device"
+		}
+		doc["device_authorization_endpoint"] = deviceURL
+	}
+	writeJSON(w, doc)
 }
 
 func (f *fakeIdP) authorize(w http.ResponseWriter, r *http.Request) {
@@ -196,6 +246,10 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]string{"error": "invalid_client"})
 		return
 	}
+	if r.PostForm.Get("grant_type") == deviceGrantType {
+		f.deviceToken(w, r.PostForm.Get("device_code"))
+		return
+	}
 	f.mu.Lock()
 	req, found := f.codes[r.PostForm.Get("code")]
 	delete(f.codes, r.PostForm.Get("code")) // a code is single use
@@ -208,7 +262,9 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	resp := map[string]any{"access_token": "at-" + randomHex(), "token_type": "Bearer", "expires_in": 300}
+	at := "at-" + randomHex()
+	f.issued = []string{at}
+	resp := map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": 300}
 	if f.refreshToken != "" {
 		resp["refresh_token"] = f.refreshToken
 	}
@@ -221,6 +277,110 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Unlock()
 	writeJSON(w, resp)
+}
+
+// clientAuthenticated reports whether the request carries the client id and
+// secret, in the Authorization header or in the form.
+func (f *fakeIdP) clientAuthenticated(r *http.Request) bool {
+	id, secret, ok := r.BasicAuth()
+	if !ok {
+		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
+	}
+	return id == f.ClientID && secret == f.ClientSecret
+}
+
+// device is the device authorization endpoint. Like a provider with a
+// confidential client it requires the client secret.
+func (f *fakeIdP) device(w http.ResponseWriter, r *http.Request) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deviceForm = r.PostForm
+	if !f.clientAuthenticated(r) {
+		w.WriteHeader(http.StatusUnauthorized)
+		writeJSON(w, map[string]string{"error": "invalid_client"})
+		return
+	}
+	if f.deviceRefuse {
+		w.WriteHeader(http.StatusBadRequest)
+		writeJSON(w, map[string]string{"error": "unauthorized_client", "error_description": "details about the client"})
+		return
+	}
+	code := "dc-" + randomHex()
+	answers := f.deviceAnswers
+	if len(answers) == 0 {
+		answers = []string{"ok"}
+	}
+	f.devices[code] = append([]string(nil), answers...)
+	writeJSON(w, map[string]any{
+		"device_code": code, "user_code": fakeUserCode,
+		"verification_uri":          f.Issuer() + "/activate" + f.devicePad,
+		"verification_uri_complete": f.Issuer() + "/activate?user_code=" + fakeUserCode + f.deviceCompletePad,
+		"expires_in":                600, "interval": 1,
+	})
+}
+
+// deviceToken answers a poll of the token endpoint with a device code.
+func (f *fakeIdP) deviceToken(w http.ResponseWriter, code string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.devicePolls++
+	answers, ok := f.devices[code]
+	if !ok {
+		jsonError(w, http.StatusBadRequest, "invalid_grant", "")
+		return
+	}
+	answer := answers[0]
+	if len(answers) > 1 {
+		f.devices[code] = answers[1:]
+	}
+	switch answer {
+	case "pending":
+		jsonError(w, http.StatusBadRequest, "authorization_pending", "")
+	case "slow_down", "access_denied", "expired_token":
+		jsonError(w, http.StatusBadRequest, answer, "details about the person")
+	case "error":
+		http.Error(w, "boom", http.StatusInternalServerError)
+	default:
+		at, rt := "at-"+randomHex(), "rt-"+randomHex()
+		resp := map[string]any{"access_token": at, "token_type": "Bearer", "expires_in": 300, "refresh_token": rt}
+		f.issued = []string{at, rt}
+		if !f.omitIDToken {
+			idt := f.signIDToken("", f.subject, f.claims)
+			if f.badIDToken {
+				idt = idt[:len(idt)-4] + "AAAA"
+			}
+			resp["id_token"] = idt
+			f.issued = append(f.issued, idt)
+		}
+		writeJSON(w, resp)
+	}
+}
+
+// userinfo is the UserInfo endpoint. It accepts the access token of the last
+// device answer or code exchange.
+func (f *fakeIdP) userinfo(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.userInfoHits++
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	f.userInfoToken = token
+	if !ok || len(f.issued) == 0 || token != f.issued[0] {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	sub := f.subject
+	if f.userInfoSub != "" {
+		sub = f.userInfoSub
+	}
+	answer := map[string]any{"sub": sub}
+	for k, v := range f.userInfo {
+		answer[k] = v
+	}
+	writeJSON(w, answer)
 }
 
 func (f *fakeIdP) jwks(w http.ResponseWriter, _ *http.Request) {

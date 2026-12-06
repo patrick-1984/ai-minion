@@ -47,7 +47,11 @@ type View struct {
 	// what their Worker pinned; empty while the Hub has no root.
 	HubWords, HubFull string
 	Banners           []BannerView
-	Flashes           []Flash
+	// Registrations is the count badge of the menu "Registration requests"
+	// and the notice line of an admin; nil when the Hub serves no
+	// registration requests.
+	Registrations *RegistrationsNotice
+	Flashes       []Flash
 	// Status and Message describe an error page (404, 403, 500); both are
 	// zero for a normal page.
 	Status  int
@@ -532,6 +536,9 @@ func (s *Server) newView(w http.ResponseWriter, r *http.Request, title string, d
 		return v
 	}
 	v.Banners = s.bannersFor(r, sess)
+	if sess != nil {
+		v.Registrations = s.registrationsNotice(r)
+	}
 	if fl := readFlashes(r); len(fl) > 0 {
 		v.Flashes = fl
 	}

@@ -53,7 +53,10 @@
       "serviceAccountsEnabled": false,
       "redirectUris": ["http://127.0.0.1:18765/auth/oidc/callback"],
       "webOrigins": [],
-      "attributes": { "pkce.code.challenge.method": "S256" },
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "oauth2.device.authorization.grant.enabled": "true"
+      },
       "protocolMappers": [
         {
           "name": "groups",

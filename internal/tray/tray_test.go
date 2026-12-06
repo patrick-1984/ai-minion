@@ -53,29 +53,52 @@ type call struct {
 }
 
 type fakeDialogs struct {
-	server    string
-	code      string
-	connectOK bool
-	connects  int
-	confirm   bool
-	confirms  int
-	pickWant  []string
-	pickOK    bool
-	pickAll   []string
-	pickCheck []string
-	mode      string
-	modeOK    bool
-	modes     int
-	canSelect bool
-	errs      []string
-	infos     []string
+	server       string
+	code         string
+	connectOK    bool
+	hubKey       string
+	hubKeyCancel bool
+	connects     int
+	confirm      bool
+	confirms     int
+	pickWant     []string
+	pickOK       bool
+	pickAll      []string
+	pickCheck    []string
+	mode         string
+	modeOK       bool
+	modes        int
+	canSelect    bool
+	errs         []string
+	infos        []string
+	signIns      int
+	window       *fakeWindow
 }
+
+// fakeWindow is the sign-in window: it records its texts, and each text
+// calls next (which moves the status of the fake minion on).
+type fakeWindow struct {
+	texts    []string
+	complete bool
+	next     func(text string)
+	done     chan struct{}
+}
+
+func (w *fakeWindow) Text(s string) {
+	w.texts = append(w.texts, s)
+	if w.next != nil {
+		w.next(s)
+	}
+}
+func (w *fakeWindow) Complete()             { w.complete = true }
+func (w *fakeWindow) Done() <-chan struct{} { return w.done }
 
 func (d *fakeDialogs) Connect() (string, string, bool) {
 	d.connects++
 	return d.server, d.code, d.connectOK
 }
-func (d *fakeDialogs) Confirm(string) bool { d.confirms++; return d.confirm }
+func (d *fakeDialogs) HubKey() (string, bool) { return d.hubKey, !d.hubKeyCancel }
+func (d *fakeDialogs) Confirm(string) bool    { d.confirms++; return d.confirm }
 func (d *fakeDialogs) Pick(_ string, all, checked []string) ([]string, bool) {
 	d.pickAll, d.pickCheck = all, checked
 	return d.pickWant, d.pickOK
@@ -87,6 +110,13 @@ func (d *fakeDialogs) Mode(_, _ string, canSelect bool) (string, bool) {
 }
 func (d *fakeDialogs) Info(s string)  { d.infos = append(d.infos, s) }
 func (d *fakeDialogs) Error(s string) { d.errs = append(d.errs, s) }
+func (d *fakeDialogs) SignIn() (Window, bool) {
+	d.signIns++
+	if d.window == nil {
+		return nil, false
+	}
+	return d.window, true
+}
 
 type fakeView struct {
 	s    Status
@@ -348,13 +378,13 @@ func TestConnectWithCodeSendsTheCodeOnStdinOnly(t *testing.T) {
 	}
 }
 
+// A cancelled dialog or an empty Hub address runs nothing. (An empty code
+// signs in: TestWorkerRegisterCLITraySignIn.)
 func TestConnectWithCodeCancelledOrEmptyRunsNothing(t *testing.T) {
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK = "https://hub.example", "MN-7K3Q-9FXT", false
 	r.c.Setup()
 	r.d.server, r.d.code, r.d.connectOK = "  ", "MN-7K3Q-9FXT", true
-	r.c.Setup()
-	r.d.server, r.d.code = "https://hub.example", " \n"
 	r.c.Setup()
 	if len(r.calls(t)) != 0 || r.d.confirms != 0 {
 		t.Fatal(r.argv(t))
@@ -634,5 +664,189 @@ func TestMismatchLineKeepsTheWords(t *testing.T) {
 	s := Status{HubWords: "one-two-three-four-five-six", HubCheck: "mismatch"}
 	if got := s.KeysLine(); !strings.Contains(got, "pinned") || !strings.Contains(got, "one-two-three-four-five-six") {
 		t.Fatalf("KeysLine = %q", got)
+	}
+}
+
+// An empty code signs in: worker up --register runs
+// with nothing on stdin, then the sign-in window shows the address and the
+// sign-in code, then the account, the confirmation code and the state, until
+// the Worker is registered and connected.
+func TestWorkerRegisterCLITraySignIn(t *testing.T) {
+	if title, tip := SetupItem(); title != "Connect to a Hub..." || !strings.Contains(tip, "--register") {
+		t.Fatal(title, tip)
+	}
+	if !strings.Contains(CodeEntryText(), "Sign in to register") || SignInLabel() != "Sign in" {
+		t.Fatal(CodeEntryText(), SignInLabel())
+	}
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", " ", true, true
+	statuses := []string{
+		`{"name":"build-box","hub_url":"https://hub.example","connection":{"live":true,"state":"idle"},"registration":{"state":"awaiting_login",` +
+			`"method":"device","address":"https://idp.example/device","signin_code":"WDJB-MJHT"}}`,
+		`{"name":"build-box","hub_url":"https://hub.example","connection":{"live":true,"state":"idle"},"registration":{"state":"awaiting_approval",` +
+			`"account":"alice@example.com","confirmation_code":"482-107","approve_url":"https://hub.example/register/8f3k2m"}}`,
+		`{"name":"build-box","hub_url":"https://hub.example","paired":true,"connection":{"live":true,"state":"connected"}}`,
+	}
+	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	step := 0
+	r.d.window = &fakeWindow{done: make(chan struct{}), next: func(string) {
+		if step < len(statuses) {
+			r.reply(t, "worker status --json", statuses[step])
+			step++
+		}
+	}}
+	r.c.SignInEvery = time.Millisecond
+	r.c.Setup()
+	cs := r.calls(t)
+	var up *call
+	for i := range cs {
+		if len(cs[i].Args) > 1 && cs[i].Args[1] == "up" {
+			up = &cs[i]
+		}
+	}
+	if up == nil || !reflect.DeepEqual(up.Args, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all"}) || up.Stdin != "" {
+		t.Fatalf("%+v", cs)
+	}
+	w := r.d.window
+	all := strings.Join(w.texts, "\n---\n")
+	for _, want := range []string{"https://idp.example/device", "Code: WDJB-MJHT", "Confirmation code: 482-107, signed in as alice@example.com",
+		"Waiting for approval", "https://hub.example/register/8f3k2m", "Registered as build-box. Connected."} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the window did not show %q:\n%s", want, all)
+		}
+	}
+	if !w.complete || len(r.d.errs) != 0 {
+		t.Errorf("complete %v, errors %v", w.complete, r.d.errs)
+	}
+}
+
+// A failing worker up is shown and opens no window; a closed window ends the
+// following (the Worker keeps waiting); without a Hub address nothing runs.
+func TestWorkerRegisterCLITraySignInEnds(t *testing.T) {
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
+	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	r.fail(t, "worker up --server=https://hub.example --register --non-interactive-share all", "registration: this Hub must be updated for self-registration")
+	r.d.window = &fakeWindow{done: make(chan struct{})}
+	r.c.Setup()
+	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "must be updated") || r.d.signIns != 0 {
+		t.Fatalf("errors %v, windows %d", r.d.errs, r.d.signIns)
+	}
+
+	g := newRig(t)
+	g.d.server, g.d.code, g.d.connectOK, g.d.confirm = "https://hub.example", "", true, true
+	g.reply(t, "worker status --json", `{"connection":{"live":true},"registration":{"state":"awaiting_login","method":"page",`+
+		`"address":"https://hub.example/register/8f3k2m"}}`)
+	g.d.window = &fakeWindow{done: make(chan struct{})}
+	close(g.d.window.done)
+	g.c.SignInEvery = time.Millisecond
+	g.c.Setup()
+	if len(g.d.window.texts) != 1 || !strings.Contains(g.d.window.texts[0], "https://hub.example/register/8f3k2m") || g.d.window.complete {
+		t.Fatalf("texts %q, complete %v", g.d.window.texts, g.d.window.complete)
+	}
+
+	h := newRig(t)
+	h.d.server, h.d.code, h.d.connectOK = " ", "", true
+	h.c.Setup()
+	if len(h.calls(t)) != 0 || h.d.signIns != 0 {
+		t.Fatal(h.argv(t))
+	}
+}
+
+// The optional Hub key of the Connect dialog goes to worker up as one
+// --hub-fingerprint=<key> argument, for a sign-in and for a code; a
+// cancelled key dialog runs nothing.
+func TestWorkerRegisterCLITrayHubKey(t *testing.T) {
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
+	r.d.hubKey = "  apple banana cherry delta echo fox \n"
+	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	r.d.window = &fakeWindow{done: make(chan struct{})}
+	close(r.d.window.done)
+	r.c.SignInEvery = time.Millisecond
+	r.c.Setup()
+	var up []string
+	for _, c := range r.calls(t) {
+		if len(c.Args) > 1 && c.Args[1] == "up" {
+			up = c.Args
+		}
+	}
+	if !reflect.DeepEqual(up, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all",
+		"--hub-fingerprint=apple banana cherry delta echo fox"}) {
+		t.Fatalf("worker up %q", up)
+	}
+
+	g := newRig(t)
+	g.d.server, g.d.code, g.d.connectOK, g.d.confirm = "https://hub.example", "MN-7K3Q-9FXT", true, true
+	g.d.hubKey = "apple banana cherry delta echo fox"
+	g.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
+	g.c.Setup()
+	var codeUp *call
+	cs := g.calls(t)
+	for i := range cs {
+		if len(cs[i].Args) > 1 && cs[i].Args[1] == "up" {
+			codeUp = &cs[i]
+		}
+	}
+	if codeUp == nil || !reflect.DeepEqual(codeUp.Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-", "--non-interactive-share", "all",
+		"--hub-fingerprint=apple banana cherry delta echo fox"}) || codeUp.Stdin != "MN-7K3Q-9FXT\n" {
+		t.Fatalf("worker up %+v", codeUp)
+	}
+
+	h := newRig(t)
+	h.d.server, h.d.code, h.d.connectOK, h.d.confirm = "https://hub.example", "", true, true
+	h.d.hubKeyCancel = true
+	h.c.Setup()
+	if len(h.calls(t)) != 0 {
+		t.Fatal(h.argv(t))
+	}
+}
+
+// The texts of the window for each state of the registration.
+func TestWorkerRegisterCLITraySignInTexts(t *testing.T) {
+	reg := func(js string) Status {
+		var s Status
+		if err := json.Unmarshal([]byte(js), &s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		status string
+		want   []string
+		final  bool
+	}{
+		{`{"connection":{"live":true}}`, []string{"Waiting for the Worker"}, false},
+		{`{"hub_url":"https://hub.example","registration":{"state":"awaiting_login","providers":[{"id":"a","name":"Company SSO"},{"id":"b","name":"Partner"}]}}`,
+			[]string{"several identity providers: Company SSO, Partner", "minion worker up --server https://hub.example"}, false},
+		{`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1","refused":"domain_not_allowed"}}`,
+			[]string{"The sign-in was refused (domain not allowed)", "https://idp.example/device", "Code: K-1"}, false},
+		{`{"registration":{"state":"awaiting_login","method":"page","address":"https://hub.example/register/x"}}`,
+			[]string{"Open this address in a browser on any device:", "https://hub.example/register/x"}, false},
+		{`{"registration":{"state":"rejected","error":"the request was rejected"}}`, []string{"The registration ended: the request was rejected"}, true},
+		{`{"name":"box","paired":true,"connection":{"state":"backoff"}}`, []string{"Registered as box. Connecting"}, false},
+	} {
+		text, final := SignInText(reg(tc.status))
+		for _, w := range tc.want {
+			if !strings.Contains(text, w) {
+				t.Errorf("%s: %q lacks %q", tc.status, text, w)
+			}
+		}
+		if final != tc.final {
+			t.Errorf("%s: final %v", tc.status, final)
+		}
+	}
+	// The code, the account and the reason of a refusal are on the first
+	// line, the one a native progress window shows.
+	for js, first := range map[string]string{
+		`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1"}}`: "Code: K-1",
+		`{"registration":{"state":"awaiting_approval","account":"alice@example.com","confirmation_code":"482-107"}}`:               "Confirmation code: 482-107, signed in as alice@example.com",
+		`{"registration":{"state":"awaiting_approval","confirmation_code":"482-107"}}`:                                             "Confirmation code: 482-107",
+		`{"registration":{"state":"awaiting_login","method":"device","signin_code":"K-1","refused":"domain_not_allowed"}}`:         "Code: K-1 - the sign-in was refused (domain not allowed); sign in again",
+		`{"registration":{"state":"awaiting_login","method":"page","address":"https://h/r","refused":"domain_not_allowed"}}`:       "The sign-in was refused (domain not allowed). Sign in again.",
+	} {
+		if text, _ := SignInText(reg(js)); strings.Split(text, "\n")[0] != first {
+			t.Errorf("%s: first line of %q, want %q", js, text, first)
+		}
 	}
 }

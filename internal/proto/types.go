@@ -24,6 +24,14 @@ const (
 	// against the root the Worker showed. Sent only to a Worker that
 	// announced [FeaturePairAdmit].
 	TypePairAdmit = "pair.admit"
+	// TypeRegisterPending is the Hub's answer inside the channel while a
+	// registration waits for a sign-in or for an approval (epic E2): after a
+	// handshake in mode register, and in place of welcome after a code
+	// exchange whose code belongs to a pre-registration. TypeRegisterChoose
+	// is the Worker's choice of an identity provider. The frames are
+	// [RegisterPending] and [RegisterChoose].
+	TypeRegisterPending = "register.pending"
+	TypeRegisterChoose  = "register.choose"
 )
 
 // Frame types carried on yamux streams after the handshake (AD-3).
@@ -157,6 +165,9 @@ func (e *Error) Error() string {
 const (
 	maxCodeText    = 64
 	maxMessageText = 2048
+	// MaxRegisterAddress is the longest address of a register.pending that
+	// a Worker shows: the Hub sends none that is longer.
+	MaxRegisterAddress = 2048
 )
 
 // Is reports whether target is an *Error with the same code.

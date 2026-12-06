@@ -105,6 +105,10 @@ type EnrollmentRepo interface {
 	DeletePairResumeIf(ctx context.Context, pairingID, code string) (bool, error)
 	SaveEnrollResume(ctx context.Context, r store.EnrollResume) error
 	LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
+	SaveRegisterResume(ctx context.Context, r store.RegisterResume) error
+	RegisterFromEnrollResume(ctx context.Context, r store.RegisterResume) error
+	LoadRegisterResume(ctx context.Context) (store.RegisterResume, error)
+	DeleteRegisterResume(ctx context.Context) (bool, error)
 	UpdateWelcome(ctx context.Context, w store.WelcomeInfo) error
 	SetHubCheck(ctx context.Context, pub ed25519.PublicKey, check, anchor string) error
 	WipeEnrollment(ctx context.Context) (bool, error)
@@ -599,6 +603,52 @@ func (e *Enrollments) LoadEnrollResume(ctx context.Context) (r store.EnrollResum
 		return store.EnrollResume{}, false, nil
 	}
 	return r, err == nil, err
+}
+
+// SaveRegisterResumeIfLive stores the resume record of a registration that
+// waits (epic E2) durably for the registration of generation gen, with an
+// expiry check inside the guard, immediately before the write: nothing is
+// stored (errGuardExpired) when live reports false, and a moved generation
+// is [ErrEnrollmentChanged]. A nil live always passes.
+func (e *Enrollments) SaveRegisterResumeIfLive(ctx context.Context, gen uint64, r store.RegisterResume, live func() bool) error {
+	return e.lockedIf(ctx, gen, func() error {
+		if live != nil && !live() {
+			return errGuardExpired
+		}
+		return e.repo.SaveRegisterResume(ctx, r)
+	})
+}
+
+// RegisterFromEnrollResumeIfLive turns the enrolment resume record of an
+// invitation code exchange into the registration resume record r (flow 4.3),
+// under the same guard as [Enrollments.SaveRegisterResumeIfLive].
+func (e *Enrollments) RegisterFromEnrollResumeIfLive(ctx context.Context, gen uint64, r store.RegisterResume, live func() bool) error {
+	return e.lockedIf(ctx, gen, func() error {
+		if live != nil && !live() {
+			return errGuardExpired
+		}
+		return e.repo.RegisterFromEnrollResume(ctx, r)
+	})
+}
+
+// LoadRegisterResume returns the resume record of a registration that waits;
+// ok is false when none exists.
+func (e *Enrollments) LoadRegisterResume(ctx context.Context) (r store.RegisterResume, ok bool, err error) {
+	r, err = e.repo.LoadRegisterResume(ctx)
+	if errors.Is(err, store.ErrNoRegisterResume) {
+		return store.RegisterResume{}, false, nil
+	}
+	return r, err == nil, err
+}
+
+// DeleteRegisterResumeIf deletes the resume record of a registration that the
+// Hub ended, under the state guard and only while the generation is still
+// gen.
+func (e *Enrollments) DeleteRegisterResumeIf(ctx context.Context, gen uint64) error {
+	return e.lockedIf(ctx, gen, func() error {
+		_, err := e.repo.DeleteRegisterResume(ctx)
+		return err
+	})
 }
 
 // ApplyWelcome stores what the latest welcome said.

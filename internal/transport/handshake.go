@@ -42,11 +42,20 @@ const (
 	// already. It claims the code before it sends anything and answers at
 	// once instead of waiting for a person; there is no pair.admit.
 	ModeEnrollCode Mode = "enroll_code"
+	// ModeRegister registers a Worker that has no invitation (epic E2): no
+	// code and no CPace. At first contact the Worker accepts the Hub's root
+	// only on a dial that was verified TLS straight to the configured host
+	// (WorkerConfig.DirectVerified) or when it matches the fingerprint the
+	// person supplied (ExpectHub); a Worker whose registration waits for
+	// approval reconnects in this mode and accepts only the root of its
+	// resume record (Ratchet.Root). The registration itself (register.pending,
+	// welcome) follows inside the channel.
+	ModeRegister Mode = "register"
 )
 
 // Valid reports whether m is one of the handshake modes.
 func (m Mode) Valid() bool {
-	return m == ModeConnect || m == ModeEnrollInvite || m == ModePairCode || m == ModeEnrollCode
+	return m == ModeConnect || m == ModeEnrollInvite || m == ModePairCode || m == ModeEnrollCode || m == ModeRegister
 }
 
 // usesCode reports whether m authenticates the Hub by CPace with a code and
@@ -284,8 +293,8 @@ type WorkerConfig struct {
 	// Protocols is the supported protocol range. The zero value means only
 	// proto.Current.
 	Protocols proto.Range
-	// Mode selects the trust rule; exactly one of the four fields below
-	// is used, matching the mode.
+	// Mode selects the trust rule; the fields below that the mode names are
+	// used.
 	Mode Mode
 	// Pin is the remembered Hub key and chain position (connect).
 	Pin identity.Pin
@@ -293,10 +302,16 @@ type WorkerConfig struct {
 	// (enroll_invite).
 	HubFingerprint identity.Fingerprint
 	// ExpectHub is the Hub fingerprint the operator expects (pair_code,
-	// enroll_code and enroll_invite): when set, the Hub root must match it
-	// before the first CPace message and before anything is accepted. It is
-	// ignored in connect mode, where the pin decides.
+	// enroll_code, enroll_invite and register): when set, the Hub root must
+	// match it before the first CPace message and before anything is
+	// accepted. It is ignored in connect mode, where the pin decides.
 	ExpectHub identity.FingerprintMatcher
+	// DirectVerified is DialFacts.DirectVerified of the dial this handshake
+	// runs on (register): the WebSocket upgrade was answered on a TLS
+	// connection to the configured host itself whose certificate verified
+	// for that host, with no redirect and no proxy. A first registration
+	// needs it or ExpectHub (decision D9).
+	DirectVerified bool
 	// PairingCode is the code shown by this Worker (pair_code).
 	PairingCode identity.PairingCode
 	// InvitationCode is the invitation code the person typed (enroll_code).
@@ -308,8 +323,11 @@ type WorkerConfig struct {
 	// in pair_code mode the pair_resume record (candidate root, serial and
 	// hash), whose non-empty Root also binds the Hub's root (section 11.2 4b);
 	// in enroll_code mode the enrolment resume record of an earlier exchange
-	// with the same code, whose non-empty Root is the only root accepted.
-	// Empty in enroll_invite mode and for a first pairing or enrolment.
+	// with the same code, whose non-empty Root is the only root accepted; in
+	// register mode the root of the register_resume record, or of the
+	// enrolment resume record of a code exchange that led to a registration
+	// request, again the only root accepted. Empty in enroll_invite mode and
+	// for a first pairing, enrolment or registration.
 	Ratchet Ratchet
 	// Clock supplies the wall clock and the monotonic clock of the window
 	// check; nil means SystemWallMono.
@@ -411,6 +429,14 @@ func (cfg *WorkerConfig) validate() error {
 		if cfg.InvitationCode.PairingID() == "" {
 			return fmt.Errorf("%w: enroll_code mode needs an invitation code", ErrConfig)
 		}
+	case ModeRegister:
+		// Nothing is sent unless the Hub's root can be authenticated: verified
+		// TLS to the configured host or the fingerprint the person supplied at
+		// first contact (the admitTrust rule), the recorded root on a
+		// reconnect.
+		if !cfg.DirectVerified && cfg.ExpectHub.IsZero() && len(cfg.Ratchet.Root) == 0 {
+			return fmt.Errorf("%w: register mode needs verified TLS to the Hub, an expected Hub fingerprint or a resume root", ErrConfig)
+		}
 	default:
 		return fmt.Errorf("%w: unknown mode %q", ErrConfig, cfg.Mode)
 	}
@@ -437,7 +463,8 @@ func (cfg *WorkerConfig) code() identity.PairingCode {
 // in every mode: in connect and enroll_invite mode the Hub key is checked
 // against the pin or the fingerprint first, in pair_code and enroll_code mode
 // the Hub's pake.confirm (CPace tag and pake-confirm signature) must verify
-// first.
+// first, in register mode the root must be the recorded or the expected one,
+// or the dial must have been verified TLS to the configured host.
 //
 // In pair_code and enroll_code mode the Worker does send its own pake.confirm
 // (the CPace tag and the Ed25519 pake-confirm signature over
@@ -447,9 +474,9 @@ func (cfg *WorkerConfig) code() identity.PairingCode {
 // nothing from the Hub without submitting a confirmation cannot learn anything
 // about the code without spending a counted attempt.
 //
-// With a resume record (Ratchet.Root set) a code mode accepts only that root:
-// a Hub hello with another root ends the handshake with ErrResumeRootMismatch
-// before the Worker sends any message that depends on the code.
+// With a resume record (Ratchet.Root set) a code mode and register mode accept
+// only that root: a Hub hello with another root ends the handshake with
+// ErrResumeRootMismatch before the Worker sends anything after its hello.
 func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err error) {
 	if err := cfg.validate(); err != nil {
 		_ = conn.Close()
@@ -537,9 +564,10 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 		if !cfg.ExpectHub.IsZero() && !cfg.ExpectHub.Matches(hubPub) {
 			return nil, &HubKeyError{Presented: bytes.Clone(hubPub), Err: ErrExpectedHubMismatch}
 		}
-	case ModePairCode, ModeEnrollCode:
-		// A resume record holds the root an earlier exchange with this code
-		// authenticated: no other root is accepted, before any CPace message.
+	case ModePairCode, ModeEnrollCode, ModeRegister:
+		// A resume record holds the root an earlier exchange with this code,
+		// or the first contact of this registration, authenticated: no other
+		// root is accepted, before any CPace message or signature.
 		if len(cfg.Ratchet.Root) > 0 && !bytes.Equal(cfg.Ratchet.Root, hubPub) {
 			return nil, ErrResumeRootMismatch
 		}

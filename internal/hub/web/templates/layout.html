@@ -26,7 +26,7 @@
 </main>
 {{else if .SignedIn}}
 {{template "icons"}}
-<div class="shell">
+<div class="shell"{{with .Registrations}}{{with .LiveURL}} sse-connect="{{.}}"{{end}}{{end}}>
   <aside class="rail" id="site-rail" aria-label="Minion" data-modal-inert>
     <div class="rail-head">
       <a class="brand" href="/">{{template "brandmark"}}<span>Minion</span></a>
@@ -36,7 +36,7 @@
       {{range .NavGroups}}<div class="nav-group">
         <h2 class="nav-label" id="nav-{{.ID}}">{{$groupIcon := ""}}{{if eq .ID "workspace"}}{{$groupIcon = "i-grp-workspace"}}{{else if eq .ID "access"}}{{$groupIcon = "i-grp-access"}}{{else if eq .ID "admin"}}{{$groupIcon = "i-grp-admin"}}{{end}}{{if $groupIcon}}{{template "icon" $groupIcon}}{{end}}{{if .Path}}<a href="{{.Path}}"{{if eq $.Path .Path}} aria-current="page"{{end}}>{{.Label}}</a>{{else}}<span>{{.Label}}</span>{{end}}</h2>
         <ul class="nav-list" aria-labelledby="nav-{{.ID}}">
-          {{range .Links}}<li><a href="{{.Path}}"{{if .Active}} aria-current="page"{{end}}>{{if eq .Path "/admin/identity"}}{{template "icon" "i-fingerprint"}}{{else if eq .Path "/admin/updates"}}{{template "icon" "i-download"}}{{else if eq .Path "/access/control"}}{{template "icon" "i-control"}}{{else if eq .Path "/admin/diagnostics"}}{{template "icon" "i-diagnostics"}}{{else if .Icon}}{{template "icon" .Icon}}{{end}}<span>{{.Label}}</span></a></li>
+          {{range .Links}}<li><a href="{{.Path}}"{{if .Active}} aria-current="page"{{end}}>{{if eq .Path "/admin/identity"}}{{template "icon" "i-fingerprint"}}{{else if eq .Path "/admin/updates"}}{{template "icon" "i-download"}}{{else if eq .Path "/access/control"}}{{template "icon" "i-control"}}{{else if eq .Path "/admin/diagnostics"}}{{template "icon" "i-diagnostics"}}{{else if .Icon}}{{template "icon" .Icon}}{{end}}<span>{{.Label}}</span>{{if eq .Path "/registrations"}}{{with $.Registrations}}{{template "registrations_badge" .}}{{end}}{{end}}</a></li>
           {{end}}
         </ul>
       </div>
@@ -82,7 +82,7 @@
         </div>
       </div>
     </header>
-    <div id="banner-slot" data-modal-inert>{{range .Banners}}<div class="banner banner-{{.Kind}}" role="status"><span>{{.Text}}</span>{{with .Action}}
+    <div id="banner-slot" data-modal-inert>{{with .Registrations}}{{template "registrations_notice" .}}{{end}}{{range .Banners}}<div class="banner banner-{{.Kind}}" role="status"><span>{{.Text}}</span>{{with .Action}}
       <form data-json-action="{{.URL}}"><button type="submit" class="btn-secondary">{{.Label}}</button></form>{{end}}</div>{{end}}</div>
     <div id="flash-area" aria-live="polite" data-modal-inert>{{range .Flashes}}<div class="flash flash-{{.Level}}" role="status">{{.Text}}</div>{{end}}</div>
     <main id="content" tabindex="-1">

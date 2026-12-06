@@ -134,6 +134,17 @@ func (l *lazySetupStore) LoadEnrollResume(ctx context.Context) (store.EnrollResu
 	return r.LoadEnrollResume(ctx)
 }
 
+func (l *lazySetupStore) LoadRegisterResume(ctx context.Context) (store.RegisterResume, error) {
+	r, ok, err := l.reader(ctx)
+	if err != nil {
+		return store.RegisterResume{}, err
+	}
+	if !ok {
+		return store.RegisterResume{}, store.ErrNoRegisterResume
+	}
+	return r.LoadRegisterResume(ctx)
+}
+
 // ---- writes ----
 
 func (l *lazySetupStore) SaveShareContext(ctx context.Context, sel store.ShareSelection) error {
@@ -198,6 +209,30 @@ func (l *lazySetupStore) SaveEnrollResume(ctx context.Context, r store.EnrollRes
 		return err
 	}
 	return w.SaveEnrollResume(ctx, r)
+}
+
+func (l *lazySetupStore) SaveRegisterResume(ctx context.Context, r store.RegisterResume) error {
+	w, err := l.writable(ctx)
+	if err != nil {
+		return err
+	}
+	return w.SaveRegisterResume(ctx, r)
+}
+
+func (l *lazySetupStore) RegisterFromEnrollResume(ctx context.Context, r store.RegisterResume) error {
+	w, err := l.writable(ctx)
+	if err != nil {
+		return err
+	}
+	return w.RegisterFromEnrollResume(ctx, r)
+}
+
+func (l *lazySetupStore) DeleteRegisterResume(ctx context.Context) (bool, error) {
+	w, err := l.writable(ctx)
+	if err != nil {
+		return false, err
+	}
+	return w.DeleteRegisterResume(ctx)
 }
 
 func (l *lazySetupStore) UpdateWelcome(ctx context.Context, wi store.WelcomeInfo) error {

@@ -34,6 +34,7 @@ func pqModes(t *testing.T) map[string]func() (WorkerConfig, HubConfig) {
 		"pair_code":     func() (WorkerConfig, HubConfig) { wc, hc, _ := pairConfigs(t); return wc, hc },
 		"pair_admit":    func() (WorkerConfig, HubConfig) { return admitConfigs(t) },
 		"enroll_code":   func() (WorkerConfig, HubConfig) { wc, hc, _, _ := codeConfigs(t); return wc, hc },
+		"register":      func() (WorkerConfig, HubConfig) { wc, hc, _ := registerConfigs(t); return wc, hc },
 	}
 }
 

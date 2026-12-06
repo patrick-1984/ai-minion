@@ -227,6 +227,12 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			return nil, err
 		}
 	}
+	// The registration that waits shows itself through the local status, and
+	// its provider choice comes back through the control socket.
+	registration := NewRegistrationStatus()
+	if err := Provide(env, registration); err != nil {
+		return nil, err
+	}
 	if err := Provide(env, c); err != nil {
 		return nil, err
 	}
@@ -306,7 +312,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			if !ok {
 				continue
 			}
-			d.autoPair(pctx, s, hub.Server, expect, enr, ex, private)
+			if !d.autoRegister(pctx, s, hub.Server, expect, enr, facts, registration) {
+				d.autoPair(pctx, s, hub.Server, expect, enr, ex, private)
+			}
 			if !end() {
 				return
 			}
@@ -323,6 +331,38 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		}
 		return nil
 	}, nil
+}
+
+// autoRegister continues the registration of a Worker that has a Hub address,
+// no enrollment and the record of a registration that waits (epic E2): the
+// service keeps waiting for the approval, also after a restart, and shows the
+// registration in the local status. It reports whether there was such a
+// record; then no pairing code is shown.
+func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL string, expect identity.FingerprintMatcher, enr *Enrollments,
+	facts func() transport.WorkerFacts, status *RegistrationStatus) bool {
+	if hubURL == "" || enr == nil {
+		return false
+	}
+	if _, enrolled, err := enr.Load(ctx); err != nil || enrolled {
+		return false
+	}
+	if _, ok, err := enr.LoadRegisterResume(ctx); err != nil || !ok {
+		return false
+	}
+	log := s.logger()
+	r, err := NewRegisterer(RegisterConfig{
+		Enrollment: enr, HubURL: hubURL, Name: s.Name, Facts: facts, ExpectHub: expect, Status: status, Clock: d.clock, Logger: log,
+	})
+	if err != nil {
+		log.Warn("cannot continue the registration", "error", err.Error())
+		return true
+	}
+	log.Info("this Worker waits for its registration at the Hub; the service keeps waiting (minion worker status shows it)",
+		"hub", hubLabel(hubURL))
+	if _, err := r.Run(ctx); err != nil && ctx.Err() == nil {
+		log.Warn("registration stopped", "error", err.Error())
+	}
+	return true
 }
 
 // autoPair pairs a Worker that has a Hub address but no enrollment and no

@@ -352,9 +352,8 @@ func TestWorkerCodeInputEndOfInputIsNoAnswer(t *testing.T) {
 	}
 }
 
-// A mistyped answer repeats the question; an empty answer keeps the pairing
-// code of today: nothing is sent with a code and the service is installed as
-// before.
+// A mistyped answer repeats the question. (An empty answer registers the
+// Worker by a sign-in: TestWorkerRegisterCLIDeviceSignInThenTheService.)
 func TestWorkerCodeInputPromptAnswers(t *testing.T) {
 	f, d, tty := codeFixture(t)
 	tty.noTTY, tty.typed = false, "MN-7K3Q\n"+testInvitationCode+"\n"
@@ -366,21 +365,6 @@ func TestWorkerCodeInputPromptAnswers(t *testing.T) {
 	}
 	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
 		t.Fatalf("the Hub saw %v", codes)
-	}
-
-	g, d2, tty2 := codeFixture(t)
-	tty2.noTTY, tty2.typed = false, "\n"
-	if _, err := g.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
-		t.Fatalf("worker up after Enter: %v", err)
-	}
-	if codes, _ := d2.seen(); len(codes) != 0 {
-		t.Errorf("a code was sent after Enter: %v", codes)
-	}
-	if len(g.runCalls()) == 0 {
-		t.Error("Enter did not continue as before: no service was installed")
-	}
-	if _, ok := codeEnrollment(t, g.stateDir()); ok {
-		t.Error("an enrollment was stored without a code")
 	}
 }
 

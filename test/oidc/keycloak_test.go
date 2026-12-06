@@ -4,7 +4,9 @@
 // (Story 6.10, AD-25, AD-10). The fake issuer of internal/hub/auth/oidc proves
 // the protocol handling; this test proves that the same code works with a
 // common open-source IdP: discovery, the authorization-code flow with PKCE,
-// the group claim and the role rules.
+// the group claim and the role rules, and the device sign-in of a Worker
+// registration (RFC 8628, epic E2), which realm.json allows for the Hub's
+// client.
 //
 // The tests need a running Keycloak with the realm in realm.json imported:
 //
@@ -476,6 +478,7 @@ type hub struct {
 	st    *store.Store
 	cs    *capturingStore
 	cfg   oidc.Config
+	svc   *oidc.Service
 	srv   *httptest.Server
 	audit *audit.Log
 }
@@ -524,6 +527,7 @@ func startHub(t *testing.T, kc *keycloak) *hub {
 		Secure:   func(*http.Request) bool { return false },
 		ClientIP: func(*http.Request) netip.Addr { return netip.MustParseAddr("192.0.2.1") },
 	}
+	h.svc = svc
 	mux := http.NewServeMux()
 	svc.Register(mux)
 
@@ -781,5 +785,146 @@ func TestKeycloakRealmServesTheGroupClaim(t *testing.T) {
 	}
 	if got, want := fmt.Sprint(claims["iss"]), kc.issuer(); got != want {
 		t.Errorf("iss = %q, want %q", got, want)
+	}
+}
+
+// ---- the device sign-in (epic E2) ------------------------------------------------
+
+var (
+	formRE      = regexp.MustCompile(`(?is)<form\b([^>]*)>(.*?)</form>`)
+	inputTagRE  = regexp.MustCompile(`(?is)<input\b[^>]*>`)
+	nameAttrRE  = regexp.MustCompile(`(?is)\bname\s*=\s*"([^"]*)"`)
+	valueAttrRE = regexp.MustCompile(`(?is)\bvalue\s*=\s*"([^"]*)"`)
+	typeAttrRE  = regexp.MustCompile(`(?is)\btype\s*=\s*"([^"]*)"`)
+	titleRE     = regexp.MustCompile(`(?is)<title>(.*?)</title>`)
+)
+
+// findForm returns the action and the hidden fields of the first form of body
+// that contains marker, in its tag or its content.
+func findForm(body, marker string) (action string, fields url.Values, ok bool) {
+	for _, m := range formRE.FindAllStringSubmatch(body, -1) {
+		if !strings.Contains(m[0], marker) {
+			continue
+		}
+		a := actionAttrRE.FindStringSubmatch(m[1])
+		if a == nil {
+			continue
+		}
+		fields = url.Values{}
+		for _, in := range inputTagRE.FindAllString(m[2], -1) {
+			typ, name, value := typeAttrRE.FindStringSubmatch(in), nameAttrRE.FindStringSubmatch(in), valueAttrRE.FindStringSubmatch(in)
+			if typ == nil || !strings.EqualFold(typ[1], "hidden") || name == nil {
+				continue
+			}
+			v := ""
+			if value != nil {
+				v = html.UnescapeString(value[1])
+			}
+			fields.Set(html.UnescapeString(name[1]), v)
+		}
+		return html.UnescapeString(a[1]), fields, true
+	}
+	return "", nil, false
+}
+
+// approveDevice is the person on another device: it opens the address that
+// the machine shows, enters the sign-in code when Keycloak asks for it, posts
+// the login form and accepts the consent page. It returns the last page, the
+// one that says that the device is signed in.
+func approveDevice(t *testing.T, b browser, address, userCode, username, password string) page {
+	t.Helper()
+	at := address
+	p := b.get(t, at)
+	for hop := 0; hop < 15; hop++ {
+		if p.status >= 300 && p.status < 400 {
+			at = resolve(at, p.location)
+			p = b.get(t, at)
+			continue
+		}
+		if p.status != http.StatusOK {
+			t.Fatalf("the device page answered %d at hop %d", p.status, hop)
+		}
+		if action := loginAction(p.body); action != "" {
+			at = resolve(at, action)
+			p = b.postForm(t, at, url.Values{"username": {username}, "password": {password}, "credentialId": {""}})
+			if p.status == http.StatusOK && loginAction(p.body) != "" {
+				msg := "no message"
+				if m := feedbackRE.FindStringSubmatch(p.body); m != nil {
+					msg = strings.TrimSpace(html.UnescapeString(m[1]))
+				}
+				t.Fatalf("Keycloak refused the login of %q: %s", username, msg)
+			}
+			continue
+		}
+		if action, fields, ok := findForm(p.body, `name="device_user_code"`); ok {
+			fields.Set("device_user_code", userCode)
+			at = resolve(at, action)
+			p = b.postForm(t, at, fields)
+			continue
+		}
+		if action, fields, ok := findForm(p.body, "login-actions/consent"); ok {
+			fields.Set("accept", "Yes")
+			at = resolve(at, action)
+			p = b.postForm(t, at, fields)
+			continue
+		}
+		return p
+	}
+	t.Fatal("the device sign-in did not end within 15 hops")
+	return page{}
+}
+
+// TestKeycloakDeviceSignIn: the Hub runs the device grant with its own client
+// against Keycloak; the person signs in on the device page with another
+// browser; the Hub gets the verified identity with the e-mail claims of a
+// registration.
+func TestKeycloakDeviceSignIn(t *testing.T) {
+	kc := startKeycloak(t)
+	h := startHub(t, kc)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	d, err := h.svc.StartDeviceSignIn(ctx, oidc.DefaultProviderID)
+	if err != nil {
+		t.Fatalf("start the device sign-in (is the device grant allowed for the client in realm.json?): %v", err)
+	}
+	if d.UserCode == "" || !strings.HasPrefix(d.VerificationURI, kc.issuer()) {
+		t.Fatalf("the sign-in to show: address %q, code %q", safeURL(mustParse(t, d.VerificationURI)), d.UserCode)
+	}
+	type result struct {
+		ident oidc.Identity
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ident, err := h.svc.AwaitDeviceSignIn(ctx, d)
+		done <- result{ident, err}
+	}()
+
+	address := d.VerificationURIComplete
+	if address == "" {
+		address = d.VerificationURI
+	}
+	last := approveDevice(t, newBrowser(t), address, d.UserCode, "alice", passwords["alice"])
+
+	var r result
+	select {
+	case r = <-done:
+	case <-time.After(time.Minute):
+		title := "no title"
+		if m := titleRE.FindStringSubmatch(last.body); m != nil {
+			title = strings.TrimSpace(html.UnescapeString(m[1]))
+		}
+		t.Fatalf("the Hub got no sign-in within a minute; the last device page was %q", title)
+	}
+	if r.err != nil {
+		t.Fatalf("await the device sign-in: %v", r.err)
+	}
+	if r.ident.Issuer != kc.issuer() || r.ident.Subject != kc.userID(t, "alice") {
+		t.Errorf("identity = %q %q, want alice at %q", r.ident.Issuer, r.ident.Subject, kc.issuer())
+	}
+	email, _, reason := oidc.CheckRegistrationEmail(r.ident.Claims, []string{"example.test"})
+	if reason != oidc.RegistrationAllowed || email != "alice@example.test" {
+		t.Errorf("registration check of the e-mail claims: %q %q", email, reason)
 	}
 }

@@ -183,7 +183,7 @@ type ModeHandler interface {
 // handler lets the gate hold the connection as pending while it waits.
 type PairingGate interface {
 	// Await registers the pending pairing id of a connection and blocks until
-	// a user claims it or an administrator admits its pairing request. It returns the connection's ticket: the CPace
+	// a user claims it. It returns the connection's ticket: the CPace
 	// password, and the entry and claim that belong to this connection and no
 	// other. The handler keeps the ticket on the [Conn] and reports a failed
 	// handshake through it. Await fails with pairing_id_collision,
@@ -251,7 +251,8 @@ type Handler struct {
 	mu        sync.RWMutex
 	modes     map[transport.Mode]ModeHandler
 	pairing   PairingGate
-	codes     *Enroller // claims the invitation codes of enroll_code (epic E1)
+	codes     *Enroller      // claims the invitation codes of enroll_code (epic E1)
+	regs      *Registrations // the limits of the register mode before key work (epic E2)
 	done      chan struct{}
 	once      sync.Once
 
@@ -375,6 +376,21 @@ func (h *Handler) codeEnroller() *Enroller {
 	return h.codes
 }
 
+// setRegistrations installs the registrations service, which applies the
+// limits of the register mode after the hello and before any key work (epic
+// E2).
+func (h *Handler) setRegistrations(r *Registrations) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.regs = r
+}
+
+func (h *Handler) registrations() *Registrations {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.regs
+}
+
 // handshakeBudget is the time the AD-6 handshake may take.
 func (h *Handler) handshakeBudget() time.Duration {
 	if h.cfg.HandshakeTimeout > 0 {
@@ -397,9 +413,9 @@ func (h *Handler) handshakeBudget() time.Duration {
 // wait.
 //
 // Since v0.12.0 the wait starts after the Hub hello and the Worker's pake.msg,
-// and it ends with either a claim (the password) or an admission of the
-// pairing request; hello carries the facts the request list shows.
-func (h *Handler) pairingPassword(ctx context.Context, conn *watchConn, ip netip.Addr, gate PairingGate, ticket **PairingTicket, snap hubid.Snapshot, hello func() transport.WorkerHello) func(string) (transport.PairingAnswer, error) {
+// and it ends with a claim (the password); hello carries the Worker key that
+// finds a resumable commit.
+func (h *Handler) pairingPassword(ctx context.Context, conn *watchConn, ip netip.Addr, gate PairingGate, ticket **PairingTicket, hello func() transport.WorkerHello) func(string) (transport.PairingAnswer, error) {
 	return func(id string) (transport.PairingAnswer, error) {
 		budget := h.handshakeBudget()
 		_ = conn.SetDeadline(time.Now().Add(gate.MaxWait() + budget))
@@ -408,14 +424,6 @@ func (h *Handler) pairingPassword(ctx context.Context, conn *watchConn, ip netip
 		conn.watch(cancel)
 		wh := hello()
 		awaitCtx = withWorkerPub(awaitCtx, bytes.Clone(wh.WorkerPub))
-		awaitCtx = withRequestInfo(awaitCtx, RequestInfo{
-			Name: wh.Name, Pub: bytes.Clone(wh.WorkerPub), Admittable: slices.Contains(wh.Features, proto.FeaturePairAdmit),
-			// The root this connection's hello carried: an admission must
-			// name it, and is refused once the identity generation of the
-			// handshake is no longer admitted (a rotation).
-			HubRoot: bytes.Clone(snap.RootPub),
-			Current: func() bool { return h.cfg.Identity.Admit(snap.Generation) },
-		})
 		t, err := gate.Await(awaitCtx, id, ip)
 		if err != nil {
 			return transport.PairingAnswer{}, err
@@ -635,18 +643,24 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Chain:   chain,
 		Admit: func(wh transport.WorkerHello) error {
 			hello = wh
-			return h.admit(wh)
+			return h.admit(wh, ip)
 		},
 		PairingPassword: h.cfg.PairingPassword,
 		Timeout:         h.cfg.HandshakeTimeout,
 	}
 	var pairingTicket *PairingTicket
 	hsConn := conn
-	if gate := h.pairingGate(); gate != nil {
-		wc := newWatchConn(conn)
+	gate := h.pairingGate()
+	// The connection is watched while the Hub holds it waiting: for a pairing
+	// code, and for a registration that waits for a sign-in or an approval.
+	var wc *watchConn
+	if gate != nil || h.registrations() != nil {
+		wc = newWatchConn(conn)
 		hsConn = wc
+	}
+	if gate != nil {
 		hc.PairingPassword = nil
-		hc.PairingWait = h.pairingPassword(ctx, wc, ip, gate, &pairingTicket, snap, func() transport.WorkerHello { return hello })
+		hc.PairingWait = h.pairingPassword(ctx, wc, ip, gate, &pairingTicket, func() transport.WorkerHello { return hello })
 	}
 	// enroll_code: the code is claimed for this connection before the Hub
 	// answers, and the claim carries the identity generation of the snapshot.
@@ -680,7 +694,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handshakeOK = true
-	c := &Conn{h: h, res: res, ip: ip, pairing: pairingTicket, code: codeClaim, snap: snap, hubTLS: hubTLS, tel: ct}
+	c := &Conn{h: h, res: res, ip: ip, pairing: pairingTicket, code: codeClaim, snap: snap, hubTLS: hubTLS, tel: ct, watch: wc, req: r}
 	defer c.finish()
 
 	if res.Worker.Mode == transport.ModeConnect {
@@ -697,9 +711,12 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // admit runs after the Worker hello was read and validated, before the Hub
 // sends anything.
-func (h *Handler) admit(wh transport.WorkerHello) error {
+func (h *Handler) admit(wh transport.WorkerHello, ip netip.Addr) error {
 	if wh.Mode != transport.ModeConnect && h.modeHandler(wh.Mode) == nil {
 		return proto.NewError(proto.CodeInvalidArgument, "this Hub does not accept the "+string(wh.Mode)+" mode")
+	}
+	if r := h.registrations(); r != nil && wh.Mode == transport.ModeRegister {
+		return r.admit(wh, ip)
 	}
 	return nil
 }
@@ -806,6 +823,12 @@ type Conn struct {
 	hubTLS *HubTLS
 	// tel follows the connection for the traffic metrics; nil: none.
 	tel ConnTelemetry
+	// watch is the connection below the handshake when the Hub may hold it
+	// waiting (pairing, registration), nil otherwise.
+	watch *watchConn
+	// req is the request of the WebSocket upgrade: a registration builds the
+	// Hub addresses it sends from it.
+	req *http.Request
 }
 
 // Worker returns the validated Worker hello.
@@ -838,6 +861,18 @@ func (c *Conn) write(v any) error {
 	_ = c.res.Channel.SetWriteDeadline(time.Now().Add(controlTimeout))
 	defer func() { _ = c.res.Channel.SetWriteDeadline(time.Time{}) }()
 	return proto.WriteFrame(c.res.Channel, proto.StreamFrameLimit, v)
+}
+
+// sendPending writes a register.pending frame (epic E2). Unlike the answer
+// (welcome, revoke, not_enrolled or an error), it may be sent several times
+// while a registration waits for a sign-in or an approval.
+func (c *Conn) sendPending(f proto.RegisterPending) error {
+	if c.sent {
+		return errors.New("workers: the connection was already answered")
+	}
+	_ = c.res.Channel.SetWriteDeadline(time.Now().Add(controlTimeout))
+	defer func() { _ = c.res.Channel.SetWriteDeadline(time.Time{}) }()
+	return proto.WriteFrame(c.res.Channel, proto.StreamFrameLimit, f)
 }
 
 // NotEnrolled answers an unknown key with the non-destructive not_enrolled
@@ -1160,9 +1195,10 @@ type Service struct {
 	store    Store
 	limiter  Limiter
 
-	mu         sync.RWMutex
-	ownerNames func(ctx context.Context, ownerID string) string
-	pairings   *Pairings
+	mu            sync.RWMutex
+	ownerNames    func(ctx context.Context, ownerID string) string
+	pairings      *Pairings
+	registrations *Registrations
 }
 
 // NewService builds the registry and the connect handler on a Hub identity
@@ -1284,6 +1320,9 @@ func (s *Service) Close() {
 	s.handler.Shutdown()
 	if p := s.Pairings(); p != nil {
 		p.Close()
+	}
+	if r := s.Registrations(); r != nil {
+		r.Close()
 	}
 	s.registry.CloseAll()
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownWait)

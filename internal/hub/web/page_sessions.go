@@ -1390,8 +1390,16 @@ func (c *HandlerCaller) internalGet(ctx context.Context, r *http.Request, target
 // Changes implements [LiveSource]: it follows GET /api/v1/events in process and
 // turns every event into a change signal.
 func (s *handlerSource) Changes(ctx context.Context, r *http.Request, all bool) (<-chan struct{}, error) {
+	return s.c.eventChanges(ctx, r, apiEventsPath+allQuery(all), nil)
+}
+
+// eventChanges follows the event feed at target (GET /api/v1/events with its
+// query) in process, as the user of r, and turns every event that want
+// accepts (every event for a nil want) into a change signal. The channel is
+// closed when the feed ends.
+func (c *HandlerCaller) eventChanges(ctx context.Context, r *http.Request, target string, want func(event string) bool) (<-chan struct{}, error) {
 	ctx, cancel := context.WithCancel(ctx)
-	req, err := s.c.internalGet(ctx, r, apiEventsPath+allQuery(all))
+	req, err := c.internalGet(ctx, r, target)
 	if err != nil {
 		cancel()
 		return nil, err
@@ -1406,7 +1414,7 @@ func (s *handlerSource) Changes(ctx context.Context, r *http.Request, all bool) 
 			sw.WriteHeader(http.StatusOK)
 			_ = pw.Close()
 		}()
-		s.c.h.ServeHTTP(sw, req)
+		c.h.ServeHTTP(sw, req)
 	}()
 	select {
 	case <-sw.ready:
@@ -1430,7 +1438,7 @@ func (s *handlerSource) Changes(ctx context.Context, r *http.Request, all bool) 
 			<-ctx.Done()
 			_ = pr.CloseWithError(ctx.Err())
 		}()
-		followEvents(pr, func() {
+		followNamedEvents(pr, want, func() {
 			select {
 			case out <- struct{}{}:
 			default: // one pending signal is enough
@@ -1470,7 +1478,11 @@ func (w *streamWriter) Flush() { w.WriteHeader(http.StatusOK) }
 // followEvents reads an SSE stream and calls changed for every event that
 // carries a name, except the final "reset" and "access_lost", which end it.
 // Only the short "event:" lines matter; long data lines are skipped.
-func followEvents(rd io.Reader, changed func()) {
+func followEvents(rd io.Reader, changed func()) { followNamedEvents(rd, nil, changed) }
+
+// followNamedEvents is [followEvents] for the events whose name want accepts;
+// a nil want accepts every name.
+func followNamedEvents(rd io.Reader, want func(event string) bool, changed func()) {
 	br := bufio.NewReaderSize(rd, 4096)
 	name := ""
 	for {
@@ -1488,7 +1500,9 @@ func followEvents(rd io.Reader, changed func()) {
 			case "reset", "access_lost":
 				return
 			default:
-				changed()
+				if want == nil || want(ev) {
+					changed()
+				}
 			}
 		case strings.HasPrefix(line, "event:"):
 			name = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
