@@ -9,6 +9,8 @@ action on the device. Only a signed revoke from the Hub wipes it.
 
 **Hybrid post-quantum key exchange** (preview.2): the encrypted channel to the Hub combines X25519 with
 ML-KEM-1024 (mlkem-native 2.0.0) when the Hub is v0.27.1 or later; with an older Hub it stays classical.
+Preview.3 decapsulates only after the Hub's signature verified and reads `kem_ct` by the same rule as the Hub
+(spelled exactly so, once).
 
 **OpenWrt** (`minion-thin_*_openwrt-<release>_<arch>.{ipk,apk}`): about 50 KB, shell sessions, procd + UCI,
 state kept across sysupgrade. ipk for 24.10, apk for 25.12; mips_24kc, mipsel_24kc, arm_cortex-a7_neon-vfpv4,

@@ -12,6 +12,7 @@
 - **Show code with the identity provider** shows the code only while the Hub session that started it is still valid; one signed out or revoked meanwhile shows none.
 - **Tray: Connect to a Hub...** enrolls a Worker that was never set up (it passes `--non-interactive-share all`, as the Android app does) instead of stopping for a sharing choice.
 - **Docker Compose with a code:** the installer's `--compose` takes `--server` and `--code` (the code on the disposable container's standard input), and the code's answer on the Add worker page shows the Compose command again.
+- **Post-quantum key exchange, follow-ups.** The Worker and the Hub refuse a hello in which a member name that reads as `kem_ct` or `kem_w` (escaped, in another case) is not spelled exactly so or appears twice, as the thin Workers now do, so both sides always read the same key exchange. Thin Worker 0.1.0-preview.3 (prerelease `thin-v0.1.0-preview.3`, the ESP32 installer's new default) decapsulates the Hub's ML-KEM ciphertext only after the Hub's signature verified; its Linux build rebuilds when a vendored source or a test vector changes.
 - **A code at a v0.26.0 Hub:** that Hub closes the connection without an answer; after its retries the Worker now says that a Hub older than v0.27.0 must be updated for invitation codes (or to check the address and network).
 
 ## v0.27.1
