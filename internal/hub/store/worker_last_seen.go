@@ -40,7 +40,7 @@ func (s *Store) SetWorkerLastSeen(ctx context.Context, workerID string, at int64
 func (s *Store) StampAlive(ctx context.Context, connected []string, gone map[string]int64, at int64) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		for id, end := range gone {
-			if _, err := tx.ExecContext(ctx, `UPDATE workers SET last_seen_at = MAX(`+lastSeen+`, ?) WHERE id = ?`, end, id); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE workers SET last_seen_at = ? WHERE id = ? AND `+lastSeen+` < ?`, end, id, end); err != nil {
 				return fmt.Errorf("store: stamp worker last seen: %w", err)
 			}
 		}

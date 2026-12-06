@@ -143,9 +143,9 @@ func NewRetiredStore(stateDir string) *RetiredStore {
 
 // ReplaceBackupSuffix names the private copy of the old state directory that
 // `minion worker up --replace` keeps beside it until the new Worker is live.
-// While it exists the [Retirer] holds back the pending revocations of the
-// profile: the replacement may still roll back and bring the old identity
-// back (P6).
+// While it exists the [Retirer] holds back the pending revocation that the
+// replacement keeps (reason replace): the replacement may still roll back and
+// bring that identity back (P6).
 const ReplaceBackupSuffix = ".replace-backup"
 
 // heldByReplacement reports whether a replacement of the profile may still
@@ -554,12 +554,16 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 		r.log.Warn("some pending revocations cannot be read", "error", listErr.Error())
 		remaining++
 	}
-	if len(list) > 0 && r.cfg.Store.heldByReplacement() {
-		return remaining + len(list), nil
-	}
+	held := len(list) > 0 && r.cfg.Store.heldByReplacement()
 	for _, listed := range list {
 		if ctx.Err() != nil {
 			return remaining + len(list), ctx.Err()
+		}
+		if held && listed.Reason == ops.RetireReasonReplace {
+			// The identity a replacement that may still roll back would
+			// bring back.
+			remaining++
+			continue
 		}
 		fp := listed.Fingerprint()
 		id, done, err := r.retireLocked(ctx, fp)
