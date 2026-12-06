@@ -5,8 +5,11 @@ package oidc
 
 import (
 	"context"
+	"html"
+	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -126,9 +129,9 @@ func TestRegisterPageStartOnlyFromThePage(t *testing.T) {
 		"from another site":                {"cross-site", "", http.StatusSeeOther},
 		"typed":                            {"none", "", http.StatusSeeOther},
 		"no metadata, from the page":       {"", page, http.StatusFound},
-		"no metadata, no referer":          {"", "", http.StatusSeeOther},
-		"no metadata, another page":        {"", h.srv.URL + "/register/0190a1b2-c3d4-7e5f-8a6b-0000000000e9", http.StatusSeeOther},
-		"no metadata, another site's page": {"", "https://other.example" + registerPagePath(regRequestID), http.StatusSeeOther},
+		"no metadata, no referer":          {"", "", http.StatusOK},
+		"no metadata, another page":        {"", h.srv.URL + "/register/0190a1b2-c3d4-7e5f-8a6b-0000000000e9", http.StatusOK},
+		"no metadata, another site's page": {"", "https://other.example" + registerPagePath(regRequestID), http.StatusOK},
 	} {
 		req, err := http.NewRequest(http.MethodGet, h.srv.URL+RegisterStartPath("default", regRequestID), nil)
 		if err != nil {
@@ -149,6 +152,60 @@ func TestRegisterPageStartOnlyFromThePage(t *testing.T) {
 		if resp.StatusCode != tc.want {
 			t.Errorf("%s: start = %d, want %d", name, resp.StatusCode, tc.want)
 		}
+	}
+}
+
+// A browser that sends neither Fetch Metadata nor a Referer (referrers turned
+// off on a plain-http Hub, or a proxy that rewrites Host) gets a start link
+// to click, bound to it by a SameSite=Strict cookie; the click starts the
+// sign-in, and the link without the cookie, or the cookie without the link's
+// token, confirms again instead (follow-up A4).
+func TestRegisterPageStartConfirmedByAClick(t *testing.T) {
+	h, _ := newRegisterHub(t)
+	roots := h.client.Transport.(fetchSite).next.(*http.Transport).TLSClientConfig.RootCAs
+	start := h.srv.URL + RegisterStartPath("default", regRequestID)
+	do := func(cl *http.Client, u string) (*http.Response, string) {
+		t.Helper()
+		resp, err := cl.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		return resp, string(b)
+	}
+	cl := newBrowser(t, roots)
+	resp, body := do(cl, start)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("first start = %d", resp.StatusCode)
+	}
+	m := regexp.MustCompile(`href="([^"]*confirm=[^"]*)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no start link in %s", body)
+	}
+	var strict bool
+	for _, c := range resp.Cookies() {
+		strict = strict || (c.Name == startCookie && c.SameSite == http.SameSiteStrictMode && c.HttpOnly)
+	}
+	if !strict {
+		t.Errorf("cookies = %+v", resp.Cookies())
+	}
+	link := h.srv.URL + html.UnescapeString(m[1])
+	// Another browser (no cookie) and a wrong token confirm again.
+	if resp, _ := do(newBrowser(t, roots), link); resp.StatusCode != http.StatusOK {
+		t.Errorf("the link without the cookie = %d", resp.StatusCode)
+	}
+	if resp, _ := do(cl, start+"&confirm=wrong"); resp.StatusCode != http.StatusOK {
+		t.Errorf("a wrong token = %d", resp.StatusCode)
+	}
+	// The cookie of the last answer goes with its link: the click starts.
+	resp, body = do(cl, start)
+	m = regexp.MustCompile(`href="([^"]*confirm=[^"]*)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("no start link")
+	}
+	if resp, _ := do(cl, h.srv.URL+html.UnescapeString(m[1])); resp.StatusCode != http.StatusFound {
+		t.Errorf("the click = %d, want the redirect to the provider", resp.StatusCode)
 	}
 }
 
