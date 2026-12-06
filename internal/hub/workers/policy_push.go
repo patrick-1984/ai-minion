@@ -218,33 +218,42 @@ func (r *Registry) AckedMap(workerID string) (uint64, bool) {
 // current connection acknowledged last. A Worker that is not approved gets no
 // map, so the result holds none. Nothing is sent or changed.
 func (s *Service) WorkerAccess(ctx context.Context, workerID string) (ops.WorkerAccessGetResult, error) {
-	var out ops.WorkerAccessGetResult
+	out, _, err := s.WorkerAccessOwned(ctx, workerID)
+	return out, err
+}
+
+// WorkerAccessOwned is [Service.WorkerAccess] that also returns the owner of
+// the Worker in the same read the map was built from ("" when the result
+// holds no map), so that the view is authorized against the owner whose
+// roster it shows.
+func (s *Service) WorkerAccessOwned(ctx context.Context, workerID string) (out ops.WorkerAccessGetResult, ownerID string, _ error) {
 	st, ok := s.store.(AccessMapStore)
 	if !ok {
-		return out, errors.New("workers: the store does not read the facts of the access maps")
+		return out, "", errors.New("workers: the store does not read the facts of the access maps")
 	}
 	facts, err := st.AccessMapFacts(ctx)
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
-	if !slices.ContainsFunc(facts.Workers, func(w store.WorkerRow) bool { return w.ID == workerID }) {
-		return out, nil
+	i := slices.IndexFunc(facts.Workers, func(w store.WorkerRow) bool { return w.ID == workerID })
+	if i < 0 {
+		return out, "", nil
 	}
 	m, err := authz.BuildAccessMap(accessInputs(facts, workerID, time.Now()))
 	if err != nil {
-		return out, err
+		return out, "", err
 	}
 	// A map that a push could not send (its bounds, its size) is not shown
 	// as the map of the Worker.
 	if _, err := policymap.Encode(m); err != nil {
-		return out, err
+		return out, "", err
 	}
 	v := m.View()
 	out.Map = &v
 	if serial, ok := s.registry.AckedMap(workerID); ok {
 		out.AckedSerial = &serial
 	}
-	return out, nil
+	return out, facts.Workers[i].OwnerID, nil
 }
 
 // run sends the first map at once and a new one after every change mark the

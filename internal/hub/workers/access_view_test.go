@@ -25,6 +25,10 @@ func TestAccessViewHub(t *testing.T) {
 	if res.Map == nil || res.AckedSerial != nil {
 		t.Fatalf("offline Worker = %+v", res)
 	}
+	// The owner comes from the read the map was built from.
+	if _, owner, err := h.svc.WorkerAccessOwned(t.Context(), f.a.ID); err != nil || owner != f.owner {
+		t.Fatalf("owner of the map = %q (%v), want %q", owner, err, f.owner)
+	}
 	v := res.Map
 	rev, err := h.st.PolicyRevision(t.Context())
 	if err != nil {

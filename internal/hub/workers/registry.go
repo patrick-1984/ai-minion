@@ -71,6 +71,9 @@ type Online struct {
 	// HubRoot is the Hub root public key this connection's handshake
 	// presented, which the Worker pinned. A private read-back frame names it.
 	HubRoot []byte
+	// mapped is true for a connection in map enforcement (epic E4,
+	// addMapped).
+	mapped bool
 }
 
 // Announces reports whether the Worker announced op.
@@ -150,6 +153,7 @@ func (r *Registry) add(info Online, sess OpSession, signer *identity.Key, admit 
 	defer r.addMu.Unlock()
 	info.Ops = normaliseOps(info.Ops)
 	info.Features = proto.NormaliseFeatures(info.Features)
+	info.mapped = link != nil
 	r.mu.Lock()
 	if admit != nil && !admit() {
 		r.mu.Unlock()

@@ -10,16 +10,17 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
-// fakeWorkerAccess answers worker_access_get with a fixed result and counts
-// the questions.
+// fakeWorkerAccess answers worker_access_get with a fixed result, built for
+// the owner owner, and counts the questions.
 type fakeWorkerAccess struct {
 	res   ops.WorkerAccessGetResult
+	owner string
 	asked []string
 }
 
-func (f *fakeWorkerAccess) WorkerAccess(_ context.Context, id string) (ops.WorkerAccessGetResult, error) {
+func (f *fakeWorkerAccess) WorkerAccessOwned(_ context.Context, id string) (ops.WorkerAccessGetResult, string, error) {
 	f.asked = append(f.asked, id)
-	return f.res, nil
+	return f.res, f.owner, nil
 }
 
 // TestAccessViewOperation: who can access a Worker is shown to its owner and
@@ -30,7 +31,7 @@ func (f *fakeWorkerAccess) WorkerAccess(_ context.Context, id string) (ops.Worke
 func TestAccessViewOperation(t *testing.T) {
 	wid := ops.NewUUIDv7()
 	serial := uint64(9)
-	src := &fakeWorkerAccess{res: ops.WorkerAccessGetResult{Map: &ops.WorkerAccessMap{Serial: 9, WorkerID: wid}, AckedSerial: &serial}}
+	src := &fakeWorkerAccess{res: ops.WorkerAccessGetResult{Map: &ops.WorkerAccessMap{Serial: 9, WorkerID: wid}, AckedSerial: &serial}, owner: "alice"}
 	st := &fakeWorkerHiddenStore{owners: map[string]string{wid: "alice"}}
 	h := workerAccessHandler{src: src, st: st, dec: userManagerDecider{admins: map[string]bool{"root": true}}}
 	args := ops.WorkerAccessGetArgs{WorkerID: wid}
@@ -63,6 +64,17 @@ func TestAccessViewOperation(t *testing.T) {
 			}
 		})
 	}
+	// The map was built while the Worker belonged to bob (reassigned and
+	// back between the owner lookup and the map's read): alice is refused,
+	// an administrator still sees it.
+	src.owner = "bob"
+	if _, err := h.get(context.Background(), &Call{Principal: authz.NewSessionPrincipal("alice")}, args); ErrorOf(err).Code != proto.CodeForbidden {
+		t.Errorf("owner shown a map of another owner: %v", err)
+	}
+	if _, err := h.get(context.Background(), &Call{Principal: authz.NewSessionPrincipal("root")}, args); err != nil {
+		t.Errorf("admin: %v", err)
+	}
+	src.owner = "alice"
 	unknown := ops.WorkerAccessGetArgs{WorkerID: ops.NewUUIDv7()}
 	if _, err := h.get(context.Background(), &Call{Principal: authz.NewSessionPrincipal("root")}, unknown); ErrorOf(err).Code != proto.CodeNotFound {
 		t.Errorf("unknown Worker: %v", err)

@@ -1298,3 +1298,37 @@ func TestInProcessWriteLostWhileWaitingIsUnknown(t *testing.T) {
 		t.Error("the write was sent more than once")
 	}
 }
+
+// The user-managed switch is read again when a request of a person is sent
+// only on a connection in map enforcement, where the request may have waited
+// for the Worker's new map since it was decided; on a legacy connection the
+// request is decided once, as before the access map.
+func TestUserManagedReadAgainOnlyOnMappedConnections(t *testing.T) {
+	for _, mapped := range []bool{false, true} {
+		answers := []bool{true, false} // at the decision, at the send
+		r := newRig(t, func(c *RouterConfig) {
+			c.UserManaged = func(context.Context, string) (bool, error) {
+				a := answers[0]
+				if len(answers) > 1 {
+					answers = answers[1:]
+				}
+				return a, nil
+			}
+		})
+		r.be.online[wAlicePi1.ID] = Online{WorkerID: wAlicePi1.ID, OwnerID: idAlice, mapped: mapped}
+		st := newFakeStream(resultFrame(t, ops.WriteResult{Outcome: ops.OutcomeDelivered}))
+		r.script(st)
+		target := ops.Target{WorkerID: wAlicePi1.ID, SessionName: "minion-1"}
+		_, err := r.rt.Call(context.Background(), CallRequest{Principal: routeAlice(), Op: ops.OpSendText, WorkerID: target.WorkerID,
+			Session: target.SessionName, Args: ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Target: target, Text: "x"}})
+		st.mu.Lock()
+		written := len(st.written)
+		st.mu.Unlock()
+		switch {
+		case mapped && (code(err) != proto.CodeForbidden || written != 0):
+			t.Errorf("mapped connection: %v, %d frames written; want forbidden and nothing sent", err, written)
+		case !mapped && (err != nil || written != 1):
+			t.Errorf("legacy connection: %v, %d frames written; want the request sent", err, written)
+		}
+	}
+}

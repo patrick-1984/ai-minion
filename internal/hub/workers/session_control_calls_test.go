@@ -296,6 +296,7 @@ func TestSessionControlGrantWinsOverTheCallKey(t *testing.T) {
 func TestSessionControlPipeWithKeyUnchangedAndGrantWins(t *testing.T) {
 	g := &fakeGrants{}
 	r := newCallRig(t, func(c *CallServerConfig) { c.Grants = g })
+	var routed CallRequest
 	send := func(source string) authz.Principal {
 		t.Helper()
 		n := r.rt.count()
@@ -307,17 +308,31 @@ func TestSessionControlPipeWithKeyUnchangedAndGrantWins(t *testing.T) {
 		if r.rt.count() != n+1 {
 			t.Fatal("pipe_send was not routed")
 		}
-		return r.rt.calls[n].Principal
+		routed = r.rt.calls[n]
+		return routed.Principal
 	}
-	if p := send(""); p.Kind != authz.KindAPIKey {
-		t.Fatalf("without source_session: routed as %q", p.Kind)
+	if p := send(""); p.Kind != authz.KindAPIKey || routed.admit != nil {
+		t.Fatalf("without source_session: routed as %q (final admission %v)", p.Kind, routed.admit != nil)
 	}
-	if p := send("boss"); p.Kind != authz.KindAPIKey {
-		t.Fatalf("source_session without a grant: routed as %q", p.Kind)
+	if p := send("boss"); p.Kind != authz.KindAPIKey || routed.admit != nil {
+		t.Fatalf("source_session without a grant: routed as %q (final admission %v)", p.Kind, routed.admit != nil)
 	}
 	g.set(t, wAlicePi1.ID, "boss", gAlicePi2)
 	if p := send("boss"); p.Kind != authz.KindWorker || p.Scope == nil || p.WorkerID != wAlicePi1.ID {
 		t.Fatalf("with a grant: routed as %+v", p)
+	}
+	// The grant's pipe_send carries the final admission of its call stream:
+	// the Router runs it before it writes the request, and a grant removed
+	// while the send waits is refused there.
+	if routed.admit == nil || routed.source.session != "boss" {
+		t.Fatalf("with a grant: final admission %v, source %+v", routed.admit != nil, routed.source)
+	}
+	if _, err := routed.admit(context.Background(), Online{}); err != nil {
+		t.Fatalf("final admission with the grant: %v", err)
+	}
+	g.remove(wAlicePi1.ID, "boss")
+	if _, err := routed.admit(context.Background(), Online{}); code(err) != proto.CodeForbidden {
+		t.Fatalf("final admission after the grant was removed: %v, want forbidden", err)
 	}
 }
 

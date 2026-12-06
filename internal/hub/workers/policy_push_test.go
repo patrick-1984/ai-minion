@@ -262,6 +262,13 @@ func TestMapPushReadiness(t *testing.T) {
 	} else {
 		op.Reset()
 	}
+	// The registry tells the Router which connection is in map enforcement.
+	if on, ok := h.svc.Registry().Get(c.ID); !ok || on.mapped {
+		t.Fatalf("legacy connection: online %v, mapped %v", ok, on.mapped)
+	}
+	if on, ok := h.svc.Registry().Get(f.a.ID); !ok || !on.mapped {
+		t.Fatalf("mapped connection: online %v, mapped %v", ok, on.mapped)
+	}
 }
 
 // TestMapPushWithdrawnGrantNotInOpeningMap: a grant withdrawn while the first

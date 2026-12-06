@@ -12,9 +12,10 @@ import (
 )
 
 // WorkerAccessSource answers worker_access_get (epic E4, change map item
-// H30); *workers.Service implements it.
+// H30); *workers.Service implements it. ownerID is the owner of the Worker
+// in the read the map was built from, "" when the result holds no map.
 type WorkerAccessSource interface {
-	WorkerAccess(ctx context.Context, workerID string) (ops.WorkerAccessGetResult, error)
+	WorkerAccessOwned(ctx context.Context, workerID string) (_ ops.WorkerAccessGetResult, ownerID string, _ error)
 }
 
 // WorkerOwnerStore names the owner of a Worker; *store.Store implements it.
@@ -73,15 +74,17 @@ func (h workerAccessHandler) get(ctx context.Context, c *Call, a ops.WorkerAcces
 			}
 			return ops.WorkerAccessGetResult{}, errWorkerAccessNotAllowed
 		}
-		return h.src.WorkerAccess(ctx, a.WorkerID)
+		res, _, err := h.src.WorkerAccessOwned(ctx, a.WorkerID)
+		return res, err
 	}
-	res, err := h.src.WorkerAccess(ctx, a.WorkerID)
+	res, mapOwner, err := h.src.WorkerAccessOwned(ctx, a.WorkerID)
 	if err != nil {
 		return ops.WorkerAccessGetResult{}, err
 	}
 	// The map is read after the owner: a Worker reassigned in between shows
 	// the new owner's people and keys, which the former owner may not see.
-	if now, err := h.st.WorkerOwner(ctx, a.WorkerID); err != nil || now != owner {
+	// The owner is the one of the read the map was built from.
+	if res.Map != nil && mapOwner != p.UserID {
 		return ops.WorkerAccessGetResult{}, errWorkerAccessNotAllowed
 	}
 	return res, nil

@@ -3,7 +3,9 @@ package store
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -152,5 +154,47 @@ func TestWorkerHubCheckIsKept(t *testing.T) {
 	rows, err := s.ListWorkers(ctx)
 	if err != nil || len(rows) != 1 || rows[0].HubCheck != "none" || !rows[0].Pending {
 		t.Fatalf("list: %+v %v", rows, err)
+	}
+}
+
+// TestRemovingAPendingWorkerWithABoundKeyMarksNoMap: a pending Worker and the
+// keys bound to it are in no access map, so its removal (bound keys revoked,
+// then the tombstone) marks no change of the maps; the keys are revoked and
+// withdrawn all the same. The same removal of an approved Worker marks every
+// map.
+func TestRemovingAPendingWorkerWithABoundKeyMarksNoMap(t *testing.T) {
+	for _, pending := range []bool{true, false} {
+		s, owner := keyFixture(t)
+		ctx := context.Background()
+		w := worker(NewID(), 7, owner, "pi")
+		w.Pending = pending
+		if err := s.InsertWorker(ctx, nil, w); err != nil {
+			t.Fatal(err)
+		}
+		k := sampleKey(owner, 3, 100)
+		k.BoundWorkerID = w.ID
+		if err := s.CreateAPIKey(ctx, k, nil); err != nil {
+			t.Fatal(err)
+		}
+		var marks []PolicyMark
+		s.SetPolicyObserver(func(m PolicyMark) { marks = append(marks, m) })
+		err := s.Tx(ctx, func(tx *sql.Tx) error {
+			if n, err := s.RevokeAPIKeysBoundToWorker(ctx, tx, w.ID, 200); err != nil || n != 1 {
+				return fmt.Errorf("revoked %d: %w", n, err)
+			}
+			return s.TombstoneWorkerTx(ctx, tx, w.ID, owner, 200)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.APIKeyByID(ctx, k.ID); err != nil || got.RevokedAt != 200 {
+			t.Fatalf("pending=%v: key %+v (%v)", pending, got, err)
+		}
+		if pending && len(marks) != 0 {
+			t.Errorf("pending Worker removed: marks %+v, want none", marks)
+		}
+		if !pending && (len(marks) != 1 || !marks[0].All) {
+			t.Errorf("approved Worker removed: marks %+v, want one of every map", marks)
+		}
 	}
 }

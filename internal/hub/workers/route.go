@@ -1303,9 +1303,10 @@ func errNotUserManaged() error {
 // in its session operations (the checks of authz held and checkUserManaged).
 // The access map leaves the switch to the Hub (epic E4), and a change of it
 // marks the Worker: a request may have waited for the Worker's new map since
-// it was decided.
-func (rt *Router) checkUserManagedAgain(ctx context.Context, c *call) error {
-	if rt.userMgd == nil || c.principal.Kind == authz.KindWorker {
+// it was decided. Only a destination connection in map enforcement is
+// checked: a legacy connection never waits for a map.
+func (rt *Router) checkUserManagedAgain(ctx context.Context, c *call, destination Online) error {
+	if rt.userMgd == nil || !destination.mapped || c.principal.Kind == authz.KindWorker {
 		return nil
 	}
 	if _, onSession := c.res.(authz.SessionResource); !onSession && !userControlOps[c.op.Name] {
@@ -1439,16 +1440,13 @@ func (e *lostError) Unwrap() error { return e.cause }
 // *lostError, except an error frame of the Worker (a *proto.Error) and an
 // error of onElement.
 func (rt *Router) exchange(ctx context.Context, c *call, onElement func(json.RawMessage) error) (json.RawMessage, error) {
-	check := c.check
 	var destination Online
-	if c.admit != nil {
-		check = func(on Online) error {
-			destination = on
-			if c.check != nil {
-				return c.check(on)
-			}
-			return nil
+	check := func(on Online) error {
+		destination = on
+		if c.check != nil {
+			return c.check(on)
 		}
+		return nil
 	}
 	st, err := rt.backend.OpenOp(ctx, c.workerID, c.frame.Op, check, c.need...)
 	if err != nil {
@@ -1477,7 +1475,7 @@ func (rt *Router) exchange(ctx context.Context, c *call, onElement func(json.Raw
 		st.Reset()
 		return &lostError{cause: err, timeout: errors.Is(ctx.Err(), context.DeadlineExceeded)}
 	}
-	if err := rt.checkUserManagedAgain(ctx, c); err != nil {
+	if err := rt.checkUserManagedAgain(ctx, c, destination); err != nil {
 		st.Reset()
 		return nil, err
 	}
