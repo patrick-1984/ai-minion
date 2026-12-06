@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // --- a registration of a test (it stands for agent.Registerer) --------------
@@ -426,6 +428,28 @@ func TestWorkerRegisterCLIWithoutTerminal(t *testing.T) {
 	}
 }
 
+// Without a terminal, the saved view of the resume record is not the Hub's
+// answer: a Hub that rejected the request meanwhile ends the command with its
+// error, and nothing is saved or installed.
+func TestWorkerRegisterCLISavedViewIsNoAnswer(t *testing.T) {
+	saved := approvalView()
+	saved.Saved = true
+	reg := newFakeRegistration(t, regStep{view: saved},
+		regStep{view: agent.RegistrationView{State: agent.RegistrationRejected, Error: "rejected by an admin"}})
+	reg.err = errors.New("the Hub rejected the registration")
+	f, _ := regFixture(t, nil, reg, nil)
+	out, err := f.runIn(readFailer{t}, "--server", regHub, "--share-existing", "later", "--register", "--no-browser")
+	if err == nil || !strings.Contains(err.Error(), "rejected the registration") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if len(f.runCalls()) != 0 {
+		t.Errorf("installed after a rejection: %v", f.runCalls())
+	}
+	if _, err := os.Stat(filepath.Join(f.stateDir(), "config.json")); err == nil {
+		t.Error("settings saved after a rejection")
+	}
+}
+
 // --configure-only on a terminal runs the registration until the Worker is
 // approved; without a terminal it stops after the first answer, and the
 // Worker that runs later continues it. Neither installs a service.
@@ -561,6 +585,7 @@ func TestWorkerRegisterCLIFollowsTheRunningWorker(t *testing.T) {
 		statusOf(true, false, "idle", &waiting), statusOf(true, false, "idle", &waiting), statusOf(true, true, "connected", nil),
 	}}
 	f, _ := regFixture(t, tty, reg, status)
+	saveResume(t, f.stateDir(), regHub, regRoot)
 	var mu sync.Mutex
 	var sent []string
 	f.deps.codes.choose = func(_ context.Context, id string) error {
@@ -583,6 +608,59 @@ func TestWorkerRegisterCLIFollowsTheRunningWorker(t *testing.T) {
 	}
 	inOrder(t, out, "The running Worker waits in a registration already", "code: WDJB-MJHT", "Confirmation code: 482-107",
 		"you can close this window", "Registered as build-box. Connected.")
+}
+
+// regRoot is the Hub root of the resume records of the tests.
+var regRoot = ed25519.PublicKey(bytes.Repeat([]byte{9}, ed25519.PublicKeySize))
+
+// saveResume writes the resume record of a registration that waits at
+// hubURL, whose root is root, into the Worker state of dir.
+func saveResume(t *testing.T, dir, hubURL string, root ed25519.PublicKey) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.OpenContext(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if err := st.SaveRegisterResume(context.Background(), store.RegisterResume{HubURL: hubURL, RootPub: root, Serial: 1,
+		CertSHA256: bytes.Repeat([]byte{1}, 32), Basis: store.RegisterBasisTLS, RequestID: "01a24be4-057b-7863-9341-983141b702d2",
+		Nonce: bytes.Repeat([]byte{2}, 32), State: proto.RegisterAwaitingApproval}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The registration of the running Worker is followed only when its resume
+// record is for the Hub address and fingerprint of the command.
+func TestWorkerRegisterCLIRunningWorkerOfAnotherHub(t *testing.T) {
+	waiting := approvalView()
+	otherFP, err := identity.FingerprintOf(bytes.Repeat([]byte{8}, ed25519.PublicKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		recHub string
+		args   []string
+		want   string
+	}{
+		"another address":     {"https://other.example:8443", nil, "waits at another Hub address"},
+		"another fingerprint": {regHub, []string{"--hub-fingerprint", string(otherFP)}, "does not match the given Hub fingerprint"},
+	} {
+		status := &fakeWorkerStatus{reports: []agent.StatusReport{statusOf(true, false, "idle", &waiting)}}
+		reg := newFakeRegistration(t)
+		f, _ := regFixture(t, &codeTTY{typed: "\n"}, reg, status)
+		saveResume(t, f.stateDir(), tc.recHub, regRoot)
+		args := append([]string{"--server", regHub, "--share-existing", "later", "--name", "build-box"}, tc.args...)
+		out, err := f.runIn(readFailer{t}, args...)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: err = %v\n%s", name, err, out)
+		}
+		if strings.Contains(out, "The running Worker waits in a registration already") {
+			t.Errorf("%s: the registration of the running Worker was shown:\n%s", name, out)
+		}
+	}
 }
 
 // The code of a pre-registration (flow 4.3) ends in a request that waits: the
@@ -658,6 +736,32 @@ func TestWorkerRegisterCLIReplace(t *testing.T) {
 		"you can close this window", "Registered as build-box. Connected.")
 	if _, err := os.Stat(r.stateDir() + replaceBackupSuffix); err == nil {
 		t.Error("backup left after the commit")
+	}
+}
+
+// A replacement without a terminal keeps the old profile until the new
+// Worker's sign-in is done: a sign-in that ends without one restores the old
+// Worker.
+func TestWorkerRegisterCLIReplaceWithoutTerminal(t *testing.T) {
+	r := newReplaceRig(t)
+	r.noTTY = true
+	reg := newFakeRegistration(t, regStep{view: deviceView("WDJB-MJHT")})
+	reg.err = errors.New("the time for the sign-in is over")
+	r.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, registration: reg.make, browser: func(string) bool { return false },
+		poll: time.Millisecond, firstAnswer: 5 * time.Second}
+	signin := deviceView("WDJB-MJHT")
+	status := &fakeWorkerStatus{reports: []agent.StatusReport{statusOf(false, false, "", nil), statusOf(true, false, "idle", &signin)}}
+	r.deps.readStatus = status.read
+	out, err := r.runIn(readFailer{t}, "--server", "https://new.example:9443", "--non-interactive-share", "all", "--replace",
+		"--register", "--no-browser")
+	if err == nil || !strings.Contains(err.Error(), "the time for the sign-in is over") {
+		t.Fatalf("replace = %v\n%s", err, out)
+	}
+	if got := readWorkerUpConfig(t, filepath.Join(r.stateDir(), "config.json"))[config.KeyServer]; got != "https://old.example:8443" {
+		t.Errorf("server = %q, want the old Hub", got)
+	}
+	if _, err := os.Stat(filepath.Join(r.stateDir(), "old-marker")); err != nil {
+		t.Errorf("the old profile was not kept: %v", err)
 	}
 }
 

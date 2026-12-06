@@ -45,10 +45,10 @@ func (f *fakeRegistrations) PageSignIn(id string) (string, bool, bool) {
 	return p, false, ok
 }
 
-func (f *fakeRegistrations) RegistrationDomains(_ context.Context, providerID string) ([]string, error) {
+func (f *fakeRegistrations) RegistrationDomains(_ context.Context, cfg Config) ([]string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.domainsOf = append(f.domainsOf, providerID)
+	f.domainsOf = append(f.domainsOf, cfg.ID)
 	return f.domains, nil
 }
 
@@ -92,7 +92,64 @@ func newRegisterHub(t *testing.T) (*testHub, *fakeRegistrations) {
 		i.claims["email"] = "Alice@Example.com"
 		i.claims["email_verified"] = true
 	})
+	// The browser follows the link of the registration page.
+	h.client.Transport = fetchSite{"same-origin", h.client.Transport}
 	return h, f
+}
+
+// fetchSite sets the Sec-Fetch-Site header of the requests that have none.
+type fetchSite struct {
+	site string
+	next http.RoundTripper
+}
+
+func (f fetchSite) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Header.Get("Sec-Fetch-Site") == "" && f.site != "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Sec-Fetch-Site", f.site)
+	}
+	return f.next.RoundTrip(r)
+}
+
+// TestRegisterPageStartOnlyFromThePage: the sign-in starts from the
+// registration page of the request (Sec-Fetch-Site same-origin, or without
+// Fetch Metadata the page as the Referer); any other start is sent to the
+// page first, with or without Fetch Metadata.
+func TestRegisterPageStartOnlyFromThePage(t *testing.T) {
+	h, _ := newRegisterHub(t)
+	page := h.srv.URL + registerPagePath(regRequestID)
+	for name, tc := range map[string]struct {
+		site, referer string
+		want          int
+	}{
+		"from the page":                    {"same-origin", page, http.StatusFound},
+		"from another site":                {"cross-site", "", http.StatusSeeOther},
+		"typed":                            {"none", "", http.StatusSeeOther},
+		"no metadata, from the page":       {"", page, http.StatusFound},
+		"no metadata, no referer":          {"", "", http.StatusSeeOther},
+		"no metadata, another page":        {"", h.srv.URL + "/register/0190a1b2-c3d4-7e5f-8a6b-0000000000e9", http.StatusSeeOther},
+		"no metadata, another site's page": {"", "https://other.example" + registerPagePath(regRequestID), http.StatusSeeOther},
+	} {
+		req, err := http.NewRequest(http.MethodGet, h.srv.URL+RegisterStartPath("default", regRequestID), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.site != "" {
+			req.Header.Set("Sec-Fetch-Site", tc.site)
+		}
+		if tc.referer != "" {
+			req.Header.Set("Referer", tc.referer)
+		}
+		cl := newBrowser(t, h.client.Transport.(fetchSite).next.(*http.Transport).TLSClientConfig.RootCAs)
+		resp, err := cl.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s: start = %d, want %d", name, resp.StatusCode, tc.want)
+		}
+	}
 }
 
 // register runs a registration sign-in through the provider and returns the

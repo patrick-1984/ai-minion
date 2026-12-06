@@ -654,8 +654,9 @@ func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentit
 		return errRegistrationExpired()
 	}
 	e.filing = true
+	deadline := e.deadline
 	s.mu.Unlock()
-	perr := s.insert(ctx, e, who, method)
+	perr := s.insert(ctx, e, who, method, deadline)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.filing = false
@@ -675,8 +676,13 @@ func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentit
 	return perr
 }
 
-// insert runs the filing transaction of e.
-func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdentity, method string) *proto.Error {
+// errSignInLate refuses the filing of a sign-in whose time ended while the
+// filing waited (for the settings or the write lock).
+var errSignInLate = errors.New("the time for the sign-in ended before the request was filed")
+
+// insert runs the filing transaction of e; the sign-in must end before
+// deadline, also when the transaction waited for the write lock.
+func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdentity, method string, deadline time.Time) *proto.Error {
 	if !e.current() {
 		return errRegistrationExpired()
 	}
@@ -714,6 +720,12 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 		Audit: &store.AuditRow{ID: store.NewID(), TS: now, Actor: "worker:" + string(fingerprintOfPub(e.pub)),
 			Action: AuditRegistrationRequest, Target: e.id, Outcome: store.RegistrationAwaitingApproval, Detail: detail},
 		ExpireAudit: expireAudit(now),
+		Admit: func() error {
+			if !s.now().Before(deadline) {
+				return errSignInLate
+			}
+			return nil
+		},
 	})
 	switch {
 	case err == nil:
@@ -723,7 +735,7 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 		return nil
 	case errors.Is(err, store.ErrRegistrationIdentityLimit):
 		return proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval")
-	case errors.Is(err, store.ErrRootChanged):
+	case errors.Is(err, store.ErrRootChanged), errors.Is(err, errSignInLate):
 		return errRegistrationExpired()
 	case errors.Is(err, store.ErrRegistrationKeyOpen):
 		// The key has an open request already: its connection waits for it.

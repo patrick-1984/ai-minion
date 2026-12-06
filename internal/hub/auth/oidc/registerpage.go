@@ -63,7 +63,7 @@ type RegistrationPage interface {
 	PageSignIn(requestID string) (providerID string, local, ok bool)
 	// RegistrationDomains returns the provider's list of e-mail domains that
 	// may register Workers.
-	RegistrationDomains(ctx context.Context, providerID string) ([]string, error)
+	RegistrationDomains(ctx context.Context, cfg Config) ([]string, error)
 	// RegistrationSignedIn files the request: who signed in for it. An error
 	// with the code too_many_open_requests or registration_expired is shown
 	// with its own sentence.
@@ -151,8 +151,10 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 	// The sign-in starts only from the registration page itself: a browser
 	// that another site (or a typed link) sent here is shown the page, so
 	// that a provider that signs a person in without asking cannot file a
-	// request under that person's account without their click on it.
-	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+	// request under that person's account without their click on it. A
+	// browser that sends no Fetch Metadata (a Hub on plain http) shows the
+	// page as the Referer: the Hub's pages send it to their own origin only.
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "same-origin" && (site != "" || !fromRegisterPage(r, requestID)) {
 		w.Header().Set("Cache-Control", "no-store")
 		http.Redirect(w, r, registerPagePath(requestID), http.StatusSeeOther)
 		return
@@ -195,6 +197,13 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	http.Redirect(w, r, prov.AuthCodeURL(s.redirectURL(r), state, nonce, verifier), http.StatusFound)
+}
+
+// fromRegisterPage reports whether r was sent from the registration page of
+// the request on this Hub, by its Referer.
+func fromRegisterPage(r *http.Request, requestID string) bool {
+	u, err := url.Parse(r.Referer())
+	return err == nil && u.Host != "" && u.Host == r.Host && u.Path == registerPagePath(requestID)
 }
 
 // registerCallback finishes a registration sign-in whose state matched. Every
@@ -271,7 +280,7 @@ func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx re
 		fail(http.StatusBadGateway, "The e-mail address of this account could not be read from the identity provider.")
 		return
 	}
-	domains, err := pages.RegistrationDomains(ctx, cfg.ID)
+	domains, err := pages.RegistrationDomains(ctx, cfg)
 	if err != nil {
 		s.logger().Error("OIDC registration sign-in failed", "step", "registration domains", "provider", cfg.ID, "error", err)
 		fail(http.StatusInternalServerError, "The sign-in could not be completed. Nothing was changed.")

@@ -683,9 +683,14 @@ func (r StatusReport) WriteText(w io.Writer) error {
 	var b strings.Builder
 	for _, row := range rows {
 		// Values may come from the Hub (owner, worker id) or from rows an
-		// older version stored: one line, no control characters. The bound
-		// keeps a sign-in address whole (register.pending allows 2048).
-		fmt.Fprintf(&b, "%-*s  %s\n", width+1, row[0]+":", proto.SafeText(row[1], 2100))
+		// older version stored: one line, no control characters. A
+		// registration address is kept whole (register.pending allows
+		// proto.MaxRegisterAddress).
+		limit := 600
+		if registrationAddressRows[row[0]] {
+			limit = proto.MaxRegisterAddress
+		}
+		fmt.Fprintf(&b, "%-*s  %s\n", width+1, row[0]+":", proto.SafeText(row[1], limit))
 	}
 	for _, p := range r.Problems {
 		fmt.Fprintf(&b, "%-*s  %s\n", width+1, "Problem:", proto.SafeText(p, 600))
@@ -693,6 +698,10 @@ func (r StatusReport) WriteText(w io.Writer) error {
 	_, err := io.WriteString(w, b.String())
 	return err
 }
+
+// registrationAddressRows are the labels of the rows of registrationRows that
+// hold an address.
+var registrationAddressRows = map[string]bool{"Sign-in address": true, "Sign-in address with code": true, "Approve at": true}
 
 // registrationRows are the rows of the registration the running Worker waits
 // in: the state, the providers to choose from, the sign-in address and code,

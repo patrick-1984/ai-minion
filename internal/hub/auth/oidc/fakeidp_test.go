@@ -75,11 +75,14 @@ type fakeIdP struct {
 	// repeated: "pending", "slow_down", "access_denied", "expired_token",
 	// "error" (500) or "ok" (the person signed in). badIDToken breaks the
 	// signature of the ID token of an "ok" answer.
-	noDevice      bool
-	deviceURL     string
-	deviceRefuse  bool
-	deviceAnswers []string
-	badIDToken    bool
+	noDevice     bool
+	deviceURL    string
+	deviceRefuse bool
+	// devicePad, when set, is appended to the address (padURI) or to the
+	// complete address of the device answer.
+	devicePad, deviceCompletePad string
+	deviceAnswers                []string
+	badIDToken                   bool
 	// UserInfo answers userInfo plus sub, which is the subject unless
 	// userInfoSub is set.
 	userInfo    map[string]any
@@ -314,8 +317,8 @@ func (f *fakeIdP) device(w http.ResponseWriter, r *http.Request) {
 	f.devices[code] = append([]string(nil), answers...)
 	writeJSON(w, map[string]any{
 		"device_code": code, "user_code": fakeUserCode,
-		"verification_uri":          f.Issuer() + "/activate",
-		"verification_uri_complete": f.Issuer() + "/activate?user_code=" + fakeUserCode,
+		"verification_uri":          f.Issuer() + "/activate" + f.devicePad,
+		"verification_uri_complete": f.Issuer() + "/activate?user_code=" + fakeUserCode + f.deviceCompletePad,
 		"expires_in":                600, "interval": 1,
 	})
 }

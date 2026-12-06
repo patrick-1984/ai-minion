@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -513,6 +514,33 @@ func TestRegistrationServicePageMethod(t *testing.T) {
 		if err := h.regs.SignedIn(ctx, p.RequestID, aliceIdP); !errors.Is(err, ErrRegistrationNotWaiting) {
 			t.Errorf("SignedIn(expired) = %v", err)
 		}
+		if rows := h.requests(); len(rows) != 0 {
+			t.Errorf("stored: %+v", rows)
+		}
+	})
+
+	t.Run("the time ends while the filing waits", func(t *testing.T) {
+		var h *regHub
+		var late atomic.Bool
+		h = newRegHub(t, func(o *RegistrationOptions) {
+			read := o.Settings
+			o.Settings = func(ctx context.Context) (config.HubRegistration, error) {
+				if late.Load() {
+					h.clock.Advance(RegistrationLoginTTL)
+				}
+				return read(ctx)
+			}
+		})
+		h.signIn.set(oneIdP, ErrSignInUnavailable)
+		w := h.connect(newKey(t))
+		p := w.pending()
+		late.Store(true)
+		who := aliceIdP
+		who.ProviderID = "default"
+		if err := h.regs.SignedIn(ctx, p.RequestID, who); proto.CodeOf(err) != proto.CodeRegistrationExpired {
+			t.Errorf("SignedIn(late) = %v", err)
+		}
+		w.refused(proto.CodeRegistrationExpired)
 		if rows := h.requests(); len(rows) != 0 {
 			t.Errorf("stored: %+v", rows)
 		}

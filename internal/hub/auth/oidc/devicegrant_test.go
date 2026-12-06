@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // newDeviceService returns a sign-in service with one provider, the fake
@@ -183,6 +185,7 @@ func TestDeviceSignInNotAvailable(t *testing.T) {
 		"error while polling":         func(f *fakeIdP) { f.deviceAnswers = []string{"pending", "error"} },
 		"sign-in code expired unused": func(f *fakeIdP) { f.deviceAnswers = []string{"expired_token"} },
 		"no ID token":                 func(f *fakeIdP) { f.omitIDToken = true },
+		"address too long":            func(f *fakeIdP) { f.devicePad = "?pad=" + strings.Repeat("a", proto.MaxRegisterAddress) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -195,6 +198,19 @@ func TestDeviceSignInNotAvailable(t *testing.T) {
 				t.Errorf("the error carries the provider's description: %v", err)
 			}
 		})
+	}
+}
+
+// TestDeviceSignInLongCompleteAddress: a complete address that the Worker
+// cannot show is dropped; the address and the sign-in code remain.
+func TestDeviceSignInLongCompleteAddress(t *testing.T) {
+	svc, idp := newDeviceService(t, func(f *fakeIdP) { f.deviceCompletePad = "&pad=" + strings.Repeat("a", proto.MaxRegisterAddress) })
+	d, err := svc.StartDeviceSignIn(context.Background(), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.VerificationURI != idp.Issuer()+"/activate" || d.VerificationURIComplete != "" || d.UserCode != fakeUserCode {
+		t.Errorf("sign-in to show = %q %q %q", d.VerificationURI, d.VerificationURIComplete, d.UserCode)
 	}
 }
 

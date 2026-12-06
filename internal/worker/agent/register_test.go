@@ -651,7 +651,8 @@ func TestWorkerRegisterUnverifiedHub(t *testing.T) {
 	w := newCodeWorker(t, "")
 	r := w.registerer(t, h.url())
 	_, err := r.Run(context.Background())
-	if !errors.Is(err, ErrRegisterHubUnverified) || !strings.Contains(err.Error(), "invitation code") {
+	if !errors.Is(err, ErrRegisterHubUnverified) || !strings.Contains(err.Error(), "invitation code") ||
+		!strings.Contains(err.Error(), "--hub-fingerprint") || !strings.Contains(err.Error(), "Hub identity") {
 		t.Fatalf("run: %v", err)
 	}
 	if n := len(h.seenHellos()); n != 0 {
@@ -662,6 +663,29 @@ func TestWorkerRegisterUnverifiedHub(t *testing.T) {
 	}
 	if v, _ := r.Status().Current(); v.State != RegistrationStopped {
 		t.Errorf("view %+v", v)
+	}
+}
+
+// A Hub whose key is not the one given (--hub-fingerprint) gets no request:
+// the handshake fails, nothing is recorded and no sign-in address is shown.
+func TestWorkerRegisterOtherHubKey(t *testing.T) {
+	h := newStubRegHub(t)
+	w := newCodeWorker(t, "")
+	other, err := identity.ParseFingerprintInput(string(fingerprintOfPub(bytes.Repeat([]byte{3}, 32))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r := w.registerer(t, h.url(), expecting(other))
+	if _, err := r.Run(ctx); err == nil {
+		t.Fatal("registered at a Hub with another key")
+	}
+	if _, ok := w.registerRecord(t); ok {
+		t.Error("a record was written")
+	}
+	if v, ok := r.Status().Current(); ok && (v.Address != "" || v.SignInCode != "") {
+		t.Errorf("a sign-in was shown: %+v", v)
 	}
 }
 

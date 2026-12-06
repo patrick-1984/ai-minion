@@ -163,8 +163,9 @@ type Registration struct {
 
 // SignInText is what the sign-in window shows for s; final is true when the
 // registration is over (registered and connected, or ended). A code the
-// person needs is on the first line: the native progress windows of Windows
-// and macOS show only that line.
+// person needs is on the first line, with the reason of a refused sign-in and
+// the account that signed in: the native progress windows of Windows and
+// macOS show only that line (and the whole text in a message box).
 func SignInText(s Status) (text string, final bool) {
 	r := s.Registration
 	name := s.Name
@@ -179,17 +180,19 @@ func SignInText(s Status) (text string, final bool) {
 	case r == nil:
 		return "Waiting for the Worker to show the sign-in...", false
 	}
-	refused := ""
+	refused, why := "", ""
 	if r.Refused != "" {
+		why = "the sign-in was refused (" + strings.ReplaceAll(r.Refused, "_", " ") + "); sign in again"
 		refused = "The sign-in was refused (" + strings.ReplaceAll(r.Refused, "_", " ") + "). Sign in again.\n\n"
 	}
 	switch {
 	case r.State == proto.RegisterAwaitingApproval:
 		var b strings.Builder
-		b.WriteString("Confirmation code: " + r.ConfirmationCode + "\n")
+		b.WriteString("Confirmation code: " + r.ConfirmationCode)
 		if r.Account != "" {
-			b.WriteString("Signed in as " + r.Account + ".\n")
+			b.WriteString(", signed in as " + r.Account)
 		}
+		b.WriteString("\n")
 		b.WriteString("\nWaiting for approval. A Hub admin approves it under \"Registration requests\".")
 		if r.ApproveURL != "" {
 			b.WriteString("\nWith a Hub account of your own you can approve it at " + r.ApproveURL +
@@ -210,7 +213,11 @@ func SignInText(s Status) (text string, final bool) {
 		return refused + "This Hub offers several identity providers: " + strings.Join(names, ", ") +
 			".\nChoose one in a terminal: minion worker up --server " + s.HubURL, false
 	case r.Method == proto.SignInDevice:
-		return "Code: " + r.SignInCode + "\n" + refused + "Sign in to register this Worker.\nOpen this address in a browser on any device and " +
+		first := "Code: " + r.SignInCode
+		if why != "" {
+			first += " - " + why
+		}
+		return first + "\n" + refused + "Sign in to register this Worker.\nOpen this address in a browser on any device and " +
 			"enter the code above:\n\n" + r.Address + "\n\nWaiting for sign-in...", false
 	}
 	return refused + "Sign in to register this Worker.\nOpen this address in a browser on any device:\n\n" + r.Address +

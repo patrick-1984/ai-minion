@@ -59,7 +59,8 @@ func TestRegistrationStoreSettingsWholeNumbers(t *testing.T) {
 				t.Errorf("%s=%q: %d, %v", env, in, got, err)
 			}
 		}
-		for _, bad := range []string{"0", "-1", "1.5", "abc", "7d", "-9223372036854775809"} {
+		for _, bad := range []string{"0", "-1", "1.5", "abc", "7d", "-9223372036854775809", "99999999999999999999999days",
+			"99999999999999999999999.5", "9223372036854775808x", "99999999999999999999999 1"} {
 			if _, err := ResolveHubRegistration(hubEnv(map[string]string{env: bad})); err == nil {
 				t.Errorf("%s=%q was accepted", env, bad)
 			}

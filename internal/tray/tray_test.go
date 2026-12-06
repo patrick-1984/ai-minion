@@ -706,7 +706,7 @@ func TestWorkerRegisterCLITraySignIn(t *testing.T) {
 	}
 	w := r.d.window
 	all := strings.Join(w.texts, "\n---\n")
-	for _, want := range []string{"https://idp.example/device", "Code: WDJB-MJHT", "Signed in as alice@example.com.", "Confirmation code: 482-107",
+	for _, want := range []string{"https://idp.example/device", "Code: WDJB-MJHT", "Confirmation code: 482-107, signed in as alice@example.com",
 		"Waiting for approval", "https://hub.example/register/8f3k2m", "Registered as build-box. Connected."} {
 		if !strings.Contains(all, want) {
 			t.Errorf("the window did not show %q:\n%s", want, all)
@@ -784,10 +784,14 @@ func TestWorkerRegisterCLITraySignInTexts(t *testing.T) {
 			t.Errorf("%s: final %v", tc.status, final)
 		}
 	}
-	// The code is on the first line, the one a native progress window shows.
+	// The code, the account and the reason of a refusal are on the first
+	// line, the one a native progress window shows.
 	for js, first := range map[string]string{
 		`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1"}}`: "Code: K-1",
-		`{"registration":{"state":"awaiting_approval","account":"alice@example.com","confirmation_code":"482-107"}}`:               "Confirmation code: 482-107",
+		`{"registration":{"state":"awaiting_approval","account":"alice@example.com","confirmation_code":"482-107"}}`:               "Confirmation code: 482-107, signed in as alice@example.com",
+		`{"registration":{"state":"awaiting_approval","confirmation_code":"482-107"}}`:                                             "Confirmation code: 482-107",
+		`{"registration":{"state":"awaiting_login","method":"device","signin_code":"K-1","refused":"domain_not_allowed"}}`:         "Code: K-1 - the sign-in was refused (domain not allowed); sign in again",
+		`{"registration":{"state":"awaiting_login","method":"page","address":"https://h/r","refused":"domain_not_allowed"}}`:       "The sign-in was refused (domain not allowed). Sign in again.",
 	} {
 		if text, _ := SignInText(reg(js)); strings.Split(text, "\n")[0] != first {
 			t.Errorf("%s: first line of %q, want %q", js, text, first)

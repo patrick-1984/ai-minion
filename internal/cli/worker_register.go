@@ -206,7 +206,9 @@ type regFront struct {
 
 // registerFront returns the front end of the registration of this run of
 // worker up: interactive when the code prompt was answered or the command has
-// a terminal, and how long the command runs the registration.
+// a terminal, and how long the command runs the registration. A replacement
+// (requireLive) without a terminal runs it until the sign-in is done, so that
+// the old profile is kept until the new request waits for approval.
 func (d workerUpDeps) registerFront(out io.Writer, name, hubURL string, configureOnly, foreground bool) *regFront {
 	f := &regFront{out: out, tty: d.codes.openTTY, name: name, hub: hubURL, now: time.Now}
 	f.interactive = (d.code != nil && d.code.asked) || d.codes.hasTerminal()
@@ -214,6 +216,8 @@ func (d workerUpDeps) registerFront(out io.Writer, name, hubURL string, configur
 		f.browser = d.codes.browserOpener()
 	}
 	switch {
+	case !f.interactive && d.requireLive:
+		f.until = untilAwaitingApproval
 	case !f.interactive:
 		f.until = untilFirstAnswer
 	case configureOnly:
@@ -461,28 +465,35 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 		res, err := run(rctx)
 		done <- outcome{res, err}
 	}()
-	// handOver ends the run here; the resume record stays.
-	handOver := func() { cancel(); <-done }
+	// handOver ends the run here; the resume record stays. An error that
+	// the run returned before it was ended is kept.
+	handOver := func() error {
+		cancel()
+		if o := <-done; o.err != nil && !errors.Is(o.err, context.Canceled) {
+			return fmt.Errorf("registration: %w; no service was installed or changed", o.err)
+		}
+		return nil
+	}
 	first := time.NewTimer(firstAnswer)
 	defer first.Stop()
 	answered := false
 	for {
 		changed := views.Changed()
 		if v, ok := views.Current(); ok {
-			answered = true
+			answered = answered || !v.Saved
 			f.show(v)
 			if v.State == proto.RegisterAwaitingLogin && len(v.Providers) > 0 && f.until != untilFirstAnswer {
 				if err := f.choose(ctx, v.Providers, views.Choose); err != nil {
-					handOver()
+					_ = handOver()
 					return false, err
 				}
 			}
-			// Only a registration that waits is handed over: a view of a
-			// registration that ended (refused, rejected, stopped) waits for
-			// the run's error below.
-			if registering(&v) && f.reached(v) {
-				handOver()
-				return false, nil
+			// Only a registration that waits, as the Hub answered it, is
+			// handed over: a view of a registration that ended (refused,
+			// rejected, stopped) waits for the run's error below, and the
+			// saved view of the resume record waits for the Hub's answer.
+			if !v.Saved && registering(&v) && f.reached(v) {
+				return false, handOver()
 			}
 		}
 		var timeout <-chan time.Time
@@ -501,7 +512,7 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 			f.registered(o.res.Enrollment.Name)
 			return true, nil
 		case <-timeout:
-			handOver()
+			_ = handOver()
 			return false, fmt.Errorf("the Hub at %s did not answer the registration within %s; nothing was installed or changed. "+
 				"Check the address and the network, then run the command again. A Hub older than v0.28.0 closes the connection "+
 				"without an answer: it must be updated for registration", safeURL(f.hub), firstAnswer)
@@ -565,7 +576,8 @@ func (f *regFront) followWorker(ctx context.Context, read func(context.Context) 
 
 // registerUp is the registration of "worker up" (not as root for another
 // user): it follows the registration that the running Worker of this account
-// waits in, or runs one in this process.
+// waits in, when its resume record is for the Hub address and fingerprint of
+// the command, or runs one in this process.
 func (d workerUpDeps) registerUp(ctx context.Context, s agent.Settings, f *regFront) (bool, error) {
 	hub, err := config.ResolveWorkerHub(s.Resolver)
 	if err != nil {
@@ -575,12 +587,46 @@ func (d workerUpDeps) registerUp(ctx context.Context, s agent.Settings, f *regFr
 		read := func(ctx context.Context) (agent.StatusReport, error) { return d.readStatus(ctx, s.StateDir, nil) }
 		if rep, err := read(ctx); err == nil && rep.Connection.Live && !rep.Paired && registering(rep.Registration) &&
 			sameHubURL(rep.HubURL, hub.Server) {
+			if same, err := runningRegistrationFor(ctx, s.StateDir, hub); err != nil {
+				return false, err
+			} else if !same {
+				return d.codes.registerHere(ctx, s, f)
+			}
 			f.hub = hub.Server
 			f.printf("The running Worker waits in a registration already; it is shown here.\n")
 			return f.followWorker(ctx, read, d.codes.chooser(), d.codes.pollEvery())
 		}
 	}
 	return d.codes.registerHere(ctx, s, f)
+}
+
+// runningRegistrationFor reports whether the resume record of the Worker in
+// stateDir is for hub: false when there is none to read, an error when it is
+// for another Hub address or a Hub whose root does not match the fingerprint
+// of the command.
+func runningRegistrationFor(ctx context.Context, stateDir string, hub config.WorkerHub) (bool, error) {
+	expect, err := agent.ParseHubExpectation(hub.Fingerprint)
+	if err != nil {
+		return false, err
+	}
+	st, err := store.OpenReadOnlyContext(ctx, stateDir)
+	if err != nil {
+		return false, nil
+	}
+	defer func() { _ = st.Close() }()
+	rec, err := st.LoadRegisterResume(ctx)
+	if err != nil {
+		return false, nil
+	}
+	switch {
+	case !sameHubURL(rec.HubURL, hub.Server):
+		return false, fmt.Errorf("%w (%s): to register at %s instead, run minion worker up --replace (or minion worker reset first)",
+			agent.ErrRegisterResumeOtherHub, safeURL(rec.HubURL), safeURL(hub.Server))
+	case !expect.IsZero() && !expect.Matches(rec.RootPub):
+		return false, errors.New("this Worker has a registration that waits at a Hub whose key does not match the given Hub fingerprint: " +
+			"to register at that Hub instead, run minion worker up --replace (or minion worker reset first)")
+	}
+	return true, nil
 }
 
 // awaitRegistration waits until the running Worker shows the registration it

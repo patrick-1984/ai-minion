@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"errors"
+	"runtime"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -37,20 +39,54 @@ func (dialogs) Connect() (string, string, bool) {
 }
 
 // SignIn opens the sign-in window: a progress dialog whose text follows the
-// registration.
+// registration. The progress windows of Windows and macOS show only the first
+// line of the text: there a text with more lines (the address, the code, the
+// reason of a refusal) is also shown whole in a message box, the newest one
+// after the box that is open is closed.
 func (dialogs) SignIn() (tray.Window, bool) {
 	d, err := zenity.Progress(zenity.Title("Minion: sign in"), zenity.Pulsate(), zenity.CancelLabel("Close"))
 	if err != nil {
 		zenityError(err)
 		return nil, false
 	}
-	return progressWindow{d: d}, true
+	w := progressWindow{d: d}
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		w.details = make(chan string, 1)
+		go func() {
+			for {
+				select {
+				case <-d.Done():
+					return
+				case text := <-w.details:
+					_ = zenity.Info(text, zenity.Title("Minion: sign in"))
+				}
+			}
+		}()
+	}
+	return w, true
 }
 
-// progressWindow is the sign-in window.
-type progressWindow struct{ d zenity.ProgressDialog }
+// progressWindow is the sign-in window; details, when not nil, takes the
+// texts for the message box.
+type progressWindow struct {
+	d       zenity.ProgressDialog
+	details chan string
+}
 
-func (w progressWindow) Text(text string)      { _ = w.d.Text(text) }
+func (w progressWindow) Text(text string) {
+	_ = w.d.Text(text)
+	if w.details == nil || !strings.Contains(text, "\n") {
+		return
+	}
+	select { // only the newest text waits
+	case <-w.details:
+	default:
+	}
+	select {
+	case w.details <- text:
+	default:
+	}
+}
 func (w progressWindow) Complete()             { _ = w.d.Complete() }
 func (w progressWindow) Done() <-chan struct{} { return w.d.Done() }
 

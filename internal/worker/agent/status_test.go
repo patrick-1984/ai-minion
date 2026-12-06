@@ -381,3 +381,21 @@ func TestLiveStatusSourceReadsConnectorPolicyAndPairing(t *testing.T) {
 		t.Fatalf("empty = %+v, %v", empty, err)
 	}
 }
+
+// A registration address is shown whole up to the length register.pending
+// allows; every other row keeps its bound.
+func TestStatusRegistrationAddressRowsOnly(t *testing.T) {
+	long := "https://hub.example/register/" + strings.Repeat("a", 1500)
+	r := StatusReport{Registration: &RegistrationView{State: "awaiting_login", Address: long},
+		Connection: StatusConnection{Live: true, State: "connecting", LastError: strings.Repeat("e", 1500)}}
+	var b strings.Builder
+	if err := r.WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), long+"\n") {
+		t.Error("the sign-in address is not whole")
+	}
+	if strings.Contains(b.String(), strings.Repeat("e", 601)) {
+		t.Error("the last error row is longer than 600 characters")
+	}
+}

@@ -165,6 +165,9 @@ func (e *Error) Error() string {
 const (
 	maxCodeText    = 64
 	maxMessageText = 2048
+	// MaxRegisterAddress is the longest address of a register.pending that
+	// a Worker shows: the Hub sends none that is longer.
+	MaxRegisterAddress = 2048
 )
 
 // Is reports whether target is an *Error with the same code.

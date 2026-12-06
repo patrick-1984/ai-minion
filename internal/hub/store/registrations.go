@@ -139,6 +139,9 @@ type InsertRegistrationParams struct {
 	// Worker key whose deadline passed and which the insert therefore closes
 	// as expired.
 	ExpireAudit func(RegistrationRequestRow) *AuditRow
+	// Admit, when not nil, is called in the transaction once it holds the
+	// write lock; an error refuses the insert and is returned.
+	Admit func() error
 }
 
 // InsertRegistrationRequest stores a new registration request in one
@@ -159,6 +162,11 @@ func (s *Store) InsertRegistrationRequest(ctx context.Context, p InsertRegistrat
 	}
 	now := r.CreatedAt
 	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if p.Admit != nil {
+			if err := p.Admit(); err != nil {
+				return err
+			}
+		}
 		if err := currentRootIs(ctx, tx, r.RootID); err != nil {
 			return err
 		}

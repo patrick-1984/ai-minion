@@ -190,17 +190,19 @@ func (p *registrationPolicy) domains(ctx context.Context, providerID string) ([]
 }
 
 // signInDomains returns the domains of the provider for a sign-in that is
-// about to be filed: none when the provider is no longer configured and
-// enabled, so that a sign-in that was started before an administrator turned
-// the provider off cannot register a Worker.
-func (p *registrationPolicy) signInDomains(ctx context.Context, providerID string) ([]string, error) {
+// about to be filed, whose identity the provider configuration used verified:
+// none when that provider is no longer configured and enabled with the same
+// issuer and client, so that a sign-in that was started before an
+// administrator turned the provider off or replaced it cannot register a
+// Worker.
+func (p *registrationPolicy) signInDomains(ctx context.Context, used oidc.Config) ([]string, error) {
 	cfgs, err := p.providers(ctx)
 	if err != nil {
 		return nil, err
 	}
 	for _, c := range cfgs {
-		if c.ID == providerID && !c.Disabled && c.Validate() == nil {
-			return p.domains(ctx, providerID)
+		if c.ID == used.ID && !c.Disabled && c.Validate() == nil && c.Issuer == used.Issuer && c.ClientID == used.ClientID {
+			return p.domains(ctx, c.ID)
 		}
 	}
 	return nil, nil
@@ -258,7 +260,7 @@ func (s registrationSignIn) StartDevice(ctx context.Context, providerID string) 
 			case err != nil:
 				return workers.SignInIdentity{}, err
 			}
-			domains, err := s.pol.signInDomains(ctx, providerID)
+			domains, err := s.pol.signInDomains(ctx, d.Config())
 			if err != nil {
 				return workers.SignInIdentity{}, err
 			}
@@ -285,8 +287,8 @@ func (p registrationPage) PageSignIn(requestID string) (string, bool, bool) {
 	return p.regs.PageSignIn(requestID)
 }
 
-func (p registrationPage) RegistrationDomains(ctx context.Context, providerID string) ([]string, error) {
-	return p.pol.signInDomains(ctx, providerID)
+func (p registrationPage) RegistrationDomains(ctx context.Context, cfg oidc.Config) ([]string, error) {
+	return p.pol.signInDomains(ctx, cfg)
 }
 
 func (p registrationPage) RegistrationSignedIn(ctx context.Context, requestID string, who oidc.RegistrationIdentity) error {

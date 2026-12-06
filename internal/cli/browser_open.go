@@ -21,8 +21,8 @@ package cli
 //     remoting do not have; on macOS the launchd session Aqua (`launchctl
 //     managername`; an SSH login is StandardIO, a daemon System).
 //
-// The program that opens the address is BROWSER when it is set (not on
-// Windows), as in NetBird, and otherwise xdg-open, open (macOS) or the URL
+// The program that opens the address is BROWSER when it is set (on Windows
+// only a program file named with .exe), as in NetBird, and otherwise xdg-open, open (macOS) or the URL
 // handler of rundll32 (Windows). Only an absolute http or https address with a
 // host name is opened, so nothing else reaches that program as an argument. The browser is started and not waited
 // for; its output goes nowhere.
@@ -97,12 +97,13 @@ func (b browserOpener) remoteShell() bool {
 	return false
 }
 
-// command returns the program that opens address and its arguments. BROWSER
-// is not honoured on Windows, where a batch file named there would pass the
-// address through the command interpreter: the address goes to the URL
-// handler of the system.
+// command returns the program that opens address and its arguments. On
+// Windows BROWSER is honoured only when it names an .exe file: a batch file,
+// or a bare name that the search could resolve to one, would pass the address
+// through the command interpreter, so the address goes to the URL handler of
+// the system instead.
 func (b browserOpener) command(address string) (string, []string) {
-	if browser := b.getenv("BROWSER"); browser != "" && b.goos != "windows" {
+	if browser := b.getenv("BROWSER"); browser != "" && (b.goos != "windows" || strings.EqualFold(windowsExt(browser), ".exe")) {
 		return browser, []string{address}
 	}
 	switch b.goos {
@@ -116,6 +117,15 @@ func (b browserOpener) command(address string) (string, []string) {
 		return "/usr/bin/open", []string{address}
 	}
 	return "xdg-open", []string{address}
+}
+
+// windowsExt is the extension of a Windows path name, whatever the platform
+// this runs on.
+func windowsExt(name string) string {
+	if i := strings.LastIndexAny(name, `.\/:`); i >= 0 && name[i] == '.' {
+		return name[i:]
+	}
+	return ""
 }
 
 // webAddress reports whether address is an absolute http or https URL with a

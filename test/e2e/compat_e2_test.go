@@ -250,11 +250,17 @@ func (h *e2Hub) op(t *testing.T, op string, args any) (int, []byte) {
 }
 
 // signInOnThePage signs alice in for the request on the Hub page, as her
-// browser does, without a Hub session: the Hub's OIDC login with the purpose
+// browser does, without a Hub session: the click on the registration page
+// (its address as the Referer), the Hub's OIDC login with the purpose
 // register, the provider, the callback.
 func (h *e2Hub) signInOnThePage(t *testing.T, requestID string) {
 	t.Helper()
-	resp, err := e2Visitor(t).Get(h.url() + oidc.RegisterStartPath(oidc.DefaultProviderID, requestID))
+	req, err := http.NewRequest(http.MethodGet, h.url()+oidc.RegisterStartPath(oidc.DefaultProviderID, requestID), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Referer", h.url()+"/register/"+requestID)
+	resp, err := e2Visitor(t).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}

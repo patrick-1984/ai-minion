@@ -109,17 +109,32 @@ func ParseRegistrationMaxOpenPerIdentity(v string) (int, error) {
 
 // parseWholeFromOne parses a whole number from 1. A number beyond the range of
 // int (which depends on the platform) is the largest int: every value from 1
-// is accepted on every platform.
+// is accepted on every platform. Only a string of decimal digits is clamped
+// so: strconv.Atoi can report the range before it reads the rest.
 func parseWholeFromOne(key, v string) (int, error) {
-	n, err := strconv.Atoi(strings.TrimSpace(v))
+	t := strings.TrimSpace(v)
+	n, err := strconv.Atoi(t)
 	var ne *strconv.NumError
-	if errors.As(err, &ne) && errors.Is(ne.Err, strconv.ErrRange) && n == math.MaxInt {
+	if errors.As(err, &ne) && errors.Is(ne.Err, strconv.ErrRange) && n == math.MaxInt && decimalDigits(strings.TrimPrefix(t, "+")) {
 		err = nil
 	}
 	if err != nil || n < 1 {
 		return 0, fmt.Errorf("config: %s must be a whole number from 1, got %q", key, v)
 	}
 	return n, nil
+}
+
+// decimalDigits reports whether s is a non-empty string of the digits 0-9.
+func decimalDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // registrationDomain matches a host name in lower case: dot separated labels

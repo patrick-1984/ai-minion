@@ -60,7 +60,10 @@ func TestBrowserOpen(t *testing.T) {
 		{"windows service or remote shell", "windows", map[string]string{"SYSTEMROOT": `C:\Windows`}, false, nil},
 		{"windows SSH_CONNECTION", "windows", map[string]string{"SSH_CONNECTION": ssh}, true, nil},
 		{"windows SSH_CLIENT", "windows", map[string]string{"SSH_CLIENT": "192.0.2.10 50000 22"}, true, nil},
-		{"windows BROWSER is not honoured", "windows", map[string]string{"BROWSER": "open.bat"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
+		{"windows BROWSER program", "windows", map[string]string{"BROWSER": `C:\Apps\Firefox.EXE`}, true, []string{`C:\Apps\Firefox.EXE`, a}},
+		{"windows BROWSER batch file", "windows", map[string]string{"BROWSER": "open.bat"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
+		{"windows BROWSER bare name", "windows", map[string]string{"BROWSER": "firefox"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
+		{"windows BROWSER .exe folder", "windows", map[string]string{"BROWSER": `C:\x.exe\open.cmd`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER in a remote shell", "windows", map[string]string{"BROWSER": "firefox"}, false, nil},
 		{"windows display variables do not count", "windows", map[string]string{"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}, false, nil},
 

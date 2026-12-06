@@ -78,8 +78,9 @@ var (
 	// ErrRegisterHubUnverified: at first contact the Hub's root can be
 	// authenticated neither by verified TLS to the configured host nor by an
 	// expected fingerprint. Nothing was sent.
-	ErrRegisterHubUnverified = errors.New("this Hub's certificate cannot be verified from here; ask for an invitation code, " +
-		"or pass --hub-fingerprint")
+	ErrRegisterHubUnverified = errors.New("this Hub's certificate cannot be verified from here: give the Hub's key with " +
+		"--hub-fingerprint (the six words or the 52 characters on the Hub's Add worker page or under Administration, Hub identity, " +
+		"or from minion hub identity --words on the Hub host), or ask for an invitation code")
 	// ErrHubWithoutRegistration: the Hub refused the handshake mode register.
 	ErrHubWithoutRegistration = errors.New("this Hub must be updated for self-registration")
 	// ErrRegisterResumeOtherHub: the Worker holds the record of a
@@ -147,6 +148,9 @@ type RegistrationView struct {
 	Refused string `json:"refused,omitempty"`
 	// Error says why the registration stopped.
 	Error string `json:"error,omitempty"`
+	// Saved is true for the view of the resume record that a run shows
+	// before the Hub answered it: it is not an answer of the Hub.
+	Saved bool `json:"-"`
 }
 
 // Errors of [RegistrationStatus.Choose].
@@ -682,7 +686,7 @@ func decodeRegisterFrame(body json.RawMessage) (*proto.RegisterPending, Reply, e
 		addrs = append(addrs, s.VerificationURI, s.VerificationURIComplete, s.URL)
 	}
 	for _, a := range addrs {
-		if a != "" && proto.SafeText(a, 2048) != a {
+		if a != "" && proto.SafeText(a, proto.MaxRegisterAddress) != a {
 			return nil, Reply{}, errors.New("the hub's register.pending carries an address that cannot be shown")
 		}
 	}
@@ -767,7 +771,7 @@ func sameRegisterResume(a, b store.RegisterResume) bool {
 // recordView is the view of a record before the Hub answered: its state and,
 // while it waits for approval, the confirmation code.
 func (r *Registerer) recordView(run *registerRun) *RegistrationView {
-	v := &RegistrationView{State: run.rec.State}
+	v := &RegistrationView{State: run.rec.State, Saved: true}
 	if v.State == proto.RegisterAwaitingApproval {
 		v.ConfirmationCode, _ = identity.ConfirmCode(run.rec.RootPub, run.key.Public(), run.rec.Nonce)
 	}

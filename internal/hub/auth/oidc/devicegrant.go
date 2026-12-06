@@ -12,6 +12,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/patrick-1984/ai-minion/internal/logx"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // The device sign-in of a Worker registration (epic E2, D1, Q5): the OAuth 2.0
@@ -106,6 +107,15 @@ func (s *Service) AnnouncesDeviceLogin(ctx context.Context, providerID string) b
 	return err == nil && p.deviceAuthURL != ""
 }
 
+// Config returns the configuration of the provider that started d: the one
+// that verifies its identity.
+func (d *DeviceSignIn) Config() Config {
+	if d == nil || d.poll == nil || d.poll.provider == nil {
+		return Config{}
+	}
+	return d.poll.provider.cfg
+}
+
 // AwaitDeviceSignIn polls the provider that started d by the rules of RFC
 // 8628 (authorization_pending: wait; slow_down: a longer interval) until the
 // person signed in, refused, or the sign-in code expired. It verifies the ID
@@ -185,8 +195,13 @@ func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error)
 }
 
 // browserURL reports whether raw is an address of the provider that a person
-// may open: https (or http with the insecure flag), a host, no credentials.
+// may open: https (or http with the insecure flag), a host, no credentials,
+// and one that the Worker shows as it is (one line, not longer than
+// proto.MaxRegisterAddress).
 func (p *Provider) browserURL(raw string) bool {
+	if proto.SafeText(raw, proto.MaxRegisterAddress) != raw {
+		return false
+	}
 	u, err := url.Parse(raw)
 	return err == nil && u.Hostname() != "" && u.User == nil &&
 		(u.Scheme == "https" || (u.Scheme == "http" && p.cfg.InsecureSkipVerify))
