@@ -31,36 +31,34 @@ class RegistrationTest {
     @Test
     fun theHubKeyIsPassedAsTheHubFingerprint() {
         val key = "apple banana cherry delta echo fox"
-        val (args, _) = NativeWorker.provisioning("https://hub.example", null, null, "all", true, register = true, hubKey = "  $key ")
+        val (args, _) = NativeWorker.provisioning("https://hub.example", null, "all", true, register = true, hubKey = "  $key ")
         assertEquals(
             listOf("worker", "up", "--configure-only", "--non-interactive-share", "all", "--accept-usage",
                 "--server", "https://hub.example", "--register", "--hub-fingerprint=$key"),
             args,
         )
-        val (codeArgs, input) = NativeWorker.provisioning("https://hub.example", null, "MN-7K3Q-9FXT", "all", true, hubKey = key)
+        val (codeArgs, input) = NativeWorker.provisioning("https://hub.example", "MN-7K3Q-9FXT", "all", true, hubKey = key)
         assertEquals("--hub-fingerprint=$key", codeArgs.last())
         assertEquals("MN-7K3Q-9FXT", input)
-        val (plain, _) = NativeWorker.provisioning("https://hub.example", null, null, "all", true, register = true, hubKey = " ")
+        val (plain, _) = NativeWorker.provisioning("https://hub.example", null, "all", true, register = true, hubKey = " ")
         assertEquals(false, plain.any { it.startsWith("--hub-fingerprint") })
     }
 
     @Test
     fun theAppStartsTheRegistrationWithTheHubAddressOnly() {
-        val (args, input) = NativeWorker.provisioning("https://hub.example", null, null, "all", true, register = true)
+        val (args, input) = NativeWorker.provisioning("https://hub.example", null, "all", true, register = true)
         assertEquals(
             listOf("worker", "up", "--configure-only", "--non-interactive-share", "all", "--accept-usage",
                 "--server", "https://hub.example", "--register"),
             args,
         )
         assertNull(input)
-        for ((token, code, server) in listOf(
-            Triple("mnj1-token", null, "https://hub.example"), Triple(null, "MN-7K3Q-9FXT", "https://hub.example"), Triple(null, null, null),
-        )) {
-            assertThrows(IllegalArgumentException::class.java) { NativeWorker.provisioning(server, token, code, "all", true, register = true) }
+        for ((code, server) in listOf(Pair("MN-7K3Q-9FXT", "https://hub.example"), Pair(null, null))) {
+            assertThrows(IllegalArgumentException::class.java) { NativeWorker.provisioning(server, code, "all", true, register = true) }
         }
         // A registration completes with the Hub saved; the Worker continues it from its resume record.
-        assertTrue(NativeWorker.provisioned(null, null, completed = true, configured = true, paired = false, registers = true))
-        assertFalse(NativeWorker.provisioned(null, null, completed = false, configured = true, paired = false, registers = true))
+        assertTrue(NativeWorker.provisioned(null, completed = true, configured = true, paired = false, registers = true))
+        assertFalse(NativeWorker.provisioned(null, completed = false, configured = true, paired = false, registers = true))
     }
 
     @Test
@@ -154,7 +152,7 @@ class RegistrationTest {
         // The status line of the app shows the registration of the running Worker.
         val running = WorkerStatusLine.Input(wanted = true, workerAlive = true, reportAvailable = true, state = "connecting")
         assertEquals("Awaiting Hub approval", WorkerStatusLine.of(running.copy(registration = waiting.status)))
-        assertEquals("Waiting for sign-in", WorkerStatusLine.of(running.copy(registration = device.status, pairing = true)))
+        assertEquals("Waiting for sign-in", WorkerStatusLine.of(running.copy(registration = device.status)))
         assertEquals("Paused", WorkerStatusLine.of(running.copy(registration = device.status, paused = true)))
     }
 
@@ -204,16 +202,14 @@ class RegistrationTest {
     @Test
     fun aPreRegistrationCodeLeadsToTheWaitingScreen() {
         // The code goes to the Worker on stdin as every invitation code; the Hub answers with a request that waits.
-        val (args, input) = NativeWorker.provisioning("https://hub.example", null, "MN-7K3Q-9FXT", "all", true)
+        val (args, input) = NativeWorker.provisioning("https://hub.example", "MN-7K3Q-9FXT", "all", true)
         assertEquals(listOf("--server", "https://hub.example", "--code", "-"), args.takeLast(4))
         assertEquals("MN-7K3Q-9FXT", input)
         // The command completes unpaired, and the app goes on to the waiting screen once the Worker registers.
-        assertTrue(NativeWorker.provisioned(null, "MN-7K3Q-9FXT", completed = true, configured = true, paired = false, registers = true))
-        assertFalse(NativeWorker.provisioned(null, "MN-7K3Q-9FXT", completed = true, configured = true, paired = false, registers = false))
-        assertFalse(NativeWorker.provisioned(null, "MN-7K3Q-9FXT", completed = false, configured = true, paired = false, registers = true))
-        assertTrue(NativeWorker.provisioned(null, "MN-7K3Q-9FXT", completed = false, configured = true, paired = true, registers = false))
-        assertTrue(NativeWorker.provisioned("mnj1-token", null, completed = false, configured = true, paired = true, registers = true))
-        assertFalse(NativeWorker.provisioned("mnj1-token", null, completed = true, configured = true, paired = false, registers = true))
+        assertTrue(NativeWorker.provisioned("MN-7K3Q-9FXT", completed = true, configured = true, paired = false, registers = true))
+        assertFalse(NativeWorker.provisioned("MN-7K3Q-9FXT", completed = true, configured = true, paired = false, registers = false))
+        assertFalse(NativeWorker.provisioned("MN-7K3Q-9FXT", completed = false, configured = true, paired = false, registers = true))
+        assertTrue(NativeWorker.provisioned("MN-7K3Q-9FXT", completed = false, configured = true, paired = true, registers = false))
         val preRegistered = Registration(state = Registration.AWAITING_APPROVAL, account = "alice@example.com", confirmationCode = "482-107")
         assertEquals("Signed in as alice@example.com.\nConfirmation code:", preRegistered.screen(false, utc).text)
         assertEquals("482-107", preRegistered.screen(false, utc).code)

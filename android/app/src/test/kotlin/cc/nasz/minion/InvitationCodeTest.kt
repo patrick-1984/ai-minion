@@ -3,7 +3,6 @@ package cc.nasz.minion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class InvitationCodeTest {
@@ -31,7 +30,7 @@ class InvitationCodeTest {
 
     @Test
     fun theCodeGoesToTheEmbeddedWorkerOnStdinOnly() {
-        val (args, input) = NativeWorker.provisioning("https://hub.example", null, "MN-7K3Q-9FXT", "all", true)
+        val (args, input) = NativeWorker.provisioning("https://hub.example", "MN-7K3Q-9FXT", "all", true)
         assertEquals(
             listOf("worker", "up", "--configure-only", "--non-interactive-share", "all", "--accept-usage",
                 "--server", "https://hub.example", "--code", "-"),
@@ -41,19 +40,16 @@ class InvitationCodeTest {
         assertFalse(args.any { "7K3Q" in it })
     }
 
+    // Epic E6: the join token and the pairing code are retired; the app sets up a Worker with a Hub address and
+    // an invitation code or a registration only, and never hands --join to the embedded Worker.
     @Test
-    fun theJoinTokenAndThePairingStayAsTheyAre() {
-        val (joinArgs, token) = NativeWorker.provisioning(null, "mnj1-token", null, "none", false)
-        assertEquals(listOf("worker", "up", "--configure-only", "--non-interactive-share", "none", "--join", "-"), joinArgs)
-        assertEquals("mnj1-token", token)
-        val (pairArgs, nothing) = NativeWorker.provisioning("https://hub.example", null, null, "all", true)
+    fun theJoinTokenIsRetired() {
+        val (args, nothing) = NativeWorker.provisioning("https://hub.example", null, "all", true)
         assertEquals(
             listOf("worker", "up", "--configure-only", "--non-interactive-share", "all", "--accept-usage", "--server", "https://hub.example"),
-            pairArgs,
+            args,
         )
         assertNull(nothing)
-        assertThrows(IllegalArgumentException::class.java) {
-            NativeWorker.provisioning("https://hub.example", "mnj1-token", "MN-7K3Q-9FXT", "all", true)
-        }
+        assertFalse(args.any { it.startsWith("--join") })
     }
 }

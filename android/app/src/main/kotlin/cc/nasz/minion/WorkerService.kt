@@ -21,7 +21,6 @@ import android.os.Looper
 import android.os.SystemClock
 import cc.nasz.minion.devicecontrol.DeviceControl
 import org.json.JSONObject
-import java.time.Instant
 import java.util.concurrent.ScheduledThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,8 +37,6 @@ internal data class WorkerView(
     val sessions: String = "",
     val share: Boolean = true,
     val boot: Boolean = false,
-    val code: String = "",
-    val expires: String = "",
     val usage: UsageRegistration? = null,
     val dialOverride: String = "",
     val update: UpdateView = UpdateView(),
@@ -145,18 +142,14 @@ class WorkerService : Service() {
             }
         }
 
-        fun start() = launch(null, null, "all")
-        // dialOverride is "hostname=address", or "" for none; it replaces the saved one.
-        fun join(token: String, share: String, acceptUsage: Boolean, dialOverride: String) =
-            launch(null, token, share, acceptUsage, dialOverride)
-        fun pair(server: String, share: String, acceptUsage: Boolean, dialOverride: String) =
-            launch(server, null, share, acceptUsage, dialOverride)
-        // The invitation code of epic E1, handed to the embedded Worker on stdin.
+        fun start() = launch(null, "all")
+        // The invitation code of epic E1, handed to the embedded Worker on stdin. dialOverride is
+        // "hostname=address", or "" for none; it replaces the saved one.
         fun joinWithCode(server: String, code: String, share: String, acceptUsage: Boolean, dialOverride: String, hubKey: String = "") =
-            launch(server, null, share, acceptUsage, dialOverride, code, hubKey = hubKey)
+            launch(server, share, acceptUsage, dialOverride, code, hubKey = hubKey)
         // Self-registration (epic E2): worker up --register, which the Worker continues once it runs.
         fun register(server: String, share: String, acceptUsage: Boolean, dialOverride: String, hubKey: String = "") =
-            launch(server, null, share, acceptUsage, dialOverride, register = true, hubKey = hubKey)
+            launch(server, share, acceptUsage, dialOverride, register = true, hubKey = hubKey)
         // The identity provider the person chose for the registration that asks for one.
         fun chooseProvider(id: String) {
             queue.execute {
@@ -199,7 +192,7 @@ class WorkerService : Service() {
                 }
                 publish()
             }
-            if (enabled && !view.wanted && !view.busy && view.hub.isNotBlank()) launch(null, null, "all")
+            if (enabled && !view.wanted && !view.busy && view.hub.isNotBlank()) launch(null, "all")
         }
 
         // The screen opened: an Enabled, set-up Worker that is not running and
@@ -215,7 +208,7 @@ class WorkerService : Service() {
                 if (!start) return@execute
                 val configured = configuredHub(runCatching { native.report() }.getOrNull()).isNotBlank()
                 // A Stop or Start pressed meanwhile wins.
-                if (configured) main.post { if (id == requestId) launch(null, null, "all") }
+                if (configured) main.post { if (id == requestId) launch(null, "all") }
             }
         }
 
@@ -385,7 +378,7 @@ class WorkerService : Service() {
     }
 
     private fun launch(
-        server: String?, token: String?, share: String, acceptUsage: Boolean = false, dialOverride: String? = null,
+        server: String?, share: String, acceptUsage: Boolean = false, dialOverride: String? = null,
         code: String? = null, register: Boolean = false, hubKey: String = "",
     ) {
         ++requestId
@@ -403,24 +396,24 @@ class WorkerService : Service() {
                 busy = true
                 notice = ""
                 publish()
-                if (server != null || token != null) {
-                    // Saved before provisioning: the join and the pairing dial already use it.
+                if (server != null) {
+                    // Saved before provisioning: the enrollment and the registration dial already use it.
                     val edit = preferences.edit()
                     if (dialOverride.isNullOrBlank()) edit.remove(HubDialOverride.PREFERENCE)
                     else edit.putString(HubDialOverride.PREFERENCE, dialOverride)
                     check(edit.commit())
                     saveWanted(true)
-                    val completed = runCatching { native.provision(server, token, code, share, acceptUsage, register, hubKey) }.getOrDefault(false)
+                    val completed = runCatching { native.provision(server, code, share, acceptUsage, register, hubKey) }.getOrDefault(false)
                     if (stopping.get()) return@safely
                     report = native.report()
                     val configured = !report?.optString("hub_url").isNullOrBlank()
                     val paired = report?.optBoolean("paired") == true
-                    if (!NativeWorker.provisioned(token, code, completed, configured, paired, registers = true)) {
+                    if (!NativeWorker.provisioned(code, completed, configured, paired, registers = true)) {
                         decline(when {
                             code != null -> "Could not set up the Worker. Check the Hub address and the invitation code and try again."
                             register -> "Could not start the sign-in. Check the Hub address (and the Hub key, needed when this " +
                                 "device cannot verify the Hub's certificate) and try again, or use an invitation code."
-                            else -> "Could not set up the Worker. Check the Hub address or join token and try again."
+                            else -> "Could not set up the Worker. Check the Hub address and try again."
                         })
                         return@safely
                     }
@@ -597,18 +590,14 @@ class WorkerService : Service() {
         val r = report
         val connection = r?.optJSONObject("connection")
         val live = if (wanted && !busy && !stopping.get() && worker?.isAlive == true) native.liveStatus() else null
-        val pairing = live?.optJSONObject("pairing")
         val registration = NativeWorker.registration(live?.optJSONObject("registration"))?.follow(lastRegistration)
         lastRegistration = registration
-        val expires = pairing?.optString("expires_at").orEmpty()
-        val livePairing = pairing?.takeIf { runCatching { Instant.now().isBefore(Instant.parse(expires)) }.getOrDefault(false) }
         val paused = r?.optBoolean("paused") == true
         val status = WorkerStatusLine.of(
             WorkerStatusLine.Input(
                 busy = busy, wanted = wanted, paused = paused,
                 identityAlarm = r?.optString("alarm") == "hub_identity_changed",
                 registration = registration?.status.orEmpty(),
-                pairing = livePairing != null,
                 usageRequired = usage?.let { it.required && !it.accepted } == true,
                 workerAlive = worker?.isAlive == true,
                 reportAvailable = r != null && connection != null,
@@ -619,14 +608,8 @@ class WorkerService : Service() {
                 networkUp = networkUp,
             )
         )
-        val workerWords = livePairing?.optString("worker_words").orEmpty().ifBlank {
-            r?.optString("worker_fingerprint_words").orEmpty()
-        }
-        val hubWords = livePairing?.optString("hub_words_presented").orEmpty().ifBlank {
-            livePairing?.optString("hub_words_expected").orEmpty().ifBlank {
-                r?.optString("hub_fingerprint_words").orEmpty()
-            }
-        }
+        val workerWords = r?.optString("worker_fingerprint_words").orEmpty()
+        val hubWords = r?.optString("hub_fingerprint_words").orEmpty()
         val share = r?.optJSONObject("share")
         if (DeviceControl.available) {
             // Fail closed: a share change while enabled disables device control and closes its streams.
@@ -636,7 +619,6 @@ class WorkerService : Service() {
             wanted, busy, status, notice, configuredHub(r), workerWords, hubWords,
             r?.optBoolean("paired") == true, r?.optInt("sessions", -1)?.takeIf { it >= 0 }?.toString().orEmpty(),
             share?.optString("mode") != "none", autostartEnabled(preferences),
-            livePairing?.optString("code").orEmpty(), if (livePairing != null) expires else "",
             usage, preferences.getString(HubDialOverride.PREFERENCE, null).orEmpty(), updater.view,
             if (DeviceControl.available && DeviceControl.get(this).enabled) DeviceControl.get(this).statusLine() else "",
             fileTransfer, native.minionFilesPath, filesUnavailable(r), appInstaller.view, registration,

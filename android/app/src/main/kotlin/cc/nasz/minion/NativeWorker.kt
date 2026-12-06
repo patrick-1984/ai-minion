@@ -94,9 +94,9 @@ internal class NativeWorker(private val context: Context) {
     }.getOrDefault(FILE_TRANSFER_OFF)
 
     fun provision(
-        server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false, hubKey: String? = null,
+        server: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false, hubKey: String? = null,
     ): Boolean {
-        val (args, input) = provisioning(server, token, code, share, acceptUsage, register, hubKey)
+        val (args, input) = provisioning(server, code, share, acceptUsage, register, hubKey)
         // A registration waits up to one minute for the Hub's first answer (worker_register.go, defaultFirstAnswer)
         // and then saves the settings.
         return run("libminion.so", args, input, timeout = if (register) 75L else 32L).success
@@ -137,8 +137,8 @@ internal class NativeWorker(private val context: Context) {
     )
 
     // Only the app UID can connect to this filesystem socket. Keep the private
-    // pairing fields in memory and verify the UID and state directory before use.
-    // The live status of the running Worker: its pairing and its registration (epic E2).
+    // fields in memory and verify the UID and state directory before use.
+    // The live status of the running Worker: its registration (epic E2).
     fun liveStatus(): JSONObject? = runCatching {
         val frame = localCall(JSONObject().put("type", "op.request").put("op", "worker_status"))
         val result = frame.optJSONObject("result")
@@ -312,36 +312,32 @@ internal class NativeWorker(private val context: Context) {
             FILE_TRANSFER_ON, FILE_TRANSFER_SEND_ONLY, FILE_TRANSFER_RECEIVE_ONLY, FILE_TRANSFER_OFF,
         )
 
-        // The arguments and the stdin line of "worker up --configure-only" for a setup from the app. A join token
-        // (--join -) or an invitation code (--server URL --code -) goes to the embedded Worker on stdin, never into
-        // the argument list. A registration (epic E2) is --server URL --register: without a terminal the command
+        // The arguments and the stdin line of "worker up --configure-only" for a setup from the app. An invitation
+        // code (--server URL --code -) goes to the embedded Worker on stdin, never into the argument list. A registration (epic E2) is --server URL --register: without a terminal the command
         // hands the request over after the Hub's first answer, and the Worker the app starts continues it. hubKey is
         // the Hub's key (six words or 52 characters, hub_fingerprint), optional, for a Hub address with an invitation
         // code or a registration: one --hub-fingerprint=<key> argument.
         fun provisioning(
-            server: String?, token: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false,
+            server: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false,
             hubKey: String? = null,
         ): Pair<List<String>, String?> {
-            require(token == null || code == null) { "a join token or an invitation code, not both" }
-            require(!register || server != null && token == null && code == null) { "a registration takes the Hub address only" }
+            require(!register || server != null && code == null) { "a registration takes the Hub address only" }
             val args = mutableListOf("worker", "up", "--configure-only", "--non-interactive-share", share)
             if (acceptUsage) args.add("--accept-usage")
-            if (token != null) args.addAll(listOf("--join", "-"))
             if (server != null) args.addAll(listOf("--server", server))
             if (code != null) args.addAll(listOf("--code", "-"))
             if (register) args.add("--register")
             val key = hubKey?.trim().orEmpty()
-            if (key.isNotEmpty() && server != null && token == null) args.add("--hub-fingerprint=$key")
-            return args to (token ?: code)
+            if (key.isNotEmpty() && server != null) args.add("--hub-fingerprint=$key")
+            return args to code
         }
 
-        // Whether "worker up --configure-only" set the Worker up. A join token or an invitation code enrols at once
-        // (paired). The code of a pre-registration (epic E2, while the embedded Worker registers) completes unpaired:
-        // its request waits for approval, and the Worker continues it when it runs. The pairing and a registration
-        // complete with the Hub saved; the Worker continues a registration from its resume record.
-        fun provisioned(token: String?, code: String?, completed: Boolean, configured: Boolean, paired: Boolean, registers: Boolean): Boolean =
+        // Whether "worker up --configure-only" set the Worker up. An invitation code enrols at once (paired). The
+        // code of a pre-registration (epic E2, while the embedded Worker registers) completes unpaired: its request
+        // waits for approval, and the Worker continues it when it runs. A registration completes with the Hub
+        // saved; the Worker continues it from its resume record.
+        fun provisioned(code: String?, completed: Boolean, configured: Boolean, paired: Boolean, registers: Boolean): Boolean =
             when {
-                token != null -> configured && paired
                 code != null -> configured && (paired || registers && completed)
                 else -> completed && configured
             }
