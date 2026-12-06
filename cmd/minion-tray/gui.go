@@ -39,10 +39,10 @@ func (dialogs) Connect() (string, string, bool) {
 }
 
 // SignIn opens the sign-in window: a progress dialog whose text follows the
-// registration. The progress windows of Windows and macOS show only the first
-// line of the text: there a text with more lines (the address, the code, the
-// reason of a refusal) is also shown whole in a message box, the newest one
-// after the box that is open is closed.
+// registration. The progress window of Windows shows only the first line of
+// the text: there a text with more lines (the address, the code, the reason of
+// a refusal) is also shown whole in a message box, the newest one after the
+// box that is open is closed.
 func (dialogs) SignIn() (tray.Window, bool) {
 	d, err := zenity.Progress(zenity.Title("Minion: sign in"), zenity.Pulsate(), zenity.CancelLabel("Close"))
 	if err != nil {
@@ -50,7 +50,7 @@ func (dialogs) SignIn() (tray.Window, bool) {
 		return nil, false
 	}
 	w := progressWindow{d: d}
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+	if runtime.GOOS == "windows" {
 		w.details = make(chan string, 1)
 		go func() {
 			for {

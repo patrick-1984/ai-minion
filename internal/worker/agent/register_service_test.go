@@ -125,7 +125,7 @@ func TestWorkerRegisterServiceKeepsWaiting(t *testing.T) {
 	if v.Address != "https://idp.example/device" || len(v.QR) == 0 {
 		t.Fatalf("sign-in view %+v", v)
 	}
-	c.pending(approvalFrame("req-1"))
+	c.pending(approvalFrame(h.url(), "req-1"))
 	v = localRegistration(t, socket, func(v RegistrationView) bool { return v.State == proto.RegisterAwaitingApproval })
 	enr, _ := lookupService[*Enrollments](rt)
 	key, err := enr.LoadKey()

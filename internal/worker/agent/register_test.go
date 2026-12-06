@@ -199,14 +199,16 @@ func deviceFrame(requestID string, code string) proto.RegisterPending {
 			VerificationURIComplete: "https://idp.example/device?user_code=" + code, UserCode: code, ExpiresIn: 600}}
 }
 
-func pageFrame(requestID string) proto.RegisterPending {
+// pageFrame and approvalFrame are frames of the Hub at hub, whose pages are
+// at that address.
+func pageFrame(hub, requestID string) proto.RegisterPending {
 	return proto.RegisterPending{RequestID: requestID, RequestNonce: regNonceText, State: proto.RegisterAwaitingLogin,
-		SignIn: &proto.RegisterSignIn{Method: proto.SignInPage, URL: "https://hub.example/register/" + requestID}}
+		SignIn: &proto.RegisterSignIn{Method: proto.SignInPage, URL: hub + "/register/" + requestID}}
 }
 
-func approvalFrame(requestID string) proto.RegisterPending {
+func approvalFrame(hub, requestID string) proto.RegisterPending {
 	return proto.RegisterPending{RequestID: requestID, RequestNonce: regNonceText, State: proto.RegisterAwaitingApproval,
-		Identity: "alice@example.com", ApproveURL: "https://hub.example/register/" + requestID}
+		Identity: "alice@example.com", ApproveURL: hub + "/register/" + requestID}
 }
 
 func (w *codeWorker) registerer(t *testing.T, hubURL string, opts ...func(*RegisterConfig)) *Registerer {
@@ -344,14 +346,14 @@ func TestWorkerRegisterDeviceSignIn(t *testing.T) {
 		t.Error("the sign-in code is in the log")
 	}
 
-	c.pending(approvalFrame("req-1"))
+	c.pending(approvalFrame(h.url(), "req-1"))
 	v = waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
 	key, err := w.enr.LoadKey()
 	if err != nil {
 		t.Fatal(err)
 	}
 	want, _ := identity.ConfirmCode(root, key.Public(), regNonce)
-	if v.Account != "alice@example.com" || v.ConfirmationCode != want || v.ApproveURL != "https://hub.example/register/req-1" || v.SignInCode != "" {
+	if v.Account != "alice@example.com" || v.ConfirmationCode != want || v.ApproveURL != h.url()+"/register/req-1" || v.SignInCode != "" {
 		t.Fatalf("approval view %+v (code %s)", v, want)
 	}
 	if rec, _ := w.registerRecord(t); rec.State != store.RegisterAwaitingApproval {
@@ -394,9 +396,9 @@ func TestWorkerRegisterChangeToPage(t *testing.T) {
 	c := h.next(t)
 	c.pending(deviceFrame("req-1", "WDJB-MJHT"))
 	waitView(t, r.Status(), func(v RegistrationView) bool { return v.Method == proto.SignInDevice })
-	c.pending(pageFrame("req-1"))
+	c.pending(pageFrame(h.url(), "req-1"))
 	v := waitView(t, r.Status(), func(v RegistrationView) bool { return v.Method == proto.SignInPage })
-	if v.State != proto.RegisterAwaitingLogin || v.Address != "https://hub.example/register/req-1" || v.SignInCode != "" || v.AddressComplete != "" {
+	if v.State != proto.RegisterAwaitingLogin || v.Address != h.url()+"/register/req-1" || v.SignInCode != "" || v.AddressComplete != "" {
 		t.Fatalf("page view %+v", v)
 	}
 	if !slices.EqualFunc(v.QR, qrOf(t, v.Address), slices.Equal) {
@@ -405,7 +407,7 @@ func TestWorkerRegisterChangeToPage(t *testing.T) {
 	if rec, _ := w.registerRecord(t); rec.Basis != store.RegisterBasisTLS {
 		t.Fatalf("record %+v", rec)
 	}
-	c.pending(approvalFrame("req-1"))
+	c.pending(approvalFrame(h.url(), "req-1"))
 	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
 	c.welcome()
 	if out := waitRun(t, done); out.err != nil {
@@ -448,7 +450,7 @@ func TestWorkerRegisterProviderChoice(t *testing.T) {
 	}
 	c.pending(deviceFrame("req-1", "WDJB-MJHT"))
 	waitView(t, r.Status(), func(v RegistrationView) bool { return v.Method == proto.SignInDevice && len(v.Providers) == 0 })
-	c.pending(approvalFrame("req-1"))
+	c.pending(approvalFrame(h.url(), "req-1"))
 	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
 	c.welcome()
 	if out := waitRun(t, done); out.err != nil {
@@ -477,7 +479,7 @@ func TestWorkerRegisterRefusedSignIn(t *testing.T) {
 	}
 	c.close() // the connection drops
 	c = h.next(t)
-	c.pending(approvalFrame("req-1"))
+	c.pending(approvalFrame(h.url(), "req-1"))
 	if v := waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval)); v.Refused != "" {
 		t.Fatalf("approval view %+v", v)
 	}
@@ -504,7 +506,7 @@ func TestWorkerRegisterResume(t *testing.T) {
 		r := w.registerer(t, h.url(), expecting(h.expect()))
 		done, cancel := startRegister(r)
 		c := h.next(t)
-		c.pending(approvalFrame("req-1"))
+		c.pending(approvalFrame(h.url(), "req-1"))
 		waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
 		cancel()
 		c.close()
@@ -527,7 +529,7 @@ func TestWorkerRegisterResume(t *testing.T) {
 		if v, _ := r.Status().Current(); v.State != proto.RegisterAwaitingApproval || v.ConfirmationCode != want {
 			t.Fatalf("view before the Hub answered %+v", v)
 		}
-		c.pending(approvalFrame("req-1"))
+		c.pending(approvalFrame(h.url(), "req-1"))
 		waitView(t, r.Status(), func(v RegistrationView) bool { return v.Account != "" })
 		c.welcome()
 		out := waitRun(t, done)
@@ -666,6 +668,54 @@ func TestWorkerRegisterUnverifiedHub(t *testing.T) {
 	}
 }
 
+// A Hub authenticated by its key (--hub-fingerprint) whose page address is
+// not at the Hub address the Worker checked: nothing is shown and the
+// registration stops with the next step (owner decision of 2026-12-06). Over
+// verified TLS such an address is shown (MINION_PUBLIC_URL).
+func TestWorkerRegisterHubPageOnTheCheckedAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		opt   func(*stubRegHub) func(*RegisterConfig)
+		shown bool
+	}{
+		{"by the Hub's key", func(h *stubRegHub) func(*RegisterConfig) { return expecting(h.expect()) }, false},
+		{"by a verified certificate", func(*stubRegHub) func(*RegisterConfig) { return trustingTLS }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newStubRegHub(t)
+			w := newCodeWorker(t, "")
+			r := w.registerer(t, h.url(), tc.opt(h))
+			done, cancel := startRegister(r)
+			defer cancel()
+			c := h.next(t)
+			c.pending(pageFrame("https://other.example", "req-1"))
+			v := waitView(t, r.Status(), func(v RegistrationView) bool {
+				return v.State == RegistrationStopped || v.Method == proto.SignInPage
+			})
+			if tc.shown {
+				if v.Address != "https://other.example/register/req-1" {
+					t.Fatalf("view %+v", v)
+				}
+				return
+			}
+			if v.Address != "" || !strings.Contains(v.Error, "MINION_PUBLIC_URL") {
+				t.Fatalf("view %+v", v)
+			}
+			if run := waitRun(t, done); !errors.Is(run.err, errRegisterPageOrigin) {
+				t.Fatalf("run: %v", run.err)
+			}
+		})
+	}
+	for raw, want := range map[string]string{
+		"https://Hub.Example:443/x": "https://hub.example", "wss://hub.example:8443": "https://hub.example:8443",
+		"http://[::1]:80/": "http://[::1]", "https://[::1]:8443": "https://[::1]:8443", "nonsense": "",
+	} {
+		if got := browserOrigin(raw); got != want {
+			t.Errorf("browserOrigin(%q) = %q, want %q", raw, got, want)
+		}
+	}
+}
+
 // A Hub whose key is not the one given (--hub-fingerprint) gets no request:
 // the handshake fails, nothing is recorded and no sign-in address is shown.
 func TestWorkerRegisterOtherHubKey(t *testing.T) {
@@ -700,7 +750,7 @@ func TestWorkerRegisterAfterCodeExchange(t *testing.T) {
 	h.mu.Lock()
 	h.code = code.Password()
 	h.codeAnswer = func() proto.RegisterPending {
-		f := approvalFrame("req-pre")
+		f := approvalFrame(h.url(), "req-pre")
 		f.Type = proto.TypeRegisterPending
 		f.RequestNonce = base64.RawURLEncoding.EncodeToString(otherNonce)
 		return f
@@ -715,7 +765,7 @@ func TestWorkerRegisterAfterCodeExchange(t *testing.T) {
 	root := h.root().Root.Public()
 	want, _ := identity.ConfirmCode(root, key.Public(), otherNonce)
 	if v := res.Registration; v == nil || v.State != proto.RegisterAwaitingApproval || v.Account != "alice@example.com" ||
-		v.ConfirmationCode != want || v.ApproveURL != "https://hub.example/register/req-pre" {
+		v.ConfirmationCode != want || v.ApproveURL != h.url()+"/register/req-pre" {
 		t.Fatalf("result %+v", res)
 	}
 	if _, ok := w.record(t); ok {

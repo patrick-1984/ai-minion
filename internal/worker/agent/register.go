@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -79,8 +81,8 @@ var (
 	// authenticated neither by verified TLS to the configured host nor by an
 	// expected fingerprint. Nothing was sent.
 	ErrRegisterHubUnverified = errors.New("this Hub's certificate cannot be verified from here: give the Hub's key with " +
-		"--hub-fingerprint (the six words or the 52 characters on the Hub's Add worker page or under Administration, Hub identity, " +
-		"or from minion hub identity --words on the Hub host), or ask for an invitation code")
+		"--hub-fingerprint (run minion hub identity --words on the Hub host, or ask a Hub administrator to send you the words " +
+		"shown under Administration, Hub identity, over a channel you trust), or ask for an invitation code")
 	// ErrHubWithoutRegistration: the Hub refused the handshake mode register.
 	ErrHubWithoutRegistration = errors.New("this Hub must be updated for self-registration")
 	// ErrRegisterResumeOtherHub: the Worker holds the record of a
@@ -497,7 +499,8 @@ func (r *Registerer) classify(ctx context.Context, run *registerRun, err error) 
 			return r.stopped(fmt.Errorf("%w (%s refused the register mode)", ErrHubWithoutRegistration, hubLabel(r.cfg.HubURL)))
 		}
 		return r.stopped(err)
-	case errors.Is(err, ErrRegisterHubUnverified), errors.Is(err, errRegisterStateChanged), errors.Is(err, errRegisterResumeWrite):
+	case errors.Is(err, ErrRegisterHubUnverified), errors.Is(err, errRegisterStateChanged), errors.Is(err, errRegisterResumeWrite),
+		errors.Is(err, errRegisterPageOrigin):
 		return r.stopped(err)
 	case errors.Is(err, transport.ErrResumeRootMismatch):
 		r.log.Warn("a Hub with another identity answered the registration; refused before anything was sent, the record of the Hub "+
@@ -693,9 +696,67 @@ func decodeRegisterFrame(body json.RawMessage) (*proto.RegisterPending, Reply, e
 	return &f, Reply{}, nil
 }
 
+// errRegisterPageOrigin: a Hub authenticated by its key (not by a verified
+// certificate) sent a Hub page address on another address than the one the
+// Worker checked with that key.
+var errRegisterPageOrigin = errors.New("the Hub sent a sign-in address that is not at the Hub address checked with the Hub's key")
+
+// hubPagesOnCheckedAddress refuses the Hub page addresses of f (the page
+// sign-in, the approval page) unless they are at the configured Hub address,
+// when the connection authenticated the Hub by its key rather than by a
+// verified certificate: the host of those addresses comes from the outer
+// connection, which nothing verified (owner decision of 2026-12-06).
+func (r *Registerer) hubPagesOnCheckedAddress(basis string, f proto.RegisterPending) error {
+	if basis == store.RegisterBasisTLS {
+		return nil
+	}
+	addrs := []string{f.ApproveURL}
+	if f.SignIn != nil && f.SignIn.Method == proto.SignInPage {
+		addrs = append(addrs, f.SignIn.URL)
+	}
+	want := browserOrigin(r.cfg.HubURL)
+	for _, a := range addrs {
+		if a != "" && browserOrigin(a) != want {
+			return fmt.Errorf("%w (%s, not %s); nothing was shown. Sign in through %s: set MINION_PUBLIC_URL on the Hub to that "+
+				"address, or register with the address the Hub's pages use", errRegisterPageOrigin, hubLabel(a), hubLabel(r.cfg.HubURL),
+				hubLabel(r.cfg.HubURL))
+		}
+	}
+	return nil
+}
+
+// browserOrigin is the scheme and host of raw as a browser opens it (wss and
+// ws are https and http, default ports dropped), or "" when raw is no URL.
+func browserOrigin(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "wss":
+		scheme = "https"
+	case "ws":
+		scheme = "http"
+	}
+	host, port := strings.ToLower(u.Hostname()), u.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	if port != "" {
+		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	return scheme + "://" + host
+}
+
 // pending acts on a register.pending: it writes the record, shows the view
 // and, when the Hub offers several providers, sends the person's choice.
 func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerConn, f proto.RegisterPending) error {
+	if err := r.hubPagesOnCheckedAddress(c.basis, f); err != nil {
+		return err
+	}
 	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // Check validated it
 	rec := store.RegisterResume{
 		HubURL: r.cfg.HubURL, RootPub: c.res.Pin.Pub, Serial: c.res.Ratchet.MaxSerial, CertSHA256: c.res.Ratchet.CertSHA256,

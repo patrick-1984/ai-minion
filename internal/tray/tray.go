@@ -165,7 +165,7 @@ type Registration struct {
 // registration is over (registered and connected, or ended). A code the
 // person needs is on the first line, with the reason of a refused sign-in and
 // the account that signed in: the native progress windows of Windows and
-// macOS show only that line (and the whole text in a message box).
+// macOS show only that line (Windows also the whole text in a message box).
 func SignInText(s Status) (text string, final bool) {
 	r := s.Registration
 	name := s.Name

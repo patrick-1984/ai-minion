@@ -479,8 +479,10 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 	answered := false
 	for {
 		changed := views.Changed()
-		if v, ok := views.Current(); ok {
-			answered = answered || !v.Saved
+		// The saved view of the resume record is not shown: the Hub's
+		// answer that follows carries the account and the approval address.
+		if v, ok := views.Current(); ok && !v.Saved {
+			answered = true
 			f.show(v)
 			if v.State == proto.RegisterAwaitingLogin && len(v.Providers) > 0 && f.until != untilFirstAnswer {
 				if err := f.choose(ctx, v.Providers, views.Choose); err != nil {
@@ -492,7 +494,7 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 			// handed over: a view of a registration that ended (refused,
 			// rejected, stopped) waits for the run's error below, and the
 			// saved view of the resume record waits for the Hub's answer.
-			if !v.Saved && registering(&v) && f.reached(v) {
+			if registering(&v) && f.reached(v) {
 				return false, handOver()
 			}
 		}

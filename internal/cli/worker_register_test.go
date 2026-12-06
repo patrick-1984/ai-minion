@@ -445,6 +445,9 @@ func TestWorkerRegisterCLISavedViewIsNoAnswer(t *testing.T) {
 	if len(f.runCalls()) != 0 {
 		t.Errorf("installed after a rejection: %v", f.runCalls())
 	}
+	if strings.Contains(out, "482-107") {
+		t.Errorf("the saved view was shown:\n%s", out)
+	}
 	if _, err := os.Stat(filepath.Join(f.stateDir(), "config.json")); err == nil {
 		t.Error("settings saved after a rejection")
 	}
