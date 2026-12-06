@@ -4,12 +4,14 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -370,4 +372,47 @@ func TestASupersededProcessThatAttachedRestartsTheWorker(t *testing.T) {
 	}
 	waitUntil("started again", func() bool { mu.Lock(); defer mu.Unlock(); return started == 2 })
 	waitUntil("attached again", func() bool { s, _, _ := ep.current(); return s != "" })
+}
+
+// A superseded process whose newer process closed before it attached again
+// starts the Worker itself after a while.
+func TestASupersededProcessStartsTheWorkerWhenNobodyElseDoes(t *testing.T) {
+	old := claudeSupersededWait
+	claudeSupersededWait = 300 * time.Millisecond
+	t.Cleanup(func() { claudeSupersededWait = old })
+	rt, err := os.MkdirTemp("", "cn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	t.Setenv("TMPDIR", rt)
+	state := filepath.Join(rt, "state")
+	sock, err := localapi.EndpointSocketPath(config.SystemPathEnv(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var starts atomic.Int32
+	token, err := newAttachToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := &claudeEndpoint{stateDir: state, socket: sock, token: token, hub: "https://127.0.0.1:9", name: "pc-claude", ver: version.Version,
+		local: client.Local(client.WithSocketPath(sock), client.WithSourcePane(token)), log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		start: func() error { starts.Add(1); return errors.New("not in this test") }}
+	ep.setSuperseded()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); ep.run(ctx) }()
+	defer func() { cancel(); <-done }()
+	deadline := time.Now().Add(10 * time.Second)
+	for starts.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the superseded process never started the Worker")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if ep.isSuperseded() {
+		t.Error("still superseded")
+	}
 }

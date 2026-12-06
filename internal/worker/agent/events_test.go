@@ -286,15 +286,25 @@ type evHarness struct {
 
 func startEvents(t *testing.T, states ...SessionState) *evHarness {
 	t.Helper()
+	return startEventsWith(t, nil, states...)
+}
+
+// startEventsWith is startEvents with a change of the publisher's config.
+func startEventsWith(t *testing.T, change func(*EventConfig), states ...SessionState) *evHarness {
+	t.Helper()
 	h := &evHarness{
 		t: t, obs: &scriptObserver{}, clk: newManualClock(), opens: make(chan *fakeEvStream, 16),
 		done: make(chan struct{}), acks: make(chan string, 8),
 	}
 	h.obs.set(states...)
-	pub, err := NewEventPublisher(EventConfig{
+	cfg := EventConfig{
 		Observer: h.obs, Interval: time.Second, Clock: h.clk, ReopenDelay: 5 * time.Second,
 		OnFrame: func(ty string, _ json.RawMessage) { h.acks <- ty },
-	})
+	}
+	if change != nil {
+		change(&cfg)
+	}
+	pub, err := NewEventPublisher(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -978,9 +988,10 @@ func TestDiffReportsAKeepChange(t *testing.T) {
 }
 
 // The publisher knows which sessions the Hub was told about on the running
-// stream: the snapshot's, then added ones, not removed ones.
+// stream: the snapshot's, then added ones, not removed ones; only when asked
+// to (the Worker of a Claude app).
 func TestEventPublisherKnowsWhatTheHubWasTold(t *testing.T) {
-	h := startEvents(t, agentState("a", "stable", "h1"))
+	h := startEventsWith(t, func(c *EventConfig) { c.TrackPublished = true }, agentState("a", "stable", "h1"))
 	st := h.stream()
 	st.snapshot(t)
 	if h.pub.Published("a") {
@@ -999,4 +1010,11 @@ func TestEventPublisherKnowsWhatTheHubWasTold(t *testing.T) {
 	eventually(t, func() bool { return !h.pub.Published("a") })
 	h.clk.tick(t, time.Second)
 	eventually(t, func() bool { return h.pub.Published("b") })
+
+	plain := startEvents(t, agentState("a", "stable", "h1"))
+	plain.stream().snapshot(t)
+	plain.clk.tick(t, time.Second)
+	if plain.pub.Published("a") {
+		t.Error("an ordinary Worker keeps the published sessions")
+	}
 }

@@ -320,8 +320,12 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 	}
 	const maxDelay = 10 * time.Second
 	delay := 200 * time.Millisecond
+	var absent time.Time // since when no Worker answers this superseded process
 	for ctx.Err() == nil {
 		restart, attached, err := e.attachOnce(ctx)
+		if !errors.Is(err, client.ErrWorkerNotRunning) {
+			absent = time.Time{}
+		}
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -333,7 +337,18 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 			continue
 		case errors.Is(err, client.ErrWorkerNotRunning) && e.isSuperseded():
 			// Newer settings apply: the process that has them starts the
-			// Worker; this one only attaches to it when it can.
+			// Worker; this one only attaches to it when it can. When no
+			// Worker comes for a while, that process is gone (closed before
+			// it attached again): this one starts it.
+			if absent.IsZero() {
+				absent = time.Now()
+			} else if time.Since(absent) > claudeSupersededWait {
+				e.mu.Lock()
+				e.superseded = false
+				e.mu.Unlock()
+				absent = time.Time{}
+				continue
+			}
 		case errors.Is(err, client.ErrWorkerNotRunning):
 			e.reloadHub()
 			if serr := e.start(); serr != nil {
@@ -711,6 +726,10 @@ func claudeWorkerEnv(environ []string, stateDir, hub string, started int64) []st
 
 // goosName is the system the extension runs on (a test seam).
 var goosName = runtime.GOOS
+
+// claudeSupersededWait is how long a superseded process waits for the
+// process with the newer settings to start the Worker before it starts it.
+var claudeSupersededWait = 15 * time.Second
 
 // claudeBinDir is the folder of the Worker program copies on Windows.
 const claudeBinDir = "bin"

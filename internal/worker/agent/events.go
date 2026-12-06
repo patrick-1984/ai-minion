@@ -126,6 +126,9 @@ func openerOf(s Session) EventOpener {
 // EventConfig configures an [EventPublisher]. Observer is required.
 type EventConfig struct {
 	Observer Observer
+	// TrackPublished keeps which sessions the Hub was told about
+	// ([EventPublisher.Published]); only the Worker of a Claude app reads it.
+	TrackPublished bool
 	// Interval is the poll interval; zero means [DefaultPollInterval].
 	Interval time.Duration
 	// Clock is the time source of the poll and the reopen wait; nil means the
@@ -185,6 +188,9 @@ func (p *EventPublisher) Published(name string) bool {
 // setPublished records what the Hub was told on the running stream; nil
 // clears it.
 func (p *EventPublisher) setPublished(update func(m map[string]bool)) {
+	if !p.cfg.TrackPublished {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if update == nil {
@@ -195,16 +201,25 @@ func (p *EventPublisher) setPublished(update func(m map[string]bool)) {
 		p.sent = map[string]bool{}
 	}
 	update(p.sent)
-	for name := range p.published {
-		if !p.sent[name] {
-			delete(p.published, name) // removed: at once
-		}
+}
+
+// unpublish drops a removed session at once.
+func (p *EventPublisher) unpublish(name string) {
+	if !p.cfg.TrackPublished {
+		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.sent, name)
+	delete(p.published, name)
 }
 
 // settlePublished counts what was sent until the last interval as known to
 // the Hub.
 func (p *EventPublisher) settlePublished() {
+	if !p.cfg.TrackPublished {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.sent == nil {
@@ -448,13 +463,11 @@ func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, dec
 				st.Reset()
 				return ctx.Err() != nil
 			}
-			p.setPublished(func(m map[string]bool) {
-				if c.Event == EventSessionRemoved {
-					delete(m, c.Session.Name)
-				} else {
-					m[c.Session.Name] = true
-				}
-			})
+			if c.Event == EventSessionRemoved {
+				p.unpublish(c.Session.Name)
+			} else {
+				p.setPublished(func(m map[string]bool) { m[c.Session.Name] = true })
+			}
 			if newRule != nil {
 				declared, newRule = newRule, nil
 			}
