@@ -1,0 +1,65 @@
+{
+ "description": "Hub hellos for the rule on the kem_ct member: decoded and case-folded as encoding/json does, it must be spelled exactly kem_ct and appear once. Shared by internal/transport (checkKEMMember) and the thin Worker (clients/core mt_json_kem_member, through gen_vectors.py).",
+ "cases": [
+  {
+   "name": "exact",
+   "json": "{\"type\":\"hello\",\"kem_ct\":\"AA\"}",
+   "ok": true
+  },
+  {
+   "name": "absent",
+   "json": "{\"type\":\"hello\"}",
+   "ok": true
+  },
+  {
+   "name": "other name",
+   "json": "{\"type\":\"hello\",\"kem_ctx\":\"AA\",\"kem_c\":\"AA\"}",
+   "ok": true
+  },
+  {
+   "name": "nested object",
+   "json": "{\"type\":\"hello\",\"x\":{\"kem_ct\":\"AA\",\"kem_ct\":\"BB\"}}",
+   "ok": true
+  },
+  {
+   "name": "value not name",
+   "json": "{\"type\":\"hello\",\"a\":\"KEM_CT\"}",
+   "ok": true
+  },
+  {
+   "name": "escaped underscore",
+   "json": "{\"type\":\"hello\",\"kem\\u005fct\":\"AA\"}",
+   "ok": false
+  },
+  {
+   "name": "escaped letter",
+   "json": "{\"type\":\"hello\",\"\\u006bem_ct\":\"AA\"}",
+   "ok": false
+  },
+  {
+   "name": "upper case",
+   "json": "{\"type\":\"hello\",\"KEM_CT\":\"AA\"}",
+   "ok": false
+  },
+  {
+   "name": "kelvin sign escaped",
+   "json": "{\"type\":\"hello\",\"\\u212aem_ct\":\"AA\"}",
+   "ok": false
+  },
+  {
+   "name": "kelvin sign raw",
+   "json": "{\"type\":\"hello\",\"Kem_ct\":\"AA\"}",
+   "ok": false
+  },
+  {
+   "name": "duplicate",
+   "json": "{\"type\":\"hello\",\"kem_ct\":\"AA\",\"kem_ct\":\"BB\"}",
+   "ok": false
+  },
+  {
+   "name": "exact and escaped",
+   "json": "{\"type\":\"hello\",\"kem_ct\":\"AA\",\"kem\\u005fct\":\"BB\"}",
+   "ok": false
+  }
+ ]
+}

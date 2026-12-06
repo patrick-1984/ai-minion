@@ -504,6 +504,9 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 	if err != nil {
 		return nil, err
 	}
+	if err := checkKEMMember(hubBytes, "kem_ct"); err != nil {
+		return nil, err
+	}
 	var hub HubHello
 	if err := decode(hubBytes, &hub); err != nil {
 		return nil, err
@@ -902,6 +905,9 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkKEMMember(workerBytes, "kem_w"); err != nil {
+		return nil, err
+	}
 	var wh WorkerHello
 	if err := decode(workerBytes, &wh); err != nil {
 		return nil, err
@@ -1177,6 +1183,40 @@ func expectSig(conn net.Conn, pub ed25519.PublicKey, p identity.Purpose, hash []
 // matched without regard to case as encoding/json decodes it: an empty or null
 // kem_w or kem_ct is refused like any other wrong size, only its absence means
 // an older peer.
+// checkKEMMember refuses a hello whose top-level member name, once its
+// escapes are resolved, matches name the way encoding/json matches a field
+// (Unicode simple case folding) but is not spelled exactly name, or matches
+// it more than once. The thin Worker (clients/core, mt_json_kem_member)
+// applies the same rule, so the Go and the C side never read a different
+// key exchange from the same signed bytes.
+func checkKEMMember(body []byte, name string) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil // not an object: decode refuses it
+	}
+	seen := 0
+	for dec.More() {
+		start := dec.InputOffset()
+		tok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, _ := tok.(string)
+		raw := bytes.TrimLeft(body[start:dec.InputOffset()], " \t\r\n,")
+		if strings.EqualFold(key, name) {
+			seen++
+			if string(raw) != `"`+name+`"` || seen > 1 {
+				return fmt.Errorf("%w: the member %s must appear once, spelled exactly so", ErrProtocol, name)
+			}
+		}
+		var skip json.RawMessage
+		if err := dec.Decode(&skip); err != nil {
+			return nil
+		}
+	}
+	return nil
+}
+
 func memberPresent(body []byte, name string) bool {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(body, &m) != nil {

@@ -425,15 +425,16 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 		logf_(w, MT_LOG_WARN, "handshake: malformed Hub hello%s", NULL, 0);
 		goto fail;
 	}
-	/* kem_ct: present only from a Hub with the hybrid key exchange, then exactly 1568 bytes */
-	if (mt_json_get(hh, t, nt, 0, "kem_ct") >= 0) {
-		if (get_b64(hh, t, nt, 0, "kem_ct", m->ek_ct, MT_MLKEM1024_CT) ||
-		    mt_mlkem1024_decaps(kem_ss, m->ek_ct, m->dk) != 0) {
-			logf_(w, MT_LOG_WARN, "handshake: malformed Hub hello (kem_ct)%s", NULL, 0);
-			goto fail;
-		}
-		hybrid = 1;
+	/* kem_ct: present only from a Hub with the hybrid key exchange, then exactly 1568 bytes, spelled exactly so and
+	 * once (the rule of the Go side). It is kept and decapsulated only once the Hub signature verified. */
+	i = mt_json_kem_member(hh, t, nt, 0, "kem_ct");
+	if (i == -2 || (i >= 0 && (t[i].type != MT_JT_STR ||
+	                           mt_b64url_decode(m->ek_ct, MT_MLKEM1024_CT, hh + t[i].start,
+	                                            (size_t)(t[i].end - t[i].start)) != MT_MLKEM1024_CT))) {
+		logf_(w, MT_LOG_WARN, "handshake: malformed Hub hello (kem_ct)%s", NULL, 0);
+		goto fail;
 	}
+	hybrid = i >= 0;
 	i = mt_json_get(hh, t, nt, 0, "hub_cert");
 	if (i < 0 || t[i].type != MT_JT_STR ||
 	    (n = mt_b64url_decode(certb, sizeof certb, hh + t[i].start, (size_t)(t[i].end - t[i].start))) < 0) {
@@ -454,7 +455,6 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 		goto fail;
 	}
 	mt_transcript(w->transcript, (const uint8_t *)hello, jw.len, (const uint8_t *)hh, (size_t)len);
-	mt_wipe(m->dk, sizeof m->dk);
 	/* (b) root */
 	if (enroll) {
 		uint8_t fh[32];
@@ -555,6 +555,13 @@ static int handshake(mt_worker *w, int enroll, const uint8_t inv_fp_hash[32])
 			logf_(w, MT_LOG_WARN, "handshake: %s", mt_err_reason(r), 0);
 			goto fail;
 		}
+		/* The Hub is authenticated: only now the ML-KEM decapsulation (its scratch comes from the heap). It
+		 * fails only when that memory is not there. */
+		if (hybrid && mt_mlkem1024_decaps(kem_ss, m->ek_ct, m->dk) != 0) {
+			logf_(w, MT_LOG_WARN, "handshake: out of memory for the ML-KEM decapsulation%s", NULL, 0);
+			goto fail;
+		}
+		mt_wipe(m->dk, sizeof m->dk);
 		mt_ratchet_raise(&scope, &w->cert);
 		/* remember what to commit; committed before any op (connect) or after welcome (enroll) */
 		memcpy(w->op_pub, w->cert.op_pub, 32);

@@ -296,6 +296,21 @@ static void test_json(void)
 	CHECK(!w.err && !strcmp(buf, "{\"t\":\"a\\\"b\\u0001\",\"n\":-7,\"l\":[1,false]}"), "json writer: %s", buf);
 }
 
+/* The shared vectors of the kem_ct member rule (internal/transport/testdata/kem_member_vectors.json): the thin
+ * Worker refuses exactly the hellos that the Go side refuses. */
+static void test_kem_member(void)
+{
+	size_t k;
+	for (k = 0; k < NELEM(KEM_MEMBER_VECS); k++) {
+		const kem_member_vec *v = &KEM_MEMBER_VECS[k];
+		mt_jtok t[32];
+		int n = mt_json_parse(v->json, strlen(v->json), t, 32), r;
+		CHECK(n > 0, "kem member %s: parse", v->name);
+		r = mt_json_kem_member(v->json, t, n, 0, "kem_ct");
+		CHECK((r != -2) == v->ok, "kem member %s: got %d", v->name, r);
+	}
+}
+
 int main(void)
 {
 	test_rfc();
@@ -305,6 +320,7 @@ int main(void)
 	test_handshake_vectors();
 	test_ratchet();
 	test_json();
+	test_kem_member();
 	if (fails) {
 		printf("FAILED: %d\n", fails);
 		return 1;
