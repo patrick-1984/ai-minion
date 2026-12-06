@@ -22,6 +22,7 @@
 //   - audit.go: the local audit of write ops, without content ([Store.AppendAudit], AD-20);
 //   - enrollment.go: the pinned Hub key, its chain position and the welcome data ([Store.SaveEnrollment], [Store.UpdatePin], [Store.WipeEnrollment], AD-5, AD-9);
 //   - enroll_resume.go and migration 0015: the enrolment resume record of an invitation code exchange ([Store.SaveEnrollResume], [Store.LoadEnrollResume], epic E1): the Hub address, the authenticated root with its certificate memory and the pairing id, never the code. Migration 0015 also adds the hub_check values code and tls.
+//   - policy_log.go and migration 0016: the log of the access maps ([Store.AppendPolicyLog], [Store.ListPolicyLog], epic E4): one row for every applied map that differs from the one before and for every refused map, with its serial, hash, signature, certificate serial, verdict and summary, never the map; the newest [PolicyLogCap] rows are kept.
 //
 // Later stories add their tables (pipe log) as
 // further files and migrations of this package; only this package contains
