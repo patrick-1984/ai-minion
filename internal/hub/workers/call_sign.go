@@ -106,15 +106,16 @@ func callSigns(features []string) bool {
 // every Worker is marked for a new access map, which lists the Worker with
 // the new signs_calls; a mark that fails restores the record and is returned.
 //
-// The handshake settles the record with admit, once the connection is
-// admitted, or with undo, when it is not: the connection before, if there is
+// The handshake settles the record with admit, as the registry admits the
+// connection (in the order of the registry, under its lock; the mark admit
+// returns, if any, is made after), or with undo, when it is not admitted: the connection before, if there is
 // one, stays in place. Only the latest handshake of the Worker settles the
 // value; it is then the value of the last admitted connection. A handshake
 // that a later one replaced settles nothing, except that its admit publishes
 // its value when no later handshake is still open. A mark that fails while
 // settling is retried a few times and else made by the next handshake of any
 // Worker, so that no map keeps a value that was taken back.
-func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) (admit, undo func(), err error) {
+func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) (admit func() (mark func()), undo func(), err error) {
 	p.mu.Lock()
 	p.signsSeq++
 	tok := p.signsSeq
@@ -139,15 +140,16 @@ func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs boo
 		p.mu.Unlock()
 	}
 	// settle publishes value when this handshake, or none later that is still
-	// open, owns the record.
-	settle := func(admitted bool) {
+	// open, owns the record; it returns the mark that the change needs, nil
+	// for none.
+	settle := func(admitted bool) func() {
 		p.mu.Lock()
+		defer p.mu.Unlock()
 		if o, open := p.signsOwner[workerID]; open && o != tok {
 			if admitted {
 				p.signsAdmitted[workerID] = signs
 			}
-			p.mu.Unlock()
-			return
+			return nil
 		}
 		delete(p.signsOwner, workerID)
 		value := p.signsAdmitted[workerID]
@@ -155,14 +157,18 @@ func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs boo
 			value = signs
 			p.signsAdmitted[workerID] = signs
 		}
-		changed := p.signs[workerID] != value
+		if p.signs[workerID] == value {
+			return nil
+		}
 		p.setSigns(workerID, value)
-		p.mu.Unlock()
-		if changed {
-			p.markSettled(ctx, workerID)
+		return func() { p.markSettled(ctx, workerID) }
+	}
+	undo = func() {
+		if mark := settle(false); mark != nil {
+			mark()
 		}
 	}
-	return func() { settle(true) }, func() { settle(false) }, nil
+	return func() func() { return settle(true) }, undo, nil
 }
 
 // markSettled marks every Worker for a new access map after the record of

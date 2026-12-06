@@ -421,6 +421,13 @@ func (s *signsStore) MarkPolicy(context.Context, bool, ...string) error {
 
 func (s *signsStore) SetPolicyObserver(store.PolicyObserver) {}
 
+// settleMark makes the mark that an admit returned, if any.
+func settleMark(mark func()) {
+	if mark != nil {
+		mark()
+	}
+}
+
 // TestCallRelaySignsHandshakes: only the latest handshake of a Worker settles
 // signs_calls. A failed handshake that a later admitted one replaced leaves
 // the admitted value; when every handshake fails, the value of the last
@@ -435,7 +442,7 @@ func TestCallRelaySignsHandshakes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admitO()
+	settleMark(admitO())
 	// A and B, both of a build that signs, overlap; B is admitted first.
 	_, undoA, err := p.callerSigns(ctx, "w", true)
 	if err != nil {
@@ -445,7 +452,7 @@ func TestCallRelaySignsHandshakes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admitB()
+	settleMark(admitB())
 	undoA()
 	if !p.signsCalls("w") {
 		t.Fatal("a failed handshake took back signs_calls of the admitted connection")
@@ -462,9 +469,25 @@ func TestCallRelaySignsHandshakes(t *testing.T) {
 	_, undoE, _ := p.callerSigns(ctx, "w", true)
 	admitF, _, _ := p.callerSigns(ctx, "w", false)
 	undoE()
-	admitF()
+	settleMark(admitF())
 	if p.signsCalls("w") {
 		t.Fatal("signs_calls is not the value of the admitted connection")
+	}
+	// S (signs) and L (not signing) overlap; the registry admits S, then L,
+	// which replaces it: the value is L's, whichever handshake began first.
+	admitS, _, _ := p.callerSigns(ctx, "w", true)
+	admitL, _, _ := p.callerSigns(ctx, "w", false)
+	settleMark(admitS())
+	settleMark(admitL())
+	if p.signsCalls("w") {
+		t.Fatal("signs_calls is not the value of the connection the registry admitted last")
+	}
+	admitL, _, _ = p.callerSigns(ctx, "w", false)
+	admitS, _, _ = p.callerSigns(ctx, "w", true)
+	settleMark(admitL())
+	settleMark(admitS())
+	if !p.signsCalls("w") {
+		t.Fatal("signs_calls is not the value of the connection the registry admitted last")
 	}
 }
 
@@ -491,13 +514,13 @@ func TestCallRelaySignsRemark(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admit()
+	settleMark(admit())
 	if st.marks != before+1 {
 		t.Fatalf("marks after the next handshake = %d, want %d", st.marks, before+1)
 	}
 	// Once marked, a handshake that changes nothing marks nothing.
 	admit, _, _ = p.callerSigns(ctx, "w", false)
-	admit()
+	settleMark(admit())
 	if st.marks != before+1 {
 		t.Fatalf("marks = %d, want %d", st.marks, before+1)
 	}

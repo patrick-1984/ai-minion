@@ -938,7 +938,8 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	// the value of the connection before it.
 	callSign := callSigns(c.res.Worker.Features)
 	admittedConn := false
-	signsAdmit := func() {}
+	signsAdmit := func() func() { return nil }
+	var signsMark func()
 	if h.policy != nil && !w.Pending {
 		admit, undo, err := h.policy.callerSigns(ctx, w.ID, callSign)
 		if err != nil {
@@ -1036,7 +1037,15 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		MasterSessionV1: masterV1,
 		EnrollmentKey:   [32]byte(w.Pub),
 		HubRoot:         bytes.Clone(c.snap.RootPub),
-	}, host, c.snap.OpKey, func() bool { return h.cfg.Identity.Admit(c.snap.Generation) }, maps)
+	}, host, c.snap.OpKey, func() bool {
+		if !h.cfg.Identity.Admit(c.snap.Generation) {
+			return false
+		}
+		// signs_calls is settled in the order in which the registry admits
+		// the connections of the Worker (call_sign.go).
+		signsMark = signsAdmit()
+		return true
+	}, maps)
 	if !admitted {
 		if maps != nil {
 			h.policy.unregister(maps)
@@ -1050,7 +1059,9 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		return errors.New("workers: the Hub identity changed during the handshake")
 	}
 	admittedConn = true
-	signsAdmit()
+	if signsMark != nil {
+		signsMark()
+	}
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.
 	logx.BestEffort(h.log, slog.LevelInfo, "worker online", "worker_id", w.ID, "name", w.Name, "protocol", c.res.Version.String())
