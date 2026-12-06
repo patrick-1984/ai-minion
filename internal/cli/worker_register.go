@@ -81,6 +81,10 @@ const (
 	// registerOwnerWait bounds the wait for the running Worker to show the
 	// registration it took over.
 	registerOwnerWait = 30 * time.Second
+	// defaultReplaceSignInWait bounds the sign-in of a replacement without a
+	// terminal, while the old Worker is stopped: the Hub's 15 minutes for the
+	// device sign-in and 15 for its page, and a minute more.
+	defaultReplaceSignInWait = 31 * time.Minute
 )
 
 // registerUntil says how long "worker up" runs a registration itself.
@@ -161,6 +165,13 @@ func (d workerCodeDeps) pollEvery() time.Duration {
 	return defaultRegisterPoll
 }
 
+func (d workerCodeDeps) replaceSignInWait() time.Duration {
+	if d.signInWait > 0 {
+		return d.signInWait
+	}
+	return defaultReplaceSignInWait
+}
+
 func (d workerCodeDeps) firstAnswerWait() time.Duration {
 	if d.firstAnswer > 0 {
 		return d.firstAnswer
@@ -196,7 +207,11 @@ type regFront struct {
 	name, hub string
 	// preRegistered: the request came from the code of a pre-registration.
 	preRegistered bool
-	now           func() time.Time
+	// signInWait, when not zero, bounds the whole run until f.until: a
+	// replacement without a terminal does not keep the old Worker stopped
+	// while a Hub that stopped answering keeps the sign-in open.
+	signInWait time.Duration
+	now        func() time.Time
 
 	last   agent.RegistrationView
 	seen   bool
@@ -217,7 +232,7 @@ func (d workerUpDeps) registerFront(out io.Writer, name, hubURL string, configur
 	}
 	switch {
 	case !f.interactive && d.requireLive:
-		f.until = untilAwaitingApproval
+		f.until, f.signInWait = untilAwaitingApproval, d.codes.replaceSignInWait()
 	case !f.interactive:
 		f.until = untilFirstAnswer
 	case configureOnly:
@@ -476,6 +491,12 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 	}
 	first := time.NewTimer(firstAnswer)
 	defer first.Stop()
+	var bound <-chan time.Time
+	if f.signInWait > 0 {
+		t := time.NewTimer(f.signInWait)
+		defer t.Stop()
+		bound = t.C
+	}
 	answered := false
 	for {
 		changed := views.Changed()
@@ -511,8 +532,18 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 				}
 				return false, fmt.Errorf("registration: %w; no service was installed or changed", o.err)
 			}
+			// Another run enrolled this Worker meanwhile: with another Hub
+			// nothing is saved, as with an invitation code.
+			if enrolled := o.res.Enrollment.HubURL; o.res.AlreadyEnrolled && enrolled != "" && !sameHubURL(enrolled, f.hub) {
+				return false, fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
+					"nothing was changed. To register it with that Hub, run the command again with --replace", safeURL(enrolled), safeURL(f.hub))
+			}
 			f.registered(o.res.Enrollment.Name)
 			return true, nil
+		case <-bound:
+			_ = handOver()
+			return false, fmt.Errorf("the sign-in at the Hub at %s did not finish within %s; nothing was installed or changed. "+
+				"Check that the Hub can be reached, then run the command again", safeURL(f.hub), f.signInWait)
 		case <-timeout:
 			_ = handOver()
 			return false, fmt.Errorf("the Hub at %s did not answer the registration within %s; nothing was installed or changed. "+

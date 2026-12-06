@@ -795,6 +795,45 @@ func TestWorkerRegisterCLIReplaceWithoutTerminal(t *testing.T) {
 	}
 }
 
+// A replacement without a terminal does not wait without end for a sign-in
+// whose Hub stopped answering after its first answer: after the bound the old
+// Worker is restored (follow-up A2).
+func TestWorkerRegisterCLIReplaceWithoutTerminalIsBounded(t *testing.T) {
+	r := newReplaceRig(t)
+	r.noTTY = true
+	reg := newFakeRegistration(t, regStep{view: deviceView("WDJB-MJHT")}) // then waits
+	r.deps.codes = workerCodeDeps{tty: (&codeTTY{noTTY: true}).open, registration: reg.make, browser: func(string) bool { return false },
+		poll: time.Millisecond, firstAnswer: 5 * time.Second, signInWait: 100 * time.Millisecond}
+	signin := deviceView("WDJB-MJHT")
+	r.deps.readStatus = (&fakeWorkerStatus{reports: []agent.StatusReport{statusOf(false, false, "", nil), statusOf(true, false, "idle", &signin)}}).read
+	out, err := r.runIn(readFailer{t}, "--server", "https://new.example:9443", "--non-interactive-share", "all", "--replace",
+		"--register", "--no-browser")
+	if err == nil || !strings.Contains(err.Error(), "did not finish within") {
+		t.Fatalf("replace = %v\n%s", err, out)
+	}
+	if got := readWorkerUpConfig(t, filepath.Join(r.stateDir(), "config.json"))[config.KeyServer]; got != "https://old.example:8443" {
+		t.Errorf("server = %q, want the old Hub", got)
+	}
+	if _, _, cancelled, _ := reg.seen(); !cancelled {
+		t.Error("the registration was not ended")
+	}
+}
+
+// A registration that another run's enrollment at another Hub overtook
+// saves nothing (follow-up C14).
+func TestWorkerRegisterCLIEnrolledElsewhereMeanwhile(t *testing.T) {
+	reg := newFakeRegistration(t)
+	reg.result = &agent.RegisterResult{AlreadyEnrolled: true, Enrollment: agent.Enrollment{HubURL: "https://other.example", Name: "build-box"}}
+	f, _ := regFixture(t, &codeTTY{}, reg, nil)
+	out, err := f.runIn(readFailer{t}, "--configure-only", "--server", regHub, "--share-existing", "later", "--register")
+	if err == nil || !strings.Contains(err.Error(), "was enrolled with the Hub at https://other.example while this command ran") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(f.stateDir(), "config.json")); err == nil {
+		t.Error("settings saved")
+	}
+}
+
 // A Worker without a terminal shows the sign-in address and code in
 // worker status, later the account and the confirmation code; --json carries
 // the registration.
