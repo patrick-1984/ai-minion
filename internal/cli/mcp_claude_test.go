@@ -121,6 +121,19 @@ func TestClaudeWorkerExecutableOnWindowsIsACopy(t *testing.T) {
 	if b, err := os.ReadFile(first); err != nil || string(b) != "build one" {
 		t.Fatalf("a changed copy was reused: %q, %v", b, err)
 	}
+	// A copy others may change is replaced by a private one, also with the
+	// right content (gate on v0.28.0).
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(first, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if again, err := claudeWorkerExecutable("windows", state, exe); err != nil || again != first {
+			t.Fatalf("the same build gives %q, %v", again, err)
+		}
+		if info, err := os.Stat(first); err != nil || info.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("a copy others may change was reused: %v %v", info.Mode(), err)
+		}
+	}
 	if err := os.WriteFile(exe, []byte("build two"), 0o700); err != nil {
 		t.Fatal(err)
 	}

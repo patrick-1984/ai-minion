@@ -138,6 +138,9 @@ type claudeEndpoint struct {
 
 	mu      sync.Mutex
 	session string
+	// cancelAttach ends the running attachment (another Hub address was
+	// set: the Worker must start again with it).
+	cancelAttach context.CancelFunc
 	lastErr string
 	// superseded is set when a process with newer settings took the Worker
 	// over: this one then never starts or restarts the Worker again.
@@ -379,6 +382,17 @@ func (e *claudeEndpoint) attachOnce(ctx context.Context) (restart, attached bool
 	// Another conversation's minion_connect may have changed the address.
 	e.reloadHub()
 	hub, started := e.settings()
+	actx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	e.mu.Lock()
+	e.cancelAttach = cancel
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		e.cancelAttach = nil
+		e.mu.Unlock()
+	}()
+	ctx = actx
 	args := agent.AttachArgs{Token: e.token, Version: e.ver, Hub: hub, Started: started}
 	if e.isSuperseded() {
 		args.Started = 0 // never again a reason for the Worker to restart
@@ -768,7 +782,9 @@ func claudeWorkerExecutable(goos, stateDir, exe string) (string, error) {
 		}
 	}
 	dst := filepath.Join(dir, "minion-"+sum[:16]+".exe")
-	if got, _, err := fileDigest(dst); err != nil || got != sum {
+	// A copy is reused only when it is private (nobody else may change it)
+	// and its whole content is exe's.
+	if got, _, err := fileDigest(dst); err != nil || got != sum || identity.CheckPrivate(dst) != nil {
 		if err := copyWhole(exe, dst); err != nil {
 			return "", err
 		}

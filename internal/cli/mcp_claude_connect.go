@@ -208,6 +208,12 @@ func (e *claudeEndpoint) reloadHub() {
 	changed := hub != e.hub
 	if changed {
 		e.hub, e.hubErr, e.started = hub, nil, time.Now().UnixNano()
+		// The attachment to a Worker of the old address ends: the
+		// next one carries this address (the Worker starts again with it),
+		// and until then this conversation is not ready.
+		if e.cancelAttach != nil {
+			e.cancelAttach()
+		}
 	}
 	e.mu.Unlock()
 	if changed {

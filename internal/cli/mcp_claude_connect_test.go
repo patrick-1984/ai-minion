@@ -129,3 +129,19 @@ func TestClaudeConnect(t *testing.T) {
 		t.Fatalf("waiting: %v", err)
 	}
 }
+
+// Another conversation's minion_connect that changes the address ends this
+// process's attachment to the Worker of the old address.
+func TestClaudeReloadEndsTheAttachmentOfAnotherHub(t *testing.T) {
+	ep := &claudeEndpoint{stateDir: filepath.Join(t.TempDir(), config.ClaudeStateDirName), hub: "https://old.example", hubSet: make(chan struct{}, 1),
+		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := ep.saveHubSettings("https://new.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	ended := false
+	ep.cancelAttach = func() { ended = true }
+	ep.reloadHub()
+	if hub, _ := ep.settings(); hub != "https://new.example" || !ended {
+		t.Fatalf("hub %q, attachment ended %v", hub, ended)
+	}
+}
