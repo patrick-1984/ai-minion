@@ -15,7 +15,8 @@ Hub URL from the user, if given: $ARGUMENTS
 4. Ask the user for an invitation code: in the Hub they open Workers > Add worker > Invite with a code, which
    shows the code (`MN-XXXX-XXXX`) and the one line to run here. Offer that they run the line themselves; the
    code is a secret until it is used. Without a code the Worker can register by a sign-in at the Hub's identity
-   provider instead (`--register` in place of `--code <code>`).
+   provider instead (`--register` in place of `--code <code>`). A user without a Hub account can get a code by
+   signing in on the Hub's page `<hub URL>/register`; it is used like an invitation code.
 5. Ask whether the Worker should run as a service or in the foreground of a terminal, then run
    `minion worker up --share-existing none --server <hub URL> --code <code>` (add `--foreground` for the
    terminal case; on Linux a system service needs sudo; ask before using sudo). It prints that the Worker is
@@ -23,7 +24,8 @@ Hub URL from the user, if given: $ARGUMENTS
    Worker fingerprint (`minion worker status` shows it). With `--register` it shows the address to sign in at and
    a sign-in code (also in `minion worker status`), then the account and a confirmation code: give them to the
    user, who signs in and approves under Registration requests in the Hub (an admin with a click, the user their
-   own request with the confirmation code); never sign in or approve for them.
+   own request with the confirmation code); never sign in or approve for them. A code from `/register` leads to
+   the account and a confirmation code in the same way.
 6. Wait for the user, then run `minion worker status` again and report: joined to which Hub, connected, share mode.
    Remind them that nothing is shared until they choose on the Worker's page in the Hub (Sharing). Then, with their
    consent, run `minion worker config unset share_existing` so their Hub choice survives restarts.

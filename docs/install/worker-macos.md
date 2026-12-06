@@ -53,7 +53,7 @@ Run it in the foreground instead (to try it):
 minion worker up --foreground
 ```
 
-To enroll and start the launchd agent, open **Workers**, **Add worker**, **Invite with a code** in the Hub and paste the one line it shows into your terminal: `minion worker up --server https://hub.example.com --code MN-7K3Q-9FXT`. Without `--code` the command asks for the code; without a terminal give it with `--code -` or `MINION_CODE_FILE`. Without a code, press Enter at the question (or give `--register`) to [register the Worker by a sign-in](../guides/pairing.md#register-a-worker-by-a-sign-in). The Worker waits for approval: compare the fingerprint it prints when approving it on the Workers page. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code).
+To enroll and start the launchd agent, open **Workers**, **Add worker**, **Invite with a code** in the Hub and paste the one line it shows into your terminal: `minion worker up --server https://hub.example.com --code MN-7K3Q-9FXT`. Without `--code` the command asks for the code; without a terminal give it with `--code -` or `MINION_CODE_FILE`. Without a code, press Enter at the question (or give `--register`) to [register the Worker by a sign-in](../guides/pairing.md#register-a-worker-by-a-sign-in); a code from the Hub's page `/register` is given like an invitation code ([register a machine from the browser first](../guides/pairing.md#register-a-machine-from-the-browser-first)). The Worker waits for approval: compare the fingerprint it prints when approving it on the Workers page. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code).
 
 ## Check and change
 

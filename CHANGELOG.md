@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Register a machine from the browser first.** A person opens the Hub's public page `/register`, may type a name for the machine, and chooses **Sign in and get a code**: the Hub's normal login with an identity provider through which Workers may register, with the same domains and settings as a registration by a sign-in, and no Hub account needed. The answer shows a code once with the command `minion worker up --server <Hub address> --code <code>`, to be run within 1 hour; no Hub session is made, and no operation of the API, the command line or MCP makes such a code. On the machine the code checks the Hub like an invitation code and turns into the registration request of the account that signed in: the Worker prints `Pre-registered by <account>.` with the confirmation code and waits under **Registration requests** for the approval. A Worker older than v0.28.0 is told to update before the code is used, and the code stays usable. See [register a machine from the browser first](docs/guides/pairing.md#register-a-machine-from-the-browser-first).
+
 ## v0.28.1
 
 ### Added

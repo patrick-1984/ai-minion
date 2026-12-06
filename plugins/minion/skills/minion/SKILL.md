@@ -100,8 +100,11 @@ Hub's identity provider: the Worker shows the address to sign in at and a sign-i
 `minion worker status`), then the account that signed in and a confirmation code. The request waits under
 **Registration requests** in the Hub: an admin approves it, or the human approves their own by typing the
 confirmation code. The sign-in and the approval are the human's: give them the address and the code, never sign
-in or approve for them. Then the human chooses which sessions are shared, on the Worker's page in the Hub
-(**Sharing**). Without `--server` the Worker runs Solo.
+in or approve for them. A human without a Hub account can also sign in first on the Hub's page
+`https://<hub>/register` and get a code there: it is used like an invitation code, and the Worker then prints
+`Pre-registered by <account>.` with a confirmation code and waits under **Registration requests** the same way.
+Then the human chooses which sessions are shared, on the Worker's page in the Hub (**Sharing**). Without
+`--server` the Worker runs Solo.
 
 `--share-existing` is saved and applied at every start. Once the human shares sessions in the Hub, remove it
 (with their consent) so that their choice survives restarts: `minion worker config unset share_existing`.

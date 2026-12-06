@@ -82,6 +82,8 @@ The sign-in runs in one of two ways:
   - Any other OpenID provider that offers the grant works the same way; nothing is specific to one product.
 - **The Hub page.** When the provider announces no device login, refuses the device request (the grant is not allowed for the Hub's application), fails, or the sign-in code expires before anybody signed in with it, the machine shows the address of a Hub page instead, and the person signs in there through the Hub's normal login with this provider (the same redirect URI, `/auth/oidc/callback`). This sign-in makes no Hub session.
 
+A person can also sign in first, on the Hub's public page `/register`, and get a code for a machine that is set up later ([pairing](pairing.md#register-a-machine-from-the-browser-first)). That sign-in uses the providers and domains above and runs through the Hub's normal login with the provider (the same redirect URI and scopes); it makes no Hub session either.
+
 A refusal at the provider (the person declined) is shown on the machine and does not change the way of signing in. The Hub keeps no token of a registration sign-in. The approval of a request, and who becomes the owner of the Worker, are in [pairing](pairing.md#register-a-worker-by-a-sign-in).
 
 ## Linking to existing accounts
