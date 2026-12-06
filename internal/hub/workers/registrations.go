@@ -709,15 +709,11 @@ func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentit
 // filing waited (for the settings or the write lock).
 var errSignInLate = errors.New("the time for the sign-in ended before the request was filed")
 
-// errLocalOff refuses the filing by a local Hub account while the Hub does
-// not allow local accounts to register.
-var errLocalOff = errors.New("local Hub accounts do not register Workers on this Hub")
-
 // insert runs the filing transaction of e; the sign-in must end before
 // deadline, also when the transaction waited for the write lock, and the
-// Hub must still allow the sign-in to register then (who.Recheck, or the
-// rule for local accounts). refusal is the reason when the recheck refused
-// the sign-in; the request then keeps waiting for another sign-in.
+// provider must still allow the sign-in to register then (who.Recheck).
+// refusal is the reason when the recheck refused the sign-in; the request
+// then keeps waiting for another sign-in.
 func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdentity, method string, deadline time.Time) (perr *proto.Error, refusal string) {
 	if !e.current() {
 		return errRegistrationExpired(), ""
@@ -727,21 +723,17 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 		s.log.Error("registration: read the settings", "error", err.Error())
 		return proto.NewError(proto.CodeInternal, ""), ""
 	}
-	// A local Hub account registers only while the Hub allows it (P20):
-	// registration_local_accounts on and no OIDC provider.
-	localAllowed := func() error {
-		set, err := s.hubSettings(ctx)
-		if err != nil {
-			return err
-		}
+	if who.LocalUserID != "" {
+		// A local Hub account registers only while the Hub allows it now
+		// (P20): registration_local_accounts on and no OIDC provider.
 		provs, err := s.signIn.Providers(ctx)
 		if err != nil {
-			return err
+			s.log.Error("registration: read the identity providers", "error", err.Error())
+			return proto.NewError(proto.CodeInternal, ""), ""
 		}
 		if !set.LocalAccounts || provs.OIDC {
-			return errLocalOff
+			return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."), ""
 		}
-		return nil
 	}
 	now := store.UnixMS(s.now())
 	row := store.RegistrationRequestRow{
@@ -764,8 +756,6 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 			switch {
 			case !s.now().Before(deadline):
 				return errSignInLate
-			case who.LocalUserID != "":
-				return localAllowed()
 			case who.Recheck != nil:
 				return who.Recheck(ctx)
 			}
@@ -781,8 +771,6 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 		return nil, ""
 	case errors.As(err, &refused):
 		return errSignInRefused(refused.Reason), refused.Reason
-	case errors.Is(err, errLocalOff):
-		return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."), ""
 	case errors.Is(err, store.ErrRegistrationIdentityLimit):
 		return proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval"), ""
 	case errors.Is(err, store.ErrRootChanged), errors.Is(err, errSignInLate):

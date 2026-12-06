@@ -7,6 +7,6 @@ import (
 	"os/exec"
 )
 
-func hideWindow(*exec.Cmd) {}
+func hideWindow(*exec.Cmd, bool) {}
 
 func openAddress(string) error { return errors.ErrUnsupported }

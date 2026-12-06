@@ -952,5 +952,12 @@ func TestWorkerRegisterOnePendingHub(t *testing.T) {
 		if err := w.enr.SaveEnrollResumeIfLive(ctx, gen, er, nil); !errors.Is(err, store.ErrEnrollResumeOtherRoot) {
 			t.Fatalf("save: %v", err)
 		}
+		// A pre-registration code does not replace a registration that
+		// waits for another request at the same Hub.
+		conv := reg
+		conv.Basis, conv.RequestID = store.RegisterBasisCode, "req-2"
+		if err := w.enr.RegisterFromEnrollResumeIfLive(ctx, gen, conv, nil); !errors.Is(err, ErrPendingHubChanged) {
+			t.Fatalf("convert: %v", err)
+		}
 	})
 }

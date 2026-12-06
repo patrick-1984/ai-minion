@@ -21,7 +21,17 @@ func fakeBrowserOpener(goos string, env map[string]string, desktop bool, started
 			*started = append([]string{name}, args...)
 			return nil
 		},
-		isFile: func(name string) bool { return !strings.Contains(name, "missing") },
+		// The search of a test: a name with "missing" has only a batch
+		// file beside it, a bare name is found in C:\Apps.
+		lookPath: func(name string) (string, error) {
+			switch {
+			case strings.Contains(name, "missing"):
+				return name + ".bat", nil
+			case !strings.ContainsAny(name, `\/`):
+				return `C:\Apps\` + name, nil
+			}
+			return name, nil
+		},
 	}
 }
 
@@ -65,10 +75,10 @@ func TestBrowserOpen(t *testing.T) {
 		{"windows BROWSER program", "windows", map[string]string{"BROWSER": `C:\Apps\Firefox.EXE`}, true, []string{`C:\Apps\Firefox.EXE`, a}},
 		{"windows BROWSER batch file", "windows", map[string]string{"BROWSER": "open.bat"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER bare name", "windows", map[string]string{"BROWSER": "firefox"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
-		{"windows BROWSER bare .exe", "windows", map[string]string{"BROWSER": "firefox.exe"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
-		{"windows BROWSER relative .exe", "windows", map[string]string{"BROWSER": `apps\firefox.exe`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
-		{"windows BROWSER missing .exe", "windows", map[string]string{"BROWSER": `C:\missing\firefox.exe`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
-		{"windows BROWSER UNC program", "windows", map[string]string{"BROWSER": `\\server\apps\firefox.exe`}, true, []string{`\\server\apps\firefox.exe`, a}},
+		{"windows BROWSER bare .exe", "windows", map[string]string{"BROWSER": "firefox.exe"}, true, []string{`C:\Apps\firefox.exe`, a}},
+		{"windows BROWSER relative .exe", "windows", map[string]string{"BROWSER": `apps\firefox.exe`}, true, []string{`apps\firefox.exe`, a}},
+		{"windows BROWSER .exe found as a batch file", "windows", map[string]string{"BROWSER": `C:\missing\firefox.exe`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
+		{"windows BROWSER bare .exe found as a batch file", "windows", map[string]string{"BROWSER": "missing.exe"}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER .exe folder", "windows", map[string]string{"BROWSER": `C:\x.exe\open.cmd`}, true, []string{"rundll32.exe", "url.dll,FileProtocolHandler", a}},
 		{"windows BROWSER in a remote shell", "windows", map[string]string{"BROWSER": "firefox"}, false, nil},
 		{"windows display variables do not count", "windows", map[string]string{"DISPLAY": ":0", "XDG_SESSION_TYPE": "x11"}, false, nil},

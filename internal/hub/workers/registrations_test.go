@@ -424,6 +424,10 @@ func TestRegistrationServiceLimits(t *testing.T) {
 		if again := h.connect(key).pending(); again.RequestID != p.RequestID || again.State != proto.RegisterAwaitingApproval {
 			t.Errorf("reconnect = %+v, want the filed request %s", again, p.RequestID)
 		}
+		// A request whose deadline passed needs a new sign-in: the limits
+		// hold its key before the key work.
+		h.clock.Advance(8 * 24 * time.Hour)
+		h.connect(key).refusedBeforeKeyWork(proto.CodeRateLimited)
 	})
 
 	t.Run("mode not enabled", func(t *testing.T) {

@@ -77,7 +77,7 @@ func (r ExecRunner) Run(ctx context.Context, stdin string, args ...string) (stri
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.Path, args...)
 	cmd.WaitDelay = 2 * time.Second
-	hideWindow(cmd)
+	hideWindow(cmd, len(args) > 1 && args[0] == "worker" && args[1] == "up")
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}

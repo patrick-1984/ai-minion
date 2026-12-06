@@ -14,7 +14,7 @@
 //    that was open is open again;
 //  - a choice the person made in a select[data-keep-value] (the owner of a
 //    registration request) is chosen again, matched by the select's id, while
-//    the new list still offers it;
+//    the new list still offers it; an untouched select keeps the new default;
 //  - the filter form lives outside the swapped region and is never touched;
 //  - a polite status line announces only the short summary ("3 of 7 workers"),
 //    and only when it changed; the list itself is not a live region.
@@ -103,12 +103,18 @@
     return out;
   }
 
-  // keptValues lists the values of the select[data-keep-value] by their id.
+  // keptValues lists the values the person chose in the select[data-keep-value]
+  // (other than the option the page selected), by their id.
   function keptValues(list) {
     var out = [];
     var found = list.querySelectorAll('select[data-keep-value]');
     for (var i = 0; i < found.length; i++) {
-      if (found[i].id) { out.push({ id: found[i].id, value: found[i].value }); }
+      var opts = found[i].options || [];
+      var chosen = false;
+      for (var j = 0; j < opts.length; j++) {
+        if (opts[j].value === found[i].value && !opts[j].defaultSelected) { chosen = true; }
+      }
+      if (found[i].id && chosen) { out.push({ id: found[i].id, value: found[i].value }); }
     }
     return out;
   }

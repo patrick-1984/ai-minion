@@ -7,8 +7,9 @@ const fs = require('fs');
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const fail = (m) => { console.error('FAIL: ' + m); process.exit(1); };
 
-function select(id, values, value) {
-  return { id, value, options: values.map(v => ({ value: v })) };
+// select is a select whose page-selected option is def and whose value is value.
+function select(id, values, value, def) {
+  return { id, value, options: values.map(v => ({ value: v, defaultSelected: v === (def === undefined ? value : def) })) };
 }
 const list = {
   id: 'registrations', selects: [],
@@ -30,14 +31,22 @@ new Function('document', 'window', src)(document, window);
 const fire = (n) => l[n].forEach(f => f({ target: list }));
 
 // The admin chose u-bob for request A; request B arrives.
-list.selects = [select('reg-owner-A', ['u-root', 'u-bob'], 'u-bob')];
+list.selects = [select('reg-owner-A', ['u-root', 'u-bob'], 'u-bob', 'u-root')];
 fire('htmx:sseBeforeMessage');
 list.selects = [select('reg-owner-A', ['u-root', 'u-bob'], 'u-root'), select('reg-owner-B', ['u-root', 'u-bob'], 'u-root')];
 fire('htmx:sseMessage');
 if (list.selects[0].value !== 'u-bob') fail('the chosen owner was reset: ' + list.selects[0].value);
 if (list.selects[1].value !== 'u-root') fail('another request changed: ' + list.selects[1].value);
 
+// An untouched select keeps the default of the new list.
+list.selects = [select('reg-owner-C', ['u-root', 'u-bob'], 'u-root')];
+fire('htmx:sseBeforeMessage');
+list.selects = [select('reg-owner-C', ['u-root', 'u-bob'], 'u-bob')];
+fire('htmx:sseMessage');
+if (list.selects[0].value !== 'u-bob') fail('an untouched select did not keep the new default: ' + list.selects[0].value);
+
 // An owner the new list no longer offers is not chosen.
+list.selects = [select('reg-owner-A', ['u-root', 'u-bob'], 'u-bob', 'u-root')];
 fire('htmx:sseBeforeMessage');
 list.selects = [select('reg-owner-A', ['u-root'], 'u-root')];
 fire('htmx:sseMessage');

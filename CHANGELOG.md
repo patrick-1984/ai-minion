@@ -13,7 +13,7 @@
 - **Registration page without Fetch Metadata or Referer** (referrers turned off on a plain-HTTP Hub, or a proxy that rewrites Host): the sign-in no longer loops back to the page; a start link to click, bound to the browser by a SameSite=Strict cookie, starts it.
 - **One pending Hub per Worker profile.** Two registrations that run at the same time on one profile no longer overwrite or delete each other's resume record (the second stops), and a registration and an invitation code exchange refuse to start while the other one waits at another Hub.
 - **`worker up --replace` without a terminal** waits at most 31 minutes for the new Worker's sign-in, then restores the old Worker; a registration that another run's enrollment at another Hub overtook saves nothing.
-- **Windows `BROWSER`** is used only when it is the absolute path of an existing `.exe` file. The invitation code exchange ignores a revoke that the connection's Hub key did not sign, as the registration does.
+- **Windows `BROWSER`** is used only when the program search finds an `.exe` file for it (never a batch file such as `x.exe.bat`), which is then started by its path. The invitation code exchange ignores a revoke that the connection's Hub key did not sign, as the registration does.
 - **Tray:** the sign-in window asks which identity provider to use when the Hub offers several; on Windows a newer sign-in text replaces the open message box, which has **Open in browser**; on Linux and macOS a tray started from a terminal no longer makes `worker up` wait for the sign-in on that terminal.
 - **Docker Compose without a code:** the guide and `worker.yaml` say how the Worker registers by a sign-in (no `MINION_CODE_FILE`, command `worker up --foreground --register`).
 

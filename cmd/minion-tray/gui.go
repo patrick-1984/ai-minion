@@ -94,7 +94,7 @@ func signInDetails(ctx context.Context, text string) {
 	opts := []zenity.Option{zenity.Title("Minion: sign in"), zenity.Context(ctx)}
 	addr := tray.SignInAddress(text)
 	if addr != "" {
-		opts = append(opts, zenity.ExtraButton("Open in browser"))
+		opts = append(opts, zenity.OKLabel("Close"), zenity.ExtraButton("Open in browser"))
 	}
 	if err := zenity.Info(text, opts...); errors.Is(err, zenity.ErrExtraButton) {
 		if err := tray.OpenAddress(addr); err != nil {

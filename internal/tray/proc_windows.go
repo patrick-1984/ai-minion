@@ -12,7 +12,7 @@ import (
 // a console program, so without it every poll would flash a console window.
 const createNoWindow = 0x08000000
 
-func hideWindow(cmd *exec.Cmd) {
+func hideWindow(cmd *exec.Cmd, _ bool) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow}
 }
 

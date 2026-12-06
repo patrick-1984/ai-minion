@@ -667,7 +667,7 @@ func (e *Enrollments) pendingHubIs(ctx context.Context, prev *store.RegisterResu
 // RegisterFromEnrollResumeIfLive turns the enrolment resume record of an
 // invitation code exchange into the registration resume record r (flow 4.3),
 // under the same guard as [Enrollments.SaveRegisterResumeIfLive]; a
-// registration resume record of another Hub root refuses it with
+// registration resume record of another Hub root or request refuses it with
 // [ErrPendingHubChanged].
 func (e *Enrollments) RegisterFromEnrollResumeIfLive(ctx context.Context, gen uint64, r store.RegisterResume, live func() bool) error {
 	return e.lockedIf(ctx, gen, func() error {
@@ -676,7 +676,7 @@ func (e *Enrollments) RegisterFromEnrollResumeIfLive(ctx context.Context, gen ui
 		}
 		if reg, ok, err := e.LoadRegisterResume(ctx); err != nil {
 			return err
-		} else if ok && !bytes.Equal(reg.RootPub, r.RootPub) {
+		} else if ok && (!bytes.Equal(reg.RootPub, r.RootPub) || reg.RequestID != r.RequestID) {
 			return ErrPendingHubChanged
 		}
 		return e.repo.RegisterFromEnrollResume(ctx, r)

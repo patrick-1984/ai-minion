@@ -4,28 +4,39 @@ package tray
 
 import (
 	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
-// A command of the tray runs in a session of its own, without the
-// controlling terminal of a tray started from a terminal (follow-up C17):
-// the shell it starts is its session's leader.
-func TestRunnerDetachesFromTheTerminal(t *testing.T) {
-	sh, err := exec.LookPath("sh")
-	if err != nil {
-		t.Skip("no sh")
-	}
+// The tray's worker up runs in a session of its own, without the controlling
+// terminal of a tray started from a terminal (follow-up C17): the program it
+// starts is the leader of its session. Its other commands are started as
+// before.
+func TestRunnerDetachesWorkerUpFromTheTerminal(t *testing.T) {
 	if _, err := exec.LookPath("ps"); err != nil {
 		t.Skip("no ps")
 	}
-	out, err := ExecRunner{Path: sh}.Run(context.Background(), "", "-c", `echo "$$ $(ps -o sid= -p $$)"`)
-	if err != nil {
+	script := filepath.Join(t.TempDir(), "minion")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$$ $(ps -o sid= -p $$)\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	f := strings.Fields(out)
-	if len(f) != 2 || f[0] != f[1] {
-		t.Errorf("pid and session id %q: not a session of its own", out)
+	for _, tc := range []struct {
+		args   []string
+		leader bool
+	}{
+		{[]string{"worker", "up", "--register"}, true},
+		{[]string{"worker", "status", "--json"}, false},
+	} {
+		out, err := ExecRunner{Path: script}.Run(context.Background(), "", tc.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := strings.Fields(out)
+		if len(f) != 2 || (f[0] == f[1]) != tc.leader {
+			t.Errorf("%v: pid and session %q, want a session of its own: %v", tc.args, out, tc.leader)
+		}
 	}
 }
