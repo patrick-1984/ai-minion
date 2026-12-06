@@ -117,6 +117,10 @@ type ClientHub struct {
 	// APIKeyFile is the path from MINION_API_KEY_FILE; empty when unset. The
 	// key itself is read from it for each request, never here.
 	APIKeyFile string
+	// LoginFile is the file of `minion login` whose Hub is URL. The command
+	// line sets it, never [ResolveClientHub]: it is used only when neither a
+	// Hub URL nor MINION_API_KEY_FILE is set.
+	LoginFile string
 	// CAFile is the private CA file; empty when unset.
 	CAFile string
 	// Insecure turns the certificate verification off for this client.
