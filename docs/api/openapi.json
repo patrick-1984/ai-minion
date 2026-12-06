@@ -90,7 +90,10 @@
                             "path_protected",
                             "path_sensitive",
                             "file_type_refused",
-                            "access_withdrawn"
+                            "access_withdrawn",
+                            "caller_proof_required",
+                            "caller_proof_invalid",
+                            "caller_proof_replayed"
                           ]
                         }
                       }
@@ -101,7 +104,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, access_withdrawn."
+        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, access_withdrawn, caller_proof_required, caller_proof_invalid, caller_proof_replayed."
       },
       "Error404": {
         "content": {
@@ -1803,7 +1806,10 @@
           "integrity_failed",
           "transfer_expired",
           "not_ready",
-          "access_withdrawn"
+          "access_withdrawn",
+          "caller_proof_required",
+          "caller_proof_invalid",
+          "caller_proof_replayed"
         ],
         "type": "string"
       },

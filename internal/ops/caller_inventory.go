@@ -396,6 +396,21 @@ func LookupCallers(op string) (OpCallers, bool) {
 	return OpCallers{}, false
 }
 
+// HubOwnedMembers returns the argument members of op that are the Hub's own
+// on a signed call (epic E5): the members the Hub sets or changes between the
+// call and the request (the column HubMembers of the inventory, not the
+// producer list of [HiddenMember]), sorted. The Hub relays them in hub_args;
+// the target takes each of them from hub_args, or its default, and never
+// from the caller's signed bytes, and every other member from those bytes
+// only. nil for an operation that has none or no row.
+func HubOwnedMembers(op string) []string {
+	r, ok := LookupCallers(op)
+	if !ok || len(r.HubMembers) == 0 {
+		return nil
+	}
+	return r.HubMembers
+}
+
 // clone returns a copy that shares no slice memory with r.
 func (r OpCallers) clone() OpCallers {
 	r.Classes = slices.Clone(r.Classes)
