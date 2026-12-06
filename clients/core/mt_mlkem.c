@@ -8,13 +8,33 @@
 
 #include "mt_crypto.h"
 
+/* mlkem-native declares its polynomial types 32-byte aligned (MLK_DEFAULT_ALIGN); malloc guarantees less (8 or 16
+ * bytes). Over-allocate, align up and keep the pointer malloc returned just below the aligned block. */
+#define MT_MLKEM_ALIGN 32
+static void *mt_mlkem_alloc(size_t n)
+{
+	unsigned char *raw = malloc(n + MT_MLKEM_ALIGN + sizeof(void *));
+	uintptr_t a;
+	if (!raw)
+		return NULL;
+	a = ((uintptr_t)(raw + sizeof(void *)) + (MT_MLKEM_ALIGN - 1)) & ~(uintptr_t)(MT_MLKEM_ALIGN - 1);
+	((void **)a)[-1] = raw;
+	return (void *)a;
+}
+
+static void mt_mlkem_free(void *p)
+{
+	if (p)
+		free(((void **)p)[-1]);
+}
+
 #define MLK_CONFIG_PARAMETER_SET 1024
 #define MLK_CONFIG_NAMESPACE_PREFIX mt_mlkem
 #define MLK_CONFIG_INTERNAL_API_QUALIFIER static
 #define MLK_CONFIG_NO_RANDOMIZED_API
 #define MLK_CONFIG_CUSTOM_ALLOC_FREE
-#define MLK_CUSTOM_ALLOC(v, T, N) T *(v) = (T *)malloc(sizeof(T) * (N))
-#define MLK_CUSTOM_FREE(v, T, N) free(v)
+#define MLK_CUSTOM_ALLOC(v, T, N) T *(v) = (T *)mt_mlkem_alloc(sizeof(T) * (N))
+#define MLK_CUSTOM_FREE(v, T, N) mt_mlkem_free(v)
 /* the upstream default configuration, found through the include path of the core directory */
 #define MLK_CONFIG_FILE "third_party/mlkem-native/mlkem/mlkem_native_config.h"
 #include "third_party/mlkem-native/mlkem/mlkem_native.c"

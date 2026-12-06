@@ -15,6 +15,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -114,20 +115,22 @@ func TestClassicalWithOlderPeers(t *testing.T) {
 	}
 }
 
-// dropMember removes a member from a JSON object body.
+// dropMember removes a string member (and the comma before it) from a JSON
+// object body, keeping every other byte as it was.
 func dropMember(t *testing.T, body []byte, name string) []byte {
 	t.Helper()
-	var m map[string]json.RawMessage
-	if err := json.Unmarshal(body, &m); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := m[name]; !ok {
+	key := []byte(`,"` + name + `":"`)
+	i := bytes.Index(body, key)
+	if i < 0 {
 		t.Fatalf("no %s in %s", name, body)
 	}
-	delete(m, name)
-	out, err := json.Marshal(m)
-	if err != nil {
-		t.Fatal(err)
+	j := bytes.IndexByte(body[i+len(key):], '"')
+	if j < 0 {
+		t.Fatalf("unterminated %s", name)
+	}
+	out := append(bytes.Clone(body[:i]), body[i+len(key)+j+1:]...)
+	if helloMember(t, out, name) != nil {
+		t.Fatalf("%s still present", name)
 	}
 	return out
 }
@@ -140,6 +143,9 @@ func TestRemovedKemMembersFailTheHandshake(t *testing.T) {
 		fromWorker bool
 		edit       func(t *testing.T, body []byte) []byte
 	}
+	// A removal leaves well-formed hellos: only the authentication of the
+	// transcript (sig_hub, or the CPace confirmation in the code modes) can
+	// catch it.
 	changes := map[string][]change{
 		"kem_w removed":  {{true, func(t *testing.T, b []byte) []byte { return dropMember(t, b, "kem_w") }}},
 		"kem_ct removed": {{false, func(t *testing.T, b []byte) []byte { return dropMember(t, b, "kem_ct") }}},
@@ -176,7 +182,10 @@ func TestRemovedKemMembersFailTheHandshake(t *testing.T) {
 				if o.workerErr == nil || o.hubErr == nil {
 					t.Fatalf("worker %v, hub %v", o.workerErr, o.hubErr)
 				}
-				t.Logf("worker: %v; hub: %v", o.workerErr, o.hubErr)
+				authFailed := errors.Is(o.workerErr, ErrBadSignature) || errors.Is(o.hubErr, ErrPairingConfirm)
+				if strings.HasSuffix(cname, "removed") && !authFailed {
+					t.Fatalf("not refused by the transcript authentication: worker %v, hub %v", o.workerErr, o.hubErr)
+				}
 			})
 		}
 	}
@@ -194,6 +203,9 @@ func TestMalformedKemMembersAreRefused(t *testing.T) {
 		raw, err := json.Marshal(identity.B64(v))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if v == nil {
+			raw = json.RawMessage("null")
 		}
 		m[name] = raw
 		out, err := json.Marshal(m)
@@ -215,6 +227,10 @@ func TestMalformedKemMembersAreRefused(t *testing.T) {
 		{"kem_w not reduced", true, false, "kem_w", bytes.Repeat([]byte{0xff}, mlkem.EncapsulationKeySize1024), true},
 		{"short kem_ct", false, false, "kem_ct", make([]byte, mlkem.CiphertextSize1024-1), false},
 		{"kem_ct without kem_w", false, true, "kem_ct", make([]byte, mlkem.CiphertextSize1024), false},
+		{"empty kem_w", true, false, "kem_w", []byte{}, true},
+		{"null kem_w", true, false, "kem_w", nil, true},
+		{"empty kem_ct", false, false, "kem_ct", []byte{}, false},
+		{"null kem_ct", false, false, "kem_ct", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wc, hc, _, _ := connectConfigs(t)

@@ -505,6 +505,9 @@ func WorkerHandshake(conn net.Conn, cfg WorkerConfig) (res *WorkerResult, err er
 	if err != nil {
 		return nil, err
 	}
+	if len(hub.KemCT) == 0 && memberPresent(hubBytes, "kem_ct") {
+		return nil, fmt.Errorf("%w: kem_ct must be %d bytes", ErrProtocol, mlkem.CiphertextSize1024)
+	}
 	hubPub := ed25519.PublicKey(hub.HubPub)
 	hash := TranscriptHash(workerBytes, hubBytes)
 
@@ -898,6 +901,9 @@ func HubHandshake(conn net.Conn, cfg HubConfig) (res *HubResult, err error) {
 	if err := checkWorkerHello(&wh); err != nil {
 		return nil, err
 	}
+	if len(wh.KemW) == 0 && memberPresent(workerBytes, "kem_w") {
+		return nil, fmt.Errorf("%w: kem_w must be %d bytes", ErrProtocol, mlkem.EncapsulationKeySize1024)
+	}
 	var kemEK *mlkem.EncapsulationKey1024
 	if len(wh.KemW) > 0 && !cfg.classical {
 		if kemEK, err = mlkem.NewEncapsulationKey1024(wh.KemW); err != nil {
@@ -1157,6 +1163,18 @@ func expectSig(conn net.Conn, pub ed25519.PublicKey, p identity.Purpose, hash []
 		return fmt.Errorf("%w: %s", ErrBadSignature, p)
 	}
 	return nil
+}
+
+// memberPresent reports whether the JSON object body has the member name: an
+// empty or null kem_w or kem_ct is refused like any other wrong size, only
+// its absence means an older peer.
+func memberPresent(body []byte, name string) bool {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(body, &m) != nil {
+		return false
+	}
+	_, ok := m[name]
+	return ok
 }
 
 // openChannel derives the keys (AD-6 step 6) and wraps conn. peerEph is the
