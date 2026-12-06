@@ -832,6 +832,32 @@ func TestWorkerRegisterCLIEnrolledElsewhereMeanwhile(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.stateDir(), "config.json")); err == nil {
 		t.Error("settings saved")
 	}
+
+	// The same address, but a Hub whose key is not the given fingerprint.
+	other, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg2 := newFakeRegistration(t)
+	reg2.result = &agent.RegisterResult{AlreadyEnrolled: true, Enrollment: agent.Enrollment{HubURL: regHub, Name: "build-box",
+		Pin: identity.Pin{Pub: other.Public()}}}
+	g, _ := regFixture(t, &codeTTY{}, reg2, nil)
+	pinned, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := identity.FingerprintOf(pinned.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err = g.runIn(readFailer{t}, "--configure-only", "--server", regHub, "--share-existing", "later", "--register",
+		"--hub-fingerprint", string(fp))
+	if err == nil || !strings.Contains(err.Error(), "does not match the given Hub fingerprint") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(g.stateDir(), "config.json")); err == nil {
+		t.Error("settings saved")
+	}
 }
 
 // A Worker without a terminal shows the sign-in address and code in

@@ -913,23 +913,30 @@ func TestWorkerRegisterOnePendingHub(t *testing.T) {
 		waitRun(t, doneA)
 	})
 
-	t.Run("code exchange at another Hub", func(t *testing.T) {
-		h := newStubRegHub(t)
-		w := newCodeWorker(t, "")
-		root := bytes.Repeat([]byte{3}, 32)
-		if err := w.st.SaveEnrollResume(ctx, store.EnrollResume{HubURL: "https://other.example", PairingID: identity.NewPairingCode().PairingID(),
-			RootPub: root, Serial: 1, CertSHA256: bytes.Repeat([]byte{4}, 32)}); err != nil {
-			t.Fatal(err)
-		}
-		done, cancel := startRegister(w.registerer(t, h.url(), expecting(h.expect())))
-		defer cancel()
-		if out := waitRun(t, done); !errors.Is(out.err, ErrEnrollResumeOtherHub) {
-			t.Fatalf("run: %v", out.err)
-		}
-		if n := len(h.seenHellos()); n != 0 {
-			t.Errorf("%d hellos sent", n)
-		}
-	})
+	// Also at the same address: the code authenticated a root that a
+	// registration by TLS must not replace.
+	for name, addr := range map[string]func(h *stubRegHub) string{
+		"code exchange at another Hub":      func(*stubRegHub) string { return "https://other.example" },
+		"code exchange at the same address": func(h *stubRegHub) string { return h.url() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newStubRegHub(t)
+			w := newCodeWorker(t, "")
+			root := bytes.Repeat([]byte{3}, 32)
+			if err := w.st.SaveEnrollResume(ctx, store.EnrollResume{HubURL: addr(h), PairingID: identity.NewPairingCode().PairingID(),
+				RootPub: root, Serial: 1, CertSHA256: bytes.Repeat([]byte{4}, 32)}); err != nil {
+				t.Fatal(err)
+			}
+			done, cancel := startRegister(w.registerer(t, h.url(), trustingTLS))
+			defer cancel()
+			if out := waitRun(t, done); !errors.Is(out.err, ErrEnrollResumeOtherHub) {
+				t.Fatalf("run: %v", out.err)
+			}
+			if n := len(h.seenHellos()); n != 0 {
+				t.Errorf("%d hellos sent", n)
+			}
+		})
+	}
 
 	t.Run("registration at another Hub", func(t *testing.T) {
 		w := newCodeWorker(t, "")

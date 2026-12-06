@@ -207,6 +207,8 @@ type regFront struct {
 	name, hub string
 	// preRegistered: the request came from the code of a pre-registration.
 	preRegistered bool
+	// expect is the Hub fingerprint the command was given (zero for none).
+	expect identity.FingerprintMatcher
 	// signInWait, when not zero, bounds the whole run until f.until: a
 	// replacement without a terminal does not keep the old Worker stopped
 	// while a Hub that stopped answering keeps the sign-in open.
@@ -461,7 +463,7 @@ func (d workerCodeDeps) registerHere(ctx context.Context, s agent.Settings, f *r
 	if err != nil {
 		return false, err
 	}
-	f.hub = hub.Server
+	f.hub, f.expect = hub.Server, expect
 	return f.follow(ctx, run, views, d.firstAnswerWait())
 }
 
@@ -537,6 +539,10 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 			if enrolled := o.res.Enrollment.HubURL; o.res.AlreadyEnrolled && enrolled != "" && !sameHubURL(enrolled, f.hub) {
 				return false, fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
 					"nothing was changed. To register it with that Hub, run the command again with --replace", safeURL(enrolled), safeURL(f.hub))
+			}
+			if o.res.AlreadyEnrolled && !f.expect.IsZero() && !f.expect.Matches(o.res.Enrollment.Pin.Pub) {
+				return false, errors.New("this Worker was enrolled with a Hub whose key does not match the given Hub fingerprint while this " +
+					"command ran; nothing was changed. To register it with that Hub, run the command again with --replace")
 			}
 			f.registered(o.res.Enrollment.Name)
 			return true, nil

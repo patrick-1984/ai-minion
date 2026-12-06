@@ -436,11 +436,13 @@ func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollmen
 		run.rec = &rec
 	} else if er, ok, err := e.LoadEnrollResume(ctx); err != nil {
 		return nil, Enrollment{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
-	} else if ok && !sameHubAddress(er.HubURL, r.cfg.HubURL) {
+	} else if ok {
 		// One pending Hub: an invitation code exchange that waits for its
-		// welcome at another Hub is finished or replaced first.
-		return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the enrollment ends. To register at this Hub "+
-			"instead, run minion worker up --replace (or minion worker reset first)", ErrEnrollResumeOtherHub, hubLabel(er.HubURL))
+		// welcome holds the Hub root the code authenticated; it is finished
+		// with the code or replaced first, also at the same address.
+		return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the enrollment ends. Run the command with the "+
+			"same invitation code again to finish it, or minion worker up --replace (or minion worker reset first) to register instead",
+			ErrEnrollResumeOtherHub, hubLabel(er.HubURL))
 	}
 	return run, Enrollment{}, false, nil
 }
