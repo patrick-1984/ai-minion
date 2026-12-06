@@ -209,6 +209,62 @@ func TestRunHubRestoreOfASchema45ArchiveGainsInvitationCodes(t *testing.T) {
 	}
 }
 
+// Migration 0047 (policy revision of the access map): an archive of the
+// schema before it restores, and the restored Hub starts the revision at 1;
+// an archive of a later schema carries the revision it had.
+func TestRunHubRestoreOfASchema46ArchiveGainsThePolicyRevision(t *testing.T) {
+	ctx := context.Background()
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	restore := func(src string) (*store.Store, string) {
+		t.Helper()
+		archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+		if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(t.TempDir(), "restored")
+		var out bytes.Buffer
+		if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		r, err := store.Open(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		return r, out.String()
+	}
+
+	old := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(old, store.WithMigrations(migrationsBelow(t, "0047"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	r, out := restore(old)
+	if m := regexp.MustCompile(`archive schema (\d+),`).FindStringSubmatch(out); m == nil || m[1] != "46" {
+		t.Fatalf("want archive schema 46 in %q", out)
+	}
+	if v, err := r.PolicyRevision(ctx); err != nil || v != 1 {
+		t.Fatalf("policy revision after the restore = %d, %v; want 1", v, err)
+	}
+
+	cur := filepath.Join(t.TempDir(), "hub")
+	s, err = store.Open(cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := s.NextPolicyRevision(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+	r, _ = restore(cur)
+	if v, err := r.PolicyRevision(ctx); err != nil || v != 5 {
+		t.Fatalf("policy revision after the restore = %d, %v; want 5", v, err)
+	}
+}
+
 // Migration 0046 (invitation codes): a code survives a backup and a restore,
 // and its sealed value opens with the restored data key.
 func TestRunHubRestoreCarriesInvitationCodes(t *testing.T) {
