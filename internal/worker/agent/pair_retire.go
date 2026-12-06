@@ -93,7 +93,18 @@ type RetiredIdentity struct {
 	// ops.RetireReasonReset or ops.RetireReasonReplace; empty for a key
 	// renewal.
 	Reason string
+	// EnrollPending marks an identity kept from the resume record of an
+	// enrollment that had not committed ([LeavingIdentity]): that enrollment
+	// may still be admitted at the Hub, so a not_enrolled answer completes the
+	// revocation only once [enrollPendingSettle] has passed since RetiredAt.
+	EnrollPending bool
 }
+
+// enrollPendingSettle is how long after RetiredAt an enrollment attempt that
+// was in flight when its identity was kept can still be admitted at the Hub:
+// well beyond the dial and handshake timeouts of one attempt (an attempt that
+// starts later finds the enrollment generation moved and is not made).
+const enrollPendingSettle = 10 * time.Minute
 
 // Fingerprint returns the fingerprint of the old key.
 func (r RetiredIdentity) Fingerprint() string { return string(r.Key.Fingerprint()) }
@@ -111,6 +122,8 @@ type retiredMeta struct {
 	// Reason is the reason for the Hub's audit record (absent for a key
 	// renewal; an earlier release ignores it).
 	Reason string `json:"reason,omitempty"`
+	// EnrollPending is RetiredIdentity.EnrollPending.
+	EnrollPending bool `json:"enroll_pending,omitempty"`
 }
 
 // RetiredStore holds the pending revocations: for each old identity a private
@@ -126,6 +139,20 @@ type RetiredStore struct {
 // NewRetiredStore returns the store of the state directory stateDir.
 func NewRetiredStore(stateDir string) *RetiredStore {
 	return &RetiredStore{dir: filepath.Join(stateDir, retiredDirName), write: identity.WritePrivate}
+}
+
+// ReplaceBackupSuffix names the private copy of the old state directory that
+// `minion worker up --replace` keeps beside it until the new Worker is live.
+// While it exists the [Retirer] holds back the pending revocations of the
+// profile: the replacement may still roll back and bring the old identity
+// back (P6).
+const ReplaceBackupSuffix = ".replace-backup"
+
+// heldByReplacement reports whether a replacement of the profile may still
+// roll back ([ReplaceBackupSuffix]).
+func (s *RetiredStore) heldByReplacement() bool {
+	_, err := os.Lstat(filepath.Dir(s.dir) + ReplaceBackupSuffix)
+	return err == nil
 }
 
 // RetiredStore returns the pending revocations of this Worker's state
@@ -313,7 +340,7 @@ func (s *RetiredStore) writeMeta(metaPath string, r RetiredIdentity) error {
 	raw, err := json.Marshal(retiredMeta{
 		Version: 2, HubURL: r.HubURL, HubPub: identity.B64(r.Pin.Pub), PinSeq: r.Pin.Seq,
 		WorkerID: r.WorkerID, RetiredAt: r.RetiredAt.UTC(),
-		MaxSerial: r.MaxSerial, CertSHA256: identity.B64(r.CertSHA256), Reason: r.Reason,
+		MaxSerial: r.MaxSerial, CertSHA256: identity.B64(r.CertSHA256), Reason: r.Reason, EnrollPending: r.EnrollPending,
 	})
 	if err != nil {
 		return err
@@ -423,6 +450,7 @@ func (s *RetiredStore) loadFrom(fp, metaPath string) (RetiredIdentity, error) {
 	return RetiredIdentity{
 		Key: k, HubURL: m.HubURL, Pin: identity.Pin{Pub: ed25519.PublicKey(m.HubPub), Seq: m.PinSeq}, WorkerID: m.WorkerID, RetiredAt: m.RetiredAt,
 		MaxSerial: m.MaxSerial, CertSHA256: []byte(m.CertSHA256), RatchetSeeded: m.Version >= 2, Reason: m.Reason,
+		EnrollPending: m.EnrollPending,
 	}, nil
 }
 
@@ -525,6 +553,9 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 	if listErr != nil {
 		r.log.Warn("some pending revocations cannot be read", "error", listErr.Error())
 		remaining++
+	}
+	if len(list) > 0 && r.cfg.Store.heldByReplacement() {
+		return remaining + len(list), nil
 	}
 	for _, listed := range list {
 		if ctx.Err() != nil {
@@ -758,6 +789,9 @@ func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, er
 			// memory of the root's earlier serials. A later validated
 			// connection with serial >= the seed may retire it.
 			return "", errors.New("not_enrolled on the first validated connection after the upgrade; the entry stays pending until a later validated connection")
+		}
+		if id.EnrollPending && r.clk.Now().Before(id.RetiredAt.Add(enrollPendingSettle)) {
+			return "", errors.New("the Hub does not know this Worker yet, but an enrollment that was in progress may still be admitted there; the request is kept and asked again")
 		}
 		if guard.check() {
 			return "", errRetireExpired

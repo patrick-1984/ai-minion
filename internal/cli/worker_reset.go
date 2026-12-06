@@ -183,9 +183,11 @@ func runWorkerReset(cmd *cobra.Command, deps workerResetDeps, yes bool) error {
 		return err
 	}
 	printResetReport(out, stateDir, rep)
-	if rep.Leaving != "" {
+	if len(rep.Leaving) > 0 {
 		name, _ := res.Resolve(config.KeyName)
-		tellOldHub(cmd.Context(), out, deps.hubDialer, stateDir, rep.Leaving, name.Value)
+		for _, fp := range rep.Leaving {
+			tellOldHub(cmd.Context(), out, deps.hubDialer, stateDir, fp, name.Value)
+		}
 	}
 	return nil
 }
@@ -253,6 +255,8 @@ It deletes:
   - the Worker key pair (a new Hub sees a new Worker)
   - the pinned Hub key and the enrollment
   - the share selection and the local policy
+The Hub this Worker is enrolled with is asked to remove it for good; while
+that Hub cannot be reached, the request is repeated until it answers.
 It keeps your tmux sessions and the session counter.
 Continue? [y/N] `, stateDir)
 	if err != nil {
@@ -280,7 +284,7 @@ func printResetReport(w io.Writer, stateDir string, rep agent.ResetReport) {
 	_, _ = fmt.Fprintf(w, "Worker reset: the key pair, the pin and enrollment, the share selection and the local policy are deleted (state %s).\n", stateDir)
 	_, _ = fmt.Fprintln(w, "Your tmux sessions and the session counter were not touched.")
 	_, _ = fmt.Fprintln(w, "The next \"minion worker up\" runs the first-run wizard.")
-	if rep.WasEnrolled && rep.Leaving == "" {
+	if rep.WasEnrolled && len(rep.Leaving) == 0 {
 		// The enrollment recorded no Hub address: the Hub cannot be told.
 		_, _ = fmt.Fprintln(w, "The Hub still lists this Worker: remove it there.")
 	}

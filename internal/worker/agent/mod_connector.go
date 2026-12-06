@@ -256,8 +256,13 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	}
 
 	// What an interrupted reset staged is settled against the enrollment
-	// before the connector can change it (P6).
-	if err := ReconcileStagedRevocations(ctx, enr.repo, s.StateDir); err != nil {
+	// before the connector can change it (P6). The wait for the enrollment
+	// lock is bounded: a pairing in another process holds it across round
+	// trips, and the next start settles again.
+	sctx, scancel := context.WithTimeout(ctx, stateLockWait)
+	err = ReconcileStagedRevocations(sctx, enr.repo, s.StateDir)
+	scancel()
+	if err != nil {
 		log.Warn("cannot settle the revocations an interrupted reset left; they stay staged", "error", err.Error())
 	}
 	// The loop ends through its own context, not the start context: that one

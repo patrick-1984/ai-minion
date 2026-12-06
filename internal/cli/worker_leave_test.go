@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -268,23 +270,71 @@ func TestWorkerLeaveReplaceReadsTheEnrollmentFromTheStoppedCopy(t *testing.T) {
 	}
 }
 
-// An enrolled copy whose identity cannot be kept (no Hub address recorded) is
-// kept and reported, and the command does not report plain success.
-func TestWorkerLeaveReplaceKeepsTheCopyWhenTheIdentityCannotBeKept(t *testing.T) {
+// An enrolled copy whose identity cannot be kept (no Hub address recorded)
+// stops the replacement before the new Worker starts: the old Worker is kept.
+func TestWorkerLeaveReplaceRollsBackWhenTheIdentityCannotBeKept(t *testing.T) {
 	r := newReplaceRig(t)
 	enrollAt(t, r.stateDir(), "")
 	hub := &leaveHub{t: t, reply: proto.TypeWelcome}
 	r.deps.replace.hubDialer = hub
-	r.enrolledHook()
+	started := false
+	r.hook("enroll", func(agent.Settings) error { started = true; return nil })
 	out, err := r.run(t, "--replace")
-	if err == nil || !strings.Contains(err.Error(), "old Hub cannot be told") {
+	if err == nil || !strings.Contains(err.Error(), "old Worker was kept") {
 		t.Fatalf("err = %v\n%s", err, out)
 	}
-	if _, serr := os.Stat(filepath.Join(r.stateDir()+replaceBackupSuffix, "original", agent.WorkerKeyFile)); serr != nil {
-		t.Fatalf("the old profile copy is gone: %v", serr)
+	if started {
+		t.Fatal("the new Worker started")
+	}
+	if _, serr := os.Stat(filepath.Join(r.stateDir(), agent.WorkerKeyFile)); serr != nil {
+		t.Fatalf("the old key is gone: %v", serr)
 	}
 	if keys, _, _ := hub.seen(); len(keys) != 0 {
 		t.Fatal("the old Hub was contacted")
+	}
+}
+
+// The old identity is a pending revocation of the new profile before the new
+// Worker starts, so an exit after the commit leaves it with the profile that
+// stays; the new Worker service holds it back while the replacement can still
+// roll back.
+func TestWorkerLeaveReplaceKeepsTheOldIdentityBeforeTheNewWorkerStarts(t *testing.T) {
+	r := newReplaceRig(t)
+	dir := r.stateDir()
+	oldKey := enrollAt(t, dir, "https://old.example:8443")
+	hub := &leaveHub{t: t, reply: proto.TypeWelcome}
+	r.deps.replace.hubDialer = hub
+	var checked error
+	r.hook("enroll", func(s agent.Settings) error {
+		p := pendingIn(t, dir)
+		if len(p) != 1 || !bytes.Equal(p[0].Key.Public(), oldKey.Public()) || p[0].Reason != ops.RetireReasonReplace {
+			checked = fmt.Errorf("pending in the new profile at its start = %+v", p)
+			return checked
+		}
+		ret, err := agent.NewRetirer(agent.RetirerConfig{Store: agent.NewRetiredStore(dir), Dialer: hub})
+		if err != nil {
+			return err
+		}
+		if n, err := ret.RunOnce(context.Background()); n != 1 || err != nil {
+			checked = fmt.Errorf("RunOnce during the replacement = %d, %v", n, err)
+			return checked
+		}
+		if keys, _, _ := hub.seen(); len(keys) != 0 {
+			checked = errors.New("the old Hub was contacted before the commit")
+			return checked
+		}
+		r.hubSeen.hub, err = config.ResolveWorkerHub(s.Resolver)
+		return err
+	})
+	out, err := r.run(t, "--replace")
+	if err != nil || checked != nil {
+		t.Fatalf("%v / %v\n%s", err, checked, out)
+	}
+	if keys, _, reasons := hub.seen(); len(keys) != 1 || !slices.Equal(reasons, []string{ops.RetireReasonReplace}) {
+		t.Fatalf("after the commit: keys %x reasons %q", keys, reasons)
+	}
+	if _, err := os.Lstat(dir + replaceBackupSuffix); !os.IsNotExist(err) {
+		t.Fatalf("the copy stays: %v", err)
 	}
 }
 
@@ -312,8 +362,10 @@ func TestWorkerLeaveReplaceSettlesAStagedRevocationBeforeTheCopy(t *testing.T) {
 		if m, _ := filepath.Glob(filepath.Join(dir, "retired", "*.staged")); len(m) != 0 {
 			return errors.New("the new profile carries a staged revocation")
 		}
-		if p := pendingIn(t, dir); len(p) != 0 {
-			return errors.New("the new profile carries a pending revocation of the enrolled identity")
+		for _, p := range pendingIn(t, dir) {
+			if p.Reason != ops.RetireReasonReplace {
+				return errors.New("the new profile carries the revocation the interrupted reset staged")
+			}
 		}
 		return errors.New("the invitation was refused")
 	})

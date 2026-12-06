@@ -661,7 +661,7 @@ func (d inviteHookDeps) run(ctx context.Context, s Settings) error {
 	// What an interrupted reset staged is settled before the key can be used
 	// for an enrollment (P6): the key of a reset that committed goes.
 	if e, ok := state.(*Enrollments); ok {
-		if err := ReconcileStagedRevocations(ctx, e.repo, s.StateDir); err != nil {
+		if _, err := settleStaged(ctx, e.repo, s.StateDir); err != nil {
 			return fmt.Errorf("settle the revocations an interrupted reset left: %w", err)
 		}
 	}

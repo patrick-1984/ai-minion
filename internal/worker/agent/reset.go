@@ -189,8 +189,8 @@ type ResetOptions struct {
 	// revocation with this reason ([LeavingIdentity]), which the caller and the
 	// Worker service's [Retirer] carry out. `minion worker reset` sets
 	// ops.RetireReasonReset. `worker up --replace` leaves it empty: it keeps
-	// the old identity only once the new Worker is live, because until then a
-	// failed replacement brings the old Worker back.
+	// the old identity itself, held back while the replacement can still roll
+	// back and bring the old Worker back ([ReplaceBackupSuffix]).
 	RetireReason string
 }
 
@@ -204,9 +204,10 @@ type ResetReport struct {
 	KeyDeleted bool
 	// ConfigKeys are the keys removed from the config file, sorted.
 	ConfigKeys []string
-	// Leaving is the fingerprint of the identity kept as a pending revocation
-	// ([ResetOptions.RetireReason]); empty when none was kept.
-	Leaving string
+	// Leaving are the fingerprints of the identities that became pending
+	// revocations ([ResetOptions.RetireReason]): the one this reset kept, and
+	// any that an earlier, interrupted reset left staged. Empty when none.
+	Leaving []string
 }
 
 // Nothing reports whether the Worker was already in the unconfigured state.
@@ -224,10 +225,15 @@ func (r ResetReport) Nothing() bool {
 // finishes the job: the database first (without an enrollment the connector
 // does not dial), then the config file, the key last. Every step is
 // idempotent. With [ResetOptions.RetireReason] the identity is first kept as a
-// pending revocation, so that the old Hub removes the Worker; a re-enrollment
-// creates a new Worker with the new key.
-func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
-	var rep ResetReport
+// staged revocation, and [settleStaged] makes it pending once the pairing
+// deletion committed and the key is gone, so that the old Hub removes the
+// Worker; a re-enrollment creates a new Worker with a new key.
+//
+// The whole reset holds the enrollment lock (lock 1 of the hierarchy in
+// enrollment_epoch.go) from the capture of the identity through the deletion
+// of the key and the settlement: no enrollment can load the old key, or
+// create a new one, in between.
+func ResetWorker(ctx context.Context, o ResetOptions) (rep ResetReport, err error) {
 	if o.StateDir == "" || o.Store == nil {
 		return rep, errors.New("agent: reset needs the state directory and the Worker state")
 	}
@@ -240,9 +246,27 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 	if err != nil {
 		return rep, fmt.Errorf("read the config file: %w", err)
 	}
+	release, err := lockEnrollment(ctx, filepath.Join(o.StateDir, enrollLockName))
+	if err != nil {
+		return rep, err
+	}
+	defer release()
+	if o.RetireReason != "" {
+		// Whatever happens below, what is staged is settled against the
+		// state the reset leaves: an identity still enrolled is unstaged, any
+		// other becomes pending once its key is gone. This includes what an
+		// earlier, interrupted reset staged.
+		defer func() {
+			act, serr := settleStaged(ctx, o.Store, o.StateDir)
+			rep.Leaving = append(rep.Leaving, act...)
+			if serr != nil {
+				err = errors.Join(err, fmt.Errorf("keep the old identity for its revocation at the Hub: %w", serr))
+			}
+		}()
+	}
 	// The capture of the identity and the deletion of the pairing run under
-	// the enrollment lock and advance the generation first: a pairing that
-	// committed before is captured, one that started before cannot commit
+	// the enrollment state lock and advance the generation first: a pairing
+	// that committed before is captured, one that started before cannot commit
 	// afterwards (CommitIf).
 	guard := o.Enrollments
 	if repo, ok := o.Store.(EnrollmentRepo); ok && guard == nil {
@@ -272,7 +296,7 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 	}
 
 	keyPath := filepath.Join(o.StateDir, WorkerKeyFile)
-	switch err := os.Remove(keyPath); {
+	switch err := removeDurably(keyPath); {
 	case err == nil:
 		rep.KeyDeleted = true
 	case errors.Is(err, fs.ErrNotExist):
@@ -287,19 +311,15 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 	return rep, nil
 }
 
-// resetPairing is the part of [ResetWorker] that keeps the identity (P6) and
-// deletes the pairing; it fills rep.
+// resetPairing is the part of [ResetWorker] that stages the identity (P6) and
+// deletes the pairing; it fills rep. The caller holds the enrollment locks.
 func resetPairing(ctx context.Context, o ResetOptions, rep *ResetReport) error {
 	// The old Hub is told (P6): the identity is kept durably before anything
-	// is deleted, and a failure to keep it stops the reset here.
-	// It is staged: nothing acts on it until the pairing deletion committed,
-	// so an interrupted reset never revokes an enrollment that stays.
-	staged := ""
+	// is deleted, and a failure to keep it stops the reset here. It is staged:
+	// nothing acts on it until [settleStaged] finds the pairing deleted and
+	// the key gone, so an interrupted reset never revokes an enrollment that
+	// stays.
 	if o.RetireReason != "" {
-		// What an earlier, interrupted reset staged is settled first.
-		if err := ReconcileStagedRevocations(ctx, o.Store, o.StateDir); err != nil {
-			return err
-		}
 		rec, ok, err := LeavingIdentity(ctx, o.Store, o.StateDir, o.RetireReason)
 		if err != nil {
 			return err
@@ -308,47 +328,39 @@ func resetPairing(ctx context.Context, o ResetOptions, rep *ResetReport) error {
 			if err := NewRetiredStore(o.StateDir).Stage(rec); err != nil {
 				return fmt.Errorf("keep the old identity for its revocation at the Hub: %w", err)
 			}
-			staged = rec.Fingerprint()
 		}
-	}
-	// A reset that fails before the enrollment is deleted leaves the Worker
-	// enrolled: its staged revocation goes again. Should that fail too, the
-	// record stays staged, and [ReconcileStagedRevocations] drops it because
-	// the identity is still enrolled.
-	keptEnrolled := func(cause error) error {
-		if staged != "" {
-			if err := NewRetiredStore(o.StateDir).Unstage(staged); err != nil {
-				cause = errors.Join(cause, fmt.Errorf("drop the staged revocation of the still enrolled identity: %w", err))
-			}
-		}
-		return cause
 	}
 	// The published presence record and usage document of this profile go
 	// first: the owner data they carry must not outlive the pairing, whatever
 	// fails later, and a second run finishes the job.
 	if l, err := presenceLayout(o.StateDir); err == nil {
 		if err := presence.ClearProfile(l); err != nil {
-			return keptEnrolled(fmt.Errorf("remove the published presence files: %w", err))
+			return fmt.Errorf("remove the published presence files: %w", err)
 		}
 	}
 	// A reset during an update trial: a rollback must not restore the
 	// deleted pairing from the pre-migration database (rollbackTrustHold).
 	if err := protectEnrollmentFromRollback(o.StateDir); err != nil {
-		return keptEnrolled(err)
+		return err
 	}
 	pr, err := o.Store.ResetPairing(ctx)
 	if err != nil {
-		return keptEnrolled(fmt.Errorf("reset the Worker state: %w", err))
+		return fmt.Errorf("reset the Worker state: %w", err)
 	}
 	rep.WasEnrolled, rep.ShareCleared = pr.Enrollment, pr.Share
-	// The pairing is gone: the revocation becomes actionable. Should this
-	// fail, the staged record stays, and [ReconcileStagedRevocations]
-	// activates it, because the identity is no longer enrolled.
-	if staged != "" {
-		if err := NewRetiredStore(o.StateDir).Activate(staged); err != nil {
-			return fmt.Errorf("keep the old identity for its revocation at the Hub: %w", err)
-		}
-		rep.Leaving = staged
+	return nil
+}
+
+// removeDurably deletes the file at path and syncs its directory (best
+// effort), so that the deletion survives a crash before anything that relies
+// on it is written.
+func removeDurably(path string) error {
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return nil
 }
@@ -368,7 +380,7 @@ func LeavingIdentity(ctx context.Context, repo interface {
 }, stateDir, reason string) (rec RetiredIdentity, ok bool, err error) {
 	files := &Enrollments{stateDir: stateDir} // only its files are read
 	row, err := repo.LoadEnrollment(ctx)
-	hubURL := ""
+	hubURL, pending := "", false
 	switch {
 	case errors.Is(err, store.ErrNotEnrolled):
 		// An enrollment with an invitation code whose welcome was lost: the
@@ -388,11 +400,15 @@ func LeavingIdentity(ctx context.Context, repo interface {
 			return RetiredIdentity{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
 		}
 		row = store.Enrollment{HubPub: res.RootPub, MaxSerial: res.Serial, CertSHA256: res.CertSHA256}
-		hubURL = res.HubURL
+		hubURL, pending = res.HubURL, true
 	case err != nil:
 		return RetiredIdentity{}, false, fmt.Errorf("read the enrollment: %w", err)
 	default:
-		hubURL = files.loadHubURL()
+		// A missing address is an enrollment that recorded none; a failed
+		// read stops the caller before anything is deleted.
+		if hubURL, err = files.readHubURL(); err != nil {
+			return RetiredIdentity{}, false, err
+		}
 	}
 	if hubURL == "" {
 		return RetiredIdentity{}, false, nil
@@ -407,38 +423,65 @@ func LeavingIdentity(ctx context.Context, repo interface {
 	return RetiredIdentity{
 		Key: k, HubURL: hubURL, Pin: identity.Pin{Pub: row.HubPub, Seq: row.PinSeq}, WorkerID: row.WorkerID,
 		MaxSerial: row.MaxSerial, CertSHA256: row.CertSHA256, RatchetSeeded: true,
-		RetiredAt: time.Now(), Reason: reason,
+		RetiredAt: time.Now(), Reason: reason, EnrollPending: pending,
 	}, true, nil
 }
 
 // ReconcileStagedRevocations settles the staged revocations that an
 // interrupted `minion worker reset` left in stateDir ([RetiredStore.Stage]),
-// against the active enrollment that repo reads: a staged identity that is
-// still enrolled there (or still enrolling) is dropped (its reset never
-// committed), any other one becomes a pending revocation, and a Worker key that
-// a committed reset left behind is deleted. While an enrollment exists but its
-// key cannot be read, nothing is changed.
+// against the enrollment that repo reads ([settleStaged]). It takes the
+// enrollment lock of stateDir for that; a caller that holds it calls
+// settleStaged.
 func ReconcileStagedRevocations(ctx context.Context, repo interface {
 	LoadEnrollment(ctx context.Context) (store.Enrollment, error)
 }, stateDir string) error {
+	release, err := lockEnrollment(ctx, filepath.Join(stateDir, enrollLockName))
+	if err != nil {
+		return err
+	}
+	defer release()
+	_, err = settleStaged(ctx, repo, stateDir)
+	return err
+}
+
+// settleStaged is the one place where a staged revocation is settled, and
+// the only one that makes a staged revocation pending. The caller holds the
+// enrollment lock (lock 1 in enrollment_epoch.go), so no enrollment loads or
+// creates a key meanwhile; every path that does settles first
+// ([Enrollments.lockEnrollSettled], the invitation-key hook, the connector
+// start). It can run any number of times:
+//
+//   - an identity that is still enrolled (or still enrolling) with the
+//     present Worker key is unstaged: its reset never committed;
+//   - the present Worker key of an identity that is no longer in use is
+//     deleted first (its reset committed but stopped before), and only then
+//     is the record made pending, so that a crash in between leaves the
+//     staged record for the next run;
+//   - any other staged identity becomes pending.
+//
+// While an enrollment exists but its key cannot be read, nothing is changed.
+// It returns the fingerprints that became pending.
+func settleStaged(ctx context.Context, repo interface {
+	LoadEnrollment(ctx context.Context) (store.Enrollment, error)
+}, stateDir string) (activated []string, err error) {
 	rs := NewRetiredStore(stateDir)
 	fps, err := rs.staged()
 	if err != nil || len(fps) == 0 {
-		return err
+		return nil, err
 	}
 	inUse, err := identityInUse(ctx, repo)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	files := &Enrollments{stateDir: stateDir}
 	current := ""
 	switch k, err := files.LoadKey(); {
 	case errors.Is(err, ErrNoWorkerKey):
 		if inUse {
-			return nil
+			return nil, nil
 		}
 	case err != nil:
-		return err
+		return nil, err
 	default:
 		current = string(k.Fingerprint())
 	}
@@ -447,21 +490,20 @@ func ReconcileStagedRevocations(ctx context.Context, repo interface {
 		switch {
 		case inUse && fp == current:
 			errs = append(errs, rs.Unstage(fp))
+			continue
 		case fp == current:
-			// The reset committed, but stopped before it deleted the key:
-			// the key goes now, so that nothing enrolls with it again.
-			if err := rs.Activate(fp); err != nil {
-				errs = append(errs, err)
+			if err := removeDurably(files.KeyPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("delete the Worker key of a completed reset: %w", err))
 				continue
 			}
-			if err := os.Remove(files.KeyPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				errs = append(errs, fmt.Errorf("delete the Worker key of a completed reset: %w", err))
-			}
-		default:
-			errs = append(errs, rs.Activate(fp))
 		}
+		if err := rs.Activate(fp); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		activated = append(activated, fp)
 	}
-	return errors.Join(errs...)
+	return activated, errors.Join(errs...)
 }
 
 // identityInUse reports whether the Worker key is in use by an enrollment or

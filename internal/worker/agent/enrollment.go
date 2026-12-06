@@ -240,6 +240,22 @@ func (e *Enrollments) lockEnroll(ctx context.Context) (release func(), err error
 	return lockEnrollment(ctx, filepath.Join(e.stateDir, enrollLockName))
 }
 
+// lockEnrollSettled is [Enrollments.lockEnroll] for a path that loads or
+// creates the Worker key: with the lock held, it settles what an interrupted
+// reset staged ([settleStaged]) before the key can be used, so that the key of
+// a reset that committed is never enrolled again.
+func (e *Enrollments) lockEnrollSettled(ctx context.Context) (release func(), err error) {
+	release, err = e.lockEnroll(ctx)
+	if err != nil || e.stateDir == "" {
+		return release, err
+	}
+	if _, err := settleStaged(ctx, e.repo, e.stateDir); err != nil {
+		release()
+		return nil, fmt.Errorf("settle the revocations an interrupted reset left: %w", err)
+	}
+	return release, nil
+}
+
 // Load returns the stored enrollment. ok is false when the Worker is not
 // enrolled.
 func (e *Enrollments) Load(ctx context.Context) (enr Enrollment, ok bool, err error) {
@@ -771,14 +787,25 @@ func (e *Enrollments) saveHubURL(url string) error {
 	return nil
 }
 
-// loadHubURL returns the recorded Hub address, or "" when there is none.
+// loadHubURL returns the recorded Hub address, or "" when there is none or it
+// cannot be read.
 func (e *Enrollments) loadHubURL() string {
+	url, _ := e.readHubURL()
+	return url
+}
+
+// readHubURL returns the recorded Hub address, "" when none is recorded, and
+// an error when the record exists but cannot be read.
+func (e *Enrollments) readHubURL() (string, error) {
 	if e.stateDir == "" {
-		return ""
+		return "", nil
 	}
 	raw, err := os.ReadFile(e.hubURLPath())
-	if err != nil {
-		return ""
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	return strings.TrimSpace(string(raw))
+	if err != nil {
+		return "", fmt.Errorf("agent: read the enrollment Hub address: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
 }

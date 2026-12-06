@@ -19,10 +19,12 @@ package cli
 // only when the new Worker is live (waiting for approval counts). On any
 // failure the copy replaces the state directory again and the old supervisor
 // is started again. Callers that give none of the three flags (the tray, for
-// example) keep the behaviour they had. After the commit the old Hub is told
-// (P6): the old identity is kept as a pending revocation of the new profile and
-// the old Hub is asked to remove the Worker; the new Worker service repeats the
-// request until that Hub answers.
+// example) keep the behaviour they had. The old Hub is told (P6): before the
+// new Worker starts, the old identity is kept as a pending revocation of the
+// new profile, which the new Worker service holds back while the copy exists
+// (agent.ReplaceBackupSuffix); after the commit the old Hub is asked to remove
+// the Worker, and the new Worker service repeats the request until that Hub
+// answers. A rollback takes the record away with the new profile.
 //
 // With an invitation code (epic E1) the three flags work the same way:
 // `minion worker up --server <url> --replace` replaces the Worker of this
@@ -64,7 +66,7 @@ import (
 )
 
 // replaceBackupSuffix names the private copy of the old state directory.
-const replaceBackupSuffix = ".replace-backup"
+const replaceBackupSuffix = agent.ReplaceBackupSuffix
 
 // replaceClearKeys are the config keys that tie a profile to its Hub and that
 // the replacement removes besides what "worker reset" removes: the Hub pin, the
@@ -712,7 +714,8 @@ func decideReplace(ctx context.Context, cmd *cobra.Command, d replaceDeps, out i
 			"Run the command again with --replace to replace it with the new Hub, or --keep to leave it as it is")
 	}
 	defer func() { _ = tty.Close() }()
-	if _, err := fmt.Fprintf(tty, "Replace it with %s (Hub key: %s)? [y/N] ", newHub, newWords); err != nil {
+	if _, err := fmt.Fprintf(tty, "The Hub it is enrolled with is asked to remove it for good; while that Hub cannot be reached, "+
+		"the request is repeated until it answers.\nReplace it with %s (Hub key: %s)? [y/N] ", newHub, newWords); err != nil {
 		return false, err
 	}
 	type answer struct {
@@ -896,6 +899,15 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	if err := resetForJoin(ctx, old.StateDir); err != nil {
 		return rollback(fmt.Errorf("clearing the old profile failed: %w", err))
 	}
+	// The old identity becomes a pending revocation of the new profile before
+	// the new Worker starts, held back while the copy exists: an exit at any
+	// point leaves it with the profile that stays. The enrollment is read from
+	// the stopped copy, not from before the confirmation: the old Worker may
+	// have paired meanwhile.
+	leaving, err := keepLeavingIdentity(ctx, original, old.StateDir)
+	if err != nil {
+		return rollback(fmt.Errorf("the old Hub could not be prepared to remove the old Worker: %w", err))
+	}
 	_, _ = fmt.Fprintln(out, "Replacing the Worker: the old profile is kept until the new Worker is live.")
 	deps.requireLive = true
 	lookupEnv := deps.run.lookupEnv
@@ -913,22 +925,14 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	if err := installWorkerService(cmd, deps, det, asUser, configureOnly); err != nil {
 		return rollback(err)
 	}
-	// The new Worker is live, so the old Hub is told now (P6): the old identity
-	// becomes a pending revocation of the new profile before its last copy goes
-	// with the backup. Never earlier: until here a failed join brings the old
-	// Worker back.
-	// The enrollment is read from the stopped copy, not from before the
-	// confirmation: the old Worker may have paired meanwhile.
-	leaving, keepErr := keepLeavingIdentity(ctx, original, old.StateDir)
-	if keepErr != nil {
-		// The old identity was not kept: its copy is not deleted either, and
-		// the command does not report plain success.
-		_, _ = fmt.Fprintln(out, "The Worker was replaced.")
-		return fmt.Errorf("the new Worker is live, but the old Hub cannot be told about the replacement (%w): remove the old Worker there. "+
-			"The old profile copy %s is kept; delete it once the old Worker is removed", keepErr, backup)
+	// The commit: the copy is renamed away in one step, which releases the
+	// revocation of the old identity to the new Worker service (P6).
+	done := backup + ".done"
+	if err := os.Rename(backup, done); err != nil {
+		done = backup
 	}
-	if err := os.RemoveAll(backup); err != nil {
-		_, _ = fmt.Fprintf(stderr, "The new Worker is live. The old profile copy %s could not be deleted (%v); delete it yourself.\n", backup, err)
+	if err := os.RemoveAll(done); err != nil {
+		_, _ = fmt.Fprintf(stderr, "The new Worker is live. The old profile copy %s could not be deleted (%v); delete it yourself.\n", done, err)
 	}
 	_, _ = fmt.Fprintln(out, "The Worker was replaced.")
 	if leaving != "" {

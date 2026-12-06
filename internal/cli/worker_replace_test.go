@@ -129,7 +129,8 @@ func TestReplaceDeclineIsANoOpWithExitZero(t *testing.T) {
 				t.Errorf("answer %q: output lacks %q:\n%s", answer, want, out)
 			}
 		}
-		if !strings.Contains(r.asked.String(), "Replace it with https://new.example:9443") || !strings.Contains(r.asked.String(), "[y/N]") {
+		if !strings.Contains(r.asked.String(), "Replace it with https://new.example:9443") || !strings.Contains(r.asked.String(), "[y/N]") ||
+			!strings.Contains(r.asked.String(), "asked to remove it for good") {
 			t.Errorf("question = %q", r.asked.String())
 		}
 		if !strings.Contains(out, "Nothing was changed") {

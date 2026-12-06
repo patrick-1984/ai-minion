@@ -767,7 +767,7 @@ func (p *Pairer) initialLife(ctx context.Context) (*codeLife, string) {
 // created while such an enrollment runs, and an enrollment it committed is seen
 // here as already paired.
 func (p *Pairer) begin(ctx context.Context) (gen uint64, moved <-chan struct{}, key *identity.Key, err error) {
-	release, err := p.cfg.Enrollment.lockEnroll(ctx)
+	release, err := p.cfg.Enrollment.lockEnrollSettled(ctx)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -1523,7 +1523,7 @@ var renewAfterLoad func()
 func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, error) {
 	// The enrollment lock covers the whole replacement: no pairing or
 	// invitation enrollment creates or replaces a key, or commits, meanwhile.
-	release, err := e.lockEnroll(ctx)
+	release, err := e.lockEnrollSettled(ctx)
 	if err != nil {
 		return nil, err
 	}

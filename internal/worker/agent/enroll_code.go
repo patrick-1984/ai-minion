@@ -286,7 +286,7 @@ func (c *CodeEnroller) Enroll(ctx context.Context, code identity.PairingCode) (C
 // key and reads the resume record.
 func (c *CodeEnroller) begin(ctx context.Context, code identity.PairingCode) (run *codeRun, cur Enrollment, enrolled bool, err error) {
 	e := c.cfg.Enrollment
-	release, err := e.lockEnroll(ctx)
+	release, err := e.lockEnrollSettled(ctx)
 	if err != nil {
 		return nil, Enrollment{}, false, err
 	}
