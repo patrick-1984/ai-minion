@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -16,8 +17,8 @@ import (
 // starts is the leader of its session. Its other commands are started as
 // before.
 func TestRunnerDetachesWorkerUpFromTheTerminal(t *testing.T) {
-	if _, err := exec.LookPath("ps"); err != nil {
-		t.Skip("no ps")
+	if _, err := exec.LookPath("ps"); err != nil || runtime.GOOS != "linux" {
+		t.Skip("needs the ps of Linux (the sid keyword)")
 	}
 	script := filepath.Join(t.TempDir(), "minion")
 	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$$ $(ps -o sid= -p $$)\"\n"), 0o700); err != nil {

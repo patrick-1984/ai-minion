@@ -739,6 +739,9 @@ func (in ownerHookInput) helperArgs() []string {
 	}
 	if in.front != nil && (in.register || in.code != nil) {
 		args = append(args, "--register-until", registerUntilNames[in.front.until])
+		if in.front.signInWait > 0 {
+			args = append(args, "--sign-in-wait", in.front.signInWait.String())
+		}
 		if in.front.browser == nil {
 			args = append(args, "--"+noBrowserFlag)
 		}

@@ -901,6 +901,9 @@ func TestWorkerRegisterCLIHelperArgs(t *testing.T) {
 			[]string{"--register", "--register-until", "first", "--no-browser"}},
 		{ownerHookInput{code: &code, front: &regFront{until: untilApproved, browser: openBrowser}},
 			[]string{"--register-until", "approved"}},
+		// A replacement without a terminal hands its bound over (A2).
+		{ownerHookInput{register: true, front: &regFront{until: untilAwaitingApproval, signInWait: defaultReplaceSignInWait}},
+			[]string{"--register", "--register-until", "approval", "--sign-in-wait", "31m0s", "--no-browser"}},
 	} {
 		if got := tc.in.helperArgs(); !slices.Equal(got, tc.want) {
 			t.Errorf("%+v: %v, want %v", tc.in, got, tc.want)
