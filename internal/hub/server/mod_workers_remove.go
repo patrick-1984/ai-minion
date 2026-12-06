@@ -159,6 +159,12 @@ func startAutoRemove(ctx context.Context, env *Env, cfg *Config, st *store.Store
 		select {
 		case <-done:
 		case <-stop.Done():
+			return nil
+		}
+		// A clean stop records that the Hub ran until now: the next start
+		// moves last_seen_at only over the time the Hub did not run.
+		if err := ar.Stamp(stop); err != nil {
+			cfg.logger().Warn("automatic removal of offline Workers: the final stamp failed", "error", err.Error())
 		}
 		return nil
 	})

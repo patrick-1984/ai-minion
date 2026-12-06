@@ -228,6 +228,14 @@ func (s *Store) TombstoneByPub(ctx context.Context, pub []byte) (TombstoneRow, e
 // transaction that removes the Worker's trust rows and bound keys. It returns
 // ErrWorkerNotFound for an unknown id.
 func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy string, removedAt int64) error {
+	return s.TombstoneWorkerByTx(ctx, tx, id, removedAt, WorkerRemoval{By: removedBy})
+}
+
+// TombstoneWorkerByTx is TombstoneWorkerTx for the removal rm, which its line
+// of the withdrawal list carries (the removal's success audit record among
+// it), so that a replay restores what a transaction that did not commit after
+// the line was written would have stored.
+func (s *Store) TombstoneWorkerByTx(ctx context.Context, tx *sql.Tx, id string, removedAt int64, rm WorkerRemoval) error {
 	w, err := scanWorker(tx.QueryRowContext(ctx, `SELECT `+workerColumns+` FROM workers WHERE id = ?`, id))
 	if err := rowErr("read worker", err); err != nil {
 		return err
@@ -238,10 +246,10 @@ func (s *Store) TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO worker_tombstones (worker_pub, worker_id, name, owner_id, kind, created_at, removed_at, removed_by)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		w.Pub, w.ID, w.Name, w.OwnerID, w.Kind, w.CreatedAt, removedAt, removedBy); err != nil {
+		w.Pub, w.ID, w.Name, w.OwnerID, w.Kind, w.CreatedAt, removedAt, rm.By); err != nil {
 		return fmt.Errorf("store: insert tombstone: %w", err)
 	}
-	return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: w.ID, WorkerPub: w.Pub, At: withdrawalAt(removedAt)})
+	return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: w.ID, WorkerPub: w.Pub, Removal: &rm, At: withdrawalAt(removedAt)})
 }
 
 // deleteWorkerRow deletes the Worker row id and what the Worker last declared

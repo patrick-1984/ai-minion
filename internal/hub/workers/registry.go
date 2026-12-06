@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -245,6 +246,14 @@ func (r *Registry) remove(id string, gen uint64) {
 		delete(r.online, id)
 		r.gone[id] = r.now()
 	}
+}
+
+// goneTimes returns, for every Worker whose last registered connection ended
+// in this process, when it ended.
+func (r *Registry) goneTimes() map[string]time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.gone)
 }
 
 // goneAt reports when the last registered connection of the Worker ended in

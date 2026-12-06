@@ -35,7 +35,7 @@ func TestAutoRemoveModuleShiftsAtTheStartAndChecksTheSetting(t *testing.T) {
 	if err := pre.InsertWorker(ctx, nil, w); err != nil {
 		t.Fatal(err)
 	}
-	if err := pre.StampAlive(ctx, []string{w.ID}, down); err != nil {
+	if err := pre.StampAlive(ctx, []string{w.ID}, nil, down); err != nil {
 		t.Fatal(err)
 	}
 	_ = pre.Close()
@@ -74,7 +74,7 @@ func TestAutoRemoveModuleShiftsAtTheStartAndChecksTheSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := time.Now().UnixMilli()
-	startHub(t, &Config{DataDir: dir}, r)
+	hub := startHub(t, &Config{DataDir: dir}, r)
 	after := time.Now().UnixMilli()
 
 	var seen int64
@@ -103,5 +103,22 @@ func TestAutoRemoveModuleShiftsAtTheStartAndChecksTheSetting(t *testing.T) {
 	res, err := settings.Set(ctx, admin, setArgs(config.KeyWorkerAutoRemoveOfflineDays, "30"))
 	if err != nil || len(res.Warnings) != 0 {
 		t.Fatalf("set 30 = %+v, %v", res, err)
+	}
+
+	// A clean stop records that the Hub ran until then, so that the next
+	// start does not take that time for time the Hub did not run.
+	time.Sleep(20 * time.Millisecond)
+	stopping := time.Now().UnixMilli()
+	hub.stop(t)
+	post, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = post.Close() }()
+	if err := post.DB().QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, store.LastAliveAtKey).Scan(&alive); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := strconv.ParseInt(alive, 10, 64); err != nil || n < stopping {
+		t.Errorf("last_alive_at after a clean stop = %q, %v; want at least %d", alive, err, stopping)
 	}
 }

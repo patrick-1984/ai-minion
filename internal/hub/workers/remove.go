@@ -20,7 +20,7 @@ import (
 // Audit vocabulary of the removal (AD-20). The target is the Worker id; no
 // event holds a key, a name or any content.
 const (
-	AuditActionWorkerRemove = "worker.remove"
+	AuditActionWorkerRemove = store.AuditActionWorkerRemove
 	AuditOutcomeOK          = "ok"
 	AuditOutcomeFailed      = "failed"
 )
@@ -35,8 +35,9 @@ type RemoveStore interface {
 	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
 	// Tx runs fn in one transaction (AD-16).
 	Tx(ctx context.Context, fn func(tx *sql.Tx) error) error
-	// TombstoneWorkerTx replaces the Worker row by a tombstone inside tx.
-	TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy string, removedAt int64) error
+	// TombstoneWorkerByTx replaces the Worker row by a tombstone inside tx;
+	// the line it adds to the withdrawal list carries rm.
+	TombstoneWorkerByTx(ctx context.Context, tx *sql.Tx, id string, removedAt int64, rm store.WorkerRemoval) error
 }
 
 var _ RemoveStore = (*store.Store)(nil)
@@ -204,10 +205,16 @@ func (r *Remover) remove(ctx context.Context, actor RemoveActor, workerID string
 				return err
 			}
 		}
-		if err := r.cfg.Store.TombstoneWorkerTx(ctx, tx, workerID, actor.ID, removedAt); err != nil {
+		// The withdrawal line is durable before the commit: it names the
+		// actor and the success record, so that a replay after a failed
+		// commit restores both.
+		ok := r.event(actor, workerID, AuditOutcomeOK)
+		ok.ID = store.NewID()
+		rm := store.WorkerRemoval{By: actor.ID, ActingAs: actor.ActingAs, AuditID: ok.ID, Detail: ok.Detail}
+		if err := r.cfg.Store.TombstoneWorkerByTx(ctx, tx, workerID, removedAt, rm); err != nil {
 			return err
 		}
-		if err := r.cfg.Auditor.RecordTx(ctx, tx, r.event(actor, workerID, AuditOutcomeOK)); err != nil {
+		if err := r.cfg.Auditor.RecordTx(ctx, tx, ok); err != nil {
 			return fmt.Errorf("audit record: %w", err)
 		}
 		return nil

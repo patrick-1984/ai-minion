@@ -42,7 +42,7 @@ const msPerDay = int64(24 * time.Hour / time.Millisecond)
 // AutoRemoveStore is the persistence port of the job; *store.Store
 // implements it.
 type AutoRemoveStore interface {
-	StampAlive(ctx context.Context, connected []string, at int64) error
+	StampAlive(ctx context.Context, connected []string, gone map[string]int64, at int64) error
 	WorkersSeenBefore(ctx context.Context, cutoff int64) ([]string, error)
 	WorkerSeenBeforeTx(ctx context.Context, tx *sql.Tx, workerID string, cutoff int64) (bool, error)
 }
@@ -117,18 +117,36 @@ func (a *AutoRemover) Run(ctx context.Context) {
 	}
 }
 
+// Stamp writes the present time into last_seen_at of every connected Worker
+// and into last_alive_at, and the end of every connection that ended in this
+// process into last_seen_at. The Hub calls it at a clean stop, so that the time
+// it ran is not taken for time it did not run at the next start.
+func (a *AutoRemover) Stamp(ctx context.Context) error {
+	return a.stamp(ctx, store.UnixMS(a.cfg.Now()))
+}
+
+func (a *AutoRemover) stamp(ctx context.Context, now int64) error {
+	online := a.cfg.Registry.List()
+	connected := make([]string, len(online))
+	for i, o := range online {
+		connected[i] = o.WorkerID
+	}
+	// The ends are written again at every stamp: one whose own write failed
+	// becomes durable before last_alive_at moves past it.
+	gone := map[string]int64{}
+	for id, at := range a.cfg.Registry.goneTimes() {
+		gone[id] = store.UnixMS(at)
+	}
+	return a.cfg.Store.StampAlive(ctx, connected, gone, now)
+}
+
 // RunOnce is one run of the job. It writes the present time into last_seen_at
 // of every connected Worker and into last_alive_at. With the setting on, it
 // then removes every Worker that is not connected and was last seen more than
 // the set number of days ago, and returns their ids.
 func (a *AutoRemover) RunOnce(ctx context.Context) ([]string, error) {
 	now := store.UnixMS(a.cfg.Now())
-	online := a.cfg.Registry.List()
-	connected := make([]string, len(online))
-	for i, o := range online {
-		connected[i] = o.WorkerID
-	}
-	if err := a.cfg.Store.StampAlive(ctx, connected, now); err != nil {
+	if err := a.stamp(ctx, now); err != nil {
 		return nil, err
 	}
 	days, err := a.cfg.Days()
@@ -161,9 +179,6 @@ func (a *AutoRemover) RunOnce(ctx context.Context) ([]string, error) {
 		online, err := a.cfg.Registry.WhileOffline(id, func() error {
 			_, err := a.cfg.Remover.remove(context.WithoutCancel(ctx), RemoveActor{ID: AutoRemoveActor}, id,
 				func(txCtx context.Context, tx *sql.Tx) (bool, error) {
-					if ctx.Err() != nil {
-						return true, nil
-					}
 					if d, err := a.cfg.Days(); err != nil || d != days {
 						return true, nil
 					}
@@ -173,7 +188,15 @@ func (a *AutoRemover) RunOnce(ctx context.Context) ([]string, error) {
 						return true, nil
 					}
 					seenBefore, err := a.cfg.Store.WorkerSeenBeforeTx(txCtx, tx, id, cutoff)
-					return !seenBefore, err
+					if err != nil {
+						return false, err
+					}
+					// The stop is checked after the reads above, which can
+					// wait: a stop during them keeps the Worker.
+					if ctx.Err() != nil {
+						return true, nil
+					}
+					return !seenBefore, nil
 				})
 			return err
 		})

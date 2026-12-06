@@ -273,7 +273,7 @@ type failingTombstone struct {
 	err error
 }
 
-func (f failingTombstone) TombstoneWorkerTx(context.Context, *sql.Tx, string, string, int64) error {
+func (f failingTombstone) TombstoneWorkerByTx(context.Context, *sql.Tx, string, int64, store.WorkerRemoval) error {
 	return f.err
 }
 
@@ -337,6 +337,44 @@ func TestRemoveNeedsItsAuditRecord(t *testing.T) {
 	page, _ := r.audit.List(context.Background(), audit.Filter{Action: AuditActionWorkerRemove})
 	if len(page.Events) != 1 || page.Events[0].Outcome != AuditOutcomeFailed {
 		t.Errorf("audit = %+v", page.Events)
+	}
+}
+
+// A removal whose withdrawal line was written but whose transaction did not
+// commit is completed by the replay at the next start with its actor and its
+// success audit record, once.
+func TestRemoveReplayRestoresTheActorAndTheAuditRecord(t *testing.T) {
+	ctx := context.Background()
+	r := newRemoveRig(t)
+	key, w := r.enrol("owner-1", "pi")
+	rm, err := NewRemover(RemoveConfig{Store: r.st, Auditor: failingRecordTx{r.audit}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rm.Remove(ctx, RemoveActor{ID: AutoRemoveActor, Reason: "reset"}, w.ID); err == nil {
+		t.Fatal("the removal went through")
+	}
+	for range 2 {
+		if _, err := r.st.ApplyWithdrawals(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tomb, err := r.st.TombstoneByPub(ctx, key.Public())
+	if err != nil || tomb.RemovedBy != AutoRemoveActor {
+		t.Fatalf("tombstone = %+v, %v", tomb, err)
+	}
+	page, err := r.audit.List(ctx, audit.Filter{Action: AuditActionWorkerRemove})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ok []audit.Entry
+	for _, e := range page.Events {
+		if e.Outcome == AuditOutcomeOK {
+			ok = append(ok, e)
+		}
+	}
+	if len(ok) != 1 || ok[0].Actor != AutoRemoveActor || ok[0].Target != w.ID || ok[0].Detail != "reason=reset" {
+		t.Fatalf("success records after the replay = %+v", ok)
 	}
 }
 

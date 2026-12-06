@@ -33,9 +33,17 @@ func (s *Store) SetWorkerLastSeen(ctx context.Context, workerID string, at int64
 }
 
 // StampAlive writes at into last_seen_at of every connected Worker and into
-// last_alive_at, in one transaction.
-func (s *Store) StampAlive(ctx context.Context, connected []string, at int64) error {
+// last_alive_at, in one transaction. gone maps Workers whose connection ended
+// to the time it ended (unix milliseconds): it is written first, never moving
+// last_seen_at back, so that an end whose own write failed is durable before
+// last_alive_at moves past it.
+func (s *Store) StampAlive(ctx context.Context, connected []string, gone map[string]int64, at int64) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {
+		for id, end := range gone {
+			if _, err := tx.ExecContext(ctx, `UPDATE workers SET last_seen_at = MAX(`+lastSeen+`, ?) WHERE id = ?`, end, id); err != nil {
+				return fmt.Errorf("store: stamp worker last seen: %w", err)
+			}
+		}
 		for _, id := range connected {
 			if _, err := tx.ExecContext(ctx, `UPDATE workers SET last_seen_at = ? WHERE id = ?`, at, id); err != nil {
 				return fmt.Errorf("store: stamp worker last seen: %w", err)

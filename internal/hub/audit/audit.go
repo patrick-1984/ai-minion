@@ -62,6 +62,10 @@ type Event struct {
 	// Detail is a closed list of space-separated k=v pairs (see
 	// [ValidDetail]): flags, counts and identifiers, never a name or content.
 	Detail string
+	// ID is the id of the record when the caller named it elsewhere first
+	// (a Worker removal names it in its line of the withdrawal list); empty
+	// means a new id.
+	ID string
 }
 
 // Validate checks every field: required fields are non-empty, and no field is
@@ -410,8 +414,12 @@ func (l *Log) record(ctx context.Context, ex store.Execer, ev Event) error {
 	if err := ev.Validate(); err != nil {
 		return err
 	}
+	id := ev.ID
+	if id == "" {
+		id = l.newID()
+	}
 	row := store.AuditRow{
-		ID:       l.newID(),
+		ID:       id,
 		TS:       store.UnixMS(l.clock()),
 		Actor:    ev.Actor,
 		ActingAs: ev.ActingAs,

@@ -305,7 +305,7 @@ func TestAutoRemoveAfterTheHubWasDown(t *testing.T) {
 	r.setSeen(killed.ID, lastJob)                       // stamped by the last job, connected when killed
 	r.setSeen(graceful.ID, lastJob.Add(30*time.Minute)) // connection ended at a stop with notice
 	r.setSeen(before.ID, lastJob.Add(-5*day))           // offline 5 days before the Hub went down
-	if err := r.st.StampAlive(ctx, nil, lastJob.UnixMilli()); err != nil {
+	if err := r.st.StampAlive(ctx, nil, nil, lastJob.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -438,7 +438,7 @@ func TestAutoRemoveMigrationStartsWithTheTimeOfTheMigration(t *testing.T) {
 // A setting change or a stop that comes while the job waits for the locks of
 // a removal keeps the Worker: the removal transaction checks both again.
 func TestAutoRemoveChecksTheSettingAndTheStopInsideTheRemoval(t *testing.T) {
-	for _, tc := range []string{"setting off", "setting raised", "stop"} {
+	for _, tc := range []string{"setting off", "setting raised", "stop", "stop during the check"} {
 		r := newAutoRig(t, nil)
 		_, w := r.worker("off")
 		r.setSeen(w.ID, r.now.Add(-3*day))
@@ -453,6 +453,10 @@ func TestAutoRemoveChecksTheSettingAndTheStopInsideTheRemoval(t *testing.T) {
 				cancel()
 				return 1, nil
 			case calls == 2:
+				return 1, nil
+			case tc == "stop during the check":
+				// The read inside the removal transaction ends with the stop.
+				cancel()
 				return 1, nil
 			case tc == "setting off":
 				return 0, nil
@@ -512,5 +516,33 @@ func TestAutoRemoveHonoursADisconnectWhoseStampFailed(t *testing.T) {
 	}
 	if got := r.run(); len(got) != 0 || !r.exists(w.ID) {
 		t.Fatalf("removed %v right after its connection ended", got)
+	}
+}
+
+// The end of a connection whose last_seen_at could not be written (nor its
+// start) is written by the next stamp, before last_alive_at moves past it: a
+// Hub that restarts afterwards (and has lost the registry's end) still knows
+// when the Worker was last seen.
+func TestAutoRemoveStampWritesAnEndWhoseWriteFailed(t *testing.T) {
+	r := newAutoRig(t, nil)
+	key, w := r.worker("pi")
+	r.setSeen(w.ID, r.now.Add(-3*day))
+	if _, err := r.st.DB().Exec(`CREATE TRIGGER no_seen BEFORE UPDATE OF last_seen_at ON workers BEGIN SELECT RAISE(ABORT, 'read-only'); END`); err != nil {
+		t.Fatal(err)
+	}
+	sess := r.admitted(key)
+	eventually(t, "online", func() bool { return r.svc.Registry().IsOnline(w.ID) })
+	ended := time.Now().UnixMilli()
+	_ = sess.Close()
+	eventually(t, "offline", func() bool { return !r.svc.Registry().IsOnline(w.ID) })
+	if _, err := r.st.DB().Exec(`DROP TRIGGER no_seen`); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.seen(w.ID); got >= ended {
+		t.Fatalf("the failed writes changed last_seen_at to %d", got)
+	}
+	r.run()
+	if got := r.seen(w.ID); got < ended {
+		t.Fatalf("last_seen_at after the stamp = %d, want at least the end %d", got, ended)
 	}
 }

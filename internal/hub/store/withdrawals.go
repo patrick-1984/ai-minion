@@ -69,8 +69,25 @@ type Withdrawal struct {
 	// a database, so a restored copy from before that load knows the key
 	// under another id.
 	InfraKey string `json:"infra_key,omitempty"`
+	// Removal is who removed a removed Worker and the success audit record of
+	// that removal: a replay of a removal whose transaction did not commit
+	// restores both. Absent in a line of an earlier release.
+	Removal *WorkerRemoval `json:"removal,omitempty"`
 	// At is the time of the withdrawal.
 	At ops.Timestamp `json:"at"`
+}
+
+// AuditActionWorkerRemove is the audit action of a Worker removal.
+const AuditActionWorkerRemove = "worker.remove"
+
+// WorkerRemoval is who removed a Worker (the tombstone's removed_by), and the
+// id and detail of the success audit record of the removal, with the action
+// [AuditActionWorkerRemove] and the outcome "ok". None of it is a secret.
+type WorkerRemoval struct {
+	By       string `json:"by"`
+	ActingAs string `json:"acting_as,omitempty"`
+	AuditID  string `json:"audit_id,omitempty"`
+	Detail   string `json:"detail,omitempty"`
 }
 
 // InfraKeyRef is the name of the infrastructure key with the secret hash
@@ -500,15 +517,39 @@ func (s *Store) applyWorkerRemoved(ctx context.Context, tx *sql.Tx, w Withdrawal
 			return false, err
 		}
 	}
+	var rm WorkerRemoval
+	if w.Removal != nil {
+		rm = *w.Removal
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT OR IGNORE INTO worker_tombstones (worker_pub, worker_id, name, owner_id, kind, created_at, removed_at, removed_by)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, '')`,
-		t.Pub, t.WorkerID, t.Name, t.OwnerID, t.Kind, t.CreatedAt, t.RemovedAt)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.Pub, t.WorkerID, t.Name, t.OwnerID, t.Kind, t.CreatedAt, t.RemovedAt, rm.By)
 	if err != nil {
 		return false, fmt.Errorf("insert tombstone: %w", err)
 	}
 	inserted, err := rowsChanged(res, nil)
-	return found || inserted, err
+	if err != nil {
+		return false, err
+	}
+	// The success audit record commits with the tombstone: a tombstone that
+	// was missing means a record that is missing too, unless it is there
+	// under its id already.
+	if inserted && rm.AuditID != "" {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events WHERE id = ?`, rm.AuditID).Scan(&n); err != nil {
+			return false, fmt.Errorf("read the audit record of the removal: %w", err)
+		}
+		if n == 0 {
+			if err := s.InsertAudit(ctx, tx, AuditRow{
+				ID: rm.AuditID, TS: t.RemovedAt, Actor: rm.By, ActingAs: rm.ActingAs, Action: AuditActionWorkerRemove,
+				Target: t.WorkerID, Outcome: "ok", Detail: rm.Detail,
+			}); err != nil {
+				return false, err
+			}
+		}
+	}
+	return found || inserted, nil
 }
 
 // heldWithdrawals returns the final withdrawals that the database holds, as
