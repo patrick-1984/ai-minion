@@ -976,3 +976,21 @@ func TestDiffReportsAKeepChange(t *testing.T) {
 		}
 	}
 }
+
+// The publisher knows which sessions the Hub was told about on the running
+// stream: the snapshot's, then added ones, not removed ones.
+func TestEventPublisherKnowsWhatTheHubWasTold(t *testing.T) {
+	h := startEvents(t, agentState("a", "stable", "h1"))
+	st := h.stream()
+	st.snapshot(t)
+	eventually(t, func() bool { return h.pub.Published("a") })
+	if h.pub.Published("b") {
+		t.Fatal("a session the Hub was not told about")
+	}
+	h.obs.set(agentState("b", "stable", "h2"))
+	h.clk.tick(t, time.Second)
+	for i := 0; i < 2; i++ {
+		st.event(t)
+	}
+	eventually(t, func() bool { return h.pub.Published("b") && !h.pub.Published("a") })
+}

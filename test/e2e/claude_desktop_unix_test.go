@@ -298,10 +298,10 @@ func TestClaudeDesktopAppGrantsAndSessions(t *testing.T) {
 		t.Fatal("the app's Worker is not online")
 	}
 	session := st["session"]
-	waitFor(t, "the app's session in the Hub", func() bool {
-		ws, ok := ph.events.Sessions(appID)
-		return ok && len(ws.Sessions) == 1 && ws.Sessions[0].Name == session
-	})
+	// "connected" is said only once the Hub was told about this session.
+	if ws, ok := ph.events.Sessions(appID); !ok || len(ws.Sessions) != 1 || ws.Sessions[0].Name != session {
+		t.Fatalf("connected before the Hub knows the session: %+v", ws)
+	}
 
 	// It announces its listing, the status card of its sessions and its share
 	// rule only: no write, no usage report (so the Hub asks it for no usage

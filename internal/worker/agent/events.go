@@ -165,6 +165,33 @@ type EventPublisher struct {
 
 	mu       sync.Mutex
 	handlers map[string][]func(body json.RawMessage)
+	// published are the sessions the Hub was told about on the event
+	// stream that runs now: the snapshot's, then added and removed ones.
+	published map[string]bool
+}
+
+// Published reports whether the session with the name was sent to the Hub
+// on the event stream that runs now (its snapshot or a later event), so that
+// the Hub knows it. False while no stream runs.
+func (p *EventPublisher) Published(name string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.published[name]
+}
+
+// setPublished records what the Hub was told on the running stream; nil
+// clears it.
+func (p *EventPublisher) setPublished(update func(m map[string]bool)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if update == nil {
+		p.published = nil
+		return
+	}
+	if p.published == nil {
+		p.published = map[string]bool{}
+	}
+	update(p.published)
 }
 
 // OnFrame registers fn for the frames of type frameType that the Hub sends on
@@ -322,6 +349,7 @@ func (p *EventPublisher) wait(ctx context.Context, d time.Duration) bool {
 // run publishes on one stream and reports whether the link is over. It
 // returns false when only the stream ended and a new one should be opened.
 func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, declared *ops.ShareDecl) (linkDone bool) {
+	defer p.setPublished(nil)
 	var seq uint64
 	snap := SnapshotFrame{Type: proto.TypeEventsSnap, Time: ops.Timestamp(p.clk.Now()), Sessions: view.Sorted(), Share: declared}
 	if err := p.write(st, snap); err != nil {
@@ -333,6 +361,12 @@ func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, dec
 	if declared != nil {
 		mode = declared.Rule.Mode
 	}
+	p.setPublished(func(m map[string]bool) {
+		clear(m)
+		for name := range view {
+			m[name] = true
+		}
+	})
 	p.log.Debug("event stream open; snapshot sent", "sessions", len(snap.Sessions), "share_mode", mode)
 
 	gone := make(chan struct{})
@@ -391,6 +425,13 @@ func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, dec
 				st.Reset()
 				return ctx.Err() != nil
 			}
+			p.setPublished(func(m map[string]bool) {
+				if c.Event == EventSessionRemoved {
+					delete(m, c.Session.Name)
+				} else {
+					m[c.Session.Name] = true
+				}
+			})
 			if newRule != nil {
 				declared, newRule = newRule, nil
 			}

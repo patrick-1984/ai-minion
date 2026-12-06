@@ -27,6 +27,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -169,7 +171,15 @@ func runClaudeMCP(cmd *cobra.Command, deps mcpDeps, res *config.Resolver, allow 
 	if start == nil {
 		start = startClaudeWorker
 	}
-	ep.start = func() error { h, _ := ep.settings(); return start(core.StateDir, h) }
+	ep.start = func() error {
+		h, started := ep.settings()
+		// The Worker orders the processes that attach against the one that
+		// starts it (agent.ClaudeLaunchFile).
+		if err := os.WriteFile(filepath.Join(core.StateDir, agent.ClaudeLaunchFile), []byte(strconv.FormatInt(started, 10)), 0o600); err != nil {
+			logger.Warn("cannot record the start of this process for the Worker", "error", err.Error())
+		}
+		return start(core.StateDir, h)
+	}
 	path := deps.allowlist
 	if path == "" {
 		if path, err = claudeallow.DefaultPath(); err != nil {
@@ -384,6 +394,13 @@ func (e *claudeEndpoint) attachOnce(ctx context.Context) (restart, attached bool
 		if r.Session != "" {
 			attached = true
 			e.setSession(r.Session)
+			// The Worker took this process with its settings (the same Hub
+			// address, a build that is not newer): it may start the Worker
+			// again when it ends, for instance after the newer process
+			// that superseded it closed.
+			e.mu.Lock()
+			e.superseded = false
+			e.mu.Unlock()
 		}
 		return nil
 	})
@@ -568,6 +585,11 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.State = claudeStarting
 		st.NextStep = "This conversation's connection is attaching to the Minion Worker of this app; ask again in a few seconds."
 		st.Detail = e.scrub(lastErr)
+	case r.State == string(agent.ConnConnected) && r.HubSessionsKnown && !slices.Contains(r.HubSessions, session):
+		// The Hub does not know this connection's session yet: a grant
+		// from it would not apply to a call now.
+		st.State = claudeStarting
+		st.NextStep = "The Hub is learning about this conversation's connection; ask again in a few seconds."
 	case r.State == string(agent.ConnConnected):
 		st.State = claudeConnected
 		st.NextStep = "Ready. Use workers_list, then sessions_list with a worker_id. What this app may reach is set in the Hub: " +
@@ -688,6 +710,10 @@ var goosName = runtime.GOOS
 // claudeBinDir is the folder of the Worker program copies on Windows.
 const claudeBinDir = "bin"
 
+// claudeCopyKeep is how long a copy of another build stays after it was
+// staged.
+const claudeCopyKeep = 10 * time.Minute
+
 // claudeWorkerExecutable returns the program the Worker of the installation
 // runs from. On Windows it is a copy of exe in <state>\bin, named after its
 // content: the Worker outlives the app's server processes by up to a minute,
@@ -722,11 +748,19 @@ func claudeWorkerExecutable(goos, stateDir, exe string) (string, error) {
 		if err := copyWhole(exe, dst); err != nil {
 			return "", err
 		}
+	} else {
+		// A reused copy counts as staged now (below).
+		now := time.Now()
+		_ = os.Chtimes(dst, now, now)
 	}
+	// Copies of other builds go, except one staged in the last minutes: a
+	// process of another build of the plugin may be about to start it (an
+	// update while two start at once). A running copy stays until a later
+	// start.
 	if old, err := filepath.Glob(filepath.Join(dir, "minion-*.exe")); err == nil {
 		for _, p := range old {
-			if p != dst {
-				_ = os.Remove(p) // a running copy stays until a later start
+			if info, err := os.Stat(p); p != dst && err == nil && time.Since(info.ModTime()) > claudeCopyKeep {
+				_ = os.Remove(p)
 			}
 		}
 	}

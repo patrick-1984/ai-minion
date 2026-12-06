@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +77,13 @@ func (c *localConn) next() (string, json.RawMessage) {
 // socket of the installation.
 func startClaudeWorker(t *testing.T) (*Runtime, string) {
 	t.Helper()
+	return startClaudeWorkerLaunched(t, 0)
+}
+
+// startClaudeWorkerLaunched starts it as a process that started at launched
+// does (ClaudeLaunchFile); 0 writes no file.
+func startClaudeWorkerLaunched(t *testing.T, launched int64) (*Runtime, string) {
+	t.Helper()
 	rt0, err := os.MkdirTemp("", "cw")
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +92,14 @@ func startClaudeWorker(t *testing.T) (*Runtime, string) {
 	t.Setenv("XDG_RUNTIME_DIR", rt0)
 	t.Setenv("TMPDIR", rt0)
 	dir := filepath.Join(rt0, "state")
+	if launched != 0 {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, ClaudeLaunchFile), []byte(strconv.FormatInt(launched, 10)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rt := NewRuntime(NewClaudeRegistry(), Options{})
 	s := Settings{
 		WorkerCore: config.WorkerCore{StateDir: dir, Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
@@ -315,5 +331,31 @@ func TestClaudeWorkerRegistersInsteadOfPairing(t *testing.T) {
 	var status LiveStatusReply
 	if typ != proto.TypeOpResult || json.Unmarshal(data, &status) != nil || status.PendingPairingCode != "" || status.Pairing != nil {
 		t.Fatalf("status: %s %s", typ, data)
+	}
+}
+
+// A process that started before the one that started the Worker, with
+// another Hub address, is told that newer settings apply even when it is the
+// first to attach; one that started later takes the Worker over.
+func TestClaudeWorkerTakeoverAgainstItsLauncher(t *testing.T) {
+	rt, sock := startClaudeWorkerLaunched(t, 1000)
+	old := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("b", claude.TokenLength), Version: version.Version, Hub: "https://old.example", Started: 999,
+	})})
+	var reply AttachReply
+	if typ, data := old.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Superseded || reply.Restart {
+		t.Fatalf("an older process attaching first: %s %s", typ, data)
+	}
+	select {
+	case <-rt.stopReq:
+		t.Fatal("an older process made the Worker stop")
+	case <-time.After(300 * time.Millisecond):
+	}
+	newer := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("c", claude.TokenLength), Version: version.Version, Hub: "https://new.example", Started: 1001,
+	})})
+	reply = AttachReply{}
+	if typ, data := newer.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Restart {
+		t.Fatalf("a newer process: %s %s", typ, data)
 	}
 }

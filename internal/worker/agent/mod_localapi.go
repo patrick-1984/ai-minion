@@ -106,6 +106,28 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	daemon := &LiveDaemon{Instance: instance, Version: version.Version, StartedAt: env.rt.StartedAt(), PID: os.Getpid()}
 	live := LiveStatusSource{Name: env.Settings().Name, Daemon: daemon, Private: private, Registration: registration, Connector: conn, Policy: ex.Policy(),
 		RunMode: workerRunMode(), Host: hostInfo, Health: health, LogSinks: env.Settings().LogSinks, Pause: pause}
+	if app != nil {
+		// The Claude app's tools say "connected" only once the Hub knows
+		// the calling connection's session (a grant names it).
+		rt := env.rt
+		live.HubSessions = func() []string {
+			pub, ok := lookupService[*EventPublisher](rt)
+			if !ok {
+				return nil
+			}
+			list, err := app.ListSessions(context.Background())
+			if err != nil {
+				return nil
+			}
+			var out []string
+			for _, s := range list {
+				if pub.Published(s.Name) {
+					out = append(out, s.Name)
+				}
+			}
+			return out
+		}
+	}
 	if svc := ex.DeviceControl(); svc != nil {
 		live.DeviceControl = func(ctx context.Context) *ops.DeviceControlStatus {
 			st := toOpsStatus(svc.Report(ctx))
@@ -141,7 +163,7 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	srv, err := localapi.New(localapi.Config{
 		Executor: localExecutor{
 			ex: ex, log: log, live: live, stateDir: env.Settings().StateDir, pipe: pipeSvc, calls: calls, stop: env.RequestStop,
-			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app),
+			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app, claudeLaunchStarted(env.Settings().StateDir)),
 			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn, registration: registration,
 			master: func() masterFiles {
 				if m := masterFeature(env); m != nil {
@@ -218,11 +240,11 @@ type localExecutor struct {
 
 // appTakeover is the [claudeTakeover] of the Worker of a Claude app
 // installation, nil for every other Worker.
-func appTakeover(app *claude.Host) *claudeTakeover {
+func appTakeover(app *claude.Host, launcherStarted int64) *claudeTakeover {
 	if app == nil {
 		return nil
 	}
-	return newClaudeTakeover()
+	return newClaudeTakeover(launcherStarted)
 }
 
 func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progress func(json.RawMessage)) (json.RawMessage, error) {

@@ -64,6 +64,11 @@ type LiveStatusReply struct {
 	// QR code of its address, the account, the confirmation code and the
 	// approval address. An older Worker omits it.
 	Registration *RegistrationView `json:"registration,omitempty"`
+	// HubSessions are the sessions of a Claude app's Worker that the Hub
+	// was told about; HubSessionsKnown is false for every other Worker and
+	// from an older one.
+	HubSessions      []string `json:"hub_sessions,omitempty"`
+	HubSessionsKnown bool     `json:"hub_sessions_known,omitempty"`
 	// RunMode, the session host and the latest listing error (v0.10.0); an
 	// older Worker omits them.
 	RunMode           string `json:"run_mode,omitempty"`
@@ -131,6 +136,8 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 		PendingPairingCode: live.PendingPairingCode,
 		Pairing:            live.Pairing,
 		Registration:       live.Registration,
+		HubSessions:        live.HubSessions,
+		HubSessionsKnown:   live.HubSessionsKnown,
 		RunMode:            live.RunMode,
 		SessionHost:        live.Host.Kind,
 		SessionsHidden:     live.Host.Hidden,
@@ -228,6 +235,8 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		PendingPairingCode: r.PendingPairingCode,
 		Pairing:            r.Pairing,
 		Registration:       r.Registration,
+		HubSessions:        r.HubSessions,
+		HubSessionsKnown:   r.HubSessionsKnown,
 		RunMode:            r.RunMode,
 		Host:               SessionHostInfo{Kind: r.SessionHost, Hidden: r.SessionsHidden, Reason: r.SessionHostReason},
 		ListError:          r.SessionsListError,

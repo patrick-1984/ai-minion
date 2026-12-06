@@ -18,6 +18,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -108,13 +111,38 @@ type AttachReply struct {
 // too. The Worker keeps this for its lifetime only.
 type claudeTakeover struct {
 	mu sync.Mutex
-	// newest is the latest start of a process that attached.
+	// newest is the latest start of a process that attached, at least the
+	// start of the process that started this Worker ([ClaudeLaunchFile]):
+	// a process that started before that one has no newer settings than the
+	// ones the Worker runs with, also when it attaches first.
 	newest int64
 	// over is closed when a process takes the Worker over.
 	over chan struct{}
 }
 
-func newClaudeTakeover() *claudeTakeover { return &claudeTakeover{over: make(chan struct{})} }
+func newClaudeTakeover(launcherStarted int64) *claudeTakeover {
+	return &claudeTakeover{newest: launcherStarted, over: make(chan struct{})}
+}
+
+// ClaudeLaunchFile is the file in the state folder of a Claude app
+// installation where the process that starts the Worker writes when it
+// started (Unix nanoseconds), so that the Worker orders the processes that
+// attach against it from its first attachment on.
+const ClaudeLaunchFile = "claude-launch.started"
+
+// claudeLaunchStarted reads [ClaudeLaunchFile]; 0 when it is missing or not a
+// number.
+func claudeLaunchStarted(stateDir string) int64 {
+	b, err := os.ReadFile(filepath.Join(stateDir, ClaudeLaunchFile))
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
 
 // attached records the start of a process that attached and returns the
 // channel that is closed when another process takes the Worker over.

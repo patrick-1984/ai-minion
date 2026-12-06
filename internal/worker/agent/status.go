@@ -87,6 +87,11 @@ type LiveStatus struct {
 	// Registration is the registration the running Worker waits for or ran
 	// (epic E2); nil when there is none, and from an older Worker.
 	Registration *RegistrationView
+	// HubSessions are the sessions of a Claude app's Worker that the Hub
+	// was told about on the running event stream; HubSessionsKnown is false
+	// for every other Worker.
+	HubSessions      []string
+	HubSessionsKnown bool
 	// RunMode is how the running Worker runs (RunMode*); empty when an older
 	// Worker answered.
 	RunMode string
@@ -167,6 +172,9 @@ type LiveStatusSource struct {
 	Private *PairingStatus
 	// Registration is the registration of this Worker; nil reports none.
 	Registration *RegistrationStatus
+	// HubSessions returns the sessions the Hub was told about (a Claude
+	// app's Worker); nil reports none known.
+	HubSessions func() []string
 	// Daemon identifies this daemon; nil reports none.
 	Daemon *LiveDaemon
 }
@@ -174,6 +182,9 @@ type LiveStatusSource struct {
 // LiveStatus implements [LiveSource].
 func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 	out := LiveStatus{Name: s.Name}
+	if s.HubSessions != nil {
+		out.HubSessions, out.HubSessionsKnown = s.HubSessions(), true
+	}
 	if s.DeviceControl != nil {
 		out.DeviceControl = s.DeviceControl(ctx)
 	}

@@ -291,3 +291,83 @@ func TestTwoSurfacesWithDifferentHubAddressesSettleOnTheNewer(t *testing.T) {
 		t.Fatalf("the Worker stopped %d times, want once (for the newer address)", stopped)
 	}
 }
+
+// A process that newer settings superseded, but that the Worker took again
+// with its settings (the same Hub address), starts the Worker again when it
+// ends: for instance after the newer process closed (follow-up of gate v3
+// finding 3).
+func TestASupersededProcessThatAttachedRestartsTheWorker(t *testing.T) {
+	rt, err := os.MkdirTemp("", "cs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	t.Setenv("TMPDIR", rt)
+	state := filepath.Join(rt, "state")
+	sock, err := localapi.EndpointSocketPath(config.SystemPathEnv(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const hub = "https://127.0.0.1:9"
+	var (
+		mu      sync.Mutex
+		worker  *agent.Runtime
+		started int
+	)
+	start := func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		started++
+		w := agent.NewRuntime(agent.NewClaudeRegistry(), agent.Options{})
+		err := w.Start(context.Background(), agent.Settings{
+			WorkerCore: config.WorkerCore{StateDir: state, Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
+			Resolver:   &config.Resolver{Role: config.ScopeWorker, LookupEnv: envFrom(map[string]string{"MINION_SERVER": hub})},
+			Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+		if err == nil {
+			worker = w
+		}
+		return err
+	}
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if worker != nil {
+			_ = worker.Stop(context.Background())
+		}
+	})
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	token, err := newAttachToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := &claudeEndpoint{stateDir: state, socket: sock, token: token, hub: hub, name: "pc-claude", ver: version.Version, started: 1,
+		local: client.Local(client.WithSocketPath(sock), client.WithSourcePane(token)), log: slog.New(slog.NewTextHandler(io.Discard, nil)), start: start}
+	ep.setSuperseded()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); ep.run(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitUntil := func(what string, cond func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for !cond() {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: not reached", what)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitUntil("attached", func() bool { s, _, sup := ep.current(); return s != "" && !sup })
+	mu.Lock()
+	w := worker
+	mu.Unlock()
+	if err := w.Stop(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil("started again", func() bool { mu.Lock(); defer mu.Unlock(); return started == 2 })
+	waitUntil("attached again", func() bool { s, _, _ := ep.current(); return s != "" })
+}

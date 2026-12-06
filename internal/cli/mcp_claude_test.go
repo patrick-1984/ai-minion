@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
@@ -126,8 +127,20 @@ func TestClaudeWorkerExecutableOnWindowsIsACopy(t *testing.T) {
 	if err != nil || second == first {
 		t.Fatalf("a new build gives %q, %v", second, err)
 	}
+	// The other build's copy was staged just now: a process of that build
+	// may be about to start it.
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("a copy staged just now was removed: %v", err)
+	}
+	old := time.Now().Add(-2 * claudeCopyKeep)
+	if err := os.Chtimes(first, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := claudeWorkerExecutable("windows", state, exe); err != nil || again != second {
+		t.Fatalf("the new build gives %q, %v", again, err)
+	}
 	if _, err := os.Stat(first); !os.IsNotExist(err) {
-		t.Fatalf("the copy of the old build is still there: %v", err)
+		t.Fatalf("the old copy of the old build is still there: %v", err)
 	}
 }
 
@@ -185,6 +198,10 @@ func TestClaudeStatusStates(t *testing.T) {
 				ApproveURL: "http://hub/register/1"}}, nil, claudeApproval},
 		{"approval", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &yes}, nil, claudeApproval},
 		{"connected", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &no, Name: "pc-claude-2"}, nil, claudeConnected},
+		{"connected, the Hub knows the session", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &no, Name: "pc-claude-2",
+			HubSessionsKnown: true, HubSessions: []string{"app-0000", "app-1a2b"}}, nil, claudeConnected},
+		{"connected, the Hub does not know the session yet", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &no,
+			HubSessionsKnown: true, HubSessions: []string{"app-0000"}}, nil, claudeStarting},
 		{"unreachable", "https://hub", agent.LiveStatusReply{State: "backoff", LastError: "dial tcp: connection refused"}, nil, claudeUnreachable},
 		{"key removed", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "the Hub has removed this Worker's identity; it cannot register again with this key pair (run minion worker reset to start over with a new identity)"}}, nil, claudeRemoved},
