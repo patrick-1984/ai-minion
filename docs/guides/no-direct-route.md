@@ -18,10 +18,10 @@ ssh -N \
 Point the Worker at the forwarded port:
 
 ```sh
-minion worker pair --server https://127.0.0.1:18443
+minion worker up --server https://127.0.0.1:18443
 ```
 
-Use the same address (`https://127.0.0.1:18443`) for `minion worker join`, `minion worker up --server ...` and the Worker service, because that is the address the Worker connects to from then on. The Hub's TLS certificate is not checked for this connection, so the certificate not matching `127.0.0.1` does not matter.
+Use the same address (`https://127.0.0.1:18443`) for `minion worker up --server ...` and the Worker service, because that is the address the Worker connects to from then on. The Hub's TLS certificate is not checked for this connection, so the certificate not matching `127.0.0.1` does not matter.
 
 ## The Hub is private and cannot be reached by the jump host
 
@@ -36,7 +36,7 @@ ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
 ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 \
   -L 127.0.0.1:18443:127.0.0.1:18443 worker-tunnel@relay.example.com
 
-minion worker pair --server https://127.0.0.1:18443
+minion worker up --server https://127.0.0.1:18443
 ```
 
 The two commands use two different accounts on the relay, one for each direction ([limit what the tunnel accounts can do](#limit-what-the-tunnel-accounts-can-do)).
