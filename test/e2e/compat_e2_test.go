@@ -323,9 +323,16 @@ func e2WorkerState(t *testing.T) (*wstore.Store, string) {
 func newE2Worker(t *testing.T, h *e2Hub) *e2Worker {
 	t.Helper()
 	st, dir := e2WorkerState(t)
-	w := &e2Worker{enr: wagent.NewEnrollments(st, dir), done: make(chan struct{})}
+	return runE2Registration(t, h, wagent.NewEnrollments(st, dir), identity.MatcherOf(h.fpr))
+}
+
+// runE2Registration starts the registration of the Worker state enr at h,
+// with the Hub fingerprint expect the person gave (the zero value: none).
+func runE2Registration(t *testing.T, h *e2Hub, enr *wagent.Enrollments, expect identity.FingerprintMatcher) *e2Worker {
+	t.Helper()
+	w := &e2Worker{enr: enr, done: make(chan struct{})}
 	r, err := wagent.NewRegisterer(wagent.RegisterConfig{
-		Enrollment: w.enr, HubURL: h.url(), Name: "build-box", ExpectHub: identity.MatcherOf(h.fpr),
+		Enrollment: w.enr, HubURL: h.url(), Name: "build-box", ExpectHub: expect,
 	})
 	if err != nil {
 		t.Fatal(err)
