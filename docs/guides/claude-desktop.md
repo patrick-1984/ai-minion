@@ -13,7 +13,7 @@ Claude desktop app on your PC  --stdio-->  the plugin's launcher --> minion mcp
 ```
 
 - The desktop app starts the plugin's local server on your PC and passes the model's tool calls to it. Nothing on your PC or your network listens for the internet, and the Hub stays internal: the only connection is the Worker's own outbound connection to your Hub, as for every Worker.
-- **Where it works.** A plugin's local server loads in Cowork (and the new Claude experience that merges chat and Cowork) when the session runs on your computer, through the desktop app while it is open, and in Claude Code. The classic chat ignores a plugin's local server. **Duet** uses the plugins of your account; it is checked on your PC (see [Check it with Duet](#check-it-with-duet)).
+- **Where it works.** A plugin's local server loads in Cowork (and the new Claude experience that merges chat and Cowork) when the session runs on your computer, through the desktop app while it is open, and in Claude Code. The classic chat ignores a plugin's local server. **Duet**: Anthropic documents that Duet uses your account's connectors and plugins on its own cloud computer; whether it calls a plugin's local server on your PC is not documented and is checked on your PC (see [Check it with Duet](#check-it-with-duet)).
 - Claude Code (the app's Code tab, the terminal) keeps using the [minion-control plugin](agents.md); nothing changes there.
 
 ## Install
@@ -23,7 +23,7 @@ The plugin is `minion-app` in the marketplace `patrick-1984/marketplace`. It hol
 | # | Where | Step |
 | --- | --- | --- |
 | 1 | Claude app | **Customize > Plugins > Add > Add marketplace**: `patrick-1984/marketplace` (skip if it is there), then install **minion-app**. |
-| 2 | Claude app | In Cowork on this computer (or Duet): "Connect Minion to my Hub https://hub.example.com". Claude calls `minion_connect` once; allow the tool. The first start downloads the program (a few seconds). The answer shows a sign-in address and a code. |
+| 2 | Claude app | In Cowork on this computer: "Connect Minion to my Hub https://hub.example.com". Claude calls `minion_connect` once; allow the tool. The first start downloads the program (a few seconds). The answer shows a sign-in address and a code. |
 | 3 | Any browser | Open the address (on any device), check that it shows the same code, and sign in with your account. The Hub runs this sign-in; the app never sees your password or a token. Without device sign-in at your identity provider, the address is a Hub page and there is no code. |
 | 4 | Claude app | "Show the Minion status": signed in as your account, the Worker's name (`<computer>-claude`), a confirmation code, "waiting for approval". |
 | 5 | Hub | **Registration requests**: an administrator approves the request (the row shows the same confirmation code). With a Hub account of your own you may approve your own request on the registration page that the status names, by typing the confirmation code. |
@@ -35,7 +35,7 @@ Nothing else is installed: no terminal, no `PATH`, no second program, no file to
 - **Self-registration must be on at the Hub**, as for every Worker that joins without an invitation code ([adding a Worker](pairing.md)): a sign-in provider with a registration domain for your account, or local accounts for registration.
 - **An internal Hub whose certificate this PC does not trust**: the status says `hub_not_verified`. An administrator reads the Hub's fingerprint (52 characters or six words) under **Administration > Hub identity**, or with `minion hub identity --words` on the Hub host ([Hub identity](hub-identity.md)); then "Connect Minion to https://hub.example.com with the fingerprint <...>": `minion_connect` keeps it as `hub_fingerprint` and only that Hub is accepted.
 - **Several PCs or OS users** are several Workers: the Hub names them `<computer>-claude`, `<computer>-claude-2` and so on. Rename them in the Hub like any Worker.
-- **Fallback install**: if the marketplace route refuses the plugin, **Customize > Plugins > Add > Upload plugin** with a zip of the plugin's folder (`app/` of patrick-1984/ai-minion-plugin at the release tag).
+- **Fallback install**: if the marketplace route refuses the plugin, **Customize > Plugins > Add > Upload plugin** with a zip of the plugin's folder (`app/` of patrick-1984/ai-minion-plugin at the release tag). An uploaded plugin does not update by itself: upload the zip of the next release.
 
 ## What the app can do
 
