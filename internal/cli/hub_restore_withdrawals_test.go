@@ -236,3 +236,31 @@ func TestWithdrawalsKeptBeforeTheReplace(t *testing.T) {
 		t.Error("the unreadable database was replaced")
 	}
 }
+
+// A restored database does not know the connections after its backup: every
+// Worker starts a fresh offline interval at the restore, so that the
+// automatic removal does not count the archived age (epic E9).
+func TestRestoreStartsAFreshOfflineInterval(t *testing.T) {
+	ctx := context.Background()
+	dir, w, _ := restoreFixture(t)
+	withStore(t, dir, func(s *store.Store) {
+		if err := s.SetWorkerLastSeen(ctx, w.ID, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.StampAlive(ctx, nil, nil, 2000); err != nil {
+			t.Fatal(err)
+		}
+	})
+	archive := backupOf(t, dir)
+	before := store.NowMS()
+	restoreInto(t, dir, archive, true)
+	withStore(t, dir, func(s *store.Store) {
+		var seen int64
+		if err := s.DB().QueryRowContext(ctx, `SELECT last_seen_at FROM workers WHERE id = ?`, w.ID).Scan(&seen); err != nil {
+			t.Fatal(err)
+		}
+		if seen < before {
+			t.Fatalf("last_seen_at after the restore = %d, want at least %d", seen, before)
+		}
+	})
+}
