@@ -176,5 +176,23 @@
 // anchor counts for a fingerprint after a signed rotation, and [VerifyHub]
 // reports the value it found ([VerifyHubResult].Checked).
 //
+// # Access map
+//
+// policymap.go is the Worker's side of the access map (epic E4, built behind
+// proto.PolicyMapEnabled). The connector reads the enforcement model of the
+// welcome before it applies the welcome: absent is the legacy model, map is
+// map enforcement, and any other value ends the connection. A connection in
+// map enforcement holds its map in memory only and starts without one; until
+// the first map the op server refuses every request of the Hub with
+// not_ready. [Connector.HandlePolicyMap] takes the signed policy.map frame
+// that the op server hands it: the signature is verified with the operational
+// key of this connection's certificate before anything of the map is read,
+// the map must be for this Worker, an older serial is ignored, and the map
+// replaces the one before in one step and is acknowledged with policy.ack. A
+// map that does not verify or is not for this Worker is not applied, is
+// logged as refused and ends the connection. Every applied map that differs
+// from the last map this process logged leaves one row of the policy log
+// ([MapLog], worker.db).
+//
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

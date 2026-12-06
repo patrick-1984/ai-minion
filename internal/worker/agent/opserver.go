@@ -137,6 +137,9 @@ type OpServerConfig struct {
 	// stream that is not an op.request. Nil refuses it (the next handshake
 	// still delivers the revoke).
 	Revoker Revoker
+	// Maps applies the Hub's signed access map (epic E4), the first frame of
+	// an op stream that is not an op.request. Nil refuses it.
+	Maps PolicyMapReceiver
 	// Logger receives operational messages: never terminal content, message
 	// bodies or secrets (AD-20). Nil discards them.
 	Logger *slog.Logger
@@ -376,6 +379,16 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		s.serveReadback(linkCtx, out, body)
 		return
 	}
+	if typ, _ := proto.FrameType(body); typ == proto.TypePolicyMap {
+		s.servePolicyMap(linkCtx, out, body)
+		return
+	}
+	// A connection in map enforcement takes no request of the Hub before its
+	// first access map (epic E4).
+	if linkFrom(linkCtx).awaitsMap() {
+		out.fail(errNotReady())
+		return
+	}
 	rq, held, perr := s.parse(body)
 	if perr != nil {
 		out.fail(perr)
@@ -547,6 +560,22 @@ func (s *OpServer) serveReadback(linkCtx context.Context, out *opOutput, body js
 		return
 	}
 	out.result(raw)
+}
+
+// servePolicyMap hands the Hub's signed access map to the connector, which
+// verifies and applies it for this very connection and answers it. It is not
+// an op: it needs no action and passes no executor.
+func (s *OpServer) servePolicyMap(linkCtx context.Context, out *opOutput, body json.RawMessage) {
+	l := linkFrom(linkCtx)
+	if s.cfg.Maps == nil || l == nil {
+		out.fail(proto.NewError(proto.CodeUnsupportedOp, "the Worker does not accept an access map"))
+		return
+	}
+	if s.expired(linkCtx) {
+		out.st.Reset()
+		return
+	}
+	s.cfg.Maps.HandlePolicyMap(l, body, out.finish)
 }
 
 // parse reads the op.request frame and applies the local policy to its
