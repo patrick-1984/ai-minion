@@ -28,8 +28,7 @@ package web
 // field for the name of the machine and "Sign in and get a code", the Hub's
 // OIDC sign-in with the purpose preregister at a provider through which
 // Workers may register. The answer of that sign-in shows the code once, with
-// the command (oidc/preregister.go). Until the build switch of epic E3 is
-// on, the Hub does not serve the page.
+// the command (oidc/preregister.go).
 
 import (
 	"context"
@@ -559,9 +558,5 @@ func registerRegistrationPages(reg *Registry) {
 
 func init() {
 	registerRegistrationPages(DefaultRegistry)
-	// Until the build switch of epic E3 is on, the Hub serves no
-	// pre-registration page.
-	if proto.PreRegisterEnabled {
-		registerPreRegisterPage(DefaultRegistry)
-	}
+	registerPreRegisterPage(DefaultRegistry)
 }

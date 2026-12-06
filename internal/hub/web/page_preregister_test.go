@@ -75,13 +75,12 @@ func TestPreRegistrationPage(t *testing.T) {
 	}
 }
 
-// The Hub serves the page /register only once the build switch of epic E3 is
-// on.
-func TestPreRegistrationPageBuildSwitch(t *testing.T) {
+// The Hub serves the page /register.
+func TestPreRegistrationPageServed(t *testing.T) {
 	DefaultRegistry.mu.Lock()
 	served := DefaultRegistry.hasPattern("GET " + pathRegister)
 	DefaultRegistry.mu.Unlock()
-	if served != proto.PreRegisterEnabled {
-		t.Errorf("switch %v: the page /register is served: %v", proto.PreRegisterEnabled, served)
+	if !served {
+		t.Error("the page /register is not served")
 	}
 }
