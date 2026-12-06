@@ -126,34 +126,65 @@ func (s *Store) appendWithdrawals(ws ...Withdrawal) error {
 	for _, w := range ws {
 		line, err := json.Marshal(w)
 		if err != nil {
-			return fmt.Errorf("store: write the withdrawal list: %w", err)
+			return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
 		}
 		buf = append(append(buf, line...), '\n')
 	}
 	s.withdrawMu.Lock()
 	defer s.withdrawMu.Unlock()
 	if err := appendWithdrawalLines(filepath.Join(s.dir, WithdrawalsFile), buf); err != nil {
-		return fmt.Errorf("store: write the withdrawal list: %w", err)
+		return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
 	}
 	return nil
 }
 
-// appendWithdrawalLines appends buf to the list at p, creating it private
-// when it does not exist. A last line without its line end (a write that
+// withdrawalListError is an error of the withdrawal list itself (reading or
+// writing the file), as distinct from an error of the database.
+type withdrawalListError struct{ error }
+
+func (e withdrawalListError) Unwrap() error { return e.error }
+
+// ensureWithdrawalList creates the list, empty and private, when it does not
+// exist yet, so that a Hub with no withdrawal has its list as well: a restore
+// over a database that cannot be read then finds it.
+func (s *Store) ensureWithdrawalList() error {
+	s.withdrawMu.Lock()
+	defer s.withdrawMu.Unlock()
+	p := filepath.Join(s.dir, WithdrawalsFile)
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
+		}
+		return nil
+	}
+	f, err := createPrivate(p)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err == nil {
+		err = errors.Join(f.Sync(), f.Close())
+	}
+	if err != nil {
+		return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
+	}
+	syncWithdrawalsDir(s.dir)
+	return nil
+}
+
+// appendWithdrawalLines appends buf to the list at p. A list that does not
+// exist yet is written whole, private and synced, under a temporary name and
+// only then given its name, so that a list that exists is never one whose
+// first lines were cut short. A last line without its line end (a write that
 // failed half way, whose withdrawal did not commit) is ended first, so that
 // it never swallows the next line.
 func appendWithdrawalLines(p string, buf []byte) (err error) {
 	f, err := os.OpenFile(p, os.O_RDWR|os.O_APPEND, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		nf, cerr := createPrivate(p)
-		switch {
-		case cerr == nil:
-			if err := nf.Close(); err != nil {
-				return err
-			}
-			syncWithdrawalsDir(filepath.Dir(p))
-		case !errors.Is(cerr, os.ErrExist):
-			return cerr
+		switch nerr := newWithdrawalList(p, buf); {
+		case nerr == nil:
+			return nil
+		case !errors.Is(nerr, os.ErrExist):
+			return nerr
 		}
 		f, err = os.OpenFile(p, os.O_RDWR|os.O_APPEND, 0)
 	}
@@ -184,6 +215,42 @@ func appendWithdrawalLines(p string, buf []byte) (err error) {
 	return f.Sync()
 }
 
+// linkWithdrawals is os.Link; tests replace it to play a file system without
+// hard links.
+var linkWithdrawals = os.Link
+
+// newWithdrawalList writes a new list at p with buf: into a private temporary
+// file beside it, synced, then linked to p (renamed on a file system without
+// hard links), which must not exist (an error that matches os.ErrExist
+// otherwise).
+func newWithdrawalList(p string, buf []byte) error {
+	tmp, err := createPrivateTemp(filepath.Dir(p), "."+WithdrawalsFile+".new-")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	_, err = tmp.Write(buf)
+	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	switch err := linkWithdrawals(name, p); {
+	case errors.Is(err, os.ErrExist):
+		return err
+	case err != nil:
+		// No hard links here: a rename, after the check that the list
+		// still does not exist (its writers hold withdrawMu).
+		if _, serr := os.Lstat(p); serr == nil {
+			return &os.LinkError{Op: "link", Old: name, New: p, Err: os.ErrExist}
+		}
+		if err := os.Rename(name, p); err != nil {
+			return err
+		}
+	}
+	syncWithdrawalsDir(filepath.Dir(p))
+	return nil
+}
+
 // syncWithdrawalsDir makes the entry of a new list durable. Best effort: a
 // file system that cannot sync a directory still keeps the file.
 func syncWithdrawalsDir(dir string) {
@@ -206,7 +273,7 @@ func ReadWithdrawals(dir string) ([]Withdrawal, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("store: read the withdrawal list: %w", err)
+		return nil, withdrawalListError{fmt.Errorf("store: read the withdrawal list: %w", err)}
 	}
 	var out []Withdrawal
 	for _, line := range bytes.Split(b, []byte{'\n'}) {
@@ -281,7 +348,8 @@ var withdrawalTables = map[string]string{
 // In the same transaction every final withdrawal that the database holds and
 // the list lacks is appended to the list: its tombstones, its revoked API
 // keys, invitation keys and codes (retired codes among them), the uses of its one-time keys and codes,
-// and the grants its audit log records as revoked. It can be repeated: a
+// and the grants its audit log records as revoked. A list that does not exist
+// yet is created, empty when there is nothing to add. It can be repeated: a
 // second run changes nothing. The Hub runs it at every start, after the
 // migrations and before any endpoint opens, and "minion hub restore" at its
 // end; there is no way to skip it.
@@ -314,6 +382,10 @@ func (s *Store) ApplyWithdrawals(ctx context.Context) (WithdrawalsApplied, error
 		}
 		missing := withdrawalsNotIn(list, held)
 		out.Added = len(missing)
+		if len(missing) == 0 {
+			// A Hub with nothing to add has its list all the same.
+			return s.ensureWithdrawalList()
+		}
 		return s.appendWithdrawals(missing...)
 	})
 	if err != nil {

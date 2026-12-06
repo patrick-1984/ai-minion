@@ -57,6 +57,7 @@
 #     --service         install a Linux system service for the invoking user
 #     --root            install and run the Worker as root on Linux
 #     --compose         create a Docker Compose project in this directory
+#                       (with --join, or with --server and --code)
 #     --replace / --keep  answer the existing Worker question without a prompt
 #     --accept-usage    accept the Hub's usage disclosure for this enrollment
 #     --name NAME       the Worker's name in the Hub (only with --join or
@@ -140,8 +141,9 @@ platform() {
 	printf '%s_%s\n' "$os" "$arch"
 }
 
-# Compose enrolls once with the token on stdin. Its durable project contains
-# only the image recipe and the Worker state and cache, with no join token.
+# Compose enrolls once with the token, or with --server and the invitation
+# code, on stdin. Its durable project contains only the image recipe and the
+# Worker state and cache, with no join token or code.
 compose_worker() (
 	if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
 		die "--compose requires Docker with the Compose plugin"
@@ -185,7 +187,13 @@ EOF
 	ready=1
 	if [ -n "$name" ]; then set -- --name "$name"; else set --; fi
 	if [ "$accept_usage" = 1 ]; then set -- "$@" --accept-usage; fi
-	printf '%s\n' "$tok" | docker compose run --build --rm -T minion-worker worker up --configure-only --join - --share-existing "$share" "$@" ||
+	if [ -z "$server" ]; then
+		printf '%s\n' "$tok" | docker compose run --build --rm -T minion-worker worker up --configure-only --join - --share-existing "$share" "$@"
+	elif [ "$code" = - ]; then
+		docker compose run --build --rm -T minion-worker worker up --configure-only --server "$server" --code - --share-existing "$share" "$@"
+	else
+		printf '%s\n' "$code" | docker compose run --build --rm -T minion-worker worker up --configure-only --server "$server" --code - --share-existing "$share" "$@"
+	fi ||
 		die "enrollment failed. Inspect the output above and use a new invitation. To discard this project and its data, run docker compose down -v in $project_dir"
 	docker compose up -d || die "the Worker is enrolled. To retry starting it, run docker compose up -d in $project_dir"
 	docker compose exec -T minion-worker sh /bootstrap.sh worker status --wait ||
@@ -342,7 +350,8 @@ main() {
 	[ -z "$code" ] || [ -n "$server" ] || die "--code needs --server and the Hub address"
 	if [ -n "$server" ]; then
 		[ "$token" = 0 ] || die "choose either --join (a join token) or --server (an invitation code)"
-		[ "$mode" != compose ] || die "--compose takes a join token; with an invitation code, leave out --compose"
+		# The container of --compose has no terminal to ask for the code on.
+		[ "$mode" != compose ] || [ -n "$code" ] || die "--compose with --server needs the invitation code: add --code CODE (or --code - with the code on standard input)"
 		join=1
 	fi
 	case $share in

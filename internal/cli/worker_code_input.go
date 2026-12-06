@@ -244,10 +244,9 @@ func (c *upCode) replaces(cmd *cobra.Command, reg *config.Registry, lookupEnv fu
 // config file included). It runs before the first-run wizard and before
 // anything is saved, dialed or installed, so that a missing code changes
 // nothing. A code given by --code or MINION_CODE_FILE to a Worker that is
-// already enrolled is not used; notes receives one line about it. Such a code
-// does not move an enrolled Worker to another Hub address either: that stops
-// before anything is saved or restarted. Without a code, the address is
-// handled as it was before invitation codes.
+// already enrolled is not used; notes receives one line about it. Another Hub
+// address, with a code or without one, does not move an enrolled Worker
+// either: that stops before anything is saved or restarted.
 func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Resolver, st *upState, notes io.Writer) error {
 	if c == nil || c.have || c.declined {
 		return nil
@@ -271,18 +270,25 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		if c.explicit() {
 			return fmt.Errorf("the config file holds an invitation key (invite_key) and an invitation code (--%s or %s) was given; give only one", codeFlag, codeFileEnv)
 		}
-		return nil
+		// An enrolled Worker ignores the key: another Hub address stops
+		// here as well.
+		if enrolled, err := st.enrolled(ctx); err != nil || !enrolled {
+			return err
+		}
+		return enrolledElsewhere(res, hub.Server, st.enrolledHubURL)
 	}
 	enrolled, err := st.enrolled(ctx)
 	if err != nil {
 		return err
 	}
 	if enrolled {
+		// Another Hub address stops here, with a code or without one (the
+		// code would be asked for only after the address was saved).
+		if err := enrolledElsewhere(res, hub.Server, st.enrolledHubURL); err != nil {
+			return err
+		}
 		if !c.explicit() {
 			return nil
-		}
-		if err := enrolledElsewhere(res, hub.Server); err != nil {
-			return err
 		}
 		if notes != nil {
 			_, _ = fmt.Fprintln(notes, "This Worker is already enrolled with a Hub, so the invitation code was not used. "+
@@ -294,7 +300,15 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return errors.New("this Worker is paused, so it makes no Hub request and cannot use an invitation code; nothing was changed. " +
 			"Run minion worker resume, then run this command again")
 	}
-	return c.read(ctx, cmd)
+	if err := c.read(ctx, cmd); err != nil || !c.declined {
+		return err
+	}
+	// An empty answer pairs as before. Another run may have enrolled this
+	// Worker with another Hub while the prompt waited: that stops here.
+	if enrolled, err := st.enrolled(ctx); err != nil || !enrolled {
+		return err
+	}
+	return enrolledElsewhere(res, hub.Server, st.enrolledHubURL)
 }
 
 // withoutCodeArg returns args without --code and its value (--code <v> or
@@ -347,15 +361,26 @@ func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
 // enrolledElsewhere refuses a Hub address that is not the one saved in the
 // config file of an enrolled Worker: saving it would point the Worker, with
 // its pin of the old Hub, at another Hub, which it could not reach.
-func enrolledElsewhere(res *config.Resolver, server string) error {
-	if res.File == nil {
-		return nil
+func enrolledElsewhere(res *config.Resolver, server string, enrolledHub func() (string, error)) error {
+	saved := ""
+	if res.File != nil {
+		v, ok, err := res.File.Lookup(config.KeyServer)
+		if err != nil {
+			return fmt.Errorf("setting %q (%s): %w", config.KeyServer, config.SourceFile, err)
+		}
+		if ok {
+			saved = strings.TrimSpace(v)
+		}
 	}
-	saved, ok, err := res.File.Lookup(config.KeyServer)
-	if err != nil {
-		return fmt.Errorf("setting %q (%s): %w", config.KeyServer, config.SourceFile, err)
+	// Without a saved address, the address the enrollment recorded.
+	if saved == "" && enrolledHub != nil {
+		v, err := enrolledHub()
+		if err != nil {
+			return err
+		}
+		saved = v
 	}
-	if !ok || strings.TrimSpace(saved) == "" || sameHubURL(saved, server) {
+	if saved == "" || sameHubURL(saved, server) {
 		return nil
 	}
 	return fmt.Errorf("this Worker is already enrolled with the Hub at %s, and this command names the Hub at %s; nothing was changed. "+
@@ -555,7 +580,16 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 	if err != nil {
 		return fmt.Errorf("enrollment with the invitation code: %w; no service was installed or changed", err)
 	}
-	if res.AlreadyEnrolled || out == nil {
+	if res.AlreadyEnrolled {
+		// Another run enrolled this Worker meanwhile (while this one waited
+		// at the prompt, for example): with another Hub nothing is saved.
+		if enrolled := res.Enrollment.HubURL; enrolled != "" && !sameHubURL(enrolled, hub.Server) {
+			return fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
+				"nothing was changed. To enroll it with that Hub, run the command again with --replace", safeURL(enrolled), safeURL(hub.Server))
+		}
+		return nil
+	}
+	if out == nil {
 		return nil
 	}
 	name := proto.SafeText(res.Enrollment.Name, 255)

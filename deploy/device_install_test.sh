@@ -5,7 +5,7 @@ set -eu
 here=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/bin" "$work/v0.17.0" "$work/thin-v0.1.0-preview.2"
+mkdir "$work/bin" "$work/v0.17.0" "$work/thin-v0.1.0-preview.3"
 export PATH="$work/bin:$PATH" DEV_LOG="$work/log" DEV_ROOT="$work"
 export MINION_RELEASE_BASE="file://$work" MINION_THIN_RELEASE_BASE="file://$work"
 
@@ -43,9 +43,9 @@ printf 'tamper\n' >>"$work/v0.17.0/$apk"
 if sh "$here/android.sh" --version v0.17.0; then exit 1; fi
 if grep -q ' install ' "$DEV_LOG"; then exit 1; fi
 
-thin="$work/thin-v0.1.0-preview.2"
-factory=minion-thin_0.1.0-preview.2_esp32c3_factory-0x0.bin
-app=minion-thin_0.1.0-preview.2_esp32c3_app-0x10000.bin
+thin="$work/thin-v0.1.0-preview.3"
+factory=minion-thin_0.1.0-preview.3_esp32c3_factory-0x0.bin
+app=minion-thin_0.1.0-preview.3_esp32c3_app-0x10000.bin
 python3 - "$thin/$factory" "$work/boot.bin" <<'PY'
 from pathlib import Path
 import sys

@@ -88,6 +88,9 @@ type Sessions interface {
 	// MarkAuthenticatedAt raises a session after a verified re-authentication
 	// that happened at the given time (the verified auth_time).
 	MarkAuthenticatedAt(ctx context.Context, sessionID, method string, at time.Time) (time.Time, error)
+	// Resolve returns the valid session of a cookie value (a reveal checks
+	// that the session that started it is still valid).
+	Resolve(ctx context.Context, token string) (*session.Session, error)
 }
 
 var _ Sessions = (*session.Manager)(nil)

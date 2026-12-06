@@ -19,10 +19,16 @@ MT_CFLAGS += -DMT_WITH_MBEDTLS
 MT_LDLIBS += -lmbedtls -lmbedx509 -lmbedcrypto
 endif
 BUILD   ?= build$(if $(filter 1,$(MBEDTLS)),-tls,)
+# Headers and the vendored sources that the core includes (mt_mlkem.c includes the whole of mlkem-native): a change
+# to any of them rebuilds the Worker and the tests.
+DEPS     = $(wildcard $(CORE)/*.h) $(shell find $(CORE)/third_party -type f \( -name '*.c' -o -name '*.h' -o -name '*.inc' \))
+# The repository's golden vectors that gen_vectors.py turns into vectors.h.
+VECTORS  = $(REPO)/internal/identity/testdata/hub_cert_vectors.json $(REPO)/internal/identity/testdata/vectors.json \
+           $(REPO)/internal/transport/testdata/handshake_vectors.json $(REPO)/internal/transport/testdata/kem_member_vectors.json
 
 all: $(BUILD)/minion-thin
 
-$(BUILD)/minion-thin: $(SRCS) $(wildcard $(CORE)/*.h)
+$(BUILD)/minion-thin: $(SRCS) $(DEPS)
 	@mkdir -p $(BUILD)
 	$(CC) $(MT_CFLAGS) -D_GNU_SOURCE $(MT_LDFLAGS) -o $@ $(SRCS) $(MT_LDLIBS)
 
@@ -34,15 +40,15 @@ tests: $(BUILD)/test_proto $(BUILD)/test_vt $(BUILD)/test_keys
 test: tests
 	$(BUILD)/test_proto && $(BUILD)/test_vt && $(BUILD)/test_keys
 
-$(BUILD)/vectors.h: $(CORE)/tests/gen_vectors.py
+$(BUILD)/vectors.h: $(CORE)/tests/gen_vectors.py $(VECTORS)
 	@mkdir -p $(BUILD)
 	python3 -I $(CORE)/tests/gen_vectors.py $(REPO) $@
 
-$(BUILD)/test_proto: $(CORE)/tests/test_proto.c $(TESTCORE) $(BUILD)/vectors.h
+$(BUILD)/test_proto: $(CORE)/tests/test_proto.c $(TESTCORE) $(DEPS) $(BUILD)/vectors.h
 	$(CC) $(MT_CFLAGS) -I$(BUILD) -o $@ $(CORE)/tests/test_proto.c $(TESTCORE)
-$(BUILD)/test_vt: $(CORE)/tests/test_vt.c $(CORE)/mt_vt.c $(TESTCORE)
+$(BUILD)/test_vt: $(CORE)/tests/test_vt.c $(CORE)/mt_vt.c $(TESTCORE) $(DEPS)
 	$(CC) $(MT_CFLAGS) -o $@ $(CORE)/tests/test_vt.c $(CORE)/mt_vt.c $(TESTCORE)
-$(BUILD)/test_keys: $(CORE)/tests/test_keys.c $(CORE)/mt_keys.c $(TESTCORE)
+$(BUILD)/test_keys: $(CORE)/tests/test_keys.c $(CORE)/mt_keys.c $(TESTCORE) $(DEPS)
 	$(CC) $(MT_CFLAGS) -o $@ $(CORE)/tests/test_keys.c $(CORE)/mt_keys.c $(TESTCORE)
 
 clean:

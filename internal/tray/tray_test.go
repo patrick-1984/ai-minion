@@ -334,7 +334,7 @@ func TestConnectWithCodeSendsTheCodeOnStdinOnly(t *testing.T) {
 	r.reply(t, "worker status --json", statusJSON)
 	r.c.Setup()
 	cs := r.calls(t)
-	if len(cs) < 2 || !reflect.DeepEqual(cs[1].Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-"}) ||
+	if len(cs) < 2 || !reflect.DeepEqual(cs[1].Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-", "--non-interactive-share", "all"}) ||
 		cs[1].Stdin != "MN-7K3Q-9FXT\n" {
 		t.Fatalf("%+v", cs)
 	}
@@ -380,7 +380,7 @@ func TestConnectWithCodeFailureShowsMessage(t *testing.T) {
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "MN-7K3Q-9FXT", true, true
 	r.reply(t, "worker status --json", statusJSON)
-	r.fail(t, "worker up --server=https://hub.example --code -", "enrollment with the invitation code: the invitation code is not valid")
+	r.fail(t, "worker up --server=https://hub.example --code - --non-interactive-share all", "enrollment with the invitation code: the invitation code is not valid")
 	r.c.Setup()
 	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "not valid") || len(r.d.infos) != 0 {
 		t.Fatal(r.d.errs, r.d.infos)

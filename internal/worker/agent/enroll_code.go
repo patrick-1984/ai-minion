@@ -371,6 +371,12 @@ func (c *CodeEnroller) dial(ctx context.Context, run *codeRun) (*CodeOutcome, er
 				if run.rec != nil {
 					return nil, fmt.Errorf("%w; the Worker keeps the Hub it authenticated: run the command again and type the same code", err)
 				}
+				if errors.Is(err, transport.ErrClosedBeforeHello) {
+					// A Hub older than v0.27.0 closes the connection so; a
+					// network failure looks the same, so this is advice only.
+					return nil, fmt.Errorf("%w. A Hub older than v0.27.0 does that with an invitation code: such a Hub must be updated "+
+						"for invitation codes. Otherwise check the Hub address and the network", err)
+				}
 				return nil, err
 			}
 			c.log.Info("enrollment attempt failed, retrying with the same code", "attempt", failures, "error", err.Error(),
@@ -399,6 +405,12 @@ func (c *CodeEnroller) saveResume(ctx context.Context, run *codeRun, a transport
 		return errEnrollExpired
 	case errors.Is(err, ErrEnrollmentChanged):
 		return err
+	case errors.Is(err, store.ErrEnrollResumeOtherRoot):
+		// Another run of this Worker authenticated a Hub first: that root
+		// stays the only one, and nothing is sent to this one.
+		return fmt.Errorf("%w: another enrollment of this Worker that ran at the same time authenticated a Hub with another "+
+			"identity first, so this one stopped before anything was sent; run the command again to go on with that Hub, "+
+			"or minion worker up --replace to start over: %w", errCodeResumeWrite, err)
 	default:
 		return fmt.Errorf("%w: %w", errCodeResumeWrite, err)
 	}

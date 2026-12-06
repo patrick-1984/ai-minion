@@ -605,7 +605,8 @@ var restorePhase2Hook func(verified, transformed string)
 // belong to the calling user. [WithMigrations] sets the schema the binary
 // knows, for tests. Before an existing database is replaced, its withdrawals
 // are added to the withdrawal list ([KeepWithdrawals]); when they cannot be
-// read and the data directory has no list yet, nothing is replaced.
+// added, nothing is replaced, unless the database cannot be read and the data
+// directory already had its list.
 func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...Option) (RestoreResult, error) {
 	cfg := openConfig{migrations: embeddedMigrations()}
 	for _, o := range opts {
@@ -724,10 +725,19 @@ func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...O
 	// start of a Hub that keeps one, so a database that cannot be read (the
 	// reason for many restores) is replaced then; without a list it may hold
 	// the only record of a withdrawal, and nothing is replaced.
+	// Only a list that existed before this restore counts (a new list is
+	// published only whole, so a failed keep leaves none). A list that cannot
+	// be read or written replaces nothing either.
 	var notKept error
+	listPath := filepath.Join(dir, WithdrawalsFile)
+	_, lerr := os.Stat(listPath)
 	if _, err := KeepWithdrawals(ctx, dir); err != nil {
-		if _, serr := os.Stat(filepath.Join(dir, WithdrawalsFile)); serr != nil {
+		var listErr withdrawalListError
+		switch {
+		case errors.Is(lerr, fs.ErrNotExist):
 			return RestoreResult{}, fmt.Errorf("%w: the withdrawals of the database in %s could not be added to the withdrawal list, and there is no list yet, so nothing was replaced: %v", ErrBackup, dir, err)
+		case lerr != nil || errors.As(err, &listErr):
+			return RestoreResult{}, fmt.Errorf("%w: the withdrawals of the database in %s could not be added to the withdrawal list, so nothing was replaced: %v", ErrBackup, dir, err)
 		}
 		notKept = err
 	}

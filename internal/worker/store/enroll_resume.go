@@ -34,22 +34,37 @@ type EnrollResume struct {
 	CertSHA256 []byte
 }
 
-// SaveEnrollResume stores the record, replacing an earlier one. The commit is
-// durable when it returns (the database syncs the log on every commit): the
-// caller sends sig_worker only afterwards.
+// ErrEnrollResumeOtherRoot is returned by [Store.SaveEnrollResume] when the
+// stored record names another Hub root: the first root that an exchange
+// authenticated stays the only one until the enrollment ends.
+var ErrEnrollResumeOtherRoot = errors.New("store: the enrollment resume record names another Hub root")
+
+// SaveEnrollResume stores the record. An earlier record is replaced only when
+// it names the same Hub root (its certificate memory and pairing id move on);
+// one with another root is kept, and [ErrEnrollResumeOtherRoot] is returned.
+// The check and the write are one statement, so two processes that both
+// started without a record cannot both store theirs. The commit is durable
+// when it returns (the database syncs the log on every commit): the caller
+// sends sig_worker only afterwards.
 func (s *Store) SaveEnrollResume(ctx context.Context, r EnrollResume) error {
 	if strings.TrimSpace(r.HubURL) == "" || !identity.ValidPairingID(r.PairingID) ||
 		len(r.RootPub) != ed25519.PublicKeySize || len(r.CertSHA256) != 32 || r.Serial < 1 {
 		return fmt.Errorf("%w: incomplete enrollment resume record", ErrInvalidEnrollment)
 	}
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO enroll_resume (id, hub_url, pairing_id, root_pub, serial, cert_sha256)
 		 VALUES (1, ?, ?, ?, ?, ?)
 		 ON CONFLICT (id) DO UPDATE SET hub_url = excluded.hub_url, pairing_id = excluded.pairing_id,
-		   root_pub = excluded.root_pub, serial = excluded.serial, cert_sha256 = excluded.cert_sha256`,
+		   root_pub = excluded.root_pub, serial = excluded.serial, cert_sha256 = excluded.cert_sha256
+		 WHERE enroll_resume.root_pub = excluded.root_pub`,
 		r.HubURL, r.PairingID, []byte(r.RootPub), int64(r.Serial), r.CertSHA256)
 	if err != nil {
 		return fmt.Errorf("store: save enrollment resume record: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("store: save enrollment resume record: %w", err)
+	} else if n == 0 {
+		return ErrEnrollResumeOtherRoot
 	}
 	return nil
 }

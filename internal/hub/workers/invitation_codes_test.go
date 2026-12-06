@@ -372,3 +372,20 @@ func TestInvitationCodeRejectsBadArguments(t *testing.T) {
 		t.Errorf("no caller: %v", err)
 	}
 }
+
+// A code whose uses a restore took back from the withdrawal list has its count
+// of uses but no time of use: it is listed as used, not as active.
+func TestInvitationCodeUsedUpWithoutATimeOfUse(t *testing.T) {
+	now := int64(10_000)
+	for _, r := range []store.InvitationCodeRow{
+		{ID: "a", MaxUses: 1, Uses: 1, ExpiresAt: now + 3_600_000},
+		{ID: "b", MaxUses: 3, Uses: 3},
+	} {
+		if got := codeInfo(r, now).State; got != CodeUsed {
+			t.Errorf("%s: state = %s, want %s", r.ID, got, CodeUsed)
+		}
+	}
+	if got := codeInfo(store.InvitationCodeRow{ID: "c", MaxUses: 3, Uses: 2}, now).State; got != CodeActive {
+		t.Errorf("a code with a use left: state = %s", got)
+	}
+}

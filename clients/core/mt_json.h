@@ -57,5 +57,10 @@ int mt_json_eq(const char *js, const mt_jtok *t, int i, const char *s); /* strin
 int mt_json_str(const char *js, const mt_jtok *t, int i, char *out, size_t cap);
 int mt_json_int(const char *js, const mt_jtok *t, int i, int64_t *out); /* integer primitive */
 int mt_json_bool(const char *js, const mt_jtok *t, int i, int *out);    /* true/false primitive */
+/* The member `name` (ASCII, lower case) of the object obj, for the key exchange members (kem_ct): the index of its
+ * value, -1 when absent, or -2 when a member name matches `name` the way Go's encoding/json matches a field (escapes
+ * resolved, case folded, the Kelvin sign as k) but is not spelled exactly `name`, or matches more than once. The Go
+ * side refuses the same hellos (checkKEMMember in internal/transport/handshake.go). */
+int mt_json_kem_member(const char *js, const mt_jtok *t, int ntok, int obj, const char *name);
 
 #endif

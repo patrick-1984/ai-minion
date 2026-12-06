@@ -336,3 +336,143 @@ func TestWithdrawalListRead(t *testing.T) {
 		t.Fatalf("lines = %+v", ws)
 	}
 }
+
+// A code that a wrong confirmation retires (at once, or with the guess that
+// makes MaxCodeWrongGuesses) writes one revocation line before it commits; a
+// code that was already ended writes none, and a line that cannot be written
+// fails the retirement.
+func TestWithdrawalListRetiredCodes(t *testing.T) {
+	ctx := context.Background()
+	s := openCodeTest(t)
+	short, _ := newCode(t, s, nil)
+	if err := s.RetireInvitationCode(ctx, short.ID, 1900); err != nil {
+		t.Fatal(err)
+	}
+	wantWithdrawal(t, lastWithdrawal(t, s, 1), WithdrawalInvitationCodeRevoked, short.ID, 0, 1900)
+	if err := s.RetireInvitationCode(ctx, short.ID, 1950); err != nil {
+		t.Fatal(err)
+	}
+	lastWithdrawal(t, s, 1)
+
+	long, _ := newLongCode(t, s, func(r *InvitationCodeRow) { r.MaxUses = 2 })
+	if _, err := s.DB().ExecContext(ctx, `UPDATE invitation_codes SET wrong_guesses = ? WHERE id = ?`, MaxCodeWrongGuesses-2, long.ID); err != nil {
+		t.Fatal(err)
+	}
+	if retired, err := s.CountWrongGuess(ctx, long.ID, 2000); err != nil || retired {
+		t.Fatalf("guess %d: retired %v, %v", MaxCodeWrongGuesses-1, retired, err)
+	}
+	lastWithdrawal(t, s, 1)
+	if retired, err := s.CountWrongGuess(ctx, long.ID, 2100); err != nil || !retired {
+		t.Fatalf("guess %d: retired %v, %v", MaxCodeWrongGuesses, retired, err)
+	}
+	wantWithdrawal(t, lastWithdrawal(t, s, 2), WithdrawalInvitationCodeRevoked, long.ID, 0, 2100)
+	if _, err := s.CountWrongGuess(ctx, long.ID, 2200); err != nil {
+		t.Fatal(err)
+	}
+	lastWithdrawal(t, s, 2)
+
+	revoked, _ := newCode(t, s, nil)
+	if err := s.RevokeInvitationCode(ctx, revoked.ID, 2300); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RetireInvitationCode(ctx, revoked.ID, 2400); err != nil {
+		t.Fatal(err)
+	}
+	lastWithdrawal(t, s, 3)
+	if err := s.RetireInvitationCode(ctx, NewID(), 2500); !errors.Is(err, ErrInvitationNotFound) {
+		t.Errorf("retire an unknown code: %v", err)
+	}
+	if _, err := s.CountWrongGuess(ctx, NewID(), 2500); !errors.Is(err, ErrInvitationNotFound) {
+		t.Errorf("guess at an unknown code: %v", err)
+	}
+
+	blocked := openCodeTest(t)
+	code, _ := newCode(t, blocked, nil)
+	blockWithdrawals(t, blocked)
+	if err := blocked.RetireInvitationCode(ctx, code.ID, 2600); err == nil {
+		t.Error("the retirement succeeded without its line")
+	}
+	if got := invCodeRow(t, blocked, code.ID); got.RetiredAt != 0 || !got.Sealed {
+		t.Errorf("code = %+v", got)
+	}
+}
+
+// A Hub with no withdrawal gets its list at the first application, empty and
+// private, so that a later restore over a database that cannot be read finds
+// it; an existing list is left as it is.
+func TestWithdrawalsApplyCreatesAnEmptyList(t *testing.T) {
+	s := openTest(t)
+	p := filepath.Join(s.Dir(), WithdrawalsFile)
+	_ = os.Remove(p)
+	if got := applyWithdrawals(t, s); got.Total() != 0 || got.Added != 0 {
+		t.Fatalf("apply = %+v", got)
+	}
+	st, err := os.Stat(p)
+	if err != nil || st.Size() != 0 {
+		t.Fatalf("list = %v, %v", st, err)
+	}
+	if runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", st.Mode().Perm())
+	}
+	applyWithdrawals(t, s)
+	if st, err := os.Stat(p); err != nil || st.Size() != 0 {
+		t.Fatalf("list after a second start = %v, %v", st, err)
+	}
+}
+
+// A new list gets its name only once its lines are written and synced: a list
+// that exists is never one whose first lines were cut short, and no
+// temporary file stays behind. A list that exists is appended to.
+func TestWithdrawalListNewIsWrittenWhole(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, WithdrawalsFile)
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"1\"}\n{\"kind\":\"a\",\"id\":\"2\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"3\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := ReadWithdrawals(dir); err != nil || len(ws) != 3 {
+		t.Fatalf("list = %+v, %v", ws, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("directory = %v, %v; want the list only", entries, err)
+	}
+	if runtime.GOOS != "windows" {
+		if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+			t.Errorf("mode = %v", st.Mode().Perm())
+		}
+	}
+	if err := newWithdrawalList(p, nil); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a new list over an existing one: %v", err)
+	}
+}
+
+// On a file system without hard links a new list is renamed into place, still
+// whole; an existing list is not replaced.
+func TestWithdrawalListNewWithoutHardLinks(t *testing.T) {
+	old := linkWithdrawals
+	linkWithdrawals = func(string, string) error { return &os.LinkError{Op: "link", Err: errors.ErrUnsupported} }
+	t.Cleanup(func() { linkWithdrawals = old })
+	dir := t.TempDir()
+	p := filepath.Join(dir, WithdrawalsFile)
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"1\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendWithdrawalLines(p, []byte("{\"kind\":\"a\",\"id\":\"2\"}\n")); err != nil {
+		t.Fatal(err)
+	}
+	if ws, err := ReadWithdrawals(dir); err != nil || len(ws) != 2 {
+		t.Fatalf("list = %+v, %v", ws, err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 1 {
+		t.Errorf("directory = %v; want the list only", entries)
+	}
+	if err := newWithdrawalList(p, nil); !errors.Is(err, os.ErrExist) {
+		t.Errorf("a new list over an existing one: %v", err)
+	}
+	if ws, _ := ReadWithdrawals(dir); len(ws) != 2 {
+		t.Errorf("the existing list was replaced: %+v", ws)
+	}
+}

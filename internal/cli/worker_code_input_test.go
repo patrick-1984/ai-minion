@@ -17,6 +17,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/tray"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/spf13/cobra"
@@ -484,10 +485,25 @@ func TestWorkerCodeInputNotUsedByAnEnrolledWorker(t *testing.T) {
 	if len(f.runCalls()) != calls {
 		t.Errorf("a code for another Hub changed the service: %v", f.runCalls())
 	}
-	// Without a code, a new address is handled as before invitation codes
-	// (the same Hub at a new address).
-	if _, err := f.runIn(readFailer{t}, "--server", "https://moved-hub.example"); err != nil && strings.Contains(err.Error(), "already enrolled with the Hub") {
-		t.Errorf("a new address without a code: %v", err)
+	// Without a code (the installer's command that leaves the code out of
+	// the shell history) another address stops the same way: the code would
+	// be asked for only after the address was saved. The message names
+	// minion worker config set server for the same Hub at a new address.
+	tty.noTTY = false
+	opened = tty.opened
+	_, err = f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+	if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") || !strings.Contains(err.Error(), "worker config set server") {
+		t.Errorf("another address without a code: %v", err)
+	}
+	if len(f.runCalls()) != calls || tty.opened != opened {
+		t.Errorf("another address without a code changed the service or asked: %v", f.runCalls())
+	}
+	cfg, err := config.LoadFile(filepath.Join(f.stateDir(), workerConfigName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, _, _ := cfg.Lookup(config.KeyServer); saved != testCodeHub {
+		t.Errorf("saved server = %q, want %q", saved, testCodeHub)
 	}
 }
 
@@ -784,5 +800,154 @@ func TestWorkerCodeInputStrayArgumentHint(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "ABCD") || strings.Contains(err.Error(), "--"+codeFlag) != c.hint {
 			t.Errorf("%s: %v", c.cmd.Use, err)
 		}
+	}
+}
+
+// The tray's "Connect to a Hub..." runs worker up with tray.SetupArgs, the
+// code on stdin and no terminal: on a Worker that was never set up it enrolls
+// (the first run takes the unattended sharing choice) instead of stopping for
+// a sharing choice.
+func TestWorkerCodeInputTraySetupOnACleanProfile(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	f.deps.setup.assumeSetUp = false // a clean profile: no sharing choice saved
+	args := tray.SetupArgs(testCodeHub)
+	if len(args) < 2 || args[0] != "worker" || args[1] != "up" {
+		t.Fatalf("tray arguments = %v", args)
+	}
+	if _, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), args[2:]...); err != nil {
+		t.Fatalf("worker up %v: %v\nstderr: %s", args[2:], err, f.stderr)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
+		t.Fatalf("the Hub saw %v", codes)
+	}
+	if tty.opened != 0 {
+		t.Error("the terminal was asked")
+	}
+	if _, ok := codeEnrollment(t, f.stateDir()); !ok {
+		t.Error("the Worker is not enrolled")
+	}
+}
+
+// A Worker that another run enrolled with another Hub while this run waited at
+// the code prompt is not moved: the enrollment it finds stops the run before
+// the address is saved or the service is changed.
+func TestWorkerCodeInputEnrolledMeanwhileWithAnotherHub(t *testing.T) {
+	f, d, _ := codeFixture(t)
+	f.deps.codes.tty = func() (io.ReadWriteCloser, error) {
+		// The other run: it enrolls this Worker with the Hub at testCodeHub.
+		st, err := store.OpenContext(context.Background(), f.stateDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		e, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
+			Enrollment: agent.NewEnrollments(st, f.stateDir()), Dialer: d, HubURL: testCodeHub, Name: "build-box",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		code, _ := identity.ParsePairingCode(testInvitationCode)
+		if _, err := e.Enroll(context.Background(), code); err != nil {
+			t.Fatal(err)
+		}
+		return fakeTTY{strings.NewReader(testInvitationCode + "\n"), &bytes.Buffer{}}, nil
+	}
+	_, err := f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+	if err == nil || !strings.Contains(err.Error(), "while this command ran") {
+		t.Fatalf("worker up for another Hub: %v", err)
+	}
+	if calls := f.runCalls(); len(calls) != 0 {
+		t.Errorf("the service was changed: %v", calls)
+	}
+	if cfg, err := config.LoadFile(filepath.Join(f.stateDir(), workerConfigName)); err == nil {
+		if saved, _, _ := cfg.Lookup(config.KeyServer); saved == "https://other-hub.example" {
+			t.Errorf("the other Hub's address was saved")
+		}
+	}
+}
+
+// The guard against another Hub also holds when the config file has no Hub
+// address (an enrollment in the foreground saves none): the address that the
+// enrollment recorded counts. And an empty answer at the prompt, while another
+// run enrolled the Worker with another Hub, stops before anything is saved.
+func TestWorkerCodeInputAnotherHubByTheEnrollmentAddress(t *testing.T) {
+	t.Run("no saved address", func(t *testing.T) {
+		f, _, tty := codeFixture(t)
+		tty.noTTY, tty.typed = false, testInvitationCode+"\n"
+		if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(f.stateDir(), workerConfigName)
+		cfg, err := config.LoadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Delete(config.KeyServer)
+		if err := cfg.Save(); err != nil {
+			t.Fatal(err)
+		}
+		calls := len(f.runCalls())
+		_, err = f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+		if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") {
+			t.Fatalf("another Hub without a saved address: %v", err)
+		}
+		if len(f.runCalls()) != calls {
+			t.Errorf("the service was changed: %v", f.runCalls())
+		}
+	})
+	t.Run("empty answer while another run enrolled", func(t *testing.T) {
+		f, d, _ := codeFixture(t)
+		f.deps.codes.tty = func() (io.ReadWriteCloser, error) {
+			st, err := store.OpenContext(context.Background(), f.stateDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			e, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
+				Enrollment: agent.NewEnrollments(st, f.stateDir()), Dialer: d, HubURL: testCodeHub, Name: "build-box",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			code, _ := identity.ParsePairingCode(testInvitationCode)
+			if _, err := e.Enroll(context.Background(), code); err != nil {
+				t.Fatal(err)
+			}
+			return fakeTTY{strings.NewReader("\n"), &bytes.Buffer{}}, nil
+		}
+		_, err := f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+		if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") {
+			t.Fatalf("empty answer, enrolled meanwhile: %v", err)
+		}
+		if calls := f.runCalls(); len(calls) != 0 {
+			t.Errorf("the service was changed: %v", calls)
+		}
+	})
+}
+
+// An invitation key left in the config file of an enrolled Worker does not
+// skip the guard against another Hub.
+func TestWorkerCodeInputAnotherHubWithAKeyInTheConfig(t *testing.T) {
+	f, _, tty := codeFixture(t)
+	tty.noTTY, tty.typed = false, testInvitationCode+"\n"
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.stateDir(), workerConfigName)
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Set(config.KeyInviteKey, "/nonexistent/invite.key")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(f.runCalls())
+	_, err = f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+	if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") {
+		t.Fatalf("another Hub with a key in the config: %v", err)
+	}
+	if len(f.runCalls()) != calls {
+		t.Errorf("the service was changed: %v", f.runCalls())
 	}
 }

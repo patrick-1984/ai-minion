@@ -507,3 +507,52 @@ int mt_json_bool(const char *js, const mt_jtok *t, int i, int *out)
 	}
 	return -1;
 }
+
+/* Whether the key token i, decoded, equals name under the case folding of Go's encoding/json: ASCII letters fold
+ * to lower case and U+212A KELVIN SIGN to k (the only non-ASCII character that folds to a letter of the key
+ * exchange member names besides U+017F, which folds to s). */
+static int key_folds_to(const char *js, const mt_jtok *t, int i, const char *name)
+{
+	char kb[64];
+	size_t j = 0, n = 0;
+	if (mt_json_str(js, t, i, kb, sizeof kb) < 0)
+		return 0; /* longer than any spelling of a short name */
+	while (kb[j]) {
+		unsigned char c = (unsigned char)kb[j];
+		char f;
+		if (c == 0xE2 && (unsigned char)kb[j + 1] == 0x84 && (unsigned char)kb[j + 2] == 0xAA) {
+			f = 'k';
+			j += 3;
+		} else if (c == 0xC5 && (unsigned char)kb[j + 1] == 0xBF) {
+			f = 's';
+			j += 2;
+		} else if (c < 0x80) {
+			f = (char)(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
+			j++;
+		} else {
+			return 0;
+		}
+		if (name[n] != f)
+			return 0;
+		n++;
+	}
+	return name[n] == 0;
+}
+
+int mt_json_kem_member(const char *js, const mt_jtok *t, int ntok, int obj, const char *name)
+{
+	int i, k, found = -1;
+	if (obj < 0 || obj >= ntok || t[obj].type != MT_JT_OBJ)
+		return -1;
+	i = obj + 1;
+	for (k = 0; k < t[obj].size && i < ntok; k++) {
+		int v = i + 1;
+		if (t[i].type == MT_JT_STR && key_folds_to(js, t, i, name)) {
+			if (found != -1 || !mt_json_eq(js, t, i, name) || v >= ntok)
+				return -2;
+			found = v;
+		}
+		i = mt_json_skip(t, ntok, v);
+	}
+	return found;
+}
