@@ -1348,16 +1348,18 @@ wait:
 			}()
 		}
 	}
-	c.log.Debug("hub connection ended", "reason", causeText(att.Session.Err()),
-		"stopping", ctx.Err() != nil, "connected_for", c.clk.Now().Sub(connectedAt).String())
-	c.mu.Lock()
-	c.cur = nil
-	c.mu.Unlock()
+	// The link context ends first: a request that checks it (a write at its
+	// second policy check) sees the connection gone at once.
 	cause := ErrLinkLost
 	if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errEnrollmentChanged) {
 		cause = context.Cause(ctx)
 	}
 	cancel(cause)
+	c.log.Debug("hub connection ended", "reason", causeText(att.Session.Err()),
+		"stopping", ctx.Err() != nil, "connected_for", c.clk.Now().Sub(connectedAt).String())
+	c.mu.Lock()
+	c.cur = nil
+	c.mu.Unlock()
 	_ = att.Session.Close()
 
 	switch {

@@ -502,7 +502,7 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 	if err := filexfer.CheckPull(args.Path); err != nil {
 		return nil, fxErr(err)
 	}
-	return f.admitStable(ctx, args.Target.SessionName, func() (*fxTransfer, error) {
+	res, err := f.admitStable(ctx, args.Target.SessionName, func() (*fxTransfer, error) {
 		root, rootPath, err := f.openRoot(ctx, args.Target)
 		if err != nil {
 			return nil, err
@@ -518,6 +518,14 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 		}
 		return t, nil
 	})
+	// A map that withdrew the pull while it was prepared (a running read,
+	// opserver.go): the prepared transfer is released and nothing of it is
+	// answered.
+	if c := mapCallOf(ctx); err == nil && c != nil && c.withdrawn.Load() {
+		f.forget(res.TransferID)
+		return nil, errAccessWithdrawn()
+	}
+	return res, err
 }
 
 // admitStable inspects a transfer with inspect under the share rule
@@ -786,6 +794,23 @@ func (f *Files) expire(id string) {
 	if ok {
 		t.close()
 		f.log.Info("file transfer expired before its data leg", "transfer", id)
+	}
+}
+
+// forget drops the prepared transfer id; its leg can no longer open.
+func (f *Files) forget(id string) {
+	f.mu.Lock()
+	t, ok := f.prepared[id]
+	if ok {
+		delete(f.prepared, id)
+		f.done[id] = t.expires.Add(proto.LegOpenWindow)
+		if t.timer != nil {
+			t.timer.Stop()
+		}
+	}
+	f.mu.Unlock()
+	if ok {
+		t.close()
 	}
 }
 

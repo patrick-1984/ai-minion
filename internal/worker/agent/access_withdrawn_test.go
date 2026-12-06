@@ -231,6 +231,50 @@ func TestAccessWithdrawn(t *testing.T) {
 		}
 	})
 
+	t.Run("a file pull being prepared ends", func(t *testing.T) {
+		// file_pull changes state by its API classification, but its
+		// preparation only reads: it is decided again as a running read.
+		fileRead := []ops.Action{ops.ActionFileRead}
+		r := newMapRig(t, 1, mapEnforcement)
+		started, start := onceSignal()
+		r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+			start()
+			<-ctx.Done()
+			return json.RawMessage(`{"stage":"admitted","transfer_id":"x","target_root":"/srv"}`), nil
+		})
+		r.sendMap(0, mapOf(5, reader(ops.ActionRead, ops.ActionFileRead)))
+		frames := r.startOp(0, opRequest(ops.OpFilePull, fileRead,
+			map[string]any{"target": map[string]any{"session_name": "work"}, "path": "a.txt"}))
+		awaitSignal(t, started, "the preparation")
+		r.sendMap(0, mapOf(6, reader()))
+		got := streamFrames(t, frames)
+		if len(got) != 1 {
+			t.Fatalf("frames %s, want only the withdrawal", got)
+		}
+		wantWithdrawn(t, got[0])
+	})
+
+	t.Run("a queued write on a closed transport is refused", func(t *testing.T) {
+		// The transport ended while the context of the link is still live
+		// (the teardown has not cancelled it yet): the write's second check
+		// refuses it.
+		lm := &linkMap{}
+		m := mapOf(5, reader(all...))
+		lm.cur.Store(&m)
+		done := make(chan struct{})
+		c := &mapCall{maps: lm, link: context.Background(), done: done,
+			rq: policymap.Request{Op: ops.OpSendText, Origin: proto.Origin{Kind: proto.OriginUser, UserID: "user-1"},
+				Session: "work", Actions: all}}
+		ctx := context.WithValue(context.Background(), mapCallKey{}, c)
+		if err := decideWriteAgain(ctx); err != nil {
+			t.Fatalf("live transport: %v", err)
+		}
+		close(done)
+		if err := decideWriteAgain(ctx); err == nil || !c.withdrawn.Load() {
+			t.Fatalf("closed transport: %v, want access withdrawn", err)
+		}
+	})
+
 	t.Run("a read whose entry stays runs on", func(t *testing.T) {
 		r := newMapRig(t, 1, mapEnforcement)
 		started := make(chan string, 2)

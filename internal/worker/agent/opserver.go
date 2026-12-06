@@ -436,12 +436,20 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	// of its connection (change map item A18): a read is tracked and
 	// cancelled when a new map no longer allows it; a write is decided again
 	// at its second policy check ([decideWriteAgain]).
+	//
+	// A file_pull changes state by its API classification, but its
+	// preparation only reads the source: it is decided again as a running
+	// read, so that a withdrawal ends it before its result reaches the Hub.
+	readLike := !write || rq.Op == ops.OpFilePull
 	progress := out.progress
 	var call *mapCall
 	if mrq != nil {
 		call = &mapCall{maps: l.maps, rq: *mrq, link: linkCtx, shellOK: rq.Map != nil && rq.Map.ShellOK}
+		if l.Session != nil {
+			call.done = l.Session.Done()
+		}
 		ctx = context.WithValue(ctx, mapCallKey{}, call)
-		if !write {
+		if readLike {
 			call.cancel = cancel
 			defer l.maps.track(call, m)()
 			if call.withdrawn.Load() {
@@ -482,7 +490,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	defer out.end()
 
 	raw, err := s.cfg.Executor.Execute(ctx, rq)
-	if !write && call != nil && call.withdrawn.Load() {
+	if readLike && call != nil && call.withdrawn.Load() {
 		// A new access map withdrew the read: it ends with the withdrawal,
 		// whatever it produced.
 		s.log.Info("ended a running read: the access map no longer allows it", "op", rq.Op)
@@ -696,10 +704,12 @@ type mapCall struct {
 	rq   policymap.Request
 	// cancel ends a read; nil for a write, which is never cut off (AD-15).
 	cancel context.CancelFunc
-	// link is the context of the connection the request came on: its map
-	// ends with it. shellOK is the command shell rule of the first decision
+	// link is the context of the connection the request came on and done
+	// the Done channel of its transport: its map ends with either. shellOK is
+	// the command shell rule of the first decision
 	// (policymap.Decision.ShellOK), which let the write skip the shell guard.
 	link    context.Context
+	done    <-chan struct{}
 	shellOK bool
 	// withdrawn is set once a later map no longer allows the request.
 	withdrawn atomic.Bool
@@ -776,11 +786,24 @@ func decideWriteAgain(ctx context.Context) error {
 		return nil
 	}
 	d, err := policymap.Evaluate(c.maps.cur.Load(), c.rq)
-	if err != nil || c.link != nil && c.link.Err() != nil || c.shellOK && !d.ShellOK {
+	if err != nil || c.link != nil && c.link.Err() != nil || closed(c.done) || c.shellOK && !d.ShellOK {
 		c.withdrawn.Store(true)
 		return errAccessWithdrawn()
 	}
 	return nil
+}
+
+// closed reports whether ch is closed; a nil ch never is.
+func closed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return false
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // promptArgs reports whether the arguments of op make a prompt: a send_text

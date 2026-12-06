@@ -181,8 +181,10 @@ func (f *Files) sendDir(w http.ResponseWriter, r *http.Request, t *fxTransfer) {
 	if err := cw.Close(); err != nil {
 		abortLeg()
 	}
+	// A leg whose context ended (a map that withdrew the pull, watchLeg)
+	// gets no trailers: the receiver can verify nothing.
 	digest, err := res.Manifest.Digest()
-	if err != nil || f.requireEffect(ops.FileEffectSend) != nil {
+	if err != nil || r.Context().Err() != nil || f.requireEffect(ops.FileEffectSend) != nil {
 		abortLeg()
 	}
 	h.Set(proto.HeaderContentDigest, proto.FormatDigestField(ww.Sum()))
@@ -262,7 +264,7 @@ func (f *Files) sendFile(w http.ResponseWriter, r *http.Request, t *fxTransfer) 
 	}
 	// The stability rule: a file that changed while it was sent gets no
 	// trailers, so the receiver can verify nothing.
-	if changed, err := src.Changed(); err != nil || changed || f.requireEffect(ops.FileEffectSend) != nil {
+	if changed, err := src.Changed(); err != nil || changed || r.Context().Err() != nil || f.requireEffect(ops.FileEffectSend) != nil {
 		abortLeg()
 	}
 	var sum [32]byte
@@ -416,6 +418,13 @@ func (f *Files) receive(r *http.Request, t *fxTransfer) (ops.FileReceipt, int) {
 	// they are now, just before anything becomes visible.
 	if err := f.requireEffect(ops.FileEffectReceive); err != nil {
 		return failedReceipt(err)
+	}
+	// So is the access map in force (epic E4, A18): a push it no longer
+	// allows publishes nothing.
+	if t.basis != nil {
+		if _, err := policymap.Evaluate(t.basis.maps.cur.Load(), t.basis.rq); err != nil {
+			return failedReceipt(errAccessWithdrawn())
+		}
 	}
 	if r.Context().Err() != nil {
 		return failedReceipt(apiErr(proto.CodeConnectionLost, "", "the data leg ended before the publish"))
