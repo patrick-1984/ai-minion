@@ -92,4 +92,22 @@ func TestPreRegistrationStore(t *testing.T) {
 	if u := invCodeRow(t, s, c.ID); u.Uses != 1 || u.UsedAt != 2000 {
 		t.Fatalf("code after the retry = %+v", u)
 	}
+	// A fresh code of another identity on the same key, whose request still
+	// waits: refused, the other request is not returned, and the fresh code
+	// and its request stay unused.
+	rb, cb, codeB := preRegRow("bob")
+	if err := s.InsertRegistrationRequest(ctx, InsertRegistrationParams{Row: rb, MaxOpenPerIdentity: 5, CodeRow: &cb, Code: codeB}); err != nil {
+		t.Fatal(err)
+	}
+	pb := codeEnroll(cb, 1, 3000)
+	pb.RequestDeadline = 3000 + 7*24*hourMS
+	if res, err := s.EnrollWithCode(ctx, pb); !errors.Is(err, ErrKeyHasOtherRequest) || res.Registration != nil {
+		t.Fatalf("fresh code on a key with another request = %+v, %v", res, err)
+	}
+	if u := invCodeRow(t, s, cb.ID); u.Uses != 0 {
+		t.Fatalf("the fresh code was used: %+v", u)
+	}
+	if got := regByID(t, s, rb.ID); got.State != RegistrationAwaitingDevice || got.WorkerPub != nil {
+		t.Fatalf("the fresh request moved: %+v", got)
+	}
 }

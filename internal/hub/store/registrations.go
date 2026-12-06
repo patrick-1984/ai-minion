@@ -66,6 +66,10 @@ var (
 	// ErrRegistrationNotOpen: the request no longer waits for approval: it
 	// was decided, or its deadline passed.
 	ErrRegistrationNotOpen = errors.New("store: the registration request is no longer open")
+	// ErrKeyHasOtherRequest: the code of a pre-registration was presented by
+	// a Worker key that already has another request waiting for approval
+	// (a key has at most one); the code stays unused.
+	ErrKeyHasOtherRequest = errors.New("store: the worker key already has another open registration request")
 )
 
 // RegistrationRequestRow is one registration request.

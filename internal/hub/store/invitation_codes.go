@@ -613,8 +613,9 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 //   - a code that this key used before (the retry after a lost reply) gives
 //     the request of the code back, in whatever state it is now, and
 //     consumes nothing;
-//   - a key with another request that waits for approval gets that request
-//     back (a key has at most one), and the code stays unused;
+//   - a key with another request that waits for approval is refused
+//     (ErrKeyHasOtherRequest; a key has at most one), and the code stays
+//     unused;
 //   - otherwise the code is used by the key and its request, which must
 //     still wait for its device before its deadline, gets the key, the name
 //     (the one typed for the code, else the Worker's), the platform and the
@@ -644,11 +645,10 @@ func (s *Store) enrollPreRegistration(ctx context.Context, tx *sql.Tx, c Invitat
 	if p.RequestDeadline <= p.Now {
 		return errors.New("store: a pre-registration needs the deadline of its request")
 	}
-	if open, ok, err := s.openRequestOfKey(ctx, tx, p.Pub, p.Now, p.ExpireAudit); err != nil {
+	if _, ok, err := s.openRequestOfKey(ctx, tx, p.Pub, p.Now, p.ExpireAudit); err != nil {
 		return err
 	} else if ok {
-		res.Registration, res.Existing = &open, true
-		return nil
+		return ErrKeyHasOtherRequest
 	}
 	if err := markCodeUsed(ctx, tx, c.ID, p.Pub, p.Now); err != nil {
 		return err

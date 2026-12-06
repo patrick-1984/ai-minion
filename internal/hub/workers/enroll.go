@@ -748,6 +748,10 @@ func codeError(err error) (*proto.Error, string) {
 		return errCodeExpired(), "expired"
 	case errors.Is(err, store.ErrRegistrationNotOpen):
 		return errCodeExpired(), "its pre-registration no longer waits for a device"
+	case errors.Is(err, store.ErrKeyHasOtherRequest):
+		return proto.NewError(proto.CodeConflict, "this machine already waits for approval of another registration request; "+
+			"the invitation code was not used. Wait for that request to be approved or rejected, or run minion worker reset "+
+			"and use the code again"), "the Worker key has another open request"
 	}
 	return proto.NewError(proto.CodeInternal, ""), "internal"
 }

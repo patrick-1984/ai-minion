@@ -10,6 +10,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -357,5 +359,15 @@ func TestPreRegistrationRotation(t *testing.T) {
 	}
 	if c := h.codeRow(waiting); c.RetiredAt == 0 || c.Sealed {
 		t.Errorf("code after the rotation = %+v", c)
+	}
+}
+
+// A fresh pre-registration code on a Worker key that already has another
+// request waiting is answered with a conflict that says why; the code stays
+// unused (store.ErrKeyHasOtherRequest).
+func TestPreRegistrationOtherOpenRequest(t *testing.T) {
+	pe, _ := codeError(fmt.Errorf("enroll: %w", store.ErrKeyHasOtherRequest))
+	if pe.Code != proto.CodeConflict || !strings.Contains(pe.Message, "was not used") {
+		t.Fatalf("answer = %+v", pe)
 	}
 }
