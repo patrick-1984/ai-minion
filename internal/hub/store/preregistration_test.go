@@ -1,0 +1,95 @@
+package store
+
+// Tests of the store part of the pre-registration (epic E3, flow 4.3, H15):
+// a request that waits for its device is stored together with its
+// invitation code, and the code moves the request to the Worker key.
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/patrick-1984/ai-minion/internal/identity"
+)
+
+// preRegRow is a request of the OIDC identity subject at acme made in the
+// browser first at 1000, waiting for its device for one hour, and the
+// invitation code linked to it.
+func preRegRow(subject string) (RegistrationRequestRow, InvitationCodeRow, identity.PairingCode) {
+	r := regRow(0, subject)
+	r.WorkerPub, r.Name, r.OS, r.Arch, r.SourceAddr = nil, "", "", "", ""
+	r.Origin, r.SignInMethod, r.State = RegistrationOriginBrowser, RegistrationSignInPage, RegistrationAwaitingDevice
+	code := identity.NewPairingCode()
+	c := InvitationCodeRow{ID: NewID(), PairingID: code.PairingID(), Kind: WorkerKindPrivate, MaxUses: 1, RootID: codeRoot,
+		CreatedAt: r.CreatedAt, ExpiresAt: r.ExpiresAt, RequestID: r.ID}
+	return r, c, code
+}
+
+// TestPreRegistrationStore: the request and its code are stored in one
+// transaction, a code that is not one of a pre-registration is refused, and
+// the code moves its request to the Worker key that uses it.
+func TestPreRegistrationStore(t *testing.T) {
+	s := openRegistrationTest(t)
+	ctx := context.Background()
+	r, c, code := preRegRow("alice")
+	if err := s.InsertRegistrationRequest(ctx, InsertRegistrationParams{Row: r, MaxOpenPerIdentity: 5, CodeRow: &c, Code: code}); err != nil {
+		t.Fatal(err)
+	}
+	if got := invCodeRow(t, s, c.ID); got.RequestID != r.ID || got.CreatorID != "" || !got.Sealed {
+		t.Fatalf("code = %+v", got)
+	}
+	if got, err := s.CheckInvitationCode(ctx, c.PairingID, pub(1), codeRoot, 2000); err != nil || got.ID != c.ID {
+		t.Fatalf("check of a code without a creator = %+v, %v", got, err)
+	}
+
+	for name, edit := range map[string]func(*RegistrationRequestRow, *InvitationCodeRow){
+		"request that waits for approval": func(r *RegistrationRequestRow, _ *InvitationCodeRow) {
+			r.WorkerPub, r.Origin, r.State = pub(3), RegistrationOriginClient, RegistrationAwaitingApproval
+		},
+		"another request":    func(_ *RegistrationRequestRow, c *InvitationCodeRow) { c.RequestID = NewID() },
+		"a creator":          func(_ *RegistrationRequestRow, c *InvitationCodeRow) { c.CreatorID = "owner" },
+		"several uses":       func(_ *RegistrationRequestRow, c *InvitationCodeRow) { c.MaxUses = 2 },
+		"approve at once":    func(_ *RegistrationRequestRow, c *InvitationCodeRow) { c.ApproveAtOnce = true },
+		"another expiry":     func(_ *RegistrationRequestRow, c *InvitationCodeRow) { c.ExpiresAt++ },
+		"infrastructure":     func(_ *RegistrationRequestRow, c *InvitationCodeRow) { c.Kind = WorkerKindInfrastructure },
+		"another pairing id": func(_ *RegistrationRequestRow, c *InvitationCodeRow) { c.PairingID = "ZZZZ" },
+	} {
+		r, c, code := preRegRow("bob")
+		edit(&r, &c)
+		if err := s.InsertRegistrationRequest(ctx, InsertRegistrationParams{Row: r, MaxOpenPerIdentity: 5, CodeRow: &c, Code: code}); err == nil {
+			t.Errorf("%s: stored", name)
+		}
+	}
+	// A pairing id that another code has stores neither the request nor the
+	// code.
+	r2, c2, _ := preRegRow("bob")
+	c2.PairingID = c.PairingID
+	if err := s.InsertRegistrationRequest(ctx, InsertRegistrationParams{Row: r2, MaxOpenPerIdentity: 5, CodeRow: &c2, Code: code}); !errors.Is(err, ErrInvitationPairingIDTaken) {
+		t.Fatalf("pairing id taken: %v", err)
+	}
+	if _, err := s.RegistrationRequestByID(ctx, r2.ID); !errors.Is(err, ErrRegistrationNotFound) {
+		t.Fatalf("the request was stored: %v", err)
+	}
+
+	p := codeEnroll(c, 1, 2000)
+	p.OS, p.Arch, p.RequestDeadline = "linux", "arm64", 2000+7*24*hourMS
+	res, err := s.EnrollWithCode(ctx, p)
+	if err != nil || res.Registration == nil || res.Existing || res.Registration.ID != r.ID {
+		t.Fatalf("enroll = %+v, %v", res, err)
+	}
+	got := regByID(t, s, r.ID)
+	if got.State != RegistrationAwaitingApproval || !bytes.Equal(got.WorkerPub, pub(1)) || got.Name != "pi" || got.OS != "linux" ||
+		got.Arch != "arm64" || got.SourceAddr != "192.0.2.10" || got.ExpiresAt != p.RequestDeadline {
+		t.Fatalf("request = %+v", got)
+	}
+	noWorker(t, s, 1)
+	// The retry of the same key gives the request back and consumes nothing.
+	again, err := s.EnrollWithCode(ctx, codeEnroll(c, 1, 3000))
+	if err != nil || again.Registration == nil || !again.Existing || again.Registration.ID != r.ID {
+		t.Fatalf("retry = %+v, %v", again, err)
+	}
+	if u := invCodeRow(t, s, c.ID); u.Uses != 1 || u.UsedAt != 2000 {
+		t.Fatalf("code after the retry = %+v", u)
+	}
+}

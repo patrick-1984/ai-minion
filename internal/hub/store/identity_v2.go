@@ -356,7 +356,8 @@ type IssuanceParams struct {
 // the transition, replaces the identity, records the new sealed-root hash,
 // clears migrated_from_06, revokes every invitation key, retires every
 // invitation code that has not expired, erasing every sealed code, and closes
-// every registration request that waits for approval as expired; the audit
+// every registration request that waits for its device or for approval as
+// expired; the audit
 // rows commit in the same transaction. A certificate reissue (no rotation)
 // leaves keys, codes and requests as they are. It does not make the commit
 // durable.
@@ -443,10 +444,11 @@ func (s *Store) applyRotation(ctx context.Context, tx *sql.Tx, row HubIdentityV2
 		return err
 	}
 	// A registration request is approved only under the root it was made
-	// under (epic E2): every request that waits for approval ends with the
-	// old root. A decided request is not a withdrawal.
-	if _, err := tx.ExecContext(ctx, `UPDATE registration_requests SET state = ?, decided_at = ? WHERE state = ?`,
-		RegistrationExpired, t.CreatedAt, RegistrationAwaitingApproval); err != nil {
+	// under (epic E2), and the code of a pre-registration is retired above
+	// (epic E3): every request that waits for approval or for its device ends
+	// with the old root. A decided request is not a withdrawal.
+	if _, err := tx.ExecContext(ctx, `UPDATE registration_requests SET state = ?, decided_at = ? WHERE state IN (?, ?)`,
+		RegistrationExpired, t.CreatedAt, RegistrationAwaitingDevice, RegistrationAwaitingApproval); err != nil {
 		return fmt.Errorf("store: close registration requests: %w", err)
 	}
 	at := withdrawalAt(t.CreatedAt)

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/patrick-1984/ai-minion/internal/identity"
 )
 
 // Registration requests and registration domains (epic E2, migration 0047).
@@ -142,6 +144,15 @@ type InsertRegistrationParams struct {
 	// Admit, when not nil, is called in the transaction once it holds the
 	// write lock; an error refuses the insert and is returned.
 	Admit func() error
+	// CodeRow and Code, when CodeRow is not nil, are the invitation code of
+	// a request in RegistrationAwaitingDevice (flow 4.3, H15), and only of
+	// such a request: CodeRow.RequestID names the request; the code has one
+	// use, is private, never approves at once, has no creator, and has the
+	// request's root and its deadline as its expiry. It is stored sealed in
+	// the same transaction; a pairing id that another code has refuses the
+	// insert with ErrInvitationPairingIDTaken.
+	CodeRow *InvitationCodeRow
+	Code    identity.PairingCode
 }
 
 // InsertRegistrationRequest stores a new registration request in one
@@ -151,7 +162,8 @@ type InsertRegistrationParams struct {
 // ErrRegistrationKeyOpen, one whose deadline passed is closed as expired
 // first. The identity (issuer and subject, or the local account) may hold at
 // most MaxOpenPerIdentity open requests whose deadline has not passed,
-// ErrRegistrationIdentityLimit otherwise.
+// ErrRegistrationIdentityLimit otherwise. A request that waits for its device
+// is stored together with its invitation code (p.CodeRow).
 func (s *Store) InsertRegistrationRequest(ctx context.Context, p InsertRegistrationParams) error {
 	r := p.Row
 	if p.MaxOpenPerIdentity < 1 {
@@ -159,6 +171,16 @@ func (s *Store) InsertRegistrationRequest(ctx context.Context, p InsertRegistrat
 	}
 	if err := checkNewRegistration(r); err != nil {
 		return err
+	}
+	if err := checkPreRegistrationCode(r, p.CodeRow, p.Code); err != nil {
+		return err
+	}
+	var sealed []byte
+	if p.CodeRow != nil {
+		var err error
+		if sealed, err = s.box.Seal(invitationCodesTable, invitationCodeSealColumn, p.CodeRow.ID, p.Code.Password()); err != nil {
+			return fmt.Errorf("store: seal the invitation code: %w", err)
+		}
 	}
 	now := r.CreatedAt
 	return s.Tx(ctx, func(tx *sql.Tx) error {
@@ -171,19 +193,10 @@ func (s *Store) InsertRegistrationRequest(ctx context.Context, p InsertRegistrat
 			return err
 		}
 		if r.WorkerPub != nil {
-			open, err := scanRegistration(tx.QueryRowContext(ctx,
-				`SELECT `+registrationColumns+` FROM registration_requests WHERE worker_pub = ? AND state = ?`,
-				r.WorkerPub, RegistrationAwaitingApproval))
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-			case err != nil:
-				return fmt.Errorf("store: insert registration request: %w", err)
-			case open.Open(now):
+			if _, open, err := s.openRequestOfKey(ctx, tx, r.WorkerPub, now, p.ExpireAudit); err != nil {
+				return err
+			} else if open {
 				return ErrRegistrationKeyOpen
-			default:
-				if _, err := s.expireRegistration(ctx, tx, open, now, p.ExpireAudit); err != nil {
-					return err
-				}
 			}
 		}
 		var n int
@@ -208,8 +221,60 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			r.Subject, r.Email, r.LocalUserID, r.Origin, r.SignInMethod, r.State, r.CreatedAt, r.ExpiresAt); err != nil {
 			return fmt.Errorf("store: insert registration request: %w", err)
 		}
+		if p.CodeRow != nil {
+			if err := insertInvitationCode(ctx, tx, *p.CodeRow, sealed); err != nil {
+				return err
+			}
+		}
 		return s.auditIn(ctx, tx, p.Audit)
 	})
+}
+
+// openRequestOfKey returns the request of the Worker key pub that waits for
+// approval and whose deadline has not passed at nowMS (open is true then). A
+// request of the key whose deadline passed is closed as expired first, with
+// the audit row of expireAudit, so that the key may have a new one.
+func (s *Store) openRequestOfKey(ctx context.Context, tx *sql.Tx, pub []byte, nowMS int64,
+	expireAudit func(RegistrationRequestRow) *AuditRow,
+) (RegistrationRequestRow, bool, error) {
+	r, err := scanRegistration(tx.QueryRowContext(ctx,
+		`SELECT `+registrationColumns+` FROM registration_requests WHERE worker_pub = ? AND state = ?`,
+		pub, RegistrationAwaitingApproval))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return RegistrationRequestRow{}, false, nil
+	case err != nil:
+		return RegistrationRequestRow{}, false, fmt.Errorf("store: read the open registration request of a key: %w", err)
+	case r.Open(nowMS):
+		return r, true, nil
+	}
+	if _, err := s.expireRegistration(ctx, tx, r, nowMS, expireAudit); err != nil {
+		return RegistrationRequestRow{}, false, err
+	}
+	return RegistrationRequestRow{}, false, nil
+}
+
+// checkPreRegistrationCode refuses an invitation code c of a new request
+// unless the request waits for its device and the code is one of a
+// pre-registration (H15): linked to the request, one use, private, never
+// approved at once, without a creator or a bound key, made under the
+// request's root and valid until the request's deadline. No code is
+// accepted.
+func checkPreRegistrationCode(r RegistrationRequestRow, c *InvitationCodeRow, code identity.PairingCode) error {
+	bad := func(what string) error { return fmt.Errorf("store: malformed pre-registration: %s", what) }
+	switch {
+	case c == nil:
+		return nil
+	case r.State != RegistrationAwaitingDevice:
+		return bad("only a request that waits for its device has an invitation code")
+	case c.ID == "" || code.PairingID() == "" || code.PairingID() != c.PairingID:
+		return bad("the invitation code has no id or another pairing id")
+	case c.RequestID != r.ID || c.RootID != r.RootID || c.ExpiresAt != r.ExpiresAt:
+		return bad("the invitation code is not linked to the request, its root and its deadline")
+	case c.CreatorID != "" || c.MaxUses > 1 || c.ApproveAtOnce || (c.Kind != "" && c.Kind != WorkerKindPrivate) || c.BoundWorkerPub != nil:
+		return bad("the invitation code of a pre-registration has one use, is private and has no creator")
+	}
+	return nil
 }
 
 // checkNewRegistration refuses a request that cannot be stored as a new one.

@@ -226,11 +226,17 @@ type EnrollResult struct {
 	// Existing is set.
 	Worker WorkerRow
 	// Existing is true when the Worker key was already enrolled; nothing was
-	// consumed or written then.
+	// consumed or written then. With Registration it is true when the code
+	// did not move the request now: nothing was consumed or written.
 	Existing bool
 	// InvitationID is the id of the invitation key that was used or checked;
 	// empty for the Hub-wide infrastructure key.
 	InvitationID string
+	// Registration is set in place of Worker for the code of a
+	// pre-registration (flow 4.3): the registration request of the Worker
+	// key, which the code moved to RegistrationAwaitingApproval, or which the
+	// key already has ([Store.EnrollWithCode]).
+	Registration *RegistrationRequestRow
 }
 
 // EnrollParams describes one enrollment with a stored invitation key.
