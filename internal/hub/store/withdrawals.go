@@ -171,22 +171,20 @@ func (s *Store) ensureWithdrawalList() error {
 	return nil
 }
 
-// appendWithdrawalLines appends buf to the list at p, creating it private
-// when it does not exist. A last line without its line end (a write that
+// appendWithdrawalLines appends buf to the list at p. A list that does not
+// exist yet is written whole, private and synced, under a temporary name and
+// only then given its name, so that a list that exists is never one whose
+// first lines were cut short. A last line without its line end (a write that
 // failed half way, whose withdrawal did not commit) is ended first, so that
 // it never swallows the next line.
 func appendWithdrawalLines(p string, buf []byte) (err error) {
 	f, err := os.OpenFile(p, os.O_RDWR|os.O_APPEND, 0)
 	if errors.Is(err, os.ErrNotExist) {
-		nf, cerr := createPrivate(p)
-		switch {
-		case cerr == nil:
-			if err := nf.Close(); err != nil {
-				return err
-			}
-			syncWithdrawalsDir(filepath.Dir(p))
-		case !errors.Is(cerr, os.ErrExist):
-			return cerr
+		switch nerr := newWithdrawalList(p, buf); {
+		case nerr == nil:
+			return nil
+		case !errors.Is(nerr, os.ErrExist):
+			return nerr
 		}
 		f, err = os.OpenFile(p, os.O_RDWR|os.O_APPEND, 0)
 	}
@@ -215,6 +213,27 @@ func appendWithdrawalLines(p string, buf []byte) (err error) {
 		return err
 	}
 	return f.Sync()
+}
+
+// newWithdrawalList writes a new list at p with buf: into a private temporary
+// file beside it, synced, then linked to p, which must not exist (an error
+// that matches os.ErrExist otherwise).
+func newWithdrawalList(p string, buf []byte) error {
+	tmp, err := createPrivateTemp(filepath.Dir(p), "."+WithdrawalsFile+".new-")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer func() { _ = os.Remove(name) }()
+	_, err = tmp.Write(buf)
+	if err = errors.Join(err, tmp.Sync(), tmp.Close()); err != nil {
+		return err
+	}
+	if err := os.Link(name, p); err != nil {
+		return err
+	}
+	syncWithdrawalsDir(filepath.Dir(p))
+	return nil
 }
 
 // syncWithdrawalsDir makes the entry of a new list durable. Best effort: a
