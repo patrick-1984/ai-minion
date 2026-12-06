@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Restore over a damaged database.** `minion hub restore` carries on over a database whose withdrawals cannot be read only when the data directory already had its withdrawal list before the restore; a list that the failed attempt created is removed again, and a list that cannot be read or written replaces nothing. A Hub that never withdrew anything now has its list (empty) from its first start, so such a restore works for it too.
+- **A code retired by a wrong confirmation stays retired after a restore.** The retirement (a wrong guess on a code for one machine, the 1000th on a code for several) is written to the withdrawal list like a revocation.
+- **Invitations page:** a used-up code whose uses a restore took back from the withdrawal list is listed as used, not active.
+- **`minion worker up --server <another Hub>` without a code** on a Worker enrolled with another Hub stops before anything is saved or restarted, as it did with a code (the installer's command without the code in the shell history ran so and left the Worker with the old Hub's key and the new address). For the same Hub at a new address use `minion worker config set server <url>`.
+- **Concurrent enrollments with a code:** the first Hub root an enrollment authenticated stays the only one the Worker accepts; a second `worker up` running at the same time that authenticated another root stops before it sends anything.
+- **Show code with the identity provider** shows the code only while the Hub session that started it is still valid; one signed out or revoked meanwhile shows none.
+- **Tray: Connect to a Hub...** enrolls a Worker that was never set up (it passes `--non-interactive-share all`, as the Android app does) instead of stopping for a sharing choice.
+- **Docker Compose with a code:** the installer's `--compose` takes `--server` and `--code` (the code on the disposable container's standard input), and the code's answer on the Add worker page shows the Compose command again.
+- **A code at a v0.26.0 Hub:** that Hub closes the connection without an answer; after its retries the Worker now says that a Hub older than v0.27.0 must be updated for invitation codes (or to check the address and network).
+
 ## v0.27.1
 
 ### Added
