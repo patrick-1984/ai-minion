@@ -71,11 +71,12 @@ type DeviceSignIn struct {
 }
 
 // devicePoll is what the Hub keeps to poll for a [DeviceSignIn]: the device
-// code and the PKCE verifier of the attempt.
+// code and the PKCE verifier of the attempt, and the scopes it asked for.
 type devicePoll struct {
 	provider   *Provider
 	deviceCode logx.Secret
 	verifier   logx.Secret
+	scopes     []string
 }
 
 // StartDeviceSignIn sends the device authorization request to the enabled
@@ -92,7 +93,7 @@ func (s *Service) StartDeviceSignIn(ctx context.Context, providerID string) (*De
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrDeviceUnavailable, err)
 	}
-	return p.startDeviceSignIn(ctx)
+	return p.startDeviceSignIn(ctx, deviceScopes)
 }
 
 // AnnouncesDeviceLogin reports whether the enabled provider with the given
@@ -135,14 +136,15 @@ func (s *Service) AwaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Ident
 	return d.poll.provider.awaitDeviceSignIn(ctx, d)
 }
 
-// deviceOAuth is the client configuration of the device grant. The client
-// authenticates with its secret in the form, or in the Authorization header
-// when the provider names only client_secret_basic (p.basicAuth); a fixed
-// style keeps every poll at one request, where the detection of the style
-// would send each pending poll twice.
-func (p *Provider) deviceOAuth() *oauth2.Config {
+// deviceOAuth is the client configuration of the device grant with the
+// scopes of the attempt. The client authenticates with its secret in the
+// form, or in the Authorization header when the provider names only
+// client_secret_basic (p.basicAuth); a fixed style keeps every poll at one
+// request, where the detection of the style would send each pending poll
+// twice.
+func (p *Provider) deviceOAuth(scopes []string) *oauth2.Config {
 	c := p.oauth("")
-	c.Scopes = deviceScopes
+	c.Scopes = scopes
 	c.Endpoint.DeviceAuthURL = p.deviceAuthURL
 	c.Endpoint.AuthStyle = oauth2.AuthStyleInParams
 	if p.basicAuth {
@@ -180,7 +182,7 @@ func (t basicAuthTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(r)
 }
 
-func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error) {
+func (p *Provider) startDeviceSignIn(ctx context.Context, scopes []string) (*DeviceSignIn, error) {
 	if p.deviceAuthURL == "" {
 		return nil, fmt.Errorf("%w: the provider announces no https device authorization endpoint", ErrDeviceUnavailable)
 	}
@@ -195,7 +197,7 @@ func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error)
 	if secret := p.cfg.ClientSecret.Reveal(); secret != "" && !p.basicAuth {
 		opts = append(opts, oauth2.SetAuthURLParam("client_secret", secret))
 	}
-	da, err := p.deviceOAuth().DeviceAuth(ctx, opts...)
+	da, err := p.deviceOAuth(scopes).DeviceAuth(ctx, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the device request failed: %w", ErrDeviceUnavailable, sanitizeEndpointError(err, "device authorization endpoint"))
 	}
@@ -223,7 +225,8 @@ func (p *Provider) startDeviceSignIn(ctx context.Context) (*DeviceSignIn, error)
 		UserCode:                da.UserCode,
 		Expiry:                  da.Expiry,
 		Interval:                interval,
-		poll:                    &devicePoll{provider: p, deviceCode: logx.Secret(da.DeviceCode), verifier: logx.Secret(verifier)},
+		poll: &devicePoll{provider: p, deviceCode: logx.Secret(da.DeviceCode), verifier: logx.Secret(verifier),
+			scopes: scopes},
 	}, nil
 }
 
@@ -241,6 +244,17 @@ func (p *Provider) browserURL(raw string) bool {
 }
 
 func (p *Provider) awaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Identity, error) {
+	tok, ident, err := p.pollDevice(ctx, d)
+	if err != nil {
+		return Identity{}, err
+	}
+	return p.withEmailClaims(ctx, ident, logx.Secret(tok.AccessToken))
+}
+
+// pollDevice polls the token endpoint for d by the rules of RFC 8628 and
+// returns the token answer with the identity of its verified ID token, or
+// the errors of [Service.AwaitDeviceSignIn].
+func (p *Provider) pollDevice(ctx context.Context, d *DeviceSignIn) (*oauth2.Token, Identity, error) {
 	da := &oauth2.DeviceAuthResponse{
 		DeviceCode: d.poll.deviceCode.Reveal(),
 		Expiry:     d.Expiry,
@@ -248,28 +262,28 @@ func (p *Provider) awaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Iden
 	}
 	// oauth2 polls until the expiry of the sign-in code; each request has
 	// the provider's deadline (the HTTP client's).
-	tok, err := p.deviceOAuth().DeviceAccessToken(gooidc.ClientContext(ctx, p.client), da,
+	tok, err := p.deviceOAuth(d.poll.scopes).DeviceAccessToken(gooidc.ClientContext(ctx, p.client), da,
 		oauth2.VerifierOption(d.poll.verifier.Reveal()))
 	if err != nil {
 		if ctx.Err() != nil {
-			return Identity{}, ctx.Err()
+			return nil, Identity{}, ctx.Err()
 		}
 		var re *oauth2.RetrieveError
 		if errors.As(err, &re) && re.ErrorCode == "access_denied" {
-			return Identity{}, ErrDeviceRefused
+			return nil, Identity{}, ErrDeviceRefused
 		}
 		if errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(d.Expiry) {
-			return Identity{}, fmt.Errorf("%w: the sign-in code expired before anybody signed in with it", ErrDeviceUnavailable)
+			return nil, Identity{}, fmt.Errorf("%w: the sign-in code expired before anybody signed in with it", ErrDeviceUnavailable)
 		}
-		return Identity{}, fmt.Errorf("%w: polling failed: %w", ErrDeviceUnavailable, sanitizeExchangeError(err))
+		return nil, Identity{}, fmt.Errorf("%w: polling failed: %w", ErrDeviceUnavailable, sanitizeExchangeError(err))
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {
-		return Identity{}, fmt.Errorf("%w: %w", ErrDeviceUnavailable, ErrNoIDToken)
+		return nil, Identity{}, fmt.Errorf("%w: %w", ErrDeviceUnavailable, ErrNoIDToken)
 	}
 	ident, err := p.verifyIDToken(ctx, raw, false, "")
 	if err != nil {
-		return Identity{}, fmt.Errorf("%w: %w", ErrDeviceUnavailable, err)
+		return nil, Identity{}, fmt.Errorf("%w: %w", ErrDeviceUnavailable, err)
 	}
-	return p.withEmailClaims(ctx, ident, logx.Secret(tok.AccessToken))
+	return tok, ident, nil
 }

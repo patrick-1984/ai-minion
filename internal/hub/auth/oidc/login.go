@@ -490,56 +490,19 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	roles := cfg.Rules().Evaluate(ident.Claims)
-	if s.Linker != nil {
-		refused, err := s.Linker.Resolve(ctx, cfg, ident, len(roles) > 0)
-		if err != nil {
-			s.record(ctx, anonymousActor, target, OutcomeFailed)
-			s.fail(w, r, "link the identity", cfg.ID, err)
-			return
-		}
-		if refused != nil {
-			s.errorPage(w, r, http.StatusForbidden, refused.Title, refused.Message)
-			return
-		}
-	}
-	username, _ := ident.Claims["preferred_username"].(string)
-	res, err := s.Store.SyncOIDCLogin(ctx, store.OIDCSyncParams{
-		Issuer: ident.Issuer, Subject: ident.Subject, ProviderID: cfg.ID,
-		PreferredUsername: username, Roles: roles, CreateIfMissing: len(roles) > 0,
-		RefreshToken: tokens.RefreshToken.Reveal(), NowMS: store.UnixMS(s.now()),
-		// The role-change audit row commits with the roles it describes.
-		OnRolesChanged: func(ctx context.Context, ex store.Execer, res store.OIDCSyncResult) error {
-			return s.Audit.RecordTx(ctx, ex, audit.Event{Actor: res.User.ID, ActingAs: "", Action: AuditActionRoleSync,
-				Target: res.User.ID, Outcome: OutcomeChanged})
-		},
-	})
-	if err != nil {
+	user, refused, err := s.decide(ctx, cfg, ident, tokens.RefreshToken.Reveal())
+	var failed *decisionError
+	switch {
+	case errors.As(err, &failed):
+		s.record(ctx, anonymousActor, target, OutcomeFailed)
+		s.fail(w, r, failed.step, cfg.ID, failed.err)
+		return
+	case err != nil:
 		s.record(ctx, anonymousActor, target, OutcomeFailed)
 		s.fail(w, r, "apply the sign-in", cfg.ID, err)
 		return
-	}
-	if s.AdminGranted != nil && slices.Contains(res.RolesAfter, "admin") {
-		s.AdminGranted()
-	}
-	switch {
-	case res.Inactive:
-		s.record(ctx, res.User.ID, sanitizeTarget(res.User.Username), OutcomeInactive)
-		s.errorPage(w, r, http.StatusForbidden, "Account deactivated", "This account is deactivated. Ask an administrator.")
-		return
-	case len(res.RolesAfter) == 0:
-		actor, tgt := anonymousActor, target
-		if res.Found {
-			actor, tgt = res.User.ID, sanitizeTarget(res.User.Username)
-		}
-		s.record(ctx, actor, tgt, OutcomeDenied)
-		if res.AdminWithheld {
-			s.errorPage(w, r, http.StatusForbidden, "Admin access needs a refresh token",
-				"Your roles would make you an administrator, but the identity provider issued no refresh token, so the Hub cannot re-check the role later. Ask the provider administrator to allow the offline_access scope (or refresh tokens) for this client, then sign in again.")
-			return
-		}
-		s.errorPage(w, r, http.StatusForbidden, "No access",
-			"You signed in at the identity provider, but none of your roles gives access to this Hub. Ask an administrator to add you to a group that has access.")
+	case refused != nil:
+		s.errorPage(w, r, refused.Status, refused.Title, refused.Message)
 		return
 	}
 
@@ -548,14 +511,14 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, "session lifetime", cfg.ID, err)
 		return
 	}
-	issued, err := s.Sessions.CreateAuth(ctx, res.User, ttl, s.loginAuth(cfg.ID, ident.Claims))
+	issued, err := s.Sessions.CreateAuth(ctx, user, ttl, s.loginAuth(cfg.ID, ident.Claims))
 	if err != nil {
 		s.fail(w, r, "create session", cfg.ID, err)
 		return
 	}
 	// The success row is written before the cookie is handed out: when it
 	// cannot be written the session is revoked again and the sign-in fails.
-	err = s.Audit.Record(ctx, audit.Event{Actor: res.User.ID, Action: AuditActionLogin, Target: sanitizeTarget(res.User.Username), Outcome: OutcomeSuccess})
+	err = s.Audit.Record(ctx, audit.Event{Actor: user.ID, Action: AuditActionLogin, Target: sanitizeTarget(user.Username), Outcome: OutcomeSuccess})
 	if err != nil {
 		_ = s.Sessions.Revoke(context.WithoutCancel(ctx), issued.Token)
 		s.fail(w, r, "audit sign-in", cfg.ID, err)
@@ -563,6 +526,103 @@ func (s *Service) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, session.Cookie(issued, s.Secure(r)))
 	http.Redirect(w, r, safeNext(tx.NextPath), http.StatusSeeOther)
+}
+
+// Reasons of a [SignInRefusal] besides those of a refused account link
+// ([LinkReason]).
+const (
+	// RefusalNoAccess: none of the person's roles at the provider gives
+	// access to this Hub.
+	RefusalNoAccess = "no_access"
+	// RefusalInactive: the Hub account is deactivated.
+	RefusalInactive = "inactive"
+	// RefusalAdminNeedsRefreshToken: only the admin role matched, and the
+	// provider issued no refresh token that could re-check it.
+	RefusalAdminNeedsRefreshToken = "admin_needs_refresh_token"
+)
+
+// SignInRefusal is a refusal of the Hub's sign-in decision: why the person
+// may not sign in, as the browser's error page shows it and as a command line
+// tells it.
+type SignInRefusal struct {
+	// Reason is one of the Refusal reasons or the reason of a refused
+	// account link.
+	Reason string
+	// Status is the HTTP status of the browser's error page.
+	Status         int
+	Title, Message string
+}
+
+// decisionError is a step of the sign-in decision that failed: the sign-in
+// ends and nothing of it was applied.
+type decisionError struct {
+	step string
+	err  error
+}
+
+func (e *decisionError) Error() string { return "oidc: " + e.step + ": " + e.err.Error() }
+func (e *decisionError) Unwrap() error { return e.err }
+
+// decide is the Hub's sign-in decision for an identity that the provider cfg
+// verified, one function for the browser login and the sign-in of a command
+// line (epic E8): the role rules of the provider, the link of a first
+// sign-in to a local account ([IdentityLinker]), and the account with its
+// source-idp roles and the refresh token of the sign-in in one transaction
+// ([store.Store.SyncOIDCLogin]). It returns the account that may sign in, or
+// the refusal: a deactivated account, no role that gives access (no matching
+// rule means no access), an admin role that no refresh token can re-check, or
+// a refused link. A refusal is audited here; a failing step is a
+// *decisionError and changes nothing.
+func (s *Service) decide(ctx context.Context, cfg Config, ident Identity, refreshToken string) (store.UserRow, *SignInRefusal, error) {
+	target := "oidc:" + cfg.ID
+	roles := cfg.Rules().Evaluate(ident.Claims)
+	if s.Linker != nil {
+		refused, err := s.Linker.Resolve(ctx, cfg, ident, len(roles) > 0)
+		if err != nil {
+			return store.UserRow{}, nil, &decisionError{step: "link the identity", err: err}
+		}
+		if refused != nil {
+			return store.UserRow{}, &SignInRefusal{Reason: string(refused.Reason), Status: http.StatusForbidden,
+				Title: refused.Title, Message: refused.Message}, nil
+		}
+	}
+	username, _ := ident.Claims["preferred_username"].(string)
+	res, err := s.Store.SyncOIDCLogin(ctx, store.OIDCSyncParams{
+		Issuer: ident.Issuer, Subject: ident.Subject, ProviderID: cfg.ID,
+		PreferredUsername: username, Roles: roles, CreateIfMissing: len(roles) > 0,
+		RefreshToken: refreshToken, NowMS: store.UnixMS(s.now()),
+		// The role-change audit row commits with the roles it describes.
+		OnRolesChanged: func(ctx context.Context, ex store.Execer, res store.OIDCSyncResult) error {
+			return s.Audit.RecordTx(ctx, ex, audit.Event{Actor: res.User.ID, ActingAs: "", Action: AuditActionRoleSync,
+				Target: res.User.ID, Outcome: OutcomeChanged})
+		},
+	})
+	if err != nil {
+		return store.UserRow{}, nil, &decisionError{step: "apply the sign-in", err: err}
+	}
+	if s.AdminGranted != nil && slices.Contains(res.RolesAfter, "admin") {
+		s.AdminGranted()
+	}
+	switch {
+	case res.Inactive:
+		s.record(ctx, res.User.ID, sanitizeTarget(res.User.Username), OutcomeInactive)
+		return store.UserRow{}, &SignInRefusal{Reason: RefusalInactive, Status: http.StatusForbidden,
+			Title: "Account deactivated", Message: "This account is deactivated. Ask an administrator."}, nil
+	case len(res.RolesAfter) == 0:
+		actor, tgt := anonymousActor, target
+		if res.Found {
+			actor, tgt = res.User.ID, sanitizeTarget(res.User.Username)
+		}
+		s.record(ctx, actor, tgt, OutcomeDenied)
+		if res.AdminWithheld {
+			return store.UserRow{}, &SignInRefusal{Reason: RefusalAdminNeedsRefreshToken, Status: http.StatusForbidden,
+				Title:   "Admin access needs a refresh token",
+				Message: "Your roles would make you an administrator, but the identity provider issued no refresh token, so the Hub cannot re-check the role later. Ask the provider administrator to allow the offline_access scope (or refresh tokens) for this client, then sign in again."}, nil
+		}
+		return store.UserRow{}, &SignInRefusal{Reason: RefusalNoAccess, Status: http.StatusForbidden, Title: "No access",
+			Message: "You signed in at the identity provider, but none of your roles gives access to this Hub. Ask an administrator to add you to a group that has access."}, nil
+	}
+	return res.User, nil, nil
 }
 
 // toLoginPage sends the browser to the Hub's sign-in page, which returns to
