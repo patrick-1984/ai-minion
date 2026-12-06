@@ -236,3 +236,62 @@ func TestWithdrawalsKeptBeforeTheReplace(t *testing.T) {
 		t.Error("the unreadable database was replaced")
 	}
 }
+
+// A Hub that never withdrew anything has its list after its first start, so
+// that a restore over its database, once that cannot be read, carries on.
+func TestWithdrawalsRestoreOverAnUnreadableDatabaseOfAHubWithoutWithdrawals(t *testing.T) {
+	ctx := context.Background()
+	dir, _, _ := restoreFixture(t)
+	list := filepath.Join(dir, store.WithdrawalsFile)
+	_ = os.Remove(list)
+	withStore(t, dir, func(s *store.Store) {
+		if _, err := s.ApplyWithdrawals(ctx); err != nil { // the Hub start
+			t.Fatal(err)
+		}
+	})
+	if st, err := os.Stat(list); err != nil || st.Size() != 0 {
+		t.Fatalf("list after the start = %v, %v", st, err)
+	}
+	archive := backupOf(t, dir)
+	db := filepath.Join(dir, store.DBFile)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(db + suffix)
+	}
+	if err := os.WriteFile(db, []byte("this is not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := restoreInto(t, dir, archive, true); !strings.Contains(out, "could not be read") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+// A withdrawal list that cannot be read or written is no list to carry on
+// with: a restore over a database that holds a removal the list lacks replaces
+// nothing, and the removal stays.
+func TestWithdrawalsRestoreRefusedWhenTheListCannotBeWritten(t *testing.T) {
+	ctx := context.Background()
+	dir, w, _ := restoreFixture(t, store.WithMigrations(migrationsBelow(t, "0046"), "migrations"))
+	archive := backupOf(t, dir)
+	withStore(t, dir, func(s *store.Store) {
+		if err := s.TombstoneWorker(ctx, w.ID, "u1", 5000); err != nil {
+			t.Fatal(err)
+		}
+	})
+	list := filepath.Join(dir, store.WithdrawalsFile)
+	if err := os.Remove(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(list, 0o700); err != nil { // a directory takes its name
+		t.Fatal(err)
+	}
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	err := runHubRestore(ctx, &bytes.Buffer{}, hostOnly, dir, archive, true, "", 0)
+	if err == nil || !strings.Contains(err.Error(), "nothing was replaced") {
+		t.Fatalf("restore with a list that cannot be written: %v", err)
+	}
+	withStore(t, dir, func(s *store.Store) {
+		if _, err := s.TombstoneByPub(ctx, w.Pub); err != nil {
+			t.Errorf("the removal is gone: %v", err)
+		}
+	})
+}
