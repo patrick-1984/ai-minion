@@ -399,6 +399,12 @@ func (c *CodeEnroller) saveResume(ctx context.Context, run *codeRun, a transport
 		return errEnrollExpired
 	case errors.Is(err, ErrEnrollmentChanged):
 		return err
+	case errors.Is(err, store.ErrEnrollResumeOtherRoot):
+		// Another run of this Worker authenticated a Hub first: that root
+		// stays the only one, and nothing is sent to this one.
+		return fmt.Errorf("%w: another enrollment of this Worker that ran at the same time authenticated a Hub with another "+
+			"identity first, so this one stopped before anything was sent; run the command again to go on with that Hub, "+
+			"or minion worker up --replace to start over: %w", errCodeResumeWrite, err)
 	default:
 		return fmt.Errorf("%w: %w", errCodeResumeWrite, err)
 	}

@@ -3,12 +3,14 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -707,4 +709,50 @@ func TestWorkerEnrollCodeRetriesOnlyWhatExposedNothing(t *testing.T) {
 			t.Fatalf("err %v after %d attempts", err, d.calls)
 		}
 	})
+}
+
+// Two runs of worker up on the same Worker that both started without a resume
+// record: the first to authenticate a Hub writes its root; the other, which
+// authenticated another root, stops before it sends anything, and the first
+// root stays the only one the Worker accepts.
+func TestWorkerEnrollCodeConcurrentRunsKeepTheFirstRoot(t *testing.T) {
+	code := identity.NewPairingCode()
+	dir := t.TempDir()
+	first, second := newCodeWorker(t, dir), newCodeWorker(t, dir)
+	auth := func(root ed25519.PublicKey) transport.HubAuth {
+		return transport.HubAuth{Root: root, Ratchet: transport.Ratchet{Root: root, MaxSerial: 1, CertSHA256: bytes.Repeat([]byte{7}, 32)},
+			Expiry: transport.Expiry{WallMs: math.MaxInt64 / 2, DeadlineMono: math.MaxInt64 / 2}}
+	}
+	rootA, rootB := hubcert.New(t).RootPub(), hubcert.New(t).RootPub()
+	lost := errors.New("connection lost before the welcome")
+	var secondErr error
+	d := &scriptedCodeDialer{steps: []func(CodeParams) (*CodeOutcome, error){func(p CodeParams) (*CodeOutcome, error) {
+		// The other run starts and authenticates Hub A while this one waits
+		// for its Hub; its welcome is lost.
+		other := &scriptedCodeDialer{steps: []func(CodeParams) (*CodeOutcome, error){func(q CodeParams) (*CodeOutcome, error) {
+			if err := q.OnAuthenticated(auth(rootA)); err != nil {
+				return nil, err
+			}
+			return nil, lost
+		}}}
+		_, secondErr = second.enroller(t, "https://hub.invalid", oneAttempt, func(c *CodeEnrollerConfig) { c.Dialer = other }).
+			Enroll(context.Background(), code)
+		// This run then authenticates Hub B.
+		if err := p.OnAuthenticated(auth(rootB)); err != nil {
+			return nil, err
+		}
+		t.Error("the run sent its signature after another root was stored")
+		return nil, lost
+	}}}
+	_, err := first.enroller(t, "https://hub.invalid", oneAttempt, func(c *CodeEnrollerConfig) { c.Dialer = d }).
+		Enroll(context.Background(), code)
+	if !errors.Is(secondErr, lost) {
+		t.Fatalf("the run that authenticated first: %v", secondErr)
+	}
+	if !errors.Is(err, store.ErrEnrollResumeOtherRoot) || !strings.Contains(err.Error(), "another identity") {
+		t.Fatalf("the run that authenticated second: %v", err)
+	}
+	if rec, ok := first.record(t); !ok || !bytes.Equal(rec.RootPub, rootA) {
+		t.Fatalf("record = %v %x, want the root of Hub A", ok, rec.RootPub)
+	}
 }
