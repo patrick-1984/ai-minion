@@ -93,5 +93,18 @@
 // key, and only that key can use it. The operations that serve codes are in
 // internal/hub/api (h_invitation_codes.go).
 //
+// # Access map
+//
+// policy_push.go delivers the access map of epic E4 (behind the switch
+// proto.PolicyMapEnabled): the welcome of a Worker that announced
+// proto.FeaturePolicyMap states the enforcement model map; an approved one is
+// registered for the change marks of the store before the facts of its first
+// map are read, and gets the map signed with the operational key of its
+// connection as the first frame of an op stream the Hub opens. A change mark
+// sends a new map about a second later, an expiry of a grant or an API key in
+// the map is marked at its time, and a map that is not acknowledged in time
+// ends the connection. [Registry.OpenOpChecked] opens no op stream towards
+// the Worker until it acknowledged a current map.
+//
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

@@ -109,6 +109,10 @@ type entry struct {
 	// revoke is signed with it (design 12.4), never with whatever key the Hub
 	// uses now. nil for a registration without a snapshot (tests).
 	signer *identity.Key
+	// policy is the access map of a connection in map enforcement (epic E4,
+	// policy_push.go); nil for the legacy model. No op stream is opened
+	// towards the Worker while it does not hold a current map.
+	policy *policyLink
 }
 
 // NewRegistry returns an empty registry.
@@ -121,7 +125,7 @@ func NewRegistry() *Registry {
 // keepalive has not reaped yet) replaces it: the old session is closed. The
 // ops are normalised to a sorted list of unique, well-formed names.
 func (r *Registry) Add(info Online, sess OpSession) {
-	r.add(info, sess, nil, nil)
+	r.add(info, sess, nil, nil, nil)
 }
 
 // AddAdmitted is [Registry.Add] for a connection that took a Hub identity
@@ -131,10 +135,17 @@ func (r *Registry) Add(info Online, sess OpSession) {
 // the activation's closing of all sessions cannot miss one that passed). The
 // operational key signs the live revoke of this connection.
 func (r *Registry) AddAdmitted(info Online, sess OpSession, signer *identity.Key, admit func() bool) bool {
-	return r.add(info, sess, signer, admit)
+	return r.add(info, sess, signer, admit, nil)
 }
 
-func (r *Registry) add(info Online, sess OpSession, signer *identity.Key, admit func() bool) bool {
+// addMapped is [Registry.AddAdmitted] for a connection in map enforcement:
+// link holds whether the Worker has acknowledged a current access map, and
+// [Registry.OpenOpChecked] waits for it.
+func (r *Registry) addMapped(info Online, sess OpSession, signer *identity.Key, admit func() bool, link *policyLink) bool {
+	return r.add(info, sess, signer, admit, link)
+}
+
+func (r *Registry) add(info Online, sess OpSession, signer *identity.Key, admit func() bool, link *policyLink) bool {
 	r.addMu.Lock()
 	defer r.addMu.Unlock()
 	info.Ops = normaliseOps(info.Ops)
@@ -148,7 +159,7 @@ func (r *Registry) add(info Online, sess OpSession, signer *identity.Key, admit 
 		info.ConnectedAt = r.now()
 	}
 	r.nextGen++
-	e := &entry{info: info, sess: sess, gen: r.nextGen, signer: signer}
+	e := &entry{info: info, sess: sess, gen: r.nextGen, signer: signer, policy: link}
 	old := r.online[info.WorkerID]
 	r.online[info.WorkerID] = e
 	hooks := slices.Clone(r.hooks)
@@ -316,9 +327,32 @@ func (r *Registry) OpenOp(ctx context.Context, workerID, op string, need ...stri
 // facts between a caller's look and the open cannot receive an op the check
 // would refuse. An error of check is returned as is, with nothing opened.
 // check must not block; nil checks nothing.
+//
+// A connection in map enforcement (epic E4) gets an op only while the Worker
+// holds a current access map: one whose acknowledged serial is not older than
+// the newest change marked for the Worker. Until then the call waits; it ends
+// with not_ready when ctx ends first and with worker_offline when the
+// connection ends (a map that is not acknowledged in time ends it).
 func (r *Registry) OpenOpChecked(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (*transport.Stream, error) {
 	r.mu.Lock()
 	e := r.online[workerID]
+	for e != nil && !e.info.Pending && e.policy != nil {
+		wait := e.policy.notReady()
+		if wait == nil {
+			break
+		}
+		done := e.sess.Done()
+		r.mu.Unlock()
+		select {
+		case <-wait:
+		case <-done:
+			return nil, proto.NewError(proto.CodeWorkerOffline, "the Worker connection ended")
+		case <-ctx.Done():
+			return nil, proto.NewError(proto.CodeNotReady, "the Worker has not acknowledged its current access map from the Hub yet; retry shortly")
+		}
+		r.mu.Lock()
+		e = r.online[workerID]
+	}
 	var (
 		sess      OpSession
 		announced bool
