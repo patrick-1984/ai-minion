@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -112,7 +111,7 @@ type AttachReply struct {
 type claudeTakeover struct {
 	mu sync.Mutex
 	// newest is the latest start of a process that attached, at least the
-	// start of the process that started this Worker ([ClaudeLaunchFile]):
+	// start of the process that started this Worker ([ClaudeLaunchedEnv]):
 	// a process that started before that one has no newer settings than the
 	// ones the Worker runs with, also when it attaches first.
 	newest int64
@@ -124,20 +123,17 @@ func newClaudeTakeover(launcherStarted int64) *claudeTakeover {
 	return &claudeTakeover{newest: launcherStarted, over: make(chan struct{})}
 }
 
-// ClaudeLaunchFile is the file in the state folder of a Claude app
-// installation where the process that starts the Worker writes when it
-// started (Unix nanoseconds), so that the Worker orders the processes that
-// attach against it from its first attachment on.
-const ClaudeLaunchFile = "claude-launch.started"
+// ClaudeLaunchedEnv is the variable through which the process that starts
+// the Worker of a Claude app installation hands it when it started (Unix
+// nanoseconds), so that the Worker orders the processes that attach against
+// it from its first attachment on. Only that process sets it, for its own
+// child.
+const ClaudeLaunchedEnv = "MINION_CLAUDE_LAUNCHED"
 
-// claudeLaunchStarted reads [ClaudeLaunchFile]; 0 when it is missing or not a
-// number.
-func claudeLaunchStarted(stateDir string) int64 {
-	b, err := os.ReadFile(filepath.Join(stateDir, ClaudeLaunchFile))
-	if err != nil {
-		return 0
-	}
-	n, err := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
+// claudeLaunchStarted reads [ClaudeLaunchedEnv]; 0 when it is missing or not
+// a number.
+func claudeLaunchStarted() int64 {
+	n, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(ClaudeLaunchedEnv)), 10, 64)
 	if err != nil || n < 0 {
 		return 0
 	}

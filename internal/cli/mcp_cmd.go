@@ -47,7 +47,7 @@ type mcpDeps struct {
 	allowlist string
 	// claudeStart starts the Worker of a Claude app installation (the
 	// managed mode claude, mcp_claude.go); nil is startClaudeWorker.
-	claudeStart func(stateDir, hub string) error
+	claudeStart func(stateDir, hub string, started int64) error
 }
 
 func defaultMCPDeps(stderr io.Writer) mcpDeps {

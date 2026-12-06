@@ -983,6 +983,10 @@ func TestEventPublisherKnowsWhatTheHubWasTold(t *testing.T) {
 	h := startEvents(t, agentState("a", "stable", "h1"))
 	st := h.stream()
 	st.snapshot(t)
+	if h.pub.Published("a") {
+		t.Fatal("known before a poll interval passed")
+	}
+	h.clk.tick(t, time.Second)
 	eventually(t, func() bool { return h.pub.Published("a") })
 	if h.pub.Published("b") {
 		t.Fatal("a session the Hub was not told about")
@@ -992,5 +996,7 @@ func TestEventPublisherKnowsWhatTheHubWasTold(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		st.event(t)
 	}
-	eventually(t, func() bool { return h.pub.Published("b") && !h.pub.Published("a") })
+	eventually(t, func() bool { return !h.pub.Published("a") })
+	h.clk.tick(t, time.Second)
+	eventually(t, func() bool { return h.pub.Published("b") })
 }

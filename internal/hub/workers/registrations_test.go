@@ -159,7 +159,7 @@ type regWorker struct {
 
 // connect runs the Worker side of a register handshake, as a Worker that
 // checked the Hub's fingerprint.
-func (h *regHub) connect(key *identity.Key) *regWorker {
+func (h *regHub) connect(key *identity.Key, features ...string) *regWorker {
 	h.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -170,7 +170,7 @@ func (h *regHub) connect(key *identity.Key) *regWorker {
 	rec := &readRec{Conn: conn}
 	res, err := transport.WorkerHandshake(rec, transport.WorkerConfig{
 		Key: key, Name: "build-box", Mode: transport.ModeRegister, ExpectHub: identity.MatcherOf(h.fpr),
-		Features: []string{proto.FeatureRegister}, Facts: transport.WorkerFacts{OS: "linux", Arch: "amd64"}, Timeout: 10 * time.Second,
+		Features: append([]string{proto.FeatureRegister}, features...), Facts: transport.WorkerFacts{OS: "linux", Arch: "amd64"}, Timeout: 10 * time.Second,
 	})
 	if err == nil {
 		h.t.Cleanup(func() { _ = res.Channel.Close() })
@@ -652,28 +652,33 @@ func TestRegistrationServiceProviderChoice(t *testing.T) {
 		t.Errorf("stored request = %+v", row)
 	}
 
-	// A Worker that leaves the choice to the Hub page: the person chooses
-	// there, and the sign-in runs on the page through that provider.
-	paged := h.connect(newKey(t))
+	// A Worker that leaves the choice to the Hub page: it is not asked; it
+	// gets the page sign-in, and the page lists the providers. The asked
+	// Worker above has none on its page.
+	if got := h.regs.PageProviders(p.RequestID); len(got) != 0 {
+		t.Fatalf("an asked Worker's request lists providers on the page: %+v", got)
+	}
+	paged := h.connect(newKey(t), proto.FeatureRegisterPageChoice)
 	pp := paged.pending()
+	if pp.State != proto.RegisterAwaitingLogin || len(pp.Providers) != 0 || pp.SignIn == nil || pp.SignIn.Method != proto.SignInPage ||
+		!strings.HasSuffix(pp.SignIn.URL, RegisterPagePath(pp.RequestID)) {
+		t.Fatalf("the page sign-in = %+v", pp)
+	}
 	if got := h.regs.PageProviders(pp.RequestID); !slices.Equal(got, two.Registering) {
 		t.Fatalf("page providers = %+v", got)
 	}
-	if h.regs.ChooseOnPage(pp.RequestID, "nope") {
-		t.Fatal("a provider the Hub does not offer was taken")
+	if _, _, ok := h.regs.PageSignIn(pp.RequestID); ok {
+		t.Error("a provider was chosen before the person chose")
 	}
-	if !h.regs.ChooseOnPage(pp.RequestID, "corp") || h.regs.ChooseOnPage(pp.RequestID, "default") {
-		t.Fatal("the page choice")
+	if err := h.regs.SignedIn(context.Background(), pp.RequestID, SignInIdentity{ProviderID: "corp", Issuer: aliceIdP.Issuer,
+		Subject: aliceIdP.Subject, Email: aliceIdP.Email}); err != nil {
+		t.Fatal(err)
 	}
-	if s := paged.pending(); s.RequestID != pp.RequestID || s.SignIn == nil || s.SignIn.Method != proto.SignInPage ||
-		!strings.HasSuffix(s.SignIn.URL, RegisterPagePath(pp.RequestID)) {
-		t.Fatalf("after the page choice = %+v", s)
+	if a := paged.pending(); a.State != proto.RegisterAwaitingApproval {
+		t.Fatalf("after the page sign-in = %+v", a)
 	}
-	if id, local, ok := h.regs.PageSignIn(pp.RequestID); !ok || local || id != "corp" {
-		t.Fatalf("page sign-in %q %v %v", id, local, ok)
-	}
-	if len(h.regs.PageProviders(pp.RequestID)) != 0 {
-		t.Error("providers are still offered after the choice")
+	if row := h.request(pp.RequestID); row.ProviderID != "corp" {
+		t.Errorf("stored request = %+v", row)
 	}
 
 	other := h.connect(newKey(t))

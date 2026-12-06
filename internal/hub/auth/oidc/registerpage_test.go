@@ -37,19 +37,6 @@ func newFakeRegistrations() *fakeRegistrations {
 	return &fakeRegistrations{waiting: map[string]string{regRequestID: "default"}, local: map[string]bool{}, domains: []string{"example.com"}}
 }
 
-func (f *fakeRegistrations) ChooseOnPage(id, providerID string) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, p := range f.choices[id] {
-		if p.ID == providerID {
-			delete(f.choices, id)
-			f.waiting[id] = providerID
-			return true
-		}
-	}
-	return false
-}
-
 func (f *fakeRegistrations) PageProviders(id string) []proto.RegisterProvider {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -376,10 +363,10 @@ func TestRegisterPageStartAndFiling(t *testing.T) {
 	}
 }
 
-// A request whose Worker leaves the provider choice to the page: the start of
-// the sign-in at one of its providers chooses it, then files as usual; a
-// provider it does not offer is refused, and a start from another site only
-// leads to the page.
+// A request whose Worker leaves the provider choice to the page: the sign-in
+// starts at any of its providers without choosing it (a wrong click can be
+// undone on the page), files with the provider of the sign-in, and a provider
+// it does not offer is refused.
 func TestRegisterPageProviderChosenOnThePage(t *testing.T) {
 	h, f := newRegisterHub(t)
 	f.mu.Lock()
@@ -388,6 +375,9 @@ func TestRegisterPageProviderChosenOnThePage(t *testing.T) {
 	f.mu.Unlock()
 	if r := h.get(h.client, h.srv.URL+RegisterStartPath("nope", regRequestID)); r.status != http.StatusGone {
 		t.Fatalf("a provider the request does not offer = %d", r.status)
+	}
+	if got := f.PageProviders(regRequestID); len(got) != 2 {
+		t.Fatalf("the choices changed at a start: %+v", got)
 	}
 	cb, _ := h.begin(RegisterStartPath("default", regRequestID))
 	if r := h.get(h.client, cb); r.status != http.StatusOK {

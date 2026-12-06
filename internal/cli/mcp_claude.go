@@ -171,15 +171,7 @@ func runClaudeMCP(cmd *cobra.Command, deps mcpDeps, res *config.Resolver, allow 
 	if start == nil {
 		start = startClaudeWorker
 	}
-	ep.start = func() error {
-		h, started := ep.settings()
-		// The Worker orders the processes that attach against the one that
-		// starts it (agent.ClaudeLaunchFile).
-		if err := os.WriteFile(filepath.Join(core.StateDir, agent.ClaudeLaunchFile), []byte(strconv.FormatInt(started, 10)), 0o600); err != nil {
-			logger.Warn("cannot record the start of this process for the Worker", "error", err.Error())
-		}
-		return start(core.StateDir, h)
-	}
+	ep.start = func() error { h, started := ep.settings(); return start(core.StateDir, h, started) }
 	path := deps.allowlist
 	if path == "" {
 		if path, err = claudeallow.DefaultPath(); err != nil {
@@ -653,8 +645,9 @@ func (e *claudeEndpoint) scrub(msg string) string {
 // console window. Its output goes to the private launch log of the state
 // folder. Its environment is the user's without any MINION_ variable, plus the
 // three settings of the installation: nothing else of the app's environment
-// can change what the Worker does.
-func startClaudeWorker(stateDir, hub string) error {
+// can change what the Worker does. started is when this process started: the
+// Worker orders the processes that attach against it (agent.ClaudeLaunchedEnv).
+func startClaudeWorker(stateDir, hub string, started int64) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -662,7 +655,8 @@ func startClaudeWorker(stateDir, hub string) error {
 	if real, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = real
 	}
-	if exe, err = claudeWorkerExecutable(goosName, stateDir, exe); err != nil {
+	self := exe
+	if exe, err = claudeWorkerExecutable(goosName, stateDir, self); err != nil {
 		return fmt.Errorf("prepare the Worker program: %w", err)
 	}
 	logf, err := openLaunchLog(stateDir)
@@ -672,12 +666,20 @@ func startClaudeWorker(stateDir, hub string) error {
 	defer func() { _ = logf.Close() }()
 	newCmd := func() *exec.Cmd {
 		cmd := exec.Command(exe, "worker", "run")
-		cmd.Env = claudeWorkerEnv(os.Environ(), stateDir, hub)
+		cmd.Env = claudeWorkerEnv(os.Environ(), stateDir, hub, started)
 		cmd.Dir = stateDir
 		cmd.Stdout, cmd.Stderr = logf, logf
 		return cmd
 	}
 	cmd, err := startDetached(newCmd)
+	if errors.Is(err, os.ErrNotExist) {
+		// Windows: a start of another build removed the copy between its
+		// staging and this start; stage it again once.
+		if exe, err = claudeWorkerExecutable(goosName, stateDir, self); err != nil {
+			return fmt.Errorf("prepare the Worker program: %w", err)
+		}
+		cmd, err = startDetached(newCmd)
+	}
 	if err != nil {
 		return err
 	}
@@ -688,7 +690,7 @@ func startClaudeWorker(stateDir, hub string) error {
 }
 
 // claudeWorkerEnv is the environment of the Worker of the installation.
-func claudeWorkerEnv(environ []string, stateDir, hub string) []string {
+func claudeWorkerEnv(environ []string, stateDir, hub string, started int64) []string {
 	out := make([]string, 0, len(environ)+3)
 	for _, kv := range environ {
 		name, _, _ := strings.Cut(kv, "=")
@@ -700,6 +702,9 @@ func claudeWorkerEnv(environ []string, stateDir, hub string) []string {
 	out = append(out, "MINION_MANAGED_HOST="+config.ManagedHostClaude, "MINION_STATE_DIR="+stateDir)
 	if hub != "" {
 		out = append(out, "MINION_SERVER="+hub)
+	}
+	if started > 0 {
+		out = append(out, agent.ClaudeLaunchedEnv+"="+strconv.FormatInt(started, 10))
 	}
 	return out
 }

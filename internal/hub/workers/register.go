@@ -237,7 +237,7 @@ func (s *Registrations) stepLogin(ctx context.Context, rc *regConn) (bool, error
 		s.mu.Unlock()
 		return true, c.Reject(perr)
 	}
-	choose := e.providerID == "" && !e.local
+	choose := e.providerID == "" && !e.local && e.method != store.RegistrationSignInPage
 	s.mu.Unlock()
 	if choose {
 		if done, err := s.choose(ctx, rc, e); done {
@@ -266,20 +266,17 @@ func (s *Registrations) choose(ctx context.Context, rc *regConn, e *regLogin) (b
 	if len(provs.Registering) == 0 {
 		return true, c.Reject(proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."))
 	}
-	var chosen chan struct{}
-	if len(provs.Registering) > 1 {
-		chosen = make(chan struct{})
+	if len(provs.Registering) > 1 && slices.Contains(c.res.Worker.Features, proto.FeatureRegisterPageChoice) {
+		// The Worker has no screen to choose: the person chooses on the
+		// Hub page, which the page sign-in names (loginFrame).
 		s.mu.Lock()
-		e.choices, e.chosen = slices.Clone(provs.Registering), chosen
+		if e.providerID == "" {
+			e.method, e.choices = store.RegistrationSignInPage, slices.Clone(provs.Registering)
+		}
 		s.mu.Unlock()
-		defer func() {
-			s.mu.Lock()
-			e.choices = nil
-			if e.chosen == chosen {
-				e.chosen = nil
-			}
-			s.mu.Unlock()
-		}()
+		return false, nil
+	}
+	if len(provs.Registering) > 1 {
 		if err := c.sendPending(proto.RegisterPending{
 			Type: proto.TypeRegisterPending, RequestID: e.id, RequestNonce: nonceText(e.nonce), State: proto.RegisterAwaitingLogin,
 			Providers: provs.Registering,
@@ -295,26 +292,7 @@ func (s *Registrations) choose(ctx context.Context, rc *regConn, e *regLogin) (b
 		s.mu.Unlock()
 		ch := c.res.Channel
 		_ = ch.SetReadDeadline(deadline)
-		type read struct {
-			body []byte
-			err  error
-		}
-		got := make(chan read, 1)
-		go func() {
-			b, err := proto.ReadFrame(ch, proto.StreamFrameLimit)
-			got <- read{b, err}
-		}()
-		var r read
-		select {
-		case r = <-got:
-		case <-chosen:
-			// Chosen on the Hub page: the Worker's answer is not needed.
-			// The read goes on until the connection ends (a late
-			// register.choose is dropped): nothing else reads this channel.
-			_ = ch.SetReadDeadline(time.Time{})
-			return false, nil
-		}
-		body, err := r.body, r.err
+		body, err := proto.ReadFrame(ch, proto.StreamFrameLimit)
 		_ = ch.SetReadDeadline(time.Time{})
 		if err != nil {
 			return true, nil // the Worker left, or the request's time is over

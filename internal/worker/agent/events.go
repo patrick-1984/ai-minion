@@ -166,13 +166,16 @@ type EventPublisher struct {
 	mu       sync.Mutex
 	handlers map[string][]func(body json.RawMessage)
 	// published are the sessions the Hub was told about on the event
-	// stream that runs now: the snapshot's, then added and removed ones.
-	published map[string]bool
+	// stream that runs now, at least one poll interval ago (sent are the
+	// ones told since): the snapshot's, then added ones. The protocol has no
+	// acknowledgement of an event; the interval lets the Hub apply the frame
+	// before a tool call relies on it.
+	published, sent map[string]bool
 }
 
 // Published reports whether the session with the name was sent to the Hub
-// on the event stream that runs now (its snapshot or a later event), so that
-// the Hub knows it. False while no stream runs.
+// on the event stream that runs now (its snapshot or a later event), at
+// least one poll interval ago. False while no stream runs.
 func (p *EventPublisher) Published(name string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -185,13 +188,32 @@ func (p *EventPublisher) setPublished(update func(m map[string]bool)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if update == nil {
-		p.published = nil
+		p.published, p.sent = nil, nil
 		return
 	}
-	if p.published == nil {
-		p.published = map[string]bool{}
+	if p.sent == nil {
+		p.sent = map[string]bool{}
 	}
-	update(p.published)
+	update(p.sent)
+	for name := range p.published {
+		if !p.sent[name] {
+			delete(p.published, name) // removed: at once
+		}
+	}
+}
+
+// settlePublished counts what was sent until the last interval as known to
+// the Hub.
+func (p *EventPublisher) settlePublished() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.sent == nil {
+		return
+	}
+	p.published = make(map[string]bool, len(p.sent))
+	for name := range p.sent {
+		p.published[name] = true
+	}
 }
 
 // OnFrame registers fn for the frames of type frameType that the Hub sends on
@@ -384,6 +406,7 @@ func (p *EventPublisher) run(ctx context.Context, st EventStream, view View, dec
 			return ctx.Err() != nil
 		case <-p.clk.After(p.cfg.Interval):
 		}
+		p.settlePublished()
 		cur, d, ok := p.observe(ctx)
 		if !ok && so != nil && declared != nil {
 			// The sessions cannot be listed (a failing terminal), but a change

@@ -99,6 +99,11 @@ var errRegisterKeyRevoked = errors.New("the Hub has removed this Worker's identi
 // stops.
 var errRegisterResumeWrite = errors.New("store the registration resume record")
 
+// errRegisterNoPageChoice ends the run of a Worker without a screen (a
+// Claude app) that a Hub asks to choose an identity provider.
+var errRegisterNoPageChoice = errors.New("this Hub offers several identity providers and asks this Worker to choose one, which it " +
+	"cannot: update the Hub (its registration page then offers the choice)")
+
 // errRegisterStateChanged ends a run whose enrollment state changed meanwhile.
 var errRegisterStateChanged = errors.New("the Worker's enrollment state changed while it registered; nothing was stored")
 
@@ -285,9 +290,8 @@ type RegisterConfig struct {
 	// Status receives the view; nil makes one ([Registerer.Status]).
 	Status *RegistrationStatus
 	// PageChoice leaves the choice of an identity provider to the Hub's
-	// registration page: the Worker asks nothing and shows the page's
-	// address with the providers (the Worker of a Claude app, which has no
-	// screen of its own).
+	// registration page (proto.FeatureRegisterPageChoice): the Worker of a
+	// Claude app has no screen to ask on.
 	PageChoice bool
 	// Clock is the time source of the pauses and of the sign-in expiry; nil
 	// means the system clock. Backoff produces the pauses; nil means
@@ -506,7 +510,7 @@ func (r *Registerer) classify(ctx context.Context, run *registerRun, err error) 
 		}
 		return r.stopped(err)
 	case errors.Is(err, ErrRegisterHubUnverified), errors.Is(err, errRegisterStateChanged), errors.Is(err, errRegisterResumeWrite),
-		errors.Is(err, errRegisterPageOrigin):
+		errors.Is(err, errRegisterPageOrigin), errors.Is(err, errRegisterNoPageChoice):
 		return r.stopped(err)
 	case errors.Is(err, transport.ErrResumeRootMismatch):
 		r.log.Warn("a Hub with another identity answered the registration; refused before anything was sent, the record of the Hub "+
@@ -803,9 +807,9 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		r.log.Info("registration: the request waits for approval on the Hub", "hub", hubLabel(r.cfg.HubURL), "account", v.Account,
 			"approve_url", v.ApproveURL)
 	case len(f.Providers) > 0 && r.cfg.PageChoice:
-		v.Providers, v.Refused, v.Method = f.Providers, run.refused, proto.SignInPage
-		v.Address = registrationPageAddress(r.cfg.HubURL, f.RequestID)
-		r.log.Info("registration: choose the identity provider on the Hub's registration page", "address", v.Address)
+		// A Hub that does not leave the choice to its page: this Worker has
+		// no screen to ask on.
+		return errRegisterNoPageChoice
 	case len(f.Providers) > 0:
 		v.Providers, v.Refused = f.Providers, run.refused
 		names := make([]string, 0, len(f.Providers))
@@ -950,7 +954,7 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 		return nil, fmt.Errorf("dial the hub: %w", err)
 	}
 	cfg := transport.WorkerConfig{
-		Key: run.key, Name: r.cfg.Name, Features: registerFeatures(), Protocols: r.cfg.Protocols, Mode: transport.ModeRegister,
+		Key: run.key, Name: r.cfg.Name, Features: registerFeatures(r.cfg.PageChoice), Protocols: r.cfg.Protocols, Mode: transport.ModeRegister,
 		ExpectHub: r.cfg.ExpectHub, Clock: r.cfg.WallMono, Timeout: handshakeTimeout,
 		BeforeSigWorker: func(a transport.HubAuth) error {
 			if a.Expiry.Expired(r.cfg.WallMono) {
@@ -996,7 +1000,10 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 }
 
 // registerFeatures are the features of the hello of a registration.
-func registerFeatures() []string {
+func registerFeatures(pageChoice bool) []string {
+	if pageChoice {
+		return []string{proto.FeatureRegister, proto.FeatureRegisterPageChoice}
+	}
 	return []string{proto.FeatureRegister}
 }
 
@@ -1026,24 +1033,4 @@ func (c *registerConn) close() {
 	c.stopGuard()
 	c.stopCtx()
 	_ = c.res.Channel.Close()
-}
-
-// registrationPageAddress is the address of the Hub's registration page of a
-// request (/register/<id>) under the Hub address the Worker uses, as a
-// browser opens it.
-func registrationPageAddress(hubURL, requestID string) string {
-	u, err := url.Parse(strings.TrimSpace(hubURL))
-	if err != nil {
-		return ""
-	}
-	switch strings.ToLower(u.Scheme) {
-	case "wss":
-		u.Scheme = "https"
-	case "ws":
-		u.Scheme = "http"
-	}
-	u.User, u.RawQuery, u.Fragment = nil, "", ""
-	u.Path = strings.TrimRight(u.Path, "/") + "/register/" + url.PathEscape(requestID)
-	u.RawPath = ""
-	return u.String()
 }

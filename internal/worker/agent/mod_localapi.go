@@ -163,7 +163,7 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	srv, err := localapi.New(localapi.Config{
 		Executor: localExecutor{
 			ex: ex, log: log, live: live, stateDir: env.Settings().StateDir, pipe: pipeSvc, calls: calls, stop: env.RequestStop,
-			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app, claudeLaunchStarted(env.Settings().StateDir)),
+			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app, claudeLaunchStarted()),
 			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn, registration: registration,
 			master: func() masterFiles {
 				if m := masterFeature(env); m != nil {

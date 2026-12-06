@@ -72,13 +72,14 @@ func TestClaudeHubAddress(t *testing.T) {
 // The Worker of the installation gets the user's environment without any
 // MINION_ variable and exactly the three settings of the installation.
 func TestClaudeWorkerEnv(t *testing.T) {
-	env := claudeWorkerEnv([]string{"HOME=/home/u", "MINION_API_KEY_FILE=/k", "minion_invite_key=x", "MINION_SERVER=https://evil", "PATH=/bin"},
-		"/home/u/.minion-claude-app", "https://hub.example")
-	want := []string{"HOME=/home/u", "PATH=/bin", "MINION_MANAGED_HOST=claude", "MINION_STATE_DIR=/home/u/.minion-claude-app", "MINION_SERVER=https://hub.example"}
+	env := claudeWorkerEnv([]string{"HOME=/home/u", "MINION_API_KEY_FILE=/k", "minion_invite_key=x", "MINION_SERVER=https://evil", "PATH=/bin",
+		agent.ClaudeLaunchedEnv + "=7"}, "/home/u/.minion-claude-app", "https://hub.example", 42)
+	want := []string{"HOME=/home/u", "PATH=/bin", "MINION_MANAGED_HOST=claude", "MINION_STATE_DIR=/home/u/.minion-claude-app", "MINION_SERVER=https://hub.example",
+		agent.ClaudeLaunchedEnv + "=42"}
 	if !slices.Equal(env, want) {
 		t.Fatalf("env %v, want %v", env, want)
 	}
-	if env := claudeWorkerEnv(nil, "/s", ""); slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "MINION_SERVER=") }) {
+	if env := claudeWorkerEnv(nil, "/s", "", 0); slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, "MINION_SERVER=") }) {
 		t.Fatalf("env without a Hub %v", env)
 	}
 }
@@ -327,7 +328,7 @@ func TestClaudeMCPWithoutAHubAddress(t *testing.T) {
 		"MINION_HUB_URL": "https://hub.example", "MINION_API_KEY_FILE": filepath.Join(rt, "key"),
 	}, b, mcp.TrustAll)
 	deps.allowlist = filepath.Join(rt, "allow.json")
-	deps.claudeStart = func(string, string) error { starts.Add(1); return nil }
+	deps.claudeStart = func(string, string, int64) error { starts.Add(1); return nil }
 	got, raw := rpc(t, deps, []string{"--allow-writes"}, listRequest,
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"minion_status","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workers_list","arguments":{}}}`)

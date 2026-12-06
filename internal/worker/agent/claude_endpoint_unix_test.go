@@ -81,7 +81,7 @@ func startClaudeWorker(t *testing.T) (*Runtime, string) {
 }
 
 // startClaudeWorkerLaunched starts it as a process that started at launched
-// does (ClaudeLaunchFile); 0 writes no file.
+// does (ClaudeLaunchedEnv); 0 sets nothing.
 func startClaudeWorkerLaunched(t *testing.T, launched int64) (*Runtime, string) {
 	t.Helper()
 	rt0, err := os.MkdirTemp("", "cw")
@@ -93,12 +93,7 @@ func startClaudeWorkerLaunched(t *testing.T, launched int64) (*Runtime, string) 
 	t.Setenv("TMPDIR", rt0)
 	dir := filepath.Join(rt0, "state")
 	if launched != 0 {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, ClaudeLaunchFile), []byte(strconv.FormatInt(launched, 10)), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		t.Setenv(ClaudeLaunchedEnv, strconv.FormatInt(launched, 10))
 	}
 	rt := NewRuntime(NewClaudeRegistry(), Options{})
 	s := Settings{
