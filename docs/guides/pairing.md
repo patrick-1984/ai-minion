@@ -219,6 +219,6 @@ Ways to choose (any of them; the last change wins):
 ## After pairing
 
 - **Workers** in the Hub lists the Worker with its owner, kind and whether it is online, or pending approval. `minion worker status` shows the same from the Worker's side: the connection state, the Hub fingerprint (words and full), the Hub check, the TLS path, the Worker fingerprint and the share choice ([troubleshooting](troubleshooting.md#worker-status-as-json)).
-- To end a pairing, remove the Worker in the Hub: it becomes a tombstone, its trust and bound API keys are deleted, and the Worker is told to wipe its pairing. From the machine's side, `minion worker reset` (the Hub is not told: remove the Worker in the Hub as well).
+- To end a pairing, remove the Worker in the Hub: it becomes a tombstone, its trust and bound API keys are deleted, and the Worker is told to wipe its pairing. From the machine's side, `minion worker reset` (it asks the Hub to remove the Worker; when the Hub cannot be reached, the Worker service repeats the request whenever it runs).
 - Rename a Worker on its page in the Hub (**Name**, or `worker_rename`): its owner renames their own Workers, an administrator any Worker. The name keeps the owner prefix and is unique among the owner's Workers; links, grants, keys and sharing name the Worker by its id and keep working. A connected Worker reconnects and `minion worker status` shows the new name.
 - Hub administrators can reassign and restrict Workers (to preview only, which refuses every write to a session while it is on).

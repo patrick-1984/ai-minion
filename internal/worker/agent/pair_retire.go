@@ -39,6 +39,12 @@ import (
 // deleted only after the Hub answered the request, or answered the old key's
 // connect with a revoke it signed (already removed) or not_enrolled (it does not
 // know the key, so there is nothing to revoke).
+//
+// `minion worker reset` and `minion worker up --replace` leave the old Hub the
+// same way (P6): before the identity is deleted it is kept as a pending
+// revocation ([LeavingIdentity]) with the reason for the Hub's audit record, the
+// command makes one attempt ([Retirer.RetireNow]), and the Worker service
+// repeats it until the Hub answered.
 
 // RetireOp is the name of the catalog op (`op.request` on a `ca` stream) with
 // which a Worker asks its Hub to remove the enrollment of the key that
@@ -83,6 +89,10 @@ type RetiredIdentity struct {
 	RatchetSeeded bool
 	// RetiredAt is when the identity was replaced.
 	RetiredAt time.Time
+	// Reason is sent with the retirement for the Hub's audit record:
+	// ops.RetireReasonReset or ops.RetireReasonReplace; empty for a key
+	// renewal.
+	Reason string
 }
 
 // Fingerprint returns the fingerprint of the old key.
@@ -98,6 +108,9 @@ type retiredMeta struct {
 	// Version 2 carries the certificate ratchet of the wiped enrollment.
 	MaxSerial  uint64       `json:"max_serial,omitempty"`
 	CertSHA256 identity.B64 `json:"cert_sha256,omitempty"`
+	// Reason is the reason for the Hub's audit record (absent for a key
+	// renewal; an earlier release ignores it).
+	Reason string `json:"reason,omitempty"`
 }
 
 // RetiredStore holds the pending revocations: for each old identity a private
@@ -203,7 +216,7 @@ func (s *RetiredStore) writeMeta(metaPath string, r RetiredIdentity) error {
 	raw, err := json.Marshal(retiredMeta{
 		Version: 2, HubURL: r.HubURL, HubPub: identity.B64(r.Pin.Pub), PinSeq: r.Pin.Seq,
 		WorkerID: r.WorkerID, RetiredAt: r.RetiredAt.UTC(),
-		MaxSerial: r.MaxSerial, CertSHA256: identity.B64(r.CertSHA256),
+		MaxSerial: r.MaxSerial, CertSHA256: identity.B64(r.CertSHA256), Reason: r.Reason,
 	})
 	if err != nil {
 		return err
@@ -306,7 +319,7 @@ func (s *RetiredStore) load(fp string) (RetiredIdentity, error) {
 	}
 	return RetiredIdentity{
 		Key: k, HubURL: m.HubURL, Pin: identity.Pin{Pub: ed25519.PublicKey(m.HubPub), Seq: m.PinSeq}, WorkerID: m.WorkerID, RetiredAt: m.RetiredAt,
-		MaxSerial: m.MaxSerial, CertSHA256: []byte(m.CertSHA256), RatchetSeeded: m.Version >= 2,
+		MaxSerial: m.MaxSerial, CertSHA256: []byte(m.CertSHA256), RatchetSeeded: m.Version >= 2, Reason: m.Reason,
 	}, nil
 }
 
@@ -434,6 +447,24 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 		r.log.Info("revoked the old Worker identity at the hub", "hub", hubLabel(id.HubURL), "old_fingerprint", fp, "result", done)
 	}
 	return remaining, nil
+}
+
+// RetireNow makes one attempt for the pending revocation with fingerprint fp
+// and reports whether it is complete: the Hub retired the identity, answered
+// with its signed revoke, or no longer knows the key (the record is deleted
+// then, or another process completed it meanwhile). Otherwise the record
+// stays, err says why, and [Retirer.Run] of the Worker service repeats it.
+func (r *Retirer) RetireNow(ctx context.Context, fp string) (done bool, err error) {
+	id, result, err := r.retireLocked(ctx, fp)
+	if errors.Is(err, errRetiredGone) {
+		return true, nil
+	}
+	if err != nil {
+		r.logFail(fp, id, err)
+		return false, err
+	}
+	r.log.Info("revoked the old Worker identity at the hub", "hub", hubLabel(id.HubURL), "old_fingerprint", fp, "result", result)
+	return true, nil
 }
 
 // retireLocked serializes the retirement of one identity across processes: it
@@ -645,7 +676,7 @@ func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, er
 		if guard.check() {
 			return "", &admittedError{errRetireExpired}
 		}
-		if err := retireCall(ctx, att.Session); err != nil {
+		if err := retireCall(ctx, att.Session, id.Reason); err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
@@ -663,9 +694,10 @@ func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, er
 }
 
 // retireCall asks the Hub, on a call stream of the connection that the old key
-// authenticated, to remove that key's enrollment. It returns when the Hub
-// answered, [retireCallTimeout] passed or ctx ended (the stream is reset).
-func retireCall(ctx context.Context, sess Session) error {
+// authenticated, to remove that key's enrollment, giving reason for its audit
+// record. It returns when the Hub answered, [retireCallTimeout] passed or ctx
+// ended (the stream is reset).
+func retireCall(ctx context.Context, sess Session, reason string) error {
 	st, err := sess.OpenCall(ctx)
 	if err != nil {
 		return fmt.Errorf("open the call stream: %w", err)
@@ -679,7 +711,7 @@ func retireCall(ctx context.Context, sess Session) error {
 	defer stop()
 	_ = st.SetDeadline(time.Now().Add(retireCallTimeout))
 	id := ops.NewUUIDv7()
-	args := ops.WorkerRetireArgs{WriteArgs: ops.WriteArgs{RequestID: id}}
+	args := ops.WorkerRetireArgs{WriteArgs: ops.WriteArgs{RequestID: id}, Reason: reason}
 	if err := st.WriteFrame(map[string]any{"type": proto.TypeOpRequest, "op": RetireOp, "request_id": id, "args": args}); err != nil {
 		return fmt.Errorf("send %s: %w", RetireOp, err)
 	}

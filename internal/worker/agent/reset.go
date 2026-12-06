@@ -164,6 +164,9 @@ type ResetStore interface {
 	// ResetPairing deletes the pin, the enrollment and the share selection
 	// in one transaction and keeps everything else.
 	ResetPairing(ctx context.Context) (store.PairingReset, error)
+	// LoadEnrollment reads the enrollment ([LeavingIdentity]); it returns
+	// store.ErrNotEnrolled when there is none.
+	LoadEnrollment(ctx context.Context) (store.Enrollment, error)
 }
 
 var _ ResetStore = (*store.Store)(nil)
@@ -181,6 +184,14 @@ type ResetOptions struct {
 	// reset` runs in another process and leaves it nil: it refuses while a
 	// Worker answers on its local control socket, so no connection is alive.
 	Enrollments *Enrollments
+	// RetireReason, when set, makes the reset tell the old Hub (P6): before
+	// anything is deleted, the enrolled identity is kept as a pending
+	// revocation with this reason ([LeavingIdentity]), which the caller and the
+	// Worker service's [Retirer] carry out. `minion worker reset` sets
+	// ops.RetireReasonReset. `worker up --replace` leaves it empty: it keeps
+	// the old identity only once the new Worker is live, because until then a
+	// failed replacement brings the old Worker back.
+	RetireReason string
 }
 
 // ResetReport says what [ResetWorker] removed.
@@ -193,6 +204,9 @@ type ResetReport struct {
 	KeyDeleted bool
 	// ConfigKeys are the keys removed from the config file, sorted.
 	ConfigKeys []string
+	// Leaving is the fingerprint of the identity kept as a pending revocation
+	// ([ResetOptions.RetireReason]); empty when none was kept.
+	Leaving string
 }
 
 // Nothing reports whether the Worker was already in the unconfigured state.
@@ -209,8 +223,9 @@ func (r ResetReport) Nothing() bool {
 // The steps are ordered so that a failure half way is safe and a second run
 // finishes the job: the database first (without an enrollment the connector
 // does not dial), then the config file, the key last. Every step is
-// idempotent. The Hub is not told: the Worker stays listed there until a user
-// removes it, and a re-enrollment creates a new Worker with the new key.
+// idempotent. With [ResetOptions.RetireReason] the identity is first kept as a
+// pending revocation, so that the old Hub removes the Worker; a re-enrollment
+// creates a new Worker with the new key.
 func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 	var rep ResetReport
 	if o.StateDir == "" || o.Store == nil {
@@ -224,6 +239,20 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 	cfg, err := config.LoadFile(path)
 	if err != nil {
 		return rep, fmt.Errorf("read the config file: %w", err)
+	}
+	// The old Hub is told (P6): the identity is kept durably before anything
+	// is deleted, and a failure to keep it stops the reset here.
+	if o.RetireReason != "" {
+		rec, ok, err := LeavingIdentity(ctx, o.Store, o.StateDir, o.RetireReason)
+		if err != nil {
+			return rep, err
+		}
+		if ok {
+			if err := NewRetiredStore(o.StateDir).Add(rec); err != nil {
+				return rep, fmt.Errorf("keep the old identity for its revocation at the Hub: %w", err)
+			}
+			rep.Leaving = rec.Fingerprint()
+		}
 	}
 	// The published presence record and usage document of this profile go
 	// first: the owner data they carry must not outlive the pairing, whatever
@@ -266,6 +295,42 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 		return rep, err
 	}
 	return rep, nil
+}
+
+// LeavingIdentity returns the identity enrolled in the state directory
+// stateDir, whose enrollment repo reads, as a pending revocation with reason
+// (P6): the key, the pin, the Hub address the enrollment recorded and the
+// certificate ratchet. ok is false when there is nothing to revoke: no
+// enrollment, no key, or an enrollment that recorded no Hub address (no other
+// address is known to be the Hub that holds the key, see
+// [RenewWorkerIdentity]).
+func LeavingIdentity(ctx context.Context, repo interface {
+	LoadEnrollment(ctx context.Context) (store.Enrollment, error)
+}, stateDir, reason string) (rec RetiredIdentity, ok bool, err error) {
+	row, err := repo.LoadEnrollment(ctx)
+	if errors.Is(err, store.ErrNotEnrolled) {
+		return RetiredIdentity{}, false, nil
+	}
+	if err != nil {
+		return RetiredIdentity{}, false, fmt.Errorf("read the enrollment: %w", err)
+	}
+	files := &Enrollments{stateDir: stateDir} // only its files are read
+	hubURL := files.loadHubURL()
+	if hubURL == "" {
+		return RetiredIdentity{}, false, nil
+	}
+	k, err := files.LoadKey()
+	if errors.Is(err, ErrNoWorkerKey) {
+		return RetiredIdentity{}, false, nil
+	}
+	if err != nil {
+		return RetiredIdentity{}, false, err
+	}
+	return RetiredIdentity{
+		Key: k, HubURL: hubURL, Pin: identity.Pin{Pub: row.HubPub, Seq: row.PinSeq}, WorkerID: row.WorkerID,
+		MaxSerial: row.MaxSerial, CertSHA256: row.CertSHA256, RatchetSeeded: true,
+		RetiredAt: time.Now(), Reason: reason,
+	}, true, nil
 }
 
 // clearConfigKeys removes keys from the loaded config file and reports the
