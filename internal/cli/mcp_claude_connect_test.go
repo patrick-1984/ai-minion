@@ -92,7 +92,7 @@ func TestClaudeConnect(t *testing.T) {
 	no := false
 	conn := newEP(&fakeStatus{reply: agent.LiveStatusReply{State: string(agent.ConnConnected), Pending: &no}})
 	conn.hub = "https://first.example"
-	if _, err := conn.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err == nil || !strings.Contains(err.Error(), "connected") {
+	if _, err := conn.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err == nil || !strings.Contains(err.Error(), "joined") {
 		t.Fatalf("connected: %v", err)
 	}
 	if v, err := conn.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://first.example"}); err != nil || v.(appStatus).Hub != "https://first.example" {

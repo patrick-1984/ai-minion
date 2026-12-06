@@ -330,7 +330,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			if !ok {
 				continue
 			}
-			if !d.autoRegister(pctx, s, hub.Server, expect, enr, facts, registration) {
+			// The Worker of a Claude app only registers: it has no screen
+			// for a pairing code but the conversation.
+			if !d.autoRegister(pctx, s, hub.Server, expect, enr, facts, registration) && !s.Managed.Claude {
 				d.autoPair(pctx, s, hub.Server, expect, enr, ex, private)
 			}
 			if !end() {
@@ -368,6 +370,11 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	// "minion worker up" without a code: it has no screen for a pairing code
 	// but the conversation, where only the sign-in is shown.
 	if _, ok, err := enr.LoadRegisterResume(ctx); err != nil || (!ok && !s.Managed.Claude) {
+		if err != nil && s.Managed.Claude {
+			status.set(&RegistrationView{State: RegistrationStopped, Error: "read the registration record: " + err.Error()})
+			<-ctx.Done()
+			return true
+		}
 		return false
 	}
 	log := s.logger()
@@ -383,8 +390,13 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	if _, err := r.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Warn("registration stopped", "error", err.Error())
 		if s.Managed.Claude {
-			// The status shows why; the app's Worker starts over only when
-			// it starts again (minion_connect, the next start of the app).
+			// The status shows why (also for a stop before the first
+			// view, such as a record of another Hub); the app's Worker
+			// starts over only when it starts again (minion_connect, the
+			// next start of the app).
+			if v, ok := status.Current(); !ok || (v.State != RegistrationStopped && v.State != RegistrationRejected && v.State != RegistrationExpired) {
+				status.set(&RegistrationView{State: RegistrationStopped, Error: err.Error()})
+			}
 			<-ctx.Done()
 		}
 	}

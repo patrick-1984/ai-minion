@@ -207,13 +207,14 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Status != nil {
 		srv.AddTool(statusDef(), statusHandler(cfg.Status, log))
 	}
-	if cfg.Connect != nil {
+	// minion_connect changes settings: only a server with its write tools.
+	if cfg.Connect != nil && cfg.AllowWrites {
 		srv.AddTool(connectDef(), connectHandler(cfg.Connect, log))
 	}
 	for _, t := range tools {
 		srv.AddTool(t.def, c.handler(t))
 	}
-	return &Server{sdk: srv, tools: tools, caller: c, status: cfg.Status != nil, connect: cfg.Connect != nil}, nil
+	return &Server{sdk: srv, tools: tools, caller: c, status: cfg.Status != nil, connect: cfg.Connect != nil && cfg.AllowWrites}, nil
 }
 
 // ToolNames lists the exposed tools: [StatusTool] when there is one, then the

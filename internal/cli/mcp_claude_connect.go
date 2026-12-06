@@ -19,6 +19,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -72,12 +73,18 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 			"change it in the plugin's settings")
 	}
 	running, live := e.liveStatus(ctx)
-	if running && live.State == string(agent.ConnConnected) && live.Registration == nil {
-		if cur == hub {
-			return e.status(ctx, caller), nil
-		}
-		return nil, errors.New("the Worker of this app is connected to its Hub (" + claudeHubLabel(cur) + "). To join another Hub, remove " +
-			"it there first, then delete the folder " + claudeShownPath(e.stateDir) + " after quitting the Claude app")
+	enrolled := running && live.Registration == nil && live.Reason != agent.ReasonNotEnrolled
+	waiting := running && live.Registration != nil &&
+		(live.Registration.State == proto.RegisterAwaitingLogin || live.Registration.State == proto.RegisterAwaitingApproval)
+	switch {
+	case (enrolled || waiting) && cur == hub && fp == "":
+		return e.status(ctx, caller), nil
+	case enrolled:
+		return nil, errors.New("the Worker of this app has joined its Hub (" + claudeHubLabel(cur) + "); its Hub settings do not change. " +
+			"To join another Hub, remove it there first, quit the Claude app and delete the folder " + claudeShownPath(e.stateDir))
+	case waiting:
+		return nil, errors.New("the Worker of this app has a registration that waits at " + claudeHubLabel(cur) + "; finish or end " +
+			"it there first (an administrator rejects it under Registration requests), then call minion_connect again")
 	}
 	if err := e.saveHubSettings(hub, fp); err != nil {
 		e.log.Warn("minion_connect cannot write the config file of this Claude app installation", "error", err.Error())
@@ -101,8 +108,11 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 		_, err := e.local.Call(cctx, agent.OpLocalStop, nil)
 		cancel()
 		if err != nil {
-			e.log.Debug("minion_connect: stop the Worker of this Claude app installation", "error", err.Error())
+			e.log.Warn("minion_connect: stop the Worker of this Claude app installation", "error", err.Error())
+			return nil, errors.New("the Hub address was kept, but the Worker of this app did not stop: quit and reopen the Claude app")
 		}
+		// Answer only from a Worker that runs with the new settings.
+		e.waitGone(ctx, 15*time.Second)
 	}
 	e.log.Info("minion_connect: the Hub address of this Claude app installation was set", "hub", claudeHubLabel(hub),
 		"hub_fingerprint", fp != "")
@@ -147,9 +157,46 @@ func (e *claudeEndpoint) saveHubSettings(hub, fp string) error {
 	if err != nil {
 		return err
 	}
+	if old, _, _ := f.Lookup(config.KeyServer); fp == "" && strings.TrimSpace(old) != hub {
+		// The fingerprint of another Hub never applies to this one.
+		f.Delete(config.KeyHubFingerprint)
+	}
 	f.Set(config.KeyServer, hub)
 	if fp != "" {
 		f.Set(config.KeyHubFingerprint, fp)
 	}
 	return f.Save()
+}
+
+// reloadHub takes the Hub address that minion_connect of another process of
+// this installation kept in the config file, unless the plugin's option set
+// it here. A new address counts as newer settings.
+func (e *claudeEndpoint) reloadHub() {
+	if e.fromOption || e.stateDir == "" {
+		return
+	}
+	f, err := config.LoadFile(filepath.Join(e.stateDir, config.WorkerConfigFile))
+	if err != nil {
+		return
+	}
+	v, ok, err := f.Lookup(config.KeyServer)
+	if err != nil || !ok {
+		return
+	}
+	hub, err := config.ValidateServerURL(v)
+	if err != nil || hub == "" {
+		return
+	}
+	e.mu.Lock()
+	changed := hub != e.hub
+	if changed {
+		e.hub, e.hubErr, e.started = hub, nil, time.Now().UnixNano()
+	}
+	e.mu.Unlock()
+	if changed {
+		select {
+		case e.hubSet <- struct{}{}:
+		default:
+		}
+	}
 }

@@ -36,13 +36,13 @@ func TestClaudeAppToolList(t *testing.T) {
 			t.Error("minion_status is not read-only")
 		}
 	}
-	// Without write permission only the reads remain.
+	// Without write permission only the reads remain, and no minion_connect.
 	cfg.AllowWrites = false
 	srv, err = New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(srv.ToolNames(), ","); got != strings.Join([]string{StatusTool, ConnectTool, ops.OpSessionCapture, ops.OpSessionSnapshot, ops.OpSessionsList, ops.OpWorkersList}, ",") {
+	if got := strings.Join(srv.ToolNames(), ","); got != strings.Join([]string{StatusTool, ops.OpSessionCapture, ops.OpSessionSnapshot, ops.OpSessionsList, ops.OpWorkersList}, ",") {
 		t.Fatalf("read-only tools %s", got)
 	}
 }
@@ -75,7 +75,7 @@ func TestStatusToolNamesTheClient(t *testing.T) {
 func TestConnectToolTakesTheHubAddress(t *testing.T) {
 	fb := newFake()
 	var got ConnectArgs
-	cs := connect(t, Config{Backend: fb, Ops: ClaudeAppOps(), Ready: func(context.Context) error { return errors.New("no Hub") },
+	cs := connect(t, Config{Backend: fb, Ops: ClaudeAppOps(), AllowWrites: true, Ready: func(context.Context) error { return errors.New("no Hub") },
 		Connect: func(_ context.Context, _ string, a ConnectArgs) (any, error) {
 			got = a
 			return map[string]string{"state": "sign_in"}, nil

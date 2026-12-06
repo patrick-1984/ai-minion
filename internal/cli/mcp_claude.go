@@ -306,6 +306,9 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-e.hubSet:
+		case <-time.After(2 * time.Second):
+			// Another conversation's minion_connect may have set it.
+			e.reloadHub()
 		}
 	}
 	const maxDelay = 10 * time.Second
@@ -446,6 +449,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 			"), not as a normal Minion Worker of this computer.",
 		Worker: e.name, Session: session, Client: caller, Version: e.ver,
 	}
+	e.reloadHub()
 	hub, _ := e.settings()
 	st.Hub = claudeHubLabel(hub)
 	if hub == "" {
@@ -490,6 +494,12 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.State = claudeHubUnverified
 		st.NextStep = "This computer cannot verify the Hub's certificate. Ask an administrator for the Hub's fingerprint " +
 			"(Administration > Hub identity, 52 characters or six words) and call minion_connect again with hub_url and hub_fingerprint."
+	case reg != nil && reg.State == proto.RegisterAwaitingLogin && reg.Address == "" && len(reg.Providers) == 0,
+		reg != nil && reg.State == proto.RegisterAwaitingApproval && reg.Account == "":
+		// A registration resumed from its record, before the Hub answered.
+		st.State = claudeStarting
+		st.NextStep = "The Worker is reconnecting its registration with the Hub; ask again in a few seconds. If it stays so, " +
+			"check that this computer reaches the Hub."
 	case reg != nil && reg.State == proto.RegisterAwaitingLogin && reg.Address == "":
 		st.State = claudeSignIn
 		names := make([]string, 0, len(reg.Providers))
@@ -504,7 +514,10 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		if reg.AddressComplete != "" {
 			st.SignInAddress = reg.AddressComplete
 		}
-		if st.SignInCode != "" {
+		if !strings.HasPrefix(st.SignInAddress, "https://") {
+			st.NextStep = "The sign-in address " + st.SignInAddress + " is not an HTTPS address, so a password typed there would " +
+				"travel unencrypted: do not sign in there. An administrator gives the Hub an https:// address and the app connects to it."
+		} else if st.SignInCode != "" {
 			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device, check that it shows the code " + st.SignInCode +
 				", and sign in with your account. Then ask for the Minion status again."
 		} else {
