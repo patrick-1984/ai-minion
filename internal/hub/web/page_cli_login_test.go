@@ -147,13 +147,13 @@ func TestCLISignInPageDeclineAndRefusals(t *testing.T) {
 	}
 }
 
-// The Hub serves the page only once the build switch of epic E8 is on.
-func TestCLISignInPageBuildSwitch(t *testing.T) {
+// The Hub serves the page /login/cli/{id}.
+func TestCLISignInPageServed(t *testing.T) {
 	DefaultRegistry.mu.Lock()
 	served := DefaultRegistry.hasPattern("GET " + pathCLILogin + "/{id}")
 	DefaultRegistry.mu.Unlock()
-	if served != proto.CLILoginEnabled {
-		t.Errorf("switch %v: the page /login/cli/{id} is served: %v", proto.CLILoginEnabled, served)
+	if !served {
+		t.Error("the page /login/cli/{id} is not served")
 	}
 }
 

@@ -172,11 +172,11 @@ func TestLoginSignOutAndPostAuth(t *testing.T) {
 	}
 }
 
-// Without a Hub the local backend's failure says how to use one: once the
-// build switch of `minion login` is on, by signing in first.
+// Without a Hub the local backend's failure says how to use one: by signing
+// in first.
 func TestLoginNoHubAdvice(t *testing.T) {
-	if got := strings.Contains(UseHubAdvice(), "minion login"); got != proto.CLILoginEnabled {
-		t.Fatalf("switch %v: advice %q", proto.CLILoginEnabled, UseHubAdvice())
+	if !strings.Contains(UseHubAdvice(), "minion login") {
+		t.Fatalf("advice %q", UseHubAdvice())
 	}
 	err := hint(ErrWorkerNotRunning)
 	if !errors.Is(err, ErrNoBackend) || !strings.Contains(err.Error(), UseHubAdvice()) {

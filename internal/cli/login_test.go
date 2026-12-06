@@ -471,14 +471,13 @@ func TestLoginNeedsVerifiedTLSAndAHubThatOffersIt(t *testing.T) {
 	}
 }
 
-// The commands exist once the build switch of epic E8 is on.
-func TestLoginBuildSwitch(t *testing.T) {
+// The commands exist.
+func TestLoginCommandsExist(t *testing.T) {
 	root := NewRoot()
 	for _, name := range []string{"login", "logout"} {
 		cmd, _, err := root.Find([]string{name})
-		found := err == nil && cmd != root && cmd.Name() == name
-		if found != proto.CLILoginEnabled {
-			t.Errorf("switch %v: command %s exists: %v", proto.CLILoginEnabled, name, found)
+		if err != nil || cmd == root || cmd.Name() != name {
+			t.Errorf("command %s does not exist", name)
 		}
 	}
 }

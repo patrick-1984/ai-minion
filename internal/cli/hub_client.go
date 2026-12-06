@@ -9,7 +9,6 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/version"
 )
 
@@ -84,14 +83,10 @@ func (h hubFlags) Lookup(key string) (string, bool, error) {
 // default. A config file that cannot be read is an error, not "no Hub": the
 // user may have configured the Hub in it, and the command must not run on the
 // local Worker instead. When none of them names a Hub, the sign-in of
-// `minion login` is used (once its build switch, proto.CLILoginEnabled, is
-// on).
+// `minion login` is used.
 func resolveHubSettings(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), load func(stateDir string) (config.FileSource, error)) (config.ClientHub, error) {
-	loginFile := ""
-	if proto.CLILoginEnabled {
-		// Without a configuration directory nobody signed in.
-		loginFile, _ = client.DefaultLoginFile()
-	}
+	// Without a configuration directory nobody signed in.
+	loginFile, _ := client.DefaultLoginFile()
 	return resolveHubSettingsWith(hubFlags{fs: fs}, lookupEnv, load, loginFile)
 }
 

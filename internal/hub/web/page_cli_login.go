@@ -9,8 +9,7 @@ package web
 // line" and "Not mine". A confirmed sign-in signs the command line in as the
 // user of the session; "Not mine" ends it. A session in which an admin acts
 // as another user signs nothing in: a login key belongs to the person who
-// signed in. Until the build switch of epic E8 is on, the Hub does not serve
-// the page.
+// signed in.
 
 import (
 	"errors"
@@ -184,9 +183,5 @@ func registerCLILoginPage(reg *Registry) {
 }
 
 func init() {
-	// Until the build switch of epic E8 is on, the Hub serves no page of a
-	// command line sign-in.
-	if proto.CLILoginEnabled {
-		registerCLILoginPage(DefaultRegistry)
-	}
+	registerCLILoginPage(DefaultRegistry)
 }

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // Kind says which backend [Select] chose.
@@ -86,11 +84,7 @@ func hint(err error) error {
 }
 
 // UseHubAdvice says how a command line without a Hub uses one: it signs in
-// with `minion login` (once the build switch of epic E8,
-// proto.CLILoginEnabled, is on), or it names the Hub and the key file.
+// with `minion login`, or it names the Hub and the key file.
 func UseHubAdvice() string {
-	if proto.CLILoginEnabled {
-		return "sign in first with `minion login --server <Hub address>`, or set MINION_HUB_URL and MINION_API_KEY_FILE"
-	}
-	return "set MINION_HUB_URL and MINION_API_KEY_FILE"
+	return "sign in first with `minion login --server <Hub address>`, or set MINION_HUB_URL and MINION_API_KEY_FILE"
 }

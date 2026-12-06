@@ -10,7 +10,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/apikey"
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/oidc"
 	"github.com/patrick-1984/ai-minion/internal/hub/web"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/ratelimit"
 )
 
@@ -23,15 +22,12 @@ const authCLIModuleOrder = 48
 func init() { registerAuthCLIModule(DefaultRegistry) }
 
 // registerAuthCLIModule registers the module of the CLI sign-in (epic E8,
-// H36, W13) in r. Once the build switch of epic E8 is on
-// (proto.CLILoginEnabled) it
+// H36, W13) in r. It
 //
 //   - serves POST /api/v1/auth/cli/start and /poll (api.CLISignIns), whose
 //     device sign-in is that of the OIDC providers with the sign-in decision
 //     of the browser login, and whose login keys the API-key service makes;
 //   - connects the page /login/cli/{id} (web.SetCLILoginPages).
-//
-// While the switch is off it does nothing.
 func registerAuthCLIModule(r *Registry) {
 	if err := r.Register("auth_cli", authCLIModuleOrder, initAuthCLI); err != nil {
 		panic(err)
@@ -39,9 +35,6 @@ func registerAuthCLIModule(r *Registry) {
 }
 
 func initAuthCLI(_ context.Context, env *Env) error {
-	if !proto.CLILoginEnabled {
-		return nil
-	}
 	_, err := startAuthCLI(env)
 	return err
 }

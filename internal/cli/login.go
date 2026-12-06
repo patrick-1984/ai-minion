@@ -27,8 +27,6 @@ package cli
 // command line: an https address and a certificate that the system roots, a
 // private CA (--hub-ca-file) or a TLS key pin (--hub-tls-pin, or one saved for
 // the Hub) accept; the insecure switch is refused.
-//
-// While the build switch proto.CLILoginEnabled is off, neither command exists.
 
 import (
 	"context"
@@ -59,9 +57,6 @@ const loginServerFlag = "server"
 
 func init() {
 	Register(func(root *cobra.Command) {
-		if !proto.CLILoginEnabled {
-			return
-		}
 		deps := defaultLoginDeps()
 		root.AddCommand(newLoginCmd(deps), newLogoutCmd(deps))
 	})

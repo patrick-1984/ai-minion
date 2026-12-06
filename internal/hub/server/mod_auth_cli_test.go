@@ -13,21 +13,18 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/ops"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/testutil/hubstore"
 )
 
-// The Hub serves the CLI sign-in endpoints only once the build switch of
-// epic E8 is on; until then they are an unknown API route.
-func TestCLISignInBuildSwitch(t *testing.T) {
+// The Hub serves the CLI sign-in endpoints.
+func TestCLISignInServed(t *testing.T) {
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
 	t.Setenv("MINION_ADMIN_PASSWORD", "cli-switch-pw-1")
 	h := startHub(t, &Config{DataDir: hubstore.Dir(t)}, DefaultRegistry.Clone())
 	hc := newHubClient(t, h, "https")
 	code, body, _ := hc.do("POST", api.CLISignInStartPath, map[string]string{"device_label": "laptop"}, nil)
-	served := code == http.StatusOK
-	if served != proto.CLILoginEnabled || (!served && (code != http.StatusNotFound || !strings.Contains(body, "no such API route"))) {
-		t.Fatalf("switch %v: start = %d %s", proto.CLILoginEnabled, code, body)
+	if code != http.StatusOK {
+		t.Fatalf("start = %d %s", code, body)
 	}
 }
 
@@ -46,6 +43,9 @@ func TestCLISignInHub(t *testing.T) {
 		st  *store.Store
 	)
 	reg := DefaultRegistry.Clone()
+	// The module of the CLI sign-in is replaced by one that keeps its
+	// service for the test.
+	delete(reg.modules, "auth_cli")
 	if err := reg.Register("auth_cli_on", authCLIModuleOrder, func(_ context.Context, env *Env) error {
 		var err error
 		if st, err = Require[*store.Store](env); err != nil {
