@@ -192,11 +192,13 @@ func verifiedLine(o InstallerOffer, env, args string) string {
 // (epic E1, item W3). The installer of this Hub's release installs minion,
 // then runs "minion worker up --server <Hub>" and passes --code on; without
 // --code the Worker asks for the code on the terminal. No command sets
-// MINION_JOIN. OneLiner, Service, Root and Verified carry the code, Masked and
-// VerifiedMasked do not.
+// MINION_JOIN. OneLiner, Service, Root, Compose and Verified carry the code,
+// Masked and VerifiedMasked do not. Compose creates a Docker Compose project
+// (installer option --compose), whose container has no terminal to ask for
+// the code on.
 type hostedCode struct {
-	OneLiner, Masked, Service, Root, Verified, VerifiedMasked FoldBlock
-	HasInstaller, HasVerified                                 bool
+	OneLiner, Masked, Service, Root, Compose, Verified, VerifiedMasked FoldBlock
+	HasInstaller, HasVerified                                          bool
 }
 
 // hostedCodeCommands renders the installer commands for code and the Hub at
@@ -213,6 +215,7 @@ func hostedCodeCommands(server, code, name string) hostedCode {
 	out.Masked = foldBlock("code-masked", "Copy the command", codeInstallerLine(tag, server, "", name, ""))
 	out.Service = foldBlock("code-service-install", "Copy the command", codeInstallerLine(tag, server, code, name, "--service"))
 	out.Root = foldBlock("code-root-install", "Copy the command", codeInstallerLine(tag, server, code, name, "--root"))
+	out.Compose = foldBlock("code-compose-install", "Copy the command", codeInstallerLine(tag, server, code, name, "--compose"))
 	warmInstaller()
 	if offer, ok := cachedInstaller(); ok {
 		out.HasVerified = true
@@ -233,7 +236,7 @@ func codeArgs(server, code string) string {
 }
 
 // codeInstallerLine is the piped installer of [installerModeLine] for a code:
-// mode is "", --service or --root.
+// mode is "", --service, --root or --compose.
 func codeInstallerLine(tag, server, code, name, mode string) string {
 	if mode != "" {
 		mode = " " + mode
