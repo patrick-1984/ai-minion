@@ -41,6 +41,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -108,6 +109,9 @@ type workerCodeDeps struct {
 	// defaultRetireWait.
 	hubDialer  agent.Dialer
 	retireWait time.Duration
+	// probe checks the Hub before --new-key retires the old key; nil means
+	// agent.ProbeAdmission.
+	probe func(ctx context.Context, hubURL string, root ed25519.PublicKey, code *identity.PairingCode) error
 }
 
 func (d workerCodeDeps) openTTY() (io.ReadWriteCloser, error) {

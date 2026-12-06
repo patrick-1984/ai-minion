@@ -105,6 +105,7 @@ type EnrollmentRepo interface {
 	RegisterFromEnrollResume(ctx context.Context, r store.RegisterResume) error
 	LoadRegisterResume(ctx context.Context) (store.RegisterResume, error)
 	DeleteRegisterResume(ctx context.Context) (bool, error)
+	DeleteEnrollResume(ctx context.Context) (bool, error)
 	UpdateWelcome(ctx context.Context, w store.WelcomeInfo) error
 	SetHubCheck(ctx context.Context, pub ed25519.PublicKey, check, anchor string) error
 	WipeEnrollment(ctx context.Context) (bool, error)

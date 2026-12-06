@@ -361,12 +361,20 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 			}
 		}
 	}
-	if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
-		core, err := config.ResolveWorkerCore(res)
-		if err != nil {
-			return err
+	// The usage acceptance is staged for the enrollment that follows: with
+	// --new-key after the renewal, so that the old enrollment never takes it.
+	stageUsage := func() error {
+		if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
+			core, err := config.ResolveWorkerCore(res)
+			if err != nil {
+				return err
+			}
+			return prepareUpUsage(cmd, deps, res, core.StateDir, nil)
 		}
-		if err := prepareUpUsage(cmd, deps, res, core.StateDir, nil); err != nil {
+		return nil
+	}
+	if !deps.code.renews() {
+		if err := stageUsage(); err != nil {
 			return err
 		}
 	}
@@ -387,6 +395,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		return err
 	}
 	s := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger}
+	afterRenewal := func(err error) error { return err }
 	if deps.code.renews() {
 		// A Worker that runs on this state (the service) would lose its key
 		// to this one, which could not start next to it.
@@ -396,8 +405,14 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		if err := deps.code.newKeyBound(cmdContext(cmd), &upState{dir: core.StateDir}); err != nil {
 			return err
 		}
-		if err := renewWorkerKey(cmdContext(cmd), s, deps.codes, code, cmd.OutOrStdout()); err != nil {
+		var stop func()
+		if s, stop, err = renewWorkerKey(cmdContext(cmd), s, deps.codes, code, cmd.OutOrStdout()); err != nil {
 			return err
+		}
+		defer stop()
+		afterRenewal = errAfterNewKey
+		if err := stageUsage(); err != nil {
+			return afterRenewal(err)
 		}
 	}
 	// A registration that waits is continued by the foreground Worker.
@@ -406,7 +421,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 	if code != nil {
 		v, err := enrollWithCode(cmdContext(cmd), s, *code, deps.codes.dialer, cmd.OutOrStdout())
 		if err != nil || v == nil {
-			return err
+			return afterRenewal(err)
 		}
 		f = deps.registerFront(cmd.OutOrStdout(), core.Name, hub.Server, false, true)
 		f.preRegistered = true
@@ -414,7 +429,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 	} else {
 		f = deps.registerFront(cmd.OutOrStdout(), core.Name, hub.Server, false, true)
 		if approved, err = deps.codes.registerHere(cmdContext(cmd), s, f); err != nil {
-			return err
+			return afterRenewal(err)
 		}
 	}
 	if !approved && !f.interactive {
@@ -616,10 +631,14 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 			return err
 		}
 	}
+	afterRenewal := func(err error) error { return err }
 	if deps.code.renews() && !helper {
-		if err := renewWorkerKey(ctx, hookSettings, deps.codes, code, out); err != nil {
+		var stop func()
+		if hookSettings, stop, err = renewWorkerKey(ctx, hookSettings, deps.codes, code, out); err != nil {
 			return err
 		}
+		defer stop()
+		afterRenewal = errAfterNewKey
 	}
 	switch {
 	case helper:
@@ -664,7 +683,7 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		err = runUpHooks(ctx, deps, hookSettings, out)
 	}
 	if err != nil {
-		return err
+		return afterRenewal(err)
 	}
 
 	// A hook may have written the config file itself: start from what is on disk.

@@ -169,3 +169,20 @@ func TestRecoverHubKeepsTheHubOfALegacyJoinTokenContainer(t *testing.T) {
 		t.Fatal("recovered an old enrollment without a join token in the environment")
 	}
 }
+
+// The Hub address recovered for a join token container of an earlier release
+// is the one the connector reports, which the presence record publishes as
+// hub_origin (worker discover).
+func TestConnectorReportsTheRecoveredHubAddress(t *testing.T) {
+	hub, _ := identity.GenerateKey()
+	url := "https://hub.example:8443"
+	c, err := startConnectorRuntime(t, map[string]string{"MINION_JOIN_FILE": "/run/secrets/minion_join"}, joinCommittedState(t, hub, url))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.dialer.script(func(ConnectParams) (*Attempt, error) { return nil, errors.New("scripted: unreachable") })
+	conn, ok := lookupService[*Connector](c.rt)
+	if !ok || conn.HubURL() != url {
+		t.Fatalf("connector hub = %v, %v", conn, ok)
+	}
+}

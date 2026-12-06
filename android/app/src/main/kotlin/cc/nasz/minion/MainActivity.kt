@@ -358,7 +358,8 @@ class MainActivity : Activity() {
         fileTransfer.visible(!value.busy)
         filesFolder.show(if (value.busy) "" else filesLine(value))
         reviewUsage.visible(value.usage?.accepted == false && !value.busy)
-        forget.visible(configured && !value.wanted && !value.busy)
+        // A saved registration without a saved Hub (a first setup that stopped in between) can be dropped here.
+        forget.visible((configured || value.registrationSaved) && !value.wanted && !value.busy)
         clearOverride.visible(value.dialOverride.isNotBlank() && !value.wanted && !value.busy)
         val update = value.update
         updateStatus.show(if (configured) updateText(update) else "")

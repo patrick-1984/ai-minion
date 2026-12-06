@@ -278,6 +278,10 @@ const (
 	HubLinkNone                = "none"
 )
 
+// HubURL returns the Hub address the connector dials: the configured one, or
+// the one recovered from the enrollment. Empty in Solo mode.
+func (c *Connector) HubURL() string { return c.cfg.HubURL }
+
 // HubLink is the coarse usability of the Hub connection: connected, waiting
 // for the local usage registration (the Hub answers but the link is closed
 // until the owner accepts it) or for the Hub's approval of the Worker (a

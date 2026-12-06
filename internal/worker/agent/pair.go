@@ -12,6 +12,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // What the enrollments of an invitation code and of a registration share, and
@@ -105,8 +106,11 @@ var renewAfterLoad func()
 // The Hub to revoke at is the one recorded with the enrollment
 // ([Enrollment.HubURL]); an enrollment that did not record it (stored by an
 // older version) is refused with [ErrUnknownEnrollmentHub], because no other
-// address is known to be the Hub that holds the old key. The tmux sessions, the share selection and the session
-// counter stay.
+// address is known to be the Hub that holds the old key. Without an
+// enrollment, an admission of the old key that is under way (the resume
+// record of an invitation code exchange or of a registration) is retired at
+// the Hub of that record; the resume records end with the old key. The tmux
+// sessions, the share selection and the session counter stay.
 //
 // The steps run in this order, each safe to repeat after a crash:
 //
@@ -142,30 +146,49 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 		if renewAfterLoad != nil {
 			renewAfterLoad()
 		}
-		if !enrolled {
-			return nil
+		// An admission of the old key that is under way (an invitation code
+		// whose welcome was lost, or a registration that waits) may have made
+		// the old key known at its Hub: it is retired there like an
+		// enrollment, and its resume record ends with the old key.
+		var retired *RetiredIdentity
+		if enrolled {
+			// The Hub that authenticated this enrollment, never whatever the
+			// configuration says by now.
+			if enr.HubURL == "" {
+				return ErrUnknownEnrollmentHub
+			}
+			retired = &RetiredIdentity{HubURL: enr.HubURL, Pin: enr.Pin, WorkerID: enr.WorkerID,
+				MaxSerial: enr.Ratchet.MaxSerial, CertSHA256: enr.Ratchet.CertSHA256}
+		} else if rec, err := e.repo.LoadEnrollResume(ctx); err == nil {
+			retired = &RetiredIdentity{HubURL: rec.HubURL, Pin: identity.Pin{Pub: rec.RootPub}, MaxSerial: rec.Serial, CertSHA256: rec.CertSHA256}
+		} else if !errors.Is(err, store.ErrNoEnrollResume) {
+			return fmt.Errorf("read the enrollment resume record: %w", err)
+		} else if rec, err := e.repo.LoadRegisterResume(ctx); err == nil {
+			retired = &RetiredIdentity{HubURL: rec.HubURL, Pin: identity.Pin{Pub: rec.RootPub}, MaxSerial: rec.Serial, CertSHA256: rec.CertSHA256}
+		} else if !errors.Is(err, store.ErrNoRegisterResume) {
+			return fmt.Errorf("read the registration resume record: %w", err)
 		}
-		var old *identity.Key
-		switch lk, kerr := e.LoadKey(); {
-		case kerr == nil:
-			old = lk
-		case errors.Is(kerr, ErrNoWorkerKey):
-			// Nothing to authenticate a revocation with, and nobody can use a
-			// key that does not exist: the identity is replaced regardless.
-			return nil
-		default:
-			return fmt.Errorf("read the old Worker key: %w", kerr)
+		if retired != nil {
+			switch lk, kerr := e.LoadKey(); {
+			case kerr == nil:
+				retired.Key, retired.RetiredAt, retired.RatchetSeeded = lk, time.Now(), true
+				if err := e.RetiredStore().Add(*retired); err != nil {
+					return fmt.Errorf("keep the old identity for its revocation: %w", err)
+				}
+			case errors.Is(kerr, ErrNoWorkerKey):
+				// Nothing to authenticate a revocation with, and nobody can
+				// use a key that does not exist: the identity is replaced
+				// regardless.
+			default:
+				return fmt.Errorf("read the old Worker key: %w", kerr)
+			}
 		}
-		// The Hub that authenticated this enrollment, never whatever the
-		// configuration says by now.
-		if enr.HubURL == "" {
-			return ErrUnknownEnrollmentHub
+		// The resume records belong to the old key.
+		if _, err := e.repo.DeleteEnrollResume(ctx); err != nil {
+			return err
 		}
-		if err := e.RetiredStore().Add(RetiredIdentity{
-			Key: old, HubURL: enr.HubURL, Pin: enr.Pin, WorkerID: enr.WorkerID, RetiredAt: time.Now(),
-			MaxSerial: enr.Ratchet.MaxSerial, CertSHA256: enr.Ratchet.CertSHA256, RatchetSeeded: true,
-		}); err != nil {
-			return fmt.Errorf("keep the old identity for its revocation: %w", err)
+		if _, err := e.repo.DeleteRegisterResume(ctx); err != nil {
+			return err
 		}
 		return nil
 	})

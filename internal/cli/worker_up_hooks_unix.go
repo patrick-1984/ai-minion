@@ -148,11 +148,17 @@ func init() {
 			waits := false
 			// --new-key: the new key comes right before the enrollment.
 			newKey, _ := cmd.Flags().GetBool(newKeyFlag)
+			stop, after := func() {}, func(err error) error { return err }
+			defer func() { stop() }()
 			renew := func(code *identity.PairingCode) error {
 				if !newKey {
 					return nil
 				}
-				return renewWorkerKey(ctx, s, workerCodeDeps{}, code, out)
+				var err error
+				if s, stop, err = renewWorkerKey(ctx, s, workerCodeDeps{}, code, out); err == nil {
+					after = errAfterNewKey
+				}
+				return err
 			}
 			if v, _ := cmd.Flags().GetString(codeFlag); v == "-" {
 				// The parent hands the invitation code over on standard
@@ -170,7 +176,7 @@ func init() {
 				}
 				reg, err := enrollWithCode(ctx, s, code, nil, out)
 				if err != nil {
-					return err
+					return after(err)
 				}
 				if reg != nil {
 					f.preRegistered = true
@@ -179,7 +185,7 @@ func init() {
 					if until == untilApproved {
 						approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
 						if err != nil {
-							return err
+							return after(err)
 						}
 						waits = !approved
 					}
@@ -190,12 +196,12 @@ func init() {
 				}
 				approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
 				if err != nil {
-					return err
+					return after(err)
 				}
 				waits = !approved
 			}
 			if err := runUpHooks(ctx, workerUpDeps{}, s, out); err != nil {
-				return err
+				return after(err)
 			}
 			if waits {
 				// The parent shows the registration once the service took

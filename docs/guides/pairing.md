@@ -90,7 +90,14 @@ These ways to add a Worker are retired:
 - **The join token** (`mnj1-...`): `--join`, `MINION_JOIN` and `MINION_JOIN_FILE` are unknown to `minion worker up` and `minion worker run`, and the installers refuse `--join` (`install.sh`) and `-Join` (`install.ps1`). The token is not read any more: a container of an earlier release that still sets `MINION_JOIN` or `MINION_JOIN_FILE` and names no server keeps the Hub it is enrolled with.
 - **Reusable invitation keys**: the upgrade revoked every reusable key a person made. The [infrastructure key file](#the-infrastructure-key-file) is not affected, and neither are one-time keys, which still enroll a [small device](#a-one-time-key-for-a-small-device) until they are used or expire.
 
-Workers that were paired or enrolled before the upgrade keep their key and their Hub and reconnect without any step.
+Workers that were paired or enrolled before the upgrade keep their key and their Hub and reconnect without any step,
+with one exception: a Worker that runs in the foreground with `--join` in its command (`minion worker up --foreground
+--join ...`, the Windows command of the Add worker page of earlier releases) stops after it updated itself, because
+`--join` is unknown now. Start it again with the Hub address instead of the token; it keeps its enrollment:
+
+```sh
+minion worker up --foreground --server https://hub.example.com
+```
 
 ## Renew the key of a Worker
 
@@ -98,7 +105,7 @@ Workers that were paired or enrolled before the upgrade keep their key and their
 minion worker up --server https://hub.example.com --new-key
 ```
 
-gives the Worker a new key at the Hub it is enrolled with. On an enrolled Worker it asks first, on the terminal; without a terminal it changes nothing. It then ends the enrollment (a running Worker service drops its connection) and retires the old key at the Hub: the Hub removes that Worker and never accepts its old key again. When the Hub cannot be reached, the Worker service asks it again whenever it runs, until it answers. The Worker then enrolls again with an [invitation code](#invite-a-worker-with-a-code) (`--code`, or the prompt) or, with Enter at the prompt or `--register`, [registers by a sign-in](#register-a-worker-by-a-sign-in), and it is a new Worker that waits for approval. `--new-key` takes no invitation key and none of `--replace`, `--keep` and `--interactive-replace`, and it keeps the Hub the Worker is enrolled with: to move a Worker to another Hub, run `minion worker reset` and set it up again.
+gives the Worker a new key at the Hub it is enrolled with. On an enrolled Worker it asks first, on the terminal; without a terminal it changes nothing. Before it changes anything it checks the Hub: the Hub at that address must still have the Hub key the Worker is enrolled with and must accept the invitation code (the code is checked, not used) or the sign-in; a `hub_fingerprint` setting must name that Hub key. Otherwise it stops with nothing changed, for example at a Hub of an earlier release. It then ends the enrollment (a running Worker service drops its connection) and retires the old key at the Hub: the Hub removes that Worker and never accepts its old key again. When the Hub cannot be reached, the command keeps asking while it runs, and the Worker service asks again whenever it runs, until the Hub answers; a Hub that does not know the old key is reported as such, not as a revocation. The new key enrolls only with the Hub key the old one was retired at. The Worker then enrolls again with an [invitation code](#invite-a-worker-with-a-code) (`--code`, or the prompt) or, with Enter at the prompt or `--register`, [registers by a sign-in](#register-a-worker-by-a-sign-in), and it is a new Worker that waits for approval. `--new-key` takes no invitation key and none of `--replace`, `--keep` and `--interactive-replace`, and it keeps the Hub the Worker is enrolled with: to move a Worker to another Hub, run `minion worker reset` and set it up again.
 
 ### Give the Worker the Hub fingerprint
 

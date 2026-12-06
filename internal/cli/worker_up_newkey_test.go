@@ -3,12 +3,15 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +34,10 @@ type retireDialer struct {
 	pins  []identity.Pin
 	reply *agent.Reply
 	err   error
+	// revoke answers with a revoke the Hub signed (the key is tombstoned).
+	revoke bool
+	// failFirst fails that many connects first (an unreachable Hub).
+	failFirst int
 }
 
 func (d *retireDialer) Connect(_ context.Context, p agent.ConnectParams) (*agent.Attempt, error) {
@@ -39,6 +46,19 @@ func (d *retireDialer) Connect(_ context.Context, p agent.ConnectParams) (*agent
 	d.keys = append(d.keys, append([]byte(nil), p.Key.Public()...))
 	d.urls = append(d.urls, p.HubURL)
 	d.pins = append(d.pins, p.Pin)
+	if d.failFirst > 0 {
+		d.failFirst--
+		return nil, errors.New("dial the hub: connection refused")
+	}
+	if d.revoke {
+		pub, priv, _ := ed25519.GenerateKey(nil)
+		hash := bytes.Repeat([]byte{4}, 32)
+		sig, err := identity.Sign(priv, identity.PurposeRevoke, hash)
+		if err != nil {
+			return nil, err
+		}
+		return &agent.Attempt{Pin: p.Pin, OpPub: pub, TranscriptHash: hash, Reply: agent.Reply{Type: proto.TypeRevoke, RevokeSig: sig}}, nil
+	}
 	if d.reply == nil {
 		return nil, d.err
 	}
@@ -55,13 +75,15 @@ func (d *retireDialer) calls() int {
 // enrollment.
 type keyCodeDialer struct {
 	*fakeCodeDialer
-	mu   sync.Mutex
-	keys [][]byte
+	mu      sync.Mutex
+	keys    [][]byte
+	expects []identity.FingerprintMatcher
 }
 
 func (d *keyCodeDialer) Enroll(ctx context.Context, p agent.CodeParams) (*agent.CodeOutcome, error) {
 	d.mu.Lock()
 	d.keys = append(d.keys, append([]byte(nil), p.Key.Public()...))
+	d.expects = append(d.expects, p.ExpectHub)
 	d.mu.Unlock()
 	return d.fakeCodeDialer.Enroll(ctx, p)
 }
@@ -86,10 +108,13 @@ func newKeyFixture(t *testing.T, typed string) (*upFixture, *keyCodeDialer, *cod
 	tty.typed, tty.noTTY = typed, typed == ""
 	kd := &keyCodeDialer{fakeCodeDialer: d}
 	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
-	f.deps.codes.dialer, f.deps.codes.hubDialer, f.deps.codes.retireWait = kd, hub, time.Second
+	f.deps.codes.dialer, f.deps.codes.hubDialer, f.deps.codes.retireWait, f.deps.codes.probe = kd, hub, time.Second, probeOK
 	enrollForTest(t, f.stateDir())
 	return f, kd, tty, hub, workerKeyIn(t, f.stateDir())
 }
+
+// probeOK is a Hub check before the renewal that passes.
+func probeOK(context.Context, string, ed25519.PublicKey, *identity.PairingCode) error { return nil }
 
 // unchanged fails the test when the Worker in f was touched: its key, its
 // enrollment, the Hubs or the service.
@@ -115,6 +140,7 @@ func unchanged(t *testing.T, f *upFixture, kd *keyCodeDialer, hub *retireDialer,
 // the service is installed.
 func TestWorkerNewKeyRenewsRetiresAndEnrollsWithACode(t *testing.T) {
 	f, kd, tty, hub, oldKey := newKeyFixture(t, "y\n")
+	hub.revoke = true
 	oldEnr, _ := codeEnrollment(t, f.stateDir())
 	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
 	if err != nil {
@@ -136,10 +162,13 @@ func TestWorkerNewKeyRenewsRetiresAndEnrollsWithACode(t *testing.T) {
 	if codes, _ := kd.seen(); len(codes) != 1 || codes[0] != testCodeCanonical || len(kd.keys) != 1 || !bytes.Equal(kd.keys[0], newKey) {
 		t.Fatalf("the code must enroll the new key: codes %v", codes)
 	}
+	if len(kd.expects) != 1 || !kd.expects[0].Full() || !kd.expects[0].Matches(oldEnr.Pin.Pub) {
+		t.Fatalf("the new key must enroll only with the Hub key of the old enrollment: %v", kd.expects)
+	}
 	if enr, ok := codeEnrollment(t, f.stateDir()); !ok || enr.Check() != store.HubCheckCode {
 		t.Errorf("enrollment %+v (%v)", enr, ok)
 	}
-	inOrder(t, out, "Created a new Worker key and ended the old enrollment.", "The old identity was revoked at the Hub.",
+	inOrder(t, out, "Created a new Worker key and ended the old enrollment.", "The old key was revoked at the Hub.",
 		"Hub checked by invitation code.", "Settings saved to")
 	if len(f.runCalls()) == 0 {
 		t.Error("no service was installed after the enrollment")
@@ -157,7 +186,7 @@ func TestWorkerNewKeyRenewsRetiresAndRegisters(t *testing.T) {
 	reg.result = &agent.RegisterResult{Enrollment: agent.Enrollment{Name: "build-box"}}
 	f, _ := regFixture(t, tty, reg, nil)
 	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
-	f.deps.codes.hubDialer, f.deps.codes.retireWait = hub, time.Second
+	f.deps.codes.hubDialer, f.deps.codes.retireWait, f.deps.codes.probe = hub, time.Second, probeOK
 	var regKey []byte
 	f.deps.codes.registration = func(cfg agent.RegisterConfig) (func(context.Context) (agent.RegisterResult, error), registrationViews, error) {
 		if k, err := cfg.Enrollment.LoadKey(); err == nil {
@@ -184,8 +213,12 @@ func TestWorkerNewKeyRenewsRetiresAndRegisters(t *testing.T) {
 	if _, started, _, _ := reg.seen(); started != 1 {
 		t.Errorf("registrations started: %d", started)
 	}
-	inOrder(t, out, "Created a new Worker key and ended the old enrollment.", "The old identity was revoked at the Hub.",
+	// not_enrolled: the Hub does not know the key, which is not a revocation.
+	inOrder(t, out, "Created a new Worker key and ended the old enrollment.", "The Hub does not know the old key",
 		"Registered as build-box.", "Settings saved to")
+	if strings.Contains(out, "revoked at the Hub") {
+		t.Errorf("a not_enrolled answer was reported as a revocation:\n%s", out)
+	}
 	if len(f.runCalls()) == 0 {
 		t.Error("no service was installed after the registration")
 	}
@@ -220,7 +253,7 @@ func TestWorkerNewKeyKeepsTheRevocationPendingWhileTheHubIsUnreachable(t *testin
 	if err != nil {
 		t.Fatalf("worker up --new-key: %v\n%s", err, out)
 	}
-	if !strings.Contains(out, "could not revoke the old identity yet") || !strings.Contains(out, "whenever it runs (`minion worker run`).") {
+	if !strings.Contains(out, "could not revoke the old key yet") || !strings.Contains(out, "whenever it runs (`minion worker run`).") {
 		t.Errorf("output:\n%s", out)
 	}
 	pending, err := agent.NewRetiredStore(f.stateDir()).List()
@@ -310,7 +343,7 @@ func TestWorkerNewKeyForeground(t *testing.T) {
 	oldKey := workerKeyIn(t, dir)
 	kd := &keyCodeDialer{fakeCodeDialer: &fakeCodeDialer{}}
 	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
-	deps.codes = workerCodeDeps{tty: (&codeTTY{typed: "y\n"}).open, dialer: kd, hubDialer: hub, retireWait: time.Second}
+	deps.codes = workerCodeDeps{tty: (&codeTTY{typed: "y\n"}).open, dialer: kd, hubDialer: hub, retireWait: time.Second, probe: probeOK}
 	cancel, wait, out := startUp(t, deps, p, "--foreground", "--new-key", "--server", testCodeHub, "--share-existing", "later",
 		"--code", testInvitationCode)
 	cancel()
@@ -479,12 +512,17 @@ func TestWorkerNewKeyForegroundNextToARunningWorker(t *testing.T) {
 	workerCommand(root).AddCommand(newWorkerUpCmd(deps))
 	root.SetOut(&bytes.Buffer{})
 	root.SetErr(&bytes.Buffer{})
-	root.SetArgs([]string{"worker", "up", "--foreground", "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode})
+	root.SetArgs([]string{"worker", "up", "--foreground", "--new-key", "--accept-usage", "--server", testCodeHub, "--share-existing",
+		"later", "--code", testInvitationCode})
 	if err := root.ExecuteContext(context.Background()); !errors.Is(err, agent.ErrStateInUse) {
 		t.Fatalf("err = %v", err)
 	}
 	if !bytes.Equal(workerKeyIn(t, dir), oldKey) || hub.calls() != 0 {
 		t.Error("the Worker key was replaced next to a running Worker")
+	}
+	// The usage acceptance was not staged for the running (old) enrollment.
+	if n := usageIntents(t, dir); n != 0 {
+		t.Errorf("usage intents staged: %d", n)
 	}
 }
 
@@ -498,7 +536,7 @@ func TestWorkerNewKeyRechecksTheHubAtTheRenewal(t *testing.T) {
 	s := agent.Settings{WorkerCore: config.WorkerCore{StateDir: dir, Name: "build-box"},
 		Resolver: &config.Resolver{Role: config.ScopeWorker, Flags: config.MapSource{config.KeyServer: "https://other.example:9443"}}}
 	var out bytes.Buffer
-	err := renewWorkerKey(context.Background(), s, workerCodeDeps{hubDialer: hub, retireWait: time.Second}, nil, &out)
+	_, _, err := renewWorkerKey(context.Background(), s, workerCodeDeps{hubDialer: hub, retireWait: time.Second, probe: probeOK}, nil, &out)
 	if err == nil || !strings.Contains(err.Error(), "nothing was changed") {
 		t.Fatalf("err = %v\n%s", err, &out)
 	}
@@ -545,4 +583,192 @@ func TestWorkerNewKeyMatchesTheEnrollmentUnderWay(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Before the old key is retired, the Hub is checked: a Hub that cannot take
+// the code or the registration (an older release), another Hub key at the
+// address, or a hub_fingerprint that is not the enrolled Hub key stop the
+// renewal with nothing changed.
+func TestWorkerNewKeyChecksTheHubBeforeRetiring(t *testing.T) {
+	f, kd, _, hub, oldKey := newKeyFixture(t, "y\n")
+	var probed []string
+	f.deps.codes.probe = func(_ context.Context, hubURL string, root ed25519.PublicKey, code *identity.PairingCode) error {
+		probed = append(probed, hubURL)
+		if code == nil || code.Canonical() != testCodeCanonical {
+			t.Errorf("probed with code %v", code)
+		}
+		return agent.ErrHubWithoutCodes
+	}
+	_, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if !errors.Is(err, agent.ErrHubWithoutCodes) || !strings.Contains(err.Error(), "nothing was changed") || len(probed) != 1 {
+		t.Fatalf("err = %v, probed %v", err, probed)
+	}
+	unchanged(t, f, kd, hub, oldKey)
+
+	f, kd, _, hub, oldKey = newKeyFixture(t, "y\n")
+	other, _ := identity.GenerateKey()
+	_, err = f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--hub-fingerprint", string(other.Fingerprint()),
+		"--share-existing", "later", "--code", testInvitationCode)
+	if err == nil || !strings.Contains(err.Error(), "hub_fingerprint") || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("another hub_fingerprint: err = %v", err)
+	}
+	unchanged(t, f, kd, hub, oldKey)
+}
+
+// An enrollment that fails after the renewal says that the key was replaced.
+func TestWorkerNewKeyErrorAfterTheRenewalSaysSo(t *testing.T) {
+	f, kd, _, _, _ := newKeyFixture(t, "y\n")
+	kd.err = errors.New("the Hub refused the code")
+	_, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err == nil || !strings.Contains(err.Error(), "already has its new key") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// usageIntents counts the staged usage acceptances in the state of dir.
+func usageIntents(t *testing.T, dir string) int {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, store.DBFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var n int
+	if err := db.QueryRow("SELECT count(*) FROM usage_registration_intent").Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// The foreground --new-key --accept-usage stages the acceptance after the
+// renewal, for the new enrollment: it is still there when the code enrolls.
+func TestWorkerNewKeyForegroundStagesUsageForTheNewEnrollment(t *testing.T) {
+	env := map[string]string{}
+	deps, _, _ := foregroundFixture(t, env)
+	dir := env["MINION_STATE_DIR"]
+	enrollForTest(t, dir)
+	var seen atomic.Int64
+	seen.Store(-1)
+	kd := &keyCodeDialer{fakeCodeDialer: &fakeCodeDialer{}}
+	deps.codes = workerCodeDeps{tty: (&codeTTY{typed: "y\n"}).open, dialer: enrollHook{kd, func() { seen.Store(int64(usageIntents(t, dir))) }},
+		hubDialer: &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}, retireWait: time.Second, probe: probeOK}
+	root := &cobra.Command{Use: "minion", SilenceUsage: true, SilenceErrors: true}
+	workerCommand(root).AddCommand(newWorkerUpCmd(deps))
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	root.SetArgs([]string{"worker", "up", "--foreground", "--new-key", "--accept-usage", "--server", regHub, "--share-existing",
+		"later", "--code", testInvitationCode})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = root.ExecuteContext(ctx)
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for seen.Load() < 0 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if n := seen.Load(); n != 1 {
+		t.Fatalf("usage intents when the new key enrolled: %d", n)
+	}
+}
+
+// enrollHook runs before each enrollment of its dialer.
+type enrollHook struct {
+	agent.CodeDialer
+	before func()
+}
+
+func (h enrollHook) Enroll(ctx context.Context, p agent.CodeParams) (*agent.CodeOutcome, error) {
+	h.before()
+	return h.CodeDialer.Enroll(ctx, p)
+}
+
+// A registration that an invitation code started does not record the code:
+// --new-key with a code stops instead of guessing whether it is the same one.
+func TestWorkerNewKeyWithACodeNextToARegistrationFromACode(t *testing.T) {
+	f, kd, _, _, oldKey := newKeyFixture(t, "")
+	st, err := store.OpenContext(context.Background(), f.stateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.NewEnrollments(st, f.stateDir()).Wipe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRegisterResume(context.Background(), store.RegisterResume{HubURL: testCodeHub, RootPub: bytes.Repeat([]byte{9}, 32),
+		Serial: 1, CertSHA256: bytes.Repeat([]byte{1}, 32), Basis: store.RegisterBasisCode, RequestID: "req-1",
+		Nonce: bytes.Repeat([]byte{2}, 32), State: store.RegisterAwaitingApproval}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	_, err = f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err == nil || !strings.Contains(err.Error(), "Nothing was changed") {
+		t.Fatalf("err = %v", err)
+	}
+	if !bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey) || len(kd.keys) != 0 {
+		t.Fatal("the key was replaced or enrolled")
+	}
+}
+
+// An unfinished code exchange of the old key at another Hub: --new-key
+// retires the old key there (the Hub may know it) and drops the record, so
+// that the code enrolls the new key at the Hub of the command.
+func TestWorkerNewKeyAfterAnUnfinishedExchangeAtAnotherHub(t *testing.T) {
+	f, kd, _, hub, oldKey := newKeyFixture(t, "")
+	st, err := store.OpenContext(context.Background(), f.stateDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := agent.NewEnrollments(st, f.stateDir()).Wipe(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	other := "https://hub-a.example:8443"
+	if err := st.SaveEnrollResume(context.Background(), store.EnrollResume{HubURL: other, PairingID: mustCode(t).PairingID(),
+		RootPub: bytes.Repeat([]byte{9}, 32), Serial: 1, CertSHA256: bytes.Repeat([]byte{1}, 32)}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	out, err := f.runIn(readFailer{t}, "--new-key", "--server", testCodeHub, "--share-existing", "later", "--code", testInvitationCode)
+	if err != nil {
+		t.Fatalf("worker up --new-key: %v\n%s", err, out)
+	}
+	if bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey) || len(kd.keys) != 1 || bytes.Equal(kd.keys[0], oldKey) {
+		t.Fatal("the code must enroll a new key")
+	}
+	if _, hubs := kd.seen(); len(hubs) != 1 || hubs[0] != testCodeHub {
+		t.Fatalf("enrolled at %v", hubs)
+	}
+	if hub.calls() != 1 || hub.urls[0] != other || !bytes.Equal(hub.keys[0], oldKey) {
+		t.Fatalf("the old key must be retired at %s: %v", other, hub.urls)
+	}
+}
+
+// A retirement whose first attempt failed is retried while the command runs
+// (a registration can wait for its approval), until stop.
+func TestWorkerNewKeyRetriesTheRetirementWhileTheCommandRuns(t *testing.T) {
+	dir := t.TempDir()
+	enrollForTest(t, dir)
+	hub := &retireDialer{revoke: true, failFirst: 1}
+	s := agent.Settings{WorkerCore: config.WorkerCore{StateDir: dir, Name: "build-box"},
+		Resolver: &config.Resolver{Role: config.ScopeWorker, Flags: config.MapSource{config.KeyServer: regHub}}}
+	var out bytes.Buffer
+	_, stop, err := renewWorkerKey(context.Background(), s, workerCodeDeps{hubDialer: hub, retireWait: time.Second, probe: probeOK}, nil, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if pending, err := agent.NewRetiredStore(dir).List(); err == nil && len(pending) == 0 {
+			if hub.calls() < 2 {
+				t.Fatalf("retired after %d attempts", hub.calls())
+			}
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("the retirement was not retried: %d attempts\n%s", hub.calls(), &out)
 }

@@ -91,3 +91,13 @@ func (s *Store) LoadEnrollResume(ctx context.Context) (EnrollResume, error) {
 	r.Serial = uint64(serial)
 	return r, nil
 }
+
+// DeleteEnrollResume removes the record and reports whether there was one.
+func (s *Store) DeleteEnrollResume(ctx context.Context) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM enroll_resume`)
+	if err != nil {
+		return false, fmt.Errorf("store: delete enrollment resume record: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
