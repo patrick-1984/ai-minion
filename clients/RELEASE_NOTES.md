@@ -7,6 +7,9 @@ worker, One-time key for a small device), approve in the Hub, done. The device p
 the Hub root key; certificate re-issues, master-key rotations, Hub restarts and proxy certificate renewals need no
 action on the device. Only a signed revoke from the Hub wipes it.
 
+**Hybrid post-quantum key exchange** (preview.2): the encrypted channel to the Hub combines X25519 with
+ML-KEM-1024 (mlkem-native 2.0.0) when the Hub is v0.27.1 or later; with an older Hub it stays classical.
+
 **OpenWrt** (`minion-thin_*_openwrt-<release>_<arch>.{ipk,apk}`): about 50 KB, shell sessions, procd + UCI,
 state kept across sysupgrade. ipk for 24.10, apk for 25.12; mips_24kc, mipsel_24kc, arm_cortex-a7_neon-vfpv4,
 aarch64_cortex-a53, x86_64. Setup: `clients/README.md`.

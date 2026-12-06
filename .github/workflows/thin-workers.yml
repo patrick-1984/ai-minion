@@ -96,7 +96,7 @@ jobs:
           f=$(find bin/packages -type f \( -name 'minion-thin*.ipk' -o -name 'minion-thin*.apk' \) | head -1)
           test -n "$f"
           ext=${f##*.}
-          cp "$f" "dist/minion-thin_0.1.0-preview.1_openwrt-${{ matrix.release }}_${{ matrix.arch }}.$ext"
+          cp "$f" "dist/minion-thin_0.1.0-preview.2_openwrt-${{ matrix.release }}_${{ matrix.arch }}.$ext"
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -131,8 +131,8 @@ jobs:
           b=clients/esp32/build
           app=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["app"]["file"])' "$b/flasher_args.json")
           off=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["app"]["offset"])' "$b/flasher_args.json")
-          cp "$b/factory.bin" "dist/minion-thin_0.1.0-preview.1_${{ matrix.target }}_factory-0x0.bin"
-          cp "$b/$app" "dist/minion-thin_0.1.0-preview.1_${{ matrix.target }}_app-$off.bin"
+          cp "$b/factory.bin" "dist/minion-thin_0.1.0-preview.2_${{ matrix.target }}_factory-0x0.bin"
+          cp "$b/$app" "dist/minion-thin_0.1.0-preview.2_${{ matrix.target }}_app-$off.bin"
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
