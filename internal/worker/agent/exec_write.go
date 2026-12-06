@@ -473,8 +473,14 @@ func inputGuards(p *pane) []proto.Code {
 // the Hub sets shell_ok only then (the origin's Validate, run by the op
 // server, ties it to a grant). Only the op server sets rq.Origin, from the
 // op.request frame of the Hub connection; a local caller (the local socket,
-// MCP on this host) never has one. No attribution member is read here.
+// MCP on this host) never has one. No attribution member is read here. In
+// map enforcement (epic E4) the rule of the access map decides instead (a
+// direct rule at level control with the flag command_shell that names exactly
+// this session, rq.Map.ShellOK), and the origin's shell_ok is not read.
 func hubShellOK(rq Request) bool {
+	if rq.Map != nil {
+		return rq.Map.ShellOK
+	}
 	return rq.Origin != nil && rq.Origin.ShellOK && rq.Origin.Grant
 }
 

@@ -192,7 +192,13 @@
 // map that does not verify or is not for this Worker is not applied, is
 // logged as refused and ends the connection. Every applied map that differs
 // from the last map this process logged leaves one row of the policy log
-// ([MapLog], worker.db).
+// ([MapLog], worker.db). The op server decides every request of the Hub on a
+// connection in map enforcement by the map first (policymap.Evaluate, by the
+// caller class of the operation's row in the caller inventory): a request the
+// map does not allow is refused with forbidden; otherwise the executor runs
+// with what the map allows intersected with the request's actions, then the
+// local policy as a separate step ([Request].Map). The map's rules take the
+// place of origin.grant (pipe_accept_from) and origin.shell_ok.
 //
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

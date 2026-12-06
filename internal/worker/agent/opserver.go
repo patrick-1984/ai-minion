@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
@@ -384,12 +385,13 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		return
 	}
 	// A connection in map enforcement takes no request of the Hub before its
-	// first access map (epic E4).
-	if linkFrom(linkCtx).awaitsMap() {
+	// first access map (epic E4), and decides every request by it.
+	l := linkFrom(linkCtx)
+	if l.awaitsMap() {
 		out.fail(errNotReady())
 		return
 	}
-	rq, held, perr := s.parse(body)
+	rq, held, perr := s.parse(body, l.accessMap())
 	if perr != nil {
 		out.fail(perr)
 		return
@@ -578,9 +580,16 @@ func (s *OpServer) servePolicyMap(linkCtx context.Context, out *opOutput, body j
 	s.cfg.Maps.HandlePolicyMap(l, body, out.finish)
 }
 
-// parse reads the op.request frame and applies the local policy to its
+// parse reads the op.request frame and decides the actions of the request. m
+// is the access map of a connection in map enforcement (epic E4), nil in the
+// legacy model. In map enforcement the request is decided by the map first
+// (design 3.4: the device and the authority by the caller class of the
+// operation, intersected with the request's actions; policymap.Evaluate), and a
+// request the map does not allow is refused with forbidden before anything
+// else; the local policy is applied to what the map allows, as a separate
+// step. In the legacy model the local policy is applied to the request's
 // actions.
-func (s *OpServer) parse(body json.RawMessage) (rq Request, held []ops.Action, _ *proto.Error) {
+func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, held []ops.Action, _ *proto.Error) {
 	if typ, _ := proto.FrameType(body); typ != proto.TypeOpRequest {
 		return Request{}, nil, proto.NewError(proto.CodeInvalidArgument, "the first frame of an op stream must be op.request")
 	}
@@ -606,15 +615,42 @@ func (s *OpServer) parse(body json.RawMessage) (rq Request, held []ops.Action, _
 	if perr != nil {
 		return Request{}, nil, perr
 	}
-	held = IntersectActions(f.Actions, nil)
-	eff := IntersectActions(f.Actions, s.cfg.Policy)
+	actions, granted := f.Actions, origin.Grant
+	var decision *policymap.Decision
+	if m != nil {
+		// The map replaces origin.grant and origin.shell_ok: the Worker reads
+		// the rule from its map and not the Hub's flag.
+		d, err := policymap.Evaluate(m, policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions})
+		if err != nil {
+			return Request{}, nil, errorAsProto(err)
+		}
+		decision, actions, granted = &d, d.Actions, d.Granted
+	}
+	if perr := s.checkSource(f, origin, granted); perr != nil {
+		return Request{}, nil, perr
+	}
+	held = IntersectActions(actions, nil)
+	eff := IntersectActions(actions, s.cfg.Policy)
 	if previewExempt(f.Op) {
 		// Preview-only restricts input to sessions; the diagnostics ops
 		// touch no session, so the owner keeps them (the Hub still admits
 		// only the owner or an administrator, and the Worker its opt-in).
 		eff = held
 	}
-	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID}, held, nil
+	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID, Map: decision}, held, nil
+}
+
+// targetSession returns the target session that the arguments name
+// (target.session_name), decoded as the executor decodes them, or "" when they
+// name none.
+func targetSession(args json.RawMessage) string {
+	var a struct {
+		Target ops.Target `json:"target"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil {
+		return ""
+	}
+	return a.Target.SessionName
 }
 
 // OriginRefusalAuditor is the executor as the op server uses it to leave the
@@ -623,48 +659,59 @@ type OriginRefusalAuditor interface {
 	AuditOriginRefusal(ctx context.Context, op string, args json.RawMessage, origin *proto.Origin, reason string)
 }
 
-// checkOrigin enforces the origin rules of protocol 2.0 (AD-12, F-01): every
-// Hub op.request needs a well formed origin, whatever the op; for a
-// message-class op (ops.IsMessageClass), when it names a source Worker other
-// than this Worker, the local pipe_accept_from policy must accept it. A refusal
-// is audited with the origin and answered pipe_origin_refused; nothing reaches
-// a pane. The args of the request never take part: the origin is a member of
-// the frame that only the Hub's op.request carries.
+// checkOrigin enforces the origin rule of protocol 2.0 (AD-12, F-01): every
+// Hub op.request needs a well formed origin, whatever the op. A refusal is
+// audited and answered pipe_origin_refused; nothing reaches a pane. The args
+// of the request never take part: the origin is a member of the frame that
+// only the Hub's op.request carries.
 func (s *OpServer) checkOrigin(f OpRequestFrame) (*proto.Origin, *proto.Error) {
-	message := ops.IsMessageClass(f.Op)
-	refuse := func(reason string, origin *proto.Origin, err error) (*proto.Origin, *proto.Error) {
-		if a, ok := s.cfg.Executor.(OriginRefusalAuditor); ok {
-			a.AuditOriginRefusal(context.WithoutCancel(s.stopCtx), f.Op, f.Args, origin, reason)
-		}
-		var pe *proto.Error
-		if errors.As(err, &pe) {
-			return nil, pe
-		}
-		return nil, proto.NewError(proto.CodePipeOriginRefused, reason)
-	}
 	var origin *proto.Origin
 	if t := bytes.TrimSpace(f.Origin); len(t) > 0 && string(t) != "null" {
 		var o proto.Origin
 		dec := json.NewDecoder(bytes.NewReader(t))
 		if err := dec.Decode(&o); err != nil || dec.More() {
-			return refuse("malformed_origin", nil, proto.NewError(proto.CodePipeOriginRefused, "malformed origin"))
+			return nil, s.refuseOrigin(f, "malformed_origin", nil, proto.NewError(proto.CodePipeOriginRefused, "malformed origin"))
 		}
 		if err := o.Validate(); err != nil {
-			return refuse("malformed_origin", nil, err)
+			return nil, s.refuseOrigin(f, "malformed_origin", nil, err)
 		}
 		origin = &o
 	}
 	if origin == nil {
-		return refuse("missing_origin", nil, proto.NewError(proto.CodePipeOriginRefused, "the request carries no origin; the Worker refuses a Hub request without one"))
-	}
-	if !message {
-		// pipe_accept_from governs messages only.
-		return origin, nil
-	}
-	if err := s.cfg.Policy.CheckOrigin(*origin); err != nil {
-		return refuse("not_accepted", origin, err)
+		return nil, s.refuseOrigin(f, "missing_origin", nil, proto.NewError(proto.CodePipeOriginRefused, "the request carries no origin; the Worker refuses a Hub request without one"))
 	}
 	return origin, nil
+}
+
+// checkSource applies the local pipe_accept_from policy to a message-class op
+// (ops.IsMessageClass) that names a source Worker other than this Worker,
+// unless granted: a rule of the source Worker authorizes the op by itself
+// (origin.grant in the legacy model, the decision of the access map in map
+// enforcement). A refusal is audited with the origin and answered
+// pipe_origin_refused; nothing reaches a pane.
+func (s *OpServer) checkSource(f OpRequestFrame, origin *proto.Origin, granted bool) *proto.Error {
+	if !ops.IsMessageClass(f.Op) {
+		// pipe_accept_from governs messages only.
+		return nil
+	}
+	if err := s.cfg.Policy.checkSource(*origin, granted); err != nil {
+		return s.refuseOrigin(f, "not_accepted", origin, err)
+	}
+	return nil
+}
+
+// refuseOrigin leaves the local audit row of a request refused for its origin
+// and returns the refusal: err when it is a protocol error, else
+// pipe_origin_refused with reason.
+func (s *OpServer) refuseOrigin(f OpRequestFrame, reason string, origin *proto.Origin, err error) *proto.Error {
+	if a, ok := s.cfg.Executor.(OriginRefusalAuditor); ok {
+		a.AuditOriginRefusal(context.WithoutCancel(s.stopCtx), f.Op, f.Args, origin, reason)
+	}
+	var pe *proto.Error
+	if errors.As(err, &pe) {
+		return pe
+	}
+	return proto.NewError(proto.CodePipeOriginRefused, reason)
 }
 
 // previewExempt reports whether an op stays open on a preview-only Worker
