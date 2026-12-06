@@ -178,6 +178,12 @@ func (s *RetiredStore) Add(r RetiredIdentity) error {
 		return err
 	}
 	defer unlock()
+	return s.addLocked(r)
+}
+
+// addLocked is Add for a caller that holds the record's lock.
+func (s *RetiredStore) addLocked(r RetiredIdentity) error {
+	fp := r.Fingerprint()
 	keyPath, metaPath := s.paths(fp)
 	if cur, err := s.load(fp); err == nil {
 		r.Pin, r.MaxSerial, r.CertSHA256 = mergeRatchet(cur, r.Pin, transport.Ratchet{MaxSerial: r.MaxSerial, CertSHA256: r.CertSHA256})
@@ -189,6 +195,97 @@ func (s *RetiredStore) Add(r RetiredIdentity) error {
 		r.RetiredAt = time.Now()
 	}
 	return s.writeMeta(metaPath, r)
+}
+
+// stagedPath is the metadata file of a staged revocation of fp: List and the
+// [Retirer] ignore it (it does not end in ".json") until [RetiredStore.Activate].
+func (s *RetiredStore) stagedPath(fp string) string { return filepath.Join(s.dir, fp+".staged") }
+
+// Stage stores r durably as a staged revocation that nothing acts on yet:
+// `minion worker reset` stages the enrolled identity before it deletes the
+// pairing and activates it only once the deletion committed (P6), so that an
+// interrupted reset never revokes an enrollment that is still in place. A
+// staged record left behind is settled by [ReconcileStagedRevocations].
+func (s *RetiredStore) Stage(r RetiredIdentity) error {
+	if r.Key == nil || len(r.Pin.Pub) == 0 || r.HubURL == "" {
+		return errors.New("agent: a retired identity needs its key, the Hub pin and the Hub URL")
+	}
+	fp := r.Fingerprint()
+	unlock, err := s.lock(context.Background(), fp)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	keyPath, _ := s.paths(fp)
+	if err := identity.SaveKey(keyPath, r.Key); err != nil {
+		return fmt.Errorf("agent: save the retired Worker key: %w", err)
+	}
+	if r.RetiredAt.IsZero() {
+		r.RetiredAt = time.Now()
+	}
+	return s.writeMeta(s.stagedPath(fp), r)
+}
+
+// Activate turns the staged revocation fp into a pending revocation that the
+// [Retirer] carries out. Nothing staged is not an error.
+func (s *RetiredStore) Activate(fp string) error {
+	unlock, err := s.lock(context.Background(), fp)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	r, err := s.loadFrom(fp, s.stagedPath(fp))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("agent: read the staged revocation %s: %w", fp, err)
+	}
+	if err := s.addLocked(r); err != nil {
+		return err
+	}
+	if err := os.Remove(s.stagedPath(fp)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Unstage deletes the staged revocation fp; its key goes too unless a pending
+// revocation of the same identity uses it.
+func (s *RetiredStore) Unstage(fp string) error {
+	unlock, err := s.lock(context.Background(), fp)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(s.stagedPath(fp)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	keyPath, metaPath := s.paths(fp)
+	if _, err := os.Stat(metaPath); errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(keyPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// staged returns the fingerprints of the staged revocations.
+func (s *RetiredStore) staged() ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("agent: read %s: %w", s.dir, err)
+	}
+	var out []string
+	for _, ent := range entries {
+		if fp, ok := strings.CutSuffix(ent.Name(), ".staged"); ok && !ent.IsDir() {
+			out = append(out, fp)
+		}
+	}
+	return out, nil
 }
 
 // mergeRatchet returns the pin and ratchet to store when a record holding cur
@@ -301,7 +398,13 @@ func (s *RetiredStore) List() ([]RetiredIdentity, error) {
 }
 
 func (s *RetiredStore) load(fp string) (RetiredIdentity, error) {
-	keyPath, metaPath := s.paths(fp)
+	_, metaPath := s.paths(fp)
+	return s.loadFrom(fp, metaPath)
+}
+
+// loadFrom reads the record of fp with the metadata file metaPath.
+func (s *RetiredStore) loadFrom(fp, metaPath string) (RetiredIdentity, error) {
+	keyPath, _ := s.paths(fp)
 	raw, err := os.ReadFile(metaPath)
 	if err != nil {
 		return RetiredIdentity{}, err

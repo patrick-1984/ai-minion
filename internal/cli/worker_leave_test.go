@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -242,5 +243,47 @@ func TestWorkerLeaveReplaceThatFailsTellsTheOldHubNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(r.stateDir(), agent.WorkerKeyFile)); err != nil {
 		t.Fatalf("the old key is gone: %v", err)
+	}
+}
+
+// The enrollment is read from the stopped copy: an old Worker that paired
+// after the detection (while the operator answered) is still told about.
+func TestWorkerLeaveReplaceReadsTheEnrollmentFromTheStoppedCopy(t *testing.T) {
+	r := newReplaceRig(t)
+	hub := &leaveHub{t: t, reply: proto.TypeWelcome}
+	r.deps.replace.hubDialer = hub
+	var oldKey *identity.Key
+	stop := r.deps.replace.stopOld
+	r.deps.replace.stopOld = func(ctx context.Context, w io.Writer) error {
+		oldKey = enrollAt(t, r.stateDir(), "https://old.example:8443")
+		return stop(ctx, w)
+	}
+	r.enrolledHook()
+	out, err := r.run(t, "--replace")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if keys, _, reasons := hub.seen(); len(keys) != 1 || !bytes.Equal(keys[0], oldKey.Public()) || !slices.Equal(reasons, []string{ops.RetireReasonReplace}) {
+		t.Fatalf("keys %x reasons %q output:\n%s", keys, reasons, out)
+	}
+}
+
+// An enrolled copy whose identity cannot be kept (no Hub address recorded) is
+// kept and reported, and the command does not report plain success.
+func TestWorkerLeaveReplaceKeepsTheCopyWhenTheIdentityCannotBeKept(t *testing.T) {
+	r := newReplaceRig(t)
+	enrollAt(t, r.stateDir(), "")
+	hub := &leaveHub{t: t, reply: proto.TypeWelcome}
+	r.deps.replace.hubDialer = hub
+	r.enrolledHook()
+	out, err := r.run(t, "--replace")
+	if err == nil || !strings.Contains(err.Error(), "old Hub cannot be told") {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+	if _, serr := os.Stat(filepath.Join(r.stateDir()+replaceBackupSuffix, "original", agent.WorkerKeyFile)); serr != nil {
+		t.Fatalf("the old profile copy is gone: %v", serr)
+	}
+	if keys, _, _ := hub.seen(); len(keys) != 0 {
+		t.Fatal("the old Hub was contacted")
 	}
 }

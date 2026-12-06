@@ -242,28 +242,34 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 	}
 	// The old Hub is told (P6): the identity is kept durably before anything
 	// is deleted, and a failure to keep it stops the reset here.
+	// It is staged: nothing acts on it until the pairing deletion committed,
+	// so an interrupted reset never revokes an enrollment that stays.
+	staged := ""
 	if o.RetireReason != "" {
+		// What an earlier, interrupted reset staged is settled first.
+		if err := ReconcileStagedRevocations(ctx, o.Store, o.StateDir); err != nil {
+			return rep, err
+		}
 		rec, ok, err := LeavingIdentity(ctx, o.Store, o.StateDir, o.RetireReason)
 		if err != nil {
 			return rep, err
 		}
 		if ok {
-			if err := NewRetiredStore(o.StateDir).Add(rec); err != nil {
+			if err := NewRetiredStore(o.StateDir).Stage(rec); err != nil {
 				return rep, fmt.Errorf("keep the old identity for its revocation at the Hub: %w", err)
 			}
-			rep.Leaving = rec.Fingerprint()
+			staged = rec.Fingerprint()
 		}
 	}
 	// A reset that fails before the enrollment is deleted leaves the Worker
-	// enrolled: its pending revocation goes again, so that the Worker service
-	// does not retire a Worker that is still enrolled. A second run keeps it
-	// again.
+	// enrolled: its staged revocation goes again. Should that fail too, the
+	// record stays staged, and [ReconcileStagedRevocations] drops it because
+	// the identity is still enrolled.
 	keptEnrolled := func(cause error) (ResetReport, error) {
-		if rep.Leaving != "" {
-			if err := NewRetiredStore(o.StateDir).Remove(rep.Leaving); err != nil {
-				cause = errors.Join(cause, fmt.Errorf("drop the pending revocation of the still enrolled identity: %w", err))
+		if staged != "" {
+			if err := NewRetiredStore(o.StateDir).Unstage(staged); err != nil {
+				cause = errors.Join(cause, fmt.Errorf("drop the staged revocation of the still enrolled identity: %w", err))
 			}
-			rep.Leaving = ""
 		}
 		return rep, cause
 	}
@@ -285,6 +291,15 @@ func ResetWorker(ctx context.Context, o ResetOptions) (ResetReport, error) {
 		return keptEnrolled(fmt.Errorf("reset the Worker state: %w", err))
 	}
 	rep.WasEnrolled, rep.ShareCleared = pr.Enrollment, pr.Share
+	// The pairing is gone: the revocation becomes actionable. Should this
+	// fail, the staged record stays, and [ReconcileStagedRevocations]
+	// activates it, because the identity is no longer enrolled.
+	if staged != "" {
+		if err := NewRetiredStore(o.StateDir).Activate(staged); err != nil {
+			return rep, fmt.Errorf("keep the old identity for its revocation at the Hub: %w", err)
+		}
+		rep.Leaving = staged
+	}
 	if o.Enrollments != nil {
 		if _, err := o.Enrollments.Wipe(ctx); err != nil { // already gone; this advances the generation
 			return rep, fmt.Errorf("reset the enrollment state: %w", err)
@@ -344,6 +359,46 @@ func LeavingIdentity(ctx context.Context, repo interface {
 		MaxSerial: row.MaxSerial, CertSHA256: row.CertSHA256, RatchetSeeded: true,
 		RetiredAt: time.Now(), Reason: reason,
 	}, true, nil
+}
+
+// ReconcileStagedRevocations settles the staged revocations that an
+// interrupted `minion worker reset` left in stateDir ([RetiredStore.Stage]),
+// against the active enrollment that repo reads: a staged identity that is
+// still enrolled there is dropped (its reset never committed), any other one
+// becomes a pending revocation. While an enrollment exists but its key cannot
+// be read, nothing is changed.
+func ReconcileStagedRevocations(ctx context.Context, repo interface {
+	LoadEnrollment(ctx context.Context) (store.Enrollment, error)
+}, stateDir string) error {
+	rs := NewRetiredStore(stateDir)
+	fps, err := rs.staged()
+	if err != nil || len(fps) == 0 {
+		return err
+	}
+	enrolled := ""
+	switch _, err := repo.LoadEnrollment(ctx); {
+	case errors.Is(err, store.ErrNotEnrolled):
+	case err != nil:
+		return fmt.Errorf("read the enrollment: %w", err)
+	default:
+		k, err := (&Enrollments{stateDir: stateDir}).LoadKey()
+		if errors.Is(err, ErrNoWorkerKey) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		enrolled = string(k.Fingerprint())
+	}
+	var errs []error
+	for _, fp := range fps {
+		if fp == enrolled {
+			errs = append(errs, rs.Unstage(fp))
+		} else {
+			errs = append(errs, rs.Activate(fp))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // clearConfigKeys removes keys from the loaded config file and reports the

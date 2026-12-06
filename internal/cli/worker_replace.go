@@ -909,16 +909,17 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	// becomes a pending revocation of the new profile before its last copy goes
 	// with the backup. Never earlier: until here a failed join brings the old
 	// Worker back.
-	leaving := ""
-	var keepErr error
-	if old.Enrolled {
-		leaving, keepErr = keepLeavingIdentity(ctx, original, old.StateDir)
-	}
+	// The enrollment is read from the stopped copy, not from before the
+	// confirmation: the old Worker may have paired meanwhile.
+	leaving, keepErr := keepLeavingIdentity(ctx, original, old.StateDir)
 	if keepErr != nil {
-		// The old identity was not kept: its copy is not deleted either.
-		_, _ = fmt.Fprintf(stderr, "The old Hub cannot be told about the replacement (%v): remove the old Worker there. "+
-			"The old profile copy %s is kept; delete it once the old Worker is removed.\n", keepErr, backup)
-	} else if err := os.RemoveAll(backup); err != nil {
+		// The old identity was not kept: its copy is not deleted either, and
+		// the command does not report plain success.
+		_, _ = fmt.Fprintln(out, "The Worker was replaced.")
+		return fmt.Errorf("the new Worker is live, but the old Hub cannot be told about the replacement (%w): remove the old Worker there. "+
+			"The old profile copy %s is kept; delete it once the old Worker is removed", keepErr, backup)
+	}
+	if err := os.RemoveAll(backup); err != nil {
 		_, _ = fmt.Fprintf(stderr, "The new Worker is live. The old profile copy %s could not be deleted (%v); delete it yourself.\n", backup, err)
 	}
 	_, _ = fmt.Fprintln(out, "The Worker was replaced.")
@@ -930,16 +931,30 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 
 // keepLeavingIdentity keeps the identity enrolled in the old profile copy from
 // as a pending revocation of the profile in to, with the reason replace, and
-// returns its fingerprint. It returns "" when there is nothing to revoke, and
-// an error when the identity could not be kept.
+// returns its fingerprint. It returns "" when the copy holds no enrollment, and
+// an error when it holds one whose identity could not be kept (its key or Hub
+// address cannot be read, or the record could not be saved).
 func keepLeavingIdentity(ctx context.Context, from, to string) (string, error) {
 	rec, ok, err := func() (agent.RetiredIdentity, bool, error) {
+		if _, err := os.Stat(filepath.Join(from, store.DBFile)); errors.Is(err, fs.ErrNotExist) {
+			return agent.RetiredIdentity{}, false, nil // never paired
+		}
 		st, err := store.OpenReadOnlyContext(ctx, from)
 		if err != nil {
 			return agent.RetiredIdentity{}, false, err
 		}
 		defer func() { _ = st.Close() }()
-		return agent.LeavingIdentity(ctx, st, from, ops.RetireReasonReplace)
+		rec, ok, err := agent.LeavingIdentity(ctx, st, from, ops.RetireReasonReplace)
+		if err == nil && !ok {
+			switch _, lerr := st.LoadEnrollment(ctx); {
+			case errors.Is(lerr, store.ErrNotEnrolled):
+			case lerr != nil:
+				err = fmt.Errorf("read the enrollment: %w", lerr)
+			default:
+				err = errors.New("the old profile is enrolled, but its Worker key or Hub address cannot be read")
+			}
+		}
+		return rec, ok, err
 	}()
 	if err == nil && ok {
 		err = agent.NewRetiredStore(to).Add(rec)

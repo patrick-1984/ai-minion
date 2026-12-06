@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // leaveRig is a Worker enrolled at the stand-in Hub h (pair_security_test.go),
@@ -148,5 +150,74 @@ func TestWorkerLeaveResetKeepsNoRecordWithoutReasonOrHubAddress(t *testing.T) {
 	}
 	if p, _ := NewRetiredStore(r.dir).List(); len(p) != 0 {
 		t.Fatalf("records = %d", len(p))
+	}
+}
+
+type failingResetStore struct{ ResetStore }
+
+func (failingResetStore) ResetPairing(context.Context) (store.PairingReset, error) {
+	return store.PairingReset{}, errors.New("disk full")
+}
+
+// A reset whose pairing deletion does not commit leaves nothing actionable:
+// the record is staged until then and goes again on the failure.
+func TestWorkerLeaveResetThatDoesNotCommitRevokesNothing(t *testing.T) {
+	r, _, _ := leaveRig(t, true)
+	if _, err := ResetWorker(context.Background(), ResetOptions{StateDir: r.dir, Store: failingResetStore{r.st}, RetireReason: ops.RetireReasonReset}); err == nil {
+		t.Fatal("the reset succeeded")
+	}
+	rs := NewRetiredStore(r.dir)
+	if p, _ := rs.List(); len(p) != 0 {
+		t.Fatalf("pending = %d", len(p))
+	}
+	if s, _ := rs.staged(); len(s) != 0 {
+		t.Fatalf("staged = %q", s)
+	}
+}
+
+// A process exit between staging and the commit, or after the commit before
+// the activation: on restart the staged record is reconciled against the
+// active enrollment.
+func TestWorkerLeaveInterruptedResetIsReconciledAgainstTheEnrollment(t *testing.T) {
+	ctx := context.Background()
+	r, _, key := leaveRig(t, true)
+	rs := NewRetiredStore(r.dir)
+	stage := func() {
+		t.Helper()
+		rec, ok, err := LeavingIdentity(ctx, r.st, r.dir, ops.RetireReasonReset)
+		if err != nil || !ok {
+			t.Fatalf("LeavingIdentity = %v, %v", ok, err)
+		}
+		if err := rs.Stage(rec); err != nil {
+			t.Fatal(err)
+		}
+		if p, _ := rs.List(); len(p) != 0 {
+			t.Fatalf("a staged record is actionable: %d", len(p))
+		}
+	}
+	// Exit before the commit: still enrolled, so the record goes.
+	stage()
+	if err := ReconcileStagedRevocations(ctx, r.st, r.dir); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := rs.List(); len(p) != 0 {
+		t.Fatalf("the still enrolled identity became pending: %d", len(p))
+	}
+	if s, _ := rs.staged(); len(s) != 0 {
+		t.Fatalf("staged = %q", s)
+	}
+	if _, err := os.Stat(filepath.Join(rs.dir, string(key.Fingerprint())+".key")); !os.IsNotExist(err) {
+		t.Fatalf("the staged key copy stays: %v", err)
+	}
+	// Exit after the commit: no longer enrolled, so it becomes pending.
+	stage()
+	if _, err := r.st.ResetPairing(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReconcileStagedRevocations(ctx, r.st, r.dir); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := rs.List(); len(p) != 1 || p[0].Fingerprint() != string(key.Fingerprint()) || p[0].Reason != ops.RetireReasonReset {
+		t.Fatalf("pending = %+v", p)
 	}
 }
