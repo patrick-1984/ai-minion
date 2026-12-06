@@ -270,7 +270,12 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		if c.explicit() {
 			return fmt.Errorf("the config file holds an invitation key (invite_key) and an invitation code (--%s or %s) was given; give only one", codeFlag, codeFileEnv)
 		}
-		return nil
+		// An enrolled Worker ignores the key: another Hub address stops
+		// here as well.
+		if enrolled, err := st.enrolled(ctx); err != nil || !enrolled {
+			return err
+		}
+		return enrolledElsewhere(res, hub.Server, st.enrolledHubURL)
 	}
 	enrolled, err := st.enrolled(ctx)
 	if err != nil {
@@ -279,7 +284,7 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 	if enrolled {
 		// Another Hub address stops here, with a code or without one (the
 		// code would be asked for only after the address was saved).
-		if err := enrolledElsewhere(res, hub.Server, st.enrolledHubURL()); err != nil {
+		if err := enrolledElsewhere(res, hub.Server, st.enrolledHubURL); err != nil {
 			return err
 		}
 		if !c.explicit() {
@@ -303,7 +308,7 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 	if enrolled, err := st.enrolled(ctx); err != nil || !enrolled {
 		return err
 	}
-	return enrolledElsewhere(res, hub.Server, st.enrolledHubURL())
+	return enrolledElsewhere(res, hub.Server, st.enrolledHubURL)
 }
 
 // withoutCodeArg returns args without --code and its value (--code <v> or
@@ -356,7 +361,7 @@ func withoutCodeArg(fs *pflag.FlagSet, args []string) []string {
 // enrolledElsewhere refuses a Hub address that is not the one saved in the
 // config file of an enrolled Worker: saving it would point the Worker, with
 // its pin of the old Hub, at another Hub, which it could not reach.
-func enrolledElsewhere(res *config.Resolver, server, enrolledHub string) error {
+func enrolledElsewhere(res *config.Resolver, server string, enrolledHub func() (string, error)) error {
 	saved := ""
 	if res.File != nil {
 		v, ok, err := res.File.Lookup(config.KeyServer)
@@ -368,8 +373,12 @@ func enrolledElsewhere(res *config.Resolver, server, enrolledHub string) error {
 		}
 	}
 	// Without a saved address, the address the enrollment recorded.
-	if saved == "" {
-		saved = enrolledHub
+	if saved == "" && enrolledHub != nil {
+		v, err := enrolledHub()
+		if err != nil {
+			return err
+		}
+		saved = v
 	}
 	if saved == "" || sameHubURL(saved, server) {
 		return nil
