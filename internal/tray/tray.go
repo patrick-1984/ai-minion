@@ -322,10 +322,20 @@ func SetupItem() (title, tooltip string) {
 	return "Connect to a Hub...", "minion worker up --server <address> --code -"
 }
 
+// SetupArgs are the arguments of the `minion worker up` that Setup runs for
+// the Hub at server. The tray hands the code over on stdin and reads the
+// output, so worker up runs without a terminal: on a Worker that was never set
+// up it takes the sharing choice of an unattended first run,
+// --non-interactive-share all (as the Android app passes it); a saved choice
+// is kept.
+func SetupArgs(server string) []string {
+	return []string{"worker", "up", "--server=" + server, "--code", "-", "--non-interactive-share", "all"}
+}
+
 // Setup connects the Worker to a Hub: it asks for the Hub address and the
-// invitation code and runs `minion worker up --server=<address> --code -`
-// with the code on stdin, never in the argument list. The address goes in one
-// argument with the flag, so that no address is read as an option.
+// invitation code and runs `minion worker up` with [SetupArgs], the code on
+// stdin, never in the argument list. The address goes in one argument with
+// the flag, so that no address is read as an option.
 func (c *Controller) Setup() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -338,7 +348,7 @@ func (c *Controller) Setup() {
 	if !c.confirmEnd("Connecting to a Hub (it may restart the Worker)") {
 		return
 	}
-	if c.do(code+"\n", "worker", "up", "--server="+server, "--code", "-") {
+	if c.do(code+"\n", SetupArgs(server)...) {
 		c.D.Info("The Worker is set up. A new Worker waits until its owner or an admin approves it on the Hub's Workers page, " +
 			"unless its invitation approves it at once.")
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/tray"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/spf13/cobra"
@@ -799,5 +800,30 @@ func TestWorkerCodeInputStrayArgumentHint(t *testing.T) {
 		if err == nil || strings.Contains(err.Error(), "ABCD") || strings.Contains(err.Error(), "--"+codeFlag) != c.hint {
 			t.Errorf("%s: %v", c.cmd.Use, err)
 		}
+	}
+}
+
+// The tray's "Connect to a Hub..." runs worker up with tray.SetupArgs, the
+// code on stdin and no terminal: on a Worker that was never set up it enrolls
+// (the first run takes the unattended sharing choice) instead of stopping for
+// a sharing choice.
+func TestWorkerCodeInputTraySetupOnACleanProfile(t *testing.T) {
+	f, d, tty := codeFixture(t)
+	f.deps.setup.assumeSetUp = false // a clean profile: no sharing choice saved
+	args := tray.SetupArgs(testCodeHub)
+	if len(args) < 2 || args[0] != "worker" || args[1] != "up" {
+		t.Fatalf("tray arguments = %v", args)
+	}
+	if _, err := f.runIn(strings.NewReader(testInvitationCode+"\n"), args[2:]...); err != nil {
+		t.Fatalf("worker up %v: %v\nstderr: %s", args[2:], err, f.stderr)
+	}
+	if codes, _ := d.seen(); len(codes) != 1 || codes[0] != testCodeCanonical {
+		t.Fatalf("the Hub saw %v", codes)
+	}
+	if tty.opened != 0 {
+		t.Error("the terminal was asked")
+	}
+	if _, ok := codeEnrollment(t, f.stateDir()); !ok {
+		t.Error("the Worker is not enrolled")
 	}
 }
