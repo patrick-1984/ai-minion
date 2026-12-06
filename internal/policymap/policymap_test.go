@@ -366,6 +366,10 @@ func TestPolicyMapEvaluate(t *testing.T) {
 		{"K3 self with its session", ops.OpPipeSend, workerOrigin(recvID, "own", claimed), "t1", all, ok(ops.ActionMessage, ops.ActionRead)},
 		{"K3 self never operates", ops.OpSendText, workerOrigin(recvID, "own", claimed), "t1", all, no},
 		{"K3 not on the master lane", ops.OpPipeSend, workerOrigin(recvID, "own", verified), "t1", all, no},
+		// A calling session of K4 or K5 on its own Worker holds the
+		// own-Worker rule too, as in Decide.
+		{"K4 K5 on the own Worker", ops.OpSessionSnapshot, workerOrigin(recvID, "own", claimed), "t1", all, ok(ops.ActionMessage, ops.ActionRead)},
+		{"K4 K5 own Worker not on the master lane", ops.OpSessionSnapshot, workerOrigin(recvID, "own", verified), "t1", all, no},
 		{"K9 Hub usage request", ops.OpWorkerUsage, workerOrigin(recvID, "", ""), "", all, ok(ops.ActionMessage, ops.ActionRead)},
 		// K4, a session-control nomination (call stream only).
 		{"K4 nomination", ops.OpSendText, workerOrigin(peerA, "m1", claimed), "t9", all,
@@ -403,6 +407,8 @@ func TestPolicyMapEvaluate(t *testing.T) {
 		{"K7 bound nomination", ops.OpSendText, workerOrigin(peerA, "bm", verified), "t3", []ops.Action{ops.ActionMessage, ops.ActionRead}, no},
 		{"K7 bound nomination reads", ops.OpSessionSnapshot, workerOrigin(peerA, "bm", verified), "t3", all,
 			want{actions: []ops.Action{ops.ActionMessage, ops.ActionRead}, granted: true}},
+		{"K7 bound nomination reaches the Worker of its session", ops.OpSessionsList, workerOrigin(peerA, "bm", verified), "", all,
+			want{actions: []ops.Action{ops.ActionMessage, ops.ActionRead}, granted: true}},
 		{"K7 bound nomination off its lane", ops.OpSessionSnapshot, workerOrigin(peerA, "bm", claimed), "t3", all, no},
 		{"K7 outside its classes", ops.OpSessionCapture, workerOrigin(peerA, "bm", verified), "t3", all, no},
 		{"K7 pinned grant", ops.OpSessionSnapshot, workerOrigin(peerA, "p1", verified), "t4", all,
@@ -418,7 +424,7 @@ func TestPolicyMapEvaluate(t *testing.T) {
 		{"master lane envelope", proto.OpMasterCallV1, workerOrigin(peerA, "bm", verified), "", all, no},
 		{"not in the inventory", "adb_shell", userOrigin("u-alice"), "", all, no},
 		{"unknown op", "no_such_op", userOrigin("u-alice"), "", all, no},
-		{"K3 outside the classes", ops.OpSessionSnapshot, workerOrigin(recvID, "own", claimed), "t1", all, no},
+		{"K3 outside the classes", ops.OpSessionSnapshot, workerOrigin(recvID, "", ""), "t1", all, no},
 		{"no target session", ops.OpSessionSnapshot, userOrigin("u-alice"), "", all, want{code: proto.CodeInvalidArgument}},
 		{"malformed origin", ops.OpSessionSnapshot, proto.Origin{Kind: proto.OriginUser}, "t1", all, want{code: proto.CodePipeOriginRefused}},
 	}
@@ -486,10 +492,11 @@ func TestPolicyMapEvaluateInventory(t *testing.T) {
 			}
 			_, err := Evaluate(&m, Request{Op: row.Op, Origin: o, Session: session, Actions: all})
 			// K4 and K5 share an origin: either class of the row lets the
-			// rule of that class count.
+			// rule of that class count. The own-Worker rule of a calling
+			// session counts in K4 and K5 as well.
+			callingSession := class == ops.CallerNomination || class == ops.CallerDirectGrant || class == ops.CallerWorkerSelf
 			member := slices.Contains(row.Classes, class) ||
-				(class == ops.CallerNomination || class == ops.CallerDirectGrant) &&
-					(slices.Contains(row.Classes, ops.CallerNomination) || slices.Contains(row.Classes, ops.CallerDirectGrant))
+				callingSession && (slices.Contains(row.Classes, ops.CallerNomination) || slices.Contains(row.Classes, ops.CallerDirectGrant))
 			reaches := inCatalog && !row.HubAnswers && (row.Resource == ops.CallResourceSession || row.Resource == ops.CallResourceWorker)
 			allowed := reaches && member && op.Actions.Permits(all...)
 			if allowed != (err == nil) {

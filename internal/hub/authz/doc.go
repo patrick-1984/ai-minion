@@ -52,7 +52,9 @@
 //
 // Files: principal.go (principals and the Scope interface), resource.go
 // (resources and the lookup ports), decide.go (Decide, EffectiveActions and
-// wiring), filter.go (list filtering).
+// wiring), filter.go (list filtering), accessmap.go (the access map of a
+// Worker, epic E4: [BuildAccessMap] from the facts Decide reads, by its
+// rules).
 //
 // Owner: Story 3.8.
 package authz

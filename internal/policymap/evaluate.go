@@ -48,11 +48,13 @@ type Decision struct {
 //     peers, or the receiver itself.
 //  4. Authority, by class: a person (K1) by its user entry; an API key by the
 //     entry of the key the origin names, not bound for K2, bound to the
-//     calling Worker for K6; the receiver's own call (K3, and the Hub's own
-//     request K9) by self; a calling session (K4, K5, K7) by the rules of its
-//     Worker that cover its name and the target. A rule of kind control
-//     without VerifiedSource counts on a call stream only, a rule with
-//     VerifiedSource on the master lane only, a direct rule without it on both.
+//     calling Worker for K6; the receiver's own call (K3, a calling session
+//     of K4 or K5 on its own Worker, and the Hub's own request K9) by self,
+//     the own-Worker rule that Decide gives every Worker identity off the
+//     master lane; a calling session (K4, K5, K7) by the rules of its Worker
+//     that cover its name and the target. A rule of kind control without
+//     VerifiedSource counts on a call stream only, a rule with VerifiedSource
+//     on the master lane only, a direct rule without it on both.
 //
 // The result is the union of what counts, intersected with rq.Actions; it
 // must permit the operation. Anything else is forbidden: an empty map allows
@@ -108,8 +110,9 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 		if !self && peer == nil {
 			return Decision{}, refuse()
 		}
-		if self && o.SourceProof != proto.OriginProofVerified &&
-			(in(ops.CallerWorkerSelf) || o.SourceSession == "" && in(ops.CallerHub)) {
+		if self && o.SourceProof != proto.OriginProofVerified && (in(ops.CallerWorkerSelf) ||
+			o.SourceSession != "" && (in(ops.CallerNomination) || in(ops.CallerDirectGrant)) ||
+			o.SourceSession == "" && in(ops.CallerHub)) {
 			own = m.Self.WorkerActions
 		}
 		if peer != nil && o.SourceSession != "" {
@@ -158,10 +161,11 @@ func (r Rule) class(proof string) (ops.CallerClass, bool) {
 // Worker when session is empty, and whether it is the command shell rule of
 // that session. On the Worker a direct rule gives read only (discovery), and
 // app_install with the flag apps_install at level control; a control rule
-// reaches the Worker only without a target session, and then gives its level
-// and app_install with the flag. On a session a rule that reaches it gives
-// its level, file_read with files_pull and file_write with files_push at
-// level control.
+// reaches the Worker without a target session, and with VerifiedSource also
+// with one (the reach of a bound master includes the Worker of each session
+// it reaches), and then gives its level and app_install with the flag. On a
+// session a rule that reaches it gives its level, file_read with files_pull
+// and file_write with files_push at level control.
 func (r Rule) actions(session string) (acts []ops.Action, shell bool) {
 	if session == "" {
 		switch r.Kind {
@@ -171,7 +175,7 @@ func (r Rule) actions(session string) (acts []ops.Action, shell bool) {
 				acts = append(acts, ops.ActionAppInstall)
 			}
 		case KindControl:
-			if r.TargetSession != "" {
+			if r.TargetSession != "" && !r.VerifiedSource {
 				return nil, false
 			}
 			acts = levelActions(r.Level)
