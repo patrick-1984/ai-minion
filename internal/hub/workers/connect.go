@@ -758,21 +758,48 @@ func (h *Handler) recordHubCheck(ctx context.Context, w store.WorkerRow, check s
 // lastSeenTimeout bounds the write of a Worker's last_seen_at.
 const lastSeenTimeout = 5 * time.Second
 
+// lastSeenRetry is the wait between two writes of the last_seen_at of a
+// registered connection whose first write failed.
+var lastSeenRetry = 10 * time.Second
+
 // recordLastSeen writes the present time into the Worker's last_seen_at
 // (epic E9: automatic removal of offline Workers) when its connection is about
-// to be registered and when it ends. A failure is logged; it does not refuse or end
-// the connection.
-func (h *Handler) recordLastSeen(ctx context.Context, workerID string) {
+// to be registered and when it ends, and reports whether the write succeeded.
+// A failure is logged; it does not refuse or end the connection.
+func (h *Handler) recordLastSeen(ctx context.Context, workerID string) bool {
+	err := h.writeLastSeen(ctx, workerID)
+	if err != nil {
+		logx.BestEffort(h.log, slog.LevelWarn, "worker connect: cannot record when the Worker was last seen", "worker_id", workerID, "error", err.Error())
+	}
+	return err == nil
+}
+
+func (h *Handler) writeLastSeen(ctx context.Context, workerID string) error {
 	m, ok := h.cfg.Repository.(interface {
 		SetWorkerLastSeen(ctx context.Context, workerID string, at int64) error
 	})
 	if !ok {
-		return
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastSeenTimeout)
 	defer cancel()
-	if err := m.SetWorkerLastSeen(ctx, workerID, time.Now().UnixMilli()); err != nil {
-		logx.BestEffort(h.log, slog.LevelWarn, "worker connect: cannot record when the Worker was last seen", "worker_id", workerID, "error", err.Error())
+	return m.SetWorkerLastSeen(ctx, workerID, time.Now().UnixMilli())
+}
+
+// retryLastSeen writes last_seen_at of a registered connection whose write at
+// the registration failed again until a write succeeds or the connection
+// ends, so that a Hub that stops without notice soon after still has durable
+// evidence that the Worker was seen (the hourly stamp may come too late).
+func (h *Handler) retryLastSeen(ctx context.Context, sess interface{ Done() <-chan struct{} }, workerID string) {
+	for {
+		select {
+		case <-sess.Done():
+			return
+		case <-time.After(lastSeenRetry):
+		}
+		if h.writeLastSeen(ctx, workerID) == nil {
+			return
+		}
 	}
 }
 
@@ -994,7 +1021,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		adm.detach()
 		return errors.New("workers: the Hub identity changed during the handshake")
 	}
-	h.recordLastSeen(ctx, w.ID)
+	stamped := h.recordLastSeen(ctx, w.ID)
 	admitted := h.cfg.Registry.AddAdmitted(Online{
 		WorkerID: w.ID,
 		Name:     w.Name,
@@ -1021,6 +1048,9 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		_ = sess.Close()
 		adm.detach()
 		return errors.New("workers: the Hub identity changed during the handshake")
+	}
+	if !stamped {
+		go h.retryLastSeen(ctx, sess, w.ID)
 	}
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.

@@ -546,3 +546,28 @@ func TestAutoRemoveStampWritesAnEndWhoseWriteFailed(t *testing.T) {
 		t.Fatalf("last_seen_at after the stamp = %d, want at least the end %d", got, ended)
 	}
 }
+
+// A registration whose last_seen_at could not be written writes it again
+// while the connection lasts, so that a Hub that stops without notice before
+// its next stamp still knows the Worker was seen.
+func TestAutoRemoveRetriesAFailedAdmissionStampWhileConnected(t *testing.T) {
+	old := lastSeenRetry
+	lastSeenRetry = 20 * time.Millisecond
+	t.Cleanup(func() { lastSeenRetry = old })
+	r := newAutoRig(t, nil)
+	key, w := r.worker("pi")
+	r.setSeen(w.ID, r.now.Add(-3*day))
+	if _, err := r.st.DB().Exec(`CREATE TRIGGER no_seen BEFORE UPDATE OF last_seen_at ON workers BEGIN SELECT RAISE(ABORT, 'read-only'); END`); err != nil {
+		t.Fatal(err)
+	}
+	r.admitted(key)
+	eventually(t, "online", func() bool { return r.svc.Registry().IsOnline(w.ID) })
+	connected := time.Now().UnixMilli()
+	if _, err := r.st.DB().Exec(`DROP TRIGGER no_seen`); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the retried stamp", func() bool { return r.seen(w.ID) >= connected })
+	if !r.svc.Registry().IsOnline(w.ID) {
+		t.Fatal("the Worker went offline")
+	}
+}
