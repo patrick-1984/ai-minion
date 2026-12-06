@@ -231,15 +231,15 @@ func attachRestart(a AttachArgs, hub, own string) string {
 }
 
 // claudeRevoked is the connector's OnRevoked of the Worker of a Claude app:
-// removed in the Hub, it stops, and the extension starts it again, so that it
-// pairs again and its request appears under Workers > Pairing requests (a
-// normal Worker pairs again at its next start). nil for every other Worker.
+// removed in the Hub, it stops, and the plugin starts it again; its
+// registration then shows that the Hub removed its key
+// ([ClaudeRegistrationCause]). nil for every other Worker.
 func claudeRevoked(s Settings, log interface{ Info(string, ...any) }, stop func()) func() {
 	if !s.Managed.Claude {
 		return nil
 	}
 	return func() {
-		log.Info("removed by the Hub: the Worker of this Claude app stops; the extension starts it again to ask to be admitted")
+		log.Info("removed by the Hub: the Worker of this Claude app stops; the plugin starts it again")
 		stop()
 	}
 }
@@ -370,4 +370,31 @@ func NewClaudeRegistry() *Registry {
 		}
 	}
 	return r
+}
+
+// Causes of a stopped registration that the tools of a Claude app name
+// ([ClaudeRegistrationCause]).
+const (
+	// ClaudeCauseHubUnverified: the Hub's certificate cannot be verified from
+	// this computer and no hub_fingerprint is set.
+	ClaudeCauseHubUnverified = "hub_unverified"
+	// ClaudeCauseKeyRevoked: the Hub removed this Worker's key; it never
+	// registers again with it.
+	ClaudeCauseKeyRevoked = "key_revoked"
+)
+
+// ClaudeRegistrationCause names why the registration v stopped when the app
+// has a step for it: [ClaudeCauseHubUnverified] or [ClaudeCauseKeyRevoked];
+// "" otherwise.
+func ClaudeRegistrationCause(v RegistrationView) string {
+	if v.State != RegistrationStopped {
+		return ""
+	}
+	switch {
+	case strings.HasPrefix(v.Error, ErrRegisterHubUnverified.Error()):
+		return ClaudeCauseHubUnverified
+	case strings.HasPrefix(v.Error, errRegisterKeyRevoked.Error()):
+		return ClaudeCauseKeyRevoked
+	}
+	return ""
 }

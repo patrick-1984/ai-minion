@@ -52,6 +52,9 @@ type Config struct {
 	// client's initialize request, "" when it sent none). It never reaches
 	// the backend through the catalog.
 	Status func(ctx context.Context, client string) (any, error)
+	// Connect, when set, adds the tool [ConnectTool] of the Minion app plugin:
+	// it sets the Hub address of the app's Worker and answers like Status.
+	Connect func(ctx context.Context, client string, args ConnectArgs) (any, error)
 	// Ready, when set, is asked before every catalog tool call: an error
 	// refuses the call with its text, and nothing is sent.
 	Ready func(ctx context.Context) error
@@ -89,6 +92,15 @@ func DefaultOps() []ops.Op {
 
 // StatusTool is the name of the tool of [Config.Status].
 const StatusTool = "minion_status"
+
+// ConnectTool is the name of the tool of [Config.Connect].
+const ConnectTool = "minion_connect"
+
+// ConnectArgs are the arguments of [ConnectTool].
+type ConnectArgs struct {
+	HubURL         string `json:"hub_url"`
+	HubFingerprint string `json:"hub_fingerprint,omitempty"`
+}
 
 // ClaudeAppOps are the catalog tools of the Minion app plugin of the Claude
 // desktop app (managed_host claude), besides [StatusTool]: the Workers the
@@ -138,10 +150,11 @@ func (a *ClaudeSessionsListArgs) Validate() error {
 // Server serves the operation catalog as MCP tools (AD-22). Tools are fixed at
 // construction.
 type Server struct {
-	sdk    *sdk.Server
-	tools  []tool
-	caller *caller
-	status bool
+	sdk     *sdk.Server
+	tools   []tool
+	caller  *caller
+	status  bool
+	connect bool
 }
 
 // New builds a server and registers one tool per op.
@@ -194,10 +207,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Status != nil {
 		srv.AddTool(statusDef(), statusHandler(cfg.Status, log))
 	}
+	if cfg.Connect != nil {
+		srv.AddTool(connectDef(), connectHandler(cfg.Connect, log))
+	}
 	for _, t := range tools {
 		srv.AddTool(t.def, c.handler(t))
 	}
-	return &Server{sdk: srv, tools: tools, caller: c, status: cfg.Status != nil}, nil
+	return &Server{sdk: srv, tools: tools, caller: c, status: cfg.Status != nil, connect: cfg.Connect != nil}, nil
 }
 
 // ToolNames lists the exposed tools: [StatusTool] when there is one, then the
@@ -206,6 +222,9 @@ func (s *Server) ToolNames() []string {
 	var names []string
 	if s.status {
 		names = append(names, StatusTool)
+	}
+	if s.connect {
+		names = append(names, ConnectTool)
 	}
 	for _, t := range s.tools {
 		names = append(names, t.def.Name)
@@ -223,6 +242,49 @@ func statusDef() *sdk.Tool {
 			"Minion tool refuses.",
 		InputSchema: &jsonschema.Schema{Type: "object"},
 		Annotations: &sdk.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}
+}
+
+// connectDef is the definition of [ConnectTool].
+func connectDef() *sdk.Tool {
+	closed, no := false, false
+	return &sdk.Tool{
+		Name: ConnectTool,
+		Description: "Connect this Claude app to the person's Minion Hub, once: keeps the Hub address and starts the app's " +
+			"Minion Worker, which then registers at that Hub. The answer is the status: the sign-in address and code to " +
+			"show to the person, then the account and the confirmation code while an approver approves the Worker.",
+		InputSchema: &jsonschema.Schema{
+			Type: "object",
+			Properties: map[string]*jsonschema.Schema{
+				"hub_url": {Type: "string", Description: "The address of the Minion Hub, for example https://hub.example.com"},
+				"hub_fingerprint": {Type: "string", Description: "Only when minion_status says hub_not_verified: the Hub's fingerprint " +
+					"(52 characters or six words, from Administration > Hub identity)"},
+			},
+			Required: []string{"hub_url"},
+		},
+		Annotations: &sdk.ToolAnnotations{DestructiveHint: &no, OpenWorldHint: &closed},
+	}
+}
+
+// connectHandler answers [ConnectTool].
+func connectHandler(connect func(context.Context, string, ConnectArgs) (any, error), log *slog.Logger) sdk.ToolHandler {
+	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
+		client := ""
+		if ci := req.ClientInfo(); ci != nil {
+			client = strings.TrimSpace(ci.Name + " " + ci.Version)
+		}
+		var a ConnectArgs
+		if req.Params != nil && len(req.Params.Arguments) > 0 {
+			if err := json.Unmarshal(req.Params.Arguments, &a); err != nil {
+				return errorResult(proto.NewError(proto.CodeInvalidArgument, "minion_connect takes {\"hub_url\": ..., \"hub_fingerprint\": ...}"), ""), nil
+			}
+		}
+		v, err := connect(ctx, client, a)
+		log.Debug("mcp tool call", "op", ConnectTool, "error", err != nil)
+		if err != nil {
+			return errorResult(err, ""), nil
+		}
+		return okResult(v), nil
 	}
 }
 

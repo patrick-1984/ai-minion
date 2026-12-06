@@ -14,6 +14,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 )
 
@@ -148,10 +149,14 @@ func (f *fakeStatus) Call(ctx context.Context, op string, args any) (json.RawMes
 }
 
 // minion_status names the state and the next step for every state of the
-// Worker, and never the pairing code.
+// Worker, with the sign-in and the approval of its registration (E2).
 func TestClaudeStatusStates(t *testing.T) {
 	yes, no := true, false
 	code := "MN-ABCD-EFGH"
+	device := &agent.RegistrationView{State: proto.RegisterAwaitingLogin, Method: proto.SignInDevice, Address: "https://idp.example/device",
+		AddressComplete: "https://idp.example/device?code=WDJB-MJHT", SignInCode: "WDJB-MJHT", SignInExpiresAt: "2026-12-06T10:00:00Z"}
+	approval := &agent.RegistrationView{State: proto.RegisterAwaitingApproval, Account: "alice@example.com", ConfirmationCode: "482-107",
+		ApproveURL: "https://hub/register/8f3k2m"}
 	cases := []struct {
 		name  string
 		hub   string
@@ -161,17 +166,25 @@ func TestClaudeStatusStates(t *testing.T) {
 	}{
 		{"no hub", "", agent.LiveStatusReply{}, nil, claudeNoHub},
 		{"not running", "https://hub", agent.LiveStatusReply{}, os.ErrNotExist, claudeStarting},
-		{"pairing", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
-			Pairing: &agent.PairingPresentation{Code: code, WorkerWords: "one two three four five six", HubWordsPresented: "a b c d e f"}}, nil, claudeAdmission},
-		{"preparing", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled}, nil, claudeAdmission},
+		{"sign-in", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, Registration: device}, nil, claudeSignIn},
+		{"sign-in at the Hub page", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: proto.RegisterAwaitingLogin, Method: proto.SignInPage, Address: "https://hub/register/8f3k2m"}}, nil, claudeSignIn},
+		{"provider choice", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: proto.RegisterAwaitingLogin, Providers: []proto.RegisterProvider{{ID: "a", Name: "A"}, {ID: "b", Name: "B"}}}}, nil, claudeSignIn},
+		{"registration approval", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, Registration: approval}, nil, claudeApproval},
+		{"preparing", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled}, nil, claudeStarting},
+		{"hub not verified", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: agent.ErrRegisterHubUnverified.Error()}}, nil, claudeHubUnverified},
+		{"rejected", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationRejected, Error: "the registration request was rejected"}}, nil, claudeRegStopped},
 		{"approval", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &yes}, nil, claudeApproval},
 		{"connected", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &no, Name: "pc-claude-2"}, nil, claudeConnected},
 		{"unreachable", "https://hub", agent.LiveStatusReply{State: "backoff", LastError: "dial tcp: connection refused"}, nil, claudeUnreachable},
-		// Gate v3 finding 2: the Hub waits for the code of a cut-off
-		// admission, or knows the key already.
-		{"interrupted admission", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
-			Pairing: &agent.PairingPresentation{Code: code, WorkerWords: "one two three four five six", Resume: true}}, nil, claudeInterrupted},
-		{"key known", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, PairingStopped: agent.PairingStoppedKeyKnown}, nil, claudeInterrupted},
+		{"key removed", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "the Hub has removed this Worker's identity; it cannot register again with this key pair (run minion worker reset to start over with a new identity)"}}, nil, claudeRemoved},
+		// A pairing code never reaches the conversation.
+		{"pairing code", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, PendingPairingCode: code,
+			Pairing: &agent.PairingPresentation{Code: code}}, nil, claudeStarting},
 	}
 	if runtime.GOOS == "windows" {
 		t.Skip("the home folder of this test is a slash path")
@@ -196,9 +209,25 @@ func TestClaudeStatusStates(t *testing.T) {
 				t.Fatalf("a local path is in the status: %s", b)
 			}
 			switch tc.want {
-			case claudeAdmission:
-				if tc.reply.Pairing != nil && (st.WorkerWords != tc.reply.Pairing.WorkerWords || !strings.Contains(st.NextStep, "Admit")) {
-					t.Errorf("admission %+v", st)
+			case claudeSignIn:
+				if r := tc.reply.Registration; r.Address != "" && (st.SignInAddress == "" || !strings.Contains(st.NextStep, st.SignInAddress) ||
+					st.SignInCode != r.SignInCode) {
+					t.Errorf("sign-in %+v", st)
+				}
+				if r := tc.reply.Registration; r.SignInCode != "" && (st.SignInAddress != r.AddressComplete || !strings.Contains(st.NextStep, r.SignInCode)) {
+					t.Errorf("device sign-in %+v", st)
+				}
+				if len(tc.reply.Registration.Providers) > 0 && !strings.Contains(st.NextStep, "A, B") {
+					t.Errorf("providers %+v", st)
+				}
+			case claudeApproval:
+				if r := tc.reply.Registration; r != nil && (st.Account != r.Account || st.ConfirmationCode != r.ConfirmationCode ||
+					st.ApproveURL != r.ApproveURL || !strings.Contains(st.NextStep, "Registration requests")) {
+					t.Errorf("approval %+v", st)
+				}
+			case claudeHubUnverified:
+				if !strings.Contains(st.NextStep, "hub_fingerprint") {
+					t.Errorf("hub not verified %+v", st)
 				}
 			case claudeConnected:
 				if st.Worker != "pc-claude-2" || !strings.Contains(st.NextStep, "pc-claude-2") {
@@ -208,9 +237,9 @@ func TestClaudeStatusStates(t *testing.T) {
 				if !strings.Contains(st.Detail, "refused") {
 					t.Errorf("unreachable %+v", st)
 				}
-			case claudeInterrupted:
-				if !strings.Contains(st.NextStep, "~/.minion-claude-app") || !strings.Contains(st.NextStep, "remove the Worker pc-claude") {
-					t.Errorf("interrupted %+v", st)
+			case claudeRemoved:
+				if !strings.Contains(st.NextStep, "~/.minion-claude-app") || !strings.Contains(st.NextStep, "except config.json") {
+					t.Errorf("removed %+v", st)
 				}
 			}
 			err := ep.ready(context.Background())
@@ -250,7 +279,7 @@ func TestClaudeStatusNeedsTheAttachment(t *testing.T) {
 	}
 }
 
-// In the mode claude, minion mcp is the extension: its nine tools, its own
+// In the mode claude, minion mcp is the extension: its ten tools, its own
 // instructions, minion_status, and no tool call before the Worker is ready.
 // A Hub API configuration in the environment is not used.
 func TestClaudeMCPWithoutAHubAddress(t *testing.T) {
@@ -273,7 +302,7 @@ func TestClaudeMCPWithoutAHubAddress(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"minion_status","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workers_list","arguments":{}}}`)
 	names := toolNamesOf(t, got[2])
-	if len(names) != 9 || !names[mcp.StatusTool] || !names[ops.OpSendText] || names[ops.OpSessionCreate] || names[ops.OpPipeRead] {
+	if len(names) != 10 || !names[mcp.StatusTool] || !names[mcp.ConnectTool] || !names[ops.OpSendText] || names[ops.OpSessionCreate] || names[ops.OpPipeRead] {
 		t.Fatalf("tools %v", names)
 	}
 	if !strings.Contains(raw, "Call minion_status first") {

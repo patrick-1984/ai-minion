@@ -80,9 +80,6 @@ type LiveStatus struct {
 	// Pairing is the private presentation (code, expiry, words) of the managed
 	// Android mode; nil otherwise. It is the only place that code is shown there.
 	Pairing *PairingPresentation
-	// PairingStopped is why the private pairing ended without a pairing
-	// (PairingStopped*), "" otherwise.
-	PairingStopped string
 	// PairingKnown is true when the Worker can tell whether a pairing code is
 	// pending. When it is false an empty PendingPairingCode means "not known",
 	// not "none pending".
@@ -218,7 +215,6 @@ func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 		if p, ok := s.Private.Current(); ok && !out.Paused {
 			out.Pairing = &p
 		}
-		out.PairingStopped = s.Private.Stopped()
 	}
 	if s.Pairing != nil {
 		out.PairingKnown = true

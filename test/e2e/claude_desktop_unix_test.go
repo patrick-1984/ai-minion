@@ -423,113 +423,117 @@ func TestClaudeDesktopAppGrantsAndSessions(t *testing.T) {
 	}
 }
 
-// The app's Worker pairs by itself, keeps its code private, and is admitted
-// by its words under Workers > Pairing requests; a second installation gets
-// the next free name; removing it in the Hub sends it back to its pairing.
-func TestClaudeDesktopAppIsAdmittedByWords(t *testing.T) {
-	ph := startShareHub(t)
-	hubFP := ph.wsv.Identity().Fingerprint().String()
-	admit := func(a *appInstall) (map[string]string, *appServer) {
+// The app's Worker joins like every Worker of this release without an
+// invitation (epic E2): the person tells the Hub address in the conversation
+// (minion_connect, with the Hub's fingerprint when this computer cannot verify
+// the Hub's certificate), signs in at the address and with the code that
+// minion_status shows, and an approver approves the registration request; a
+// second installation gets the next free name; a Worker removed in the Hub
+// says how to start over.
+func TestClaudeDesktopAppRegistersBySignIn(t *testing.T) {
+	idp := newE2IdP(t)
+	h := startE2Hub(t, idp)
+	install := func() (*appInstall, *appServer) {
 		t.Helper()
-		// The Hub of this test has a self-signed certificate: the Worker
-		// checks the Hub by its fingerprint, which makes it admissible.
-		if err := os.MkdirAll(a.state, 0o700); err != nil {
+		rt, err := os.MkdirTemp("", "ca") // short: unix socket paths are limited
+		if err != nil {
 			t.Fatal(err)
 		}
-		cfg, _ := json.Marshal(map[string]string{config.KeyHubFingerprint: hubFP})
-		if err := os.WriteFile(filepath.Join(a.state, config.WorkerConfigFile), cfg, 0o600); err != nil {
-			t.Fatal(err)
+		t.Cleanup(func() { _ = os.RemoveAll(rt) })
+		a := newAppInstallIn(t, &shareHub{addr: h.addr}, rt, filepath.Join(rt, "home"))
+		// The plugin's option is not set: Cowork never asks for it.
+		a.env = slices.DeleteFunc(a.env, func(kv string) bool { return strings.HasPrefix(kv, "MINION_SERVER=") })
+		return a, a.server()
+	}
+	approve := func() {
+		t.Helper()
+		var list ops.RegistrationRequestListResult
+		waitFor(t, "the registration request", func() bool {
+			code, body := h.op(t, ops.OpRegistrationRequestList, map[string]any{})
+			return code == http.StatusOK && json.Unmarshal(body, &list) == nil && len(list.Requests) == 1
+		})
+		r := list.Requests[0]
+		if code, body := h.op(t, ops.OpRegistrationRequestApprove, ops.RegistrationRequestApproveArgs{ID: r.ID, WorkerFingerprint: r.WorkerFingerprint}); code != http.StatusOK {
+			t.Fatalf("registration_request_approve = %d %s", code, body)
 		}
-		srv := a.server()
+	}
+	connect := func(srv *appServer, args map[string]any) map[string]string {
+		t.Helper()
+		r := srv.call("minion_connect", args)
 		var st map[string]string
-		waitFor(t, "the words of the app's Worker", func() bool {
-			st = srv.status()
-			return st["state"] == "waiting_to_be_admitted" && st["worker_words"] != ""
-		})
-		raw, _ := json.Marshal(st)
-		if strings.Contains(string(raw), "MN-") {
-			t.Fatalf("minion_status shows a pairing code: %s", raw)
+		if r.IsError || json.Unmarshal(r.Structured, &st) != nil {
+			t.Fatalf("minion_connect: %s\n%s", r.text(), srv.stderr.String())
 		}
-		var req ops.PairingRequestInfo
-		waitFor(t, "the pairing request in the Hub", func() bool {
-			code, body := ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestsList, map[string]any{}, ph.admin)
-			var l ops.PairingRequestsListResult
-			if code != http.StatusOK || json.Unmarshal([]byte(body), &l) != nil {
-				return false
-			}
-			for _, r := range l.Requests {
-				if r.WorkerFingerprintWords == st["worker_words"] {
-					req = r
-					return true
-				}
-			}
-			return false
-		})
-		code, body := ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestAdmit, ops.PairingRequestAdmitArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
-			PairingID: req.PairingID, WorkerFingerprint: req.WorkerFingerprint, HubFingerprint: req.HubFingerprint}, ph.admin)
-		if code != http.StatusOK {
-			t.Fatalf("pairing_request_admit: %d %s", code, body)
-		}
-		return srv.waitState("connected"), srv
+		return st
 	}
 
-	first := newAppInstall(t, ph)
-	st1, srv1 := admit(first)
-	if !strings.HasSuffix(st1["worker"], config.ClaudeNameSuffix) {
-		t.Fatalf("first app Worker named %q", st1["worker"])
+	first, srv1 := install()
+	if st := srv1.status(); st["state"] != "no_hub_address" || !strings.Contains(st["next_step"], "minion_connect") {
+		t.Fatalf("before minion_connect: %v", st)
 	}
-	second := newAppInstall(t, ph)
-	st2, _ := admit(second)
-	if st2["worker"] != st1["worker"]+"-2" {
-		t.Fatalf("second app Worker named %q, first %q", st2["worker"], st1["worker"])
+	// The test Hub's certificate is self-signed: without the fingerprint the
+	// Worker sends nothing and says what is missing.
+	connect(srv1, map[string]any{"hub_url": h.url()})
+	srv1.waitState("hub_not_verified")
+	st := connect(srv1, map[string]any{"hub_url": h.url(), "hub_fingerprint": h.fpr.String()})
+	signIn := st["state"] == "sign_in" && st["sign_in_code"] == e2UserCode && strings.HasPrefix(st["sign_in_address"], idp.url()+"/activate")
+	var wait map[string]string
+	waitFor(t, "the request that waits for approval", func() bool {
+		wait = srv1.status()
+		if wait["state"] == "sign_in" {
+			signIn = signIn || (wait["sign_in_code"] == e2UserCode && strings.Contains(wait["next_step"], wait["sign_in_address"]))
+		}
+		return wait["state"] == "waiting_for_approval"
+	})
+	if !signIn {
+		t.Error("the sign-in address and code were never shown")
 	}
-
-	// Remove the first in the Hub: it drops its pairing and asks again.
-	var wid string
-	rows, err := ph.st.ListWorkers(context.Background())
+	if wait["account"] != "alice@example.com" || wait["confirmation_code"] == "" || !strings.Contains(wait["next_step"], "Registration requests") {
+		t.Fatalf("waiting for approval: %v", wait)
+	}
+	cfg, err := config.LoadFile(filepath.Join(first.state, config.WorkerConfigFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range rows {
+	if v, _, _ := cfg.Lookup(config.KeyServer); v != h.url() {
+		t.Fatalf("server in the config file: %q", v)
+	}
+	approve()
+	st1 := srv1.waitState("connected")
+	if !strings.HasSuffix(st1["worker"], config.ClaudeNameSuffix) {
+		t.Fatalf("first app Worker named %q", st1["worker"])
+	}
+
+	_, srv2 := install()
+	connect(srv2, map[string]any{"hub_url": h.url(), "hub_fingerprint": h.fpr.String()})
+	srv2.waitState("waiting_for_approval")
+	approve()
+	if st2 := srv2.waitState("connected"); st2["worker"] != st1["worker"]+"-2" {
+		t.Fatalf("second app Worker named %q, first %q", st2["worker"], st1["worker"])
+	}
+
+	// Removed in the Hub: the Worker never registers again with its key, and
+	// minion_status says how to start over, without a local path.
+	code, body := h.op(t, ops.OpWorkersList, map[string]any{})
+	var wl ops.WorkersListResult
+	if code != http.StatusOK || json.Unmarshal(body, &wl) != nil {
+		t.Fatalf("workers_list = %d %s", code, body)
+	}
+	var wid string
+	for _, w := range wl.Workers {
 		if w.Name == st1["worker"] {
 			wid = w.ID
 		}
 	}
 	if wid == "" {
-		t.Fatalf("no Worker %s in the Hub", st1["worker"])
+		t.Fatalf("no Worker %s in the Hub: %s", st1["worker"], body)
 	}
-	code, body := ph.do("POST", "/api/v1/ops/"+ops.OpWorkerRemove, ops.WorkerRemoveArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, WorkerID: wid}, ph.admin)
-	if code != http.StatusOK {
-		t.Fatalf("worker_remove: %d %s", code, body)
+	if code, body := h.op(t, ops.OpWorkerRemove, ops.WorkerRemoveArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, WorkerID: wid}); code != http.StatusOK {
+		t.Fatalf("worker_remove = %d %s", code, body)
 	}
-	var again map[string]string
-	waitFor(t, "the removed app Worker pairs again", func() bool {
-		again = srv1.status()
-		return again["state"] == "waiting_to_be_admitted" && again["worker_words"] != ""
-	})
-	// Its key was removed: the Hub does not admit it again with that key, and
-	// minion_status says how to recover without a terminal (gate v3
-	// finding 2).
-	waitFor(t, "the request of the removed key", func() bool {
-		code, body := ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestsList, map[string]any{}, ph.admin)
-		var l ops.PairingRequestsListResult
-		if code != http.StatusOK || json.Unmarshal([]byte(body), &l) != nil {
-			return false
-		}
-		for _, r := range l.Requests {
-			if r.WorkerFingerprintWords == again["worker_words"] {
-				_, _ = ph.do("POST", "/api/v1/ops/"+ops.OpPairingRequestAdmit, ops.PairingRequestAdmitArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
-					PairingID: r.PairingID, WorkerFingerprint: r.WorkerFingerprint, HubFingerprint: r.HubFingerprint}, ph.admin)
-				return true
-			}
-		}
-		return false
-	})
-	waitFor(t, "the recovery of the removed key", func() bool {
+	waitFor(t, "the recovery of the removed Worker", func() bool {
 		st := srv1.status()
-		// The folder is named, but no local path reaches the conversation
-		// (drift v3 item 8).
-		return st["state"] == "pairing_interrupted" && strings.Contains(st["next_step"], config.ClaudeStateDirName) &&
+		return st["state"] == "worker_removed" && strings.Contains(st["next_step"], config.ClaudeStateDirName) &&
 			!strings.Contains(st["next_step"], first.state)
 	})
 }

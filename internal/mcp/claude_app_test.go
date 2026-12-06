@@ -10,17 +10,18 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
-// The extension of the Claude desktop app has exactly nine tools: its status
-// and the session work. No session_create (the Hub does not route it on a
+// The plugin of the Claude desktop app has exactly ten tools: its status, its
+// connect and the session work. No session_create (the Hub does not route it on a
 // Worker's call stream), no pipe, no files, no Worker administration.
 func TestClaudeAppToolList(t *testing.T) {
 	cfg := Config{Backend: newFake(), Ops: ClaudeAppOps(), AllowWrites: true,
-		Status: func(context.Context, string) (any, error) { return map[string]string{}, nil }}
+		Status:  func(context.Context, string) (any, error) { return map[string]string{}, nil },
+		Connect: func(context.Context, string, ConnectArgs) (any, error) { return map[string]string{}, nil }}
 	srv, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{StatusTool, ops.OpAnswer, ops.OpSendKeys, ops.OpSendText, ops.OpSessionCapture, ops.OpSessionSnapshot,
+	want := []string{StatusTool, ConnectTool, ops.OpAnswer, ops.OpSendKeys, ops.OpSendText, ops.OpSessionCapture, ops.OpSessionSnapshot,
 		ops.OpSessionsList, ops.OpSetTask, ops.OpWorkersList}
 	if got := srv.ToolNames(); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("tools %v, want %v", got, want)
@@ -41,7 +42,7 @@ func TestClaudeAppToolList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(srv.ToolNames(), ","); got != strings.Join([]string{StatusTool, ops.OpSessionCapture, ops.OpSessionSnapshot, ops.OpSessionsList, ops.OpWorkersList}, ",") {
+	if got := strings.Join(srv.ToolNames(), ","); got != strings.Join([]string{StatusTool, ConnectTool, ops.OpSessionCapture, ops.OpSessionSnapshot, ops.OpSessionsList, ops.OpWorkersList}, ",") {
 		t.Fatalf("read-only tools %s", got)
 	}
 }
@@ -66,6 +67,25 @@ func TestStatusToolNamesTheClient(t *testing.T) {
 	}})
 	if res := callTool(t, cs, StatusTool, map[string]any{}); !res.IsError || !strings.Contains(text(res), "does not answer") {
 		t.Fatalf("failed status %s", text(res))
+	}
+}
+
+// minion_connect hands its arguments to Connect, without the backend, also
+// while Ready refuses.
+func TestConnectToolTakesTheHubAddress(t *testing.T) {
+	fb := newFake()
+	var got ConnectArgs
+	cs := connect(t, Config{Backend: fb, Ops: ClaudeAppOps(), Ready: func(context.Context) error { return errors.New("no Hub") },
+		Connect: func(_ context.Context, _ string, a ConnectArgs) (any, error) {
+			got = a
+			return map[string]string{"state": "sign_in"}, nil
+		}})
+	res := callTool(t, cs, ConnectTool, map[string]any{"hub_url": "https://hub.example", "hub_fingerprint": "six words"})
+	if res.IsError || !strings.Contains(text(res), `"state":"sign_in"`) || got.HubURL != "https://hub.example" || got.HubFingerprint != "six words" {
+		t.Fatalf("connect %s with %+v", text(res), got)
+	}
+	if fb.callCount() != 0 {
+		t.Fatal("minion_connect called the backend")
 	}
 }
 

@@ -93,7 +93,7 @@ func TestClaudeEndpointStartsAndAttachesToTheWorkerOfItsInstallation(t *testing.
 		t.Fatalf("session %q", session)
 	}
 	st := ep.status(ctx, "claude-ai 0.1.0")
-	if st.Session != session || st.State == claudeStarting || st.State == claudeConnected || st.Worker != "pc-claude" {
+	if st.Session != session || st.State == claudeConnected || st.Worker != "pc-claude" {
 		t.Fatalf("status %+v", st)
 	}
 	mu.Lock()

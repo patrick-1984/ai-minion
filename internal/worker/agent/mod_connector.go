@@ -236,11 +236,10 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	if err := Provide(env, rcv); err != nil {
 		return nil, err
 	}
-	// The managed Android mode and the Worker of a Claude app show the
-	// pairing code through the private status of the control socket, never
-	// on the console or in the log.
+	// The managed Android mode shows the pairing code through the private
+	// status of the control socket, never on the console or in the log.
 	var private *PairingStatus
-	if s.Managed.Android || s.Managed.Claude {
+	if s.Managed.Android {
 		private = NewPairingStatus(d.clock)
 		if err := Provide(env, private); err != nil {
 			return nil, err
@@ -365,7 +364,10 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	if _, enrolled, err := enr.Load(ctx); err != nil || enrolled {
 		return false
 	}
-	if _, ok, err := enr.LoadRegisterResume(ctx); err != nil || !ok {
+	// The Worker of a Claude app registers like a Worker that runs
+	// "minion worker up" without a code: it has no screen for a pairing code
+	// but the conversation, where only the sign-in is shown.
+	if _, ok, err := enr.LoadRegisterResume(ctx); err != nil || (!ok && !s.Managed.Claude) {
 		return false
 	}
 	log := s.logger()
@@ -380,6 +382,11 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 		"hub", hubLabel(hubURL))
 	if _, err := r.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Warn("registration stopped", "error", err.Error())
+		if s.Managed.Claude {
+			// The status shows why; the app's Worker starts over only when
+			// it starts again (minion_connect, the next start of the app).
+			<-ctx.Done()
+		}
 	}
 	return true
 }
@@ -400,12 +407,7 @@ func (d connectorDeps) autoPair(ctx context.Context, s Settings, hubURL string, 
 	}
 	p, err := NewPairer(PairerConfig{
 		HubURL: hubURL, Name: s.Name, Ops: ex.Ops, Features: ex.Features, ExpectHub: expect,
-		Enrollment: enr, Dialer: dialer, Clock: d.clock, Out: s.Out, Logger: log, Private: private,
-		// The Android app pairs with its code only. The Worker of a Claude
-		// app keeps its code private and stays admissible by words (Workers >
-		// Pairing requests), as every other Worker: it has no other screen
-		// than the conversation, where a code would reach Anthropic.
-		NoAdmit: s.Managed.Android,
+		Enrollment: enr, Dialer: dialer, Clock: d.clock, Out: s.Out, Logger: log, Private: private, NoAdmit: private != nil,
 	})
 	if err != nil {
 		log.Warn("cannot start pairing", "error", err.Error())
@@ -426,21 +428,7 @@ func (d connectorDeps) autoPair(ctx context.Context, s Settings, hubURL string, 
 	}
 	if _, err := p.Run(ctx); err != nil && ctx.Err() == nil {
 		log.Warn("pairing stopped", "error", err.Error())
-		if private != nil && s.Managed.Claude && hubKnowsKey(err) {
-			// The app shows the recovery (its private status): this Worker
-			// has no terminal for "minion worker pair --new-code".
-			private.setStopped(PairingStoppedKeyKnown)
-		}
 	}
-}
-
-// hubKnowsKey reports whether a pairing ended because the Hub already knows
-// the Worker's key: it has a Worker row for it (already_paired) or removed it
-// (revoked).
-func hubKnowsKey(err error) bool {
-	var kk *knownKeyError
-	var pe *proto.Error
-	return errors.As(err, &kk) || (errors.As(err, &pe) && (pe.Code == proto.CodeAlreadyPaired || pe.Code == proto.CodeRevoked))
 }
 
 // needsAutoPair reports whether the Worker should pair by itself: a Hub

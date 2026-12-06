@@ -1,0 +1,155 @@
+package cli
+
+// minion_connect of the Minion app plugin (SCOPE REVISION 6): the person
+// tells the Hub address in the conversation, once. It is kept as the setting
+// server of the installation's config file (with hub_fingerprint when given),
+// and the Worker of the installation starts again with it, so that it
+// registers at that Hub like every Worker without an invitation: the Hub runs
+// a sign-in, and minion_status shows its address and code.
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/mcp"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+// claudeConnectWait bounds how long minion_connect waits for the Worker to
+// show the sign-in before it answers with the status as it is.
+var claudeConnectWait = 15 * time.Second
+
+// settings returns the Hub address and the start time this process attaches
+// with.
+func (e *claudeEndpoint) settings() (hub string, started int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.hub, e.started
+}
+
+// claudeHubFromOption reports whether the plugin's option (MINION_SERVER) set
+// the Hub address; then it wins over the config file.
+func claudeHubFromOption(res *config.Resolver) bool {
+	r, err := res.Resolve(config.KeyServer)
+	if err != nil || r.Source != config.SourceEnv {
+		return false
+	}
+	v := strings.TrimSpace(r.Value)
+	return v != "" && !strings.HasPrefix(v, "${")
+}
+
+// connect serves minion_connect: it checks the address and the fingerprint,
+// keeps them in the config file of the installation, makes the Worker start
+// again with them unless it is connected to that Hub already, and answers
+// with the status once the Worker shows its registration (or after
+// claudeConnectWait).
+func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.ConnectArgs) (any, error) {
+	hub, err := config.ValidateServerURL(a.HubURL)
+	if err != nil {
+		return nil, err
+	}
+	if hub == "" {
+		return nil, errors.New("hub_url is required: the address of the Minion Hub, for example https://hub.example.com")
+	}
+	fp := strings.TrimSpace(a.HubFingerprint)
+	if fp != "" {
+		if _, err := identity.ParseFingerprintInput(fp); err != nil {
+			return nil, errors.New("hub_fingerprint must be the Hub's fingerprint: 52 characters or six words, as Administration > " +
+				"Hub identity shows it")
+		}
+	}
+	cur, _ := e.settings()
+	if e.fromOption && cur != hub {
+		return nil, errors.New("the Minion app plugin's option hub_url is set (" + claudeHubLabel(cur) + ") and wins over minion_connect: " +
+			"change it in the plugin's settings")
+	}
+	running, live := e.liveStatus(ctx)
+	if running && live.State == string(agent.ConnConnected) && live.Registration == nil {
+		if cur == hub {
+			return e.status(ctx, caller), nil
+		}
+		return nil, errors.New("the Worker of this app is connected to its Hub (" + claudeHubLabel(cur) + "). To join another Hub, remove " +
+			"it there first, then delete the folder " + claudeShownPath(e.stateDir) + " after quitting the Claude app")
+	}
+	if err := e.saveHubSettings(hub, fp); err != nil {
+		e.log.Warn("minion_connect cannot write the config file of this Claude app installation", "error", err.Error())
+		return nil, errors.New("cannot keep the Hub address in " + claudeShownPath(filepath.Join(e.stateDir, config.WorkerConfigFile)) +
+			"; see the Claude app's log of the Minion plugin")
+	}
+	e.mu.Lock()
+	e.hub, e.hubErr, e.superseded = hub, nil, false
+	// The settings of this call are the newest: an attachment with them
+	// makes a Worker that runs with older ones start again.
+	e.started = time.Now().UnixNano()
+	e.mu.Unlock()
+	select {
+	case e.hubSet <- struct{}{}:
+	default:
+	}
+	if running {
+		// The Worker reads its settings when it starts; the attachment
+		// loop starts it again with these.
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, err := e.local.Call(cctx, agent.OpLocalStop, nil)
+		cancel()
+		if err != nil {
+			e.log.Debug("minion_connect: stop the Worker of this Claude app installation", "error", err.Error())
+		}
+	}
+	e.log.Info("minion_connect: the Hub address of this Claude app installation was set", "hub", claudeHubLabel(hub),
+		"hub_fingerprint", fp != "")
+	deadline := time.Now().Add(claudeConnectWait)
+	for {
+		st := e.status(ctx, caller)
+		switch st.State {
+		case claudeSignIn, claudeApproval, claudeConnected, claudeHubUnverified, claudeRegStopped, claudeRemoved:
+			return st, nil
+		}
+		if time.Now().After(deadline) || !waitCtx(ctx, 250*time.Millisecond) {
+			return st, nil
+		}
+	}
+}
+
+// liveStatus asks the Worker of the installation for its status; running is
+// false when none answers.
+func (e *claudeEndpoint) liveStatus(ctx context.Context) (running bool, r agent.LiveStatusReply) {
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	raw, err := e.local.Call(cctx, agent.OpLocalStatus, nil)
+	if err != nil {
+		return false, r
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return true, agent.LiveStatusReply{}
+	}
+	return true, r
+}
+
+// saveHubSettings keeps server (and hub_fingerprint when given) in the config
+// file of the installation, private like the rest of its state folder.
+func (e *claudeEndpoint) saveHubSettings(hub, fp string) error {
+	if err := os.MkdirAll(e.stateDir, 0o700); err != nil {
+		return err
+	}
+	if err := store.ProtectStateDir(e.stateDir); err != nil {
+		return err
+	}
+	f, err := config.LoadFile(filepath.Join(e.stateDir, config.WorkerConfigFile))
+	if err != nil {
+		return err
+	}
+	f.Set(config.KeyServer, hub)
+	if fp != "" {
+		f.Set(config.KeyHubFingerprint, fp)
+	}
+	return f.Save()
+}

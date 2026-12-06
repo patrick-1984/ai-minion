@@ -264,11 +264,10 @@ func TestClaudeWorkerTakeoverByTheLatestProcess(t *testing.T) {
 	}
 }
 
-// The Worker of a Claude app keeps its pairing code in the private status of
-// its socket (never on a console, in the log or in the legacy status field)
-// and, unlike the Android app, stays admissible by words: an administrator
-// admits it under Workers > Pairing requests.
-func TestClaudeWorkerPairsPrivatelyAndStaysAdmissible(t *testing.T) {
+// The Worker of a Claude app with a Hub address registers (epic E2) instead
+// of pairing, also without the record of a registration that waits: it never
+// shows a pairing code, and its registration is in the local status.
+func TestClaudeWorkerRegistersInsteadOfPairing(t *testing.T) {
 	dir, err := os.MkdirTemp("", "cp")
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +288,7 @@ func TestClaudeWorkerPairsPrivatelyAndStaysAdmissible(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, logs := &syncBuf{}, &logBuf{}
-	env := map[string]string{"MINION_SERVER": "https://hub.example"}
+	env := map[string]string{"MINION_SERVER": "https://127.0.0.1:9"}
 	rt := NewRuntime(r, Options{})
 	if err := rt.Start(context.Background(), Settings{
 		WorkerCore: config.WorkerCore{StateDir: filepath.Join(dir, "state"), Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
@@ -301,26 +300,20 @@ func TestClaudeWorkerPairsPrivatelyAndStaysAdmissible(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
 
-	eventually(t, func() bool { return pd.nCalls() != 0 })
-	if !pd.call(0).AllowAdmit {
-		t.Fatal("the Worker of a Claude app is not admissible by words")
+	eventually(t, func() bool { return strings.Contains(logs.String(), "waits for its registration") })
+	if _, ok := Lookup[*RegistrationStatus](rt); !ok {
+		t.Fatal("no registration status")
 	}
-	priv, ok := Lookup[*PairingStatus](rt)
-	if !ok {
-		t.Fatal("no private pairing status")
+	time.Sleep(300 * time.Millisecond)
+	if n := pd.nCalls(); n != 0 {
+		t.Fatalf("the Worker of a Claude app paired %d times", n)
 	}
-	var cur PairingPresentation
-	eventually(t, func() bool { c, ok := priv.Current(); cur = c; return ok })
-	if !codeRE.MatchString(cur.Code) || cur.WorkerWords == "" {
-		t.Fatalf("presentation %+v", cur)
-	}
-	if strings.Contains(out.String(), cur.Code) || codeRE.MatchString(out.String()) || strings.Contains(logs.String(), cur.Code) {
-		t.Fatal("the pairing code left the private status")
+	if codeRE.MatchString(out.String()) || strings.Contains(logs.String(), "pairing code") {
+		t.Fatal("a pairing code was shown")
 	}
 	typ, data := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalStatus}).next()
 	var status LiveStatusReply
-	if typ != proto.TypeOpResult || json.Unmarshal(data, &status) != nil || status.PendingPairingCode != "" ||
-		status.Pairing == nil || status.Pairing.WorkerWords != cur.WorkerWords {
+	if typ != proto.TypeOpResult || json.Unmarshal(data, &status) != nil || status.PendingPairingCode != "" || status.Pairing != nil {
 		t.Fatalf("status: %s %s", typ, data)
 	}
 }

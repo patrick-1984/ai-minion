@@ -19,16 +19,7 @@ type PairingStatus struct {
 	mu  sync.Mutex
 	cur *PairingPresentation
 	clk transport.Clock
-	// stopped is why the pairing ended without a pairing (a
-	// PairingStopped value), "" while it runs or after it paired.
-	stopped string
 }
-
-// PairingStoppedKeyKnown is why a pairing of a Worker of a Claude app ended:
-// the Hub already knows its key (an admission whose welcome was lost, so the
-// Hub's row exists, or a key that was removed in the Hub), so it cannot be
-// admitted again with that key (gate v3 finding 2).
-const PairingStoppedKeyKnown = "key_known"
 
 // PairingPresentation is what the app shows: the code with its expiry, the
 // Worker's own words, and the Hub words as they were presented. Presented
@@ -46,12 +37,7 @@ type PairingPresentation struct {
 	HubExpected       string `json:"hub_fingerprint_expected,omitempty"`
 	HubWordsExpected  string `json:"hub_words_expected,omitempty"`
 	HubVerified       bool   `json:"hub_verified"`
-	// Resume is true while the code is one the Hub may have committed already
-	// (its connection ended after the Hub was authenticated, or it was
-	// restored after a restart): the Hub then lists no pairing request for
-	// it and waits for the code to be typed (gate v3 finding 2).
-	Resume  bool `json:"resume,omitempty"`
-	expires time.Time
+	expires           time.Time
 }
 
 // NewPairingStatus returns an empty status. A nil clock means the system clock.
@@ -82,40 +68,6 @@ func (s *PairingStatus) Clear() {
 	s.mu.Unlock()
 }
 
-// markResume records that the pending code is a resume (see
-// [PairingPresentation.Resume]).
-func (s *PairingStatus) markResume() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	if s.cur != nil {
-		s.cur.Resume = true
-	}
-	s.mu.Unlock()
-}
-
-// setStopped records why the pairing ended without a pairing.
-func (s *PairingStatus) setStopped(reason string) {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.stopped = reason
-	s.mu.Unlock()
-}
-
-// Stopped returns why the pairing ended without a pairing, "" when it did
-// not.
-func (s *PairingStatus) Stopped() string {
-	if s == nil {
-		return ""
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped
-}
-
 // setHub records the Hub words that arrived after the code was shown.
 func (s *PairingStatus) setHub(root []byte) {
 	if s == nil || len(root) == 0 {
@@ -143,10 +95,9 @@ func (s *PairingStatus) Current() (PairingPresentation, bool) {
 	return *s.cur, true
 }
 
-// present records the code of the Pairer in the private status; resume says
-// that the Hub may have committed this code already.
-func (p *Pairer) present(c identity.PairingCode, root []byte, exp time.Time, resume bool) {
-	pr := PairingPresentation{Code: c.String(), expires: exp, ExpiresAt: exp.UTC().Format(time.RFC3339Nano), Resume: resume}
+// present records the code of the Pairer in the private status.
+func (p *Pairer) present(c identity.PairingCode, root []byte, exp time.Time) {
+	pr := PairingPresentation{Code: c.String(), expires: exp, ExpiresAt: exp.UTC().Format(time.RFC3339Nano)}
 	if p.fpr != "" {
 		pr.WorkerFingerprint, pr.WorkerWords = p.fpr, identity.Fingerprint(p.fpr).Words()
 	}

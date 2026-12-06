@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/mcp"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+)
+
+// minion_connect keeps the Hub address (and the fingerprint) in the private
+// config file of the installation, wakes the attachment loop and answers
+// with the status; it refuses what it cannot use.
+func TestClaudeConnect(t *testing.T) {
+	old := claudeConnectWait
+	claudeConnectWait = 100 * time.Millisecond
+	t.Cleanup(func() { claudeConnectWait = old })
+	newEP := func(local *fakeStatus) *claudeEndpoint {
+		return &claudeEndpoint{stateDir: filepath.Join(t.TempDir(), config.ClaudeStateDirName), name: "pc-claude", ver: "v0.28.0",
+			hubSet: make(chan struct{}, 1), local: local, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	}
+	ctx := context.Background()
+	var fp string
+
+	ep := newEP(&fakeStatus{err: os.ErrNotExist})
+	for _, a := range []mcp.ConnectArgs{{}, {HubURL: "hub.example"}, {HubURL: "https://user:pw@hub.example"},
+		{HubURL: "https://hub.example", HubFingerprint: "not a fingerprint"}} {
+		if _, err := ep.connect(ctx, "", a); err == nil {
+			t.Errorf("connect(%+v) was accepted", a)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(ep.stateDir, config.WorkerConfigFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a refused call wrote the config file")
+	}
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp = key.Fingerprint().String()
+	before := ep.started
+	v, err := ep.connect(ctx, "claude-ai 1", mcp.ConnectArgs{HubURL: " https://hub.example ", HubFingerprint: fp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, ok := v.(appStatus); !ok || st.Hub != "https://hub.example" || st.State != claudeStarting {
+		t.Fatalf("answer %+v", v)
+	}
+	if hub, started := ep.settings(); hub != "https://hub.example" || started <= before {
+		t.Fatalf("settings %q %d", hub, started)
+	}
+	select {
+	case <-ep.hubSet:
+	default:
+		t.Fatal("the attachment loop was not woken")
+	}
+	path := filepath.Join(ep.stateDir, config.WorkerConfigFile)
+	f, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok, _ := f.Lookup(config.KeyServer); !ok || v != "https://hub.example" {
+		t.Fatalf("server %q", v)
+	}
+	if v, _, _ := f.Lookup(config.KeyHubFingerprint); v != fp {
+		t.Fatalf("hub_fingerprint %q, want %q", v, fp)
+	}
+	if runtime.GOOS != "windows" {
+		for p, want := range map[string]os.FileMode{path: 0o600, ep.stateDir: 0o700} {
+			if info, err := os.Stat(p); err != nil || info.Mode().Perm() != want {
+				t.Fatalf("%s: %v %v", p, info.Mode(), err)
+			}
+		}
+	}
+
+	// The plugin's option wins: another address is refused.
+	opt := newEP(&fakeStatus{err: os.ErrNotExist})
+	opt.hub, opt.fromOption = "https://option.example", true
+	if _, err := opt.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err == nil || !strings.Contains(err.Error(), "option") {
+		t.Fatalf("option: %v", err)
+	}
+	// A Worker connected to its Hub does not move to another one.
+	no := false
+	conn := newEP(&fakeStatus{reply: agent.LiveStatusReply{State: string(agent.ConnConnected), Pending: &no}})
+	conn.hub = "https://first.example"
+	if _, err := conn.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err == nil || !strings.Contains(err.Error(), "connected") {
+		t.Fatalf("connected: %v", err)
+	}
+	if v, err := conn.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://first.example"}); err != nil || v.(appStatus).Hub != "https://first.example" {
+		t.Fatalf("same Hub: %v %v", v, err)
+	}
+}

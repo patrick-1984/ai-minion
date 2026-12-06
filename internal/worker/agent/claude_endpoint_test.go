@@ -2,9 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
 	"log/slog"
 	"reflect"
 	"slices"
@@ -264,32 +261,21 @@ func TestClaudeWorkerStopsWhenRemoved(t *testing.T) {
 	}
 }
 
-// A pairing that ended because the Hub knows the key reaches the local
-// status of the Worker, which the extension turns into its recovery (gate v3
-// finding 2).
-func TestPairingStoppedReachesTheLocalStatus(t *testing.T) {
-	if !hubKnowsKey(&knownKeyError{cause: protoAlreadyPaired()}) || !hubKnowsKey(fmt.Errorf("x: %w", proto.NewError(proto.CodeRevoked, "gone"))) ||
-		hubKnowsKey(io.EOF) || hubKnowsKey(ErrHubFingerprintMismatch) {
-		t.Fatal("hubKnowsKey")
-	}
-	priv := NewPairingStatus(nil)
-	if priv.Stopped() != "" {
-		t.Fatal("a new status is stopped")
-	}
-	priv.setStopped(PairingStoppedKeyKnown)
-	live, err := LiveStatusSource{Private: priv}.LiveStatus(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := json.Marshal(NewLiveStatusReply("/s", live))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var back LiveStatusReply
-	if err := json.Unmarshal(b, &back); err != nil || back.PairingStopped != PairingStoppedKeyKnown {
-		t.Fatalf("reply %s", b)
-	}
-	if again, err := back.LiveStatus(); err != nil || again.PairingStopped != PairingStoppedKeyKnown {
-		t.Fatalf("round trip %+v, %v", again, err)
+// The app's tools name the two stops they have a step for: a Hub this
+// computer cannot verify, and a key the Hub removed.
+func TestClaudeRegistrationCause(t *testing.T) {
+	for _, c := range []struct {
+		v    RegistrationView
+		want string
+	}{
+		{RegistrationView{State: RegistrationStopped, Error: ErrRegisterHubUnverified.Error()}, ClaudeCauseHubUnverified},
+		{RegistrationView{State: RegistrationStopped, Error: errRegisterKeyRevoked.Error()}, ClaudeCauseKeyRevoked},
+		{RegistrationView{State: RegistrationStopped, Error: "something else"}, ""},
+		{RegistrationView{State: RegistrationRejected, Error: errRegisterKeyRevoked.Error()}, ""},
+		{RegistrationView{State: proto.RegisterAwaitingLogin}, ""},
+	} {
+		if got := ClaudeRegistrationCause(c.v); got != c.want {
+			t.Errorf("%+v: %q, want %q", c.v, got, c.want)
+		}
 	}
 }

@@ -23,27 +23,28 @@ The plugin is `minion-app` in the marketplace `patrick-1984/marketplace`. It hol
 | # | Where | Step |
 | --- | --- | --- |
 | 1 | Claude app | **Customize > Plugins > Add > Add marketplace**: `patrick-1984/marketplace` (skip if it is there), then install **minion-app**. |
-| 2 | PC | Give the Hub address: create the file `~/.minion-claude-app/config.json` (`%USERPROFILE%\.minion-claude-app\config.json` on Windows) with `{"server": "https://hub.example.com"}`, your Hub's address. Cowork never asks for a plugin's settings; where the app offers **Configure** for the plugin (Claude Code: `/plugin`, or `claude plugin install minion-app@patrick-1984 --config minion.hub_url=https://hub.example.com`), its option `hub_url` does the same and wins over the file. |
-| 3 | Claude app | Quit and reopen the app. In Cowork on this computer: "Show the Minion status". Allow the tool. The first start downloads the program (a few seconds). The answer names the Worker (`<computer>-claude`), its six words and "waiting to be admitted". |
-| 4 | Hub | **Workers > Pairing requests**: the row with the same six words, **Admit**. The Worker is enrolled and approved in one step. |
-| 5 | Hub | **Access > Grants > Add grant**: **From** "Every shared session on a Worker" = the new Worker; **To** the sessions or Workers it may use; level View, Message or Control. |
-| 6 | Claude app | "List my Minion sessions", "What is session build doing?", "Ask the agent in build to run the tests". |
+| 2 | Claude app | In Cowork on this computer (or Duet): "Connect Minion to my Hub https://hub.example.com". Claude calls `minion_connect` once; allow the tool. The first start downloads the program (a few seconds). The answer shows a sign-in address and a code. |
+| 3 | Any browser | Open the address (on any device), check that it shows the same code, and sign in with your account. The Hub runs this sign-in; the app never sees your password or a token. Without device sign-in at your identity provider, the address is a Hub page and there is no code. |
+| 4 | Claude app | "Show the Minion status": signed in as your account, the Worker's name (`<computer>-claude`), a confirmation code, "waiting for approval". |
+| 5 | Hub | **Registration requests**: an administrator approves the request (the row shows the same confirmation code). With a Hub account of your own you may approve your own request on the registration page that the status names, by typing the confirmation code. |
+| 6 | Hub | **Access > Grants > Add grant**: **From** "Every shared session on a Worker" = the new Worker; **To** the sessions or Workers it may use; level View, Message or Control. |
+| 7 | Claude app | "List my Minion sessions", "What is session build doing?", "Ask the agent in build to run the tests". |
 
-Nothing else is installed: no terminal, no `PATH`, no second program. Later starts need nothing: the Worker comes online when the app starts and goes offline about a minute after the app is closed.
+Nothing else is installed: no terminal, no `PATH`, no second program, no file to edit. The Hub address is kept as `server` in the Worker's config file `~/.minion-claude-app/config.json` (`%USERPROFILE%\.minion-claude-app\config.json` on Windows); later starts need nothing: the Worker comes online when the app starts and goes offline about a minute after the app is closed. Where the app offers **Configure** for the plugin (Claude Code: `/plugin`, or `claude plugin install minion-app@patrick-1984 --config minion.hub_url=https://hub.example.com`), its option `hub_url` sets the address instead and wins over `minion_connect`.
 
-- **Admit needs an administrator, and the Worker must be able to check the Hub**: either this PC trusts the Hub's certificate (a certificate from a public authority, or one your PC's trust store accepts), or the Worker has the Hub's fingerprint (below). Otherwise the Hub shows no pairing request for the app.
-- **An internal Hub whose certificate this PC does not trust**: add the setting `hub_fingerprint` that every Worker has ([pairing](pairing.md)) to the same config file, best in step 2: `{"server": "https://hub.example.com", "hub_fingerprint": "<the 52 characters>"}`. Added later: quit the Claude app and wait two minutes (the app's Worker stops about a minute after the app closes and reads the setting only when it starts). An administrator reads the 52 characters under **Administration > Hub identity**, on **Add worker**, or with `minion hub identity --words` on the Hub host ([Hub identity](hub-identity.md)). Then open the app: `minion_status` says that only the Hub with these words is accepted, and the request appears under **Workers > Pairing requests**. The pairing code is never shown in a conversation.
-- **Not an administrator?** Ask an administrator to admit the Worker and then reassign it to you (administrators can reassign Workers, see [pairing](pairing.md)).
+- **Self-registration must be on at the Hub**, as for every Worker that joins without an invitation code ([adding a Worker](pairing.md)): a sign-in provider with a registration domain for your account, or local accounts for registration.
+- **An internal Hub whose certificate this PC does not trust**: the status says `hub_not_verified`. An administrator reads the Hub's fingerprint (52 characters or six words) under **Administration > Hub identity**, or with `minion hub identity --words` on the Hub host ([Hub identity](hub-identity.md)); then "Connect Minion to https://hub.example.com with the fingerprint <...>": `minion_connect` keeps it as `hub_fingerprint` and only that Hub is accepted.
 - **Several PCs or OS users** are several Workers: the Hub names them `<computer>-claude`, `<computer>-claude-2` and so on. Rename them in the Hub like any Worker.
 - **Fallback install**: if the marketplace route refuses the plugin, **Customize > Plugins > Add > Upload plugin** with a zip of the plugin's folder (`app/` of patrick-1984/ai-minion-plugin at the release tag).
 
 ## What the app can do
 
-The plugin's server has nine tools:
+The plugin's server has ten tools:
 
 | Tool | What it does |
 | --- | --- |
-| `minion_status` | Which Worker the tools act as, its Hub (shown without credentials), its state (no Hub address, starting, Hub not reachable, waiting to be admitted, waiting for approval, connected, pairing interrupted, settings changed), the words to compare, the next step, the calling client and the session of this connection. Never a key and never a pairing code. |
+| `minion_status` | Which Worker the tools act as, its Hub (shown without credentials), its state (no Hub address, starting, Hub not reachable, Hub not verified, sign in, waiting for approval, registration stopped, connected, Worker removed, settings changed), the sign-in address and code, the account and the confirmation code, the next step, the calling client and the session of this connection. Never a key, a token or a pairing code. |
+| `minion_connect` | Once: keeps the Hub address (and, when the Hub's certificate cannot be verified, its fingerprint) and starts the app's Worker, which registers at that Hub; answers like `minion_status` |
 | `workers_list` | The Workers this app's Worker reaches through its grants |
 | `sessions_list` | The sessions of one of them (with its `worker_id`, required). The app's own connections are not listed here: `minion_status` names the calling one |
 | `session_snapshot`, `session_capture` | Read a session's screen (cleaned by the target Worker, as always) |
@@ -82,22 +83,23 @@ Any program of your OS user can use the app's Worker through its local socket, a
 
 ## Change, update, remove
 
-- **Hub address**: change `server` in the config file (or the plugin's option), then quit and reopen the app. A Worker that is already paired with another Hub must be removed there first (or its state folder deleted).
+- **Hub address**: `minion_connect` sets it while the Worker is not connected yet. A Worker that joined a Hub stays with it: remove it there first, quit the app and delete its state folder, then connect again.
 - **Update**: the plugin updates with the marketplace; each plugin version is pinned to one Minion version, which the next start downloads. Older program folders in the state folder are removed.
 - **Remove**: uninstall the plugin; then remove the Worker in the Hub. The state folder `~/.minion-claude-app` (`%USERPROFILE%\.minion-claude-app` on Windows) holds the Worker's key and the downloaded program; delete it to drop the key. Reinstalling without deleting it continues as the same Worker.
-- **Remove in the Hub**: the Worker drops its pairing and asks to be admitted again, but the Hub does not admit its removed key a second time: `minion_status` then says `pairing_interrupted`; see Troubleshooting.
+- **Remove in the Hub**: the Worker stops; the Hub never takes its removed key again, so `minion_status` then says `worker_removed`; see Troubleshooting.
 
 ## Troubleshooting
 
 | `minion_status` says | Do this |
 | --- | --- |
-| `no_hub_address` | Set the Hub address (Install, step 2), then quit and reopen the app |
+| `no_hub_address` | Tell Claude your Hub's address: it calls `minion_connect` (Install, step 2) |
 | `starting` | Ask again after a few seconds. The Worker's log is `worker-launch.log` in the state folder. Tool answers show local paths as `~/...`; the full paths are only in the local logs |
 | `hub_not_reachable` | Check the address and that the PC reaches the Hub. On macOS allow Claude in **System Settings > Privacy & Security > Local Network**: a "no" there looks like an unreachable Hub |
-| `waiting_to_be_admitted` without words, for a long time | The Hub does not answer: as above |
-| `waiting_to_be_admitted` with words, but no pairing request in the Hub | The PC does not trust the Hub's certificate: set `hub_fingerprint` (see [Install](#install)) |
-| `waiting_for_approval` | An administrator approves the Worker (Workers) |
-| `pairing_interrupted` | The Hub already knows the Worker's key: an admission was cut off before the app received it, or the Worker was removed in the Hub. Remove the Worker in the Hub (Workers) if it is listed, quit the Claude app, wait two minutes (its Worker stops about a minute later), delete everything in the state folder (`~/.minion-claude-app`, `%USERPROFILE%\.minion-claude-app` on Windows) except `config.json`, which keeps the Hub address, and open the app again: the Worker asks to be admitted with a new key (step 4). The pairing code is never shown in a conversation |
+| `hub_not_verified` | The PC does not trust the Hub's certificate: connect again with the Hub's fingerprint (see [Install](#install)) |
+| `sign_in` | Open the sign-in address and sign in (Install, step 3). A refused sign-in (an account of a domain that may not register, an e-mail that is not verified) is named in `detail`; the next start shows a new sign-in. If the Hub offers several sign-in providers, the app cannot choose one: ask an administrator |
+| `waiting_for_approval` | An approver approves the request under **Registration requests** (Install, step 5) |
+| `registration_stopped` | The request was rejected or expired, or the Hub does not offer self-registration (`detail` says which): call `minion_connect` again to start a new one |
+| `worker_removed` | The Worker was removed in the Hub, which never takes its key again. Quit the Claude app, wait two minutes (its Worker stops about a minute later), delete everything in the state folder (`~/.minion-claude-app`, `%USERPROFILE%\.minion-claude-app` on Windows) except `config.json`, which keeps the Hub address, and open the app again: the Worker registers with a new key and shows a new sign-in |
 | `settings_changed` | The app started the plugin's server again with another Hub address or a newer version, and this conversation still has the old one: start a new conversation, or quit and reopen the app |
 
 - **No Minion tools at all**: the server did not start. The app's log of the plugin's server names the cause: no network at the first start (the program is downloaded once), a download that did not match the pinned checksum (refused on purpose; try again later, report it if it stays so), or a PC that is neither Windows nor macOS.
@@ -107,7 +109,7 @@ Any program of your OS user can use the app's Worker through its local socket, a
 
 On the owner's PC, with the plugin version of the release candidate. Note every result; the check is passed only when Duet does steps 4 to 7.
 
-1. Install the plugin (steps 1 to 4 above, no grant yet) and check it in Cowork: "Show the Minion status" says `connected` and names this connection's session.
+1. Install and connect the plugin (steps 1 to 5 above, no grant yet) and check it in Cowork: "Show the Minion status" says `connected` and names this connection's session.
 2. Open Duet and ask: "Which Minion tools do you have? Call minion_status." A status answer means Duet uses the plugin's local server; "no such tool" means it does not (then stop and report).
 3. Record how conversations and Duet map to sessions: call `minion_status` in two Cowork conversations and in Duet. Note the `session` each shows, and the `app-...` sessions on the Hub's Workers page. The same session in two places means the app serves them from one process: a grant from that session covers both.
 4. **Refusal before a grant.** In Duet: "List the Workers you reach, then the sessions of the Worker <name>, then read session <s>". Expected: no Worker other than the ones a grant covers, and the read is refused.
