@@ -166,6 +166,17 @@ type RemoveResult struct {
 // the removal back, and a failed removal leaves exactly one record, with
 // outcome "failed".
 func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string) (RemoveResult, error) {
+	return r.remove(ctx, actor, workerID, nil)
+}
+
+// errKept ends the removal transaction of a Worker that the check of
+// [Remover.remove] keeps.
+var errKept = errors.New("workers: the Worker is kept")
+
+// remove is [Remover.Remove]. keep, when not nil, runs first in the removal
+// transaction: when it reports true, the transaction rolls back, nothing is
+// removed or audited, and remove returns errKept.
+func (r *Remover) remove(ctx context.Context, actor RemoveActor, workerID string, keep func(ctx context.Context, tx *sql.Tx) (bool, error)) (RemoveResult, error) {
 	if actor.ID == "" {
 		return RemoveResult{}, errors.New("workers: removal without an actor")
 	}
@@ -175,6 +186,15 @@ func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string
 	}
 	removedAt := store.UnixMS(r.cfg.Now())
 	err = r.cfg.Store.Tx(ctx, func(tx *sql.Tx) error {
+		if keep != nil {
+			kept, err := keep(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if kept {
+				return errKept
+			}
+		}
 		for _, c := range []Cleanup{r.cfg.Trust, r.cfg.Keys} {
 			if c == nil {
 				continue
@@ -191,6 +211,9 @@ func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string
 		}
 		return nil
 	})
+	if errors.Is(err, errKept) {
+		return RemoveResult{}, errKept
+	}
 	if err != nil {
 		_ = r.cfg.Auditor.Record(context.WithoutCancel(ctx), r.event(actor, workerID, AuditOutcomeFailed))
 		if errors.Is(err, store.ErrWorkerNotFound) {

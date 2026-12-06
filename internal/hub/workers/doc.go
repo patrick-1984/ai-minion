@@ -93,5 +93,14 @@
 // key, and only that key can use it. The operations that serve codes are in
 // internal/hub/api (h_invitation_codes.go).
 //
+// # Automatic removal
+//
+// autoremove.go is the hourly job of the automatic removal of Workers that
+// stay offline ([AutoRemover], epic E9): it stamps the connected Workers and
+// the Hub's last_alive_at and, with worker_auto_remove_offline_days set,
+// removes every Worker that is not connected and was last seen longer ago,
+// through the [Remover] with the actor "system". The connect endpoint writes
+// last_seen_at when a connection is registered and when it ends.
+//
 // Owner: Story 4.3 and later stories of epic 4.
 package workers
