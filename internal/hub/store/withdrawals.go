@@ -126,15 +126,48 @@ func (s *Store) appendWithdrawals(ws ...Withdrawal) error {
 	for _, w := range ws {
 		line, err := json.Marshal(w)
 		if err != nil {
-			return fmt.Errorf("store: write the withdrawal list: %w", err)
+			return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
 		}
 		buf = append(append(buf, line...), '\n')
 	}
 	s.withdrawMu.Lock()
 	defer s.withdrawMu.Unlock()
 	if err := appendWithdrawalLines(filepath.Join(s.dir, WithdrawalsFile), buf); err != nil {
-		return fmt.Errorf("store: write the withdrawal list: %w", err)
+		return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
 	}
+	return nil
+}
+
+// withdrawalListError is an error of the withdrawal list itself (reading or
+// writing the file), as distinct from an error of the database.
+type withdrawalListError struct{ error }
+
+func (e withdrawalListError) Unwrap() error { return e.error }
+
+// ensureWithdrawalList creates the list, empty and private, when it does not
+// exist yet, so that a Hub with no withdrawal has its list as well: a restore
+// over a database that cannot be read then finds it.
+func (s *Store) ensureWithdrawalList() error {
+	s.withdrawMu.Lock()
+	defer s.withdrawMu.Unlock()
+	p := filepath.Join(s.dir, WithdrawalsFile)
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
+			return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
+		}
+		return nil
+	}
+	f, err := createPrivate(p)
+	if errors.Is(err, os.ErrExist) {
+		return nil
+	}
+	if err == nil {
+		err = errors.Join(f.Sync(), f.Close())
+	}
+	if err != nil {
+		return withdrawalListError{fmt.Errorf("store: write the withdrawal list: %w", err)}
+	}
+	syncWithdrawalsDir(s.dir)
 	return nil
 }
 
@@ -206,7 +239,7 @@ func ReadWithdrawals(dir string) ([]Withdrawal, error) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("store: read the withdrawal list: %w", err)
+		return nil, withdrawalListError{fmt.Errorf("store: read the withdrawal list: %w", err)}
 	}
 	var out []Withdrawal
 	for _, line := range bytes.Split(b, []byte{'\n'}) {
@@ -281,7 +314,8 @@ var withdrawalTables = map[string]string{
 // In the same transaction every final withdrawal that the database holds and
 // the list lacks is appended to the list: its tombstones, its revoked API
 // keys, invitation keys and codes (retired codes among them), the uses of its one-time keys and codes,
-// and the grants its audit log records as revoked. It can be repeated: a
+// and the grants its audit log records as revoked. A list that does not exist
+// yet is created, empty when there is nothing to add. It can be repeated: a
 // second run changes nothing. The Hub runs it at every start, after the
 // migrations and before any endpoint opens, and "minion hub restore" at its
 // end; there is no way to skip it.
@@ -314,6 +348,10 @@ func (s *Store) ApplyWithdrawals(ctx context.Context) (WithdrawalsApplied, error
 		}
 		missing := withdrawalsNotIn(list, held)
 		out.Added = len(missing)
+		if len(missing) == 0 {
+			// A Hub with nothing to add has its list all the same.
+			return s.ensureWithdrawalList()
+		}
 		return s.appendWithdrawals(missing...)
 	})
 	if err != nil {
