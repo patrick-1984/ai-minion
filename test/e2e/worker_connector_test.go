@@ -70,6 +70,11 @@ type connHub struct {
 	// Hub serves.
 	current proto.Version
 	onStart func(*workers.Service)
+	// beforeE4 plays a Hub older than the access map (epic E4), also one
+	// rolled back to such a release: its service reads no facts of access
+	// maps, so its welcome has no enforcement member and it sends no map. Set
+	// before a (re)start, like current.
+	beforeE4 bool
 
 	mu  sync.Mutex
 	svc *workers.Service
@@ -123,10 +128,14 @@ func newConnHubWith(t *testing.T, current proto.Version, onStart func(*workers.S
 func (h *connHub) start(addr string) {
 	h.t.Helper()
 	id := hubidtest.Open(h.t, h.st, h.dir)
-	svc, err := workers.NewService(context.Background(), workers.ServiceOptions{
+	opts := workers.ServiceOptions{
 		Identity: id, Store: h.st, Limiter: openLimiter{},
 		Logger: slog.New(slog.NewTextHandler(&syncLog{}, nil)), Current: h.current,
-	})
+	}
+	if h.beforeE4 {
+		opts.Store, opts.Chain, opts.RemoveWorker = storeBeforeE4{h.st}, workers.ChainSource(h.st), h.st.TombstoneWorker
+	}
+	svc, err := workers.NewService(context.Background(), opts)
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -189,6 +198,10 @@ func (h *connHub) enrol(key []byte, name string) store.WorkerRow {
 	}
 	return w
 }
+
+// storeBeforeE4 is the Hub's store as a Hub older than epic E4 uses it: it
+// offers no facts of access maps (workers.AccessMapStore).
+type storeBeforeE4 struct{ workers.Store }
 
 // openLimiter admits every connect: the Worker retries fast in these tests.
 type openLimiter struct{}
