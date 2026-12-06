@@ -148,10 +148,15 @@ func (a *AutoRemover) RunOnce(ctx context.Context) ([]string, error) {
 		if err := ctx.Err(); err != nil {
 			return removed, err
 		}
+		// A setting changed meanwhile ends the run; the next run uses it.
+		if d, err := a.cfg.Days(); err != nil || d != days {
+			return removed, nil
+		}
 		// No connection of the Worker can register while it is removed, and
-		// the transaction reads last_seen_at again.
+		// the transaction reads last_seen_at again. A removal that has begun
+		// is not cut short by the stop of the job.
 		online, err := a.cfg.Registry.WhileOffline(id, func() error {
-			_, err := a.cfg.Remover.remove(ctx, RemoveActor{ID: AutoRemoveActor}, id,
+			_, err := a.cfg.Remover.remove(context.WithoutCancel(ctx), RemoveActor{ID: AutoRemoveActor}, id,
 				func(ctx context.Context, tx *sql.Tx) (bool, error) {
 					seenBefore, err := a.cfg.Store.WorkerSeenBeforeTx(ctx, tx, id, cutoff)
 					return !seenBefore, err

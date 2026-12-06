@@ -759,8 +759,8 @@ func (h *Handler) recordHubCheck(ctx context.Context, w store.WorkerRow, check s
 const lastSeenTimeout = 5 * time.Second
 
 // recordLastSeen writes the present time into the Worker's last_seen_at
-// (epic E9: automatic removal of offline Workers) when its connection is
-// registered and when it ends. A failure is logged; it does not refuse or end
+// (epic E9: automatic removal of offline Workers) when its connection is about
+// to be registered and when it ends. A failure is logged; it does not refuse or end
 // the connection.
 func (h *Handler) recordLastSeen(ctx context.Context, workerID string) {
 	m, ok := h.cfg.Repository.(interface {
@@ -983,6 +983,10 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	}
 	facts := CleanFacts(c.res.Worker.WorkerFacts)
 	h.recordHubCheck(ctx, w, facts.HubCheck)
+	// last_seen_at is written before the connection is registered, so that the
+	// automatic removal never finds a Worker that was registered, however
+	// briefly, with an older time.
+	h.recordLastSeen(ctx, w.ID)
 	admitted := h.cfg.Registry.AddAdmitted(Online{
 		WorkerID: w.ID,
 		Name:     w.Name,
@@ -1017,7 +1021,6 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	if h.afterRecheck != nil {
 		h.afterRecheck()
 	}
-	h.recordLastSeen(ctx, w.ID)
 
 	streams := make(chan struct{})
 	go func() {
