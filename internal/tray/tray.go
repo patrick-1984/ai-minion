@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,7 +212,7 @@ func SignInText(s Status) (text string, final bool) {
 			names = append(names, p.Name)
 		}
 		return refused + "This Hub offers several identity providers: " + strings.Join(names, ", ") +
-			".\nChoose one in a terminal: minion worker up --server " + s.HubURL, false
+			".\nChoose one in the window that opened, or in a terminal: minion worker up --server " + s.HubURL, false
 	case r.Method == proto.SignInDevice:
 		first := "Code: " + r.SignInCode
 		if why != "" {
@@ -222,6 +223,32 @@ func SignInText(s Status) (text string, final bool) {
 	}
 	return refused + "Sign in to register this Worker.\nOpen this address in a browser on any device:\n\n" + r.Address +
 		"\n\nWaiting for sign-in...", false
+}
+
+// SignInAddress returns the address to open of a text of [SignInText]: the
+// line that is an absolute http or https address with a host, or "".
+func SignInAddress(text string) string {
+	for _, l := range strings.Split(text, "\n") {
+		if l = strings.TrimSpace(l); webAddress(l) {
+			return l
+		}
+	}
+	return ""
+}
+
+// OpenAddress opens an absolute http or https address in the browser of the
+// system (Windows: its URL handler).
+func OpenAddress(address string) error {
+	if !webAddress(address) {
+		return errors.New("not a web address")
+	}
+	return openAddress(address)
+}
+
+func webAddress(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil &&
+		!strings.ContainsAny(s, " \t")
 }
 
 // Mismatch is true when the pinned Hub key was recorded as a mismatch or the
@@ -312,6 +339,9 @@ type Dialogs interface {
 	Error(text string)
 	// SignIn opens the sign-in window; ok is false when it cannot be shown.
 	SignIn() (w Window, ok bool)
+	// ChooseProvider asks which identity provider to sign in with; index is
+	// one of names.
+	ChooseProvider(names []string) (index int, ok bool)
 }
 
 // Window is a dialog whose text changes until the person closes it.
@@ -340,6 +370,9 @@ type Controller struct {
 	// SignInEvery is the pause between two looks at the status while the
 	// sign-in window is open; zero means 2 seconds.
 	SignInEvery time.Duration
+	// SendChoice gives the running Worker the identity provider the person
+	// chose (the local operation worker_register_choose); nil asks nothing.
+	SendChoice func(ctx context.Context, providerID string) error
 
 	mu   sync.Mutex // one action at a time
 	last Status
@@ -530,7 +563,7 @@ func (c *Controller) followSignIn() {
 	if every <= 0 {
 		every = signInEvery
 	}
-	last := ""
+	last, asked := "", ""
 	for {
 		c.mu.Lock()
 		c.refresh()
@@ -544,6 +577,21 @@ func (c *Controller) followSignIn() {
 		if final {
 			w.Complete()
 			return
+		}
+		// Several identity providers: the person chooses one here, once for
+		// each offer (a refused sign-in offers them again).
+		if r := s.Registration; r != nil && r.State == proto.RegisterAwaitingLogin && len(r.Providers) > 0 && c.SendChoice != nil &&
+			text != asked {
+			asked = text
+			names := make([]string, len(r.Providers))
+			for i, p := range r.Providers {
+				names[i] = p.Name
+			}
+			if i, ok := c.D.ChooseProvider(names); ok && i >= 0 && i < len(r.Providers) {
+				if err := c.SendChoice(context.Background(), r.Providers[i].ID); err != nil {
+					c.D.Error("The choice of the identity provider was not taken: " + err.Error())
+				}
+			}
 		}
 		select {
 		case <-w.Done():

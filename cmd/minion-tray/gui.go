@@ -13,10 +13,15 @@ import (
 	"fyne.io/systray"
 	"github.com/ncruces/zenity"
 
+	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/tray"
 )
 
 const pollEvery = 5 * time.Second
+
+// registerChooseOp is the local operation that answers the provider choice
+// of a registration (agent.OpLocalRegisterChoose).
+const registerChooseOp = "worker_register_choose"
 
 // dialogs are the native dialogs of zenity (a Windows dialog, osascript on
 // macOS, the zenity program on Linux).
@@ -47,8 +52,8 @@ func (dialogs) HubKey() (string, bool) {
 // SignIn opens the sign-in window: a progress dialog whose text follows the
 // registration. The progress window of Windows shows only the first line of
 // the text: there a text with more lines (the address, the code, the reason of
-// a refusal) is also shown whole in a message box, the newest one after the
-// box that is open is closed.
+// a refusal) is also shown whole in a message box with an action that opens
+// the address; a newer text closes the box that is open and takes its place.
 func (dialogs) SignIn() (tray.Window, bool) {
 	d, err := zenity.Progress(zenity.Title("Minion: sign in"), zenity.Pulsate(), zenity.CancelLabel("Close"))
 	if err != nil {
@@ -59,17 +64,62 @@ func (dialogs) SignIn() (tray.Window, bool) {
 	if runtime.GOOS == "windows" {
 		w.details = make(chan string, 1)
 		go func() {
+			var stop context.CancelFunc
+			defer func() {
+				if stop != nil {
+					stop()
+				}
+			}()
 			for {
 				select {
 				case <-d.Done():
 					return
 				case text := <-w.details:
-					_ = zenity.Info(text, zenity.Title("Minion: sign in"))
+					if stop != nil {
+						stop()
+					}
+					ctx, cancel := context.WithCancel(context.Background())
+					stop = cancel
+					go signInDetails(ctx, text)
 				}
 			}
 		}()
 	}
 	return w, true
+}
+
+// signInDetails shows the whole text of the sign-in window until ctx ends or
+// the person closes it; "Open in browser" opens its address.
+func signInDetails(ctx context.Context, text string) {
+	opts := []zenity.Option{zenity.Title("Minion: sign in"), zenity.Context(ctx)}
+	addr := tray.SignInAddress(text)
+	if addr != "" {
+		opts = append(opts, zenity.ExtraButton("Open in browser"))
+	}
+	if err := zenity.Info(text, opts...); errors.Is(err, zenity.ErrExtraButton) {
+		if err := tray.OpenAddress(addr); err != nil {
+			zenityError(err)
+		}
+	}
+}
+
+// ChooseProvider asks which identity provider to sign in with.
+func (dialogs) ChooseProvider(names []string) (int, bool) {
+	labels, _ := tray.PickLabels(names)
+	out, err := zenity.List("This Hub offers several identity providers. Sign in with:", labels,
+		zenity.Title("Minion: sign in"), zenity.OKLabel("Sign in"))
+	if err != nil {
+		if !errors.Is(err, zenity.ErrCanceled) {
+			zenityError(err)
+		}
+		return 0, false
+	}
+	for i, l := range labels {
+		if l == out {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 // progressWindow is the sign-in window; details, when not nil, takes the
@@ -213,7 +263,10 @@ func runTray() error {
 		return err
 	}
 	m := &menu{}
-	c := &tray.Controller{R: tray.ExecRunner{Path: path}, D: dialogs{}, V: m}
+	c := &tray.Controller{R: tray.ExecRunner{Path: path}, D: dialogs{}, V: m, SendChoice: func(ctx context.Context, id string) error {
+		_, err := client.Local().Call(ctx, registerChooseOp, map[string]string{"provider_id": id})
+		return err
+	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	systray.Run(func() {
 		systray.SetIcon(iconBytes(colorGray))
