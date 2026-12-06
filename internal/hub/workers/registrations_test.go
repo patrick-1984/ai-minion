@@ -605,6 +605,32 @@ func TestRegistrationServiceRefusals(t *testing.T) {
 		})
 	}
 
+	// The policy is checked again once the filing holds the write lock: a
+	// provider or domain change made meanwhile refuses the sign-in.
+	t.Run("changed while filed", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		key := newKey(t)
+		w := h.connect(key)
+		p := w.pending()
+		who := aliceIdP
+		who.Recheck = func(context.Context) error { return &SignInRefusedError{Reason: proto.SignInRefusedDomain} }
+		h.signIn.signIn(t, fakeResult{who: who})
+		f := w.refused(proto.CodeSignInRefused)
+		var d struct{ Reason string }
+		if json.Unmarshal(f.Details, &d) != nil || d.Reason != proto.SignInRefusedDomain {
+			t.Errorf("details = %s", f.Details)
+		}
+		if rows := h.requests(); len(rows) != 0 {
+			t.Errorf("stored: %+v", rows)
+		}
+		if ev := h.audited(AuditRegistrationSignInRefused); len(ev) != 1 || ev[0].Target != p.RequestID {
+			t.Errorf("audit = %+v", ev)
+		}
+		if again := h.connect(key).pending(); again.RequestID != p.RequestID || again.SignIn == nil {
+			t.Errorf("the next connection = %+v", again)
+		}
+	})
+
 	t.Run("on the page", func(t *testing.T) {
 		h := newRegHub(t, nil)
 		h.signIn.set(oneIdP, ErrSignInUnavailable)

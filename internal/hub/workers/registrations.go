@@ -91,6 +91,10 @@ func (e *SignInRefusedError) Error() string {
 type SignInIdentity struct {
 	ProviderID, Issuer, Subject, Email string
 	LocalUserID                        string
+	// Recheck, when not nil, checks the provider and its domains again once
+	// the filing holds the write lock; a [*SignInRefusedError] refuses the
+	// sign-in, any other error fails the filing.
+	Recheck func(context.Context) error
 }
 
 // DeviceSignIn is a started device sign-in at an identity provider. The
@@ -656,7 +660,14 @@ func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentit
 	e.filing = true
 	deadline := e.deadline
 	s.mu.Unlock()
-	perr := s.insert(ctx, e, who, method, deadline)
+	perr, refusal := s.insert(ctx, e, who, method, deadline)
+	if refusal != "" {
+		s.mu.Lock()
+		e.filing = false
+		s.mu.Unlock()
+		s.refused(ctx, e, refusal)
+		return perr
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.filing = false
@@ -680,28 +691,39 @@ func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentit
 // filing waited (for the settings or the write lock).
 var errSignInLate = errors.New("the time for the sign-in ended before the request was filed")
 
+// errLocalOff refuses the filing by a local Hub account while the Hub does
+// not allow local accounts to register.
+var errLocalOff = errors.New("local Hub accounts do not register Workers on this Hub")
+
 // insert runs the filing transaction of e; the sign-in must end before
-// deadline, also when the transaction waited for the write lock.
-func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdentity, method string, deadline time.Time) *proto.Error {
+// deadline, also when the transaction waited for the write lock, and the
+// Hub must still allow the sign-in to register then (who.Recheck, or the
+// rule for local accounts). refusal is the reason when the recheck refused
+// the sign-in; the request then keeps waiting for another sign-in.
+func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdentity, method string, deadline time.Time) (perr *proto.Error, refusal string) {
 	if !e.current() {
-		return errRegistrationExpired()
+		return errRegistrationExpired(), ""
 	}
 	set, err := s.hubSettings(ctx)
 	if err != nil {
 		s.log.Error("registration: read the settings", "error", err.Error())
-		return proto.NewError(proto.CodeInternal, "")
+		return proto.NewError(proto.CodeInternal, ""), ""
 	}
-	if who.LocalUserID != "" {
-		// A local Hub account registers only while the Hub allows it now
-		// (P20): registration_local_accounts on and no OIDC provider.
+	// A local Hub account registers only while the Hub allows it (P20):
+	// registration_local_accounts on and no OIDC provider.
+	localAllowed := func() error {
+		set, err := s.hubSettings(ctx)
+		if err != nil {
+			return err
+		}
 		provs, err := s.signIn.Providers(ctx)
 		if err != nil {
-			s.log.Error("registration: read the identity providers", "error", err.Error())
-			return proto.NewError(proto.CodeInternal, "")
+			return err
 		}
 		if !set.LocalAccounts || provs.OIDC {
-			return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code.")
+			return errLocalOff
 		}
+		return nil
 	}
 	now := store.UnixMS(s.now())
 	row := store.RegistrationRequestRow{
@@ -721,28 +743,38 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 			Action: AuditRegistrationRequest, Target: e.id, Outcome: store.RegistrationAwaitingApproval, Detail: detail},
 		ExpireAudit: expireAudit(now),
 		Admit: func() error {
-			if !s.now().Before(deadline) {
+			switch {
+			case !s.now().Before(deadline):
 				return errSignInLate
+			case who.LocalUserID != "":
+				return localAllowed()
+			case who.Recheck != nil:
+				return who.Recheck(ctx)
 			}
 			return nil
 		},
 	})
+	var refused *SignInRefusedError
 	switch {
 	case err == nil:
 		s.log.Info("registration request filed; it waits for approval", "request_id", e.id, "name", e.name, "method", method,
 			"client_ip", e.addr)
 		s.notify()
-		return nil
+		return nil, ""
+	case errors.As(err, &refused):
+		return errSignInRefused(refused.Reason), refused.Reason
+	case errors.Is(err, errLocalOff):
+		return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."), ""
 	case errors.Is(err, store.ErrRegistrationIdentityLimit):
-		return proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval")
+		return proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval"), ""
 	case errors.Is(err, store.ErrRootChanged), errors.Is(err, errSignInLate):
-		return errRegistrationExpired()
+		return errRegistrationExpired(), ""
 	case errors.Is(err, store.ErrRegistrationKeyOpen):
 		// The key has an open request already: its connection waits for it.
-		return nil
+		return nil, ""
 	}
 	s.log.Error("registration: file the request", "request_id", e.id, "error", err.Error())
-	return proto.NewError(proto.CodeInternal, "")
+	return proto.NewError(proto.CodeInternal, ""), ""
 }
 
 // expireAudit is the audit row of a request whose deadline passed.

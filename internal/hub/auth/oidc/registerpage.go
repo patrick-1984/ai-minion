@@ -51,6 +51,8 @@ func registerPagePath(requestID string) string { return "/register/" + url.PathE
 // provider, the identity at it and the verified e-mail address, lower case.
 type RegistrationIdentity struct {
 	ProviderID, Issuer, Subject, Email string
+	// Config is the provider configuration that verified the sign-in.
+	Config Config
 }
 
 // RegistrationPage is the registrations service as the sign-in on the Hub
@@ -296,7 +298,7 @@ func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx re
 		return
 	}
 	err = pages.RegistrationSignedIn(ctx, tx.requestID, RegistrationIdentity{
-		ProviderID: cfg.ID, Issuer: ident.Issuer, Subject: ident.Subject, Email: email,
+		ProviderID: cfg.ID, Issuer: ident.Issuer, Subject: ident.Subject, Email: email, Config: cfg,
 	})
 	switch {
 	case err == nil:
@@ -311,6 +313,10 @@ func (s *Service) registerCallback(w http.ResponseWriter, r *http.Request, tx re
 			Again:   true}, tx.requestID)
 	case proto.CodeOf(err) == proto.CodeRegistrationExpired:
 		s.registerReply(w, http.StatusGone, registerGone, tx.requestID)
+	case proto.CodeOf(err) == proto.CodeSignInRefused:
+		// The Hub stopped allowing the sign-in while it was filed; the
+		// machine was told.
+		s.refusedReply(w, tx, proto.SignInRefusedDomain)
 	default:
 		s.logger().Error("OIDC registration sign-in failed", "step", "file the request", "provider", cfg.ID, "error", err)
 		fail(http.StatusInternalServerError, "The sign-in could not be completed. Nothing was changed.")
@@ -323,6 +329,11 @@ func (s *Service) registerRefused(w http.ResponseWriter, r *http.Request, pages 
 	if err := pages.RegistrationRefused(r.Context(), tx.requestID, reason); err != nil {
 		s.logger().Warn("oidc: refusal of a registration not told", "request_id", tx.requestID, "error", err)
 	}
+	s.refusedReply(w, tx, reason)
+}
+
+// refusedReply answers that the sign-in may not register the Worker.
+func (s *Service) refusedReply(w http.ResponseWriter, tx registerTx, reason string) {
 	msg := "This account may not register a Worker on this Hub."
 	switch reason {
 	case proto.SignInRefusedDomain:

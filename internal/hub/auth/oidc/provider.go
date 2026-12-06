@@ -125,6 +125,13 @@ func (c Config) fingerprint() string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// SameVerification reports whether o is the provider c with the same issuer,
+// client and TLS trust settings (CA file, insecure flag), so that an identity
+// one of them verified counts for the other.
+func (c Config) SameVerification(o Config) bool {
+	return c.ID == o.ID && c.fingerprint() == o.fingerprint()
+}
+
 // DefaultProviderID is the id of the provider that the environment or the
 // settings describe (MINION_OIDC_*).
 const DefaultProviderID = "default"

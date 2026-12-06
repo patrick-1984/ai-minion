@@ -189,7 +189,8 @@ func TestRegisterPageSignInFilesTheRequest(t *testing.T) {
 	}
 	mustContain(t, r.body, "Registration requested for alice@example.com.", `href="/register/`+regRequestID+`"`, "confirmation code")
 	filed, refusals := f.result()
-	if len(filed) != 1 || filed[0] != (RegistrationIdentity{ProviderID: "default", Issuer: h.idp.Issuer(), Subject: "user-1", Email: "alice@example.com"}) {
+	if len(filed) != 1 || filed[0].ProviderID != "default" || filed[0].Issuer != h.idp.Issuer() || filed[0].Subject != "user-1" ||
+		filed[0].Email != "alice@example.com" || filed[0].Config.ID != "default" || filed[0].Config.Issuer != h.idp.Issuer() {
 		t.Errorf("filed = %+v", filed)
 	}
 	if d := f.domainsRead(); len(refusals) != 0 || len(d) != 1 || d[0] != "default" {
@@ -336,6 +337,12 @@ func TestRegisterPageStartAndFiling(t *testing.T) {
 	f.mu.Unlock()
 	if r := h.register(); r.status != http.StatusGone || !strings.Contains(r.body, "no longer waits") {
 		t.Errorf("expired = %d %s", r.status, r.body)
+	}
+	f.mu.Lock()
+	f.fileErr = proto.NewError(proto.CodeSignInRefused, "refused")
+	f.mu.Unlock()
+	if r := h.register(); r.status != http.StatusForbidden || !strings.Contains(r.body, "not in a domain that may register") {
+		t.Errorf("refused while filed = %d %s", r.status, r.body)
 	}
 
 	// A request that stops waiting between the start and the callback files
