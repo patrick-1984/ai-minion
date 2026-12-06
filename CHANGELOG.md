@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- **Registration decisions under the write lock.** Approval and rejection of a registration request read the decision time once the database write lock is held, so a decision that waited past the request's deadline is refused, and a rejection checks the caller's current admin role or identity link in the same transaction, as the approval does.
+- **A provider changed during a sign-in.** A registration sign-in counts only while its identity provider still has the same issuer, client and TLS trust settings (CA file, insecure flag), and the provider, the e-mail domain (or the rule for local Hub accounts) are checked again when the request is filed; a change made meanwhile refuses the sign-in and the request keeps waiting for another one.
+- **Device sign-in that outlives the Hub's 15 minutes** changes to the Hub page with its own 15 minutes instead of ending as expired.
+- **Device sign-in with a provider that takes only HTTP Basic client authentication** (its discovery names `client_secret_basic` and not `client_secret_post`): the device request and the polls send the client secret in the header.
+- **A filed registration reconnects while the sign-in queue is full**: the pending limits before the key work apply only to keys that still need a sign-in.
+- **Registration requests:** a live refresh of the list keeps the owner an administrator chose for a request.
+- **Registration page without Fetch Metadata or Referer** (referrers turned off on a plain-HTTP Hub, or a proxy that rewrites Host): the sign-in no longer loops back to the page; a start link to click, bound to the browser by a SameSite=Strict cookie, starts it.
+- **One pending Hub per Worker profile.** Two registrations that run at the same time on one profile no longer overwrite or delete each other's resume record (the second stops), and a registration and an invitation code exchange refuse to start while the other one waits at another Hub.
+- **`worker up --replace` without a terminal** waits at most 31 minutes for the new Worker's sign-in, then restores the old Worker; a registration that another run's enrollment at another Hub overtook saves nothing.
+- **Windows `BROWSER`** is used only when it is the absolute path of an existing `.exe` file. The invitation code exchange ignores a revoke that the connection's Hub key did not sign, as the registration does.
+- **Tray:** the sign-in window asks which identity provider to use when the Hub offers several; on Windows a newer sign-in text replaces the open message box, which has **Open in browser**; on Linux and macOS a tray started from a terminal no longer makes `worker up` wait for the sign-in on that terminal.
+- **Docker Compose without a code:** the guide and `worker.yaml` say how the Worker registers by a sign-in (no `MINION_CODE_FILE`, command `worker up --foreground --register`).
+
 ## v0.28.0
 
 ### Added
