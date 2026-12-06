@@ -26,9 +26,8 @@ var _ WorkerOwnerStore = (*store.Store)(nil)
 
 // RegisterWorkerAccess registers worker_access_get in r: who can access a
 // Worker, from the access map the Hub would send it now, and the serial of
-// the map the Worker acknowledged. The module registers it only while the
-// build switch of epic E4 (proto.PolicyMapEnabled) is on; without the
-// operation in the catalog of r it fails.
+// the map the Worker acknowledged. Without the operation in the catalog of r
+// it fails.
 //
 // The dispatcher has decided read on the Worker named by worker_id. The
 // handler asks more: the caller is the Worker's owner, or holds manage on the

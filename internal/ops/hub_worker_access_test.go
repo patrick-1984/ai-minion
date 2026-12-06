@@ -5,13 +5,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // TestAccessViewOp: worker_access_get is a read of the Hub on one Worker, in
-// the Default catalog only with the build switch of epic E4, and its
-// declaration builds a valid catalog and API description.
+// the Default catalog, and its declaration builds a valid catalog and API
+// description.
 func TestAccessViewOp(t *testing.T) {
 	r := NewRegistry()
 	r.Register(WorkerAccessGetOp()) // panics on an invalid declaration
@@ -20,8 +18,8 @@ func TestAccessViewOp(t *testing.T) {
 		op.Args != reflect.TypeFor[WorkerAccessGetArgs]() || op.Result != reflect.TypeFor[WorkerAccessGetResult]() || op.Summary == "" {
 		t.Fatalf("declaration = %+v", op)
 	}
-	if _, ok := Lookup(OpWorkerAccessGet); ok != proto.PolicyMapEnabled {
-		t.Fatalf("in the Default catalog: %v, switch %v", ok, proto.PolicyMapEnabled)
+	if _, ok := Lookup(OpWorkerAccessGet); !ok {
+		t.Fatal("not in the Default catalog")
 	}
 	if err := (WorkerAccessGetArgs{WorkerID: NewUUIDv7()}).Validate(); err != nil {
 		t.Fatal(err)

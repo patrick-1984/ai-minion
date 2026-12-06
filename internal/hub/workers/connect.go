@@ -923,7 +923,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	// Map enforcement (epic E4) for a Worker that announced it, pending or
 	// approved; only an approved one gets a map.
 	enforcement := ""
-	if h.policy != nil && policyMapOn && slices.Contains(c.res.Worker.Features, proto.FeaturePolicyMap) {
+	if h.policy != nil && slices.Contains(c.res.Worker.Features, proto.FeaturePolicyMap) {
 		enforcement = proto.EnforcementMap
 	}
 	if err := c.write(Welcome{

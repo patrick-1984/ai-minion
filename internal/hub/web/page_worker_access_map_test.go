@@ -11,24 +11,14 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
-// accessMapOn switches the section "Who can access this Worker" on for one
-// test (the build switch of epic E4).
-func accessMapOn(t *testing.T, on bool) {
-	t.Helper()
-	was := accessMapViewOn
-	accessMapViewOn = on
-	t.Cleanup(func() { accessMapViewOn = was })
-}
-
 // TestAccessViewWorkerPage: the Worker page shows the owner and an
 // administrator who can access the Worker, from worker_access_get: the Workers
 // with their rules, the people with their actions, the API keys with their
 // person and the Worker that holds a bound one, and the serial the Worker
 // acknowledged. Someone who may not operate the Worker gets no section and
-// causes no call; nor does anyone while the build switch is off. A Worker that
-// is not approved and a refusal are said in the section.
+// causes no call. A Worker that is not approved and a refusal are said in the
+// section.
 func TestAccessViewWorkerPage(t *testing.T) {
-	accessMapOn(t, true)
 	acked := uint64(42)
 	res := ops.WorkerAccessGetResult{AckedSerial: &acked, Map: &ops.WorkerAccessMap{
 		Serial: 43, WorkerID: "w1", IssuedAt: ops.Timestamp(time.Now()),
@@ -101,12 +91,5 @@ func TestAccessViewWorkerPage(t *testing.T) {
 	mustNotHave(t, get(t, s, "/workers/w1", "X-Test-Session", "carol:user").Body.String(), "data-worker-access-map")
 	if len(f.called(ops.OpWorkerAccessGet)) != before {
 		t.Fatal("worker_access_get was called for a person who may not operate the Worker")
-	}
-
-	// The build switch off: no section, no call.
-	accessMapOn(t, false)
-	mustNotHave(t, get(t, s, "/workers/w1", "X-Test-Session", "alice:user").Body.String(), "data-worker-access-map", "Who can access this Worker")
-	if len(f.called(ops.OpWorkerAccessGet)) != before {
-		t.Fatal("worker_access_get was called with the switch off")
 	}
 }

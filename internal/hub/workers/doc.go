@@ -95,8 +95,8 @@
 //
 // # Access map
 //
-// policy_push.go delivers the access map of epic E4 (behind the switch
-// proto.PolicyMapEnabled): the welcome of a Worker that announced
+// policy_push.go delivers the access map of epic E4 to the Workers that
+// announce it: the welcome of a Worker that announced
 // proto.FeaturePolicyMap states the enforcement model map; an approved one is
 // registered for the change marks of the store before the facts of its first
 // map are read, and gets the map signed with the operational key of its

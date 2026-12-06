@@ -4,17 +4,13 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
-
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // OpWorkerAccessGet is the name of the Hub operation that shows who can access
 // one Worker (epic E4, change map item H30, proposal P9): the access map the
 // Hub would send the Worker now, with the names of the Workers, people and API
 // keys it lists, and the serial of the map the Worker acknowledged last. It is
-// read only, for the owner of the Worker and administrators. The Default
-// catalog registers it only while the build switch of epic E4
-// (proto.PolicyMapEnabled) is on.
+// read only, for the owner of the Worker and administrators.
 const OpWorkerAccessGet = "worker_access_get"
 
 // WorkerAccessGetArgs are the arguments of worker_access_get.
@@ -186,7 +182,5 @@ func WorkerAccessGetOp() Op {
 }
 
 func init() {
-	if proto.PolicyMapEnabled {
-		Register(WorkerAccessGetOp())
-	}
+	Register(WorkerAccessGetOp())
 }

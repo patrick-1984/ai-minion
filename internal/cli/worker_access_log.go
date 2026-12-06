@@ -4,8 +4,7 @@ package cli
 // E4, change map item C14, proposal P2). The running Worker keeps one row for
 // every map it applied that changed who can access it, and one for every map
 // it refused, with the Hub's signature of each; the command prints the newest
-// rows, newest first. It exists while the build switch of the epic
-// (proto.PolicyMapEnabled) is on.
+// rows, newest first.
 
 import (
 	"context"
@@ -26,9 +25,6 @@ import (
 )
 
 func init() {
-	if !proto.PolicyMapEnabled {
-		return
-	}
 	Register(func(root *cobra.Command) {
 		w := workerCommand(root)
 		w.AddCommand(newWorkerAccessCmd(func(ctx context.Context, op string, args any) (json.RawMessage, error) {

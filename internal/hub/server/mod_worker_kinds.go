@@ -9,7 +9,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // workerKindsModuleOrder places the module after the workers module (30) and
@@ -28,8 +27,7 @@ func init() { registerWorkerKindsModule(DefaultRegistry) }
 //     (preview_only) in the welcome of every Worker that connects;
 //   - registers worker_reassign, worker_restrict and worker_rename, and
 //     trust_set and trust_list on the REST handler registry;
-//   - registers worker_access_get (who can access a Worker, epic E4) while
-//     the build switch of the epic (proto.PolicyMapEnabled) is on.
+//   - registers worker_access_get (who can access a Worker, epic E4).
 //
 // The policy hook is set during init: the Hub answers 503 to everything but
 // the probes until the kernel has started, so no Worker connects before it.
@@ -97,10 +95,8 @@ func initWorkerKinds(_ context.Context, env *Env) error {
 	if err := api.RegisterTrustHandlers(handlers, trust, az); err != nil {
 		return fmt.Errorf("register the trust operations: %w", err)
 	}
-	if proto.PolicyMapEnabled {
-		if err := api.RegisterWorkerAccess(handlers, svc, st, az); err != nil {
-			return fmt.Errorf("register worker_access_get: %w", err)
-		}
+	if err := api.RegisterWorkerAccess(handlers, svc, st, az); err != nil {
+		return fmt.Errorf("register worker_access_get: %w", err)
 	}
 	if err := Provide(env, reassigner); err != nil {
 		return err

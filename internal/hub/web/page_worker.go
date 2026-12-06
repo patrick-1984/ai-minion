@@ -21,10 +21,10 @@ package web
 //   - Nothing is invented: no host name, version, uptime or capability that the Hub does not
 //     report. The page lists the name, the owner (when the scope shows owners), the kind, the
 //     status, the protocol the Worker negotiated and its sessions.
-//   - "Who can access this Worker" (epic E4, change map item W10; shown while the build
-//     switch proto.PolicyMapEnabled is on, to the owner and administrators): the Workers,
-//     people and API keys of the access map the Hub would send the Worker now and what each
-//     may do, and the serial of the map the Worker acknowledged (worker_access_get).
+//   - "Who can access this Worker" (epic E4, change map item W10; shown to the owner and
+//     administrators): the Workers, people and API keys of the access map the Hub would send
+//     the Worker now and what each may do, and the serial of the map the Worker
+//     acknowledged (worker_access_get).
 //
 // The page updates live through its own stream (/live/workers/<id>), which renders the same
 // fragment from a fresh snapshot of the stream's own request, so a Worker that goes offline,
@@ -42,7 +42,6 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // Paths of the Worker detail page.
@@ -122,17 +121,12 @@ type WorkerPage struct {
 	// announced app.install.v1.
 	AppsURL string
 	// AccessMap is the section "Who can access this Worker"; nil when this
-	// person may not operate the Worker or the build switch of epic E4 is off.
+	// person may not operate the Worker.
 	AccessMap *WorkerMapView
 	// Name is the heading (the Worker's name; the id when it has none).
 	Name    string
 	Context string
 }
-
-// accessMapViewOn is the build switch of epic E4 (proto.PolicyMapEnabled) on
-// the Worker page: while it is off the page has no section "Who can access
-// this Worker". Tests switch it on.
-var accessMapViewOn = proto.PolicyMapEnabled
 
 // WorkerMapView is the section "Who can access this Worker" (epic E4, change
 // map item W10, proposal P9), read only, from worker_access_get.
@@ -364,7 +358,7 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 				p.AppsURL = WorkerAppsPath(id)
 			}
 		}
-		if operate && accessMapViewOn {
+		if operate {
 			p.AccessMap = workerAccessMap(r, id)
 		}
 		if v.Worker.Android && isAdminRequest(r) {

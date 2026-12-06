@@ -146,6 +146,16 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			return proto.NormaliseFeatures(append(baseFeatures(), proto.FeatureMasterSessionV1))
 		}
 	}
+	// policy.map (epic E4): the op server module, which every Worker runs
+	// after this one, hands the Hub's signed access maps to this connector
+	// (OpServerConfig.Maps), which applies them; in map enforcement the op
+	// server decides every request of the Hub by the map.
+	{
+		baseFeatures := features
+		features = func() []string {
+			return proto.NormaliseFeatures(append(baseFeatures(), proto.FeaturePolicyMap))
+		}
+	}
 	// The read-back receiver exists before the connector dials, so that the
 	// very first signed hello already carries usage_readback_v1: a Hub decides
 	// once per connection whether to deliver, and a hello without the feature

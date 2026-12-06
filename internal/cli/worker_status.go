@@ -46,13 +46,12 @@ type workerStatusDeps struct {
 	// means service.QueryWindowsService (nothing off Windows).
 	windowsService func() (service.WindowsServiceState, error)
 	// access asks a running Worker who can access it (agent.OpLocalAccess);
-	// nil leaves the section "Who can access this Worker" out, as the build
-	// switch of epic E4 (proto.PolicyMapEnabled) does while it is off.
+	// nil leaves the section "Who can access this Worker" out.
 	access func(ctx context.Context) (agent.AccessReply, error)
 }
 
 func defaultWorkerStatusDeps() workerStatusDeps {
-	deps := workerStatusDeps{
+	return workerStatusDeps{
 		lookupEnv:  os.LookupEnv,
 		loadConfig: loadWorkerConfig,
 		version:    func() string { return version.Version },
@@ -60,11 +59,8 @@ func defaultWorkerStatusDeps() workerStatusDeps {
 			return localLive{stateDir: stateDir, backend: client.Local()}
 		},
 		sessions: func(socket string) agent.StatusSessions { return tmuxSessions(socket) },
+		access:   func(ctx context.Context) (agent.AccessReply, error) { return localAccess(ctx, client.Local()) },
 	}
-	if proto.PolicyMapEnabled {
-		deps.access = func(ctx context.Context) (agent.AccessReply, error) { return localAccess(ctx, client.Local()) }
-	}
-	return deps
 }
 
 // localAccess asks the running Worker of this user who can access it over the

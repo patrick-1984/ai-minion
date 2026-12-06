@@ -16,14 +16,10 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
-// newMapHub is a test Hub with the build switch of epic E4 on, a short
-// debounce and, when ack is not zero, that acknowledgement timeout. The
-// switch is restored after the Hub has stopped.
+// newMapHub is a test Hub with a short debounce and, when ack is not zero,
+// that acknowledgement timeout.
 func newMapHub(t *testing.T, ack time.Duration) *testHub {
 	t.Helper()
-	was := policyMapOn
-	policyMapOn = true
-	t.Cleanup(func() { policyMapOn = was })
 	h := newTestHub(t, nil)
 	p := h.svc.handler.policy
 	if p == nil {
@@ -196,8 +192,8 @@ func hasKey(m policymap.Map, keyID string) bool {
 // TestMapPushReadiness: a Worker that announced policy.map is welcomed with
 // enforcement map, gets its signed map as the first frame of a stream the Hub
 // opens, and gets no op before it acknowledged it. A pending Worker is told
-// the model and gets no map; a Worker that did not announce the feature, and
-// every Worker while the build switch is off, stays in the legacy model.
+// the model and gets no map; a Worker that did not announce the feature stays
+// in the legacy model.
 func TestMapPushReadiness(t *testing.T) {
 	f := newMapFixture(t, 0)
 	h := f.h
@@ -266,28 +262,6 @@ func TestMapPushReadiness(t *testing.T) {
 	} else {
 		op.Reset()
 	}
-}
-
-// TestMapPushSwitchOff: while the build switch is off the Hub states no
-// enforcement and sends no map, also to a Worker that announces the feature.
-func TestMapPushSwitchOff(t *testing.T) {
-	if policyMapOn {
-		t.Skip("the build switch of epic E4 is on")
-	}
-	h := newTestHub(t, nil)
-	owner := seedUser(t, h.st, "alice", false)
-	key := newKey(t)
-	a := h.enrol(key, owner, "alice-a")
-	w := h.dialMapped(t, key, proto.FeaturePolicyMap)
-	if w.welcome.Enforcement != "" {
-		t.Fatalf("welcome enforcement = %q", w.welcome.Enforcement)
-	}
-	eventually(t, "the Worker to be online", func() bool { return h.svc.Registry().IsOnline(a.ID) })
-	op, err := h.svc.Registry().OpenOp(t.Context(), a.ID, ops.OpSessionsList)
-	if err != nil {
-		t.Fatal(err)
-	}
-	op.Reset()
 }
 
 // TestMapPushWithdrawnGrantNotInOpeningMap: a grant withdrawn while the first

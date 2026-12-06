@@ -42,11 +42,6 @@ import (
 // acknowledged in time ends the connection; the Worker reconnects without a
 // map and gets a new one.
 
-// policyMapOn is the build switch of epic E4 on the Hub
-// (proto.PolicyMapEnabled): while it is off the Hub states no enforcement in
-// the welcome and sends no map. Tests switch it on.
-var policyMapOn = proto.PolicyMapEnabled
-
 const (
 	// policyDebounce is how long the Hub waits after a change mark for
 	// further changes before it sends the marked Worker its new map.

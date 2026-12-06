@@ -416,8 +416,8 @@ type StatusReport struct {
 	// elsewhere.
 	DeviceControl *ops.DeviceControlStatus `json:"device_control,omitempty"`
 	// Access is who can access this Worker, from the access map of the
-	// running Worker (epic E4); absent while the build switch of the epic is
-	// off.
+	// running Worker (epic E4); absent in a report that does not ask the
+	// running Worker for it (minion worker status does).
 	Access *StatusAccess `json:"access,omitempty"`
 	// Problems lists what could not be read, in plain English.
 	Problems []string `json:"problems,omitempty"`

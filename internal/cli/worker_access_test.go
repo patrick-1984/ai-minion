@@ -31,7 +31,8 @@ func accessViewReply(stateDir string) agent.AccessReply {
 // TestAccessViewStatus: `minion worker status` asks the running Worker of its
 // state directory who can access it and shows the section; a Worker that does
 // not run, runs on another state directory or does not report it leaves the
-// section unknown; without the build switch of epic E4 the section is absent.
+// section unknown; without a source of the access map the section is absent,
+// and the default status has one.
 func TestAccessViewStatus(t *testing.T) {
 	dir := t.TempDir()
 	enrollWorker(t, dir)
@@ -98,16 +99,16 @@ func TestAccessViewStatus(t *testing.T) {
 		t.Fatalf("failure:\n%s", out)
 	}
 
-	// Without the build switch of epic E4.
+	// Without a source of the access map.
 	sd.access = nil
 	if out := run(sd); strings.Contains(out, "Who can access") {
-		t.Fatalf("the section without the switch:\n%s", out)
+		t.Fatalf("the section without a source:\n%s", out)
 	}
 	if out := run(sd, "--json"); strings.Contains(out, `"access"`) {
-		t.Fatalf("json without the switch:\n%s", out)
+		t.Fatalf("json without a source:\n%s", out)
 	}
-	if def := defaultWorkerStatusDeps(); (def.access != nil) != proto.PolicyMapEnabled {
-		t.Fatalf("the default status asks for the access map: %v, switch %v", def.access != nil, proto.PolicyMapEnabled)
+	if def := defaultWorkerStatusDeps(); def.access == nil {
+		t.Fatal("the default status does not ask for the access map")
 	}
 }
 
@@ -128,8 +129,7 @@ func runAccessCmd(t *testing.T, call func(ctx context.Context, op string, args a
 // TestAccessViewLog: `minion worker access log` prints the rows of the policy
 // log of the running Worker, newest first, with the hash, signature and
 // certificate serial of each; it says so when there are none, when no Worker
-// runs and when the Worker is older. The command exists only with the build
-// switch of epic E4.
+// runs and when the Worker is older. The command is registered.
 func TestAccessViewLog(t *testing.T) {
 	at := ops.Timestamp(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
 	reply := agent.AccessReply{Enforcement: agent.AccessMapEnforced, Log: []agent.AccessLogEntry{
@@ -186,7 +186,7 @@ func TestAccessViewLog(t *testing.T) {
 	}
 
 	found, _, err := NewRoot().Find([]string{"worker", "access", "log"})
-	if has := err == nil && found.Name() == "log"; has != proto.PolicyMapEnabled {
-		t.Fatalf("worker access log registered: %v, switch %v", has, proto.PolicyMapEnabled)
+	if err != nil || found.Name() != "log" {
+		t.Fatalf("worker access log is not registered: %v", err)
 	}
 }

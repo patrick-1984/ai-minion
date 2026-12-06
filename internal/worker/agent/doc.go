@@ -178,8 +178,8 @@
 //
 // # Access map
 //
-// policymap.go is the Worker's side of the access map (epic E4, built behind
-// proto.PolicyMapEnabled). The connector reads the enforcement model of the
+// policymap.go is the Worker's side of the access map (epic E4, announced as
+// proto.FeaturePolicyMap). The connector reads the enforcement model of the
 // welcome before it applies the welcome: absent is the legacy model, map is
 // map enforcement, and any other value ends the connection. A connection in
 // map enforcement holds its map in memory only and starts without one; until

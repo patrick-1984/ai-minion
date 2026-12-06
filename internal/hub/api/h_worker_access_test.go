@@ -26,7 +26,7 @@ func (f *fakeWorkerAccess) WorkerAccess(_ context.Context, id string) (ops.Worke
 // to an administrator; someone who reads the Worker through a grant, an
 // administrator acting as another user and a Worker identity are refused
 // without the map being read; an unknown Worker is not found. The operation
-// is registered only with the build switch of epic E4.
+// registers against the Default catalog.
 func TestAccessViewOperation(t *testing.T) {
 	wid := ops.NewUUIDv7()
 	serial := uint64(9)
@@ -76,7 +76,7 @@ func TestAccessViewOperation(t *testing.T) {
 	if err := RegisterWorkerAccess(NewRegistry(cat), nil, st, h.dec); err == nil {
 		t.Error("registered without the access maps")
 	}
-	if err := RegisterWorkerAccess(NewRegistry(ops.Default), src, st, h.dec); (err == nil) != proto.PolicyMapEnabled {
-		t.Errorf("Default catalog with the switch %v: %v", proto.PolicyMapEnabled, err)
+	if err := RegisterWorkerAccess(NewRegistry(ops.Default), src, st, h.dec); err != nil {
+		t.Errorf("Default catalog: %v", err)
 	}
 }
