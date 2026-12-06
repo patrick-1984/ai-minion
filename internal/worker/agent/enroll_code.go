@@ -333,6 +333,13 @@ func (c *CodeEnroller) begin(ctx context.Context, code identity.PairingCode) (ru
 	}
 	if ok {
 		run.rec = &rec
+	} else if reg, ok, err := e.LoadRegisterResume(ctx); err != nil {
+		return nil, Enrollment{}, false, fmt.Errorf("read the registration resume record: %w", err)
+	} else if ok && !sameHubAddress(reg.HubURL, c.cfg.HubURL) {
+		// One pending Hub: a registration that waits at another Hub ends or
+		// is replaced first.
+		return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the registration ends. To enroll with this Hub "+
+			"instead, run minion worker up --replace (or minion worker reset first)", ErrRegisterResumeOtherHub, hubLabel(reg.HubURL))
 	}
 	return run, Enrollment{}, false, nil
 }

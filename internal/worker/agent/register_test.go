@@ -864,3 +864,93 @@ func TestWorkerRegisterAfterCodeExchange(t *testing.T) {
 		t.Fatalf("enrollment %+v", enr)
 	}
 }
+
+// TestWorkerRegisterOnePendingHub: a Worker profile has one pending Hub
+// across the registration and the invitation code resume records (follow-ups
+// A11, C15). Two registrations that run at the same time on one profile do
+// not overwrite each other's record; a record another run wrote is not
+// deleted; a code exchange that waits at another Hub stops a registration
+// before it sends anything, and the reverse.
+func TestWorkerRegisterOnePendingHub(t *testing.T) {
+	ctx := context.Background()
+	t.Run("two registrations at the same time", func(t *testing.T) {
+		h1, h2 := newStubRegHub(t), newStubRegHub(t)
+		a := newCodeWorker(t, "")
+		b := newCodeWorker(t, a.dir)
+		ra := a.registerer(t, h1.url(), expecting(h1.expect()))
+		rb := b.registerer(t, h2.url(), expecting(h2.expect()))
+		doneA, cancelA := startRegister(ra)
+		defer cancelA()
+		doneB, cancelB := startRegister(rb)
+		defer cancelB()
+		ca, cb := h1.next(t), h2.next(t)
+		ca.pending(approvalFrame(h1.url(), "req-a"))
+		waitView(t, ra.Status(), inState(proto.RegisterAwaitingApproval))
+		cb.pending(approvalFrame(h2.url(), "req-b"))
+		if out := waitRun(t, doneB); !errors.Is(out.err, ErrPendingHubChanged) {
+			t.Fatalf("second run: %v", out.err)
+		}
+		rec, ok := a.registerRecord(t)
+		if !ok || rec.RequestID != "req-a" || rec.HubURL != h1.url() {
+			t.Fatalf("record = %+v, %v", rec, ok)
+		}
+		// A deletion by a run that observed another record keeps it.
+		gen, _, _, _, err := a.enr.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale := rec
+		stale.RequestID = "req-b"
+		if err := a.enr.DeleteRegisterResumeIf(ctx, gen, stale); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := a.registerRecord(t); !ok {
+			t.Fatal("a record of another run was deleted")
+		}
+		cancelA()
+		ca.close()
+		cb.close()
+		waitRun(t, doneA)
+	})
+
+	t.Run("code exchange at another Hub", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := newCodeWorker(t, "")
+		root := bytes.Repeat([]byte{3}, 32)
+		if err := w.st.SaveEnrollResume(ctx, store.EnrollResume{HubURL: "https://other.example", PairingID: identity.NewPairingCode().PairingID(),
+			RootPub: root, Serial: 1, CertSHA256: bytes.Repeat([]byte{4}, 32)}); err != nil {
+			t.Fatal(err)
+		}
+		done, cancel := startRegister(w.registerer(t, h.url(), expecting(h.expect())))
+		defer cancel()
+		if out := waitRun(t, done); !errors.Is(out.err, ErrEnrollResumeOtherHub) {
+			t.Fatalf("run: %v", out.err)
+		}
+		if n := len(h.seenHellos()); n != 0 {
+			t.Errorf("%d hellos sent", n)
+		}
+	})
+
+	t.Run("registration at another Hub", func(t *testing.T) {
+		w := newCodeWorker(t, "")
+		reg := store.RegisterResume{HubURL: "https://other.example", RootPub: bytes.Repeat([]byte{3}, 32), Serial: 1,
+			CertSHA256: bytes.Repeat([]byte{4}, 32), Basis: store.RegisterBasisTLS, RequestID: "req-1", Nonce: regNonce,
+			State: store.RegisterAwaitingApproval}
+		if err := w.st.SaveRegisterResume(ctx, reg); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.enroller(t, "https://hub.example").Enroll(ctx, identity.NewPairingCode()); !errors.Is(err, ErrRegisterResumeOtherHub) {
+			t.Fatalf("enroll: %v", err)
+		}
+		// The guard of the code exchange's record refuses another root.
+		gen, _, _, _, err := w.enr.Snapshot(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		er := store.EnrollResume{HubURL: "https://other.example", PairingID: identity.NewPairingCode().PairingID(),
+			RootPub: bytes.Repeat([]byte{5}, 32), Serial: 1, CertSHA256: bytes.Repeat([]byte{4}, 32)}
+		if err := w.enr.SaveEnrollResumeIfLive(ctx, gen, er, nil); !errors.Is(err, store.ErrEnrollResumeOtherRoot) {
+			t.Fatalf("save: %v", err)
+		}
+	})
+}
