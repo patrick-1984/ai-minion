@@ -719,6 +719,12 @@ func (d codeDialer) Enroll(ctx context.Context, p CodeParams) (*CodeOutcome, err
 	case proto.TypeWelcome:
 		return &CodeOutcome{Pin: res.Pin, Welcome: reply.Welcome, Ratchet: res.Ratchet, Expiry: &exp}, nil
 	case proto.TypeRevoke:
+		// Applied only when the operational key of this connection signed
+		// it for this handshake, as on every other connection (connector.go
+		// applyRevoke): another revoke ends nothing.
+		if err := identity.Verify(res.OpPub, identity.PurposeRevoke, res.TranscriptHash[:], reply.RevokeSig); err != nil {
+			return nil, errors.New("the Hub sent a revoke that the operational key of this connection did not sign for it; it was ignored")
+		}
 		return nil, errCodeKeyRevoked
 	}
 	return nil, fmt.Errorf("the Hub answered the invitation code with %q instead of a welcome", reply.Type)

@@ -22,7 +22,7 @@ package cli
 //     managername`; an SSH login is StandardIO, a daemon System).
 //
 // The program that opens the address is BROWSER when it is set (on Windows
-// only a program file named with .exe), as in NetBird, and otherwise xdg-open, open (macOS) or the URL
+// only the absolute path of an existing .exe file), as in NetBird, and otherwise xdg-open, open (macOS) or the URL
 // handler of rundll32 (Windows). Only an absolute http or https address with a
 // host name is opened, so nothing else reaches that program as an argument. The browser is started and not waited
 // for; its output goes nowhere.
@@ -51,11 +51,18 @@ type browserOpener struct {
 	desktop func() bool
 	// start starts a program and does not wait for it.
 	start func(name string, args ...string) error
+	// isFile reports whether a path names an existing regular file.
+	isFile func(string) bool
 }
 
 // newBrowserOpener returns the opener of this process.
 func newBrowserOpener() browserOpener {
-	return browserOpener{goos: runtime.GOOS, getenv: os.Getenv, desktop: interactiveDesktop, start: startBrowser}
+	return browserOpener{goos: runtime.GOOS, getenv: os.Getenv, desktop: interactiveDesktop, start: startBrowser, isFile: regularFile}
+}
+
+func regularFile(name string) bool {
+	fi, err := os.Stat(name)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // openBrowser opens address in the default browser when this process runs in
@@ -98,12 +105,14 @@ func (b browserOpener) remoteShell() bool {
 }
 
 // command returns the program that opens address and its arguments. On
-// Windows BROWSER is honoured only when it names an .exe file: a batch file,
-// or a bare name that the search could resolve to one, would pass the address
-// through the command interpreter, so the address goes to the URL handler of
-// the system instead.
+// Windows BROWSER is honoured only when it is the absolute path of an
+// existing .exe file: a batch file, or a name that the program search could
+// resolve to one (it tries "x.exe.bat" when "x.exe" is not there), would pass
+// the address through the command interpreter, so the address goes to the
+// URL handler of the system instead.
 func (b browserOpener) command(address string) (string, []string) {
-	if browser := b.getenv("BROWSER"); browser != "" && (b.goos != "windows" || strings.EqualFold(windowsExt(browser), ".exe")) {
+	if browser := b.getenv("BROWSER"); browser != "" && (b.goos != "windows" ||
+		strings.EqualFold(windowsExt(browser), ".exe") && windowsAbs(browser) && b.isFile != nil && b.isFile(browser)) {
 		return browser, []string{address}
 	}
 	switch b.goos {
@@ -117,6 +126,17 @@ func (b browserOpener) command(address string) (string, []string) {
 		return "/usr/bin/open", []string{address}
 	}
 	return "xdg-open", []string{address}
+}
+
+// windowsAbs reports whether name is an absolute Windows path: a drive
+// letter with a separator, or a UNC path.
+func windowsAbs(name string) bool {
+	sep := func(c byte) bool { return c == '\\' || c == '/' }
+	if len(name) >= 3 && name[1] == ':' && sep(name[2]) &&
+		(name[0] >= 'a' && name[0] <= 'z' || name[0] >= 'A' && name[0] <= 'Z') {
+		return true
+	}
+	return len(name) >= 3 && sep(name[0]) && sep(name[1]) && !sep(name[2])
 }
 
 // windowsExt is the extension of a Windows path name, whatever the platform
