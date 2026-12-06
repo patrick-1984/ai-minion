@@ -924,3 +924,30 @@ func TestWorkerCodeInputAnotherHubByTheEnrollmentAddress(t *testing.T) {
 		}
 	})
 }
+
+// An invitation key left in the config file of an enrolled Worker does not
+// skip the guard against another Hub.
+func TestWorkerCodeInputAnotherHubWithAKeyInTheConfig(t *testing.T) {
+	f, _, tty := codeFixture(t)
+	tty.noTTY, tty.typed = false, testInvitationCode+"\n"
+	if _, err := f.runIn(readFailer{t}, "--server", testCodeHub, "--share-existing", "later"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.stateDir(), workerConfigName)
+	cfg, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Set(config.KeyInviteKey, "/nonexistent/invite.key")
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(f.runCalls())
+	_, err = f.runIn(readFailer{t}, "--server", "https://other-hub.example", "--share-existing", "all")
+	if err == nil || !strings.Contains(err.Error(), "already enrolled with the Hub") {
+		t.Fatalf("another Hub with a key in the config: %v", err)
+	}
+	if len(f.runCalls()) != calls {
+		t.Errorf("the service was changed: %v", f.runCalls())
+	}
+}

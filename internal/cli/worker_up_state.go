@@ -261,17 +261,31 @@ func (nopChowner) ChownDir(*os.File, int, int) error       { return nil }
 func (nopChowner) Lchown(*os.Root, string, int, int) error { return nil }
 
 // enrolledHubURL returns the Hub address that the enrollment of this Worker
-// recorded (agent.EnrollmentHubFile), or "" when there is none.
-func (s *upState) enrolledHubURL() string {
-	var raw []byte
+// recorded (agent.EnrollmentHubFile), or "" when there is none. The file must
+// be a regular file; it is opened without blocking and read up to a bound.
+func (s *upState) enrolledHubURL() (string, error) {
+	var f *os.File
 	var err error
 	if s.root != nil {
-		raw, err = s.root.ReadFile(agent.EnrollmentHubFile)
+		f, err = s.root.OpenFile(agent.EnrollmentHubFile, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	} else {
-		raw, err = os.ReadFile(filepath.Join(s.dir, agent.EnrollmentHubFile))
+		f, err = os.OpenFile(filepath.Join(s.dir, agent.EnrollmentHubFile), os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("read the enrolled Hub address: %w", err)
 	}
-	return strings.TrimSpace(string(raw))
+	defer func() { _ = f.Close() }()
+	if info, err := f.Stat(); err != nil {
+		return "", fmt.Errorf("read the enrolled Hub address: %w", err)
+	} else if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("the Worker state file %s is not a regular file", filepath.Join(s.dir, agent.EnrollmentHubFile))
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, 4096))
+	if err != nil {
+		return "", fmt.Errorf("read the enrolled Hub address: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
 }
