@@ -29,8 +29,7 @@ package agent
 //     for a call to itself, else caller_proof_invalid. The origin of an API
 //     key bound to the calling Worker cannot name a session; the session of
 //     such a request is the one the relayed proof names, which the signature
-//     covers. The local checks then name a peer by the key that verified and
-//     the owner of its map entry. On a call with two ends
+//     covers. On a call with two ends
 //     (a file transfer) that this Worker made to itself, it is also the
 //     caller's end: the nonce must be the nonce of a call it has open on this
 //     connection, signed for itself. No op.request reaches the caller's end
@@ -225,13 +224,6 @@ func (s *OpServer) checkCaller(l *Link, m *policymap.Map, op string, o *proto.Or
 	}
 	if !s.replay.admit(src, sc.nonce) {
 		return proto.NewError(proto.CodeCallerProofReplayed, "this proof of the calling Worker was accepted before")
-	}
-	if peer != nil && peer.OwnerID != "" {
-		// The local checks (pipe_accept_from) name the peer by the key that
-		// verified and the owner of its map entry, not by the Hub's word.
-		if fp, err := identity.FingerprintOf(pub); err == nil {
-			o.SourceWorkerFP, o.SourceWorkerOwnerID = fp.String(), peer.OwnerID
-		}
 	}
 	return nil
 }

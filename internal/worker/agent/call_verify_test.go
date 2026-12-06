@@ -225,6 +225,11 @@ func TestCallVerifySignedCall(t *testing.T) {
 			t.Fatalf("a Hub-owned member of the caller's bytes reached the executor: %s", got[0].Args)
 		}
 	}
+	// The local checks (pipe_accept_from) keep the fingerprint and owner the
+	// Hub relayed in the origin: the proof verifies the sender, not them.
+	if o := got[0].Origin; o == nil || o.SourceWorkerFP != "fp-"+peerWorker || o.SourceWorkerOwnerID != ownerB {
+		t.Fatalf("the executor got the origin %+v", got[0].Origin)
+	}
 
 	// Without the member in hub_args the default applies.
 	p.nonce = newNonce(t)

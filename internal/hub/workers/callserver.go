@@ -1141,11 +1141,8 @@ func targetOfArgs(args any) (ops.Target, bool) {
 
 func writeAuditOutcome(res any, err error) string {
 	if err != nil {
-		// A refusal is not a failure: the call was not allowed. So is the
-		// refusal of a caller proof by the target (epic E5).
-		switch proto.CodeOf(err) {
-		case proto.CodeForbidden, proto.CodeNotFound,
-			proto.CodeCallerProofRequired, proto.CodeCallerProofInvalid, proto.CodeCallerProofReplayed:
+		// A refusal is not a failure: the call was not allowed.
+		if c := proto.CodeOf(err); c == proto.CodeForbidden || c == proto.CodeNotFound {
 			return "denied"
 		}
 		return "failed"

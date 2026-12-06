@@ -502,3 +502,17 @@ func TestCallRelaySignsRemark(t *testing.T) {
 		t.Fatalf("marks = %d, want %d", st.marks, before+1)
 	}
 }
+
+// TestCallRelayProofRefusalAudit: the Hub's write audit records a caller
+// proof refusal of the target as any other error of the target ("failed");
+// "denied" stays the Hub's own forbidden and not_found.
+func TestCallRelayProofRefusalAudit(t *testing.T) {
+	for _, c := range []proto.Code{proto.CodeCallerProofRequired, proto.CodeCallerProofInvalid, proto.CodeCallerProofReplayed} {
+		if got := writeAuditOutcome(nil, proto.NewError(c, "")); got != "failed" {
+			t.Fatalf("%s: %q, want failed", c, got)
+		}
+	}
+	if got := writeAuditOutcome(nil, proto.NewError(proto.CodeForbidden, "")); got != "denied" {
+		t.Fatalf("forbidden: %q", got)
+	}
+}
