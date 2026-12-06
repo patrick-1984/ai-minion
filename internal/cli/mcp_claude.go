@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -177,15 +178,19 @@ func runClaudeMCP(cmd *cobra.Command, deps mcpDeps, res *config.Resolver, allow 
 	}
 	// The standing allow rules of "minion claude allow" narrow the writes of
 	// this extension as they narrow every minion mcp.
+	// minion_connect changes the installation's settings: only with
+	// --allow-writes itself, never through standing rules.
+	var connect func(context.Context, string, mcp.ConnectArgs) (any, error)
+	if allow {
+		connect = ep.connect
+	}
 	allow, gate := mcpWrites(allow, claudeallow.Gate{Path: path, LocalWorker: localWorkerID(ep.local)})
 	srv, err := mcp.New(mcp.Config{
 		Backend: ep.local, Ops: mcp.ClaudeAppOps(), AllowWrites: allow, Gate: gate, Trust: mcp.TrustAll,
 		Version: version.Get().Version, Logger: logger, Instructions: claudeInstructions,
-		Status: func(ctx context.Context, caller string) (any, error) { return ep.status(ctx, caller), nil },
-		Connect: func(ctx context.Context, caller string, a mcp.ConnectArgs) (any, error) {
-			return ep.connect(ctx, caller, a)
-		},
-		Ready: ep.ready,
+		Status:  func(ctx context.Context, caller string) (any, error) { return ep.status(ctx, caller), nil },
+		Connect: connect,
+		Ready:   ep.ready,
 	})
 	if err != nil {
 		return err
@@ -328,6 +333,7 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 			// Newer settings apply: the process that has them starts the
 			// Worker; this one only attaches to it when it can.
 		case errors.Is(err, client.ErrWorkerNotRunning):
+			e.reloadHub()
 			if serr := e.start(); serr != nil {
 				// The cause stays in the local log: it may name a local
 				// path (drift v3 item 8).
@@ -353,6 +359,8 @@ func (e *claudeEndpoint) run(ctx context.Context) {
 // true when the Worker stops to start again for this process; attached when
 // the Worker gave this process its session.
 func (e *claudeEndpoint) attachOnce(ctx context.Context) (restart, attached bool, err error) {
+	// Another conversation's minion_connect may have changed the address.
+	e.reloadHub()
 	hub, started := e.settings()
 	args := agent.AttachArgs{Token: e.token, Version: e.ver, Hub: hub, Started: started}
 	if e.isSuperseded() {
@@ -507,14 +515,14 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 			names = append(names, p.Name)
 		}
 		st.NextStep = "The Hub offers several sign-in providers (" + strings.Join(names, ", ") + "), and this app cannot choose " +
-			"one. Ask an administrator to register this app's Worker with an invitation, or to leave one provider for registration."
+			"one. Ask an administrator to leave one sign-in provider for registration."
 	case reg != nil && reg.State == proto.RegisterAwaitingLogin:
 		st.State = claudeSignIn
 		st.SignInAddress, st.SignInCode, st.SignInExpiresAt = reg.Address, reg.SignInCode, reg.SignInExpiresAt
 		if reg.AddressComplete != "" {
 			st.SignInAddress = reg.AddressComplete
 		}
-		if !strings.HasPrefix(st.SignInAddress, "https://") {
+		if u, err := url.Parse(st.SignInAddress); err != nil || !strings.EqualFold(u.Scheme, "https") {
 			st.NextStep = "The sign-in address " + st.SignInAddress + " is not an HTTPS address, so a password typed there would " +
 				"travel unencrypted: do not sign in there. An administrator gives the Hub an https:// address and the app connects to it."
 		} else if st.SignInCode != "" {
@@ -529,10 +537,11 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		}
 	case reg != nil && reg.State == proto.RegisterAwaitingApproval:
 		st.State = claudeApproval
-		st.Account, st.ConfirmationCode, st.ApproveURL = reg.Account, reg.ConfirmationCode, reg.ApproveURL
+		st.Account, st.ConfirmationCode = reg.Account, reg.ConfirmationCode
 		st.NextStep = "Signed in as " + reg.Account + ". A Hub administrator approves the Worker " + st.Worker +
 			" under Registration requests (confirmation code " + reg.ConfirmationCode + ")"
-		if reg.ApproveURL != "" {
+		if u, err := url.Parse(reg.ApproveURL); err == nil && strings.EqualFold(u.Scheme, "https") {
+			st.ApproveURL = reg.ApproveURL
 			st.NextStep += "; with a Hub account of your own you can approve it at " + reg.ApproveURL + " with that code"
 		}
 		st.NextStep += "."
@@ -594,6 +603,7 @@ func claudeShownPath(path string) string {
 // scrub replaces the local paths of this installation in msg (an error text
 // for a tool answer) with their shown form ([claudeShownPath]).
 func (e *claudeEndpoint) scrub(msg string) string {
+	msg = logx.RedactErrorText(msg)
 	if e.socket != "" {
 		msg = strings.ReplaceAll(msg, e.socket, "the control socket of this app")
 	}

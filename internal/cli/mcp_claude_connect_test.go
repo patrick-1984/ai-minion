@@ -82,6 +82,20 @@ func TestClaudeConnect(t *testing.T) {
 		}
 	}
 
+	// Equivalent addresses keep the fingerprint; another Hub drops it.
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "HTTPS://HUB.example/"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := ep.storedHubSettings(); st.fp != fp {
+		t.Fatalf("an equivalent address dropped the fingerprint: %+v", st)
+	}
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://other.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := ep.storedHubSettings(); st.fp != "" || st.hub != "https://other.example" {
+		t.Fatalf("another Hub kept the old fingerprint: %+v", st)
+	}
+
 	// The plugin's option wins: another address is refused.
 	opt := newEP(&fakeStatus{err: os.ErrNotExist})
 	opt.hub, opt.fromOption = "https://option.example", true
@@ -95,7 +109,23 @@ func TestClaudeConnect(t *testing.T) {
 	if _, err := conn.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err == nil || !strings.Contains(err.Error(), "joined") {
 		t.Fatalf("connected: %v", err)
 	}
-	if v, err := conn.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://first.example"}); err != nil || v.(appStatus).Hub != "https://first.example" {
-		t.Fatalf("same Hub: %v %v", v, err)
+	if err := conn.saveHubSettings("https://first.example", fp); err != nil {
+		t.Fatal(err)
+	}
+	// The same call again (a lost answer) answers with the status.
+	for _, a := range []mcp.ConnectArgs{{HubURL: "https://first.example"}, {HubURL: "https://first.example/", HubFingerprint: fp}} {
+		if v, err := conn.connect(ctx, "", a); err != nil || v.(appStatus).Hub != "https://first.example" {
+			t.Fatalf("same Hub %+v: %v %v", a, v, err)
+		}
+	}
+	// A registration that waits keeps its Hub too.
+	wait := newEP(&fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+		Registration: &agent.RegistrationView{State: "awaiting_login", Address: "https://idp.example/device"}}})
+	wait.hub = "https://first.example"
+	if err := wait.saveHubSettings("https://first.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wait.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err == nil || !strings.Contains(err.Error(), "waits") {
+		t.Fatalf("waiting: %v", err)
 	}
 }

@@ -176,7 +176,10 @@ func TestClaudeStatusStates(t *testing.T) {
 		{"hub not verified", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: agent.ErrRegisterHubUnverified.Error()}}, nil, claudeHubUnverified},
 		{"rejected", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
-			Registration: &agent.RegistrationView{State: agent.RegistrationRejected, Error: "the registration request was rejected"}}, nil, claudeRegStopped},
+			Registration: &agent.RegistrationView{State: agent.RegistrationRejected, Error: "rejected at https://user:secret-token@hub/x?token=secret-token"}}, nil, claudeRegStopped},
+		{"approval page without HTTPS", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: proto.RegisterAwaitingApproval, Account: "alice@example.com", ConfirmationCode: "1",
+				ApproveURL: "http://hub/register/1"}}, nil, claudeApproval},
 		{"approval", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &yes}, nil, claudeApproval},
 		{"connected", "https://hub", agent.LiveStatusReply{State: "connected", Pending: &no, Name: "pc-claude-2"}, nil, claudeConnected},
 		{"unreachable", "https://hub", agent.LiveStatusReply{State: "backoff", LastError: "dial tcp: connection refused"}, nil, claudeUnreachable},
@@ -220,10 +223,17 @@ func TestClaudeStatusStates(t *testing.T) {
 				if len(tc.reply.Registration.Providers) > 0 && !strings.Contains(st.NextStep, "A, B") {
 					t.Errorf("providers %+v", st)
 				}
+			case claudeRegStopped:
+				if strings.Contains(st.Detail, "secret-token") {
+					t.Errorf("a credential reached the status: %+v", st)
+				}
 			case claudeApproval:
 				if r := tc.reply.Registration; r != nil && (st.Account != r.Account || st.ConfirmationCode != r.ConfirmationCode ||
-					st.ApproveURL != r.ApproveURL || !strings.Contains(st.NextStep, "Registration requests")) {
+					!strings.Contains(st.NextStep, "Registration requests")) {
 					t.Errorf("approval %+v", st)
+				}
+				if strings.Contains(st.NextStep, "http://") {
+					t.Errorf("self-approval offered without HTTPS: %+v", st)
 				}
 			case claudeHubUnverified:
 				if !strings.Contains(st.NextStep, "hub_fingerprint") {

@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -76,15 +77,23 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 	enrolled := running && live.Registration == nil && live.Reason != agent.ReasonNotEnrolled
 	waiting := running && live.Registration != nil &&
 		(live.Registration.State == proto.RegisterAwaitingLogin || live.Registration.State == proto.RegisterAwaitingApproval)
+	if !running {
+		// No Worker answers: its stored state decides (an enrollment, or a
+		// registration that waits, belongs to the Hub it was made with).
+		enrolled, waiting = claudeStoredState(ctx, e.stateDir)
+	}
+	stored := e.storedHubSettings()
+	same := sameHubAddress(stored.hub, hub) && (fp == "" || fp == stored.fp)
 	switch {
-	case (enrolled || waiting) && cur == hub && fp == "":
+	case (enrolled || waiting) && same:
 		return e.status(ctx, caller), nil
 	case enrolled:
-		return nil, errors.New("the Worker of this app has joined its Hub (" + claudeHubLabel(cur) + "); its Hub settings do not change. " +
+		return nil, errors.New("the Worker of this app has joined its Hub (" + claudeHubLabel(stored.hub) + "); its Hub settings do not change. " +
 			"To join another Hub, remove it there first, quit the Claude app and delete the folder " + claudeShownPath(e.stateDir))
 	case waiting:
-		return nil, errors.New("the Worker of this app has a registration that waits at " + claudeHubLabel(cur) + "; finish or end " +
-			"it there first (an administrator rejects it under Registration requests), then call minion_connect again")
+		return nil, errors.New("the Worker of this app has a registration that waits at " + claudeHubLabel(stored.hub) + ": finish it " +
+			"there (minion_status shows how). To use another Hub instead, quit the Claude app, wait two minutes, delete everything in " +
+			"the folder " + claudeShownPath(e.stateDir) + " except " + config.WorkerConfigFile + ", open the app and call minion_connect again")
 	}
 	if err := e.saveHubSettings(hub, fp); err != nil {
 		e.log.Warn("minion_connect cannot write the config file of this Claude app installation", "error", err.Error())
@@ -157,7 +166,7 @@ func (e *claudeEndpoint) saveHubSettings(hub, fp string) error {
 	if err != nil {
 		return err
 	}
-	if old, _, _ := f.Lookup(config.KeyServer); fp == "" && strings.TrimSpace(old) != hub {
+	if old, _, _ := f.Lookup(config.KeyServer); fp == "" && !sameHubAddress(old, hub) {
 		// The fingerprint of another Hub never applies to this one.
 		f.Delete(config.KeyHubFingerprint)
 	}
@@ -199,4 +208,50 @@ func (e *claudeEndpoint) reloadHub() {
 		default:
 		}
 	}
+}
+
+// storedHub is the Hub address and fingerprint kept in the config file.
+type storedHub struct{ hub, fp string }
+
+// storedHubSettings reads server and hub_fingerprint of the config file of
+// the installation; empty when it has none.
+func (e *claudeEndpoint) storedHubSettings() storedHub {
+	f, err := config.LoadFile(filepath.Join(e.stateDir, config.WorkerConfigFile))
+	if err != nil {
+		return storedHub{}
+	}
+	h, _, _ := f.Lookup(config.KeyServer)
+	fp, _, _ := f.Lookup(config.KeyHubFingerprint)
+	return storedHub{hub: strings.TrimSpace(h), fp: strings.TrimSpace(fp)}
+}
+
+// sameHubAddress reports whether a and b name the same Hub: the scheme and
+// the host compare without case, a trailing slash does not count.
+func sameHubAddress(a, b string) bool {
+	norm := func(s string) string {
+		u, err := url.Parse(strings.TrimSpace(s))
+		if err != nil || u.Host == "" {
+			return strings.TrimRight(strings.TrimSpace(s), "/")
+		}
+		return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host) + strings.TrimRight(u.EscapedPath(), "/")
+	}
+	return a != "" && b != "" && norm(a) == norm(b)
+}
+
+// claudeStoredState reads, while no Worker of the installation runs,
+// whether it is enrolled or has a registration that waits. A state folder
+// without a database has neither.
+func claudeStoredState(ctx context.Context, stateDir string) (enrolled, waiting bool) {
+	if _, err := os.Stat(filepath.Join(stateDir, store.DBFile)); err != nil {
+		return false, false
+	}
+	st, err := store.Open(stateDir)
+	if err != nil {
+		return false, false
+	}
+	defer func() { _ = st.Close() }()
+	enr := agent.NewEnrollments(st, stateDir)
+	_, enrolled, _ = enr.Load(ctx)
+	_, waiting, _ = enr.LoadRegisterResume(ctx)
+	return enrolled, waiting
 }

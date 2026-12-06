@@ -475,19 +475,16 @@ func TestClaudeDesktopAppRegistersBySignIn(t *testing.T) {
 	// Worker sends nothing and says what is missing.
 	connect(srv1, map[string]any{"hub_url": h.url()})
 	srv1.waitState("hub_not_verified")
-	st := connect(srv1, map[string]any{"hub_url": h.url(), "hub_fingerprint": h.fpr.String()})
-	signIn := st["state"] == "sign_in" && st["sign_in_code"] == e2UserCode && strings.HasPrefix(st["sign_in_address"], idp.url()+"/activate")
-	var wait map[string]string
-	waitFor(t, "the request that waits for approval", func() bool {
-		wait = srv1.status()
-		if wait["state"] == "sign_in" {
-			signIn = signIn || (wait["sign_in_code"] == e2UserCode && strings.Contains(wait["next_step"], wait["sign_in_address"]))
-		}
-		return wait["state"] == "waiting_for_approval"
-	})
-	if !signIn {
-		t.Error("the sign-in address and code were never shown")
+	// Nobody signed in yet: the sign-in stays shown.
+	idp.set(func(f *e2IdP) { f.holdDevice = true })
+	connect(srv1, map[string]any{"hub_url": h.url(), "hub_fingerprint": h.fpr.String()})
+	sign := srv1.waitState("sign_in")
+	if sign["sign_in_code"] != e2UserCode || !strings.HasPrefix(sign["sign_in_address"], idp.url()+"/activate") ||
+		!strings.Contains(sign["next_step"], sign["sign_in_address"]) {
+		t.Fatalf("the sign-in shown: %v", sign)
 	}
+	idp.set(func(f *e2IdP) { f.holdDevice = false })
+	wait := srv1.waitState("waiting_for_approval")
 	if wait["account"] != "alice@example.com" || wait["confirmation_code"] == "" || !strings.Contains(wait["next_step"], "Registration requests") {
 		t.Fatalf("waiting for approval: %v", wait)
 	}

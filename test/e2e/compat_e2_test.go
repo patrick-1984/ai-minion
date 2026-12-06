@@ -454,8 +454,10 @@ type e2IdP struct {
 
 	mu          sync.Mutex
 	deviceFails bool
-	nonces      map[string]string // authorization code -> nonce
-	devices     map[string]bool
+	// holdDevice keeps a device sign-in pending (nobody signed in yet).
+	holdDevice bool
+	nonces     map[string]string // authorization code -> nonce
+	devices    map[string]bool
 }
 
 func newE2IdP(t *testing.T) *e2IdP {
@@ -539,6 +541,11 @@ func (f *e2IdP) token(w http.ResponseWriter, r *http.Request) {
 	var nonce string
 	ok := false
 	if r.PostForm.Get("grant_type") == "urn:ietf:params:oauth:grant-type:device_code" {
+		if f.holdDevice {
+			f.mu.Unlock()
+			e2JSON(w, http.StatusBadRequest, map[string]string{"error": "authorization_pending"})
+			return
+		}
 		ok = f.devices[r.PostForm.Get("device_code")]
 		delete(f.devices, r.PostForm.Get("device_code"))
 	} else {
