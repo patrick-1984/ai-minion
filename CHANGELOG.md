@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.27.2
 
 ### Fixed
 
