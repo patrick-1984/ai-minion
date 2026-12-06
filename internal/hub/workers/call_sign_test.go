@@ -346,8 +346,8 @@ func TestCallRelayHubAnswered(t *testing.T) {
 }
 
 // TestCallRelaySignsCalls: the access map lists a peer with signs_calls from
-// the features of its latest connection: a connection that changes it gives
-// the other Workers a new map before it can call, in either direction.
+// the features of its connection the registry admitted last: a connection
+// that changes it gives the other Workers a new map, in either direction.
 func TestCallRelaySignsCalls(t *testing.T) {
 	f := newMapFixture(t, 0)
 	h := f.h
@@ -405,6 +405,8 @@ func TestCallRelaySignsCalls(t *testing.T) {
 type signsStore struct {
 	marks int
 	fail  bool
+	// during, when set, runs inside the next mark before it commits.
+	during func()
 }
 
 func (s *signsStore) AccessMapFacts(context.Context) (store.AccessMapFacts, error) {
@@ -412,6 +414,9 @@ func (s *signsStore) AccessMapFacts(context.Context) (store.AccessMapFacts, erro
 }
 
 func (s *signsStore) MarkPolicy(context.Context, bool, ...string) error {
+	if s.during != nil {
+		s.during()
+	}
 	if s.fail {
 		return errors.New("store write failed")
 	}
@@ -421,106 +426,68 @@ func (s *signsStore) MarkPolicy(context.Context, bool, ...string) error {
 
 func (s *signsStore) SetPolicyObserver(store.PolicyObserver) {}
 
-// settleMark makes the mark that an admit returned, if any.
-func settleMark(mark func()) {
-	if mark != nil {
-		mark()
+// admitMark admits a connection of workerID with signs in p and makes the
+// mark it needs, if any.
+func admitMark(t *testing.T, p *policyPush, workerID string, signs bool) error {
+	t.Helper()
+	if mark := p.admitSigns(workerID, signs); mark != nil {
+		return mark(t.Context())
 	}
+	return nil
 }
 
-// TestCallRelaySignsHandshakes: only the latest handshake of a Worker settles
-// signs_calls. A failed handshake that a later admitted one replaced leaves
-// the admitted value; when every handshake fails, the value of the last
-// admitted connection comes back.
-func TestCallRelaySignsHandshakes(t *testing.T) {
-	ctx := t.Context()
+// TestCallRelaySignsAdmitted: signs_calls is the value of the connection the
+// registry admitted last; a handshake that is not admitted changes nothing,
+// and a value that does not change marks nothing.
+func TestCallRelaySignsAdmitted(t *testing.T) {
 	st := &signsStore{}
 	p := newPolicyPush(st, slog.New(slog.DiscardHandler))
-	// The connection in place does not sign.
-	admitO, _, err := p.callerSigns(ctx, "w", false)
-	if err != nil {
-		t.Fatal(err)
+	if err := admitMark(t, p, "w", false); err != nil || p.signsCalls("w") || st.marks != 0 {
+		t.Fatalf("a first connection that does not sign: %v, signs %t, marks %d", err, p.signsCalls("w"), st.marks)
 	}
-	settleMark(admitO())
-	// A and B, both of a build that signs, overlap; B is admitted first.
-	_, undoA, err := p.callerSigns(ctx, "w", true)
-	if err != nil {
-		t.Fatal(err)
+	if err := admitMark(t, p, "w", true); err != nil || !p.signsCalls("w") || st.marks != 1 {
+		t.Fatalf("a connection that signs: %v, signs %t, marks %d", err, p.signsCalls("w"), st.marks)
 	}
-	admitB, _, err := p.callerSigns(ctx, "w", true)
-	if err != nil {
-		t.Fatal(err)
+	if err := admitMark(t, p, "w", true); err != nil || st.marks != 1 {
+		t.Fatalf("the same value marked again: %v, marks %d", err, st.marks)
 	}
-	settleMark(admitB())
-	undoA()
-	if !p.signsCalls("w") {
-		t.Fatal("a failed handshake took back signs_calls of the admitted connection")
-	}
-	// C and D (not signing) overlap and both fail: the admitted value stays.
-	_, undoC, _ := p.callerSigns(ctx, "w", false)
-	_, undoD, _ := p.callerSigns(ctx, "w", false)
-	undoD()
-	undoC()
-	if !p.signsCalls("w") {
-		t.Fatal("failed handshakes left signs_calls of a connection that was not admitted")
-	}
-	// E (signs) fails while F (not signing) is still open; F is admitted.
-	_, undoE, _ := p.callerSigns(ctx, "w", true)
-	admitF, _, _ := p.callerSigns(ctx, "w", false)
-	undoE()
-	settleMark(admitF())
-	if p.signsCalls("w") {
-		t.Fatal("signs_calls is not the value of the admitted connection")
-	}
-	// S (signs) and L (not signing) overlap; the registry admits S, then L,
-	// which replaces it: the value is L's, whichever handshake began first.
-	admitS, _, _ := p.callerSigns(ctx, "w", true)
-	admitL, _, _ := p.callerSigns(ctx, "w", false)
-	settleMark(admitS())
-	settleMark(admitL())
-	if p.signsCalls("w") {
-		t.Fatal("signs_calls is not the value of the connection the registry admitted last")
-	}
-	admitL, _, _ = p.callerSigns(ctx, "w", false)
-	admitS, _, _ = p.callerSigns(ctx, "w", true)
-	settleMark(admitL())
-	settleMark(admitS())
-	if !p.signsCalls("w") {
-		t.Fatal("signs_calls is not the value of the connection the registry admitted last")
+	if err := admitMark(t, p, "w", false); err != nil || p.signsCalls("w") || st.marks != 2 {
+		t.Fatalf("a connection that does not sign: %v, signs %t, marks %d", err, p.signsCalls("w"), st.marks)
 	}
 }
 
-// TestCallRelaySignsRemark: a mark that fails when a handshake takes its value
-// back is made by the next handshake, even one that does not change
-// signs_calls.
+// TestCallRelaySignsRemark: a mark that fails is made by the next admitted
+// connection, even one that does not change signs_calls, and a mark that
+// began before a later one failed does not clear it.
 func TestCallRelaySignsRemark(t *testing.T) {
-	ctx := t.Context()
 	st := &signsStore{}
 	p := newPolicyPush(st, slog.New(slog.DiscardHandler))
-	_, undo, err := p.callerSigns(ctx, "w", true)
-	if err != nil {
-		t.Fatal(err)
-	}
 	st.fail = true
-	undo()
-	if p.signsCalls("w") {
-		t.Fatal("signs_calls was not taken back")
+	if err := admitMark(t, p, "w", true); err == nil {
+		t.Fatal("the failed mark was not reported")
 	}
 	st.fail = false
-	before := st.marks
-	admit, _, err := p.callerSigns(ctx, "w", false)
-	if err != nil {
+	if err := admitMark(t, p, "x", false); err != nil || st.marks != 1 {
+		t.Fatalf("the next connection did not mark: %v, marks %d", err, st.marks)
+	}
+	if err := admitMark(t, p, "x", false); err != nil || st.marks != 1 {
+		t.Fatalf("marked again after the repair: %v, marks %d", err, st.marks)
+	}
+	// A mark that began before a later one failed, and succeeds after it,
+	// leaves the repair to the next connection.
+	older := p.admitSigns("w", false)
+	st.during = func() {
+		st.during, st.fail = nil, true
+		if err := admitMark(t, p, "y", true); err == nil {
+			t.Error("the failed mark was not reported")
+		}
+		st.fail = false
+	}
+	if err := older(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	settleMark(admit())
-	if st.marks != before+1 {
-		t.Fatalf("marks after the next handshake = %d, want %d", st.marks, before+1)
-	}
-	// Once marked, a handshake that changes nothing marks nothing.
-	admit, _, _ = p.callerSigns(ctx, "w", false)
-	settleMark(admit())
-	if st.marks != before+1 {
-		t.Fatalf("marks = %d, want %d", st.marks, before+1)
+	if !p.signsRemark {
+		t.Fatal("an older mark cleared the repair of a newer failure")
 	}
 }
 

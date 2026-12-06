@@ -25,9 +25,9 @@ import (
 // itself uses no proof.
 //
 // The access map of every Worker says of each peer whether it signs its calls
-// (signs_calls), from the features of that peer's latest connection; a
-// connection that changes it marks every Worker for a new map before the
-// Worker is welcomed (policy_push.go).
+// (signs_calls), from the features of that peer's connection the registry
+// admitted last; a connection that changes it marks every Worker for a new
+// map when the registry admits it (policy_push.go).
 
 // callerRelay is the proof of a signed call and the bytes of the caller's
 // arguments it signs, as the call frame carried them, with the calling
@@ -100,85 +100,41 @@ func callSigns(features []string) bool {
 	return slices.Contains(features, proto.FeatureCallSign)
 }
 
-// callerSigns records whether the connection of the approved Worker workerID
-// in its handshake signs its calls. When that changes the recorded value,
-// every Worker is marked for a new access map, which lists the Worker with
-// the new signs_calls; a mark that fails restores the record and is returned.
-//
-// The handshake settles the record with admit, as the registry admits the
-// connection (in the order of the registry, under its lock; the mark admit
-// returns, if any, is made after), or with undo, when it is not admitted: the connection before, if there is
-// one, stays in place. Only the latest handshake of the Worker settles the
-// value; it is then the value of the last admitted connection. A handshake
-// that a later one replaced settles nothing, except that its admit publishes
-// its value when no later handshake is still open. A mark that fails while
-// settling is made by the next handshake of any Worker, so that no map keeps
-// a value that was taken back.
-func (p *policyPush) callerSigns(ctx context.Context, workerID string, signs bool) (admit func() (mark func()), undo func(), err error) {
+// admitSigns records whether the connection of the approved Worker workerID
+// that the registry admits now signs its calls. It runs under the registry's
+// lock, so the record follows the order in which the registry admits the
+// connections of a Worker: it is the value of the connection the registry
+// holds, never of a handshake that was not admitted. It returns the mark of
+// every Worker for a new access map, which lists the Worker with the new
+// signs_calls, when the value changed or an earlier mark failed; nil
+// otherwise. The mark is made outside the registry's lock. A mark that fails
+// is made by the next admitted connection of any Worker.
+func (p *policyPush) admitSigns(workerID string, signs bool) (mark func(context.Context) error) {
 	p.mu.Lock()
-	p.signsSeq++
-	tok := p.signsSeq
-	p.signsOwner[workerID] = tok
-	was := p.signs[workerID]
-	mark := was != signs || p.signsRemark
+	defer p.mu.Unlock()
+	if p.signs[workerID] == signs && !p.signsRemark {
+		return nil
+	}
 	p.setSigns(workerID, signs)
-	p.mu.Unlock()
-	if mark {
+	return func(ctx context.Context) error {
+		p.mu.Lock()
+		gen := p.signsRemarkGen
+		p.mu.Unlock()
 		if err := p.st.MarkPolicy(ctx, true); err != nil {
 			p.mu.Lock()
-			if p.signsOwner[workerID] == tok {
-				delete(p.signsOwner, workerID)
-				p.setSigns(workerID, p.signsAdmitted[workerID])
-			}
 			p.signsRemark = true
+			p.signsRemarkGen++
 			p.mu.Unlock()
-			return nil, nil, err
+			return err
 		}
 		p.mu.Lock()
-		p.signsRemark = false
+		if p.signsRemarkGen == gen {
+			// No mark failed since this one began: it covers every value
+			// recorded before.
+			p.signsRemark = false
+		}
 		p.mu.Unlock()
-	}
-	// settle publishes value when this handshake, or none later that is still
-	// open, owns the record; it returns the mark that the change needs, nil
-	// for none.
-	settle := func(admitted bool) func() {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if o, open := p.signsOwner[workerID]; open && o != tok {
-			if admitted {
-				p.signsAdmitted[workerID] = signs
-			}
-			return nil
-		}
-		delete(p.signsOwner, workerID)
-		value := p.signsAdmitted[workerID]
-		if admitted {
-			value = signs
-			p.signsAdmitted[workerID] = signs
-		}
-		if p.signs[workerID] == value {
-			return nil
-		}
-		p.setSigns(workerID, value)
-		return func() { p.markSettled(ctx, workerID) }
-	}
-	undo = func() {
-		if mark := settle(false); mark != nil {
-			mark()
-		}
-	}
-	return func() func() { return settle(true) }, undo, nil
-}
-
-// markSettled marks every Worker for a new access map after the record of
-// workerID was settled to another value. If the mark fails, the next
-// handshake of any Worker marks.
-func (p *policyPush) markSettled(ctx context.Context, workerID string) {
-	if err := p.st.MarkPolicy(context.WithoutCancel(ctx), true); err != nil {
-		p.mu.Lock()
-		p.signsRemark = true
-		p.mu.Unlock()
-		p.log.Warn("workers: cannot mark the access maps after a change of signs_calls; the next connection marks them", "worker_id", workerID, "error", err.Error())
+		return nil
 	}
 }
 

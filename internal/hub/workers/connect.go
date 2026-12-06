@@ -933,26 +933,10 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		enforcement = proto.EnforcementMap
 	}
 	// Signed calls (epic E5) for a Worker that announced them. The maps of
-	// the other Workers list an approved one with this value before it can
-	// call (call_sign.go); a connection that is not admitted below restores
-	// the value of the connection before it.
+	// the other Workers list an approved one with this value once the
+	// registry admitted the connection (call_sign.go).
 	callSign := callSigns(c.res.Worker.Features)
-	admittedConn := false
-	signsAdmit := func() func() { return nil }
-	var signsMark func()
-	if h.policy != nil && !w.Pending {
-		admit, undo, err := h.policy.callerSigns(ctx, w.ID, callSign)
-		if err != nil {
-			_ = c.Reject(proto.NewError(proto.CodeInternal, ""))
-			return fmt.Errorf("mark the access maps: %w", err)
-		}
-		signsAdmit = admit
-		defer func() {
-			if !admittedConn {
-				undo()
-			}
-		}()
-	}
+	var signsMark func(context.Context) error
 	if err := c.write(Welcome{
 		MasterSessionV1: masterV1,
 		FilesV1:         filesV1,
@@ -1041,9 +1025,11 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		if !h.cfg.Identity.Admit(c.snap.Generation) {
 			return false
 		}
-		// signs_calls is settled in the order in which the registry admits
-		// the connections of the Worker (call_sign.go).
-		signsMark = signsAdmit()
+		if h.policy != nil && !w.Pending {
+			// signs_calls follows the order in which the registry admits
+			// the connections of the Worker (call_sign.go).
+			signsMark = h.policy.admitSigns(w.ID, callSign)
+		}
 		return true
 	}, maps)
 	if !admitted {
@@ -1058,9 +1044,13 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		adm.detach()
 		return errors.New("workers: the Hub identity changed during the handshake")
 	}
-	admittedConn = true
 	if signsMark != nil {
-		signsMark()
+		if err := signsMark(ctx); err != nil {
+			// The other Workers' maps may list the previous signs_calls: the
+			// connection ends, and the next connection marks them.
+			logx.BestEffort(h.log, slog.LevelWarn, "worker connect: cannot mark the access maps after a change of signs_calls; the connection is ended", "worker_id", w.ID, "error", err.Error())
+			_ = sess.Close()
+		}
 	}
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.

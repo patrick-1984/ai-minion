@@ -79,21 +79,17 @@ type policyPush struct {
 	// signs are the Workers whose latest connection signs its calls (epic
 	// E5, call_sign.go).
 	signs map[string]bool
-	// signsAdmitted is the value of signs of the last admitted connection of
-	// each Worker, signsOwner the token of its latest handshake that is not
-	// settled yet (from signsSeq), and signsRemark is set while a change of
-	// signs could not be marked (call_sign.go).
-	signsAdmitted map[string]bool
-	signsOwner    map[string]uint64
-	signsSeq      uint64
-	signsRemark   bool
+	// signsRemark is set while a change of signs could not be marked;
+	// signsRemarkGen counts the marks that failed (call_sign.go).
+	signsRemark    bool
+	signsRemarkGen uint64
 }
 
 // newPolicyPush returns the delivery of the access maps and makes it the
 // policy observer of st.
 func newPolicyPush(st AccessMapStore, log *slog.Logger) *policyPush {
 	p := &policyPush{st: st, log: log, debounce: policyDebounce, ackTimeout: policyAckTimeout, links: map[*policyLink]struct{}{},
-		signs: map[string]bool{}, signsAdmitted: map[string]bool{}, signsOwner: map[string]uint64{}}
+		signs: map[string]bool{}}
 	st.SetPolicyObserver(p.observe)
 	return p
 }
