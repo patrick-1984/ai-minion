@@ -58,8 +58,9 @@ type AutoRemoveConfig struct {
 	// registry holds back every connection of that Worker, so it must not
 	// deliver a live revoke (no Live): the Worker is offline.
 	Remover *Remover
-	// Days returns worker_auto_remove_offline_days; it is read at every run.
-	// 0 is off; an error is off too and is logged.
+	// Days returns worker_auto_remove_offline_days; it is read at every run,
+	// and again inside each removal transaction, so it must read the stored
+	// value then (not a copy). 0 is off; an error is off too and is logged.
 	Days func() (int, error)
 	// Interval defaults to AutoRemoveInterval.
 	Interval time.Duration
@@ -153,12 +154,20 @@ func (a *AutoRemover) RunOnce(ctx context.Context) ([]string, error) {
 			return removed, nil
 		}
 		// No connection of the Worker can register while it is removed, and
-		// the transaction reads last_seen_at again. A removal that has begun
-		// is not cut short by the stop of the job.
+		// the transaction, which holds the write lock, checks again: the stop
+		// of the job, the setting and last_seen_at. A stop or a setting change
+		// that came while the job waited for the locks keeps the Worker; a
+		// removal that has passed these checks is not cut short by the stop.
 		online, err := a.cfg.Registry.WhileOffline(id, func() error {
 			_, err := a.cfg.Remover.remove(context.WithoutCancel(ctx), RemoveActor{ID: AutoRemoveActor}, id,
-				func(ctx context.Context, tx *sql.Tx) (bool, error) {
-					seenBefore, err := a.cfg.Store.WorkerSeenBeforeTx(ctx, tx, id, cutoff)
+				func(txCtx context.Context, tx *sql.Tx) (bool, error) {
+					if ctx.Err() != nil {
+						return true, nil
+					}
+					if d, err := a.cfg.Days(); err != nil || d != days {
+						return true, nil
+					}
+					seenBefore, err := a.cfg.Store.WorkerSeenBeforeTx(txCtx, tx, id, cutoff)
 					return !seenBefore, err
 				})
 			return err

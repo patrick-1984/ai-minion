@@ -434,3 +434,73 @@ func TestAutoRemoveMigrationStartsWithTheTimeOfTheMigration(t *testing.T) {
 		}
 	}
 }
+
+// A setting change or a stop that comes while the job waits for the locks of
+// a removal keeps the Worker: the removal transaction checks both again.
+func TestAutoRemoveChecksTheSettingAndTheStopInsideTheRemoval(t *testing.T) {
+	for _, tc := range []string{"setting off", "setting raised", "stop"} {
+		r := newAutoRig(t, nil)
+		_, w := r.worker("off")
+		r.setSeen(w.ID, r.now.Add(-3*day))
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		r.job.cfg.Days = func() (int, error) {
+			calls++
+			switch {
+			case calls < 2:
+				return 1, nil
+			case tc == "stop":
+				cancel()
+				return 1, nil
+			case calls == 2:
+				return 1, nil
+			case tc == "setting off":
+				return 0, nil
+			}
+			return 5, nil
+		}
+		removed, _ := r.job.RunOnce(ctx)
+		cancel()
+		if len(removed) != 0 || !r.exists(w.ID) {
+			t.Fatalf("%s: removed %v", tc, removed)
+		}
+		if ev := r.removeAudits(); len(ev) != 0 {
+			t.Errorf("%s: audit = %+v", tc, ev)
+		}
+		if calls < 2 || (tc != "stop" && calls < 3) {
+			t.Fatalf("%s: the setting was read %d times", tc, calls)
+		}
+	}
+}
+
+// A registration that the activation fence refuses does not count as seen,
+// and a connection whose last_seen_at cannot be written is not registered.
+func TestAutoRemoveLastSeenOnlyForARegisteredConnection(t *testing.T) {
+	r := newAutoRig(t, nil)
+	key, w := r.worker("pi")
+	r.setSeen(w.ID, time.UnixMilli(1))
+	r.svc.handler.beforeRegister = func() { r.id.Activate(r.hub.Next(t, r.hub.Cert.Serial+1)) }
+	_, sess := connectWelcomed(t, r.testHub, key)
+	select {
+	case <-sess.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refused connection stayed open")
+	}
+	if got := r.seen(w.ID); got != 1 {
+		t.Fatalf("a refused registration wrote last_seen_at = %d", got)
+	}
+	r.svc.handler.beforeRegister = nil
+
+	if _, err := r.st.DB().Exec(`CREATE TRIGGER no_seen BEFORE UPDATE OF last_seen_at ON workers BEGIN SELECT RAISE(ABORT, 'read-only'); END`); err != nil {
+		t.Fatal(err)
+	}
+	_, sess = connectWelcomed(t, r.testHub, key)
+	select {
+	case <-sess.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("a connection whose last_seen_at was not written stayed open")
+	}
+	if r.svc.Registry().IsOnline(w.ID) {
+		t.Fatal("a connection whose last_seen_at was not written was registered")
+	}
+}

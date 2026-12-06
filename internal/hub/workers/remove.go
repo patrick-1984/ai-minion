@@ -12,6 +12,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -222,7 +223,9 @@ func (r *Remover) remove(ctx context.Context, actor RemoveActor, workerID string
 		return RemoveResult{}, fmt.Errorf("workers: Worker %s was not removed: %w", workerID, err)
 	}
 	res := RemoveResult{WorkerID: w.ID, Name: w.Name}
-	r.log.Info("worker removed", "worker_id", w.ID)
+	// A stalled log sink must not hold the caller (the automatic removal holds
+	// the registry's add lock here).
+	logx.BestEffort(r.log, slog.LevelInfo, "worker removed", "worker_id", w.ID)
 
 	if r.cfg.Live != nil {
 		// The removal is committed: a failure here never undoes it.
