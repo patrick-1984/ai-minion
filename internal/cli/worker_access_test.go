@@ -51,7 +51,7 @@ func TestAccessViewStatus(t *testing.T) {
 	sd := testStatusDeps(nil)
 	sd.live = live
 	asked := 0
-	sd.access = func(context.Context) (agent.AccessReply, error) { asked++; return accessViewReply(dir), nil }
+	sd.access = func(context.Context, string) (agent.AccessReply, error) { asked++; return accessViewReply(dir), nil }
 	out := run(sd)
 	for _, want := range []string{
 		"Who can access this Worker: access map serial 42 of 2026-12-06T10:00:00Z\n",
@@ -79,20 +79,20 @@ func TestAccessViewStatus(t *testing.T) {
 
 	// The running Worker uses another state directory.
 	sd.live = live
-	sd.access = func(context.Context) (agent.AccessReply, error) { return accessViewReply(t.TempDir()), nil }
+	sd.access = func(context.Context, string) (agent.AccessReply, error) { return accessViewReply(t.TempDir()), nil }
 	if out := run(sd); !strings.Contains(out, "Who can access this Worker: unknown (the running Worker does not report it)") {
 		t.Fatalf("another state directory:\n%s", out)
 	}
 
 	// An older Worker, and a Worker that stopped since the status.
 	for _, err := range []error{proto.NewError(proto.CodeUnsupportedOp, "unknown op"), client.ErrWorkerNotRunning} {
-		sd.access = func(context.Context) (agent.AccessReply, error) { return agent.AccessReply{}, err }
+		sd.access = func(context.Context, string) (agent.AccessReply, error) { return agent.AccessReply{}, err }
 		if out := run(sd); !strings.Contains(out, "unknown (the running Worker does not report it)") || strings.Contains(out, "Problem:") {
 			t.Fatalf("%v:\n%s", err, out)
 		}
 	}
 	// Any other failure is a problem of the report.
-	sd.access = func(context.Context) (agent.AccessReply, error) {
+	sd.access = func(context.Context, string) (agent.AccessReply, error) {
 		return agent.AccessReply{}, errors.New("broken pipe")
 	}
 	if out := run(sd); !strings.Contains(out, "Problem:") || !strings.Contains(out, "cannot ask the running Worker who can access it: broken pipe") {

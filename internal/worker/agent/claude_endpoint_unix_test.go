@@ -388,3 +388,15 @@ func TestClaudeWorkerTakeoverOrdersBuildsFirst(t *testing.T) {
 		t.Fatalf("a newer build that started earlier with another Hub: %s %s", typ, data)
 	}
 }
+
+// The Worker of a Claude app shows who can access it on its installation's
+// socket (read only), as every Worker does on its own (v031 gate
+// integration finding 5).
+func TestClaudeWorkerServesItsAccessMap(t *testing.T) {
+	_, sock := startClaudeWorker(t)
+	typ, data := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAccess}).next()
+	var reply AccessReply
+	if typ != proto.TypeOpResult || json.Unmarshal(data, &reply) != nil || reply.StateDir == "" {
+		t.Fatalf("access: %s %s", typ, data)
+	}
+}

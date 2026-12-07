@@ -17,6 +17,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/version"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
 	"github.com/patrick-1984/ai-minion/internal/worker/presence"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -47,7 +48,7 @@ type workerStatusDeps struct {
 	windowsService func() (service.WindowsServiceState, error)
 	// access asks a running Worker who can access it (agent.OpLocalAccess);
 	// nil leaves the section "Who can access this Worker" out.
-	access func(ctx context.Context) (agent.AccessReply, error)
+	access func(ctx context.Context, stateDir string) (agent.AccessReply, error)
 }
 
 func defaultWorkerStatusDeps() workerStatusDeps {
@@ -56,11 +57,27 @@ func defaultWorkerStatusDeps() workerStatusDeps {
 		loadConfig: loadWorkerConfig,
 		version:    func() string { return version.Version },
 		live: func(stateDir string) agent.LiveSource {
-			return localLive{stateDir: stateDir, backend: client.Local()}
+			return localLive{stateDir: stateDir, backend: workerLocalBackend(stateDir)}
 		},
 		sessions: func(socket string) agent.StatusSessions { return tmuxSessions(socket) },
-		access:   func(ctx context.Context) (agent.AccessReply, error) { return localAccess(ctx, client.Local()) },
+		access: func(ctx context.Context, stateDir string) (agent.AccessReply, error) {
+			return localAccess(ctx, workerLocalBackend(stateDir))
+		},
 	}
+}
+
+// workerLocalBackend is the local control socket of the Worker of stateDir:
+// the Worker of a Claude app installation (its state folder is always named
+// config.ClaudeStateDirName) listens on the socket of its installation,
+// every other Worker of this user on the per-user socket. The answer names
+// its state folder, and status uses it only when that is stateDir.
+func workerLocalBackend(stateDir string) client.Backend {
+	if filepath.Base(filepath.Clean(stateDir)) == config.ClaudeStateDirName {
+		if sock, err := localapi.EndpointSocketPath(config.SystemPathEnv(), stateDir); err == nil {
+			return client.Local(client.WithSocketPath(sock))
+		}
+	}
+	return client.Local()
 }
 
 // localAccess asks the running Worker of this user who can access it over the
@@ -83,12 +100,12 @@ func localAccess(ctx context.Context, backend client.Backend) (agent.AccessReply
 // running Worker of this state directory, which answered the status, is
 // asked; anything else is unknown. A failure of the question is returned as a
 // problem.
-func accessOf(ctx context.Context, ask func(context.Context) (agent.AccessReply, error), stateDir string, live bool) (*agent.StatusAccess, string) {
+func accessOf(ctx context.Context, ask func(context.Context, string) (agent.AccessReply, error), stateDir string, live bool) (*agent.StatusAccess, string) {
 	unknown := &agent.StatusAccess{Enforcement: agent.AccessUnknown}
 	if !live {
 		return unknown, ""
 	}
-	reply, err := ask(ctx)
+	reply, err := ask(ctx, stateDir)
 	var pe *proto.Error
 	switch {
 	case errors.Is(err, client.ErrWorkerNotRunning), errors.As(err, &pe) && pe.Code == proto.CodeUnsupportedOp:

@@ -41,11 +41,12 @@ func ClaudeAppOps() []string {
 }
 
 // claudeLocalOps are the ops the local socket of the Worker of a Claude app
-// serves besides [OpLocalAttach]: its status, stop and reconnect, and the
+// serves besides [OpLocalAttach]: its status, stop and reconnect, who can
+// access it (read only, for minion worker status), and the
 // session work of the extension's tools, which the Worker forwards to the Hub
 // when it names another Worker (local_forward.go).
 var claudeLocalOps = map[string]bool{
-	OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true,
+	OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true, OpLocalAccess: true,
 	ops.OpWorkersList: true, ops.OpSessionsList: true, ops.OpSessionSnapshot: true, ops.OpSessionCapture: true,
 	ops.OpSendText: true, ops.OpSendKeys: true, ops.OpAnswer: true, ops.OpSetTask: true,
 }
@@ -53,7 +54,7 @@ var claudeLocalOps = map[string]bool{
 // claudeOwnOps are the ops of [claudeLocalOps] the Worker of a Claude app
 // answers itself; every other one is session work, served only when it names
 // another Worker and so goes to the Hub, which decides it by the grants.
-var claudeOwnOps = map[string]bool{OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true}
+var claudeOwnOps = map[string]bool{OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true, OpLocalAccess: true}
 
 // claudeForwardFeatures are the features a request of the extension may rely
 // on when it names another Worker: the Worker of a Claude app forwards it to
