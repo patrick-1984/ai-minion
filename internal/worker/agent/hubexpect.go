@@ -277,6 +277,14 @@ func checkHasAnchor(check string) bool {
 	return false
 }
 
+// ExpectationNamesEnrolled reports whether m names the Hub of enr: its pinned
+// key, or the key it was checked with or a key the pin moved through since by
+// a signed rotation (the rule of the start check, [CheckEnrolledHub]). A zero
+// m names any Hub.
+func ExpectationNamesEnrolled(enr Enrollment, m identity.FingerprintMatcher) bool {
+	return m.IsZero() || matchEnrolled(enr, m) != matchNone
+}
+
 func matchEnrolled(enr Enrollment, m identity.FingerprintMatcher) hubMatch {
 	if m.Matches(enr.Pin.Pub) {
 		return matchPin

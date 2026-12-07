@@ -966,3 +966,74 @@ func TestWorkerRegisterCLIForegroundForCompose(t *testing.T) {
 		t.Errorf("output:\n%s", out)
 	}
 }
+
+// A registration overtaken by another run's enrollment at the same Hub goes
+// on when the given fingerprint names the key that enrollment was checked
+// with and its pin moved on from it by a signed rotation (the start check's
+// rule), not only the pinned key itself (v0.33.1 G-3).
+func TestWorkerRegisterCLIEnrolledMeanwhileAcceptsAVerifiedPredecessor(t *testing.T) {
+	anchor, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := identity.FingerprintOf(anchor.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := newFakeRegistration(t)
+	reg.result = &agent.RegisterResult{AlreadyEnrolled: true, Enrollment: agent.Enrollment{HubURL: regHub, Name: "build-box",
+		Pin: identity.Pin{Pub: rotated.Public(), Seq: 1}, HubCheck: store.HubCheckFingerprint, HubCheckAnchor: string(fp)}}
+	f, _ := regFixture(t, &codeTTY{}, reg, nil)
+	out, err := f.runIn(readFailer{t}, "--configure-only", "--server", regHub, "--share-existing", "later", "--register",
+		"--hub-fingerprint", string(fp))
+	if err != nil {
+		t.Fatalf("err = %v\n%s", err, out)
+	}
+}
+
+// An invitation code run overtaken by another run's enrollment at the same
+// address checks the given fingerprint against that enrollment too (v0.33.1
+// G-3): another Hub key is refused, the pinned key passes.
+func TestEnrollWithCodeEnrolledMeanwhileChecksTheFingerprint(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	enrollForTest(t, dir)
+	other, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(fp identity.Fingerprint) error {
+		_, err := enrollWithCode(context.Background(), agent.Settings{
+			WorkerCore: config.WorkerCore{StateDir: dir, Name: "build-box"},
+			Resolver: &config.Resolver{Role: config.ScopeWorker, Flags: config.MapSource{config.KeyServer: regHub,
+				config.KeyHubFingerprint: string(fp)}},
+		}, mustCode(t), &fakeCodeDialer{}, nil)
+		return err
+	}
+	wrong, err := identity.FingerprintOf(other.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(wrong); err == nil || !strings.Contains(err.Error(), "does not match the given Hub fingerprint") {
+		t.Fatalf("another Hub key: %v", err)
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enr, err := st.LoadEnrollment(context.Background())
+	_ = st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := identity.FingerprintOf(enr.HubPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(pinned); err != nil {
+		t.Fatalf("the pinned key: %v", err)
+	}
+}

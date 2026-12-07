@@ -720,6 +720,10 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 			return nil, fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
 				"nothing was changed. To enroll it with that Hub, run the command again with --replace", safeURL(enrolled), safeURL(hub.Server))
 		}
+		if !agent.ExpectationNamesEnrolled(res.Enrollment, expect) {
+			return nil, errors.New("this Worker was enrolled with a Hub whose key does not match the given Hub fingerprint while this " +
+				"command ran; nothing was changed. To enroll it with that Hub, run the command again with --replace")
+		}
 		return nil, nil
 	}
 	if out == nil {
