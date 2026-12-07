@@ -9,6 +9,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/api"
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/apikey"
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/oidc"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/web"
 	"github.com/patrick-1984/ai-minion/internal/ratelimit"
 )
@@ -136,9 +137,23 @@ func (h cliSignInHub) StartDevice(ctx context.Context, providerID string) (*api.
 			case refused != nil:
 				return api.CLIUser{}, &api.CLISignInRefusedError{Reason: refused.Reason, Message: refused.Message}
 			}
-			return api.CLIUser{ID: u.ID, Username: u.Username, CredentialVersion: u.CredentialVersion}, nil
+			return deviceLoginUser(u)
 		},
 	}, nil
+}
+
+// deviceLoginUser is the account u that a device sign-in decided on, as the
+// command line's sign-in takes it. An account that has to choose a new
+// password first is refused, as the browser sends it to the password change
+// before it can confirm anything: a login key would let it use the Hub
+// without that change. A reset during the sign-in raises the credential
+// version, which the issuance of the key compares.
+func deviceLoginUser(u store.UserRow) (api.CLIUser, error) {
+	if u.MustChangePassword {
+		return api.CLIUser{}, &api.CLISignInRefusedError{Reason: api.CLIRefusedFailed,
+			Message: "This account has to change its password first: sign in to the Hub in a browser, change the password, then run minion login again."}
+	}
+	return api.CLIUser{ID: u.ID, Username: u.Username, CredentialVersion: u.CredentialVersion}, nil
 }
 
 // CreateLoginKey implements api.LoginKeys with the API-key service.
