@@ -428,8 +428,18 @@ func TestWorkerMapAppliedWhileEveryOpSlotIsBusy(t *testing.T) {
 	if got := r.sendMap(0, mapOf(5, reader())); got != 5 {
 		t.Fatalf("acknowledged %d, want 5", got)
 	}
-	go func() { _ = r.hubs[0].sendFrame(t, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)) }()
-	eventually(t, func() bool { return len(ex.requests()) == 1 })
+	// Take the one slot (the stream of the map may still hold it for a
+	// moment: a request refused then is sent again).
+	deadline := time.Now().Add(10 * time.Second)
+	for len(ex.requests()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no request took the op slot")
+		}
+		go func() { _ = r.hubs[0].sendFrame(t, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)) }()
+		for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end) && len(ex.requests()) == 0; {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
 	if typ, code := r.request(0); typ != proto.TypeError || code != proto.CodeRateLimited {
 		t.Fatalf("a request with every slot busy = %s %s, want rate_limited", typ, code)
 	}
