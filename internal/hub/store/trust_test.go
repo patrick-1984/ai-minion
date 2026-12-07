@@ -430,3 +430,26 @@ func TestWorkerNameEdgeCases(t *testing.T) {
 		t.Errorf("unicode prefix swap = %q", got)
 	}
 }
+
+// TestRenameWorkerMarksTheAccessMaps: a rename changes a label in the access
+// maps that list the Worker, so it marks every map; renaming to the current
+// name marks none (v031 gate #6).
+func TestRenameWorkerMarksTheAccessMaps(t *testing.T) {
+	f := newKindFixture(t)
+	ctx := context.Background()
+	a := f.worker(t, 1, f.u1, "pi", WorkerKindPrivate)
+	var marks []PolicyMark
+	f.s.SetPolicyObserver(func(m PolicyMark) { marks = append(marks, m) })
+	if _, err := f.s.RenameWorker(ctx, a.ID, "lab"); err != nil {
+		t.Fatal(err)
+	}
+	if len(marks) != 1 || !marks[0].All {
+		t.Fatalf("marks after a rename = %+v, want one of every map", marks)
+	}
+	if _, err := f.s.RenameWorker(ctx, a.ID, "lab"); err != nil {
+		t.Fatal(err)
+	}
+	if len(marks) != 1 {
+		t.Fatalf("renaming to the current name marked the maps: %+v", marks)
+	}
+}

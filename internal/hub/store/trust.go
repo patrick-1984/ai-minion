@@ -278,6 +278,12 @@ func (s *Store) RenameWorker(ctx context.Context, workerID, name string) (Worker
 				}
 				return fmt.Errorf("store: rename worker: %w", err)
 			}
+			// The name is a label in the access maps that list the Worker as a
+			// peer (any-source, owner-wide and nominated rules included): every
+			// map gets it, as when a Worker is added.
+			if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+				return err
+			}
 		}
 		w.Name = name
 		out = w
