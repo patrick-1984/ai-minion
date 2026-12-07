@@ -367,13 +367,21 @@ func (r *Registry) OpenOp(ctx context.Context, workerID, op string, need ...stri
 // stream is only returned while the connection that took it still holds a
 // current map.
 func (r *Registry) OpenOpChecked(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (*transport.Stream, error) {
+	st, _, err := r.openOpCurrent(ctx, workerID, op, check, need...)
+	return st, err
+}
+
+// openOpCurrent is [Registry.OpenOpChecked]; it also returns the access map
+// state of the connection that took the stream (nil in the legacy model), so
+// that the caller can check it again right before it dispatches.
+func (r *Registry) openOpCurrent(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (*transport.Stream, *policyLink, error) {
 	for {
 		st, e, err := r.openOpOnce(ctx, workerID, op, check, need...)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if e.policy == nil || e.policy.isCurrent() {
-			return st, nil
+			return st, e.policy, nil
 		}
 		st.Reset()
 	}

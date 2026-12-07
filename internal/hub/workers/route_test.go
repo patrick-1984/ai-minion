@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1331,4 +1332,79 @@ func TestUserManagedReadAgainOnlyOnMappedConnections(t *testing.T) {
 			t.Errorf("legacy connection: %v, %d frames written; want the request sent", err, written)
 		}
 	}
+}
+
+// fencedStream is a fakeStream of a connection in map enforcement whose
+// access map state the test sets.
+type fencedStream struct {
+	*fakeStream
+	current *atomic.Bool
+}
+
+func (s fencedStream) mapCurrent() bool { return s.current.Load() }
+
+// A change marked for the Worker while the Router reads the user-managed
+// switch (after the stream was opened, before the request is written) stops
+// the dispatch: the stream is reset with nothing written, and the request is
+// sent on a new stream only once the Worker holds a current map (v031 gate #1).
+func TestMarkDuringFinalLookupBlocksDispatch(t *testing.T) {
+	var current atomic.Bool
+	current.Store(true)
+	lookups := 0
+	r := newRig(t, func(c *RouterConfig) {
+		c.UserManaged = func(context.Context, string) (bool, error) {
+			lookups++
+			if lookups == 2 { // the read again right before the send
+				current.Store(false) // a key is revoked: the map is stale
+			}
+			return true, nil
+		}
+	})
+	r.be.online[wAlicePi1.ID] = Online{WorkerID: wAlicePi1.ID, OwnerID: idAlice, mapped: true}
+	first := newFakeStream()
+	second := newFakeStream(resultFrame(t, ops.WriteResult{Outcome: ops.OutcomeDelivered}))
+	r.be.beforeOpen = func(b *fakeBackend) {
+		if len(b.opens) == 1 {
+			current.Store(true) // the new map was acknowledged before the reopen
+		}
+	}
+	r.be.streams = nil
+	var opened []fencedStream
+	be := &fencedBackend{fakeBackend: r.be, wrap: func(s *fakeStream) OpStream {
+		f := fencedStream{fakeStream: s, current: &current}
+		opened = append(opened, f)
+		return f
+	}}
+	r.be.streams = []*fakeStream{first, second}
+	r.rt.backend = be
+	target := ops.Target{WorkerID: wAlicePi1.ID, SessionName: "minion-1"}
+	_, err := r.rt.Call(context.Background(), CallRequest{Principal: routeAlice(), Op: ops.OpSendText, WorkerID: target.WorkerID,
+		Session: target.SessionName, Args: ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Target: target, Text: "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.mu.Lock()
+	firstWritten := len(first.written)
+	first.mu.Unlock()
+	if firstWritten != 0 || !first.wasReset() {
+		t.Fatalf("the stream opened before the mark: %d frames written, reset %v; want nothing written and reset", firstWritten, first.wasReset())
+	}
+	second.request(t)
+	if len(opened) != 2 {
+		t.Fatalf("%d streams opened, want 2", len(opened))
+	}
+}
+
+// fencedBackend wraps the streams of a fakeBackend.
+type fencedBackend struct {
+	*fakeBackend
+	wrap func(*fakeStream) OpStream
+}
+
+func (b *fencedBackend) OpenOp(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (OpStream, error) {
+	st, err := b.fakeBackend.OpenOp(ctx, workerID, op, check, need...)
+	if err != nil {
+		return nil, err
+	}
+	return b.wrap(st.(*fakeStream)), nil
 }
