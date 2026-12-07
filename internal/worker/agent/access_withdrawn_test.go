@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -384,4 +385,77 @@ func TestAccessWithdrawn(t *testing.T) {
 			t.Fatalf("the read of the live key ended with %s, want its result", got[len(got)-1])
 		}
 	})
+}
+
+// TestAccessWithdrawnDoesNotWaitForTheHandler: the withdrawal of a running
+// read is answered at once, even while its handler is stuck (in a system
+// call) and does not see the cancellation (e4 followups 12, C21).
+func TestAccessWithdrawnDoesNotWaitForTheHandler(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	started, start := onceSignal()
+	stuck, unstick := onceSignal()
+	t.Cleanup(unstick)
+	r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		start()
+		<-stuck // ignores ctx
+		return json.RawMessage(`{"leak":true}`), nil
+	})
+	r.sendMap(0, mapOf(5, reader()))
+	frames := r.startOp(0, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil))
+	awaitSignal(t, started, "the read")
+	r.sendMap(0, mapOf(6))
+	select {
+	case f, ok := <-frames:
+		if !ok {
+			t.Fatal("the stream ended without the withdrawal")
+		}
+		wantWithdrawn(t, f)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the withdrawal waited for the stuck handler")
+	}
+	unstick()
+	for f := range frames {
+		t.Fatalf("a frame after the withdrawal: %s", f)
+	}
+}
+
+// TestAccessWithdrawnCutsABlockedResultWrite: a read whose result is being
+// written while the Hub does not take it, and that a new map withdraws, never
+// delivers that result (v031 gate #4).
+func TestAccessWithdrawnCutsABlockedResultWrite(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	returned, ret := onceSignal()
+	big := `{"data":"` + strings.Repeat("x", 700<<10) + `"}`
+	r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		defer ret()
+		return json.RawMessage(big), nil
+	})
+	r.sendMap(0, mapOf(5, reader()))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := r.hubs[0].hubSess.OpenOp(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Reset)
+	if err := st.WriteFrame(opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	// The Hub reads nothing: the result (larger than the stream window)
+	// blocks in its write.
+	awaitSignal(t, returned, "the handler's return")
+	time.Sleep(100 * time.Millisecond)
+	if got := r.sendMap(0, mapOf(6)); got != 6 {
+		t.Fatalf("acknowledged %d, want 6", got)
+	}
+	_ = st.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		body, err := st.ReadFrame()
+		if err != nil {
+			return // cut: nothing of the result was delivered
+		}
+		if typ, _ := proto.FrameType(body); typ == proto.TypeOpResult {
+			t.Fatal("the result of a withdrawn read reached the Hub")
+		}
+	}
 }

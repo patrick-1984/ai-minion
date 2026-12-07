@@ -510,9 +510,11 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		ctx = context.WithValue(ctx, mapCallKey{}, call)
 		if readLike {
 			call.cancel = cancel
+			withdrawn := s.errorOf(rq, held, errAccessWithdrawn())
+			call.withdraw = func() { go out.withdraw(withdrawn.Frame()) }
 			defer l.maps.track(call, m)()
 			if call.withdrawn.Load() {
-				out.fail(s.errorOf(rq, held, errAccessWithdrawn()))
+				out.failWithdrawn(withdrawn)
 				return
 			}
 			progress = func(data json.RawMessage) {
@@ -556,7 +558,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 			call.release()
 		}
 		s.log.Info("ended a running read: the access map no longer allows it", "op", rq.Op)
-		out.fail(s.errorOf(rq, held, errAccessWithdrawn()))
+		out.failWithdrawn(s.errorOf(rq, held, errAccessWithdrawn()))
 		return
 	}
 	if err != nil {
@@ -839,6 +841,9 @@ type mapCall struct {
 	// actions are the actions of the first decision, which the executor
 	// checks the request with.
 	actions []ops.Action
+	// withdraw, when set, answers a withdrawn read at once; it must not
+	// block (the map that withdrew it waits for decideAgain).
+	withdraw func()
 	// release undoes what the request prepared when its result is not
 	// answered (a withdrawn file_pull drops its prepared transfer); nil for
 	// most requests. It is set and called on the request's goroutine.
@@ -901,6 +906,9 @@ func (lm *linkMap) decideRunning() {
 func (c *mapCall) decideAgain(m *policymap.Map) {
 	if _, err := policymap.Evaluate(m, c.rq); err != nil && !c.withdrawn.Swap(true) {
 		c.cancel()
+		if c.withdraw != nil {
+			c.withdraw()
+		}
 	}
 }
 
@@ -1148,6 +1156,11 @@ type opOutput struct {
 	// [ReplySent] before an action that ends the process.
 	sent chan struct{}
 
+	// withdrawing is set before the final frame of a withdrawn request is
+	// written by its own goroutine: [opOutput.withdraw] then leaves the
+	// stream to that write.
+	withdrawing atomic.Bool
+
 	mu   sync.Mutex
 	done bool
 }
@@ -1176,12 +1189,38 @@ func (o *opOutput) result(raw json.RawMessage) {
 
 func (o *opOutput) fail(e *proto.Error) { o.finish(e.Frame()) }
 
+// failWithdrawn ends a withdrawn request with e.
+func (o *opOutput) failWithdrawn(e *proto.Error) {
+	o.withdrawing.Store(true)
+	o.fail(e)
+}
+
 // finish writes the one final frame and closes the stream. A final frame that
 // cannot be written (too large, a dead stream) resets the stream: the Hub then
 // sees a lost stream, never a second answer.
 func (o *opOutput) finish(v any) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.finishLocked(v)
+}
+
+// withdraw ends the stream of a read that a new access map withdrew, without
+// waiting for the handler or for a frame being written: with no write in
+// flight, v is the final frame; while a result or progress frame is being
+// written (the Hub does not take it), the stream is reset, so that the frame
+// never completes. Nothing is written after it.
+func (o *opOutput) withdraw(v any) {
+	if !o.mu.TryLock() {
+		if !o.withdrawing.Load() {
+			o.st.Reset()
+		}
+		return
+	}
+	defer o.mu.Unlock()
+	o.finishLocked(v)
+}
+
+func (o *opOutput) finishLocked(v any) {
 	if o.done {
 		return
 	}
