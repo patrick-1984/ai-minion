@@ -50,6 +50,9 @@ var (
 	ErrInvitationCodeBound = errors.New("store: the invitation code is bound to another Worker key")
 	// ErrInvitationCodeErased: the sealed code is no longer stored.
 	ErrInvitationCodeErased = errors.New("store: the invitation code is no longer stored")
+	// ErrRevealSessionEnded: the session that asked to see an invitation
+	// code was signed out, revoked or ended before the code was read.
+	ErrRevealSessionEnded = errors.New("store: the session that asked for the invitation code has ended")
 	// ErrInvitationPairingIDTaken: another invitation code has this pairing
 	// id; the caller makes a new code.
 	ErrInvitationPairingIDTaken = errors.New("store: an invitation code with this pairing id exists")
@@ -316,6 +319,11 @@ func (s *Store) InvitationCodeSecret(ctx context.Context, id string) (identity.P
 	if err := invitationErr("read invitation code", err); err != nil {
 		return identity.PairingCode{}, err
 	}
+	return s.openInvitationCode(id, sealed)
+}
+
+// openInvitationCode opens the sealed code of the invitation code id.
+func (s *Store) openInvitationCode(id string, sealed []byte) (identity.PairingCode, error) {
 	if sealed == nil {
 		return identity.PairingCode{}, ErrInvitationCodeErased
 	}
@@ -328,6 +336,32 @@ func (s *Store) InvitationCodeSecret(ctx context.Context, id string) (identity.P
 		return identity.PairingCode{}, fmt.Errorf("store: the stored invitation code is malformed: %w", ErrDecrypt)
 	}
 	return code, nil
+}
+
+// InvitationCodeSecretForSession is [Store.InvitationCodeSecret] bound to the
+// session sessionID of userID in the same statement: the code is read only
+// while that session row still exists, has not run out at nowMS, keeps the
+// account's credential version, and the account is active with a role. It
+// returns ErrRevealSessionEnded otherwise, so a sign-out or revocation that
+// commits before the read shows no code.
+func (s *Store) InvitationCodeSecretForSession(ctx context.Context, id, sessionID, userID string, nowMS int64) (identity.PairingCode, error) {
+	var (
+		sealed []byte
+		live   bool
+	)
+	err := s.db.QueryRowContext(ctx, `
+SELECT c.code_sealed, EXISTS (
+    SELECT 1 FROM sessions x JOIN users u ON u.id = x.user_id
+    WHERE x.id = ? AND x.user_id = ? AND x.expires_at > ? AND x.credential_version = u.credential_version
+      AND u.active AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id))
+FROM invitation_codes c WHERE c.id = ?`, sessionID, userID, nowMS, id).Scan(&sealed, &live)
+	if err := invitationErr("read invitation code", err); err != nil {
+		return identity.PairingCode{}, err
+	}
+	if !live {
+		return identity.PairingCode{}, ErrRevealSessionEnded
+	}
+	return s.openInvitationCode(id, sealed)
 }
 
 // RevokeInvitationCode revokes the invitation code id and erases its sealed

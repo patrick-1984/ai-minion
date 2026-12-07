@@ -65,9 +65,11 @@ const revealBackPath = "/invitations"
 // just re-authenticated for it. It decides whether that user may see it (the
 // creator or an admin; an unused, valid code) and audits the reveal. It
 // returns the code in its display form MN-XXXX-XXXX, or an error that carries
-// a proto code (not_found, conflict, forbidden).
+// a proto code (not_found, conflict, forbidden). It reads the code only
+// while the session sessionID that started the re-authentication is still
+// live, in the same store step (forbidden otherwise).
 type InvitationRevealer interface {
-	RevealInvitationCode(ctx context.Context, userID, invitationID string) (string, error)
+	RevealInvitationCode(ctx context.Context, userID, sessionID, invitationID string) (string, error)
 }
 
 // SetInvitationRevealer enables the purpose reveal with r; nil disables it,
@@ -497,7 +499,7 @@ func (s *Service) reveal(w http.ResponseWriter, r *http.Request, tx reauthTx) {
 		s.revealPage(w, http.StatusForbidden, "", "Showing an invitation code is not available on this Hub.")
 		return
 	}
-	code, err := rv.RevealInvitationCode(r.Context(), tx.userID, tx.invitationID)
+	code, err := rv.RevealInvitationCode(r.Context(), tx.userID, tx.sessionID, tx.invitationID)
 	if err != nil {
 		switch proto.CodeOf(err) {
 		case proto.CodeNotFound:

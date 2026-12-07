@@ -256,3 +256,41 @@ func TestInvitationOpsReissueRefusesAWorkerThatIsNotEligible(t *testing.T) {
 		t.Error("a re-issue without the registry")
 	}
 }
+
+// A reveal for a session reads the code in the same store statement that
+// checks the session is still live: a sign-out or revocation that committed
+// before the read shows no code and audits a refusal, never a success (v027
+// gate, OIDC reveal after session revocation).
+func TestInvitationOpsRevealNeedsTheLiveSession(t *testing.T) {
+	r := newCodeRig(t, nil)
+	ctx := context.Background()
+	c, err := r.inv.CreateCode(ctx, root, CodeCreateArgs{Label: "lab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := r.st.UserByID(ctx, root.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := store.UnixMS(r.clock.Now())
+	sess := store.SessionRow{ID: store.NewID(), TokenHash: "token-hash-of-root", UserID: root.UserID,
+		CredentialVersion: u.CredentialVersion, CreatedAt: now, ExpiresAt: now + time.Hour.Milliseconds()}
+	if err := r.st.CreateSession(ctx, sess, now); err != nil {
+		t.Fatal(err)
+	}
+	who := root
+	who.SessionID = sess.ID
+	if got, err := r.inv.RevealCode(ctx, who, c.ID); err != nil || got.Canonical() != c.Code.Canonical() {
+		t.Fatalf("reveal with the live session = %v, %v", got, err)
+	}
+	if _, err := r.st.DeleteSession(ctx, sess.TokenHash); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.inv.RevealCode(ctx, who, c.ID); proto.CodeOf(err) != proto.CodeForbidden || got.Canonical() != "" {
+		t.Fatalf("reveal after the sign-out = %v, %v", got, err)
+	}
+	evs := revealEvents(t, r)
+	if len(evs) != 2 || evs[0].Outcome != "success" || evs[1].Outcome != "failed" || evs[1].Detail != "reason=session" {
+		t.Errorf("reveal events = %+v", evs)
+	}
+}
