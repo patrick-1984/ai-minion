@@ -847,14 +847,20 @@ func TestWorkerRegisterCLITraySignInTexts(t *testing.T) {
 	// The code, the account and the reason of a refusal are on the first
 	// line, the one a native progress window shows.
 	for js, first := range map[string]string{
-		`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1"}}`: "Code: K-1",
+		`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1"}}`: "Code: K-1 at https://idp.example/device",
+		`{"registration":{"state":"awaiting_login","method":"page","address":"https://h/r"}}`:                                      "Sign in at https://h/r",
 		`{"registration":{"state":"awaiting_approval","account":"alice@example.com","confirmation_code":"482-107"}}`:               "Confirmation code: 482-107, signed in as alice@example.com",
 		`{"registration":{"state":"awaiting_approval","confirmation_code":"482-107"}}`:                                             "Confirmation code: 482-107",
 		`{"registration":{"state":"awaiting_login","method":"device","signin_code":"K-1","refused":"domain_not_allowed"}}`:         "Code: K-1 - the sign-in was refused (domain not allowed); sign in again",
-		`{"registration":{"state":"awaiting_login","method":"page","address":"https://h/r","refused":"domain_not_allowed"}}`:       "The sign-in was refused (domain not allowed). Sign in again.",
+		`{"registration":{"state":"awaiting_login","method":"page","address":"https://h/r","refused":"domain_not_allowed"}}`:       "The sign-in was refused (domain not allowed). Sign in again at https://h/r",
 	} {
-		if text, _ := SignInText(reg(js)); strings.Split(text, "\n")[0] != first {
+		text, _ := SignInText(reg(js))
+		if strings.Split(text, "\n")[0] != first {
 			t.Errorf("%s: first line of %q, want %q", js, text, first)
+		}
+		// The address keeps a line of its own for "Open in browser".
+		if strings.Contains(js, `"address"`) && !strings.HasPrefix(SignInAddress(text), "https://") {
+			t.Errorf("%s: no address to open in %q", js, text)
 		}
 	}
 }

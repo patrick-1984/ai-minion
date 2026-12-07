@@ -163,9 +163,11 @@ type Registration struct {
 
 // SignInText is what the sign-in window shows for s; final is true when the
 // registration is over (registered and connected, or ended). A code the
-// person needs is on the first line, with the reason of a refused sign-in and
-// the account that signed in: the native progress windows of Windows and
-// macOS show only that line (Windows also the whole text in a message box).
+// person needs is on the first line, with the address to open, the reason
+// of a refused sign-in and the account that signed in: the native progress
+// windows of Windows, macOS and Linux show only that line (Windows also the
+// whole text in a message box). The address also has a line of its own, the
+// one [SignInAddress] finds.
 func SignInText(s Status) (text string, final bool) {
 	r := s.Registration
 	name := s.Name
@@ -214,13 +216,20 @@ func SignInText(s Status) (text string, final bool) {
 			".\nChoose one in the window that opened, or in a terminal: minion worker up --server " + s.HubURL, false
 	case r.Method == proto.SignInDevice:
 		first := "Code: " + r.SignInCode
+		if r.Address != "" {
+			first += " at " + r.Address
+		}
 		if why != "" {
 			first += " - " + why
 		}
 		return first + "\n" + refused + "Sign in to register this Worker.\nOpen this address in a browser on any device and " +
 			"enter the code above:\n\n" + r.Address + "\n\nWaiting for sign-in...", false
 	}
-	return refused + "Sign in to register this Worker.\nOpen this address in a browser on any device:\n\n" + r.Address +
+	first := "Sign in at " + r.Address
+	if r.Refused != "" {
+		first = "The sign-in was refused (" + strings.ReplaceAll(r.Refused, "_", " ") + "). Sign in again at " + r.Address
+	}
+	return first + "\n\nSign in to register this Worker.\nOpen this address in a browser on any device:\n\n" + r.Address +
 		"\n\nWaiting for sign-in...", false
 }
 
