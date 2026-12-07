@@ -922,3 +922,33 @@ func TestWorkerNewKeyForegroundStagesUsageWithSixWords(t *testing.T) {
 		t.Fatalf("expected_pin = %q, want %q", pin, fp)
 	}
 }
+
+// When root sets up the Worker of another user, the question of --new-key
+// does not read that user's database or key as root (the key is private to
+// its owner; here it cannot pass the private-file check): it asks and records
+// nothing to compare, and the renewal runs as that user.
+func TestWorkerNewKeyQuestionForAnotherUserReadsNoTargetState(t *testing.T) {
+	dir := t.TempDir()
+	enrollForTest(t, dir)
+	if err := os.Chmod(filepath.Join(dir, agent.WorkerKeyFile), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	c := &upCode{newKey: true, deps: workerCodeDeps{tty: (&codeTTY{typed: "y\n"}).open}}
+	confirmed, err := c.confirmNewKey(context.Background(), &upState{dir: dir, root: root}, regHub)
+	if err != nil || confirmed != nil {
+		t.Fatalf("confirmNewKey = %+v, %v", confirmed, err)
+	}
+	// For the caller's own Worker the identity is still recorded.
+	if err := os.Chmod(filepath.Join(dir, agent.WorkerKeyFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err = c.confirmNewKey(context.Background(), &upState{dir: dir}, regHub)
+	if err != nil || confirmed == nil || !confirmed.Enrolled || confirmed.KeyFingerprint == "" {
+		t.Fatalf("own Worker: confirmNewKey = %+v, %v", confirmed, err)
+	}
+}

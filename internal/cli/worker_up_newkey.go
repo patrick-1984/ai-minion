@@ -117,9 +117,14 @@ func (c *upCode) confirmNewKey(ctx context.Context, st *upState, server string) 
 			"at the Hub the Worker is enrolled with, so nothing was changed", safeURL(hubURL), safeURL(server), newKeyFlag)
 	}
 	// What the question is about: the renewal replaces only this identity.
-	confirmed, err := confirmedIdentity(ctx, st.dir)
-	if err != nil {
-		return nil, err
+	// When root works for another user (st.root), the target's database and
+	// key are not read here as root: the renewal runs as that user, in the
+	// owner helper, which does not compare.
+	var confirmed *agent.ConfirmedIdentity
+	if st.root == nil {
+		if confirmed, err = confirmedIdentity(ctx, st.dir); err != nil {
+			return nil, err
+		}
 	}
 	tty, err := c.deps.openTTY()
 	if err != nil {
