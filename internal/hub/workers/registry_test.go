@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"errors"
+	"net"
 	"reflect"
 	"sync"
 	"testing"
@@ -257,4 +258,80 @@ func TestRegistryIsRaceFree(t *testing.T) {
 	wg.Wait()
 	r.CloseAll()
 	eventually(t, "registry empty", func() bool { return r.Len() == 0 })
+}
+
+// gatedSession is a real Hub session whose OpenOp waits for gate, so a test
+// can land a change while opening blocks.
+type gatedSession struct {
+	*transport.Session
+	entered chan struct{}
+	gate    chan struct{}
+	mu      sync.Mutex
+	opens   int
+}
+
+func (g *gatedSession) OpenOp(ctx context.Context) (*transport.Stream, error) {
+	g.mu.Lock()
+	g.opens++
+	first := g.opens == 1
+	g.mu.Unlock()
+	if first {
+		close(g.entered)
+		<-g.gate
+	}
+	return g.Session.OpenOp(ctx)
+}
+
+// TestOpenOpMarkWhileOpeningWaitsForNewMap: a change marked for the Worker
+// while the op stream is being opened (a revoked key) resets that stream
+// unused; the op is only opened again once the Worker acknowledged the map
+// that carries the change (v031 gate #1).
+func TestOpenOpMarkWhileOpeningWaitsForNewMap(t *testing.T) {
+	a, b := net.Pipe()
+	hub, err := transport.NewSession(a, transport.RoleHub, transport.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := transport.NewSession(b, transport.RoleWorker, transport.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Close(); _ = peer.Close() })
+	g := &gatedSession{Session: hub, entered: make(chan struct{}), gate: make(chan struct{})}
+	l := &policyLink{workerID: "w1", kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	l.mark(1)
+	l.acknowledged(1)
+	r := NewRegistry()
+	if !r.addMapped(info("w1", "send_text"), g, nil, nil, l) {
+		t.Fatal("not registered")
+	}
+	type res struct {
+		st  *transport.Stream
+		err error
+	}
+	out := make(chan res, 1)
+	go func() {
+		st, err := r.OpenOp(t.Context(), "w1", "send_text")
+		out <- res{st, err}
+	}()
+	<-g.entered
+	l.mark(2) // a key is revoked while the stream is opened
+	close(g.gate)
+	select {
+	case got := <-out:
+		t.Fatalf("an op stream was returned before the new map was acknowledged: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	l.acknowledged(2)
+	got := <-out
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	got.st.Reset()
+	g.mu.Lock()
+	opens := g.opens
+	g.mu.Unlock()
+	if opens != 2 {
+		t.Fatalf("opens = %d, want 2 (the first stream reset unused)", opens)
+	}
 }
