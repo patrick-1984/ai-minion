@@ -219,6 +219,9 @@ to do; a write above your level is refused with `forbidden` and nothing is sent.
   ended it. Do not retry; ask the human.
 - `not_ready`: the target Worker has not received its current access list from the Hub yet (it has just connected,
   or access has just changed). Nothing was done; retry after a few seconds.
+- `caller_proof_required`, `caller_proof_invalid`, `caller_proof_replayed`: the target Worker refused a call of a
+  Worker because the signature of the calling Worker was missing, did not verify or was used before. Nothing was
+  done. Ask the human.
 - `not_shared`, a preview-only Worker, `worker_offline`: the target Worker's own rules and state. A grant never
   overrides them, and neither does `--force`.
 

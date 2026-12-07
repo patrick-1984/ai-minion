@@ -350,6 +350,8 @@ var callerInventory = []OpCallers{
 	{Op: OpShareSet, Classes: []CallerClass{CallerUser, CallerAPIKey},
 		Resource: CallResourceWorker, Target: TargetFromWorkerID, HubMembers: []string{"op_seq", "with_revision"},
 		MaxArgs: proto.StreamFrameLimit, Enforcement: EnforceOpServer},
+	{Op: OpTargetResolve, Classes: []CallerClass{CallerWorkerSelf, CallerNomination, CallerDirectGrant, CallerBoundKey},
+		Resource: CallResourceWorkers, Target: TargetFromNone, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
 	{Op: OpWorkerDebug, Classes: []CallerClass{CallerUser, CallerAPIKey},
 		Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpWorkerLogs, Classes: []CallerClass{CallerUser, CallerAPIKey},
@@ -394,6 +396,25 @@ func LookupCallers(op string) (OpCallers, bool) {
 		}
 	}
 	return OpCallers{}, false
+}
+
+// HubOwnedMembers returns the argument members of op that are the Hub's own
+// on a signed call (epic E5): the members the Hub sets or changes between the
+// call and the request (the column HubMembers of the inventory, not the
+// producer list of [HiddenMember]), sorted. The Hub relays them in hub_args;
+// the target takes each of them from hub_args, or its default, and never
+// from the caller's signed bytes, and every other member from those bytes
+// only. One exception: submit of send_text stays the caller's signed member;
+// in map enforcement the Hub's submit counts only for the prompt of a Message
+// grant, a send_text the target's access map allows as that prompt and not as
+// signed, and in the legacy model (no map) the Hub's submit applies (caller
+// inventory, finding 3). nil for an operation that has none or no row.
+func HubOwnedMembers(op string) []string {
+	r, ok := LookupCallers(op)
+	if !ok || len(r.HubMembers) == 0 {
+		return nil
+	}
+	return r.HubMembers
 }
 
 // clone returns a copy that shares no slice memory with r.

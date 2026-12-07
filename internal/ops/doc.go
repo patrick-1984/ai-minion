@@ -9,6 +9,7 @@
 //   - target.go: Target addressing and the human form parser (AD-18).
 //   - worker_ops.go: the release-1 Worker operations with their argument and result types.
 //   - caller_inventory.go: the caller inventory of the access map (epic E4): for every operation that reaches a Worker through the Hub, or that a Worker sends on its call stream or master lane, the caller classes, the authority, the resource, the members the Hub sets and the enforcement point, as data.
+//   - target_resolve.go: target_resolve (epic E5), the call operation with which a Worker that signs its calls has the Hub resolve a target given as text; it is in no catalog.
 //
 // Other stories add operation groups by calling Register from an init function in
 // their own file. REST, wire, MCP and CLI pick new operations up from All. An

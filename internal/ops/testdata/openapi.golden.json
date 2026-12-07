@@ -94,7 +94,10 @@
                             "signin_refused",
                             "registration_rejected",
                             "confirmation_code_wrong",
-                            "access_withdrawn"
+                            "access_withdrawn",
+                            "caller_proof_required",
+                            "caller_proof_invalid",
+                            "caller_proof_replayed"
                           ]
                         }
                       }
@@ -105,7 +108,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected, confirmation_code_wrong, access_withdrawn."
+        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected, confirmation_code_wrong, access_withdrawn, caller_proof_required, caller_proof_invalid, caller_proof_replayed."
       },
       "Error404": {
         "content": {
@@ -1823,7 +1826,10 @@
           "client_update_required",
           "confirmation_code_wrong",
           "not_ready",
-          "access_withdrawn"
+          "access_withdrawn",
+          "caller_proof_required",
+          "caller_proof_invalid",
+          "caller_proof_replayed"
         ],
         "type": "string"
       },
@@ -2188,6 +2194,9 @@
         "properties": {
           "bytes": {
             "type": "integer"
+          },
+          "caller": {
+            "$ref": "#/components/schemas/RelayedCallerProof"
           },
           "caller_root": {
             "type": "string"
@@ -4163,6 +4172,30 @@
           "force",
           "id",
           "request_id"
+        ],
+        "type": "object"
+      },
+      "RelayedCallerProof": {
+        "properties": {
+          "args": {},
+          "nonce": {
+            "type": "string"
+          },
+          "sig": {
+            "type": "string"
+          },
+          "source_session": {
+            "type": "string"
+          },
+          "v": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "args",
+          "nonce",
+          "sig",
+          "v"
         ],
         "type": "object"
       },

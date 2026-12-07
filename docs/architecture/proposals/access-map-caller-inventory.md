@@ -113,6 +113,7 @@ the `source_proof` when the request names its calling session.
 | set_task | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
 | share_get | K1 K2 | - | worker | worker_id | with_revision | no | no | no | 64 KiB | op_server |
 | share_set | K1 K2 | - | worker | worker_id | op_seq, with_revision | no | no | no | 1024 KiB | op_server |
+| target_resolve | K3 K4 K5 K6 | - | workers | none | - | yes | no | no | 64 KiB | hub |
 | worker_debug | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_logs | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_retire | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
@@ -158,7 +159,7 @@ The columns:
 |---|---|---|---|
 | pipe_send | message_id | Always, the id of the message it stored | internal/hub/workers/pipe.go:451 |
 | send_text | agent_only | Always on the master lane; on a call stream for a caller whose only right on the target is a Message grant | master_calls.go:538; session_control_calls.go:148-167 |
-| send_text | submit | Set to true in the same Message grant case; the master lane refuses a prompt without it | same |
+| send_text | submit | Set to true in the same Message grant case; the master lane refuses a prompt without it. On a signed call (E5) the exception to the Hub members: the target keeps the caller's signed `submit`; in map enforcement the Hub's `submit` applies only to a `send_text` the target's map allows as the prompt of a Message grant and not as signed, and in the legacy model (no map) the Hub's `submit` applies | same |
 | share_get, share_set | with_revision | Always | internal/hub/api/h_share.go:77-81 |
 | share_set | op_seq | Always, the Hub's own order of its changes | h_share.go:88 |
 | worker_usage | after_event | Always, the Hub's cursor of the Worker | internal/hub/server/usage_collection.go:37 |
@@ -257,7 +258,8 @@ The map decision can be wider than the Hub's decision at one moment, never narro
    operation is the column "Hub members", not `hiddenMembers`.
 5. `send_text` is the only call operation that reaches a Worker with a member bounded by the frame only (`text`):
    up to 1024 KiB on a call stream, 128 KiB on the master lane. A limit of 512 KiB on signed call arguments
-   (design 3.5) would refuse a `send_text` call that is accepted today. The path members of the file operations
+   (design 3.5) would refuse a `send_text` call that is accepted today; E5 therefore bounds signed arguments by
+   the frame and relays them as raw JSON, so a signed call fits where it fits today, less the proof. The path members of the file operations
    are bounded by the frame at the Hub and by 4096 bytes (`proto.MaxPathBytes`) at each end. Every other call
    operation that reaches a Worker stays under 64 KiB.
 6. No `op.request` reaches the caller's end of a transfer (section 5). Design 3.5 lets the caller's Worker check

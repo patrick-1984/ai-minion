@@ -18,6 +18,10 @@ const (
 	// PurposePolicyMap signs the SHA-256 digest of an encoded access map
 	// with the Hub's operational key (epic E4, internal/policymap).
 	PurposePolicyMap Purpose = "policy-map"
+	// PurposeCallProof signs the data of a caller proof (proto.CallProofData)
+	// with a Worker's identity key: the Worker's own call, for its sender,
+	// target, operation, calling session and arguments (epic E5).
+	PurposeCallProof Purpose = "call-proof"
 )
 
 const signPrefix = "minion/v1/"
@@ -26,7 +30,7 @@ const signPrefix = "minion/v1/"
 func (p Purpose) Valid() bool {
 	switch p {
 	case PurposeHandshakeHub, PurposeHandshakeWorker, PurposeTransition, PurposeRevoke, PurposePAKEConfirm, PurposeHubCert,
-		PurposePolicyMap:
+		PurposePolicyMap, PurposeCallProof:
 		return true
 	}
 	return false

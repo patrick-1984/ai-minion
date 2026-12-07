@@ -334,7 +334,13 @@ func TestMapPushFailedPushCloses(t *testing.T) {
 	for name, answer := range answers {
 		for _, later := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/later=%v", name, later), func(t *testing.T) {
-				f := newMapFixture(t, 300*time.Millisecond)
+				// Only the case without an answer waits for the timeout; the
+				// others answer, which a slow runner must not lose to it.
+				wait := 10 * time.Second
+				if name == "no acknowledgement" {
+					wait = 300 * time.Millisecond
+				}
+				f := newMapFixture(t, wait)
 				w := f.h.dialMapped(t, f.aKey, proto.FeaturePolicyMap)
 				m, st := w.nextMap()
 				if later {

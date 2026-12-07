@@ -1,0 +1,40 @@
+{
+  "description": "Independently generated with Python (hashlib, cryptography). signed data = SHA-256(lp(caller_worker_id) lp(target_worker_id) lp(op) lp(source_session) SHA-256(args) nonce), lp(x) = length of x as 2 bytes big endian, then x; sig = Ed25519 over 'minion/v1/call-proof' 0x00 signed data. args are the exact argument bytes of the call frame.",
+  "seed_b64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "pub_b64": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+  "vectors": [
+    {
+      "name": "pipe_send to another Worker",
+      "caller_worker_id": "0193b6a2-4c1e-7d2f-9a3b-1c2d3e4f5a6b",
+      "target_worker_id": "0193b6a2-7f00-7e11-8b22-3c4d5e6f7a8b",
+      "op": "pipe_send",
+      "source_session": "main",
+      "args": "{\"request_id\":\"0193b6a3-0000-7000-8000-000000000001\",\"target\":{\"worker_id\":\"0193b6a2-7f00-7e11-8b22-3c4d5e6f7a8b\",\"session_name\":\"build\"},\"text\":\"hello\"}",
+      "nonce_b64": "AAECAwQFBgcICQoLDA0ODw",
+      "signed_data_b64": "IAhdddxUpysOfCMFhThBxFDlRoESqiQfr7uvQabFFAE",
+      "sig_b64": "4cnUhGONcjkpayAaV8426yT9KGyzot9JzLQqiT4Eqs7pNXAF-CIptUZY8fmcwBFK7YrBoYedzTDN5REIDniYAQ"
+    },
+    {
+      "name": "self call that names no session",
+      "caller_worker_id": "0193b6a2-4c1e-7d2f-9a3b-1c2d3e4f5a6b",
+      "target_worker_id": "0193b6a2-4c1e-7d2f-9a3b-1c2d3e4f5a6b",
+      "op": "pipe_send",
+      "source_session": "",
+      "args": "{\"request_id\":\"0193b6a3-0000-7000-8000-000000000002\",\"target\":{\"worker_id\":\"0193b6a2-4c1e-7d2f-9a3b-1c2d3e4f5a6b\",\"session_name\":\"main\"},\"text\":\"x \\u003c y \\u0026\\u0026 z\"}",
+      "nonce_b64": "_____________________w",
+      "signed_data_b64": "LDMu1Q2UlFhDOJMp_I__BU4Io7CXorc22JGKc3sAloE",
+      "sig_b64": "0kT9bbaMKRXoUt2Y4LFLPm9N_jW-I_i3zQb8dlc5MLhCbcgKUg3LDnJEeXWFW_sv0maPISJy8ee2ISsi5n_gBg"
+    },
+    {
+      "name": "send_text from a session with an inner space",
+      "caller_worker_id": "0193b6a2-4c1e-7d2f-9a3b-1c2d3e4f5a6b",
+      "target_worker_id": "0193b6a2-7f00-7e11-8b22-3c4d5e6f7a8b",
+      "op": "send_text",
+      "source_session": "agents 2",
+      "args": "{\"request_id\":\"0193b6a3-0000-7000-8000-000000000003\",\"target\":{\"worker_id\":\"0193b6a2-7f00-7e11-8b22-3c4d5e6f7a8b\",\"session_name\":\"build\"},\"text\":\"make test\",\"submit\":true}",
+      "nonce_b64": "paWlpaWlpaWlpaWlpaWlpQ",
+      "signed_data_b64": "j1-2cixFTMJ8JhIKPCdqJu5wodQexi3jTJtcw-8sO-Y",
+      "sig_b64": "wqq1vOZNlfhUWfpJ3f35GSC6Rfk8sNDWZmrZ3NXIRmqtHdFOk4OoOkl16FbuuSW_BRL1smSUUwcBL2mo-1ZQBg"
+    }
+  ]
+}

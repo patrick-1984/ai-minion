@@ -85,6 +85,10 @@ type MasterCallRequest struct {
 	Op        string         `json:"op"`
 	RequestID string         `json:"request_id"`
 	Args      MasterCallArgs `json:"args"`
+	// Caller is the proof of a Worker that signs its calls (epic E5): it
+	// signs the operation of Args and the bytes of Args.Arguments. A Hub that
+	// relays signed calls passes it on with those bytes (caller.go).
+	Caller *CallerProof `json:"caller,omitempty"`
 }
 
 var masterIdentity = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
@@ -214,6 +218,23 @@ func DecodeMasterJSON(body []byte, v any) error {
 	return nil
 }
 
+// foldedName returns the member name key in the form in which encoding/json
+// matches it to a field (Unicode simple case folding, as strings.EqualFold):
+// two names with the same form address the same field, so the strict decoder
+// refuses them as a repeated member. Each rune becomes the smallest rune of
+// its folding orbit.
+func foldedName(key string) string {
+	var b strings.Builder
+	for _, r := range key {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			least = min(least, f)
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
 func masterJSONValue(dec *json.Decoder, depth int) bool {
 	if depth > 16 {
 		return false
@@ -228,7 +249,7 @@ func masterJSONValue(dec *json.Decoder, depth int) bool {
 		for dec.More() {
 			name, err := dec.Token()
 			key, ok := name.(string)
-			folded := strings.ToLower(key)
+			folded := foldedName(key)
 			if err != nil || !ok || seen[folded] || !masterJSONValue(dec, depth+1) {
 				return false
 			}

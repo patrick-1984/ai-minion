@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.32.0
+
+### Added
+
+- **Signed Worker calls.** A Worker signs every call it makes that can reach a Worker, a call to itself included, with its identity key (signature purpose `call-proof`): the proof covers the calling Worker, the target Worker, the operation, the calling session and the exact bytes of the arguments, with a nonce that is new for every attempt. A target given as text is resolved by the Hub first (new call operation `target_resolve`, on a Worker's call stream only). The Hub passes the proof and the signed arguments on unchanged to a target of this release, with its own members beside them (`hub_args`), and every access map says whether a Worker signs its calls (`signs_calls`). The target checks the proof with the caller's key from its access map before the map decides, and refuses a missing, wrong or repeated proof with `caller_proof_required`, `caller_proof_invalid` or `caller_proof_replayed` (it keeps the nonces it accepted for 10 minutes, in memory only). So the Hub cannot attribute a call to a Worker that did not make it, move it to another target, session or operation, or change a signed argument; it can still list any key in a map. A signed call carries what an unsigned one carries today, less the few hundred bytes of the proof in the 1 MiB frame; retries of writes behave as before. Workers of older releases do not sign, and their calls are still accepted in this release; **the next release (v0.33.0) refuses calls of Workers that do not sign**, so update every Worker to this release first. Older targets, the thin Workers and a Worker at an older Hub work as before. New Worker feature `call.sign`, welcome member `call_sign_v1`. See [security](docs/security.md#signed-worker-calls).
+
 ## v0.31.0
 
 ### Added

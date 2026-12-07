@@ -17,9 +17,10 @@ var inventoryDoc = filepath.Join("..", "..", "docs", "architecture", "proposals"
 
 // callOpsOutsideWorkerScope are the call operations that are not Worker
 // operations of the catalog: the Hub ops a Worker sends on its call stream
-// (and, for workers_list, on its master lane) and the private call
-// operations of internal/proto.
-var callOpsOutsideWorkerScope = []string{OpWorkersList, OpWorkerRetire, OpFileReceipt, proto.OpLocalAuditV1, proto.OpMasterCallV1}
+// (and, for workers_list, on its master lane), the private call operations
+// of internal/proto and target_resolve, a call operation in no catalog.
+var callOpsOutsideWorkerScope = []string{OpWorkersList, OpWorkerRetire, OpFileReceipt, proto.OpLocalAuditV1, proto.OpMasterCallV1,
+	OpTargetResolve}
 
 func TestCallerInventory(t *testing.T) {
 	rows := CallerInventory()
@@ -179,8 +180,8 @@ func checkCallerRow(t *testing.T, r OpCallers) {
 	}
 	op, ok := Lookup(r.Op)
 	if !ok {
-		if !slices.Contains([]string{proto.OpLocalAuditV1, proto.OpMasterCallV1}, r.Op) {
-			t.Errorf("%s is neither in the catalog nor a call operation of internal/proto", r.Op)
+		if !slices.Contains([]string{proto.OpLocalAuditV1, proto.OpMasterCallV1, OpTargetResolve}, r.Op) {
+			t.Errorf("%s is neither in the catalog nor a call operation outside it", r.Op)
 		}
 		return
 	}

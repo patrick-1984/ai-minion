@@ -58,7 +58,9 @@ var _ OpExecutor = (*Executor)(nil)
 // (AD-3, AD-12). Actions is the caller's effective set computed by the Hub
 // for the resolved target. RequestID is optional redundancy for a write: the
 // request id is part of the arguments (ops.WriteArgs), and a top-level value
-// that the arguments lack is added to them.
+// that the arguments lack is added to them. A signed call (epic E5) has no
+// Args: Caller carries the caller's arguments and HubArgs the Hub's own
+// members, and its request id is the one of the caller's arguments.
 type OpRequestFrame struct {
 	Type      string          `json:"type"`
 	Op        string          `json:"op"`
@@ -75,6 +77,15 @@ type OpRequestFrame struct {
 	// arguments and feeds only the target-Worker check of the session
 	// operations ([Executor.requireTargetWorker]).
 	TargetWorkerID string `json:"target_worker_id,omitempty"`
+	// Caller is the proof of a calling Worker that signs its calls, with the
+	// bytes of its arguments (epic E5, call_verify.go,
+	// proto.RelayedCallerProof); empty for a request without one. It is kept
+	// raw so that a proof of the wrong JSON type is refused after the origin
+	// checks, as an invalid proof, not as an unreadable frame.
+	Caller json.RawMessage `json:"caller,omitempty"`
+	// HubArgs are the members of the arguments that are the Hub's own
+	// (ops.HubOwnedMembers) on a request with Caller.
+	HubArgs json.RawMessage `json:"hub_args,omitempty"`
 }
 
 // OpProgressFrame is an "op.progress" frame: a short status of a long op.
@@ -178,6 +189,9 @@ type OpServer struct {
 
 	sem       chan struct{} // MaxOps slots, held until an op ends
 	refuseSem chan struct{} // MaxRefused slots, held until a refused stream is gone
+	// replay holds the nonces of the caller proofs accepted lately (epic E5,
+	// call_verify.go); it outlives the links and ends with the process.
+	replay *replayWindow
 
 	stopCtx    context.Context // ends with Stop; cancels reads
 	stopCancel context.CancelFunc
@@ -213,6 +227,7 @@ func NewOpServer(cfg OpServerConfig) (*OpServer, error) {
 	s := &OpServer{
 		cfg: cfg, log: cfg.Logger,
 		sem: make(chan struct{}, cfg.MaxOps), refuseSem: make(chan struct{}, cfg.MaxRefused),
+		replay: newReplayWindow(),
 	}
 	s.stopCtx, s.stopCancel = context.WithCancel(context.Background())
 	if s.log == nil {
@@ -399,7 +414,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		return
 	}
 	m := l.accessMap()
-	rq, held, mrq, perr := s.parse(body, m)
+	rq, held, mrq, perr := s.parse(l, body, m)
 	if perr != nil {
 		out.fail(perr)
 		return
@@ -642,7 +657,10 @@ func (s *OpServer) servePolicyMap(linkCtx context.Context, out *opOutput, body j
 // else; the local policy is applied to what the map allows, as a separate
 // step. mrq is then what the decision was made on, nil in the legacy model. In
 // the legacy model the local policy is applied to the request's actions.
-func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, held []ops.Action, mrq *policymap.Request, _ *proto.Error) {
+// Before the map decides, the calling Worker of the request is checked on the
+// connection l (epic E5, [OpServer.checkCaller]): a signed request runs with
+// the caller's arguments and the Hub's own members only.
+func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Request, held []ops.Action, mrq *policymap.Request, _ *proto.Error) {
 	if typ, _ := proto.FrameType(body); typ != proto.TypeOpRequest {
 		return Request{}, nil, nil, proto.NewError(proto.CodeInvalidArgument, "the first frame of an op stream must be op.request")
 	}
@@ -658,7 +676,7 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 		known = false
 	}
 	args := f.Args
-	if known && op.Write && f.RequestID != "" {
+	if known && op.Write && f.RequestID != "" && !hasProof(f) {
 		var err error
 		if args, err = withRequestID(args, f.RequestID); err != nil {
 			return Request{}, nil, nil, errorAsProto(err)
@@ -668,6 +686,36 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 	if perr != nil {
 		return Request{}, nil, nil, perr
 	}
+	var sc *signedRequest
+	if hasProof(f) {
+		if sc, perr = readProof(f); perr != nil {
+			return Request{}, nil, nil, perr
+		}
+	}
+	if perr := s.checkCaller(l, m, f.Op, origin, sc); perr != nil {
+		if known && op.Write && perr.Code == proto.CodeForbidden {
+			// A signed write from a Worker the map does not list leaves its
+			// local audit row, as the map's own refusal does.
+			w := f
+			if sc != nil {
+				w.Args = sc.callerArgs
+			}
+			return Request{}, nil, nil, s.refuseOrigin(w, "access_map", origin, perr)
+		}
+		return Request{}, nil, nil, perr
+	}
+	// The arguments of a verified signed request: the caller's, with the
+	// Hub's own members (call_verify.go).
+	var prompt json.RawMessage
+	if sc != nil {
+		if args, prompt, perr = signedArgs(f.Op, sc.callerArgs, f.HubArgs); perr != nil {
+			return Request{}, nil, nil, perr
+		}
+		if m == nil && prompt != nil {
+			args = prompt // the legacy model: the Hub decides the prompt
+		}
+		f.Args = args
+	}
 	actions, granted := f.Actions, origin.Grant
 	var decision *policymap.Decision
 	if m != nil {
@@ -676,6 +724,17 @@ func (s *OpServer) parse(body json.RawMessage, m *policymap.Map) (rq Request, he
 		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions,
 			PromptOnly: promptArgs(f.Op, args)}
 		d, err := policymap.Evaluate(m, *mrq)
+		if err != nil && prompt != nil {
+			// The Hub submits the signed send_text of a Message grant as a
+			// prompt (caller inventory, finding 3): it runs as one when the
+			// map allows the prompt and not the text as the caller signed it.
+			p := *mrq
+			p.PromptOnly = promptArgs(f.Op, prompt)
+			if pd, perr := policymap.Evaluate(m, p); perr == nil {
+				d, err, args, mrq = pd, nil, prompt, &p
+				f.Args = args
+			}
+		}
 		if err != nil {
 			if known && op.Write && proto.CodeOf(err) == proto.CodeForbidden {
 				// A write the map refuses leaves its local audit row, as a
@@ -903,6 +962,13 @@ func (s *OpServer) checkSource(f OpRequestFrame, origin *proto.Origin, granted b
 // and returns the refusal: err when it is a protocol error, else
 // pipe_origin_refused with reason.
 func (s *OpServer) refuseOrigin(f OpRequestFrame, reason string, origin *proto.Origin, err error) *proto.Error {
+	if len(f.Args) == 0 && hasProof(f) {
+		// A signed request carries the caller's arguments in its proof: the
+		// row names what they name, when the proof can be read.
+		if sc, perr := readProof(f); perr == nil {
+			f.Args = sc.callerArgs
+		}
+	}
 	if a, ok := s.cfg.Executor.(OriginRefusalAuditor); ok {
 		a.AuditOriginRefusal(context.WithoutCancel(s.stopCtx), f.Op, f.Args, origin, reason)
 	}

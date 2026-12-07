@@ -589,6 +589,10 @@ func TestWorkerUpMigrationDashNeverSeesAPartialFile(t *testing.T) {
 	stage := filepath.Join(home, "staged-profile")
 	// The shell runs with another HOME: the blocks start nothing.
 	shellHome := t.TempDir()
+	// The file exists before the shell first reads it.
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	stop := make(chan struct{})
 	bad := make(chan string, 1)
 	var runs int

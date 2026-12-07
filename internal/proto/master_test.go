@@ -56,3 +56,23 @@ func TestMasterReportRejectsIncompleteOrDuplicateCandidate(t *testing.T) {
 		}
 	}
 }
+
+// TestMasterJSONFoldedRepeat: two member names that encoding/json matches to
+// the same field (Unicode simple case folding, not only ASCII case) are a
+// repeated member, so the Hub and a target that reads the signed bytes again
+// cannot take different values.
+func TestMasterJSONFoldedRepeat(t *testing.T) {
+	var v map[string]any
+	for _, body := range []string{
+		`{"task":"a","TASK":"b"}`,
+		`{"task":"a","ta` + string(rune(0x17f)) + `k":"b"}`,  // U+017F folds to s
+		`{"kind":"a","` + string(rune(0x212a)) + `ind":"b"}`, // U+212A folds to k
+	} {
+		if err := DecodeMasterJSON([]byte(body), &v); err == nil {
+			t.Fatalf("%s: a repeated member was accepted", body)
+		}
+	}
+	if err := DecodeMasterJSON([]byte(`{"task":"a","kind":"b"}`), &v); err != nil {
+		t.Fatal(err)
+	}
+}

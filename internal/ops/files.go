@@ -505,6 +505,11 @@ type FileTransferResult struct {
 	LegToken string `json:"leg_token,omitempty"`
 	// LegPath is the data-leg path (proto.FilesLegPath).
 	LegPath string `json:"leg_path,omitempty"`
+	// Caller is the proof of a signed call (epic E5) with the bytes of its
+	// arguments, as the Hub relays it to the calling Worker, the caller's end
+	// of the transfer, which checks it as its own call (design 3.5, two ends);
+	// absent for a call without a proof.
+	Caller *proto.RelayedCallerProof `json:"caller,omitempty"`
 
 	// Outcome is set at stage completed: delivered, failed_not_sent, partial
 	// or unknown.
