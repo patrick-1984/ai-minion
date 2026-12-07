@@ -350,3 +350,41 @@ func TestClaudeWorkerTakeoverAgainstItsLauncher(t *testing.T) {
 		t.Fatalf("a newer process: %s %s", typ, data)
 	}
 }
+
+// An older build never restarts a newer Worker, also when it started later
+// with another Hub address: it would start the Worker again with its older
+// program. It still attaches with the same Hub address. A newer build with
+// another Hub address takes the Worker over also when it started earlier
+// (v0.28.1 final review finding 5).
+func TestClaudeWorkerTakeoverOrdersBuildsFirst(t *testing.T) {
+	old := version.Version
+	version.Version = "v0.33.0"
+	t.Cleanup(func() { version.Version = old })
+	rt, sock := startClaudeWorkerLaunched(t, 1000)
+	same := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("a", claude.TokenLength), Version: "v0.32.0", Started: 900,
+	})})
+	var reply AttachReply
+	if typ, data := same.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || reply.Session == "" {
+		t.Fatalf("an older build with the same Hub: %s %s", typ, data)
+	}
+	older := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("b", claude.TokenLength), Version: "v0.32.0", Hub: "https://other.example", Started: 5000,
+	})})
+	reply = AttachReply{}
+	if typ, data := older.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Superseded || reply.Restart {
+		t.Fatalf("an older build that started later with another Hub: %s %s", typ, data)
+	}
+	select {
+	case <-rt.stopReq:
+		t.Fatal("an older build made the Worker stop")
+	case <-time.After(300 * time.Millisecond):
+	}
+	newer := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("c", claude.TokenLength), Version: "v0.34.0", Hub: "https://new.example", Started: 10,
+	})})
+	reply = AttachReply{}
+	if typ, data := newer.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Restart {
+		t.Fatalf("a newer build that started earlier with another Hub: %s %s", typ, data)
+	}
+}
