@@ -213,6 +213,81 @@ func (s *upState) update(fn func(*config.ConfigFile) error) (string, error) {
 	return s.save(file)
 }
 
+// updateGuarded is [upState.update] whose reload, fn, check and save also run
+// with the Worker's enrollment state lock held (the lock an enrollment commit
+// takes), so that an enrollment another run commits meanwhile is either seen
+// by check or comes after the save. check gets the server address the file
+// named before fn, the file after fn and the stored enrollment (ok false:
+// none); an error stops before the save. The
+// owner helper's path (root on another user's directory) opens no database and
+// takes no lock there: it is [upState.update] unchanged.
+func (s *upState) updateGuarded(ctx context.Context, fn func(*config.ConfigFile) error,
+	check func(prev string, file *config.ConfigFile, enr agent.Enrollment, ok bool) error) (string, error) {
+	if s.root != nil {
+		return s.update(fn)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, store.DBFile)); errors.Is(err, fs.ErrNotExist) {
+		return s.update(fn) // no Worker state: nothing was enrolled
+	}
+	release, err := lockConfigFile(filepath.Join(s.dir, configLockName))
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	var path string
+	err = func() error {
+		ro, err := store.OpenReadOnlyContext(ctx, s.dir)
+		if err != nil {
+			return fmt.Errorf("open the Worker state in %s: %w", s.dir, err)
+		}
+		defer func() { _ = ro.Close() }()
+		e := agent.NewEnrollments(ro, s.dir)
+		for try := 0; ; try++ {
+			gen, _, _, _, err := e.Snapshot(ctx)
+			if err != nil && strings.Contains(err.Error(), "no such table") {
+				// A state of a release before pairing: nothing was enrolled.
+				file, err := s.load()
+				if err == nil {
+					err = fn(file)
+				}
+				if err == nil {
+					path, err = s.save(file)
+				}
+				return err
+			}
+			if err != nil {
+				return fmt.Errorf("read the enrollment: %w", err)
+			}
+			err = e.WithEnrollmentIfLive(ctx, gen, nil, func() error {
+				file, err := s.load()
+				if err != nil {
+					return err
+				}
+				prev, _, err := file.Lookup(config.KeyServer)
+				if err != nil {
+					return err
+				}
+				if err := fn(file); err != nil {
+					return err
+				}
+				enr, ok, err := e.Load(ctx)
+				if err != nil {
+					return fmt.Errorf("read the enrollment: %w", err)
+				}
+				if err := check(prev, file, enr, ok); err != nil {
+					return err
+				}
+				path, err = s.save(file)
+				return err
+			})
+			if !errors.Is(err, agent.ErrEnrollmentChanged) || try == 2 {
+				return err
+			}
+		}
+	}()
+	return path, err
+}
+
 // save writes file, which load returned, back to the state and returns the
 // path of the saved config file.
 func (s *upState) save(file *config.ConfigFile) (string, error) {

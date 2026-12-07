@@ -1037,3 +1037,48 @@ func TestEnrollWithCodeEnrolledMeanwhileChecksTheFingerprint(t *testing.T) {
 		t.Fatalf("the pinned key: %v", err)
 	}
 }
+
+// Another run enrolled this Worker with another Hub after this run's own
+// checks (here: while its pre-start hooks ran, after the code enrollment):
+// the final settings write sees that enrollment under the enrollment lock and
+// does not save this command's address over it (v0.28 follow-up C14, gate).
+// Without such a change the address is saved as before.
+func TestWorkerUpDoesNotSaveTheServerOverAnEnrollmentMadeMeanwhile(t *testing.T) {
+	other, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, overtaken := range []bool{true, false} {
+		f, _, _ := codeFixture(t)
+		f.hook("enroll", func(agent.Settings) error {
+			if !overtaken {
+				return nil
+			}
+			st, err := store.Open(f.stateDir())
+			if err != nil {
+				return err
+			}
+			defer func() { _ = st.Close() }()
+			return agent.NewEnrollments(st, f.stateDir()).Commit(context.Background(), agent.Enrollment{
+				Pin: identity.Pin{Pub: other.Public()}, WorkerID: "w-other", HubURL: "https://third.example:8443"})
+		})
+		out, err := f.runIn(readFailer{t}, "--configure-only", "--server", testCodeHub, "--code", testInvitationCode,
+			"--share-existing", "later")
+		saved := ""
+		if b, rerr := os.ReadFile(filepath.Join(f.stateDir(), workerConfigName)); rerr == nil {
+			saved = string(b)
+		}
+		if !overtaken {
+			if err != nil || !strings.Contains(saved, testCodeHub) {
+				t.Fatalf("not overtaken: %v\n%s\n%s", err, out, saved)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "third.example") || !strings.Contains(err.Error(), "while this command ran") {
+			t.Fatalf("err = %v\n%s", err, out)
+		}
+		if strings.Contains(saved, testCodeHub) {
+			t.Errorf("this command's Hub was saved over the other enrollment: %s", saved)
+		}
+	}
+}
