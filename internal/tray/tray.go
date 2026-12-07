@@ -224,6 +224,14 @@ func SignInText(s Status) (text string, final bool) {
 		"\n\nWaiting for sign-in...", false
 }
 
+// SignInDetails reports whether a text of [SignInText] gets the Windows
+// message box with the whole text: only a text of several lines does. A
+// one-line text (registered, or the registration ended) still retires the
+// box of the previous text, so that no old code or address stays open.
+func SignInDetails(text string) bool {
+	return strings.Contains(text, "\n")
+}
+
 // SignInAddress returns the address to open of a text of [SignInText]: the
 // line that is an absolute http or https address with a host, or "".
 func SignInAddress(text string) string {
@@ -339,7 +347,8 @@ type Dialogs interface {
 	// SignIn opens the sign-in window; ok is false when it cannot be shown.
 	SignIn() (w Window, ok bool)
 	// ChooseProvider asks which identity provider to sign in with; index is
-	// one of names.
+	// one of names, or -1 (with ok) when the person confirmed without
+	// selecting one. ok is false when the person cancelled.
 	ChooseProvider(names []string) (index int, ok bool)
 }
 
@@ -578,7 +587,10 @@ func (c *Controller) followSignIn() {
 			return
 		}
 		// Several identity providers: the person chooses one here, once for
-		// each offer (a refused sign-in offers them again).
+		// each offer (a refused sign-in offers them again). A choice that was
+		// not delivered (an empty selection, or a send that failed, as during
+		// a reconnect) asks again for the same offer; only a cancelled picker
+		// does not.
 		if r := s.Registration; r != nil && r.State == proto.RegisterAwaitingLogin && len(r.Providers) > 0 && c.SendChoice != nil &&
 			text != asked {
 			asked = text
@@ -586,8 +598,11 @@ func (c *Controller) followSignIn() {
 			for i, p := range r.Providers {
 				names[i] = p.Name
 			}
-			if i, ok := c.D.ChooseProvider(names); ok && i >= 0 && i < len(r.Providers) {
-				if err := c.SendChoice(context.Background(), r.Providers[i].ID); err != nil {
+			if i, ok := c.D.ChooseProvider(names); ok {
+				if i < 0 || i >= len(r.Providers) {
+					asked = ""
+				} else if err := c.SendChoice(context.Background(), r.Providers[i].ID); err != nil {
+					asked = ""
 					c.D.Error("The choice of the identity provider was not taken: " + err.Error())
 				}
 			}

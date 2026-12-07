@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -904,5 +905,90 @@ func TestSignInAddress(t *testing.T) {
 	}
 	if err := OpenAddress("file:///etc/passwd"); err == nil {
 		t.Error("a file address was opened")
+	}
+}
+
+// A provider choice that was not delivered (an empty selection, or a send
+// that failed during a reconnect) asks again for the same offer; the second
+// choice goes through (follow-up A12).
+func TestWorkerRegisterCLITrayProviderChoiceRetries(t *testing.T) {
+	r := newRig(t)
+	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
+	offer := `{"hub_url":"https://hub.example","connection":{"live":true},"registration":{"state":"awaiting_login",` +
+		`"providers":[{"id":"sso","name":"Company SSO"},{"id":"partner","name":"Partner"}]}}`
+	device := `{"hub_url":"https://hub.example","connection":{"live":true},"registration":{"state":"awaiting_login","method":"device",` +
+		`"address":"https://idp.example/device","signin_code":"K-1"}}`
+	r.reply(t, "worker status --json", offer)
+	// First an empty selection, then Partner twice: the first send fails.
+	answers := []int{-1, 1, 1}
+	d := &retryDialogs{fakeDialogs: r.d, answers: answers}
+	r.c.D = d
+	var sent []string
+	r.c.SendChoice = func(_ context.Context, id string) error {
+		sent = append(sent, id)
+		if len(sent) == 1 {
+			return errors.New("no choice is pending")
+		}
+		r.reply(t, "worker status --json", device)
+		return nil
+	}
+	var once sync.Once
+	end := func() { once.Do(func() { close(r.d.window.done) }) }
+	r.d.window = &fakeWindow{done: make(chan struct{}), next: func(text string) {
+		if strings.Contains(text, "Code: K-1") {
+			end()
+		}
+	}}
+	// Without a second question the window would wait for ever: close it.
+	stop := time.AfterFunc(30*time.Second, end)
+	defer stop.Stop()
+	r.c.SignInEvery = time.Millisecond
+	r.c.Setup()
+	if d.asked != 3 || !reflect.DeepEqual(sent, []string{"partner", "partner"}) {
+		t.Fatalf("asked %d times, sent %v", d.asked, sent)
+	}
+	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "no choice is pending") {
+		t.Errorf("errors %v", r.d.errs)
+	}
+}
+
+// retryDialogs answers the provider picker from a list.
+type retryDialogs struct {
+	*fakeDialogs
+	answers []int
+	asked   int
+}
+
+func (d *retryDialogs) ChooseProvider(names []string) (int, bool) {
+	d.asked++
+	if len(d.answers) == 0 {
+		return 0, false
+	}
+	i := d.answers[0]
+	d.answers = d.answers[1:]
+	return i, true
+}
+
+// Every state of the sign-in window reaches the Windows message box: a
+// one-line state (registered, or ended) retires the old box and opens none,
+// a state with a code or an address opens a new one (follow-up A5).
+func TestSignInDetails(t *testing.T) {
+	reg := func(js string) string {
+		var s Status
+		if err := json.Unmarshal([]byte(js), &s); err != nil {
+			t.Fatal(err)
+		}
+		text, _ := SignInText(s)
+		return text
+	}
+	for js, want := range map[string]bool{
+		`{"name":"box","paired":true,"connection":{"state":"connected"}}`:                                                          false,
+		`{"registration":{"state":"rejected","error":"the request was rejected"}}`:                                                 false,
+		`{"registration":{"state":"awaiting_login","method":"device","address":"https://idp.example/device","signin_code":"K-1"}}`: true,
+		`{"registration":{"state":"awaiting_approval","confirmation_code":"482-107"}}`:                                             true,
+	} {
+		if got := SignInDetails(reg(js)); got != want {
+			t.Errorf("%s: details %v, want %v", js, got, want)
+		}
 	}
 }
