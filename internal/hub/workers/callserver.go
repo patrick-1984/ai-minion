@@ -577,6 +577,12 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		fail(proto.NewError(proto.CodeForbidden, "not allowed"))
 		return
 	}
+	if req.Caller == nil && proofRequired(req.Op) {
+		// A Worker's call that can reach a Worker carries its proof (epic
+		// E5/2): nothing is relayed without one.
+		fail(errCallerProofRequired())
+		return
+	}
 	args, reqWorker, err := s.decodeArgs(ctx, pr, workerID, op, req.Args)
 	if err != nil {
 		fail(err)

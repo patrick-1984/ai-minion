@@ -270,7 +270,7 @@ func (pw *pipeWorker) call(t *testing.T, op string, args map[string]any) (typ st
 	}
 	defer st.Reset()
 	_ = st.SetDeadline(time.Now().Add(10 * time.Second))
-	if err := st.WriteFrame(map[string]any{"type": proto.TypeOpRequest, "op": op, "request_id": ops.NewUUIDv7(), "args": args}); err != nil {
+	if err := st.WriteFrame(callFrame(t, op, args, "")); err != nil {
 		t.Fatal(err)
 	}
 	for {

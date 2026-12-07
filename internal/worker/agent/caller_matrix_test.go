@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -154,13 +155,49 @@ func serveMapped(t *testing.T, srv *OpServer, m policymap.Map, op string, action
 	return st.frame(len(types) - 1), last, ""
 }
 
+// serveSigned is serveMapped for a request of the peer peerWorker as a target
+// of this release gets it (epic E5/2): the map lists the peer under the key
+// peer, the welcome states call_sign_v1, and the request carries the peer's
+// proof over the arguments args and the Hub-owned members of args in
+// hub_args. A bound key's origin names no session: the proof signs none.
+func serveSigned(t *testing.T, srv *OpServer, m policymap.Map, peer *identity.Key, op string, actions []ops.Action, args any, origin *proto.Origin) (json.RawMessage, string, proto.Code) {
+	t.Helper()
+	raw := callArgs(t, args)
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+	hub := map[string]json.RawMessage{}
+	for _, name := range ops.HubOwnedMembers(op) {
+		if v, ok := all[name]; ok {
+			hub[name] = v
+		}
+	}
+	pr := callProof{key: peer, caller: origin.SourceWorkerID, target: selfWorker, op: op, source: origin.SourceSession, args: raw, nonce: newNonce(t)}
+	rq := map[string]any{"type": proto.TypeOpRequest, "op": op, "actions": actions, "origin": origin,
+		"caller": pr.relayed(t), "hub_args": hub}
+	st := newFakeOpStream(t, rq)
+	srv.ServeStream(withLink(context.Background(), verifyLink(t, signKey(t), true, matrixSigning(m, peer))), st)
+	types := st.types(t)
+	last := types[len(types)-1]
+	if last == proto.TypeError {
+		return st.frame(len(types) - 1), last, st.errorFrame(t).Code
+	}
+	return st.frame(len(types) - 1), last, ""
+}
+
 // TestCallerMatrix: every operation of the caller inventory in every caller
-// class, on a connection in map enforcement. An operation that reaches a
-// Worker runs in the classes of its row, with what the map entry allows
-// intersected with the request's actions; it is refused with forbidden in
-// every other class, when the map lacks the entry of the caller, when the
-// request carries no action and with an empty map. An operation the Hub
-// answers itself is refused in every class.
+// class, on a connection in map enforcement, with requests that carry no
+// caller proof (epic E5/2). A request whose origin names a calling Worker (K3
+// to K7, and K9 for an operation that also takes the Worker's own calls) is
+// refused with caller_proof_required whatever the map says, and nothing of it
+// runs; TestCallerMatrixWithProofs decides the same requests with their
+// proofs. The others (a person, an unbound key, the Hub's own request): an
+// operation that reaches a Worker runs in the classes of its row, with what
+// the map entry allows intersected with the request's actions; it is refused
+// with forbidden in every other class, when the map lacks the entry of the
+// caller, when the request carries no action and with an empty map. An
+// operation the Hub answers itself is refused in every class.
 func TestCallerMatrix(t *testing.T) {
 	ex := &fakeExec{}
 	// The local pipe_accept_from accepts the peer: only the map decides.
@@ -171,17 +208,21 @@ func TestCallerMatrix(t *testing.T) {
 	origins := matrixOrigins()
 	args := map[string]any{"worker_id": selfWorker, "target": map[string]any{"worker_id": selfWorker, "session_name": "work"}}
 	empty := policymap.Map{Serial: 1, WorkerID: selfWorker}
-	refused := func(name string, m policymap.Map, op string, actions []ops.Action, origin proto.Origin) {
+	refusedWith := func(name string, m policymap.Map, op string, actions []ops.Action, origin proto.Origin, want proto.Code) {
 		t.Helper()
 		before := len(ex.requests())
-		if _, typ, code := serveMapped(t, srv, m, op, actions, args, origin); typ != proto.TypeError || code != proto.CodeForbidden {
-			t.Errorf("%s: %s %s, want forbidden", name, typ, code)
+		if _, typ, code := serveMapped(t, srv, m, op, actions, args, origin); typ != proto.TypeError || code != want {
+			t.Errorf("%s: %s %s, want %s", name, typ, code, want)
 		}
 		if len(ex.requests()) != before {
 			t.Errorf("%s: a refused request reached the executor", name)
 		}
 	}
-	allowed := 0
+	refused := func(name string, m policymap.Map, op string, actions []ops.Action, origin proto.Origin) {
+		t.Helper()
+		refusedWith(name, m, op, actions, origin, proto.CodeForbidden)
+	}
+	allowed, required := 0, 0
 	for _, row := range ops.CallerInventory() {
 		op, inCatalog := ops.Lookup(row.Op)
 		request := matrixActions
@@ -190,6 +231,11 @@ func TestCallerMatrix(t *testing.T) {
 		}
 		for class, origin := range origins {
 			name := row.Op + " in " + string(class)
+			if origin.SourceWorkerID != "" && (class != ops.CallerHub || !hubsOwn(row)) {
+				required++
+				refusedWith(name+" without its proof", matrixMap(), row.Op, request, origin, proto.CodeCallerProofRequired)
+				continue
+			}
 			if !matrixAllowed(row, class) {
 				refused(name, matrixMap(), row.Op, request, origin)
 				continue
@@ -219,8 +265,8 @@ func TestCallerMatrix(t *testing.T) {
 			refused(name+" with an empty map", empty, row.Op, request, origin)
 		}
 	}
-	if allowed == 0 {
-		t.Fatal("no operation was allowed in any class")
+	if allowed == 0 || required == 0 {
+		t.Fatalf("allowed %d, proofs required %d: the matrix tested nothing", allowed, required)
 	}
 }
 
@@ -261,7 +307,9 @@ func writeOutcome(t *testing.T, frame json.RawMessage) ops.WriteResult {
 // TestCallerMatrixModifiedHub: a Hub that sends what the map does not allow
 // gets a refusal from the Worker, and the Worker takes the grant and the
 // command shell rule from its map, not from the Hub's flags. The local policy
-// still decides after the map. A real executor serves the requests.
+// still decides after the map. A real executor serves the requests. The
+// requests of the peer carry its proof (epic E5/2); the same requests without
+// one are refused with caller_proof_required whatever the map says.
 func TestCallerMatrixModifiedHub(t *testing.T) {
 	all := []ops.Action{ops.ActionMessage, ops.ActionOperate, ops.ActionRead}
 	newMapEnv := func(t *testing.T, accept string) *originEnv {
@@ -289,6 +337,7 @@ func TestCallerMatrixModifiedHub(t *testing.T) {
 			Level: policymap.LevelControl, Flags: append([]ops.RuleFlag{}, flags...)}
 	}
 	shellArgs := func() any { return rawArgs("sh", false, map[string]any{"text": "ls", "submit": true}) }
+	peerKey := signKey(t)
 
 	t.Run("request actions wider than the map", func(t *testing.T) {
 		o := newMapEnv(t, "none")
@@ -329,7 +378,7 @@ func TestCallerMatrixModifiedHub(t *testing.T) {
 
 	t.Run("shell_ok without the command shell rule", func(t *testing.T) {
 		o := newMapEnv(t, "none")
-		frame, typ, code := serveMapped(t, o.srv, withRules(control("sh")), ops.OpSendText, all, shellArgs(), peerSession("master", true, true))
+		frame, typ, code := serveSigned(t, o.srv, withRules(control("sh")), peerKey, ops.OpSendText, all, shellArgs(), peerSession("master", true, true))
 		if typ != proto.TypeOpResult {
 			t.Fatalf("send_text: %s %s", typ, code)
 		}
@@ -343,7 +392,7 @@ func TestCallerMatrixModifiedHub(t *testing.T) {
 
 	t.Run("the command shell rule without shell_ok", func(t *testing.T) {
 		o := newMapEnv(t, "none")
-		frame, typ, code := serveMapped(t, o.srv, withRules(control("sh", ops.FlagCommandShell)), ops.OpSendText, all, shellArgs(), peerSession("master", false, false))
+		frame, typ, code := serveSigned(t, o.srv, withRules(control("sh", ops.FlagCommandShell)), peerKey, ops.OpSendText, all, shellArgs(), peerSession("master", false, false))
 		if typ != proto.TypeOpResult {
 			t.Fatalf("send_text: %s %s", typ, code)
 		}
@@ -355,14 +404,28 @@ func TestCallerMatrixModifiedHub(t *testing.T) {
 	t.Run("the rule, not origin.grant, lifts pipe_accept_from", func(t *testing.T) {
 		o := newMapEnv(t, "none")
 		nominated := policymap.Rule{SourceSession: "master", Kind: policymap.KindControl, Level: policymap.LevelControl}
-		if _, typ, code := serveMapped(t, o.srv, withRules(nominated), ops.OpPipeSend, all, messageArgs(ops.OpPipeSend), peerSession("master", false, false)); code == proto.CodePipeOriginRefused {
+		if _, typ, code := serveSigned(t, o.srv, withRules(nominated), peerKey, ops.OpPipeSend, all, messageArgs(ops.OpPipeSend), peerSession("master", false, false)); code == proto.CodePipeOriginRefused || typ == proto.TypeError && code == proto.CodeCallerProofRequired {
 			t.Fatalf("pipe_send of a nominated session: %s %s, refused for its origin", typ, code)
 		}
 		// A bound key has no rule: the local pipe_accept_from still refuses it.
 		bound := &proto.Origin{Kind: proto.OriginAPIKey, UserID: ownerA, KeyID: matrixBoundKey, KeyBoundWorkerID: peerWorker,
 			SourceWorkerID: peerWorker, SourceWorkerFP: "fp-peer", SourceWorkerOwnerID: ownerB}
-		if _, typ, code := serveMapped(t, o.srv, matrixMap(), ops.OpPipeSend, all, messageArgs(ops.OpPipeSend), bound); typ != proto.TypeError || code != proto.CodePipeOriginRefused {
+		if _, typ, code := serveSigned(t, o.srv, matrixMap(), peerKey, ops.OpPipeSend, all, messageArgs(ops.OpPipeSend), bound); typ != proto.TypeError || code != proto.CodePipeOriginRefused {
 			t.Fatalf("pipe_send of a bound key: %s %s, want pipe_origin_refused", typ, code)
+		}
+	})
+
+	t.Run("a peer's request without its proof", func(t *testing.T) {
+		o := newMapEnv(t, "none")
+		for _, signs := range []bool{true, false} {
+			m := matrixSigning(withRules(control("sh", ops.FlagCommandShell)), peerKey)
+			m.Peers[0].SignsCalls = signs
+			if _, typ, code := serveMapped(t, o.srv, m, ops.OpSendText, all, shellArgs(), peerSession("master", false, false)); typ != proto.TypeError || code != proto.CodeCallerProofRequired {
+				t.Fatalf("signs_calls %v: %s %s, want caller_proof_required", signs, typ, code)
+			}
+		}
+		if n := len(o.host.eventLog()); n != 0 || len(o.host.pastes()) != 0 {
+			t.Fatalf("an unsigned request reached the pane: %v", o.host.eventLog())
 		}
 	})
 

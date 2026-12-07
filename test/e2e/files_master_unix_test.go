@@ -127,9 +127,14 @@ func (m *fxMasterLane) call(ctx context.Context, operation string, args, out any
 	if err != nil {
 		return err
 	}
+	// The master lane signs the operation it carries (epic E5).
+	raw, proof, err := signedArgs(m.w.key, m.w.id, operation, m.session, raw)
+	if err != nil {
+		return err
+	}
 	return callStream(ctx, m.w, proto.MasterCallRequest{Type: proto.TypeOpRequest, Op: proto.OpMasterCallV1, RequestID: ops.NewUUIDv7(),
 		Args: proto.MasterCallArgs{IncarnationID: b.IncarnationID, Generation: b.Generation, LeaseID: b.LeaseID,
-			Operation: operation, Arguments: raw}}, out)
+			Operation: operation, Arguments: raw}, Caller: proof}, out)
 }
 
 // callStream sends one request frame on a new call stream of w's link and
@@ -169,12 +174,26 @@ func callStream(ctx context.Context, w *fxWorker, frame, out any) error {
 // claimedCall sends op with source_session on an ordinary call stream: the
 // path a daemon without a verified lease takes (a Claimed source).
 func claimedCall(ctx context.Context, w *fxWorker, session, op string, args any) error {
+	return callStream(ctx, w, signedFrame(w, session, op, args), nil)
+}
+
+// signedFrame is the call frame of op from session (none for "") of w with
+// args, signed as the call client of a Worker of this release signs it
+// (signedArgs). A frame whose arguments cannot be signed is sent unsigned:
+// the Hub then refuses it.
+func signedFrame(w *fxWorker, session, op string, args any) map[string]any {
 	raw, err := json.Marshal(args)
 	if err != nil {
-		return err
+		raw = []byte("null")
 	}
-	return callStream(ctx, w, map[string]any{"type": proto.TypeOpRequest, "op": op, "request_id": ops.NewUUIDv7(),
-		"args": json.RawMessage(raw), "source_session": session}, nil)
+	f := map[string]any{"type": proto.TypeOpRequest, "op": op, "request_id": ops.NewUUIDv7(), "args": json.RawMessage(raw)}
+	if session != "" {
+		f["source_session"] = session
+	}
+	if b, proof, err := signedArgs(w.key, w.id, op, session, raw); err == nil && proof != nil {
+		f["args"], f["caller"] = b, proof
+	}
+	return f
 }
 
 // sessionCaller is the caller end of A's session over the master lane m.

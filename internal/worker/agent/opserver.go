@@ -192,6 +192,15 @@ type OpServer struct {
 	// replay holds the nonces of the caller proofs accepted lately (epic E5,
 	// call_verify.go); it outlives the links and ends with the process.
 	replay *replayWindow
+	// acceptUnsignedForTest is a test seam, set only by tests of this
+	// package and never by a configuration, a setting or another code path:
+	// when true, a request that names a calling Worker and carries no proof
+	// passes checkCaller as it did before epic E5/2, so that the tests of the
+	// legacy model whose subject is not the proof (pipe_accept_from, the
+	// origin audit, origin.grant) can send a peer's request, which no key of
+	// the legacy model could verify. It is false in every OpServer that
+	// NewOpServer returns.
+	acceptUnsignedForTest bool
 
 	stopCtx    context.Context // ends with Stop; cancels reads
 	stopCancel context.CancelFunc

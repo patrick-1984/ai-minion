@@ -54,7 +54,7 @@ func TestFilesOldWorkerWithoutFilesV1GetsUnsupportedOpAndKeepsWorking(t *testing
 		t.Fatal("a refused pull was published")
 	}
 	// The old Worker's connection still serves its ops: no stream error.
-	m := hubWrite(t, e.ph.wsv, old.id, ops.OpSessionSnapshot, []ops.Action{ops.ActionRead}, ops.SessionSnapshotArgs{Target: ops.Target{SessionName: "src"}})
+	m := hubWriteAs(t, e.ph.wsv, old.id, e.ownerID, ops.OpSessionSnapshot, []ops.Action{ops.ActionRead}, ops.SessionSnapshotArgs{Target: ops.Target{SessionName: "src"}})
 	if k := frameKind(m); k != proto.TypeOpResult {
 		t.Fatalf("session_snapshot after the refusals: %v", m)
 	}
@@ -86,7 +86,7 @@ func snapshotLatencies(t *testing.T, e *fxE2E, w *fxWorker, n int, stop <-chan s
 		default:
 		}
 		start := time.Now()
-		m := hubWrite(t, e.ph.wsv, w.id, ops.OpSessionSnapshot, []ops.Action{ops.ActionRead}, ops.SessionSnapshotArgs{Target: ops.Target{SessionName: "src"}})
+		m := hubWriteAs(t, e.ph.wsv, w.id, e.ownerID, ops.OpSessionSnapshot, []ops.Action{ops.ActionRead}, ops.SessionSnapshotArgs{Target: ops.Target{SessionName: "src"}})
 		if k := frameKind(m); k != proto.TypeOpResult {
 			t.Fatalf("session_snapshot: %v", m)
 		}

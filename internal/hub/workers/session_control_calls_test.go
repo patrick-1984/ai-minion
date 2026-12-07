@@ -132,7 +132,12 @@ func (r *scRig) call(t *testing.T, workerID string, req map[string]any, answer a
 }
 
 func scRequest(op string, args any, key, source string) map[string]any {
-	m := request(op, args, key)
+	return withCallerProof(scRequestUnsigned(op, args, key, source))
+}
+
+// scRequestUnsigned is scRequest without a caller proof.
+func scRequestUnsigned(op string, args any, key, source string) map[string]any {
+	m := unsignedRequest(op, args, key)
 	if source != "" {
 		m["source_session"] = source
 	}

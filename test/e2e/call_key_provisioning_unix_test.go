@@ -87,10 +87,6 @@ func startCallPeer(t *testing.T, ph *shareHub, ownerID, name, keyFile string, se
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := agent.NewOpServer(agent.OpServerConfig{Executor: ex, Policy: p.policy})
-	if err != nil {
-		t.Fatal(err)
-	}
 	obs, err := agent.NewHostObserver(agent.HostObserverConfig{Host: host, Classifier: agentdetect.New(), Policy: p.policy})
 	if err != nil {
 		t.Fatal(err)
@@ -110,11 +106,18 @@ func startCallPeer(t *testing.T, ph *shareHub, ownerID, name, keyFile string, se
 	}
 	p.cc = agent.NewCallClient(agent.CallConfig{Key: keySrc})
 	conn, err := agent.NewConnector(agent.ConnectorConfig{
-		HubURL: "https://" + ph.addr, Name: name, Ops: ex.Ops, Features: ex.Features, Key: enr.LoadKey, Enrollment: enr, Policy: p.policy,
-		Dialer:   agent.NewHubDialer(),
-		Backoff:  &transport.Backoff{Initial: 5 * time.Millisecond, Max: 40 * time.Millisecond},
-		IdlePoll: 20 * time.Millisecond,
+		HubURL: "https://" + ph.addr, Name: name, Ops: ex.Ops, Features: productionFeatures(ex.Features), Key: enr.LoadKey, Enrollment: enr, Policy: p.policy,
+		PolicyLog: st,
+		Dialer:    agent.NewHubDialer(),
+		Backoff:   &transport.Backoff{Initial: 5 * time.Millisecond, Max: 40 * time.Millisecond},
+		IdlePoll:  20 * time.Millisecond,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The op server decides by the access maps it hands the connector, as
+	// the op server module wires it.
+	srv, err := agent.NewOpServer(agent.OpServerConfig{Executor: ex, Policy: p.policy, Maps: conn})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,12 +19,7 @@ import (
 // ordinaryCall sends op with source_session on an ordinary call stream of w
 // and decodes the result into out.
 func ordinaryCall(ctx context.Context, w *fxWorker, session, op string, args, out any) error {
-	raw, err := json.Marshal(args)
-	if err != nil {
-		return err
-	}
-	return callStream(ctx, w, map[string]any{"type": proto.TypeOpRequest, "op": op, "request_id": ops.NewUUIDv7(),
-		"args": json.RawMessage(raw), "source_session": session}, out)
+	return callStream(ctx, w, signedFrame(w, session, op, args), out)
 }
 
 // ordinaryCaller is the caller end of session on w over its ordinary call

@@ -34,9 +34,9 @@ import (
 )
 
 // TestCompatE5 holds the rows of the table of mixed versions of epic E5
-// (signed Worker calls; design 3.5, step 1; G11), against the default Hub of
-// this release and real Workers (connector, op server, executor over a private
-// tmux, event stream, call client):
+// (signed Worker calls; design 3.5, G11), as they stand in step 2 (epic E5/2,
+// P18), against the default Hub of this release and real Workers (connector,
+// op server, executor over a private tmux, event stream, call client):
 //
 //   - a caller that signs and a target that verifies: the call carries the
 //     proof (a target given as text is resolved first), and the target
@@ -46,16 +46,17 @@ import (
 //     release before the access map): the Hub sends it today's request, and
 //     the call is delivered;
 //   - a caller that does not sign (a Worker of the release before) and a
-//     target that verifies: the target's map lists the caller with
-//     signs_calls false and accepts its call without a proof; the caller
-//     gains call.sign at its next connect, and the target then requires the
-//     proof; it loses it again, and its calls are accepted without one;
+//     target that verifies: the Hub relays nothing and answers the caller
+//     caller_proof_required; the caller gains call.sign at its next connect,
+//     and its signed calls are delivered while the target still refuses a
+//     request without a proof; it loses call.sign again, and its calls are
+//     refused again;
 //   - a person: no proof;
 //   - a Worker of this release at a Hub of E4, also a Hub rolled back from E5
 //     to E4: the welcome does not state call_sign_v1, the Worker calls as a
-//     Worker of E4 (no proof, the target as text, no target_resolve) and
-//     requires no proof of its own calls; back at a Hub of this release the
-//     welcome states it again.
+//     Worker of E4 (no proof, the target as text, no target_resolve), but as
+//     a target it refuses a request of a Worker without a proof, also of its
+//     own calls; back at a Hub of this release the welcome states it again.
 func TestCompatE5(t *testing.T) {
 	ph := startShareHub(t)
 	ownerID, owner := (&shareE2E{t: t, ph: ph}).user("carol")
@@ -92,7 +93,7 @@ func TestCompatE5(t *testing.T) {
 
 	t.Run("a caller that signs and a target that does not verify", func(t *testing.T) {
 		a := startE5Peer(t, ph, ownerID, "caller-2", true, true)
-		old := startE5Peer(t, ph, ownerID, "target-2", false, false)
+		old := startOlderE5Peer(t, ph, ownerID, "target-2")
 		e5Grant(t, ph, a, old, ownerID)
 		if err := a.sendText(map[string]any{"worker_id": old.wid, "session_name": "work"}, "TODAYS-REQUEST"); err != nil {
 			t.Fatalf("a signed send_text to an older Worker: %v", err)
@@ -111,10 +112,9 @@ func TestCompatE5(t *testing.T) {
 			if w, ok := a.cc.Welcome(); !ok || w.CallSignV1 {
 				t.Fatalf("the welcome of a caller that does not sign = %+v", w)
 			}
-			if err := a.sendText(target, text); err != nil {
-				t.Fatalf("send_text without a proof: %v", err)
+			if err := a.sendText(target, text); proto.CodeOf(err) != proto.CodeCallerProofRequired {
+				t.Fatalf("send_text without a proof: %v, want caller_proof_required", err)
 			}
-			b.waitPane(t, text)
 		}
 		unsigned("BEFORE-THE-UPDATE")
 
@@ -130,6 +130,10 @@ func TestCompatE5(t *testing.T) {
 
 		a.reconnect(t, ph, false)
 		unsigned("AFTER-THE-ROLLBACK")
+		time.Sleep(200 * time.Millisecond)
+		if p := b.pane(t); strings.Contains(p, "BEFORE-THE-UPDATE") || strings.Contains(p, "AFTER-THE-ROLLBACK") {
+			t.Fatal("an unsigned call reached the target's pane")
+		}
 	})
 
 	t.Run("a person: no proof", func(t *testing.T) {
@@ -191,9 +195,14 @@ func TestCompatE5(t *testing.T) {
 		if _, signed := call["caller"]; signed || string(call["op"]) != `"`+ops.OpPipeSend+`"` || string(args.Target) != `"build-box:work"` {
 			t.Fatalf("the call at the Hub of E4 = %s, want pipe_send without a proof and with the target as text", calls[0])
 		}
-		// A call of the Worker to itself without a proof is served.
-		if typ, code := e4.selfCall(t, sessionOrigin(t, row.ID, w.key, "owner-1", "agent")); typ != proto.TypeOpResult {
-			t.Fatalf("a call of the Worker to itself without a proof at the Hub of E4: %s %s", typ, code)
+		// As a target it requires proofs whatever the Hub states: a call of
+		// the Worker to itself without a proof is refused.
+		ran := w.ran.Load()
+		if typ, code := e4.selfCall(t, sessionOrigin(t, row.ID, w.key, "owner-1", "agent")); typ != proto.TypeError || code != proto.CodeCallerProofRequired {
+			t.Fatalf("a call of the Worker to itself without a proof at the Hub of E4: %s %s, want caller_proof_required", typ, code)
+		}
+		if w.ran.Load() != ran {
+			t.Fatal("the refused call ran")
 		}
 
 		// Forward to this release again: the next connect states it.
@@ -201,6 +210,60 @@ func TestCompatE5(t *testing.T) {
 		h.start(addr)
 		welcome("the welcome of this release to state call_sign_v1 again", true)
 	})
+}
+
+// TestCompatE5Step2 holds the new row of the table of mixed versions of step
+// 2 (epic E5/2, P18; G14): a caller of an older release, any target. Against
+// the default Hub of this release and real Workers:
+//
+//   - an older Worker that does not announce call.sign gets
+//     caller_proof_required for a call to another Worker, which the Hub does
+//     not relay: nothing reaches the target, whose grant would allow it;
+//     calls the Hub answers itself still work for it;
+//   - a Worker of this release, which signs, still reaches that older Worker:
+//     the Hub sends it today's request, as to a thin client, which only
+//     receives requests;
+//   - a person still reaches it as well.
+func TestCompatE5Step2(t *testing.T) {
+	ph := startShareHub(t)
+	ownerID, owner := (&shareE2E{t: t, ph: ph}).user("dora")
+	old := startOlderE5Peer(t, ph, ownerID, "old-box")
+	cur := startE5Peer(t, ph, ownerID, "current-box", true, true)
+	e5Grant(t, ph, old, cur, ownerID)
+	e5Grant(t, ph, cur, old, ownerID)
+	cur.waitPeer(t, old, false)
+	if w, ok := old.cc.Welcome(); !ok || w.CallSignV1 {
+		t.Fatalf("the welcome of the older Worker = %+v, want no call_sign_v1", w)
+	}
+
+	// The older Worker's call to another Worker is refused by the Hub.
+	err := old.sendText(map[string]any{"worker_id": cur.wid, "session_name": "work"}, "FROM-AN-OLDER-WORKER")
+	if proto.CodeOf(err) != proto.CodeCallerProofRequired || !strings.Contains(err.Error(), "update the calling Worker") {
+		t.Fatalf("send_text of the older Worker: %v, want caller_proof_required naming the update", err)
+	}
+	ctx, cancel := context.WithTimeout(agent.WithSourceSession(context.Background(), "agent"), 20*time.Second)
+	defer cancel()
+	var list ops.WorkersListResult
+	if err := old.cc.Do(ctx, ops.OpWorkersList, map[string]any{}, &list); err != nil {
+		t.Fatalf("workers_list of the older Worker, which the Hub answers: %v", err)
+	}
+
+	// A Worker that signs reaches the older Worker, and so does a person.
+	if err := cur.sendText(map[string]any{"worker_id": old.wid, "session_name": "work"}, "FROM-A-SIGNING-WORKER"); err != nil {
+		t.Fatalf("a signed send_text to the older Worker: %v", err)
+	}
+	old.waitPane(t, "FROM-A-SIGNING-WORKER")
+	code, body := ph.do("POST", "/api/v1/ops/send_text", map[string]any{"request_id": ops.NewUUIDv7(),
+		"target": map[string]any{"worker_id": old.wid, "session_name": "work"}, "text": "FROM-A-PERSON", "submit": true}, owner)
+	if code != http.StatusOK || !strings.Contains(body, string(ops.OutcomeDelivered)) {
+		t.Fatalf("send_text of the owner to the older Worker: %d %s", code, body)
+	}
+	old.waitPane(t, "FROM-A-PERSON")
+
+	time.Sleep(200 * time.Millisecond)
+	if strings.Contains(cur.pane(t), "FROM-AN-OLDER-WORKER") {
+		t.Fatal("the unsigned call of the older Worker reached the target")
+	}
 }
 
 // e5Peer is a Worker as its modules wire it: connector, op server that
@@ -221,6 +284,21 @@ type e5Peer struct {
 }
 
 func startE5Peer(t *testing.T, ph *shareHub, ownerID, name string, mapped, signs bool) *e5Peer {
+	t.Helper()
+	return startE5PeerWith(t, ph, ownerID, name, mapped, signs, false)
+}
+
+// startOlderE5Peer starts a Worker of a release before the access map and
+// before E5, as a target: it announces neither policy.map nor call.sign, and
+// its op server (olderOpServer) runs what the Hub relays without checking a
+// caller's proof. It plays the thin clients as well, which only receive
+// requests.
+func startOlderE5Peer(t *testing.T, ph *shareHub, ownerID, name string) *e5Peer {
+	t.Helper()
+	return startE5PeerWith(t, ph, ownerID, name, false, false, true)
+}
+
+func startE5PeerWith(t *testing.T, ph *shareHub, ownerID, name string, mapped, signs, older bool) *e5Peer {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := wstore.Open(dir)
@@ -292,7 +370,11 @@ func startE5Peer(t *testing.T, ph *shareHub, ownerID, name string, mapped, signs
 		t.Fatal(err)
 	}
 	p.cc = agent.NewCallClient(agent.CallConfig{})
-	p.conn.OnLink("op-server", srv.Serve)
+	if older {
+		p.conn.OnLink("op-server", olderOpServer(ex))
+	} else {
+		p.conn.OnLink("op-server", srv.Serve)
+	}
 	p.conn.OnLink("events", pub.Serve)
 	p.conn.OnLink("hub-call", p.cc.Serve)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -310,6 +392,49 @@ func startE5Peer(t *testing.T, ph *shareHub, ownerID, name string, mapped, signs
 		return ok && len(ws.Sessions) == 2
 	})
 	return p
+}
+
+// olderOpServer is the op server of a Worker of a release before E5 on a
+// link: it runs every op.request the Hub relays on the executor ex with the
+// request's actions, arguments and origin, and checks no caller's proof (the
+// Hub decides alone). It answers op.result or the error of the executor.
+func olderOpServer(ex *agent.Executor) func(*agent.Link) {
+	return func(l *agent.Link) {
+		for {
+			st, err := l.Session.Accept(l.Context())
+			if err != nil {
+				return
+			}
+			if st.Kind() != transport.KindOp {
+				st.Reset()
+				continue
+			}
+			go func() {
+				defer func() { _ = st.Close() }()
+				_ = st.SetReadDeadline(time.Now().Add(10 * time.Second))
+				body, err := st.ReadFrame()
+				if err != nil {
+					return
+				}
+				var f struct {
+					Op      string          `json:"op"`
+					Actions []ops.Action    `json:"actions"`
+					Args    json.RawMessage `json:"args"`
+					Origin  *proto.Origin   `json:"origin"`
+				}
+				if err := json.Unmarshal(body, &f); err != nil {
+					_ = st.WriteFrame(proto.ErrorFrame{Type: proto.TypeError, Code: proto.CodeInvalidArgument, Message: err.Error()})
+					return
+				}
+				res, err := ex.Execute(l.Context(), agent.Request{Op: f.Op, Actions: f.Actions, Args: f.Args, Origin: f.Origin})
+				if err != nil {
+					_ = st.WriteFrame(proto.ErrorFrame{Type: proto.TypeError, Code: proto.CodeOf(err), Message: err.Error()})
+					return
+				}
+				_ = st.WriteFrame(map[string]any{"type": proto.TypeOpResult, "result": res})
+			}()
+		}
+	}
 }
 
 // reconnect ends the Worker's connection and waits for the next one, which

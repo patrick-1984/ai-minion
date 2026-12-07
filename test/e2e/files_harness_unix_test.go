@@ -45,6 +45,7 @@ import (
 type fxWorker struct {
 	id    string
 	name  string
+	key   *identity.Key // its identity key, which signs its calls
 	tmux  *tmuxtest.Server
 	ex    *agent.Executor
 	files *agent.Files
@@ -126,7 +127,7 @@ func (e *fxE2E) startWorker(name string, opt fxWorkerOptions, sessions ...string
 	if err := enr.Commit(context.Background(), agent.Enrollment{Pin: identity.Pin{Pub: e.ph.wsv.Identity().Public()}}); err != nil {
 		t.Fatal(err)
 	}
-	w.id = store.NewID()
+	w.id, w.key = store.NewID(), key
 	if err := e.ph.st.InsertWorker(context.Background(), nil, store.WorkerRow{ID: w.id, Pub: key.Public(), Name: name, OwnerID: e.ownerID,
 		Kind: store.WorkerKindPrivate, CreatedAt: time.Now().UnixMilli()}); err != nil {
 		t.Fatal(err)
@@ -166,10 +167,6 @@ func (e *fxE2E) startWorker(name string, opt fxWorkerOptions, sessions ...string
 			return filexfer.NewFloor(filexfer.FloorConfig{Home: dir, StateDir: dir})
 		})
 	}
-	srv, err := agent.NewOpServer(agent.OpServerConfig{Executor: w.ex, Policy: policy})
-	if err != nil {
-		t.Fatal(err)
-	}
 	obs, err := agent.NewHostObserver(agent.HostObserverConfig{Host: host, Classifier: agentdetect.New(), Policy: policy})
 	if err != nil {
 		t.Fatal(err)
@@ -183,11 +180,18 @@ func (e *fxE2E) startWorker(name string, opt fxWorkerOptions, sessions ...string
 		features = func() []string { return append(w.ex.Features(), proto.FeatureMasterSessionV1) }
 	}
 	conn, err := agent.NewConnector(agent.ConnectorConfig{
-		HubURL: "https://" + e.ph.addr, Name: name, Ops: w.ex.Ops, Features: features, Key: enr.LoadKey, Enrollment: enr, Policy: policy,
-		Dialer:   agent.NewHubDialer(),
-		Backoff:  &transport.Backoff{Initial: 5 * time.Millisecond, Max: 40 * time.Millisecond},
-		IdlePoll: 20 * time.Millisecond,
+		HubURL: "https://" + e.ph.addr, Name: name, Ops: w.ex.Ops, Features: productionFeatures(features), Key: enr.LoadKey, Enrollment: enr, Policy: policy,
+		PolicyLog: st,
+		Dialer:    agent.NewHubDialer(),
+		Backoff:   &transport.Backoff{Initial: 5 * time.Millisecond, Max: 40 * time.Millisecond},
+		IdlePoll:  20 * time.Millisecond,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The op server decides by the access maps it hands the connector, as
+	// the op server module wires it.
+	srv, err := agent.NewOpServer(agent.OpServerConfig{Executor: w.ex, Policy: policy, Maps: conn})
 	if err != nil {
 		t.Fatal(err)
 	}

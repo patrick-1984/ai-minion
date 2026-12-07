@@ -48,6 +48,18 @@ func newOriginEnv(t *testing.T, accept string) *originEnv {
 	return &originEnv{env: e, srv: srv}
 }
 
+// newLegacyOriginEnv is newOriginEnv for a test of the legacy model whose
+// subject is not the caller's proof: its op server lets a request that names
+// a calling Worker pass without a proof, as before epic E5/2 (the test seam
+// OpServer.acceptUnsignedForTest). In the legacy model no peer's key is known,
+// so a peer's request cannot be signed.
+func newLegacyOriginEnv(t *testing.T, accept string) *originEnv {
+	t.Helper()
+	o := newOriginEnv(t, accept)
+	o.srv.acceptUnsignedForTest = true
+	return o
+}
+
 func workerOrigin(id, fp, owner string) *proto.Origin {
 	return &proto.Origin{Kind: proto.OriginWorker, SourceWorkerID: id, SourceWorkerFP: fp, SourceWorkerOwnerID: owner}
 }
@@ -130,7 +142,7 @@ func TestMessageClassOpsAreRefusedWithoutAValidOrigin(t *testing.T) {
 // pipe_accept_from does not apply to the others. A Hub request is never audited
 // as "local".
 func TestEveryHubOpNeedsAValidOrigin(t *testing.T) {
-	o := newOriginEnv(t, "none")
+	o := newLegacyOriginEnv(t, "none")
 	cases := map[string]any{
 		ops.OpSessionsList:  ops.SessionsListArgs{},
 		ops.OpSessionCreate: ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Name: "fresh"},
@@ -167,7 +179,7 @@ func TestEveryHubOpNeedsAValidOrigin(t *testing.T) {
 }
 
 func TestPipeAcceptFromNoneRefusesOtherWorkersButNotUsersOrItself(t *testing.T) {
-	o := newOriginEnv(t, "none")
+	o := newLegacyOriginEnv(t, "none")
 	for _, op := range messageOps {
 		// Another Worker of the same owner, as a Worker identity and as a bound key.
 		peer := workerOrigin(peerWorker, "fp-peer", ownerA)
@@ -211,7 +223,7 @@ func TestPipeAcceptFromNoneRefusesOtherWorkersButNotUsersOrItself(t *testing.T) 
 }
 
 func TestPipeAcceptFromOwnerWorkersComparesOwnerIDs(t *testing.T) {
-	o := newOriginEnv(t, "owner-workers")
+	o := newLegacyOriginEnv(t, "owner-workers")
 	// Same owner: accepted. Another owner: refused.
 	if typ, code := o.serve(ops.OpPipeSend, messageArgs(ops.OpPipeSend), workerOrigin(peerWorker, "fp-peer", ownerA)); typ != proto.TypeOpResult {
 		t.Fatalf("same owner: %s %s", typ, code)
@@ -242,7 +254,7 @@ func TestPipeAcceptFromOwnerWorkersComparesOwnerIDs(t *testing.T) {
 
 func TestPipeAcceptFromListNamesIdsAndFingerprints(t *testing.T) {
 	fp := strings.Repeat("a", 52)
-	o := newOriginEnv(t, peerWorker+", "+strings.ToUpper(fp))
+	o := newLegacyOriginEnv(t, peerWorker+", "+strings.ToUpper(fp))
 	cases := map[string]struct {
 		origin *proto.Origin
 		ok     bool
@@ -262,7 +274,7 @@ func TestPipeAcceptFromListNamesIdsAndFingerprints(t *testing.T) {
 // pipe_accept_from is a local setting: no Hub request can change it, and an
 // origin cannot be smuggled in the arguments.
 func TestHubOpsCannotChangePipeAcceptFromOrForgeAnOrigin(t *testing.T) {
-	o := newOriginEnv(t, "none")
+	o := newLegacyOriginEnv(t, "none")
 	before := o.policy.PipeAcceptFrom()
 	// Every Worker op the Hub can route, with a forged setting in its arguments.
 	forged := map[string]any{"pipe_accept_from": "owner-workers", "accept": "owner-workers", "request_id": ops.NewUUIDv7()}
@@ -304,7 +316,7 @@ func TestHubOpsCannotChangePipeAcceptFromOrForgeAnOrigin(t *testing.T) {
 
 // Delivered Hub writes are audited with the origin that reached the Worker.
 func TestWorkerAuditRecordsTheOriginOfHubWrites(t *testing.T) {
-	o := newOriginEnv(t, "owner-workers")
+	o := newLegacyOriginEnv(t, "owner-workers")
 	origin := workerOrigin(peerWorker, "fp-peer", ownerA)
 	if typ, code := o.serve(ops.OpSendText, messageArgs(ops.OpSendText), origin); typ != proto.TypeOpResult {
 		t.Fatalf("%s %s", typ, code)
@@ -322,7 +334,7 @@ func TestWorkerAuditRecordsTheOriginOfHubWrites(t *testing.T) {
 // SC-4: an origin the Hub marks with a session-control grant is accepted like a
 // user, whatever pipe_accept_from says; without the mark it is not.
 func TestGrantOriginBypassesPipeAcceptFromOnly(t *testing.T) {
-	o := newOriginEnv(t, "none")
+	o := newLegacyOriginEnv(t, "none")
 	granted := workerOrigin(otherWorker, "fp-other", ownerB)
 	granted.Grant = true
 	plain := workerOrigin(otherWorker, "fp-other", ownerB)
@@ -355,7 +367,7 @@ func TestGrantOriginDoesNotLiftPreviewOnlyOrTheShareSelection(t *testing.T) {
 	granted := workerOrigin(otherWorker, "fp-other", ownerB)
 	granted.Grant = true
 
-	o := newOriginEnv(t, "none")
+	o := newLegacyOriginEnv(t, "none")
 	o.policy.SetPreviewOnly(true)
 	if typ, code := o.serve(ops.OpSendText, messageArgs(ops.OpSendText), granted); typ != proto.TypeError || code != proto.CodeForbidden {
 		t.Fatalf("preview-only, grant origin: %s %s, want forbidden", typ, code)
@@ -364,7 +376,7 @@ func TestGrantOriginDoesNotLiftPreviewOnlyOrTheShareSelection(t *testing.T) {
 		t.Fatalf("preview-only Worker pasted %d times for a grant origin", n)
 	}
 
-	o = newOriginEnv(t, "none")
+	o = newLegacyOriginEnv(t, "none")
 	if err := o.st.SaveShare(store.ShareSelection{Mode: store.ShareSelect, Sessions: []string{"other"}, Configured: true}); err != nil {
 		t.Fatal(err)
 	}
