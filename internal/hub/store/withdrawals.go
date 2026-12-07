@@ -613,10 +613,11 @@ func (s *Store) applyWorkerRemoved(ctx context.Context, tx *sql.Tx, w Withdrawal
 			return false, fmt.Errorf("read the audit record of the removal: %w", err)
 		}
 		if n == 0 {
-			if err := s.InsertAudit(ctx, tx, AuditRow{
+			row := AuditRow{
 				ID: rm.AuditID, TS: t.RemovedAt, Actor: rm.By, ActingAs: rm.ActingAs, Action: AuditActionWorkerRemove,
 				Target: t.WorkerID, Outcome: "ok", Detail: rm.Detail,
-			}); err != nil {
+			}
+			if err := s.insertReplayedAudit(ctx, tx, row); err != nil {
 				return false, err
 			}
 		}
@@ -775,4 +776,22 @@ func withdrawalsNotIn(list, held []Withdrawal) []Withdrawal {
 		out = append(out, w)
 	}
 	return out
+}
+
+// insertReplayedAudit writes the audit record of a replayed removal. With the
+// exported column (0036) it is written unexported and has one way to the
+// audit observer: the forwarding after the commit or, when no observer is set
+// yet (a "minion hub restore" or the start-up replay), once one is set, also
+// in a later process. [Store.InsertAudit] would mark it exported and hand it
+// on only from memory, which a restore loses when it closes its store.
+func (s *Store) insertReplayedAudit(ctx context.Context, tx *sql.Tx, row AuditRow) error {
+	if !s.auditExport {
+		return s.InsertAudit(ctx, tx, row)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO audit_events (id, ts, actor, acting_as, action, target, outcome, source, grant_id, detail, exported) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+		row.ID, row.TS, row.Actor, row.ActingAs, row.Action, row.Target, row.Outcome, row.Source, row.GrantID, row.Detail); err != nil {
+		return fmt.Errorf("store: insert audit event: %w", err)
+	}
+	return nil
 }

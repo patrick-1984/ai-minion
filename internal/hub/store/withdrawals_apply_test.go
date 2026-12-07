@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -523,4 +524,79 @@ func TestWithdrawalsKeepARetiredCode(t *testing.T) {
 	if got := invCodeRow(t, restored, r.ID); got.RevokedAt == 0 && got.RetiredAt == 0 {
 		t.Errorf("the retired code is live again: %+v", got)
 	}
+}
+
+// replayedRemoval leaves a removal of a new Worker by "u1" in the withdrawal
+// list of s whose transaction did not commit: the replay owes its success
+// audit record "audit-rm".
+func replayedRemoval(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := context.Background()
+	w := worker(NewID(), 1, "u1", "pi")
+	if err := s.InsertWorker(ctx, nil, w); err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("the commit did not happen")
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		if err := s.TombstoneWorkerByTx(ctx, tx, w.ID, 5000, WorkerRemoval{By: "u1", AuditID: "audit-rm"}); err != nil {
+			return err
+		}
+		return stopped
+	})
+	if !errors.Is(err, stopped) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// removalExports counts what an audit observer set on s receives of the
+// replayed removal record.
+func removalExports(s *Store) *atomic.Int32 {
+	var n atomic.Int32
+	s.SetAuditObserver(func(_ context.Context, row AuditRow) {
+		if row.ID == "audit-rm" {
+			n.Add(1)
+		}
+	})
+	return &n
+}
+
+// v030 gate #7, e9 followups-2 #12: the audit record of a removal that a
+// replay restores reaches the audit observer exactly once: at once when the
+// observer is set, and from a later process when it is not (the replay of
+// "minion hub restore", whose store closes before the Hub starts).
+func TestWithdrawalsReplayedRemovalAuditIsExportedOnce(t *testing.T) {
+	t.Run("observer set", func(t *testing.T) {
+		s := openTest(t)
+		replayedRemoval(t, s)
+		n := removalExports(s)
+		applyWithdrawals(t, s)
+		applyWithdrawals(t, s)
+		removalExports(s) // a second observer finds nothing left
+		if got := n.Load(); got != 1 {
+			t.Fatalf("the replayed removal reached the observer %d times, want 1", got)
+		}
+	})
+	t.Run("no observer, then a reopen", func(t *testing.T) {
+		s := openTest(t)
+		dir := s.Dir()
+		replayedRemoval(t, s)
+		applyWithdrawals(t, s)
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range []int32{1, 0} {
+			r, err := Open(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := removalExports(r)
+			applyWithdrawals(t, r)
+			if got := n.Load(); got != want {
+				t.Fatalf("open %d: the replayed removal reached the observer %d times, want %d", i+1, got, want)
+			}
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 }
