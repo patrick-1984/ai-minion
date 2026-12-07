@@ -113,7 +113,7 @@ type workerCodeDeps struct {
 	retireWait time.Duration
 	// probe checks the Hub before --new-key retires the old key; nil means
 	// agent.ProbeAdmission.
-	probe      func(ctx context.Context, hubURL string, root ed25519.PublicKey, code *identity.PairingCode) error
+	probe      func(ctx context.Context, hubURL string, root ed25519.PublicKey, incumbent transport.Ratchet, code *identity.PairingCode) error
 	signInWait time.Duration
 }
 
@@ -698,7 +698,7 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 	defer func() { _ = st.Close() }()
 	enroller, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
 		Enrollment: agent.NewEnrollments(st, s.StateDir), Dialer: dialer, HubURL: hub.Server, Name: s.Name,
-		ExpectHub: expect, Facts: codeFacts, Logger: s.Logger,
+		ExpectHub: expect, Incumbent: s.RenewedRatchet, Facts: codeFacts, Logger: s.Logger,
 	})
 	if err != nil {
 		return nil, err

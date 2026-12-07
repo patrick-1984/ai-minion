@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -164,5 +165,54 @@ func TestRenewWorkerIdentityRefusesAnAdmissionWithoutItsKey(t *testing.T) {
 	}
 	if _, ok, _ := e.LoadEnrollResume(context.Background()); !ok {
 		t.Error("the enrollment resume record went")
+	}
+}
+
+// The Hub check before a key renewal, and the enrollment of the new key with
+// an invitation code or a registration, refuse a Hub certificate below the
+// highest serial that the ended enrollment saw under the same root, as the
+// retirement of the old key would.
+func TestRenewalAdmissionsRefuseACertificateTheIncumbentWouldRefuse(t *testing.T) {
+	ctx := context.Background()
+	tooLow := func(t *testing.T, err error) {
+		t.Helper()
+		if !errors.Is(err, transport.ErrCertSerialTooLow) {
+			t.Fatalf("err = %v, want a serial refusal", err)
+		}
+	}
+	code := identity.NewPairingCode()
+	ch := newStubCodeHub(t, code)
+	incumbent := transport.Ratchet{Root: ch.hub.RootPub(), MaxSerial: 5}
+	tooLow(t, ProbeAdmission(ctx, ch.url(), ch.hub.RootPub(), incumbent, &code))
+	// Another root starts a new scope: nothing is refused for it here.
+	if err := ProbeAdmission(ctx, ch.url(), ch.hub.RootPub(), transport.Ratchet{Root: bytes.Repeat([]byte{1}, 32), MaxSerial: 5}, &code); err != nil {
+		t.Fatalf("another scope: %v", err)
+	}
+
+	w := newCodeWorker(t, "")
+	_, err := w.enroller(t, ch.url(), oneAttempt, func(c *CodeEnrollerConfig) { c.Incumbent = incumbent }).Enroll(ctx, code)
+	tooLow(t, err)
+	if _, ok, _ := w.enr.Load(ctx); ok {
+		t.Fatal("enrolled with a certificate the incumbent refuses")
+	}
+	if ch.welcomed.Load() != 0 {
+		t.Fatal("the Hub admitted the key")
+	}
+
+	rh := newStubRegHub(t)
+	rw := newCodeWorker(t, "")
+	r := rw.registerer(t, rh.url(), expecting(rh.expect()), func(c *RegisterConfig) {
+		c.Incumbent = transport.Ratchet{Root: rh.root().RootPub(), MaxSerial: 5}
+	})
+	rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_, _ = r.Run(rctx)
+	select {
+	case <-rh.conns:
+		t.Fatal("the registration signed a handshake with a certificate the incumbent refuses")
+	default:
+	}
+	if _, ok, _ := rw.enr.LoadRegisterResume(ctx); ok {
+		t.Fatal("a registration record was saved")
 	}
 }

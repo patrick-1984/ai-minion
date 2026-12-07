@@ -247,13 +247,17 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, cod
 		if probe == nil {
 			probe = agent.ProbeAdmission
 		}
-		if err := probe(ctx, hub.Server, cur.Pin.Pub, code); err != nil {
+		incumbent := transport.Ratchet{Root: cur.Pin.Pub, MaxSerial: cur.Ratchet.MaxSerial, CertSHA256: cur.Ratchet.CertSHA256}
+		if err := probe(ctx, hub.Server, cur.Pin.Pub, incumbent, code); err != nil {
 			return s, nothing, fmt.Errorf("checked the Hub before the new key: %w; nothing was changed", err)
 		}
 		// The new key enrolls only with the Hub key the old one was retired at.
 		pinned := *s.Resolver
 		pinned.Flags = overlayFlags{base: s.Resolver.Flags, over: map[string]string{config.KeyHubFingerprint: string(root)}}
 		s.Resolver = &pinned
+		// ... and only with a certificate that the retirement of the old
+		// key would accept.
+		s.RenewedRatchet = incumbent
 	}
 	if _, err := agent.RenewWorkerIdentity(ctx, enr); err != nil {
 		return s, nothing, fmt.Errorf("new Worker key: %w; no service was installed or changed", err)

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
@@ -19,14 +20,34 @@ var (
 	errProbeDone = errors.New("agent: admission probe done")
 )
 
+// incumbentRefusal applies the certificate memory of the enrollment that a key
+// renewal ended (incumbent) to the Hub certificate of an admission of the new
+// key: under the same root, a serial below its highest one, or another
+// certificate at that serial, is refused before the Worker signs, as the
+// retirement of the old key would refuse it. A zero incumbent refuses
+// nothing.
+func incumbentRefusal(incumbent transport.Ratchet, a transport.HubAuth) error {
+	if len(incumbent.Root) == 0 || !bytes.Equal(incumbent.Root, a.Root) || a.Cert == nil {
+		return nil
+	}
+	switch serial := a.Cert.Serial; {
+	case serial < incumbent.MaxSerial:
+		return &transport.RefusalError{Reason: transport.ReasonCertSerialTooLow, Serial: serial, MaxSerial: incumbent.MaxSerial}
+	case serial == incumbent.MaxSerial && len(incumbent.CertSHA256) > 0 && !bytes.Equal(incumbent.CertSHA256, a.CertSHA256[:]):
+		return &transport.RefusalError{Reason: transport.ReasonCertSerialConflict, Serial: serial, MaxSerial: incumbent.MaxSerial}
+	}
+	return nil
+}
+
 // ProbeAdmission checks, before a key renewal retires the old key, that the
 // Hub at hubURL still has the root of the enrollment and accepts the
 // admission that follows: an exchange of the invitation code code, or a
 // registration when code is nil. It runs that handshake with a throwaway key,
 // the Hub authenticated against root (and, for a code, the code proved), and
 // ends it before the Worker signs, so the Hub stores nothing and the code is
-// not used up.
-func ProbeAdmission(ctx context.Context, hubURL string, root ed25519.PublicKey, code *identity.PairingCode) error {
+// not used up. incumbent is the certificate memory of the enrollment
+// (scoped to root): a Hub certificate it would refuse fails the check.
+func ProbeAdmission(ctx context.Context, hubURL string, root ed25519.PublicKey, incumbent transport.Ratchet, code *identity.PairingCode) error {
 	key, err := identity.GenerateKey()
 	if err != nil {
 		return err
@@ -36,7 +57,12 @@ func ProbeAdmission(ctx context.Context, hubURL string, root ed25519.PublicKey, 
 		return err
 	}
 	cfg := transport.WorkerConfig{Key: key, Mode: transport.ModeRegister, Features: registerFeatures(false), ExpectHub: expect,
-		Timeout: handshakeTimeout, BeforeSigWorker: func(transport.HubAuth) error { return errProbeDone }}
+		Timeout: handshakeTimeout, BeforeSigWorker: func(a transport.HubAuth) error {
+			if err := incumbentRefusal(incumbent, a); err != nil {
+				return err
+			}
+			return errProbeDone
+		}}
 	if code != nil {
 		cfg.Mode, cfg.Features, cfg.InvitationCode = transport.ModeEnrollCode, codeFeatures(), *code
 	}

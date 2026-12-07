@@ -20,6 +20,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -114,7 +115,9 @@ func newKeyFixture(t *testing.T, typed string) (*upFixture, *keyCodeDialer, *cod
 }
 
 // probeOK is a Hub check before the renewal that passes.
-func probeOK(context.Context, string, ed25519.PublicKey, *identity.PairingCode) error { return nil }
+func probeOK(context.Context, string, ed25519.PublicKey, transport.Ratchet, *identity.PairingCode) error {
+	return nil
+}
 
 // unchanged fails the test when the Worker in f was touched: its key, its
 // enrollment, the Hubs or the service.
@@ -592,7 +595,7 @@ func TestWorkerNewKeyMatchesTheEnrollmentUnderWay(t *testing.T) {
 func TestWorkerNewKeyChecksTheHubBeforeRetiring(t *testing.T) {
 	f, kd, _, hub, oldKey := newKeyFixture(t, "y\n")
 	var probed []string
-	f.deps.codes.probe = func(_ context.Context, hubURL string, root ed25519.PublicKey, code *identity.PairingCode) error {
+	f.deps.codes.probe = func(_ context.Context, hubURL string, root ed25519.PublicKey, _ transport.Ratchet, code *identity.PairingCode) error {
 		probed = append(probed, hubURL)
 		if code == nil || code.Canonical() != testCodeCanonical {
 			t.Errorf("probed with code %v", code)
@@ -741,8 +744,16 @@ func TestWorkerNewKeyAfterAnUnfinishedExchangeAtAnotherHub(t *testing.T) {
 	if _, hubs := kd.seen(); len(hubs) != 1 || hubs[0] != testCodeHub {
 		t.Fatalf("enrolled at %v", hubs)
 	}
-	if hub.calls() != 1 || hub.urls[0] != other || !bytes.Equal(hub.keys[0], oldKey) {
+	// The admission under way may still be admitted at that Hub for a while,
+	// so a not_enrolled answer is asked again (EnrollPending): every attempt
+	// goes to that Hub with the old key.
+	if hub.calls() < 1 {
 		t.Fatalf("the old key must be retired at %s: %v", other, hub.urls)
+	}
+	for i, u := range hub.urls {
+		if u != other || !bytes.Equal(hub.keys[i], oldKey) {
+			t.Fatalf("the old key must be retired at %s: %v", other, hub.urls)
+		}
 	}
 }
 
@@ -771,4 +782,45 @@ func TestWorkerNewKeyRetriesTheRetirementWhileTheCommandRuns(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("the retirement was not retried: %d attempts\n%s", hub.calls(), &out)
+}
+
+// The key renewal hands the certificate memory of the ended enrollment to the
+// Hub check and to the enrollment of the new key, so that neither accepts a
+// Hub certificate that the retirement of the old key would refuse.
+func TestWorkerNewKeyCarriesTheIncumbentCertificateMemory(t *testing.T) {
+	dir := t.TempDir()
+	enrollForTest(t, dir)
+	enr := codeEnrollmentRatchet(t, dir)
+	var probed transport.Ratchet
+	probe := func(_ context.Context, _ string, _ ed25519.PublicKey, inc transport.Ratchet, _ *identity.PairingCode) error {
+		probed = inc
+		return nil
+	}
+	s := agent.Settings{WorkerCore: config.WorkerCore{StateDir: dir, Name: "build-box"},
+		Resolver: &config.Resolver{Role: config.ScopeWorker, Flags: config.MapSource{config.KeyServer: regHub}}}
+	hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
+	var out bytes.Buffer
+	got, stop, err := renewWorkerKey(context.Background(), s, workerCodeDeps{hubDialer: hub, retireWait: time.Second, probe: probe}, nil, &out)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, &out)
+	}
+	stop()
+	want := transport.Ratchet{Root: enr.Pin.Pub, MaxSerial: enr.Ratchet.MaxSerial, CertSHA256: enr.Ratchet.CertSHA256}
+	if !probed.Equal(want) || !got.RenewedRatchet.Equal(want) || len(want.Root) == 0 {
+		t.Fatalf("probe %+v, settings %+v, want %+v", probed, got.RenewedRatchet, want)
+	}
+}
+
+func codeEnrollmentRatchet(t *testing.T, dir string) agent.Enrollment {
+	t.Helper()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	enr, ok, err := agent.NewEnrollments(st, dir).Load(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("enrollment %v %v", ok, err)
+	}
+	return enr
 }

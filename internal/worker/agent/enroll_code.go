@@ -185,6 +185,10 @@ type CodeEnrollerConfig struct {
 	// ExpectHub is the Hub fingerprint the operator gave (the setting
 	// hub_fingerprint); the zero value means none.
 	ExpectHub identity.FingerprintMatcher
+	// Incumbent is the certificate memory of the enrollment that a key
+	// renewal (`minion worker up --new-key`) just ended: a Hub certificate it
+	// would refuse is refused here too. The zero value refuses nothing.
+	Incumbent transport.Ratchet
 	// Protocols is the supported protocol range; zero means proto.Current.
 	Protocols proto.Range
 	// Facts returns the facts of the hello (platform, build); nil sends none.
@@ -385,6 +389,9 @@ func (c *CodeEnroller) dial(ctx context.Context, run *codeRun) (*CodeOutcome, er
 			Code: run.code, ExpectHub: c.cfg.ExpectHub, Clock: c.cfg.WallMono,
 			OnExposed: func() { exposed = true },
 			OnAuthenticated: func(a transport.HubAuth) error {
+				if err := incumbentRefusal(c.cfg.Incumbent, a); err != nil {
+					return err
+				}
 				authenticated = true
 				return c.saveResume(ctx, run, a)
 			},

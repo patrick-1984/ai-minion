@@ -458,7 +458,7 @@ func (d workerCodeDeps) registerHere(ctx context.Context, s agent.Settings, f *r
 	defer func() { _ = st.Close() }()
 	run, views, err := d.newRegistration()(agent.RegisterConfig{
 		Enrollment: agent.NewEnrollments(st, s.StateDir), HubURL: hub.Server, Name: s.Name, Facts: registerFacts,
-		ExpectHub: expect, Logger: s.Logger,
+		ExpectHub: expect, Incumbent: s.RenewedRatchet, Logger: s.Logger,
 	})
 	if err != nil {
 		return false, err

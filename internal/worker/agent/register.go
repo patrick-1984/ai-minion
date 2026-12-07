@@ -297,6 +297,8 @@ type RegisterConfig struct {
 	// the setting hub_fingerprint); the zero value means none. With it a
 	// first contact needs no verified TLS, and any other root is refused.
 	ExpectHub identity.FingerprintMatcher
+	// Incumbent is [CodeEnrollerConfig.Incumbent] for a registration.
+	Incumbent transport.Ratchet
 	// Protocols is the supported protocol range; zero means proto.Current.
 	Protocols proto.Range
 	// WallMono supplies the wall and monotonic clock of the certificate
@@ -1065,7 +1067,7 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 			if a.Expiry.Expired(r.cfg.WallMono) {
 				return errEnrollExpired
 			}
-			return nil
+			return incumbentRefusal(r.cfg.Incumbent, a)
 		},
 	}
 	if r.cfg.Facts != nil {
