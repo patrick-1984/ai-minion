@@ -28,6 +28,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/version"
+	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
 	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
 )
 
@@ -118,6 +119,37 @@ type claudeTakeover struct {
 	newest int64
 	// over is closed when a process takes the Worker over.
 	over chan struct{}
+	// held counts the attachments that hold a request of the local socket
+	// open ([claudeMaxAttached]).
+	held int
+}
+
+// claudeMaxAttached bounds the attachments held at once: each holds one of
+// the local socket's connections (localapi.DefaultMaxConns), and the ones
+// left over keep status, stop and the session work of the attached
+// processes answering.
+const claudeMaxAttached = localapi.DefaultMaxConns - 16
+
+// hold counts one more held attachment; false when [claudeMaxAttached] are
+// held. release ends it.
+func (t *claudeTakeover) hold() (release func(), ok bool) {
+	if t == nil {
+		return func() {}, true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.held >= claudeMaxAttached {
+		return nil, false
+	}
+	t.held++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			t.held--
+			t.mu.Unlock()
+		})
+	}, true
 }
 
 func newClaudeTakeover(launcherStarted int64) *claudeTakeover {
@@ -214,6 +246,11 @@ func (l localExecutor) attach(ctx context.Context, raw json.RawMessage, progress
 		go func() { time.Sleep(200 * time.Millisecond); l.stop() }()
 		return json.RawMessage(`{}`), nil
 	}
+	release, ok := l.takeover.hold()
+	if !ok {
+		return nil, apiErr(proto.CodeBusy, "", "too many connections of this Claude app are attached at once; close a conversation and try again")
+	}
+	defer release()
 	over := l.takeover.attached(a.Started)
 	name, detach, err := l.app.Attach(a.Token)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -398,5 +399,29 @@ func TestClaudeWorkerServesItsAccessMap(t *testing.T) {
 	var reply AccessReply
 	if typ != proto.TypeOpResult || json.Unmarshal(data, &reply) != nil || reply.StateDir == "" {
 		t.Fatalf("access: %s %s", typ, data)
+	}
+}
+
+// Attachments never take every connection of the local socket: past
+// claudeMaxAttached one more is refused, and status still answers (v0.28.1
+// final review finding 7).
+func TestClaudeWorkerKeepsSocketConnectionsForRequests(t *testing.T) {
+	_, sock := startClaudeWorker(t)
+	for i := range claudeMaxAttached {
+		c := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+			Token: fmt.Sprintf("%032x", i+1), Version: version.Version,
+		})})
+		if typ, data := c.next(); typ != proto.TypeOpProgress {
+			t.Fatalf("attach %d: %s %s", i, typ, data)
+		}
+	}
+	extra := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("f", claude.TokenLength), Version: version.Version,
+	})})
+	if typ, data := extra.next(); typ == proto.TypeOpProgress || !strings.Contains(string(data), string(proto.CodeBusy)) {
+		t.Fatalf("an attachment past the limit: %s %s", typ, data)
+	}
+	if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalStatus}).next(); typ != proto.TypeOpResult {
+		t.Fatalf("status at the limit: %s %s", typ, data)
 	}
 }
