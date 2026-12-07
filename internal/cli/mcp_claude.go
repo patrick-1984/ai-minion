@@ -413,14 +413,19 @@ func (e *claudeEndpoint) attachOnce(ctx context.Context) (restart, attached bool
 			return nil
 		}
 		if r.Session != "" {
-			attached = true
-			e.setSession(r.Session)
-			// The Worker took this process with its settings (the same Hub
-			// address, a build that is not newer): it may start the Worker
-			// again when it ends, for instance after the newer process
-			// that superseded it closed.
 			e.mu.Lock()
-			e.superseded = false
+			// A session counts only while this process still has the Hub
+			// address it attached with: a session of a Worker of an older
+			// address never makes this conversation ready.
+			if e.hub == hub {
+				attached = true
+				e.session, e.lastErr = r.Session, ""
+				// The Worker took this process with its settings (the same
+				// Hub address, a build that is not newer): it may start the
+				// Worker again when it ends, for instance after the newer
+				// process that superseded it closed.
+				e.superseded = false
+			}
 			e.mu.Unlock()
 		}
 		return nil
@@ -489,13 +494,15 @@ func (e *claudeEndpoint) ready(ctx context.Context) error {
 
 // status is the answer of minion_status for the calling client.
 func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
+	// Another conversation's minion_connect may have changed the address:
+	// that ends this process's session before it is read.
+	e.reloadHub()
 	session, lastErr, superseded := e.current()
 	st := appStatus{
 		Identity: "These tools act as the Minion Worker of this Claude app installation (its own key, state folder " + claudeShownPath(e.stateDir) +
 			"), not as a normal Minion Worker of this computer.",
 		Worker: e.name, Session: session, Client: caller, Version: e.ver,
 	}
-	e.reloadHub()
 	hub, _ := e.settings()
 	st.Hub = claudeHubLabel(hub)
 	if hub == "" {
@@ -533,6 +540,15 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.State = claudeSuperseded
 		st.NextStep = "The Claude app started the Minion plugin again with another Hub address or a newer version; this conversation " +
 			"still has the old one. Start a new conversation, or quit and reopen the Claude app."
+	case session == "":
+		// This process is not attached to the Worker of its Hub address
+		// yet: the Worker that answers may still run with another address,
+		// so neither its sign-in nor its connection is shown or used (a
+		// call now would also carry no session the Hub can grant, gate v3
+		// finding 4).
+		st.State = claudeStarting
+		st.NextStep = "This conversation's connection is attaching to the Minion Worker of this app; ask again in a few seconds."
+		st.Detail = e.scrub(lastErr)
 	case reg != nil && agent.ClaudeRegistrationCause(*reg) == agent.ClaudeCauseKeyRevoked:
 		st.State = claudeRemoved
 		st.NextStep = e.recovery(st.Worker)
@@ -599,13 +615,6 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	case r.State == string(agent.ConnConnected) && pending:
 		st.State = claudeApproval
 		st.NextStep = "An administrator approves the Worker " + st.Worker + " in the Hub (Workers)."
-	case r.State == string(agent.ConnConnected) && session == "":
-		// The Worker is connected, but this process is not attached to it
-		// yet: a call now would carry no session the Hub can grant (gate v3
-		// finding 4).
-		st.State = claudeStarting
-		st.NextStep = "This conversation's connection is attaching to the Minion Worker of this app; ask again in a few seconds."
-		st.Detail = e.scrub(lastErr)
 	case r.State == string(agent.ConnConnected) && r.HubSessionsKnown && !slices.Contains(r.HubSessions, session):
 		// The Hub does not know this connection's session yet: a grant
 		// from it would not apply to a call now.

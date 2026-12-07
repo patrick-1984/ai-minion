@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -242,5 +244,62 @@ func TestClaudeConnectKeepsTheHubOfAStoppedRegistration(t *testing.T) {
 	}
 	if st := ep.storedHubSettings(); st.hub != "https://b.example" {
 		t.Fatalf("the config file changed: %+v", st)
+	}
+}
+
+// attachFake is a Worker whose attach stream runs during before it answers
+// with session.
+type attachFake struct {
+	fakeStatus
+	during  func()
+	session string
+}
+
+func (f *attachFake) Stream(ctx context.Context, op string, args any, on func(json.RawMessage) error) (json.RawMessage, error) {
+	if op != agent.OpLocalAttach {
+		return f.fakeStatus.Stream(ctx, op, args, on)
+	}
+	f.during()
+	b, _ := json.Marshal(agent.AttachReply{Session: f.session})
+	return nil, on(b)
+}
+
+// Readiness and the sign-in belong to the attachment of the current Hub
+// address: after another conversation set another address, the session of
+// the old Worker no longer counts, the old Worker's sign-in is not shown,
+// and a session the old attachment hands over late is not taken (v0.28.1
+// final review finding 1).
+func TestClaudeStatusBindsToTheAttachmentOfTheCurrentHub(t *testing.T) {
+	signIn := &agent.RegistrationView{State: proto.RegisterAwaitingLogin, Method: proto.SignInDevice, Address: "https://idp.a.example/device",
+		SignInCode: "WDJB-MJHT"}
+	ep := &claudeEndpoint{stateDir: filepath.Join(t.TempDir(), config.ClaudeStateDirName), name: "pc-claude", ver: "v0.28.0",
+		hubSet: make(chan struct{}, 1), hub: "https://a.example", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		local: &fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, Registration: signIn}}}
+	ep.setSession("app-1a2b")
+	if st := ep.status(context.Background(), ""); st.State != claudeSignIn {
+		t.Fatalf("before the change: %+v", st)
+	}
+	if err := ep.saveHubSettings("https://b.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	st := ep.status(context.Background(), "")
+	if st.State != claudeStarting || st.SignInAddress != "" || st.SignInCode != "" || st.Hub != "https://b.example" {
+		t.Fatalf("after another conversation set Hub B: %+v", st)
+	}
+	if ep.ready(context.Background()) == nil {
+		t.Fatal("ready with the session of the old Hub's Worker")
+	}
+
+	// A session handed over by an attachment of the old address is not taken.
+	fake := &attachFake{session: "app-1a2b"}
+	late := &claudeEndpoint{stateDir: filepath.Join(t.TempDir(), config.ClaudeStateDirName), name: "pc-claude", ver: "v0.28.0",
+		hubSet: make(chan struct{}, 1), hub: "https://a.example", log: slog.New(slog.NewTextHandler(io.Discard, nil)), local: fake}
+	fake.during = func() {
+		late.mu.Lock()
+		late.setHubLocked("https://b.example")
+		late.mu.Unlock()
+	}
+	if _, attached, _ := late.attachOnce(context.Background()); attached {
+		t.Fatal("a session of the old Hub's attachment was taken")
 	}
 }

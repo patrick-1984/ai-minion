@@ -128,10 +128,10 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 			"; see the Claude app's log of the Minion plugin")
 	}
 	e.mu.Lock()
-	e.hub, e.hubErr, e.superseded = hub, nil, false
 	// The settings of this call are the newest: an attachment with them
 	// makes a Worker that runs with older ones start again.
-	e.started = time.Now().UnixNano()
+	e.setHubLocked(hub)
+	e.superseded = false
 	e.mu.Unlock()
 	select {
 	case e.hubSet <- struct{}{}:
@@ -226,13 +226,7 @@ func (e *claudeEndpoint) reloadHub() {
 	e.mu.Lock()
 	changed := hub != e.hub
 	if changed {
-		e.hub, e.hubErr, e.started = hub, nil, time.Now().UnixNano()
-		// The attachment to a Worker of the old address ends: the
-		// next one carries this address (the Worker starts again with it),
-		// and until then this conversation is not ready.
-		if e.cancelAttach != nil {
-			e.cancelAttach()
-		}
+		e.setHubLocked(hub)
 	}
 	e.mu.Unlock()
 	if changed {
@@ -240,6 +234,19 @@ func (e *claudeEndpoint) reloadHub() {
 		case e.hubSet <- struct{}{}:
 		default:
 		}
+	}
+}
+
+// setHubLocked takes hub as the Hub address of this process, with e.mu
+// held. The attachment to a Worker of the old address ends and its session
+// no longer counts: the next attachment carries this address (the Worker
+// starts again with it), and until then this conversation is not ready and
+// shows no sign-in of the old Hub.
+func (e *claudeEndpoint) setHubLocked(hub string) {
+	e.hub, e.hubErr, e.started = hub, nil, time.Now().UnixNano()
+	e.session = ""
+	if e.cancelAttach != nil {
+		e.cancelAttach()
 	}
 }
 
