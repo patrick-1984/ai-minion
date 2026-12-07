@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"database/sql"
@@ -39,9 +40,17 @@ type EnrollResume struct {
 // authenticated stays the only one until the enrollment ends.
 var ErrEnrollResumeOtherRoot = errors.New("store: the enrollment resume record names another Hub root")
 
+// ErrEnrollResumeOlderCert is returned by [Store.SaveEnrollResume] when the
+// stored record of the same Hub root holds a higher certificate serial, or
+// another certificate at the same serial: the certificate memory never goes
+// back.
+var ErrEnrollResumeOlderCert = errors.New("store: the enrollment resume record holds a newer Hub certificate")
+
 // SaveEnrollResume stores the record. An earlier record is replaced only when
 // it names the same Hub root (its certificate memory and pairing id move on);
 // one with another root is kept, and [ErrEnrollResumeOtherRoot] is returned.
+// The serial only goes up: a lower serial, or another certificate at the same
+// serial, keeps the stored record ([ErrEnrollResumeOlderCert]).
 // The check and the write are one statement, so two processes that both
 // started without a record cannot both store theirs. The commit is durable
 // when it returns (the database syncs the log on every commit): the caller
@@ -56,7 +65,9 @@ func (s *Store) SaveEnrollResume(ctx context.Context, r EnrollResume) error {
 		 VALUES (1, ?, ?, ?, ?, ?)
 		 ON CONFLICT (id) DO UPDATE SET hub_url = excluded.hub_url, pairing_id = excluded.pairing_id,
 		   root_pub = excluded.root_pub, serial = excluded.serial, cert_sha256 = excluded.cert_sha256
-		 WHERE enroll_resume.root_pub = excluded.root_pub`,
+		 WHERE enroll_resume.root_pub = excluded.root_pub
+		   AND (enroll_resume.serial < excluded.serial
+		     OR enroll_resume.serial = excluded.serial AND enroll_resume.cert_sha256 = excluded.cert_sha256)`,
 		r.HubURL, r.PairingID, []byte(r.RootPub), int64(r.Serial), r.CertSHA256)
 	if err != nil {
 		return fmt.Errorf("store: save enrollment resume record: %w", err)
@@ -64,6 +75,9 @@ func (s *Store) SaveEnrollResume(ctx context.Context, r EnrollResume) error {
 	if n, err := res.RowsAffected(); err != nil {
 		return fmt.Errorf("store: save enrollment resume record: %w", err)
 	} else if n == 0 {
+		if cur, err := s.LoadEnrollResume(ctx); err == nil && bytes.Equal(cur.RootPub, r.RootPub) {
+			return ErrEnrollResumeOlderCert
+		}
 		return ErrEnrollResumeOtherRoot
 	}
 	return nil

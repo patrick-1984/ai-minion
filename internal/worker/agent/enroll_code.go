@@ -461,6 +461,11 @@ func (c *CodeEnroller) saveResume(ctx context.Context, run *codeRun, a transport
 		return fmt.Errorf("%w: another enrollment of this Worker that ran at the same time authenticated a Hub with another "+
 			"identity first, so this one stopped before anything was sent; run the command again to go on with that Hub, "+
 			"or minion worker up --replace to start over: %w", errCodeResumeWrite, err)
+	case errors.Is(err, store.ErrEnrollResumeOlderCert):
+		// Another run of this Worker saw a newer certificate of the same Hub:
+		// the stored certificate memory never goes back.
+		return fmt.Errorf("%w: another enrollment of this Worker that ran at the same time saw a newer certificate of this Hub, "+
+			"so this one stopped before anything was sent; run the command again and type the same code: %w", errCodeResumeWrite, err)
 	default:
 		return fmt.Errorf("%w: %w", errCodeResumeWrite, err)
 	}
