@@ -402,10 +402,14 @@ func (s *Store) RejectRegistrationRequest(ctx context.Context, p RejectRegistrat
 			return err
 		}
 		active, admin, err := codeCreator(ctx, tx, p.DecidedBy)
+		if err != nil {
+			return err
+		}
+		access, err := hasHubRole(ctx, tx, p.DecidedBy)
 		switch {
 		case err != nil:
 			return err
-		case !active, p.Admin && !admin, !p.Admin && (linked == "" || linked != p.DecidedBy):
+		case !active, p.Admin && !admin, !p.Admin && (linked == "" || linked != p.DecidedBy || !access):
 			return ErrRegistrationNotApprover
 		}
 		res, err := tx.ExecContext(ctx, `
@@ -555,10 +559,14 @@ func (s *Store) ApproveRegistrationRequest(ctx context.Context, p ApproveRegistr
 			return err
 		}
 		active, admin, err := codeCreator(ctx, tx, p.ApproverID)
+		if err != nil {
+			return err
+		}
+		access, err := hasHubRole(ctx, tx, p.ApproverID)
 		switch {
 		case err != nil:
 			return err
-		case !active, p.Admin && !admin, !p.Admin && (linked == "" || linked != p.ApproverID):
+		case !active, p.Admin && !admin, !p.Admin && (linked == "" || linked != p.ApproverID || !access):
 			return ErrRegistrationNotApprover
 		}
 		if r.State != RegistrationAwaitingApproval || !r.Open(p.NowMS) {
@@ -786,4 +794,15 @@ func (s *Store) PutRegistrationDomains(ctx context.Context, p PutRegistrationDom
 		}
 		return s.auditIn(ctx, tx, p.Audit)
 	})
+}
+
+// hasHubRole reports whether the user holds any Hub role now (local or from
+// the identity provider's grant): a user without a role has no Hub access, so
+// a decision is checked against it inside the decision transaction.
+func hasHubRole(ctx context.Context, tx *sql.Tx, userID string) (bool, error) {
+	var ok bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM user_roles WHERE user_id = ?)`, userID).Scan(&ok); err != nil {
+		return false, fmt.Errorf("store: read the roles of the decider: %w", err)
+	}
+	return ok, nil
 }
