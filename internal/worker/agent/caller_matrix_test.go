@@ -457,6 +457,20 @@ func TestCallerMatrixModifiedHub(t *testing.T) {
 		if ev := o.host.eventLog(); len(ev) != 1 || !strings.HasPrefix(ev[0], "paste ") {
 			t.Fatalf("a paste admitted under Control: events %v, want one paste and no Enter", ev)
 		}
+		// Where the map allows only the prompt (a Message rule), it runs as
+		// the Hub's submitted prompt, as the Message grant promises.
+		o = newMapEnv(t, "none")
+		message := policymap.Rule{SourceSession: "master", TargetSession: "work", Kind: policymap.KindDirect, Level: policymap.LevelMessage}
+		frame, typ, code = serveSignedHub(t, o.srv, withRules(message), peerKey, ops.OpSendText, all, args, prompt, peerSession("master", false, false))
+		if typ != proto.TypeOpResult {
+			t.Fatalf("a prompt under a Message rule: %s %s", typ, code)
+		}
+		if res := writeOutcome(t, frame); res.Outcome != ops.OutcomeDelivered {
+			t.Fatalf("a prompt under a Message rule: %+v, want delivered", res)
+		}
+		if ev := o.host.eventLog(); len(ev) != 2 || !strings.HasPrefix(ev[1], "keys ") {
+			t.Fatalf("a prompt under a Message rule: events %v, want the paste and its Enter", ev)
+		}
 	})
 
 	t.Run("a peer's request without its proof", func(t *testing.T) {
