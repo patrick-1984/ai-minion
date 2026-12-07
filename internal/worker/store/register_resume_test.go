@@ -132,13 +132,13 @@ func TestWorkerRegisterFromEnrollResume(t *testing.T) {
 	ctx := context.Background()
 	s := openStore(t, t.TempDir())
 	rec := registerResumeOf(1, RegisterBasisCode, RegisterAwaitingApproval)
-	if err := s.RegisterFromEnrollResume(ctx, rec); !errors.Is(err, ErrNoEnrollResume) {
+	if err := s.RegisterFromEnrollResume(ctx, enrollResumeOf(1), rec); !errors.Is(err, ErrNoEnrollResume) {
 		t.Fatalf("without an enrolment record: %v", err)
 	}
 	if err := s.SaveEnrollResume(ctx, enrollResumeOf(2)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RegisterFromEnrollResume(ctx, rec); !errors.Is(err, ErrNoEnrollResume) {
+	if err := s.RegisterFromEnrollResume(ctx, enrollResumeOf(2), rec); !errors.Is(err, ErrNoEnrollResume) {
 		t.Fatalf("another root: %v", err)
 	}
 	if _, err := s.LoadEnrollResume(ctx); err != nil {
@@ -156,10 +156,23 @@ func TestWorkerRegisterFromEnrollResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := registerResumeOf(1, RegisterBasisTLS, RegisterAwaitingApproval)
-	if err := s.RegisterFromEnrollResume(ctx, other); !errors.Is(err, ErrInvalidEnrollment) {
+	if err := s.RegisterFromEnrollResume(ctx, enrollResumeOf(1), other); !errors.Is(err, ErrInvalidEnrollment) {
 		t.Fatalf("another basis: %v", err)
 	}
-	if err := s.RegisterFromEnrollResume(ctx, rec); err != nil {
+	// A record that another exchange replaced (another pairing id) or moved
+	// on (a later certificate) since the caller read it is not converted
+	// (v0.33.1, e4 followups 12).
+	stale := enrollResumeOf(1)
+	stale.PairingID = "9XYZ"
+	if err := s.RegisterFromEnrollResume(ctx, stale, rec); !errors.Is(err, ErrNoEnrollResume) {
+		t.Fatalf("another pairing id: %v", err)
+	}
+	stale = enrollResumeOf(1)
+	stale.Serial++
+	if err := s.RegisterFromEnrollResume(ctx, stale, rec); !errors.Is(err, ErrNoEnrollResume) {
+		t.Fatalf("another serial: %v", err)
+	}
+	if err := s.RegisterFromEnrollResume(ctx, enrollResumeOf(1), rec); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.LoadEnrollResume(ctx); !errors.Is(err, ErrNoEnrollResume) {
@@ -167,5 +180,38 @@ func TestWorkerRegisterFromEnrollResume(t *testing.T) {
 	}
 	if got, err := s.LoadRegisterResume(ctx); err != nil || !sameRecord(got, rec) {
 		t.Fatalf("got %+v, %v", got, err)
+	}
+}
+
+// A registration that the Hub ended deletes the enrolment resume record only
+// when it is still the one the registration read: one that another exchange
+// replaced or moved on meanwhile is kept (v0.33.1, e4 followups 12).
+func TestWorkerDeleteEnrollResumeIfSame(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, t.TempDir())
+	cur := enrollResumeOf(1)
+	if err := s.SaveEnrollResume(ctx, cur); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*EnrollResume){
+		"pairing id":  func(r *EnrollResume) { r.PairingID = "9XYZ" },
+		"serial":      func(r *EnrollResume) { r.Serial++ },
+		"certificate": func(r *EnrollResume) { r.CertSHA256 = bytes.Repeat([]byte{9}, 32) },
+		"Hub address": func(r *EnrollResume) { r.HubURL = "https://other.example" },
+	} {
+		stale := cur
+		change(&stale)
+		if ok, err := s.DeleteEnrollResumeIfSame(ctx, stale); err != nil || ok {
+			t.Fatalf("another %s: deleted %v, %v", name, ok, err)
+		}
+		if _, err := s.LoadEnrollResume(ctx); err != nil {
+			t.Fatalf("another %s: the record went: %v", name, err)
+		}
+	}
+	if ok, err := s.DeleteEnrollResumeIfSame(ctx, cur); err != nil || !ok {
+		t.Fatalf("the same record: deleted %v, %v", ok, err)
+	}
+	if _, err := s.LoadEnrollResume(ctx); !errors.Is(err, ErrNoEnrollResume) {
+		t.Fatalf("the record was kept: %v", err)
 	}
 }

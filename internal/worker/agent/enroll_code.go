@@ -625,7 +625,11 @@ func (c *CodeEnroller) register(ctx context.Context, run *codeRun, out *CodeOutc
 		exp, clk := *out.Expiry, c.cfg.WallMono
 		live = func() bool { return !exp.Expired(clk) }
 	}
-	switch err := c.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, rec, live); {
+	var observed store.EnrollResume
+	if run.rec != nil {
+		observed = *run.rec
+	}
+	switch err := c.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, observed, rec, live); {
 	case err == nil:
 	case errors.Is(err, errGuardExpired):
 		return nil, errEnrollExpired

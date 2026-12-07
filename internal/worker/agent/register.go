@@ -393,8 +393,11 @@ type registerRun struct {
 	// request waits for approval.
 	refused string
 	// fromCode: rec stands for the enrolment resume record of a code
-	// exchange (RegisterConfig.ResumeCodeExchange), not converted yet.
-	fromCode bool
+	// exchange (RegisterConfig.ResumeCodeExchange), not converted yet;
+	// enrollRec is that record as read, which the conversion or deletion
+	// requires unchanged.
+	fromCode  bool
+	enrollRec store.EnrollResume
 }
 
 // Run registers the Worker: from the record of a registration that waits, or
@@ -495,7 +498,7 @@ func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollmen
 	}
 	run.rec = &store.RegisterResume{HubURL: er.HubURL, RootPub: er.RootPub, Serial: er.Serial, CertSHA256: er.CertSHA256,
 		Basis: store.RegisterBasisCode}
-	run.fromCode = true
+	run.fromCode, run.enrollRec = true, er
 	return run, Enrollment{}, false, nil
 }
 
@@ -645,7 +648,7 @@ func (r *Registerer) ended(ctx context.Context, run *registerRun, state string, 
 	if run.rec != nil {
 		var derr error
 		if run.fromCode {
-			derr = r.cfg.Enrollment.DeleteEnrollResumeIf(context.WithoutCancel(ctx), run.gen)
+			derr = r.cfg.Enrollment.DeleteEnrollResumeIf(context.WithoutCancel(ctx), run.gen, run.enrollRec)
 		} else {
 			derr = r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen, *run.rec)
 		}
@@ -872,7 +875,7 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		if run.fromCode {
 			// The enrolment resume record turns into this one in one
 			// transaction (flow 4.3 step 5).
-			err = r.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, rec, live)
+			err = r.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, run.enrollRec, rec, live)
 		} else {
 			err = r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, run.rec, rec, live)
 		}

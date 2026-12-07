@@ -97,9 +97,11 @@ func (s *Store) SaveRegisterResume(ctx context.Context, r RegisterResume) error 
 // RegisterFromEnrollResume turns the enrolment resume record of an invitation
 // code exchange into the registration resume record r, in one transaction:
 // the code of a pre-registration led to a registration request (flow 4.3).
-// The enrolment resume record must exist and hold the root of r; otherwise
-// nothing changes and [ErrNoEnrollResume] is returned.
-func (s *Store) RegisterFromEnrollResume(ctx context.Context, r RegisterResume) error {
+// The enrolment resume record must still be exactly observed, the one the
+// caller read or wrote, and hold the root of r; otherwise (it is gone, or
+// another exchange replaced it or moved it on) nothing changes and
+// [ErrNoEnrollResume] is returned.
+func (s *Store) RegisterFromEnrollResume(ctx context.Context, observed EnrollResume, r RegisterResume) error {
 	if !r.valid() || r.Basis != RegisterBasisCode {
 		return fmt.Errorf("%w: incomplete registration resume record", ErrInvalidEnrollment)
 	}
@@ -109,7 +111,7 @@ func (s *Store) RegisterFromEnrollResume(ctx context.Context, r RegisterResume) 
 	}
 	defer func() { _ = tx.Rollback() }()
 	var root []byte
-	err = tx.QueryRowContext(ctx, `SELECT root_pub FROM enroll_resume WHERE id = 1`).Scan(&root)
+	err = tx.QueryRowContext(ctx, `SELECT root_pub FROM enroll_resume WHERE `+sameEnrollResume, sameEnrollResumeArgs(observed)...).Scan(&root)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && !bytes.Equal(root, r.RootPub) {
 		return ErrNoEnrollResume
 	}

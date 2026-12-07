@@ -92,8 +92,7 @@ func (s *Store) LoadEnrollResume(ctx context.Context) (EnrollResume, error) {
 	return r, nil
 }
 
-// DeleteEnrollResume removes the record and reports whether there was one: a
-// registration continued from it (flow 4.3) that the Hub ended.
+// DeleteEnrollResume removes the record and reports whether there was one.
 func (s *Store) DeleteEnrollResume(ctx context.Context) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM enroll_resume`)
 	if err != nil {
@@ -101,4 +100,26 @@ func (s *Store) DeleteEnrollResume(ctx context.Context) (bool, error) {
 	}
 	n, _ := res.RowsAffected()
 	return n > 0, nil
+}
+
+// DeleteEnrollResumeIfSame removes the record when it is still exactly r,
+// the one the caller read (Hub address, pairing id, root and certificate
+// memory), and reports whether it did: a registration continued from it
+// (flow 4.3) that the Hub ended. A record that another exchange replaced
+// or moved on meanwhile is kept.
+func (s *Store) DeleteEnrollResumeIfSame(ctx context.Context, r EnrollResume) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM enroll_resume WHERE `+sameEnrollResume, sameEnrollResumeArgs(r)...)
+	if err != nil {
+		return false, fmt.Errorf("store: delete enrollment resume record: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// sameEnrollResume is the condition that the stored record is the one of
+// sameEnrollResumeArgs.
+const sameEnrollResume = `id = 1 AND hub_url = ? AND pairing_id = ? AND root_pub = ? AND serial = ? AND cert_sha256 = ?`
+
+func sameEnrollResumeArgs(r EnrollResume) []any {
+	return []any{r.HubURL, r.PairingID, []byte(r.RootPub), int64(r.Serial), r.CertSHA256}
 }

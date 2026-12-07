@@ -103,8 +103,9 @@ type EnrollmentRepo interface {
 	SaveEnrollResume(ctx context.Context, r store.EnrollResume) error
 	LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
 	DeleteEnrollResume(ctx context.Context) (bool, error)
+	DeleteEnrollResumeIfSame(ctx context.Context, r store.EnrollResume) (bool, error)
 	SaveRegisterResume(ctx context.Context, r store.RegisterResume) error
-	RegisterFromEnrollResume(ctx context.Context, r store.RegisterResume) error
+	RegisterFromEnrollResume(ctx context.Context, observed store.EnrollResume, r store.RegisterResume) error
 	LoadRegisterResume(ctx context.Context) (store.RegisterResume, error)
 	DeleteRegisterResume(ctx context.Context) (bool, error)
 	UpdateWelcome(ctx context.Context, w store.WelcomeInfo) error
@@ -631,8 +632,11 @@ func (e *Enrollments) pendingHubIs(ctx context.Context, prev *store.RegisterResu
 // invitation code exchange into the registration resume record r (flow 4.3),
 // under the same guard as [Enrollments.SaveRegisterResumeIfLive]; a
 // registration resume record of another Hub root or request refuses it with
-// [ErrPendingHubChanged].
-func (e *Enrollments) RegisterFromEnrollResumeIfLive(ctx context.Context, gen uint64, r store.RegisterResume, live func() bool) error {
+// [ErrPendingHubChanged]. The enrolment resume record must still be exactly
+// observed, the one the caller read or wrote.
+func (e *Enrollments) RegisterFromEnrollResumeIfLive(ctx context.Context, gen uint64, observed store.EnrollResume, r store.RegisterResume,
+	live func() bool,
+) error {
 	return e.lockedIf(ctx, gen, func() error {
 		if live != nil && !live() {
 			return errGuardExpired
@@ -642,7 +646,7 @@ func (e *Enrollments) RegisterFromEnrollResumeIfLive(ctx context.Context, gen ui
 		} else if ok && (!bytes.Equal(reg.RootPub, r.RootPub) || reg.RequestID != r.RequestID) {
 			return ErrPendingHubChanged
 		}
-		return e.repo.RegisterFromEnrollResume(ctx, r)
+		return e.repo.RegisterFromEnrollResume(ctx, observed, r)
 	})
 }
 
@@ -674,9 +678,9 @@ func (e *Enrollments) DeleteRegisterResumeIf(ctx context.Context, gen uint64, pr
 // exchange whose registration the Hub ended before the record was turned
 // into a registration resume record (flow 4.3), under the state guard and
 // only while the generation is still gen.
-func (e *Enrollments) DeleteEnrollResumeIf(ctx context.Context, gen uint64) error {
+func (e *Enrollments) DeleteEnrollResumeIf(ctx context.Context, gen uint64, observed store.EnrollResume) error {
 	return e.lockedIf(ctx, gen, func() error {
-		_, err := e.repo.DeleteEnrollResume(ctx)
+		_, err := e.repo.DeleteEnrollResumeIfSame(ctx, observed)
 		return err
 	})
 }

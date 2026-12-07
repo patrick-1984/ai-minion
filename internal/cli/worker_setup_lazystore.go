@@ -184,12 +184,20 @@ func (l *lazySetupStore) SaveRegisterResume(ctx context.Context, r store.Registe
 	return w.SaveRegisterResume(ctx, r)
 }
 
-func (l *lazySetupStore) RegisterFromEnrollResume(ctx context.Context, r store.RegisterResume) error {
+func (l *lazySetupStore) RegisterFromEnrollResume(ctx context.Context, observed store.EnrollResume, r store.RegisterResume) error {
 	w, err := l.writable(ctx)
 	if err != nil {
 		return err
 	}
-	return w.RegisterFromEnrollResume(ctx, r)
+	return w.RegisterFromEnrollResume(ctx, observed, r)
+}
+
+func (l *lazySetupStore) DeleteEnrollResumeIfSame(ctx context.Context, r store.EnrollResume) (bool, error) {
+	w, err := l.writable(ctx)
+	if err != nil {
+		return false, err
+	}
+	return w.DeleteEnrollResumeIfSame(ctx, r)
 }
 
 func (l *lazySetupStore) DeleteEnrollResume(ctx context.Context) (bool, error) {

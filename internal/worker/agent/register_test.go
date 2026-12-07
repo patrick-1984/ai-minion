@@ -965,7 +965,7 @@ func TestWorkerRegisterOnePendingHub(t *testing.T) {
 		// waits for another request at the same Hub.
 		conv := reg
 		conv.Basis, conv.RequestID = store.RegisterBasisCode, "req-2"
-		if err := w.enr.RegisterFromEnrollResumeIfLive(ctx, gen, conv, nil); !errors.Is(err, ErrPendingHubChanged) {
+		if err := w.enr.RegisterFromEnrollResumeIfLive(ctx, gen, er, conv, nil); !errors.Is(err, ErrPendingHubChanged) {
 			t.Fatalf("convert: %v", err)
 		}
 	})
@@ -1047,6 +1047,29 @@ func TestPreRegistrationWorkerRecoveryEnds(t *testing.T) {
 		}
 		if _, ok := w.registerRecord(t); ok {
 			t.Error("a registration record was written")
+		}
+	})
+	// Another code exchange with the same Hub replaced the record while the
+	// recovery waited for the Hub: the delayed rejection of the first
+	// request leaves the newer record alone (v0.33.1, e4 followups 12).
+	t.Run("rejected after another exchange replaced the record", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		defer cancel()
+		c := h.next(t)
+		newer, _ := w.record(t)
+		newer.PairingID = identity.NewPairingCode().PairingID()
+		if err := w.st.SaveEnrollResume(context.Background(), newer); err != nil {
+			t.Fatal(err)
+		}
+		c.refuse(proto.CodeRegistrationRejected, "")
+		if out := waitRun(t, done); out.err == nil {
+			t.Fatal("run ended without an error")
+		}
+		if got, ok := w.record(t); !ok || got.PairingID != newer.PairingID {
+			t.Errorf("the newer enrolment resume record = %+v, %v", got, ok)
 		}
 	})
 	t.Run("expired after the conversion", func(t *testing.T) {
