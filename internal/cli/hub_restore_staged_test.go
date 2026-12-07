@@ -65,3 +65,25 @@ func TestRestoreInstallsFreshOfflineTimeBeforeTheCLIStep(t *testing.T) {
 		t.Fatalf("installed last_alive_at = %d, %v; want the time of the restore", alive, err)
 	}
 }
+
+// v031 gate #7: the restore itself installs schema 51 and its revision row,
+// seen in the installed database before anything opens it through the
+// migrating store.
+func TestRestoreOfASchema50ArchiveInstallsMigration0051(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, "0051"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	_, db := restoreOnly(t, src)
+	var applied int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = 51`).Scan(&applied); err != nil || applied != 1 {
+		t.Fatalf("migration 51 in the installed database: %d, %v", applied, err)
+	}
+	var rev string
+	if err := db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, store.PolicyRevisionKey).Scan(&rev); err != nil || rev != "1" {
+		t.Fatalf("policy revision row in the installed database = %q, %v; want 1", rev, err)
+	}
+}
