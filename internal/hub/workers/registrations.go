@@ -427,7 +427,7 @@ func (s *Registrations) SignedIn(ctx context.Context, requestID string, who Sign
 	if e == nil {
 		return ErrRegistrationNotWaiting
 	}
-	if perr := s.file(ctx, e, who, store.RegistrationSignInPage); perr != nil {
+	if perr := s.file(ctx, e, nil, who, store.RegistrationSignInPage); perr != nil {
 		return perr
 	}
 	return nil
@@ -442,7 +442,7 @@ func (s *Registrations) SignInRefused(ctx context.Context, requestID, reason str
 	if e == nil {
 		return ErrRegistrationNotWaiting
 	}
-	s.refused(ctx, e, reason)
+	s.refused(ctx, e, nil, reason)
 	return nil
 }
 
@@ -628,9 +628,9 @@ func (s *Registrations) awaitDevice(ctx context.Context, cancel context.CancelFu
 	switch {
 	case err == nil:
 		who.ProviderID, who.LocalUserID = provider, ""
-		_ = s.file(s.ctx, e, who, store.RegistrationSignInDevice)
+		_ = s.file(s.ctx, e, d, who, store.RegistrationSignInDevice)
 	case errors.As(err, &refused):
-		s.refused(s.ctx, e, refused.Reason)
+		s.refused(s.ctx, e, d, refused.Reason)
 	case ctx.Err() != nil:
 		// The request ended, or its time for the device sign-in is over: a
 		// device sign-in that still waits then changes to the Hub page, as
@@ -671,19 +671,36 @@ func (s *Registrations) toPageLocked(e *regLogin) {
 }
 
 // refused records a refused sign-in of e: the machine is told the reason, and
-// the request keeps waiting for another sign-in with the same method.
-func (s *Registrations) refused(ctx context.Context, e *regLogin, reason string) {
+// the request keeps waiting for another sign-in with the same method. d is
+// the device sign-in that was refused (nil for the Hub page): a refusal of a
+// device sign-in that is no longer the active one (the request changed to
+// the Hub page meanwhile) changes nothing.
+func (s *Registrations) refused(ctx context.Context, e *regLogin, d *DeviceSignIn, reason string) {
+	stale := func() bool { return d != nil && !activeDeviceLocked(e, d) }
+	s.mu.Lock()
+	gone := stale()
+	s.mu.Unlock()
+	if gone {
+		return
+	}
 	s.record(ctx, audit.Event{
 		Actor: "worker:" + string(fingerprintOfPub(e.pub)), Action: AuditRegistrationSignInRefused, Target: e.id, Outcome: "refused",
 		Detail: "reason=" + reason,
 	})
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e.ended || e.filed {
+	if e.ended || e.filed || stale() {
 		return
 	}
 	e.device, e.refusal = nil, errSignInRefused(reason)
 	s.wakeLocked(e.key)
+}
+
+// activeDeviceLocked reports whether d is the device sign-in e uses now: a
+// result of another one (an earlier attempt, or one the request left for
+// the Hub page) is stale. Under s.mu.
+func activeDeviceLocked(e *regLogin, d *DeviceSignIn) bool {
+	return e.method == store.RegistrationSignInDevice && e.device == d
 }
 
 func errSignInRefused(reason string) *proto.Error {
@@ -694,36 +711,41 @@ func errSignInRefused(reason string) *proto.Error {
 
 // file writes e as a request that waits for approval, filed by who with the
 // sign-in method: one transaction that checks the root of the request and
-// the limit per identity. The connection of e is woken in every case. It
-// returns nil when the request was filed.
-func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentity, method string) *proto.Error {
+// the limit per identity. d is the device sign-in that signed in (nil for
+// the Hub page); a stale one (see [activeDeviceLocked]) files nothing. A
+// device sign-in whose time ended before it was filed changes the request to
+// the Hub page, as the sweep does, instead of ending it. The connection of e
+// is woken in every case. It returns nil when the request was filed.
+func (s *Registrations) file(ctx context.Context, e *regLogin, d *DeviceSignIn, who SignInIdentity, method string) *proto.Error {
 	s.mu.Lock()
-	if e.ended || e.filed || e.filing {
+	if e.ended || e.filed || e.filing || (d != nil && !activeDeviceLocked(e, d)) {
 		s.mu.Unlock()
 		return errRegistrationExpired()
 	}
 	if !s.now().Before(e.deadline) {
 		// The time for this sign-in is over: the request is not filed,
 		// also when the sweep has not ended it yet.
-		s.endLocked(e, errRegistrationExpired())
+		s.lateLocked(e, d)
 		s.mu.Unlock()
 		return errRegistrationExpired()
 	}
 	e.filing = true
 	deadline := e.deadline
 	s.mu.Unlock()
-	perr, refusal := s.insert(ctx, e, who, method, deadline)
+	perr, refusal, late := s.insert(ctx, e, who, method, deadline)
 	if refusal != "" {
 		s.mu.Lock()
 		e.filing = false
 		s.mu.Unlock()
-		s.refused(ctx, e, refusal)
+		s.refused(ctx, e, d, refusal)
 		return perr
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e.filing = false
 	switch {
+	case late:
+		s.lateLocked(e, d)
 	case perr == nil:
 		e.filed = true
 		s.removeLocked(e)
@@ -739,6 +761,19 @@ func (s *Registrations) file(ctx context.Context, e *regLogin, who SignInIdentit
 	return perr
 }
 
+// lateLocked ends e, whose sign-in came after its time; the still active
+// device sign-in d changes to the Hub page instead. Under s.mu.
+func (s *Registrations) lateLocked(e *regLogin, d *DeviceSignIn) {
+	if s.deviceTimedOutLocked(e, d) {
+		if e.cancel != nil {
+			e.cancel()
+		}
+		s.toPageLocked(e)
+		return
+	}
+	s.endLocked(e, errRegistrationExpired())
+}
+
 // errSignInLate refuses the filing of a sign-in whose time ended while the
 // filing waited (for the settings or the write lock).
 var errSignInLate = errors.New("the time for the sign-in ended before the request was filed")
@@ -747,15 +782,16 @@ var errSignInLate = errors.New("the time for the sign-in ended before the reques
 // deadline, also when the transaction waited for the write lock, and the
 // provider must still allow the sign-in to register then (who.Recheck).
 // refusal is the reason when the recheck refused the sign-in; the request
-// then keeps waiting for another sign-in.
-func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdentity, method string, deadline time.Time) (perr *proto.Error, refusal string) {
+// then keeps waiting for another sign-in. late reports that the deadline
+// passed before the request was filed.
+func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdentity, method string, deadline time.Time) (perr *proto.Error, refusal string, late bool) {
 	if !e.current() {
-		return errRegistrationExpired(), ""
+		return errRegistrationExpired(), "", false
 	}
 	set, err := s.hubSettings(ctx)
 	if err != nil {
 		s.log.Error("registration: read the settings", "error", err.Error())
-		return proto.NewError(proto.CodeInternal, ""), ""
+		return proto.NewError(proto.CodeInternal, ""), "", false
 	}
 	if who.LocalUserID != "" {
 		// A local Hub account registers only while the Hub allows it now
@@ -763,10 +799,10 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 		provs, err := s.signIn.Providers(ctx)
 		if err != nil {
 			s.log.Error("registration: read the identity providers", "error", err.Error())
-			return proto.NewError(proto.CodeInternal, ""), ""
+			return proto.NewError(proto.CodeInternal, ""), "", false
 		}
 		if !set.LocalAccounts || provs.OIDC {
-			return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."), ""
+			return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."), "", false
 		}
 	}
 	now := store.UnixMS(s.now())
@@ -802,19 +838,21 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 		s.log.Info("registration request filed; it waits for approval", "request_id", e.id, "name", e.name, "method", method,
 			"client_ip", e.addr)
 		s.notify()
-		return nil, ""
+		return nil, "", false
 	case errors.As(err, &refused):
-		return errSignInRefused(refused.Reason), refused.Reason
+		return errSignInRefused(refused.Reason), refused.Reason, false
 	case errors.Is(err, store.ErrRegistrationIdentityLimit):
-		return proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval"), ""
-	case errors.Is(err, store.ErrRootChanged), errors.Is(err, errSignInLate):
-		return errRegistrationExpired(), ""
+		return proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval"), "", false
+	case errors.Is(err, errSignInLate):
+		return errRegistrationExpired(), "", true
+	case errors.Is(err, store.ErrRootChanged):
+		return errRegistrationExpired(), "", false
 	case errors.Is(err, store.ErrRegistrationKeyOpen):
 		// The key has an open request already: its connection waits for it.
-		return nil, ""
+		return nil, "", false
 	}
 	s.log.Error("registration: file the request", "request_id", e.id, "error", err.Error())
-	return proto.NewError(proto.CodeInternal, ""), ""
+	return proto.NewError(proto.CodeInternal, ""), "", false
 }
 
 // PreRegistered is a pre-registration that waits for its machine (flow 4.3).
