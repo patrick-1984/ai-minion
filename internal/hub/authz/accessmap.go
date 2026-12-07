@@ -222,9 +222,19 @@ func (b *accessBuild) hasAccess(id string) bool {
 	return ok && u.hasAccess()
 }
 
+// addRule adds r to the rules of the peer workerID, once: a stored list that
+// names the same session twice (control_set_accept) gives one rule.
 func (b *accessBuild) addRule(workerID string, r policymap.Rule) {
 	b.listed[workerID] = true
+	if slices.ContainsFunc(b.rules[workerID], func(o policymap.Rule) bool { return sameRule(o, r) }) {
+		return
+	}
 	b.rules[workerID] = append(b.rules[workerID], r)
+}
+
+func sameRule(a, b policymap.Rule) bool {
+	return a.SourceSession == b.SourceSession && a.TargetSession == b.TargetSession && a.Kind == b.Kind &&
+		a.VerifiedSource == b.VerifiedSource && a.Level == b.Level && slices.Equal(a.Flags, b.Flags)
 }
 
 // userEntries are the users with an action on the Worker and their live keys

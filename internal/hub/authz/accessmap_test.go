@@ -675,3 +675,25 @@ func TestAccessMapEqualsDecideOnlyApproved(t *testing.T) {
 		t.Fatal("a map for a Worker that is not approved")
 	}
 }
+
+// TestAccessMapRepeatedTargetsGiveOneRule: a nomination whose stored targets
+// name the same session twice gives one rule, so a repeated list cannot grow
+// a map towards its size limit (e4 followups 6).
+func TestAccessMapRepeatedTargetsGiveOneRule(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	pub := make([]byte, 32)
+	work := ops.KeyResource{Kind: ops.KeyResourceSession, WorkerID: "w-1", SessionName: "work"}
+	in := authz.AccessInputs{Revision: 1, WorkerID: "w-1", Now: now,
+		Workers: []authz.AccessWorker{{ID: "w-1", Pub: pub, OwnerID: "u-1"}, {ID: "w-2", Pub: pub, OwnerID: "u-1"}},
+		Users:   []authz.AccessUser{{ID: "u-1", State: authz.UserState{Role: authz.RoleUser, Active: true}}},
+		Nominations: []authz.AccessNomination{{WorkerID: "w-2", Session: "main",
+			Targets: []ops.KeyResource{work, work, work}}},
+	}
+	m, err := authz.BuildAccessMap(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Peers) != 1 || len(m.Peers[0].Rules) != 1 {
+		t.Fatalf("peers = %+v, want one peer with one rule", m.Peers)
+	}
+}
