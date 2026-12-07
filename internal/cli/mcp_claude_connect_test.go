@@ -16,6 +16,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // minion_connect keeps the Hub address (and the fingerprint) in the private
@@ -143,5 +144,103 @@ func TestClaudeReloadEndsTheAttachmentOfAnotherHub(t *testing.T) {
 	ep.reloadHub()
 	if hub, _ := ep.settings(); hub != "https://new.example" || !ended {
 		t.Fatalf("hub %q, attachment ended %v", hub, ended)
+	}
+}
+
+// claudeStoreWith writes the state database of an installation with an
+// enrollment pinned to hubPub, or with a registration record for recordHub.
+func claudeStoreWith(t *testing.T, stateDir string, hubPub []byte, recordHub string) {
+	t.Helper()
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	ctx := context.Background()
+	if recordHub == "" {
+		if err := s.SaveEnrollment(ctx, store.Enrollment{HubPub: hubPub, WorkerID: "w1", Name: "pc-claude"}); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := s.SaveRegisterResume(ctx, store.RegisterResume{HubURL: recordHub, RootPub: hubPub, Serial: 1, CertSHA256: make([]byte, 32),
+		Basis: store.RegisterBasisTLS, RequestID: "r1", Nonce: make([]byte, 32), State: store.RegisterAwaitingLogin}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The fingerprint given to minion_connect is compared as a fingerprint with
+// the Hub the Worker is bound to, not as text: other letter case or
+// separators, or a Hub that was trusted by its certificate (no fingerprint
+// text kept), give the ordinary status, not the advice to delete the Worker
+// (v0.28.1 final review finding 8).
+func TestClaudeConnectComparesFingerprintsAsIdentities(t *testing.T) {
+	ctx := context.Background()
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := key.Fingerprint().Words()
+	other, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	newEP := func() *claudeEndpoint {
+		ep := &claudeEndpoint{stateDir: filepath.Join(t.TempDir(), config.ClaudeStateDirName), name: "pc-claude", ver: "v0.28.0",
+			hubSet: make(chan struct{}, 1), hub: "https://hub.example", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			local: &fakeStatus{reply: agent.LiveStatusReply{State: string(agent.ConnConnected), Pending: &no}}}
+		return ep
+	}
+	// Stored text in another spelling, no stored identity.
+	ep := newEP()
+	if err := ep.saveHubSettings("https://hub.example", words); err != nil {
+		t.Fatal(err)
+	}
+	spelled := strings.ToUpper(strings.ReplaceAll(words, "-", " "))
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example", HubFingerprint: spelled}); err != nil {
+		t.Fatalf("the same words in capitals: %v", err)
+	}
+	// No stored text, but an enrollment pinned to the Hub's key.
+	ep = newEP()
+	if err := ep.saveHubSettings("https://hub.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	claudeStoreWith(t, ep.stateDir, key.Public(), "")
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example", HubFingerprint: spelled}); err != nil {
+		t.Fatalf("the enrolled Hub's own fingerprint: %v", err)
+	}
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example", HubFingerprint: other.Fingerprint().String()}); err == nil {
+		t.Fatal("another Hub's fingerprint was taken as the enrolled Hub")
+	}
+}
+
+// A registration that stopped keeps its record, which binds the
+// installation to its Hub: minion_connect refuses another Hub before it
+// changes the config file (v0.28.1 final review finding 4).
+func TestClaudeConnectKeepsTheHubOfAStoppedRegistration(t *testing.T) {
+	ctx := context.Background()
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ep := &claudeEndpoint{stateDir: filepath.Join(t.TempDir(), config.ClaudeStateDirName), name: "pc-claude", ver: "v0.28.0",
+		hubSet: make(chan struct{}, 1), hub: "https://b.example", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		local: &fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "several providers"}}}}
+	if err := ep.saveHubSettings("https://b.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	claudeStoreWith(t, ep.stateDir, key.Public(), "https://a.example")
+	for _, hub := range []string{"https://b.example", "https://c.example"} {
+		if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: hub}); err == nil || !strings.Contains(err.Error(), "keeps a registration") {
+			t.Fatalf("connect %s: %v", hub, err)
+		}
+	}
+	if st := ep.storedHubSettings(); st.hub != "https://b.example" {
+		t.Fatalf("the config file changed: %+v", st)
 	}
 }
