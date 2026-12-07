@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -11,6 +12,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
+	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
@@ -161,14 +163,19 @@ func startAutoRemove(ctx context.Context, env *Env, cfg *Config, st *store.Store
 		case <-stop.Done():
 			return nil
 		}
-		// A clean stop records that the Hub ran until now: the next start
-		// moves last_seen_at only over the time the Hub did not run.
-		if err := ar.Stamp(stop); err != nil {
-			cfg.logger().Warn("automatic removal of offline Workers: the final stamp failed", "error", err.Error())
-		}
+		finalStamp(stop, ar.Stamp, cfg.logger())
 		return nil
 	})
 	return nil
+}
+
+// finalStamp records at a clean stop that the Hub ran until now: the next
+// start moves last_seen_at only over the time the Hub did not run. A failure
+// is logged best effort, so that a stalled log sink cannot hold up the stop.
+func finalStamp(stop context.Context, stamp func(context.Context) error, log *slog.Logger) {
+	if err := stamp(stop); err != nil {
+		logx.BestEffortUntil(stop, log, slog.LevelWarn, "automatic removal of offline Workers: the final stamp failed", "error", err.Error())
+	}
 }
 
 // retireRemoval adapts the remover to the removal function of the worker_retire
