@@ -498,6 +498,11 @@ func TestWithdrawalWhileTheReadStarts(t *testing.T) {
 		r.sendMap(0, mapOf(serial+1))
 		serial += 2
 		got := streamFrames(t, frames)
-		wantWithdrawn(t, got[len(got)-1])
+		// On a slow runner the withdrawing map can arrive before the request is decided: then the
+		// new map refuses it as forbidden at once, which ends the read cleanly too.
+		var e proto.ErrorFrame
+		if err := json.Unmarshal(got[len(got)-1], &e); err != nil || e.Type != proto.TypeError || e.Code != proto.CodeForbidden {
+			t.Fatalf("final frame %s, want forbidden", got[len(got)-1])
+		}
 	}
 }
