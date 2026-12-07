@@ -376,6 +376,27 @@ case $OUT in
 *) ok "--root without systemd is not refused by the installer" ;;
 esac
 assert_contains "--root without systemd goes on to install into /usr/local/bin" "$OUT" "fake mktemp: /usr/local/bin/.minion."
+# The hand-off after the install: join_worker runs the binary it is given by
+# path (the test's copy instead of /usr/local/bin/minion) as
+# "worker up --as-user root", with the code on standard input only. The
+# installer's functions are loaded without its last line, which runs main.
+rm -f "$JL".*
+mkdir -p "$WORK/root-handoff"
+tar -xzf "$REL/v1.6.0/minion_1.6.0_linux_amd64.tar.gz" -C "$WORK/root-handoff" minion
+sed '$d' "$SCRIPT" >"$WORK/root-handoff/functions.sh"
+# shellcheck disable=SC2016 # the inner shell expands these
+OUT=$(env PATH="$WORK/rootid-nosd:$WORK/installed:$PATH" JOINLOG="$JL" CODE="$CODE" HANDOFF="$WORK/root-handoff" sh -c '
+	. "$HANDOFF/functions.sh"
+	mode=root dir=$HANDOFF server=https://hub.example code=$CODE share=all decision= accept_usage=0
+	join_worker --name build-1' 2>&1)
+RC=$?
+assert_contains "--root hand-off: exit 0" "rc=$RC" "rc=0"
+if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --as-user root --server https://hub.example --share-existing all --code - --interactive-replace --name build-1 " ]; then
+	ok "--root hands over to: worker up --as-user root --server URL --share-existing all --code - --interactive-replace"
+else
+	bad "--root hand-off arguments" "$(cat "$JL.argv" 2>/dev/null)"
+fi
+if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--root hand-off passes the code on stdin only"; else bad "--root hand-off code on stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
 SCRIPT_ARGS=$SA
 
 # root is refused: the Worker is the user's.
