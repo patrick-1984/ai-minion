@@ -1,5 +1,96 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+**Access map (who can access a Worker)**
+
+- When an API key or access grant is revoked while the Hub is preparing a request to a Worker, the Hub now waits for the Worker's updated access map and checks the request again before sending it.
+- A request no longer reaches a Worker on an access map whose grant or API key has just expired; the Hub waits for the next map.
+- A Worker that is busy with every operation slot still applies a new access map instead of being disconnected.
+- When a new access map withdraws a running read, the caller is told "access withdrawn" at once, and the read's result can no longer reach the Hub afterwards.
+- A Worker restricted to preview-only by its signed access map enforces that before it acknowledges the map.
+- A Worker that refuses an access map stops using its previous map at once while the connection closes.
+- Remote debug, Worker update and device-control disable requests from the Hub are checked against the current access map right before they act; a withdrawn worker_logs read ends at once.
+- A file push is checked against the access map once more just before anything is written to the destination.
+- Renaming a Worker now updates its name in the access maps of all connected Workers.
+- A control acceptance that names the same session twice no longer makes the Worker's access map bigger.
+- The Hub now records why a Worker refused a file push.
+- `minion worker access log` now prints every row the Worker keeps (up to 1,000), not only the newest 100.
+- The Hub no longer shows an acknowledged access map for a Worker connection that has just closed.
+- `minion worker status` no longer cuts off the flags of access rules with long session names.
+
+**Signed Worker calls**
+
+- A Worker now refuses a signed `send_text` without Enter that the Hub allowed only as a submitted prompt (a Message grant) when the Worker's own access map would allow the text as sent; before, it pasted the text without Enter. The error reads "send the text with submit". A prompt at a Message grant is still submitted as before.
+- The Hub now refuses a Worker's call whose signature is malformed (`caller_proof_invalid`) on both call paths, before any target, including older and thin Workers. Every write it refuses for a missing or malformed signature leaves a denied row in the Hub's audit log, with the calling session and the reason.
+- A completed file transfer between Workers no longer shows the caller's signature, nonce and signed arguments in the Worker API and CLI JSON output.
+- A Worker refuses a request from a Worker its access map does not list before reading its signature, so a malformed signature from such a Worker also leaves the local "forbidden" audit row of a write.
+
+**Worker key renewal, reset and retirement**
+
+- `minion worker up --new-key` no longer retires the working key when it then fails to complete: the old identity is kept aside and handed to the Worker service only after the old enrollment has ended.
+- `minion worker up --new-key` no longer replaces the key while a registration of that key is under way; finish the registration or let it end, then run the command again.
+- `minion worker up --new-key` replaces only the Worker identity you confirmed at its question, and the new key enrolls only with a Hub certificate the old enrollment would also accept.
+- When the enrollment after `--new-key` fails, the message names the `--hub-fingerprint` to retry with; `--accept-usage` with the six-word Hub fingerprint now works with `--new-key`.
+- Running `minion worker up --new-key` again to continue a saved registration retries a pending retirement of the old key.
+- `minion worker reset` and `worker up --replace` now also tell the old Hub about a Worker whose registration was under way. Both refuse, with nothing changed, when an invitation-code enrollment and a registration of the key are under way with different Hubs.
+- `minion worker reset` and the Worker service log no longer say that the old Hub removed or revoked a Worker when the Hub did not know its key. A repeated `minion worker reset` now tells the old Hub at once about a removal that an earlier reset could not deliver.
+- The retirement of an old key no longer removes a different Worker when the key file came from another profile.
+
+**Hub backup and restore**
+
+- `minion hub restore` that stops before its end no longer leaves Workers with the offline time of the backup, so automatic removal cannot take a Worker that connected after the backup.
+- Worker removals that `minion hub restore` replays from the withdrawal list now reach the configured audit log sinks, once.
+- After a restore, a Worker removal replayed from the withdrawal list names the person whose removal went through, not an earlier attempt that failed.
+- A Hub stop no longer waits on a stalled log sink when its last record of Worker activity fails.
+- `minion hub restore` now refuses before replacing any file when both the existing database and the existing withdrawal list cannot be read.
+
+**Self-registration, pre-registration and sign-in**
+
+- `minion worker up` no longer saves its Hub address when another run enrolled the Worker with another Hub while it ran; it stops and says so.
+- When another run enrolled the Worker while `minion worker up` waited, the given Hub fingerprint is now checked against that enrollment with the start check's rule (the current key or a verified predecessor).
+- A Worker no longer commits a registration or invitation-code welcome over a pending enrollment with another Hub that another run started meanwhile, and its saved Hub certificate memory never goes back to an older certificate.
+- A device sign-in that finishes just after the Hub switched a registration to its sign-in page no longer files or ends the request, and a device sign-in whose filing was delayed past its time moves the request to the sign-in page instead of ending it.
+- On Registration requests, if the owner you chose for a request disappears from the list after a live update, Approve now waits for a new choice instead of silently making you the owner.
+- A Hub user who lost all Hub roles can no longer approve or reject their own registration request.
+- On a Hub reached over plain http (not localhost), the Worker registration sign-in page now says that it needs an https address, instead of asking for confirmation again and again.
+- The registration sign-in pages of the Hub can no longer be shown inside another site's frame.
+- Device sign-in with a public OIDC client (no client secret) no longer sends an empty Basic password to providers that list only client_secret_basic.
+- Showing an invitation code again after signing in at the identity provider no longer shows the code if the session was signed out or revoked meanwhile; the audit log records the refusal.
+- With several identity providers, the tray asks again when a provider choice could not be delivered, and on Windows the old sign-in box closes when the registration ends.
+- The tray's sign-in window now shows the address to open on its first line, so it is visible on macOS and Linux.
+
+**`minion login`**
+
+- `minion login` refuses an account that must change its password first, instead of giving it a permanent login key; change the password in the browser, then sign in again.
+- `minion logout` keeps the login file and says so when the Hub does not confirm the revocation. That happens when the key was revoked, and also when your account has no access at the moment, in which case the key works again once access is back.
+- A pre-registered machine whose request ended while it was offline stops and asks for a new code, instead of starting a new sign-in under the old code.
+- A first install that was interrupted after the Hub received the Worker key now finishes its pre-registration when the Worker service starts, even when the Hub address was not saved yet.
+- A late answer to one invitation-code exchange no longer deletes the recovery record of a newer exchange with the same Hub.
+- `minion login` to another Hub signs out the earlier sign-in using the earlier Hub's own certificate trust, not the `--hub-ca-file` / `--hub-tls-pin` given for the new Hub.
+- `minion login` and `minion logout` run at the same time on one computer no longer leave a valid login key behind.
+- The Hub checks an invitation code's and a pre-registration's expiry against the time after it gets its database lock, and the approval deadline counts from that time.
+- Docs: the pairing guide says what a v0.27 Worker shows for a pre-registration code; the guides and `minion login --help` say exactly when the saved sign-in applies.
+
+**Claude desktop app**
+
+- Claude app: when another conversation sets another Hub address, minion_status no longer shows the old Hub's sign-in or approval under the new name, and tool calls wait until this conversation is attached to the Worker of the new address.
+- Claude app: minion_connect with the Hub's fingerprint in other letter case or separators, or for a Hub trusted by its certificate, gives the normal status instead of the advice to delete the Worker; a registration that stopped keeps its Hub, and connecting to another Hub is refused with the way out instead of leaving a Worker that cannot register.
+- Claude app: an older plugin build no longer restarts a newer Worker with its older program; a newer build with another Hub address takes over even when it started earlier.
+- Claude app: at most 48 conversations attach to the app's Worker at once, so its status and tool calls keep answering.
+- Claude app: minion_connect stops only the Worker it inspected, never one another conversation started meanwhile.
+- `minion worker status --state-dir <the app's .minion-claude-app folder>` shows the Claude app Worker's live status and who can access it.
+
+**Installers and guides**
+
+- The Linux installer now shows an existing Worker and asks whether to replace it, unless `--replace` or `--keep` is given, and it no longer says the Worker was set up when the existing one was kept. It still installs the program before that question.
+- The Windows installer puts its install folder first on your PATH, so an older Minion folder on PATH no longer starts the old `minion.exe`.
+- `minion worker up --server ...` without `--replace` or `--keep` (for example from the tray) now stops with nothing changed when the installed Worker keeps its state in another folder, instead of setting up a second Worker beside it. It names `--state-dir` and `--replace`/`--keep`.
+- The Docker Worker guide now has its own steps for starting without an invitation code, a `docker run` example without Compose, and the step for updating a v0.14.0 join-token Compose file.
+- The tunnel guide explains that a Worker that checks the Hub by its key needs the sign-in page at the same address.
+
 ## v0.33.0
 
 ### Changed
