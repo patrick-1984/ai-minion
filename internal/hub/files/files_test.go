@@ -409,3 +409,30 @@ func TestDetailGrammar(t *testing.T) {
 		t.Fatalf("detail\n got %q\nwant %q", d, want)
 	}
 }
+
+// A push the target refuses with a failed receipt records the receipt's
+// reason (e4 followups 2).
+func TestPushRefusedReceiptKeepsItsReason(t *testing.T) {
+	h := func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", proto.ContentTypeReceipt)
+		w.WriteHeader(proto.HTTPStatus(proto.CodeForbidden))
+		_ = json.NewEncoder(w).Encode(ops.FileReceipt{Outcome: ops.OutcomeFailedNotSent, Reason: string(proto.CodeForbidden)})
+	}
+	hs := newHarness(t, http.HandlerFunc(h), nil)
+	adm, _ := hs.admit(ops.OpFilePush, ops.FilePushArgs{Path: "a.txt", As: "in/a.txt", Kind: ops.FileKindFile, Size: 11}, fileAnswer())
+	req, _ := http.NewRequest(http.MethodPut, hs.srv.URL+adm.LegPath, io.NopCloser(bytes.NewReader(content)))
+	req.ContentLength = -1
+	req.Trailer = http.Header{proto.HeaderContentDigest: {digestField}}
+	req.Header.Set(proto.HeaderLegToken, adm.LegToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	r := waitState(t, hs.st, adm.TransferID, ops.FileStateFailedNotSent)
+	if r.Reason != string(proto.CodeForbidden) {
+		t.Fatalf("reason %q, want forbidden (%+v)", r.Reason, r)
+	}
+}
