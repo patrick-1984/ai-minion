@@ -674,12 +674,18 @@ func (s *Registrations) toPageLocked(e *regLogin) {
 // the request keeps waiting for another sign-in with the same method. d is
 // the device sign-in that was refused (nil for the Hub page): a refusal of a
 // device sign-in that is no longer the active one (the request changed to
-// the Hub page meanwhile) changes nothing.
+// the Hub page meanwhile) changes nothing. A refusal of the active device
+// sign-in that arrives after its time is over changes the request to the Hub
+// page, as the sweep does, instead of keeping it on the device method.
 func (s *Registrations) refused(ctx context.Context, e *regLogin, d *DeviceSignIn, reason string) {
 	stale := func() bool { return d != nil && !activeDeviceLocked(e, d) }
 	s.mu.Lock()
-	gone := stale()
+	late := s.lateRefusalLocked(e, d)
+	gone := late || stale()
 	s.mu.Unlock()
+	if late {
+		s.log.Info("registration: the time for the device sign-in is over; the Hub page is used", "request_id", e.id)
+	}
 	if gone {
 		return
 	}
@@ -689,11 +695,25 @@ func (s *Registrations) refused(ctx context.Context, e *regLogin, d *DeviceSignI
 	})
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e.ended || e.filed || stale() {
+	if e.ended || e.filed || stale() || s.lateRefusalLocked(e, d) {
 		return
 	}
 	e.device, e.refusal = nil, errSignInRefused(reason)
 	s.wakeLocked(e.key)
+}
+
+// lateRefusalLocked changes e to the Hub page when d is its active device
+// sign-in and the time for it is over, and reports whether it did. Under
+// s.mu.
+func (s *Registrations) lateRefusalLocked(e *regLogin, d *DeviceSignIn) bool {
+	if !s.deviceTimedOutLocked(e, d) {
+		return false
+	}
+	if e.cancel != nil {
+		e.cancel()
+	}
+	s.toPageLocked(e)
+	return true
 }
 
 // activeDeviceLocked reports whether d is the device sign-in e uses now: a

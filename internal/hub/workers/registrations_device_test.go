@@ -102,6 +102,32 @@ func TestRegistrationDeviceResultBelongsToItsAttempt(t *testing.T) {
 		}
 	})
 
+	t.Run("refusal after the device's time, before the sweep", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		w := h.connect(newKey(t))
+		p := w.pending()
+		e, d := h.deviceAttempt(p.RequestID)
+		h.clock.Advance(RegistrationLoginTTL)
+		h.regs.refused(ctx, e, d, proto.SignInRefusedDomain)
+		if ev := h.audited(AuditRegistrationSignInRefused); len(ev) != 0 {
+			t.Errorf("a late device refusal was recorded: %+v", ev)
+		}
+		h.regs.Sweep(ctx)
+		method, _, ended, filed := h.loginState(e)
+		if method != store.RegistrationSignInPage || ended || filed {
+			t.Fatalf("after the late refusal and the sweep: method %q, ended %v, filed %v", method, ended, filed)
+		}
+		if pg := w.pending(); pg.RequestID != p.RequestID || pg.SignIn == nil || pg.SignIn.Method != proto.SignInPage {
+			t.Fatalf("after the late refusal = %+v", pg)
+		}
+		if err := h.regs.SignedIn(ctx, p.RequestID, who); err != nil {
+			t.Fatal(err)
+		}
+		if a := w.pending(); a.State != proto.RegisterAwaitingApproval {
+			t.Fatalf("after the page sign-in = %+v", a)
+		}
+	})
+
 	t.Run("filing waits past the device's time", func(t *testing.T) {
 		h := newRegHub(t, nil)
 		w := h.connect(newKey(t))
