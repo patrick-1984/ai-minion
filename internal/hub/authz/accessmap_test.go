@@ -613,6 +613,42 @@ func TestAccessMapEqualsDecide(t *testing.T) {
 	}
 }
 
+// keyListed reports whether the map of receiver must list the live key k:
+// its scope reaches the Worker (everything, its owner, the Worker or one of
+// its sessions), and its actions meet what its owner holds there (an
+// administrator everything, the Worker's owner everything but manage).
+func (w *amWorld) keyListed(k authz.AccessKey, receiver string) bool {
+	owner := ""
+	for _, x := range w.workers {
+		if x.ID == receiver {
+			owner = x.OwnerID
+		}
+	}
+	reaches := false
+	for _, r := range k.Scope {
+		switch r.Kind {
+		case ops.KeyResourceEverything:
+			reaches = true
+		case ops.KeyResourceUser:
+			reaches = reaches || r.UserID != "" && r.UserID == owner
+		case ops.KeyResourceWorker:
+			reaches = reaches || r.WorkerID == receiver
+		case ops.KeyResourceSession:
+			reaches = reaches || r.WorkerID == receiver && r.SessionName != ""
+		}
+	}
+	st := w.state(k.OwnerID)
+	var base []ops.Action
+	switch {
+	case st.Role == authz.RoleAdmin:
+		base = amAll
+	case st.Role == authz.RoleUser && k.OwnerID == owner:
+		base = []ops.Action{ops.ActionRead, ops.ActionOperate, ops.ActionMessage, ops.ActionFileRead, ops.ActionFileWrite, ops.ActionAppInstall}
+	}
+	meets := slices.ContainsFunc(k.Actions, func(a ops.Action) bool { return slices.Contains(base, a) })
+	return reaches && meets
+}
+
 // checkKeys: a map lists exactly the keys the key service accepts whose
 // scope gives an action on the Worker, a bound key with the Worker that holds
 // it, which is in peers.
@@ -633,6 +669,10 @@ func (w *amWorld) checkKeys(t *testing.T, world int, receiver string, m policyma
 			if ok {
 				t.Errorf("world %d, %s: key %s is not live and is in the map", world, receiver, k.ID)
 			}
+			continue
+		}
+		if want := w.keyListed(k, receiver); ok != want {
+			t.Errorf("world %d, %s: key %s listed %v, want %v", world, receiver, k.ID, ok, want)
 			continue
 		}
 		if !ok {
