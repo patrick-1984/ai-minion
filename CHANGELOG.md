@@ -49,6 +49,7 @@
 
 **Self-registration, pre-registration and sign-in**
 
+- A device sign-in refusal that arrives after the device sign-in's time is over now moves the registration to the Hub sign-in page instead of ending it.
 - `minion worker up` no longer saves its Hub address when another run enrolled the Worker with another Hub while it ran; it stops and says so.
 - When another run enrolled the Worker while `minion worker up` waited, the given Hub fingerprint is now checked against that enrollment with the start check's rule (the current key or a verified predecessor).
 - A Worker no longer commits a registration or invitation-code welcome over a pending enrollment with another Hub that another run started meanwhile, and its saved Hub certificate memory never goes back to an older certificate.
@@ -64,6 +65,8 @@
 
 **`minion login`**
 
+- `minion login` to the same Hub with a differently spelt address (for example a trailing slash) keeps the command's `--hub-ca-file` / `--hub-tls-pin` when it signs out the earlier sign-in.
+- A Worker that resumed an interrupted pre-registration saves the Hub address, so it still connects after its next restart.
 - `minion login` refuses an account that must change its password first, instead of giving it a permanent login key; change the password in the browser, then sign in again.
 - `minion logout` keeps the login file and says so when the Hub does not confirm the revocation. That happens when the key was revoked, and also when your account has no access at the moment, in which case the key works again once access is back.
 - A pre-registered machine whose request ended while it was offline stops and asks for a new code, instead of starting a new sign-in under the old code.
@@ -76,6 +79,7 @@
 
 **Claude desktop app**
 
+- Claude app: minion_connect accepts the Hub fingerprint the Worker was checked with after the Hub rotated its key; when a kept registration belongs to one Hub but the saved address names another, minion_connect with the registration's Hub fixes the saved address.
 - Claude app: when another conversation sets another Hub address, minion_status no longer shows the old Hub's sign-in or approval under the new name, and tool calls wait until this conversation is attached to the Worker of the new address.
 - Claude app: minion_connect with the Hub's fingerprint in other letter case or separators, or for a Hub trusted by its certificate, gives the normal status instead of the advice to delete the Worker; a registration that stopped keeps its Hub, and connecting to another Hub is refused with the way out instead of leaving a Worker that cannot register.
 - Claude app: an older plugin build no longer restarts a newer Worker with its older program; a newer build with another Hub address takes over even when it started earlier.
