@@ -8,7 +8,9 @@ The example [`deploy/compose/worker.yaml`](../../deploy/compose/worker.yaml) run
 
 ## Quick start
 
-In the Hub open **Workers**, **Add worker**, **Invite with a code**, then start the example below with the code in the file `invitation_code.txt` ([Start it](#start-it)). The Worker reads the code from that file (`MINION_CODE_FILE`) on its first start, enrolls, and waits for approval. A container has no terminal to type the code on: give it in a file, or on standard input with `--code -` (`worker up --configure-only --server <Hub address> --code -` in a disposable container that shares the data volume), never as an environment variable. The code's answer on the Add worker page also has a Docker Compose command: the installer with `--compose --server <Hub address> --code <code>` creates a self-contained Worker project in a new subfolder and enrolls it with the code on standard input. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code). Without a code the Worker registers itself by a sign-in ([register a Worker by a sign-in](../guides/pairing.md#register-a-worker-by-a-sign-in)): in `worker.yaml` delete the `MINION_CODE_FILE` line of the `worker` service and set its command to `["worker", "up", "--foreground", "--register"]`, and keep an empty `invitation_code.txt`, which the init service needs (`(umask 077 && : > invitation_code.txt)`). Then [start it](#start-it): the log (`docker compose -f worker.yaml logs worker`) shows where to sign in and, once the request is filed, the account; the Worker keeps waiting for the approval, also across a restart, and `docker compose -f worker.yaml exec worker sh /usr/local/bin/bootstrap.sh worker status` shows the confirmation code. An enrolled Worker ignores `--register`. A code from the Hub's page `/register` is given like an invitation code, and the Worker then waits in its registration the same way ([register a machine from the browser first](../guides/pairing.md#register-a-machine-from-the-browser-first)).
+In the Hub open **Workers**, **Add worker**, **Invite with a code**, then start the example below with the code in the file `invitation_code.txt` ([Start it](#start-it)). The Worker reads the code from that file (`MINION_CODE_FILE`) on its first start, enrolls, and waits for approval. A container has no terminal to type the code on: give it in a file, or on standard input with `--code -` (`worker up --configure-only --server <Hub address> --code -` in a disposable container that shares the data volume), never as an environment variable. The code's answer on the Add worker page also has a Docker Compose command: the installer with `--compose --server <Hub address> --code <code>` creates a self-contained Worker project in a new subfolder and enrolls it with the code on standard input. [Invite a Worker with a code](../guides/pairing.md#invite-a-worker-with-a-code). Without a code the Worker registers itself by a sign-in: see [Start it without a code](#start-it-without-a-code). A code from the Hub's page `/register` is given like an invitation code, and the Worker then waits in its registration the same way ([register a machine from the browser first](../guides/pairing.md#register-a-machine-from-the-browser-first)).
+
+Without Compose, see [Start it with docker run](#start-it-with-docker-run).
 
 ## Two ways to use it
 
@@ -58,6 +60,44 @@ The `init` service runs once as root and gives the Worker's user the state direc
    docker compose -f worker.yaml run --rm --no-deps init sh -c ': > /secret'
    ```
 
+## Start it without a code
+
+The Worker registers itself by a sign-in at the identity provider the Hub uses ([register a Worker by a sign-in](../guides/pairing.md#register-a-worker-by-a-sign-in)). Steps 1 and 3 of [Start it](#start-it) stay; the code file and the approval differ:
+
+1. In `worker.yaml` delete the `MINION_CODE_FILE` line of the `worker` service and set its command to `["worker", "up", "--foreground", "--register"]`.
+2. Create an empty `invitation_code.txt`, which the init service still needs: `(umask 077 && : > invitation_code.txt)`.
+3. Start it as in step 3 of [Start it](#start-it) (`MINION_SHARE_EXISTING=later docker compose -f worker.yaml up -d --build`).
+4. Read the log: `docker compose -f worker.yaml logs -f worker` shows where to sign in. When the Hub offers several identity providers, the container has no terminal to choose on: the log says so and names the command. Run it in the container with a terminal, `docker compose -f worker.yaml exec -it worker sh /usr/local/bin/bootstrap.sh worker up --server <Hub address>`, choose the provider there, and sign in at the address it shows.
+5. Once the request is filed the log shows the account; `docker compose -f worker.yaml exec worker sh /usr/local/bin/bootstrap.sh worker status` shows the confirmation code.
+6. **Approve it under Registration requests** in the Hub (not under Workers): an administrator compares the confirmation code, the fingerprint words and the source address and approves; a user approves by typing the confirmation code ([register a Worker by a sign-in](../guides/pairing.md#register-a-worker-by-a-sign-in)). The Worker keeps waiting for the approval, also across a restart, and reconnects by itself once it is approved.
+
+An enrolled Worker ignores `--register`.
+
+## Start it with docker run
+
+Without Compose, enroll once in a disposable container with the code on standard input (`--code -`), then run the Worker from the same data volume. This example is a self-contained Worker (mode B of [Two ways to use it](#two-ways-to-use-it)); replace `v0.33.1` with the release you want:
+
+```sh
+mkdir minion-worker && cd minion-worker
+curl -fsSLO https://github.com/patrick-1984/ai-minion/releases/download/v0.33.1/bootstrap.sh
+printf 'FROM alpine:3.22\nRUN apk add --no-cache tmux\n' | docker build -t minion-worker-base -
+(umask 077 && printf '%s' 'MN-XXXX-XXXX' > invitation_code.txt)
+docker run --rm -i -v "$PWD/bootstrap.sh:/bootstrap.sh:ro" \
+  -v minion-worker-data:/data -v minion-worker-cache:/cache \
+  -e MINION_VERSION=v0.33.1 -e MINION_STATE_DIR=/data -e MINION_CACHE_DIR=/cache -e MINION_SESSIONS_VISIBLE=no \
+  --entrypoint sh minion-worker-base /bootstrap.sh \
+  worker up --configure-only --server https://hub.example.com --code - --share-existing later --name docker-worker \
+  < invitation_code.txt
+: > invitation_code.txt
+docker run -d --name minion-worker --restart unless-stopped -v "$PWD/bootstrap.sh:/bootstrap.sh:ro" \
+  -v minion-worker-data:/data -v minion-worker-cache:/cache \
+  -e MINION_VERSION=v0.33.1 -e MINION_STATE_DIR=/data -e MINION_CACHE_DIR=/cache -e MINION_SESSIONS_VISIBLE=no \
+  --entrypoint sh minion-worker-base /bootstrap.sh worker run
+docker logs minion-worker
+```
+
+The first `docker run` enrolls the Worker and exits; the code is read from standard input and appears in no argument list or environment, and the file is emptied afterwards. The second runs the Worker with the identity kept in the volume `minion-worker-data`: keep that volume. Approve the Worker as in step 4 of [Start it](#start-it). `docker exec minion-worker sh /bootstrap.sh worker status` shows its state. The installer's `--compose` option builds the same layout as a Compose project.
+
 ## Choosing what the Hub sees
 
 Open the Worker's page in the Hub and use "Apply sharing", or call `share_set` through the Hub's API. See [pairing and sharing](../guides/pairing.md). `MINION_SHARE_EXISTING` replaces the saved choice at every start where it is set; leave it unset after the first start.
@@ -66,4 +106,4 @@ A program on the host does not see a containerized Worker's presence record unle
 
 ## Update
 
-Change `MINION_VERSION` (an exact version such as `v0.20.4`, or a channel) and run `docker compose -f worker.yaml up -d` again. From v0.10.0 the Worker reports whether its sessions are visible: a Compose file from v0.9.3 or earlier that mounts the host socket at `/tmux/default` needs no change (add `MINION_SESSIONS_VISIBLE: "yes"` to be explicit); a self-contained Worker (mode B) should set `MINION_SESSIONS_VISIBLE: "no"`. With an exact version you may add `MINION_SHA256`, the archive checksum from `checksums.txt` of that release. Without it the release signature is verified; with it only the archive checksum is checked and the signature is not, so take the checksum from a source you trust independently ([security](../security.md#updates)).
+Change `MINION_VERSION` (an exact version such as `v0.20.4`, or a channel) and run `docker compose -f worker.yaml up -d` again. A Compose file made by the Hub of v0.14.0 for a join token runs a bare `worker up` as the container's command. Current releases do not keep that command in the foreground in a container (it sets up a service there instead), so the container can stop after the update: before you raise `MINION_VERSION`, change that command to `["worker", "run"]` (the Worker is enrolled already and keeps its identity in the data volume) and remove `MINION_JOIN`. From v0.10.0 the Worker reports whether its sessions are visible: a Compose file from v0.9.3 or earlier that mounts the host socket at `/tmux/default` needs no change (add `MINION_SESSIONS_VISIBLE: "yes"` to be explicit); a self-contained Worker (mode B) should set `MINION_SESSIONS_VISIBLE: "no"`. With an exact version you may add `MINION_SHA256`, the archive checksum from `checksums.txt` of that release. Without it the release signature is verified; with it only the archive checksum is checked and the signature is not, so take the checksum from a source you trust independently ([security](../security.md#updates)).
