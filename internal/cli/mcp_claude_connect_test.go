@@ -322,3 +322,41 @@ func TestClaudeConnectStopsOnlyTheInspectedWorker(t *testing.T) {
 		t.Fatalf("stop args %s", got)
 	}
 }
+
+// After a verified rotation of the Hub's key, the fingerprint the Worker was
+// checked with still names its Hub, as at the Worker's own start: given to
+// minion_connect it answers with the status (v0.33.1 gate finding 13).
+func TestClaudeConnectTakesTheFingerprintOfARotatedHub(t *testing.T) {
+	ctx := context.Background()
+	oldKey, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newKey, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldFP := oldKey.Fingerprint().String()
+	no := false
+	for _, savedFP := range []string{oldFP, ""} {
+		ep := &claudeEndpoint{stateDir: filepath.Join(t.TempDir(), config.ClaudeStateDirName), name: "pc-claude", ver: "v0.28.0",
+			hubSet: make(chan struct{}, 1), hub: "https://hub.example", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			local: &fakeStatus{reply: agent.LiveStatusReply{State: string(agent.ConnConnected), Pending: &no}}}
+		if err := ep.saveHubSettings("https://hub.example", savedFP); err != nil {
+			t.Fatal(err)
+		}
+		s, err := store.Open(ep.stateDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.SaveEnrollment(ctx, store.Enrollment{HubPub: newKey.Public(), WorkerID: "w1", Name: "pc-claude",
+			HubCheck: store.HubCheckFingerprint, HubCheckAnchor: oldFP})
+		_ = s.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example", HubFingerprint: oldFP}); err != nil {
+			t.Fatalf("saved %q: the fingerprint the Hub was checked with: %v", savedFP, err)
+		}
+	}
+}

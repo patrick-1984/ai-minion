@@ -100,7 +100,7 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 		// The address in effect: the plugin's option wins over the file.
 		stored.hub = cur
 	}
-	same := sameHubAddress(stored.hub, hub) && claudeSameHubIdentity(fp, stored.fp, sd.hubPub)
+	same := sameHubAddress(stored.hub, hub) && claudeSameHubIdentity(fp, stored.fp, sd)
 	if sd.recordHub != "" && !sameHubAddress(sd.recordHub, hub) {
 		same = false
 		if !enrolled && !waiting {
@@ -282,12 +282,13 @@ func sameHubAddress(a, b string) bool {
 }
 
 // claudeStored is the stored state of an installation: whether it is
-// enrolled or has a registration that waits, the authenticated identity of
-// its Hub (the enrollment's pin or the registration record's root; nil when
-// neither) and the Hub address of a registration record ("" without one).
+// enrolled or has a registration that waits, the enrollment (nil when not
+// enrolled), the authenticated root of the Hub of a registration record (nil
+// without one) and the Hub address of that record ("" without one).
 type claudeStored struct {
 	enrolled, waiting bool
-	hubPub            ed25519.PublicKey
+	enr               *agent.Enrollment
+	root              ed25519.PublicKey
 	recordHub         string
 }
 
@@ -315,25 +316,24 @@ func claudeStoredState(ctx context.Context, stateDir string) (claudeStored, erro
 		return claudeStored{}, err
 	}
 	out.enrolled, out.waiting = enrolled, waiting
-	switch {
-	case enrolled:
-		out.hubPub = got.Pin.Pub
-	case waiting:
-		out.hubPub = rec.RootPub
+	if enrolled {
+		out.enr = &got
 	}
 	if waiting {
-		out.recordHub = rec.HubURL
+		out.root, out.recordHub = rec.RootPub, rec.HubURL
 	}
 	return out, nil
 }
 
 // claudeSameHubIdentity reports whether the fingerprint supplied to
-// minion_connect names the Hub the installation is bound to: the
-// authenticated identity hubPub when there is one (a Hub with a publicly
-// trusted certificate keeps no fingerprint text), else the stored
+// minion_connect names the Hub the installation is bound to: the stored
 // fingerprint text, compared as fingerprints (letter case and separators do
-// not matter). No supplied fingerprint asks for nothing.
-func claudeSameHubIdentity(supplied, stored string, hubPub ed25519.PublicKey) bool {
+// not matter); for an enrolled Worker also its Hub as the Worker's own start
+// checks it (the pinned key, or a verified earlier key of a Hub that rotated
+// it, agent.ExpectationNamesEnrolled); for a registration record its
+// authenticated root. A Hub with a publicly trusted certificate keeps no
+// fingerprint text. No supplied fingerprint asks for nothing.
+func claudeSameHubIdentity(supplied, stored string, sd claudeStored) bool {
 	if supplied == "" {
 		return true
 	}
@@ -341,20 +341,16 @@ func claudeSameHubIdentity(supplied, stored string, hubPub ed25519.PublicKey) bo
 	if err != nil {
 		return false
 	}
-	if len(hubPub) == ed25519.PublicKeySize {
-		f, err := identity.FingerprintOf(hubPub)
-		return err == nil && m.MatchesFingerprint(f)
+	if stored != "" {
+		if sm, err := identity.ParseFingerprintInput(stored); err == nil {
+			// One of them may be in full, the other as six words.
+			if m == sm || (sm.Full() && m.MatchesFingerprint(sm.Fingerprint())) || (m.Full() && sm.MatchesFingerprint(m.Fingerprint())) {
+				return true
+			}
+		}
 	}
-	if stored == "" {
-		return false
-	}
-	sm, err := identity.ParseFingerprintInput(stored)
-	if err != nil {
-		return false
-	}
-	if m == sm {
+	if sd.enr != nil && agent.ExpectationNamesEnrolled(*sd.enr, m) {
 		return true
 	}
-	// One of them in full, the other as six words.
-	return (sm.Full() && m.MatchesFingerprint(sm.Fingerprint())) || (m.Full() && sm.MatchesFingerprint(m.Fingerprint()))
+	return len(sd.root) == ed25519.PublicKeySize && m.Matches(sd.root)
 }
