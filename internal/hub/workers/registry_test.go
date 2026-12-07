@@ -363,3 +363,48 @@ func TestMapPastItsExpiryIsNotCurrent(t *testing.T) {
 		t.Fatal("the next map is not current")
 	}
 }
+
+// endedSession is a session whose end the registry's removal has not seen
+// yet: Done is closed only for the callers after end.
+type endedSession struct {
+	*fakeSession
+	mu    sync.Mutex
+	ended chan struct{}
+}
+
+func (s *endedSession) Done() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended != nil {
+		return s.ended
+	}
+	return s.fakeSession.Done()
+}
+
+func (s *endedSession) end() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = make(chan struct{})
+	close(s.ended)
+}
+
+// TestAckedMapOfAClosedConnection: a connection that ended supplies no
+// acknowledged map, even before the registry dropped it (e4 followups 13).
+func TestAckedMapOfAClosedConnection(t *testing.T) {
+	l := &policyLink{workerID: "w1", kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	l.mark(1)
+	l.acknowledged(1)
+	s := &endedSession{fakeSession: newFakeSession()}
+	r := NewRegistry()
+	r.addMapped(info("w1", "send_text"), s, nil, nil, l)
+	if serial, ok := r.AckedMap("w1"); !ok || serial != 1 {
+		t.Fatalf("live connection: %d %v", serial, ok)
+	}
+	s.end()
+	if !r.IsOnline("w1") {
+		t.Fatal("the registry dropped the connection")
+	}
+	if serial, ok := r.AckedMap("w1"); ok {
+		t.Fatalf("a closed connection supplies the acknowledged map %d", serial)
+	}
+}

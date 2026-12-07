@@ -240,6 +240,12 @@ func (r *Registry) AckedMap(workerID string) (uint64, bool) {
 	if e == nil || e.policy == nil {
 		return 0, false
 	}
+	select {
+	case <-e.sess.Done():
+		// A closed connection holds no map, even before the registry drops it.
+		return 0, false
+	default:
+	}
 	return e.policy.ackedSerial()
 }
 
