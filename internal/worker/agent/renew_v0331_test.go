@@ -1,0 +1,168 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+// failingResumeRepo is a Worker state whose deletion of the registration
+// resume record fails.
+type failingResumeRepo struct{ *store.Store }
+
+func (failingResumeRepo) DeleteRegisterResume(context.Context) (bool, error) {
+	return false, errors.New("injected: cannot delete the registration resume record")
+}
+
+// A key renewal that fails after it kept the old identity (here: the
+// registration resume record cannot be deleted) leaves the enrollment in
+// place and nothing that the Worker service would revoke it by.
+func TestRenewWorkerIdentityFailureLeavesNoPendingRevocationOfTheActiveEnrollment(t *testing.T) {
+	_, st, dir := newEnrollments(t)
+	e := NewEnrollments(failingResumeRepo{st}, dir)
+	if _, err := e.LoadOrCreateKey(); err != nil {
+		t.Fatal(err)
+	}
+	root := bytes.Repeat([]byte{3}, 32)
+	if err := e.Commit(context.Background(), Enrollment{Pin: identity.Pin{Pub: root}, HubURL: "https://hub.example",
+		Ratchet: transport.Ratchet{Root: root, MaxSerial: 4}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenewWorkerIdentity(context.Background(), e); err == nil {
+		t.Fatal("the renewal succeeded although the resume record could not be deleted")
+	}
+	if _, ok, _ := e.Load(context.Background()); !ok {
+		t.Fatal("the enrollment was wiped")
+	}
+	if p, err := e.RetiredStore().List(); err != nil || len(p) != 0 {
+		t.Fatalf("pending revocations of the active enrollment = %d, %v", len(p), err)
+	}
+	if s, _ := e.RetiredStore().staged(); len(s) != 0 {
+		t.Fatalf("staged revocations left = %v", s)
+	}
+	// The renewal itself still works once the state can be written.
+	if _, err := RenewWorkerIdentity(context.Background(), NewEnrollments(st, dir)); err != nil {
+		t.Fatal(err)
+	}
+	if r := loadRetired(t, e.RetiredStore()); r.HubURL != "https://hub.example" || r.MaxSerial != 4 {
+		t.Fatalf("retired = %+v", r)
+	}
+}
+
+// A registration settles an interrupted reset or key renewal before it loads
+// the key: the old key is never registered again.
+func TestRegistrationSettlesAStagedRevocationFirst(t *testing.T) {
+	r, _, old := leaveRig(t, true)
+	fp := committedReset(t, r)
+	reg, err := NewRegisterer(RegisterConfig{Enrollment: r.enr, HubURL: "https://other-hub.example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, _, enrolled, err := reg.begin(context.Background())
+	if err != nil || enrolled {
+		t.Fatalf("begin = %v, %v", enrolled, err)
+	}
+	if string(run.key.Public()) == string(old.Public()) {
+		t.Fatal("the registration uses the key of the interrupted reset")
+	}
+	if p, _ := NewRetiredStore(r.dir).List(); len(p) != 1 || p[0].Fingerprint() != fp {
+		t.Fatalf("pending = %+v", p)
+	}
+}
+
+func saveBothResumes(t *testing.T, st *store.Store, enrollHub, registerHub string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := st.SaveEnrollResume(ctx, store.EnrollResume{HubURL: enrollHub, PairingID: identity.NewPairingCode().PairingID(),
+		RootPub: bytes.Repeat([]byte{7}, 32), Serial: 3, CertSHA256: bytes.Repeat([]byte{1}, 32)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRegisterResume(ctx, store.RegisterResume{HubURL: registerHub, RootPub: bytes.Repeat([]byte{8}, 32), Serial: 5,
+		CertSHA256: bytes.Repeat([]byte{1}, 32), Basis: store.RegisterBasisTLS, RequestID: "req-1", Nonce: bytes.Repeat([]byte{2}, 32),
+		State: store.RegisterAwaitingApproval}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Reset and replace keep the Hub of a registration under way (its welcome may
+// have been lost after the Hub approved it) for the revocation.
+func TestLeavingIdentityKeepsTheHubOfARegistrationUnderWay(t *testing.T) {
+	e, st, dir := newEnrollments(t)
+	old, err := e.LoadOrCreateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveRegisterResume(context.Background(), store.RegisterResume{HubURL: "https://hub-b.example",
+		RootPub: bytes.Repeat([]byte{8}, 32), Serial: 5, CertSHA256: bytes.Repeat([]byte{1}, 32), Basis: store.RegisterBasisTLS, RequestID: "req-1",
+		Nonce: bytes.Repeat([]byte{2}, 32), State: store.RegisterAwaitingApproval}); err != nil {
+		t.Fatal(err)
+	}
+	rec, ok, err := LeavingIdentity(context.Background(), st, dir, ops.RetireReasonReset)
+	if err != nil || !ok {
+		t.Fatalf("LeavingIdentity = %v, %v", ok, err)
+	}
+	if rec.HubURL != "https://hub-b.example" || !bytes.Equal(rec.Pin.Pub, bytes.Repeat([]byte{8}, 32)) || rec.MaxSerial != 5 ||
+		!rec.EnrollPending || rec.Fingerprint() != string(old.Fingerprint()) {
+		t.Fatalf("leaving = %+v", rec)
+	}
+	// The reset makes it pending and deletes the key.
+	if _, err := ResetWorker(context.Background(), ResetOptions{StateDir: dir, Store: st, RetireReason: ops.RetireReasonReset}); err != nil {
+		t.Fatal(err)
+	}
+	if r := loadRetired(t, NewRetiredStore(dir)); r.HubURL != "https://hub-b.example" {
+		t.Fatalf("pending = %+v", r)
+	}
+}
+
+// Both an invitation code exchange and a registration of the key under way
+// with different Hubs: neither the reset nor the key renewal can keep a
+// revocation for both, so both refuse and change nothing.
+func TestAdmissionsAtTwoHubsStopResetAndRenewal(t *testing.T) {
+	e, st, dir := newEnrollments(t)
+	if _, err := e.LoadOrCreateKey(); err != nil {
+		t.Fatal(err)
+	}
+	saveBothResumes(t, st, "https://hub-a.example", "https://hub-b.example")
+	if _, err := RenewWorkerIdentity(context.Background(), e); !errors.Is(err, ErrAdmissionsAtTwoHubs) {
+		t.Fatalf("renewal = %v, want ErrAdmissionsAtTwoHubs", err)
+	}
+	if _, err := ResetWorker(context.Background(), ResetOptions{StateDir: dir, Store: st, RetireReason: ops.RetireReasonReset}); !errors.Is(err, ErrAdmissionsAtTwoHubs) {
+		t.Fatalf("reset = %v, want ErrAdmissionsAtTwoHubs", err)
+	}
+	if _, ok, _ := e.LoadEnrollResume(context.Background()); !ok {
+		t.Error("the enrollment resume record went")
+	}
+	if _, ok, _ := e.LoadRegisterResume(context.Background()); !ok {
+		t.Error("the registration resume record went")
+	}
+	if _, err := os.Stat(filepath.Join(dir, WorkerKeyFile)); err != nil {
+		t.Errorf("the key went: %v", err)
+	}
+	if p, _ := e.RetiredStore().List(); len(p) != 0 {
+		t.Errorf("pending = %d", len(p))
+	}
+}
+
+// An admission under way whose key is missing on this machine (a partial
+// restore): the renewal refuses and keeps the record that names the Hub.
+func TestRenewWorkerIdentityRefusesAnAdmissionWithoutItsKey(t *testing.T) {
+	e, st, _ := newEnrollments(t)
+	saveBothResumes(t, st, "https://hub-a.example", "https://hub-a.example")
+	if _, err := st.DeleteRegisterResume(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenewWorkerIdentity(context.Background(), e); !errors.Is(err, ErrAdmissionKeyMissing) {
+		t.Fatalf("renewal = %v, want ErrAdmissionKeyMissing", err)
+	}
+	if _, ok, _ := e.LoadEnrollResume(context.Background()); !ok {
+		t.Error("the enrollment resume record went")
+	}
+}

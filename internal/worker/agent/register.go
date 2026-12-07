@@ -451,7 +451,9 @@ func (r *Registerer) Run(ctx context.Context) (RegisterResult, error) {
 // key and reads the resume record.
 func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollment, enrolled bool, err error) {
 	e := r.cfg.Enrollment
-	release, err := e.lockEnroll(ctx)
+	// Settled first: the key of a reset or a key renewal that was interrupted
+	// after the enrollment ended is never registered again.
+	release, err := e.lockEnrollSettled(ctx)
 	if err != nil {
 		return nil, Enrollment{}, false, err
 	}
