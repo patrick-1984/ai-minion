@@ -381,8 +381,12 @@ func (s *Store) ApplyWithdrawals(ctx context.Context) (WithdrawalsApplied, error
 		if err != nil {
 			return err
 		}
-		for _, w := range list {
+		last := lastRemovalLines(list)
+		for i, w := range list {
 			if !tables[withdrawalTables[w.Kind]] {
+				continue
+			}
+			if w.Kind == WithdrawalWorkerRemoved && last[string(w.WorkerPub)] != i {
 				continue
 			}
 			changed, err := s.applyWithdrawal(ctx, tx, w)
@@ -409,6 +413,21 @@ func (s *Store) ApplyWithdrawals(ctx context.Context) (WithdrawalsApplied, error
 		return WithdrawalsApplied{}, err
 	}
 	return out, nil
+}
+
+// lastRemovalLines maps the key of every removed Worker of list to the index
+// of its last removal line. Each attempt to remove a Worker writes its line
+// before its transaction commits, and a committed removal ends the attempts,
+// so the last line is the one that committed: the replay applies only it,
+// with its actor and audit record, not those of an attempt that failed.
+func lastRemovalLines(list []Withdrawal) map[string]int {
+	last := map[string]int{}
+	for i, w := range list {
+		if w.Kind == WithdrawalWorkerRemoved {
+			last[string(w.WorkerPub)] = i
+		}
+	}
+	return last
 }
 
 // KeepWithdrawals adds to the withdrawal list of the data directory dir the
