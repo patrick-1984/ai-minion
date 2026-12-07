@@ -604,3 +604,29 @@ func TestCallVerifyOriginFirst(t *testing.T) {
 		t.Fatalf("%s %s, want caller_proof_invalid", typ, code)
 	}
 }
+
+// TestCallVerifyUnlistedFirst: a Worker the map does not list is refused as
+// forbidden with its local audit row, also when its proof cannot be read.
+func TestCallVerifyUnlistedFirst(t *testing.T) {
+	ex := &refusalExec{}
+	p := NewPolicy(nil)
+	p.SetWorkerID(selfWorker)
+	srv := newOpServer(t, ex, func(c *OpServerConfig) { c.Policy = p })
+	l := verifyLink(t, signKey(t), true, verifyMap(signKey(t)))
+	for _, caller := range []any{5, map[string]any{"v": 1}} {
+		rq := relayedRequest(ops.OpPipeSend, workerSession(otherWorker, ownerB, "agent"), nil, nil)
+		rq["caller"], rq["hub_args"] = caller, map[string]any{}
+		if typ, code := serveOn(t, srv, l, rq); typ != proto.TypeError || code != proto.CodeForbidden {
+			t.Fatalf("%v: %s %s, want forbidden", caller, typ, code)
+		}
+		ex.mu.Lock()
+		n, row := len(ex.rows), refusalRow{}
+		if n > 0 {
+			row = ex.rows[n-1]
+		}
+		ex.mu.Unlock()
+		if row.reason != "access_map" {
+			t.Fatalf("%v: audit rows %d, last %+v", caller, n, row)
+		}
+	}
+}

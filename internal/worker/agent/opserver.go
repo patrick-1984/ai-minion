@@ -697,6 +697,16 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 	}
 	var sc *signedRequest
 	if hasProof(f) {
+		if unlistedCaller(l, m, origin) {
+			// The device decides before the proof is read (design 3.5,
+			// step 2): a Worker the map does not list is refused as such,
+			// whatever its proof holds.
+			perr := proto.NewError(proto.CodeForbidden, "this Worker's access list does not allow it")
+			if known && op.Write {
+				return Request{}, nil, nil, s.refuseOrigin(f, "access_map", origin, perr)
+			}
+			return Request{}, nil, nil, perr
+		}
 		if sc, perr = readProof(f); perr != nil {
 			return Request{}, nil, nil, perr
 		}
