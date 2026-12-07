@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.33.0
+
+### Changed
+
+- **Unsigned Worker calls are refused.** A Worker can call another Worker, or itself, through the Hub only with the signature of its calls that v0.32.0 brought: the Hub relays no call of a Worker without it and answers `caller_proof_required` ("update the calling Worker"), and a Worker refuses every request that names a calling Worker and carries no signature, whatever its access map and the Hub say. Requests the Hub makes on its own, calls the Hub answers itself, and requests of people and of API keys that are not bound to a Worker are not affected. A Worker older than v0.32.0 can still be reached, and so can the thin Workers; update it to call again. A Worker of this release accepts no request of another Worker at a Hub older than v0.32.0 (which does not pass signed calls on): update the Hub first, and do not roll the Hub back below v0.32.0 while Workers of this release run. See [security](docs/security.md#signed-worker-calls).
+
 ## v0.32.0
 
 ### Added

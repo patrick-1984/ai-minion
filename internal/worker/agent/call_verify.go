@@ -13,13 +13,14 @@ package agent
 //
 //  1. Device: a request with a proof names a calling Worker that is this
 //     Worker itself or a peer of its access map, else forbidden.
-//  2. Is a proof required? From a peer whose map entry says signs_calls; for
-//     a call of this Worker to itself, when the welcome of its connection
-//     states call_sign_v1. A request the Hub makes on its own (caller class
-//     K9: this Worker as the source, no calling session, an operation the
-//     inventory accepts from the Hub and not as a call of the Worker itself)
-//     is not a call of this Worker and needs none. A required proof that is
-//     missing is caller_proof_required; a request without a proof that needs
+//  2. Is a proof required? For every request that names a calling Worker,
+//     whatever the access map (signs_calls) and the welcome (call_sign_v1)
+//     say (epic E5/2, change map item A19). A request the Hub makes on its
+//     own (caller class K9: this Worker as the source, no calling session, an
+//     operation the inventory accepts from the Hub and not as a call of the
+//     Worker itself) is not a call of this Worker and needs none, and neither
+//     does one that names no calling Worker (a person, an API key that is not
+//     bound). A missing proof is caller_proof_required; a request that needs
 //     none runs with its args as before. A proof that is there is always
 //     verified.
 //  3. Signature: the signed data from this Worker's own view (itself as the
@@ -162,9 +163,10 @@ const promptSubmit = "submit"
 // a request on the connection l (nil for none) that holds the access map m
 // (nil in the legacy model): the device of a signed request, whether a proof
 // is required, its signature, the caller's end of a call with two ends and
-// the replay window. sc is the request's proof, nil for none. A request
-// without a proof that needs none passes; the map decides its device and its
-// authority afterwards.
+// the replay window. sc is the request's proof, nil for none. A request that
+// names a calling Worker needs a proof (epic E5/2); one that names none, and
+// a request the Hub makes on its own, pass without one, and the map decides
+// its device and its authority afterwards.
 func (s *OpServer) checkCaller(l *Link, m *policymap.Map, op string, o *proto.Origin, sc *signedRequest) *proto.Error {
 	src := o.SourceWorkerID
 	if src == "" {
@@ -185,17 +187,18 @@ func (s *OpServer) checkCaller(l *Link, m *policymap.Map, op string, o *proto.Or
 	self := own != "" && src == own
 	var peer *policymap.Peer
 	if m != nil && !self {
-		if peer = mapPeer(m, src); peer == nil && sc != nil {
+		if peer = mapPeer(m, src); peer == nil {
 			return proto.NewError(proto.CodeForbidden, "this Worker's access list does not allow it")
 		}
 	}
 	if sc == nil {
-		switch {
-		case self && l != nil && l.Welcome.CallSignV1 && !hubsOwnRequest(op, *o),
-			peer != nil && peer.SignsCalls:
-			return proto.NewError(proto.CodeCallerProofRequired, "the calling Worker signs its calls, and this request carries no proof of it")
+		// A request that names a calling Worker carries its proof, whatever
+		// the map and the welcome say (epic E5/2, P18); only a request the
+		// Hub makes on its own is no call of this Worker.
+		if self && hubsOwnRequest(op, *o) || s.acceptUnsignedForTest {
+			return nil
 		}
-		return nil
+		return proto.NewError(proto.CodeCallerProofRequired, "this request of a Worker carries no signature of the calling Worker; update the calling Worker")
 	}
 	var pub ed25519.PublicKey
 	switch {

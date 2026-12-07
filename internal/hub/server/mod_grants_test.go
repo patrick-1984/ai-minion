@@ -50,8 +50,7 @@ func (pw *pipeWorker) callFrom(t *testing.T, source, op string, args map[string]
 	}
 	defer st.Reset()
 	_ = st.SetDeadline(time.Now().Add(10 * time.Second))
-	if err := st.WriteFrame(map[string]any{"type": proto.TypeOpRequest, "op": op, "request_id": ops.NewUUIDv7(),
-		"args": args, "source_session": source}); err != nil {
+	if err := st.WriteFrame(callFrame(t, op, args, source)); err != nil {
 		t.Fatal(err)
 	}
 	for {

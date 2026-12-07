@@ -29,6 +29,27 @@ import (
 // admitted last; a connection that changes it marks every Worker for a new
 // map when the registry admits it (policy_push.go).
 
+// Unsigned Worker calls are refused (epic E5/2, change map item H32): a
+// Worker's call of an operation that can reach a Worker is served only when
+// it carries the caller's proof; otherwise the Hub relays nothing and answers
+// caller_proof_required, so that the calling Worker is updated. Calls the Hub
+// answers itself are not affected.
+
+// proofRequired reports whether a Worker's call of op must carry the caller's
+// proof: the operation can reach a Worker (the caller inventory does not say
+// that the Hub always answers it, and it is not an envelope whose inner
+// operation decides).
+func proofRequired(op string) bool {
+	r, ok := ops.LookupCallers(op)
+	return ok && !r.HubAnswers && r.Target != ops.TargetFromInner
+}
+
+// errCallerProofRequired is the answer to an unsigned Worker call that
+// [proofRequired] names.
+func errCallerProofRequired() error {
+	return proto.NewError(proto.CodeCallerProofRequired, "this call carries no signature of the calling Worker; update the calling Worker")
+}
+
 // callerRelay is the proof of a signed call and the bytes of the caller's
 // arguments it signs, as the call frame carried them, with the calling
 // session the call frame named.

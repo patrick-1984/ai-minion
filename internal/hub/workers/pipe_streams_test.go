@@ -219,8 +219,8 @@ func TestRealSessionCarriesEventsPipeCallsTurnsAndRetirement(t *testing.T) {
 		}
 
 		// pipe_send on a call stream, as the Worker identity of the connection.
-		rq := map[string]any{"type": proto.TypeOpRequest, "op": ops.OpPipeSend, "request_id": ops.NewUUIDv7(), "args": map[string]any{
-			"request_id": ops.NewUUIDv7(), "target": map[string]any{"worker_id": ops.NewUUIDv7(), "session_name": "minion-2"}, "text": "hello"}}
+		rq := request(ops.OpPipeSend, map[string]any{
+			"request_id": ops.NewUUIDv7(), "target": map[string]any{"worker_id": ops.NewUUIDv7(), "session_name": "minion-2"}, "text": "hello"}, "")
 		if typ, body := callOnce(t, sess, rq); typ != proto.TypeOpResult || !strings.Contains(string(body), "delivered") {
 			t.Fatalf("round %d: pipe_send answered %s", round, body)
 		}
@@ -311,8 +311,8 @@ func TestHubShutdownInterruptsIdlePipeStreamsOfARealSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = waiting.WriteFrame(map[string]any{"type": proto.TypeOpRequest, "op": ops.OpPipeWait, "request_id": ops.NewUUIDv7(),
-		"args": map[string]any{"target": map[string]any{"worker_id": wk.ID, "session_name": "minion-1"}, "timeout_ms": 120000}})
+	_ = waiting.WriteFrame(request(ops.OpPipeWait,
+		map[string]any{"target": map[string]any{"worker_id": wk.ID, "session_name": "minion-1"}, "timeout_ms": 120000}, ""))
 	eventually(t, "the Worker to be online", func() bool { return h.svc.Registry().IsOnline(wk.ID) })
 	time.Sleep(150 * time.Millisecond)
 

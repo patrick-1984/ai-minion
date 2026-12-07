@@ -143,7 +143,17 @@ func (r *callRig) call(t *testing.T, workerID string, req any) []json.RawMessage
 	return append([]json.RawMessage(nil), st.written...)
 }
 
+// request is the call frame of op as a Worker of this release sends it: a
+// call that can reach a Worker carries a caller proof (epic E5/2;
+// withCallerProof).
 func request(op string, args any, key string) map[string]any {
+	m := unsignedRequest(op, args, key)
+	return withCallerProof(m)
+}
+
+// unsignedRequest is request without a caller proof, as an older Worker
+// sends it.
+func unsignedRequest(op string, args any, key string) map[string]any {
 	m := map[string]any{"type": proto.TypeOpRequest, "op": op, "request_id": ops.NewUUIDv7(), "args": args}
 	if key != "" {
 		m["api_key"] = key

@@ -320,6 +320,11 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 		return ops.WorkersListResult{Workers: out, NotListed: notListed}, nil
 	}
 
+	if c.Caller == nil && proofRequired(op) {
+		// The operation of the envelope can reach a Worker: the call carries
+		// the proof of the calling Worker (epic E5/2).
+		return nil, errCallerProofRequired()
+	}
 	req, err := masterRoute(c.RequestID, op, raw)
 	if err != nil {
 		return nil, err

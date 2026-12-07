@@ -29,6 +29,13 @@ import (
 // chosen by the caller.
 func hubWrite(t *testing.T, svc *workers.Service, workerID, op string, actions []ops.Action, args any) map[string]json.RawMessage {
 	t.Helper()
+	return hubWriteAs(t, svc, workerID, "user-1", op, actions, args)
+}
+
+// hubWriteAs is hubWrite for the person userID: a Worker in map enforcement
+// serves the request when its access map lists that person.
+func hubWriteAs(t *testing.T, svc *workers.Service, workerID, userID, op string, actions []ops.Action, args any) map[string]json.RawMessage {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	st, err := svc.Registry().OpenOp(ctx, workerID, op)
@@ -38,7 +45,7 @@ func hubWrite(t *testing.T, svc *workers.Service, workerID, op string, actions [
 	defer func() { _ = st.Close() }()
 	if err := st.WriteFrame(map[string]any{"type": proto.TypeOpRequest, "op": op, "actions": actions, "args": args,
 		// What the Hub derives from the caller (protocol 2.0): a Worker refuses a message-class op without it.
-		"origin": proto.Origin{Kind: proto.OriginUser, UserID: "user-1"}}); err != nil {
+		"origin": proto.Origin{Kind: proto.OriginUser, UserID: userID}}); err != nil {
 		t.Fatal(err)
 	}
 	type answer struct {

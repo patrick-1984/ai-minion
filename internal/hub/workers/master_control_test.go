@@ -148,7 +148,14 @@ func (r *masterRig) change(revision uint64, active bool) ops.ControlSetBoundMast
 		WorkerID: r.source.ID, SessionName: "prepared", IncarnationID: "first", IfGeneration: &revision, Master: active}
 }
 
+// call is the master call of op as a Worker of this release makes it: with
+// a caller proof when op can reach a Worker (signedCall).
 func (r *masterRig) call(op string) Call {
+	return signedCall(r.unsignedCall(op))
+}
+
+// unsignedCall is call without a caller proof, as an older Worker makes it.
+func (r *masterRig) unsignedCall(op string) Call {
 	b := r.lane.leases["first"].binding
 	return Call{Worker: r.source, TranscriptHash: r.lane.info.TranscriptHash, RequestID: ops.NewUUIDv7(),
 		Master: &proto.MasterCallArgs{Generation: b.Generation, IncarnationID: b.IncarnationID, LeaseID: b.LeaseID,

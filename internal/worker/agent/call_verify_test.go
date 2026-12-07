@@ -486,9 +486,11 @@ func TestCallVerifyTwoEnds(t *testing.T) {
 }
 
 // TestCallVerifyMixedVersions: the rows of the table of mixed versions, step
-// 1, at the target. A peer that does not sign, a person and a Worker on a Hub
-// that does not state call_sign_v1 call without a proof and run with
-// today's arguments; the Hub's own request needs none.
+// 2 (epic E5/2, P18), at the target. A Worker that signs reaches it with its
+// proof. A peer that does not sign, and a Worker of this release on a Hub that
+// does not state call_sign_v1 (a Hub of E4), send no proof: the target refuses
+// their requests with caller_proof_required whatever its map and its welcome
+// say, and nothing runs. A person and the Hub's own request need no proof.
 func TestCallVerifyMixedVersions(t *testing.T) {
 	unsigned := func(op string, origin proto.Origin, args any) map[string]any {
 		rq := relayedRequest(op, origin, nil, nil)
@@ -497,14 +499,20 @@ func TestCallVerifyMixedVersions(t *testing.T) {
 	}
 	pipeArgs := map[string]any{"request_id": ops.NewUUIDv7(), "target": workTarget(), "text": "hi"}
 
-	t.Run("a peer that does not sign", func(t *testing.T) {
-		r := newVerifyRig(t, true, func(m *policymap.Map) { m.Peers[0].SignsCalls = false })
-		if typ, code := r.serve(unsigned(ops.OpPipeSend, workerSession(peerWorker, ownerB, "agent"), pipeArgs)); typ != proto.TypeOpResult {
+	t.Run("a peer that signs", func(t *testing.T) {
+		r := newVerifyRig(t, true, nil)
+		_, rq := r.peerPipeSend("hi")
+		if typ, code := r.serve(rq); typ != proto.TypeOpResult {
 			t.Fatalf("%s %s", typ, code)
 		}
-		var a ops.PipeSendArgs
-		if err := json.Unmarshal(r.ex.requests()[0].Args, &a); err != nil || a.Text != "hi" {
-			t.Fatalf("the executor got %s", r.ex.requests()[0].Args)
+	})
+	t.Run("a peer that does not sign", func(t *testing.T) {
+		r := newVerifyRig(t, true, func(m *policymap.Map) { m.Peers[0].SignsCalls = false })
+		if typ, code := r.serve(unsigned(ops.OpPipeSend, workerSession(peerWorker, ownerB, "agent"), pipeArgs)); typ != proto.TypeError || code != proto.CodeCallerProofRequired {
+			t.Fatalf("%s %s, want caller_proof_required", typ, code)
+		}
+		if n := len(r.ex.requests()); n != 0 {
+			t.Fatalf("the executor got %d requests", n)
 		}
 	})
 	t.Run("a person", func(t *testing.T) {
@@ -516,8 +524,14 @@ func TestCallVerifyMixedVersions(t *testing.T) {
 	})
 	t.Run("a Worker on a Hub that does not state call_sign_v1", func(t *testing.T) {
 		r := newVerifyRig(t, false, func(m *policymap.Map) { m.Peers[0].SignsCalls = false })
-		if typ, code := r.serve(unsigned(ops.OpPipeSend, workerSession(selfWorker, ownerA, "own"), pipeArgs)); typ != proto.TypeOpResult {
-			t.Fatalf("its call to itself: %s %s", typ, code)
+		if typ, code := r.serve(unsigned(ops.OpPipeSend, workerSession(selfWorker, ownerA, "own"), pipeArgs)); typ != proto.TypeError || code != proto.CodeCallerProofRequired {
+			t.Fatalf("its call to itself: %s %s, want caller_proof_required", typ, code)
+		}
+		if typ, code := r.serve(unsigned(ops.OpPipeSend, workerSession(peerWorker, ownerB, "agent"), pipeArgs)); typ != proto.TypeError || code != proto.CodeCallerProofRequired {
+			t.Fatalf("a peer's call: %s %s, want caller_proof_required", typ, code)
+		}
+		if n := len(r.ex.requests()); n != 0 {
+			t.Fatalf("the executor got %d requests", n)
 		}
 	})
 	t.Run("the Hub's own request", func(t *testing.T) {

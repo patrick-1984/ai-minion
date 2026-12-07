@@ -51,7 +51,7 @@ func TestAuditOriginKeepsTheAttributionMembers(t *testing.T) {
 // A Hub write whose origin names the calling session and the grant is audited
 // with them, and so is a write refused for its origin.
 func TestWorkerAuditRecordsTheAttributionMembersOfHubWrites(t *testing.T) {
-	o := newOriginEnv(t, "none")
+	o := newLegacyOriginEnv(t, "none")
 	granted := workerOrigin(otherWorker, "fp-other", ownerB)
 	granted.Grant = true
 	*granted = attributed(*granted, "my planner", proto.OriginProofClaimed)
@@ -137,7 +137,7 @@ func TestCheckOriginIgnoresTheAttributionMembers(t *testing.T) {
 // Through the op server: a verified calling session and a grant id do not make
 // a message acceptable. Only the grant mark and pipe_accept_from decide.
 func TestAttributionMembersDoNotBypassPipeAcceptFrom(t *testing.T) {
-	o := newOriginEnv(t, "none")
+	o := newLegacyOriginEnv(t, "none")
 	plain := workerOrigin(otherWorker, "fp-other", ownerB)
 	*plain = attributed(*plain, "planner", proto.OriginProofVerified)
 	for _, op := range messageOps {
@@ -161,7 +161,7 @@ func TestAttributionMembersDoNotBypassPipeAcceptFrom(t *testing.T) {
 // an origin that carries them, and why this Worker accepts members of a later
 // Hub.
 func TestOriginWithUnknownMembersIsAccepted(t *testing.T) {
-	o := newOriginEnv(t, "owner-workers")
+	o := newLegacyOriginEnv(t, "owner-workers")
 	origin := map[string]any{"kind": "worker", "source_worker_id": peerWorker, "source_worker_fp": "fp-peer",
 		"source_worker_owner_id": ownerA, "a_member_of_a_later_hub": "x", "another": map[string]any{"n": 1}}
 	if typ, code := o.serve(ops.OpSendText, messageArgs(ops.OpSendText), origin); typ != proto.TypeOpResult {
