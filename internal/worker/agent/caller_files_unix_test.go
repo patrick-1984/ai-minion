@@ -178,3 +178,14 @@ func TestReceiptOutboxResendsAfterRestart(t *testing.T) {
 		t.Fatal("a refused receipt is kept")
 	}
 }
+
+// TestCallerCompletedDropsTheProof: the final result of a transfer, which the
+// Worker API and the CLI print, carries no caller proof of the admission.
+func TestCallerCompletedDropsTheProof(t *testing.T) {
+	adm := ops.FileTransferResult{Stage: ops.FileStageAdmitted, TransferID: ops.NewUUIDv7(), LegToken: "token",
+		Caller: &proto.RelayedCallerProof{V: proto.CallProofV1, Nonce: "nonce", Sig: "sig", Args: []byte(`{"path":"a.txt"}`)}}
+	res := completed(adm, nil)
+	if res.Caller != nil || res.LegToken != "" || res.Stage != ops.FileStageCompleted {
+		t.Fatalf("completed result %+v, want no caller and no token", res)
+	}
+}
