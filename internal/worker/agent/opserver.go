@@ -715,13 +715,18 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 	}
 	// The arguments of a verified signed request: the caller's, with the
 	// Hub's own members (call_verify.go).
-	var prompt json.RawMessage
 	if sc != nil {
+		var prompt json.RawMessage
 		if args, prompt, perr = signedArgs(f.Op, sc.callerArgs, f.HubArgs); perr != nil {
 			return Request{}, nil, nil, perr
 		}
-		if m == nil && prompt != nil {
-			args = prompt // the legacy model: the Hub decides the prompt
+		if prompt != nil {
+			// The Hub admitted the send_text only as a submitted prompt (a
+			// Message grant), but the caller signed it without submit: the
+			// Worker adds no Enter the caller did not sign, and it does not
+			// paste a prompt the Hub allows only submitted.
+			return Request{}, nil, nil, proto.NewError(proto.CodeForbidden,
+				"the caller may only send submitted prompts to this session; send the text with submit")
 		}
 		f.Args = args
 	}
@@ -733,17 +738,6 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions,
 			PromptOnly: promptArgs(f.Op, args)}
 		d, err := policymap.Evaluate(m, *mrq)
-		if err != nil && prompt != nil {
-			// The Hub submits the signed send_text of a Message grant as a
-			// prompt (caller inventory, finding 3): it runs as one when the
-			// map allows the prompt and not the text as the caller signed it.
-			p := *mrq
-			p.PromptOnly = promptArgs(f.Op, prompt)
-			if pd, perr := policymap.Evaluate(m, p); perr == nil {
-				d, err, args, mrq = pd, nil, prompt, &p
-				f.Args = args
-			}
-		}
 		if err != nil {
 			if known && op.Write && proto.CodeOf(err) == proto.CodeForbidden {
 				// A write the map refuses leaves its local audit row, as a

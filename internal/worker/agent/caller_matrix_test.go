@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -162,15 +163,24 @@ func serveMapped(t *testing.T, srv *OpServer, m policymap.Map, op string, action
 // hub_args. A bound key's origin names no session: the proof signs none.
 func serveSigned(t *testing.T, srv *OpServer, m policymap.Map, peer *identity.Key, op string, actions []ops.Action, args any, origin *proto.Origin) (json.RawMessage, string, proto.Code) {
 	t.Helper()
+	return serveSignedHub(t, srv, m, peer, op, actions, args, nil, origin)
+}
+
+// serveSignedHub is serveSigned with hub_args set to hub; nil takes the
+// Hub-owned members of args.
+func serveSignedHub(t *testing.T, srv *OpServer, m policymap.Map, peer *identity.Key, op string, actions []ops.Action, args any, hub map[string]json.RawMessage, origin *proto.Origin) (json.RawMessage, string, proto.Code) {
+	t.Helper()
 	raw := callArgs(t, args)
-	var all map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &all); err != nil {
-		t.Fatal(err)
-	}
-	hub := map[string]json.RawMessage{}
-	for _, name := range ops.HubOwnedMembers(op) {
-		if v, ok := all[name]; ok {
-			hub[name] = v
+	if hub == nil {
+		var all map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &all); err != nil {
+			t.Fatal(err)
+		}
+		hub = map[string]json.RawMessage{}
+		for _, name := range ops.HubOwnedMembers(op) {
+			if v, ok := all[name]; ok {
+				hub[name] = v
+			}
 		}
 	}
 	pr := callProof{key: peer, caller: origin.SourceWorkerID, target: selfWorker, op: op, source: origin.SourceSession, args: raw, nonce: newNonce(t)}
@@ -404,14 +414,48 @@ func TestCallerMatrixModifiedHub(t *testing.T) {
 	t.Run("the rule, not origin.grant, lifts pipe_accept_from", func(t *testing.T) {
 		o := newMapEnv(t, "none")
 		nominated := policymap.Rule{SourceSession: "master", Kind: policymap.KindControl, Level: policymap.LevelControl}
-		if _, typ, code := serveSigned(t, o.srv, withRules(nominated), peerKey, ops.OpPipeSend, all, messageArgs(ops.OpPipeSend), peerSession("master", false, false)); code == proto.CodePipeOriginRefused || typ == proto.TypeError && code == proto.CodeCallerProofRequired {
-			t.Fatalf("pipe_send of a nominated session: %s %s, refused for its origin", typ, code)
+		frame, typ, code := serveSigned(t, o.srv, withRules(nominated), peerKey, ops.OpPipeSend, all, messageArgs(ops.OpPipeSend), peerSession("master", false, false))
+		if typ != proto.TypeOpResult {
+			t.Fatalf("pipe_send of a nominated session: %s %s, want a result", typ, code)
+		}
+		if res := writeOutcome(t, frame); res.Outcome != ops.OutcomeDelivered {
+			t.Fatalf("pipe_send of a nominated session: %+v, want delivered", res)
+		}
+		if p := o.host.pastes(); len(p) != 1 || !strings.Contains(p[0].Text, "hi") {
+			t.Fatalf("pipe_send of a nominated session pasted %+v, want the message once", p)
 		}
 		// A bound key has no rule: the local pipe_accept_from still refuses it.
 		bound := &proto.Origin{Kind: proto.OriginAPIKey, UserID: ownerA, KeyID: matrixBoundKey, KeyBoundWorkerID: peerWorker,
 			SourceWorkerID: peerWorker, SourceWorkerFP: "fp-peer", SourceWorkerOwnerID: ownerB}
 		if _, typ, code := serveSigned(t, o.srv, matrixMap(), peerKey, ops.OpPipeSend, all, messageArgs(ops.OpPipeSend), bound); typ != proto.TypeError || code != proto.CodePipeOriginRefused {
 			t.Fatalf("pipe_send of a bound key: %s %s, want pipe_origin_refused", typ, code)
+		}
+	})
+
+	t.Run("a signed paste the Hub admitted only as a prompt", func(t *testing.T) {
+		// The map still holds a Control rule the Hub did not apply (it
+		// admitted a Message grant): the Worker neither adds the Enter the
+		// caller did not sign nor pastes without the Enter the Hub requires.
+		o := newMapEnv(t, "none")
+		args := rawArgs("work", false, map[string]any{"text": "hi", "submit": false, "agent_only": true})
+		prompt := map[string]json.RawMessage{"agent_only": json.RawMessage("true"), "submit": json.RawMessage("true")}
+		frame, typ, code := serveSignedHub(t, o.srv, withRules(control("work")), peerKey, ops.OpSendText, all, args, prompt, peerSession("master", false, false))
+		if typ != proto.TypeError || code != proto.CodeForbidden || !bytes.Contains(frame, []byte("submitted prompts")) {
+			t.Fatalf("a paste admitted as a prompt: %s %s %s, want forbidden naming submitted prompts", typ, code, frame)
+		}
+		if n := len(o.host.eventLog()); n != 0 || len(o.host.pastes()) != 0 {
+			t.Fatalf("the refused request reached the pane: %v", o.host.eventLog())
+		}
+		// The same paste admitted under the Control rule runs as signed.
+		frame, typ, code = serveSigned(t, o.srv, withRules(control("work")), peerKey, ops.OpSendText, all, args, peerSession("master", false, false))
+		if typ != proto.TypeOpResult {
+			t.Fatalf("a paste admitted under Control: %s %s", typ, code)
+		}
+		if res := writeOutcome(t, frame); res.Outcome != ops.OutcomeDelivered {
+			t.Fatalf("a paste admitted under Control: %+v, want delivered", res)
+		}
+		if ev := o.host.eventLog(); len(ev) != 1 || !strings.HasPrefix(ev[0], "paste ") {
+			t.Fatalf("a paste admitted under Control: events %v, want one paste and no Enter", ev)
 		}
 	})
 

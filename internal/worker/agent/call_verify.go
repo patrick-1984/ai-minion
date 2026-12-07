@@ -106,7 +106,7 @@ func hasProof(f OpRequestFrame) bool {
 // Hub decodes a call's arguments (callserver.go), so that both read the same
 // values. submit of send_text is the caller's; prompt is the arguments with
 // the Hub's submit when hub_args submits what the caller's bytes do not, else
-// nil. hub_args that is not a JSON object is invalid_argument.
+// nil (the request is then refused: opserver.go). hub_args that is not a JSON object is invalid_argument.
 func signedArgs(op string, callerArgs []byte, hubArgs json.RawMessage) (args, prompt json.RawMessage, _ *proto.Error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(callerArgs, &obj); err != nil || obj == nil {
