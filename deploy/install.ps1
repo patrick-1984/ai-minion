@@ -7,8 +7,8 @@
 # It finds the latest release (or $env:MINION_VERSION), downloads the Windows
 # preview zip for this machine (amd64 or arm64) and the release's
 # checksums.txt, checks the zip's SHA-256 against checksums.txt, puts
-# minion.exe into "$env:LOCALAPPDATA\Programs\minion", adds that directory to
-# the PATH of the current user when it is missing, and prints "minion version".
+# minion.exe into "$env:LOCALAPPDATA\Programs\minion", puts that directory
+# first in the PATH of the current user, and prints "minion version".
 # When psmux is missing, WinGet installs it for the Worker's sessions.
 # No administrator rights are needed.
 #
@@ -130,14 +130,20 @@ param(
 
         & $installed version
 
+        # $dir goes first in both PATH values: an older entry such as the
+        # releases\... directory of the retired -Join installer would otherwise
+        # still start the old minion.exe. Other entries keep their order.
         $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
         # @() keeps a PATH with one entry a list, so that + appends an element.
         $parts = @($userPath -split ';' | Where-Object { $_ })
-        if ($parts -notcontains $dir) {
-            [Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User')
-            Write-Host "Added $dir to your user PATH (new terminals see it)."
+        if ($parts.Count -eq 0 -or $parts[0] -ne $dir) {
+            [Environment]::SetEnvironmentVariable('Path', ((@($dir) + @($parts | Where-Object { $_ -ne $dir })) -join ';'), 'User')
+            Write-Host "Put $dir first in your user PATH (new terminals see it)."
         }
-        if (($env:Path -split ';') -notcontains $dir) { $env:Path = "$env:Path;$dir" }
+        $current = @($env:Path -split ';' | Where-Object { $_ })
+        if ($current.Count -eq 0 -or $current[0] -ne $dir) {
+            $env:Path = (@($dir) + @($current | Where-Object { $_ -ne $dir })) -join ';'
+        }
 
     } finally {
         Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue
