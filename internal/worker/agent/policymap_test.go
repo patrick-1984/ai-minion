@@ -437,3 +437,21 @@ func TestWorkerMapAppliedWhileEveryOpSlotIsBusy(t *testing.T) {
 		t.Fatalf("acknowledged %d, want 6", got)
 	}
 }
+
+// TestWorkerMapPreviewOnlyEnforcedBeforeTheAck: a signed map that restricts
+// the Worker to preview is enforced before it is acknowledged, even when the
+// welcome did not say so (e4 followups 5).
+func TestWorkerMapPreviewOnlyEnforcedBeforeTheAck(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	if r.f.policy.PreviewOnly() {
+		t.Fatal("preview-only before the map")
+	}
+	m := mapOf(5, reader())
+	m.Self.PreviewOnly = true
+	if got := r.sendMap(0, m); got != 5 {
+		t.Fatalf("acknowledged %d, want 5", got)
+	}
+	if !r.f.policy.PreviewOnly() {
+		t.Fatal("the acknowledged map restricts the Worker to preview, but the Worker does not enforce it")
+	}
+}

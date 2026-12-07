@@ -158,6 +158,12 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 		answer(proto.PolicyAck{Type: proto.TypePolicyAck, Serial: held.Serial})
 		return
 	}
+	if m.Self.PreviewOnly && c.cfg.Policy != nil {
+		// The signed map restricts the Worker to preview: enforced before the
+		// map is acknowledged (the welcome said it too, or the change of the
+		// restriction ends the connection after this map).
+		c.cfg.Policy.SetHubPreviewOnly(true)
+	}
 	l.maps.cur.Store(&m)
 	// The running reads are decided again with the swap, before the log row
 	// is written: a read the map withdrew does not finish during that write.
