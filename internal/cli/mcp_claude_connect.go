@@ -111,7 +111,13 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 				"the folder " + claudeShownPath(e.stateDir) + " except " + config.WorkerConfigFile)
 		}
 	}
+	// A registration record is bound to its Hub: when config.json names
+	// another address (the Worker then cannot resume it), the record's own
+	// address with a fingerprint that names its Hub (or none) repairs it.
+	repair := !enrolled && sd.recordHub != "" && sameHubAddress(sd.recordHub, hub) && !sameHubAddress(stored.hub, hub) &&
+		claudeSameHubIdentity(fp, "", sd)
 	switch {
+	case repair:
 	case (enrolled || waiting) && same:
 		return e.status(ctx, caller), nil
 	case enrolled:

@@ -360,3 +360,44 @@ func TestClaudeConnectTakesTheFingerprintOfARotatedHub(t *testing.T) {
 		}
 	}
 }
+
+// A retained registration bound to Hub A while config.json names Hub B:
+// minion_connect with A repairs config.json, the way out its refusal of B
+// names (v0.33.1 gate finding 12).
+func TestClaudeConnectRepairsTheAddressOfARetainedRegistration(t *testing.T) {
+	old := claudeConnectWait
+	claudeConnectWait = 50 * time.Millisecond
+	t.Cleanup(func() { claudeConnectWait = old })
+	ctx := context.Background()
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	ep := &claudeEndpoint{stateDir: filepath.Join(dir, config.ClaudeStateDirName), socket: filepath.Join(dir, "none.sock"), name: "pc-claude",
+		ver: "v0.28.0", hubSet: make(chan struct{}, 1), hub: "https://b.example", log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		local: &fakeStatus{err: os.ErrNotExist}}
+	if err := ep.saveHubSettings("https://b.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	claudeStoreWith(t, ep.stateDir, key.Public(), "https://a.example")
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://b.example"}); err == nil {
+		t.Fatal("Hub B was taken over the registration bound to A")
+	}
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://a.example", HubFingerprint: key.Fingerprint().String()}); err != nil {
+		t.Fatalf("Hub A of the registration: %v", err)
+	}
+	if st := ep.storedHubSettings(); st.hub != "https://a.example" {
+		t.Fatalf("config.json was not repaired: %+v", st)
+	}
+	other, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ep.saveHubSettings("https://b.example", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ep.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://a.example", HubFingerprint: other.Fingerprint().String()}); err == nil {
+		t.Fatal("another Hub's fingerprint repaired the address")
+	}
+}
