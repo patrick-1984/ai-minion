@@ -195,39 +195,41 @@ func (c *upCode) newKeyBound(ctx context.Context, st *upState) error {
 // Hub at the enrolled address still has the enrolled root and accepts the
 // code or the registration, so that the old key is never retired for an
 // enrollment that cannot follow. The returned settings bind the enrollment
-// of the new key to that root. stop ends the retries of the retirement that
-// this command keeps running meanwhile (the Worker service takes over); the
-// caller calls it when the enrollment is done.
+// of the new key to that root and its certificate memory. stop ends the
+// retries of the retirement that this command keeps running meanwhile (the
+// Worker service takes over); the caller calls it when the enrollment is
+// done. after wraps an error of the enrollment that follows: it says that the
+// key was replaced, when it was.
 func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, code *identity.PairingCode, out io.Writer) (
-	agent.Settings, func(), error) {
-	nothing := func() {}
+	_ agent.Settings, stop func(), after func(error) error, _ error) {
+	nothing, same := func() {}, func(err error) error { return err }
 	// The Hub fingerprint that the enrollment checks: a malformed one stops
 	// here, before the old key is retired.
 	hub, err := config.ResolveWorkerHub(s.Resolver)
 	if err != nil {
-		return s, nothing, err
+		return s, nothing, same, err
 	}
 	expect, err := agent.ParseHubExpectation(hub.Fingerprint)
 	if err != nil {
-		return s, nothing, err
+		return s, nothing, same, err
 	}
 	if err := os.MkdirAll(s.StateDir, 0o700); err != nil {
-		return s, nothing, fmt.Errorf("create the state directory %s: %w", s.StateDir, err)
+		return s, nothing, same, fmt.Errorf("create the state directory %s: %w", s.StateDir, err)
 	}
 	st, err := store.OpenContext(ctx, s.StateDir)
 	if err != nil {
-		return s, nothing, fmt.Errorf("open the Worker state in %s: %w", s.StateDir, err)
+		return s, nothing, same, fmt.Errorf("open the Worker state in %s: %w", s.StateDir, err)
 	}
 	defer func() { _ = st.Close() }()
 	enr := agent.NewEnrollments(st, s.StateDir)
 	cur, enrolled, err := enr.Load(ctx)
 	if err != nil {
-		return s, nothing, fmt.Errorf("read the enrollment: %w", err)
+		return s, nothing, same, fmt.Errorf("read the enrollment: %w", err)
 	}
 	if enrolled && !sameHubURL(cur.HubURL, hub.Server) {
 		// The settings changed since the question: the old key is retired at
 		// the Hub of the enrollment, the new one would enroll elsewhere.
-		return s, nothing, fmt.Errorf("this Worker is enrolled with the Hub at %s, and its settings name the Hub at %s; --%s renews the key "+
+		return s, nothing, same, fmt.Errorf("this Worker is enrolled with the Hub at %s, and its settings name the Hub at %s; --%s renews the key "+
 			"at the Hub the Worker is enrolled with, so nothing was changed", safeURL(cur.HubURL), safeURL(hub.Server), newKeyFlag)
 	}
 	if !enrolled {
@@ -238,38 +240,42 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, cod
 		// it. Another code, the other path or another Hub does not.
 		er, enrolling, err := enr.LoadEnrollResume(ctx)
 		if err != nil {
-			return s, nothing, err
+			return s, nothing, same, err
 		}
-		rec, registering, err := enr.LoadRegisterResume(ctx)
+		rec, registered, err := enr.LoadRegisterResume(ctx)
 		if err != nil {
-			return s, nothing, err
+			return s, nothing, same, err
 		}
 		enrolling = enrolling && code != nil && er.PairingID == code.PairingID() && sameHubEndpoint(er.HubURL, hub.Server)
-		registering = registering && sameHubEndpoint(rec.HubURL, hub.Server)
-		byCode := registering && rec.Basis == store.RegisterBasisCode
-		if code != nil && byCode {
-			// The record does not say which code started it.
-			return s, nothing, fmt.Errorf("a registration that an invitation code started waits at the Hub at %s with the current key; "+
-				"run the command without --%s to continue it, or run minion worker reset to drop it first. Nothing was changed",
-				safeURL(rec.HubURL), newKeyFlag)
-		}
-		if code == nil && registering || code != nil && enrolling {
+		registering := registered && code == nil && sameHubEndpoint(rec.HubURL, hub.Server)
+		if registering || enrolling {
 			_, _ = fmt.Fprintln(out, "Kept the Worker key: its enrollment with the Hub is under way with that key.")
-			return s, nothing, nil
+			// An old key whose retirement is still pending (an earlier run
+			// could not reach its Hub) is retried while this command runs.
+			stop := startRetirement(ctx, s, d, enr, out)
+			return s, stop, same, nil
+		}
+		if registered {
+			// A registration request of this key may still be approved at
+			// its Hub, which would then admit the key: it is not replaced
+			// while the registration runs.
+			return s, nothing, same, fmt.Errorf("a registration of the current Worker key is under way with the Hub at %s, so --%s did not "+
+				"replace that key. Finish the registration or let it end, then run the command again. Nothing was changed",
+				safeURL(rec.HubURL), newKeyFlag)
 		}
 	}
 	if enrolled {
 		if _, keyErr := enr.LoadKey(); errors.Is(keyErr, agent.ErrNoWorkerKey) {
 			// Without the old key, the Hub cannot be asked to retire it.
-			return s, nothing, errors.New("the key of this enrolled Worker is missing on this machine, so it cannot be retired at the Hub; " +
+			return s, nothing, same, errors.New("the key of this enrolled Worker is missing on this machine, so it cannot be retired at the Hub; " +
 				"nothing was changed. Remove this Worker on the Hub's Workers page, then run minion worker reset and enroll it again")
 		}
 		root, err := identity.FingerprintOf(cur.Pin.Pub)
 		if err != nil {
-			return s, nothing, err
+			return s, nothing, same, err
 		}
 		if !expect.IsZero() && !expect.Matches(cur.Pin.Pub) {
-			return s, nothing, fmt.Errorf("the Hub fingerprint in the settings (hub_fingerprint) is not the Hub key this Worker is enrolled "+
+			return s, nothing, same, fmt.Errorf("the Hub fingerprint in the settings (hub_fingerprint) is not the Hub key this Worker is enrolled "+
 				"with (%s); --%s renews the key at that Hub, so nothing was changed. Set hub_fingerprint to that key or remove it", root, newKeyFlag)
 		}
 		probe := d.probe
@@ -278,7 +284,7 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, cod
 		}
 		incumbent := transport.Ratchet{Root: cur.Pin.Pub, MaxSerial: cur.Ratchet.MaxSerial, CertSHA256: cur.Ratchet.CertSHA256}
 		if err := probe(ctx, hub.Server, cur.Pin.Pub, incumbent, code); err != nil {
-			return s, nothing, fmt.Errorf("checked the Hub before the new key: %w; nothing was changed", err)
+			return s, nothing, same, fmt.Errorf("checked the Hub before the new key: %w; nothing was changed", err)
 		}
 		// The new key enrolls only with the Hub key the old one was retired at.
 		pinned := *s.Resolver
@@ -287,17 +293,27 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, cod
 		// ... and only with a certificate that the retirement of the old
 		// key would accept.
 		s.RenewedRatchet = incumbent
+		after = afterNewKey(string(root))
 	}
 	if _, err := agent.RenewConfirmedIdentity(ctx, enr, d.confirmed); err != nil {
-		return s, nothing, fmt.Errorf("new Worker key: %w; no service was installed or changed", err)
+		return s, nothing, same, fmt.Errorf("new Worker key: %w; no service was installed or changed", err)
 	}
 	if enrolled {
 		_, _ = fmt.Fprintln(out, "Created a new Worker key and ended the old enrollment.")
 	} else {
 		_, _ = fmt.Fprintln(out, "Created a new Worker key.")
+		after = afterNewKey("")
 	}
+	return s, startRetirement(ctx, s, d, enr, out), after, nil
+}
+
+// startRetirement makes the first attempt to retire the pending revocations
+// of enr and, while one stays pending, keeps retrying it until the returned
+// stop is called (the Worker service takes over).
+func startRetirement(ctx context.Context, s agent.Settings, d workerCodeDeps, enr *agent.Enrollments, out io.Writer) func() {
+	nothing := func() {}
 	if pending, err := enr.RetiredStore().List(); err == nil && len(pending) == 0 {
-		return s, nothing, nil
+		return nothing
 	}
 	dialer := d.hubDialer
 	if dialer == nil {
@@ -306,7 +322,7 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, cod
 	ret := retireOldIdentity(ctx, agent.RetirerConfig{Store: enr.RetiredStore(), Dialer: dialer, Name: s.Name, Logger: s.Logger},
 		d.retireWait, out)
 	if ret == nil {
-		return s, nothing, nil
+		return nothing
 	}
 	// Retried while this command runs (a registration can wait long).
 	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -315,17 +331,26 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, cod
 		defer close(done)
 		ret.Run(rctx)
 	}()
-	return s, func() { cancel(); <-done }, nil
+	return func() { cancel(); <-done }
 }
 
-// errAfterNewKey says, for an error of the enrollment that follows the key
-// renewal, that the renewal already happened.
-func errAfterNewKey(err error) error {
-	if err == nil {
-		return nil
+// afterNewKey returns what wraps an error of the enrollment that follows a key
+// renewal: it says that the renewal already happened and how to enroll the
+// new key. root is the fingerprint of the Hub key the old enrollment had (""
+// for a Worker that was not enrolled): the retry names it, so that the new
+// key enrolls only with that Hub.
+func afterNewKey(root string) func(error) error {
+	return func(err error) error {
+		if err == nil {
+			return nil
+		}
+		if root == "" {
+			return fmt.Errorf("%w. The Worker already has its new key (see above): run the command again with an invitation code "+
+				"or --register to enroll the new key", err)
+		}
+		return fmt.Errorf("%w. The Worker already has its new key and its old enrollment ended (see above): run the command again "+
+			"with an invitation code or --register, and with --hub-fingerprint %s, to enroll the new key with the same Hub", err, root)
 	}
-	return fmt.Errorf("%w. The Worker already has its new key and its old enrollment ended (see above): run the command again "+
-		"with an invitation code or --register to enroll the new key", err)
 }
 
 // retireOldIdentity makes the first attempt to retire the replaced identities

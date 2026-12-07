@@ -367,19 +367,20 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		}
 	}
 	// The usage acceptance is staged for the enrollment that follows: with
-	// --new-key after the renewal, so that the old enrollment never takes it.
-	stageUsage := func() error {
+	// --new-key after the renewal, so that the old enrollment never takes it,
+	// and bound to the Hub key the renewal verified (rres).
+	stageUsage := func(rres *config.Resolver) error {
 		if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
-			core, err := config.ResolveWorkerCore(res)
+			core, err := config.ResolveWorkerCore(rres)
 			if err != nil {
 				return err
 			}
-			return prepareUpUsage(cmd, deps, res, core.StateDir, nil)
+			return prepareUpUsage(cmd, deps, rres, core.StateDir, nil)
 		}
 		return nil
 	}
 	if !deps.code.renews() {
-		if err := stageUsage(); err != nil {
+		if err := stageUsage(res); err != nil {
 			return err
 		}
 	}
@@ -411,12 +412,11 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 			return err
 		}
 		var stop func()
-		if s, stop, err = renewWorkerKey(cmdContext(cmd), s, deps.code.confirmedDeps(deps.codes), code, cmd.OutOrStdout()); err != nil {
+		if s, stop, afterRenewal, err = renewWorkerKey(cmdContext(cmd), s, deps.code.confirmedDeps(deps.codes), code, cmd.OutOrStdout()); err != nil {
 			return err
 		}
 		defer stop()
-		afterRenewal = errAfterNewKey
-		if err := stageUsage(); err != nil {
+		if err := stageUsage(s.Resolver); err != nil {
 			return afterRenewal(err)
 		}
 	}
@@ -639,11 +639,10 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	afterRenewal := func(err error) error { return err }
 	if deps.code.renews() && !helper {
 		var stop func()
-		if hookSettings, stop, err = renewWorkerKey(ctx, hookSettings, deps.code.confirmedDeps(deps.codes), code, out); err != nil {
+		if hookSettings, stop, afterRenewal, err = renewWorkerKey(ctx, hookSettings, deps.code.confirmedDeps(deps.codes), code, out); err != nil {
 			return err
 		}
 		defer stop()
-		afterRenewal = errAfterNewKey
 	}
 	switch {
 	case helper:
@@ -711,7 +710,8 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	if err := st.give(); err != nil {
 		return err
 	}
-	if err := prepareUpUsage(cmd, deps, res, stateDir, owner); err != nil {
+	// After a key renewal in this process, the Hub key it verified.
+	if err := prepareUpUsage(cmd, deps, hookSettings.Resolver, stateDir, owner); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "Settings saved to %s.\n", path)
