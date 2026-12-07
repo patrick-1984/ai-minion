@@ -94,7 +94,7 @@ func TestCompatE5(t *testing.T) {
 	t.Run("a caller that signs and a target that does not verify", func(t *testing.T) {
 		a := startE5Peer(t, ph, ownerID, "caller-2", true, true)
 		old := startOlderE5Peer(t, ph, ownerID, "target-2")
-		e5Grant(t, ph, a, old, ownerID)
+		e5GrantLevel(t, ph, a, old, ownerID, e5Control) // the thin client has no Message prompts
 		if err := a.sendText(map[string]any{"worker_id": old.wid, "session_name": "work"}, "TODAYS-REQUEST"); err != nil {
 			t.Fatalf("a signed send_text to an older Worker: %v", err)
 		}
@@ -230,7 +230,7 @@ func TestCompatE5Step2(t *testing.T) {
 	old := startOlderE5Peer(t, ph, ownerID, "old-box")
 	cur := startE5Peer(t, ph, ownerID, "current-box", true, true)
 	e5Grant(t, ph, old, cur, ownerID)
-	e5Grant(t, ph, cur, old, ownerID)
+	e5GrantLevel(t, ph, cur, old, ownerID, e5Control) // the thin client has no Message prompts
 	cur.waitPeer(t, old, false)
 	if w, ok := old.cc.Welcome(); !ok || w.CallSignV1 {
 		t.Fatalf("the welcome of the older Worker = %+v, want no call_sign_v1", w)
@@ -292,7 +292,9 @@ func startE5Peer(t *testing.T, ph *shareHub, ownerID, name string, mapped, signs
 // before E5, as a target: it announces neither policy.map nor call.sign, and
 // its op server (olderOpServer) runs what the Hub relays without checking a
 // caller's proof. It plays the thin clients as well, which only receive
-// requests.
+// requests: it announces exactly their operations and features, so a grant
+// that reaches it is one a thin client supports (Control; a Message prompt
+// needs send_text.agent_only, which the thin clients lack).
 func startOlderE5Peer(t *testing.T, ph *shareHub, ownerID, name string) *e5Peer {
 	t.Helper()
 	return startE5PeerWith(t, ph, ownerID, name, false, false, true)
@@ -338,7 +340,19 @@ func startE5PeerWith(t *testing.T, ph *shareHub, ownerID, name string, mapped, s
 	if err != nil {
 		t.Fatal(err)
 	}
+	opList := ex.Ops
+	if older {
+		// The operations the thin client serves (clients/core/mt_worker.c).
+		opList = func() []string {
+			return []string{ops.OpSessionsList, ops.OpSessionSnapshot, ops.OpSessionCapture, ops.OpSendText, ops.OpSendKeys,
+				ops.OpShareGet, ops.OpShareSet}
+		}
+	}
 	features := func() []string {
+		if older {
+			// Exactly what the thin client announces (clients/core/mt_worker.c).
+			return proto.NormaliseFeatures([]string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim})
+		}
 		f := slices.Clone(ex.Features())
 		if mapped {
 			f = append(f, proto.FeaturePolicyMap)
@@ -349,7 +363,7 @@ func startE5PeerWith(t *testing.T, ph *shareHub, ownerID, name string, mapped, s
 		return proto.NormaliseFeatures(f)
 	}
 	p.conn, err = agent.NewConnector(agent.ConnectorConfig{
-		HubURL: "https://" + ph.addr, Name: name, Ops: ex.Ops, Features: features, Key: enr.LoadKey, Enrollment: enr,
+		HubURL: "https://" + ph.addr, Name: name, Ops: opList, Features: features, Key: enr.LoadKey, Enrollment: enr,
 		Policy: policy, PolicyLog: st, Dialer: agent.NewHubDialer(),
 		Backoff:  &transport.Backoff{Initial: 5 * time.Millisecond, Max: 40 * time.Millisecond},
 		IdlePoll: 20 * time.Millisecond,
@@ -502,8 +516,20 @@ func (p *e5Peer) call(op string, args any) error {
 // "work" of b (both Workers of owner).
 func e5Grant(t *testing.T, ph *shareHub, a, b *e5Peer, owner string) {
 	t.Helper()
+	e5GrantLevel(t, ph, a, b, owner, e5Message)
+}
+
+// The grant levels of e5GrantLevel.
+const (
+	e5Message = 2
+	e5Control = 3
+)
+
+// e5GrantLevel is e5Grant at the level level.
+func e5GrantLevel(t *testing.T, ph *shareHub, a, b *e5Peer, owner string, level int) {
+	t.Helper()
 	if _, err := ph.st.PutSessionGrant(context.Background(), store.SessionGrantRow{SourceWorkerID: a.wid, SourceSession: "agent",
-		TargetWorkerID: b.wid, TargetSession: "work", Level: 2, Authority: store.GrantAuthorityOwner, GrantedBy: owner,
+		TargetWorkerID: b.wid, TargetSession: "work", Level: level, Authority: store.GrantAuthorityOwner, GrantedBy: owner,
 		SourceOwnerID: owner, TargetOwnerID: owner, UpdatedAt: store.UnixMS(time.Now())}, 0, store.GrantWrite{ActorID: owner}); err != nil {
 		t.Fatal(err)
 	}
