@@ -141,13 +141,14 @@ func (s *Service) AwaitDeviceSignIn(ctx context.Context, d *DeviceSignIn) (Ident
 // form, or in the Authorization header when the provider names only
 // client_secret_basic (p.basicAuth); a fixed style keeps every poll at one
 // request, where the detection of the style would send each pending poll
-// twice.
+// twice. A public client (no secret) sends only its client id in the form,
+// never an Authorization header with an empty password.
 func (p *Provider) deviceOAuth(scopes []string) *oauth2.Config {
 	c := p.oauth("")
 	c.Scopes = scopes
 	c.Endpoint.DeviceAuthURL = p.deviceAuthURL
 	c.Endpoint.AuthStyle = oauth2.AuthStyleInParams
-	if p.basicAuth {
+	if p.basicAuth && p.cfg.ClientSecret.Reveal() != "" {
 		c.Endpoint.AuthStyle = oauth2.AuthStyleInHeader
 	}
 	return c

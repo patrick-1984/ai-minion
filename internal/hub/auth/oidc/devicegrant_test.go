@@ -128,6 +128,25 @@ func TestDeviceSignIn(t *testing.T) {
 			t.Errorf("secret in the form %v, polls %d", idp.deviceForm.Get("client_secret") != "", idp.devicePolls)
 		}
 	})
+	// A public client (no secret) on a provider that names only
+	// client_secret_basic: the polls send the client id in the form and no
+	// Authorization header with an empty password (follow-up A8).
+	t.Run("public client, client_secret_basic only", func(t *testing.T) {
+		t.Parallel()
+		svc, idp := newDeviceService(t, func(f *fakeIdP) {
+			f.basicOnly = true
+			f.ClientSecret = ""
+			f.deviceAnswers = []string{"pending", "ok"}
+		})
+		if _, ident, err := deviceSignIn(t, svc); err != nil || ident.Subject != "user-1" {
+			t.Fatalf("sign-in = %+v, %v", ident, err)
+		}
+		idp.mu.Lock()
+		defer idp.mu.Unlock()
+		if idp.pollAuthHeader || idp.devicePolls != 2 {
+			t.Errorf("Authorization header on a poll %v, polls %d", idp.pollAuthHeader, idp.devicePolls)
+		}
+	})
 	t.Run("ID token verified", func(t *testing.T) {
 		t.Parallel()
 		svc, _ := newDeviceService(t, func(f *fakeIdP) { f.badIDToken = true })
