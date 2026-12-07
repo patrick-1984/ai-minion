@@ -496,7 +496,10 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	// A file_pull changes state by its API classification, but its
 	// preparation only reads the source: it is decided again as a running
 	// read, so that a withdrawal ends it before its result reaches the Hub.
-	readLike := !write || rq.Op == ops.OpFilePull
+	//
+	// worker_logs is classified as changing state too, but it only copies the
+	// Worker's log: it is decided again as a running read as well.
+	readLike := !write || rq.Op == ops.OpFilePull || rq.Op == ops.OpWorkerLogs
 	progress := out.progress
 	var call *mapCall
 	if mrq != nil {

@@ -103,12 +103,16 @@ func (d *debugRemote) check(rq Request, workerID string) error {
 	return nil
 }
 
-func (d *debugRemote) handleDebug(_ context.Context, rq Request) (any, error) {
+func (d *debugRemote) handleDebug(ctx context.Context, rq Request) (any, error) {
 	_, args, err := prepare[ops.WorkerDebugArgs](rq)
 	if err != nil {
 		return nil, err
 	}
 	if err := d.check(rq, args.WorkerID); err != nil {
+		return nil, err
+	}
+	// The switch is decided again by the access map in force (A18).
+	if err := decideWriteAgain(ctx); err != nil {
 		return nil, err
 	}
 	if !args.Enabled {
