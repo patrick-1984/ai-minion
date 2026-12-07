@@ -36,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -404,7 +405,7 @@ func (l *loginRun) finish(cmd *cobra.Command, path string, p api.CLISignInPollRe
 		// earlier sign-in at another Hub is signed out with the trust saved
 		// for it (environment, configuration), never with those flags.
 		outCmd := cmd
-		if old.HubURL != l.hubURL {
+		if !sameLoginHub(old.HubURL, l.hubURL) {
 			outCmd = &cobra.Command{}
 			outCmd.SetContext(cmd.Context())
 		}
@@ -418,6 +419,32 @@ func (l *loginRun) finish(cmd *cobra.Command, path string, p api.CLISignInPollRe
 	}
 	l.printf("Signed in to %s as %s. The sign-in is kept in %s until minion logout.\n", hubLabel(l.hubURL), proto.SafeText(p.Username, 255), path)
 	return nil
+}
+
+// sameLoginHub reports whether a and b address the same Hub API as the client
+// uses it: scheme and host compared without letter case, a default port
+// dropped, and the path without trailing slashes (a base path is kept, so
+// two Hubs under different paths stay apart).
+func sameLoginHub(a, b string) bool {
+	norm := func(raw string) (string, bool) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Host == "" {
+			return "", false
+		}
+		scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+			port = ""
+		}
+		if port != "" {
+			host = net.JoinHostPort(host, port)
+		} else if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/"), true
+	}
+	na, okA := norm(a)
+	nb, okB := norm(b)
+	return okA && okB && na == nb
 }
 
 // signOut revokes the login key of the sign-in l at its Hub, with the key

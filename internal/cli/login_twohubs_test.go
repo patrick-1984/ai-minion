@@ -115,3 +115,46 @@ func TestLoginLogoutWaitsForTheLockOfTheLoginFile(t *testing.T) {
 		t.Fatalf("valid keys after logout = %d", keys)
 	}
 }
+
+// Signing in again to the same Hub, spelt another way (a trailing slash),
+// keeps the command's TLS flags for the revocation of the earlier key: it is
+// the same Hub, whose trust the flags name (v0.33.1 gate, finding 10).
+func TestLoginAgainAtTheSameHubSpeltAnotherWayKeepsTheFlags(t *testing.T) {
+	b := newLoginHubOwnCert(t)
+	file := filepath.Join(t.TempDir(), "login.json")
+	deps := loginTestDeps(file, map[string]string{})
+	if code, out, errs := runLoginCmd(deps, "login", "--server", b.srv.URL, "--"+flagHubCAFile, b.caFile); code != 0 {
+		t.Fatalf("first login: exit %d, %q %q", code, out, errs)
+	}
+	first := readSignIn(t, file)
+	if code, out, errs := runLoginCmd(deps, "login", "--server", b.srv.URL+"/", "--"+flagHubCAFile, b.caFile); code != 0 {
+		t.Fatalf("second login with a trailing slash: exit %d, %q %q", code, out, errs)
+	}
+	if b.valid(first.Key) {
+		t.Fatal("the earlier key is still valid")
+	}
+	if second := readSignIn(t, file); second.Key == first.Key || !b.valid(second.Key) {
+		t.Fatal("the new key was not kept")
+	}
+}
+
+func TestSameLoginHub(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"https://hub.example", "https://hub.example/", true},
+		{"https://Hub.Example", "HTTPS://hub.example", true},
+		{"https://hub.example:443/", "https://hub.example", true},
+		{"https://hub.example/minion", "https://hub.example/minion/", true},
+		{"https://hub.example/a", "https://hub.example/b", false},
+		{"https://hub.example", "https://hub.example:8443", false},
+		{"https://hub.example", "https://other.example", false},
+		{"https://[2001:db8::1]/", "https://[2001:DB8::1]", true},
+		{"", "https://hub.example", false},
+	} {
+		if got := sameLoginHub(c.a, c.b); got != c.same {
+			t.Errorf("sameLoginHub(%q, %q) = %v, want %v", c.a, c.b, got, c.same)
+		}
+	}
+}
