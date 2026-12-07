@@ -138,6 +138,17 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		}
 		log.Info("recovered the Hub address from the enrollment (a join that did not finish saving its settings, or a join token of an earlier release)", "hub", hubLabel(rec.URL))
 	}
+	if hub.Server == "" {
+		if u, ok := pendingRegistrationHub(ctx, enr); ok {
+			// A first install that stopped after the Hub had the Worker key
+			// and before the settings were saved (flow 4.3): the address
+			// of the Hub that the resume record authenticated, also for the
+			// connection after the approval.
+			hub.Server = u
+			log.Info("recovered the Hub address from the registration that waits (an install that did not finish saving its settings)",
+				"hub", hubLabel(u))
+		}
+	}
 	// A configured hub_fingerprint that is malformed refuses the start: it is
 	// never read as "absent" (the operator asked for a check).
 	expect, err := ParseHubExpectation(hub.Fingerprint)
@@ -369,6 +380,27 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		}
 		return nil
 	}, nil
+}
+
+// pendingRegistrationHub returns the Hub address of a Worker that is not
+// enrolled and holds the record of a registration that waits: the
+// registration resume record, or the enrolment resume record of a code
+// exchange whose answer was lost. Both are written only after the exchange
+// authenticated that Hub, and only until the Worker is enrolled or reset.
+func pendingRegistrationHub(ctx context.Context, enr *Enrollments) (string, bool) {
+	if _, enrolled, err := enr.Load(ctx); err != nil || enrolled {
+		return "", false
+	}
+	u := ""
+	if rec, ok, err := enr.LoadRegisterResume(ctx); err == nil && ok {
+		u = rec.HubURL
+	} else if er, ok, err := enr.LoadEnrollResume(ctx); err == nil && ok {
+		u = er.HubURL
+	}
+	if u == "" || validateHubURL(u) != nil {
+		return "", false
+	}
+	return u, true
 }
 
 // autoRegister continues the registration of a Worker that has a Hub address,

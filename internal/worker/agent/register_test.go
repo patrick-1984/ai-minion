@@ -1235,3 +1235,40 @@ func TestPreRegistrationWorkerApprovalAddress(t *testing.T) {
 		t.Error("the enrolment resume record was kept")
 	}
 }
+
+// A first install that stopped after the Hub had the Worker key and before
+// the settings named the Hub: the service takes the Hub address from the
+// record of the registration that waits, before the conversion (the
+// enrolment resume record of the code exchange) and after it (the
+// registration resume record); nothing without such a record, and nothing
+// once the Worker is enrolled (v0.33.1, e4 followups 5).
+func TestPreRegistrationServiceHubFromRecord(t *testing.T) {
+	ctx := context.Background()
+	h := newStubRegHub(t)
+	w := lostCodeAnswer(t, h)
+	if u, ok := pendingRegistrationHub(ctx, w.enr); !ok || u != h.url() {
+		t.Fatalf("before the conversion = %q, %v", u, ok)
+	}
+	r := w.registerer(t, h.url(), resumingCode)
+	done, cancel := startRegister(r)
+	defer cancel()
+	c := h.next(t)
+	c.pending(approvalFrame(h.url(), "req-pre"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	if _, ok := w.record(t); ok {
+		t.Fatal("the enrolment resume record was kept beside the registration")
+	}
+	if u, ok := pendingRegistrationHub(ctx, w.enr); !ok || u != h.url() {
+		t.Fatalf("after the conversion = %q, %v", u, ok)
+	}
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatalf("run: %v", out.err)
+	}
+	if u, ok := pendingRegistrationHub(ctx, w.enr); ok {
+		t.Fatalf("enrolled = %q", u)
+	}
+	if u, ok := pendingRegistrationHub(ctx, newCodeWorker(t, "").enr); ok {
+		t.Fatalf("no record = %q", u)
+	}
+}
