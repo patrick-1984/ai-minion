@@ -171,6 +171,31 @@ func TestRefusesTooLongSocketPath(t *testing.T) {
 	}
 }
 
+// TestLongTempDirUsesShortSocketDir: a t.TempDir() too long for a socket
+// (long test name or TMPDIR) puts the socket below a short private directory,
+// which is removed in the cleanup.
+func TestLongTempDirUsesShortSocketDir(t *testing.T) {
+	short := filepath.Join(t.TempDir(), "s")
+	if err := os.Mkdir(short, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeT{dir: "/tmp/" + strings.Repeat("d", maxSocketPath)}
+	cfg := config{
+		lookPath:   func(string) (string, error) { return "/nonexistent/tmux-must-not-run", nil },
+		environ:    envWith(),
+		uid:        1,
+		socketName: socketFile,
+		shortDir:   func() (string, error) { return short, nil },
+	}
+	runFake(f, func() { newServer(f, cfg) })
+	if strings.Contains(f.fatal, "too long") || !strings.Contains(f.fatal, filepath.Join(short, socketFile)) {
+		t.Fatalf("expected the start on the short socket, got fatal %q", f.fatal)
+	}
+	if _, err := os.Stat(short); !os.IsNotExist(err) {
+		t.Fatalf("the short socket directory was not removed: %v", err)
+	}
+}
+
 func TestMissingTmuxSkips(t *testing.T) {
 	f := &fakeT{dir: t.TempDir()}
 	cfg := config{lookPath: missingTmux, environ: envWith("HOME=/h"), uid: 1, socketName: socketFile}

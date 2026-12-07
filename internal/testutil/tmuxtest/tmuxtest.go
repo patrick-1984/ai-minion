@@ -52,6 +52,9 @@ type config struct {
 	environ    func() []string
 	uid        int
 	socketName string
+	// shortDir makes a new private directory with a short path, for the
+	// socket of a test whose t.TempDir() is too long for one.
+	shortDir func() (string, error)
 }
 
 func realConfig() config {
@@ -60,6 +63,7 @@ func realConfig() config {
 		environ:    os.Environ,
 		uid:        os.Getuid(),
 		socketName: socketFile,
+		shortDir:   func() (string, error) { return os.MkdirTemp("/tmp", "mt") },
 	}
 }
 
@@ -75,8 +79,9 @@ type Server struct {
 	proc procInspector
 }
 
-// New starts a tmux server on a private socket below t.TempDir() and kills
-// that server (that socket only) in t.Cleanup.
+// New starts a tmux server on a private socket below t.TempDir() (or, when
+// that path is too long for a socket, below a new private directory in /tmp)
+// and kills that server (that socket only) in t.Cleanup.
 //
 // It skips the test when tmux is not installed, except when MINION_REQUIRE_TMUX=1,
 // where it fails. It fails the test when the socket path equals the default
@@ -99,6 +104,14 @@ func newServer(t testingT, cfg config) *Server {
 		return nil
 	}
 	socket := filepath.Join(t.TempDir(), cfg.socketName)
+	if len(socket) > maxSocketPath && cfg.shortDir != nil {
+		// A long test name or TMPDIR: the socket goes to a private directory
+		// with a short path, removed after the server is killed.
+		if dir, err := cfg.shortDir(); err == nil {
+			t.Cleanup(func() { _ = os.RemoveAll(dir) })
+			socket = filepath.Join(dir, cfg.socketName)
+		}
+	}
 	def := defaultSocketPath(environ, cfg.uid)
 	if sameSocket(socket, def) {
 		t.Fatalf("tmuxtest: refusing to use %s: it is the default tmux socket of the user", socket)
