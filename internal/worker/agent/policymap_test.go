@@ -470,3 +470,29 @@ func TestWorkerMapRefusedDropsTheHeldMap(t *testing.T) {
 		t.Fatalf("the connection still decides by the map %d after a refused map", held.Serial)
 	}
 }
+
+// TestWorkerMapRevokedKeyReplacesALiveMap: a key that a live map lists runs;
+// the next map on the same connection, without that key (it was revoked),
+// refuses it (e4 followups 13, revoked-key test strength).
+func TestWorkerMapRevokedKeyReplacesALiveMap(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	keyRequest := func() (string, proto.Code) {
+		rq := opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)
+		rq["origin"] = proto.Origin{Kind: proto.OriginAPIKey, UserID: "user-1", KeyID: "key-1"}
+		body := r.hubs[0].sendFrame(t, rq)
+		typ, _ := proto.FrameType(body)
+		var e proto.ErrorFrame
+		_ = json.Unmarshal(body, &e)
+		return typ, e.Code
+	}
+	withKey := reader()
+	withKey.Keys = []policymap.Key{{KeyID: "key-1", Name: "ci", Actions: []ops.Action{ops.ActionRead}}}
+	r.sendMap(0, mapOf(5, withKey))
+	if typ, code := keyRequest(); typ != proto.TypeOpResult {
+		t.Fatalf("the listed key: %s %s, want a result", typ, code)
+	}
+	r.sendMap(0, mapOf(6, reader()))
+	if typ, code := keyRequest(); typ != proto.TypeError || code != proto.CodeForbidden {
+		t.Fatalf("the key after the map without it: %s %s, want forbidden", typ, code)
+	}
+}
