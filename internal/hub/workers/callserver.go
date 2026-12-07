@@ -577,10 +577,18 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		fail(proto.NewError(proto.CodeForbidden, "not allowed"))
 		return
 	}
-	if req.Caller == nil && proofRequired(req.Op) {
-		// A Worker's call that can reach a Worker carries its proof (epic
-		// E5/2): nothing is relayed without one.
-		fail(errCallerProofRequired())
+	if err := proofGate(req.Op, req.Caller); err != nil {
+		// A Worker's call that can reach a Worker carries its proof, in its
+		// form (epic E5/2): nothing is relayed without one. A refused write
+		// leaves its audit row, as any other refusal of a write.
+		if op.ChangesState() {
+			ev := audit.Event{Actor: actor, Action: op.Name, Target: rawTarget(req.Args), Outcome: "denied", Detail: proofRefusalDetail(err)}
+			if req.SourceSession != "" {
+				ev.Source = workerID + ":" + req.SourceSession
+			}
+			s.auditEvent(ctx, ev)
+		}
+		fail(err)
 		return
 	}
 	args, reqWorker, err := s.decodeArgs(ctx, pr, workerID, op, req.Args)

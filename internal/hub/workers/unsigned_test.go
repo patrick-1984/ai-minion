@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/audit"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -142,6 +144,77 @@ func TestUnsignedRefused(t *testing.T) {
 		}
 		if r.wrote() {
 			t.Fatal("the Hub relayed an unsigned master call")
+		}
+	})
+}
+
+// TestProofGateMalformedAndAudit: the Hub refuses, on both lanes, a Worker's
+// call whose proof is missing or not of the proof's form (here: no
+// signature), before any target, also an older or thin one that gets no
+// proof; a refused write leaves a denied audit row naming the calling
+// session and the reason.
+func TestProofGateMalformedAndAudit(t *testing.T) {
+	good := testCallerProof()
+	bad := good
+	bad.Sig = ""
+	cases := []struct {
+		name  string
+		proof *proto.CallerProof
+		want  proto.Code
+	}{
+		{"missing", nil, proto.CodeCallerProofRequired},
+		{"no signature", &bad, proto.CodeCallerProofInvalid},
+	}
+
+	t.Run("call stream", func(t *testing.T) {
+		for _, c := range cases {
+			r := newCallRig(t, nil)
+			args := map[string]any{"request_id": ops.NewUUIDv7(),
+				"target": map[string]any{"worker_id": wAlicePi1.ID, "session_name": "minion-1"}, "text": "hi"}
+			rq := unsignedRequest(ops.OpPipeSend, args, "")
+			rq["source_session"] = "main"
+			if c.proof != nil {
+				rq["caller"] = c.proof
+			}
+			if code := errCodeOf(t, r.call(t, wAlicePi2.ID, rq)); code != c.want {
+				t.Fatalf("%s: %q, want %q", c.name, code, c.want)
+			}
+			if n := r.rt.count(); n != 0 {
+				t.Fatalf("%s: routed %d times", c.name, n)
+			}
+			var row *audit.Event
+			for _, ev := range r.audit.all() {
+				if ev.Action == ops.OpPipeSend {
+					row = &ev
+				}
+			}
+			if row == nil || row.Outcome != "denied" || row.Source != wAlicePi2.ID+":main" ||
+				row.Detail != "reason="+string(c.want) || row.Target != wAlicePi1.ID+":minion-1" {
+				t.Fatalf("%s: audit row %+v, want denied from %s:main with the reason", c.name, row, wAlicePi2.ID)
+			}
+		}
+	})
+
+	t.Run("master lane", func(t *testing.T) {
+		for _, c := range cases {
+			r := newMasterRig(t)
+			r.master.auditor = audit.New(r.master.db)
+			call := r.prompt(t)
+			call.Caller = c.proof
+			if _, err := r.master.runMasterCall(t.Context(), call); proto.CodeOf(err) != c.want {
+				t.Fatalf("%s: %v, want %q", c.name, err, c.want)
+			}
+			if r.wrote() {
+				t.Fatalf("%s: the Hub relayed the call", c.name)
+			}
+			rows, err := r.master.db.ListAudit(t.Context(), store.AuditQuery{Action: ops.OpSendText, Limit: 10})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Outcome != "denied" || rows[0].Source != r.source.ID+":prepared" ||
+				rows[0].Detail != "proof=bound reason="+string(c.want) || rows[0].Target != r.target.ID+":build" {
+				t.Fatalf("%s: audit rows %+v, want one denied row with the reason", c.name, rows)
+			}
 		}
 	})
 }

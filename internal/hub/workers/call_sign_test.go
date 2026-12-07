@@ -199,27 +199,27 @@ func TestCallRelayHubMembers(t *testing.T) {
 		t.Fatalf("hub_args = %s, want {}", rq.HubArgs)
 	}
 
-	// A proof that cannot be relayed (a signature of another length).
+	// A proof that cannot be relayed (a signature of another length) is
+	// refused at the Hub's gate, before any target: one that verifies, and
+	// one that does not and would get no proof.
 	bad := proof
 	bad.Sig = bad.Sig[:20]
 	req = scRequest(ops.OpSessionSnapshot, raw, "", "agent")
 	req["caller"] = bad
-	frames, sent = r.call(t, wAlicePi1.ID, req, map[string]any{})
-	if c := errCodeOf(t, frames); c != proto.CodeCallerProofInvalid {
-		t.Fatalf("an unusable proof: %q, want caller_proof_invalid", c)
-	}
-	sent.mu.Lock()
-	written := len(sent.written)
-	sent.mu.Unlock()
-	if written != 0 || !sent.wasReset() {
-		t.Fatalf("%d frames were sent for an unusable proof", written)
-	}
-	// The same call to a target that does not verify: today's request.
-	r.targetOnline(proto.FeatureSendTextAgentOnly)
-	frames, sent = r.call(t, wAlicePi1.ID, req, map[string]any{})
-	resultOf(t, frames, &res)
-	if rq = sent.request(t); rq.Caller != nil || len(rq.HubArgs) != 0 || len(rq.Args) == 0 {
-		t.Fatalf("a target that does not verify got %+v", rq)
+	for _, verifies := range []bool{true, false} {
+		if !verifies {
+			r.targetOnline(proto.FeatureSendTextAgentOnly)
+		}
+		frames, sent = r.call(t, wAlicePi1.ID, req, map[string]any{})
+		if c := errCodeOf(t, frames); c != proto.CodeCallerProofInvalid {
+			t.Fatalf("an unusable proof (target verifies %t): %q, want caller_proof_invalid", verifies, c)
+		}
+		sent.mu.Lock()
+		written := len(sent.written)
+		sent.mu.Unlock()
+		if written != 0 {
+			t.Fatalf("%d frames were sent for an unusable proof (target verifies %t)", written, verifies)
+		}
 	}
 }
 

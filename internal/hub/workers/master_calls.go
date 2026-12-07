@@ -320,10 +320,16 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 		return ops.WorkersListResult{Workers: out, NotListed: notListed}, nil
 	}
 
-	if c.Caller == nil && proofRequired(op) {
+	if err := proofGate(op, c.Caller); err != nil {
 		// The operation of the envelope can reach a Worker: the call carries
-		// the proof of the calling Worker (epic E5/2).
-		return nil, errCallerProofRequired()
+		// the proof of the calling Worker, in its form (epic E5/2). A refused
+		// write leaves its audit row.
+		if op == ops.OpSendText || op == ops.OpAppInstall {
+			req, _ := masterRoute(c.RequestID, op, raw)
+			req.Op = op
+			m.recordMasterProofRefusal(ctx, c.Worker.ID, auth.session, req, err)
+		}
+		return nil, err
 	}
 	req, err := masterRoute(c.RequestID, op, raw)
 	if err != nil {
@@ -623,6 +629,27 @@ func isAppOp(op string) bool { return op == ops.OpAppInstall || op == ops.OpAppI
 // isFileOp reports whether op is a file op of the master lane.
 func isFileOp(op string) bool {
 	return op == ops.OpFileList || op == ops.OpFilePull || op == ops.OpFilePush
+}
+
+// recordMasterProofRefusal audits a bound master's write that the Hub
+// refused at proofGate, before it was routed: denied, with the reason.
+func (m *MasterControl) recordMasterProofRefusal(ctx context.Context, workerID, session string, req CallRequest, err error) {
+	if m.auditor == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), masterIOTimeout)
+	defer cancel()
+	ev := audit.Event{Actor: "worker:" + workerID, Action: req.Op, Target: req.WorkerID + ":" + req.Session,
+		Outcome: "denied", Detail: proto.AppendDetail("proof=bound", proofRefusalDetail(err))}
+	if req.Op == ops.OpAppInstall || req.WorkerID == "" {
+		ev.Target = req.WorkerID
+	}
+	if session != "" {
+		ev.Source = workerID + ":" + session
+	}
+	if aerr := m.auditor.Record(ctx, ev); aerr != nil {
+		slog.Default().Error("workers: audit write failed", "action", req.Op, "error", aerr.Error())
+	}
 }
 
 // recordMasterWrite audits a bound master's write; session is the session
