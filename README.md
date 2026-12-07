@@ -53,6 +53,18 @@ minion sessions_list
 
 `minion --help` lists every command; `minion <command> --help` explains one.
 
+### Use Minion from the Claude desktop app (Cowork, Duet)
+
+The Claude desktop app (Windows, macOS) works with your Minion sessions through the plugin **minion-app**. The app becomes a Worker of its own; nothing else is installed.
+
+1. In the Claude desktop app: **Customize > Plugins > Add > Add marketplace** `patrick-1984/marketplace`, then install **minion-app**.
+2. In Cowork, say "Connect Minion to my Hub https://hub.example.com". If it answers `hub_not_verified`, connect again with the Hub's key (fingerprint) from **Administration > Hub identity** on the Hub.
+3. Open the sign-in address it shows and sign in.
+4. On the Hub, approve the request under **Registration requests**, then add grants for the new Worker under **Access**.
+5. Ask Duet or Cowork to list or read your Minion sessions, for example "List my Minion sessions".
+
+Details, limits and what leaves your network: [Claude desktop app](docs/guides/claude-desktop.md).
+
 ## Quick start: the Hub in Docker
 
 The Hub image is `ghcr.io/patrick-1984/minion` (linux/amd64, linux/arm64, linux/arm/v7). It runs as the unprivileged user UID 65532 and serves HTTPS on port 8443 with a self-signed certificate that it creates at the first start. Both ways below keep the Hub's data in `./hub-data`. The first administrator's password comes from `./admin_password.txt` with `docker run` (the file must exist before the first start) and from `MINION_ADMIN_PASSWORD` in `.env` with Compose. The details, updates and backups are in [Hub with Docker](docs/install/hub-docker.md).

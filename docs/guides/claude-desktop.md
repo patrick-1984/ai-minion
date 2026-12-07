@@ -63,8 +63,6 @@ The plugin never sees the text of a conversation. A read of one of these session
 
 ## Differences from a normal Worker
 
-## Differences from a normal Worker
-
 - No update from the Hub: the plugin's update brings the newer Minion (the next start downloads and checks it). The Worker keeps its key and name.
 - Online only while the Claude app is open.
 - No usage figures, no pipe (inbox and reply), no file transfer, no app install, no new sessions.
