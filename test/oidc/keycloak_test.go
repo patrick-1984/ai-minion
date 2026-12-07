@@ -928,3 +928,68 @@ func TestKeycloakDeviceSignIn(t *testing.T) {
 		t.Errorf("registration check of the e-mail claims: %q %q", email, reason)
 	}
 }
+
+// deviceLogin runs the device sign-in of a command line (minion login, epic
+// E8) for username against Keycloak: the Hub starts it with the scopes of
+// the browser login, the person approves it on Keycloak's device page, and
+// the Hub applies its sign-in decision of the browser login.
+func (h *hub) deviceLogin(username string) (store.UserRow, *oidc.SignInRefusal) {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	d, err := h.svc.StartDeviceLogin(ctx, oidc.DefaultProviderID)
+	if err != nil {
+		h.t.Fatalf("start the device login (is the device grant allowed for the client in realm.json?): %v", err)
+	}
+	type result struct {
+		user    store.UserRow
+		refused *oidc.SignInRefusal
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		u, refused, err := h.svc.AwaitDeviceLogin(ctx, d)
+		done <- result{u, refused, err}
+	}()
+	address := d.VerificationURIComplete
+	if address == "" {
+		address = d.VerificationURI
+	}
+	approveDevice(h.t, newBrowser(h.t), address, d.UserCode, username, passwords[username])
+	select {
+	case r := <-done:
+		if r.err != nil {
+			h.t.Fatalf("%s: await the device login: %v", username, r.err)
+		}
+		return r.user, r.refused
+	case <-time.After(time.Minute):
+		h.t.Fatalf("%s: the Hub got no device login within a minute", username)
+	}
+	return store.UserRow{}, nil
+}
+
+// TestKeycloakDeviceLogin: the device sign-in of minion login (epic E8)
+// against a real Keycloak gets the account and roles the browser login gives
+// (the same account for a later browser sign-in), and refuses a person whom
+// the browser login refuses, without making an account.
+func TestKeycloakDeviceLogin(t *testing.T) {
+	kc := startKeycloak(t)
+	h := startHub(t, kc)
+
+	u, refused := h.deviceLogin("bob")
+	if refused != nil || u.ID == "" || u.Username != "bob" {
+		t.Fatalf("bob's device login = %+v, refused %+v", u, refused)
+	}
+	requireRoles(t, "bob's IdP roles", h.idpRoles(u.ID), "user")
+	if s := requireSignedIn(t, "bob", h.signIn("bob"), "user"); s.UserID != u.ID {
+		t.Errorf("the browser login found account %s, the device login %s", s.UserID, u.ID)
+	}
+
+	u, refused = h.deviceLogin("carol")
+	if refused == nil || refused.Reason != oidc.RefusalNoAccess || u.ID != "" {
+		t.Fatalf("carol's device login = %+v, refused %+v", u, refused)
+	}
+	if n := h.countUsers(); n != 1 {
+		t.Errorf("accounts = %d, want only bob's", n)
+	}
+}
