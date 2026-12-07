@@ -341,8 +341,10 @@ func TestLoginAgainSignsOutTheKeyOfItsOwnFileAndNoOther(t *testing.T) {
 	}
 }
 
-// A key that the Hub no longer accepts (an admin revoked it) is signed out
-// already: logout deletes the file. A Hub that cannot be reached keeps it.
+// A key that the Hub no longer accepts may be revoked, or belong to a user
+// without access at the moment, whose key works again once access is back:
+// the revocation is not confirmed, logout fails and keeps the file (v0.33.1,
+// e4 followups 9). A Hub that cannot be reached keeps it too.
 func TestLoginLogoutOfAKeyTheHubEnded(t *testing.T) {
 	h := newLoginHub(t)
 	file := filepath.Join(t.TempDir(), "login.json")
@@ -351,14 +353,27 @@ func TestLoginLogoutOfAKeyTheHubEnded(t *testing.T) {
 		t.Fatalf("login: exit %d, %q %q", code, out, errs)
 	}
 	h.mu.Lock()
-	clear(h.keys) // an admin's revoke
+	inert := h.keys
+	h.keys = map[string]string{} // the user lost access (or an admin revoked the key)
 	h.mu.Unlock()
 	code, out, errs := runLoginCmd(deps, "logout")
-	if code != 0 || !strings.Contains(out, "had ended this sign-in already") {
+	if code == 0 || !strings.Contains(errs, "did not confirm the revocation") || !strings.Contains(errs, "is kept") {
 		t.Fatalf("logout: exit %d, %q %q", code, out, errs)
+	}
+	if _, err := client.ReadLogin(file); err != nil {
+		t.Fatalf("the login file is gone: %v", err)
+	}
+	h.mu.Lock()
+	h.keys = inert // access is back
+	h.mu.Unlock()
+	if code, out, errs := runLoginCmd(deps, "logout"); code != 0 || !strings.Contains(out, "Signed out of") {
+		t.Fatalf("logout once access is back: exit %d, %q %q", code, out, errs)
 	}
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the login file is still there: %v", err)
+	}
+	if _, keys := h.state(); keys != 0 {
+		t.Fatalf("valid keys = %d after logout", keys)
 	}
 
 	if code, out, errs := runLoginCmd(deps, "login", "--server", h.srv.URL); code != 0 {

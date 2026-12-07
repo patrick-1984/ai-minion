@@ -258,7 +258,7 @@ type invitationRevealer struct {
 	}
 }
 
-func (r invitationRevealer) RevealInvitationCode(ctx context.Context, userID, invitationID string) (string, error) {
+func (r invitationRevealer) RevealInvitationCode(ctx context.Context, userID, sessionID, invitationID string) (string, error) {
 	u, err := r.users.UserByID(ctx, userID)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -268,7 +268,7 @@ func (r invitationRevealer) RevealInvitationCode(ctx context.Context, userID, in
 	case !u.Active:
 		return "", proto.NewError(proto.CodeForbidden, "the account is deactivated")
 	}
-	caller := workers.InvitationCaller{UserID: userID, Actor: userID, Admin: u.Role == string(authz.RoleAdmin)}
+	caller := workers.InvitationCaller{UserID: userID, Actor: userID, Admin: u.Role == string(authz.RoleAdmin), SessionID: sessionID}
 	code, err := r.inv.RevealCode(ctx, caller, invitationID)
 	if err != nil {
 		return "", err

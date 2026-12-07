@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -112,6 +113,14 @@ var errRegisterStateChanged = errors.New("the Worker's enrollment state changed 
 // Hub. Such a record never starts a sign-in of its own.
 var errNoCodeRequest = errors.New("the Hub holds no registration request for this Worker key; run the command with the " +
 	"invitation code again")
+
+// errCodeRequestEnded: the request that an invitation code bound to this
+// Worker key (flow 4.3) no longer waits for approval at the Hub, which
+// offered another request instead. A pre-registration never continues with
+// a sign-in of its own: the record of the ended request is deleted, so that
+// a new code can be used.
+var errCodeRequestEnded = errors.New("the registration request of the invitation code no longer waits for approval at the Hub " +
+	"(it expired or ended); nothing was signed in. Get a new code and run the command with it")
 
 // States of a [RegistrationView] beyond the two of the protocol
 // (proto.RegisterAwaitingLogin, proto.RegisterAwaitingApproval).
@@ -288,6 +297,8 @@ type RegisterConfig struct {
 	// the setting hub_fingerprint); the zero value means none. With it a
 	// first contact needs no verified TLS, and any other root is refused.
 	ExpectHub identity.FingerprintMatcher
+	// Incumbent is [CodeEnrollerConfig.Incumbent] for a registration.
+	Incumbent transport.Ratchet
 	// Protocols is the supported protocol range; zero means proto.Current.
 	Protocols proto.Range
 	// WallMono supplies the wall and monotonic clock of the certificate
@@ -385,8 +396,11 @@ type registerRun struct {
 	// request waits for approval.
 	refused string
 	// fromCode: rec stands for the enrolment resume record of a code
-	// exchange (RegisterConfig.ResumeCodeExchange), not converted yet.
-	fromCode bool
+	// exchange (RegisterConfig.ResumeCodeExchange), not converted yet;
+	// enrollRec is that record as read, which the conversion or deletion
+	// requires unchanged.
+	fromCode  bool
+	enrollRec store.EnrollResume
 }
 
 // Run registers the Worker: from the record of a registration that waits, or
@@ -439,7 +453,9 @@ func (r *Registerer) Run(ctx context.Context) (RegisterResult, error) {
 // key and reads the resume record.
 func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollment, enrolled bool, err error) {
 	e := r.cfg.Enrollment
-	release, err := e.lockEnroll(ctx)
+	// Settled first: the key of a reset or a key renewal that was interrupted
+	// after the enrollment ended is never registered again.
+	release, err := e.lockEnrollSettled(ctx)
 	if err != nil {
 		return nil, Enrollment{}, false, err
 	}
@@ -487,7 +503,7 @@ func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollmen
 	}
 	run.rec = &store.RegisterResume{HubURL: er.HubURL, RootPub: er.RootPub, Serial: er.Serial, CertSHA256: er.CertSHA256,
 		Basis: store.RegisterBasisCode}
-	run.fromCode = true
+	run.fromCode, run.enrollRec = true, er
 	return run, Enrollment{}, false, nil
 }
 
@@ -556,6 +572,9 @@ func (r *Registerer) classify(ctx context.Context, run *registerRun, err error) 
 	case errors.Is(err, ErrRegisterHubUnverified), errors.Is(err, errRegisterStateChanged), errors.Is(err, errRegisterResumeWrite),
 		errors.Is(err, errRegisterPageOrigin), errors.Is(err, errRegisterNoPageChoice), errors.Is(err, errNoCodeRequest):
 		return r.stopped(err)
+	case errors.Is(err, errCodeRequestEnded):
+		// ended deleted the record and showed the state.
+		return err
 	case errors.Is(err, transport.ErrResumeRootMismatch):
 		r.log.Warn("a Hub with another identity answered the registration; refused before anything was sent, the record of the Hub "+
 			"it authenticated is kept", "hub", hubLabel(r.cfg.HubURL))
@@ -634,7 +653,7 @@ func (r *Registerer) ended(ctx context.Context, run *registerRun, state string, 
 	if run.rec != nil {
 		var derr error
 		if run.fromCode {
-			derr = r.cfg.Enrollment.DeleteEnrollResumeIf(context.WithoutCancel(ctx), run.gen)
+			derr = r.cfg.Enrollment.DeleteEnrollResumeIf(context.WithoutCancel(ctx), run.gen, run.enrollRec)
 		} else {
 			derr = r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen, *run.rec)
 		}
@@ -832,6 +851,13 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 	if run.fromCode && f.State != proto.RegisterAwaitingApproval {
 		return errNoCodeRequest
 	}
+	if !run.fromCode && run.rec != nil && run.rec.Basis == store.RegisterBasisCode && run.rec.RequestID != "" &&
+		(f.State != proto.RegisterAwaitingApproval || f.RequestID != run.rec.RequestID) {
+		// A converted pre-registration whose request ended while the
+		// Worker was away: the Hub's answer by key is a new request, which
+		// the trust of the old code does not cover.
+		return r.ended(ctx, run, RegistrationStopped, errCodeRequestEnded)
+	}
 	if err := hubPagesOnCheckedAddress(r.cfg.HubURL, c.tlsVerified, f); err != nil {
 		// A request that an invitation code bound to this Worker key (flow
 		// 4.3) keeps waiting; only its approval address is not shown, as
@@ -854,7 +880,7 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		if run.fromCode {
 			// The enrolment resume record turns into this one in one
 			// transaction (flow 4.3 step 5).
-			err = r.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, rec, live)
+			err = r.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, run.enrollRec, rec, live)
 		} else {
 			err = r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, run.rec, rec, live)
 		}
@@ -978,7 +1004,13 @@ func (r *Registerer) finish(ctx context.Context, run *registerRun, out *register
 		}
 		live = func() bool { return !exp.Expired(clk) }
 	}
-	if err := r.cfg.Enrollment.CommitIfLive(cctx, run.gen, enr, live); err != nil {
+	// The root of the record this run started from or wrote: a record
+	// of another Hub that another run wrote meanwhile refuses the commit.
+	var own ed25519.PublicKey
+	if run.rec != nil {
+		own = run.rec.RootPub
+	}
+	if err := r.cfg.Enrollment.CommitIfLive(cctx, run.gen, enr, live, own); err != nil {
 		switch {
 		case errors.Is(err, errGuardExpired):
 			r.log.Warn("the Hub certificate expired before the registration was committed; nothing was stored", "hub", hubLabel(r.cfg.HubURL))
@@ -1035,7 +1067,7 @@ func (r *Registerer) dial(ctx context.Context, run *registerRun) (*registerConn,
 			if a.Expiry.Expired(r.cfg.WallMono) {
 				return errEnrollExpired
 			}
-			return nil
+			return incumbentRefusal(r.cfg.Incumbent, a)
 		},
 	}
 	if r.cfg.Facts != nil {

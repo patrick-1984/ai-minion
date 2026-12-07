@@ -50,6 +50,9 @@ type InvitationCaller struct {
 	// only the keys of creators they can manage. Nil means no reach beyond
 	// the caller's own keys.
 	Manages func(ctx context.Context, creatorID string) (bool, error)
+	// SessionID, when set, is the session that asked to see a code
+	// ([Invitations.RevealCode]): the code is read only while it is live.
+	SessionID string
 }
 
 // may reports whether the caller may act on a key made by creator: their own,

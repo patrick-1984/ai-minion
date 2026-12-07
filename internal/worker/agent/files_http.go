@@ -464,7 +464,15 @@ func (f *Files) receive(r *http.Request, t *fxTransfer) (ops.FileReceipt, int) {
 	}
 	var digest [32]byte
 	copy(digest[:], md)
-	pub, perr := st.Publish()
+	// The access map is decided again once more after the destinations were
+	// checked and before the first visible change.
+	var gate func() error
+	if t.basis != nil {
+		gate = func() error {
+			return decideWriteAgain(context.WithValue(r.Context(), mapCallKey{}, t.basis))
+		}
+	}
+	pub, perr := st.PublishGated(gate)
 	rc := ops.FileReceipt{Outcome: ops.OutcomeDelivered, Files: pub.Files, Bytes: pub.Bytes, ManifestDigest: filexfer.DigestHex(digest)}
 	if perr != nil {
 		if len(pub.Published) == 0 {

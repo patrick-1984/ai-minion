@@ -111,6 +111,10 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 	defer l.maps.mu.Unlock()
 	row := store.PolicyLogRow{Verdict: store.PolicyRefused}
 	refuse := func(e *proto.Error, why string) {
+		// The connection ends: from here on it decides nothing by the map it
+		// held (requests get not_ready, running reads end).
+		l.maps.cur.Store(nil)
+		l.maps.decideRunning()
 		row.Summary = why
 		c.log.Warn("refused an access map of the Hub; the connection is ended", "reason", why)
 		if err := c.appendMapLog(l, row); err != nil {
@@ -157,6 +161,12 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 		c.log.Warn("ignored an access map older than the one this Worker holds", "serial", m.Serial, "held", held.Serial)
 		answer(proto.PolicyAck{Type: proto.TypePolicyAck, Serial: held.Serial})
 		return
+	}
+	if m.Self.PreviewOnly && c.cfg.Policy != nil {
+		// The signed map restricts the Worker to preview: enforced before the
+		// map is acknowledged (the welcome said it too, or the change of the
+		// restriction ends the connection after this map).
+		c.cfg.Policy.SetHubPreviewOnly(true)
 	}
 	l.maps.cur.Store(&m)
 	// The running reads are decided again with the swap, before the log row

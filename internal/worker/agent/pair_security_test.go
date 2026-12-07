@@ -239,7 +239,7 @@ func retiredFor(t *testing.T, h *retireHub, url string) (RetiredIdentity, *ident
 	if err != nil {
 		t.Fatal(err)
 	}
-	return RetiredIdentity{Key: old, HubURL: url, Pin: h.pin(), WorkerID: "w-old", RetiredAt: time.Now()}, old
+	return RetiredIdentity{Key: old, HubURL: url, Pin: h.pin(), WorkerID: "w-pi", RetiredAt: time.Now()}, old
 }
 
 func TestRetirerRevokesTheOldEnrollmentAndTheOldKeyIsRejectedOnTheNextConnect(t *testing.T) {
@@ -557,7 +557,7 @@ func TestRepairingByAnotherProcessDropsTheServicesConnectionAndProtectsTheReplac
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Commit(ctx, Enrollment{Pin: h.pin(), WorkerID: "w-old", Owner: "alice", HubURL: h.url()}); err != nil {
+	if err := svc.Commit(ctx, Enrollment{Pin: h.pin(), WorkerID: "w-pi", Owner: "alice", HubURL: h.url()}); err != nil {
 		t.Fatal(err)
 	}
 	h.enrol(key.Public())

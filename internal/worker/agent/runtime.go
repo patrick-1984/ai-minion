@@ -84,6 +84,10 @@ type Settings struct {
 	InviteArgvWarned bool
 	// InviteStdin supplies --invite-key - when a provisioning command hands off enrollment.
 	InviteStdin io.Reader
+	// RenewedRatchet is the certificate memory of the enrollment that
+	// `minion worker up --new-key` ended in this process; the enrollment of
+	// the new key refuses a Hub certificate it would refuse. Zero otherwise.
+	RenewedRatchet transport.Ratchet
 }
 
 func (s Settings) logger() *slog.Logger {

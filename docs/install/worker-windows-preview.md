@@ -32,7 +32,7 @@ The Worker reports its session host and the reason to the Hub. The Worker page a
 
 Install **v0.14.0 or later**. While `releases/latest` still points to v0.13.1 or older, the one-line installer below installs an affected release: use the zip of a v0.14.0+ release from the releases page instead (by hand, below), and check with `minion version`.
 
-One line in PowerShell (Windows PowerShell 5.1 or PowerShell 7) installs `minion.exe` into `%LOCALAPPDATA%\Programs\minion` and adds that directory to your user `PATH`; it checks the zip against `checksums.txt` of the release:
+One line in PowerShell (Windows PowerShell 5.1 or PowerShell 7) installs `minion.exe` into `%LOCALAPPDATA%\Programs\minion` and puts that directory first in your user `PATH` (ahead of an older Minion directory such as the `releases\...` folder of the retired `-Join` installer); it checks the zip against `checksums.txt` of the release:
 
 ```powershell
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://github.com/patrick-1984/ai-minion/releases/latest/download/install.ps1 | iex

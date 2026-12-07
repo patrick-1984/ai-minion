@@ -521,6 +521,12 @@ func migrateAndClose(ctx context.Context, p string, cfg openConfig) error {
 	if _, err := migrate(ctx, db, "", cfg.migrations, cfg.clock); err != nil {
 		return fmt.Errorf("%w: migrate the database of the archive: %w", ErrBackup, err)
 	}
+	// The restored database does not know the connections after its backup:
+	// every Worker starts a fresh offline interval (epic E9), already in the
+	// copy that is installed.
+	if err := restartStagedOfflineTime(ctx, db, NowMS()); err != nil {
+		return fmt.Errorf("%w: restart the offline time of the Workers of the archive: %w", ErrBackup, err)
+	}
 	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		return fmt.Errorf("%w: checkpoint the database of the archive: %v", ErrBackup, err)
 	}

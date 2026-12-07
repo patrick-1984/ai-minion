@@ -31,9 +31,15 @@ import (
 //     without a Hub session, signs in at the provider and gets a code and the
 //     command that uses it;
 //   - a Worker of E1 (its hello announces enroll.code and not register) is
-//     refused that code before it is claimed, with client_update_required
-//     (the Worker shows the protocol's own text for it, because the Hub is
-//     not authenticated yet), and an invitation code still enrolls it;
+//     refused that code before it is claimed, with client_update_required,
+//     and an invitation code still enrolls it. The exchange runs with this
+//     release's decoder: a released v0.27.x Worker does not know that code
+//     and, because the Hub is not authenticated yet, shows only "the peer
+//     answered with an error code this client does not know" (v0.27.2
+//     internal/transport/handshake.go, unauthenticatedPeerError); a v0.28.x
+//     Worker knows it and shows its own text. The guide says both (pairing.md,
+//     pre-registration). What this test proves for every E1 Worker is that
+//     the code is refused before the claim and stays usable;
 //   - the code stays usable: a Worker of this release uses it and shows the
 //     account and the confirmation code, the request waits under
 //     Registration requests, an admin approves it, the Worker is welcomed and

@@ -28,6 +28,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/version"
+	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
 	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
 )
 
@@ -41,11 +42,12 @@ func ClaudeAppOps() []string {
 }
 
 // claudeLocalOps are the ops the local socket of the Worker of a Claude app
-// serves besides [OpLocalAttach]: its status, stop and reconnect, and the
+// serves besides [OpLocalAttach]: its status, stop and reconnect, who can
+// access it (read only, for minion worker status), and the
 // session work of the extension's tools, which the Worker forwards to the Hub
 // when it names another Worker (local_forward.go).
 var claudeLocalOps = map[string]bool{
-	OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true,
+	OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true, OpLocalAccess: true,
 	ops.OpWorkersList: true, ops.OpSessionsList: true, ops.OpSessionSnapshot: true, ops.OpSessionCapture: true,
 	ops.OpSendText: true, ops.OpSendKeys: true, ops.OpAnswer: true, ops.OpSetTask: true,
 }
@@ -53,7 +55,7 @@ var claudeLocalOps = map[string]bool{
 // claudeOwnOps are the ops of [claudeLocalOps] the Worker of a Claude app
 // answers itself; every other one is session work, served only when it names
 // another Worker and so goes to the Hub, which decides it by the grants.
-var claudeOwnOps = map[string]bool{OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true}
+var claudeOwnOps = map[string]bool{OpLocalStatus: true, OpLocalStop: true, OpLocalReconnect: true, OpLocalAccess: true}
 
 // claudeForwardFeatures are the features a request of the extension may rely
 // on when it names another Worker: the Worker of a Claude app forwards it to
@@ -117,6 +119,37 @@ type claudeTakeover struct {
 	newest int64
 	// over is closed when a process takes the Worker over.
 	over chan struct{}
+	// held counts the attachments that hold a request of the local socket
+	// open ([claudeMaxAttached]).
+	held int
+}
+
+// claudeMaxAttached bounds the attachments held at once: each holds one of
+// the local socket's connections (localapi.DefaultMaxConns), and the ones
+// left over keep status, stop and the session work of the attached
+// processes answering.
+const claudeMaxAttached = localapi.DefaultMaxConns - 16
+
+// hold counts one more held attachment; false when [claudeMaxAttached] are
+// held. release ends it.
+func (t *claudeTakeover) hold() (release func(), ok bool) {
+	if t == nil {
+		return func() {}, true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.held >= claudeMaxAttached {
+		return nil, false
+	}
+	t.held++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			t.mu.Lock()
+			t.held--
+			t.mu.Unlock()
+		})
+	}, true
 }
 
 func newClaudeTakeover(launcherStarted int64) *claudeTakeover {
@@ -193,8 +226,12 @@ func (l localExecutor) attach(ctx context.Context, raw json.RawMessage, progress
 		return nil, apiErr(proto.CodeInvalidArgument, "", "the attach takes {\"token\": <32 lower-case hex digits>, \"version\": ..., \"hub\": ...}")
 	}
 	if reason := attachRestart(a, l.appHub, version.Version); reason != "" {
-		if !l.takeover.takeOver(a.Started, reason == "build") {
-			l.log.Info("an extension process that started before the attached ones asked for another Hub address: it is told that newer settings apply")
+		// An older build never restarts this Worker: it would start it again
+		// with its own older program. A newer build always may, also with
+		// another Hub address.
+		order := attachBuildOrder(a.Version, version.Version)
+		if order < 0 || !l.takeover.takeOver(a.Started, order > 0) {
+			l.log.Info("an extension process of an older build or that started before the attached ones asked for another Hub address: it is told that newer settings apply")
 			b, _ := json.Marshal(AttachReply{Superseded: true, Reason: reason})
 			progress(b)
 			return json.RawMessage(`{}`), nil
@@ -209,6 +246,11 @@ func (l localExecutor) attach(ctx context.Context, raw json.RawMessage, progress
 		go func() { time.Sleep(200 * time.Millisecond); l.stop() }()
 		return json.RawMessage(`{}`), nil
 	}
+	release, ok := l.takeover.hold()
+	if !ok {
+		return nil, apiErr(proto.CodeBusy, "", "too many connections of this Claude app are attached at once; close a conversation and try again")
+	}
+	defer release()
 	over := l.takeover.attached(a.Started)
 	name, detach, err := l.app.Attach(a.Token)
 	if err != nil {
@@ -243,15 +285,25 @@ func attachRestart(a AttachArgs, hub, own string) string {
 	if strings.TrimSpace(a.Hub) != hub {
 		return "Hub address"
 	}
-	if a.Version == "" || a.Version == own {
-		return ""
+	if attachBuildOrder(a.Version, own) > 0 {
+		return "build"
 	}
-	theirs, err1 := version.ParseVersion(a.Version)
-	ours, err2 := version.ParseVersion(own)
-	if err1 == nil && err2 == nil && theirs.Compare(ours) < 0 {
-		return ""
+	return ""
+}
+
+// attachBuildOrder compares the build theirs of an attaching process with
+// the Worker's own build: -1 older, 0 the same (or not said), 1 newer (also a
+// build that is not a release, such as a development build).
+func attachBuildOrder(theirs, own string) int {
+	if theirs == "" || theirs == own {
+		return 0
 	}
-	return "build"
+	t, err1 := version.ParseVersion(theirs)
+	o, err2 := version.ParseVersion(own)
+	if err1 == nil && err2 == nil && t.Compare(o) < 0 {
+		return -1
+	}
+	return 1
 }
 
 // claudeRevoked is the connector's OnRevoked of the Worker of a Claude app:

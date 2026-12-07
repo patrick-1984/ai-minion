@@ -258,6 +258,11 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 	} else if replaceRequested(cmd) && foreground {
 		return errors.New("--replace, --keep and --interactive-replace do not work with --foreground")
 	}
+	if !foreground && !configureOnly && !replaceRequested(cmd) {
+		if err := refuseOtherIncumbent(cmd, deps, asUser); err != nil {
+			return err
+		}
+	}
 	if foreground {
 		// The foreground Worker takes the same flags: a secret given on the
 		// command line is as visible in the process list as for a service (R85).
@@ -362,19 +367,20 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		}
 	}
 	// The usage acceptance is staged for the enrollment that follows: with
-	// --new-key after the renewal, so that the old enrollment never takes it.
-	stageUsage := func() error {
+	// --new-key after the renewal, so that the old enrollment never takes it,
+	// and bound to the Hub key the renewal verified (rres).
+	stageUsage := func(rres *config.Resolver) error {
 		if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
-			core, err := config.ResolveWorkerCore(res)
+			core, err := config.ResolveWorkerCore(rres)
 			if err != nil {
 				return err
 			}
-			return prepareUpUsage(cmd, deps, res, core.StateDir, nil)
+			return prepareUpUsage(cmd, deps, rres, core.StateDir, nil)
 		}
 		return nil
 	}
 	if !deps.code.renews() {
-		if err := stageUsage(); err != nil {
+		if err := stageUsage(res); err != nil {
 			return err
 		}
 	}
@@ -406,12 +412,11 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 			return err
 		}
 		var stop func()
-		if s, stop, err = renewWorkerKey(cmdContext(cmd), s, deps.codes, code, cmd.OutOrStdout()); err != nil {
+		if s, stop, afterRenewal, err = renewWorkerKey(cmdContext(cmd), s, deps.code.confirmedDeps(deps.codes), code, cmd.OutOrStdout()); err != nil {
 			return err
 		}
 		defer stop()
-		afterRenewal = errAfterNewKey
-		if err := stageUsage(); err != nil {
+		if err := stageUsage(s.Resolver); err != nil {
 			return afterRenewal(err)
 		}
 	}
@@ -634,11 +639,10 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	afterRenewal := func(err error) error { return err }
 	if deps.code.renews() && !helper {
 		var stop func()
-		if hookSettings, stop, err = renewWorkerKey(ctx, hookSettings, deps.codes, code, out); err != nil {
+		if hookSettings, stop, afterRenewal, err = renewWorkerKey(ctx, hookSettings, deps.code.confirmedDeps(deps.codes), code, out); err != nil {
 			return err
 		}
 		defer stop()
-		afterRenewal = errAfterNewKey
 	}
 	switch {
 	case helper:
@@ -693,20 +697,21 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	// A join that an earlier run left half done (killed between the
 	// enrollment commit and this save) is finished from the enrollment.
 	recovered := recoverJoinedHub(ctx, st, res)
-	path, err := st.update(func(file *config.ConfigFile) error {
+	path, err := st.updateGuarded(ctx, func(file *config.ConfigFile) error {
 		if err := fillUpConfig(file, plain, reg, flags, lookupEnv); err != nil {
 			return err
 		}
 		fillRecoveredHub(file, recovered)
 		return nil
-	})
+	}, savedHubIsEnrolled)
 	if err != nil {
 		return err
 	}
 	if err := st.give(); err != nil {
 		return err
 	}
-	if err := prepareUpUsage(cmd, deps, res, stateDir, owner); err != nil {
+	// After a key renewal in this process, the Hub key it verified.
+	if err := prepareUpUsage(cmd, deps, hookSettings.Resolver, stateDir, owner); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(out, "Settings saved to %s.\n", path)
@@ -854,6 +859,22 @@ func recoverJoinedHub(ctx context.Context, st *upState, res *config.Resolver) *a
 		return nil
 	}
 	return &rec
+}
+
+// savedHubIsEnrolled is the check of the final settings write of worker up,
+// made with the enrollment state lock held: when another run enrolled this
+// Worker with another Hub while this one ran (after its own checks), the
+// address of this command is not saved over that enrollment. A file that
+// already named this command's address before (a Hub that moved, set with
+// worker config set server) is not refused.
+func savedHubIsEnrolled(prev string, file *config.ConfigFile, enr agent.Enrollment, ok bool) error {
+	server, set, err := file.Lookup(config.KeyServer)
+	if err != nil || !set || !ok || enr.HubURL == "" || sameHubURL(enr.HubURL, server) ||
+		strings.TrimSpace(prev) != "" && sameHubURL(prev, server) {
+		return err
+	}
+	return fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
+		"the settings were not saved. To enroll it with that Hub, run the command again with --replace", safeURL(enr.HubURL), safeURL(server))
 }
 
 // fillRecoveredHub saves the Hub of a committed enrollment where the config

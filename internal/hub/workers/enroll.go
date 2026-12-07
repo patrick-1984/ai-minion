@@ -683,6 +683,7 @@ func (e *Enroller) handleCode(ctx context.Context, c *Conn) error {
 	params := store.EnrollCodeParams{
 		PairingID: cl.pairingID, Pub: []byte(c.WorkerPub()), Name: cleanWorkerName(c.Worker().Name), WorkerID: store.NewID(),
 		Now: store.UnixMS(now), Addr: c.ClientIP().String(), Audit: pending, ApprovedAudit: &approved,
+		Clock: func() int64 { return store.UnixMS(e.now()) },
 	}
 	var regs *Registrations
 	if cl.requestID != "" {
@@ -699,7 +700,7 @@ func (e *Enroller) handleCode(ctx context.Context, c *Conn) error {
 		}
 		facts := CleanFacts(c.Worker().WorkerFacts)
 		params.OS, params.Arch = facts.OS, facts.Arch
-		params.RequestDeadline = set.PendingDeadline(params.Now)
+		params.RequestDeadline, params.PendingDeadline = set.PendingDeadline(params.Now), set.PendingDeadline
 		params.RequestAudit = &store.AuditRow{ID: store.NewID(), TS: params.Now, Actor: "worker:" + c.fingerprint(),
 			Action: AuditRegistrationRequest, Outcome: store.RegistrationAwaitingApproval}
 		params.ExpireAudit = expireAudit(params.Now)

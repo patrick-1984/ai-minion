@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strconv"
 	"testing"
 	"time"
@@ -120,5 +121,33 @@ func TestAutoRemoveModuleShiftsAtTheStartAndChecksTheSetting(t *testing.T) {
 	}
 	if n, err := strconv.ParseInt(alive, 10, 64); err != nil || n < stopping {
 		t.Errorf("last_alive_at after a clean stop = %q, %v; want at least %d", alive, err, stopping)
+	}
+}
+
+// blockedHandler is a log sink that stalls until release is closed.
+type blockedHandler struct{ release chan struct{} }
+
+func (h blockedHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (h blockedHandler) Handle(context.Context, slog.Record) error {
+	<-h.release
+	return nil
+}
+func (h blockedHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h blockedHandler) WithGroup(string) slog.Handler      { return h }
+
+// e9 followups-2 #13: a failed final stamp at the Hub stop is logged best
+// effort; a stalled log sink does not hold up the stop.
+func TestFinalStampFailureDoesNotWaitForAStalledLogSink(t *testing.T) {
+	h := blockedHandler{release: make(chan struct{})}
+	defer close(h.release)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		finalStamp(context.Background(), func(context.Context) error { return errors.New("database is locked") }, slog.New(h))
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stop waited for the stalled log sink")
 	}
 }

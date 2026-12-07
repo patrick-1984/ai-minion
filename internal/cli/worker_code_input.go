@@ -113,8 +113,12 @@ type workerCodeDeps struct {
 	retireWait time.Duration
 	// probe checks the Hub before --new-key retires the old key; nil means
 	// agent.ProbeAdmission.
-	probe      func(ctx context.Context, hubURL string, root ed25519.PublicKey, code *identity.PairingCode) error
+	probe      func(ctx context.Context, hubURL string, root ed25519.PublicKey, incumbent transport.Ratchet, code *identity.PairingCode) error
 	signInWait time.Duration
+	// confirmed is the identity the person agreed to replace at the question
+	// of --new-key in this process; the renewal replaces only that one. Nil
+	// checks nothing (the owner helper, another process).
+	confirmed *agent.ConfirmedIdentity
 }
 
 func (d workerCodeDeps) openTTY() (io.ReadWriteCloser, error) {
@@ -168,6 +172,8 @@ type upCode struct {
 	newKey        bool
 	renewDir      string
 	renewEnrolled bool
+	// renewConfirmed is the identity the question was about (newKeyBound).
+	renewConfirmed *agent.ConfirmedIdentity
 	// after follows a registration that the running Worker took over; the
 	// command runs it last (followUp).
 	after func() error
@@ -397,14 +403,16 @@ func (c *upCode) prepare(ctx context.Context, cmd *cobra.Command, res *config.Re
 		return errors.New("this Worker is paused, so it makes no Hub request and cannot use an invitation code; nothing was changed. " +
 			"Run minion worker resume, then run this command again")
 	}
+	confirmed := &agent.ConfirmedIdentity{}
 	if enrolled {
 		// --new-key on an enrolled Worker: asked before the code is read.
-		if err := c.confirmNewKey(ctx, st, hub.Server); err != nil {
+		var err error
+		if confirmed, err = c.confirmNewKey(ctx, st, hub.Server); err != nil {
 			return err
 		}
 	}
 	if c.newKey {
-		c.renewDir, c.renewEnrolled = st.dir, enrolled
+		c.renewDir, c.renewEnrolled, c.renewConfirmed = st.dir, enrolled, confirmed
 	}
 	if recheck {
 		return nil
@@ -698,7 +706,7 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 	defer func() { _ = st.Close() }()
 	enroller, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
 		Enrollment: agent.NewEnrollments(st, s.StateDir), Dialer: dialer, HubURL: hub.Server, Name: s.Name,
-		ExpectHub: expect, Facts: codeFacts, Logger: s.Logger,
+		ExpectHub: expect, Incumbent: s.RenewedRatchet, Facts: codeFacts, Logger: s.Logger,
 	})
 	if err != nil {
 		return nil, err
@@ -719,6 +727,10 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 		if enrolled := res.Enrollment.HubURL; enrolled != "" && !sameHubURL(enrolled, hub.Server) {
 			return nil, fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
 				"nothing was changed. To enroll it with that Hub, run the command again with --replace", safeURL(enrolled), safeURL(hub.Server))
+		}
+		if !agent.ExpectationNamesEnrolled(res.Enrollment, expect) {
+			return nil, errors.New("this Worker was enrolled with a Hub whose key does not match the given Hub fingerprint while this " +
+				"command ran; nothing was changed. To enroll it with that Hub, run the command again with --replace")
 		}
 		return nil, nil
 	}

@@ -70,10 +70,33 @@ func newWorkerAccessCmd(call func(ctx context.Context, op string, args any) (jso
 			if err := json.Unmarshal(raw, &reply); err != nil {
 				return fmt.Errorf("the Worker sent a log that cannot be read: %w", err)
 			}
-			return writeAccessLog(cmd.OutOrStdout(), reply.Log)
+			rows := reply.Log
+			if len(rows) >= agent.AccessLogRows && reply.StateDir != "" {
+				// The answer holds the newest rows only: every row the
+				// Worker keeps is read from its state, read only.
+				if all, err := readAccessLog(ctx, reply.StateDir); err == nil && len(all) > len(rows) {
+					rows = all
+				}
+			}
+			return writeAccessLog(cmd.OutOrStdout(), rows)
 		},
 	})
 	return access
+}
+
+// readAccessLog reads every row of the policy log kept in the Worker state
+// stateDir, newest first, without changing it.
+func readAccessLog(ctx context.Context, stateDir string) ([]agent.AccessLogEntry, error) {
+	st, err := store.OpenReadOnlyContext(ctx, stateDir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = st.Close() }()
+	rows, err := st.ListPolicyLog(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	return agent.AccessLogEntries(rows), nil
 }
 
 // writeAccessLog prints the rows of the policy log for a person: a line with
@@ -103,7 +126,7 @@ func writeAccessLog(w io.Writer, rows []agent.AccessLogEntry) error {
 			fmt.Fprintf(&b, "  map sha256 %s, Hub signature %s, certificate serial %d\n", sha, sig, r.CertSerial)
 		}
 	}
-	if len(rows) >= agent.AccessLogRows {
+	if len(rows) == agent.AccessLogRows {
 		fmt.Fprintf(&b, "Showing the newest %d rows; the Worker keeps the newest %d.\n", agent.AccessLogRows, store.PolicyLogCap)
 	}
 	_, err := io.WriteString(w, b.String())

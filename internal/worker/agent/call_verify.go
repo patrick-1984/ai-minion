@@ -233,6 +233,19 @@ func (s *OpServer) checkCaller(l *Link, m *policymap.Map, op string, o *proto.Or
 	return nil
 }
 
+// unlistedCaller reports whether the origin o of a request on the connection
+// l, in map enforcement with the map m, names a calling Worker that is
+// neither this Worker nor a peer of m (design 3.5, step 2).
+func unlistedCaller(l *Link, m *policymap.Map, o *proto.Origin) bool {
+	if m == nil || o.SourceWorkerID == "" || o.SourceWorkerID == m.WorkerID {
+		return false
+	}
+	if l != nil && m.WorkerID == "" && o.SourceWorkerID == l.Welcome.WorkerID {
+		return false
+	}
+	return mapPeer(m, o.SourceWorkerID) == nil
+}
+
 // hubsOwnRequest reports whether a request of op with the origin o, which
 // names the receiving Worker as its source, is a request the Hub makes on its
 // own (caller class K9; finding 1 of the caller inventory): no calling

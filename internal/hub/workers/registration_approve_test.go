@@ -19,7 +19,7 @@ import (
 
 // The callers of the approval tests: the admin u-root, the Hub user u-alice,
 // to whom alice's OIDC identity is linked, and the Hub user u-bob, to whom
-// nothing is linked.
+// nothing is linked. Both Hub users hold the role "user".
 var (
 	regRoot  = RegistrationCaller{UserID: "u-root", Actor: "u-root", Admin: true, IP: netip.MustParseAddr("192.0.2.30")}
 	regAlice = RegistrationCaller{UserID: "u-alice", Actor: "u-alice", IP: netip.MustParseAddr("192.0.2.31")}
@@ -34,7 +34,8 @@ func newApprovalHub(t *testing.T, mutate func(*RegistrationOptions)) *regHub {
 	for _, id := range []string{regRoot.UserID, regAlice.UserID, regBob.UserID} {
 		ensureUser(t, h.st, id)
 	}
-	if _, err := h.st.DB().Exec(`INSERT INTO user_roles (user_id, role, source) VALUES (?, 'admin', 'local')`, regRoot.UserID); err != nil {
+	if _, err := h.st.DB().Exec(`INSERT INTO user_roles (user_id, role, source) VALUES (?, 'admin', 'local'), (?, 'user', 'idp'), (?, 'user', 'local')`,
+		regRoot.UserID, regAlice.UserID, regBob.UserID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := h.st.DB().Exec(`INSERT INTO external_identities (id, user_id, issuer, subject, provider_id, created_at, last_login_at)

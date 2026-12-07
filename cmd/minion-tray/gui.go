@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"runtime"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -75,8 +74,14 @@ func (dialogs) SignIn() (tray.Window, bool) {
 				case <-d.Done():
 					return
 				case text := <-w.details:
+					// Every new state retires the box of the previous one; a
+					// one-line state (the registration is over) opens none.
 					if stop != nil {
 						stop()
+						stop = nil
+					}
+					if !tray.SignInDetails(text) {
+						continue
 					}
 					ctx, cancel := context.WithCancel(context.Background())
 					stop = cancel
@@ -119,7 +124,8 @@ func (dialogs) ChooseProvider(names []string) (int, bool) {
 			return i, true
 		}
 	}
-	return 0, false
+	// Sign in without a selection (the Windows list allows it): ask again.
+	return -1, true
 }
 
 // progressWindow is the sign-in window; details, when not nil, takes the
@@ -131,7 +137,7 @@ type progressWindow struct {
 
 func (w progressWindow) Text(text string) {
 	_ = w.d.Text(text)
-	if w.details == nil || !strings.Contains(text, "\n") {
+	if w.details == nil {
 		return
 	}
 	select { // only the newest text waits

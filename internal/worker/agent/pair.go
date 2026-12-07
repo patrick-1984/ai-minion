@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +14,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
-	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // What the enrollments of an invitation code and of a registration share, and
@@ -33,6 +34,14 @@ var ErrHubFingerprintMismatch = errors.New("the Hub fingerprint does not match t
 // stored by an older version). Revoking the old key at a guessed Hub could
 // leave it valid at the real one.
 var ErrUnknownEnrollmentHub = errors.New("agent: the enrollment did not record which Hub it belongs to, so its key cannot be revoked there; remove this Worker at its Hub and run `minion worker reset`")
+
+// ErrAdmissionKeyMissing refuses a key renewal while an admission of the
+// Worker key is under way (its resume record exists) but the key file is
+// missing: the Hub may already admit that key, so the record that names the
+// Hub to revoke it at is kept.
+var ErrAdmissionKeyMissing = errors.New("an enrollment or registration of this Worker is under way, but its key is missing on this " +
+	"machine, so it cannot be revoked at that Hub; nothing was changed. Remove this Worker at that Hub if it is listed there, " +
+	"then run minion worker reset")
 
 // ErrNoHubURL is returned when an enrollment is started without a Hub URL.
 var ErrNoHubURL = errors.New("agent: no Hub URL is configured; give one with --server")
@@ -109,24 +118,51 @@ var renewAfterLoad func()
 // address is known to be the Hub that holds the old key. Without an
 // enrollment, an admission of the old key that is under way (the resume
 // record of an invitation code exchange or of a registration) is retired at
-// the Hub of that record; the resume records end with the old key. The tmux
+// the Hub of that record ([ErrAdmissionsAtTwoHubs] when both records name
+// different Hubs, [ErrAdmissionKeyMissing] when its key is missing); the
+// resume records end with the old key. The tmux
 // sessions, the share selection and the session counter stay.
 //
 // The steps run in this order, each safe to repeat after a crash:
 //
-//  1. the old key, the old pin and the Hub URL are saved as a pending
-//     revocation (nothing else has changed yet);
+//  1. the old key, the old pin and the Hub URL are staged as a revocation
+//     that nothing acts on yet (nothing else has changed yet); a failure
+//     before the wipe below unstages it;
 //  2. the enrollment is wiped, which advances the enrollment generation under
 //     the cross-process lock: the running service (another process) drops its
 //     connection to the old Hub within its epoch poll, and nothing it still
 //     holds, such as an old connection's revoke, can touch the state after
 //     this point;
-//  3. the new key replaces the old one. The service is idle meanwhile (it has
+//  3. the staged revocation becomes pending ([settleStaged]: the old key
+//     file goes first), and the new key replaces the old one. The service is idle meanwhile (it has
 //     no enrollment), so it never connects to the old Hub with the new key.
 //
 // A crash after step 2 leaves a Worker without an enrollment that still has the
 // old key and the pending revocation; running the command again repairs it.
 func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, error) {
+	return RenewConfirmedIdentity(ctx, e, nil)
+}
+
+// ConfirmedIdentity is the Worker identity a person agreed to replace at the
+// question of `minion worker up --new-key`: whether the Worker was enrolled
+// then and, if so, the Hub root it was enrolled with and the fingerprint of
+// its key.
+type ConfirmedIdentity struct {
+	Enrolled       bool
+	Root           ed25519.PublicKey
+	KeyFingerprint string
+}
+
+// ErrIdentityChangedSinceConfirmed refuses a key renewal whose Worker identity
+// is no longer the one the person confirmed.
+var ErrIdentityChangedSinceConfirmed = errors.New("the enrollment of this Worker changed after the question of --new-key, so its " +
+	"key was not replaced; nothing was changed. Run the command again to be asked")
+
+// RenewConfirmedIdentity is [RenewWorkerIdentity] for the identity the person
+// confirmed: under the enrollment lock, the enrollment and the key must still
+// be that identity, or nothing is changed
+// ([ErrIdentityChangedSinceConfirmed]). A nil confirmed checks nothing.
+func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *ConfirmedIdentity) (*identity.Key, error) {
 	// The enrollment lock covers the whole replacement: no enrollment or
 	// registration creates or replaces a key, or commits, meanwhile.
 	release, err := e.lockEnrollSettled(ctx)
@@ -142,9 +178,15 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 	// is held from the read of the enrollment through the durable retired record
 	// to the wipe: a ratchet the connector commits either lands before the read,
 	// and is carried, or finds the generation moved and stores nothing.
+	staged := ""
 	_, err = e.ReplaceIdentity(ctx, func(enr Enrollment, enrolled bool) error {
 		if renewAfterLoad != nil {
 			renewAfterLoad()
+		}
+		if confirmed != nil {
+			if err := e.matchConfirmed(*confirmed, enr, enrolled); err != nil {
+				return err
+			}
 		}
 		// An admission of the old key that is under way (an invitation code
 		// whose welcome was lost, or a registration that waits) may have made
@@ -159,26 +201,30 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 			}
 			retired = &RetiredIdentity{HubURL: enr.HubURL, Pin: enr.Pin, WorkerID: enr.WorkerID,
 				MaxSerial: enr.Ratchet.MaxSerial, CertSHA256: enr.Ratchet.CertSHA256}
-		} else if rec, err := e.repo.LoadEnrollResume(ctx); err == nil {
-			retired = &RetiredIdentity{HubURL: rec.HubURL, Pin: identity.Pin{Pub: rec.RootPub}, MaxSerial: rec.Serial, CertSHA256: rec.CertSHA256}
-		} else if !errors.Is(err, store.ErrNoEnrollResume) {
-			return fmt.Errorf("read the enrollment resume record: %w", err)
-		} else if rec, err := e.repo.LoadRegisterResume(ctx); err == nil {
-			retired = &RetiredIdentity{HubURL: rec.HubURL, Pin: identity.Pin{Pub: rec.RootPub}, MaxSerial: rec.Serial, CertSHA256: rec.CertSHA256}
-		} else if !errors.Is(err, store.ErrNoRegisterResume) {
-			return fmt.Errorf("read the registration resume record: %w", err)
+		} else if rec, ok, err := admissionUnderWay(ctx, e.repo); err != nil {
+			return err
+		} else if ok {
+			retired = &rec
 		}
 		if retired != nil {
 			switch lk, kerr := e.LoadKey(); {
 			case kerr == nil:
 				retired.Key, retired.RetiredAt, retired.RatchetSeeded = lk, time.Now(), true
-				if err := e.RetiredStore().Add(*retired); err != nil {
+				// Staged: nothing acts on it until the wipe below committed
+				// and [settleStaged] activates it, so a renewal that fails
+				// from here on never revokes the enrollment that stays.
+				if err := e.RetiredStore().Stage(*retired); err != nil {
 					return fmt.Errorf("keep the old identity for its revocation: %w", err)
 				}
-			case errors.Is(kerr, ErrNoWorkerKey):
+				staged = retired.Fingerprint()
+			case errors.Is(kerr, ErrNoWorkerKey) && enrolled:
 				// Nothing to authenticate a revocation with, and nobody can
 				// use a key that does not exist: the identity is replaced
 				// regardless.
+			case errors.Is(kerr, ErrNoWorkerKey):
+				// The Hub may admit the key of this admission, and a copy of
+				// it may exist elsewhere: its record stays.
+				return ErrAdmissionKeyMissing
 			default:
 				return fmt.Errorf("read the old Worker key: %w", kerr)
 			}
@@ -193,10 +239,24 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrIdentityChangedSinceConfirmed) {
+			return nil, ErrIdentityChangedSinceConfirmed
+		}
+		if staged != "" {
+			// The enrollment or the admission stays: so does its key.
+			_ = e.RetiredStore().Unstage(staged)
+		}
 		if errors.Is(err, ErrUnknownEnrollmentHub) {
 			return nil, ErrUnknownEnrollmentHub
 		}
 		return nil, err
+	}
+	if staged != "" {
+		// The old identity is no longer in use: the old key file goes and the
+		// revocation becomes pending.
+		if _, err := settleStaged(ctx, e.repo, e.stateDir); err != nil {
+			return nil, fmt.Errorf("keep the old identity for its revocation: %w", err)
+		}
 	}
 	keyInitMu.Lock()
 	err = identity.SaveKey(e.KeyPath(), k)
@@ -205,4 +265,36 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 		return nil, fmt.Errorf("save the new Worker key %s: %w", e.KeyPath(), err)
 	}
 	return k, nil
+}
+
+// matchConfirmed reports [ErrIdentityChangedSinceConfirmed] when the
+// enrollment enr (enrolled) and the Worker key are not the identity c.
+func (e *Enrollments) matchConfirmed(c ConfirmedIdentity, enr Enrollment, enrolled bool) error {
+	if enrolled != c.Enrolled {
+		return ErrIdentityChangedSinceConfirmed
+	}
+	if !enrolled {
+		return nil
+	}
+	k, err := e.LoadKey()
+	if err != nil || !bytes.Equal(enr.Pin.Pub, c.Root) || string(k.Fingerprint()) != c.KeyFingerprint {
+		return ErrIdentityChangedSinceConfirmed
+	}
+	return nil
+}
+
+// ConfirmIdentity returns the identity of the Worker in e as the person is
+// asked about it ([ConfirmedIdentity]).
+func ConfirmIdentity(ctx context.Context, e *Enrollments) (ConfirmedIdentity, error) {
+	enr, enrolled, err := e.Load(ctx)
+	if err != nil || !enrolled {
+		return ConfirmedIdentity{}, err
+	}
+	c := ConfirmedIdentity{Enrolled: true, Root: enr.Pin.Pub}
+	if k, err := e.LoadKey(); err == nil {
+		c.KeyFingerprint = string(k.Fingerprint())
+	} else if !errors.Is(err, ErrNoWorkerKey) {
+		return ConfirmedIdentity{}, err
+	}
+	return c, nil
 }

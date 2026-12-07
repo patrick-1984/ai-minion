@@ -35,6 +35,9 @@ const (
 	revealRefusedState = "state"
 	// revealRefusedNotFound: no such invitation of the caller.
 	revealRefusedNotFound = "not_found"
+	// revealRefusedSession: the session that asked for the code ended
+	// before the code was read.
+	revealRefusedSession = "session"
 )
 
 // CheckReveal applies the checks of [Invitations.RevealCode] without opening
@@ -59,8 +62,11 @@ func (s *Invitations) RevealCode(ctx context.Context, caller InvitationCaller, i
 		s.refuseReveal(ctx, caller, id, err)
 		return identity.PairingCode{}, err
 	}
-	code, err := s.st.InvitationCodeSecret(ctx, row.ID)
+	code, err := s.codeSecret(ctx, caller, row.ID)
 	switch {
+	case errors.Is(err, store.ErrRevealSessionEnded):
+		s.recordDetail(ctx, caller, AuditInvitationReveal, id, "failed", "reason="+revealRefusedSession)
+		return identity.PairingCode{}, proto.NewError(proto.CodeForbidden, "the session that asked for the code has ended")
 	case errors.Is(err, store.ErrInvitationNotFound), errors.Is(err, store.ErrInvitationCodeErased):
 		err = errNotRevealable()
 		s.refuseReveal(ctx, caller, id, err)
@@ -70,6 +76,22 @@ func (s *Invitations) RevealCode(ctx context.Context, caller InvitationCaller, i
 	}
 	s.record(ctx, caller, AuditInvitationReveal, row.ID, auditSuccess)
 	return code, nil
+}
+
+// codeSecret reads the sealed code of the invitation id; with a session in
+// the caller, in the same store statement that checks that session is still
+// live. A store that cannot bind the read to the session shows no code.
+func (s *Invitations) codeSecret(ctx context.Context, caller InvitationCaller, id string) (identity.PairingCode, error) {
+	if caller.SessionID == "" {
+		return s.st.InvitationCodeSecret(ctx, id)
+	}
+	bound, ok := s.st.(interface {
+		InvitationCodeSecretForSession(ctx context.Context, id, sessionID, userID string, nowMS int64) (identity.PairingCode, error)
+	})
+	if !ok {
+		return identity.PairingCode{}, store.ErrRevealSessionEnded
+	}
+	return bound.InvitationCodeSecretForSession(ctx, id, caller.SessionID, caller.Actor, store.UnixMS(s.now()))
 }
 
 // AuditRevealRefused audits a reveal that the credential check refused, with

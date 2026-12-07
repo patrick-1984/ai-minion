@@ -83,12 +83,29 @@ func (s *Store) ShiftLastSeen(ctx context.Context, start int64) error {
 // backup, so every Worker starts a fresh offline interval at, and at becomes
 // last_alive_at. The automatic removal errs to the late side.
 func (s *Store) RestartOfflineTime(ctx context.Context, at int64) error {
-	return s.Tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE workers SET last_seen_at = ? WHERE `+lastSeen+` < ?`, at, at); err != nil {
-			return fmt.Errorf("store: restart worker offline time: %w", err)
-		}
-		return putLastAliveAt(ctx, tx, at)
-	})
+	return s.Tx(ctx, func(tx *sql.Tx) error { return restartOfflineTime(ctx, tx, at) })
+}
+
+func restartOfflineTime(ctx context.Context, tx *sql.Tx, at int64) error {
+	if _, err := tx.ExecContext(ctx, `UPDATE workers SET last_seen_at = ? WHERE `+lastSeen+` < ?`, at, at); err != nil {
+		return fmt.Errorf("store: restart worker offline time: %w", err)
+	}
+	return putLastAliveAt(ctx, tx, at)
+}
+
+// restartStagedOfflineTime is [Store.RestartOfflineTime] on the migrated
+// database of a restore, before it is installed: an install that the restore
+// does not finish leaves no backup-time offline age behind. A schema without
+// last_seen_at (test migrations) is left alone.
+func restartStagedOfflineTime(ctx context.Context, db *sql.DB, at int64) error {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('workers') WHERE name = 'last_seen_at'`).Scan(&n); err != nil {
+		return fmt.Errorf("store: read worker schema: %w", err)
+	}
+	if n == 0 {
+		return nil
+	}
+	return Tx(ctx, db, func(tx *sql.Tx) error { return restartOfflineTime(ctx, tx, at) })
 }
 
 func putLastAliveAt(ctx context.Context, tx *sql.Tx, at int64) error {

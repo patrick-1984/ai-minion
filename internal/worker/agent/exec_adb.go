@@ -244,6 +244,10 @@ func (e *Executor) adbDisable(ctx context.Context, rq Request) (any, error) {
 	if hubOrigin(ctx) != nil {
 		reason = devctl.ReasonHub
 	}
+	// A request of the Hub is decided again by the access map in force (A18).
+	if err := decideWriteAgain(ctx); err != nil {
+		return nil, err
+	}
 	if err := svc.Disable(ctx, reason); err != nil {
 		return nil, adbError(err)
 	}

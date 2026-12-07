@@ -138,12 +138,34 @@ func RegistryBackend(r *Registry) Backend { return registryBackend{r} }
 type registryBackend struct{ *Registry }
 
 func (b registryBackend) OpenOp(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (OpStream, error) {
-	st, err := b.OpenOpChecked(ctx, workerID, op, check, need...)
+	st, link, err := b.openOpCurrent(ctx, workerID, op, check, need...)
 	if err != nil {
 		return nil, err
 	}
+	if link != nil {
+		return mappedStream{Stream: st, link: link}, nil
+	}
 	return st, nil
 }
+
+// mappedStream is an op stream of a connection in map enforcement: the
+// Router asks it, right before it writes the request, whether the Worker
+// still holds a current access map ([mapFence]).
+type mappedStream struct {
+	*transport.Stream
+	link *policyLink
+}
+
+func (s mappedStream) mapCurrent() bool { return s.link.isCurrent() }
+
+// mapFence is an op stream that can tell whether the connection that took it
+// still holds a current access map.
+type mapFence interface{ mapCurrent() bool }
+
+// errMapStale ends an attempt whose connection got a change mark (a key or
+// a grant revoked) after its stream was opened and before the request was
+// written: nothing was sent, and the request is opened and admitted again.
+var errMapStale = errors.New("workers: the access map of the Worker changed before the request was sent")
 
 // WorkerRecord is an enrolled Worker as the Hub stores it.
 type WorkerRecord struct {
@@ -1460,6 +1482,15 @@ func (e *lostError) Unwrap() error { return e.cause }
 // *lostError, except an error frame of the Worker (a *proto.Error) and an
 // error of onElement.
 func (rt *Router) exchange(ctx context.Context, c *call, onElement func(json.RawMessage) error) (json.RawMessage, error) {
+	for {
+		out, err := rt.exchangeOnce(ctx, c, onElement)
+		if err != errMapStale {
+			return out, err
+		}
+	}
+}
+
+func (rt *Router) exchangeOnce(ctx context.Context, c *call, onElement func(json.RawMessage) error) (json.RawMessage, error) {
 	var destination Online
 	check := func(on Online) error {
 		destination = on
@@ -1504,6 +1535,13 @@ func (rt *Router) exchange(ctx context.Context, c *call, onElement func(json.Raw
 			st.Reset()
 			return nil, err
 		}
+	}
+	if f, ok := st.(mapFence); ok && !f.mapCurrent() {
+		// A change was marked for the Worker while the request was being
+		// admitted: the Worker holds an older map. Nothing is sent; the
+		// request waits for the new map and is admitted again.
+		st.Reset()
+		return nil, errMapStale
 	}
 	frame := c.frame
 	if c.caller != nil && destination.HasFeature(proto.FeatureCallSign) {

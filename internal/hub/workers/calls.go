@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -256,6 +258,15 @@ func (h *Handler) HandleCallOp(op string, fn CallOp) bool {
 	}
 	h.callOps[op] = fn
 	return true
+}
+
+// CallOpNames returns the ops registered on call streams with
+// [Handler.HandleCallOp], sorted; worker_retire, which the call loop serves
+// itself, is not among them.
+func (h *Handler) CallOpNames() []string {
+	h.callMu.RLock()
+	defer h.callMu.RUnlock()
+	return slices.Sorted(maps.Keys(h.callOps))
 }
 
 func (h *Handler) callOp(op string) CallOp {

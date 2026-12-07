@@ -16,11 +16,14 @@ package cli
 //     sign-in has succeeded, exactly as `minion logout` does, and then the
 //     new key is written: the command line stays signed in and leaves no key
 //     behind that nobody holds. No key of another machine is touched.
-//   - The client uses that file when neither MINION_HUB_URL nor
-//     MINION_API_KEY_FILE is set (resolveHubSettings).
+//   - The client uses that file when no Hub address is set (--hub-url,
+//     MINION_HUB_URL or hub_url in the configuration file) and
+//     MINION_API_KEY_FILE is not set (resolveHubSettings).
 //   - `minion logout` revokes the key at the Hub, with the key itself, and
-//     deletes the file. A key that the Hub no longer accepts (an admin revoked
-//     it) is signed out already.
+//     deletes the file. When the Hub no longer accepts the key, it did not
+//     confirm the revocation: an admin may have revoked the key, or its user
+//     has no access at the moment and the key works again once access is
+//     back. The file is kept then, so that minion logout can be run again.
 //
 // The sign-in lasts until `minion logout` or until an admin revokes the key
 // (Q10). Verified TLS to the Hub is required, as for every Hub call of the
@@ -33,6 +36,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"strconv"
@@ -112,8 +116,8 @@ func newLoginCmd(deps loginDeps) *cobra.Command {
 		Long: "Sign this command line in to a Hub as your Hub user. The command shows an address and a code: sign in there with " +
 			"the Hub's identity provider (on any device), or confirm the code on the Hub page in a browser that is signed in to " +
 			"the Hub. The Hub then gives this command line a login key with your own rights, which is kept in a private file of " +
-			"your configuration directory and never shown. Commands and minion mcp use it when MINION_HUB_URL and " +
-			"MINION_API_KEY_FILE are not set. The sign-in lasts until minion logout, or until the key is revoked on the Hub's " +
+			"your configuration directory and never shown. Commands and minion mcp use it when no Hub address is set (--hub-url, " +
+			"MINION_HUB_URL or hub_url in the configuration file) and MINION_API_KEY_FILE is not set. The sign-in lasts until minion logout, or until the key is revoked on the Hub's " +
 			"API keys page; signing in again ends the earlier sign-in of this command line.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return runLogin(cmd, deps) },
@@ -386,13 +390,26 @@ func (l *loginRun) finish(cmd *cobra.Command, path string, p api.CLISignInPollRe
 		}
 		return fmt.Errorf("%w. The new sign-in was undone", cause)
 	}
+	release, err := lockLoginFile(path, true)
+	if err != nil {
+		return undo(err)
+	}
+	defer release()
 	old, err := client.ReadLogin(path)
 	switch {
 	case errors.Is(err, client.ErrNotSignedIn):
 	case err != nil:
 		return undo(fmt.Errorf("%w; fix or delete it, then sign in again", err))
 	default:
-		if _, err := signOut(cmd, l.deps, old); err != nil {
+		// The TLS flags of this command name the trust of the new Hub: the
+		// earlier sign-in at another Hub is signed out with the trust saved
+		// for it (environment, configuration), never with those flags.
+		outCmd := cmd
+		if !sameLoginHub(old.HubURL, l.hubURL) {
+			outCmd = &cobra.Command{}
+			outCmd.SetContext(cmd.Context())
+		}
+		if _, err := signOut(outCmd, l.deps, old); err != nil {
 			return undo(fmt.Errorf("the earlier sign-in of this command line, at %s, could not be ended: %w. To sign out of this computer only, "+
 				"delete %s (its key then stays valid until it is revoked on the Hub's API keys page), then sign in again", hubLabel(old.HubURL), err, path))
 		}
@@ -402,6 +419,32 @@ func (l *loginRun) finish(cmd *cobra.Command, path string, p api.CLISignInPollRe
 	}
 	l.printf("Signed in to %s as %s. The sign-in is kept in %s until minion logout.\n", hubLabel(l.hubURL), proto.SafeText(p.Username, 255), path)
 	return nil
+}
+
+// sameLoginHub reports whether a and b address the same Hub API as the client
+// uses it: scheme and host compared without letter case, a default port
+// dropped, and the path without trailing slashes (a base path is kept, so
+// two Hubs under different paths stay apart).
+func sameLoginHub(a, b string) bool {
+	norm := func(raw string) (string, bool) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Host == "" {
+			return "", false
+		}
+		scheme, host, port := strings.ToLower(u.Scheme), strings.ToLower(u.Hostname()), u.Port()
+		if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+			port = ""
+		}
+		if port != "" {
+			host = net.JoinHostPort(host, port)
+		} else if strings.Contains(host, ":") {
+			host = "[" + host + "]"
+		}
+		return scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/"), true
+	}
+	na, okA := norm(a)
+	nb, okB := norm(b)
+	return okA && okB && na == nb
 }
 
 // signOut revokes the login key of the sign-in l at its Hub, with the key
@@ -426,6 +469,11 @@ func runLogout(cmd *cobra.Command, deps loginDeps) error {
 	if err != nil {
 		return err
 	}
+	release, err := lockLoginFile(path, false)
+	if err != nil {
+		return err
+	}
+	defer release()
 	l, err := client.ReadLogin(path)
 	switch {
 	case errors.Is(err, client.ErrNotSignedIn):
@@ -439,12 +487,17 @@ func runLogout(cmd *cobra.Command, deps loginDeps) error {
 		return fmt.Errorf("sign out at %s: %w. %s is kept, so that minion logout can be tried again; to sign out of this computer only, "+
 			"delete it (its key then stays valid until it is revoked on the Hub's API keys page)", hubLabel(l.HubURL), err, path)
 	}
+	if ended {
+		// The Hub answers alike for a revoked key and for a key whose user
+		// has no access at the moment, which works again once access is
+		// back: the revocation is not confirmed, and the file is kept.
+		return fmt.Errorf("%s did not confirm the revocation: it no longer accepts this login key. Either the key was revoked "+
+			"(on the Hub's API keys page), or your account has no access at the moment, and the key works again once access is back. "+
+			"%s is kept: run minion logout again once your access is back, or, if the key is listed as revoked on the API keys page, "+
+			"delete the file", hubLabel(l.HubURL), path)
+	}
 	if err := client.RemoveLogin(path); err != nil {
 		return fmt.Errorf("the login key was revoked at %s, but %s could not be deleted: %w", hubLabel(l.HubURL), path, err)
-	}
-	if ended {
-		_, _ = fmt.Fprintf(out, "Signed out of %s (the Hub had ended this sign-in already).\n", hubLabel(l.HubURL))
-		return nil
 	}
 	_, _ = fmt.Fprintf(out, "Signed out of %s.\n", hubLabel(l.HubURL))
 	return nil

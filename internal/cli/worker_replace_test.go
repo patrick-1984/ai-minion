@@ -244,6 +244,45 @@ func TestReplaceOnAFreshMachineJustEnrolls(t *testing.T) {
 	}
 }
 
+// Without --replace, --keep or --interactive-replace (the tray, for example),
+// a Worker that keeps its state in a custom directory (pinned in its service
+// or Windows Run entry) is not joined by a second Worker in the default
+// directory: the command stops before the code is used and changes nothing.
+func TestSetupWithoutReplaceFlagsRefusesAnIncumbentInAnotherStateDir(t *testing.T) {
+	r := newReplaceRig(t)
+	custom := filepath.Join(r.home, "custom-state")
+	if err := os.Rename(r.stateDir(), custom); err != nil {
+		t.Fatal(err)
+	}
+	r.deps.replace.incumbentDirs = func(context.Context, service.Target) []string { return []string{custom} }
+	_, err := r.run(t)
+	if err == nil || !strings.Contains(err.Error(), custom) || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, hubs := r.code.seen(); len(hubs) != 0 {
+		t.Errorf("the code went to %v", hubs)
+	}
+	if _, err := os.Stat(r.stateDir()); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the default state directory was created: %v", err)
+	}
+	if len(r.events) != 0 {
+		t.Errorf("events: %v", r.events)
+	}
+	// A named state directory is the person's choice: not refused (a second Worker beside the first).
+	other := filepath.Join(r.home, "other-state")
+	if _, err := r.run(t, "--state-dir", other); err != nil && strings.Contains(err.Error(), "this command would set up a Worker in") {
+		t.Fatalf("named state directory refused: %v", err)
+	}
+	// The same directory is the ordinary set-up, not a conflict.
+	if err := os.Rename(custom, r.stateDir()); err != nil {
+		t.Fatal(err)
+	}
+	r.deps.replace.incumbentDirs = func(context.Context, service.Target) []string { return []string{r.stateDir()} }
+	if _, err := r.run(t); err != nil && strings.Contains(err.Error(), "this command would set up a Worker in") {
+		t.Fatalf("same directory refused: %v", err)
+	}
+}
+
 func TestReplaceFindsTheIncumbentsCustomState(t *testing.T) {
 	r := newReplaceRig(t)
 	custom := filepath.Join(r.home, "custom-state")

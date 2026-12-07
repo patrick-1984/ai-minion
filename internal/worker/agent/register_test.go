@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/qr"
@@ -965,7 +967,7 @@ func TestWorkerRegisterOnePendingHub(t *testing.T) {
 		// waits for another request at the same Hub.
 		conv := reg
 		conv.Basis, conv.RequestID = store.RegisterBasisCode, "req-2"
-		if err := w.enr.RegisterFromEnrollResumeIfLive(ctx, gen, conv, nil); !errors.Is(err, ErrPendingHubChanged) {
+		if err := w.enr.RegisterFromEnrollResumeIfLive(ctx, gen, er, conv, nil); !errors.Is(err, ErrPendingHubChanged) {
 			t.Fatalf("convert: %v", err)
 		}
 	})
@@ -1049,6 +1051,29 @@ func TestPreRegistrationWorkerRecoveryEnds(t *testing.T) {
 			t.Error("a registration record was written")
 		}
 	})
+	// Another code exchange with the same Hub replaced the record while the
+	// recovery waited for the Hub: the delayed rejection of the first
+	// request leaves the newer record alone (v0.33.1, e4 followups 12).
+	t.Run("rejected after another exchange replaced the record", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		defer cancel()
+		c := h.next(t)
+		newer, _ := w.record(t)
+		newer.PairingID = identity.NewPairingCode().PairingID()
+		if err := w.st.SaveEnrollResume(context.Background(), newer); err != nil {
+			t.Fatal(err)
+		}
+		c.refuse(proto.CodeRegistrationRejected, "")
+		if out := waitRun(t, done); out.err == nil {
+			t.Fatal("run ended without an error")
+		}
+		if got, ok := w.record(t); !ok || got.PairingID != newer.PairingID {
+			t.Errorf("the newer enrolment resume record = %+v, %v", got, ok)
+		}
+	})
 	t.Run("expired after the conversion", func(t *testing.T) {
 		h := newStubRegHub(t)
 		w := lostCodeAnswer(t, h)
@@ -1067,6 +1092,44 @@ func TestPreRegistrationWorkerRecoveryEnds(t *testing.T) {
 		}
 		if _, ok := w.registerRecord(t); ok {
 			t.Error("the registration record was kept")
+		}
+	})
+	// The converted request ended while the Worker was away (offline past
+	// the approval deadline): the Hub offers a fresh request by key, which
+	// the trust of the old code does not cover. The run stops without a
+	// sign-in and deletes the ended record, so that a new code can be used
+	// (v0.33.1, e4 followups 11).
+	t.Run("ended while the Worker was away, after the conversion", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		h.next(t).pending(approvalFrame(h.url(), "req-pre"))
+		waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+		cancel()
+		waitRun(t, done)
+		saved, ok := w.registerRecord(t)
+		if !ok || saved.RequestID != "req-pre" {
+			t.Fatalf("record %+v", saved)
+		}
+		for _, f := range []proto.RegisterPending{deviceFrame("req-new", "ABCD-EFGH"), approvalFrame(h.url(), "req-other")} {
+			if err := w.st.SaveRegisterResume(context.Background(), saved); err != nil {
+				t.Fatal(err)
+			}
+			r := w.registerer(t, h.url())
+			done, cancel := startRegister(r)
+			h.next(t).pending(f)
+			out := waitRun(t, done)
+			cancel()
+			if !errors.Is(out.err, errCodeRequestEnded) {
+				t.Fatalf("run after %s: %v", f.RequestID, out.err)
+			}
+			if _, ok := w.registerRecord(t); ok {
+				t.Fatalf("the ended record was kept after %s", f.RequestID)
+			}
+			if v, ok := r.Status().Current(); !ok || v.State != RegistrationStopped || v.Account != "" {
+				t.Fatalf("view %+v", v)
+			}
 		}
 	})
 	t.Run("no request at the Hub", func(t *testing.T) {
@@ -1195,5 +1258,89 @@ func TestPreRegistrationWorkerApprovalAddress(t *testing.T) {
 	}
 	if _, ok := w.record(t); ok {
 		t.Error("the enrolment resume record was kept")
+	}
+}
+
+// A first install that stopped after the Hub had the Worker key and before
+// the settings named the Hub: the service takes the Hub address from the
+// record of the registration that waits, before the conversion (the
+// enrolment resume record of the code exchange) and after it (the
+// registration resume record); nothing without such a record, and nothing
+// once the Worker is enrolled (v0.33.1, e4 followups 5).
+func TestPreRegistrationServiceHubFromRecord(t *testing.T) {
+	ctx := context.Background()
+	h := newStubRegHub(t)
+	w := lostCodeAnswer(t, h)
+	if u, ok := pendingRegistrationHub(ctx, w.enr); !ok || u != h.url() {
+		t.Fatalf("before the conversion = %q, %v", u, ok)
+	}
+	r := w.registerer(t, h.url(), resumingCode)
+	done, cancel := startRegister(r)
+	defer cancel()
+	c := h.next(t)
+	c.pending(approvalFrame(h.url(), "req-pre"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	if _, ok := w.record(t); ok {
+		t.Fatal("the enrolment resume record was kept beside the registration")
+	}
+	if u, ok := pendingRegistrationHub(ctx, w.enr); !ok || u != h.url() {
+		t.Fatalf("after the conversion = %q, %v", u, ok)
+	}
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatalf("run: %v", out.err)
+	}
+	if u, ok := pendingRegistrationHub(ctx, w.enr); ok {
+		t.Fatalf("enrolled = %q", u)
+	}
+	if u, ok := pendingRegistrationHub(ctx, newCodeWorker(t, "").enr); ok {
+		t.Fatalf("no record = %q", u)
+	}
+}
+
+// The Hub address that a Worker recovered from the record of its waiting
+// registration is saved as the setting server: after the approval the record
+// is gone, and the next restart still connects to that Hub instead of
+// starting in Solo mode. A server that is set, also an empty one (Solo), is
+// kept and nothing is recovered (v0.33.1 gate, finding 6).
+func TestPreRegistrationServiceKeepsTheRecoveredHub(t *testing.T) {
+	ctx := context.Background()
+	h := newStubRegHub(t)
+	w := lostCodeAnswer(t, h)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	settings := func(flags config.MapSource) Settings {
+		f, err := config.LoadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Settings{Logger: slogTo(w.logs), Resolver: &config.Resolver{Registry: config.Default, Role: config.ScopeWorker,
+			Flags: flags, File: f, LookupEnv: func(string) (string, bool) { return "", false }}}
+	}
+
+	if u, ok := recoverRegistrationHub(ctx, settings(config.MapSource{config.KeyServer: ""}), w.enr); ok {
+		t.Fatalf("recovered %q although the server is set empty (Solo)", u)
+	}
+	if u, ok := recoverRegistrationHub(ctx, settings(nil), w.enr); !ok || u != h.url() {
+		t.Fatalf("recovered = %q, %v", u, ok)
+	}
+	// The approval commits the enrollment and ends the record.
+	r := w.registerer(t, h.url(), resumingCode)
+	done, cancel := startRegister(r)
+	defer cancel()
+	c := h.next(t)
+	c.pending(approvalFrame(h.url(), "req-pre"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatalf("run: %v", out.err)
+	}
+	// The next start: no record, and the config file names the Hub.
+	s := settings(nil)
+	if _, ok := recoverRegistrationHub(ctx, s, w.enr); ok {
+		t.Fatal("recovered from an enrolled Worker")
+	}
+	hub, err := config.ResolveWorkerHub(s.Resolver)
+	if err != nil || hub.Server != h.url() {
+		t.Fatalf("the server after a restart = %q, %v", hub.Server, err)
 	}
 }

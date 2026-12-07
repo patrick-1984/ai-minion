@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -348,5 +349,79 @@ func TestClaudeWorkerTakeoverAgainstItsLauncher(t *testing.T) {
 	reply = AttachReply{}
 	if typ, data := newer.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Restart {
 		t.Fatalf("a newer process: %s %s", typ, data)
+	}
+}
+
+// An older build never restarts a newer Worker, also when it started later
+// with another Hub address: it would start the Worker again with its older
+// program. It still attaches with the same Hub address. A newer build with
+// another Hub address takes the Worker over also when it started earlier
+// (v0.28.1 final review finding 5).
+func TestClaudeWorkerTakeoverOrdersBuildsFirst(t *testing.T) {
+	old := version.Version
+	version.Version = "v0.33.0"
+	t.Cleanup(func() { version.Version = old })
+	rt, sock := startClaudeWorkerLaunched(t, 1000)
+	same := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("a", claude.TokenLength), Version: "v0.32.0", Started: 900,
+	})})
+	var reply AttachReply
+	if typ, data := same.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || reply.Session == "" {
+		t.Fatalf("an older build with the same Hub: %s %s", typ, data)
+	}
+	older := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("b", claude.TokenLength), Version: "v0.32.0", Hub: "https://other.example", Started: 5000,
+	})})
+	reply = AttachReply{}
+	if typ, data := older.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Superseded || reply.Restart {
+		t.Fatalf("an older build that started later with another Hub: %s %s", typ, data)
+	}
+	select {
+	case <-rt.stopReq:
+		t.Fatal("an older build made the Worker stop")
+	case <-time.After(300 * time.Millisecond):
+	}
+	newer := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("c", claude.TokenLength), Version: "v0.34.0", Hub: "https://new.example", Started: 10,
+	})})
+	reply = AttachReply{}
+	if typ, data := newer.next(); typ != proto.TypeOpProgress || json.Unmarshal(data, &reply) != nil || !reply.Restart {
+		t.Fatalf("a newer build that started earlier with another Hub: %s %s", typ, data)
+	}
+}
+
+// The Worker of a Claude app shows who can access it on its installation's
+// socket (read only), as every Worker does on its own (v031 gate
+// integration finding 5).
+func TestClaudeWorkerServesItsAccessMap(t *testing.T) {
+	_, sock := startClaudeWorker(t)
+	typ, data := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAccess}).next()
+	var reply AccessReply
+	if typ != proto.TypeOpResult || json.Unmarshal(data, &reply) != nil || reply.StateDir == "" {
+		t.Fatalf("access: %s %s", typ, data)
+	}
+}
+
+// Attachments never take every connection of the local socket: past
+// claudeMaxAttached one more is refused, and status still answers (v0.28.1
+// final review finding 7).
+func TestClaudeWorkerKeepsSocketConnectionsForRequests(t *testing.T) {
+	_, sock := startClaudeWorker(t)
+	for i := range claudeMaxAttached {
+		c := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+			Token: fmt.Sprintf("%032x", i+1), Version: version.Version,
+		})})
+		if typ, data := c.next(); typ != proto.TypeOpProgress {
+			t.Fatalf("attach %d: %s %s", i, typ, data)
+		}
+	}
+	extra := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalAttach, Args: mustJSON(t, AttachArgs{
+		Token: strings.Repeat("f", claude.TokenLength), Version: version.Version,
+	})})
+	if typ, data := extra.next(); typ == proto.TypeOpProgress || !strings.Contains(string(data), string(proto.CodeBusy)) {
+		t.Fatalf("an attachment past the limit: %s %s", typ, data)
+	}
+	if typ, data := localRequest(t, sock, localapi.RequestFrame{Op: OpLocalStatus}).next(); typ != proto.TypeOpResult {
+		t.Fatalf("status at the limit: %s %s", typ, data)
 	}
 }

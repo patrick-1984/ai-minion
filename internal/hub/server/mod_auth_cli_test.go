@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -136,5 +137,22 @@ func TestCLISignInProvidersIgnoreRegistration(t *testing.T) {
 	got, err := hub.Providers(context.Background())
 	if err != nil || len(got) != 1 || got[0] != (api.CLISignInProvider{ID: oidc.DefaultProviderID, Name: "IdP"}) {
 		t.Fatalf("providers = %+v, %v", got, err)
+	}
+}
+
+// A device sign-in of an account that has to change its password first is
+// refused: the browser would send it to the password change before it could
+// confirm anything (v0.33.1, e4 followups 8).
+func TestCLISignInDeviceLoginNeedsPasswordChange(t *testing.T) {
+	u := store.UserRow{ID: "u1", Username: "alice", CredentialVersion: 3, MustChangePassword: true}
+	_, err := deviceLoginUser(u)
+	var refused *api.CLISignInRefusedError
+	if !errors.As(err, &refused) || refused.Reason != api.CLIRefusedFailed || !strings.Contains(refused.Message, "change its password") {
+		t.Fatalf("an account that must change its password: %v", err)
+	}
+	u.MustChangePassword = false
+	got, err := deviceLoginUser(u)
+	if err != nil || got != (api.CLIUser{ID: "u1", Username: "alice", CredentialVersion: 3}) {
+		t.Fatalf("an ordinary account = %+v, %v", got, err)
 	}
 }

@@ -70,7 +70,7 @@ make_release() {
 		if [ "$kind" = join ]; then
 			# "worker up" records its arguments and its standard input.
 			# shellcheck disable=SC2016 # the fake binary expands its own variables
-			printf '#!/bin/sh\nif [ "$1 $2" = "worker up" ]; then\n  printf "%%s\\n" "$@" >"$JOINLOG.argv"\n  env | grep "^MINION_JOIN" >"$JOINLOG.env"\n  cat >"$JOINLOG.stdin"\n  exit "${FAKE_RC:-0}"\nfi\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
+			printf '#!/bin/sh\nif [ "$1 $2" = "worker up" ]; then\n  printf "%%s\\n" "$@" >"$JOINLOG.argv"\n  env | grep "^MINION_JOIN" >"$JOINLOG.env"\n  cat >"$JOINLOG.stdin"\n  [ -z "${FAKE_OUT:-}" ] || echo "$FAKE_OUT"\n  exit "${FAKE_RC:-0}"\nfi\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
 		else
 			printf '#!/bin/sh\necho "fake-minion %s %s $*"\n' "$v" "$p" >"$b/minion"
 		fi
@@ -239,9 +239,10 @@ https://hub.example
 all
 --code
 -
+--interactive-replace
 --name
 build-1'
-if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--server runs: worker up --server URL --share-existing all --code -"; else bad "--server arguments" "$(cat "$JL.argv" 2>/dev/null)"; fi
+if [ "$(cat "$JL.argv" 2>/dev/null)" = "$want_argv" ]; then ok "--server runs: worker up --server URL --share-existing all --code - --interactive-replace"; else bad "--server arguments" "$(cat "$JL.argv" 2>/dev/null)"; fi
 if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--server hands the code over on stdin only"; else bad "--server code on stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
 case "$(cat "$JL.argv")$OUT" in
 *"$CODE"*) bad "the code is in no argument list and no output" ;;
@@ -252,7 +253,7 @@ assert_contains "--server ran the installed binary by absolute path" "$OUT" "Ins
 rm -f "$JL".*
 SCRIPT_ARGS="--server https://hub.example --code -"
 printf '%s\n' "$CODE" | run_install "$WORK/c1b" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
-if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --server https://hub.example --share-existing all --code - " ]; then
+if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --server https://hub.example --share-existing all --code - --interactive-replace " ]; then
 	ok "--server --code - runs: worker up --server URL --share-existing all --code -"
 else
 	bad "--server --code - arguments" "$(cat "$JL.argv" 2>/dev/null)"
@@ -261,11 +262,25 @@ if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--code - passes the 
 rm -f "$JL".*
 SCRIPT_ARGS="--server https://hub.example"
 run_install "$WORK/c2" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" </dev/null
-if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --server https://hub.example --share-existing all " ]; then
+if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --server https://hub.example --share-existing all --interactive-replace " ]; then
 	ok "--server without --code leaves the code to the Worker's prompt"
 else
 	bad "--server without --code" "$(cat "$JL.argv" 2>/dev/null)"
 fi
+# An existing Worker that is kept is not reported as set up.
+rm -f "$JL".*
+SCRIPT_ARGS="--server https://hub.example --code $CODE --keep"
+run_install "$WORK/c-keep" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL" FAKE_OUT="minion: join skipped: existing Worker kept" </dev/null
+assert_contains "--keep is passed on instead of the question" "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" "--code - --keep "
+case "$(cat "$JL.argv" 2>/dev/null)" in
+*--interactive-replace*) bad "--keep does not also ask" ;;
+*) ok "--keep does not also ask" ;;
+esac
+case "$OUT" in
+*"Worker is set up"*) bad "a kept Worker is not reported as set up" "$OUT" ;;
+*) ok "a kept Worker is not reported as set up" ;;
+esac
+assert_contains "a kept Worker ends with the neutral summary" "$OUT" "install.sh: finished (see the summary above)."
 SCRIPT_ARGS="--code $CODE"
 run_install "$WORK/c3" Linux x86_64 MINION_VERSION=v1.6.0 JOINLOG="$JL"
 assert_contains "--code without --server is refused" "$OUT" "--code needs --server"
@@ -361,6 +376,27 @@ case $OUT in
 *) ok "--root without systemd is not refused by the installer" ;;
 esac
 assert_contains "--root without systemd goes on to install into /usr/local/bin" "$OUT" "fake mktemp: /usr/local/bin/.minion."
+# The hand-off after the install: join_worker runs the binary it is given by
+# path (the test's copy instead of /usr/local/bin/minion) as
+# "worker up --as-user root", with the code on standard input only. The
+# installer's functions are loaded without its last line, which runs main.
+rm -f "$JL".*
+mkdir -p "$WORK/root-handoff"
+tar -xzf "$REL/v1.6.0/minion_1.6.0_linux_amd64.tar.gz" -C "$WORK/root-handoff" minion
+sed '$d' "$SCRIPT" >"$WORK/root-handoff/functions.sh"
+# shellcheck disable=SC2016 # the inner shell expands these
+OUT=$(env PATH="$WORK/rootid-nosd:$WORK/installed:$PATH" JOINLOG="$JL" CODE="$CODE" HANDOFF="$WORK/root-handoff" sh -c '
+	. "$HANDOFF/functions.sh"
+	mode=root dir=$HANDOFF server=https://hub.example code=$CODE share=all decision= accept_usage=0
+	join_worker --name build-1' 2>&1)
+RC=$?
+assert_contains "--root hand-off: exit 0" "rc=$RC" "rc=0"
+if [ "$(tr '\n' ' ' <"$JL.argv" 2>/dev/null)" = "worker up --as-user root --server https://hub.example --share-existing all --code - --interactive-replace --name build-1 " ]; then
+	ok "--root hands over to: worker up --as-user root --server URL --share-existing all --code - --interactive-replace"
+else
+	bad "--root hand-off arguments" "$(cat "$JL.argv" 2>/dev/null)"
+fi
+if [ "$(cat "$JL.stdin" 2>/dev/null)" = "$CODE" ]; then ok "--root hand-off passes the code on stdin only"; else bad "--root hand-off code on stdin" "$(cat "$JL.stdin" 2>/dev/null)"; fi
 SCRIPT_ARGS=$SA
 
 # root is refused: the Worker is the user's.

@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"errors"
+	"net"
 	"reflect"
 	"sync"
 	"testing"
@@ -257,4 +258,153 @@ func TestRegistryIsRaceFree(t *testing.T) {
 	wg.Wait()
 	r.CloseAll()
 	eventually(t, "registry empty", func() bool { return r.Len() == 0 })
+}
+
+// gatedSession is a real Hub session whose OpenOp waits for gate, so a test
+// can land a change while opening blocks.
+type gatedSession struct {
+	*transport.Session
+	entered chan struct{}
+	gate    chan struct{}
+	mu      sync.Mutex
+	opens   int
+}
+
+func (g *gatedSession) OpenOp(ctx context.Context) (*transport.Stream, error) {
+	g.mu.Lock()
+	g.opens++
+	first := g.opens == 1
+	g.mu.Unlock()
+	if first {
+		close(g.entered)
+		<-g.gate
+	}
+	return g.Session.OpenOp(ctx)
+}
+
+// TestOpenOpMarkWhileOpeningWaitsForNewMap: a change marked for the Worker
+// while the op stream is being opened (a revoked key) resets that stream
+// unused; the op is only opened again once the Worker acknowledged the map
+// that carries the change (v031 gate #1).
+func TestOpenOpMarkWhileOpeningWaitsForNewMap(t *testing.T) {
+	a, b := net.Pipe()
+	hub, err := transport.NewSession(a, transport.RoleHub, transport.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := transport.NewSession(b, transport.RoleWorker, transport.SessionOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Close(); _ = peer.Close() })
+	g := &gatedSession{Session: hub, entered: make(chan struct{}), gate: make(chan struct{})}
+	l := &policyLink{workerID: "w1", kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	l.mark(1)
+	l.acknowledged(1)
+	r := NewRegistry()
+	if !r.addMapped(info("w1", "send_text"), g, nil, nil, l) {
+		t.Fatal("not registered")
+	}
+	type res struct {
+		st  *transport.Stream
+		err error
+	}
+	out := make(chan res, 1)
+	go func() {
+		st, err := r.OpenOp(t.Context(), "w1", "send_text")
+		out <- res{st, err}
+	}()
+	<-g.entered
+	l.mark(2) // a key is revoked while the stream is opened
+	close(g.gate)
+	select {
+	case got := <-out:
+		t.Fatalf("an op stream was returned before the new map was acknowledged: %+v", got)
+	case <-time.After(200 * time.Millisecond):
+	}
+	l.acknowledged(2)
+	got := <-out
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	got.st.Reset()
+	g.mu.Lock()
+	opens := g.opens
+	g.mu.Unlock()
+	if opens != 2 {
+		t.Fatalf("opens = %d, want 2 (the first stream reset unused)", opens)
+	}
+}
+
+// TestMapPastItsExpiryIsNotCurrent: a map one of whose grants or keys expired
+// while its acknowledgement was on its way opens no op, even before the
+// expiry mark is committed (v0.33.1 plan check C17).
+func TestMapPastItsExpiryIsNotCurrent(t *testing.T) {
+	l := &policyLink{workerID: "w1", kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	l.mark(1)
+	l.acknowledgedUntil(1, time.Now().Add(-time.Millisecond))
+	if l.isCurrent() || l.notReady() == nil {
+		t.Fatal("a map past its expiry is current")
+	}
+	r := NewRegistry()
+	s := newFakeSession()
+	if !r.addMapped(info("w1", "send_text"), s, nil, nil, l) {
+		t.Fatal("not registered")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := r.OpenOp(ctx, "w1", "send_text"); proto.CodeOf(err) != proto.CodeNotReady || s.openCount() != 0 {
+		t.Fatalf("an op on an expired map: %v, %d opens", err, s.openCount())
+	}
+	// The next map (after the expiry mark) is current again.
+	l.mark(2)
+	l.acknowledgedUntil(2, time.Time{})
+	if !l.isCurrent() {
+		t.Fatal("the next map is not current")
+	}
+}
+
+// endedSession is a session whose end the registry's removal has not seen
+// yet: Done is closed only for the callers after end.
+type endedSession struct {
+	*fakeSession
+	mu    sync.Mutex
+	ended chan struct{}
+}
+
+func (s *endedSession) Done() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ended != nil {
+		return s.ended
+	}
+	return s.fakeSession.Done()
+}
+
+func (s *endedSession) end() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ended = make(chan struct{})
+	close(s.ended)
+}
+
+// TestAckedMapOfAClosedConnection: a connection that ended supplies no
+// acknowledged map, even before the registry dropped it (e4 followups 13).
+func TestAckedMapOfAClosedConnection(t *testing.T) {
+	l := &policyLink{workerID: "w1", kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	l.mark(1)
+	l.acknowledged(1)
+	s := &endedSession{fakeSession: newFakeSession()}
+	r := NewRegistry()
+	r.addMapped(info("w1", "send_text"), s, nil, nil, l)
+	if serial, ok := r.AckedMap("w1"); !ok || serial != 1 {
+		t.Fatalf("live connection: %d %v", serial, ok)
+	}
+	s.end()
+	if !r.IsOnline("w1") {
+		t.Fatal("the registry dropped the connection")
+	}
+	if serial, ok := r.AckedMap("w1"); ok {
+		t.Fatalf("a closed connection supplies the acknowledged map %d", serial)
+	}
 }

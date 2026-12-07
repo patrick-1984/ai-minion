@@ -82,3 +82,49 @@ func TestInstallPS1RefusesTheRetiredJoinToken(t *testing.T) {
 		t.Fatal("install.ps1 still reads the join token or passes --join on")
 	}
 }
+
+// install.ps1 puts its install directory first in the user PATH and in the
+// PATH of the running PowerShell, also when an older Minion directory (the
+// releases\... entry of the retired -Join installer) comes earlier, and keeps
+// the other entries in their order. The text is checked always; the process
+// PATH block also runs when pwsh is installed.
+func TestInstallPS1PutsTheInstallDirFirstOnPath(t *testing.T) {
+	b, err := os.ReadFile("install.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	if strings.Contains(s, "($parts + $dir)") || strings.Contains(s, `$env:Path = "$env:Path;$dir"`) {
+		t.Fatal("install.ps1 still appends its directory after older PATH entries")
+	}
+	user := `[Environment]::SetEnvironmentVariable('Path', ((@($dir) + @($parts | Where-Object { $_ -ne $dir })) -join ';'), 'User')`
+	if !strings.Contains(s, user) || !strings.Contains(s, "$parts[0] -ne $dir") {
+		t.Fatal("install.ps1 must put its directory first in the user PATH")
+	}
+	start := strings.Index(s, "        $current = @($env:Path")
+	if start < 0 {
+		t.Fatal("install.ps1 must put its directory first in the PATH of the running PowerShell")
+	}
+	end := strings.Index(s[start:], "\n        }\n")
+	if end < 0 {
+		t.Fatal("unexpected layout of the process PATH block")
+	}
+	block := s[start : start+end+len("\n        }\n")]
+	pwsh, err := exec.LookPath("pwsh")
+	if err != nil {
+		t.Log("pwsh is not installed: the process PATH block was checked as text only")
+		return
+	}
+	script := `$dir = 'C:\Users\u\AppData\Local\Programs\minion'
+$env:Path = 'C:\Users\u\AppData\Local\Programs\minion\releases\v0.29.0-abc;C:\Windows;C:\Users\u\AppData\Local\Programs\minion;C:\tools'
+` + block + `Write-Output $env:Path
+`
+	out, err := exec.Command(pwsh, "-NoProfile", "-NonInteractive", "-Command", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("pwsh: %v\n%s", err, out)
+	}
+	want := `C:\Users\u\AppData\Local\Programs\minion;C:\Users\u\AppData\Local\Programs\minion\releases\v0.29.0-abc;C:\Windows;C:\tools`
+	if got := strings.TrimSpace(string(out)); got != want {
+		t.Fatalf("process PATH = %q, want %q", got, want)
+	}
+}

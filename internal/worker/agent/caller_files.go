@@ -169,11 +169,13 @@ func checkAdmission(adm ops.FileTransferResult, direction string) error {
 	return nil
 }
 
-// completed returns the final result of an admission, without the token.
+// completed returns the final result of an admission, without the token and
+// without the caller's proof, which only the caller's end checks.
 func completed(adm ops.FileTransferResult, root *filexfer.Root) ops.FileTransferResult {
 	res := adm
 	res.Stage = ops.FileStageCompleted
 	res.LegToken, res.ExpiresAt, res.LegPath, res.Encodings, res.ETag = "", nil, "", nil, ""
+	res.Caller = nil
 	if root != nil && res.CallerRoot == "" {
 		res.CallerRoot = root.Display()
 	}

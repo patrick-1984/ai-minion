@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -384,4 +386,123 @@ func TestAccessWithdrawn(t *testing.T) {
 			t.Fatalf("the read of the live key ended with %s, want its result", got[len(got)-1])
 		}
 	})
+}
+
+// TestAccessWithdrawnDoesNotWaitForTheHandler: the withdrawal of a running
+// read is answered at once, even while its handler is stuck (in a system
+// call) and does not see the cancellation (e4 followups 12, C21).
+func TestAccessWithdrawnDoesNotWaitForTheHandler(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	started, start := onceSignal()
+	stuck, unstick := onceSignal()
+	t.Cleanup(unstick)
+	r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		start()
+		<-stuck // ignores ctx
+		return json.RawMessage(`{"leak":true}`), nil
+	})
+	r.sendMap(0, mapOf(5, reader()))
+	frames := r.startOp(0, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil))
+	awaitSignal(t, started, "the read")
+	r.sendMap(0, mapOf(6))
+	select {
+	case f, ok := <-frames:
+		if !ok {
+			t.Fatal("the stream ended without the withdrawal")
+		}
+		wantWithdrawn(t, f)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the withdrawal waited for the stuck handler")
+	}
+	unstick()
+	for f := range frames {
+		t.Fatalf("a frame after the withdrawal: %s", f)
+	}
+}
+
+// TestAccessWithdrawnCutsABlockedResultWrite: a read whose result is being
+// written while the Hub does not take it, and that a new map withdraws, never
+// delivers that result (v031 gate #4).
+func TestAccessWithdrawnCutsABlockedResultWrite(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	returned, ret := onceSignal()
+	big := `{"data":"` + strings.Repeat("x", 700<<10) + `"}`
+	r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		defer ret()
+		return json.RawMessage(big), nil
+	})
+	r.sendMap(0, mapOf(5, reader()))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	st, err := r.hubs[0].hubSess.OpenOp(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Reset)
+	if err := st.WriteFrame(opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)); err != nil {
+		t.Fatal(err)
+	}
+	// The Hub reads nothing: the result (larger than the stream window)
+	// blocks in its write.
+	awaitSignal(t, returned, "the handler's return")
+	time.Sleep(100 * time.Millisecond)
+	if got := r.sendMap(0, mapOf(6)); got != 6 {
+		t.Fatalf("acknowledged %d, want 6", got)
+	}
+	_ = st.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for {
+		body, err := st.ReadFrame()
+		if err != nil {
+			return // cut: nothing of the result was delivered
+		}
+		if typ, _ := proto.FrameType(body); typ == proto.TypeOpResult {
+			t.Fatal("the result of a withdrawn read reached the Hub")
+		}
+	}
+}
+
+// TestWithdrawnOutputRefusesTheResult: once the read is withdrawn, a result
+// that reaches the output (the handler passed its own check just before the
+// new map) is not written: the withdrawal is the final frame, and progress is
+// dropped (v0.33.1 gate, delivery race).
+func TestWithdrawnOutputRefusesTheResult(t *testing.T) {
+	var withdrawn atomic.Bool
+	st := &fakeOpStream{}
+	out := &opOutput{st: st, timeout: time.Second, sent: make(chan struct{}),
+		withdrawn: withdrawn.Load, withdrawnFrame: newOpServer(t, &fakeExec{}).errorOf(Request{}, nil, errAccessWithdrawn()).Frame()}
+	out.progress(json.RawMessage(`{"n":1}`))
+	withdrawn.Store(true)
+	out.progress(json.RawMessage(`{"n":2}`))
+	out.result(json.RawMessage(`{"leak":true}`))
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.frames) != 2 || bytes.Contains(st.frames[1], []byte("leak")) || bytes.Contains(st.frames[1], []byte(`"n":2`)) {
+		t.Fatalf("frames %s, want the progress before the withdrawal, then the withdrawal", st.frames)
+	}
+	wantWithdrawn(t, st.frames[1])
+}
+
+// TestWithdrawalWhileTheReadStarts: a map that withdraws a read while it is
+// being registered ends it cleanly; run with -race (v0.33.1 gate: the
+// withdrawal callback was published before the output watcher was set).
+func TestWithdrawalWhileTheReadStarts(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	serial := uint64(5)
+	for i := 0; i < 20; i++ {
+		r.sendMap(0, mapOf(serial, reader()))
+		frames := r.startOp(0, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil))
+		r.sendMap(0, mapOf(serial+1))
+		serial += 2
+		got := streamFrames(t, frames)
+		// On a slow runner the withdrawing map can arrive before the request is decided: then the
+		// new map refuses it as forbidden at once, which ends the read cleanly too.
+		var e proto.ErrorFrame
+		if err := json.Unmarshal(got[len(got)-1], &e); err != nil || e.Type != proto.TypeError || e.Code != proto.CodeForbidden {
+			t.Fatalf("final frame %s, want forbidden", got[len(got)-1])
+		}
+	}
 }

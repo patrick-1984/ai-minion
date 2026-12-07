@@ -115,6 +115,14 @@ func TestAttachRestart(t *testing.T) {
 			t.Errorf("attachRestart(%+v, %q) = %q, want %q", tc.args, tc.hub, got, tc.want)
 		}
 	}
+	for _, tc := range []struct {
+		theirs, own string
+		want        int
+	}{{"", own, 0}, {own, own, 0}, {"v0.26.0", own, -1}, {"v0.26.2", own, 1}, {"dev", own, 1}, {own, "dev", 1}} {
+		if got := attachBuildOrder(tc.theirs, tc.own); got != tc.want {
+			t.Errorf("attachBuildOrder(%q, %q) = %d, want %d", tc.theirs, tc.own, got, tc.want)
+		}
+	}
 	if got := attachRestart(AttachArgs{Version: "v0.26.1"}, "", "dev"); got != "build" {
 		t.Errorf("a release attaching to a development build: %q", got)
 	}

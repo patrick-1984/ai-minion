@@ -228,3 +228,34 @@ func TestWorkerEnrollCodeMigrationKeepsTheEnrollment(t *testing.T) {
 		t.Fatalf("usage_policy after a new owner: %d, %v", policy, err)
 	}
 }
+
+// The certificate memory of the record never goes back under the same root:
+// a delayed attempt with a lower serial, or another certificate at the same
+// serial, keeps the stored record.
+func TestWorkerEnrollCodeResumeSerialOnlyGoesUp(t *testing.T) {
+	ctx := context.Background()
+	s := openStore(t, t.TempDir())
+	newer := enrollResumeOf(1)
+	newer.Serial = 5
+	if err := s.SaveEnrollResume(ctx, newer); err != nil {
+		t.Fatal(err)
+	}
+	older := enrollResumeOf(1)
+	older.Serial = 4
+	older.CertSHA256 = bytes.Repeat([]byte{4}, 32)
+	if err := s.SaveEnrollResume(ctx, older); !errors.Is(err, ErrEnrollResumeOlderCert) {
+		t.Fatalf("lower serial: %v", err)
+	}
+	other := newer
+	other.CertSHA256 = bytes.Repeat([]byte{9}, 32)
+	if err := s.SaveEnrollResume(ctx, other); !errors.Is(err, ErrEnrollResumeOlderCert) {
+		t.Fatalf("same serial, other certificate: %v", err)
+	}
+	if err := s.SaveEnrollResume(ctx, newer); err != nil {
+		t.Fatalf("the same record again: %v", err)
+	}
+	got, err := s.LoadEnrollResume(ctx)
+	if err != nil || got.Serial != 5 || !bytes.Equal(got.CertSHA256, newer.CertSHA256) {
+		t.Fatalf("got %+v, %v; want serial 5", got, err)
+	}
+}

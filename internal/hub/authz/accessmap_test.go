@@ -613,6 +613,42 @@ func TestAccessMapEqualsDecide(t *testing.T) {
 	}
 }
 
+// keyListed reports whether the map of receiver must list the live key k:
+// its scope reaches the Worker (everything, its owner, the Worker or one of
+// its sessions), and its actions meet what its owner holds there (an
+// administrator everything, the Worker's owner everything but manage).
+func (w *amWorld) keyListed(k authz.AccessKey, receiver string) bool {
+	owner := ""
+	for _, x := range w.workers {
+		if x.ID == receiver {
+			owner = x.OwnerID
+		}
+	}
+	reaches := false
+	for _, r := range k.Scope {
+		switch r.Kind {
+		case ops.KeyResourceEverything:
+			reaches = true
+		case ops.KeyResourceUser:
+			reaches = reaches || r.UserID != "" && r.UserID == owner
+		case ops.KeyResourceWorker:
+			reaches = reaches || r.WorkerID == receiver
+		case ops.KeyResourceSession:
+			reaches = reaches || r.WorkerID == receiver && r.SessionName != ""
+		}
+	}
+	st := w.state(k.OwnerID)
+	var base []ops.Action
+	switch {
+	case st.Role == authz.RoleAdmin:
+		base = amAll
+	case st.Role == authz.RoleUser && k.OwnerID == owner:
+		base = []ops.Action{ops.ActionRead, ops.ActionOperate, ops.ActionMessage, ops.ActionFileRead, ops.ActionFileWrite, ops.ActionAppInstall}
+	}
+	meets := slices.ContainsFunc(k.Actions, func(a ops.Action) bool { return slices.Contains(base, a) })
+	return reaches && meets
+}
+
 // checkKeys: a map lists exactly the keys the key service accepts whose
 // scope gives an action on the Worker, a bound key with the Worker that holds
 // it, which is in peers.
@@ -633,6 +669,10 @@ func (w *amWorld) checkKeys(t *testing.T, world int, receiver string, m policyma
 			if ok {
 				t.Errorf("world %d, %s: key %s is not live and is in the map", world, receiver, k.ID)
 			}
+			continue
+		}
+		if want := w.keyListed(k, receiver); ok != want {
+			t.Errorf("world %d, %s: key %s listed %v, want %v", world, receiver, k.ID, ok, want)
 			continue
 		}
 		if !ok {
@@ -673,5 +713,27 @@ func TestAccessMapEqualsDecideOnlyApproved(t *testing.T) {
 	in.WorkerID = "w-pending"
 	if _, err := authz.BuildAccessMap(in); err == nil {
 		t.Fatal("a map for a Worker that is not approved")
+	}
+}
+
+// TestAccessMapRepeatedTargetsGiveOneRule: a nomination whose stored targets
+// name the same session twice gives one rule, so a repeated list cannot grow
+// a map towards its size limit (e4 followups 6).
+func TestAccessMapRepeatedTargetsGiveOneRule(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	pub := make([]byte, 32)
+	work := ops.KeyResource{Kind: ops.KeyResourceSession, WorkerID: "w-1", SessionName: "work"}
+	in := authz.AccessInputs{Revision: 1, WorkerID: "w-1", Now: now,
+		Workers: []authz.AccessWorker{{ID: "w-1", Pub: pub, OwnerID: "u-1"}, {ID: "w-2", Pub: pub, OwnerID: "u-1"}},
+		Users:   []authz.AccessUser{{ID: "u-1", State: authz.UserState{Role: authz.RoleUser, Active: true}}},
+		Nominations: []authz.AccessNomination{{WorkerID: "w-2", Session: "main",
+			Targets: []ops.KeyResource{work, work, work}}},
+	}
+	m, err := authz.BuildAccessMap(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Peers) != 1 || len(m.Peers[0].Rules) != 1 {
+		t.Fatalf("peers = %+v, want one peer with one rule", m.Peers)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
+	"unicode"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -48,6 +50,56 @@ func proofRequired(op string) bool {
 // [proofRequired] names.
 func errCallerProofRequired() error {
 	return proto.NewError(proto.CodeCallerProofRequired, "this call carries no signature of the calling Worker; update the calling Worker")
+}
+
+// proofGate returns the refusal of a Worker's call of op whose proof p is
+// missing (caller_proof_required) or cannot be read (caller_proof_invalid:
+// another version, a nonce or signature of the wrong form), nil when op needs
+// no proof or p is well formed. The Hub checks the form only, on every lane
+// and before any target, so that an older or thin target, which gets no
+// proof, never gets a call whose proof is not one; the signature is the
+// target's check.
+func proofGate(op string, p *proto.CallerProof) error {
+	if !proofRequired(op) {
+		return nil
+	}
+	if p == nil {
+		return errCallerProofRequired()
+	}
+	if _, _, err := p.Decode(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// proofRefusalDetail is the audit detail of a write the Hub refused at
+// [proofGate].
+func proofRefusalDetail(err error) string {
+	return "reason=" + string(proto.CodeOf(err))
+}
+
+// rawTarget returns the target of the raw arguments of a call for an audit
+// row: worker_id:session_name of a target object, the text of a target given
+// as text, "" for none. It resolves nothing.
+func rawTarget(raw json.RawMessage) string {
+	var a struct {
+		Target json.RawMessage `json:"target"`
+	}
+	if json.Unmarshal(raw, &a) != nil || len(a.Target) == 0 {
+		return ""
+	}
+	var text string
+	if json.Unmarshal(a.Target, &text) == nil {
+		if len(text) > 256 || strings.ContainsFunc(text, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
+			return ""
+		}
+		return text
+	}
+	var t ops.Target
+	if json.Unmarshal(a.Target, &t) == nil && t.WorkerID != "" {
+		return t.WorkerID + ":" + t.SessionName
+	}
+	return ""
 }
 
 // callerRelay is the proof of a signed call and the bytes of the caller's

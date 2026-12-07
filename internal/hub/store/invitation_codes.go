@@ -50,6 +50,9 @@ var (
 	ErrInvitationCodeBound = errors.New("store: the invitation code is bound to another Worker key")
 	// ErrInvitationCodeErased: the sealed code is no longer stored.
 	ErrInvitationCodeErased = errors.New("store: the invitation code is no longer stored")
+	// ErrRevealSessionEnded: the session that asked to see an invitation
+	// code was signed out, revoked or ended before the code was read.
+	ErrRevealSessionEnded = errors.New("store: the session that asked for the invitation code has ended")
 	// ErrInvitationPairingIDTaken: another invitation code has this pairing
 	// id; the caller makes a new code.
 	ErrInvitationPairingIDTaken = errors.New("store: an invitation code with this pairing id exists")
@@ -316,6 +319,11 @@ func (s *Store) InvitationCodeSecret(ctx context.Context, id string) (identity.P
 	if err := invitationErr("read invitation code", err); err != nil {
 		return identity.PairingCode{}, err
 	}
+	return s.openInvitationCode(id, sealed)
+}
+
+// openInvitationCode opens the sealed code of the invitation code id.
+func (s *Store) openInvitationCode(id string, sealed []byte) (identity.PairingCode, error) {
 	if sealed == nil {
 		return identity.PairingCode{}, ErrInvitationCodeErased
 	}
@@ -328,6 +336,32 @@ func (s *Store) InvitationCodeSecret(ctx context.Context, id string) (identity.P
 		return identity.PairingCode{}, fmt.Errorf("store: the stored invitation code is malformed: %w", ErrDecrypt)
 	}
 	return code, nil
+}
+
+// InvitationCodeSecretForSession is [Store.InvitationCodeSecret] bound to the
+// session sessionID of userID in the same statement: the code is read only
+// while that session row still exists, has not run out at nowMS, keeps the
+// account's credential version, and the account is active with a role. It
+// returns ErrRevealSessionEnded otherwise, so a sign-out or revocation that
+// commits before the read shows no code.
+func (s *Store) InvitationCodeSecretForSession(ctx context.Context, id, sessionID, userID string, nowMS int64) (identity.PairingCode, error) {
+	var (
+		sealed []byte
+		live   bool
+	)
+	err := s.db.QueryRowContext(ctx, `
+SELECT c.code_sealed, EXISTS (
+    SELECT 1 FROM sessions x JOIN users u ON u.id = x.user_id
+    WHERE x.id = ? AND x.user_id = ? AND x.expires_at > ? AND x.credential_version = u.credential_version
+      AND u.active AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = u.id))
+FROM invitation_codes c WHERE c.id = ?`, sessionID, userID, nowMS, id).Scan(&sealed, &live)
+	if err := invitationErr("read invitation code", err); err != nil {
+		return identity.PairingCode{}, err
+	}
+	if !live {
+		return identity.PairingCode{}, ErrRevealSessionEnded
+	}
+	return s.openInvitationCode(id, sealed)
 }
 
 // RevokeInvitationCode revokes the invitation code id and erases its sealed
@@ -486,6 +520,42 @@ type EnrollCodeParams struct {
 	RequestDeadline int64
 	RequestAudit    *AuditRow
 	ExpireAudit     func(RegistrationRequestRow) *AuditRow
+
+	// Clock, when not nil, is read once the transaction holds the write
+	// lock, and its time (unix milliseconds) takes the place of Now: a code
+	// or request whose time ran out while the enrollment waited for the
+	// lock is refused, and the times of the audit rows move with it.
+	// PendingDeadline, when not nil, then gives RequestDeadline from that
+	// time, so that the request waits for approval as long as configured.
+	Clock           func() int64
+	PendingDeadline func(nowMS int64) int64
+}
+
+// at returns p with the time now in place of p.Now: the audit rows are
+// copies with that time, and RequestDeadline is PendingDeadline(now) when
+// that is set, otherwise moved by the same difference.
+func (p EnrollCodeParams) at(now int64) EnrollCodeParams {
+	d := now - p.Now
+	retime := func(a *AuditRow) *AuditRow {
+		if a == nil {
+			return nil
+		}
+		c := *a
+		c.TS = now
+		return &c
+	}
+	p.Audit, p.ApprovedAudit, p.RequestAudit = retime(p.Audit), retime(p.ApprovedAudit), retime(p.RequestAudit)
+	if exp := p.ExpireAudit; exp != nil {
+		p.ExpireAudit = func(r RegistrationRequestRow) *AuditRow { return retime(exp(r)) }
+	}
+	switch {
+	case p.PendingDeadline != nil:
+		p.RequestDeadline = p.PendingDeadline(now)
+	case p.RequestDeadline != 0:
+		p.RequestDeadline += d
+	}
+	p.Now = now
+	return p
 }
 
 // EnrollWithCode runs the enrollment with an invitation code in one
@@ -525,7 +595,14 @@ type EnrollCodeParams struct {
 // because every transaction takes the write lock when it begins (AD-16).
 func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollResult, error) {
 	var res EnrollResult
+	base := p
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		p := base
+		if p.Clock != nil {
+			// The transaction holds the write lock now (AD-16): the time
+			// of every decision is taken here, not before the wait.
+			p = p.at(p.Clock())
+		}
 		c, err := scanInvitationCode(tx.QueryRowContext(ctx,
 			`SELECT `+invitationCodeColumns+` FROM invitation_codes c WHERE c.pairing_id = ?`, p.PairingID))
 		if err := invitationErr("read invitation code", err); err != nil {

@@ -9,6 +9,7 @@ package cli
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"os"
@@ -77,22 +78,46 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 	enrolled := running && live.Registration == nil && live.Reason != agent.ReasonNotEnrolled
 	waiting := running && live.Registration != nil &&
 		(live.Registration.State == proto.RegisterAwaitingLogin || live.Registration.State == proto.RegisterAwaitingApproval)
+	// The stored state names the Hub the installation is bound to: the
+	// identity it enrolled with, or the Hub of a registration record, which
+	// a registration that stopped keeps too.
+	sd, serr := claudeStoredState(ctx, e.stateDir)
 	if !running {
 		// No Worker answers: its stored state decides (an enrollment, or a
 		// registration that waits, belongs to the Hub it was made with).
-		var err error
-		if enrolled, waiting, err = claudeStoredState(ctx, e.stateDir); err != nil {
-			e.log.Warn("minion_connect cannot read the state of this Claude app installation", "error", err.Error())
+		if serr != nil {
+			e.log.Warn("minion_connect cannot read the state of this Claude app installation", "error", serr.Error())
 			return nil, errors.New("cannot read the state of this app's Minion Worker; ask again in a few seconds")
 		}
+		enrolled, waiting = sd.enrolled, sd.waiting
+	} else if serr != nil {
+		// The live state decides; the stored one only adds the binding.
+		e.log.Debug("minion_connect cannot read the stored state of this Claude app installation", "error", serr.Error())
+		sd = claudeStored{}
 	}
 	stored := e.storedHubSettings()
 	if e.fromOption || stored.hub == "" {
 		// The address in effect: the plugin's option wins over the file.
 		stored.hub = cur
 	}
-	same := sameHubAddress(stored.hub, hub) && (fp == "" || fp == stored.fp)
+	same := sameHubAddress(stored.hub, hub) && claudeSameHubIdentity(fp, stored.fp, sd)
+	if sd.recordHub != "" && !sameHubAddress(sd.recordHub, hub) {
+		same = false
+		if !enrolled && !waiting {
+			// A stopped registration keeps its record: the Worker resumes it
+			// only at its Hub and would refuse any other one when it starts.
+			return nil, errors.New("the Worker of this app keeps a registration bound to its Hub (" + claudeHubLabel(sd.recordHub) +
+				"): call minion_connect with that address, or, to join another Hub, quit the Claude app and delete everything in " +
+				"the folder " + claudeShownPath(e.stateDir) + " except " + config.WorkerConfigFile)
+		}
+	}
+	// A registration record is bound to its Hub: when config.json names
+	// another address (the Worker then cannot resume it), the record's own
+	// address with a fingerprint that names its Hub (or none) repairs it.
+	repair := !enrolled && sd.recordHub != "" && sameHubAddress(sd.recordHub, hub) && !sameHubAddress(stored.hub, hub) &&
+		claudeSameHubIdentity(fp, "", sd)
 	switch {
+	case repair:
 	case (enrolled || waiting) && same:
 		return e.status(ctx, caller), nil
 	case enrolled:
@@ -109,10 +134,10 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 			"; see the Claude app's log of the Minion plugin")
 	}
 	e.mu.Lock()
-	e.hub, e.hubErr, e.superseded = hub, nil, false
 	// The settings of this call are the newest: an attachment with them
 	// makes a Worker that runs with older ones start again.
-	e.started = time.Now().UnixNano()
+	e.setHubLocked(hub)
+	e.superseded = false
 	e.mu.Unlock()
 	select {
 	case e.hubSet <- struct{}{}:
@@ -121,15 +146,23 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 	if running {
 		// The Worker reads its settings when it starts; the attachment
 		// loop starts it again with these.
+		// Only the Worker that was inspected stops: one started since then
+		// (by another conversation) is not stopped on its state; the
+		// attachment of these settings restarts it when it runs with others.
 		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_, err := e.local.Call(cctx, agent.OpLocalStop, nil)
+		_, err := e.local.Call(cctx, agent.OpLocalStop, map[string]string{"instance": live.Instance})
 		cancel()
-		if err != nil {
+		var pe *proto.Error
+		switch {
+		case errors.As(err, &pe) && pe.Code == proto.CodeConflict:
+			e.log.Info("minion_connect: the Worker of this Claude app installation changed since it was inspected; it is not stopped")
+		case err != nil:
 			e.log.Warn("minion_connect: stop the Worker of this Claude app installation", "error", err.Error())
 			return nil, errors.New("the Hub address was kept, but the Worker of this app did not stop: quit and reopen the Claude app")
+		default:
+			// Answer only from a Worker that runs with the new settings.
+			e.waitGone(ctx, 15*time.Second)
 		}
-		// Answer only from a Worker that runs with the new settings.
-		e.waitGone(ctx, 15*time.Second)
 	}
 	e.log.Info("minion_connect: the Hub address of this Claude app installation was set", "hub", claudeHubLabel(hub),
 		"hub_fingerprint", fp != "")
@@ -207,13 +240,7 @@ func (e *claudeEndpoint) reloadHub() {
 	e.mu.Lock()
 	changed := hub != e.hub
 	if changed {
-		e.hub, e.hubErr, e.started = hub, nil, time.Now().UnixNano()
-		// The attachment to a Worker of the old address ends: the
-		// next one carries this address (the Worker starts again with it),
-		// and until then this conversation is not ready.
-		if e.cancelAttach != nil {
-			e.cancelAttach()
-		}
+		e.setHubLocked(hub)
 	}
 	e.mu.Unlock()
 	if changed {
@@ -221,6 +248,19 @@ func (e *claudeEndpoint) reloadHub() {
 		case e.hubSet <- struct{}{}:
 		default:
 		}
+	}
+}
+
+// setHubLocked takes hub as the Hub address of this process, with e.mu
+// held. The attachment to a Worker of the old address ends and its session
+// no longer counts: the next attachment carries this address (the Worker
+// starts again with it), and until then this conversation is not ready and
+// shows no sign-in of the old Hub.
+func (e *claudeEndpoint) setHubLocked(hub string) {
+	e.hub, e.hubErr, e.started = hub, nil, time.Now().UnixNano()
+	e.session = ""
+	if e.cancelAttach != nil {
+		e.cancelAttach()
 	}
 }
 
@@ -247,26 +287,76 @@ func sameHubAddress(a, b string) bool {
 	return err1 == nil && err2 == nil && ca == cb
 }
 
-// claudeStoredState reads, while no Worker of the installation runs,
-// whether it is enrolled or has a registration that waits. A state folder
-// without a database has neither.
-func claudeStoredState(ctx context.Context, stateDir string) (enrolled, waiting bool, err error) {
+// claudeStored is the stored state of an installation: whether it is
+// enrolled or has a registration that waits, the enrollment (nil when not
+// enrolled), the authenticated root of the Hub of a registration record (nil
+// without one) and the Hub address of that record ("" without one).
+type claudeStored struct {
+	enrolled, waiting bool
+	enr               *agent.Enrollment
+	root              ed25519.PublicKey
+	recordHub         string
+}
+
+// claudeStoredState reads the stored state of the installation, read only.
+// A state folder without a database has none.
+func claudeStoredState(ctx context.Context, stateDir string) (claudeStored, error) {
+	var out claudeStored
 	if _, err := os.Stat(filepath.Join(stateDir, store.DBFile)); errors.Is(err, os.ErrNotExist) {
-		return false, false, nil
+		return out, nil
 	}
 	// Read only: no migration and no other change before minion_connect
 	// decides (the Worker migrates when it starts).
 	st, err := store.OpenReadOnlyContext(ctx, stateDir)
 	if err != nil {
-		return false, false, err
+		return out, err
 	}
 	defer func() { _ = st.Close() }()
 	enr := agent.NewEnrollments(st, stateDir)
-	if _, enrolled, err = enr.Load(ctx); err != nil {
-		return false, false, err
+	got, enrolled, err := enr.Load(ctx)
+	if err != nil {
+		return claudeStored{}, err
 	}
-	if _, waiting, err = enr.LoadRegisterResume(ctx); err != nil {
-		return false, false, err
+	rec, waiting, err := enr.LoadRegisterResume(ctx)
+	if err != nil {
+		return claudeStored{}, err
 	}
-	return enrolled, waiting, nil
+	out.enrolled, out.waiting = enrolled, waiting
+	if enrolled {
+		out.enr = &got
+	}
+	if waiting {
+		out.root, out.recordHub = rec.RootPub, rec.HubURL
+	}
+	return out, nil
+}
+
+// claudeSameHubIdentity reports whether the fingerprint supplied to
+// minion_connect names the Hub the installation is bound to: the stored
+// fingerprint text, compared as fingerprints (letter case and separators do
+// not matter); for an enrolled Worker also its Hub as the Worker's own start
+// checks it (the pinned key, or a verified earlier key of a Hub that rotated
+// it, agent.ExpectationNamesEnrolled); for a registration record its
+// authenticated root. A Hub with a publicly trusted certificate keeps no
+// fingerprint text. No supplied fingerprint asks for nothing.
+func claudeSameHubIdentity(supplied, stored string, sd claudeStored) bool {
+	if supplied == "" {
+		return true
+	}
+	m, err := identity.ParseFingerprintInput(supplied)
+	if err != nil {
+		return false
+	}
+	if stored != "" {
+		if sm, err := identity.ParseFingerprintInput(stored); err == nil {
+			// One of them may be in full, the other as six words.
+			if m == sm || (sm.Full() && m.MatchesFingerprint(sm.Fingerprint())) || (m.Full() && sm.MatchesFingerprint(m.Fingerprint())) {
+				return true
+			}
+		}
+	}
+	if sd.enr != nil && agent.ExpectationNamesEnrolled(*sd.enr, m) {
+		return true
+	}
+	return len(sd.root) == ed25519.PublicKeySize && m.Matches(sd.root)
 }

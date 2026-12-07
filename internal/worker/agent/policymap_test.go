@@ -410,3 +410,99 @@ func TestWorkerMapDroppedOnReconnect(t *testing.T) {
 		t.Fatalf("the same map on a new connection added a row: %+v", rows)
 	}
 }
+
+// TestWorkerMapAppliedWhileEveryOpSlotIsBusy: a Worker whose op slots are all
+// taken still applies and acknowledges a new access map (v031 gate #2); an
+// ordinary request is still refused as rate limited.
+func TestWorkerMapAppliedWhileEveryOpSlotIsBusy(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	ex := &fakeExec{run: func(ctx context.Context, rq Request) (json.RawMessage, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return json.RawMessage(`{}`), nil
+	}}
+	r := newMapRig(t, 1, mapEnforcement, func(c *OpServerConfig) { c.Executor = ex; c.MaxOps = 1 })
+	if got := r.sendMap(0, mapOf(5, reader())); got != 5 {
+		t.Fatalf("acknowledged %d, want 5", got)
+	}
+	// Take the one slot (the stream of the map may still hold it for a
+	// moment: a request refused then is sent again).
+	deadline := time.Now().Add(10 * time.Second)
+	for len(ex.requests()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("no request took the op slot")
+		}
+		go func() { _ = r.hubs[0].sendFrame(t, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)) }()
+		for end := time.Now().Add(500 * time.Millisecond); time.Now().Before(end) && len(ex.requests()) == 0; {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if typ, code := r.request(0); typ != proto.TypeError || code != proto.CodeRateLimited {
+		t.Fatalf("a request with every slot busy = %s %s, want rate_limited", typ, code)
+	}
+	if got := r.sendMap(0, mapOf(6, reader())); got != 6 {
+		t.Fatalf("acknowledged %d, want 6", got)
+	}
+}
+
+// TestWorkerMapPreviewOnlyEnforcedBeforeTheAck: a signed map that restricts
+// the Worker to preview is enforced before it is acknowledged, even when the
+// welcome did not say so (e4 followups 5).
+func TestWorkerMapPreviewOnlyEnforcedBeforeTheAck(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	if r.f.policy.PreviewOnly() {
+		t.Fatal("preview-only before the map")
+	}
+	m := mapOf(5, reader())
+	m.Self.PreviewOnly = true
+	if got := r.sendMap(0, m); got != 5 {
+		t.Fatalf("acknowledged %d, want 5", got)
+	}
+	if !r.f.policy.PreviewOnly() {
+		t.Fatal("the acknowledged map restricts the Worker to preview, but the Worker does not enforce it")
+	}
+}
+
+// TestWorkerMapRefusedDropsTheHeldMap: a refused map ends the connection, and
+// until it has ended nothing is decided by the map held before (e4 followups
+// 12, rejected map window during shutdown).
+func TestWorkerMapRefusedDropsTheHeldMap(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	r.sendMap(0, mapOf(5, reader()))
+	l := r.link.Load()
+	m := mapOf(6, reader())
+	m.WorkerID = "w-other"
+	_ = r.hubs[0].sendFrame(t, r.seal(m))
+	if held := l.accessMap(); held != nil {
+		t.Fatalf("the connection still decides by the map %d after a refused map", held.Serial)
+	}
+}
+
+// TestWorkerMapRevokedKeyReplacesALiveMap: a key that a live map lists runs;
+// the next map on the same connection, without that key (it was revoked),
+// refuses it (e4 followups 13, revoked-key test strength).
+func TestWorkerMapRevokedKeyReplacesALiveMap(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	keyRequest := func() (string, proto.Code) {
+		rq := opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)
+		rq["origin"] = proto.Origin{Kind: proto.OriginAPIKey, UserID: "user-1", KeyID: "key-1"}
+		body := r.hubs[0].sendFrame(t, rq)
+		typ, _ := proto.FrameType(body)
+		var e proto.ErrorFrame
+		_ = json.Unmarshal(body, &e)
+		return typ, e.Code
+	}
+	withKey := reader()
+	withKey.Keys = []policymap.Key{{KeyID: "key-1", Name: "ci", Actions: []ops.Action{ops.ActionRead}}}
+	r.sendMap(0, mapOf(5, withKey))
+	if typ, code := keyRequest(); typ != proto.TypeOpResult {
+		t.Fatalf("the listed key: %s %s, want a result", typ, code)
+	}
+	r.sendMap(0, mapOf(6, reader()))
+	if typ, code := keyRequest(); typ != proto.TypeError || code != proto.CodeForbidden {
+		t.Fatalf("the key after the map without it: %s %s, want forbidden", typ, code)
+	}
+}

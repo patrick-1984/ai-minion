@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -156,6 +157,14 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 	}
 	if !pageOffers(pages, requestID, id) {
 		s.registerReply(w, http.StatusGone, registerGone, requestID)
+		return
+	}
+	// The cookies of the sign-in are Secure on every Hub but a plain-http
+	// loopback one (the session cookie policy): a browser on a plain-http
+	// address drops them, so the sign-in could never finish there.
+	if s.Secure(r) && strings.HasPrefix(strings.ToLower(s.BaseURL(r)), "http://") {
+		s.registerReply(w, http.StatusForbidden, registerAnswer{Title: "HTTPS required",
+			Message: "Signing in to register a Worker needs this Hub on an https address (MINION_PUBLIC_URL). Ask your administrator, or register the Worker with an invitation code.", Again: true}, requestID)
 		return
 	}
 	// The sign-in starts only from a click on a Hub page: a browser that
@@ -461,6 +470,10 @@ func (s *Service) answerPage(w http.ResponseWriter, status int, a registerAnswer
 	// The answer is served at the callback address, which holds the
 	// authorization code: it is never sent on as a referrer.
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	// No other page may frame it: its start link and codes are clicked or
+	// read only on the Hub's own page.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.WriteHeader(status)
 	if err := registerTemplate.Execute(w, a); err != nil {
 		s.logger().Error("render the registration sign-in answer", "error", err)

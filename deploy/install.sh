@@ -31,13 +31,15 @@
 # Hub at URL with an invitation code, for the user who runs it (no sudo): it
 # runs the installed binary by its absolute path as
 #
-#     minion worker up --server URL --share-existing <share> [--code -]
+#     minion worker up --server URL --share-existing <share> [--code -] \
+#         [--interactive-replace | --replace | --keep]
 #
 # passing a --code given to it on, on the standard input of that one process
 # (--code - leaves the Worker the installer's own standard input); without
 # --code the Worker asks for the code on the terminal. If a Worker is already
 # set up for this user, "minion worker up" shows it and asks on the terminal
-# whether to replace it. Without --server the installer only installs the
+# whether to replace it (--interactive-replace; --replace and --keep answer
+# without a prompt). The binary is installed before that question. Without --server the installer only installs the
 # binary. The join token (--join, MINION_JOIN) was retired in v0.30.0.
 #
 #     --server URL      install, then set up a Worker of the Hub at URL
@@ -226,7 +228,15 @@ join_worker() {
 	# one process (sudo never receives it in its arguments); --code - leaves
 	# the Worker the caller's standard input; without --code the Worker asks
 	# for it on the terminal.
-	if [ -n "$decision" ]; then set -- "$decision" "$@"; fi
+	# Without --replace or --keep the Worker shows an existing Worker of this
+	# account (the state directory its service uses included) and asks on the
+	# terminal. A system service for another account keeps the plain set-up:
+	# root does not inspect that account's profile.
+	if [ -n "$decision" ]; then
+		set -- "$decision" "$@"
+	elif [ "$mode" != service ]; then
+		set -- --interactive-replace "$@"
+	fi
 	if [ "$code" = - ]; then
 		worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
 	elif [ -n "$code" ]; then
@@ -235,7 +245,9 @@ join_worker() {
 	else
 		worker_up "$dir/minion" --server "$server" --share-existing "$share" "$@" || return "$?"
 	fi
-	printf 'install.sh: finished: the Worker is set up (see the summary above).\n'
+	# An existing Worker that was kept is a success too: the summary above
+	# says which of the two happened.
+	printf 'install.sh: finished (see the summary above).\n'
 }
 
 main() {

@@ -731,6 +731,14 @@ func Restore(ctx context.Context, archive, dataDir string, force bool, opts ...O
 	var notKept error
 	listPath := filepath.Join(dir, WithdrawalsFile)
 	_, lerr := os.Stat(listPath)
+	if lerr == nil {
+		// The list is read on its own first: a database that cannot be read
+		// fails before KeepWithdrawals reads the list, and a list that cannot
+		// be read either must not let the files be replaced.
+		if _, err := ReadWithdrawals(dir); err != nil {
+			return RestoreResult{}, fmt.Errorf("%w: the withdrawal list in %s cannot be read, so nothing was replaced: %v", ErrBackup, dir, err)
+		}
+	}
 	if _, err := KeepWithdrawals(ctx, dir); err != nil {
 		var listErr withdrawalListError
 		switch {

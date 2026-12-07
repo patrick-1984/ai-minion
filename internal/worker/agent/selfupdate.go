@@ -170,6 +170,10 @@ func (u *selfUpdate) handleUpdate(ctx context.Context, rq Request) (any, error) 
 	if err := u.fromHub(rq, args.WorkerID); err != nil {
 		return nil, err
 	}
+	// Decided again by the access map in force (A18) before anything starts.
+	if err := decideWriteAgain(ctx); err != nil {
+		return nil, err
+	}
 	if u.apk != nil {
 		return u.handleAPKUpdate(ctx, args)
 	}

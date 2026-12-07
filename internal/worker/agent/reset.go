@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -383,23 +384,15 @@ func LeavingIdentity(ctx context.Context, repo interface {
 	hubURL, pending := "", false
 	switch {
 	case errors.Is(err, store.ErrNotEnrolled):
-		// An enrollment with an invitation code whose welcome was lost: the
-		// Hub may hold the Worker already, and the resume record has its
-		// address and the Hub root that enrollment accepted.
-		rr, ok := repo.(interface {
-			LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
-		})
-		if !ok {
-			return RetiredIdentity{}, false, nil
+		// An enrollment with an invitation code whose welcome was lost, or a
+		// registration that waits or whose welcome was lost: the Hub may
+		// hold the Worker already, and the resume record has its address and
+		// the Hub root that admission accepted.
+		res, ok, err := admissionUnderWay(ctx, repo)
+		if err != nil || !ok {
+			return RetiredIdentity{}, false, err
 		}
-		res, err := rr.LoadEnrollResume(ctx)
-		if errors.Is(err, store.ErrNoEnrollResume) {
-			return RetiredIdentity{}, false, nil
-		}
-		if err != nil {
-			return RetiredIdentity{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
-		}
-		row = store.Enrollment{HubPub: res.RootPub, MaxSerial: res.Serial, CertSHA256: res.CertSHA256}
+		row = store.Enrollment{HubPub: res.Pin.Pub, MaxSerial: res.MaxSerial, CertSHA256: res.CertSHA256}
 		hubURL, pending = res.HubURL, true
 	case err != nil:
 		return RetiredIdentity{}, false, fmt.Errorf("read the enrollment: %w", err)
@@ -507,8 +500,9 @@ func settleStaged(ctx context.Context, repo interface {
 }
 
 // identityInUse reports whether the Worker key is in use by an enrollment or
-// by an enrollment in progress (its resume record); [store.Store.ResetPairing]
-// deletes both in one transaction.
+// by an admission in progress (the resume record of an invitation code
+// exchange or of a registration); [store.Store.ResetPairing] deletes them all
+// in one transaction.
 func identityInUse(ctx context.Context, repo interface {
 	LoadEnrollment(ctx context.Context) (store.Enrollment, error)
 }) (bool, error) {
@@ -518,20 +512,74 @@ func identityInUse(ctx context.Context, repo interface {
 	case !errors.Is(err, store.ErrNotEnrolled):
 		return false, fmt.Errorf("read the enrollment: %w", err)
 	}
-	rr, ok := repo.(interface {
+	if rr, ok := repo.(interface {
 		LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
-	})
-	if !ok {
-		return false, nil
+	}); ok {
+		switch _, err := rr.LoadEnrollResume(ctx); {
+		case err == nil:
+			return true, nil
+		case !errors.Is(err, store.ErrNoEnrollResume):
+			return false, fmt.Errorf("read the enrollment resume record: %w", err)
+		}
 	}
-	switch _, err := rr.LoadEnrollResume(ctx); {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, store.ErrNoEnrollResume):
-		return false, nil
-	default:
-		return false, fmt.Errorf("read the enrollment resume record: %w", err)
+	if rr, ok := repo.(interface {
+		LoadRegisterResume(ctx context.Context) (store.RegisterResume, error)
+	}); ok {
+		switch _, err := rr.LoadRegisterResume(ctx); {
+		case err == nil:
+			return true, nil
+		case !errors.Is(err, store.ErrNoRegisterResume):
+			return false, fmt.Errorf("read the registration resume record: %w", err)
+		}
 	}
+	return false, nil
+}
+
+// ErrAdmissionsAtTwoHubs refuses to replace or delete the Worker key while
+// both an invitation code exchange and a registration of that key are under
+// way with different Hubs: a pending revocation names one Hub, so the key
+// could stay valid at the other.
+var ErrAdmissionsAtTwoHubs = errors.New("an enrollment with an invitation code and a registration of the current Worker key are both " +
+	"under way, with different Hubs, so the old key could not be revoked at both; nothing was changed. Let one of them finish " +
+	"or end, then run the command again")
+
+// admissionUnderWay returns the Hub of an admission of the current Worker key
+// that is under way, read from its resume record (an invitation code exchange,
+// enroll_resume, or a registration, register_resume), as a revocation without
+// a key: the Hub address, the root it accepted and its certificate memory,
+// marked EnrollPending. ok is false when there is none. Both records naming
+// different Hubs (address or root) is [ErrAdmissionsAtTwoHubs].
+func admissionUnderWay(ctx context.Context, repo any) (rec RetiredIdentity, ok bool, err error) {
+	var found []RetiredIdentity
+	if rr, has := repo.(interface {
+		LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
+	}); has {
+		switch r, err := rr.LoadEnrollResume(ctx); {
+		case err == nil:
+			found = append(found, RetiredIdentity{HubURL: r.HubURL, Pin: identity.Pin{Pub: r.RootPub}, MaxSerial: r.Serial,
+				CertSHA256: r.CertSHA256, EnrollPending: true})
+		case !errors.Is(err, store.ErrNoEnrollResume):
+			return RetiredIdentity{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
+		}
+	}
+	if rr, has := repo.(interface {
+		LoadRegisterResume(ctx context.Context) (store.RegisterResume, error)
+	}); has {
+		switch r, err := rr.LoadRegisterResume(ctx); {
+		case err == nil:
+			found = append(found, RetiredIdentity{HubURL: r.HubURL, Pin: identity.Pin{Pub: r.RootPub}, MaxSerial: r.Serial,
+				CertSHA256: r.CertSHA256, EnrollPending: true})
+		case !errors.Is(err, store.ErrNoRegisterResume):
+			return RetiredIdentity{}, false, fmt.Errorf("read the registration resume record: %w", err)
+		}
+	}
+	switch {
+	case len(found) == 0:
+		return RetiredIdentity{}, false, nil
+	case len(found) == 2 && (!sameHubAddress(found[0].HubURL, found[1].HubURL) || !bytes.Equal(found[0].Pin.Pub, found[1].Pin.Pub)):
+		return RetiredIdentity{}, false, ErrAdmissionsAtTwoHubs
+	}
+	return found[0], true, nil
 }
 
 // clearConfigKeys removes keys from the loaded config file and reports the

@@ -95,12 +95,14 @@ type fakeIdP struct {
 	// polls of the token endpoint with a device code, the tokens of the last
 	// "ok" answer (the access token of the last code exchange), and the
 	// UserInfo requests with the bearer token of the last one.
-	deviceForm    url.Values
-	devices       map[string][]string
-	devicePolls   int
-	issued        []string
-	userInfoHits  int
-	userInfoToken string
+	deviceForm  url.Values
+	devices     map[string][]string
+	devicePolls int
+	// pollAuthHeader: a device poll carried an Authorization header.
+	pollAuthHeader bool
+	issued         []string
+	userInfoHits   int
+	userInfoToken  string
 
 	codes     map[string]authRequest
 	tokenHits int
@@ -241,7 +243,7 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	basicOnly := f.basicOnly
 	f.mu.Unlock()
-	if !ok && !basicOnly {
+	if !ok && (!basicOnly || f.ClientSecret == "") {
 		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
 	if u, err := url.QueryUnescape(id); err == nil {
@@ -256,6 +258,11 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.PostForm.Get("grant_type") == deviceGrantType {
+		if r.Header.Get("Authorization") != "" {
+			f.mu.Lock()
+			f.pollAuthHeader = true
+			f.mu.Unlock()
+		}
 		f.deviceToken(w, r.PostForm.Get("device_code"))
 		return
 	}
@@ -292,7 +299,7 @@ func (f *fakeIdP) token(w http.ResponseWriter, r *http.Request) {
 // secret, in the Authorization header or in the form.
 func (f *fakeIdP) clientAuthenticated(r *http.Request) bool {
 	id, secret, ok := r.BasicAuth()
-	if !ok && !f.basicOnly {
+	if !ok && (!f.basicOnly || f.ClientSecret == "") {
 		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
 	}
 	return id == f.ClientID && secret == f.ClientSecret && (!f.basicOnly || r.PostForm.Get("client_secret") == "")

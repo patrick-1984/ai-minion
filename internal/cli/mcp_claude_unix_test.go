@@ -416,3 +416,35 @@ func TestASupersededProcessStartsTheWorkerWhenNobodyElseDoes(t *testing.T) {
 		t.Error("still superseded")
 	}
 }
+
+// minion worker status asks the Worker of a Claude app installation on the
+// socket of its state folder, so its status and its access map are shown
+// for --state-dir <the installation's folder> (v031 gate integration
+// finding 5).
+func TestWorkerStatusAsksTheWorkerOfAClaudeAppInstallation(t *testing.T) {
+	rt, err := os.MkdirTemp("", "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(rt) })
+	t.Setenv("XDG_RUNTIME_DIR", rt)
+	t.Setenv("TMPDIR", rt)
+	state := filepath.Join(rt, config.ClaudeStateDirName)
+	w := agent.NewRuntime(agent.NewClaudeRegistry(), agent.Options{})
+	if err := w.Start(context.Background(), agent.Settings{
+		WorkerCore: config.WorkerCore{StateDir: state, Name: "pc-claude", Managed: config.ManagedHost{Claude: true}},
+		Resolver:   &config.Resolver{Role: config.ScopeWorker, LookupEnv: envFrom(map[string]string{"MINION_SERVER": "https://127.0.0.1:9"})},
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Stop(context.Background()) })
+	deps := defaultWorkerStatusDeps()
+	if _, err := deps.live(state).LiveStatus(context.Background()); err != nil {
+		t.Fatalf("live status of the installation's Worker: %v", err)
+	}
+	reply, err := deps.access(context.Background(), state)
+	if err != nil || !sameDir(reply.StateDir, state) {
+		t.Fatalf("access map of the installation's Worker: %+v %v", reply, err)
+	}
+}

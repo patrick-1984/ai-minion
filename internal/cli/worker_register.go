@@ -458,7 +458,7 @@ func (d workerCodeDeps) registerHere(ctx context.Context, s agent.Settings, f *r
 	defer func() { _ = st.Close() }()
 	run, views, err := d.newRegistration()(agent.RegisterConfig{
 		Enrollment: agent.NewEnrollments(st, s.StateDir), HubURL: hub.Server, Name: s.Name, Facts: registerFacts,
-		ExpectHub: expect, Logger: s.Logger,
+		ExpectHub: expect, Incumbent: s.RenewedRatchet, Logger: s.Logger,
 	})
 	if err != nil {
 		return false, err
@@ -540,7 +540,7 @@ func (f *regFront) follow(ctx context.Context, run func(context.Context) (agent.
 				return false, fmt.Errorf("this Worker was enrolled with the Hub at %s while this command ran, and this command names the Hub at %s; "+
 					"nothing was changed. To register it with that Hub, run the command again with --replace", safeURL(enrolled), safeURL(f.hub))
 			}
-			if o.res.AlreadyEnrolled && !f.expect.IsZero() && !f.expect.Matches(o.res.Enrollment.Pin.Pub) {
+			if o.res.AlreadyEnrolled && !agent.ExpectationNamesEnrolled(o.res.Enrollment, f.expect) {
 				return false, errors.New("this Worker was enrolled with a Hub whose key does not match the given Hub fingerprint while this " +
 					"command ran; nothing was changed. To register it with that Hub, run the command again with --replace")
 			}

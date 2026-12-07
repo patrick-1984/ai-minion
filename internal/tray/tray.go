@@ -163,9 +163,11 @@ type Registration struct {
 
 // SignInText is what the sign-in window shows for s; final is true when the
 // registration is over (registered and connected, or ended). A code the
-// person needs is on the first line, with the reason of a refused sign-in and
-// the account that signed in: the native progress windows of Windows and
-// macOS show only that line (Windows also the whole text in a message box).
+// person needs is on the first line, with the address to open, the reason
+// of a refused sign-in and the account that signed in: the native progress
+// windows of Windows, macOS and Linux show only that line (Windows also the
+// whole text in a message box). The address also has a line of its own, the
+// one [SignInAddress] finds.
 func SignInText(s Status) (text string, final bool) {
 	r := s.Registration
 	name := s.Name
@@ -214,14 +216,29 @@ func SignInText(s Status) (text string, final bool) {
 			".\nChoose one in the window that opened, or in a terminal: minion worker up --server " + s.HubURL, false
 	case r.Method == proto.SignInDevice:
 		first := "Code: " + r.SignInCode
+		if r.Address != "" {
+			first += " at " + r.Address
+		}
 		if why != "" {
 			first += " - " + why
 		}
 		return first + "\n" + refused + "Sign in to register this Worker.\nOpen this address in a browser on any device and " +
 			"enter the code above:\n\n" + r.Address + "\n\nWaiting for sign-in...", false
 	}
-	return refused + "Sign in to register this Worker.\nOpen this address in a browser on any device:\n\n" + r.Address +
+	first := "Sign in at " + r.Address
+	if r.Refused != "" {
+		first = "The sign-in was refused (" + strings.ReplaceAll(r.Refused, "_", " ") + "). Sign in again at " + r.Address
+	}
+	return first + "\n\nSign in to register this Worker.\nOpen this address in a browser on any device:\n\n" + r.Address +
 		"\n\nWaiting for sign-in...", false
+}
+
+// SignInDetails reports whether a text of [SignInText] gets the Windows
+// message box with the whole text: only a text of several lines does. A
+// one-line text (registered, or the registration ended) still retires the
+// box of the previous text, so that no old code or address stays open.
+func SignInDetails(text string) bool {
+	return strings.Contains(text, "\n")
 }
 
 // SignInAddress returns the address to open of a text of [SignInText]: the
@@ -339,7 +356,8 @@ type Dialogs interface {
 	// SignIn opens the sign-in window; ok is false when it cannot be shown.
 	SignIn() (w Window, ok bool)
 	// ChooseProvider asks which identity provider to sign in with; index is
-	// one of names.
+	// one of names, or -1 (with ok) when the person confirmed without
+	// selecting one. ok is false when the person cancelled.
 	ChooseProvider(names []string) (index int, ok bool)
 }
 
@@ -578,7 +596,10 @@ func (c *Controller) followSignIn() {
 			return
 		}
 		// Several identity providers: the person chooses one here, once for
-		// each offer (a refused sign-in offers them again).
+		// each offer (a refused sign-in offers them again). A choice that was
+		// not delivered (an empty selection, or a send that failed, as during
+		// a reconnect) asks again for the same offer; only a cancelled picker
+		// does not.
 		if r := s.Registration; r != nil && r.State == proto.RegisterAwaitingLogin && len(r.Providers) > 0 && c.SendChoice != nil &&
 			text != asked {
 			asked = text
@@ -586,8 +607,11 @@ func (c *Controller) followSignIn() {
 			for i, p := range r.Providers {
 				names[i] = p.Name
 			}
-			if i, ok := c.D.ChooseProvider(names); ok && i >= 0 && i < len(r.Providers) {
-				if err := c.SendChoice(context.Background(), r.Providers[i].ID); err != nil {
+			if i, ok := c.D.ChooseProvider(names); ok {
+				if i < 0 || i >= len(r.Providers) {
+					asked = ""
+				} else if err := c.SendChoice(context.Background(), r.Providers[i].ID); err != nil {
+					asked = ""
 					c.D.Error("The choice of the identity provider was not taken: " + err.Error())
 				}
 			}

@@ -336,8 +336,16 @@ func (rl *relay) refused(w http.ResponseWriter, resp *http.Response) {
 	code := proto.CodeInternal
 	var f proto.ErrorFrame
 	if json.Unmarshal(body, &f) == nil {
-		if e := f.Err(); e != nil {
+		if e := f.Err(); e != nil && e.Code != "" {
 			code = e.Code
+		}
+	}
+	if code == proto.CodeInternal {
+		// The receiver of a push answers with a failed receipt that names
+		// the code as its reason.
+		var rc ops.FileReceipt
+		if json.Unmarshal(body, &rc) == nil && rc.Outcome == ops.OutcomeFailedNotSent && proto.Code(rc.Reason).Known() {
+			code = proto.Code(rc.Reason)
 		}
 	}
 	if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {

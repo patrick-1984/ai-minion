@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -184,6 +185,10 @@ type CodeEnrollerConfig struct {
 	// ExpectHub is the Hub fingerprint the operator gave (the setting
 	// hub_fingerprint); the zero value means none.
 	ExpectHub identity.FingerprintMatcher
+	// Incumbent is the certificate memory of the enrollment that a key
+	// renewal (`minion worker up --new-key`) just ended: a Hub certificate it
+	// would refuse is refused here too. The zero value refuses nothing.
+	Incumbent transport.Ratchet
 	// Protocols is the supported protocol range; zero means proto.Current.
 	Protocols proto.Range
 	// Facts returns the facts of the hello (platform, build); nil sends none.
@@ -384,6 +389,9 @@ func (c *CodeEnroller) dial(ctx context.Context, run *codeRun) (*CodeOutcome, er
 			Code: run.code, ExpectHub: c.cfg.ExpectHub, Clock: c.cfg.WallMono,
 			OnExposed: func() { exposed = true },
 			OnAuthenticated: func(a transport.HubAuth) error {
+				if err := incumbentRefusal(c.cfg.Incumbent, a); err != nil {
+					return err
+				}
 				authenticated = true
 				return c.saveResume(ctx, run, a)
 			},
@@ -460,6 +468,11 @@ func (c *CodeEnroller) saveResume(ctx context.Context, run *codeRun, a transport
 		return fmt.Errorf("%w: another enrollment of this Worker that ran at the same time authenticated a Hub with another "+
 			"identity first, so this one stopped before anything was sent; run the command again to go on with that Hub, "+
 			"or minion worker up --replace to start over: %w", errCodeResumeWrite, err)
+	case errors.Is(err, store.ErrEnrollResumeOlderCert):
+		// Another run of this Worker saw a newer certificate of the same Hub:
+		// the stored certificate memory never goes back.
+		return fmt.Errorf("%w: another enrollment of this Worker that ran at the same time saw a newer certificate of this Hub, "+
+			"so this one stopped before anything was sent; run the command again and type the same code: %w", errCodeResumeWrite, err)
 	default:
 		return fmt.Errorf("%w: %w", errCodeResumeWrite, err)
 	}
@@ -580,7 +593,13 @@ func (c *CodeEnroller) finish(ctx context.Context, run *codeRun, out *CodeOutcom
 		}
 		live = func() bool { return !exp.Expired(clk) }
 	}
-	if err := c.cfg.Enrollment.CommitIfLive(cctx, run.gen, enr, live); err != nil {
+	// The root of the record this run started from or wrote: a record
+	// of another Hub that another run wrote meanwhile refuses the commit.
+	var own ed25519.PublicKey
+	if run.rec != nil {
+		own = run.rec.RootPub
+	}
+	if err := c.cfg.Enrollment.CommitIfLive(cctx, run.gen, enr, live, own); err != nil {
 		switch {
 		case errors.Is(err, errGuardExpired):
 			c.log.Warn("the Hub certificate expired before the enrollment was committed; nothing was stored", "hub", hubLabel(c.cfg.HubURL))
@@ -625,7 +644,11 @@ func (c *CodeEnroller) register(ctx context.Context, run *codeRun, out *CodeOutc
 		exp, clk := *out.Expiry, c.cfg.WallMono
 		live = func() bool { return !exp.Expired(clk) }
 	}
-	switch err := c.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, rec, live); {
+	var observed store.EnrollResume
+	if run.rec != nil {
+		observed = *run.rec
+	}
+	switch err := c.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, observed, rec, live); {
 	case err == nil:
 	case errors.Is(err, errGuardExpired):
 		return nil, errEnrollExpired

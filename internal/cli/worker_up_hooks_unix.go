@@ -157,9 +157,7 @@ func init() {
 					return nil
 				}
 				var err error
-				if s, stop, err = renewWorkerKey(ctx, s, workerCodeDeps{}, code, out); err == nil {
-					after = errAfterNewKey
-				}
+				s, stop, after, err = renewWorkerKey(ctx, s, workerCodeDeps{}, code, out)
 				return err
 			}
 			if v, _ := cmd.Flags().GetString(codeFlag); v == "-" {

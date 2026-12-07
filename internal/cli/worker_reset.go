@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,9 +184,19 @@ func runWorkerReset(cmd *cobra.Command, deps workerResetDeps, yes bool) error {
 		return err
 	}
 	printResetReport(out, stateDir, rep)
-	if len(rep.Leaving) > 0 {
+	// What this reset kept, and what an earlier reset kept but could not tell
+	// its Hub (an exit before its attempt): each gets one attempt now.
+	leaving := slices.Clone(rep.Leaving)
+	if pending, _ := agent.NewRetiredStore(stateDir).List(); len(pending) > 0 {
+		for _, p := range pending {
+			if fp := p.Fingerprint(); p.Reason == ops.RetireReasonReset && !slices.Contains(leaving, fp) {
+				leaving = append(leaving, fp)
+			}
+		}
+	}
+	if len(leaving) > 0 {
 		name, _ := res.Resolve(config.KeyName)
-		for _, fp := range rep.Leaving {
+		for _, fp := range leaving {
 			tellOldHub(cmd.Context(), out, deps.hubDialer, stateDir, fp, name.Value)
 		}
 	}
@@ -206,10 +217,14 @@ func tellOldHub(ctx context.Context, out io.Writer, dialer agent.Dialer, stateDi
 	ret, err := agent.NewRetirer(agent.RetirerConfig{Store: agent.NewRetiredStore(stateDir), Dialer: dialer, Name: name})
 	if err == nil {
 		wctx, cancel := context.WithTimeout(ctx, leaveWait)
-		var done bool
-		done, err = ret.RetireNow(wctx, fp)
+		var result string
+		result, err = ret.RetireNowResult(wctx, fp)
 		cancel()
-		if done {
+		switch {
+		case err == nil && result == "not_enrolled":
+			_, _ = fmt.Fprintln(out, "The old Hub does not know this Worker, so there was nothing to remove there.")
+			return
+		case err == nil:
 			_, _ = fmt.Fprintln(out, "The old Hub removed this Worker.")
 			return
 		}

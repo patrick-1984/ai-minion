@@ -10,12 +10,17 @@ import (
 
 // openApprovalTest opens a store with the recorded Hub root codeRoot, the
 // active users of openCodeTest (among them the admin "admin" and the users
-// "u1" and "u2"), and the OIDC identity "alice" linked to "u1".
+// "u1" and "u2", who hold the role "user"), and the OIDC identity "alice"
+// linked to "u1".
 func openApprovalTest(t *testing.T) *Store {
 	t.Helper()
 	s := openCodeTest(t)
 	if _, err := s.db.Exec(`INSERT INTO external_identities (id, user_id, issuer, subject, provider_id, created_at, last_login_at)
 		VALUES (?, 'u1', 'https://idp.example', 'alice', 'acme', 1, 1)`, NewID()); err != nil {
+		t.Fatal(err)
+	}
+	// u1 and u2 have Hub access: a user without any role has none.
+	if _, err := s.db.Exec(`INSERT INTO user_roles (user_id, role, source) VALUES ('u1', 'user', 'idp'), ('u2', 'user', 'local')`); err != nil {
 		t.Fatal(err)
 	}
 	return s

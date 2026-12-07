@@ -360,7 +360,34 @@ func (r *Registry) OpenOp(ctx context.Context, workerID, op string, need ...stri
 // the newest change marked for the Worker. Until then the call waits; it ends
 // with not_ready when ctx ends first and with worker_offline when the
 // connection ends (a map that is not acknowledged in time ends it).
+//
+// Opening the stream can block. When a change is marked for the Worker while
+// it does (a key or a grant revoked), the stream is reset unused and the call
+// waits for the map that carries the change before it opens again: an op
+// stream is only returned while the connection that took it still holds a
+// current map.
 func (r *Registry) OpenOpChecked(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (*transport.Stream, error) {
+	st, _, err := r.openOpCurrent(ctx, workerID, op, check, need...)
+	return st, err
+}
+
+// openOpCurrent is [Registry.OpenOpChecked]; it also returns the access map
+// state of the connection that took the stream (nil in the legacy model), so
+// that the caller can check it again right before it dispatches.
+func (r *Registry) openOpCurrent(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (*transport.Stream, *policyLink, error) {
+	for {
+		st, e, err := r.openOpOnce(ctx, workerID, op, check, need...)
+		if err != nil {
+			return nil, nil, err
+		}
+		if e.policy == nil || e.policy.isCurrent() {
+			return st, e.policy, nil
+		}
+		st.Reset()
+	}
+}
+
+func (r *Registry) openOpOnce(ctx context.Context, workerID, op string, check func(Online) error, need ...string) (*transport.Stream, *entry, error) {
 	r.mu.Lock()
 	e := r.online[workerID]
 	for e != nil && !e.info.Pending && e.policy != nil {
@@ -373,9 +400,9 @@ func (r *Registry) OpenOpChecked(ctx context.Context, workerID, op string, check
 		select {
 		case <-wait:
 		case <-done:
-			return nil, proto.NewError(proto.CodeWorkerOffline, "the Worker connection ended")
+			return nil, nil, proto.NewError(proto.CodeWorkerOffline, "the Worker connection ended")
 		case <-ctx.Done():
-			return nil, proto.NewError(proto.CodeNotReady, "the Worker has not acknowledged its current access map from the Hub yet; retry shortly")
+			return nil, nil, proto.NewError(proto.CodeNotReady, "the Worker has not acknowledged its current access map from the Hub yet; retry shortly")
 		}
 		r.mu.Lock()
 		e = r.online[workerID]
@@ -403,26 +430,26 @@ func (r *Registry) OpenOpChecked(ctx context.Context, workerID, op string, check
 
 	switch {
 	case e == nil:
-		return nil, proto.NewError(proto.CodeWorkerOffline, "the Worker is not connected to the Hub")
+		return nil, nil, proto.NewError(proto.CodeWorkerOffline, "the Worker is not connected to the Hub")
 	case pending:
-		return nil, proto.NewError(proto.CodeWorkerPending, "the Worker is waiting for approval; approve it first")
+		return nil, nil, proto.NewError(proto.CodeWorkerPending, "the Worker is waiting for approval; approve it first")
 	case refused != nil:
-		return nil, refused
+		return nil, nil, refused
 	case !announced:
-		return nil, proto.NewError(proto.CodeUnsupportedOp, fmt.Sprintf("the Worker does not support the operation %q", op))
+		return nil, nil, proto.NewError(proto.CodeUnsupportedOp, fmt.Sprintf("the Worker does not support the operation %q", op))
 	case missing != "":
-		return nil, needsUpdate(op, missing)
+		return nil, nil, needsUpdate(op, missing)
 	}
 	st, err := sess.OpenOp(ctx)
 	if err != nil {
 		select {
 		case <-sess.Done():
-			return nil, proto.NewError(proto.CodeWorkerOffline, "the Worker connection ended")
+			return nil, nil, proto.NewError(proto.CodeWorkerOffline, "the Worker connection ended")
 		default:
 		}
-		return nil, fmt.Errorf("workers: open op stream: %w", err)
+		return nil, nil, fmt.Errorf("workers: open op stream: %w", err)
 	}
-	return st, nil
+	return st, e, nil
 }
 
 // Disconnect closes the session of a Worker, so that its next connect

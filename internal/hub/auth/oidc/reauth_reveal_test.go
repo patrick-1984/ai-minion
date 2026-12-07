@@ -21,12 +21,15 @@ type fakeRevealer struct {
 	codes map[string]string
 	err   error
 	calls []string // "<user> <invitation>"
+	// sessions are the sessions of the calls, in order.
+	sessions []string
 }
 
-func (f *fakeRevealer) RevealInvitationCode(_ context.Context, userID, invitationID string) (string, error) {
+func (f *fakeRevealer) RevealInvitationCode(_ context.Context, userID, sessionID, invitationID string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, userID+" "+invitationID)
+	f.sessions = append(f.sessions, sessionID)
 	if f.err != nil {
 		return "", f.err
 	}
@@ -116,6 +119,12 @@ func TestInvitationOpsRevealShowsTheCodeOfThatInvitationAfterTheReauthentication
 	if calls := rv.callList(); len(calls) != 1 || calls[0] != h.sess.UserID+" "+revealA {
 		t.Errorf("revealer calls = %v", calls)
 	}
+	// The revealer reads the code bound to the session that started it.
+	rv.mu.Lock()
+	if len(rv.sessions) != 1 || rv.sessions[0] != h.sess.ID {
+		t.Errorf("revealer sessions = %v, want %s", rv.sessions, h.sess.ID)
+	}
+	rv.mu.Unlock()
 	// The session is not raised: a reveal neither reads nor writes auth_at.
 	after := h.current(t)
 	if after.Fresh(time.Now()) || !after.AuthAt.Equal(before.AuthAt) {
