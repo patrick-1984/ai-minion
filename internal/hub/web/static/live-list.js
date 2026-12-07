@@ -14,7 +14,10 @@
 //    that was open is open again;
 //  - a choice the person made in a select[data-keep-value] (the owner of a
 //    registration request) is chosen again, matched by the select's id, while
-//    the new list still offers it; an untouched select keeps the new default;
+//    the new list still offers it; an untouched select keeps the new default.
+//    When the new list no longer offers the choice, nothing is chosen and the
+//    form's approve button stays disabled until the person chooses again
+//    (data-fresh-choice), across further updates too;
 //  - the filter form lives outside the swapped region and is never touched;
 //  - a polite status line announces only the short summary ("3 of 7 workers"),
 //    and only when it changed; the list itself is not a live region.
@@ -104,19 +107,38 @@
   }
 
   // keptValues lists the values the person chose in the select[data-keep-value]
-  // (other than the option the page selected), by their id.
+  // (other than the option the page selected), by their id; a select that
+  // waits for a fresh choice is listed with the value null.
   function keptValues(list) {
     var out = [];
     var found = list.querySelectorAll('select[data-keep-value]');
     for (var i = 0; i < found.length; i++) {
+      if (!found[i].id) { continue; }
+      if (found[i].hasAttribute('data-fresh-choice')) { out.push({ id: found[i].id, value: null }); continue; }
       var opts = found[i].options || [];
       var chosen = false;
       for (var j = 0; j < opts.length; j++) {
         if (opts[j].value === found[i].value && !opts[j].defaultSelected) { chosen = true; }
       }
-      if (found[i].id && chosen) { out.push({ id: found[i].id, value: found[i].value }); }
+      if (chosen) { out.push({ id: found[i].id, value: found[i].value }); }
     }
     return out;
+  }
+
+  // approveButton is the approve button of the select's form.
+  function approveButton(sel) {
+    var form = sel.form || (sel.closest ? sel.closest('form') : null);
+    return form ? form.querySelector('[data-control="approve"]') : null;
+  }
+
+  // needFreshChoice leaves the select without a choice and its approve button
+  // disabled: the owner the person chose is no longer offered, and the page
+  // default (the approving admin) must not take its place silently.
+  function needFreshChoice(sel) {
+    sel.selectedIndex = -1;
+    sel.setAttribute('data-fresh-choice', '');
+    var b = approveButton(sel);
+    if (b) { b.disabled = true; }
   }
 
   function restoreValues(list, values) {
@@ -125,12 +147,23 @@
       for (var j = 0; j < found.length; j++) {
         if (found[j].id !== values[i].id) { continue; }
         var opts = found[j].options || [];
-        for (var k = 0; k < opts.length; k++) {
-          if (opts[k].value === values[i].value) { found[j].value = values[i].value; break; }
+        var offered = false;
+        for (var k = 0; k < opts.length && values[i].value !== null; k++) {
+          if (opts[k].value === values[i].value) { found[j].value = values[i].value; offered = true; break; }
         }
+        if (!offered) { needFreshChoice(found[j]); }
       }
     }
   }
+
+  // A fresh choice enables the approve button again.
+  document.body.addEventListener('change', function (ev) {
+    var sel = ev.target;
+    if (!sel || typeof sel.hasAttribute !== 'function' || !sel.hasAttribute('data-fresh-choice') || sel.selectedIndex < 0) { return; }
+    sel.removeAttribute('data-fresh-choice');
+    var b = approveButton(sel);
+    if (b) { b.disabled = false; }
+  });
 
   document.body.addEventListener('htmx:sseBeforeMessage', function (ev) {
     var list = ev.target;
