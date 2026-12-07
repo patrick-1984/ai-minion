@@ -230,5 +230,28 @@
 // form and the newest rows of the policy log, for `minion worker status` and
 // `minion worker access log` ("who can access this Worker").
 //
+// # Signed calls
+//
+// call.go signs the calls of the Worker (epic E5, announced as
+// proto.FeatureCallSign) on a connection whose welcome states call_sign_v1:
+// every call that can reach a Worker, on the call stream and on the master
+// lane, carries the proof of the caller (proto.CallerProof) made with the
+// identity key of the connection; a target given as text is resolved with
+// target_resolve first; a call the Hub always answers itself carries none. The nonces of the open signed calls are kept
+// on the [Link] with the target Worker each was signed for.
+//
+// call_verify.go verifies the callers of the Hub's requests (design 3.5)
+// before the access map decides their authority: a signed request needs a
+// calling Worker that is this Worker or a peer of its map; a proof is
+// required from a peer whose map entry says signs_calls, and from this
+// Worker's own calls when its welcome states call_sign_v1; the signature must
+// verify with the peer's key from the map, or this Worker's own key, over this
+// Worker as the target, the operation, the source Worker and session of the
+// origin and the caller's argument bytes; a call with two ends that this
+// Worker made to itself must be one of its open calls; and a nonce it
+// accepted from the same caller within the replay window is refused. A signed
+// request runs with the caller's arguments and the Hub's own members from
+// hub_args, nothing else.
+//
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

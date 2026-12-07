@@ -333,6 +333,9 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 	// The session of the bound lease: the Hub verified the incarnation that
 	// holds it, whether a nomination or verified grants authorize the call.
 	req.source = verifiedSource(auth.session)
+	// A signed master call (epic E5): the proof covers the bytes of the
+	// arguments of the envelope.
+	req.caller = newCallerRelay(c.Caller, c.Master.Arguments, auth.session)
 	if isFileOp(op) {
 		// A transfer outlives this call: its re-decisions read the authority
 		// of the lease again, so a revoked grant, an ended nomination or a

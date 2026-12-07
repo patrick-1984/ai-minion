@@ -130,6 +130,15 @@ const (
 	// enforcement decides every request of the Hub by its map. The Hub
 	// states map enforcement only to a Worker that announced it.
 	FeaturePolicyMap = "policy.map"
+
+	// FeatureCallSign: the Worker signs its calls (epic E5). On a connection
+	// whose welcome states call_sign_v1 it signs every call that can reach a
+	// Worker, also a call to itself, with its identity key and the purpose
+	// call-proof (caller.go), and it verifies the proof of a calling Worker
+	// on the requests the Hub relays to it. The Hub states call_sign_v1 only
+	// to a Worker that announced it, and relays a signed call with its proof
+	// only to a target that announced it.
+	FeatureCallSign = "call.sign"
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

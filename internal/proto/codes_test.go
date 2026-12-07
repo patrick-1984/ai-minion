@@ -150,9 +150,9 @@ func TestHubIdentityCodesAreDeclaredAfterTheOlderOnes(t *testing.T) {
 	}
 	all := Codes()
 	// The tray codes of 0.15.0 (paused, new_sessions_blocked), the file
-	// transfer codes of 0.24.0, the registration codes of 0.28.0 and the
-	// access map codes follow them.
-	all = all[:len(all)-len(trayCodes)-len(fileCodes)-len(registrationCodes)-len(accessMapCodes)]
+	// transfer codes of 0.24.0, the registration codes of 0.28.0, the access
+	// map codes and the caller proof codes follow them.
+	all = all[:len(all)-len(trayCodes)-len(fileCodes)-len(registrationCodes)-len(accessMapCodes)-len(callProofCodes)]
 	tail := all[len(all)-len(want):]
 	for _, c := range tail {
 		st, ok := want[c]
@@ -175,7 +175,7 @@ var trayCodes = map[Code]int{CodePaused: 503, CodeNewSessionsBlocked: 403}
 
 func TestTrayCodesAreDeclaredBeforeTheFileCodes(t *testing.T) {
 	all := Codes()
-	all = all[:len(all)-len(fileCodes)-len(registrationCodes)-len(accessMapCodes)]
+	all = all[:len(all)-len(fileCodes)-len(registrationCodes)-len(accessMapCodes)-len(callProofCodes)]
 	for _, c := range all[len(all)-len(trayCodes):] {
 		st, ok := trayCodes[c]
 		if !ok || HTTPStatus(c) != st {
@@ -194,8 +194,12 @@ var fileCodes = map[Code]int{
 }
 
 // accessMapCodes are the codes of the access map (epic E4), declared after
-// the registration codes.
+// the registration codes and before the caller proof codes.
 var accessMapCodes = map[Code]int{CodeNotReady: 503, CodeAccessWithdrawn: 403}
+
+// callProofCodes are the codes of the signed Worker calls (epic E5), declared
+// last.
+var callProofCodes = map[Code]int{CodeCallerProofRequired: 403, CodeCallerProofInvalid: 403, CodeCallerProofReplayed: 403}
 
 func TestFileCodesAreDeclaredLastWithTheirStatuses(t *testing.T) {
 	names := map[Code]string{
@@ -206,7 +210,7 @@ func TestFileCodesAreDeclaredLastWithTheirStatuses(t *testing.T) {
 		CodeIntegrityFailed: "integrity_failed", CodeTransferExpired: "transfer_expired",
 	}
 	all := Codes()
-	all = all[:len(all)-len(registrationCodes)-len(accessMapCodes)]
+	all = all[:len(all)-len(registrationCodes)-len(accessMapCodes)-len(callProofCodes)]
 	for _, c := range all[len(all)-len(fileCodes):] {
 		st, ok := fileCodes[c]
 		if !ok || HTTPStatus(c) != st {

@@ -83,6 +83,12 @@ type Welcome struct {
 	// model; a Worker ends the connection on any other value
 	// (proto.ParseEnforcement).
 	Enforcement string `json:"enforcement,omitempty"`
+	// CallSignV1 states to a Worker that announced proto.FeatureCallSign
+	// that this Hub relays signed calls (epic E5): the Worker signs its calls
+	// that can reach a Worker (proto.CallerProof) and resolves a target given
+	// as text first. An older Hub omits it, and the Worker then calls without
+	// a proof.
+	CallSignV1 bool `json:"call_sign_v1,omitempty"`
 	// HubTLS states how the request of this connection reached the Hub
 	// (v0.11.0, design 4.6): on the Hub's own TLS listener, with the key of
 	// the certificate served on that connection, or not. The Worker compares
@@ -920,6 +926,11 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	if h.policy != nil && slices.Contains(c.res.Worker.Features, proto.FeaturePolicyMap) {
 		enforcement = proto.EnforcementMap
 	}
+	// Signed calls (epic E5) for a Worker that announced them. The maps of
+	// the other Workers list an approved one with this value once the
+	// registry admitted the connection (call_sign.go).
+	callSign := callSigns(c.res.Worker.Features)
+	var signsMark func(context.Context) error
 	if err := c.write(Welcome{
 		MasterSessionV1: masterV1,
 		FilesV1:         filesV1,
@@ -935,6 +946,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		Pending:         w.Pending,
 		Policy:          pol,
 		Enforcement:     enforcement,
+		CallSignV1:      callSign,
 		HubTLS:          c.hubTLS,
 		Range:           proto.SupportedRange(h.cfg.Current),
 	}); err != nil {
@@ -1015,7 +1027,17 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		MasterSessionV1: masterV1,
 		EnrollmentKey:   [32]byte(w.Pub),
 		HubRoot:         bytes.Clone(c.snap.RootPub),
-	}, host, c.snap.OpKey, admit, maps)
+	}, host, c.snap.OpKey, func() bool {
+		if !admit() {
+			return false
+		}
+		if h.policy != nil && !w.Pending {
+			// signs_calls follows the order in which the registry admits
+			// the connections of the Worker (call_sign.go).
+			signsMark = h.policy.admitSigns(w.ID, callSign)
+		}
+		return true
+	}, maps)
 	if !admitted {
 		if maps != nil {
 			h.policy.unregister(maps)
@@ -1030,6 +1052,14 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	}
 	if !stamped {
 		go h.retryLastSeen(ctx, sess, w.ID)
+	}
+	if signsMark != nil {
+		if err := signsMark(ctx); err != nil {
+			// The other Workers' maps may list the previous signs_calls: the
+			// connection ends, and the next connection marks them.
+			logx.BestEffort(h.log, slog.LevelWarn, "worker connect: cannot mark the access maps after a change of signs_calls; the connection is ended", "worker_id", w.ID, "error", err.Error())
+			_ = sess.Close()
+		}
 	}
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.

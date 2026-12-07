@@ -118,12 +118,14 @@ func TestPolicyMapEnforcement(t *testing.T) {
 }
 
 // TestPolicyMapNotReadyCode: the retryable refusal of a Worker that has no map
-// yet is its own code, appended after every older code.
+// yet is its own code, appended after every older code (the caller proof
+// codes of epic E5 follow).
 func TestPolicyMapNotReadyCode(t *testing.T) {
 	if CodeNotReady != "not_ready" || !CodeNotReady.Known() || HTTPStatus(CodeNotReady) != 503 {
 		t.Fatalf("not_ready = %q, known %v, status %d", CodeNotReady, CodeNotReady.Known(), HTTPStatus(CodeNotReady))
 	}
 	all := Codes()
+	all = all[:len(all)-len(callProofCodes)]
 	for _, c := range all[len(all)-len(accessMapCodes):] {
 		if st, ok := accessMapCodes[c]; !ok || HTTPStatus(c) != st {
 			t.Errorf("code %q among the last %d: access map code %t, status %d", c, len(accessMapCodes), ok, HTTPStatus(c))

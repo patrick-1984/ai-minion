@@ -76,6 +76,9 @@ const (
 	CodeConfirmationCodeWrong   Code = "confirmation_code_wrong"
 	CodeNotReady                Code = "not_ready"
 	CodeAccessWithdrawn         Code = "access_withdrawn"
+	CodeCallerProofRequired     Code = "caller_proof_required"
+	CodeCallerProofInvalid      Code = "caller_proof_invalid"
+	CodeCallerProofReplayed     Code = "caller_proof_replayed"
 )
 
 type codeInfo struct {
@@ -152,6 +155,9 @@ var codeTable = []codeInfo{
 	{CodeConfirmationCodeWrong, 403, "The confirmation code does not match the one the Worker shows; details.attempts_left says how many tries are left."},
 	{CodeNotReady, 503, "The Worker has no access map from the Hub on this connection yet; retry shortly."},
 	{CodeAccessWithdrawn, 403, "A new access map of the Worker no longer allows the running request, so the Worker ended it."},
+	{CodeCallerProofRequired, 403, "The call needs the signature of the calling Worker, and it has none; update the calling Worker."},
+	{CodeCallerProofInvalid, 403, "The signature of the calling Worker does not verify for this sender, target, operation, session and these arguments."},
+	{CodeCallerProofReplayed, 403, "The target Worker has accepted this signed call already; a new attempt needs a new signature."},
 }
 
 var codeIndex = func() map[Code]codeInfo {

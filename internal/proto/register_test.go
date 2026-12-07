@@ -146,7 +146,7 @@ func TestRegisterHandshakeCodes(t *testing.T) {
 		CodeConfirmationCodeWrong: "confirmation_code_wrong",
 	}
 	all := Codes()
-	all = all[:len(all)-len(accessMapCodes)]
+	all = all[:len(all)-len(accessMapCodes)-len(callProofCodes)]
 	for _, c := range all[len(all)-len(registrationCodes):] {
 		st, ok := registrationCodes[c]
 		if !ok || HTTPStatus(c) != st {
