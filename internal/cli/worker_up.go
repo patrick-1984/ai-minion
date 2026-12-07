@@ -258,6 +258,11 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 	} else if replaceRequested(cmd) && foreground {
 		return errors.New("--replace, --keep and --interactive-replace do not work with --foreground")
 	}
+	if !foreground && !configureOnly && !replaceRequested(cmd) {
+		if err := refuseOtherIncumbent(cmd, deps, asUser); err != nil {
+			return err
+		}
+	}
 	if foreground {
 		// The foreground Worker takes the same flags: a secret given on the
 		// command line is as visible in the process list as for a service (R85).

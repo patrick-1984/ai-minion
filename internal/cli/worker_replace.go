@@ -616,6 +616,58 @@ func runWorkerUpReplace(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	return true, replaceTransaction(cmd, deps, det, asUser, configureOnly, old, target, stderr)
 }
 
+// refuseOtherIncumbent runs before a "worker up --server" without --replace,
+// --keep or --interactive-replace enrolls or saves anything (the tray, for
+// example). When the Worker that runs or is installed for this account keeps
+// its state in another directory than the one this command would use (a
+// custom state directory, pinned in its service or Windows Run entry), the
+// command would set up a second Worker beside it and take its service over.
+// It stops instead and names that directory; nothing is changed.
+func refuseOtherIncumbent(cmd *cobra.Command, deps workerUpDeps, asUser string) error {
+	if deps.replace.incumbentDirs == nil {
+		return nil
+	}
+	lookupEnv := deps.run.lookupEnv
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	reg := deps.registry()
+	plain := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: changedFlags{cmd: cmd, reg: reg}, LookupEnv: lookupEnv}
+	if hub, err := config.ResolveWorkerHub(plain); err != nil || hub.Server == "" {
+		return nil // no new Hub is named: nothing is set up for another Hub
+	}
+	target, err := service.ResolveTarget(deps.targetEnv, asUser)
+	if err != nil || (deps.targetEnv.EUID == 0 && target.UID > 0) {
+		return nil // the plain set-up reports it; root does not read another account's profile
+	}
+	stateDir, err := targetPathEnv(deps, target, lookupEnv).StateDir()
+	if err != nil {
+		return nil
+	}
+	if res, err := plain.Resolve(config.KeyStateDir); err == nil && res.Source != config.SourceDefault {
+		if stateDir, err = filepath.Abs(res.Value); err != nil {
+			return nil
+		}
+	}
+	if real, err := canonicalStateDir(stateDir, deps.replace); err == nil {
+		stateDir = real
+	}
+	ctx := cmdContext(cmd)
+	for _, d := range deps.replace.incumbentDirs(ctx, target) {
+		real, err := canonicalStateDir(d, deps.replace)
+		if err != nil || real == stateDir {
+			continue
+		}
+		old, err := inspectExisting(ctx, deps.replace, target.User, real)
+		if err != nil || (!old.Configured && !old.Enrolled && !old.HasKey) {
+			continue
+		}
+		return fmt.Errorf("a Worker is set up for this account with its state in %s, but this command would set up a Worker in %s; nothing was changed. "+
+			"Run it again with --state-dir %s, and with --replace or --keep to decide about that Worker", real, stateDir, real)
+	}
+	return nil
+}
+
 // errReplaceDeclined is returned by the flow when the person kept the existing
 // Worker: it is a success for the exit status ("worker up" maps it to 0), and
 // the installer tells it from a finished join by a marker on standard output.
