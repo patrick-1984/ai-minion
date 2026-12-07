@@ -167,7 +167,7 @@ func TestRegisterPageStartOnlyFromThePage(t *testing.T) {
 // off on a plain-http Hub, or a proxy that rewrites Host) gets a start link
 // to click, bound to it by a SameSite=Strict cookie; the click starts the
 // sign-in, and the link without the cookie, or the cookie without the link's
-// token, confirms again instead (follow-up A4).
+// token, confirms again instead (follow-up A4). No other page may frame it.
 func TestRegisterPageStartConfirmedByAClick(t *testing.T) {
 	h, _ := newRegisterHub(t)
 	roots := h.client.Transport.(fetchSite).next.(*http.Transport).TLSClientConfig.RootCAs
@@ -197,6 +197,9 @@ func TestRegisterPageStartConfirmedByAClick(t *testing.T) {
 	}
 	if !strict {
 		t.Errorf("cookies = %+v", resp.Cookies())
+	}
+	if resp.Header.Get("X-Frame-Options") != "DENY" || resp.Header.Get("Content-Security-Policy") != "frame-ancestors 'none'" {
+		t.Errorf("the confirmation may be framed: %v", resp.Header)
 	}
 	link := h.srv.URL + html.UnescapeString(m[1])
 	// Another browser (no cookie) and a wrong token confirm again.

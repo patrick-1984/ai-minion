@@ -470,6 +470,10 @@ func (s *Service) answerPage(w http.ResponseWriter, status int, a registerAnswer
 	// The answer is served at the callback address, which holds the
 	// authorization code: it is never sent on as a referrer.
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	// No other page may frame it: its start link and codes are clicked or
+	// read only on the Hub's own page.
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.WriteHeader(status)
 	if err := registerTemplate.Execute(w, a); err != nil {
 		s.logger().Error("render the registration sign-in answer", "error", err)
