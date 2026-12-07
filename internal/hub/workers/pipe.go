@@ -418,6 +418,16 @@ const RerouteWindow = 8 * time.Minute
 //     reports as failed_not_sent, leaves nothing behind: the next attempt is a
 //     new send with a new charge.
 func (p *Pipe) Send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs) (out ops.WriteResult, rerr error) {
+	return p.send(ctx, pr, args, originSource{}, nil)
+}
+
+// send is [Pipe.Send] with src, the calling session of a call stream as its
+// admission established it: the routed request names it (originAttribution),
+// so that the target Worker matches it against the rules of its access map
+// (a nomination principal does not carry the session itself). admit is the
+// final admission of a call that grants authorized (CallRequest.admit); the
+// Router runs it before it writes the request.
+func (p *Pipe) send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs, src originSource, admit func(context.Context, Online) (authz.Principal, error)) (out ops.WriteResult, rerr error) {
 	peer, res, err := peerOf(args.Target)
 	if err != nil {
 		return ops.WriteResult{}, err
@@ -450,7 +460,7 @@ func (p *Pipe) Send(ctx context.Context, pr authz.Principal, args ops.PipeSendAr
 	// Hub's, never the caller's.
 	args.MessageID = msg.ID
 	routed, err := p.rt.Call(ctx, CallRequest{
-		Principal: pr, Op: ops.OpPipeSend, WorkerID: peer.WorkerID, Session: peer.SessionName, Args: args,
+		Principal: pr, Op: ops.OpPipeSend, WorkerID: peer.WorkerID, Session: peer.SessionName, Args: args, source: src, admit: admit,
 	})
 	if err != nil {
 		if created { // nothing reached the session as far as the router knows

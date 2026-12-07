@@ -66,6 +66,9 @@ func (s *Store) endSessionGrants(ctx context.Context, tx *sql.Tx, grants []Sessi
 			continue
 		}
 		total++
+		if err := s.markGrantsTx(ctx, tx, g); err != nil {
+			return total, err
+		}
 		if err := s.InsertAudit(ctx, tx, AuditRow{
 			ID: NewID(), TS: now, Actor: AuditActorSystem, Action: AuditActionGrantEnd,
 			Target: grantAuditTarget(g), Outcome: "success",

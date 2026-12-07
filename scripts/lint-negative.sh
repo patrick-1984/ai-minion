@@ -184,7 +184,7 @@ case_ "worker imports hub" worker/agent "$mod/internal/hub/store" worker-not-hub
 
 # Shared kernel.
 case_ "kernel imports non-kernel (config -> transport)" config "$mod/internal/transport" kernel-is-closed
-case_ "kernel imports non-kernel (identity -> hub/authz)" identity "$mod/internal/hub/authz" kernel-is-closed
+case_ "kernel imports non-kernel (identity -> hub/httpbody)" identity "$mod/internal/hub/httpbody" kernel-is-closed
 case_ "kernel imports non-kernel (version -> hub/store)" version "$mod/internal/hub/store" kernel-is-closed
 case_ "kernel imports testutil (config -> testutil/tmuxtest)" config "$mod/internal/testutil/tmuxtest" kernel-is-closed
 case_ "kernel imports another kernel package (config -> version)" config "$mod/internal/version" kernel-edges-config

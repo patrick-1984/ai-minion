@@ -123,6 +123,13 @@ const (
 	// several, it leaves the choice to the Hub's registration page: the Hub
 	// sends the page sign-in, and the page lists the providers.
 	FeatureRegisterPageChoice = "register.page_choice"
+	// FeaturePolicyMap: the Worker applies an access map (epic E4). It reads
+	// the welcome member enforcement (absent: legacy; EnforcementMap: map
+	// enforcement; any other value ends the connection), verifies and
+	// applies the signed policy.map frames, answers policy.ack, and in map
+	// enforcement decides every request of the Hub by its map. The Hub
+	// states map enforcement only to a Worker that announced it.
+	FeaturePolicyMap = "policy.map"
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

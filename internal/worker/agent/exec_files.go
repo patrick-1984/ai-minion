@@ -121,6 +121,10 @@ type fxTransfer struct {
 	src      *filexfer.SourceFile // pull of a single file
 	limits   ops.FileTransferLimits
 	overwrit bool
+	// basis is what the access map decided the op that prepared the
+	// transfer on (epic E4); nil in the legacy model. Its leg is decided
+	// again by the map in force (files_http.go, watchLeg).
+	basis *mapCall
 }
 
 // close releases the handles of a transfer.
@@ -498,7 +502,7 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 	if err := filexfer.CheckPull(args.Path); err != nil {
 		return nil, fxErr(err)
 	}
-	return f.admitStable(ctx, args.Target.SessionName, func() (*fxTransfer, error) {
+	res, err := f.admitStable(ctx, args.Target.SessionName, func() (*fxTransfer, error) {
 		root, rootPath, err := f.openRoot(ctx, args.Target)
 		if err != nil {
 			return nil, err
@@ -506,7 +510,7 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 		t := &fxTransfer{
 			id: args.TransferID, token: args.LegToken, direction: ops.FileDirectionPull, conn: conn,
 			root: root, rootPath: rootPath, path: args.Path, srcName: filexfer.BaseName(args.Path),
-			limits: limitsOf(args.FileLegArgs),
+			limits: limitsOf(args.FileLegArgs), basis: mapCallOf(ctx),
 		}
 		if err := f.inspectSource(ctx, t); err != nil {
 			t.close()
@@ -514,6 +518,18 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 		}
 		return t, nil
 	})
+	// A map that withdrew the pull while it was prepared (a running read,
+	// opserver.go): the prepared transfer is released and nothing of it is
+	// answered, also when the withdrawal comes before the answer is sent.
+	if c := mapCallOf(ctx); err == nil && c != nil {
+		id := res.TransferID
+		if c.withdrawn.Load() {
+			f.forget(id)
+			return nil, errAccessWithdrawn()
+		}
+		c.release = func() { f.forget(id) }
+	}
+	return res, err
 }
 
 // admitStable inspects a transfer with inspect under the share rule
@@ -650,7 +666,7 @@ func (f *Files) filePush(ctx context.Context, rq Request) (any, error) {
 		t := &fxTransfer{
 			id: args.TransferID, token: args.LegToken, direction: ops.FileDirectionPush, conn: conn,
 			root: root, rootPath: rootPath, path: dest, kind: args.Kind, size: args.Size, entries: args.Entries,
-			srcName: filexfer.BaseName(args.Path), limits: lim, overwrit: args.Overwrite,
+			srcName: filexfer.BaseName(args.Path), limits: lim, overwrit: args.Overwrite, basis: mapCallOf(ctx),
 		}
 		if t.srcName == "" || filexfer.CheckPath(args.Path, false) != nil {
 			t.srcName = filexfer.BaseName(dest)
@@ -782,6 +798,23 @@ func (f *Files) expire(id string) {
 	if ok {
 		t.close()
 		f.log.Info("file transfer expired before its data leg", "transfer", id)
+	}
+}
+
+// forget drops the prepared transfer id; its leg can no longer open.
+func (f *Files) forget(id string) {
+	f.mu.Lock()
+	t, ok := f.prepared[id]
+	if ok {
+		delete(f.prepared, id)
+		f.done[id] = t.expires.Add(proto.LegOpenWindow)
+		if t.timer != nil {
+			t.timer.Stop()
+		}
+	}
+	f.mu.Unlock()
+	if ok {
+		t.close()
 	}
 }
 

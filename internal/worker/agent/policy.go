@@ -188,8 +188,14 @@ func (p *Policy) PipeAcceptFrom() config.PipeAcceptFrom {
 // Any other source Worker passes only when the policy accepts it: owner-workers
 // compares the owner id of the origin with the owner id of this Worker from its
 // welcome; a list names Worker ids or fingerprints. A nil Policy is none.
-func (p *Policy) CheckOrigin(o proto.Origin) error {
-	if !o.FromWorker() || o.Grant {
+func (p *Policy) CheckOrigin(o proto.Origin) error { return p.checkSource(o, o.Grant) }
+
+// checkSource is [Policy.CheckOrigin] with granted in place of the origin's
+// grant mark: whether a rule of the source Worker authorizes the op by itself.
+// In map enforcement (epic E4) it is the decision of the access map
+// (policymap.Decision.Granted), and origin.grant is not read.
+func (p *Policy) checkSource(o proto.Origin, granted bool) error {
+	if !o.FromWorker() || granted {
 		return nil
 	}
 	if p != nil {

@@ -21,6 +21,10 @@ package web
 //   - Nothing is invented: no host name, version, uptime or capability that the Hub does not
 //     report. The page lists the name, the owner (when the scope shows owners), the kind, the
 //     status, the protocol the Worker negotiated and its sessions.
+//   - "Who can access this Worker" (epic E4, change map item W10; shown to the owner and
+//     administrators): the Workers, people and API keys of the access map the Hub would send
+//     the Worker now and what each may do, and the serial of the map the Worker
+//     acknowledged (worker_access_get).
 //
 // The page updates live through its own stream (/live/workers/<id>), which renders the same
 // fragment from a fresh snapshot of the stream's own request, so a Worker that goes offline,
@@ -116,9 +120,99 @@ type WorkerPage struct {
 	// v0.25.0): set when this person may operate an Android Worker that
 	// announced app.install.v1.
 	AppsURL string
+	// AccessMap is the section "Who can access this Worker"; nil when this
+	// person may not operate the Worker.
+	AccessMap *WorkerMapView
 	// Name is the heading (the Worker's name; the id when it has none).
 	Name    string
 	Context string
+}
+
+// WorkerMapView is the section "Who can access this Worker" (epic E4, change
+// map item W10, proposal P9), read only, from worker_access_get.
+type WorkerMapView struct {
+	// Error says why the map could not be read.
+	Error string
+	// NoMap is set for a Worker that is not approved: it gets no map.
+	NoMap bool
+	// Acked is the serial of the map the Worker acknowledged on its current
+	// connection; empty when it holds none.
+	Acked string
+	// Self is what the Worker's own identity may do on itself; PreviewOnly
+	// is the Hub's preview-only restriction.
+	Self        string
+	PreviewOnly bool
+	Peers       []WorkerMapPeer
+	Users       []WorkerMapUser
+	Keys        []WorkerMapKey
+}
+
+// WorkerMapPeer is a Worker of the map with its rules, one line each.
+type WorkerMapPeer struct {
+	Name, ID string
+	Rules    []string
+}
+
+// WorkerMapUser is a person of the map and what the person may do.
+type WorkerMapUser struct{ Name, ID, Actions string }
+
+// WorkerMapKey is a live API key of the map: what it may do, its person and,
+// for a bound key, the Worker that holds it.
+type WorkerMapKey struct{ Name, ID, User, Actions, HeldBy string }
+
+// workerAccessMap reads the section "Who can access this Worker". A failure
+// is shown in the section; the rest of the page does not depend on it.
+func workerAccessMap(r *http.Request, id string) *WorkerMapView {
+	c, err := sessionCaller()
+	if err != nil {
+		return &WorkerMapView{Error: "This page is not connected to the Hub yet."}
+	}
+	var res ops.WorkerAccessGetResult
+	if err := c.CallOp(r, ops.OpWorkerAccessGet, ops.WorkerAccessGetArgs{WorkerID: id}, &res); err != nil {
+		return &WorkerMapView{Error: "Could not read who can access this Worker: " + failureText(err)}
+	}
+	return newWorkerMapView(res)
+}
+
+// newWorkerMapView lays out the result of worker_access_get, in the order of
+// the map.
+func newWorkerMapView(res ops.WorkerAccessGetResult) *WorkerMapView {
+	m := res.Map
+	if m == nil {
+		return &WorkerMapView{NoMap: true}
+	}
+	v := &WorkerMapView{Self: ops.ActionsText(m.Self.WorkerActions), PreviewOnly: m.Self.PreviewOnly}
+	if res.AckedSerial != nil {
+		v.Acked = strconv.FormatUint(*res.AckedSerial, 10)
+	}
+	label := func(name, id string) string {
+		if name == "" {
+			return id
+		}
+		return name
+	}
+	workers := map[string]string{m.WorkerID: "this Worker"}
+	for _, p := range m.Peers {
+		if p.WorkerID != m.WorkerID {
+			workers[p.WorkerID] = label(p.Name, p.WorkerID)
+		}
+		row := WorkerMapPeer{Name: label(p.Name, p.WorkerID), ID: p.WorkerID}
+		for _, rule := range p.Rules {
+			row.Rules = append(row.Rules, rule.Text())
+		}
+		v.Peers = append(v.Peers, row)
+	}
+	for _, u := range m.Users {
+		v.Users = append(v.Users, WorkerMapUser{Name: label(u.Name, u.UserID), ID: u.UserID, Actions: ops.ActionsText(u.Actions)})
+		for _, k := range u.Keys {
+			row := WorkerMapKey{Name: label(k.Name, k.KeyID), ID: k.KeyID, User: label(u.Name, u.UserID), Actions: ops.ActionsText(k.Actions)}
+			if k.WorkerID != "" {
+				row.HeldBy = label(workers[k.WorkerID], k.WorkerID)
+			}
+			v.Keys = append(v.Keys, row)
+		}
+	}
+	return v
 }
 
 // EmptyReason tells why the Worker lists no session: "failed" (its listing
@@ -258,6 +352,9 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			if v.Worker.InstallsApps {
 				p.AppsURL = WorkerAppsPath(id)
 			}
+		}
+		if operate {
+			p.AccessMap = workerAccessMap(r, id)
 		}
 		if v.Worker.Android && isAdminRequest(r) {
 			p.AppUpdateURL = WorkerAppUpdatePath(id)

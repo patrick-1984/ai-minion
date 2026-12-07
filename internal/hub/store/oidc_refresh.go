@@ -200,6 +200,11 @@ WHERE e.id = ? AND e.user_id = ?`, u.IdentityID, u.UserID).Scan(&sealed, &lastLo
 			if res.RolesBefore, res.RolesAfter, err = replaceIDPRolesTx(ctx, tx, u.UserID, norm); err != nil {
 				return err
 			}
+			if res.RolesChanged() {
+				if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+					return err
+				}
+			}
 		}
 		switch {
 		case u.Suspend:

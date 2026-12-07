@@ -49,3 +49,16 @@ func TestEnrollCodeFeatureIsAnnounceable(t *testing.T) {
 		t.Fatalf("NormaliseFeatures = %v", got)
 	}
 }
+
+// TestPolicyMapFeatureIsAnnounceable: the feature of epic E4 has its wire
+// name and passes the filter of the signed hello, so a Worker that lists it
+// really announces it.
+func TestPolicyMapFeatureIsAnnounceable(t *testing.T) {
+	if FeaturePolicyMap != "policy.map" {
+		t.Fatalf("FeaturePolicyMap = %q: the name is wire format", FeaturePolicyMap)
+	}
+	got := NormaliseFeatures([]string{FeatureFilesV1, FeaturePolicyMap})
+	if !slices.Equal(got, []string{FeatureFilesV1, FeaturePolicyMap}) || !HasFeature(got, FeaturePolicyMap) {
+		t.Fatalf("NormaliseFeatures = %v", got)
+	}
+}

@@ -77,6 +77,12 @@ type Welcome struct {
 	// the connection, and the reconnect is welcomed without it.
 	Pending bool   `json:"pending,omitempty"`
 	Policy  Policy `json:"policy"`
+	// Enforcement states the enforcement model of this connection to a
+	// Worker that announced proto.FeaturePolicyMap (epic E4):
+	// proto.EnforcementMap, to a pending Worker too. Absent means the legacy
+	// model; a Worker ends the connection on any other value
+	// (proto.ParseEnforcement).
+	Enforcement string `json:"enforcement,omitempty"`
 	// HubTLS states how the request of this connection reached the Hub
 	// (v0.11.0, design 4.6): on the Hub's own TLS listener, with the key of
 	// the certificate served on that connection, or not. The Worker compares
@@ -222,7 +228,11 @@ type Config struct {
 	// Streams bounds the inbound streams of the Workers' sessions, per Worker
 	// and for the whole Hub; a zero member selects its default (admission.go).
 	Streams StreamLimits
-	Logger  *slog.Logger
+	// AccessMaps reads the facts of the access maps and their change marks
+	// (epic E4, policy_push.go); nil: the Hub states no enforcement and sends
+	// no map.
+	AccessMaps AccessMapStore
+	Logger     *slog.Logger
 }
 
 // Handler serves GET /api/v1/worker/connect.
@@ -234,8 +244,10 @@ type Handler struct {
 	modes     map[transport.Mode]ModeHandler
 	codes     *Enroller      // claims the invitation codes of enroll_code (epic E1)
 	regs      *Registrations // the limits of the register mode before key work (epic E2)
-	done      chan struct{}
-	once      sync.Once
+	// policy delivers the access maps (epic E4); nil without AccessMaps.
+	policy *policyPush
+	done   chan struct{}
+	once   sync.Once
 
 	// afterRecheck, when set by a test before the first connect, is called
 	// when the post-registration admission recheck of a connection has
@@ -293,8 +305,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Handler{cfg: cfg, log: log, modes: map[transport.Mode]ModeHandler{}, done: make(chan struct{}),
-		live: map[net.Conn]context.CancelFunc{}, remove: cfg.RemoveWorker}, nil
+	h := &Handler{cfg: cfg, log: log, modes: map[transport.Mode]ModeHandler{}, done: make(chan struct{}),
+		live: map[net.Conn]context.CancelFunc{}, remove: cfg.RemoveWorker}
+	if cfg.AccessMaps != nil {
+		h.policy = newPolicyPush(cfg.AccessMaps, log)
+	}
+	return h, nil
 }
 
 // SetRemoveWorker replaces the function that serves the worker_retire call. A
@@ -898,6 +914,12 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	// Data legs (files.v1) only when the Worker announced the feature: an
 	// older Worker resets an unknown stream kind.
 	filesV1 := !w.Pending && slices.Contains(c.res.Worker.Features, proto.FeatureFilesV1)
+	// Map enforcement (epic E4) for a Worker that announced it, pending or
+	// approved; only an approved one gets a map.
+	enforcement := ""
+	if h.policy != nil && slices.Contains(c.res.Worker.Features, proto.FeaturePolicyMap) {
+		enforcement = proto.EnforcementMap
+	}
 	if err := c.write(Welcome{
 		MasterSessionV1: masterV1,
 		FilesV1:         filesV1,
@@ -912,6 +934,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		Kind:            w.Kind,
 		Pending:         w.Pending,
 		Policy:          pol,
+		Enforcement:     enforcement,
 		HubTLS:          c.hubTLS,
 		Range:           proto.SupportedRange(h.cfg.Current),
 	}); err != nil {
@@ -968,7 +991,14 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		return errors.New("workers: the Hub identity changed during the handshake")
 	}
 	stamped := h.recordLastSeen(ctx, w.ID)
-	admitted := h.cfg.Registry.AddAdmitted(Online{
+	// An approved Worker in map enforcement is registered for change marks
+	// before the facts of its first map are read; the registry opens no op
+	// stream towards it until it acknowledged a current map.
+	var maps *policyLink
+	if enforcement != "" && !w.Pending {
+		maps = h.policy.register(w.ID, host, c.snap.OpKey, c.snap.Cert.Serial)
+	}
+	admitted := h.cfg.Registry.addMapped(Online{
 		WorkerID: w.ID,
 		Name:     w.Name,
 		OwnerID:  w.OwnerID,
@@ -985,8 +1015,11 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		MasterSessionV1: masterV1,
 		EnrollmentKey:   [32]byte(w.Pub),
 		HubRoot:         bytes.Clone(c.snap.RootPub),
-	}, host, c.snap.OpKey, admit)
+	}, host, c.snap.OpKey, admit, maps)
 	if !admitted {
+		if maps != nil {
+			h.policy.unregister(maps)
+		}
 		// The activation fence (design 9.6): the Hub identity changed while this
 		// handshake was in progress, so this connection would sign with a
 		// superseded key. It is closed and the Worker reconnects with backoff.
@@ -1011,6 +1044,9 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		defer close(streams)
 		host.serve(ctx)
 	}()
+	if maps != nil {
+		go maps.run(ctx)
+	}
 	select {
 	case <-sess.Done():
 	case <-h.done:
@@ -1210,7 +1246,10 @@ func NewService(_ context.Context, o ServiceOptions) (*Service, error) {
 		// connect mode unless the caller supplies its own source.
 		chain = ChainSource(rs)
 	}
+	// The access maps (epic E4) need a store that reads their facts.
+	maps, _ := o.Store.(AccessMapStore)
 	h, err := NewHandler(Config{
+		AccessMaps:       maps,
 		Identity:         id,
 		Repository:       o.Store,
 		Registry:         s.registry,

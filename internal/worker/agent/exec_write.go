@@ -89,8 +89,14 @@ func (e *Executor) writeChecked(ctx context.Context, op ops.Op, wa ops.WriteArgs
 	}
 	defer unlock()
 
-	// The policy may have changed while the request waited for its lock.
+	// The policy may have changed while the request waited for its lock, and
+	// so may the access map of a Hub request (epic E4): a write the map in
+	// force no longer allows is refused here, before its request id is
+	// reserved. Past this point a write finishes.
 	if err = policy(ctx); err != nil {
+		return res, err
+	}
+	if err = decideWriteAgain(ctx); err != nil {
 		return res, err
 	}
 
@@ -473,8 +479,14 @@ func inputGuards(p *pane) []proto.Code {
 // the Hub sets shell_ok only then (the origin's Validate, run by the op
 // server, ties it to a grant). Only the op server sets rq.Origin, from the
 // op.request frame of the Hub connection; a local caller (the local socket,
-// MCP on this host) never has one. No attribution member is read here.
+// MCP on this host) never has one. No attribution member is read here. In
+// map enforcement (epic E4) the rule of the access map decides instead (a
+// direct rule at level control with the flag command_shell that names exactly
+// this session, rq.Map.ShellOK), and the origin's shell_ok is not read.
 func hubShellOK(rq Request) bool {
+	if rq.Map != nil {
+		return rq.Map.ShellOK
+	}
 	return rq.Origin != nil && rq.Origin.ShellOK && rq.Origin.Grant
 }
 
@@ -846,8 +858,10 @@ func (e *Executor) setTask(ctx context.Context, rq Request) (any, error) {
 // AuditOriginRefusal leaves the local audit row of a message-class request
 // that the op server refused for its origin (F-01): the op, the target and the
 // request id when the arguments show them, the reason pipe_origin_refused and
-// the origin. reason is missing_origin, malformed_origin or not_accepted. It
-// never records content. It implements [OriginRefusalAuditor].
+// the origin. reason is missing_origin, malformed_origin or not_accepted; or
+// access_map for a write that the access map refused (epic E4), recorded with
+// the reason forbidden. It never records content. It implements
+// [OriginRefusalAuditor].
 func (e *Executor) AuditOriginRefusal(ctx context.Context, op string, args json.RawMessage, origin *proto.Origin, reason string) {
 	var a struct {
 		ops.WriteArgs
@@ -857,6 +871,9 @@ func (e *Executor) AuditOriginRefusal(ctx context.Context, op string, args json.
 	rec := store.AuditRecord{
 		Op: op, Outcome: "error", Reason: string(proto.CodePipeOriginRefused),
 		RequestID: a.RequestID,
+	}
+	if reason == "access_map" {
+		rec.Reason = string(proto.CodeForbidden)
 	}
 	if !ops.ValidUUIDv7(rec.RequestID) {
 		rec.RequestID = ""

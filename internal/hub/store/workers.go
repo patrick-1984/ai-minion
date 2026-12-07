@@ -110,9 +110,17 @@ func (s *Store) PutHubIdentity(ctx context.Context, row HubIdentityRow) error {
 // transaction (enrollment inserts inside its own transaction, AD-7). It
 // returns ErrWorkerExists for a known public key and ErrWorkerNameTaken for a
 // name the owner already uses.
+//
+// An approved Worker can be listed in the access maps of the others: its
+// insert marks every Worker (MarkPolicyTx), in a transaction of its own when
+// ex is not one.
 func (s *Store) InsertWorker(ctx context.Context, ex Execer, w WorkerRow) error {
 	if ex == nil {
 		ex = s.db
+	}
+	tx, inTx := ex.(*sql.Tx)
+	if !inTx && !w.Pending {
+		return s.Tx(ctx, func(tx *sql.Tx) error { return s.InsertWorker(ctx, tx, w) })
 	}
 	var firstConnected any
 	if w.FirstConnectedAt != 0 {
@@ -136,6 +144,9 @@ func (s *Store) InsertWorker(ctx context.Context, ex Execer, w WorkerRow) error 
 			return ErrWorkerNameTaken
 		}
 		return fmt.Errorf("store: insert worker: %w", err)
+	}
+	if !w.Pending {
+		return s.MarkPolicyTx(ctx, tx, true)
 	}
 	return nil
 }
@@ -194,6 +205,9 @@ func (s *Store) ApproveWorker(ctx context.Context, id, by string, nowMS int64, a
 			return fmt.Errorf("store: approve worker: %w", err)
 		}
 		out.Pending, out.ApprovedAt, out.ApprovedBy = false, nowMS, by
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return err
+		}
 		return s.auditEnroll(ctx, tx, a, id)
 	})
 	return out, err
@@ -258,6 +272,12 @@ func (s *Store) TombstoneWorkerByTx(ctx context.Context, tx *sql.Tx, id string, 
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 		w.Pub, w.ID, w.Name, w.OwnerID, w.Kind, w.CreatedAt, removedAt, rm.By); err != nil {
 		return fmt.Errorf("store: insert tombstone: %w", err)
+	}
+	// A pending Worker is in no access map, so its removal changes none.
+	if !w.Pending {
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return err
+		}
 	}
 	return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: w.ID, WorkerPub: w.Pub, Removal: &rm, At: withdrawalAt(removedAt)})
 }

@@ -128,16 +128,16 @@ func TestRegisterHandshakeFeatureIsAnnounceable(t *testing.T) {
 }
 
 // registrationCodes are the codes of the Worker registration (epic E2,
-// 0.28.0), declared last.
+// 0.28.0), declared before the access map codes.
 var registrationCodes = map[Code]int{
 	CodeRegistrationDisabled: 403, CodeSignInRefused: 403, CodeTooManyOpenRequests: 429,
 	CodeRegistrationRejected: 403, CodeRegistrationExpired: 410, CodeClientUpdateRequired: 426,
 	CodeConfirmationCodeWrong: 403,
 }
 
-// TestRegisterHandshakeCodes: the registration codes are declared last, with
-// their wire names and statuses, and the reasons of a refused sign-in are
-// fixed tokens.
+// TestRegisterHandshakeCodes: the registration codes are declared before the
+// access map codes, with their wire names and statuses, and the reasons of a
+// refused sign-in are fixed tokens.
 func TestRegisterHandshakeCodes(t *testing.T) {
 	names := map[Code]string{
 		CodeRegistrationDisabled: "registration_disabled", CodeSignInRefused: "signin_refused",
@@ -146,6 +146,7 @@ func TestRegisterHandshakeCodes(t *testing.T) {
 		CodeConfirmationCodeWrong: "confirmation_code_wrong",
 	}
 	all := Codes()
+	all = all[:len(all)-len(accessMapCodes)]
 	for _, c := range all[len(all)-len(registrationCodes):] {
 		st, ok := registrationCodes[c]
 		if !ok || HTTPStatus(c) != st {

@@ -126,6 +126,7 @@
 // with register.pending ([Registrations.codeAnswer]), and the request is
 // approved like any other. A rotation of the Hub root closes the requests
 // that wait for their device as well.
+//
 // # Automatic removal
 //
 // autoremove.go is the hourly job of the automatic removal of Workers that
@@ -134,6 +135,21 @@
 // removes every Worker that is not connected and was last seen longer ago,
 // through the [Remover] with the actor "system". The connect endpoint writes
 // last_seen_at when a connection is registered and when it ends.
+//
+// # Access map
+//
+// policy_push.go delivers the access map of epic E4 to the Workers that
+// announce it: the welcome of a Worker that announced
+// proto.FeaturePolicyMap states the enforcement model map; an approved one is
+// registered for the change marks of the store before the facts of its first
+// map are read, and gets the map signed with the operational key of its
+// connection as the first frame of an op stream the Hub opens. A change mark
+// sends a new map about a second later, an expiry of a grant or an API key in
+// the map is marked at its time, and a map that is not acknowledged in time
+// ends the connection. [Registry.OpenOpChecked] opens no op stream towards
+// the Worker until it acknowledged a current map. [Service.WorkerAccess] shows
+// who can access a Worker (worker_access_get): the map the Hub would send it
+// now and the serial its connection acknowledged ([Registry.AckedMap]).
 //
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

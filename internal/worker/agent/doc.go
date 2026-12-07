@@ -198,5 +198,37 @@
 // enrolment resume record into the registration record with the basis code.
 // The Worker announces proto.FeatureRegister in both hellos.
 //
+// # Access map
+//
+// policymap.go is the Worker's side of the access map (epic E4, announced as
+// proto.FeaturePolicyMap). The connector reads the enforcement model of the
+// welcome before it applies the welcome: absent is the legacy model, map is
+// map enforcement, and any other value ends the connection. A connection in
+// map enforcement holds its map in memory only and starts without one; until
+// the first map the op server refuses every request of the Hub with
+// not_ready. [Connector.HandlePolicyMap] takes the signed policy.map frame
+// that the op server hands it: the signature is verified with the operational
+// key of this connection's certificate before anything of the map is read,
+// the map must be for this Worker, an older serial is ignored, and the map
+// replaces the one before in one step and is acknowledged with policy.ack. A
+// map that does not verify or is not for this Worker is not applied, is
+// logged as refused and ends the connection. Every applied map that differs
+// from the last map this process logged leaves one row of the policy log
+// ([MapLog], worker.db). The op server decides every request of the Hub on a
+// connection in map enforcement by the map first (policymap.Evaluate, by the
+// caller class of the operation's row in the caller inventory): a request the
+// map does not allow is refused with forbidden; otherwise the executor runs
+// with what the map allows intersected with the request's actions, then the
+// local policy as a separate step ([Request].Map). The map's rules take the
+// place of origin.grant (pipe_accept_from) and origin.shell_ok. Every new map
+// decides the running requests of the Hub again before it is acknowledged: a
+// read or a stream the map no longer allows is cancelled and ends with
+// forbidden, reason access_withdrawn; a write is decided again at its second
+// policy check, before it reserves its request id, and finishes once past it.
+// access_view.go serves [OpLocalAccess] on the local control socket: the
+// enforcement model of the current connection, the map it holds in readable
+// form and the newest rows of the policy log, for `minion worker status` and
+// `minion worker access log` ("who can access this Worker").
+//
 // Owner: Stories 2.6, 2.7, 4.4 and 5.2.
 package agent

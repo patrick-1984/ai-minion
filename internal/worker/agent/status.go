@@ -299,6 +299,19 @@ type StatusTLS struct {
 	Line  string `json:"line"`
 }
 
+// StatusAccess is who can access this Worker (epic E4, proposal P9): the
+// access map the running Worker holds for its current connection. Only a
+// running Worker knows it.
+type StatusAccess struct {
+	// Enforcement is the model of the current connection (AccessMapEnforced,
+	// AccessLegacy or AccessOffline); AccessUnknown when no running Worker
+	// reported it.
+	Enforcement string `json:"enforcement"`
+	// Map is the access map the Worker holds, in readable form; absent
+	// before the first map and outside map enforcement.
+	Map *ops.WorkerAccessMap `json:"map,omitempty"`
+}
+
 // StatusReport is the content of `minion worker status`; `--json` prints it
 // as is. Field names are part of the CLI contract.
 type StatusReport struct {
@@ -392,6 +405,10 @@ type StatusReport struct {
 	// state, port, key_storage, active_streams, last_ok, last_error); absent
 	// elsewhere.
 	DeviceControl *ops.DeviceControlStatus `json:"device_control,omitempty"`
+	// Access is who can access this Worker, from the access map of the
+	// running Worker (epic E4); absent in a report that does not ask the
+	// running Worker for it (minion worker status does).
+	Access *StatusAccess `json:"access,omitempty"`
 	// Problems lists what could not be read, in plain English.
 	Problems []string `json:"problems,omitempty"`
 }
@@ -658,6 +675,12 @@ func (r StatusReport) WriteText(w io.Writer) error {
 		}
 		fmt.Fprintf(&b, "%-*s  %s\n", width+1, row[0]+":", proto.SafeText(row[1], limit))
 	}
+	if r.Access != nil {
+		for _, line := range r.accessLines() {
+			// Names are labels of the Hub: one line, no control characters.
+			fmt.Fprintf(&b, "%s%s\n", line[0], proto.SafeText(line[1], 600))
+		}
+	}
 	for _, p := range r.Problems {
 		fmt.Fprintf(&b, "%-*s  %s\n", width+1, "Problem:", proto.SafeText(p, 600))
 	}
@@ -743,6 +766,75 @@ func RegistrationRefusalText(reason string) string {
 		return "the account has too many registration requests that wait for approval"
 	}
 	return reason
+}
+
+// accessLines is the section "Who can access this Worker" of the text
+// report, as pairs of indentation and text: the Worker itself, the Workers
+// with their rules, the people with their actions and their API keys, and the
+// serial and time of the map.
+func (r StatusReport) accessLines() [][2]string {
+	const head = "Who can access this Worker: "
+	one := func(text string) [][2]string { return [][2]string{{"", head + text}} }
+	a := r.Access
+	switch {
+	case a.Enforcement == AccessOffline:
+		return one("unknown (the Worker is not connected to its Hub; the access map comes with each connection)")
+	case a.Enforcement == AccessLegacy:
+		return one("the Hub decides (it states no map enforcement for this connection)")
+	case a.Enforcement != AccessMapEnforced && r.Connection.Live:
+		return one("unknown (the running Worker does not report it)")
+	case a.Enforcement != AccessMapEnforced:
+		return one("unknown (only a running Worker knows it)")
+	case a.Map == nil:
+		return one("nobody yet (no access map has arrived on this connection; the Worker refuses every request of the Hub until one does)")
+	}
+	m := a.Map
+	label := func(name, id string) string {
+		if name == "" {
+			return id
+		}
+		return name + " (" + id + ")"
+	}
+	const in1, in2 = "  ", "    "
+	out := [][2]string{{"", fmt.Sprintf("%saccess map serial %d of %s", head, m.Serial, accessAt(m.IssuedAt))}}
+	self := "This Worker itself: " + ops.ActionsText(m.Self.WorkerActions)
+	if m.Self.PreviewOnly {
+		self += "; preview only (the Hub restricts this Worker)"
+	}
+	out = append(out, [2]string{in1, self})
+	workers := map[string]string{m.WorkerID: "this Worker"}
+	for _, p := range m.Peers {
+		if p.WorkerID != m.WorkerID {
+			workers[p.WorkerID] = label(p.Name, p.WorkerID)
+		}
+	}
+	for _, p := range m.Peers {
+		out = append(out, [2]string{in1, "Worker " + label(p.Name, p.WorkerID) + ":"})
+		if len(p.Rules) == 0 {
+			out = append(out, [2]string{in2, "no session rules: it holds a bound API key listed here"})
+		}
+		for _, rule := range p.Rules {
+			out = append(out, [2]string{in2, rule.Text()})
+		}
+	}
+	for _, u := range m.Users {
+		out = append(out, [2]string{in1, "Person " + label(u.Name, u.UserID) + ": " + ops.ActionsText(u.Actions)})
+		for _, k := range u.Keys {
+			key := "API key " + label(k.Name, k.KeyID) + ": " + ops.ActionsText(k.Actions)
+			if k.WorkerID != "" {
+				held := workers[k.WorkerID]
+				if held == "" {
+					held = k.WorkerID
+				}
+				key += "; held by " + held
+			}
+			out = append(out, [2]string{in2, key})
+		}
+	}
+	if len(m.Peers) == 0 && len(m.Users) == 0 {
+		out = append(out, [2]string{in1, "Nobody else: the map lists no Worker and no person"})
+	}
+	return out
 }
 
 // logSinkText is one remote log sink for a person: off, or the destination

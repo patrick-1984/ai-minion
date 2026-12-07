@@ -126,6 +126,7 @@ func (d hubDialer) Connect(ctx context.Context, p ConnectParams) (*Attempt, erro
 		PinChanged:     res.PinChanged,
 		PinPassed:      res.PinPassed,
 		OpPub:          res.OpPub,
+		CertSerial:     res.Cert.Serial,
 		Ratchet:        res.Ratchet,
 		RatchetChanged: res.RatchetChanged,
 		Expiry:         &res.Expiry,

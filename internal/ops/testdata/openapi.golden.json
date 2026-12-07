@@ -93,7 +93,8 @@
                             "registration_disabled",
                             "signin_refused",
                             "registration_rejected",
-                            "confirmation_code_wrong"
+                            "confirmation_code_wrong",
+                            "access_withdrawn"
                           ]
                         }
                       }
@@ -104,7 +105,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected, confirmation_code_wrong."
+        "description": "Error envelope with one of the codes: not_enrolled, revoked, forbidden, preview_only, not_shared, untrusted_peer, pipe_origin_refused, worker_pending, reauth_required, reauth_unavailable, tls_required, passphrase_invalid, new_sessions_blocked, files_disabled, files_root_refused, path_protected, path_sensitive, file_type_refused, registration_disabled, signin_refused, registration_rejected, confirmation_code_wrong, access_withdrawn."
       },
       "Error404": {
         "content": {
@@ -415,7 +416,8 @@
                           "enum": [
                             "worker_offline",
                             "hub_cert_expired",
-                            "paused"
+                            "paused",
+                            "not_ready"
                           ]
                         }
                       }
@@ -426,7 +428,7 @@
             }
           }
         },
-        "description": "Error envelope with one of the codes: worker_offline, hub_cert_expired, paused."
+        "description": "Error envelope with one of the codes: worker_offline, hub_cert_expired, paused, not_ready."
       }
     },
     "schemas": {
@@ -1819,7 +1821,9 @@
           "registration_rejected",
           "registration_expired",
           "client_update_required",
-          "confirmation_code_wrong"
+          "confirmation_code_wrong",
+          "not_ready",
+          "access_withdrawn"
         ],
         "type": "string"
       },
@@ -6617,6 +6621,198 @@
         "required": [
           "code",
           "message"
+        ],
+        "type": "object"
+      },
+      "WorkerAccessGetArgs": {
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerAccessGetResult": {
+        "properties": {
+          "acked_serial": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "map": {
+            "$ref": "#/components/schemas/WorkerAccessMap"
+          }
+        },
+        "type": "object"
+      },
+      "WorkerAccessKey": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "key_id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "WorkerAccessMap": {
+        "properties": {
+          "issued_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "peers": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerAccessPeer"
+            },
+            "type": "array"
+          },
+          "self": {
+            "$ref": "#/components/schemas/WorkerAccessSelf"
+          },
+          "serial": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerAccessUser"
+            },
+            "type": "array"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issued_at",
+          "peers",
+          "self",
+          "serial",
+          "users",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerAccessPeer": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "owner_id": {
+            "type": "string"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerAccessRule"
+            },
+            "type": "array"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "owner_id",
+          "rules",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerAccessRule": {
+        "properties": {
+          "flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "source_session": {
+            "type": "string"
+          },
+          "target_session": {
+            "type": "string"
+          },
+          "verified_source": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "flags",
+          "kind",
+          "level",
+          "verified_source"
+        ],
+        "type": "object"
+      },
+      "WorkerAccessSelf": {
+        "properties": {
+          "preview_only": {
+            "type": "boolean"
+          },
+          "worker_actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "preview_only",
+          "worker_actions"
+        ],
+        "type": "object"
+      },
+      "WorkerAccessUser": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerAccessKey"
+            },
+            "type": "array"
+          },
+          "name": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "actions",
+          "keys",
+          "name",
+          "user_id"
         ],
         "type": "object"
       },
@@ -18717,6 +18913,170 @@
         "summary": "List the accounts with their role, state and whether the password is temporary.",
         "x-minion-actions": [
           "manage"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/worker_access_get": {
+      "get": {
+        "operationId": "worker_access_get_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "worker_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerAccessGetResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Show who can access one Worker: the Workers, people and API keys of the access map the Hub would send it now and what each may do, and the serial of the map the Worker acknowledged (the owner and administrators).",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "worker_access_get",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerAccessGetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerAccessGetResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Show who can access one Worker: the Workers, people and API keys of the access map the Hub would send it now and what each may do, and the serial of the map the Worker acknowledged (the owner and administrators).",
+        "x-minion-actions": [
+          "read"
         ],
         "x-minion-guards": [],
         "x-minion-mutates": false,
