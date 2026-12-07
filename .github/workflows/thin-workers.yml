@@ -42,6 +42,8 @@ jobs:
           sudo apt-get install -y -q libmbedtls-dev gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-user
       - name: Unit tests (RFC vectors and the repository's golden vectors)
         run: make -C clients/linux test BUILD="$PWD/out/test"
+      - name: The Makefile notices a removed vendored file
+        run: sh clients/linux/deps_test.sh
       - name: Unit tests with AddressSanitizer and UBSan
         run: make -C clients/linux test BUILD="$PWD/out/asan" CFLAGS="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
       - name: Unit tests on a big-endian CPU (s390x under qemu)
