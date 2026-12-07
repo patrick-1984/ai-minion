@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -156,6 +157,14 @@ func (s *Service) startRegister(w http.ResponseWriter, r *http.Request, id strin
 	}
 	if !pageOffers(pages, requestID, id) {
 		s.registerReply(w, http.StatusGone, registerGone, requestID)
+		return
+	}
+	// The cookies of the sign-in are Secure on every Hub but a plain-http
+	// loopback one (the session cookie policy): a browser on a plain-http
+	// address drops them, so the sign-in could never finish there.
+	if s.Secure(r) && strings.HasPrefix(strings.ToLower(s.BaseURL(r)), "http://") {
+		s.registerReply(w, http.StatusForbidden, registerAnswer{Title: "HTTPS required",
+			Message: "Signing in to register a Worker needs this Hub on an https address (MINION_PUBLIC_URL). Ask your administrator, or register the Worker with an invitation code.", Again: true}, requestID)
 		return
 	}
 	// The sign-in starts only from a click on a Hub page: a browser that
