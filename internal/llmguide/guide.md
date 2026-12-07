@@ -155,7 +155,8 @@ Messages to other agents go through the pipe, which the receiver must accept: `p
 By default a session reaches nothing beyond its own Worker. A person can change that for one session in two ways:
 a **grant** (narrow: this session to that target, at a level) or a **master session** nomination (broad). The
 commands are the same for both. Run them inside the session that holds the access, without `MINION_HUB_URL`. When
-this user account has a saved `minion login` and neither `MINION_HUB_URL` nor `MINION_API_KEY_FILE` is set, they
+this user account has a saved `minion login`, no Hub address is set (`--hub-url`, `MINION_HUB_URL` or `hub_url` in the
+configuration file) and `MINION_API_KEY_FILE` is not set, they
 go to that Hub with the human's rights instead of through the session's access (section 7).
 
 ```sh
@@ -313,8 +314,9 @@ minion logout                           # ends the sign-in: the key is revoked a
 
 The sign-in is the human's: give them the address and the code, never sign in for them. The Hub then gives this
 command line a login key with the human's own rights, kept in a private file (never printed). While it exists,
-every command and `minion mcp` of this user account go to that Hub with that key whenever neither `MINION_HUB_URL`
-nor `MINION_API_KEY_FILE` is set, also inside a Minion session: they then act with the human's rights, not through
+every command and `minion mcp` of this user account go to that Hub with that key whenever no Hub address is set
+(`--hub-url`, `MINION_HUB_URL` or `hub_url` in the configuration file) and `MINION_API_KEY_FILE` is not set, also
+inside a Minion session: they then act with the human's rights, not through
 the local Worker.
 
 ## 8. When something fails

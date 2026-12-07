@@ -16,8 +16,9 @@ package cli
 //     sign-in has succeeded, exactly as `minion logout` does, and then the
 //     new key is written: the command line stays signed in and leaves no key
 //     behind that nobody holds. No key of another machine is touched.
-//   - The client uses that file when neither MINION_HUB_URL nor
-//     MINION_API_KEY_FILE is set (resolveHubSettings).
+//   - The client uses that file when no Hub address is set (--hub-url,
+//     MINION_HUB_URL or hub_url in the configuration file) and
+//     MINION_API_KEY_FILE is not set (resolveHubSettings).
 //   - `minion logout` revokes the key at the Hub, with the key itself, and
 //     deletes the file. When the Hub no longer accepts the key, it did not
 //     confirm the revocation: an admin may have revoked the key, or its user
@@ -114,8 +115,8 @@ func newLoginCmd(deps loginDeps) *cobra.Command {
 		Long: "Sign this command line in to a Hub as your Hub user. The command shows an address and a code: sign in there with " +
 			"the Hub's identity provider (on any device), or confirm the code on the Hub page in a browser that is signed in to " +
 			"the Hub. The Hub then gives this command line a login key with your own rights, which is kept in a private file of " +
-			"your configuration directory and never shown. Commands and minion mcp use it when MINION_HUB_URL and " +
-			"MINION_API_KEY_FILE are not set. The sign-in lasts until minion logout, or until the key is revoked on the Hub's " +
+			"your configuration directory and never shown. Commands and minion mcp use it when no Hub address is set (--hub-url, " +
+			"MINION_HUB_URL or hub_url in the configuration file) and MINION_API_KEY_FILE is not set. The sign-in lasts until minion logout, or until the key is revoked on the Hub's " +
 			"API keys page; signing in again ends the earlier sign-in of this command line.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return runLogin(cmd, deps) },
