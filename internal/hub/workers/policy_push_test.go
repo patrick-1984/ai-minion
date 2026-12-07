@@ -325,10 +325,10 @@ func TestMapPushFailedPushCloses(t *testing.T) {
 	answers := map[string]func(w *mapWorker, st *transport.Stream, m policymap.Map){
 		"no acknowledgement": func(*mapWorker, *transport.Stream, policymap.Map) {},
 		"another serial":     func(w *mapWorker, st *transport.Stream, m policymap.Map) { w.ack(st, m.Serial+1) },
-		"refused": func(w *mapWorker, st *transport.Stream, _ policymap.Map) {
-			if err := st.WriteFrame(proto.NewError(proto.CodeForbidden, "the signature does not verify").Frame()); err != nil {
-				w.t.Fatal(err)
-			}
+		"refused": func(_ *mapWorker, st *transport.Stream, _ policymap.Map) {
+			// On a slow runner the Hub may have ended the connection already;
+			// the checks below are the same either way.
+			_ = st.WriteFrame(proto.NewError(proto.CodeForbidden, "the signature does not verify").Frame())
 		},
 	}
 	for name, answer := range answers {
