@@ -24,6 +24,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/filexfer"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
@@ -657,6 +658,176 @@ func TestFilesPushFile(t *testing.T) {
 		t.Fatal("published after the switch was turned off")
 	}
 	fx.noParts()
+}
+
+// mapped makes the next file op of fx a request the access map lm decided
+// (epic E4): a user with the file actions, on the session "work".
+func (fx *fxFixture) mapped(op string, actions []ops.Action) (*linkMap, *mapCall) {
+	lm := &linkMap{}
+	m := mapOf(5, reader(ops.ActionRead, ops.ActionFileRead, ops.ActionFileWrite))
+	lm.cur.Store(&m)
+	c := &mapCall{maps: lm, link: context.Background(),
+		rq: policymap.Request{Op: op, Origin: proto.Origin{Kind: proto.OriginUser, UserID: "user-1"}, Session: "work", Actions: actions}}
+	if _, err := policymap.Evaluate(&m, c.rq); err != nil {
+		fx.t.Fatal(err)
+	}
+	fx.ctx = context.WithValue(withLink(context.Background(), fx.link), mapCallKey{}, c)
+	return lm, c
+}
+
+// withdraw puts a map without the user's file actions in force on lm.
+func withdraw(lm *linkMap) {
+	m := mapOf(6, reader())
+	lm.cur.Store(&m)
+	lm.decideRunning()
+}
+
+// A push whose access is withdrawn while its body arrives publishes nothing:
+// the receiver's final check decides it by the map in force.
+func TestFilesPushWithdrawnBeforeThePublish(t *testing.T) {
+	// The map is withdrawn when the receiver reads the switch as the body
+	// starts (after the leg was admitted).
+	var (
+		armed atomic.Bool
+		lm    *linkMap
+	)
+	fx := newFxFixture(t, func(c *FilesConfig) {
+		mode := c.Mode
+		c.Mode = func() string {
+			if armed.CompareAndSwap(true, false) {
+				withdraw(lm)
+			}
+			return mode()
+		}
+	})
+	lm, _ = fx.mapped(ops.OpFilePush, fileWrite)
+	srv := fx.legServer(fx.link)
+	content := []byte("pushed content\n")
+	_, leg, err := fx.push("in.txt", ops.FileKindFile, int64(len(content)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	resp, rc := fx.put(srv, leg, "in.txt", content, nil, false)
+	if rc.Outcome != ops.OutcomeFailedNotSent || rc.Reason != string(proto.CodeForbidden) {
+		t.Fatalf("withdrawn mid-push: %d %+v", resp.StatusCode, rc)
+	}
+	if _, err := os.Stat(filepath.Join(fx.dir, "in.txt")); err == nil {
+		t.Fatal("published after the access was withdrawn")
+	}
+	fx.noParts()
+}
+
+// A push whose connection's transport ended (its map ended with it) while
+// the body arrived publishes nothing either.
+func TestFilesPushTransportEndedBeforeThePublish(t *testing.T) {
+	var (
+		armed atomic.Bool
+		done  = make(chan struct{})
+	)
+	fx := newFxFixture(t, func(c *FilesConfig) {
+		mode := c.Mode
+		c.Mode = func() string {
+			if armed.CompareAndSwap(true, false) {
+				close(done)
+			}
+			return mode()
+		}
+	})
+	_, c := fx.mapped(ops.OpFilePush, fileWrite)
+	c.done = done
+	srv := fx.legServer(fx.link)
+	content := []byte("pushed content\n")
+	_, leg, err := fx.push("in.txt", ops.FileKindFile, int64(len(content)), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	resp, rc := fx.put(srv, leg, "in.txt", content, nil, false)
+	if rc.Outcome != ops.OutcomeFailedNotSent || rc.Reason != string(proto.CodeForbidden) {
+		t.Fatalf("transport ended mid-push: %d %+v", resp.StatusCode, rc)
+	}
+	if _, err := os.Stat(filepath.Join(fx.dir, "in.txt")); err == nil {
+		t.Fatal("published after the transport ended")
+	}
+}
+
+// A prepared pull gives its request a release, which the op server calls
+// when it does not answer the preparation (withdrawn after it was made).
+func TestFilesPullPreparationRelease(t *testing.T) {
+	fx := newFxFixture(t)
+	fx.write("a.txt", "hello")
+	_, c := fx.mapped(ops.OpFilePull, fileRead)
+	if _, _, err := fx.pull("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if c.release == nil {
+		t.Fatal("no release for the prepared pull")
+	}
+	c.release()
+	fx.files.mu.Lock()
+	n := len(fx.files.prepared)
+	fx.files.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d transfers left prepared after the release", n)
+	}
+}
+
+// A pull leg that sends is cut off when its access is withdrawn (a write
+// blocked on the receiver does not see its context end); one refused at its
+// opening is answered, not cut off.
+func TestFilesPullLegCutOffOnWithdrawal(t *testing.T) {
+	fx := newFxFixture(t)
+	fx.write("a.txt", "hello")
+	lm, _ := fx.mapped(ops.OpFilePull, fileRead)
+	if _, _, err := fx.pull("a.txt"); err != nil {
+		t.Fatal(err)
+	}
+	fx.files.mu.Lock()
+	var tr *fxTransfer
+	for _, p := range fx.files.prepared {
+		tr = p
+	}
+	fx.files.mu.Unlock()
+	var cut atomic.Int32
+	ctx, done, withdrawn := watchLeg(context.Background(), tr, func() { cut.Add(1) })
+	defer done()
+	if withdrawn || cut.Load() != 0 {
+		t.Fatalf("withdrawn %v, cut %d at the opening", withdrawn, cut.Load())
+	}
+	withdraw(lm)
+	if ctx.Err() == nil || cut.Load() != 1 {
+		t.Fatalf("after the withdrawal: context %v, cut %d", ctx.Err(), cut.Load())
+	}
+	// Opened after the withdrawal: refused, not cut off.
+	_, done2, withdrawn := watchLeg(context.Background(), tr, func() { cut.Add(1) })
+	defer done2()
+	if !withdrawn || cut.Load() != 1 {
+		t.Fatalf("opened after the withdrawal: withdrawn %v, cut %d", withdrawn, cut.Load())
+	}
+}
+
+// A pull whose access is withdrawn while it is prepared answers access
+// withdrawn and leaves no prepared transfer: its leg cannot open.
+func TestFilesPullWithdrawnWhilePrepared(t *testing.T) {
+	fx := newFxFixture(t)
+	fx.write("a.txt", "hello")
+	_, c := fx.mapped(ops.OpFilePull, fileRead)
+	c.withdrawn.Store(true) // the map in force withdrew it during the inspection
+	srv := fx.legServer(fx.link)
+	_, leg, err := fx.pull("a.txt")
+	if code, reason := codeOf(t, err); code != proto.CodeForbidden || reason != proto.CodeAccessWithdrawn {
+		t.Fatalf("withdrawn preparation: %v", err)
+	}
+	fx.files.mu.Lock()
+	n := len(fx.files.prepared)
+	fx.files.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d transfers left prepared", n)
+	}
+	if resp, _ := fx.get(srv, leg, nil); resp.StatusCode == http.StatusOK {
+		t.Fatal("the leg of a withdrawn preparation opened")
+	}
 }
 
 func TestParseByteRange(t *testing.T) {

@@ -157,6 +157,9 @@ func (s *Store) SetBoundMaster(ctx context.Context, w WorkerRow, a ops.ControlSe
 				return err
 			}
 			changed = true
+			if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+				return err
+			}
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO bound_master_request(request_id,worker_id,actor,decision) VALUES(?,?,?,?)`,
 			a.RequestID, w.ID, actor, string(decision))

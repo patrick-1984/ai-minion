@@ -150,9 +150,9 @@ func TestHubIdentityCodesAreDeclaredAfterTheOlderOnes(t *testing.T) {
 	}
 	all := Codes()
 	// The tray codes of 0.15.0 (paused, new_sessions_blocked), the file
-	// transfer codes of 0.24.0 and the registration codes of 0.28.0 follow
-	// them.
-	all = all[:len(all)-len(trayCodes)-len(fileCodes)-len(registrationCodes)]
+	// transfer codes of 0.24.0, the registration codes of 0.28.0 and the
+	// access map codes follow them.
+	all = all[:len(all)-len(trayCodes)-len(fileCodes)-len(registrationCodes)-len(accessMapCodes)]
 	tail := all[len(all)-len(want):]
 	for _, c := range tail {
 		st, ok := want[c]
@@ -175,7 +175,7 @@ var trayCodes = map[Code]int{CodePaused: 503, CodeNewSessionsBlocked: 403}
 
 func TestTrayCodesAreDeclaredBeforeTheFileCodes(t *testing.T) {
 	all := Codes()
-	all = all[:len(all)-len(fileCodes)-len(registrationCodes)]
+	all = all[:len(all)-len(fileCodes)-len(registrationCodes)-len(accessMapCodes)]
 	for _, c := range all[len(all)-len(trayCodes):] {
 		st, ok := trayCodes[c]
 		if !ok || HTTPStatus(c) != st {
@@ -193,6 +193,10 @@ var fileCodes = map[Code]int{
 	CodeTransferExpired: 410,
 }
 
+// accessMapCodes are the codes of the access map (epic E4), declared after
+// the registration codes.
+var accessMapCodes = map[Code]int{CodeNotReady: 503, CodeAccessWithdrawn: 403}
+
 func TestFileCodesAreDeclaredLastWithTheirStatuses(t *testing.T) {
 	names := map[Code]string{
 		CodeFilesDisabled: "files_disabled", CodeFilesRootUnknown: "files_root_unknown",
@@ -202,7 +206,7 @@ func TestFileCodesAreDeclaredLastWithTheirStatuses(t *testing.T) {
 		CodeIntegrityFailed: "integrity_failed", CodeTransferExpired: "transfer_expired",
 	}
 	all := Codes()
-	all = all[:len(all)-len(registrationCodes)]
+	all = all[:len(all)-len(registrationCodes)-len(accessMapCodes)]
 	for _, c := range all[len(all)-len(fileCodes):] {
 		st, ok := fileCodes[c]
 		if !ok || HTTPStatus(c) != st {

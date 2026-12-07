@@ -181,7 +181,12 @@ func (s *Store) PutSessionControl(ctx context.Context, r SessionControlRow) erro
 	if r.WorkerID == "" || r.SessionName == "" || r.TargetsJSON == "" {
 		return errors.New("store: a session-control row needs a Worker, a session and targets")
 	}
-	return s.Tx(ctx, func(tx *sql.Tx) error { return putLegacyGrant(ctx, tx, r) })
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if err := putLegacyGrant(ctx, tx, r); err != nil {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, true)
+	})
 }
 
 // PutSessionControlIfOwner is [Store.PutSessionControl] made conditional on
@@ -201,7 +206,10 @@ func (s *Store) PutSessionControlIfOwner(ctx context.Context, r SessionControlRo
 		if owner != expectedOwnerID {
 			return ErrWorkerOwnerChanged
 		}
-		return putLegacyGrant(ctx, tx, r)
+		if err := putLegacyGrant(ctx, tx, r); err != nil {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, true)
 	})
 }
 

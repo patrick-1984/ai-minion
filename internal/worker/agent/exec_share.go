@@ -140,6 +140,12 @@ func (e *Executor) shareSet(ctx context.Context, rq Request) (any, error) {
 		return nil, err
 	}
 	e.shareMu.Lock()
+	// The access map in force decides the change again once it holds the
+	// lock (epic E4, A18): a change it no longer allows changes nothing.
+	if err := decideWriteAgain(ctx); err != nil {
+		e.shareMu.Unlock()
+		return nil, err
+	}
 	cur, err := e.policy.State(ctx)
 	if err != nil {
 		e.shareMu.Unlock()

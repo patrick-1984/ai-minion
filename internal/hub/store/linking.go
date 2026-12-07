@@ -281,6 +281,9 @@ func (s *Store) DetachIdentity(ctx context.Context, p DetachIdentityParams) (Ide
 		if _, err := tx.ExecContext(ctx, `DELETE FROM user_roles WHERE user_id = ? AND source = 'idp'`, row.UserID); err != nil {
 			return fmt.Errorf("store: detach identity: drop idp roles: %w", err)
 		}
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+			return err
+		}
 		if u.PasswordHash != "" {
 			// The account keeps its local credential, so it keeps a local
 			// grant to use it with (F-07).
@@ -358,6 +361,9 @@ UPDATE users SET password_hash = ?, must_change_password = 1, email = ?, updated
 		// explicit local grant, so that losing its IdP roles does not leave
 		// the password without any access (F-07).
 		if err := ensureLocalUserGrant(ctx, tx, p.UserID); err != nil {
+			return err
+		}
+		if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
 			return err
 		}
 		return s.auditIn(ctx, tx, p.Audit)

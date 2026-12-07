@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/devctl"
@@ -80,6 +81,12 @@ type Request struct {
 	// routed it to, from the op.request frame; "" for a local caller and for a
 	// Hub that does not send it. Only the target-Worker check reads it.
 	TargetWorkerID string
+	// Map is the decision of the access map on a Hub request of a connection
+	// in map enforcement (epic E4), set by the op server; nil in the legacy
+	// model and for a local caller. Actions are then what the map allows,
+	// intersected with the local policy, and the command shell rule is the
+	// map's (Map.ShellOK), never origin.shell_ok.
+	Map *policymap.Decision
 }
 
 // Handler executes one op. The executor passes the request through unchanged;

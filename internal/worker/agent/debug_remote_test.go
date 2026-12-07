@@ -224,7 +224,7 @@ func TestPreviewOnlyKeepsDebugOpsForTheOwner(t *testing.T) {
 	s := newOpServer(t, &fakeExec{}, func(c *OpServerConfig) { c.Policy = p })
 	for op, want := range map[string]bool{ops.OpWorkerDebug: true, ops.OpWorkerLogs: true, ops.OpSendKeys: false} {
 		raw, _ := json.Marshal(opRequest(op, []ops.Action{ops.ActionOperate}, map[string]any{}))
-		rq, _, perr := s.parse(raw)
+		rq, _, _, perr := s.parse(raw, nil)
 		if perr != nil {
 			t.Fatalf("%s: %v", op, perr)
 		}

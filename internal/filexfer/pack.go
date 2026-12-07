@@ -112,7 +112,7 @@ func PackDir(ctx context.Context, w io.Writer, root *Root, base string, opts Wal
 		if err != nil {
 			return internal("a file cannot be read")
 		}
-		sum, err := tw.WriteFile(e.Path, e.Size, e.MTime, f)
+		sum, err := tw.WriteFile(e.Path, e.Size, e.MTime, ctxReader{ctx: ctx, r: f})
 		if err != nil {
 			return err
 		}
@@ -123,6 +123,9 @@ func PackDir(ctx context.Context, w io.Writer, root *Root, base string, opts Wal
 		return m.Add(proto.ManifestEntry{Path: e.Path, Size: e.Size, SHA256: hex.EncodeToString(sum[:]), Type: proto.FileTypeFile},
 			lim.MaxManifestBytes)
 	})
+	if err == nil {
+		err = ctx.Err()
+	}
 	if err != nil {
 		return PackResult{Stats: stats}, err
 	}
@@ -130,6 +133,19 @@ func PackDir(ctx context.Context, w io.Writer, root *Root, base string, opts Wal
 		return PackResult{Stats: stats}, err
 	}
 	return PackResult{Manifest: m, Stats: stats}, nil
+}
+
+// ctxReader fails reads once ctx is done, so that a long copy stops with it.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // CopyFile copies exactly size bytes from r to w (the raw body of a single

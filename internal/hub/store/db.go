@@ -46,6 +46,9 @@ type Store struct {
 	// withdrawMu serializes the appends to the withdrawal list
 	// (withdrawals.go).
 	withdrawMu sync.Mutex
+	// policyObs sees every committed change mark of the access maps
+	// (SetPolicyObserver, policy_marks.go).
+	policyObs atomic.Pointer[PolicyObserver]
 }
 
 // Option changes how [Open] works. The defaults are what the Hub uses.

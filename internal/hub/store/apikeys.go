@@ -99,6 +99,9 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				return fmt.Errorf("store: create API key scope: %w", err)
 			}
 		}
+		if err := s.markKeyTx(ctx, tx, k.Scopes); err != nil {
+			return err
+		}
 		if audit != nil {
 			return s.InsertAudit(ctx, tx, *audit)
 		}
@@ -245,6 +248,13 @@ func (s *Store) RevokeAPIKey(ctx context.Context, id string, atMS int64, audit *
 			return nil // already revoked
 		}
 		changed = true
+		scopes, err := keyScopesTx(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.markKeyTx(ctx, tx, scopes); err != nil {
+			return err
+		}
 		if audit != nil {
 			if err := s.InsertAudit(ctx, tx, *audit); err != nil {
 				return err
@@ -282,25 +292,47 @@ WHERE id = ?2 AND (last_used_at IS NULL OR last_used_at <= ?1 - ?3)`, atMS, id, 
 // infrastructure Worker revokes its keys atomically (AD-11, AD-16, AD-17); an
 // ex that is not a transaction gets one of its own. Each revoked key is added
 // to the withdrawal list before the transaction commits. It returns the
-// number of keys revoked.
+// number of keys revoked. Keys bound to a pending Worker are in no access
+// map (a pending Worker cannot call), so revoking them marks no change of
+// the maps.
 func (s *Store) RevokeAPIKeysBoundToWorker(ctx context.Context, ex Execer, workerID string, atMS int64) (int64, error) {
-	return s.revokeWhere(ctx, ex, `bound_worker_id = ?`, workerID, atMS)
+	return s.revokeWhere(ctx, ex, `bound_worker_id = ?`, workerID, atMS, workerID)
+}
+
+// pendingWorker reports whether the Worker workerID is pending approval; ""
+// and an unknown Worker are not.
+func pendingWorker(ctx context.Context, tx *sql.Tx, workerID string) (bool, error) {
+	if workerID == "" {
+		return false, nil
+	}
+	var pending bool
+	err := tx.QueryRowContext(ctx, `SELECT approval = 'pending' FROM workers WHERE id = ?`, workerID).Scan(&pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("store: revoke API keys: %w", err)
+	}
+	return pending, nil
 }
 
 // RevokeAPIKeysOfOwner revokes every live key of the user, for the
 // deactivation of an account (AD-10). It runs on ex like
 // [Store.RevokeAPIKeysBoundToWorker].
 func (s *Store) RevokeAPIKeysOfOwner(ctx context.Context, ex Execer, ownerID string, atMS int64) (int64, error) {
-	return s.revokeWhere(ctx, ex, `owner_id = ?`, ownerID, atMS)
+	return s.revokeWhere(ctx, ex, `owner_id = ?`, ownerID, atMS, "")
 }
 
-func (s *Store) revokeWhere(ctx context.Context, ex Execer, cond string, arg string, atMS int64) (int64, error) {
+// revokeWhere revokes the live keys that cond selects. boundWorker, when
+// set, is the Worker the keys are bound to: no change of the access maps is
+// marked while it is pending.
+func (s *Store) revokeWhere(ctx context.Context, ex Execer, cond string, arg string, atMS int64, boundWorker string) (int64, error) {
 	tx, ok := ex.(*sql.Tx)
 	if !ok {
 		var n int64
 		err := s.Tx(ctx, func(tx *sql.Tx) error {
 			var err error
-			n, err = s.revokeWhere(ctx, tx, cond, arg, atMS)
+			n, err = s.revokeWhere(ctx, tx, cond, arg, atMS, boundWorker)
 			return err
 		})
 		return n, err
@@ -329,6 +361,17 @@ func (s *Store) revokeWhere(ctx context.Context, ex Execer, cond string, arg str
 	n, err := res.RowsAffected()
 	if err != nil {
 		return 0, fmt.Errorf("store: revoke API keys: %w", err)
+	}
+	if n > 0 {
+		pending, err := pendingWorker(ctx, tx, boundWorker)
+		if err != nil {
+			return 0, err
+		}
+		if !pending {
+			if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+				return 0, err
+			}
+		}
 	}
 	if err := s.appendWithdrawals(ws...); err != nil {
 		return 0, err

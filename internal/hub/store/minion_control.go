@@ -122,8 +122,10 @@ func (s *Store) PutMasterSession(ctx context.Context, m MasterRow) error {
 func (s *Store) DeleteMasterSession(ctx context.Context, workerID, session string) (bool, error) {
 	var existed bool
 	err := s.Tx(ctx, func(tx *sql.Tx) (err error) {
-		existed, err = deleteMasterSession(ctx, tx, workerID, session)
-		return err
+		if existed, err = deleteMasterSession(ctx, tx, workerID, session); err != nil || !existed {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, true)
 	})
 	return existed && err == nil, err
 }
@@ -349,7 +351,11 @@ func (s *Store) SetWorkerControlIfSeen(ctx context.Context, workerID, owner stri
 				return ErrControlChanged
 			}
 		}
-		return setWorkerControl(ctx, tx, workerID, userManaged, acceptAll)
+		if err := setWorkerControl(ctx, tx, workerID, userManaged, acceptAll); err != nil {
+			return err
+		}
+		// accept_all decides which nominations reach this Worker.
+		return s.MarkPolicyTx(ctx, tx, false, workerID)
 	})
 }
 
@@ -398,7 +404,7 @@ func (s *Store) PutMasterSessionIfSeen(ctx context.Context, m MasterRow, owner s
 		if err != nil {
 			return fmt.Errorf("store: put master session: %w", masterSlotError(err))
 		}
-		return nil
+		return s.MarkPolicyTx(ctx, tx, true)
 	})
 }
 
@@ -430,8 +436,10 @@ func (s *Store) DeleteMasterSessionIfSeen(ctx context.Context, workerID, session
 		if err := masterSeen(ctx, tx, workerID, session, ifMaster); err != nil {
 			return err
 		}
-		existed, err = deleteMasterSession(ctx, tx, workerID, session)
-		return err
+		if existed, err = deleteMasterSession(ctx, tx, workerID, session); err != nil || !existed {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, true)
 	})
 	return existed && err == nil, err
 }
@@ -481,8 +489,10 @@ func (s *Store) DeleteAcceptIfOwners(ctx context.Context, target, source, target
 		if err != nil {
 			return fmt.Errorf("store: delete acceptance: %w", err)
 		}
-		n, err = res.RowsAffected()
-		return err
+		if n, err = res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, false, target)
 	})
 	return n > 0, err
 }
@@ -535,8 +545,10 @@ func (s *Store) RevokeAcceptIfState(ctx context.Context, a AcceptRow, targetOwne
 		if err != nil {
 			return fmt.Errorf("store: revoke acceptance: %w", err)
 		}
-		n, err = res.RowsAffected()
-		return err
+		if n, err = res.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, false, a.TargetWorkerID)
 	})
 	return n > 0, err
 }
@@ -580,7 +592,7 @@ func (s *Store) PutAcceptIfState(ctx context.Context, a AcceptRow, targetOwner, 
 		if err != nil {
 			return fmt.Errorf("store: put acceptance: %w", err)
 		}
-		return nil
+		return s.MarkPolicyTx(ctx, tx, false, a.TargetWorkerID)
 	})
 }
 

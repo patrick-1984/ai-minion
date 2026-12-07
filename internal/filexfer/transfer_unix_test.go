@@ -747,3 +747,40 @@ func TestCleanup(t *testing.T) {
 	}
 	_ = st.Abort()
 }
+
+// cancelAfter is a writer that cancels its context once n bytes reached it.
+type cancelAfter struct {
+	buf    bytes.Buffer
+	n      int
+	cancel context.CancelFunc
+}
+
+func (w *cancelAfter) Write(p []byte) (int, error) {
+	w.buf.Write(p)
+	if w.buf.Len() >= w.n {
+		w.cancel()
+	}
+	return len(p), nil
+}
+
+// A pack whose context ends while a file is copied (a pull whose access was
+// withdrawn) stops within that file and writes no manifest, also when the
+// file is the last entry.
+func TestPackDirStopsWithinAFileWhenTheContextEnds(t *testing.T) {
+	src := t.TempDir()
+	const size = 8 * copyBufSize
+	write(t, filepath.Join(src, "proj", "big.bin"), randomBytes(size))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w := &cancelAfter{n: 1, cancel: cancel}
+	_, err := PackDir(ctx, w, newTestRoot(t, src), "proj", WalkOptions{Filter: pullFilter})
+	if err == nil {
+		t.Fatal("the pack finished after its context ended")
+	}
+	if w.buf.Len() >= size {
+		t.Fatalf("%d bytes written after the context ended within a file of %d", w.buf.Len(), size)
+	}
+	if bytes.Contains(w.buf.Bytes(), []byte(proto.ManifestName)) {
+		t.Fatal("a manifest was written after the context ended")
+	}
+}

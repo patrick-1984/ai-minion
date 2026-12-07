@@ -16,6 +16,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/version"
 	"github.com/patrick-1984/ai-minion/internal/worker/devctl"
 	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term/claude"
 )
 
@@ -100,6 +101,11 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	health, _ := lookupService[*SessionListHealth](env.rt)
 	pause, _ := lookupService[*PauseService](env.rt)
 	registration, _ := lookupService[*RegistrationStatus](env.rt)
+	// The policy log of the access maps (epic E4) is in the Worker store.
+	var policyLog PolicyLogReader
+	if st, ok := lookupService[*store.Store](env.rt); ok && st != nil {
+		policyLog = st
+	}
 	instance := env.rt.Instance()
 	daemon := &LiveDaemon{Instance: instance, Version: version.Version, StartedAt: env.rt.StartedAt(), PID: os.Getpid()}
 	live := LiveStatusSource{Name: env.Settings().Name, Daemon: daemon, Registration: registration, Connector: conn, Policy: ex.Policy(),
@@ -163,6 +169,7 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 			ex: ex, log: log, live: live, stateDir: env.Settings().StateDir, pipe: pipeSvc, calls: calls, stop: env.RequestStop,
 			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app, claudeLaunchStarted()),
 			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn, registration: registration,
+			policyLog: policyLog,
 			master: func() masterFiles {
 				if m := masterFeature(env); m != nil {
 					return m.files
@@ -211,11 +218,15 @@ type localExecutor struct {
 	stop func()
 	// pause is the pause of the Hub traffic (OpLocalPause); nil refuses it.
 	pause *PauseService
-	// conn is the Hub connector (OpLocalReconnect); nil refuses it.
+	// conn is the Hub connector (OpLocalReconnect); nil refuses it. It also
+	// holds the access map that OpLocalAccess shows.
 	conn *Connector
 	// registration is the registration of this Worker
 	// (OpLocalRegisterChoose); nil refuses the choice.
 	registration *RegistrationStatus
+	// policyLog is the log of the access maps (OpLocalAccess); nil shows no
+	// rows.
+	policyLog PolicyLogReader
 	// receipts is the outbox of the receipts of this Worker's pulls
 	// (files_receipts.go); nil sends each receipt once.
 	receipts *ReceiptOutbox
@@ -332,6 +343,10 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 			return nil, l.protoError(rq.Op, err)
 		}
 		return raw, nil
+	}
+	if rq.Op == OpLocalAccess {
+		raw, err := accessOp(ctx, l.stateDir, l.conn, l.policyLog)
+		return raw, l.protoError(rq.Op, err)
 	}
 	if rq.Op == OpLocalVerifyHub {
 		raw, err := l.verifyHub(ctx, rq.Args)

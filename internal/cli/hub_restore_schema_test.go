@@ -539,3 +539,59 @@ func TestRunHubRestoreOfAnArchiveBeforeLastSeenGainsIt(t *testing.T) {
 		t.Fatalf("restored last_alive_at = %q, %v", alive, err)
 	}
 }
+
+// Migration 0051 (policy revision of the access map): an archive of the
+// schema before it restores, and the restored Hub starts the revision at 1;
+// an archive of a later schema carries the revision it had.
+func TestRunHubRestoreOfASchema50ArchiveGainsThePolicyRevision(t *testing.T) {
+	ctx := context.Background()
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	restore := func(src string) (*store.Store, string) {
+		t.Helper()
+		archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+		if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(t.TempDir(), "restored")
+		var out bytes.Buffer
+		if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		r, err := store.Open(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		return r, out.String()
+	}
+
+	old := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(old, store.WithMigrations(migrationsBelow(t, "0051"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	r, out := restore(old)
+	if m := regexp.MustCompile(`archive schema (\d+),`).FindStringSubmatch(out); m == nil || m[1] != "50" {
+		t.Fatalf("want archive schema 50 in %q", out)
+	}
+	if v, err := r.PolicyRevision(ctx); err != nil || v != 1 {
+		t.Fatalf("policy revision after the restore = %d, %v; want 1", v, err)
+	}
+
+	cur := filepath.Join(t.TempDir(), "hub")
+	s, err = store.Open(cur)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
+		if _, err := s.NextPolicyRevision(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = s.Close()
+	r, _ = restore(cur)
+	if v, err := r.PolicyRevision(ctx); err != nil || v != 5 {
+		t.Fatalf("policy revision after the restore = %d, %v; want 5", v, err)
+	}
+}

@@ -165,7 +165,9 @@ func TestConnectorModuleConnectsAndAnnouncesTheExecutorOps(t *testing.T) {
 	// usage_readback_v1 is in the first hello too: the receiver exists before
 	// the connector dials, so the Hub's once-per-connection decision to deliver
 	// is not made against a hello that lacks it.
-	wantFeatures := []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit, proto.FeatureUsageReadbackV1}
+	// policy.map is in it too: the op server module hands the access maps to
+	// this connector (epic E4).
+	wantFeatures := []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeaturePolicyMap, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit, proto.FeatureUsageReadbackV1}
 	if !slices.Equal(p.Features, wantFeatures) {
 		t.Errorf("hello features = %v, want %v", p.Features, wantFeatures)
 	}

@@ -449,6 +449,11 @@ func (s *Store) SyncOIDCLogin(ctx context.Context, p OIDCSyncParams) (OIDCSyncRe
 		if res.RolesBefore, res.RolesAfter, err = replaceIDPRolesTx(ctx, tx, userID, eff); err != nil {
 			return err
 		}
+		if res.RolesChanged() {
+			if err := s.MarkPolicyTx(ctx, tx, true); err != nil {
+				return err
+			}
+		}
 		if p.RefreshToken != "" {
 			sealed, err := s.box.Seal(identitiesTable, identitiesTokenCol, identityID, []byte(p.RefreshToken))
 			if err != nil {
@@ -519,8 +524,10 @@ func (s *Store) ReplaceIDPRoles(ctx context.Context, userID string, roles []stri
 	}
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		var err error
-		before, after, err = replaceIDPRolesTx(ctx, tx, userID, norm)
-		return err
+		if before, after, err = replaceIDPRolesTx(ctx, tx, userID, norm); err != nil || slices.Equal(before, after) {
+			return err
+		}
+		return s.MarkPolicyTx(ctx, tx, true)
 	})
 	return before, after, err
 }

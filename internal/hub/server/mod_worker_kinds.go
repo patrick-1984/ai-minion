@@ -26,7 +26,8 @@ func init() { registerWorkerKindsModule(DefaultRegistry) }
 //   - makes the workers service deliver the stored Hub-side policy
 //     (preview_only) in the welcome of every Worker that connects;
 //   - registers worker_reassign, worker_restrict and worker_rename, and
-//     trust_set and trust_list on the REST handler registry.
+//     trust_set and trust_list on the REST handler registry;
+//   - registers worker_access_get (who can access a Worker, epic E4).
 //
 // The policy hook is set during init: the Hub answers 503 to everything but
 // the probes until the kernel has started, so no Worker connects before it.
@@ -93,6 +94,9 @@ func initWorkerKinds(_ context.Context, env *Env) error {
 	}
 	if err := api.RegisterTrustHandlers(handlers, trust, az); err != nil {
 		return fmt.Errorf("register the trust operations: %w", err)
+	}
+	if err := api.RegisterWorkerAccess(handlers, svc, st, az); err != nil {
+		return fmt.Errorf("register worker_access_get: %w", err)
 	}
 	if err := Provide(env, reassigner); err != nil {
 		return err

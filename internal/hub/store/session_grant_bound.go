@@ -61,6 +61,9 @@ func (s *Store) BindSessionGrant(ctx context.Context, id, incarnation string, if
 		if out, err = sessionGrantByID(ctx, tx, id); err != nil {
 			return err
 		}
+		if err := s.markGrantsTx(ctx, tx, out); err != nil {
+			return err
+		}
 		return w.audit(ctx, s, tx, &cur, out)
 	})
 	if err != nil {

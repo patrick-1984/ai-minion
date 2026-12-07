@@ -32,7 +32,8 @@ its owner chooses.
 
 ```sh
 minion version                 # is minion installed, which version
-minion worker status           # Solo or Hub, Hub URL, connected?, paired to whom, share mode, sessions
+minion worker status           # Solo or Hub, Hub URL, connected?, paired to whom, share mode, sessions,
+                               # who can access this Worker
 minion worker status --json
 echo "$TMUX_PANE"              # non-empty: you run inside a tmux session (a Minion session)
 ```
@@ -208,6 +209,12 @@ to do; a write above your level is refused with `forbidden` and nothing is sent.
   not forceable: the `note` of the result says why.
 - `forbidden` "the grant was removed or changed": the grant changed between your call and its delivery. Nothing
   was written.
+- `forbidden` "this Worker's access list does not allow it": the target Worker refused the call by the access list
+  the Hub gave it. Nothing was done. Ask the human.
+- `forbidden` "access withdrawn": your access was withdrawn while a read or a stream ran, and the target Worker
+  ended it. Do not retry; ask the human.
+- `not_ready`: the target Worker has not received its current access list from the Hub yet (it has just connected,
+  or access has just changed). Nothing was done; retry after a few seconds.
 - `not_shared`, a preview-only Worker, `worker_offline`: the target Worker's own rules and state. A grant never
   overrides them, and neither does `--force`.
 

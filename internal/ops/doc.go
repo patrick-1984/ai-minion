@@ -8,6 +8,7 @@
 //   - screen.go: the Screen model (UTF-8 lines, SGR style spans, cursor).
 //   - target.go: Target addressing and the human form parser (AD-18).
 //   - worker_ops.go: the release-1 Worker operations with their argument and result types.
+//   - caller_inventory.go: the caller inventory of the access map (epic E4): for every operation that reaches a Worker through the Hub, or that a Worker sends on its call stream or master lane, the caller classes, the authority, the resource, the members the Hub sets and the enforcement point, as data.
 //
 // Other stories add operation groups by calling Register from an init function in
 // their own file. REST, wire, MCP and CLI pick new operations up from All. An
@@ -15,7 +16,8 @@
 // operations only while the switch is on, and returns their declarations from
 // a function as well, so that tests can build a catalog with them; the
 // invitation operations of epic E1 keep such functions
-// (hub_invitation_codes.go, hub_worker_enrollment_reissue.go).
+// (hub_invitation_codes.go, hub_worker_enrollment_reissue.go), and so does
+// worker_access_get of epic E4 (hub_worker_access.go).
 //
 // Error and reason codes are declared only in internal/proto/codes.go. This
 // package never invents a code; it exposes sentinel errors that the adapter

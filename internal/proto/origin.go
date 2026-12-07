@@ -61,15 +61,18 @@ type Origin struct {
 	// Grant is set by the Hub only when a Hub session-control grant authorized
 	// this op on this target. A receiving Worker then accepts the source Worker
 	// without its pipe_accept_from policy, as it accepts a user. It needs a
-	// worker origin with a source Worker.
+	// worker origin with a source Worker. A Worker in map enforcement (epic E4)
+	// takes this from the rules of its access map instead, never from the flag.
 	Grant bool `json:"grant,omitempty"`
 	// SourceSession, SourceProof and GrantID attribute the call: the calling
 	// session on the source Worker, how the Hub knows it (OriginProofClaimed or
 	// OriginProofVerified) and the id of the Hub grant that authorized this op
 	// on this target (UUIDv7 text). All are optional and need a worker origin
-	// with a source Worker. They attribute and never authorize: a Worker
-	// records them in its local audit and no Worker decision reads them. A
-	// Worker that does not know them ignores them.
+	// with a source Worker. In the legacy model they attribute and never
+	// authorize: a Worker records them in its local audit and no Worker
+	// decision reads them. A Worker that does not know them ignores them. A
+	// Worker in map enforcement (epic E4) finds by SourceSession and
+	// SourceProof the rule of its access map that covers the calling session.
 	SourceSession string `json:"source_session,omitempty"`
 	SourceProof   string `json:"source_proof,omitempty"`
 	GrantID       string `json:"grant_id,omitempty"`
@@ -80,7 +83,9 @@ type Origin struct {
 	// typing into that shell is a normal write, not a forced one. Like Grant
 	// it is the claim of an honest Hub, and a Worker reads it only on a
 	// request that came over its Hub connection. A Worker that does not know
-	// it ignores it (and refuses with shell_pane unless forced, as before).
+	// it ignores it (and refuses with shell_pane unless forced, as before). A
+	// Worker in map enforcement (epic E4) does not read it: the command shell
+	// rule of its access map decides instead.
 	ShellOK bool `json:"shell_ok,omitempty"`
 }
 

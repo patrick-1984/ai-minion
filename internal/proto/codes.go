@@ -74,6 +74,8 @@ const (
 	CodeRegistrationExpired     Code = "registration_expired"
 	CodeClientUpdateRequired    Code = "client_update_required"
 	CodeConfirmationCodeWrong   Code = "confirmation_code_wrong"
+	CodeNotReady                Code = "not_ready"
+	CodeAccessWithdrawn         Code = "access_withdrawn"
 )
 
 type codeInfo struct {
@@ -148,6 +150,8 @@ var codeTable = []codeInfo{
 	{CodeRegistrationExpired, 410, "The registration request expired; start the registration again."},
 	{CodeClientUpdateRequired, 426, "This client is too old for what was asked; update it and try again."},
 	{CodeConfirmationCodeWrong, 403, "The confirmation code does not match the one the Worker shows; details.attempts_left says how many tries are left."},
+	{CodeNotReady, 503, "The Worker has no access map from the Hub on this connection yet; retry shortly."},
+	{CodeAccessWithdrawn, 403, "A new access map of the Worker no longer allows the running request, so the Worker ended it."},
 }
 
 var codeIndex = func() map[Code]codeInfo {
