@@ -303,3 +303,22 @@ func TestClaudeStatusBindsToTheAttachmentOfTheCurrentHub(t *testing.T) {
 		t.Fatal("a session of the old Hub's attachment was taken")
 	}
 }
+
+// minion_connect stops only the Worker it inspected: a replacement that
+// another conversation started meanwhile is not stopped (v0.28.1 final
+// review finding 3, the part of the stop).
+func TestClaudeConnectStopsOnlyTheInspectedWorker(t *testing.T) {
+	old := claudeConnectWait
+	claudeConnectWait = 50 * time.Millisecond
+	t.Cleanup(func() { claudeConnectWait = old })
+	local := &fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, Instance: "inst-1"}}
+	dir := t.TempDir()
+	ep := &claudeEndpoint{stateDir: filepath.Join(dir, config.ClaudeStateDirName), socket: filepath.Join(dir, "none.sock"), name: "pc-claude",
+		ver: "v0.28.0", hubSet: make(chan struct{}, 1), log: slog.New(slog.NewTextHandler(io.Discard, nil)), local: local}
+	if _, err := ep.connect(context.Background(), "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := local.argsOf(agent.OpLocalStop); !strings.Contains(got, `"instance":"inst-1"`) {
+		t.Fatalf("stop args %s", got)
+	}
+}

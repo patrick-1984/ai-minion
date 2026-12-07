@@ -140,15 +140,23 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 	if running {
 		// The Worker reads its settings when it starts; the attachment
 		// loop starts it again with these.
+		// Only the Worker that was inspected stops: one started since then
+		// (by another conversation) is not stopped on its state; the
+		// attachment of these settings restarts it when it runs with others.
 		cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		_, err := e.local.Call(cctx, agent.OpLocalStop, nil)
+		_, err := e.local.Call(cctx, agent.OpLocalStop, map[string]string{"instance": live.Instance})
 		cancel()
-		if err != nil {
+		var pe *proto.Error
+		switch {
+		case errors.As(err, &pe) && pe.Code == proto.CodeConflict:
+			e.log.Info("minion_connect: the Worker of this Claude app installation changed since it was inspected; it is not stopped")
+		case err != nil:
 			e.log.Warn("minion_connect: stop the Worker of this Claude app installation", "error", err.Error())
 			return nil, errors.New("the Hub address was kept, but the Worker of this app did not stop: quit and reopen the Claude app")
+		default:
+			// Answer only from a Worker that runs with the new settings.
+			e.waitGone(ctx, 15*time.Second)
 		}
-		// Answer only from a Worker that runs with the new settings.
-		e.waitGone(ctx, 15*time.Second)
 	}
 	e.log.Info("minion_connect: the Hub address of this Claude app installation was set", "hub", claudeHubLabel(hub),
 		"hub_fingerprint", fp != "")
