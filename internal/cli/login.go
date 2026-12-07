@@ -19,8 +19,10 @@ package cli
 //   - The client uses that file when neither MINION_HUB_URL nor
 //     MINION_API_KEY_FILE is set (resolveHubSettings).
 //   - `minion logout` revokes the key at the Hub, with the key itself, and
-//     deletes the file. A key that the Hub no longer accepts (an admin revoked
-//     it) is signed out already.
+//     deletes the file. When the Hub no longer accepts the key, it did not
+//     confirm the revocation: an admin may have revoked the key, or its user
+//     has no access at the moment and the key works again once access is
+//     back. The file is kept then, so that minion logout can be run again.
 //
 // The sign-in lasts until `minion logout` or until an admin revokes the key
 // (Q10). Verified TLS to the Hub is required, as for every Hub call of the
@@ -439,12 +441,17 @@ func runLogout(cmd *cobra.Command, deps loginDeps) error {
 		return fmt.Errorf("sign out at %s: %w. %s is kept, so that minion logout can be tried again; to sign out of this computer only, "+
 			"delete it (its key then stays valid until it is revoked on the Hub's API keys page)", hubLabel(l.HubURL), err, path)
 	}
+	if ended {
+		// The Hub answers alike for a revoked key and for a key whose user
+		// has no access at the moment, which works again once access is
+		// back: the revocation is not confirmed, and the file is kept.
+		return fmt.Errorf("%s did not confirm the revocation: it no longer accepts this login key. Either the key was revoked "+
+			"(on the Hub's API keys page), or your account has no access at the moment, and the key works again once access is back. "+
+			"%s is kept: run minion logout again once your access is back, or, if the key is listed as revoked on the API keys page, "+
+			"delete the file", hubLabel(l.HubURL), path)
+	}
 	if err := client.RemoveLogin(path); err != nil {
 		return fmt.Errorf("the login key was revoked at %s, but %s could not be deleted: %w", hubLabel(l.HubURL), path, err)
-	}
-	if ended {
-		_, _ = fmt.Fprintf(out, "Signed out of %s (the Hub had ended this sign-in already).\n", hubLabel(l.HubURL))
-		return nil
 	}
 	_, _ = fmt.Fprintf(out, "Signed out of %s.\n", hubLabel(l.HubURL))
 	return nil
