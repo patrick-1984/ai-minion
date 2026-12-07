@@ -388,6 +388,11 @@ func (l *loginRun) finish(cmd *cobra.Command, path string, p api.CLISignInPollRe
 		}
 		return fmt.Errorf("%w. The new sign-in was undone", cause)
 	}
+	release, err := lockLoginFile(path, true)
+	if err != nil {
+		return undo(err)
+	}
+	defer release()
 	old, err := client.ReadLogin(path)
 	switch {
 	case errors.Is(err, client.ErrNotSignedIn):
@@ -436,6 +441,11 @@ func runLogout(cmd *cobra.Command, deps loginDeps) error {
 	if err != nil {
 		return err
 	}
+	release, err := lockLoginFile(path, false)
+	if err != nil {
+		return err
+	}
+	defer release()
 	l, err := client.ReadLogin(path)
 	switch {
 	case errors.Is(err, client.ErrNotSignedIn):

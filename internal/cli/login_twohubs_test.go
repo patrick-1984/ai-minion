@@ -72,3 +72,46 @@ func TestLoginAgainAtAnotherHubKeepsTheTrustOfTheEarlierHub(t *testing.T) {
 		t.Fatalf("the login file names %q", got.HubURL)
 	}
 }
+
+// Login and logout hold the lock of the login file from reading it to writing
+// or removing it: a logout waits while another command holds it, so that two
+// overlapping commands cannot both sign out one key and leave another behind
+// (v0.33.1, e4 followups 15).
+func TestLoginLogoutWaitsForTheLockOfTheLoginFile(t *testing.T) {
+	h := newLoginHub(t)
+	file := filepath.Join(t.TempDir(), "login.json")
+	deps := loginTestDeps(file, h.env())
+	if code, out, errs := runLoginCmd(deps, "login", "--server", h.srv.URL); code != 0 {
+		t.Fatalf("login: exit %d, %q %q", code, out, errs)
+	}
+	release, err := lockLoginFile(file, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := runLoginCmd(deps, "logout")
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		release()
+		t.Fatalf("logout ran while another command held the lock (exit %d)", code)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if _, keys := h.state(); keys != 1 {
+		t.Fatalf("valid keys while the lock is held = %d", keys)
+	}
+	release()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("logout: exit %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("logout did not go on after the lock was released")
+	}
+	if _, keys := h.state(); keys != 0 {
+		t.Fatalf("valid keys after logout = %d", keys)
+	}
+}
