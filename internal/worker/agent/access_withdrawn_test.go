@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -457,5 +458,46 @@ func TestAccessWithdrawnCutsABlockedResultWrite(t *testing.T) {
 		if typ, _ := proto.FrameType(body); typ == proto.TypeOpResult {
 			t.Fatal("the result of a withdrawn read reached the Hub")
 		}
+	}
+}
+
+// TestWithdrawnOutputRefusesTheResult: once the read is withdrawn, a result
+// that reaches the output (the handler passed its own check just before the
+// new map) is not written: the withdrawal is the final frame, and progress is
+// dropped (v0.33.1 gate, delivery race).
+func TestWithdrawnOutputRefusesTheResult(t *testing.T) {
+	var withdrawn atomic.Bool
+	st := &fakeOpStream{}
+	out := &opOutput{st: st, timeout: time.Second, sent: make(chan struct{}),
+		withdrawn: withdrawn.Load, withdrawnFrame: newOpServer(t, &fakeExec{}).errorOf(Request{}, nil, errAccessWithdrawn()).Frame()}
+	out.progress(json.RawMessage(`{"n":1}`))
+	withdrawn.Store(true)
+	out.progress(json.RawMessage(`{"n":2}`))
+	out.result(json.RawMessage(`{"leak":true}`))
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if len(st.frames) != 2 || bytes.Contains(st.frames[1], []byte("leak")) || bytes.Contains(st.frames[1], []byte(`"n":2`)) {
+		t.Fatalf("frames %s, want the progress before the withdrawal, then the withdrawal", st.frames)
+	}
+	wantWithdrawn(t, st.frames[1])
+}
+
+// TestWithdrawalWhileTheReadStarts: a map that withdraws a read while it is
+// being registered ends it cleanly; run with -race (v0.33.1 gate: the
+// withdrawal callback was published before the output watcher was set).
+func TestWithdrawalWhileTheReadStarts(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	r.setRun(func(ctx context.Context, _ Request) (json.RawMessage, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	})
+	serial := uint64(5)
+	for i := 0; i < 20; i++ {
+		r.sendMap(0, mapOf(serial, reader()))
+		frames := r.startOp(0, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil))
+		r.sendMap(0, mapOf(serial+1))
+		serial += 2
+		got := streamFrames(t, frames)
+		wantWithdrawn(t, got[len(got)-1])
 	}
 }

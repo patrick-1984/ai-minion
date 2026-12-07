@@ -488,6 +488,30 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		// A read also ends when the server stops.
 		defer context.AfterFunc(s.stopCtx, cancel)()
 	}
+	// The Hub resets the stream when its caller goes away and sends nothing
+	// after the request, so any read result before the final frame means the
+	// op is abandoned: a read is cancelled to free its slot, a write is not
+	// (AD-15). out.end, called before the final frame, stops the watcher. It
+	// is set before a new map can withdraw the request (its withdrawal ends
+	// the output from another goroutine).
+	var ended, abandoned atomic.Bool
+	out.end = func() {
+		ended.Store(true)
+		_ = st.SetReadDeadline(time.Now())
+	}
+	go func() {
+		_, _ = st.ReadFrame()
+		if ended.Load() {
+			return
+		}
+		abandoned.Store(true)
+		if !write {
+			s.log.Debug("the Hub abandoned a read; cancelled it", "op", rq.Op)
+			cancel()
+		}
+	}()
+	defer out.end()
+
 	// A request the access map decided is decided again by every later map
 	// of its connection (change map item A18): a read is tracked and
 	// cancelled when a new map no longer allows it; a write is decided again
@@ -514,6 +538,10 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		if readLike {
 			call.cancel = cancel
 			withdrawn := s.errorOf(rq, held, errAccessWithdrawn())
+			// The output refuses a result or progress frame once the read is
+			// withdrawn (checked under its lock), before the call is
+			// published to the maps.
+			out.withdrawn, out.withdrawnFrame = call.withdrawn.Load, withdrawn.Frame()
 			call.withdraw = func() { go out.withdraw(withdrawn.Frame()) }
 			defer l.maps.track(call, m)()
 			if call.withdrawn.Load() {
@@ -530,28 +558,6 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	}
 	ctx = WithProgress(ctx, progress)
 	ctx = context.WithValue(ctx, replySentKey{}, (<-chan struct{})(out.sent))
-
-	// The Hub resets the stream when its caller goes away and sends nothing
-	// after the request, so any read result before the final frame means the
-	// op is abandoned: a read is cancelled to free its slot, a write is not
-	// (AD-15). out.end, called before the final frame, stops the watcher.
-	var ended, abandoned atomic.Bool
-	out.end = func() {
-		ended.Store(true)
-		_ = st.SetReadDeadline(time.Now())
-	}
-	go func() {
-		_, _ = st.ReadFrame()
-		if ended.Load() {
-			return
-		}
-		abandoned.Store(true)
-		if !write {
-			s.log.Debug("the Hub abandoned a read; cancelled it", "op", rq.Op)
-			cancel()
-		}
-	}()
-	defer out.end()
 
 	raw, err := s.cfg.Executor.Execute(ctx, rq)
 	if readLike && call != nil && call.withdrawn.Load() {
@@ -1163,6 +1169,12 @@ type opOutput struct {
 	// written by its own goroutine: [opOutput.withdraw] then leaves the
 	// stream to that write.
 	withdrawing atomic.Bool
+	// withdrawn, when set, reports that a new access map withdrew the
+	// request: no result or progress frame is written from then on, and the
+	// final frame is withdrawnFrame. Both are set before the request can be
+	// withdrawn.
+	withdrawn      func() bool
+	withdrawnFrame any
 
 	mu   sync.Mutex
 	done bool
@@ -1180,15 +1192,25 @@ func (o *opOutput) progress(data json.RawMessage) {
 	f := OpProgressFrame{Type: proto.TypeOpProgress, Data: data}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.done {
+	if o.done || o.isWithdrawn() {
 		return
 	}
 	_ = o.write(f)
 }
 
 func (o *opOutput) result(raw json.RawMessage) {
-	o.finish(OpResultFrame{Type: proto.TypeOpResult, Result: raw})
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.isWithdrawn() {
+		// Withdrawn after the handler's check: the withdrawal is the answer.
+		o.withdrawing.Store(true)
+		o.finishLocked(o.withdrawnFrame)
+		return
+	}
+	o.finishLocked(OpResultFrame{Type: proto.TypeOpResult, Result: raw})
 }
+
+func (o *opOutput) isWithdrawn() bool { return o.withdrawn != nil && o.withdrawn() }
 
 func (o *opOutput) fail(e *proto.Error) { o.finish(e.Frame()) }
 
