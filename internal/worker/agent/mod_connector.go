@@ -269,6 +269,16 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		log.Debug("hub_insecure and hub_ca_file apply to plain HTTPS calls only; the Worker's hub connection is authenticated by its pin")
 	}
 
+	// What an interrupted reset staged is settled against the enrollment
+	// before the connector can change it (P6). The wait for the enrollment
+	// lock is bounded: a pairing in another process holds it across round
+	// trips, and the next start settles again.
+	sctx, scancel := context.WithTimeout(ctx, stateLockWait)
+	err = ReconcileStagedRevocations(sctx, enr.repo, s.StateDir)
+	scancel()
+	if err != nil {
+		log.Warn("cannot settle the revocations an interrupted reset left; they stay staged", "error", err.Error())
+	}
 	// The loop ends through its own context, not the start context: that one
 	// ends when the shutdown begins, before the modules are stopped in order.
 	loopCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))

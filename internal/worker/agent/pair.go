@@ -129,7 +129,7 @@ var renewAfterLoad func()
 func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, error) {
 	// The enrollment lock covers the whole replacement: no enrollment or
 	// registration creates or replaces a key, or commits, meanwhile.
-	release, err := e.lockEnroll(ctx)
+	release, err := e.lockEnrollSettled(ctx)
 	if err != nil {
 		return nil, err
 	}

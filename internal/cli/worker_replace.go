@@ -20,7 +20,12 @@ package cli
 // only when the new Worker is live (waiting for approval counts). On any
 // failure the copy replaces the state directory again and the old supervisor
 // is started again. Callers that give none of the three flags (the tray, for
-// example) keep the behaviour they had.
+// example) keep the behaviour they had. The old Hub is told (P6): before the
+// new Worker starts, the old identity is kept as a pending revocation of the
+// new profile, which the new Worker service holds back while the copy exists
+// (agent.ReplaceBackupSuffix); after the commit the old Hub is asked to remove
+// the Worker, and the new Worker service repeats the request until that Hub
+// answers. A rollback takes the record away with the new profile.
 //
 // `minion worker up --server <url> --replace` replaces the Worker of this
 // account and enrolls the new one with the code. The code is read (--code,
@@ -53,6 +58,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/presence"
 	"github.com/patrick-1984/ai-minion/internal/worker/service"
@@ -60,7 +66,7 @@ import (
 )
 
 // replaceBackupSuffix names the private copy of the old state directory.
-const replaceBackupSuffix = ".replace-backup"
+const replaceBackupSuffix = agent.ReplaceBackupSuffix
 
 // replaceClearKeys are the config keys that tie a profile to its Hub and that
 // the replacement removes besides what "worker reset" removes: the Hub pin, the
@@ -91,6 +97,9 @@ type replaceDeps struct {
 	// clearPublished removes the published presence and usage files of the
 	// profile in stateDir (nil: [presence.ClearProfile] of the default layout).
 	clearPublished func(stateDir string) error
+	// hubDialer connects to the old Hub with the old key to tell it about the
+	// replacement; nil means the production dialer.
+	hubDialer agent.Dialer
 }
 
 // clearPublishedFiles removes the presence record and the usage document the
@@ -650,7 +659,8 @@ func decideReplace(ctx context.Context, cmd *cobra.Command, d replaceDeps, out i
 			"Run the command again with --replace to replace it with the new Hub, or --keep to leave it as it is")
 	}
 	defer func() { _ = tty.Close() }()
-	if _, err := fmt.Fprintf(tty, "Replace it with %s (Hub key: %s)? [y/N] ", newHub, newWords); err != nil {
+	if _, err := fmt.Fprintf(tty, "The Hub it is enrolled with is asked to remove it for good; while that Hub cannot be reached, "+
+		"the request is repeated until it answers.\nReplace it with %s (Hub key: %s)? [y/N] ", newHub, newWords); err != nil {
 		return false, err
 	}
 	type answer struct {
@@ -754,6 +764,14 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		}
 		return "The old Worker is running again."
 	}
+	// A revocation that an interrupted reset staged in the old profile is
+	// settled against its enrollment first (P6): the copy for the new Worker
+	// must not carry it, because there it would find no enrollment and retire
+	// the identity that a failed replacement restores.
+	if err := settleStagedRevocations(ctx, old.StateDir); err != nil {
+		restart(ctx)
+		return fmt.Errorf("the revocations an interrupted reset left in the old profile could not be settled, nothing was changed: %w", err)
+	}
 	// The old owner's published usage must not outlive the profile: clear it
 	// while the old directory is still in place (the public claim follows the
 	// directory's identity, which the move below keeps for the copy only).
@@ -826,6 +844,15 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	if err := resetForJoin(ctx, old.StateDir); err != nil {
 		return rollback(fmt.Errorf("clearing the old profile failed: %w", err))
 	}
+	// The old identity becomes a pending revocation of the new profile before
+	// the new Worker starts, held back while the copy exists: an exit at any
+	// point leaves it with the profile that stays. The enrollment is read from
+	// the stopped copy, not from before the confirmation: the old Worker may
+	// have paired meanwhile.
+	leaving, err := keepLeavingIdentity(ctx, original, old.StateDir)
+	if err != nil {
+		return rollback(fmt.Errorf("the old Hub could not be prepared to remove the old Worker: %w", err))
+	}
 	_, _ = fmt.Fprintln(out, "Replacing the Worker: the old profile is kept until the new Worker is live.")
 	deps.requireLive = true
 	lookupEnv := deps.run.lookupEnv
@@ -843,11 +870,70 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	if err := installWorkerService(cmd, deps, det, asUser, configureOnly); err != nil {
 		return rollback(err)
 	}
-	if err := os.RemoveAll(backup); err != nil {
-		_, _ = fmt.Fprintf(stderr, "The new Worker is live. The old profile copy %s could not be deleted (%v); delete it yourself.\n", backup, err)
+	// The commit: the copy is renamed away in one step, which releases the
+	// revocation of the old identity to the new Worker service (P6).
+	done := backup + ".done"
+	if err := os.Rename(backup, done); err != nil {
+		done = backup
+	}
+	if err := os.RemoveAll(done); err != nil {
+		_, _ = fmt.Fprintf(stderr, "The new Worker is live. The old profile copy %s could not be deleted (%v); delete it yourself.\n", done, err)
 	}
 	_, _ = fmt.Fprintln(out, "The Worker was replaced.")
+	if leaving != "" {
+		tellOldHub(ctx, out, rd.hubDialer, old.StateDir, leaving, old.Name)
+	}
 	return nil
+}
+
+// settleStagedRevocations runs [agent.ReconcileStagedRevocations] on the
+// stopped profile dir; a profile without a database was never paired.
+func settleStagedRevocations(ctx context.Context, dir string) error {
+	if _, err := os.Stat(filepath.Join(dir, store.DBFile)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	st, err := store.OpenReadOnlyContext(ctx, dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	return agent.ReconcileStagedRevocations(ctx, st, dir)
+}
+
+// keepLeavingIdentity keeps the identity enrolled in the old profile copy from
+// as a pending revocation of the profile in to, with the reason replace, and
+// returns its fingerprint. It returns "" when the copy holds no enrollment, and
+// an error when it holds one whose identity could not be kept (its key or Hub
+// address cannot be read, or the record could not be saved).
+func keepLeavingIdentity(ctx context.Context, from, to string) (string, error) {
+	rec, ok, err := func() (agent.RetiredIdentity, bool, error) {
+		if _, err := os.Stat(filepath.Join(from, store.DBFile)); errors.Is(err, fs.ErrNotExist) {
+			return agent.RetiredIdentity{}, false, nil // never paired
+		}
+		st, err := store.OpenReadOnlyContext(ctx, from)
+		if err != nil {
+			return agent.RetiredIdentity{}, false, err
+		}
+		defer func() { _ = st.Close() }()
+		rec, ok, err := agent.LeavingIdentity(ctx, st, from, ops.RetireReasonReplace)
+		if err == nil && !ok {
+			switch _, lerr := st.LoadEnrollment(ctx); {
+			case errors.Is(lerr, store.ErrNotEnrolled):
+			case lerr != nil:
+				err = fmt.Errorf("read the enrollment: %w", lerr)
+			default:
+				err = errors.New("the old profile is enrolled, but its Worker key or Hub address cannot be read")
+			}
+		}
+		return rec, ok, err
+	}()
+	if err == nil && ok {
+		err = agent.NewRetiredStore(to).Add(rec)
+	}
+	if err != nil || !ok {
+		return "", err
+	}
+	return rec.Fingerprint(), nil
 }
 
 // resetForJoin clears the profile for a new Hub: the pairing, the share

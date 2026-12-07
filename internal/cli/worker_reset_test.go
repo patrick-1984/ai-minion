@@ -107,6 +107,9 @@ func TestWorkerResetAsksAndDeclinesByDefault(t *testing.T) {
 		if !strings.Contains(out, "Continue?") {
 			t.Errorf("no question asked: %q", out)
 		}
+		if !strings.Contains(out, "asked to remove it for good") || !strings.Contains(out, "repeated until it answers") {
+			t.Errorf("the question does not name the removal at the Hub: %q", out)
+		}
 	}
 }
 

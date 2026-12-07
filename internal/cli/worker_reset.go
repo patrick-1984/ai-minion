@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -46,6 +47,9 @@ type workerResetDeps struct {
 	lockState func(stateDir string) (io.Closer, error)
 	// openStore opens the Worker state of the directory.
 	openStore func(ctx context.Context, stateDir string) (agent.ResetStore, io.Closer, error)
+	// hubDialer connects to the old Hub with the old key to tell it about
+	// the reset; nil means the production dialer.
+	hubDialer agent.Dialer
 }
 
 func defaultWorkerResetDeps() workerResetDeps {
@@ -79,8 +83,10 @@ share selection and the local policy (preview_only, share_existing and the Hub
 settings of the config file), so that the next "minion worker up" runs the
 first-run wizard. Your tmux sessions and the session counter are not touched.
 
-A pairing otherwise ends only when a user removes the Worker in the Hub. The
-Hub is not told about a reset: remove the Worker there too, because a
+Reset tells the old Hub: before anything is deleted, the Worker's identity is
+kept as a pending revocation, and the Hub is asked to remove the Worker (for
+up to 15 seconds). When the Hub cannot be reached, the reset goes on and the
+Worker service repeats the request whenever it runs, until the Hub answers. A
 re-enrollment creates a new Worker with a new key.
 
 Stop the Worker service first: reset refuses while a Worker runs (it holds the
@@ -168,15 +174,48 @@ func runWorkerReset(cmd *cobra.Command, deps workerResetDeps, yes bool) error {
 	}
 	defer func() { _ = closer.Close() }()
 	rep, err := agent.ResetWorker(cmd.Context(), agent.ResetOptions{
-		StateDir:   stateDir,
-		ConfigPath: filepath.Join(stateDir, workerConfigName),
-		Store:      st,
+		StateDir:     stateDir,
+		ConfigPath:   filepath.Join(stateDir, workerConfigName),
+		Store:        st,
+		RetireReason: ops.RetireReasonReset,
 	})
 	if err != nil {
 		return err
 	}
 	printResetReport(out, stateDir, rep)
+	if len(rep.Leaving) > 0 {
+		name, _ := res.Resolve(config.KeyName)
+		for _, fp := range rep.Leaving {
+			tellOldHub(cmd.Context(), out, deps.hubDialer, stateDir, fp, name.Value)
+		}
+	}
 	return nil
+}
+
+// leaveWait bounds the command's attempt to tell the old Hub (P6).
+const leaveWait = 15 * time.Second
+
+// tellOldHub asks the old Hub to remove the Worker whose identity is kept as
+// the pending revocation fp in stateDir (P6), waits for at most leaveWait and
+// prints the outcome. When the Hub is not reached the record stays, and the
+// Worker service repeats the request whenever it runs, until the Hub answers.
+func tellOldHub(ctx context.Context, out io.Writer, dialer agent.Dialer, stateDir, fp, name string) {
+	if dialer == nil {
+		dialer = agent.NewHubDialer()
+	}
+	ret, err := agent.NewRetirer(agent.RetirerConfig{Store: agent.NewRetiredStore(stateDir), Dialer: dialer, Name: name})
+	if err == nil {
+		wctx, cancel := context.WithTimeout(ctx, leaveWait)
+		var done bool
+		done, err = ret.RetireNow(wctx, fp)
+		cancel()
+		if done {
+			_, _ = fmt.Fprintln(out, "The old Hub removed this Worker.")
+			return
+		}
+	}
+	_, _ = fmt.Fprintf(out, "The old Hub was not reached (%v). The request to remove this Worker there is kept: "+
+		"the Worker service repeats it whenever it runs, until the Hub answers.\n", err)
 }
 
 // probeState checks that no process holds the lifecycle lock and lets go of it.
@@ -216,6 +255,8 @@ It deletes:
   - the Worker key pair (a new Hub sees a new Worker)
   - the pinned Hub key and the enrollment
   - the share selection and the local policy
+The Hub this Worker is enrolled with is asked to remove it for good; while
+that Hub cannot be reached, the request is repeated until it answers.
 It keeps your tmux sessions and the session counter.
 Continue? [y/N] `, stateDir)
 	if err != nil {
@@ -243,7 +284,8 @@ func printResetReport(w io.Writer, stateDir string, rep agent.ResetReport) {
 	_, _ = fmt.Fprintf(w, "Worker reset: the key pair, the pin and enrollment, the share selection and the local policy are deleted (state %s).\n", stateDir)
 	_, _ = fmt.Fprintln(w, "Your tmux sessions and the session counter were not touched.")
 	_, _ = fmt.Fprintln(w, "The next \"minion worker up\" runs the first-run wizard.")
-	if rep.WasEnrolled {
+	if rep.WasEnrolled && len(rep.Leaving) == 0 {
+		// The enrollment recorded no Hub address: the Hub cannot be told.
 		_, _ = fmt.Fprintln(w, "The Hub still lists this Worker: remove it there.")
 	}
 }

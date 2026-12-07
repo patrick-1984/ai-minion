@@ -51,6 +51,7 @@ type retireHub struct {
 	silent      bool          // reads worker_retire and never answers
 	wrongSigner *identity.Key // signs revokes with another key
 	retired     int
+	reasons     []string // the reason of each worker_retire request
 
 	connects atomic.Int32
 	live     atomic.Int32
@@ -186,7 +187,12 @@ func (h *retireHub) serveCalls(sess *transport.Session, pub []byte) {
 			st.Reset()
 			continue
 		}
+		var rq struct {
+			Args ops.WorkerRetireArgs `json:"args"`
+		}
+		_ = proto.DecodeFrame(body, &rq)
 		h.mu.Lock()
+		h.reasons = append(h.reasons, rq.Args.Reason)
 		unsupported, silent := h.unsupported, h.silent
 		if silent {
 			h.mu.Unlock()

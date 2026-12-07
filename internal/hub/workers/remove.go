@@ -12,6 +12,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -19,7 +20,7 @@ import (
 // Audit vocabulary of the removal (AD-20). The target is the Worker id; no
 // event holds a key, a name or any content.
 const (
-	AuditActionWorkerRemove = "worker.remove"
+	AuditActionWorkerRemove = store.AuditActionWorkerRemove
 	AuditOutcomeOK          = "ok"
 	AuditOutcomeFailed      = "failed"
 )
@@ -34,8 +35,9 @@ type RemoveStore interface {
 	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
 	// Tx runs fn in one transaction (AD-16).
 	Tx(ctx context.Context, fn func(tx *sql.Tx) error) error
-	// TombstoneWorkerTx replaces the Worker row by a tombstone inside tx.
-	TombstoneWorkerTx(ctx context.Context, tx *sql.Tx, id, removedBy string, removedAt int64) error
+	// TombstoneWorkerByTx replaces the Worker row by a tombstone inside tx;
+	// the line it adds to the withdrawal list carries rm.
+	TombstoneWorkerByTx(ctx context.Context, tx *sql.Tx, id string, removedAt int64, rm store.WorkerRemoval) error
 }
 
 var _ RemoveStore = (*store.Store)(nil)
@@ -130,6 +132,10 @@ type RemoveActor struct {
 	ID string
 	// ActingAs is the user an admin acts as; empty otherwise.
 	ActingAs string
+	// Reason is the reason a Worker that retires itself gives
+	// (ops.RetireReasonReset or ops.RetireReasonReplace), recorded as
+	// reason=<value>; empty otherwise.
+	Reason string
 }
 
 // RemoveResult describes what a removal did.
@@ -162,6 +168,17 @@ type RemoveResult struct {
 // the removal back, and a failed removal leaves exactly one record, with
 // outcome "failed".
 func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string) (RemoveResult, error) {
+	return r.remove(ctx, actor, workerID, nil)
+}
+
+// errKept ends the removal transaction of a Worker that the check of
+// [Remover.remove] keeps.
+var errKept = errors.New("workers: the Worker is kept")
+
+// remove is [Remover.Remove]. keep, when not nil, runs first in the removal
+// transaction: when it reports true, the transaction rolls back, nothing is
+// removed or audited, and remove returns errKept.
+func (r *Remover) remove(ctx context.Context, actor RemoveActor, workerID string, keep func(ctx context.Context, tx *sql.Tx) (bool, error)) (RemoveResult, error) {
 	if actor.ID == "" {
 		return RemoveResult{}, errors.New("workers: removal without an actor")
 	}
@@ -171,6 +188,15 @@ func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string
 	}
 	removedAt := store.UnixMS(r.cfg.Now())
 	err = r.cfg.Store.Tx(ctx, func(tx *sql.Tx) error {
+		if keep != nil {
+			kept, err := keep(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if kept {
+				return errKept
+			}
+		}
 		for _, c := range []Cleanup{r.cfg.Trust, r.cfg.Keys} {
 			if c == nil {
 				continue
@@ -179,14 +205,23 @@ func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string
 				return err
 			}
 		}
-		if err := r.cfg.Store.TombstoneWorkerTx(ctx, tx, workerID, actor.ID, removedAt); err != nil {
+		// The withdrawal line is durable before the commit: it names the
+		// actor and the success record, so that a replay after a failed
+		// commit restores both.
+		ok := r.event(actor, workerID, AuditOutcomeOK)
+		ok.ID = store.NewID()
+		rm := store.WorkerRemoval{By: actor.ID, ActingAs: actor.ActingAs, AuditID: ok.ID, Detail: ok.Detail}
+		if err := r.cfg.Store.TombstoneWorkerByTx(ctx, tx, workerID, removedAt, rm); err != nil {
 			return err
 		}
-		if err := r.cfg.Auditor.RecordTx(ctx, tx, r.event(actor, workerID, AuditOutcomeOK)); err != nil {
+		if err := r.cfg.Auditor.RecordTx(ctx, tx, ok); err != nil {
 			return fmt.Errorf("audit record: %w", err)
 		}
 		return nil
 	})
+	if errors.Is(err, errKept) {
+		return RemoveResult{}, errKept
+	}
 	if err != nil {
 		_ = r.cfg.Auditor.Record(context.WithoutCancel(ctx), r.event(actor, workerID, AuditOutcomeFailed))
 		if errors.Is(err, store.ErrWorkerNotFound) {
@@ -195,7 +230,9 @@ func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string
 		return RemoveResult{}, fmt.Errorf("workers: Worker %s was not removed: %w", workerID, err)
 	}
 	res := RemoveResult{WorkerID: w.ID, Name: w.Name}
-	r.log.Info("worker removed", "worker_id", w.ID)
+	// A stalled log sink must not hold the caller (the automatic removal holds
+	// the registry's add lock here).
+	logx.BestEffort(r.log, slog.LevelInfo, "worker removed", "worker_id", w.ID)
 
 	if r.cfg.Live != nil {
 		// The removal is committed: a failure here never undoes it.
@@ -232,7 +269,17 @@ func notFound(err error) error {
 func (r *Remover) event(a RemoveActor, workerID, outcome string) audit.Event {
 	return audit.Event{
 		Actor: a.ID, ActingAs: a.ActingAs, Action: AuditActionWorkerRemove, Target: workerID, Outcome: outcome,
+		Detail: reasonDetail(a.Reason),
 	}
+}
+
+// reasonDetail is the audit detail of a Worker's reason for leaving: empty for
+// none.
+func reasonDetail(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	return "reason=" + reason
 }
 
 // RegistryRevoker is the production [LiveRevoker]: it sends the signed revoke

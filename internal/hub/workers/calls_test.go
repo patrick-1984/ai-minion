@@ -207,7 +207,7 @@ func TestWorkerRetireNeedsARemovalFunction(t *testing.T) {
 func TestWorkerRetireFailureIsAnInternalErrorAndKeepsTheEnrollment(t *testing.T) {
 	boom := errors.New("disk full")
 	h := newTestHub(t, func(o *ServiceOptions) {
-		o.RemoveWorker = func(context.Context, string, string, int64) error { return boom }
+		o.RemoveWorker = func(context.Context, string, string, string, int64) error { return boom }
 	})
 	key := newKey(t)
 	h.enrol(key, "owner-1", "pi")
@@ -246,7 +246,7 @@ func TestWorkerRetireWritesNoSecondAuditRecordWhenTheRemovalAudits(t *testing.T)
 	h := newTestHub(t, nil)
 	key := newKey(t)
 	w := h.enrol(key, "owner-1", "pi")
-	h.svc.SetRemoveWorker(func(ctx context.Context, id, by string, at int64) error {
+	h.svc.SetRemoveWorker(func(ctx context.Context, id, by, _ string, at int64) error {
 		return h.st.TombstoneWorker(ctx, id, by, at)
 	}, true)
 	sess := h.admitted(key)
@@ -281,7 +281,7 @@ func TestWorkerRetireEndsAReplacementConnectionThatRacedTheRemoval(t *testing.T)
 	}
 	removed := make(chan struct{})
 	var removeOnce sync.Once
-	h.svc.SetRemoveWorker(func(ctx context.Context, id, by string, at int64) error {
+	h.svc.SetRemoveWorker(func(ctx context.Context, id, by, _ string, at int64) error {
 		defer removeOnce.Do(func() { close(removed) })
 		// The enrollment still exists here: the reconnect is admitted, takes
 		// the registry entry of the retiring session and passes the recheck

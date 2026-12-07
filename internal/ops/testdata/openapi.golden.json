@@ -7012,6 +7012,9 @@
           "force": {
             "type": "boolean"
           },
+          "reason": {
+            "type": "string"
+          },
           "request_id": {
             "type": "string"
           }

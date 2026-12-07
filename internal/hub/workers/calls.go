@@ -40,10 +40,12 @@ const (
 // (AD-9). The Service default is [store.Store.TombstoneWorker]; the Hub module
 // replaces it through [Service.SetRemoveWorker] with the removal of Story 4.10
 // (bound API keys, trust rows, tombstone and audit record in one transaction,
-// without the live revoke: the call ends the connection itself). It returns
+// without the live revoke: the call ends the connection itself). reason is
+// the Worker's reason for leaving, for the audit record
+// ([ops.WorkerRetireArgs.AuditReason]; empty for none). It returns
 // [store.ErrWorkerNotFound] for an unknown id, which the call treats as
 // already removed.
-type RemoveWorkerFunc func(ctx context.Context, workerID, removedBy string, removedAt int64) error
+type RemoveWorkerFunc func(ctx context.Context, workerID, removedBy, reason string, removedAt int64) error
 
 // callRequest is the `op.request` frame of a call stream.
 //
@@ -280,7 +282,8 @@ func (h *Handler) retireWorker(ctx context.Context, w store.WorkerRow, sess call
 		return
 	}
 	actor := "worker:" + w.ID
-	err := remove(ctx, w.ID, actor, time.Now().UnixMilli())
+	reason := args.AuditReason()
+	err := remove(ctx, w.ID, actor, reason, time.Now().UnixMilli())
 	switch {
 	case err == nil, errors.Is(err, store.ErrWorkerNotFound):
 	default:
@@ -293,6 +296,7 @@ func (h *Handler) retireWorker(ctx context.Context, w store.WorkerRow, sess call
 	if a := h.cfg.Auditor; a != nil && !audited {
 		if err := a.Record(ctx, audit.Event{
 			Actor: actor, Action: ops.OpWorkerRetire, Target: w.ID, Outcome: string(ops.OutcomeDelivered),
+			Detail: reasonDetail(reason),
 		}); err != nil {
 			h.log.Warn("worker retire: cannot audit the retirement", "worker_id", w.ID, "error", err.Error())
 		}
