@@ -12,6 +12,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/policymap"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -205,5 +206,21 @@ func TestAccessViewStatusText(t *testing.T) {
 		Actions: []ops.Action{ops.ActionRead}, Keys: []policymap.Key{}}}}.View()
 	if out := text(StatusReport{Access: &StatusAccess{Enforcement: AccessMapEnforced, Map: &bad}}); strings.ContainsAny(out, "\x1b\x07") {
 		t.Fatalf("control characters reached the text: %q", out)
+	}
+}
+
+// TestStatusAccessRuleKeepsItsFlags: a rule between two of the longest
+// session names, every byte escaped, still shows its flags (e4 followups 13).
+func TestStatusAccessRuleKeepsItsFlags(t *testing.T) {
+	long := strings.Repeat("\x01", proto.MaxPolicyLabelLen)
+	v := ops.WorkerAccessMap{Serial: 1, WorkerID: "w1", Peers: []ops.WorkerAccessPeer{{WorkerID: "w2", Name: "peer", Rules: []ops.WorkerAccessRule{{
+		SourceSession: long, TargetSession: long, Kind: ops.AccessRuleControl, Level: "control",
+		Flags: []ops.RuleFlag{ops.FlagFilesPull, ops.FlagFilesPush}}}}}}
+	var b strings.Builder
+	if err := (StatusReport{Connection: StatusConnection{Live: true}, Access: &StatusAccess{Enforcement: AccessMapEnforced, Map: &v}}).WriteText(&b); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "files_pull, files_push") {
+		t.Fatalf("the rule's flags are cut:\n%s", b.String())
 	}
 }

@@ -678,7 +678,7 @@ func (r StatusReport) WriteText(w io.Writer) error {
 	if r.Access != nil {
 		for _, line := range r.accessLines() {
 			// Names are labels of the Hub: one line, no control characters.
-			fmt.Fprintf(&b, "%s%s\n", line[0], proto.SafeText(line[1], 600))
+			fmt.Fprintf(&b, "%s%s\n", line[0], proto.SafeText(line[1], accessLineMax))
 		}
 	}
 	for _, p := range r.Problems {
@@ -687,6 +687,11 @@ func (r StatusReport) WriteText(w io.Writer) error {
 	_, err := io.WriteString(w, b.String())
 	return err
 }
+
+// accessLineMax bounds one line of the access map in runes: a rule names two
+// sessions, each a label of the Hub quoted with every byte escaped (\xNN),
+// and its level, kind and flags, which are never cut.
+const accessLineMax = 2*(4*proto.MaxPolicyLabelLen+2) + 400
 
 // registrationAddressRows are the labels of the rows of registrationRows that
 // hold an address.
