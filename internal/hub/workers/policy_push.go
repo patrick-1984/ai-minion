@@ -150,6 +150,10 @@ type policyLink struct {
 	// ready is closed while the Worker holds a current map (current).
 	ready   chan struct{}
 	current bool
+	// until is when the first grant or key of the acknowledged map expires
+	// (zero: none). From then on the map is no longer current, even before
+	// the expiry mark is committed.
+	until time.Time
 	// expiry marks the Worker when the next grant or key of its map expires.
 	expiry *time.Timer
 }
@@ -172,8 +176,17 @@ func (l *policyLink) mark(rev uint64) {
 
 // acknowledged records the serial of a map the Worker acknowledged.
 func (l *policyLink) acknowledged(serial uint64) {
+	l.acknowledgedUntil(serial, time.Time{})
+}
+
+// acknowledgedUntil records the serial of a map the Worker acknowledged
+// whose first grant or key expires at until (zero: none).
+func (l *policyLink) acknowledgedUntil(serial uint64, until time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if serial >= l.acked {
+		l.until = until
+	}
 	l.acked = max(l.acked, serial)
 	if !l.current && l.acked >= l.marked {
 		close(l.ready)
@@ -186,6 +199,7 @@ func (l *policyLink) acknowledged(serial uint64) {
 func (l *policyLink) notReady() <-chan struct{} {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.expireLocked()
 	if l.current {
 		return nil
 	}
@@ -195,7 +209,17 @@ func (l *policyLink) notReady() <-chan struct{} {
 func (l *policyLink) isCurrent() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.expireLocked()
 	return l.current
+}
+
+// expireLocked ends the readiness of a map one of whose grants or keys has
+// expired: no op is opened on it while the expiry mark and the next map are
+// on their way. l.mu is held.
+func (l *policyLink) expireLocked() {
+	if l.current && !l.until.IsZero() && !time.Now().Before(l.until) {
+		l.ready, l.current = make(chan struct{}), false
+	}
 }
 
 // ackedSerial returns the serial of the map the Worker acknowledged last on
@@ -321,8 +345,12 @@ func (l *policyLink) push(ctx context.Context) error {
 	if err := l.deliver(ctx, f, m.Serial); err != nil {
 		return err
 	}
-	l.acknowledged(m.Serial)
 	at, expires := nextExpiry(facts, m, now)
+	until := time.Time{}
+	if expires {
+		until = at
+	}
+	l.acknowledgedUntil(m.Serial, until)
 	l.expireAt(ctx, at, expires)
 	return nil
 }

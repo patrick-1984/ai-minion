@@ -335,3 +335,31 @@ func TestOpenOpMarkWhileOpeningWaitsForNewMap(t *testing.T) {
 		t.Fatalf("opens = %d, want 2 (the first stream reset unused)", opens)
 	}
 }
+
+// TestMapPastItsExpiryIsNotCurrent: a map one of whose grants or keys expired
+// while its acknowledgement was on its way opens no op, even before the
+// expiry mark is committed (v0.33.1 plan check C17).
+func TestMapPastItsExpiryIsNotCurrent(t *testing.T) {
+	l := &policyLink{workerID: "w1", kick: make(chan struct{}, 1), ready: make(chan struct{})}
+	l.mark(1)
+	l.acknowledgedUntil(1, time.Now().Add(-time.Millisecond))
+	if l.isCurrent() || l.notReady() == nil {
+		t.Fatal("a map past its expiry is current")
+	}
+	r := NewRegistry()
+	s := newFakeSession()
+	if !r.addMapped(info("w1", "send_text"), s, nil, nil, l) {
+		t.Fatal("not registered")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := r.OpenOp(ctx, "w1", "send_text"); proto.CodeOf(err) != proto.CodeNotReady || s.openCount() != 0 {
+		t.Fatalf("an op on an expired map: %v, %d opens", err, s.openCount())
+	}
+	// The next map (after the expiry mark) is current again.
+	l.mark(2)
+	l.acknowledgedUntil(2, time.Time{})
+	if !l.isCurrent() {
+		t.Fatal("the next map is not current")
+	}
+}
