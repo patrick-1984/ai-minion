@@ -148,6 +148,20 @@ func init() {
 			// The bound of a replacement without a terminal (A2).
 			f.signInWait, _ = cmd.Flags().GetDuration("sign-in-wait")
 			waits := false
+			// --new-key: the new key comes right before the enrollment.
+			newKey, _ := cmd.Flags().GetBool(newKeyFlag)
+			stop, after := func() {}, func(err error) error { return err }
+			defer func() { stop() }()
+			renew := func(code *identity.PairingCode) error {
+				if !newKey {
+					return nil
+				}
+				var err error
+				if s, stop, err = renewWorkerKey(ctx, s, workerCodeDeps{}, code, out); err == nil {
+					after = errAfterNewKey
+				}
+				return err
+			}
 			if v, _ := cmd.Flags().GetString(codeFlag); v == "-" {
 				// The parent hands the invitation code over on standard
 				// input, after the request byte, as it hands a key over.
@@ -159,9 +173,12 @@ func init() {
 				if err != nil {
 					return errors.New("the invitation code handed over by worker up is malformed")
 				}
+				if err := renew(&code); err != nil {
+					return err
+				}
 				reg, err := enrollWithCode(ctx, s, code, nil, out)
 				if err != nil {
-					return err
+					return after(err)
 				}
 				if reg != nil {
 					f.preRegistered = true
@@ -170,20 +187,23 @@ func init() {
 					if until == untilApproved {
 						approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
 						if err != nil {
-							return err
+							return after(err)
 						}
 						waits = !approved
 					}
 				}
 			} else if register, _ := cmd.Flags().GetBool(registerFlag); register {
+				if err := renew(nil); err != nil {
+					return err
+				}
 				approved, err := workerCodeDeps{}.registerHere(ctx, s, f)
 				if err != nil {
-					return err
+					return after(err)
 				}
 				waits = !approved
 			}
 			if err := runUpHooks(ctx, workerUpDeps{}, s, out); err != nil {
-				return err
+				return after(err)
 			}
 			if waits {
 				// The parent shows the registration once the service took
@@ -196,6 +216,7 @@ func init() {
 		addNamedSettingFlags(cmd, config.Default, config.KeyStateDir, config.KeyName, config.KeyServer, config.KeyHubFingerprint, config.KeyInviteKey)
 		cmd.Flags().String(codeFlag, "", "With -: read the invitation code from standard input and enroll with it first")
 		cmd.Flags().Bool(registerFlag, false, "Register the Worker by a sign-in first")
+		cmd.Flags().Bool(newKeyFlag, false, "With --code - or --register: give the Worker a new key first and retire the old one at its Hub")
 		cmd.Flags().String("register-until", "", "How long a registration runs here: first, approval or approved")
 		cmd.Flags().Duration("sign-in-wait", 0, "The longest time the registration runs here (a replacement without a terminal)")
 		cmd.Flags().Bool(noBrowserFlag, false, "Do not open the sign-in address in a browser")

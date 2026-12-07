@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -90,9 +91,13 @@ type Registry struct {
 	// the order the registry applied them, or a delayed hook of an older
 	// connection would supersede the newer one (for example in the event
 	// state of Story 5.3). Hooks must not block, so holding it is cheap.
-	addMu   sync.Mutex
-	mu      sync.Mutex
-	online  map[string]*entry
+	addMu  sync.Mutex
+	mu     sync.Mutex
+	online map[string]*entry
+	// gone is when each Worker's last registered connection ended, in this
+	// process: the automatic removal honours it when the write of last_seen_at
+	// at that moment failed (epic E9).
+	gone    map[string]time.Time
 	nextGen uint64
 	now     func() time.Time
 	hooks   []func(Online, OpSession)
@@ -113,7 +118,7 @@ type entry struct {
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{online: map[string]*entry{}, now: time.Now}
+	return &Registry{online: map[string]*entry{}, gone: map[string]time.Time{}, now: time.Now}
 }
 
 // Add marks a Worker online with its session. A Worker that reconnects while
@@ -239,7 +244,25 @@ func (r *Registry) remove(id string, gen uint64) {
 	defer r.mu.Unlock()
 	if e := r.online[id]; e != nil && e.gen == gen {
 		delete(r.online, id)
+		r.gone[id] = r.now()
 	}
+}
+
+// goneTimes returns, for every Worker whose last registered connection ended
+// in this process, when it ended.
+func (r *Registry) goneTimes() map[string]time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.gone)
+}
+
+// goneAt reports when the last registered connection of the Worker ended in
+// this process; ok is false when none did.
+func (r *Registry) goneAt(id string) (at time.Time, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	at, ok = r.gone[id]
+	return at, ok
 }
 
 // Get returns the online record of a Worker.

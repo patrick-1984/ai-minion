@@ -44,13 +44,13 @@ func TestRegisterHandshake(t *testing.T) {
 		if len(admitted) != 1 || admitted[0].Mode != ModeRegister || admitted[0].PairingID != "" {
 			t.Errorf("admitted %+v", admitted)
 		}
-		if o.hub.Worker.Mode != ModeRegister || !bytes.Equal(o.hub.WorkerPub, wc.Key.Public()) || o.hub.Admitted ||
+		if o.hub.Worker.Mode != ModeRegister || !bytes.Equal(o.hub.WorkerPub, wc.Key.Public()) ||
 			!proto.HasFeature(o.hub.Worker.Features, proto.FeatureRegister) {
 			t.Errorf("hub result %+v", o.hub)
 		}
 		// The root of the first contact is the candidate pin and is handed
 		// to the caller before sig_worker, for the resume record.
-		if !bytes.Equal(o.worker.Pin.Pub, hub.root.Public()) || o.worker.Pin.Seq != 0 || !o.worker.PinChanged || o.worker.Admitted {
+		if !bytes.Equal(o.worker.Pin.Pub, hub.root.Public()) || o.worker.Pin.Seq != 0 || !o.worker.PinChanged {
 			t.Errorf("pin %+v", o.worker.Pin)
 		}
 		if auth.Mode != ModeRegister || !bytes.Equal(auth.Root, hub.root.Public()) ||

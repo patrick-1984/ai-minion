@@ -114,9 +114,6 @@ func TestLocalSocketServesTheLiveConnectorStatus(t *testing.T) {
 	if got.State != string(ConnConnected) || got.ConnectedSince == "" || got.StateDir != run.dir {
 		t.Fatalf("connected reply = %+v", got)
 	}
-	if got.PairingKnown || got.PendingPairingCode != "" {
-		t.Fatalf("the Worker has no pairing source, the reply must not claim one: %+v", got)
-	}
 	live, err := got.LiveStatus()
 	if err != nil || live.Connector.State != ConnConnected || live.Connector.ConnectedSince.IsZero() {
 		t.Fatalf("LiveStatus() = %+v, %v", live, err)
@@ -166,9 +163,6 @@ func TestLocalSocketStatusWithoutAConnectorIsIdle(t *testing.T) {
 	e := newEnv(t)
 	c, _, _ := startLocalWorker(t, e)
 	got := statusReply(t, c)
-	if got.PairingKnown {
-		t.Fatalf("reply = %+v", got)
-	}
 	if live, err := got.LiveStatus(); err != nil || live.Connector.State != "" {
 		t.Fatalf("LiveStatus() = %+v, %v", live, err)
 	}
@@ -192,20 +186,5 @@ func TestLocalStatusOpIsNotAnExecutorOp(t *testing.T) {
 func TestLiveStatusReplyRejectsAnInvalidTime(t *testing.T) {
 	if _, err := (LiveStatusReply{ConnectedSince: "yesterday"}).LiveStatus(); err == nil {
 		t.Fatal("an invalid time was accepted")
-	}
-}
-
-func TestLiveStatusSourceReportsWhetherItKnowsThePairingCode(t *testing.T) {
-	none, _ := LiveStatusSource{}.LiveStatus(context.Background())
-	if none.PairingKnown {
-		t.Fatal("a source without a pairing function claims to know")
-	}
-	idle, _ := LiveStatusSource{Pairing: func() (string, bool) { return "", false }}.LiveStatus(context.Background())
-	if !idle.PairingKnown || idle.PendingPairingCode != "" {
-		t.Fatalf("known and none = %+v", idle)
-	}
-	pend, _ := LiveStatusSource{Pairing: func() (string, bool) { return "MN-AAAA-BBBB", true }}.LiveStatus(context.Background())
-	if !pend.PairingKnown || pend.PendingPairingCode != "MN-AAAA-BBBB" {
-		t.Fatalf("pending = %+v", pend)
 	}
 }

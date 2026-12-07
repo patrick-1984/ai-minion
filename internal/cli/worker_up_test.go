@@ -802,22 +802,22 @@ func TestWorkerUpWithoutServiceManagerStartsAfterEnrollmentAndSave(t *testing.T)
 	f := newUpFixture(t, false)
 	f.deps.detectEnv.Exists = func(p string) bool { return p == "/.dockerenv" }
 	f.env["MINION_SHARE_EXISTING"] = "none"
-	token, join := testJoinToken(t, "https://hub.example")
-	var seen joinSeen
-	joinHook(t, f, &seen)
+	path, key := inviteKeyFile(t)
+	var seen inviteSeen
+	inviteHook(t, f, &seen)
 	started := false
 	f.deps.installLogin = func(_ context.Context, bin, dir string, out io.Writer) error {
 		started = true
-		if seen.invite.Value != join.Invite.String() || dir != f.stateDir() {
+		if strings.TrimSpace(seen.invite.Value) != key || dir != f.stateDir() {
 			t.Fatal("detached start before enrollment or with another state directory")
 		}
 		file := readConfig(t, dir)
-		if file["server"] != join.HubURL || file["share_existing"] != "none" || file["invite_key"] != "" || file["join"] != "" {
+		if file["server"] != "https://hub.example" || file["share_existing"] != "none" || file["invite_key"] != "" {
 			t.Fatal("unexpected saved Worker configuration")
 		}
 		return nil
 	}
-	if _, err := f.run("--join", token); err != nil || !started || len(f.runCalls()) != 0 {
+	if _, err := f.run("--server", "https://hub.example", "--hub-fingerprint", testHubFingerprint(), "--invite-key", path); err != nil || !started || len(f.runCalls()) != 0 {
 		t.Fatalf("started=%t service calls=%v err=%v", started, f.runCalls(), err)
 	}
 }

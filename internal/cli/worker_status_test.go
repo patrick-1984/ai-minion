@@ -103,8 +103,7 @@ func TestWorkerStatusPrintsEveryFactOfAPairedWorker(t *testing.T) {
 	sd := testStatusDeps(nil)
 	sd.live = func(string) agent.LiveSource {
 		return fakeLive{ls: agent.LiveStatus{
-			Connector:          agent.Status{State: agent.ConnBackoff, LastError: "dial: refused"},
-			PendingPairingCode: "MN-ABCD-EFGH",
+			Connector: agent.Status{State: agent.ConnBackoff, LastError: "dial: refused"},
 		}}
 	}
 	out, _, err := runWorkerCmds(t, sd, workerConfigDeps{}, "worker", "status", "--state-dir", dir, "--tmux-socket", "/tmp/x/tmux-1/default")
@@ -113,7 +112,7 @@ func TestWorkerStatusPrintsEveryFactOfAPairedWorker(t *testing.T) {
 	}
 	for _, want := range []string{
 		"v9.9.9", "lab-pi", "Hub\n", "https://hub.example:8443", "backoff", "dial: refused",
-		hubFpr, workerFpr, "paired to alice", "MN-ABCD-EFGH", "select (build)", "yes", "/tmp/x/tmux-1/default", "2\n",
+		hubFpr, workerFpr, "paired to alice", "select (build)", "yes", "/tmp/x/tmux-1/default", "2\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status lacks %q:\n%s", want, out)
@@ -158,6 +157,41 @@ func TestWorkerStatusJSONHasTheSameFacts(t *testing.T) {
 	if r.Version != "v9.9.9" || r.Mode != agent.ModeHub || r.HubURL != "https://hub.example" ||
 		r.HubFingerprint != hubFpr || r.WorkerFingerprint != workerFpr || !r.Paired || r.Owner != "alice" ||
 		r.Share.Mode != "select" || r.Sessions == nil || *r.Sessions != 2 || r.Connection.State != agent.ConnUnknown {
+		t.Fatalf("report = %+v", r)
+	}
+}
+
+// A registration that waits is reported from the Worker state when no Worker
+// runs (the Android app offers a new enrollment only without one).
+func TestWorkerStatusJSONReportsASavedRegistration(t *testing.T) {
+	dir := t.TempDir()
+	status := func() agent.StatusReport {
+		t.Helper()
+		out, _, err := runWorkerCmds(t, testStatusDeps(map[string]string{"MINION_SERVER": "https://hub.example"}), workerConfigDeps{},
+			"worker", "status", "--json", "--state-dir", dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r agent.StatusReport
+		if err := json.Unmarshal([]byte(out), &r); err != nil {
+			t.Fatalf("not JSON: %v\n%s", err, out)
+		}
+		return r
+	}
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := status(); r.RegistrationSaved {
+		t.Fatal("a registration was reported without one")
+	}
+	if err := st.SaveRegisterResume(context.Background(), store.RegisterResume{HubURL: "https://hub.example",
+		RootPub: bytes.Repeat([]byte{9}, 32), Serial: 1, CertSHA256: bytes.Repeat([]byte{1}, 32), Basis: store.RegisterBasisTLS,
+		RequestID: "req-1", Nonce: bytes.Repeat([]byte{2}, 32), State: store.RegisterAwaitingApproval}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	if r := status(); !r.RegistrationSaved || r.Paired {
 		t.Fatalf("report = %+v", r)
 	}
 }
@@ -214,48 +248,29 @@ func TestStatusSessionsOfAnUnknownSocketCannotBeCounted(t *testing.T) {
 	}
 }
 
-// Pairing data that no running Worker supplied is "unknown", never "none
-// pending", with or without a running Worker.
-func TestWorkerStatusSaysUnknownForPairingDataItDoesNotHave(t *testing.T) {
-	pairingLine := func(out string) string {
-		for _, l := range strings.Split(out, "\n") {
-			if strings.HasPrefix(l, "Pairing code:") {
-				return l
-			}
-		}
-		t.Fatalf("no pairing line in %s", out)
-		return ""
-	}
-	cases := []struct {
-		name  string
-		live  fakeLive
-		want  string
-		state string
-	}{
-		{"no Worker answered", fakeLive{err: agent.ErrNoLiveWorker}, "unknown", agent.PairingUnknown},
-		{"Worker without a pairing source", fakeLive{ls: agent.LiveStatus{Connector: agent.Status{State: agent.ConnConnected}}}, "unknown", agent.PairingUnknown},
-		{"Worker with nothing pending", fakeLive{ls: agent.LiveStatus{PairingKnown: true}}, "none pending", agent.PairingNone},
-		{"Worker with a pending code", fakeLive{ls: agent.LiveStatus{PendingPairingCode: "MN-AAAA-BBBB"}}, "MN-AAAA-BBBB", agent.PairingPending},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
+// TestRetirementStatusShowsNoPairingCode (epic E6, item A21): "worker status"
+// has no pairing code line and no pairing code in its JSON, whatever the
+// running Worker answers.
+func TestRetirementStatusShowsNoPairingCode(t *testing.T) {
+	for name, live := range map[string]fakeLive{
+		"no Worker answered":   {err: agent.ErrNoLiveWorker},
+		"a connected Worker":   {ls: agent.LiveStatus{Connector: agent.Status{State: agent.ConnConnected}}},
+		"a Worker in back-off": {ls: agent.LiveStatus{Connector: agent.Status{State: agent.ConnBackoff}}},
+	} {
+		t.Run(name, func(t *testing.T) {
 			sd := testStatusDeps(nil)
-			sd.live = func(string) agent.LiveSource { return c.live }
+			sd.live = func(string) agent.LiveSource { return live }
 			dir := t.TempDir()
 			out, _, err := runWorkerCmds(t, sd, workerConfigDeps{}, "worker", "status", "--state-dir", dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if line := pairingLine(out); !strings.Contains(line, c.want) || (c.want == "unknown" && strings.Contains(line, "none")) {
-				t.Errorf("line = %q, want %q", line, c.want)
-			}
 			js, _, err := runWorkerCmds(t, sd, workerConfigDeps{}, "worker", "status", "--json", "--state-dir", dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			var r agent.StatusReport
-			if err := json.Unmarshal([]byte(js), &r); err != nil || r.PairingState != c.state {
-				t.Errorf("pairing_state = %q (%v), want %q", r.PairingState, err, c.state)
+			if strings.Contains(out, "Pairing code") || strings.Contains(js, "pairing_state") || strings.Contains(js, "pending_pairing_code") {
+				t.Errorf("a pairing code field:\n%s\n%s", out, js)
 			}
 		})
 	}
@@ -283,9 +298,9 @@ func TestLocalLiveMapsTheAnswersOfTheLocalSocket(t *testing.T) {
 		return localLive{stateDir: stateDir, backend: b}.LiveStatus(context.Background())
 	}
 
-	b := &fakeBackend{raw: json.RawMessage(`{"state_dir":"` + filepath.ToSlash(dir) + `","state":"connected","owner":"alice","pairing_known":true}`)}
+	b := &fakeBackend{raw: json.RawMessage(`{"state_dir":"` + filepath.ToSlash(dir) + `","state":"connected","owner":"alice"}`)}
 	ls, err := ask(b, dir)
-	if err != nil || b.op != agent.OpLocalStatus || ls.Connector.State != agent.ConnConnected || ls.Connector.Welcome.Owner != "alice" || !ls.PairingKnown {
+	if err != nil || b.op != agent.OpLocalStatus || ls.Connector.State != agent.ConnConnected || ls.Connector.Welcome.Owner != "alice" {
 		t.Fatalf("answer = %+v, %v (op %q)", ls, err, b.op)
 	}
 	if _, err := ask(&fakeBackend{err: client.ErrWorkerNotRunning}, dir); !errors.Is(err, agent.ErrNoLiveWorker) {

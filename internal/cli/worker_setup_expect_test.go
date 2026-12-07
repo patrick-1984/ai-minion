@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"strings"
@@ -13,9 +14,20 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
+// fakeHubFingerprint is the fingerprint of the fake Hub of these tests (the
+// key of 32 bytes 0x09).
+func fakeHubFingerprint(t *testing.T) identity.Fingerprint {
+	t.Helper()
+	f, err := identity.FingerprintOf(bytes.Repeat([]byte{9}, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
 // Without hub_fingerprint the wizard asks for it after the address was typed
-// and before the address is checked, saves it with the address and pairs with
-// the expectation.
+// and before the address is checked, and saves it with the address for the
+// pairing of "worker up".
 func TestWorkerSetupAsksForTheHubFingerprintBeforeTheCheck(t *testing.T) {
 	fp := fakeHubFingerprint(t)
 	for name, answer := range map[string]string{"words": fp.Words(), "skip": "skip"} {
@@ -37,22 +49,15 @@ func TestWorkerSetupAsksForTheHubFingerprintBeforeTheCheck(t *testing.T) {
 			if !strings.Contains(out, "That is not a fingerprint") {
 				t.Errorf("an invalid answer was not explained:\n%s", out)
 			}
-			e, ok := r.enrollment()
-			if !ok {
-				t.Fatal("not paired")
-			}
 			saved := r.file()[config.KeyHubFingerprint]
 			if name == "skip" {
-				if saved != "" || e.Check() != store.HubCheckNone {
-					t.Fatalf("skip: saved %q, check %q", saved, e.Check())
+				if saved != "" {
+					t.Fatalf("skip: saved %q", saved)
 				}
 				return
 			}
-			if saved != fp.Words() || e.Check() != store.HubCheckFingerprint {
-				t.Fatalf("saved %q, check %q", saved, e.Check())
-			}
-			if !r.pair.calls[0].ExpectHub.MatchesFingerprint(fp) {
-				t.Fatal("the pairing did not get the expectation")
+			if saved != fp.Words() {
+				t.Fatalf("saved %q", saved)
 			}
 		})
 	}

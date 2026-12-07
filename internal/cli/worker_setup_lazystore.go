@@ -112,17 +112,6 @@ func (l *lazySetupStore) LoadEnrollment(ctx context.Context) (store.Enrollment, 
 	return r.LoadEnrollment(ctx)
 }
 
-func (l *lazySetupStore) LoadPairResume(ctx context.Context) (store.PairResume, error) {
-	r, ok, err := l.reader(ctx)
-	if err != nil {
-		return store.PairResume{}, err
-	}
-	if !ok {
-		return store.PairResume{}, store.ErrNoPairResume
-	}
-	return r.LoadPairResume(ctx)
-}
-
 func (l *lazySetupStore) LoadEnrollResume(ctx context.Context) (store.EnrollResume, error) {
 	r, ok, err := l.reader(ctx)
 	if err != nil {
@@ -177,30 +166,6 @@ func (l *lazySetupStore) UpdatePinRatchet(ctx context.Context, pub ed25519.Publi
 		return err
 	}
 	return w.UpdatePinRatchet(ctx, pub, seq, maxSerial, certSHA256, passed...)
-}
-
-func (l *lazySetupStore) SavePairResume(ctx context.Context, r store.PairResume) error {
-	w, err := l.writable(ctx)
-	if err != nil {
-		return err
-	}
-	return w.SavePairResume(ctx, r)
-}
-
-func (l *lazySetupStore) DeletePairResume(ctx context.Context) (bool, error) {
-	w, err := l.writable(ctx)
-	if err != nil {
-		return false, err
-	}
-	return w.DeletePairResume(ctx)
-}
-
-func (l *lazySetupStore) DeletePairResumeIf(ctx context.Context, pairingID, code string) (bool, error) {
-	w, err := l.writable(ctx)
-	if err != nil {
-		return false, err
-	}
-	return w.DeletePairResumeIf(ctx, pairingID, code)
 }
 
 func (l *lazySetupStore) SaveEnrollResume(ctx context.Context, r store.EnrollResume) error {

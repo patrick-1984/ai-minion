@@ -93,19 +93,3 @@ func TestUpSavesAllowNewSessionsOnlyWhenGiven(t *testing.T) {
 		t.Fatalf("an explicit --allow-new-sessions off was not saved: %q", got)
 	}
 }
-
-// A paused Worker that is not enrolled refuses the join: no pretended success.
-func TestJoinFromStdinRefusedWhilePaused(t *testing.T) {
-	f, _ := serviceGate(t, false, false, "build")
-	if err := agent.WritePause(f.stateDir(), true); err != nil {
-		t.Fatal(err)
-	}
-	text, tok := testJoinToken(t, "https://hub.example:8443")
-	_, err := stdinJoin(t, f, strings.NewReader(text+"\n"), "--share-existing", "none")
-	if err == nil || !strings.Contains(err.Error(), "paused") || strings.Contains(err.Error(), tok.Invite.String()[10:]) {
-		t.Fatalf("err = %v", err)
-	}
-	if len(f.runCalls()) != 0 {
-		t.Fatalf("a service was installed: %v", f.runCalls())
-	}
-}

@@ -27,44 +27,31 @@
 #                       where archives and the latest release are looked up
 #                       (mirrors, tests)
 #
-# With --join the installer then sets the machine up as a Worker, for the user
-# who runs it (no sudo): it runs the installed binary by its absolute path as
-#
-#     minion worker up --join - --share-existing <share>
-#
-# with the join token from the Hub's Add worker page on the standard input of
-# that one process: from MINION_JOIN (read once, then removed from the
-# environment) or, without it, asked for at a masked prompt on /dev/tty. The
-# token is in no argument list and in no file. If a Worker is already set up
-# for this user, "minion worker up" shows it and asks on the terminal whether to
-# replace it (default: no, nothing changes and the exit status is 0). Without
-# --join the installer only installs the binary, as before.
-#
-# With --server URL instead of --join the installer sets the machine up as a
-# Worker of the Hub at URL with an invitation code: it runs the installed
-# binary by its absolute path as
+# With --server URL the installer then sets the machine up as a Worker of the
+# Hub at URL with an invitation code, for the user who runs it (no sudo): it
+# runs the installed binary by its absolute path as
 #
 #     minion worker up --server URL --share-existing <share> [--code -]
 #
 # passing a --code given to it on, on the standard input of that one process
 # (--code - leaves the Worker the installer's own standard input); without
-# --code the Worker asks for the code on the terminal. --service and
-# --root work with it as with --join.
+# --code the Worker asks for the code on the terminal. If a Worker is already
+# set up for this user, "minion worker up" shows it and asks on the terminal
+# whether to replace it. Without --server the installer only installs the
+# binary. The join token (--join, MINION_JOIN) was retired in v0.30.0.
 #
-#     --join            install, then join the Hub of the token as a Worker
 #     --server URL      install, then set up a Worker of the Hub at URL
 #     --code CODE       the invitation code from the Hub (only with --server)
 #     --service         install a Linux system service for the invoking user
 #     --root            install and run the Worker as root on Linux
 #     --compose         create a Docker Compose project in this directory
-#                       (with --join, or with --server and --code)
+#                       (with --server and --code)
 #     --replace / --keep  answer the existing Worker question without a prompt
 #     --accept-usage    accept the Hub's usage disclosure for this enrollment
-#     --name NAME       the Worker's name in the Hub (only with --join or
-#                       --server)
+#     --name NAME       the Worker's name in the Hub (only with --server)
 #     --share all|none|later
 #                       what the new Worker shares first (default: all; change
-#                       it in the Hub). Only with --join or --server.
+#                       it in the Hub). Only with --server.
 #
 # The Hub's Add worker page offers a command that downloads this script to a
 # private file and checks its SHA-256 against the signed release manifest before
@@ -141,9 +128,9 @@ platform() {
 	printf '%s_%s\n' "$os" "$arch"
 }
 
-# Compose enrolls once with the token, or with --server and the invitation
-# code, on stdin. Its durable project contains only the image recipe and the
-# Worker state and cache, with no join token or code.
+# Compose enrolls once with --server and the invitation code on stdin. Its
+# durable project contains only the image recipe and the Worker state and
+# cache, with no code.
 compose_worker() (
 	if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
 		die "--compose requires Docker with the Compose plugin"
@@ -187,9 +174,7 @@ EOF
 	ready=1
 	if [ -n "$name" ]; then set -- --name "$name"; else set --; fi
 	if [ "$accept_usage" = 1 ]; then set -- "$@" --accept-usage; fi
-	if [ -z "$server" ]; then
-		printf '%s\n' "$tok" | docker compose run --build --rm -T minion-worker worker up --configure-only --join - --share-existing "$share" "$@"
-	elif [ "$code" = - ]; then
+	if [ "$code" = - ]; then
 		docker compose run --build --rm -T minion-worker worker up --configure-only --server "$server" --code - --share-existing "$share" "$@"
 	else
 		printf '%s\n' "$code" | docker compose run --build --rm -T minion-worker worker up --configure-only --server "$server" --code - --share-existing "$share" "$@"
@@ -201,7 +186,7 @@ EOF
 	printf 'Compose project: %s\n  docker compose logs minion-worker\n  docker compose stop minion-worker\n  docker compose start minion-worker\n' "$project_dir"
 )
 
-# sudo never receives the token in its arguments or environment. Preflight
+# sudo never receives the code in its arguments or environment. Preflight
 # runs a verified executable in a root-only temporary directory.
 authorized() {
 	if [ "$(id -u)" = 0 ]; then "$@"; else sudo -n -- "$@"; fi
@@ -209,13 +194,13 @@ authorized() {
 
 # need_systemd service: --service installs a systemd unit, so refuse early
 # (before any download or change) where there is none. The refusal names a
-# command that works: --service becomes --join ("Run as me"). --root needs no
-# systemd here: the Worker itself installs its unit, or without systemd starts
-# a root Worker at shell login.
+# command that works: the same command without --service ("Run as me").
+# --root needs no systemd here: the Worker itself installs its unit, or
+# without systemd starts a root Worker at shell login.
 need_systemd() {
-	[ "$(uname -s)" = Linux ] || die "--service needs Linux with systemd. Use \"Run as me\" instead: run the same command with --join instead of --service."
+	[ "$(uname -s)" = Linux ] || die "--service needs Linux with systemd. Use \"Run as me\" instead: run the same command without --service."
 	[ -d "${MINION_SYSTEMD_DIR:-/run/systemd/system}" ] && return 0
-	die "This computer does not run systemd (for example a container such as a Coder workspace), so no system service can be installed here. Use \"Run as me\" instead: run the same command with --join instead of --service; it starts the Worker now and again at login."
+	die "This computer does not run systemd (for example a container such as a Coder workspace), so no system service can be installed here. Use \"Run as me\" instead: run the same command without --service; it starts the Worker now and again at login."
 }
 
 worker_up() {
@@ -234,71 +219,31 @@ cleanup() {
 	[ -z "$new" ] || rm -f "$new"
 }
 
-# check_join asks before installing dependencies or changing the binary.
-# worker up returns the consent it recorded, which the actual join rechecks.
-check_join() {
-	set -- --prepare-join "$@"
-	consent=$(printf '%s\n' "$tok" | worker_up "$staged" --join - "$@") || return "$?"
-	if [ "$consent" = "minion: join skipped: existing Worker kept" ]; then
-		exit 0
-	fi
-	case $consent in
-	*[!0-9a-f]* | '') die "could not get the Worker profile decision; nothing was installed" ;;
-	esac
-	[ "${#consent}" = 64 ] || die "invalid Worker profile decision; nothing was installed"
-}
-
 join_worker() {
 	if [ "$accept_usage" = 1 ]; then set -- "$@" --accept-usage; fi
 	printf 'Joining the Hub as a Worker (initial sharing: %s; change it in the Hub)\n' "$share"
-	if [ -n "$server" ]; then
-		# An invitation code: passed on as given, on the standard input of
-		# that one process (sudo never receives it in its arguments); --code -
-		# leaves the Worker the caller's standard input; without --code the
-		# Worker asks for it on the terminal.
-		if [ -n "$decision" ]; then set -- "$decision" "$@"; fi
-		if [ "$code" = - ]; then
-			worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
-		elif [ -n "$code" ]; then
-			printf '%s\n' "$code" | worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
-			code=
-		else
-			worker_up "$dir/minion" --server "$server" --share-existing "$share" "$@" || return "$?"
-		fi
+	# An invitation code: passed on as given, on the standard input of that
+	# one process (sudo never receives it in its arguments); --code - leaves
+	# the Worker the caller's standard input; without --code the Worker asks
+	# for it on the terminal.
+	if [ -n "$decision" ]; then set -- "$decision" "$@"; fi
+	if [ "$code" = - ]; then
+		worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
+	elif [ -n "$code" ]; then
+		printf '%s\n' "$code" | worker_up "$dir/minion" --server "$server" --share-existing "$share" --code - "$@" || return "$?"
+		code=
 	else
-		printf '%s\n' "$tok" | worker_up "$dir/minion" --join - --join-consent "$consent" --share-existing "$share" "$@" || return "$?"
-		tok=
+		worker_up "$dir/minion" --server "$server" --share-existing "$share" "$@" || return "$?"
 	fi
 	printf 'install.sh: finished: the Worker is set up (see the summary above).\n'
 }
 
-# read_token sets tok from MINION_JOIN or a masked prompt on the terminal.
-read_token() {
-	if [ -z "$tok" ]; then
-		( : </dev/tty ) 2>/dev/null || die "--join needs the join token: set MINION_JOIN, or run this in a terminal to be asked for it"
-		old=$(stty -g </dev/tty 2>/dev/null) || die "could not read terminal settings to hide the join token"
-		trap 'stty "$old" </dev/tty; exit 130' HUP INT TERM
-		stty -echo </dev/tty 2>/dev/null || die "could not hide the join token; nothing was read"
-		printf 'Join token (from the Hub Add worker page; typing is hidden): ' >/dev/tty
-		IFS= read -r tok </dev/tty || tok=
-		stty "$old" </dev/tty || die "could not restore terminal settings"
-		trap - HUP INT TERM
-		printf '\n' >/dev/tty
-	fi
-	case $tok in
-	mnj1-*) ;;
-	*) die "that is not a join token: it starts with mnj1-. Copy the whole token from the Hub's Add worker page" ;;
-	esac
-}
-
 main() {
 	set -eu
-	tok=${MINION_JOIN:-}
 	unset MINION_JOIN MINION_JOIN_FILE
 	[ "${1:-}" = --end ] || die "this script was cut short: download it again"
 	shift
 	join=0
-	token=0
 	server=
 	code=
 	mode=user
@@ -308,10 +253,7 @@ main() {
 	accept_usage=0
 	while [ $# -gt 0 ]; do
 		case $1 in
-		--join)
-			join=1
-			token=1
-			;;
+		--join) die "--join and join tokens were retired in v0.30.0: use the command from the Hub's Add worker page (--server URL --code CODE)" ;;
 		--server)
 			[ $# -ge 2 ] || die "--server needs the Hub address"
 			server=$2
@@ -343,13 +285,12 @@ main() {
 			name=$2
 			shift
 			;;
-		*) die "unknown option '$1' (supported: --join, --server URL, --code CODE, --service, --root, --compose, --share all|none|later, --name NAME, --replace, --keep, --accept-usage)" ;;
+		*) die "unknown option '$1' (supported: --server URL, --code CODE, --service, --root, --compose, --share all|none|later, --name NAME, --replace, --keep, --accept-usage)" ;;
 		esac
 		shift
 	done
 	[ -z "$code" ] || [ -n "$server" ] || die "--code needs --server and the Hub address"
 	if [ -n "$server" ]; then
-		[ "$token" = 0 ] || die "choose either --join (a join token) or --server (an invitation code)"
 		# The container of --compose has no terminal to ask for the code on.
 		[ "$mode" != compose ] || [ -n "$code" ] || die "--compose with --server needs the invitation code: add --code CODE (or --code - with the code on standard input)"
 		join=1
@@ -359,7 +300,7 @@ main() {
 	*) die "--share must be all, none or later" ;;
 	esac
 	if [ "$accept_usage" = 1 ]; then
-		[ "$join" = 1 ] || die "--accept-usage needs an enrollment mode such as --join or --compose"
+		[ "$join" = 1 ] || die "--accept-usage needs an enrollment mode such as --server or --compose"
 		printf '%s\n' "Usage monitoring for this enrollment" \
 			"The Hub administrator and Worker owner can see usage for every session, including unshared sessions." \
 			"Reports may include session names, folders, models, account identifiers, timing, token counts, costs and usage limits." \
@@ -369,7 +310,7 @@ main() {
 	fi
 	if [ "$join" = 1 ]; then
 		case $mode in
-		user) [ "$(id -u)" != 0 ] || die "run --join without sudo, or give --root to run a root Worker" ;;
+		user) [ "$(id -u)" != 0 ] || die "run this without sudo, or give --root to run a root Worker" ;;
 		service)
 			need_systemd service
 			if [ "$(id -u)" = 0 ]; then target_user=${SUDO_USER:-}; else target_user=$(id -un); fi
@@ -377,7 +318,7 @@ main() {
 			;;
 		root) [ "$(uname -s)" = Linux ] || die "--root needs Linux" ;;
 		esac
-		[ -n "$server" ] || read_token
+		[ -n "$server" ] || die "--$mode needs --server and the Hub address, with the invitation code (--code CODE)"
 		case $mode in
 		service | root)
 			if [ "$(id -u)" != 0 ]; then
@@ -444,13 +385,9 @@ main() {
 		authorized install -m 0755 "$tmp/minion" "$staged"
 		;;
 	esac
-	if [ "$join" = 1 ] && [ -z "$server" ]; then
-		if [ -n "$decision" ]; then check_join "$decision" "$@"; else check_join "$@"; fi
-	fi
 	install_tmux
 	if [ "$join" = 1 ]; then
-		if [ -n "$server" ]; then unused="the invitation code was not used"; else unused="the join token was not used"; fi
-		command -v tmux >/dev/null 2>&1 || die "tmux is needed for a Worker and could not be installed; install tmux and run this again (nothing was joined, $unused)"
+		command -v tmux >/dev/null 2>&1 || die "tmux is needed for a Worker and could not be installed; install tmux and run this again (nothing was joined, the invitation code was not used)"
 	fi
 
 	case $mode in

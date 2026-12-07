@@ -148,7 +148,6 @@ POST routes behind `gate` (36). "Result" = what answers the htmx call. U = any s
 
 | POST path | Handler | Role | Op called | Result |
 |---|---|---|---|---|
-| `/workers/add` | `handleAddWorker` (`page_addworker.go:148`) | U | `pairing_claim` | fragment `worker_added` or `form-error` |
 | `/workers/add/code` | `handleAddWorkerCode` (`page_invitation_codes.go`) | U | `invitation_create` | fragment `code_created` or error |
 | `/workers/add/key` | `handleAddWorkerKey` (`page_invitation_codes.go`) | U | none: the key service (`SetOneTimeKeys`), one-time keys only | fragment `small_key_created` or error |
 | `/account/sessions` | `handleAccountSessions` (`page_account.go:150`) | U | `account_prefs_set` | result text; refused while acting as another user |
@@ -156,7 +155,6 @@ POST routes behind `gate` (36). "Result" = what answers the htmx call. U = any s
 | `/workers/update-all` | `handleWorkersUpdateAll` (`:131`) | U (UI: admin only) | `worker_update` per Worker | result fragment |
 | `/workers/{worker}/approve` | `handleWorkerApprove` (`page_worker_approval.go:49`) | U | `worker_approve` | "The Worker is approved. It reconnects within moments and then receives operations." |
 | `/workers/{worker}/remove` | `handleWorkerRemove` (`:50`) | U | `worker_remove` | "The Worker is removed." |
-| `/workers/{worker}/repair-pairing` | `handleWorkerRepairPairing` (`:51`) | U | `worker_pairing_reissue` | "Pairing re-issued for 10 minutes. Run minion worker pair ..." |
 | `/registrations/{id}/approve` | `handleRegistrationApprove` (`page_registrations.go:314`) | U | `registration_request_approve` (an admin with `owner_id`; a user with `confirmation_code`) | the menu reloaded with the outcome; a wrong code says how many attempts are left |
 | `/registrations/{id}/reject` | `handleRegistrationReject` (`:314`) | U | `registration_request_reject` | same |
 | `/register/{id}/signin` | `handleRegisterSignIn` (`page_register.go:438`) | public (cross-origin protected) | none: the local login (`registration_local_accounts`), then the registrations service | result |
@@ -255,7 +253,6 @@ Auth/REST endpoints used by the UI JS (outside `W/`, served by other modules): `
   - Else `p.result-count[data-summary]`, `.Notice`, `section.worker-facts` `dl.facts-grid`: Status, Kind, Owner (if set), Version (build, "-> UpdateTo", `(UpdateBlock)`), Protocol, Sessions (session host text/`data-session-host`), Worker id `<code>`.
   - If the Worker reported `login_startup_outdated` (v0.20.6): `p.notice-warning[data-login-startup-outdated]` "Login startup is outdated — run `minion worker up` on this host to remove the 'Done' messages in new shells."
   - Pending: warning banner (`data-pending-banner`), `worker_pending_facts`, `worker_approval_buttons` (Approve / Remove, see 2.5).
-  - `.Worker.RepairURL` (worker never connected): form `action=RepairURL` hx-confirm "Re-issue pairing for worker N? For 10 minutes ..." button "Re-issue pairing" `data-control=repair-pairing`, `data-key=worker-repair-<id>`.
   - `.Operate` (owner or admin): "New session" form (`NewURL`, `data-control=new-session`, `data-key=worker-actions-<id>`) or disabled variant with `NewSessionRefused` help (`data-hidden-refused`).
   - `RemoveURL` and not pending: `details.forget-worker[data-keep-open]` "Forget this Worker" with form `action=RemoveURL` hx-confirm "Forget worker N? It must be paired again to connect to this Hub." button "Forget (remove) this Worker" `data-control=forget` btn-danger.
   - Section "Sessions": link "In the session list" (`data-control=session-list`) when sessions exist; `session_table` (without Worker column, `OnWorker`) or empty state `[data-sessions-empty=<reason>]` with reason text variants: failed (session list error + "minion worker status"), waiting, none, offline, plus "Choose New session to start one." when `Operate`.
@@ -274,8 +271,7 @@ Result lines; `p[data-debug-note]` + `pre[data-debug-command]` when worker disal
 - Header "Add worker", p "A worker is a machine that hosts terminal sessions. Choose how it joins your space."
 - Panel `[data-code-panel]` "Invite with a code" (`_invitation_codes.html` `invite_code_panel`): form `hx-post=/workers/add/code hx-target=#code-result` fields `name` (optional), `validity` select (1 hour preselected; "Unlimited" and a typed `validity_other` for an admin; label adds "(at most 1 week)" otherwise), `max_uses` (1; max 100, admin 1 000 000), admin only `kind` (private/infrastructure) and checkbox `approve_at_once` (unchecked); submit "Create the code". Result fragment `code_created` (`div.secret[data-code-created]`): the code `#code-value`, the one line `pre#code-command` (`minion worker up --server <url> --code <code>`), the usage disclosure, the installer commands of this Hub's release `hosted_code` (`#code-oneliner`, `#code-masked`, `#code-service-install`, `#code-root-install`, verified `#code-verified`, `#code-verified-masked`), each with a copy button.
 - Panel `[data-small-device-key]` "One-time key for a small device (ESP32, OpenWrt)": form `hx-post=/workers/add/key hx-target=#key-result` fields `name`, `ttl` select, admin only `kind`; submit "Create the key". Result fragment `small_key_created`: the key `textarea#small-key` with copy button, the bound Hub words `[data-hub-words]`, no command.
-- `div.method-grid`: panel "Pair with a code": form `hx-post=/workers/add hx-target=#pair-result` fields `code` (required, placeholder MN-ABCD-EFGH, maxlength 32), `name` (optional), submit "Add the Worker", `div#pair-result`; if `.Data.HubFull`: `details[data-hub-fingerprint]` "Give the Worker this Hub's fingerprint" showing fingerprint words/hex, `pre#hub-join` (`minion worker join <url> --hub-fingerprint <fp>`), button `data-copy="#hub-join"`.
-- Result fragment `worker_added` (`notice-positive`): "N is now in your space.", warnings, text "It appears in your workers as pending approval ... approve it" (link `/workers`). Errors via `pairingErrorText` (invalid/expired code, too many attempts, worker offline, rate limited, already paired, not allowed).
+- The panel "Pair with a code" (the pairing code a Worker showed, `POST /workers/add`, op `pairing_claim`) and its Hub fingerprint aid were retired with the pairing code (epic E6).
 - `p[data-registrations-link]` at the bottom: the link to `/registrations`.
 
 ### 2.9 `/invitations` (invitations.html)
@@ -378,20 +374,15 @@ Notation: `[page] element -> POST target`. Page/element names refer to section 2
 4. Success -> navigate to `/`. Warning text on page: all API keys are revoked on change.
 
 ### 3.4 Add a worker
-Entry points: nav "Add worker" (`/workers/add`), "Add worker" buttons on `/`, `/workers`, `/invitations`, empty state `no_workers`, link in `code_created`/`worker_added` fragments.
+Entry points: nav "Add worker" (`/workers/add`), "Add worker" buttons on `/`, `/workers`, `/invitations`, empty state `no_workers`, link in the `code_created` fragment.
 **A. Invitation code (U)** (`/workers/add`, panel `[data-code-panel]`):
 1. Optional `name`, choose the validity (non-admin max 1 week; admin also unlimited or typed), the number of machines, and as admin the kind and "Approve the Worker at once".
 2. Submit "Create the code" -> `POST /workers/add/code` (`hx-target=#code-result`) -> op `invitation_create`.
 3. Fragment `code_created`: copy the code `#code-value` or the one line `#code-command`, or an installer command (`hosted_code`); all copy via `/onboarding.js`.
 4. Run on the machine; the new Worker enrolls as **pending** (approved at once only for an admin's invitation with that option); approve (3.6). The code is shown again on `/invitations` (3.7).
-**B. Fingerprint-pinned pairing aid** (`details[data-hub-fingerprint]`): copy `minion worker join <hub> --hub-fingerprint <fp>` (`#hub-join`, `data-copy`), needs Worker >= v0.11.0.
-**C. Pairing code** (`/workers/add`, panel "Pair with a code"):
-1. On the machine: `minion worker pair` shows code `MN-ABCD-EFGH`.
-2. Enter `code` (+ optional `name`) -> `POST /workers/add` (`hx-target=#pair-result`) -> op `pairing_claim`.
-3. Success fragment `worker_added` ("N is now in your space", pending approval, warnings). Failures: invalid/expired code, attempts exceeded, worker offline, rate-limited, already paired, forbidden (`pairingErrorText`, `page_addworker.go`).
+**B. and C.** (the fingerprint-pinned pairing aid and the pairing code) were retired with the pairing code (epic E6).
 **D. Registration requests** (menu `/registrations`, v0.28.0; the Pairing requests panel is removed): a Worker that registered itself with a sign-in is listed with its name, account, source address, platform, time and fingerprint words. Admin: confirmation code, owner field (the linked Hub user, fixed; otherwise this admin, changeable), Approve -> `POST /registrations/{id}/approve` -> op `registration_request_approve`; Reject -> `POST .../{id}/reject` -> op `registration_request_reject`. User: their own requests, field "Confirmation code shown on the client", Approve, Reject. The badge, the admin notice line and the list refresh through `GET /live/registrations`. The registration page `/register/{id}` has the same controls for a session that may approve the request.
 **E. One-time key for a small device (U)** (panel `[data-small-device-key]`): `POST /workers/add/key` -> the key service (no operation) -> fragment `small_key_created`, the key once; the device enrolls with it (thin Workers, ESP32 `enroll`).
-**F. Repair pairing** (worker never connected): see 3.6.
 
 ### 3.5 Worker detail and session control
 1. Open worker: link `a[data-control=name][data-worker-link]` in a row, or row click (`tr[data-row-link=worker]`, handled by inspector.js), or scope links (`?scope=all`, admin).
@@ -418,8 +409,7 @@ On `/`, `/workers`, `/sessions`, `/workers/{id}`: click on a `data-inspect` sess
 1. New Worker appears **pending approval** (badge, `worker_pending_facts` fingerprint words/hex, host name, source address, hub check) in `/workers`, `/workers/{id}`, `/` attention list ("Worker N is waiting for approval." + "Review worker"), and the `p[data-pending-banner]` count.
 2. Approve: form (hidden `fingerprint`) -> `POST /workers/{worker}/approve` (op `worker_approve`; confirm text "compare all six words"); success text "The Worker is approved. It reconnects within moments and then receives operations."
 3. Remove (pending row) -> `POST /workers/{worker}/remove` (op `worker_remove`; confirm); "Forget" on an approved worker -> same endpoint.
-4. Repair pairing (worker never connected; `RepairURL`): `POST /workers/{worker}/repair-pairing` (op `worker_pairing_reissue`, 10 min).
-5. Results land in `#list-result` (live-list pages keep focus via `data-key`/`data-control`).
+4. Results land in `#list-result` (live-list pages keep focus via `data-key`/`data-control`).
 
 ### 3.7 Invitations (U; admin extras)
 1. `/invitations` makes nothing: codes and keys are made on `/workers/add` (3.4).

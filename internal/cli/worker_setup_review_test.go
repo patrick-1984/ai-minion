@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/setup"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -28,8 +31,8 @@ func (r *setupRig) sameState(tty bool) *setupRig {
 	return r2
 }
 
-// pairedAt runs the interactive wizard once so that the Worker is paired with
-// the Hub at addr, and returns the rig.
+// pairedAt runs the interactive wizard once with the Hub at addr, pairs the
+// Worker with that Hub as "worker up" does, and returns the rig.
 func pairedAt(t *testing.T, addr string) *setupRig {
 	t.Helper()
 	r := newSetupRig(t, true, "build")
@@ -39,6 +42,17 @@ func pairedAt(t *testing.T, addr string) *setupRig {
 	defer cancel()
 	if err := r.run(ctx, k.r); err != nil {
 		t.Fatalf("first setup: %v\n%s", err, r.stdout)
+	}
+	st, err := store.OpenContext(ctx, r.state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enr := agent.Enrollment{Pin: identity.Pin{Pub: bytes.Repeat([]byte{9}, 32)}, WorkerID: "w-1", Owner: "alice", HubURL: addr}
+	if err := agent.NewEnrollments(st, r.state).Commit(ctx, enr); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if e, ok := r.enrollment(); !ok || e.Owner != "alice" || e.HubURL != addr {
 		t.Fatalf("enrollment = %+v, %v; want alice at %s", e, ok, addr)
@@ -59,7 +73,7 @@ func TestWorkerSetupChangingTheHubKeepsThePairingAndTheConfiguration(t *testing.
 		if !errors.Is(err, setup.ErrHubChange) {
 			t.Fatalf("err = %v, want ErrHubChange", err)
 		}
-		for _, want := range []string{"paired with the Hub at " + a, "not the one at " + b, "Nothing was changed", "--new-code", "minion worker reset"} {
+		for _, want := range []string{"paired with the Hub at " + a, "not the one at " + b, "Nothing was changed", "minion worker up --server", "minion worker reset"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error lacks %q: %v", want, err)
 			}
@@ -78,9 +92,6 @@ func TestWorkerSetupChangingTheHubKeepsThePairingAndTheConfiguration(t *testing.
 		}
 		if strings.Contains(r2.stdout.String(), "already paired") || strings.Contains(r2.stdout.String(), "Setup is done") {
 			t.Errorf("setup reported success:\n%s", r2.stdout)
-		}
-		if r2.pair.n() != 0 {
-			t.Error("a pairing ran")
 		}
 	})
 
@@ -195,9 +206,6 @@ func TestWorkerSetupStandaloneInvitationFlagDoesNotPromiseAnAutomaticEnrollment(
 			if _, ok := r.enrollment(); ok {
 				t.Error("setup enrolled the Worker")
 			}
-			if r.pair.n() != 0 {
-				t.Error("a pairing ran")
-			}
 			if _, has := r.file()[config.KeyInviteKey]; has {
 				t.Error("the invitation key was stored in the config file")
 			}
@@ -221,9 +229,6 @@ func TestWorkerSetupWithAStoredInvitationKeySaysUpUsesIt(t *testing.T) {
 	}
 	if got := r.file()[config.KeyInviteKey]; got != "mnk_stored.stored" {
 		t.Errorf("the stored key = %q, want it kept", got)
-	}
-	if r.pair.n() != 0 {
-		t.Error("a pairing ran")
 	}
 }
 
@@ -258,17 +263,17 @@ func TestWorkerUpGateHonoursAStoredInvitationKeyAndAnEmptyFlag(t *testing.T) {
 	}
 
 	t.Run("stored key: no pairing code", func(t *testing.T) {
-		out, rig := run(t)
-		if rig.pair.n() != 0 || strings.Contains(out, "Pairing code:") || !strings.Contains(out, "An invitation key was given") {
-			t.Errorf("pairings = %d, output:\n%s", rig.pair.n(), out)
+		out, _ := run(t)
+		if strings.Contains(out, "Pairing code:") || !strings.Contains(out, "An invitation key was given") {
+			t.Errorf("output:\n%s", out)
 		}
 	})
 	t.Run("an empty --invite-key hides the stored key", func(t *testing.T) {
-		out, rig := run(t, "--invite-key", "")
+		out, _ := run(t, "--invite-key", "")
 		// Without the key the Worker registers by a sign-in (Enter at the
 		// invitation code).
-		if rig.pair.n() != 0 || strings.Contains(out, "An invitation key was given") || !strings.Contains(out, "Registered as") {
-			t.Errorf("pairings = %d, output:\n%s", rig.pair.n(), out)
+		if strings.Contains(out, "An invitation key was given") || !strings.Contains(out, "Registered as") {
+			t.Errorf("output:\n%s", out)
 		}
 	})
 }

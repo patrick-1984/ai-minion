@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
@@ -433,5 +434,108 @@ func TestRunHubRestoreCarriesLoginKeys(t *testing.T) {
 	got, err := r.APIKeyByID(ctx, key.ID)
 	if err != nil || got.Origin != store.APIKeyOriginLogin || got.DeviceLabel != "laptop" || got.ExpiresAt != 0 {
 		t.Fatalf("restored key = %+v, %v", got, err)
+	}
+}
+
+// Migration 0049 (retirement of the pairing code, epic E6): an archive of the
+// schema before it (v0.29.0) restores, and at its next start the restored Hub
+// has no pairing tables and no reusable key a person created.
+func TestRunHubRestoreOfASchema48ArchiveRetiresPairing(t *testing.T) {
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, "0049"), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO invitation_keys (id, secret_hash, mode, kind, ttl, creator_id, created_at)
+		VALUES ('k-reusable', randomblob(32), 'reusable', 'private', 'unlimited', 'u1', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`archive schema (\d+), written by minion [^;]+; installed schema (\d+)`).FindStringSubmatch(out.String())
+	if m == nil || m[1] != "48" {
+		t.Fatalf("want archive schema 48 in %q", out.String())
+	}
+	if n, err := strconv.Atoi(m[2]); err != nil || n < 49 {
+		t.Fatalf("installed schema %q, want 49 or later", m[2])
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	var revoked bool
+	if err := r.DB().QueryRowContext(ctx, `SELECT revoked FROM invitation_keys WHERE id = 'k-reusable'`).Scan(&revoked); err != nil || !revoked {
+		t.Fatalf("the reusable key after the restore: revoked %v, %v", revoked, err)
+	}
+	var tables int
+	if err := r.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('pending_pairings', 'used_pairing_codes')`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("pairing tables after the restore: %d, %v", tables, err)
+	}
+}
+
+// The Hub migration of the automatic removal (epic E9; 0050,
+// found by its name): an archive of the schema before it restores, and the
+// restored Hub's Workers start with the time of the migration, as does the
+// Hub value last_alive_at.
+func TestRunHubRestoreOfAnArchiveBeforeLastSeenGainsIt(t *testing.T) {
+	ctx := context.Background()
+	names, err := filepath.Glob(filepath.Join("..", "hub", "store", "migrations", "*_worker_last_seen.sql"))
+	if err != nil || len(names) != 1 {
+		t.Fatalf("migration *_worker_last_seen.sql: %v, %v", names, err)
+	}
+	prefix := filepath.Base(names[0])[:4]
+	src := filepath.Join(t.TempDir(), "hub")
+	s, err := store.Open(src, store.WithMigrations(migrationsBelow(t, prefix), "migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := bytes.Repeat([]byte{7}, 32)
+	if _, err := s.DB().ExecContext(ctx, `INSERT INTO workers (id, worker_pub, name, owner_id, kind, created_at) VALUES ('w1', ?, 'pi', 'u1', 'private', 1000)`, pub); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "hub.tar.gz")
+	if err := runHubBackup(ctx, &bytes.Buffer{}, hubBackupDeps{}, src, archive, plainBackup); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "restored")
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	var out bytes.Buffer
+	before := time.Now().Truncate(time.Second).UnixMilli()
+	if err := runHubRestore(ctx, &out, hostOnly, dst, archive, false, "", 0); err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`archive schema (\d+), written by minion [^;]+; installed schema (\d+)`).FindStringSubmatch(out.String())
+	want, _ := strconv.Atoi(prefix)
+	if m == nil || m[1] != strconv.Itoa(want-1) {
+		t.Fatalf("want archive schema %d in %q", want-1, out.String())
+	}
+	r, err := store.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	after := time.Now().UnixMilli()
+	var seen int64
+	if err := r.DB().QueryRowContext(ctx, `SELECT last_seen_at FROM workers WHERE id = 'w1'`).Scan(&seen); err != nil || seen < before || seen > after {
+		t.Fatalf("restored last_seen_at = %d, %v; want the time of the migration (%d to %d)", seen, err, before, after)
+	}
+	var alive string
+	if err := r.DB().QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, store.LastAliveAtKey).Scan(&alive); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := strconv.ParseInt(alive, 10, 64); err != nil || n < before || n > after {
+		t.Fatalf("restored last_alive_at = %q, %v", alive, err)
 	}
 }

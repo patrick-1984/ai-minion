@@ -157,8 +157,8 @@ exactly the directory this command saved to.
 
 A Worker that was never set up (no --share-existing, MINION_SHARE_EXISTING or
 config file value, and no choice saved by "minion worker setup") gets the
-first-run wizard when this runs in a terminal: what to share, the Hub address
-and a pairing code. The Hub join command supplies the Hub and invitation.
+first-run wizard when this runs in a terminal: what to share and the Hub
+address. The Hub's command supplies the Hub and the invitation code.
 On a fresh unattended installation it uses --non-interactive-share all,
 sharing every session (change it in the Hub). Other unattended commands
 need an explicit sharing choice. Under sudo the sharing question lets you
@@ -168,17 +168,7 @@ Worker that is about to pair still asks for the Hub fingerprint.
 The quickest way to join a Hub is the line from the Hub's "Add worker" page:
 --server <url> --code MN-... (or --code - for the first line of standard
 input, MINION_CODE_FILE with the path of a private file that holds the code,
-or the code typed when this command asks for it). A join token that a Hub
-made before it had invitation codes still works while it is valid:
---join mnj1-... (or MINION_JOIN, or MINION_JOIN_FILE with the path of a
-file that holds it). It holds the Hub URL, the full Hub fingerprint and a
-one-time invitation key, and sets --server, --hub-fingerprint and
---invite-key: the Worker connects only to the Hub with that fingerprint and
-enrolls with the key, which works once and expires. Giving one of these three
-with a different value is an error. The Hub address and fingerprint are saved
-for the service; the token itself is never saved or printed. --join - reads
-the token from the first line of standard input (at most 4096 bytes), so that it
-is in no argument list; sharing behaves exactly as with --join <token>.
+or the code typed when this command asks for it).
 
 "worker up" first runs the pre-start hooks (for example invitation
 enrollment) and reports their result. A failing hook stops the command with an
@@ -205,10 +195,10 @@ to the mounted file during configuration.`,
 	cmd.Flags().String("non-interactive-share", "", "Initial sharing choice (all, none or later) for an unattended Worker with no saved choice")
 	cmd.Flags().StringVar(&asUser, "as-user", "", "Install the service for this Unix user (needs root; default: the user that ran sudo)")
 	addSettingFlags(cmd, deps.registry(), config.ScopeWorker)
-	addJoinFlag(cmd, deps.registry())
 	addCodeFlag(cmd)
+	addNewKeyFlag(cmd)
 	addReplaceFlags(cmd)
-	cmd.Long += registerHelp
+	cmd.Long += registerHelp + newKeyHelp
 	return cmd
 }
 
@@ -226,51 +216,34 @@ the window can be closed. Without a terminal the service takes it over at
 once, and minion worker status shows the sign-in and the confirmation code.`
 
 func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnly bool, asUser string) error {
-	// First of all, before a join token is expanded or any setup runs: the
+	// First of all, before any setup runs: the
 	// Worker never runs as LocalSystem (it would run the user's binary as
 	// SYSTEM); LocalSystem has no UAC split token, so the token SID is read.
 	if err := service.RefuseSystem(systemAccount()); err != nil {
 		return err
 	}
-	// A join token becomes --server, --hub-fingerprint and --invite-key before
-	// anything else looks at the settings (worker_join_token.go). Its
-	// process-list warning comes with the other secret warnings below.
 	upEnv := deps.run.lookupEnv
 	if upEnv == nil {
 		upEnv = os.LookupEnv
-	}
-	join, err := expandJoinToken(cmd, deps.registry(), upEnv)
-	if err != nil {
-		return err
-	}
-	if join.Warning != "" {
-		w := deps.run.stderr
-		if w == nil {
-			w = cmd.ErrOrStderr()
-		}
-		_, _ = fmt.Fprintln(w, join.Warning)
 	}
 	det := service.Detect(deps.detectEnv)
 	// The sources of an invitation code are checked before anything else
 	// happens; the code itself is read once it is known to be needed
 	// (worker_code_input.go).
-	code, err := newUpCode(cmd, deps.codes, deps.registry(), upEnv, join.Applied)
+	code, err := newUpCode(cmd, deps.codes, deps.registry(), upEnv)
 	if err != nil {
 		return err
 	}
 	deps.code = code
-	codeReplace := false
-	if !join.Applied {
-		if codeReplace, err = code.replaces(cmd, deps.registry(), upEnv); err != nil {
-			return err
-		}
+	codeReplace, err := code.replaces(cmd, deps.registry(), upEnv)
+	if err != nil {
+		return err
 	}
-	if replaceRequested(cmd) && !join.Applied && !codeReplace {
-		return errors.New("--replace, --keep and --interactive-replace go with --join, or with --server and an invitation code: " +
+	if replaceRequested(cmd) && !codeReplace {
+		return errors.New("--replace, --keep and --interactive-replace go with --server and an invitation code: " +
 			"they decide what happens to an existing Worker when it joins a Hub")
 	}
-	joinArg, _ := cmd.Flags().GetString("join")
-	if !foreground && (codeReplace || (join.Applied && (replaceRequested(cmd) || strings.TrimSpace(joinArg) == "-"))) {
+	if !foreground && codeReplace {
 		handled, err := runWorkerUpReplace(cmd, deps, det, asUser, configureOnly, replaceRequested(cmd))
 		if handled {
 			if errors.Is(err, errReplaceDeclined) {
@@ -281,9 +254,6 @@ func runWorkerUp(cmd *cobra.Command, deps workerUpDeps, foreground, configureOnl
 				return err
 			}
 			return deps.code.followUp()
-		}
-		if consent, _ := cmd.Flags().GetString("join-consent"); consent != "" {
-			deps.requireLive = true
 		}
 	} else if replaceRequested(cmd) && foreground {
 		return errors.New("--replace, --keep and --interactive-replace do not work with --foreground")
@@ -365,17 +335,10 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 			return err
 		}
 		res.File = file
-		// A Hub pin saved in the config file beforehand is never replaced
-		// by a join token: checked before the wizard or anything else.
-		if err := joinFileConflict(cmd, reg, file); err != nil {
-			return err
-		}
 	}
+	hubBefore, _ := config.ResolveWorkerHub(res)
 	if core, err := config.ResolveWorkerCore(res); err == nil {
 		st := &upState{dir: core.StateDir}
-		if err := refuseJoinWhilePaused(cmdContext(cmd), cmd, st); err != nil {
-			return err
-		}
 		if err := deps.code.prepare(cmdContext(cmd), cmd, res, st, stderr); err != nil {
 			return err
 		}
@@ -384,12 +347,34 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 	if err := sd.firstRun(cmd, res, nil, nil); err != nil {
 		return err
 	}
-	if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
-		core, err := config.ResolveWorkerCore(res)
+	// A Hub address that the wizard asked for: the code is read, or the
+	// sign-in chosen, now.
+	if hubBefore.Server == "" && sd.loadConfig != nil {
+		file, err := loadConfigFile(res, sd.loadConfig)
 		if err != nil {
 			return err
 		}
-		if err := prepareUpUsage(cmd, deps, res, core.StateDir, nil); err != nil {
+		res.File = file
+		if core, err := config.ResolveWorkerCore(res); err == nil {
+			if err := deps.code.prepare(cmdContext(cmd), cmd, res, &upState{dir: core.StateDir}, stderr); err != nil {
+				return err
+			}
+		}
+	}
+	// The usage acceptance is staged for the enrollment that follows: with
+	// --new-key after the renewal, so that the old enrollment never takes it.
+	stageUsage := func() error {
+		if accept, _ := cmd.Flags().GetBool("accept-usage"); accept {
+			core, err := config.ResolveWorkerCore(res)
+			if err != nil {
+				return err
+			}
+			return prepareUpUsage(cmd, deps, res, core.StateDir, nil)
+		}
+		return nil
+	}
+	if !deps.code.renews() {
+		if err := stageUsage(); err != nil {
 			return err
 		}
 	}
@@ -410,13 +395,33 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 		return err
 	}
 	s := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger}
+	afterRenewal := func(err error) error { return err }
+	if deps.code.renews() {
+		// A Worker that runs on this state (the service) would lose its key
+		// to this one, which could not start next to it.
+		if !agent.LifecycleAvailable(core.StateDir) {
+			return fmt.Errorf("--%s: %w; nothing was changed", newKeyFlag, agent.ErrStateInUse)
+		}
+		if err := deps.code.newKeyBound(cmdContext(cmd), &upState{dir: core.StateDir}); err != nil {
+			return err
+		}
+		var stop func()
+		if s, stop, err = renewWorkerKey(cmdContext(cmd), s, deps.codes, code, cmd.OutOrStdout()); err != nil {
+			return err
+		}
+		defer stop()
+		afterRenewal = errAfterNewKey
+		if err := stageUsage(); err != nil {
+			return afterRenewal(err)
+		}
+	}
 	// A registration that waits is continued by the foreground Worker.
 	var f *regFront
 	approved := false
 	if code != nil {
 		v, err := enrollWithCode(cmdContext(cmd), s, *code, deps.codes.dialer, cmd.OutOrStdout())
 		if err != nil || v == nil {
-			return err
+			return afterRenewal(err)
 		}
 		f = deps.registerFront(cmd.OutOrStdout(), core.Name, hub.Server, false, true)
 		f.preRegistered = true
@@ -424,7 +429,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 	} else {
 		f = deps.registerFront(cmd.OutOrStdout(), core.Name, hub.Server, false, true)
 		if approved, err = deps.codes.registerHere(cmdContext(cmd), s, f); err != nil {
-			return err
+			return afterRenewal(err)
 		}
 	}
 	if !approved && !f.interactive {
@@ -523,16 +528,8 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		return err
 	}
 	defer st.close()
-	// The target's saved Hub pin wins over a join token: a different one
-	// stops here, before the wizard, the hooks or any write.
 	saved, err := st.load()
 	if err != nil {
-		return err
-	}
-	if err := joinFileConflict(cmd, reg, saved); err != nil {
-		return err
-	}
-	if err := refuseJoinWhilePaused(ctx, cmd, st); err != nil {
 		return err
 	}
 	// The invitation code is read here, when this Worker needs one: before
@@ -540,6 +537,7 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	// nothing. A Worker with a code skips the pairing step of the wizard and
 	// the question for the Hub fingerprint: the code authenticates the Hub.
 	codeRes := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: flags, File: saved, LookupEnv: lookupEnv}
+	hubBefore, _ := config.ResolveWorkerHub(codeRes)
 	if err := deps.code.prepare(ctx, cmd, codeRes, st, stderr); err != nil {
 		return err
 	}
@@ -579,6 +577,13 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	if err != nil {
 		return err
 	}
+	// A Hub address that the wizard asked for: the code is read, or the
+	// sign-in chosen, now, before any hook, save or service change.
+	if hubBefore.Server == "" {
+		if err := deps.code.prepare(ctx, cmd, &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: flags, File: file, LookupEnv: lookupEnv}, st, stderr); err != nil {
+			return err
+		}
+	}
 	withFile := &config.Resolver{Registry: reg, Role: config.ScopeWorker, Flags: flags, File: file, LookupEnv: lookupEnv}
 	res := &config.Resolver{
 		Registry: reg, Role: config.ScopeWorker, Flags: flags, File: file,
@@ -609,19 +614,6 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		}
 	}()
 
-	joining := configureOnly && cmd.Annotations[joinAppliedAnnotation] != ""
-	if joining {
-		hub, err := config.ResolveWorkerHub(res)
-		if err != nil {
-			return err
-		}
-		if _, err := st.update(func(f *config.ConfigFile) error {
-			f.SetPendingJoin(hub.Server, hub.Fingerprint)
-			return nil
-		}); err != nil {
-			return err
-		}
-	}
 	hookSettings := agent.Settings{WorkerCore: core, Resolver: res, Logger: logger, InviteArgvWarned: inviteWarned}
 	// An invitation code enrolls the Worker first, and a registration runs,
 	// where the hooks run: as the target user when root sets up another
@@ -631,13 +623,30 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	hubAddr, _ := config.ResolveWorkerHub(res)
 	newFront := func() *regFront { return deps.registerFront(out, core.Name, hubAddr.Server, configureOnly, false) }
 	var waiting *regFront
+	// --new-key gives the Worker its new key right before the enrollment,
+	// where the enrollment runs (as the target user: in the helper).
+	helper := owned && deps.ownerHooks != nil
+	if deps.code.renews() {
+		if err := deps.code.newKeyBound(ctx, st); err != nil {
+			return err
+		}
+	}
+	afterRenewal := func(err error) error { return err }
+	if deps.code.renews() && !helper {
+		var stop func()
+		if hookSettings, stop, err = renewWorkerKey(ctx, hookSettings, deps.codes, code, out); err != nil {
+			return err
+		}
+		defer stop()
+		afterRenewal = errAfterNewKey
+	}
 	switch {
-	case owned && deps.ownerHooks != nil:
+	case helper:
 		if err := st.give(); err != nil {
 			return err
 		}
 		var waits bool
-		in := ownerHookInput{code: code, register: deps.code.registers()}
+		in := ownerHookInput{code: code, register: deps.code.registers(), newKey: deps.code.renews()}
 		if code != nil || in.register {
 			in.front = newFront()
 		}
@@ -674,7 +683,7 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 		err = runUpHooks(ctx, deps, hookSettings, out)
 	}
 	if err != nil {
-		return err
+		return afterRenewal(err)
 	}
 
 	// A hook may have written the config file itself: start from what is on disk.
@@ -689,9 +698,6 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 			return err
 		}
 		fillRecoveredHub(file, recovered)
-		if joining {
-			file.ClearPendingJoin()
-		}
 		return nil
 	})
 	if err != nil {
@@ -955,17 +961,7 @@ func withTargetDefaults(lookupEnv func(string) (string, bool), reg *config.Regis
 // this Worker is already enrolled and the key will be used.
 func secretWarnings(reg *config.Registry, res *config.Resolver) (warnings []string, inviteWarned bool) {
 	for _, s := range reg.ForScope(config.ScopeWorker) {
-		if !s.Secret || !s.HasFlag() || s.Key == config.KeyJoin {
-			// The join token was read once, by expandJoinToken, which
-			// returned its warning: reading MINION_JOIN_FILE again could
-			// block on a pipe.
-			continue
-		}
-		if s.Key == config.KeyInviteKey && joinApplied(res) {
-			// The key came from a join token (--join warns for itself, and
-			// MINION_JOIN puts nothing into argv): no warning, and none from
-			// the enrollment hook either.
-			inviteWarned = true
+		if !s.Secret || !s.HasFlag() {
 			continue
 		}
 		if s.Key == config.KeyInviteKey {
@@ -985,13 +981,6 @@ func secretWarnings(reg *config.Registry, res *config.Resolver) (warnings []stri
 		warnings = append(warnings, r.Warning)
 	}
 	return warnings, inviteWarned
-}
-
-// joinApplied reports whether the flags of res are those of a command whose
-// join token was expanded.
-func joinApplied(res *config.Resolver) bool {
-	cf, ok := res.Flags.(changedFlags)
-	return ok && cf.cmd != nil && cf.cmd.Annotations[joinAppliedAnnotation] != ""
 }
 
 // runUpHooks runs the registered pre-start hooks once and reports the result
@@ -1177,20 +1166,3 @@ func newWorkerServiceRunCmd(deps workerRunDeps, scm service.SCM) *cobra.Command 
 // the Worker as SYSTEM.
 const legacyServiceRunMessage = "minion no longer runs the Worker as the LocalSystem service " + service.WindowsServiceName +
 	"; the service ends. Remove it (" + service.LegacyRemovalCommand + ") and run minion worker up as yourself."
-
-// refuseJoinWhilePaused stops a join token on a paused Worker that is not
-// enrolled yet: a paused Worker makes no Hub request, so the invitation would
-// not be checked, and the command would report a join that did not happen.
-func refuseJoinWhilePaused(ctx context.Context, cmd *cobra.Command, st *upState) error {
-	if cmd.Annotations[joinAppliedAnnotation] == "" {
-		return nil
-	}
-	if paused, _ := agent.ReadPause(st.dir); !paused {
-		return nil
-	}
-	if enrolled, err := st.enrolled(ctx); err != nil || enrolled {
-		return err
-	}
-	return errors.New("this Worker is paused, so it makes no Hub request and cannot use the join token; nothing was changed. " +
-		"Run minion worker resume, then run this command again with a fresh token")
-}

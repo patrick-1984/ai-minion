@@ -340,7 +340,7 @@ func TestHelloShapeAndTranscriptBytes(t *testing.T) {
 		}
 	}
 	if _, ok := wm["pairing_id"]; ok {
-		t.Error("pairing_id present outside pair_code mode")
+		t.Error("pairing_id present outside enroll_code mode")
 	}
 	for _, f := range []string{"type", "version", "hub_pub", "eph_h", "nonce"} {
 		if _, ok := hm[f]; !ok {
@@ -503,11 +503,11 @@ func TestEnrollInviteWrongFingerprintSendsNoWorkerSignature(t *testing.T) {
 // to test that the Worker refuses it outside connect mode.
 func TestChainInHelloRejectedOutsideConnectMode(t *testing.T) {
 	keys, chain, hubs := rotate(t, 1)
-	for _, mode := range []Mode{ModeEnrollInvite, ModePairCode} {
+	for _, mode := range []Mode{ModeEnrollInvite, ModeEnrollCode} {
 		t.Run(string(mode), func(t *testing.T) {
 			wc := WorkerConfig{Key: mustKey(t), Name: "w", Mode: mode, HubFingerprint: keys[1].Fingerprint()}
-			if mode == ModePairCode {
-				wc.PairingCode = identity.NewPairingCode()
+			if mode == ModeEnrollCode {
+				wc.InvitationCode = identity.NewPairingCode()
 			}
 			// Inject the chain into the Hub hello on its way to the Worker.
 			inject := func(fromWorker bool, idx int, body []byte) []byte {
@@ -523,7 +523,7 @@ func TestChainInHelloRejectedOutsideConnectMode(t *testing.T) {
 				return out
 			}
 			hc := hubs[1].cfg()
-			hc.PairingPassword = func(string) ([]byte, error) { return wc.PairingCode.Password(), nil }
+			hc.EnrollCode = func(WorkerHello) ([]byte, error) { return wc.InvitationCode.Password(), nil }
 			o := runPair(t, wc, hc, inject)
 			if !errors.Is(o.workerErr, ErrUnexpectedChain) {
 				t.Fatalf("worker error %v, want ErrUnexpectedChain", o.workerErr)
@@ -592,15 +592,18 @@ func TestInvitationSecretOnlyTravelsInsideTheChannel(t *testing.T) {
 	}
 }
 
-// -------------------------------------------------------------- pair_code
+// ------------------------------------------------------------ enroll_code
 
+// pairConfigs is a Worker and a Hub of the CPace mode enroll_code with a fresh
+// code. Since the pairing code was retired (epic E6, mode pair_code), the
+// CPace tests of this file run in enroll_code.
 func pairConfigs(t *testing.T) (WorkerConfig, HubConfig, identity.PairingCode) {
 	t.Helper()
 	code := identity.NewPairingCode()
-	wc := WorkerConfig{Key: mustKey(t), Name: "paired-pi", Mode: ModePairCode, PairingCode: code}
+	wc := WorkerConfig{Key: mustKey(t), Name: "paired-pi", Mode: ModeEnrollCode, InvitationCode: code}
 	hc := newHub(t).cfg()
-	hc.PairingPassword = func(id string) ([]byte, error) {
-		if id != code.PairingID() {
+	hc.EnrollCode = func(h WorkerHello) ([]byte, error) {
+		if h.PairingID != code.PairingID() {
 			return nil, proto.NewError(proto.CodePairingCodeInvalid, "unknown pairing id")
 		}
 		return code.Password(), nil
@@ -608,29 +611,7 @@ func pairConfigs(t *testing.T) (WorkerConfig, HubConfig, identity.PairingCode) {
 	return wc, hc, code
 }
 
-func TestPairCodeHandshake(t *testing.T) {
-	wc, hc, code := pairConfigs(t)
-	var seenID string
-	hc.Admit = func(h WorkerHello) error { seenID = h.PairingID; return nil }
-	o := runPair(t, wc, hc, nil)
-	o.mustSucceed(t)
-	if seenID != code.PairingID() || o.hub.Worker.PairingID != code.PairingID() || o.hub.Worker.Mode != ModePairCode {
-		t.Errorf("pairing id %q / %+v", seenID, o.hub.Worker)
-	}
-	if !bytes.Equal(o.worker.Pin.Pub, hc.Cert.RootPub) || !o.worker.PinChanged {
-		t.Error("pin not taken from the paired Hub")
-	}
-	// Frame order: hellos, pake.msg W, pake.msg H, pake.confirm W, pake.confirm H, sigs.
-	if got := strings.Join(frameTypes(t, o.wWire), ","); got != "hello,pake.msg,pake.confirm,sig" {
-		t.Errorf("worker frames %s", got)
-	}
-	if got := strings.Join(frameTypes(t, o.hWire), ","); got != "hello,pake.msg,pake.confirm,sig" {
-		t.Errorf("hub frames %s", got)
-	}
-	o.roundTrip(t)
-}
-
-func TestPairCodeConfirmationIsSignedOverHashAndTag(t *testing.T) {
+func TestEnrollCodeConfirmationIsSignedOverHashAndTag(t *testing.T) {
 	wc, hc, _ := pairConfigs(t)
 	o := runPair(t, wc, hc, nil)
 	o.mustSucceed(t)
@@ -660,11 +641,11 @@ func TestPairCodeConfirmationIsSignedOverHashAndTag(t *testing.T) {
 	}
 }
 
-func TestPairCodeWrongCodeDerivesNoKeys(t *testing.T) {
+func TestEnrollCodeWrongCodeDerivesNoKeys(t *testing.T) {
 	wc, hc, _ := pairConfigs(t)
 	wrong := identity.NewPairingCode()
 	// The Hub finds the right id but holds a different password.
-	hc.PairingPassword = func(string) ([]byte, error) { return wrong.Password(), nil }
+	hc.EnrollCode = func(WorkerHello) ([]byte, error) { return wrong.Password(), nil }
 	o := runPair(t, wc, hc, nil)
 	if o.worker != nil || o.hub != nil {
 		t.Fatal("a channel was created despite the wrong code")
@@ -684,29 +665,12 @@ func TestPairCodeWrongCodeDerivesNoKeys(t *testing.T) {
 	}
 }
 
-func TestPairCodeUnknownPairingIDAndMissingLookup(t *testing.T) {
-	wc, hc, _ := pairConfigs(t)
-	hc.PairingPassword = func(string) ([]byte, error) { return nil, proto.NewError(proto.CodePairingIDCollision, "x") }
-	o := runPair(t, wc, hc, nil)
-	if proto.CodeOf(o.workerErr) != proto.CodePairingIDCollision || proto.CodeOf(o.hubErr) != proto.CodePairingIDCollision {
-		t.Errorf("worker %v hub %v", o.workerErr, o.hubErr)
-	}
-	hc.PairingPassword = nil
-	o = runPair(t, wc, hc, nil)
-	if proto.CodeOf(o.workerErr) != proto.CodePairingCodeInvalid || o.hubErr == nil {
-		t.Errorf("worker %v hub %v", o.workerErr, o.hubErr)
-	}
-	if got := strings.Join(frameTypes(t, o.hWire), ","); got != "error" {
-		t.Errorf("hub frames %s", got)
-	}
-}
-
-func TestPairCodeImpostorHubWithoutCode(t *testing.T) {
+func TestEnrollCodeImpostorHubWithoutCode(t *testing.T) {
 	// A Hub that does not know the code (here: it guesses) never gets the
 	// Worker to sign anything.
 	wc, hc, _ := pairConfigs(t)
 	guess := identity.NewPairingCode()
-	hc.PairingPassword = func(string) ([]byte, error) { return guess.Password(), nil }
+	hc.EnrollCode = func(WorkerHello) ([]byte, error) { return guess.Password(), nil }
 	o := runPair(t, wc, hc, nil)
 	if o.worker != nil {
 		t.Fatal("worker accepted an impostor")
@@ -966,7 +930,7 @@ func TestHubRejectsBadHellos(t *testing.T) {
 		"short worker_pub":      func(m map[string]any) { m["worker_pub"] = "AAAA" },
 		"short nonce":           func(m map[string]any) { m["nonce"] = "AAAA" },
 		"pairing id in connect": func(m map[string]any) { m["pairing_id"] = "ABCD" },
-		"pair_code without id":  func(m map[string]any) { m["mode"] = "pair_code" },
+		"pair_code (retired)":   func(m map[string]any) { m["mode"] = "pair_code"; m["pairing_id"] = "ABCD" },
 		"overlong name":         func(m map[string]any) { m["name"] = strings.Repeat("n", 300) },
 		"empty range":           func(m map[string]any) { m["proto_min"] = "1.3"; m["proto_max"] = "1.2" },
 	}
@@ -1024,7 +988,7 @@ func TestConfigValidation(t *testing.T) {
 		"no key":              {Mode: ModeConnect, Pin: identity.Pin{Pub: k.Public()}},
 		"connect without pin": {Key: k, Mode: ModeConnect},
 		"enroll without fp":   {Key: k, Mode: ModeEnrollInvite},
-		"pair without code":   {Key: k, Mode: ModePairCode},
+		"code without code":   {Key: k, Mode: ModeEnrollCode},
 		"unknown mode":        {Key: k, Mode: "x"},
 		"empty range":         {Key: k, Mode: ModeConnect, Pin: identity.Pin{Pub: k.Public()}, Protocols: proto.Range{Min: proto.Version{Major: 1, Minor: 2}, Max: proto.Version{Major: 1}}},
 		"long name":           {Key: k, Mode: ModeConnect, Pin: identity.Pin{Pub: k.Public()}, Name: strings.Repeat("n", 256)},
@@ -1093,7 +1057,7 @@ func TestHandshakeSignaturePurposesOnTheWire(t *testing.T) {
 			wc, hc, _, _ := connectConfigs(t)
 			return runPair(t, wc, hc, nil), wc.Key.Public(), hc.Key.Public()
 		}},
-		{"pair_code", func(t *testing.T) (outcome, ed25519.PublicKey, ed25519.PublicKey) {
+		{"enroll_code", func(t *testing.T) (outcome, ed25519.PublicKey, ed25519.PublicKey) {
 			wc, hc, _ := pairConfigs(t)
 			return runPair(t, wc, hc, nil), wc.Key.Public(), hc.Key.Public()
 		}},
@@ -1128,10 +1092,10 @@ func TestHandshakeSignaturePurposesOnTheWire(t *testing.T) {
 	}
 }
 
-// TestPairCodeWorkerChecksHubConfirmation covers the Worker-side failure
+// TestEnrollCodeWorkerChecksHubConfirmation covers the Worker-side failure
 // branches of expectConfirm: the Hub's pake.confirm is the only thing that
-// authenticates the Hub in pair_code mode.
-func TestPairCodeWorkerChecksHubConfirmation(t *testing.T) {
+// authenticates the Hub in enroll_code mode.
+func TestEnrollCodeWorkerChecksHubConfirmation(t *testing.T) {
 	for _, tc := range []struct {
 		field string
 		want  error
@@ -1160,7 +1124,7 @@ func TestPairCodeWorkerChecksHubConfirmation(t *testing.T) {
 	}
 }
 
-func TestPairCodeHubChecksWorkerConfirmationSignature(t *testing.T) {
+func TestEnrollCodeHubChecksWorkerConfirmationSignature(t *testing.T) {
 	wc, hc, _ := pairConfigs(t)
 	o := runPair(t, wc, hc, func(fromWorker bool, idx int, body []byte) []byte {
 		if fromWorker && idx == 2 {
@@ -1181,12 +1145,12 @@ func TestPairCodeHubChecksWorkerConfirmationSignature(t *testing.T) {
 	}
 }
 
-// TestPairCodeSessionIDIsTranscriptHash pins AC4: the CPace session id is
+// TestEnrollCodeSessionIDIsTranscriptHash pins AC4: the CPace session id is
 // the transcript hash. A tampered hello gives the two sides different hashes
 // and so different CPace session ids, and the CPace confirmation itself must
 // fail. With a constant session id the confirmation would pass and the
 // failure would only show later at the signatures.
-func TestPairCodeSessionIDIsTranscriptHash(t *testing.T) {
+func TestEnrollCodeSessionIDIsTranscriptHash(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		fromWorker bool
@@ -1217,16 +1181,16 @@ func TestPairCodeSessionIDIsTranscriptHash(t *testing.T) {
 	}
 }
 
-// TestPairCodeChannelKeysIncludeCPaceISK drives the real Worker against a
+// TestEnrollCodeChannelKeysIncludeCPaceISK drives the real Worker against a
 // scripted Hub that derives the channel keys on its own (X25519 secret,
 // CPace ISK and transcript hash through HKDF written out in the test) and
 // checks the records the resulting Channel emits and accepts. Dropping the
 // ISK from the key schedule, or changing the labels or the salt, breaks it.
-func TestPairCodeChannelKeysIncludeCPaceISK(t *testing.T) {
+func TestEnrollCodeChannelKeysIncludeCPaceISK(t *testing.T) {
 	code := identity.NewPairingCode()
 	hub := newHub(t)
 	hubKey := hub.op
-	wc := WorkerConfig{Key: mustKey(t), Name: "scripted", Mode: ModePairCode, PairingCode: code, Timeout: 5 * time.Second}
+	wc := WorkerConfig{Key: mustKey(t), Name: "scripted", Mode: ModeEnrollCode, InvitationCode: code, Timeout: 5 * time.Second}
 
 	wEnd, hEnd := net.Pipe()
 	defer hEnd.Close()

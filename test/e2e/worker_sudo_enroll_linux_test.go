@@ -40,10 +40,6 @@ func TestSudoProvisionKeepsTargetIdentityOnRetry(t *testing.T) {
 	}
 	h := newInviteHub(t)
 	key := h.newKey(t, 1)
-	token, err := identity.NewJoinToken(h.url(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
 	bin := minionBinary(t)
 	up := func(in string, args ...string) {
 		t.Helper()
@@ -54,14 +50,14 @@ func TestSudoProvisionKeepsTargetIdentityOnRetry(t *testing.T) {
 		cmd := exec.CommandContext(ctx, "sudo", append(base, args...)...)
 		cmd.Stdin = strings.NewReader(in)
 		out, err := cmd.CombinedOutput()
-		if strings.Contains(string(out), key.String()) || strings.Contains(string(out), token.Encode()) {
+		if strings.Contains(string(out), key.String()) {
 			t.Fatal("enrollment helper disclosed the invitation")
 		}
 		if err != nil {
 			t.Fatalf("sudo provision: %v\n%s", err, out)
 		}
 	}
-	up(token.Encode()+"\n", "--join", "-")
+	up(key.String()+"\n", "--server", h.url(), "--hub-fingerprint", string(key.Fingerprint), "--invite-key", "-")
 	// This path must never be opened: this Worker is already enrolled.
 	up("", "--invite-key", filepath.Join(dir, "absent"))
 	saved, err := identity.LoadKey(filepath.Join(state, agent.WorkerKeyFile))

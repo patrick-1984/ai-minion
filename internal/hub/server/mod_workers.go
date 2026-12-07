@@ -30,7 +30,8 @@ func registerWorkersModule(r *Registry) {
 }
 
 // initWorkers builds the Worker service on the Hub identity service,
-// wires the Worker owner lookup into the authorizer, mounts GET
+// wires the Worker owner lookup into the authorizer and the owner's user
+// name that welcome carries, mounts GET
 // /api/v1/worker/connect and closes every Worker connection at stop.
 func initWorkers(ctx context.Context, env *Env) error {
 	cfg, err := Require[*Config](env)
@@ -72,6 +73,12 @@ func initWorkers(ctx context.Context, env *Env) error {
 	if err != nil {
 		return fmt.Errorf("start the workers service: %w", err)
 	}
+	svc.SetOwnerNames(func(ctx context.Context, ownerID string) string {
+		if u, err := st.UserByID(ctx, ownerID); err == nil && u.Username != "" {
+			return u.Username
+		}
+		return ownerID
+	})
 	az.SetUserManagedLookup(userManaged(st))
 	if err := az.SetWorkerLookup(svc.OwnerLookup()); err != nil {
 		return err

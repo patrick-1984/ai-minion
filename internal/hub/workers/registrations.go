@@ -184,11 +184,11 @@ type RegistrationOptions struct {
 	// Clock is the time source; the default is time.Now.
 	Clock func() time.Time
 	// MaxPending bounds the requests in memory, and MaxPendingPerIP those of
-	// one client network; the defaults are those of the pairing codes.
+	// one client network; the defaults are those of the retired pairing codes.
 	MaxPending      int
 	MaxPendingPerIP int
 	// SweepInterval is how often the requests are expired; the default is
-	// that of the pairing codes.
+	// that of the retired pairing codes.
 	SweepInterval time.Duration
 	// Changed is called after the requests that wait for approval changed:
 	// a request was filed, approved, rejected or expired. The Hub module
@@ -339,6 +339,13 @@ func (s *Service) Registrations() *Registrations {
 	defer s.mu.RUnlock()
 	return s.registrations
 }
+
+// The defaults of the limits of the requests in memory.
+const (
+	defaultMaxPending      = 1024
+	defaultMaxPendingPerIP = 16
+	defaultSweepInterval   = 10 * time.Second
+)
 
 func newRegistrations(o RegistrationOptions, ident *Identity) *Registrations {
 	r := &Registrations{

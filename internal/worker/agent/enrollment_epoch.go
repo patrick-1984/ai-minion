@@ -16,7 +16,7 @@ import (
 
 // The enrollment generation is kept across processes (Story 4.7).
 //
-// The Worker service and `minion worker pair` are two processes with their own
+// The Worker service and `minion worker up` are two processes with their own
 // [Enrollments] value over one state directory. A generation that lives only in
 // memory would let the service keep an old Hub's connection, and an old Hub's
 // signed revoke, after the CLI replaced the enrollment. So the generation is the
@@ -43,6 +43,13 @@ import (
 //     connection, the ratchet advance and the disposition to the removal.
 //
 // The connector takes only lock 2; the retirer takes only lock 3.
+//
+// `minion worker reset` ([ResetWorker]) holds lock 1 from the capture of the
+// identity through the deletion of the Worker key, and takes lock 2 inside it
+// for the pairing deletion. A staged revocation of a reset is settled only
+// under lock 1 ([settleStaged], which takes lock 3 per record and never lock
+// 2), and every path that loads or creates the Worker key settles first under
+// the same hold, so the key of a committed reset is never used again.
 const (
 	// enrollmentEpochFile holds the generation as a decimal number.
 	enrollmentEpochFile = "enrollment.epoch"

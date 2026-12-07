@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
@@ -170,28 +171,12 @@ type Auditor interface {
 }
 
 // ModeHandler serves a handshake mode other than connect after the handshake
-// succeeded: Story 4.5 registers enroll_invite and Story 4.8 pair_code. It
+// succeeded: enroll_invite (Story 4.5), enroll_code (epic E1) and register
+// (epic E2). It
 // answers the Worker through the [Conn] (Welcome, Reject) and returns when it
 // is done; an error is logged and the connection closed.
 type ModeHandler interface {
 	Handle(ctx context.Context, c *Conn) error
-}
-
-// PairingGate is the Hub side of the pair_code handshake (Story 4.8);
-// *Pairings implements it. The handshake needs the CPace password before the
-// Hub answers, and the password is the code a user types in later, so the
-// handler lets the gate hold the connection as pending while it waits.
-type PairingGate interface {
-	// Await registers the pending pairing id of a connection and blocks until
-	// a user claims it. It returns the connection's ticket: the CPace
-	// password, and the entry and claim that belong to this connection and no
-	// other. The handler keeps the ticket on the [Conn] and reports a failed
-	// handshake through it. Await fails with pairing_id_collision,
-	// pairing_attempts_exceeded, an expiry or when ctx ends.
-	Await(ctx context.Context, pairingID string, ip netip.Addr) (*PairingTicket, error)
-	// MaxWait is the longest Await blocks. The handler lifts the handshake
-	// deadline by this much while it waits, and no longer.
-	MaxWait() time.Duration
 }
 
 // Config configures a [Handler]. Identity, Repository and Registry are
@@ -217,9 +202,6 @@ type Config struct {
 	// OwnerName returns the display name sent as welcome.owner; the default
 	// is the owner id. The auth module wires the user name.
 	OwnerName func(ctx context.Context, ownerID string) string
-	// PairingPassword serves the CPace password of a live pairing code for
-	// the pair_code mode (Story 4.8).
-	PairingPassword func(pairingID string) ([]byte, error)
 	// RemoveWorker removes a Worker's enrollment and leaves a tombstone. It
 	// serves the worker_retire call (Story 4.7); without it the Hub answers
 	// that call with unsupported_op. The Service sets it from the store; the
@@ -250,7 +232,6 @@ type Handler struct {
 	log       *slog.Logger
 	mu        sync.RWMutex
 	modes     map[transport.Mode]ModeHandler
-	pairing   PairingGate
 	codes     *Enroller      // claims the invitation codes of enroll_code (epic E1)
 	regs      *Registrations // the limits of the register mode before key work (epic E2)
 	done      chan struct{}
@@ -348,20 +329,6 @@ func (h *Handler) Handle(mode transport.Mode, m ModeHandler) error {
 	return nil
 }
 
-// setPairing installs the gate that serves the pair_code password (Story
-// 4.8). It replaces Config.PairingPassword for every later connection.
-func (h *Handler) setPairing(g PairingGate) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.pairing = g
-}
-
-func (h *Handler) pairingGate() PairingGate {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return h.pairing
-}
-
 // setCodes installs the enroller that claims the invitation code of an
 // enroll_code connection before the Hub answers (epic E1).
 func (h *Handler) setCodes(e *Enroller) {
@@ -389,49 +356,6 @@ func (h *Handler) registrations() *Registrations {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.regs
-}
-
-// handshakeBudget is the time the AD-6 handshake may take.
-func (h *Handler) handshakeBudget() time.Duration {
-	if h.cfg.HandshakeTimeout > 0 {
-		return h.cfg.HandshakeTimeout
-	}
-	return transport.DefaultHandshakeTimeout
-}
-
-// pairingPassword returns the HubConfig.PairingPassword of one connection. It
-// waits for the user's claim outside the handshake budget (the wait is up to
-// the code's lifetime, the budget is for talking), then starts the budget
-// again for the rest of the handshake. ticket receives the connection's
-// ticket, which reports a failed handshake back to the gate.
-//
-// While the gate waits, nothing else reads the connection and the hijacked
-// request context does not end when the peer closes, so the wait would never
-// notice a Worker that is gone. conn therefore watches the connection for the
-// duration of the wait: a Worker that closes, or that sends anything after its
-// first pake.msg and before the Hub's answer (a protocol violation), ends the
-// wait.
-//
-// Since v0.12.0 the wait starts after the Hub hello and the Worker's pake.msg,
-// and it ends with a claim (the password); hello carries the Worker key that
-// finds a resumable commit.
-func (h *Handler) pairingPassword(ctx context.Context, conn *watchConn, ip netip.Addr, gate PairingGate, ticket **PairingTicket, hello func() transport.WorkerHello) func(string) (transport.PairingAnswer, error) {
-	return func(id string) (transport.PairingAnswer, error) {
-		budget := h.handshakeBudget()
-		_ = conn.SetDeadline(time.Now().Add(gate.MaxWait() + budget))
-		awaitCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		conn.watch(cancel)
-		wh := hello()
-		awaitCtx = withWorkerPub(awaitCtx, bytes.Clone(wh.WorkerPub))
-		t, err := gate.Await(awaitCtx, id, ip)
-		if err != nil {
-			return transport.PairingAnswer{}, err
-		}
-		*ticket = t
-		_ = conn.SetDeadline(time.Now().Add(budget))
-		return t.Answer(), nil
-	}
 }
 
 // watchConn is a net.Conn that can watch the connection while nothing else
@@ -634,7 +558,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer h.untrack(conn)
-	var hello transport.WorkerHello
 	hc := transport.HubConfig{
 		Key:     snap.OpKey,
 		Cert:    snap.Cert,
@@ -642,25 +565,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Current: h.cfg.Current,
 		Chain:   chain,
 		Admit: func(wh transport.WorkerHello) error {
-			hello = wh
 			return h.admit(wh, ip)
 		},
-		PairingPassword: h.cfg.PairingPassword,
-		Timeout:         h.cfg.HandshakeTimeout,
+		Timeout: h.cfg.HandshakeTimeout,
 	}
-	var pairingTicket *PairingTicket
 	hsConn := conn
-	gate := h.pairingGate()
-	// The connection is watched while the Hub holds it waiting: for a pairing
-	// code, and for a registration that waits for a sign-in or an approval.
+	// The connection is watched while the Hub holds it waiting: for a
+	// registration that waits for a sign-in or an approval.
 	var wc *watchConn
-	if gate != nil || h.registrations() != nil {
+	if h.registrations() != nil {
 		wc = newWatchConn(conn)
 		hsConn = wc
-	}
-	if gate != nil {
-		hc.PairingPassword = nil
-		hc.PairingWait = h.pairingPassword(ctx, wc, ip, gate, &pairingTicket, func() transport.WorkerHello { return hello })
 	}
 	// enroll_code: the code is claimed for this connection before the Hub
 	// answers, and the claim carries the identity generation of the snapshot.
@@ -683,9 +598,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer codeClaim.release()
 	}
 	if err != nil {
-		if pairingTicket != nil {
-			pairingTicket.HandshakeFailed(err)
-		}
 		if codeClaim != nil {
 			codeClaim.handshakeFailed(err)
 		}
@@ -694,7 +606,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handshakeOK = true
-	c := &Conn{h: h, res: res, ip: ip, pairing: pairingTicket, code: codeClaim, snap: snap, hubTLS: hubTLS, tel: ct, watch: wc, req: r}
+	c := &Conn{h: h, res: res, ip: ip, code: codeClaim, snap: snap, hubTLS: hubTLS, tel: ct, watch: wc, req: r}
 	defer c.finish()
 
 	if res.Worker.Mode == transport.ModeConnect {
@@ -739,11 +651,10 @@ func (h *Handler) refuseNotServing(w http.ResponseWriter, err error) {
 const notServingRetry = 30 * time.Second
 
 // markFirstConnected records the first connect handshake that is about to
-// register the Worker (design 12.3: it ends the Worker's eligibility for a
-// pairing re-issue). It is part of the admission: it runs before the Worker is
-// published to the registry, so no connection is ever online without the
-// record, and an owner's re-issue (a conditional update on the same column)
-// and a connect cannot both succeed. A failure refuses the admission.
+// register the Worker (design 12.3: it ends the Worker's eligibility for an
+// enrollment re-issue). It is part of the admission: it runs before the Worker
+// is published to the registry, so no connection is ever online without the
+// record. A failure refuses the admission.
 func (h *Handler) markFirstConnected(ctx context.Context, w store.WorkerRow) error {
 	m, ok := h.cfg.Repository.(interface {
 		MarkFirstConnected(ctx context.Context, workerID string, at int64) (bool, error)
@@ -769,6 +680,57 @@ func (h *Handler) recordHubCheck(ctx context.Context, w store.WorkerRow, check s
 	}
 	if err := m.SetWorkerHubCheck(context.WithoutCancel(ctx), w.ID, check); err != nil {
 		h.log.Warn("worker connect: cannot record how the Worker checked this Hub", "worker_id", w.ID, "error", err.Error())
+	}
+}
+
+// lastSeenTimeout bounds the write of a Worker's last_seen_at.
+const lastSeenTimeout = 5 * time.Second
+
+// lastSeenRetry is the wait between two writes of the last_seen_at of a
+// registered connection whose first write failed (nanoseconds; atomic, so
+// that a test can shorten it while connections of earlier tests still wait).
+var lastSeenRetry atomic.Int64
+
+func init() { lastSeenRetry.Store(int64(10 * time.Second)) }
+
+// recordLastSeen writes the present time into the Worker's last_seen_at
+// (epic E9: automatic removal of offline Workers) when its connection is about
+// to be registered and when it ends, and reports whether the write succeeded.
+// A failure is logged; it does not refuse or end the connection.
+func (h *Handler) recordLastSeen(ctx context.Context, workerID string) bool {
+	err := h.writeLastSeen(ctx, workerID)
+	if err != nil {
+		logx.BestEffort(h.log, slog.LevelWarn, "worker connect: cannot record when the Worker was last seen", "worker_id", workerID, "error", err.Error())
+	}
+	return err == nil
+}
+
+func (h *Handler) writeLastSeen(ctx context.Context, workerID string) error {
+	m, ok := h.cfg.Repository.(interface {
+		SetWorkerLastSeen(ctx context.Context, workerID string, at int64) error
+	})
+	if !ok {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastSeenTimeout)
+	defer cancel()
+	return m.SetWorkerLastSeen(ctx, workerID, time.Now().UnixMilli())
+}
+
+// retryLastSeen writes last_seen_at of a registered connection whose write at
+// the registration failed again until a write succeeds or the connection
+// ends, so that a Hub that stops without notice soon after still has durable
+// evidence that the Worker was seen (the hourly stamp may come too late).
+func (h *Handler) retryLastSeen(ctx context.Context, sess interface{ Done() <-chan struct{} }, workerID string) {
+	for {
+		select {
+		case <-sess.Done():
+			return
+		case <-time.After(time.Duration(lastSeenRetry.Load())):
+		}
+		if h.writeLastSeen(ctx, workerID) == nil {
+			return
+		}
 	}
 }
 
@@ -813,9 +775,6 @@ type Conn struct {
 	ip   netip.Addr
 	sent bool
 	sess *transport.Session
-	// pairing is the ticket of a pair_code connection (nil otherwise): the
-	// pending entry and claim this connection was bound to during the wait.
-	pairing *PairingTicket
 	// code is the invitation code an enroll_code connection claimed (nil
 	// otherwise).
 	code *CodeClaim
@@ -824,7 +783,7 @@ type Conn struct {
 	// tel follows the connection for the traffic metrics; nil: none.
 	tel ConnTelemetry
 	// watch is the connection below the handshake when the Hub may hold it
-	// waiting (pairing, registration), nil otherwise.
+	// waiting (registration), nil otherwise.
 	watch *watchConn
 	// req is the request of the WebSocket upgrade: a registration builds the
 	// Hub addresses it sends from it.
@@ -997,6 +956,18 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	}
 	facts := CleanFacts(c.res.Worker.WorkerFacts)
 	h.recordHubCheck(ctx, w, facts.HubCheck)
+	// last_seen_at is written before the connection is registered, so that the
+	// automatic removal never finds a Worker that was registered, however
+	// briefly, with an older time. A connection that the activation fence
+	// (below) refuses already is not counted as seen.
+	admit := func() bool { return h.cfg.Identity.Admit(c.snap.Generation) }
+	if !admit() {
+		h.log.Info("worker connect: the Hub identity changed during the handshake; the connection is closed", "worker_id", w.ID)
+		_ = sess.Close()
+		adm.detach()
+		return errors.New("workers: the Hub identity changed during the handshake")
+	}
+	stamped := h.recordLastSeen(ctx, w.ID)
 	admitted := h.cfg.Registry.AddAdmitted(Online{
 		WorkerID: w.ID,
 		Name:     w.Name,
@@ -1014,7 +985,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		MasterSessionV1: masterV1,
 		EnrollmentKey:   [32]byte(w.Pub),
 		HubRoot:         bytes.Clone(c.snap.RootPub),
-	}, host, c.snap.OpKey, func() bool { return h.cfg.Identity.Admit(c.snap.Generation) })
+	}, host, c.snap.OpKey, admit)
 	if !admitted {
 		// The activation fence (design 9.6): the Hub identity changed while this
 		// handshake was in progress, so this connection would sign with a
@@ -1023,6 +994,9 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		_ = sess.Close()
 		adm.detach()
 		return errors.New("workers: the Hub identity changed during the handshake")
+	}
+	if !stamped {
+		go h.retryLastSeen(ctx, sess, w.ID)
 	}
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.
@@ -1043,6 +1017,7 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		_ = sess.Close()
 	}
 	<-streams
+	h.recordLastSeen(ctx, w.ID)
 	logx.BestEffort(h.log, slog.LevelInfo, "worker offline", "worker_id", w.ID, "reason", causeText(sess.Err()))
 	return nil
 }
@@ -1166,13 +1141,12 @@ type ServiceOptions struct {
 	// Limiter limits connects by IP; the default is a new limiter with the
 	// built-in "connect" policy.
 	Limiter Limiter
-	// ClientIP, Auditor, Chain, Policy, PairingPassword, Current, Session,
-	// HandshakeTimeout and Logger are passed to the [Handler] ([Config]).
+	// ClientIP, Auditor, Chain, Policy, Current, Session, HandshakeTimeout
+	// and Logger are passed to the [Handler] ([Config]).
 	ClientIP         func(*http.Request) netip.Addr
 	Auditor          Auditor
 	Chain            func(ctx context.Context) ([]identity.Transition, error)
 	Policy           func(ctx context.Context, w store.WorkerRow) (Policy, error)
-	PairingPassword  func(pairingID string) ([]byte, error)
 	Current          proto.Version
 	Session          transport.SessionOptions
 	HandshakeTimeout time.Duration
@@ -1197,7 +1171,6 @@ type Service struct {
 
 	mu            sync.RWMutex
 	ownerNames    func(ctx context.Context, ownerID string) string
-	pairings      *Pairings
 	registrations *Registrations
 }
 
@@ -1225,7 +1198,9 @@ func NewService(_ context.Context, o ServiceOptions) (*Service, error) {
 	if ts, ok := o.Store.(interface {
 		TombstoneWorker(ctx context.Context, id, removedBy string, removedAt int64) error
 	}); ok && o.RemoveWorker == nil {
-		o.RemoveWorker = ts.TombstoneWorker
+		o.RemoveWorker = func(ctx context.Context, id, removedBy, _ string, removedAt int64) error {
+			return ts.TombstoneWorker(ctx, id, removedBy, removedAt)
+		}
 	}
 	chain := o.Chain
 	if rs, ok := o.Store.(interface {
@@ -1246,7 +1221,6 @@ func NewService(_ context.Context, o ServiceOptions) (*Service, error) {
 		Policy:           o.Policy,
 		RemoveWorker:     o.RemoveWorker,
 		OwnerName:        s.ownerName,
-		PairingPassword:  o.PairingPassword,
 		Current:          o.Current,
 		Session:          o.Session,
 		HandshakeTimeout: o.HandshakeTimeout,
@@ -1318,9 +1292,6 @@ const shutdownWait = 5 * time.Second
 // after Close.
 func (s *Service) Close() {
 	s.handler.Shutdown()
-	if p := s.Pairings(); p != nil {
-		p.Close()
-	}
 	if r := s.Registrations(); r != nil {
 		r.Close()
 	}

@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.30.0
+
+### Added
+
+- **A new key for a Worker: `minion worker up --new-key`.** It asks first on an enrolled Worker, ends the enrollment, retires the old key at the Hub the Worker is enrolled with (the Worker service asks again while that Hub cannot be reached) and enrolls the new key with an invitation code or a registration. It replaces `minion worker pair --new-code`. See [renew the key of a Worker](docs/guides/pairing.md#renew-the-key-of-a-worker).
+- **Automatic removal of offline Workers (off by default).** With the Hub setting `worker_auto_remove_offline_days` (**Administration > Hub settings**, `MINION_WORKER_AUTO_REMOVE_OFFLINE_DAYS`; `0`, the default, is off) the Hub removes, once an hour, every Worker that has not been connected for more than that many days, exactly as a removal by hand: tombstone, withdrawal list, audit record with the actor `system`, and the signed revoke when the Worker comes back, after which it must be reset and enrolled again. Only the time while the Hub runs counts: at every start the Hub moves each Worker's last-seen time forward over the time it did not run, so a Worker that was connected when the Hub stopped, with or without notice, is not removed for the Hub's downtime. Hub migration 0050. See [after pairing](docs/guides/pairing.md#after-pairing).
+
+### Changed
+
+- **`minion worker reset` and `minion worker up --replace` tell the old Hub.** Before the old identity is deleted it is kept as a pending revocation, and the command asks the old Hub to remove the Worker (`worker_retire` with the reason `reset` or `replace`, recorded in the audit log). When the Hub cannot be reached the reset goes on, the command says so, and the Worker service repeats the request until the Hub answered.
+
+### Removed
+
+- **The pairing code.** A Worker no longer shows a code to type into the Hub: `minion worker pair`, `minion worker join`, the pairing code of the Worker service and of the Android app, the form of the Add worker page that took the code, **Re-issue pairing** and `minion hub worker repair-pairing` are gone, and the operations `pairing_claim` and `worker_pairing_reissue` answer `unsupported_op`. The Hub refuses the handshake mode `pair_code`: `minion worker pair` of an older Worker fails at the first message. Workers paired with a code before the upgrade reconnect as before. Hub migration 0049 drops the tables of the pairing codes.
+- **The join token.** `--join`, `MINION_JOIN` and `MINION_JOIN_FILE` are unknown to `minion worker up` and `minion worker run`, the installers refuse `--join` (`install.sh`) and `-Join` (`install.ps1`), and the Android app no longer takes a join token. A Worker (`minion worker run`, `minion worker up --foreground`) in a container of an earlier release that still sets `MINION_JOIN` or `MINION_JOIN_FILE` and names no server (or an empty one in its config file) keeps the Hub it is enrolled with; the token is not read. A foreground Worker whose command still contains `--join` stops after its update: start it again with `minion worker up --foreground --server <Hub address>` (see [the pairing guide](docs/guides/pairing.md#what-was-retired)). `--invite-key` and the infrastructure key file stay.
+- **Reusable invitation keys.** Hub migration 0049 revokes every reusable invitation key a person made; the row of the infrastructure key file and the one-time keys for small devices stay. See [what was retired](docs/guides/pairing.md#what-was-retired).
+
 ## v0.29.0
 
 ### Added

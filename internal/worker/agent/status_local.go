@@ -20,9 +20,8 @@ const OpLocalStatus = "worker_status"
 // socket can ask; the reply comes before the Worker stops.
 const OpLocalStop = "worker_stop"
 
-// LiveStatusReply is the JSON result of [OpLocalStatus]. It carries no secret:
-// the pairing code is the one the Worker shows to its human anyway (AD-20), and
-// it is only ever sent to the OS user that owns the socket.
+// LiveStatusReply is the JSON result of [OpLocalStatus]. It carries no secret,
+// and it is only ever sent to the OS user that owns the socket.
 type LiveStatusReply struct {
 	// StateDir is the state directory of the answering Worker, so that a client
 	// asking about another state directory can tell the answer is not its own.
@@ -52,13 +51,6 @@ type LiveStatusReply struct {
 	WorkerID       string `json:"worker_id,omitempty"`
 	Pending        *bool  `json:"pending,omitempty"`
 	HubPreviewOnly bool   `json:"hub_preview_only"`
-	// PairingKnown is false when the Worker has no source for a pairing code,
-	// so that "no code" is not mistaken for "no code pending".
-	PairingKnown       bool   `json:"pairing_known"`
-	PendingPairingCode string `json:"pending_pairing_code,omitempty"`
-	// Pairing is the private pairing presentation of the managed Android mode
-	// (code, expiry, Worker words and the Hub words as presented).
-	Pairing *PairingPresentation `json:"pairing,omitempty"`
 	// Registration is the registration the Worker waits for or ran (epic E2):
 	// its state, the providers to choose from, the sign-in to show with the
 	// QR code of its address, the account, the confirmation code and the
@@ -121,34 +113,31 @@ type DaemonInfo struct {
 func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 	c := live.Connector
 	r := LiveStatusReply{
-		StateDir:           stateDir,
-		Name:               live.Name,
-		TmuxSocket:         live.Host.tmuxSocket,
-		TmuxBinary:         live.Host.tmuxBinary,
-		State:              string(c.State),
-		Reason:             c.Reason,
-		LastError:          c.LastError,
-		Owner:              c.Welcome.Owner,
-		WorkerID:           c.Welcome.WorkerID,
-		Pending:            &c.Welcome.Pending,
-		HubPreviewOnly:     live.HubPreviewOnly,
-		PairingKnown:       live.PairingKnown || live.PendingPairingCode != "",
-		PendingPairingCode: live.PendingPairingCode,
-		Pairing:            live.Pairing,
-		Registration:       live.Registration,
-		HubSessions:        live.HubSessions,
-		HubSessionsKnown:   live.HubSessionsKnown,
-		RunMode:            live.RunMode,
-		SessionHost:        live.Host.Kind,
-		SessionsHidden:     live.Host.Hidden,
-		SessionHostReason:  live.Host.Reason,
-		SessionsListError:  live.ListError,
-		Alarm:              c.Alarm,
-		TLSPath:            c.TLSPath,
-		TLSLine:            c.TLSLine,
-		HubCheckAware:      true,
-		LogSinks:           live.LogSinks,
-		DeviceControl:      live.DeviceControl,
+		StateDir:          stateDir,
+		Name:              live.Name,
+		TmuxSocket:        live.Host.tmuxSocket,
+		TmuxBinary:        live.Host.tmuxBinary,
+		State:             string(c.State),
+		Reason:            c.Reason,
+		LastError:         c.LastError,
+		Owner:             c.Welcome.Owner,
+		WorkerID:          c.Welcome.WorkerID,
+		Pending:           &c.Welcome.Pending,
+		HubPreviewOnly:    live.HubPreviewOnly,
+		Registration:      live.Registration,
+		HubSessions:       live.HubSessions,
+		HubSessionsKnown:  live.HubSessionsKnown,
+		RunMode:           live.RunMode,
+		SessionHost:       live.Host.Kind,
+		SessionsHidden:    live.Host.Hidden,
+		SessionHostReason: live.Host.Reason,
+		SessionsListError: live.ListError,
+		Alarm:             c.Alarm,
+		TLSPath:           c.TLSPath,
+		TLSLine:           c.TLSLine,
+		HubCheckAware:     true,
+		LogSinks:          live.LogSinks,
+		DeviceControl:     live.DeviceControl,
 	}
 	if d := live.Daemon; d != nil {
 		w := DaemonInfo{Instance: d.Instance, Version: d.Version, PID: d.PID}
@@ -225,25 +214,22 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		dl = &LiveDaemon{Instance: daemon.Instance, Version: daemon.Version, StartedAt: daemonStart, PID: daemon.PID}
 	}
 	return LiveStatus{
-		Name:               r.Name,
-		DeviceControl:      r.DeviceControl,
-		Daemon:             dl,
-		Connector:          c,
-		HubPreviewOnly:     r.HubPreviewOnly,
-		ApprovalKnown:      r.Pending != nil,
-		PairingKnown:       r.PairingKnown,
-		PendingPairingCode: r.PendingPairingCode,
-		Pairing:            r.Pairing,
-		Registration:       r.Registration,
-		HubSessions:        r.HubSessions,
-		HubSessionsKnown:   r.HubSessionsKnown,
-		RunMode:            r.RunMode,
-		Host:               SessionHostInfo{Kind: r.SessionHost, Hidden: r.SessionsHidden, Reason: r.SessionHostReason},
-		ListError:          r.SessionsListError,
-		LogSinks:           r.LogSinks,
-		Paused:             r.Paused != nil && *r.Paused,
-		PauseKnown:         r.Paused != nil,
-		NewSessions:        r.AllowNewSessions,
+		Name:             r.Name,
+		DeviceControl:    r.DeviceControl,
+		Daemon:           dl,
+		Connector:        c,
+		HubPreviewOnly:   r.HubPreviewOnly,
+		ApprovalKnown:    r.Pending != nil,
+		Registration:     r.Registration,
+		HubSessions:      r.HubSessions,
+		HubSessionsKnown: r.HubSessionsKnown,
+		RunMode:          r.RunMode,
+		Host:             SessionHostInfo{Kind: r.SessionHost, Hidden: r.SessionsHidden, Reason: r.SessionHostReason},
+		ListError:        r.SessionsListError,
+		LogSinks:         r.LogSinks,
+		Paused:           r.Paused != nil && *r.Paused,
+		PauseKnown:       r.Paused != nil,
+		NewSessions:      r.AllowNewSessions,
 	}, nil
 }
 

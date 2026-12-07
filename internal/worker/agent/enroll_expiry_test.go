@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -80,14 +79,14 @@ func TestInviteChannelBlockedAtTheDeadlineIsClosed(t *testing.T) {
 }
 
 func TestInviteEnrollerDoesNotCommitAWelcomeThatCameInAfterTheDeadline(t *testing.T) {
-	f := newPairFixture(t)
+	enr, _, _ := newEnrollments(t)
 	wm := newFakeWM()
 	exp := wm.expiryAfter(time.Hour)
 	wm.set(time.UnixMilli(exp.WallMs).UTC(), wm.Mono()) // the dialer returned after not_after
 	d := stubInviteDialer(func(context.Context, InviteParams) (*InviteOutcome, error) {
 		return &InviteOutcome{Pin: identity.Pin{Pub: make([]byte, 32)}, Welcome: HubWelcome{WorkerID: "w-1", Name: "pi"}, Expiry: &exp}, nil
 	})
-	e, err := NewInviteEnroller(InviteEnrollerConfig{State: f.enr, Dialer: d, HubURL: "https://hub.example", Name: "pi", WallMono: wm, Attempts: 1})
+	e, err := NewInviteEnroller(InviteEnrollerConfig{State: enr, Dialer: d, HubURL: "https://hub.example", Name: "pi", WallMono: wm, Attempts: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +97,7 @@ func TestInviteEnrollerDoesNotCommitAWelcomeThatCameInAfterTheDeadline(t *testin
 	if _, err := e.Enroll(context.Background(), invite); !errors.Is(err, errEnrollExpired) {
 		t.Fatalf("err = %v, want errEnrollExpired", err)
 	}
-	if _, ok, _ := f.enr.Load(context.Background()); ok {
+	if _, ok, _ := enr.Load(context.Background()); ok {
 		t.Fatal("an enrollment was committed after not_after")
 	}
 }
@@ -116,58 +115,4 @@ func mustFingerprint(t *testing.T) identity.Fingerprint {
 		t.Fatal(err)
 	}
 	return k.Fingerprint()
-}
-
-func TestPairingWelcomeIsNotCommittedAfterTheDeadline(t *testing.T) {
-	wm := newFakeWM()
-	exp := wm.expiryAfter(time.Hour)
-	hubPub := make([]byte, 32)
-	ok := pairOkStep(hubPub, "alice")
-	f := newPairFixture(t, func(ctx context.Context, p PairParams) (PairResult, error) {
-		res, err := ok(ctx, p)
-		res.Expiry = &exp
-		// The welcome came in before not_after; the commit happens after it.
-		wm.set(time.UnixMilli(exp.WallMs).UTC(), wm.Mono())
-		return res, err
-	})
-	r, _ := f.run(f.pairer(func(c *PairerConfig) { c.WallMono = wm }))
-	r.wait(t)
-	if !errors.Is(r.err, errEnrollExpired) {
-		t.Fatalf("err = %v, want errEnrollExpired", r.err)
-	}
-	if _, ok, _ := f.enr.Load(context.Background()); ok {
-		t.Fatal("an enrollment was committed after not_after")
-	}
-	if got := f.out.String(); strings.Contains(got, "MINION WORKER PAIRED") {
-		t.Fatalf("success was reported:\n%s", got)
-	}
-}
-
-func TestPairingWelcomeReadAfterTheDeadlineIsNotAccepted(t *testing.T) {
-	// The production dialer: the deadline passes while the welcome is read.
-	h := newStubPairHub(t)
-	wm := realClockWM()
-	fired := make(chan struct{}, 8)
-	d := wssPairDialer{dialTimeout: 5 * time.Second, afterReply: func() {
-		wm.set(time.UnixMilli(h.hub.Cert.NotAfterMs), wm.Mono())
-		fired <- struct{}{}
-	}}
-	hp := newHubPairer(t, h.url(), func(c *PairerConfig) { c.Dialer = d; c.WallMono = wm })
-	r := hp.start(t)
-	code := hp.code(t, 1)
-	eventually(t, func() bool { return h.lastID() == code[3:7] })
-	h.claim(code)
-	select {
-	case <-fired:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the welcome was never read")
-	}
-	select {
-	case <-r.done:
-		t.Fatalf("pairing ended: enrollment %+v err %v", r.enr, r.err)
-	case <-time.After(300 * time.Millisecond):
-	}
-	if _, ok, _ := hp.enr.Load(context.Background()); ok {
-		t.Fatal("an enrollment was committed from a welcome that arrived after not_after")
-	}
 }

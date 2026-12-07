@@ -36,7 +36,7 @@ Run this as yourself, in a terminal:
 minion worker setup
 ```
 
-The wizard asks which sessions the Hub may see, the Hub address, the Hub fingerprint (read it on the Hub host with `minion hub identity --words`) and a pairing code (see [pairing and sharing](../guides/pairing.md)). To skip the questions, give them as flags:
+The wizard asks which sessions the Hub may see, the Hub address and the Hub fingerprint (read it on the Hub host with `minion hub identity --words`); `minion worker up` then pairs the Worker with an invitation code or a sign-in (see [pairing and sharing](../guides/pairing.md)). To skip the questions, give them as flags:
 
 ```sh
 minion worker up --share-existing none --server https://hub.example.com
@@ -69,7 +69,7 @@ To diagnose a problem, run the Worker with `--debug` (or `MINION_DEBUG=1`). To l
 
 ## Start, pause, block new sessions, choose sessions
 
-`minion worker start` starts the installed Worker (it never installs anything); `minion worker pause` and `resume` take the Worker off the Hub and back without stopping your sessions; `minion worker config set allow_new_sessions off` blocks new sessions from every origin. `minion worker up --join -` reads the join token from standard input. All of them are described in [Control a Worker from the command line](../guides/worker-control.md).
+`minion worker start` starts the installed Worker (it never installs anything); `minion worker pause` and `resume` take the Worker off the Hub and back without stopping your sessions; `minion worker config set allow_new_sessions off` blocks new sessions from every origin. All of them are described in [Control a Worker from the command line](../guides/worker-control.md).
 
 Other programs on this machine can check that the Worker runs and which version it is: [read the Worker status from another program](../guides/integrate-local.md).
 
@@ -83,7 +83,7 @@ sudo minion update
 
 ## Stop and remove
 
-`minion worker reset` forgets the Hub, the key and the share choice on this Mac and does not touch your tmux sessions. It refuses while the Worker runs, so stop it first with `minion worker down` (it stops the launchd agent). It does not tell the Hub: remove the Worker on the Hub's Workers page too.
+`minion worker reset` forgets the Hub, the key and the share choice on this Mac and does not touch your tmux sessions. It refuses while the Worker runs, so stop it first with `minion worker down` (it stops the launchd agent). It asks the Hub to remove the Worker; when the Hub cannot be reached, the Worker service repeats the request whenever it runs.
 
 ## Docker Desktop is not a way to run this Worker
 

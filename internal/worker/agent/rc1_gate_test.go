@@ -11,7 +11,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
-	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // RC1 release-gate reproducers (Worker side). Each test pins one guarded write
@@ -29,73 +28,20 @@ func holdStateLock(t *testing.T, dir string) func() {
 	return unlock
 }
 
-// --- Finding 1: every exposed, unauthenticated exit retires the code ---------
-
-func TestEveryFatalExposedUnauthenticatedExitRetiresTheCodeAndItsRecord(t *testing.T) {
-	root := bytes.Repeat([]byte{7}, 32)
-	for name, fatal := range map[string]error{
-		"revoked":        proto.NewError(proto.CodeRevoked, "removed"),
-		"already_paired": protoAlreadyPaired(),
-		"context ended":  nil,
-	} {
-		t.Run(name, func(t *testing.T) {
-			f := newPairFixture(t)
-			f.codeSeq("B2C3D4E5", "C3D4E5F6")
-			// A record from an earlier, authenticated run brings MN-K7Q4-XY12 back.
-			rec := store.PairResume{Code: "MN-K7Q4-XY12", PairingID: "K7Q4", ExpiresAt: f.clk.Now().Add(5 * time.Minute),
-				RootPub: root, Serial: 4, CertSHA256: bytes.Repeat([]byte{2}, 32)}
-			if err := f.enr.repo.SavePairResume(context.Background(), rec); err != nil {
-				t.Fatal(err)
-			}
-			exposed := make(chan struct{})
-			step := pairExposedStep(fatal)
-			if fatal == nil {
-				step = func(ctx context.Context, p PairParams) (PairResult, error) {
-					p.OnWaiting()
-					p.OnExposed()
-					close(exposed)
-					<-ctx.Done()
-					return PairResult{}, context.Cause(ctx)
-				}
-			}
-			f.dial.steps = []pairStep{step}
-			r, cancel := f.run(f.pairer())
-			if fatal == nil {
-				<-exposed
-				cancel()
-			}
-			r.wait(t)
-			if r.err == nil {
-				t.Fatal("the run did not end with an error")
-			}
-			if _, ok := recordOf(t, f.enr); ok {
-				t.Fatal("the resume record of an exposed, unauthenticated code survived the exit")
-			}
-			// A restart does not bring the exposed code back.
-			f.dial.steps = []pairStep{pairWaitStep(nil)}
-			f.run(f.pairer())
-			eventually(t, func() bool { return f.dial.nCalls() == 2 })
-			if got := f.dial.call(1).Code.String(); got == "MN-K7Q4-XY12" {
-				t.Fatalf("the restart restored the exposed code %s", got)
-			}
-		})
-	}
-}
-
 // --- Finding 2: identity replacement reads, saves and wipes under one lock --
 
 func TestIdentityReplacementHoldsTheStateLockSoAConcurrentRatchetCommitIsNotLost(t *testing.T) {
-	f := newPairFixture(t)
-	if _, err := f.enr.LoadOrCreateKey(); err != nil {
+	e, _, _ := newEnrollments(t)
+	if _, err := e.LoadOrCreateKey(); err != nil {
 		t.Fatal(err)
 	}
 	root := bytes.Repeat([]byte{3}, 32)
 	enr := Enrollment{Pin: identity.Pin{Pub: root}, WorkerID: "w", HubURL: "https://old-hub.example",
 		Ratchet: transport.Ratchet{Root: root, MaxSerial: 10, CertSHA256: bytes.Repeat([]byte{1}, 32)}}
-	if err := f.enr.Commit(context.Background(), enr); err != nil {
+	if err := e.Commit(context.Background(), enr); err != nil {
 		t.Fatal(err)
 	}
-	gen, _, _, _, err := f.enr.Snapshot(context.Background())
+	gen, _, _, _, err := e.Snapshot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +52,7 @@ func TestIdentityReplacementHoldsTheStateLockSoAConcurrentRatchetCommitIsNotLost
 	renewAfterLoad = func() {
 		go func() {
 			defer close(committed)
-			commitErr = f.enr.CommitRatchetIf(context.Background(), gen, identity.Pin{Pub: root},
+			commitErr = e.CommitRatchetIf(context.Background(), gen, identity.Pin{Pub: root},
 				transport.Ratchet{Root: root, MaxSerial: 20, CertSHA256: bytes.Repeat([]byte{2}, 32)})
 		}()
 		select {
@@ -115,11 +61,11 @@ func TestIdentityReplacementHoldsTheStateLockSoAConcurrentRatchetCommitIsNotLost
 		}
 	}
 	t.Cleanup(func() { renewAfterLoad = nil })
-	if _, err := RenewWorkerIdentity(context.Background(), f.enr); err != nil {
+	if _, err := RenewWorkerIdentity(context.Background(), e); err != nil {
 		t.Fatal(err)
 	}
 	<-committed
-	pending := loadRetired(t, f.enr.RetiredStore())
+	pending := loadRetired(t, e.RetiredStore())
 	floor := uint64(10)
 	if commitErr == nil {
 		floor = 20 // the connector's commit landed: the retired record must carry it
@@ -217,10 +163,10 @@ func (f steppedInviteDialer) Enroll(ctx context.Context, p InviteParams) (*Invit
 }
 
 func TestInviteCommitRechecksTheDeadlineAfterWaitingForTheLock(t *testing.T) {
-	f := newPairFixture(t)
+	enrs, _, _ := newEnrollments(t)
 	wm := newFakeWM()
 	exp := wm.expiryAfter(time.Hour)
-	release := holdStateLock(t, f.enr.stateDir)
+	release := holdStateLock(t, enrs.stateDir)
 	d := steppedInviteDialer(func(context.Context, InviteParams) (*InviteOutcome, error) {
 		// The welcome is live when it is returned; the deadline passes while the
 		// commit waits for the lock another process holds.
@@ -232,7 +178,7 @@ func TestInviteCommitRechecksTheDeadlineAfterWaitingForTheLock(t *testing.T) {
 		e := exp
 		return &InviteOutcome{Pin: identity.Pin{Pub: make([]byte, 32)}, Welcome: HubWelcome{WorkerID: "w-1", Name: "pi"}, Expiry: &e}, nil
 	})
-	e, err := NewInviteEnroller(InviteEnrollerConfig{State: f.enr, Dialer: d, HubURL: "https://hub.example", Name: "pi", WallMono: wm, Attempts: 1})
+	e, err := NewInviteEnroller(InviteEnrollerConfig{State: enrs, Dialer: d, HubURL: "https://hub.example", Name: "pi", WallMono: wm, Attempts: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +189,7 @@ func TestInviteCommitRechecksTheDeadlineAfterWaitingForTheLock(t *testing.T) {
 	if _, err := e.Enroll(context.Background(), invite); !errors.Is(err, errEnrollExpired) {
 		t.Fatalf("err = %v, want errEnrollExpired", err)
 	}
-	if _, ok, _ := f.enr.Load(context.Background()); ok {
+	if _, ok, _ := enrs.Load(context.Background()); ok {
 		t.Fatal("an enrollment was committed after not_after")
 	}
 }
@@ -318,54 +264,5 @@ func TestHubDialerRefusesAControlFrameReadAfterTheDeadline(t *testing.T) {
 	}
 	if !errors.Is(err, ErrHubCertExpired) || att != nil {
 		t.Fatalf("attempt %v err %v, want ErrHubCertExpired", att, err)
-	}
-}
-
-// --- Finding 6: the deadline passes during the resume-record write ----------
-
-// slowResumeRepo runs during the durable write of the pair_resume record.
-type slowResumeRepo struct {
-	EnrollmentRepo
-	during func()
-}
-
-func (r *slowResumeRepo) SavePairResume(ctx context.Context, rec store.PairResume) error {
-	if r.during != nil {
-		r.during()
-	}
-	return r.EnrollmentRepo.SavePairResume(ctx, rec)
-}
-
-func TestNoSigWorkerWhenTheDeadlinePassesDuringTheResumeRecordWrite(t *testing.T) {
-	h := newStubPairHub(t)
-	wm := realClockWM()
-	dir := t.TempDir()
-	st, err := store.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = st.Close() })
-	wrote := make(chan struct{}, 8)
-	repo := &slowResumeRepo{EnrollmentRepo: st, during: func() {
-		wm.set(time.UnixMilli(h.hub.Cert.NotAfterMs), wm.Mono())
-		wrote <- struct{}{}
-	}}
-	hp := pairerOn(t, NewEnrollments(repo, dir), h.url())
-	hp.cfg.WallMono = wm
-	hp.start(t)
-	code := hp.code(t, 1)
-	eventually(t, func() bool { return h.lastID() == code[3:7] })
-	h.claim(code)
-	select {
-	case <-wrote:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the record was never written")
-	}
-	deadline := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		if h.welcomed.Load() != 0 {
-			t.Fatal("sig_worker was sent after the deadline passed during the record write")
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }

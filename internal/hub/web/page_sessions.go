@@ -113,11 +113,6 @@ type WorkerRow struct {
 	ApprovedAtOnce bool
 	ApproveURL     string
 	RemoveURL      string
-	// NeverConnected is true while the Worker has never connected to the Hub;
-	// RepairURL is then the post of the "Re-issue pairing" button (design
-	// 12.3), filled by [newWorkerView] for the owner or an administrator only.
-	NeverConnected bool
-	RepairURL      string
 	// Build is the release the Worker reported (v0.9.0 and later); UpdateTo
 	// is the Hub's release when the Worker is older and can update itself
 	// (then UpdateURL is set for admins); UpdateBlock says why it cannot.
@@ -1287,7 +1282,7 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 	for _, w := range wl.Workers {
 		d.Workers = append(d.Workers, WorkerRow{
 			ID: w.ID, Number: w.Number, Name: w.Name, Owner: w.Owner, Kind: w.Kind, Online: w.Online, Version: w.ProtoVersion,
-			Pending: w.Pending, Fingerprint: w.Fingerprint, FingerprintWords: w.FingerprintWords, EnrollAddr: w.EnrollAddr, NeverConnected: w.NeverConnected,
+			Pending: w.Pending, Fingerprint: w.Fingerprint, FingerprintWords: w.FingerprintWords, EnrollAddr: w.EnrollAddr,
 			HubCheck: w.HubCheck, ApprovedAtOnce: w.ApprovedAtOnce, Build: w.Build, UpdateBlock: w.UpdateBlock,
 			SessionHost: w.SessionHost, SessionsHidden: w.SessionsHidden, SessionHostReason: w.SessionHostReason,
 			NewSessionRefused: w.NewSessionRefused,

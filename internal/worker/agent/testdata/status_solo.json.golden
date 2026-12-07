@@ -14,8 +14,6 @@
   "worker_id": "",
   "approval": "unknown",
   "owner": "",
-  "pending_pairing_code": "",
-  "pairing_state": "unknown",
   "share": {
     "mode": "later",
     "configured": false,

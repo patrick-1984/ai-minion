@@ -3,11 +3,8 @@ package workers
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/patrick-1984/ai-minion/internal/hub/store"
 )
 
 // markRepo wraps the repository of the handler so that a test can inject the
@@ -44,8 +41,7 @@ func TestAFailedFirstConnectRecordClosesTheConnectionAndNeverPublishesTheWorker(
 	}
 }
 
-// The Worker is not online until the first connect is persisted, and a repair
-// refuses from the moment the Worker is online.
+// The Worker is not online until the first connect is persisted.
 func TestTheWorkerIsPublishedOnlyAfterTheFirstConnectIsPersisted(t *testing.T) {
 	h := newTestHub(t, nil)
 	key := newKey(t)
@@ -68,48 +64,5 @@ func TestTheWorkerIsPublishedOnlyAfterTheFirstConnectIsPersisted(t *testing.T) {
 	cur, _ := st.WorkerByID(context.Background(), w.ID)
 	if cur.FirstConnectedAt == 0 {
 		t.Fatal("online without a recorded first connect")
-	}
-	if err := st.SetRepairWindow(context.Background(), w.ID, 1<<40); !errors.Is(err, store.ErrRepairNotAllowed) {
-		t.Errorf("a repair window on a connected Worker: %v", err)
-	}
-}
-
-// A connect racing the completion of an owner's repair: whatever the order,
-// the Worker is never online without its first connect recorded, and a repair
-// that finds the first connect recorded is refused.
-func TestAConnectRacingARepairCompletionHasOneWinner(t *testing.T) {
-	ctx := context.Background()
-	for i := 0; i < 15; i++ {
-		h := newTestHub(t, nil)
-		key := newKey(t)
-		w := h.enrol(key, "o", "pi")
-		if err := h.st.SetRepairWindow(ctx, w.ID, time.Now().Add(time.Hour).UnixMilli()); err != nil {
-			t.Fatal(err)
-		}
-		if err := h.st.PutPairing(ctx, store.PairingRow{ID: "AB" + string(rune('A'+i/10)) + string(rune('A'+i%10)), Status: store.PairingPending, CreatedAt: 1, ExpiresAt: time.Now().Add(time.Hour).UnixMilli()}); err != nil {
-			t.Fatal(err)
-		}
-		row, _ := h.st.WorkerByID(ctx, w.ID)
-		var wg sync.WaitGroup
-		var repairErr error
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			repairErr = h.st.RepairPairing(ctx, "AB"+string(rune('A'+i/10))+string(rune('A'+i%10)), "digest", row, time.Now().UnixMilli())
-		}()
-		go func() { defer wg.Done(); connectWelcomed(t, h, key) }()
-		wg.Wait()
-		eventually(t, "the Worker to be online", func() bool { return h.svc.Registry().IsOnline(w.ID) })
-		cur, _ := h.st.WorkerByID(ctx, w.ID)
-		if cur.FirstConnectedAt == 0 {
-			t.Fatalf("round %d: online without a recorded first connect", i)
-		}
-		if repairErr != nil && !errors.Is(repairErr, store.ErrRepairNotAllowed) {
-			t.Fatalf("round %d: repair: %v", i, repairErr)
-		}
-		// Once connected, a repair never succeeds again.
-		if err := h.st.RepairPairing(ctx, "ZZZZ", "d2", cur, time.Now().UnixMilli()); !errors.Is(err, store.ErrRepairNotAllowed) {
-			t.Fatalf("round %d: repair after the connect = %v", i, err)
-		}
 	}
 }

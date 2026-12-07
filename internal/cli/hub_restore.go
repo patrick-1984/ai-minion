@@ -134,7 +134,8 @@ func runHubRestore(ctx context.Context, w io.Writer, d hubBackupDeps, dataDirFla
 }
 
 // applyWithdrawals applies the withdrawal list of the restored data directory
-// dir to its database (epic E7), as the Hub does at every start. The
+// dir to its database (epic E7), as the Hub does at every start, after it gave
+// every Worker a fresh offline interval (epic E9). The
 // reconciliation of IdP admin grants is left to the Hub, whose audit log
 // exports what it changes.
 func applyWithdrawals(ctx context.Context, dir string) (store.WithdrawalsApplied, error) {
@@ -142,7 +143,13 @@ func applyWithdrawals(ctx context.Context, dir string) (store.WithdrawalsApplied
 	if err != nil {
 		return store.WithdrawalsApplied{}, err
 	}
-	applied, err := st.ApplyWithdrawals(ctx)
+	// The restored database does not know the connections after its backup:
+	// every Worker starts a fresh offline interval (epic E9).
+	err = st.RestartOfflineTime(ctx, store.NowMS())
+	var applied store.WithdrawalsApplied
+	if err == nil {
+		applied, err = st.ApplyWithdrawals(ctx)
+	}
 	if cerr := st.Close(); err == nil && cerr != nil {
 		err = cerr
 	}

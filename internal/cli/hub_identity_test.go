@@ -150,7 +150,7 @@ func TestHubIdentityWordsPrintsBlockM10(t *testing.T) {
 	want := "Hub fingerprint:  " + fp.Words() + "\n" +
 		"Full:             " + full + "\n\n" +
 		"For a new Worker (it then accepts only this Hub):\n" +
-		"  minion worker join https://minion.example.com --hub-fingerprint " + full + "\n" +
+		"  minion worker up --server https://minion.example.com --hub-fingerprint " + full + "\n" +
 		"  MINION_HUB_FINGERPRINT=" + full + "\n" +
 		"For a Worker that is already paired, run on the Worker:\n" +
 		"  minion worker verify-hub " + full + "\n\n" +
@@ -167,7 +167,7 @@ func TestHubIdentityWordsPrintsBlockM10(t *testing.T) {
 	if err := runHubIdentity(&out, envOf(map[string]string{"MINION_DATA_DIR": dir, "MINION_TLS": "off"}), true); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "  minion worker join <hub address> --hub-fingerprint "+full+"\n") || strings.Contains(out.String(), "TLS key pin") {
+	if !strings.Contains(out.String(), "  minion worker up --server <hub address> --hub-fingerprint "+full+"\n") || strings.Contains(out.String(), "TLS key pin") {
 		t.Errorf("printed\n%s", out.String())
 	}
 }

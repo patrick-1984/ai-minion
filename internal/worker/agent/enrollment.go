@@ -52,7 +52,7 @@ type Enrollment struct {
 	// Policy is the Hub policy from the last welcome.
 	Policy HubPolicy
 	// HubURL is the address of the Hub that authenticated this enrollment, as
-	// the enrolling command used it. `minion worker pair --new-code` revokes
+	// the enrolling command used it. `minion worker up --new-key` revokes
 	// the old identity there, whatever the configuration says by then. It is
 	// empty for an enrollment that did not record it (an invitation, or one
 	// stored by an older version); the configured address is the fallback.
@@ -100,10 +100,6 @@ type EnrollmentRepo interface {
 	LoadEnrollment(ctx context.Context) (store.Enrollment, error)
 	UpdatePin(ctx context.Context, pub ed25519.PublicKey, seq uint64, passed ...ed25519.PublicKey) error
 	UpdatePinRatchet(ctx context.Context, pub ed25519.PublicKey, seq, maxSerial uint64, certSHA256 []byte, passed ...ed25519.PublicKey) error
-	SavePairResume(ctx context.Context, r store.PairResume) error
-	LoadPairResume(ctx context.Context) (store.PairResume, error)
-	DeletePairResume(ctx context.Context) (bool, error)
-	DeletePairResumeIf(ctx context.Context, pairingID, code string) (bool, error)
 	SaveEnrollResume(ctx context.Context, r store.EnrollResume) error
 	LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
 	DeleteEnrollResume(ctx context.Context) (bool, error)
@@ -118,9 +114,9 @@ type EnrollmentRepo interface {
 
 // Enrollments is the one API for the Worker's identity key, its Hub pin and
 // its enrollment state. The connector reads and rewrites it on every
-// connection; enrollment (invitation, pairing code), reset and removal use it
-// to commit and wipe. It never expires or refreshes anything: the pin and the
-// enrollment end only through [Enrollments.Wipe] (AD-9, R94).
+// connection; enrollment (invitation key or code, registration), reset and
+// removal use it to commit and wipe. It never expires or refreshes anything:
+// the pin and the enrollment end only through [Enrollments.Wipe] (AD-9, R94).
 //
 // The enrollment has a generation that [Enrollments.Commit] and
 // [Enrollments.Wipe] advance. A connection attempt remembers the generation it
@@ -131,7 +127,7 @@ type EnrollmentRepo interface {
 //
 // The generation is shared between processes: it lives in a small file in the
 // state directory (see enrollment_epoch.go) that every writer advances under a
-// cross-process lock before it touches the enrollment. `minion worker pair` (a
+// cross-process lock before it touches the enrollment. `minion worker up` (a
 // separate process with its own Enrollments value) therefore invalidates the
 // running service's connection and its conditional writers, and the service
 // notices the change on its next [Enrollments.Moved] check.
@@ -246,6 +242,22 @@ func (e *Enrollments) lockEnroll(ctx context.Context) (release func(), err error
 	return lockEnrollment(ctx, filepath.Join(e.stateDir, enrollLockName))
 }
 
+// lockEnrollSettled is [Enrollments.lockEnroll] for a path that loads or
+// creates the Worker key: with the lock held, it settles what an interrupted
+// reset staged ([settleStaged]) before the key can be used, so that the key of
+// a reset that committed is never enrolled again.
+func (e *Enrollments) lockEnrollSettled(ctx context.Context) (release func(), err error) {
+	release, err = e.lockEnroll(ctx)
+	if err != nil || e.stateDir == "" {
+		return release, err
+	}
+	if _, err := settleStaged(ctx, e.repo, e.stateDir); err != nil {
+		release()
+		return nil, fmt.Errorf("settle the revocations an interrupted reset left: %w", err)
+	}
+	return release, nil
+}
+
 // Load returns the stored enrollment. ok is false when the Worker is not
 // enrolled.
 func (e *Enrollments) Load(ctx context.Context) (enr Enrollment, ok bool, err error) {
@@ -330,9 +342,6 @@ func (e *Enrollments) ForgetPin(ctx context.Context, pinned identity.Fingerprint
 		}
 		if !pinned.Matches(cur.Pin.Pub) {
 			return ErrPinnedDiffers
-		}
-		if _, err := e.repo.DeletePairResume(ctx); err != nil {
-			return fmt.Errorf("delete the pairing resume record: %w", err)
 		}
 		// The removal is recorded first: a start must not enroll again by
 		// itself from an invitation key that is still configured (a mounted
@@ -490,18 +499,6 @@ func (e *Enrollments) CommitRatchetIf(ctx context.Context, gen uint64, pin ident
 	})
 }
 
-// SavePairResumeIfLive is [Enrollments.SavePairResumeIf] with an expiry check
-// inside the guard, immediately before the write: nothing is stored
-// (errGuardExpired) when live reports false. A nil live always passes.
-func (e *Enrollments) SavePairResumeIfLive(ctx context.Context, gen uint64, r store.PairResume, live func() bool) error {
-	return e.lockedIf(ctx, gen, func() error {
-		if live != nil && !live() {
-			return errGuardExpired
-		}
-		return e.repo.SavePairResume(ctx, r)
-	})
-}
-
 // CommitRatchetIfLive is [Enrollments.CommitRatchetIf] with an expiry check
 // inside the guard, immediately before the write.
 // passed are the keys the verified chain went through between the stored pin
@@ -543,41 +540,6 @@ func (e *Enrollments) CommitLive(ctx context.Context, enr Enrollment, live func(
 			return errGuardExpired
 		}
 		return e.commit(ctx, enr)
-	})
-}
-
-// SavePairResumeIf stores the pairing resume record durably for the pairing of
-// generation gen (design section 12.2); the pairer sends sig_worker only after
-// it returned.
-func (e *Enrollments) SavePairResumeIf(ctx context.Context, gen uint64, r store.PairResume) error {
-	return e.lockedIf(ctx, gen, func() error { return e.repo.SavePairResume(ctx, r) })
-}
-
-// LoadPairResume returns the pairing resume record; ok is false when none exists.
-func (e *Enrollments) LoadPairResume(ctx context.Context) (r store.PairResume, ok bool, err error) {
-	r, err = e.repo.LoadPairResume(ctx)
-	if errors.Is(err, store.ErrNoPairResume) {
-		return store.PairResume{}, false, nil
-	}
-	return r, err == nil, err
-}
-
-// DeletePairResume removes the pairing resume record (expiry, or an abandoned
-// identity).
-func (e *Enrollments) DeletePairResume(ctx context.Context) error {
-	_, err := e.repo.DeletePairResume(ctx)
-	return err
-}
-
-// DeletePairResumeIf deletes the pairing resume record of a retired code under
-// the state guard, only while the generation is still gen and only when the
-// stored record is the one identified by pairingID and code. A moved generation
-// returns [ErrEnrollmentChanged]; a record that is not this one (a successor
-// pairing saved its own after `--new-code`) is kept and no error is returned.
-func (e *Enrollments) DeletePairResumeIf(ctx context.Context, gen uint64, pairingID, code string) error {
-	return e.lockedIf(ctx, gen, func() error {
-		_, err := e.repo.DeletePairResumeIf(ctx, pairingID, code)
-		return err
 	})
 }
 
@@ -746,11 +708,10 @@ func (e *Enrollments) Wipe(ctx context.Context) (wiped bool, err error) {
 	return wiped, err
 }
 
-// ReplaceIdentity is the wipe of `minion worker pair --new-code`. With the
-// state lock held throughout, it reloads the enrollment, runs keep (which
-// stores the old identity durably as a pending revocation), deletes the pairing
-// resume record of the old key, and wipes. An error from keep, or a record that
-// cannot be deleted, aborts before the wipe. Holding the lock across all steps
+// ReplaceIdentity is the wipe of `minion worker up --new-key`. With the state
+// lock held throughout, it reloads the enrollment, runs keep (which stores the
+// old identity durably as a pending revocation), and wipes. An error from keep
+// aborts before the wipe. Holding the lock across all steps
 // is what keeps a concurrent ratchet commit of the connector from being lost
 // between the read and the wipe (see the lock hierarchy in enrollment_epoch.go).
 func (e *Enrollments) ReplaceIdentity(ctx context.Context, keep func(enr Enrollment, enrolled bool) error) (wiped bool, err error) {
@@ -761,9 +722,6 @@ func (e *Enrollments) ReplaceIdentity(ctx context.Context, keep func(enr Enrollm
 		}
 		if err := keep(enr, enrolled); err != nil {
 			return err
-		}
-		if _, err := e.repo.DeletePairResume(ctx); err != nil {
-			return fmt.Errorf("delete the pairing resume record: %w", err)
 		}
 		var werr error
 		wiped, werr = e.wipe(ctx)
@@ -893,14 +851,25 @@ func (e *Enrollments) saveHubURL(url string) error {
 	return nil
 }
 
-// loadHubURL returns the recorded Hub address, or "" when there is none.
+// loadHubURL returns the recorded Hub address, or "" when there is none or it
+// cannot be read.
 func (e *Enrollments) loadHubURL() string {
+	url, _ := e.readHubURL()
+	return url
+}
+
+// readHubURL returns the recorded Hub address, "" when none is recorded, and
+// an error when the record exists but cannot be read.
+func (e *Enrollments) readHubURL() (string, error) {
 	if e.stateDir == "" {
-		return ""
+		return "", nil
 	}
 	raw, err := os.ReadFile(e.hubURLPath())
-	if err != nil {
-		return ""
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
 	}
-	return strings.TrimSpace(string(raw))
+	if err != nil {
+		return "", fmt.Errorf("agent: read the enrollment Hub address: %w", err)
+	}
+	return strings.TrimSpace(string(raw)), nil
 }

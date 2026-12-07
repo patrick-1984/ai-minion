@@ -6,8 +6,7 @@ import "reflect"
 // invitation code for a Worker that enrolled with a code and never connected:
 // the Hub committed its enrollment, the Worker never received the answer. The
 // code is bound to that Worker row and its public key; only that key can use
-// it, and it gets its existing row back (epic E1, H5). Workers paired with a
-// pairing code keep worker_pairing_reissue.
+// it, and it gets its existing row back (epic E1, H5).
 const OpWorkerEnrollmentReissue = "worker_enrollment_reissue"
 
 // WorkerEnrollmentReissueArgs are the arguments of worker_enrollment_reissue.

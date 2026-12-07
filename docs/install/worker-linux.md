@@ -70,7 +70,7 @@ Run this as the Unix user whose tmux sessions you want to serve, in a terminal:
 minion worker setup
 ```
 
-The wizard asks three things in turn: which sessions the Hub may see (all of them, some, decide later, or none), the Hub address (it checks the name, the connection, the certificate and the protocol and explains each result) and a pairing code to type into the Hub. Nothing is saved before the Hub address step is finished, and Ctrl-C before that changes nothing. Pressing Enter at the address step runs the Worker alone (Solo).
+The wizard asks three things in turn: which sessions the Hub may see (all of them, some, decide later, or none), the Hub address (it checks the name, the connection, the certificate and the protocol and explains each result) and, without a setting for it, the Hub fingerprint; `minion worker up` then pairs the Worker with an invitation code or a sign-in. Nothing is saved before the Hub address step is finished, and Ctrl-C before that changes nothing. Pressing Enter at the address step runs the Worker alone (Solo).
 
 Everything the wizard asks can be given as a flag instead, for example `--share-existing none --server https://hub.example.com`. A question answered that way is not asked. Without a terminal the wizard asks nothing: it needs `--share-existing`, and it does not pair.
 
@@ -127,8 +127,6 @@ Or run the command without `--code` and type the code when it asks; the code the
 
 Without a code, press Enter at the question (or give `--register`, also without a terminal) to register the Worker by a sign-in at the Hub's identity provider; the command shows where to sign in, then the account and a confirmation code, and the request waits under **Registration requests** on the Hub. [Register a Worker by a sign-in](../guides/pairing.md#register-a-worker-by-a-sign-in). A code from the Hub's page `/register`, where a person signs in in the browser first, is given the same way as an invitation code; the Worker then shows the account and a confirmation code and waits the same way ([register a machine from the browser first](../guides/pairing.md#register-a-machine-from-the-browser-first)).
 
-Running `minion worker pair` pairs with a pairing code that the Worker shows instead ([pairing and sharing](../guides/pairing.md#pair-with-a-pairing-code)); it asks for the Hub fingerprint first: read it on the Hub host with `minion hub identity --words`, or give it as `--hub-fingerprint` ([pairing](../guides/pairing.md#give-the-worker-the-hub-fingerprint)).
-
 ## Check and change
 
 ```sh
@@ -145,7 +143,7 @@ To diagnose a problem, run the Worker with `--debug` (or `MINION_DEBUG=1`). To l
 
 ## Start, pause, block new sessions, choose sessions
 
-`minion worker start` starts the installed Worker (it never installs anything); `minion worker pause` and `resume` take the Worker off the Hub and back without stopping your sessions; `minion worker config set allow_new_sessions off` blocks new sessions from every origin. `minion worker up --join -` reads the join token from standard input. All of them are described in [Control a Worker from the command line](../guides/worker-control.md).
+`minion worker start` starts the installed Worker (it never installs anything); `minion worker pause` and `resume` take the Worker off the Hub and back without stopping your sessions; `minion worker config set allow_new_sessions off` blocks new sessions from every origin. All of them are described in [Control a Worker from the command line](../guides/worker-control.md).
 
 Other programs on this machine can check that the Worker runs and which version it is: [read the Worker status from another program](../guides/integrate-local.md).
 
@@ -171,4 +169,4 @@ minion worker down           # as that user: stops the running Worker (or prints
 minion worker reset          # as that user: forgets the Hub, the key, the enrollment and the share choice
 ```
 
-`minion worker reset` refuses while a Worker runs (stop it with `minion worker down`) and does not touch your tmux sessions. It does not tell the Hub: remove the Worker in the Hub's Workers page as well, because pairing again creates a new Worker with a new key. Then remove the package (`apt remove minion`, `dnf remove minion`) if you want the binary gone.
+`minion worker reset` refuses while a Worker runs (stop it with `minion worker down`) and does not touch your tmux sessions. It asks the Hub to remove the Worker; when the Hub cannot be reached, the Worker service repeats the request whenever it runs. Pairing again creates a new Worker with a new key. Then remove the package (`apt remove minion`, `dnf remove minion`) if you want the binary gone.

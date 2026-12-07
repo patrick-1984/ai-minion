@@ -94,9 +94,6 @@ func TestWorkerEnrollCodeResumeEndsWithTheEnrollmentOrAReset(t *testing.T) {
 	if err := s.SaveEnrollResume(ctx, enrollResumeOf(1)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DeletePairResume(ctx); err != nil || !has() {
-		t.Fatalf("the pairing resume delete took the record: %v", err)
-	}
 	if err := s.SaveEnrollment(ctx, Enrollment{HubPub: pubKey(1), HubCheck: HubCheckCode}); err != nil {
 		t.Fatal(err)
 	}

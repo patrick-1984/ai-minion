@@ -55,7 +55,7 @@ func waitForWorkerStatus(ctx context.Context, read func(context.Context) (agent.
 		}
 		last = r
 		if r.Connection.Live && (r.Mode == agent.ModeSolo || r.Connection.State == string(agent.ConnConnected) ||
-			r.Connection.State == string(agent.ConnBackoff) || r.PairingState == agent.PairingPending || r.Paused ||
+			r.Connection.State == string(agent.ConnBackoff) || r.Paused ||
 			(r.Connection.State == string(agent.ConnIdle) && r.Connection.Reason != "")) {
 			return r, nil
 		}

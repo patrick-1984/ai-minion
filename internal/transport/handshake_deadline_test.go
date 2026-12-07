@@ -9,7 +9,7 @@ import (
 )
 
 // RC1 release gate, finding 6: the deadline passes while BeforeSigWorker runs
-// (the pair_resume record write can block). Both clocks are read again right
+// (the enrolment resume record write can block). Both clocks are read again right
 // before sig_worker, which is then never sent.
 func TestSigWorkerIsNotSentWhenTheDeadlinePassesDuringBeforeSigWorker(t *testing.T) {
 	for _, tc := range []struct {
@@ -19,11 +19,11 @@ func TestSigWorkerIsNotSentWhenTheDeadlinePassesDuringBeforeSigWorker(t *testing
 		{"wall clock reaches not_after", func(c *fakeWM, a HubAuth) { c.set(time.UnixMilli(a.Expiry.WallMs), c.Mono()) }},
 		{"monotonic clock reaches the deadline", func(c *fakeWM, a HubAuth) { c.set(c.Wall(), a.Expiry.DeadlineMono) }},
 	} {
-		for _, mode := range []Mode{ModePairCode, ModeConnect} {
+		for _, mode := range []Mode{ModeEnrollCode, ModeConnect} {
 			t.Run(tc.name+"/"+string(mode), func(t *testing.T) {
 				var wc WorkerConfig
 				var hc HubConfig
-				if mode == ModePairCode {
+				if mode == ModeEnrollCode {
 					wc, hc, _ = pairConfigs(t)
 				} else {
 					wc, hc, _, _ = connectConfigs(t)

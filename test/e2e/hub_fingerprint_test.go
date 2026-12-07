@@ -5,7 +5,6 @@ package e2e
 import (
 	"bytes"
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"strings"
@@ -14,15 +13,14 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid/hubidtest"
-	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
-	"github.com/patrick-1984/ai-minion/internal/proto"
 	wagent "github.com/patrick-1984/ai-minion/internal/worker/agent"
 	wstore "github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
-// v0.11.0 trust ceremony, end to end: the real Hub, the production pair and
-// connect dialers, the real Pairer and connector, the Worker state on disk.
+// v0.11.0 trust ceremony, end to end: the real Hub, the production connect
+// dialer and connector, the Worker state on disk. The cases that paired with a
+// pairing code went with it (epic E6).
 
 func hubFP(t *testing.T, h *connHub) identity.Fingerprint {
 	t.Helper()
@@ -40,141 +38,6 @@ func matcher(t *testing.T, in string) identity.FingerprintMatcher {
 		t.Fatal(err)
 	}
 	return m
-}
-
-func prefixes(words string) string {
-	var out []string
-	for _, w := range strings.Split(words, "-") {
-		out = append(out, w[:min(4, len(w))])
-	}
-	return strings.Join(out, " ")
-}
-
-func expectPairer(t *testing.T, h *connHub, w *compWorkerState, out io.Writer, code identity.PairingCode, expect identity.FingerprintMatcher) *wagent.Pairer {
-	t.Helper()
-	p, err := wagent.NewPairer(wagent.PairerConfig{
-		HubURL: h.url(), Name: "pi", Ops: func() []string { return []string{"sessions_list"} },
-		Enrollment: w.enr, Dialer: wagent.NewPairDialer(), Backoff: fastBackoff(),
-		NewCode: func() identity.PairingCode { return code }, EpochPoll: 20 * time.Millisecond,
-		ExpectHub: expect, Out: out,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-// pairAt pairs a fresh Worker state at h with the expectation and returns the
-// state and the console output. claim says whether the code is claimed at h.
-func pairAt(t *testing.T, h *connHub, ps func() *workers.Pairings, expect identity.FingerprintMatcher) (*compWorkerState, *pairRun, *syncLog) {
-	t.Helper()
-	w := newCompWorkerState(t)
-	code := identity.NewPairingCode()
-	out := &syncLog{}
-	run, cancel := runPairer(expectPairer(t, h, w, out, code, expect))
-	t.Cleanup(cancel)
-	// Since v0.12.0 the Hub registers a pending pairing only after the
-	// Worker's first CPace message: a Worker that refuses the Hub's root
-	// leaves before that and simply ends.
-	eventually(t, "the Hub to hold the Worker as pending, or the Worker to refuse", func() bool {
-		select {
-		case <-run.done:
-			return true
-		default:
-		}
-		return ps().IsPending(code.PairingID())
-	})
-	if _, err := ps().Claim(context.Background(), workers.ClaimRequest{UserID: "alice", Code: code.String(), IP: claimIP()}); err != nil &&
-		expect.IsZero() {
-		t.Fatal(err)
-	}
-	run.wait(t)
-	return w, run, out
-}
-
-// 1. Pairing with the right expectation (words, prefixes, 52 characters)
-// pairs and stores hub_check fingerprint; a wrong one is refused with box M4
-// and nothing is stored.
-func TestPairWithTheExpectedHubFingerprint(t *testing.T) {
-	h, ps := newPairingConnHub(t)
-	fp := hubFP(t, h)
-	for name, in := range map[string]string{"words": fp.Words(), "prefixes": prefixes(fp.Words()), "full": string(fp)} {
-		w, run, _ := pairAt(t, h, ps, matcher(t, in))
-		if run.err != nil {
-			t.Fatalf("%s: %v", name, run.err)
-		}
-		enr, ok, _ := w.enr.Load(context.Background())
-		if !ok || enr.Check() != wstore.HubCheckFingerprint || enr.HubCheckAnchor != string(fp) {
-			t.Fatalf("%s: enrollment %+v", name, enr)
-		}
-	}
-
-	other, _ := identity.GenerateKey()
-	w, run, out := pairAt(t, h, ps, matcher(t, other.Fingerprint().Words()))
-	if !errors.Is(run.err, wagent.ErrHubFingerprintMismatch) {
-		t.Fatalf("wrong expectation: %v", run.err)
-	}
-	if _, ok, _ := w.enr.Load(context.Background()); ok {
-		t.Fatal("a refused pairing stored an enrollment")
-	}
-	if !strings.Contains(out.String(), "HUB FINGERPRINT DOES NOT MATCH - NOT PAIRED") || !strings.Contains(out.String(), fp.Words()) {
-		t.Fatalf("box M4:\n%s", out.String())
-	}
-}
-
-// 2. A malicious middle: a second Hub identity answers and knows the code.
-// With an expectation the pairing fails; without one the Worker pairs with the
-// middle and says "not verified"; verify-hub with the real words reports the
-// mismatch, the connector stays idle, also after a restart; --forget --pinned
-// removes the pairing.
-func TestMaliciousMiddleIsRefusedOrDetected(t *testing.T) {
-	real := newConnHub(t)
-	middle, ps := newPairingConnHub(t)
-	realFP, middleFP := hubFP(t, real), hubFP(t, middle)
-
-	_, run, _ := pairAt(t, middle, ps, matcher(t, realFP.Words()))
-	if !errors.Is(run.err, wagent.ErrHubFingerprintMismatch) {
-		t.Fatalf("with an expectation: %v", run.err)
-	}
-
-	w, run, _ := pairAt(t, middle, ps, identity.FingerprintMatcher{})
-	if run.err != nil {
-		t.Fatalf("without an expectation: %v", run.err)
-	}
-	ctx := context.Background()
-	if enr, _, _ := w.enr.Load(ctx); enr.Check() != wstore.HubCheckNone {
-		t.Fatalf("enrollment %+v", enr)
-	}
-	rep := wagent.BuildStatus(ctx, wagent.StatusInputs{HubURL: middle.url(), Enrollment: w.enr})
-	if !strings.HasPrefix(rep.HubCheckText, "not verified") {
-		t.Fatalf("status says %q", rep.HubCheckText)
-	}
-
-	res, err := wagent.VerifyHub(ctx, w.enr, matcher(t, realFP.Words()))
-	if err != nil || res.Outcome != wagent.VerifyMismatch || res.Paired != middleFP {
-		t.Fatalf("verify-hub: %+v %v", res, err)
-	}
-	conn, _, stop := w.connect(middle, proto.Range{})
-	eventually(t, "the quarantined Worker to stay idle", func() bool {
-		st := conn.Status()
-		return st.State == wagent.ConnIdle && strings.Contains(st.Reason, "does not match the fingerprint you gave")
-	})
-	stop()
-	w.restart()
-	conn, _, stop = w.connect(middle, proto.Range{})
-	eventually(t, "the quarantine to survive a restart", func() bool {
-		return conn.Status().State == wagent.ConnIdle && strings.Contains(conn.Status().Reason, "does not match")
-	})
-	stop()
-	if err := wagent.ForgetHub(ctx, w.enr, realFP); !errors.Is(err, wagent.ErrPinnedDiffers) {
-		t.Fatalf("forget with the wrong key: %v", err)
-	}
-	if err := wagent.ForgetHub(ctx, w.enr, middleFP); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok, _ := w.enr.Load(ctx); ok {
-		t.Fatal("--forget left the pairing")
-	}
 }
 
 // 3. The Hub identity changes after pairing: box M5 once, no connection, the

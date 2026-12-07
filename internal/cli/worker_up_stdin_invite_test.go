@@ -19,7 +19,7 @@ import (
 func TestFirstRunUpStdinInvitationReachesHook(t *testing.T) {
 	state := t.TempDir()
 	writeConfigFile(t, state, map[string]string{config.KeyServer: "https://hub.example"})
-	deps, _, rig := foregroundGate(t, true, map[string]string{"MINION_STATE_DIR": state})
+	deps, _, _ := foregroundGate(t, true, map[string]string{"MINION_STATE_DIR": state})
 	const secret = "mnk_STDIN_CANARY.STDIN_CANARY"
 	input := strings.NewReader("1\n" + secret + "\n")
 	stop := errors.New("bounded hook stop")
@@ -43,9 +43,6 @@ func TestFirstRunUpStdinInvitationReachesHook(t *testing.T) {
 	}
 	if got != secret {
 		t.Fatalf("wizard consumed the invitation; hook got %d bytes, want %d", len(got), len(secret))
-	}
-	if rig.pair.n() != 0 {
-		t.Fatal("PAKE used with an invitation")
 	}
 	if strings.Contains(out, secret) || strings.Contains(err.Error(), secret) {
 		t.Fatal("invitation leaked to output")
@@ -73,7 +70,7 @@ func TestFirstRunUpStdinInvitationReachesNativeHook(t *testing.T) {
 	}
 	state := t.TempDir()
 	writeConfigFile(t, state, map[string]string{config.KeyServer: "https://hub.example"})
-	deps, _, rig := foregroundGate(t, true, map[string]string{"MINION_STATE_DIR": state})
+	deps, _, _ := foregroundGate(t, true, map[string]string{"MINION_STATE_DIR": state})
 	deps.run.registry = agent.NewRegistry()
 	if err := deps.run.registry.RegisterPreStart("real-native-hooks", agent.DefaultRegistry.RunPreStart); err != nil {
 		t.Fatal(err)
@@ -86,8 +83,5 @@ func TestFirstRunUpStdinInvitationReachesNativeHook(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "SYNTHETIC_MALFORMED_CANARY") {
 		t.Fatal("invitation echoed in error")
-	}
-	if rig.pair.n() != 0 {
-		t.Fatal("PAKE over invitation")
 	}
 }

@@ -26,178 +26,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
-// --- a code whose confirmation was exposed is never reused -----------------
-
-// pairExposedStep sends the CPace confirmation (the dialer reports it through
-// OnExposed) and then fails with err: whatever the peer answered proves
-// nothing.
-func pairExposedStep(err error) pairStep {
-	return func(_ context.Context, p PairParams) (PairResult, error) {
-		p.OnWaiting()
-		p.OnExposed()
-		return PairResult{}, err
-	}
-}
-
-func TestExposedCodeIsRetiredAfterAnUnauthenticatedErrorAndTheNextCodeWaitsForTheBackoff(t *testing.T) {
-	errs := map[string]error{
-		"pairing_code_invalid":      proto.NewError(proto.CodePairingCodeInvalid, "the pairing code is wrong"),
-		"pairing_attempts_exceeded": proto.NewError(proto.CodePairingAttemptsExceeded, "dropped"),
-		"rate_limited":              proto.NewError(proto.CodeRateLimited, "slow down"),
-		"disconnect":                io.ErrUnexpectedEOF,
-	}
-	for name, e := range errs {
-		t.Run(name, func(t *testing.T) {
-			f := newPairFixture(t, pairExposedStep(e), pairWaitStep(nil))
-			f.codeSeq("K7Q4XY12", "B2C3D4E5")
-			f.run(f.pairer())
-			eventually(t, func() bool { return f.dial.nCalls() == 1 && len(f.shown()) == 1 })
-			// The second code is not even attempted before the retry delay.
-			eventually(t, func() bool { return len(f.delays()) == 1 })
-			time.Sleep(50 * time.Millisecond)
-			if f.dial.nCalls() != 1 {
-				t.Fatal("a code that was exposed must be followed by a delay, not an immediate retry")
-			}
-			f.backoffStep()
-			eventually(t, func() bool { return f.dial.nCalls() == 2 && len(f.shown()) == 2 })
-			if got := f.dial.call(1).Code.String(); got != "MN-B2C3-D4E5" {
-				t.Fatalf("the retry used %s, want the fresh code", got)
-			}
-			if f.dial.call(1).Code.PairingID() == f.dial.call(0).Code.PairingID() {
-				t.Fatal("the fresh code must have another pairing id")
-			}
-		})
-	}
-}
-
-func TestExposureNeverResetsTheBackoffForAnUnauthenticatedErrorOrDisconnect(t *testing.T) {
-	// An interceptor that answers every guess with pairing_code_invalid gets
-	// one guess per code and a delay that grows with each of them.
-	invalid := pairExposedStep(proto.NewError(proto.CodePairingCodeInvalid, "wrong"))
-	f := newPairFixture(t, invalid, invalid, invalid, invalid, pairWaitStep(nil))
-	f.run(f.pairer())
-	got := f.waitDelays(4)
-	want := []time.Duration{750 * time.Millisecond, 1500 * time.Millisecond, 3 * time.Second, 6 * time.Second}
-	if len(got) != len(want) {
-		t.Fatalf("delays = %v", got)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("delays = %v, want strictly growing %v", got, want)
-		}
-	}
-}
-
-func TestExposedCodeConnectionHeldForALongTimeDoesNotRestartTheBackoff(t *testing.T) {
-	var f *pairFixture
-	held := func(_ context.Context, p PairParams) (PairResult, error) {
-		p.OnWaiting()
-		f.clk.Advance(pairHeldReset) // the user took a while to type the code
-		p.OnExposed()
-		return PairResult{}, proto.NewError(proto.CodePairingCodeInvalid, "typo")
-	}
-	invalid := pairExposedStep(proto.NewError(proto.CodePairingCodeInvalid, "wrong"))
-	f = newPairFixture(t, invalid, invalid, held, pairWaitStep(nil))
-	f.run(f.pairer())
-	got := f.waitDelays(3)
-	want := []time.Duration{750 * time.Millisecond, 1500 * time.Millisecond, 3000 * time.Millisecond}
-	for i := range want {
-		if i >= len(got) || got[i] != want[i] {
-			t.Fatalf("delays = %v, want %v (a long hold must not restart the backoff)", got, want)
-		}
-	}
-}
-
-func TestUnexposedPairingCodeInvalidKeepsTheCode(t *testing.T) {
-	// Nothing was exposed (the Hub refused before the confirmation step), so
-	// the same code is still safe and stays until it is too old.
-	f := newPairFixture(t, pairWaitStep(proto.NewError(proto.CodePairingCodeInvalid, "unknown id")), pairWaitStep(nil))
-	f.codeSeq("K7Q4XY12", "B2C3D4E5")
-	f.run(f.pairer())
-	f.backoffStep()
-	eventually(t, func() bool { return f.dial.nCalls() == 2 })
-	if f.dial.call(1).Code.String() != "MN-K7Q4-XY12" {
-		t.Fatal("an unexposed code is kept")
-	}
-}
-
-// A hostile Hub on the production transport. It runs CPace with a guess and
-// answers with the frame an honest Hub sends for a wrong code. A Worker that
-// retried the same code after that would let it guess once per connection,
-// without ever reaching the legitimate Hub's attempt limit.
-func TestAdversarialHubGuessingTheCodeGetsOneGuessPerCodeAndNeverALongRunOfConnections(t *testing.T) {
-	h := newStubPairHub(t)
-	h.guess = []byte("not the code")
-	clk := newConnClock()
-	hp := newHubPairer(t, h.url(), func(c *PairerConfig) {
-		c.Clock = clk
-		c.Backoff = &transport.Backoff{Rand: func() float64 { return 0.5 }}
-	})
-	r := hp.start(t)
-
-	firstCode := hp.code(t, 1)
-	eventually(t, func() bool { return h.connects.Load() == 1 && clk.pending() > 0 })
-	// The connection ended with pairing_code_invalid after the Worker's
-	// confirmation. The Worker retired the code and waits for the retry delay.
-	time.Sleep(100 * time.Millisecond)
-	if h.connects.Load() != 1 {
-		t.Fatalf("the Worker connected %d times before any delay passed", h.connects.Load())
-	}
-	// Every retry delay that passes gives the hostile Hub one more guess, each
-	// against a different code, and each delay is longer than the one before.
-	var delays []time.Duration
-	codes := []string{firstCode}
-	seen := 0
-	for i := 2; i <= 4; i++ {
-		var d time.Duration
-		eventually(t, func() bool {
-			rec := clk.recorded()
-			for ; seen < len(rec); seen++ {
-				if rec[seen] <= time.Minute {
-					d = rec[seen]
-					seen++
-					return true
-				}
-			}
-			return false
-		})
-		delays = append(delays, d)
-		clk.Advance(d)
-		codes = append(codes, hp.code(t, i))
-		n := int32(i)
-		eventually(t, func() bool { return h.connects.Load() == n })
-	}
-	for i := 1; i < len(delays); i++ {
-		if delays[i] <= delays[i-1] {
-			t.Fatalf("delays = %v, want strictly growing", delays)
-		}
-	}
-	uniq := map[string]bool{}
-	for _, c := range codes {
-		uniq[c] = true
-	}
-	if len(uniq) != len(codes) {
-		t.Fatalf("a code was shown twice: %v", codes)
-	}
-	ids := h.allIDs()
-	for i := 1; i < len(ids); i++ {
-		if ids[i] == ids[i-1] {
-			t.Fatalf("two consecutive connections used the pairing id %s: %v", ids[i], ids)
-		}
-	}
-	select {
-	case <-r.done:
-		t.Fatalf("the run ended: %v", r.err)
-	default:
-	}
-	if _, ok, _ := hp.enr.Load(context.Background()); ok {
-		t.Fatal("nothing may be stored")
-	}
-	if !strings.Contains(hp.out.String(), "The Hub did not accept the code. A new code replaces it.") {
-		t.Fatalf("console:\n%s", hp.out.String())
-	}
-}
-
 // --- revoking the old identity ---------------------------------------------
 
 // retireHub is an in-process stand-in for the Hub, for the failure modes the
@@ -223,6 +51,7 @@ type retireHub struct {
 	silent      bool          // reads worker_retire and never answers
 	wrongSigner *identity.Key // signs revokes with another key
 	retired     int
+	reasons     []string // the reason of each worker_retire request
 
 	connects atomic.Int32
 	live     atomic.Int32
@@ -358,7 +187,12 @@ func (h *retireHub) serveCalls(sess *transport.Session, pub []byte) {
 			st.Reset()
 			continue
 		}
+		var rq struct {
+			Args ops.WorkerRetireArgs `json:"args"`
+		}
+		_ = proto.DecodeFrame(body, &rq)
 		h.mu.Lock()
+		h.reasons = append(h.reasons, rq.Args.Reason)
 		unsupported, silent := h.unsupported, h.silent
 		if silent {
 			h.mu.Unlock()

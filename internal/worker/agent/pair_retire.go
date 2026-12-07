@@ -24,7 +24,8 @@ import (
 
 // Revoking a replaced Worker identity (AD-8, AD-9, Story 4.7).
 //
-// `minion worker pair --new-code` gives the Worker a new key. The old key is
+// `minion worker up --new-key` gives the Worker a new key
+// ([RenewWorkerIdentity]). The old key is
 // still enrolled at the old Hub, and anyone who kept a copy of it could connect
 // as this Worker. So the old identity is retired at its Hub: the Worker
 // connects once more with the OLD key, authenticated by the old pin like any
@@ -39,6 +40,12 @@ import (
 // deleted only after the Hub answered the request, or answered the old key's
 // connect with a revoke it signed (already removed) or not_enrolled (it does not
 // know the key, so there is nothing to revoke).
+//
+// `minion worker reset` and `minion worker up --replace` leave the old Hub the
+// same way (P6): before the identity is deleted it is kept as a pending
+// revocation ([LeavingIdentity]) with the reason for the Hub's audit record, the
+// command makes one attempt ([Retirer.RetireNow]), and the Worker service
+// repeats it until the Hub answered.
 
 // RetireOp is the name of the catalog op (`op.request` on a `ca` stream) with
 // which a Worker asks its Hub to remove the enrollment of the key that
@@ -83,7 +90,22 @@ type RetiredIdentity struct {
 	RatchetSeeded bool
 	// RetiredAt is when the identity was replaced.
 	RetiredAt time.Time
+	// Reason is sent with the retirement for the Hub's audit record:
+	// ops.RetireReasonReset or ops.RetireReasonReplace; empty for a key
+	// renewal.
+	Reason string
+	// EnrollPending marks an identity kept from the resume record of an
+	// enrollment that had not committed ([LeavingIdentity]): that enrollment
+	// may still be admitted at the Hub, so a not_enrolled answer completes the
+	// revocation only once [enrollPendingSettle] has passed since RetiredAt.
+	EnrollPending bool
 }
+
+// enrollPendingSettle is how long after RetiredAt an enrollment attempt that
+// was in flight when its identity was kept can still be admitted at the Hub:
+// well beyond the dial and handshake timeouts of one attempt (an attempt that
+// starts later finds the enrollment generation moved and is not made).
+const enrollPendingSettle = 10 * time.Minute
 
 // Fingerprint returns the fingerprint of the old key.
 func (r RetiredIdentity) Fingerprint() string { return string(r.Key.Fingerprint()) }
@@ -98,6 +120,11 @@ type retiredMeta struct {
 	// Version 2 carries the certificate ratchet of the wiped enrollment.
 	MaxSerial  uint64       `json:"max_serial,omitempty"`
 	CertSHA256 identity.B64 `json:"cert_sha256,omitempty"`
+	// Reason is the reason for the Hub's audit record (absent for a key
+	// renewal; an earlier release ignores it).
+	Reason string `json:"reason,omitempty"`
+	// EnrollPending is RetiredIdentity.EnrollPending.
+	EnrollPending bool `json:"enroll_pending,omitempty"`
 }
 
 // RetiredStore holds the pending revocations: for each old identity a private
@@ -113,6 +140,20 @@ type RetiredStore struct {
 // NewRetiredStore returns the store of the state directory stateDir.
 func NewRetiredStore(stateDir string) *RetiredStore {
 	return &RetiredStore{dir: filepath.Join(stateDir, retiredDirName), write: identity.WritePrivate}
+}
+
+// ReplaceBackupSuffix names the private copy of the old state directory that
+// `minion worker up --replace` keeps beside it until the new Worker is live.
+// While it exists the [Retirer] holds back the pending revocation that the
+// replacement keeps (reason replace): the replacement may still roll back and
+// bring that identity back (P6).
+const ReplaceBackupSuffix = ".replace-backup"
+
+// heldByReplacement reports whether a replacement of the profile may still
+// roll back ([ReplaceBackupSuffix]).
+func (s *RetiredStore) heldByReplacement() bool {
+	_, err := os.Lstat(filepath.Dir(s.dir) + ReplaceBackupSuffix)
+	return err == nil
 }
 
 // RetiredStore returns the pending revocations of this Worker's state
@@ -165,6 +206,12 @@ func (s *RetiredStore) Add(r RetiredIdentity) error {
 		return err
 	}
 	defer unlock()
+	return s.addLocked(r)
+}
+
+// addLocked is Add for a caller that holds the record's lock.
+func (s *RetiredStore) addLocked(r RetiredIdentity) error {
+	fp := r.Fingerprint()
 	keyPath, metaPath := s.paths(fp)
 	if cur, err := s.load(fp); err == nil {
 		r.Pin, r.MaxSerial, r.CertSHA256 = mergeRatchet(cur, r.Pin, transport.Ratchet{MaxSerial: r.MaxSerial, CertSHA256: r.CertSHA256})
@@ -176,6 +223,97 @@ func (s *RetiredStore) Add(r RetiredIdentity) error {
 		r.RetiredAt = time.Now()
 	}
 	return s.writeMeta(metaPath, r)
+}
+
+// stagedPath is the metadata file of a staged revocation of fp: List and the
+// [Retirer] ignore it (it does not end in ".json") until [RetiredStore.Activate].
+func (s *RetiredStore) stagedPath(fp string) string { return filepath.Join(s.dir, fp+".staged") }
+
+// Stage stores r durably as a staged revocation that nothing acts on yet:
+// `minion worker reset` stages the enrolled identity before it deletes the
+// pairing and activates it only once the deletion committed (P6), so that an
+// interrupted reset never revokes an enrollment that is still in place. A
+// staged record left behind is settled by [ReconcileStagedRevocations].
+func (s *RetiredStore) Stage(r RetiredIdentity) error {
+	if r.Key == nil || len(r.Pin.Pub) == 0 || r.HubURL == "" {
+		return errors.New("agent: a retired identity needs its key, the Hub pin and the Hub URL")
+	}
+	fp := r.Fingerprint()
+	unlock, err := s.lock(context.Background(), fp)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	keyPath, _ := s.paths(fp)
+	if err := identity.SaveKey(keyPath, r.Key); err != nil {
+		return fmt.Errorf("agent: save the retired Worker key: %w", err)
+	}
+	if r.RetiredAt.IsZero() {
+		r.RetiredAt = time.Now()
+	}
+	return s.writeMeta(s.stagedPath(fp), r)
+}
+
+// Activate turns the staged revocation fp into a pending revocation that the
+// [Retirer] carries out. Nothing staged is not an error.
+func (s *RetiredStore) Activate(fp string) error {
+	unlock, err := s.lock(context.Background(), fp)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	r, err := s.loadFrom(fp, s.stagedPath(fp))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("agent: read the staged revocation %s: %w", fp, err)
+	}
+	if err := s.addLocked(r); err != nil {
+		return err
+	}
+	if err := os.Remove(s.stagedPath(fp)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// Unstage deletes the staged revocation fp; its key goes too unless a pending
+// revocation of the same identity uses it.
+func (s *RetiredStore) Unstage(fp string) error {
+	unlock, err := s.lock(context.Background(), fp)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := os.Remove(s.stagedPath(fp)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	keyPath, metaPath := s.paths(fp)
+	if _, err := os.Stat(metaPath); errors.Is(err, fs.ErrNotExist) {
+		if err := os.Remove(keyPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// staged returns the fingerprints of the staged revocations.
+func (s *RetiredStore) staged() ([]string, error) {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("agent: read %s: %w", s.dir, err)
+	}
+	var out []string
+	for _, ent := range entries {
+		if fp, ok := strings.CutSuffix(ent.Name(), ".staged"); ok && !ent.IsDir() {
+			out = append(out, fp)
+		}
+	}
+	return out, nil
 }
 
 // mergeRatchet returns the pin and ratchet to store when a record holding cur
@@ -203,7 +341,7 @@ func (s *RetiredStore) writeMeta(metaPath string, r RetiredIdentity) error {
 	raw, err := json.Marshal(retiredMeta{
 		Version: 2, HubURL: r.HubURL, HubPub: identity.B64(r.Pin.Pub), PinSeq: r.Pin.Seq,
 		WorkerID: r.WorkerID, RetiredAt: r.RetiredAt.UTC(),
-		MaxSerial: r.MaxSerial, CertSHA256: identity.B64(r.CertSHA256),
+		MaxSerial: r.MaxSerial, CertSHA256: identity.B64(r.CertSHA256), Reason: r.Reason, EnrollPending: r.EnrollPending,
 	})
 	if err != nil {
 		return err
@@ -288,7 +426,13 @@ func (s *RetiredStore) List() ([]RetiredIdentity, error) {
 }
 
 func (s *RetiredStore) load(fp string) (RetiredIdentity, error) {
-	keyPath, metaPath := s.paths(fp)
+	_, metaPath := s.paths(fp)
+	return s.loadFrom(fp, metaPath)
+}
+
+// loadFrom reads the record of fp with the metadata file metaPath.
+func (s *RetiredStore) loadFrom(fp, metaPath string) (RetiredIdentity, error) {
+	keyPath, _ := s.paths(fp)
 	raw, err := os.ReadFile(metaPath)
 	if err != nil {
 		return RetiredIdentity{}, err
@@ -306,7 +450,8 @@ func (s *RetiredStore) load(fp string) (RetiredIdentity, error) {
 	}
 	return RetiredIdentity{
 		Key: k, HubURL: m.HubURL, Pin: identity.Pin{Pub: ed25519.PublicKey(m.HubPub), Seq: m.PinSeq}, WorkerID: m.WorkerID, RetiredAt: m.RetiredAt,
-		MaxSerial: m.MaxSerial, CertSHA256: []byte(m.CertSHA256), RatchetSeeded: m.Version >= 2,
+		MaxSerial: m.MaxSerial, CertSHA256: []byte(m.CertSHA256), RatchetSeeded: m.Version >= 2, Reason: m.Reason,
+		EnrollPending: m.EnrollPending,
 	}, nil
 }
 
@@ -352,6 +497,11 @@ type RetirerConfig struct {
 	// Logger receives operational messages, never key material. Nil discards
 	// them.
 	Logger *slog.Logger
+	// Done, when set, is called after a pending revocation ended with the
+	// Hub's answer: "retired" or "already_revoked" (the Hub holds a
+	// tombstone of the key), or "not_enrolled" (the Hub does not know the
+	// key, so nothing was revoked there).
+	Done func(id RetiredIdentity, result string)
 }
 
 // Retirer carries out the pending revocations of replaced Worker identities.
@@ -410,9 +560,16 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 		r.log.Warn("some pending revocations cannot be read", "error", listErr.Error())
 		remaining++
 	}
+	held := len(list) > 0 && r.cfg.Store.heldByReplacement()
 	for _, listed := range list {
 		if ctx.Err() != nil {
 			return remaining + len(list), ctx.Err()
+		}
+		if held && listed.Reason == ops.RetireReasonReplace {
+			// The identity a replacement that may still roll back would
+			// bring back.
+			remaining++
+			continue
 		}
 		fp := listed.Fingerprint()
 		id, done, err := r.retireLocked(ctx, fp)
@@ -432,8 +589,29 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 		}
 		r.clearFail(fp)
 		r.log.Info("revoked the old Worker identity at the hub", "hub", hubLabel(id.HubURL), "old_fingerprint", fp, "result", done)
+		if r.cfg.Done != nil {
+			r.cfg.Done(id, done)
+		}
 	}
 	return remaining, nil
+}
+
+// RetireNow makes one attempt for the pending revocation with fingerprint fp
+// and reports whether it is complete: the Hub retired the identity, answered
+// with its signed revoke, or no longer knows the key (the record is deleted
+// then, or another process completed it meanwhile). Otherwise the record
+// stays, err says why, and [Retirer.Run] of the Worker service repeats it.
+func (r *Retirer) RetireNow(ctx context.Context, fp string) (done bool, err error) {
+	id, result, err := r.retireLocked(ctx, fp)
+	if errors.Is(err, errRetiredGone) {
+		return true, nil
+	}
+	if err != nil {
+		r.logFail(fp, id, err)
+		return false, err
+	}
+	r.log.Info("revoked the old Worker identity at the hub", "hub", hubLabel(id.HubURL), "old_fingerprint", fp, "result", result)
+	return true, nil
 }
 
 // retireLocked serializes the retirement of one identity across processes: it
@@ -625,6 +803,9 @@ func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, er
 			// connection with serial >= the seed may retire it.
 			return "", errors.New("not_enrolled on the first validated connection after the upgrade; the entry stays pending until a later validated connection")
 		}
+		if id.EnrollPending && r.clk.Now().Before(id.RetiredAt.Add(enrollPendingSettle)) {
+			return "", errors.New("the Hub does not know this Worker yet, but an enrollment that was in progress may still be admitted there; the request is kept and asked again")
+		}
 		if guard.check() {
 			return "", errRetireExpired
 		}
@@ -645,7 +826,7 @@ func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, er
 		if guard.check() {
 			return "", &admittedError{errRetireExpired}
 		}
-		if err := retireCall(ctx, att.Session); err != nil {
+		if err := retireCall(ctx, att.Session, id.Reason); err != nil {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
@@ -663,9 +844,10 @@ func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, er
 }
 
 // retireCall asks the Hub, on a call stream of the connection that the old key
-// authenticated, to remove that key's enrollment. It returns when the Hub
-// answered, [retireCallTimeout] passed or ctx ended (the stream is reset).
-func retireCall(ctx context.Context, sess Session) error {
+// authenticated, to remove that key's enrollment, giving reason for its audit
+// record. It returns when the Hub answered, [retireCallTimeout] passed or ctx
+// ended (the stream is reset).
+func retireCall(ctx context.Context, sess Session, reason string) error {
 	st, err := sess.OpenCall(ctx)
 	if err != nil {
 		return fmt.Errorf("open the call stream: %w", err)
@@ -679,7 +861,7 @@ func retireCall(ctx context.Context, sess Session) error {
 	defer stop()
 	_ = st.SetDeadline(time.Now().Add(retireCallTimeout))
 	id := ops.NewUUIDv7()
-	args := ops.WorkerRetireArgs{WriteArgs: ops.WriteArgs{RequestID: id}}
+	args := ops.WorkerRetireArgs{WriteArgs: ops.WriteArgs{RequestID: id}, Reason: reason}
 	if err := st.WriteFrame(map[string]any{"type": proto.TypeOpRequest, "op": RetireOp, "request_id": id, "args": args}); err != nil {
 		return fmt.Errorf("send %s: %w", RetireOp, err)
 	}

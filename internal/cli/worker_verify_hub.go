@@ -171,7 +171,7 @@ func runWorkerVerifyHub(cmd *cobra.Command, deps workerVerifyHubDeps, args []str
 		}
 		_, _ = fmt.Fprintln(out, "This Worker does not enroll again by itself from an invitation key that is still configured "+
 			"(--invite-key, MINION_INVITE_KEY_FILE); remove it from the service configuration.")
-		_, _ = fmt.Fprintln(out, "Pair this Worker again: minion worker pair --hub-fingerprint <value from the Hub host>.")
+		_, _ = fmt.Fprintln(out, "Pair this Worker again: minion worker up with an invitation code or a sign-in.")
 		return nil
 	}
 

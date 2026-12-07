@@ -21,7 +21,7 @@ The Hub and every Worker write their log to standard error (and the Worker keeps
 
 A record goes to a remote sink only after it was cleaned, in this order:
 
-1. **Human notices stay local.** Two records carry a working credential on purpose, for the person at the console: the generated initial admin password of a new Hub and the pairing code of a Worker. They keep their level and text on standard error (and `docker logs`); no remote sink ever receives them.
+1. **Human notices stay local.** One record carries a working credential on purpose, for the person at the console: the generated initial admin password of a new Hub. It keeps its level and text on standard error (and `docker logs`); no remote sink ever receives them.
 2. **Known secrets are masked** in the message and in every attribute (also attributes bound to a logger and members of groups): values of secret attribute names (`password`, `token`, `key`, `authorization`, `cookie`, `api_key`, ...), the user information and the query of every URL, pairing codes `MN-XXXX-XXXX` (with or without dashes, any case), and Minion's own secret formats: API keys `mn_...`, invitation keys `mnk_<fingerprint>.<secret>` (the fingerprint stays) and join tokens `mnj1-...`. Errors are rendered with URLs cut to scheme and host. A value that is not text (a struct, a map) is turned into JSON first; members with a secret name are masked at any depth, then the text is masked like any other text. Invalid UTF-8 is replaced (a collector rejects a whole batch for one invalid string).
 3. **Sizes are capped**: the message at 4 KiB, one text attribute at 2 KiB, the whole record at 16 KiB, cut on a character boundary with `…[truncated N bytes]`.
 
@@ -37,7 +37,7 @@ Every sink has its own level, independent of `log_level`. The levels are the sam
 | --- | --- | --- | --- |
 | Hub (`minion hub serve`) | `log_level`: environment, then the panel, then `-v` / `verbose`, then `info`. **The panel value applies at once** (before v0.14.0 a `log_level` stored in the panel did nothing). | per sink: environment, then the panel, then `info` | not available on the Hub |
 | Worker daemon (`worker run`, the service) | as before: `--debug`, then `log_level`, then `-v`, then `verbose`, then `info`; flag, then environment, then the config file | per sink: flag, then environment, then the config file, then `info` | lowers standard error and the in-memory log only; the sinks keep their level, so a Hub administrator cannot raise what leaves the Worker machine |
-| One-shot commands (`minion <op>`, `minion mcp`, `worker pair`) | as before | never exported | not available |
+| One-shot commands (`minion <op>`, `minion mcp`) | as before | never exported | not available |
 
 ## Syslog
 

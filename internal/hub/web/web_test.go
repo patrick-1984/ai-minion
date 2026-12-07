@@ -1386,7 +1386,7 @@ func TestIntegrationMustChangeAccount(t *testing.T) {
 // Every template that shows a key, token or command to paste carries the copy
 // button of the shared pattern.
 func TestTemplatesWithPasteValuesHaveCopyButtons(t *testing.T) {
-	for _, name := range []string{"_invitation_codes.html", "apikeys.html", "addworker.html", "users.html", "updates.html", "identity.html", "layout.html"} {
+	for _, name := range []string{"_invitation_codes.html", "apikeys.html", "users.html", "updates.html", "identity.html", "layout.html"} {
 		b, err := templateFiles.ReadFile("templates/" + name)
 		if err != nil {
 			t.Fatal(err)

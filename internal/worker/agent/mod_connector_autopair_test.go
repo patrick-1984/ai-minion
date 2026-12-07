@@ -4,13 +4,13 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
-	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -33,17 +33,10 @@ func (s *syncBuf) String() string {
 	return s.b.String()
 }
 
-// startAutoPairRuntime starts the core and connector modules with a scripted
-// pairing dialer and returns the console and the dialer.
-func startAutoPairRuntime(t *testing.T, env map[string]string, prepare func(string, *store.Store)) (*syncBuf, *pairScript) {
-	t.Helper()
-	out, pd, _, _ := startAutoPairRuntimeOpts(t, env, prepare, false)
-	return out, pd
-}
-
-// startAutoPairRuntimeOpts is startAutoPairRuntime with the managed Android
-// mode switchable; it also returns the log and the runtime.
-func startAutoPairRuntimeOpts(t *testing.T, env map[string]string, prepare func(string, *store.Store), managed bool) (*syncBuf, *pairScript, *logBuf, *Runtime) {
+// startUnenrolledRuntime starts the core and connector modules and returns the
+// console, the log and the runtime; managed switches the managed Android mode
+// (and the local control socket) on.
+func startUnenrolledRuntime(t *testing.T, env map[string]string, prepare func(string, *store.Store), managed bool) (*syncBuf, *logBuf, *Runtime) {
 	t.Helper()
 	dir := t.TempDir()
 	if prepare != nil {
@@ -61,12 +54,11 @@ func startAutoPairRuntimeOpts(t *testing.T, env map[string]string, prepare func(
 		managedHost: func(string, config.ManagedHost) (term.SessionHost, error) { return host, nil },
 		classifier:  newFakeClassifier(),
 	}
-	pd := &pairScript{steps: []pairStep{pairWaitStep(nil)}}
 	r := NewRegistry()
 	if err := r.Register(ModuleCore, OrderCore, core.start); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.Register(ModuleConnector, OrderConnector, connectorDeps{dialer: &scriptDialer{}, pairDialer: pd}.start); err != nil {
+	if err := r.Register(ModuleConnector, OrderConnector, connectorDeps{dialer: &scriptDialer{}}.start); err != nil {
 		t.Fatal(err)
 	}
 	if managed {
@@ -93,48 +85,24 @@ func startAutoPairRuntimeOpts(t *testing.T, env map[string]string, prepare func(
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
-	return out, pd, logs, rt
+	return out, logs, rt
 }
 
-func TestUnpairedWorkerWithAHubShowsAPairingCodeByItself(t *testing.T) {
-	out, pd := startAutoPairRuntime(t, map[string]string{"MINION_SERVER": "https://hub.example"}, nil)
-	deadline := time.Now().Add(5 * time.Second)
-	for pd.nCalls() == 0 || !codeRE.MatchString(out.String()) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no pairing code shown; calls=%d console=%q", pd.nCalls(), out.String())
+// TestRetirementUnenrolledWorkerShowsNoPairingCode (epic E6, item A21): a
+// Worker with a Hub address and no enrollment, in the plain and in the managed
+// Android mode, shows no pairing code on its console, in its log or in its
+// local status; it waits until it is enrolled with an invitation code or a
+// registration.
+func TestRetirementUnenrolledWorkerShowsNoPairingCode(t *testing.T) {
+	code := regexp.MustCompile(`MN-[0-9A-Z]{4}-[0-9A-Z]{4}`)
+	for _, managed := range []bool{false, true} {
+		out, logs, rt := startUnenrolledRuntime(t, map[string]string{"MINION_SERVER": "https://hub.example"}, nil, managed)
+		time.Sleep(300 * time.Millisecond)
+		if code.MatchString(out.String()) || code.MatchString(logs.String()) || strings.Contains(strings.ToLower(out.String()), "pairing code") {
+			t.Fatalf("managed %v: a pairing code was shown: console %q", managed, out.String())
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if got := pd.call(0).HubURL; got != "https://hub.example" {
-		t.Fatalf("paired with %q", got)
-	}
-}
-
-func TestNoAutoPairingWithoutHubWithInviteKeyOrWhenEnrolled(t *testing.T) {
-	hub, err := identity.GenerateKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := map[string]struct {
-		env     map[string]string
-		prepare func(*testing.T) func(string, *store.Store)
-	}{
-		"no hub":     {env: map[string]string{}},
-		"invite key": {env: map[string]string{"MINION_SERVER": "https://hub.example", "MINION_INVITE_KEY_FILE": "/nonexistent/invite.key"}},
-		"enrolled": {env: map[string]string{"MINION_SERVER": "https://hub.example"},
-			prepare: func(t *testing.T) func(string, *store.Store) { return enrolledState(t, hub, false) }},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			var prep func(string, *store.Store)
-			if tc.prepare != nil {
-				prep = tc.prepare(t)
-			}
-			out, pd := startAutoPairRuntime(t, tc.env, prep)
-			time.Sleep(300 * time.Millisecond)
-			if pd.nCalls() != 0 || codeRE.MatchString(out.String()) {
-				t.Fatalf("paired anyway: calls=%d console=%q", pd.nCalls(), out.String())
-			}
-		})
+		if _, ok := lookupService[*RegistrationStatus](rt); !ok {
+			t.Fatalf("managed %v: the connector did not start", managed)
+		}
 	}
 }

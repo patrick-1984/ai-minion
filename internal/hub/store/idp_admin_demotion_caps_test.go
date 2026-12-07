@@ -9,7 +9,9 @@ import (
 // A v0.5 database (0018 state) with IdP admins that own unlimited and reusable
 // invitations migrates through 0019 and 0020 and the startup reconciliation:
 // admins whose refresh token is damaged or empty lose the grant and their
-// invitations get the legacy caps; an admin with a valid token keeps them.
+// one-time invitations get the legacy caps; an admin with a valid token keeps
+// them. Their reusable keys are revoked by migration 0049 (epic E6) before the
+// reconciliation and keep no cap.
 func TestDemotedIdPAdminsInvitationsAreCappedAtStartup(t *testing.T) {
 	files := map[string]string{}
 	entries, err := hubMigrations.ReadDir("migrations")
@@ -84,18 +86,22 @@ func TestDemotedIdPAdminsInvitationsAreCappedAtStartup(t *testing.T) {
 			for _, mode := range []string{"one_time", "reusable"} {
 				var exp, maxUses *int64
 				var notice string
-				if err := cur.DB().QueryRowContext(ctx, `SELECT expires_at, max_uses, notice FROM invitation_keys WHERE id = ?`, "k-"+name+"-"+mode).Scan(&exp, &maxUses, &notice); err != nil {
+				var revoked bool
+				if err := cur.DB().QueryRowContext(ctx, `SELECT expires_at, max_uses, notice, revoked FROM invitation_keys WHERE id = ?`, "k-"+name+"-"+mode).Scan(&exp, &maxUses, &notice, &revoked); err != nil {
 					t.Fatal(err)
+				}
+				if mode == "reusable" {
+					if !revoked || exp != nil || maxUses != nil || notice != "" {
+						t.Fatalf("round %d %s/%s: revoked %v, expiry %v, max_uses %v, notice %q", round, name, mode, revoked, exp, maxUses, notice)
+					}
+					continue
 				}
 				capped := name != "valid"
 				if capped {
 					if exp == nil || !strings.Contains(notice, "no expiry") {
 						t.Fatalf("round %d %s/%s: expiry %v notice %q", round, name, mode, exp, notice)
 					}
-					if mode == "reusable" && (maxUses == nil || *maxUses != 13 || !strings.Contains(notice, "no use limit")) {
-						t.Fatalf("round %d %s/%s: max_uses %v notice %q", round, name, mode, maxUses, notice)
-					}
-				} else if exp != nil || notice != "" || (mode == "reusable" && maxUses != nil) {
+				} else if exp != nil || notice != "" {
 					t.Fatalf("round %d valid admin's key changed: %v %v %q", round, exp, maxUses, notice)
 				}
 			}

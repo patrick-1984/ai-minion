@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 )
 
 func hash32(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
@@ -54,9 +53,6 @@ func TestMigration0009KeepsA063EnrollmentWithAnEmptyRatchet(t *testing.T) {
 	}
 	if got.MaxSerial != 0 || got.CertSHA256 != nil || got.PinSeq != 2 || got.WorkerID != "w-1" || !bytes.Equal(got.HubPub, pubKey(7)) {
 		t.Fatalf("migrated enrollment = %+v", got)
-	}
-	if _, err := s.LoadPairResume(ctx); !errors.Is(err, ErrNoPairResume) {
-		t.Fatalf("LoadPairResume = %v", err)
 	}
 }
 
@@ -128,70 +124,5 @@ func TestUpdatePinRatchetFirstHashAtEqualSerial(t *testing.T) {
 	}
 	if err := s.UpdatePinRatchet(ctx, pubKey(1), 0, 1, []byte("x")); !errors.Is(err, ErrInvalidEnrollment) {
 		t.Fatalf("short hash = %v", err)
-	}
-}
-
-func TestPairResumeRoundTripAndDeletedByEnrollmentAndReset(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	s := openStore(t, dir)
-	rec := PairResume{Code: "MN-AAAA-BBBB", PairingID: "AAAA", ExpiresAt: time.UnixMilli(1_800_000_000_000),
-		RootPub: pubKey(3), Serial: 7, CertSHA256: hash32(7)}
-	if err := s.SavePairResume(ctx, rec); err != nil {
-		t.Fatal(err)
-	}
-	_ = s.Close()
-	s = openStore(t, dir)
-	got, err := s.LoadPairResume(ctx)
-	if err != nil || got.Code != rec.Code || got.Serial != 7 || !bytes.Equal(got.RootPub, pubKey(3)) ||
-		!got.ExpiresAt.Equal(rec.ExpiresAt) || got.ChainPosition != 0 || !bytes.Equal(got.CertSHA256, hash32(7)) {
-		t.Fatalf("got %+v, %v", got, err)
-	}
-	for _, bad := range []PairResume{{}, {Code: "c", PairingID: "p", RootPub: pubKey(1), Serial: 0, CertSHA256: hash32(1)}} {
-		if err := s.SavePairResume(ctx, bad); err == nil {
-			t.Fatal("an incomplete record was stored")
-		}
-	}
-	// The enrollment commit deletes it in the same transaction.
-	if err := s.SaveEnrollment(ctx, Enrollment{HubPub: pubKey(3), MaxSerial: 7, CertSHA256: hash32(7)}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.LoadPairResume(ctx); !errors.Is(err, ErrNoPairResume) {
-		t.Fatalf("after enrollment: %v", err)
-	}
-	// reset deletes it
-	_ = s.SavePairResume(ctx, rec)
-	if _, err := s.ResetPairing(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.LoadPairResume(ctx); !errors.Is(err, ErrNoPairResume) {
-		t.Fatalf("after reset: %v", err)
-	}
-	if ok, err := s.DeletePairResume(ctx); err != nil || ok {
-		t.Fatalf("delete of nothing = %v %v", ok, err)
-	}
-}
-
-func TestDeletePairResumeIfDeletesOnlyTheIdentifiedRecord(t *testing.T) {
-	ctx := context.Background()
-	s := openStore(t, t.TempDir())
-	rec := PairResume{Code: "MN-P9R8-ZZ34", PairingID: "P9R8", ExpiresAt: time.UnixMilli(1_900_000_000_000).UTC(),
-		RootPub: pubKey(3), Serial: 7, CertSHA256: hash32(7)}
-	if err := s.SavePairResume(ctx, rec); err != nil {
-		t.Fatal(err)
-	}
-	for _, other := range [][2]string{{"K7Q4", "MN-K7Q4-XY12"}, {"P9R8", "MN-K7Q4-XY12"}, {"K7Q4", rec.Code}} {
-		if ok, err := s.DeletePairResumeIf(ctx, other[0], other[1]); err != nil || ok {
-			t.Fatalf("delete of %v = %v %v, want nothing deleted", other, ok, err)
-		}
-	}
-	if _, err := s.LoadPairResume(ctx); err != nil {
-		t.Fatalf("the record of another code was deleted: %v", err)
-	}
-	if ok, err := s.DeletePairResumeIf(ctx, rec.PairingID, rec.Code); err != nil || !ok {
-		t.Fatalf("delete of the matching record = %v %v", ok, err)
-	}
-	if _, err := s.LoadPairResume(ctx); !errors.Is(err, ErrNoPairResume) {
-		t.Fatalf("after the matching delete: %v", err)
 	}
 }

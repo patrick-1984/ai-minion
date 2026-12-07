@@ -2,10 +2,7 @@ package cc.nasz.minion
 
 import android.content.Context
 import android.net.InetAddresses
-import android.util.Base64
-import org.json.JSONObject
 import java.net.URI
-import java.nio.charset.StandardCharsets.UTF_8
 
 // The Hub address override dials the Hub's hostname at a fixed IP address on
 // a network whose DNS cannot resolve it. Only the dial target changes: the
@@ -22,12 +19,6 @@ internal object HubDialOverride {
     // The hostname of a Hub URL, or null when it has none or is an address.
     fun hostOfServer(server: String): String? = runCatching {
         URI(server.trim()).host?.trimEnd('.')?.lowercase()?.takeIf(::validHostname)
-    }.getOrNull()
-
-    // The hostname of the Hub URL inside a join token (mnj1-<base64url JSON>).
-    fun hostOfToken(token: String): String? = runCatching {
-        val payload = Base64.decode(token.removePrefix("mnj1-"), Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
-        hostOfServer(JSONObject(String(payload, UTF_8)).getString("hub"))
     }.getOrNull()
 
     // The canonical form of an IPv4 or IPv6 literal, or null. No zone, no

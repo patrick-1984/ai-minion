@@ -18,11 +18,35 @@ const OpWorkerRetire = "worker_retire"
 // authenticated the connection the request arrived on, never another Worker's.
 var guardRetireSelf = Guard{Name: "retire_self_only", Class: GuardKeep, Reads: "call.principal"}
 
+// The reasons a Worker gives for leaving its Hub with worker_retire (P6). The
+// Hub records them in the audit record as reason=<value>.
+const (
+	// RetireReasonReset: `minion worker reset` on the Worker's machine.
+	RetireReasonReset = "reset"
+	// RetireReasonReplace: `minion worker up --replace` on the Worker's
+	// machine.
+	RetireReasonReplace = "replace"
+)
+
 // WorkerRetireArgs are the arguments of worker_retire. The Worker is not
 // named: the Hub acts on the Worker identity that authenticated the `call`
 // stream (AD-10), so a Worker can retire only itself.
 type WorkerRetireArgs struct {
 	WriteArgs
+	// Reason says why the Worker leaves: [RetireReasonReset] or
+	// [RetireReasonReplace]; empty for a key renewal. It only labels the audit
+	// record: the Hub retires the Worker whatever it says.
+	Reason string `json:"reason,omitempty"`
+}
+
+// AuditReason returns the reason the Hub records: Reason when it is one of
+// the known reasons, otherwise "".
+func (a WorkerRetireArgs) AuditReason() string {
+	switch a.Reason {
+	case RetireReasonReset, RetireReasonReplace:
+		return a.Reason
+	}
+	return ""
 }
 
 func init() {

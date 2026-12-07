@@ -38,7 +38,7 @@ echo "$TMUX_PANE"              # non-empty: you run inside a tmux session (a Min
 ```
 
 - `minion` not found: Minion is not installed (step 2).
-- Worker status `not paired` with a Hub URL: it shows a pairing code (step 3).
+- Worker status `not paired` with a Hub URL: enroll it with an invitation code or a sign-in (step 3).
 - Worker connected to a Hub and paired: use it (step 4); to reach sessions on other Workers, step 5.
 
 ### Detect a Worker and read its usage meters

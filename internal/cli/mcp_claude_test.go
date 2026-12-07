@@ -219,9 +219,6 @@ func TestClaudeStatusStates(t *testing.T) {
 		{"unreachable", "https://hub", agent.LiveStatusReply{State: "backoff", LastError: "dial tcp: connection refused"}, nil, claudeUnreachable},
 		{"key removed", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "the Hub has removed this Worker's identity; it cannot register again with this key pair (run minion worker reset to start over with a new identity)"}}, nil, claudeRemoved},
-		// A pairing code never reaches the conversation.
-		{"pairing code", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, PendingPairingCode: code,
-			Pairing: &agent.PairingPresentation{Code: code}}, nil, claudeStarting},
 	}
 	if runtime.GOOS == "windows" {
 		t.Skip("the home folder of this test is a slash path")

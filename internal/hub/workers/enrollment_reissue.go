@@ -9,6 +9,13 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
+// OfflineGate runs a write only while a Worker has no live session and keeps
+// the Worker from coming online until the write is done; *Registry implements
+// it ([Registry.WhileOffline]).
+type OfflineGate interface {
+	WhileOffline(workerID string, fn func() error) (online bool, err error)
+}
+
 // AuditEnrollmentReissue is the audit action of worker_enrollment_reissue: the
 // target is the Worker, the detail names the new invitation, never its code.
 const AuditEnrollmentReissue = "worker.enrollment_reissue"
@@ -24,10 +31,9 @@ const AuditEnrollmentReissue = "worker.enrollment_reissue"
 //
 // The owner, an admin and a caller that manages the owner may issue it; a
 // Worker of someone else is not_found. A Worker that has connected, was
-// removed or was not enrolled with an invitation code is a conflict (a Worker
-// paired with a pairing code keeps worker_pairing_reissue), and so is a Worker
-// that is online: the code is stored while the registry keeps it from coming
-// online.
+// removed or was not enrolled with an invitation code is a conflict, and so is
+// a Worker that is online: the code is stored while the registry keeps it from
+// coming online.
 func (s *Invitations) ReissueEnrollment(ctx context.Context, caller InvitationCaller, workerID string) (CodeCreated, error) {
 	if err := caller.validate(); err != nil {
 		return CodeCreated{}, err

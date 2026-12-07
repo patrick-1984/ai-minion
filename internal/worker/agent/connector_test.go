@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"strings"
@@ -195,6 +196,12 @@ func (l *logBuf) String() string {
 	defer l.mu.Unlock()
 	return l.b.String()
 }
+
+func slogTo(w *logBuf) *slog.Logger {
+	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func hashOf(c *identity.HubCert) []byte { h := sha256.Sum256(c.Bytes()); return h[:] }
 
 // connFixture is a connector over a real store and a script dialer.
 type connFixture struct {

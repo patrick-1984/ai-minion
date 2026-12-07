@@ -86,7 +86,7 @@ func pairedInputs(t *testing.T) StatusInputs {
 		Keys:     fakeKeys{key: seedKey(t, 2)},
 		Share:    fakeShare{sel: store.ShareSelection{Mode: store.ShareSelect, Sessions: []string{"build", "docs"}, Configured: true}},
 		Sessions: fakeSessions{n: 3},
-		Live: fakeLive{ls: LiveStatus{PairingKnown: true, ApprovalKnown: true, Connector: Status{
+		Live: fakeLive{ls: LiveStatus{ApprovalKnown: true, Connector: Status{
 			State: ConnConnected, ConnectedSince: statusTime,
 		}}},
 	}
@@ -141,20 +141,19 @@ func TestStatusGoldenUnpairedSoloWorker(t *testing.T) {
 	golden(t, "status_solo.json.golden", js)
 }
 
-func TestStatusGoldenWaitingForPairing(t *testing.T) {
+func TestStatusGoldenNotEnrolledHubWorker(t *testing.T) {
 	in := pairedInputs(t)
 	in.Enrollment = fakeEnrollment{}
 	in.Share = fakeShare{sel: store.ShareSelection{Mode: store.ShareAll, Configured: true, Sessions: []string{}}}
 	in.PreviewOnly = true
 	in.Live = fakeLive{ls: LiveStatus{
-		PendingPairingCode: "MN-ABCD-EFGH",
 		Connector: Status{
 			State: ConnBackoff, LastError: "dial: connection refused", LastErrorAt: statusTime,
 		},
 	}}
 	text, js := render(t, BuildStatus(context.Background(), in))
-	golden(t, "status_pairing.txt.golden", text)
-	golden(t, "status_pairing.json.golden", js)
+	golden(t, "status_not_enrolled.txt.golden", text)
+	golden(t, "status_not_enrolled.json.golden", js)
 }
 
 func TestStatusReportsEveryRequiredFact(t *testing.T) {
@@ -165,7 +164,7 @@ func TestStatusReportsEveryRequiredFact(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Version:", "v0.1.0", "Mode:", "Hub\n", "https://hub.example:8443", "connected (since 2026-11-10T12:30:00Z)",
-		"Last error:", "Hub fingerprint:", "Worker fingerprint:", "paired to alice", "Pairing code:",
+		"Last error:", "Hub fingerprint:", "Worker fingerprint:", "paired to alice",
 		"select (build, docs)", "Preview only:", "/run/user/1000/tmux-1000/default", "Sessions:",
 	} {
 		if !strings.Contains(b.String(), want) {
@@ -197,7 +196,7 @@ func TestStatusJSONHasTheSameFactsAsText(t *testing.T) {
 	}
 	for _, key := range []string{
 		"version", "mode", "hub_url", "connection", "hub_fingerprint", "worker_fingerprint", "paired",
-		"owner", "pending_pairing_code", "share", "preview_only", "tmux_socket", "sessions",
+		"owner", "share", "preview_only", "tmux_socket", "sessions",
 	} {
 		if _, ok := m[key]; !ok {
 			t.Errorf("JSON lacks %q: %s", key, b.String())
@@ -288,20 +287,6 @@ func TestStatusUnpairedAndOwnerWording(t *testing.T) {
 	}
 }
 
-func TestStatusPendingPairingCodeComesFromTheRunningWorker(t *testing.T) {
-	in := pairedInputs(t)
-	in.Live = fakeLive{ls: LiveStatus{PendingPairingCode: "MN-ABCD-EFGH"}}
-	r := BuildStatus(context.Background(), in)
-	if r.PendingPairingCode != "MN-ABCD-EFGH" {
-		t.Fatalf("code = %q", r.PendingPairingCode)
-	}
-	var b bytes.Buffer
-	_ = r.WriteText(&b)
-	if !strings.Contains(b.String(), "MN-ABCD-EFGH") {
-		t.Fatalf("text = %s", b.String())
-	}
-}
-
 func TestStatusPreviewOnlyIsLocalOrHub(t *testing.T) {
 	in := pairedInputs(t)
 	cases := []struct {
@@ -363,21 +348,18 @@ func TestStatusNeverPrintsKeyMaterial(t *testing.T) {
 	}
 }
 
-func TestLiveStatusSourceReadsConnectorPolicyAndPairing(t *testing.T) {
+func TestLiveStatusSourceReadsThePolicy(t *testing.T) {
 	p := NewPolicy(nil)
 	p.SetHubPreviewOnly(true)
-	got, err := LiveStatusSource{
-		Policy:  p,
-		Pairing: func() (string, bool) { return "MN-1111-2222", true },
-	}.LiveStatus(context.Background())
+	got, err := LiveStatusSource{Policy: p}.LiveStatus(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.HubPreviewOnly || got.PendingPairingCode != "MN-1111-2222" {
+	if !got.HubPreviewOnly {
 		t.Fatalf("live = %+v", got)
 	}
 	empty, err := LiveStatusSource{}.LiveStatus(context.Background())
-	if err != nil || empty.HubPreviewOnly || empty.PendingPairingCode != "" {
+	if err != nil || empty.HubPreviewOnly {
 		t.Fatalf("empty = %+v, %v", empty, err)
 	}
 }
