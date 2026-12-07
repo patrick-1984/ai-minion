@@ -388,3 +388,26 @@ func TestExpiredOIDCSessionThroughTheHub(t *testing.T) {
 		t.Error("the expired session resolves again")
 	}
 }
+
+// TestOIDCModuleLinksFirstSignIns: the Hub's sign-in service applies the
+// account-link policy of its providers (the Linker is wired), for the browser
+// login and the device sign-in of a command line alike.
+func TestOIDCModuleLinksFirstSignIns(t *testing.T) {
+	oidcEnv(t, nil)
+	var svc *oidc.Service
+	r := webRegistryWithoutWeb(t)
+	wr := sessionPage(t)
+	registerOIDC(r, wr)
+	registerWeb(r, wr)
+	if err := r.Register("oidc-probe", 60, func(_ context.Context, env *Env) error {
+		var err error
+		svc, err = Require[*oidc.Service](env)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	startHub(t, &Config{DataDir: hubstore.Dir(t)}, r)
+	if l, ok := svc.Linker.(*oidc.Linker); !ok || l.Store == nil || l.Audit == nil {
+		t.Fatalf("Linker = %#v", svc.Linker)
+	}
+}

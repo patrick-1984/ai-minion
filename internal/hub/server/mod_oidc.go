@@ -208,6 +208,9 @@ func initOIDC(ctx context.Context, env *Env, wr *web.Registry) error {
 
 	svc := &oidc.Service{
 		Configs: src, Store: st, Sessions: mgr, Limiter: limiter, Audit: alog, Log: log,
+		// The first sign-in of an identity is linked to a local account, or
+		// refused, by the provider's link policy (R67 to R69).
+		Linker:  &oidc.Linker{Store: st, Audit: alog, Log: log},
 		BaseURL: nw.BaseURL,
 		TTL: func(context.Context) (time.Duration, error) {
 			ttl, err := config.ResolveSessionTTL(resolver)

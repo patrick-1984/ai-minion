@@ -1,0 +1,21 @@
+{{/* The page of a pre-registration (epic E3, W9): a person signs in first and gets an invitation code for a machine
+that connects later. The answer of the sign-in shows the code. The sign-ins are links, not a form: they go on to the
+provider's origin, which the form-action of the pages does not allow; ui-extras.js adds the name to the link. */}}
+{{define "content"}}{{with .Data}}
+<section class="card auth-card" aria-labelledby="preregister-h" data-preregister>
+  <h1 id="preregister-h">Register a machine</h1>
+  {{if .Providers}}
+  <p>Sign in to get a code for a machine that you set up later. The machine runs one command with the code and then waits for approval.</p>
+  <div data-preregister-form>
+    <div class="field">
+      <label for="preregister-name">Name of the machine (optional)</label>
+      <input type="text" id="preregister-name" name="name" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="e.g. build-box" data-preregister-name>
+    </div>
+    {{range .Providers}}<p><a class="btn" href="{{.StartURL}}" data-preregister-start>{{template "icon" "i-login"}}<span>{{.Label}}</span></a></p>
+    {{end}}
+  </div>
+  {{else}}
+  <p data-preregister-off>Registering a machine from the browser is not enabled on this Hub. Ask a Hub administrator for an invitation code.</p>
+  {{end}}
+</section>
+{{end}}{{end}}

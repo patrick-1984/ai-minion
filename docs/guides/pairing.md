@@ -2,7 +2,7 @@
 
 Back to the [README](../../README.md).
 
-A Worker runs alone (Solo) until you give it a Hub. The way to join it to a Hub is an **invitation code**: the Hub's Add worker page makes a code like `MN-7K3Q-9FXT` and shows the one line to run on the new machine, `minion worker up --server <Hub address> --code <code>` ([invite a Worker with a code](#invite-a-worker-with-a-code)). The code and the Hub check each other in the exchange; the code itself never travels. Without a code, a Worker [registers itself by a sign-in](#register-a-worker-by-a-sign-in) at your identity provider, and the request waits under **Registration requests** until it is approved. A small device that cannot use a code (ESP32, OpenWrt) joins with a [one-time key for a small device](#a-one-time-key-for-a-small-device), and the Worker can still show a [pairing code](#pair-with-a-pairing-code) that you type into the Hub. After that you choose which of the machine's sessions the Hub may see. Install the Worker first: [Linux](../install/worker-linux.md), [macOS](../install/worker-macos.md), [Docker](../install/worker-docker.md), [Windows preview](../install/worker-windows-preview.md).
+A Worker runs alone (Solo) until you give it a Hub. The way to join it to a Hub is an **invitation code**: the Hub's Add worker page makes a code like `MN-7K3Q-9FXT` and shows the one line to run on the new machine, `minion worker up --server <Hub address> --code <code>` ([invite a Worker with a code](#invite-a-worker-with-a-code)). The code and the Hub check each other in the exchange; the code itself never travels. Without a code, a Worker [registers itself by a sign-in](#register-a-worker-by-a-sign-in) at your identity provider, and the request waits under **Registration requests** until it is approved; a person can also [sign in in the browser first](#register-a-machine-from-the-browser-first), on the Hub's page `/register`, and get a code for a machine that is set up later. A small device that cannot use a code (ESP32, OpenWrt) joins with a [one-time key for a small device](#a-one-time-key-for-a-small-device), and the Worker can still show a [pairing code](#pair-with-a-pairing-code) that you type into the Hub. After that you choose which of the machine's sessions the Hub may see. Install the Worker first: [Linux](../install/worker-linux.md), [macOS](../install/worker-macos.md), [Docker](../install/worker-docker.md), [Windows preview](../install/worker-windows-preview.md).
 
 ## Invite a Worker with a code
 
@@ -83,6 +83,20 @@ The Worker of the [Claude desktop app](claude-desktop.md) registers the same way
 The tray ("Connect to a Hub...", **Sign in**) and the Android app ("Sign in to a Hub") run the same registration and show the address, the sign-in code and later the account and the confirmation code; on Android TV they are shown with the QR code on the screen ([tray](tray.md)).
 
 The client and the browser need: the machine reaches the Hub; the browser that signs in reaches the provider (device page) or the Hub (Hub page); the Hub reaches the provider. The guarantees and limits are in [security](../security.md#self-registration).
+
+## Register a machine from the browser first
+
+A person can sign in first and set the machine up later, with a code: useful when opening an address on the machine is awkward, and for a person who may register Workers but has no Hub account or may not make invitations. It works with the identity providers through which Workers may register ([above](#register-a-worker-by-a-sign-in)), with the same domains and the same settings; nothing else is set up on the Hub. A local Hub account does not use it: its holder makes an [invitation code](#invite-a-worker-with-a-code).
+
+**In the browser.** Open `https://hub.example.com/register` (a public page; no Hub session is needed and none is made), type a name for the machine if you like, and choose **Sign in and get a code** (with several providers, one button per provider). After the sign-in at the provider the page shows the account, the code once, and the command with it, to be run within 1 hour:
+
+```sh
+minion worker up --server https://hub.example.com --code MN-7K3Q-9FXT
+```
+
+The code is for one machine, makes a private Worker and is never approved at once. An account whose e-mail address may not register (a domain that is not allowed, an address the provider does not mark as verified, a refusal at the provider) gets no code and is told why. Each code counts as an open request of the account (`registration_max_open_per_identity`) until it expires or its request is decided. No operation of the API, the command line or MCP makes such a code: an API key carries no sign-in.
+
+**On the machine.** Run the command, or give the code at the prompt, with `--code -` or with `MINION_CODE_FILE`, as for every invitation code. The code checks the Hub (no certificate or Hub fingerprint is needed) and does not make a Worker; it turns into the registration request of the account that signed in. The machine prints `Hub checked by invitation code.`, `Pre-registered by <account>.`, `Registration requested as <name>.` and the confirmation code, and waits for the approval. From here it is a registration like the one above: the request waits under **Registration requests** for `registration_pending_days` days, is approved by an administrator with one click or by the user with the confirmation code, and gets its owner by the same rules; the Worker keeps waiting after a restart or a lost connection. When the answer of the Hub is lost, run the same command again with the same code. A Worker older than v0.28.0 cannot wait for an approval: the Hub tells it to update before it uses the code, and the code stays usable. A code that is not used within its hour expires with its request, and so does one after a rotation of the Hub's master key: sign in again for a new code.
 
 ## Pair with a pairing code
 

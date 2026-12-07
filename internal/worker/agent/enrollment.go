@@ -106,6 +106,7 @@ type EnrollmentRepo interface {
 	DeletePairResumeIf(ctx context.Context, pairingID, code string) (bool, error)
 	SaveEnrollResume(ctx context.Context, r store.EnrollResume) error
 	LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
+	DeleteEnrollResume(ctx context.Context) (bool, error)
 	SaveRegisterResume(ctx context.Context, r store.RegisterResume) error
 	RegisterFromEnrollResume(ctx context.Context, r store.RegisterResume) error
 	LoadRegisterResume(ctx context.Context) (store.RegisterResume, error)
@@ -703,6 +704,17 @@ func (e *Enrollments) DeleteRegisterResumeIf(ctx context.Context, gen uint64, pr
 			return err
 		}
 		_, err := e.repo.DeleteRegisterResume(ctx)
+		return err
+	})
+}
+
+// DeleteEnrollResumeIf deletes the enrolment resume record of a code
+// exchange whose registration the Hub ended before the record was turned
+// into a registration resume record (flow 4.3), under the state guard and
+// only while the generation is still gen.
+func (e *Enrollments) DeleteEnrollResumeIf(ctx context.Context, gen uint64) error {
+	return e.lockedIf(ctx, gen, func() error {
+		_, err := e.repo.DeleteEnrollResume(ctx)
 		return err
 	})
 }

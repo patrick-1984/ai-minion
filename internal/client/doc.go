@@ -12,8 +12,11 @@
 //   - local.go: [Local], the backend over the local socket;
 //   - hub.go: [HubBackend], POST /api/v1/ops/<name> with an API key from a
 //     file, NDJSON streams, private-CA and explicit insecure TLS for this
-//     client only, no redirects, no retries, bounded reads;
+//     client only, no redirects, no retries, bounded reads; the sign-in of
+//     `minion login` ([Login], its private file, the public sign-in
+//     endpoints [HubBackend.PostAuth] and [HubBackend.SignOut]);
 //   - select.go: [Select] and the "no Hub configured" hint of the local one.
 //
-// Owner: Story 2.8 (local socket); Story 6.9 (Hub REST).
+// Owner: Story 2.8 (local socket); Story 6.9 (Hub REST); epic E8 (`minion
+// login`).
 package client

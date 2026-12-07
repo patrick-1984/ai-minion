@@ -17,6 +17,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/tray"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -933,5 +934,14 @@ func TestWorkerCodeInputAnotherHubWithAKeyInTheConfig(t *testing.T) {
 	}
 	if len(f.runCalls()) != calls {
 		t.Errorf("the service was changed: %v", f.runCalls())
+	}
+}
+
+// TestCodeFactsArePlatformOnly: the hello of a code exchange carries only the
+// platform, which the approval of a pre-registration shows.
+func TestCodeFactsArePlatformOnly(t *testing.T) {
+	f := codeFacts()
+	if f.OS != runtime.GOOS || f.Arch != runtime.GOARCH || f != (transport.WorkerFacts{OS: f.OS, Arch: f.Arch}) {
+		t.Fatalf("facts = %+v", f)
 	}
 }

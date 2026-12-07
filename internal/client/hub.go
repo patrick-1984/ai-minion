@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"mime"
 	"net"
 	"net/http"
@@ -17,11 +18,13 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -55,7 +58,9 @@ import (
 //     It is never written to an error, a log, a URL or an argument, and every
 //     text that came from the other side (messages, and the decoded strings
 //     and member names of error details) is scrubbed of it before it is
-//     returned. A Hub URL that looks like it holds a key is refused.
+//     returned. A Hub URL that looks like it holds a key is refused. The file
+//     is the key file, or the login file of `minion login` ([Login]), whose
+//     key is sent only to the Hub of that sign-in.
 //   - The Hub certificate is verified against the system roots. A private CA
 //     file replaces them, and an explicit insecure switch skips the check; both
 //     live in this client's own transport and change nothing global.
@@ -90,6 +95,16 @@ var (
 	// regular file, too large, empty or does not hold a Minion API key. The
 	// error names the path and never the content. Nothing was sent.
 	ErrAPIKeyFile = errors.New("the API key file cannot be used")
+
+	// ErrNotSignedIn means the login file of `minion login` does not exist:
+	// this command line is not signed in. Nothing was sent.
+	ErrNotSignedIn = errors.New("this command line is not signed in to a Hub")
+
+	// ErrLoginFile means the login file of `minion login` cannot be used: it
+	// is not a private regular file, too large or does not hold a sign-in, or
+	// it holds the sign-in of another Hub than the one in use. The error
+	// names the path and never the content. Nothing was sent.
+	ErrLoginFile = errors.New("the login file cannot be used")
 
 	// ErrHubWorker means the default Worker is not a Worker id (UUIDv7). The
 	// Hub's REST API takes the id of a Worker in worker_id, and the commands
@@ -150,6 +165,10 @@ type HubConfig struct {
 	URL string
 	// APIKeyFile is the file that holds the API key. It is read for each call.
 	APIKeyFile string
+	// LoginFile is the file of `minion login` ([Login]), used in place of
+	// APIKeyFile when that is empty: the login key is read from it for each
+	// call, and only while it holds the sign-in of the Hub at URL.
+	LoginFile string
 	// CAFile is a PEM file with the private CA that signed the Hub's
 	// certificate. It replaces the system roots for this client.
 	CAFile string
@@ -205,6 +224,7 @@ type HubBackend struct {
 	base        *url.URL
 	label       string // scheme://host with anything key-shaped redacted, for messages
 	keyFile     string
+	loginFile   string
 	worker      string
 	hc          *http.Client
 	callTimeout time.Duration
@@ -218,10 +238,23 @@ type HubBackend struct {
 var _ Backend = (*HubBackend)(nil)
 
 // NewHub returns the backend for the Hub at cfg.URL. It checks the
-// configuration and loads the CA file, and it reads the key file once to fail
-// early, but it makes no connection. Every failure is one of the typed errors
-// above. The client's TLS settings are its own: nothing global is changed.
+// configuration and loads the CA file, and it reads the key file (or the
+// login file) once to fail early, but it makes no connection. Every failure is
+// one of the typed errors above. The client's TLS settings are its own:
+// nothing global is changed.
 func NewHub(cfg HubConfig, opts ...HubOption) (*HubBackend, error) {
+	return newHub(cfg, true, opts...)
+}
+
+// NewHubSignIn returns the backend of the sign-in of `minion login` at the
+// Hub at cfg.URL: [HubBackend.PostAuth] and [HubBackend.SignOut]. The TLS
+// settings of cfg apply as for [NewHub]; no key file is read, and Call and
+// Stream answer [ErrAPIKeyMissing] unless cfg names one.
+func NewHubSignIn(cfg HubConfig, opts ...HubOption) (*HubBackend, error) {
+	return newHub(cfg, false, opts...)
+}
+
+func newHub(cfg HubConfig, needKey bool, opts ...HubOption) (*HubBackend, error) {
 	b := &HubBackend{callTimeout: DefaultHubCallTimeout, userAgent: "minion", worker: strings.TrimSpace(cfg.Worker)}
 	for _, o := range opts {
 		o(b)
@@ -231,13 +264,15 @@ func NewHub(cfg HubConfig, opts ...HubOption) (*HubBackend, error) {
 		return nil, err
 	}
 	b.base = base
-	if cfg.APIKeyFile == "" {
-		return nil, fmt.Errorf("%w: set MINION_API_KEY_FILE to a file that holds the API key", ErrAPIKeyMissing)
-	}
 	b.keyFile = cfg.APIKeyFile
-	key, err := readAPIKey(b.keyFile)
-	if err != nil {
-		return nil, err
+	if b.keyFile == "" {
+		b.loginFile = cfg.LoginFile
+	}
+	key := ""
+	if needKey {
+		if key, err = b.readKey(); err != nil {
+			return nil, err
+		}
 	}
 	// The label of the origin is what messages show. parseHubURL already
 	// refused a host that looks like a key; the redaction is the second wall
@@ -380,6 +415,11 @@ func (b *HubBackend) Stream(ctx context.Context, op string, args any, onProgress
 }
 
 func (b *HubBackend) run(ctx context.Context, op string, args any, onProgress func(json.RawMessage) error) (json.RawMessage, error) {
+	return b.runWith(ctx, b.readKey, op, args, onProgress)
+}
+
+// runWith is run with the key that readKey returns.
+func (b *HubBackend) runWith(ctx context.Context, readKey func() (string, error), op string, args any, onProgress func(json.RawMessage) error) (json.RawMessage, error) {
 	if !opNameRE.MatchString(op) {
 		return nil, proto.NewError(proto.CodeInvalidArgument, "client: an op name is required")
 	}
@@ -397,7 +437,7 @@ func (b *HubBackend) run(ctx context.Context, op string, args any, onProgress fu
 	if err != nil {
 		return nil, err
 	}
-	key, err := readAPIKey(b.keyFile)
+	key, err := readKey()
 	if err != nil {
 		return nil, err
 	}
@@ -459,6 +499,86 @@ func (b *HubBackend) run(ctx context.Context, op string, args any, onProgress fu
 		return nil, err
 	}
 	return json.RawMessage("null"), nil
+}
+
+// maxAuthAnswerBytes bounds the answer of a sign-in endpoint.
+const maxAuthAnswerBytes = 64 << 10
+
+// PostAuth posts args as one JSON object to path, a public endpoint of the
+// sign-in of a command line under /api/v1/auth/ (epic E8), and decodes the
+// answer into result. It sends no key: these endpoints are how a command
+// line without a credential gets one. A refusal of the Hub is a
+// *proto.Error, and the other failures are those of Call; nothing is
+// retried and no redirect is followed.
+func (b *HubBackend) PostAuth(ctx context.Context, path string, args, result any) error {
+	body, err := json.Marshal(args)
+	if err != nil || len(body) > maxRequestBytes {
+		return proto.NewError(proto.CodeInvalidArgument, "the arguments are not encodable as one JSON request")
+	}
+	callCtx, cancel := context.WithTimeout(ctx, b.callTimeout)
+	defer cancel()
+	var maybeSent atomic.Bool
+	trace := &httptrace.ClientTrace{
+		WroteHeaders: func() { maybeSent.Store(true) },
+		WroteRequest: func(httptrace.WroteRequestInfo) { maybeSent.Store(true) },
+	}
+	u := *b.base
+	u.Path += path
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(callCtx, trace), http.MethodPost, u.String(), bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrHubURL, "the request cannot be built")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", b.userAgent)
+	resp, err := b.hc.Do(req)
+	if err != nil {
+		return b.transportError(ctx, callCtx, err, "", maybeSent.Load())
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		return fmt.Errorf("%w (HTTP %d) from %s: check the Hub URL; redirects are not followed", ErrHubRedirect, resp.StatusCode, b.label)
+	case resp.StatusCode != http.StatusOK:
+		return b.statusError(resp, "", false)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAuthAnswerBytes+1))
+	if err != nil {
+		return b.readError(ctx, callCtx, err, "")
+	}
+	if len(data) > maxAuthAnswerBytes {
+		return fmt.Errorf("%w: the Hub's answer is larger than %d bytes", ErrProtocol, maxAuthAnswerBytes)
+	}
+	if json.Unmarshal(data, result) != nil {
+		return fmt.Errorf("%w: the Hub's answer is not JSON", ErrProtocol)
+	}
+	return nil
+}
+
+// SignOut ends the sign-in l of `minion login` at this Hub: apikey_revoke
+// of its login key, sent with that key itself (a login key may revoke
+// itself and no other key). requestID is the request id (UUIDv7) of the
+// write. l must be a sign-in of this Hub. A key that the Hub no longer
+// accepts (revoked, or its user deactivated) is an unauthenticated
+// *proto.Error.
+func (b *HubBackend) SignOut(ctx context.Context, l Login, requestID string) error {
+	l, err := l.check()
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrLoginFile, err)
+	}
+	if l.HubURL != b.base.String() {
+		return fmt.Errorf("%w: it is the sign-in of another Hub", ErrLoginFile)
+	}
+	raw, err := b.runWith(ctx, func() (string, error) { return l.Key, nil }, ops.OpAPIKeyRevoke,
+		ops.APIKeyRevokeArgs{WriteArgs: ops.WriteArgs{RequestID: requestID}, ID: l.KeyID}, nil)
+	if err != nil {
+		return err
+	}
+	var res ops.WriteResult
+	if json.Unmarshal(raw, &res) != nil || res.Outcome != ops.OutcomeDelivered {
+		return fmt.Errorf("%w: the Hub did not confirm the revocation of the login key", ErrProtocol)
+	}
+	return nil
 }
 
 // requestBody builds the JSON body: the arguments as one object, with the
@@ -831,6 +951,129 @@ func readAPIKey(path string) (string, error) {
 		return "", fmt.Errorf("%w: %s does not hold a Minion API key (mn_...) as its only content", ErrAPIKeyFile, scrub(path, "", maxErrorTextBytes))
 	}
 	return s, nil
+}
+
+// readKey reads the key of one call: from the key file, or from the login
+// file while it holds the sign-in of this Hub (a sign-in to another Hub
+// since never sends its key here).
+func (b *HubBackend) readKey() (string, error) {
+	switch {
+	case b.keyFile != "":
+		return readAPIKey(b.keyFile)
+	case b.loginFile != "":
+		l, err := ReadLogin(b.loginFile)
+		if err != nil {
+			return "", err
+		}
+		if l.HubURL != b.base.String() {
+			return "", fmt.Errorf("%w: %s holds the sign-in of another Hub", ErrLoginFile, scrub(b.loginFile, "", maxErrorTextBytes))
+		}
+		return l.Key, nil
+	}
+	return "", fmt.Errorf("%w: set MINION_API_KEY_FILE to a file that holds the API key", ErrAPIKeyMissing)
+}
+
+// Login is the sign-in of a command line by `minion login` (epic E8, C11):
+// the Hub, and the login key that the Hub made for this command line with
+// its id. It is kept in a private file ([DefaultLoginFile]) and never
+// printed; the client uses it when no Hub is configured otherwise.
+type Login struct {
+	// HubURL is the base URL of the Hub, https, in the form NewHub uses.
+	HubURL string `json:"hub_url"`
+	// KeyID is the id of the login key, for its revocation.
+	KeyID string `json:"key_id"`
+	// Key is the login key (mn_...). It is a secret.
+	Key string `json:"key"`
+}
+
+// String redacts the key, so that a stray %v never prints it.
+func (l Login) String() string { return fmt.Sprintf("login{hub=%s key_id=%s}", l.HubURL, l.KeyID) }
+
+// GoString redacts the key for %#v as well.
+func (l Login) GoString() string { return l.String() }
+
+// maxLoginFileBytes bounds the login file; a sign-in is about 200 bytes.
+const maxLoginFileBytes = 4 << 10
+
+// DefaultLoginFile returns the login file of `minion login`:
+// minion/login.json in the user configuration directory of the platform
+// (os.UserConfigDir): $XDG_CONFIG_HOME or ~/.config on Linux,
+// ~/Library/Application Support on macOS, %AppData% on Windows.
+func DefaultLoginFile() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("find the user configuration directory: %w", err)
+	}
+	return filepath.Join(dir, "minion", "login.json"), nil
+}
+
+// check returns l with its Hub URL in the form NewHub uses, or why it is
+// not a sign-in. The Hub URL must be https: the sign-in needs verified TLS.
+func (l Login) check() (Login, error) {
+	u, err := parseHubURL(l.HubURL)
+	switch {
+	case err != nil:
+		return Login{}, err
+	case u.Scheme != "https":
+		return Login{}, errors.New("the Hub address is not https")
+	case !ops.ValidUUIDv7(l.KeyID):
+		return Login{}, errors.New("the key id is not a UUIDv7")
+	}
+	if _, err := identity.ParseAPIKey(l.Key); err != nil {
+		return Login{}, errors.New("the key is not a Minion API key")
+	}
+	l.HubURL = u.String()
+	return l, nil
+}
+
+// ReadLogin reads the login file at path with the checks of a secret file
+// (readPrivateFile). It returns [ErrNotSignedIn] when the file does not
+// exist and [ErrLoginFile] when it cannot be used. The errors name the path
+// and never the content.
+func ReadLogin(path string) (Login, error) {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return Login{}, ErrNotSignedIn
+	}
+	name := scrub(path, "", maxErrorTextBytes)
+	data, err := readPrivateFile(path, maxLoginFileBytes)
+	if err != nil {
+		return Login{}, fmt.Errorf("%w: %s", ErrLoginFile, scrub(err.Error(), "", maxErrorTextBytes))
+	}
+	var l Login
+	if json.Unmarshal(data, &l) != nil {
+		return Login{}, fmt.Errorf("%w: %s does not hold a sign-in", ErrLoginFile, name)
+	}
+	if l, err = l.check(); err != nil {
+		return Login{}, fmt.Errorf("%w: %s does not hold a sign-in: %v", ErrLoginFile, name, err)
+	}
+	return l, nil
+}
+
+// WriteLogin writes l to the login file at path, atomically and private to
+// this user (mode 0600; on Windows a protected DACL), in a folder that is
+// created for this user alone when it does not exist.
+func WriteLogin(path string, l Login) error {
+	l, err := l.check()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(l)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	return identity.WritePrivate(path, append(data, '\n'))
+}
+
+// RemoveLogin deletes the login file at path; one that does not exist is no
+// error.
+func RemoveLogin(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // readPrivateFile reads the secret file path of at most max bytes through

@@ -256,7 +256,9 @@ func codeRow(i ops.InvitationCodeInfo, reveal revealWay) CodeRow {
 		Expires: formatTime(i.ExpiresAt, "unlimited"), ExpiresAt: isoTime(i.ExpiresAt), ApproveAtOnce: i.ApproveAtOnce,
 		CanRevoke: i.State == ops.InvitationActive,
 	}
-	row.Reveal = reveal != revealNone && row.CanRevoke && i.Uses == 0
+	// The code of a pre-registration, the only one without a creator, is
+	// never shown again (W9).
+	row.Reveal = reveal != revealNone && row.CanRevoke && i.Uses == 0 && i.Creator != ""
 	if row.Reveal && reveal == revealOIDC {
 		row.RevealStart = oidc.RevealStartPath(i.ID)
 	}

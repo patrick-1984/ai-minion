@@ -372,8 +372,11 @@ func TestWithdrawalsApplyOlderSchema(t *testing.T) {
 	if _, err := s.SeedAdmin(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	// The key is written and read with the columns of that schema: the store
+	// code of this build also writes the columns of later migrations (0048).
 	key := sampleKey(p.User.ID, 80, 1)
-	if err := s.CreateAPIKey(ctx, key, nil); err != nil {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO api_keys (id, owner_id, name, hash, hint, actions, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		key.ID, key.OwnerID, key.Name, key.Hash, key.Hint, strings.Join(key.Actions, ","), key.CreatedAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.appendWithdrawals(
@@ -387,8 +390,9 @@ func TestWithdrawalsApplyOlderSchema(t *testing.T) {
 	if got.Total() != 1 || got.Applied[WithdrawalAPIKeyRevoked] != 1 || got.Added != 0 {
 		t.Fatalf("applied = %+v", got)
 	}
-	if k, _ := s.APIKeyByID(ctx, key.ID); k.RevokedAt != 600 {
-		t.Errorf("key revoked at %d, want 600", k.RevokedAt)
+	var revoked int64
+	if err := s.db.QueryRowContext(ctx, `SELECT revoked_at FROM api_keys WHERE id = ?`, key.ID).Scan(&revoked); err != nil || revoked != 600 {
+		t.Errorf("key revoked at %d (%v), want 600", revoked, err)
 	}
 }
 

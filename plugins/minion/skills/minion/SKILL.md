@@ -100,15 +100,19 @@ Hub's identity provider: the Worker shows the address to sign in at and a sign-i
 `minion worker status`), then the account that signed in and a confirmation code. The request waits under
 **Registration requests** in the Hub: an admin approves it, or the human approves their own by typing the
 confirmation code. The sign-in and the approval are the human's: give them the address and the code, never sign
-in or approve for them. Then the human chooses which sessions are shared, on the Worker's page in the Hub
-(**Sharing**). Without `--server` the Worker runs Solo.
+in or approve for them. A human without a Hub account can also sign in first on the Hub's page
+`https://<hub>/register` and get a code there: it is used like an invitation code, and the Worker then prints
+`Pre-registered by <account>.` with a confirmation code and waits under **Registration requests** the same way.
+Then the human chooses which sessions are shared, on the Worker's page in the Hub (**Sharing**). Without
+`--server` the Worker runs Solo.
 
 `--share-existing` is saved and applied at every start. Once the human shares sessions in the Hub, remove it
 (with their consent) so that their choice survives restarts: `minion worker config unset share_existing`.
 
 ## 4. Work with sessions
 
-Inside a Minion session the commands reach the local Worker; no address or key is needed.
+Inside a Minion session the commands reach the local Worker; no address or key is needed. A saved `minion login`
+of this user account (section 7) changes that: see there.
 
 ```sh
 minion sessions_list                                  # sessions this Worker shares
@@ -153,7 +157,9 @@ Messages to other agents go through the pipe, which the receiver must accept: `p
 
 By default a session reaches nothing beyond its own Worker. A person can change that for one session in two ways:
 a **grant** (narrow: this session to that target, at a level) or a **master session** nomination (broad). The
-commands are the same for both. Run them inside the session that holds the access, without `MINION_HUB_URL`:
+commands are the same for both. Run them inside the session that holds the access, without `MINION_HUB_URL`. When
+this user account has a saved `minion login` and neither `MINION_HUB_URL` nor `MINION_API_KEY_FILE` is set, they
+go to that Hub with the human's rights instead of through the session's access (section 7).
 
 ```sh
 minion workers_list                                   # the Workers your session reaches, with their ids
@@ -288,6 +294,20 @@ export MINION_API_KEY_FILE=~/.config/minion/api.key   # a key the human created 
 minion workers_list
 minion session_snapshot --target <worker-id>:<session>
 ```
+
+Or the human signs this command line in, without a key file:
+
+```sh
+minion login --server https://<hub>     # shows an address and a code; the human signs in there
+minion workers_list
+minion logout                           # ends the sign-in: the key is revoked and its file deleted
+```
+
+The sign-in is the human's: give them the address and the code, never sign in for them. The Hub then gives this
+command line a login key with the human's own rights, kept in a private file (never printed). While it exists,
+every command and `minion mcp` of this user account go to that Hub with that key whenever neither `MINION_HUB_URL`
+nor `MINION_API_KEY_FILE` is set, also inside a Minion session: they then act with the human's rights, not through
+the local Worker.
 
 ## 8. When something fails
 

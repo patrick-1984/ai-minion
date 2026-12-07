@@ -46,6 +46,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -55,6 +56,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
@@ -616,6 +618,12 @@ func readPrivateCodeFile(path string) ([]byte, error) {
 	return b, nil
 }
 
+// codeFacts are the facts of the hello of a code exchange: only the platform,
+// which the approval of a pre-registration shows (flow 4.3, H15).
+func codeFacts() transport.WorkerFacts {
+	return transport.WorkerFacts{OS: runtime.GOOS, Arch: runtime.GOARCH}
+}
+
 // enrollWithCode enrolls the Worker of s with code (agent.CodeEnroller) and
 // reports the outcome to out. It runs where the pre-start hooks run, before
 // the settings are saved and any service is installed: an error stops the
@@ -643,7 +651,7 @@ func enrollWithCode(ctx context.Context, s agent.Settings, code identity.Pairing
 	defer func() { _ = st.Close() }()
 	enroller, err := agent.NewCodeEnroller(agent.CodeEnrollerConfig{
 		Enrollment: agent.NewEnrollments(st, s.StateDir), Dialer: dialer, HubURL: hub.Server, Name: s.Name,
-		ExpectHub: expect, Logger: s.Logger,
+		ExpectHub: expect, Facts: codeFacts, Logger: s.Logger,
 	})
 	if err != nil {
 		return nil, err

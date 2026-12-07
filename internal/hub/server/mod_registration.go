@@ -51,6 +51,10 @@ func init() {
 //     and the registration page and the menu "Registration requests"
 //     (web.SetRegistrationPages), and publishes registration_request on the
 //     event bus when the requests that wait for approval change;
+//   - connects the pre-registration (epic E3): the page /register with the
+//     providers through which Workers may register, and the sign-in with the
+//     purpose preregister (oidc.Service.SetPreRegistration), whose answer
+//     shows the code with the command that uses it;
 //   - registers registration_request_list, registration_request_approve,
 //     registration_request_reject, oidc_registration_policy_list and
 //     oidc_registration_policy_set on the REST handler registry.
@@ -143,12 +147,19 @@ func initRegistration(_ context.Context, env *Env, catalog *ops.Registry) error 
 		return fmt.Errorf("registration: %w", err)
 	}
 	signIn.SetRegistrationPage(registrationPage{regs: regs, pol: pol})
-	release := web.SetRegistrationPages(&web.RegistrationPages{
+	pages := &web.RegistrationPages{
 		Requests: regs, Passwords: passwords, Limiter: limiter, ClientIP: nw.ClientIP, EffectiveHTTPS: nw.EffectiveHTTPS,
-	})
+	}
+	pages.PreRegisterProviders = func(ctx context.Context) ([]proto.RegisterProvider, error) {
+		p, err := registrationSignIn{pol: pol}.Providers(ctx)
+		return p.Registering, err
+	}
+	signIn.SetPreRegistration(registrationPage{regs: regs, pol: pol})
+	release := web.SetRegistrationPages(pages)
 	env.OnStop(func(context.Context) error {
 		release()
 		signIn.SetRegistrationPage(nil)
+		signIn.SetPreRegistration(nil)
 		return nil
 	})
 	if err := api.RegisterRegistrationRequestHandlers(handlers, regs, az); err != nil {
@@ -325,7 +336,22 @@ func (p registrationPage) RegistrationRefused(ctx context.Context, requestID, re
 	return p.regs.SignInRefused(ctx, requestID, reason)
 }
 
-var _ oidc.RegistrationPage = registrationPage{}
+// PreRegister implements oidc.PreRegistration: the pre-registration of the
+// registrations service, and the command with its code for the Hub at hubURL.
+func (p registrationPage) PreRegister(ctx context.Context, who oidc.RegistrationIdentity, name, hubURL string) (oidc.PreRegistered, error) {
+	res, err := p.regs.PreRegister(ctx, workers.SignInIdentity{
+		ProviderID: who.ProviderID, Issuer: who.Issuer, Subject: who.Subject, Email: who.Email,
+	}, name)
+	if err != nil {
+		return oidc.PreRegistered{}, err
+	}
+	return oidc.PreRegistered{Code: res.Code.String(), Command: api.WorkerUpCommand(hubURL, res.Code), ExpiresAt: res.ExpiresAt}, nil
+}
+
+var (
+	_ oidc.RegistrationPage = registrationPage{}
+	_ oidc.PreRegistration  = registrationPage{}
+)
 
 // registerRegistrationPolicyOps binds oidc_registration_policy_list and
 // oidc_registration_policy_set, with the Hub-wide scope rule of the other

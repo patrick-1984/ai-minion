@@ -6,6 +6,9 @@ package web
 // The key is shown once, in the answer to the post that created it. The list
 // shows the 8-character hint, a summary of the scope, the expiry and the last
 // use (the minute the key last authenticated, or "never used"), and a revoke button; it never shows a key.
+// A login key, the key of a command line that `minion login` signed in (epic
+// E8, W13), is marked with the label of its device; it is revoked like any
+// key, which signs that command line out.
 
 import (
 	"fmt"
@@ -169,9 +172,19 @@ func resourceLabel(r ops.KeyResource, userID string, workerNames map[string]stri
 	return r.Kind
 }
 
+// loginKeyScope describes the scope of a login key: its owner's own rights,
+// on the device of its command line.
+func loginKeyScope(k ops.APIKeyInfo) string {
+	return "Signed-in command line on " + k.DeviceLabel + ": the rights of its account"
+}
+
 func apiKeyRow(k ops.APIKeyInfo, userID string, workerNames map[string]string, now time.Time) APIKeyRow {
+	scope := scopeSummary(k, userID, workerNames)
+	if k.Origin == ops.APIKeyOriginLogin {
+		scope = loginKeyScope(k)
+	}
 	row := APIKeyRow{
-		ID: k.ID, Name: k.Name, Hint: "mn_" + k.Hint + "...", Scope: scopeSummary(k, userID, workerNames),
+		ID: k.ID, Name: k.Name, Hint: "mn_" + k.Hint + "...", Scope: scope,
 		Expires: formatTime(k.ExpiresAt, "never"), ExpiresAt: isoTime(k.ExpiresAt),
 		LastUsed: formatTime(k.LastUsedAt, "never used"), State: "active",
 	}

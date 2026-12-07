@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -81,8 +82,22 @@ func (h hubFlags) Lookup(key string) (string, bool, error) {
 // environment, then the config file of the Worker's state directory, then the
 // default. A config file that cannot be read is an error, not "no Hub": the
 // user may have configured the Hub in it, and the command must not run on the
-// local Worker instead.
+// local Worker instead. When none of them names a Hub, the sign-in of
+// `minion login` is used.
 func resolveHubSettings(fs *pflag.FlagSet, lookupEnv func(string) (string, bool), load func(stateDir string) (config.FileSource, error)) (config.ClientHub, error) {
+	// Without a configuration directory nobody signed in.
+	loginFile, _ := client.DefaultLoginFile()
+	return resolveHubSettingsWith(hubFlags{fs: fs}, lookupEnv, load, loginFile)
+}
+
+// resolveHubSettingsWith is resolveHubSettings with the flags as a source and
+// the login file of `minion login` ("" for none). When no Hub URL and no key
+// file is set and loginFile holds a sign-in, its Hub is used with its login
+// key: the settings are resolved again with its address, so that the TLS key
+// pin saved for that Hub applies, and the insecure switch is refused, because
+// the sign-in needs verified TLS. A login file that exists and cannot be read
+// is an error, never "no Hub".
+func resolveHubSettingsWith(flags config.FlagSource, lookupEnv func(string) (string, bool), load func(stateDir string) (config.FileSource, error), loginFile string) (config.ClientHub, error) {
 	var file config.FileSource
 	if load != nil {
 		base := &config.Resolver{Role: config.ScopeWorker, LookupEnv: lookupEnv}
@@ -92,14 +107,54 @@ func resolveHubSettings(fs *pflag.FlagSet, lookupEnv func(string) (string, bool)
 		}
 		file = f
 	}
-	res := &config.Resolver{
-		Registry:  config.Client,
-		Role:      config.ScopeWorker,
-		Flags:     hubFlags{fs: fs},
-		File:      file,
-		LookupEnv: lookupEnv,
+	resolve := func(flags config.FlagSource) (config.ClientHub, error) {
+		return config.ResolveClientHub(&config.Resolver{
+			Registry:  config.Client,
+			Role:      config.ScopeWorker,
+			Flags:     flags,
+			File:      file,
+			LookupEnv: lookupEnv,
+		})
 	}
-	return config.ResolveClientHub(res)
+	cfg, err := resolve(flags)
+	if err != nil || cfg.Configured() || loginFile == "" {
+		return cfg, err
+	}
+	login, err := client.ReadLogin(loginFile)
+	switch {
+	case errors.Is(err, client.ErrNotSignedIn):
+		return cfg, nil
+	case err != nil:
+		return config.ClientHub{}, err
+	}
+	if cfg, err = resolve(withHubURL{flags: flags, url: login.HubURL}); err != nil {
+		return config.ClientHub{}, err
+	}
+	if cfg.Insecure {
+		return config.ClientHub{}, errLoginInsecure
+	}
+	cfg.LoginFile = loginFile
+	return cfg, nil
+}
+
+// errLoginInsecure refuses the insecure switch for the sign-in of `minion
+// login`: its key goes only over TLS whose certificate was verified.
+var errLoginInsecure = errors.New("the sign-in of minion login needs verified TLS to the Hub, and hub_insecure (--hub-insecure, MINION_HUB_INSECURE) " +
+	"turns the check off: remove it, or trust the Hub's certificate with hub_ca_file (--hub-ca-file, MINION_HUB_CA) or hub_tls_pin (--hub-tls-pin, MINION_HUB_TLS_PIN)")
+
+// withHubURL is a flag source in which the Hub address is url: the address
+// of `minion login --server` or of a sign-in. Every other setting comes from
+// flags.
+type withHubURL struct {
+	flags config.FlagSource
+	url   string
+}
+
+func (w withHubURL) Lookup(key string) (string, bool, error) {
+	if key == config.KeyHubURL {
+		return w.url, true, nil
+	}
+	return w.flags.Lookup(key)
 }
 
 // hubBackend builds the Hub backend of cfg and sends the permanent warning of
@@ -114,5 +169,6 @@ func hubBackend(cfg config.ClientHub, warn io.Writer) (client.Backend, error) {
 
 // hubConfig is the client configuration of the resolved settings cfg.
 func hubConfig(cfg config.ClientHub) client.HubConfig {
-	return client.HubConfig{URL: cfg.URL, APIKeyFile: cfg.APIKeyFile, CAFile: cfg.CAFile, Insecure: cfg.Insecure, TLSPin: cfg.TLSPin, Worker: cfg.Worker}
+	return client.HubConfig{URL: cfg.URL, APIKeyFile: cfg.APIKeyFile, LoginFile: cfg.LoginFile, CAFile: cfg.CAFile, Insecure: cfg.Insecure,
+		TLSPin: cfg.TLSPin, Worker: cfg.Worker}
 }

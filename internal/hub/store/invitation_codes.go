@@ -90,7 +90,9 @@ type InvitationCodeRow struct {
 	UsedByWorkerPub []byte
 	RetiredAt       int64 // 0 = not retired
 	RevokedAt       int64 // 0 = not revoked
-	// RequestID is empty until pre-registration uses it.
+	// RequestID is the registration request of the code of a
+	// pre-registration (flow 4.3), which has no creator; empty for every
+	// other code.
 	RequestID string
 	// BoundWorkerPub is the Worker key of a repair code: only that key
 	// redeems it, and it enrolls no new Worker. Nil for an ordinary code.
@@ -466,6 +468,20 @@ type EnrollCodeParams struct {
 	// target (the Worker id) and adds invitation=<code id> to the detail.
 	Audit         *AuditRow
 	ApprovedAudit *AuditRow
+
+	// For the code of a pre-registration (flow 4.3, H15) only: OS and Arch
+	// are what the Worker announced. RequestDeadline is the deadline of its
+	// request once the code moves it to RegistrationAwaitingApproval
+	// (registration_pending_days, D13); it must be after Now. RequestAudit,
+	// when not nil, is written in the same transaction when the code moves
+	// the request; the store sets the target (the request id) and adds
+	// invitation=<code id> to the detail. ExpireAudit gives the audit row of
+	// a request of the same Worker key whose deadline passed and which the
+	// move therefore closes as expired.
+	OS, Arch        string
+	RequestDeadline int64
+	RequestAudit    *AuditRow
+	ExpireAudit     func(RegistrationRequestRow) *AuditRow
 }
 
 // EnrollWithCode runs the enrollment with an invitation code in one
@@ -492,6 +508,10 @@ type EnrollCodeParams struct {
 //     or APPROVED when the code says "approve at once" and its creator is an
 //     active admin now. A repair code and a used-up code enroll no new
 //     Worker.
+//
+// The code of a pre-registration (flow 4.3, H15: linked to a registration
+// request, without a creator) inserts no Worker: see
+// [Store.enrollPreRegistration] for what takes the place of steps 4 to 6.
 //
 // Every use of a code is added to the withdrawal list, with the count of its
 // uses, before the commit; a line that cannot be written fails the
@@ -520,6 +540,9 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 		}
 		if err := codeRedeemable(ctx, tx, c, p.Pub, enrolled, p.Now); err != nil {
 			return err
+		}
+		if c.RequestID != "" {
+			return s.enrollPreRegistration(ctx, tx, c, p, existing, enrolled, &res)
 		}
 		active, admin, err := codeCreator(ctx, tx, c.CreatorID)
 		if err != nil {
@@ -581,6 +604,78 @@ func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollR
 	return res, nil
 }
 
+// enrollPreRegistration is the part of [Store.EnrollWithCode] for the code c
+// of a pre-registration (flow 4.3, H15), after the tombstone and the checks
+// of the code (step 4 without the creator, whom such a code does not have):
+//
+//   - a Worker key that is already a Worker gets its row back (Existing), as
+//     in step 5: its request was approved;
+//   - a code that this key used before (the retry after a lost reply) gives
+//     the request of the code back, in whatever state it is now, and
+//     consumes nothing;
+//   - a key with another request that waits for approval is refused
+//     (ErrKeyHasOtherRequest; a key has at most one), and the code stays
+//     unused;
+//   - otherwise the code is used by the key and its request, which must
+//     still wait for its device before its deadline, gets the key, the name
+//     (the one typed for the code, else the Worker's), the platform and the
+//     address of the Worker and waits for approval until p.RequestDeadline;
+//     ErrRegistrationNotOpen when it no longer waits, and nothing is
+//     consumed.
+func (s *Store) enrollPreRegistration(ctx context.Context, tx *sql.Tx, c InvitationCodeRow, p EnrollCodeParams,
+	existing WorkerRow, enrolled bool, res *EnrollResult,
+) error {
+	if enrolled {
+		res.Worker, res.Existing = existing, true
+		return nil
+	}
+	r, err := scanRegistration(tx.QueryRowContext(ctx, `SELECT `+registrationColumns+` FROM registration_requests WHERE id = ?`, c.RequestID))
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrInvitationNotFound
+	case err != nil:
+		return fmt.Errorf("store: read the registration request of a code: %w", err)
+	}
+	if codeUsedUp(c) {
+		// codeRedeemable answered a used code only for the key that used it,
+		// which its request holds.
+		res.Registration, res.Existing = &r, true
+		return nil
+	}
+	if p.RequestDeadline <= p.Now {
+		return errors.New("store: a pre-registration needs the deadline of its request")
+	}
+	if _, ok, err := s.openRequestOfKey(ctx, tx, p.Pub, p.Now, p.ExpireAudit); err != nil {
+		return err
+	} else if ok {
+		return ErrKeyHasOtherRequest
+	}
+	if err := markCodeUsed(ctx, tx, c.ID, p.Pub, p.Now); err != nil {
+		return err
+	}
+	name := enrollName(c.WorkerName, p.Name)
+	up, err := tx.ExecContext(ctx, `
+UPDATE registration_requests SET worker_pub = ?, name = ?, os = ?, arch = ?, source_addr = ?, state = ?, expires_at = ?
+ WHERE id = ? AND state = ? AND worker_pub IS NULL AND expires_at > ?`,
+		p.Pub, name, p.OS, p.Arch, p.Addr, RegistrationAwaitingApproval, p.RequestDeadline,
+		r.ID, RegistrationAwaitingDevice, p.Now)
+	if err != nil {
+		return fmt.Errorf("store: move a registration request to its device: %w", err)
+	}
+	if n, err := up.RowsAffected(); err != nil {
+		return fmt.Errorf("store: move a registration request to its device: %w", err)
+	} else if n != 1 {
+		return ErrRegistrationNotOpen
+	}
+	r.WorkerPub, r.Name, r.OS, r.Arch, r.SourceAddr = p.Pub, name, p.OS, p.Arch, p.Addr
+	r.State, r.ExpiresAt = RegistrationAwaitingApproval, p.RequestDeadline
+	if err := s.auditCodeEnroll(ctx, tx, p.RequestAudit, r.ID, c.ID); err != nil {
+		return err
+	}
+	res.Registration = &r
+	return s.appendWithdrawals(codeUse(c, p.Now))
+}
+
 // codeUse is the line of the withdrawal list for the use of code c that
 // [markCodeUsed] consumed in this transaction: c was read in it, so its uses
 // are one more now.
@@ -597,7 +692,8 @@ func codeUse(c InvitationCodeRow, now int64) Withdrawal {
 // has not expired; a used-up code only for a key it still answers (with one
 // use the Worker key that used it, with several uses a key that is already a
 // Worker) and only within [CodeCommitLife] after its last use; its creator is
-// an active user (ErrInvitationRevoked); its sealed value is stored
+// an active user (ErrInvitationRevoked), except for the code of a
+// pre-registration, which has none; its sealed value is stored
 // (ErrInvitationCodeErased). It returns the row, also with an error once the
 // row was read.
 //
@@ -626,13 +722,16 @@ func (s *Store) CheckInvitationCode(ctx context.Context, pairingID string, pub [
 	if err := codeInTime(c, pub, enrolled, nowMS); err != nil {
 		return c, err
 	}
-	active, _, err := codeCreator(ctx, s.db, c.CreatorID)
-	switch {
-	case err != nil:
-		return c, err
-	case !active:
-		return c, ErrInvitationRevoked
-	case !c.Sealed:
+	if c.RequestID == "" {
+		active, _, err := codeCreator(ctx, s.db, c.CreatorID)
+		switch {
+		case err != nil:
+			return c, err
+		case !active:
+			return c, ErrInvitationRevoked
+		}
+	}
+	if !c.Sealed {
 		return c, ErrInvitationCodeErased
 	}
 	return c, nil

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/ratelimit"
 	"github.com/patrick-1984/ai-minion/internal/transport"
@@ -39,6 +42,12 @@ import (
 // is a database row: approve, reject and expiry are conditional changes of
 // its state, and the sweep closes the requests whose deadline passed. A
 // Worker key has at most one open request.
+//
+// The pre-registration (epic E3, flow 4.3) files a request before its
+// machine exists: a person signs in in the browser, and [Registrations.PreRegister]
+// stores a request that waits for its device together with an invitation
+// code linked to it. The code exchange of the machine moves the request to
+// the Worker key (enroll.go); from then on it is a request like any other.
 
 // RegistrationLoginTTL is how long a registration request waits in memory for
 // a sign-in, per sign-in method: a request that changes to the Hub page gets
@@ -799,6 +808,80 @@ func (s *Registrations) insert(ctx context.Context, e *regLogin, who SignInIdent
 	}
 	s.log.Error("registration: file the request", "request_id", e.id, "error", err.Error())
 	return proto.NewError(proto.CodeInternal, ""), ""
+}
+
+// PreRegistered is a pre-registration that waits for its machine (flow 4.3).
+type PreRegistered struct {
+	// RequestID names the registration request.
+	RequestID string
+	// Code is the invitation code linked to the request, shown once.
+	Code identity.PairingCode
+	// ExpiresAt is when the code expires, and the request with it unless a
+	// machine used the code.
+	ExpiresAt time.Time
+}
+
+// PreRegister files a pre-registration (epic E3, flow 4.3, H15) for who, a
+// person who signed in at an OIDC provider with a verified e-mail address in
+// a domain that may register Workers through it (the caller's check). One
+// transaction stores a registration request that waits for its device, tied
+// to the identity and counted against its limit of open requests
+// (too_many_open_requests), and an invitation code linked to it: for one
+// machine, private, valid for [DefaultCodeValidity], never approved at once
+// and without a Hub user as its creator. name, when not empty, is the name of
+// the machine and must be a valid Worker name. A local Hub account makes no
+// pre-registration: its holder is a Hub user, who makes an invitation.
+func (s *Registrations) PreRegister(ctx context.Context, who SignInIdentity, name string) (PreRegistered, error) {
+	if who.LocalUserID != "" || who.ProviderID == "" || who.Issuer == "" || who.Subject == "" {
+		return PreRegistered{}, errors.New("workers: a pre-registration needs an OIDC identity")
+	}
+	if name != "" && !ops.ValidWorkerName(name) {
+		return PreRegistered{}, proto.NewError(proto.CodeInvalidArgument,
+			fmt.Sprintf("name: must be 1 to %d bytes without ':', whitespace or control characters", ops.MaxWorkerNameLen))
+	}
+	set, err := s.hubSettings(ctx)
+	if err != nil {
+		return PreRegistered{}, fmt.Errorf("workers: pre-register: read the settings: %w", err)
+	}
+	nonce := make([]byte, store.RegistrationNonceSize)
+	if _, err := rand.Read(nonce); err != nil {
+		return PreRegistered{}, fmt.Errorf("workers: pre-register: %w", err)
+	}
+	root := string(fingerprintOfPub(s.ident.Public()))
+	now := s.now()
+	nowMS, expMS := store.UnixMS(now), store.UnixMS(now.Add(DefaultCodeValidity))
+	for taken := 0; ; taken++ {
+		code := identity.NewPairingCode()
+		row := store.RegistrationRequestRow{
+			ID: store.NewID(), Name: name, RootID: root, Nonce: nonce, ProviderID: who.ProviderID, Issuer: who.Issuer,
+			Subject: who.Subject, Email: who.Email, Origin: store.RegistrationOriginBrowser,
+			SignInMethod: store.RegistrationSignInPage, State: store.RegistrationAwaitingDevice, CreatedAt: nowMS, ExpiresAt: expMS,
+		}
+		codeRow := store.InvitationCodeRow{
+			ID: store.NewID(), PairingID: code.PairingID(), WorkerName: name, Kind: store.WorkerKindPrivate, MaxUses: 1,
+			RootID: root, CreatedAt: nowMS, ExpiresAt: expMS, RequestID: row.ID,
+		}
+		err := s.store.InsertRegistrationRequest(ctx, store.InsertRegistrationParams{
+			Row: row, MaxOpenPerIdentity: set.MaxOpenPerIdentity, CodeRow: &codeRow, Code: code,
+			// The person has no Hub session: the request is filed by a
+			// sign-in, as a failed sign-in is audited.
+			Audit: &store.AuditRow{ID: store.NewID(), TS: nowMS, Actor: "anonymous", Action: AuditRegistrationRequest, Target: row.ID,
+				Outcome: store.RegistrationAwaitingDevice, Detail: "method=page provider=" + who.ProviderID + " invitation=" + codeRow.ID},
+		})
+		switch {
+		case err == nil:
+			s.log.Info("pre-registration filed; it waits for its machine", "request_id", row.ID, "invitation_id", codeRow.ID,
+				"provider", who.ProviderID)
+			return PreRegistered{RequestID: row.ID, Code: code, ExpiresAt: store.FromUnixMS(expMS)}, nil
+		case errors.Is(err, store.ErrInvitationPairingIDTaken) && taken < codeAttempts-1:
+		case errors.Is(err, store.ErrRegistrationIdentityLimit):
+			return PreRegistered{}, proto.NewError(proto.CodeTooManyOpenRequests, "this account already has the most registration requests that may wait for approval")
+		case errors.Is(err, store.ErrRootChanged):
+			return PreRegistered{}, proto.NewError(proto.CodeConflict, "the Hub identity changed during the sign-in; sign in again")
+		default:
+			return PreRegistered{}, fmt.Errorf("workers: pre-register: %w", err)
+		}
+	}
 }
 
 // expireAudit is the audit row of a request whose deadline passed.

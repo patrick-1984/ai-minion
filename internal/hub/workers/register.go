@@ -217,17 +217,50 @@ func (s *Registrations) awaitApproval(ctx context.Context, rc *regConn, row stor
 		// again on a new connection.
 		return true, rc.c.Reject(proto.NewError(proto.CodeBusy, "the Hub identity changed while the registration waited; try again in a moment"))
 	}
+	return s.show(rc, approvalFrame(ctx, rc.c, rc.base, row))
+}
+
+// approvalFrame is the register.pending of a stored request that waits for
+// approval: the account that signed in and the registration page of the
+// request under base, the Hub's address for the connection c.
+func approvalFrame(ctx context.Context, c *Conn, base string, row store.RegistrationRequestRow) proto.RegisterPending {
 	account := row.Email
 	if row.LocalUserID != "" {
 		account = row.LocalUserID
-		if name := rc.c.h.cfg.OwnerName; name != nil {
+		if name := c.h.cfg.OwnerName; name != nil {
 			account = name(ctx, row.LocalUserID)
 		}
 	}
-	return s.show(rc, proto.RegisterPending{
+	return proto.RegisterPending{
 		Type: proto.TypeRegisterPending, RequestID: row.ID, RequestNonce: nonceText(row.Nonce),
-		State: proto.RegisterAwaitingApproval, Identity: account, ApproveURL: rc.base + RegisterPagePath(row.ID),
-	})
+		State: proto.RegisterAwaitingApproval, Identity: account, ApproveURL: base + RegisterPagePath(row.ID),
+	}
+}
+
+// codeAnswer answers the code exchange of a pre-registration (epic E3, flow
+// 4.3) on c with the registration request of the Worker key, in place of
+// welcome: register.pending while the request waits for approval, otherwise
+// registration_rejected or registration_expired. filed reports that the code
+// has just moved the request to the key: the requests that wait for approval
+// changed. The Worker then waits for the approval in the mode register,
+// where the Hub answers by its key.
+func (s *Registrations) codeAnswer(ctx context.Context, c *Conn, row store.RegistrationRequestRow, filed bool, codeID string) error {
+	if filed {
+		s.log.Info("pre-registration: the code moved the request to its Worker; it waits for approval", "request_id", row.ID,
+			"invitation_id", codeID, "name", row.Name, "client_ip", row.SourceAddr)
+		s.notify()
+	}
+	switch {
+	case row.State == store.RegistrationAwaitingApproval && row.Open(store.UnixMS(s.now())):
+		f := approvalFrame(ctx, c, strings.TrimRight(s.baseURL(c.req), "/"), row)
+		if perr := f.Check(); perr != nil {
+			return s.fail(c, "build register.pending", perr)
+		}
+		return c.sendPending(f)
+	case row.State == store.RegistrationRejected:
+		return c.Reject(errRegistrationRejected())
+	}
+	return c.Reject(errRegistrationExpired())
 }
 
 // stepLogin shows the request in memory of the key, made now when it has

@@ -11,6 +11,11 @@ import (
 // ErrAPIKeyNotFound: no api_keys row matches.
 var ErrAPIKeyNotFound = errors.New("store: API key not found")
 
+// APIKeyOriginLogin is the origin of a login key: the key of a command line
+// that `minion login` signed in (epic E8, migration 0048). A key a person
+// made has the empty origin.
+const APIKeyOriginLogin = "login"
+
 // APIKeyScopeRow is one resource of a key scope. Kind is "everything",
 // "user", "worker" or "session"; the members that do not belong to the kind
 // are empty.
@@ -39,6 +44,11 @@ type APIKeyRow struct {
 	// when it never did (unix milliseconds). CreateAPIKey ignores it.
 	LastUsedAt int64
 	Scopes     []APIKeyScopeRow
+	// Origin is [APIKeyOriginLogin] for a login key and empty for a key a
+	// person made; DeviceLabel is the label of the device of a login key's
+	// command line, empty for every other key.
+	Origin      string
+	DeviceLabel string
 	// IssuerCredentialVersion is the credential_version of the authenticating
 	// session at the time the request was authenticated. CreateAPIKey refuses
 	// the insert while the owner's current version differs, so a request
@@ -76,10 +86,10 @@ func (s *Store) CreateAPIKey(ctx context.Context, k APIKeyRow, audit *AuditRow) 
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `
-INSERT INTO api_keys (id, owner_id, name, hash, hint, actions, bound_worker_id, created_at, expires_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO api_keys (id, owner_id, name, hash, hint, actions, bound_worker_id, created_at, expires_at, revoked_at, origin, device_label)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			k.ID, k.OwnerID, k.Name, k.Hash, k.Hint, strings.Join(k.Actions, ","),
-			nullString(k.BoundWorkerID), k.CreatedAt, nullInt(k.ExpiresAt), nullInt(k.RevokedAt)); err != nil {
+			nullString(k.BoundWorkerID), k.CreatedAt, nullInt(k.ExpiresAt), nullInt(k.RevokedAt), k.Origin, k.DeviceLabel); err != nil {
 			return fmt.Errorf("store: create API key: %w", err)
 		}
 		for _, sc := range k.Scopes {
@@ -142,7 +152,7 @@ func (s *Store) oneAPIKey(ctx context.Context, where string, arg any) (APIKeyRow
 // and a scope row never changes at all, so no transaction is needed.
 func (s *Store) queryAPIKeys(ctx context.Context, tail string, args ...any) ([]APIKeyRow, error) {
 	rows, err := s.db.QueryContext(ctx, `
-SELECT id, owner_id, name, hash, hint, actions, bound_worker_id, created_at, expires_at, revoked_at, last_used_at
+SELECT id, owner_id, name, hash, hint, actions, bound_worker_id, created_at, expires_at, revoked_at, last_used_at, origin, device_label
 FROM api_keys `+tail, args...)
 	if err != nil {
 		return nil, fmt.Errorf("store: read API keys: %w", err)
@@ -160,7 +170,8 @@ FROM api_keys `+tail, args...)
 			expires, revokedTime sql.NullInt64
 			lastUsed             sql.NullInt64
 		)
-		if err := rows.Scan(&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Hint, &actions, &bound, &k.CreatedAt, &expires, &revokedTime, &lastUsed); err != nil {
+		if err := rows.Scan(&k.ID, &k.OwnerID, &k.Name, &k.Hash, &k.Hint, &actions, &bound, &k.CreatedAt, &expires, &revokedTime, &lastUsed,
+			&k.Origin, &k.DeviceLabel); err != nil {
 			return nil, fmt.Errorf("store: read API key: %w", err)
 		}
 		k.Actions = strings.Split(actions, ",")

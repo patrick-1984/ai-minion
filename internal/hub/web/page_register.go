@@ -23,6 +23,12 @@ package web
 //
 // The page shows nothing else of the Hub, and never the confirmation code or
 // the nonce to a user who is not an admin.
+//
+// The page /register starts a pre-registration (epic E3, W9; flow 4.3): a
+// field for the name of the machine and "Sign in and get a code", the Hub's
+// OIDC sign-in with the purpose preregister at a provider through which
+// Workers may register. The answer of that sign-in shows the code once, with
+// the command (oidc/preregister.go).
 
 import (
 	"context"
@@ -105,6 +111,10 @@ type RegistrationPages struct {
 	// a value after each one and is closed when the feed ends. nil follows
 	// the event feed in process, through the caller of the admin pages.
 	Changes func(ctx context.Context, r *http.Request) (<-chan struct{}, error)
+	// PreRegisterProviders returns the identity providers through which a
+	// machine may be pre-registered on the page /register (epic E3); nil
+	// serves no such page.
+	PreRegisterProviders func(ctx context.Context) ([]proto.RegisterProvider, error)
 }
 
 var registrationPages atomic.Pointer[RegistrationPages]
@@ -356,6 +366,49 @@ func ownerChoices(u pageUser, users []ops.UserInfo) []Choice {
 	return out
 }
 
+// PreRegisterView is what preregister.html sees as .Data.
+type PreRegisterView struct {
+	// Providers are the sign-ins to start, one link each; none means that
+	// no machine can be pre-registered on this Hub.
+	Providers []PreRegisterProvider
+}
+
+// PreRegisterProvider is the sign-in at one provider: the link goes to
+// StartURL (ui-extras.js adds the name typed for the machine), and says
+// Label.
+type PreRegisterProvider struct {
+	StartURL, Label string
+}
+
+func preRegisterPageData(r *http.Request) (any, error) {
+	p := registrationPages.Load()
+	if p == nil || p.PreRegisterProviders == nil {
+		return nil, ErrNotFound()
+	}
+	if !p.allow(r) {
+		return nil, &StatusError{Code: http.StatusTooManyRequests, Message: registerBusyText}
+	}
+	provs, err := p.PreRegisterProviders(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	var d PreRegisterView
+	for _, pr := range provs {
+		label := "Sign in and get a code"
+		if len(provs) > 1 {
+			label = "Sign in with " + pr.Name + " and get a code"
+		}
+		d.Providers = append(d.Providers, PreRegisterProvider{StartURL: oidc.PreRegisterStartPath(pr.ID), Label: label})
+	}
+	return d, nil
+}
+
+// registerPreRegisterPage adds the page /register to reg.
+func registerPreRegisterPage(reg *Registry) {
+	must(reg.RegisterPage(Page{Pattern: pathRegister, Title: "Register a machine", Template: "preregister.html", Public: true,
+		Data: preRegisterPageData}))
+}
+
 var registerFragments = fragments("register.html")
 
 // handleRegisterSignIn signs a local Hub account in for the request (P20) and
@@ -502,4 +555,7 @@ func registerRegistrationPages(reg *Registry) {
 	must(reg.RegisterRoute(Route{Pattern: "POST " + pathRegister + "/{id}/reject", Handler: userRoute(handleRegisterReject)}))
 }
 
-func init() { registerRegistrationPages(DefaultRegistry) }
+func init() {
+	registerRegistrationPages(DefaultRegistry)
+	registerPreRegisterPage(DefaultRegistry)
+}

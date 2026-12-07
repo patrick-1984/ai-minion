@@ -12,7 +12,13 @@
 //     caller's current effective actions on every listed resource, which makes
 //     "everything" and "manage" admin only and keeps a user inside their own
 //     Workers and sessions. Keys cannot create, list or revoke keys: a leaked
-//     key must not mint a stronger one.
+//     key must not mint a stronger one. The one exception is that a login key
+//     may revoke itself (`minion logout`).
+//
+//   - Login keys (login.go, epic E8): [Service.CreateLoginKey] makes the key
+//     of a command line that `minion login` signed in, with the origin login
+//     and the device label: the user's own rights and no expiry. The Hub
+//     makes it after the sign-in; no person sees it.
 //
 //   - Authentication (apikey.go) and scope evaluation (scope.go).
 //     [Service.AuthenticateKey] reads the store on every request (no cache),

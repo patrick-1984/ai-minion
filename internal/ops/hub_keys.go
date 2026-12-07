@@ -167,7 +167,15 @@ type APIKeyInfo struct {
 	// LastUsedAt is when the key last authenticated a request, at most a minute
 	// late; absent while it never has.
 	LastUsedAt *Timestamp `json:"last_used_at,omitempty"`
+	// Origin is "login" for a login key, the key of a command line that
+	// `minion login` signed in, and absent for a key a person made;
+	// DeviceLabel is the label of that command line's device.
+	Origin      string `json:"origin,omitempty"`
+	DeviceLabel string `json:"device_label,omitempty"`
 }
+
+// APIKeyOriginLogin is the origin of a login key (epic E8).
+const APIKeyOriginLogin = "login"
 
 // APIKeyCreateResult is the result of apikey_create. Key is the only time the
 // key is ever shown.

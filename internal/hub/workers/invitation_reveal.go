@@ -112,6 +112,12 @@ func (s *Invitations) revealable(ctx context.Context, caller InvitationCaller, i
 	if row.Uses != 0 || codeInfo(row, store.UnixMS(s.now())).State != CodeActive || !row.Sealed {
 		return store.InvitationCodeRow{}, errNotRevealable()
 	}
+	// The code of a pre-registration (flow 4.3) is shown once, to the person
+	// who signed in for it, and never again (W9).
+	if row.RequestID != "" {
+		return store.InvitationCodeRow{}, proto.NewError(proto.CodeConflict,
+			"this is the code of a pre-registration: it is shown only once, to the person who signed in for it")
+	}
 	return row, nil
 }
 

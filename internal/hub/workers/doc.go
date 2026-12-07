@@ -119,5 +119,17 @@
 // RegistrationOptions.Changed, with which the Hub publishes the event
 // registration_request ([EventHub.PublishRegistrationRequest]).
 //
+// # Pre-registration
+//
+// [Registrations.PreRegister] files a request that a person signed in for in
+// the browser before the machine exists (epic E3, flow 4.3): it waits for
+// its device, with an invitation code linked to it that has one use, no
+// creator and the request's deadline. enroll.go claims such a code only for
+// a hello that announces proto.FeatureRegister, and its enrollment moves the
+// request to the Worker key instead of inserting a Worker; the Hub answers
+// with register.pending ([Registrations.codeAnswer]), and the request is
+// approved like any other. A rotation of the Hub root closes the requests
+// that wait for their device as well.
+//
 // Owner: Story 4.3 and later stories of epic 4.
 package workers

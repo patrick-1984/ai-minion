@@ -2,11 +2,11 @@
 
 Back to the [README](../../README.md).
 
-Everything the web UI does is an **operation** of the Hub's REST API, and the `minion` command line and the MCP server call the same operations. A caller proves who it is with an **API key** that is limited to chosen users, Workers or sessions and to chosen actions.
+Everything the web UI does is an **operation** of the Hub's REST API, and the `minion` command line and the MCP server call the same operations. A caller proves who it is with an **API key** that is limited to chosen users, Workers or sessions and to chosen actions. A person at the command line of their own computer can instead sign in with [`minion login`](#sign-in-the-command-line-minion-login).
 
 ## Create an API key
 
-Keys are created **only in the web UI**, by a signed-in person: open **API keys**, give the key a name, choose what it may reach and do, and how long it is valid. A key can never create another key, so there is no command line way to create the first one or any other. The key is shown once; copy it then.
+Keys are created **only in the web UI**, by a signed-in person: open **API keys**, give the key a name, choose what it may reach and do, and how long it is valid. A key can never create another key, so there is no command line way to create the first one or any other; the one exception is the login key that the Hub makes when a person signs a command line in with [`minion login`](#sign-in-the-command-line-minion-login). The key is shown once; copy it then.
 
 Without a choice of lifetime the key lives 90 days.
 
@@ -51,6 +51,23 @@ minion worker config set call_api_key_file ~/.config/minion-call-key   # then re
 - The receiving Worker must also accept the sender: its local setting `pipe_accept_from` is `none` by default ([the pipe](pipe.md#agent-to-agent-the-call-key-and-pipe_accept_from)). The Hub tells the receiver who sent the message: for a bound key, the bound Worker is the sender and its owner is the sender's owner, whoever owns the key.
 - Anyone who can read the call key file can act as that Worker towards the targets in its scope. Keep it where only the Worker's user can read it, and give it the smallest scope.
 
+## Sign in the command line: `minion login`
+
+To use a Hub from the command line of your own computer, sign in instead of making a key by hand:
+
+```sh
+minion login --server https://hub.example.com
+minion workers_list
+```
+
+- The command shows an address, a code and the QR code of the address, and waits; it says how long the code is valid (at most 15 minutes). When the Hub's identity provider allows the device sign-in for the Hub's application ([OIDC](oidc.md#workers-that-register-themselves) says how), the address is the provider's device page: open it on any device, enter the code and sign in there. Otherwise, and on a Hub with local accounts only, it is a Hub page, `/login/cli/<id>`: open it in a browser that is signed in to the Hub (or sign in there first), check the device name and address it shows, type the code and choose **Sign in this command line**; **Not mine** ends the sign-in. When the device sign-in fails while the command waits, it changes to the Hub page by itself. A Hub with several identity providers asks first which one to use.
+- The Hub decides as at its browser login: a person whom the browser login would refuse (no role that gives access, a deactivated account) gets no key. The settings of Worker registration play no part, so `minion login` works also where Workers may not register themselves.
+- The Hub then gives this command line a **login key**: an API key of yours with your own rights, named after this computer (its host name), with no expiry. It is never shown: the command writes it with the Hub's address into a private file in your configuration directory (`minion/login.json`, on Linux `~/.config/minion/login.json`; mode 0600) and names the file. A login key is an API key: what no key may do (such as `grant_set`, above), it may not do either.
+- Every command and `minion mcp` then use that Hub and key whenever no Hub address (`--hub-url`, `MINION_HUB_URL`, `hub_url`) and no `MINION_API_KEY_FILE` is set, also in a session on a Worker of this computer, where they would otherwise act on the local Worker. A Hub address or a key file that is set wins over the sign-in.
+- The sign-in lasts until `minion logout`, which revokes the key at the Hub and deletes the file, or until the key is revoked on the **API keys** page, which lists it as a signed-in command line with its device. Apart from its lifetime, the rules of **Expiry** above hold for it as for every key. A sign-in on another computer never ends this one; `minion login` again on this computer signs out the key of its own file and keeps the new one.
+- Verified TLS is required: an `https://` address and a certificate that the system trusts, a private CA (`--hub-ca-file`) or a TLS key pin (`--hub-tls-pin`, or one saved for that Hub, [below](#use-a-key)); `--hub-insecure` is refused. A Hub older than v0.29.0 does not offer the sign-in: the command says so, and a key file works as before.
+- Whoever can read the file can act as you on that Hub. Run `minion logout` on a computer you stop using, or revoke its key on the API keys page.
+
 ## Use a key
 
 Put the key in a file that holds nothing else, readable only by you:
@@ -76,7 +93,7 @@ minion session_snapshot --target <worker-id>:<session>
 - When the certificate check fails, the error names the reason (unknown authority, expired, wrong host) and prints the **TLS key pin** of the certificate the client saw (`sha256//<base64>`). To trust exactly that key, compare it with the `TLS key pin:` line of `minion hub identity --words` on the Hub host and give it as `--hub-tls-pin` (`MINION_HUB_TLS_PIN`, `hub_tls_pin`; several pins separated by `;`). A pin replaces the certificate check; a different key is a hard error that shows both values. In a terminal the command may offer to trust the key: type the exact pin to save it to the client config for that Hub's origin (`hub_tls_pins`, one entry per `scheme://host:port`: a pin saved this way is used for every URL of that origin, never for another `--hub-url`, and trusting another Hub keeps it); anything else stops. With a pin or a CA file set, a plain `http://` Hub URL is refused, also on loopback: the API key is never sent without the check. Without a pin, an API key sent through a proxy that ends TLS is not protected from that proxy ([security](../security.md#what-is-protected-against-a-proxy-that-turns-malicious)).
 - Operations whose arguments name no Worker (`sessions_list`, `session_create`) need `--hub-worker <id>` (or `MINION_HUB_WORKER`): the **id** (a UUIDv7, as `workers_list` prints it; a name is refused).
 - A write (`send_text`, `send_keys`, `pipe_send`, ...) has a request id, by default a new one, and a repeat of the same id within 10 minutes is answered from the Worker's cache and never delivers twice. If the connection breaks after the request may have gone out the result is **unknown** (exit status 4): do not repeat it blindly; repeat it with the same `--request-id`, or look at the session first.
-- Without a Hub (`MINION_HUB_URL` unset) the same commands act on the local Worker through its local control socket. The Hub-only operations, the invitation, key and user commands among them, need a Hub.
+- Without a Hub (`MINION_HUB_URL` unset and no sign-in of `minion login`) the same commands act on the local Worker through its local control socket. The Hub-only operations, the invitation, key and user commands among them, need a Hub.
 
 The same operations over plain HTTP. Do not put the key on the `curl` command line (`-H "Authorization: Bearer $(cat ...)"` expands it into the argument list, which every local user can read in the process list). Give `curl` the header on standard input instead, with `--header @-`; the key goes through a pipe and is never an argument of any process:
 
@@ -112,7 +129,7 @@ command = "minion"
 args = ["mcp"]
 ```
 
-Without a Hub the tools run on the **local Worker** through its control socket, so a Worker must be running for this user (`minion worker run`); with `MINION_HUB_URL` and `MINION_API_KEY_FILE` set they call that Hub with that key instead, and the Hub decides which sessions the key may use.
+Without a Hub the tools run on the **local Worker** through its control socket, so a Worker must be running for this user (`minion worker run`); with `MINION_HUB_URL` and `MINION_API_KEY_FILE` set, or after [`minion login`](#sign-in-the-command-line-minion-login), they call that Hub with that key instead, and the Hub decides which sessions the key may use.
 
 The Minion app plugin of the [Claude desktop app](claude-desktop.md) runs `minion mcp` in its own mode (set by its launcher): it always acts as the Worker of that app installation, never with an API key (`MINION_HUB_URL` and `MINION_API_KEY_FILE` are not used there) and never on the socket of your normal Worker.
 

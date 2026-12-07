@@ -404,7 +404,7 @@ func pickBackend(cmd *cobra.Command, deps opsDeps, op ops.Op) (b client.Backend,
 		hubWorker = cfg.Worker
 	}
 	if op.Scope == ops.ScopeHub && op.Name != ops.OpWorkersList {
-		return nil, false, fmt.Errorf("%s is a Hub operation and no Hub is configured: set MINION_HUB_URL and MINION_API_KEY_FILE (a Worker forwards only workers_list for its sessions, never an administration or usage operation: the Worker holds no right to them)", op.Name)
+		return nil, false, fmt.Errorf("%s is a Hub operation and no Hub is configured: %s (a Worker forwards only workers_list for its sessions, never an administration or usage operation: the Worker holds no right to them)", op.Name, client.UseHubAdvice())
 	}
 	lb := deps.local()
 	if deps.hubSettings != nil {

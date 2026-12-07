@@ -356,8 +356,10 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 // autoRegister continues the registration of a Worker that has a Hub address,
 // no enrollment and the record of a registration that waits (epic E2): the
 // service keeps waiting for the approval, also after a restart, and shows the
-// registration in the local status. It reports whether there was such a
-// record; then no pairing code is shown.
+// registration in the local status. That record may also be the enrolment
+// resume record of a code exchange whose answer was lost (flow 4.3), when
+// the Hub holds a request of this Worker key. It reports whether there was
+// such a record; then no pairing code is shown.
 func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL string, expect identity.FingerprintMatcher, enr *Enrollments,
 	facts func() transport.WorkerFacts, status *RegistrationStatus) bool {
 	if hubURL == "" || enr == nil {
@@ -369,18 +371,31 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	// The Worker of a Claude app registers like a Worker that runs
 	// "minion worker up" without a code: it has no screen for a pairing code
 	// but the conversation, where only the sign-in is shown.
-	if _, ok, err := enr.LoadRegisterResume(ctx); err != nil || (!ok && !s.Managed.Claude) {
-		if err != nil && s.Managed.Claude {
+	_, ok, err := enr.LoadRegisterResume(ctx)
+	if err != nil {
+		if s.Managed.Claude {
 			status.set(&RegistrationView{State: RegistrationStopped, Error: "read the registration record: " + err.Error()})
 			<-ctx.Done()
 			return true
 		}
 		return false
 	}
+	fromCode := false
+	if !ok {
+		// A code exchange whose answer was lost (flow 4.3): the request of a
+		// pre-registration may wait at the Hub for this Worker key.
+		er, ok, err := enr.LoadEnrollResume(ctx)
+		switch {
+		case err == nil && ok && sameHubAddress(er.HubURL, hubURL):
+			fromCode = true
+		case !s.Managed.Claude:
+			return false
+		}
+	}
 	log := s.logger()
 	r, err := NewRegisterer(RegisterConfig{
 		Enrollment: enr, HubURL: hubURL, Name: s.Name, Facts: facts, ExpectHub: expect, Status: status, Clock: d.clock, Logger: log,
-		PageChoice: s.Managed.Claude,
+		PageChoice: s.Managed.Claude, ResumeCodeExchange: fromCode,
 	})
 	if err != nil {
 		log.Warn("cannot continue the registration", "error", err.Error())
@@ -389,6 +404,10 @@ func (d connectorDeps) autoRegister(ctx context.Context, s Settings, hubURL stri
 	log.Info("this Worker waits for its registration at the Hub; the service keeps waiting (minion worker status shows it)",
 		"hub", hubLabel(hubURL))
 	if _, err := r.Run(ctx); err != nil && ctx.Err() == nil {
+		if errors.Is(err, errNoCodeRequest) {
+			log.Info("no registration request waits for this Worker at the Hub", "hub", hubLabel(hubURL))
+			return false
+		}
 		log.Warn("registration stopped", "error", err.Error())
 		if s.Managed.Claude {
 			// The status shows why (also for a stop before the first

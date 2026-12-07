@@ -107,6 +107,12 @@ var errRegisterNoPageChoice = errors.New("this Hub offers several identity provi
 // errRegisterStateChanged ends a run whose enrollment state changed meanwhile.
 var errRegisterStateChanged = errors.New("the Worker's enrollment state changed while it registered; nothing was stored")
 
+// errNoCodeRequest: a registration continued from the enrolment resume record
+// of a code exchange (flow 4.3) found no request of this Worker key at the
+// Hub. Such a record never starts a sign-in of its own.
+var errNoCodeRequest = errors.New("the Hub holds no registration request for this Worker key; run the command with the " +
+	"invitation code again")
+
 // States of a [RegistrationView] beyond the two of the protocol
 // (proto.RegisterAwaitingLogin, proto.RegisterAwaitingApproval).
 const (
@@ -300,6 +306,14 @@ type RegisterConfig struct {
 	Backoff *transport.Backoff
 	// Logger receives operational messages, never the sign-in code.
 	Logger *slog.Logger
+	// ResumeCodeExchange continues, when there is no registration resume
+	// record, the code exchange of a pre-registration whose answer was lost
+	// (flow 4.3): the registration reconnects against the root of the
+	// enrolment resume record, and the Hub answers by the Worker key; a Hub
+	// without a request of this key stops the run ([errNoCodeRequest]). The
+	// service sets it ([connectorDeps.autoRegister]); a fresh registration
+	// does not read that record.
+	ResumeCodeExchange bool
 
 	// directVerified decides whether a dial was verified TLS straight to the
 	// configured host; nil reads transport.DialFacts.DirectVerified. A test
@@ -370,6 +384,9 @@ type registerRun struct {
 	// refused is the reason of the last refused sign-in, shown until the
 	// request waits for approval.
 	refused string
+	// fromCode: rec stands for the enrolment resume record of a code
+	// exchange (RegisterConfig.ResumeCodeExchange), not converted yet.
+	fromCode bool
 }
 
 // Run registers the Worker: from the record of a registration that waits, or
@@ -394,7 +411,9 @@ func (r *Registerer) Run(ctx context.Context) (RegisterResult, error) {
 		}
 		r.log.Info("continuing the registration against the Hub it authenticated", "hub", hubLabel(r.cfg.HubURL),
 			"hub_fingerprint", string(fingerprintOfPub(run.rec.RootPub)), "state", run.rec.State)
-		r.status.set(r.recordView(run))
+		if run.rec.State != "" {
+			r.status.set(r.recordView(run))
+		}
 	}
 	for {
 		out, err := r.wait(ctx, run)
@@ -443,16 +462,32 @@ func (r *Registerer) begin(ctx context.Context) (run *registerRun, cur Enrollmen
 	}
 	if ok {
 		run.rec = &rec
-	} else if er, ok, err := e.LoadEnrollResume(ctx); err != nil {
-		return nil, Enrollment{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
-	} else if ok {
-		// One pending Hub: an invitation code exchange that waits for its
-		// welcome holds the Hub root the code authenticated; it is finished
-		// with the code or replaced first, also at the same address.
-		return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the enrollment ends. Run the command with the "+
-			"same invitation code again to finish it, or minion worker up --replace (or minion worker reset first) to register instead",
-			ErrEnrollResumeOtherHub, hubLabel(er.HubURL))
+		return run, Enrollment{}, false, nil
 	}
+	er, ok, err := e.LoadEnrollResume(ctx)
+	if err != nil {
+		return nil, Enrollment{}, false, fmt.Errorf("read the enrollment resume record: %w", err)
+	}
+	if !r.cfg.ResumeCodeExchange {
+		if ok {
+			// One pending Hub: an invitation code exchange that waits for its
+			// welcome holds the Hub root the code authenticated; it is finished
+			// with the code or replaced first, also at the same address.
+			return nil, Enrollment{}, false, fmt.Errorf("%w (%s): it accepts only that Hub until the enrollment ends. Run the command with the "+
+				"same invitation code again to finish it, or minion worker up --replace (or minion worker reset first) to register instead",
+				ErrEnrollResumeOtherHub, hubLabel(er.HubURL))
+		}
+		return run, Enrollment{}, false, nil
+	}
+	// A code exchange whose answer was lost (flow 4.3) left only the
+	// enrolment resume record: the registration reconnects against the root
+	// that the code authenticated, and the Hub answers by the Worker key.
+	if !ok {
+		return nil, Enrollment{}, false, errNoCodeRequest
+	}
+	run.rec = &store.RegisterResume{HubURL: er.HubURL, RootPub: er.RootPub, Serial: er.Serial, CertSHA256: er.CertSHA256,
+		Basis: store.RegisterBasisCode}
+	run.fromCode = true
 	return run, Enrollment{}, false, nil
 }
 
@@ -519,7 +554,7 @@ func (r *Registerer) classify(ctx context.Context, run *registerRun, err error) 
 		}
 		return r.stopped(err)
 	case errors.Is(err, ErrRegisterHubUnverified), errors.Is(err, errRegisterStateChanged), errors.Is(err, errRegisterResumeWrite),
-		errors.Is(err, errRegisterPageOrigin), errors.Is(err, errRegisterNoPageChoice):
+		errors.Is(err, errRegisterPageOrigin), errors.Is(err, errRegisterNoPageChoice), errors.Is(err, errNoCodeRequest):
 		return r.stopped(err)
 	case errors.Is(err, transport.ErrResumeRootMismatch):
 		r.log.Warn("a Hub with another identity answered the registration; refused before anything was sent, the record of the Hub "+
@@ -545,6 +580,11 @@ func (r *Registerer) answered(ctx context.Context, run *registerRun, err error) 
 			return r.ended(ctx, run, RegistrationStopped, err)
 		}
 		return r.stopped(err)
+	}
+	if run.fromCode && (pe.Code == proto.CodeRegistrationDisabled || pe.Code == proto.CodeClientUpdateRequired) {
+		// No request of this key can be continued here; the enrolment
+		// resume record stays for the code.
+		return r.stopped(fmt.Errorf("%w (%s)", errNoCodeRequest, pe.Message))
 	}
 	switch pe.Code {
 	case proto.CodeSignInRefused, proto.CodeTooManyOpenRequests:
@@ -592,13 +632,19 @@ func refusalReason(pe *proto.Error) string {
 // the state.
 func (r *Registerer) ended(ctx context.Context, run *registerRun, state string, err error) error {
 	if run.rec != nil {
-		if derr := r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen, *run.rec); derr != nil {
+		var derr error
+		if run.fromCode {
+			derr = r.cfg.Enrollment.DeleteEnrollResumeIf(context.WithoutCancel(ctx), run.gen)
+		} else {
+			derr = r.cfg.Enrollment.DeleteRegisterResumeIf(context.WithoutCancel(ctx), run.gen, *run.rec)
+		}
+		if derr != nil {
 			if errors.Is(derr, ErrEnrollmentChanged) {
 				return r.changed(ctx)
 			}
 			r.log.Warn("registration: cannot delete the resume record", "error", derr.Error())
 		}
-		run.rec = nil
+		run.rec, run.fromCode = nil, false
 	}
 	r.log.Warn("registration ended by the Hub", "hub", hubLabel(r.cfg.HubURL), "state", state, "error", err.Error())
 	r.status.set(&RegistrationView{State: state, Error: err.Error()})
@@ -730,12 +776,12 @@ func decodeRegisterFrame(body json.RawMessage) (*proto.RegisterPending, Reply, e
 var errRegisterPageOrigin = errors.New("the Hub sent a sign-in address that is not at the Hub address checked with the Hub's key")
 
 // hubPagesOnCheckedAddress refuses the Hub page addresses of f (the page
-// sign-in, the approval page) unless they are at the configured Hub address,
-// when this connection's certificate was not verified (the Hub was
-// authenticated by its key, now or at an earlier dial): the host of those
-// addresses comes from the outer connection, which nothing verified (owner
-// decision of 2026-12-06).
-func (r *Registerer) hubPagesOnCheckedAddress(tlsVerified bool, f proto.RegisterPending) error {
+// sign-in, the approval page) unless they are at the configured Hub address
+// hubURL, when this connection's certificate was not verified (the Hub was
+// authenticated by its key or by an invitation code, now or at an earlier
+// dial): the host of those addresses comes from the outer connection, which
+// nothing verified (owner decision of 2026-12-06).
+func hubPagesOnCheckedAddress(hubURL string, tlsVerified bool, f proto.RegisterPending) error {
 	if tlsVerified {
 		return nil
 	}
@@ -743,12 +789,12 @@ func (r *Registerer) hubPagesOnCheckedAddress(tlsVerified bool, f proto.Register
 	if f.SignIn != nil && f.SignIn.Method == proto.SignInPage {
 		addrs = append(addrs, f.SignIn.URL)
 	}
-	want := browserOrigin(r.cfg.HubURL)
+	want := browserOrigin(hubURL)
 	for _, a := range addrs {
 		if a != "" && browserOrigin(a) != want {
 			return fmt.Errorf("%w (%s, not %s); nothing was shown. Sign in through %s: set MINION_PUBLIC_URL on the Hub to that "+
-				"address, or register with the address the Hub's pages use", errRegisterPageOrigin, hubLabel(a), hubLabel(r.cfg.HubURL),
-				hubLabel(r.cfg.HubURL))
+				"address, or register with the address the Hub's pages use", errRegisterPageOrigin, hubLabel(a), hubLabel(hubURL),
+				hubLabel(hubURL))
 		}
 	}
 	return nil
@@ -783,27 +829,47 @@ func browserOrigin(raw string) string {
 // pending acts on a register.pending: it writes the record, shows the view
 // and, when the Hub offers several providers, sends the person's choice.
 func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerConn, f proto.RegisterPending) error {
-	if err := r.hubPagesOnCheckedAddress(c.tlsVerified, f); err != nil {
-		return err
+	if run.fromCode && f.State != proto.RegisterAwaitingApproval {
+		return errNoCodeRequest
+	}
+	if err := hubPagesOnCheckedAddress(r.cfg.HubURL, c.tlsVerified, f); err != nil {
+		// A request that an invitation code bound to this Worker key (flow
+		// 4.3) keeps waiting; only its approval address is not shown, as
+		// in the code exchange.
+		if f.State != proto.RegisterAwaitingApproval || run.rec == nil || run.rec.Basis != store.RegisterBasisCode {
+			return err
+		}
+		r.log.Warn("the approval address of the pre-registration is not shown", "error", err.Error())
+		f.ApproveURL = ""
 	}
 	nonce, _ := base64.RawURLEncoding.DecodeString(f.RequestNonce) // Check validated it
 	rec := store.RegisterResume{
 		HubURL: r.cfg.HubURL, RootPub: c.res.Pin.Pub, Serial: c.res.Ratchet.MaxSerial, CertSHA256: c.res.Ratchet.CertSHA256,
 		Basis: c.basis, RequestID: f.RequestID, Nonce: nonce, State: f.State,
 	}
-	if run.rec == nil || !sameRegisterResume(*run.rec, rec) {
+	if run.rec == nil || run.fromCode || !sameRegisterResume(*run.rec, rec) {
 		exp, clk := c.exp, r.cfg.WallMono
 		live := func() bool { return !exp.Expired(clk) }
-		switch err := r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, run.rec, rec, live); {
+		var err error
+		if run.fromCode {
+			// The enrolment resume record turns into this one in one
+			// transaction (flow 4.3 step 5).
+			err = r.cfg.Enrollment.RegisterFromEnrollResumeIfLive(ctx, run.gen, rec, live)
+		} else {
+			err = r.cfg.Enrollment.SaveRegisterResumeIfLive(ctx, run.gen, run.rec, rec, live)
+		}
+		switch {
 		case err == nil:
 		case errors.Is(err, errGuardExpired):
 			return errEnrollExpired
 		case errors.Is(err, ErrEnrollmentChanged):
 			return err
+		case errors.Is(err, store.ErrNoEnrollResume):
+			return errRegisterStateChanged
 		default:
 			return fmt.Errorf("%w: %w", errRegisterResumeWrite, err)
 		}
-		run.rec = &rec
+		run.rec, run.fromCode = &rec, false
 	}
 	v := &RegistrationView{State: f.State}
 	switch {

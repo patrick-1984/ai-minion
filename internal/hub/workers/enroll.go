@@ -442,6 +442,16 @@ func RegisterEnroller(h *Handler, e *Enroller) error {
 // activated) the claim ends without enrolling anything and the Worker tries
 // again. A rotation also retires every invitation code in its own
 // transaction.
+//
+// The code of a pre-registration (epic E3, flow 4.3) is linked to a
+// registration request that a person filed in the browser. It is claimed
+// only for a hello that announces proto.FeatureRegister: an older Worker is
+// told to update itself before the claim, and the code stays unused. Its
+// enrollment inserts no Worker: the transaction moves the request to the
+// Worker key, waiting for approval for registration_pending_days, and the
+// Hub answers with register.pending in place of welcome
+// ([Registrations.codeAnswer]); a key that is already a Worker, the retry
+// after a lost reply and a removed key get the answers by Worker key.
 
 // Audit outcomes of an enrollment with an invitation code beside
 // auditPending.
@@ -470,7 +480,10 @@ type CodeClaim struct {
 	// countGuesses: the code has several uses, so a wrong confirmation is
 	// counted instead of retiring it.
 	countGuesses bool
-	once         sync.Once
+	// requestID is the registration request of a pre-registration code,
+	// empty for every other code.
+	requestID string
+	once      sync.Once
 }
 
 // RegisterCodeEnroller registers e as the handler of the enroll_code mode on
@@ -495,10 +508,12 @@ func (m codeMode) Handle(ctx context.Context, c *Conn) error { return m.e.handle
 // limit and the lookup of the code, before any key work, then the claim. root
 // is the root key the Hub's hello on this connection carries, current reports
 // whether the identity generation of the handshake is still admitted. The
-// errors are the only frame the Worker gets: rate_limited, busy, or
+// errors are the only frame the Worker gets: rate_limited, busy,
 // pairing_code_invalid for a code that is unknown, revoked, retired, made
 // under another root, expired, used up, used by another Worker key or issued
-// for another one (a repair code); a code that is refused is left as it is.
+// for another one (a repair code), or client_update_required for the code of
+// a pre-registration whose hello does not announce proto.FeatureRegister; a
+// code that is refused is left as it is.
 func (e *Enroller) claimCode(ctx context.Context, wh transport.WorkerHello, ip netip.Addr, root []byte, current func() bool) (*CodeClaim, error) {
 	if e.cfg.Limiter != nil {
 		if ok, _ := e.cfg.Limiter.Allow(ratelimit.PolicyEnroll, ip, string(e.cfg.FingerprintFunc())); !ok {
@@ -525,6 +540,12 @@ func (e *Enroller) claimCode(ctx context.Context, wh transport.WorkerHello, ip n
 	e.codeMu.Unlock()
 
 	row, err := e.cfg.Store.CheckInvitationCode(ctx, cl.pairingID, cl.pub, string(fingerprintOfPub(root)), store.UnixMS(e.now()))
+	if err == nil && row.RequestID != "" && !slices.Contains(wh.Features, proto.FeatureRegister) {
+		cl.release()
+		e.codeRefused(ip, row.ID, "a pre-registration code for a Worker that cannot wait for approval")
+		return nil, proto.NewError(proto.CodeClientUpdateRequired,
+			"this code registers a machine that a person signed in for in the browser; update this client and use the code again")
+	}
 	var code identity.PairingCode
 	if err == nil {
 		code, err = e.cfg.Store.InvitationCodeSecret(ctx, row.ID)
@@ -539,7 +560,7 @@ func (e *Enroller) claimCode(ctx context.Context, wh transport.WorkerHello, ip n
 		}
 		return nil, pe
 	}
-	cl.codeID, cl.password, cl.countGuesses = row.ID, code.Password(), row.MaxUses > 1
+	cl.codeID, cl.password, cl.countGuesses, cl.requestID = row.ID, code.Password(), row.MaxUses > 1, row.RequestID
 	return cl, nil
 }
 
@@ -616,9 +637,11 @@ func (cl *CodeClaim) handshakeFailed(hsErr error) {
 // key consumes nothing and gets the signed revoke; a known key gets its row
 // back; a new key uses the code and is inserted pending, or approved when the
 // invitation says "approve at once" and its creator is an active admin now.
-// The claim ends with the transaction, before the answer. A claim whose
-// identity generation is no longer admitted enrolls nothing and is answered
-// with busy, so that the Worker tries again on a new connection.
+// The code of a pre-registration moves its request to the key instead, and
+// the answer is the request's ([Registrations.codeAnswer]). The claim ends
+// with the transaction, before the answer. A claim whose identity generation
+// is no longer admitted enrolls nothing and is answered with busy, so that
+// the Worker tries again on a new connection.
 func (e *Enroller) handleCode(ctx context.Context, c *Conn) error {
 	cl := c.code
 	if cl == nil || cl.e != e {
@@ -636,10 +659,31 @@ func (e *Enroller) handleCode(ctx context.Context, c *Conn) error {
 	pending := e.auditRow(c, now)
 	approved := *pending
 	approved.ID, approved.Outcome = store.NewID(), auditApproved
-	res, err := e.cfg.Store.EnrollWithCode(context.WithoutCancel(ctx), store.EnrollCodeParams{
+	params := store.EnrollCodeParams{
 		PairingID: cl.pairingID, Pub: []byte(c.WorkerPub()), Name: cleanWorkerName(c.Worker().Name), WorkerID: store.NewID(),
 		Now: store.UnixMS(now), Addr: c.ClientIP().String(), Audit: pending, ApprovedAudit: &approved,
-	})
+	}
+	var regs *Registrations
+	if cl.requestID != "" {
+		if regs = c.h.registrations(); regs == nil {
+			cl.release()
+			e.refuse(ctx, c, cl.codeID, proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code."))
+			return nil
+		}
+		set, err := regs.hubSettings(ctx)
+		if err != nil {
+			cl.release()
+			e.refuse(ctx, c, cl.codeID, proto.NewError(proto.CodeInternal, ""))
+			return fmt.Errorf("enroll with a pre-registration code: read the settings: %w", err)
+		}
+		facts := CleanFacts(c.Worker().WorkerFacts)
+		params.OS, params.Arch = facts.OS, facts.Arch
+		params.RequestDeadline = set.PendingDeadline(params.Now)
+		params.RequestAudit = &store.AuditRow{ID: store.NewID(), TS: params.Now, Actor: "worker:" + c.fingerprint(),
+			Action: AuditRegistrationRequest, Outcome: store.RegistrationAwaitingApproval}
+		params.ExpireAudit = expireAudit(params.Now)
+	}
+	res, err := e.cfg.Store.EnrollWithCode(context.WithoutCancel(ctx), params)
 	cl.release()
 	switch {
 	case err == nil:
@@ -653,6 +697,9 @@ func (e *Enroller) handleCode(ctx context.Context, c *Conn) error {
 		}
 		e.log.Info("worker enroll: invitation code refused", "reason", reason, "invitation_id", res.InvitationID)
 		return nil
+	}
+	if res.Registration != nil && regs != nil {
+		return regs.codeAnswer(ctx, c, *res.Registration, !res.Existing, res.InvitationID)
 	}
 	switch {
 	case res.Existing:
@@ -699,6 +746,12 @@ func codeError(err error) (*proto.Error, string) {
 		return errCodeInvalid(), "no longer stored"
 	case errors.Is(err, store.ErrInvitationExpired):
 		return errCodeExpired(), "expired"
+	case errors.Is(err, store.ErrRegistrationNotOpen):
+		return errCodeExpired(), "its pre-registration no longer waits for a device"
+	case errors.Is(err, store.ErrKeyHasOtherRequest):
+		return proto.NewError(proto.CodeConflict, "this machine already waits for approval of another registration request; "+
+			"the invitation code was not used. Wait for that request to be approved or rejected, or run minion worker reset "+
+			"and use the code again"), "the Worker key has another open request"
 	}
 	return proto.NewError(proto.CodeInternal, ""), "internal"
 }

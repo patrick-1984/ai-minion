@@ -8,10 +8,10 @@ import (
 // FileLeg returns what a REST caller's data leg (files.v1) needs from this
 // backend: its HTTP client (with the backend's TLS settings), the absolute URL
 // of path (proto.FilesLegPath) on the Hub, and the Authorization header with
-// the API key, read from the key file now. The key is never logged and never
-// part of an error.
+// the API key, read from the key file (or the login file) now. The key is
+// never logged and never part of an error.
 func (b *HubBackend) FileLeg(path string) (*http.Client, string, http.Header, error) {
-	key, err := readAPIKey(b.keyFile)
+	key, err := b.readKey()
 	if err != nil {
 		return nil, "", nil, err
 	}
