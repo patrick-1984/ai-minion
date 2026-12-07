@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
@@ -69,6 +70,34 @@ func TestCompatE4(t *testing.T) {
 		}
 		if r := rows[0]; r.Verdict != wstore.PolicyApplied || r.Serial != serial || r.CertSerial != snap.Cert.Serial || len(r.Sig) == 0 {
 			t.Fatalf("newest log row = %+v, want the applied map %d signed under certificate %d", r, serial, snap.Cert.Serial)
+		}
+	})
+
+	t.Run("a write routed by the production Router reaches a Worker in map enforcement", func(t *testing.T) {
+		h := newConnHub(t)
+		seedOwner(t, h)
+		w := startE4Worker(t, h.url(), h.pin(), proto.FeaturePolicyMap)
+		row := h.enrol(w.key.Public(), "build-box")
+		w.waitMap(t, h, row.ID)
+		dir := storeDirectory{workers.StoreDirectory{Store: h.st}}
+		rt, err := workers.NewRouter(workers.RouterConfig{
+			Backend: workers.RegistryBackend(h.service().Registry()), Directory: dir, Authz: authz.New(userLookup{}, dir),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ran := w.ran.Load()
+		res, err := rt.Call(ctx, workers.CallRequest{Principal: authz.NewSessionPrincipal("owner-1"), Op: ops.OpSendText,
+			WorkerID: row.ID, Session: "work", Args: ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+				Target: ops.Target{WorkerID: row.ID, SessionName: "work"}, Text: "hi"}})
+		if err != nil {
+			t.Fatalf("send_text through the Router: %v", err)
+		}
+		if wr, ok := res.(ops.WriteResult); !ok || wr.Outcome != ops.OutcomeDelivered || w.ran.Load() != ran+1 {
+			t.Fatalf("send_text: %#v, executed %d", res, w.ran.Load()-ran)
+		}
+		if mode, m := w.conn.AccessMap(); mode != wagent.AccessMapEnforced || m == nil {
+			t.Fatalf("the Worker decided without a map: %s", mode)
 		}
 	})
 
@@ -247,7 +276,7 @@ func startE4Worker(t *testing.T, hubURL string, pin identity.Pin, features ...st
 	w.conn, err = wagent.NewConnector(wagent.ConnectorConfig{
 		HubURL:     hubURL,
 		Name:       "build-box",
-		Ops:        func() []string { return []string{ops.OpSessionsList} },
+		Ops:        func() []string { return []string{ops.OpSessionsList, ops.OpSendText} },
 		Features:   func() []string { return slices.Clone(features) },
 		Key:        w.enr.LoadKey,
 		Enrollment: w.enr,
@@ -284,9 +313,13 @@ func startE4Worker(t *testing.T, hubURL string, pin identity.Pin, features ...st
 	return w
 }
 
-// Execute answers sessions_list with no session.
-func (w *e4Worker) Execute(context.Context, wagent.Request) (json.RawMessage, error) {
+// Execute answers sessions_list with no session and send_text as delivered.
+// (The op server decides each request by the access map before it.)
+func (w *e4Worker) Execute(_ context.Context, rq wagent.Request) (json.RawMessage, error) {
 	w.ran.Add(1)
+	if rq.Op == ops.OpSendText {
+		return json.Marshal(ops.WriteResult{Outcome: ops.OutcomeDelivered})
+	}
 	return json.Marshal(ops.SessionsListResult{Sessions: []ops.SessionInfo{}})
 }
 
