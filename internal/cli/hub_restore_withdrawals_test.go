@@ -323,3 +323,36 @@ func TestRestoreStartsAFreshOfflineInterval(t *testing.T) {
 		}
 	})
 }
+
+// v027 follow-up, sol gate round 1 #3 / round 2 #2: a database that cannot be
+// read fails before the withdrawal list is read; a list that cannot be read
+// either (a directory takes its name) must still stop the restore before any
+// file is replaced.
+func TestWithdrawalsRestoreRefusedOverAnUnreadableDatabaseAndList(t *testing.T) {
+	ctx := context.Background()
+	dir, _, _ := restoreFixture(t)
+	archive := backupOf(t, dir)
+	db := filepath.Join(dir, store.DBFile)
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(db + suffix)
+	}
+	damaged := []byte("this is not a database")
+	if err := os.WriteFile(db, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(dir, store.WithdrawalsFile)
+	if err := os.RemoveAll(list); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(list, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	hostOnly := hubBackupDeps{containerDir: func(string) containerKind { return notContainer }}
+	err := runHubRestore(ctx, &bytes.Buffer{}, hostOnly, dir, archive, true, "", 0)
+	if err == nil || !strings.Contains(err.Error(), "nothing was replaced") {
+		t.Fatalf("restore with an unreadable database and list: %v", err)
+	}
+	if b, err := os.ReadFile(db); err != nil || !bytes.Equal(b, damaged) {
+		t.Errorf("the database was replaced: %q, %v", b, err)
+	}
+}
