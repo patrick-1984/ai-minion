@@ -410,3 +410,30 @@ func TestWorkerMapDroppedOnReconnect(t *testing.T) {
 		t.Fatalf("the same map on a new connection added a row: %+v", rows)
 	}
 }
+
+// TestWorkerMapAppliedWhileEveryOpSlotIsBusy: a Worker whose op slots are all
+// taken still applies and acknowledges a new access map (v031 gate #2); an
+// ordinary request is still refused as rate limited.
+func TestWorkerMapAppliedWhileEveryOpSlotIsBusy(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	ex := &fakeExec{run: func(ctx context.Context, rq Request) (json.RawMessage, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return json.RawMessage(`{}`), nil
+	}}
+	r := newMapRig(t, 1, mapEnforcement, func(c *OpServerConfig) { c.Executor = ex; c.MaxOps = 1 })
+	if got := r.sendMap(0, mapOf(5, reader())); got != 5 {
+		t.Fatalf("acknowledged %d, want 5", got)
+	}
+	go func() { _ = r.hubs[0].sendFrame(t, opRequest(ops.OpSessionsList, []ops.Action{ops.ActionRead}, nil)) }()
+	eventually(t, func() bool { return len(ex.requests()) == 1 })
+	if typ, code := r.request(0); typ != proto.TypeError || code != proto.CodeRateLimited {
+		t.Fatalf("a request with every slot busy = %s %s, want rate_limited", typ, code)
+	}
+	if got := r.sendMap(0, mapOf(6, reader())); got != 6 {
+		t.Fatalf("acknowledged %d, want 6", got)
+	}
+}

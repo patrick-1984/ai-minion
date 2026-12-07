@@ -290,7 +290,7 @@ func (s *OpServer) Serve(l *Link) {
 			case s.refuseSem <- struct{}{}:
 				go func() {
 					defer func() { <-s.refuseSem }()
-					s.refuse(st, why)
+					s.refuseBusy(ctx, st, why)
 				}()
 			default:
 				// The Hub keeps opening streams that it does not finish:
@@ -376,6 +376,38 @@ func (s *OpServer) refuse(st OpStream, e *proto.Error) {
 		}
 	}
 	st.Reset()
+}
+
+// refuseBusy answers a stream that found no op slot. A policy map of the Hub
+// is still applied (a full op queue must not refuse the access map that
+// decides it); it is counted as in flight, so that Stop waits for it, and a
+// server that is stopping applies none. Anything else is refused with why.
+func (s *OpServer) refuseBusy(linkCtx context.Context, st OpStream, why *proto.Error) {
+	_ = st.SetReadDeadline(time.Now().Add(s.cfg.RequestTimeout))
+	body, err := st.ReadFrame()
+	if err != nil {
+		st.Reset()
+		return
+	}
+	if typ, _ := proto.FrameType(body); typ == proto.TypePolicyMap && s.enterPolicy() {
+		defer s.inflight.Done()
+		_ = st.SetReadDeadline(time.Time{})
+		s.servePolicyMap(linkCtx, &opOutput{st: st, timeout: s.cfg.WriteTimeout, sent: make(chan struct{})}, body)
+		return
+	}
+	s.refuse(st, why)
+}
+
+// enterPolicy counts a policy map that is served outside the op slots as in
+// flight; it reports false once the server stops.
+func (s *OpServer) enterPolicy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return false
+	}
+	s.inflight.Add(1)
+	return true
 }
 
 // ServeStream serves one op stream: the frame order is op.request in, then
