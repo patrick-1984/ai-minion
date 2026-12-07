@@ -486,6 +486,42 @@ type EnrollCodeParams struct {
 	RequestDeadline int64
 	RequestAudit    *AuditRow
 	ExpireAudit     func(RegistrationRequestRow) *AuditRow
+
+	// Clock, when not nil, is read once the transaction holds the write
+	// lock, and its time (unix milliseconds) takes the place of Now: a code
+	// or request whose time ran out while the enrollment waited for the
+	// lock is refused, and the times of the audit rows move with it.
+	// PendingDeadline, when not nil, then gives RequestDeadline from that
+	// time, so that the request waits for approval as long as configured.
+	Clock           func() int64
+	PendingDeadline func(nowMS int64) int64
+}
+
+// at returns p with the time now in place of p.Now: the audit rows are
+// copies with that time, and RequestDeadline is PendingDeadline(now) when
+// that is set, otherwise moved by the same difference.
+func (p EnrollCodeParams) at(now int64) EnrollCodeParams {
+	d := now - p.Now
+	retime := func(a *AuditRow) *AuditRow {
+		if a == nil {
+			return nil
+		}
+		c := *a
+		c.TS = now
+		return &c
+	}
+	p.Audit, p.ApprovedAudit, p.RequestAudit = retime(p.Audit), retime(p.ApprovedAudit), retime(p.RequestAudit)
+	if exp := p.ExpireAudit; exp != nil {
+		p.ExpireAudit = func(r RegistrationRequestRow) *AuditRow { return retime(exp(r)) }
+	}
+	switch {
+	case p.PendingDeadline != nil:
+		p.RequestDeadline = p.PendingDeadline(now)
+	case p.RequestDeadline != 0:
+		p.RequestDeadline += d
+	}
+	p.Now = now
+	return p
 }
 
 // EnrollWithCode runs the enrollment with an invitation code in one
@@ -525,7 +561,14 @@ type EnrollCodeParams struct {
 // because every transaction takes the write lock when it begins (AD-16).
 func (s *Store) EnrollWithCode(ctx context.Context, p EnrollCodeParams) (EnrollResult, error) {
 	var res EnrollResult
+	base := p
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		p := base
+		if p.Clock != nil {
+			// The transaction holds the write lock now (AD-16): the time
+			// of every decision is taken here, not before the wait.
+			p = p.at(p.Clock())
+		}
 		c, err := scanInvitationCode(tx.QueryRowContext(ctx,
 			`SELECT `+invitationCodeColumns+` FROM invitation_codes c WHERE c.pairing_id = ?`, p.PairingID))
 		if err := invitationErr("read invitation code", err); err != nil {

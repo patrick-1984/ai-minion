@@ -111,3 +111,42 @@ func TestPreRegistrationStore(t *testing.T) {
 		t.Fatalf("the fresh request moved: %+v", got)
 	}
 }
+
+// The time of a code enrollment is read once the transaction holds the write
+// lock: a code whose time ran out while the enrollment waited for the lock is
+// refused and moves nothing, and the request's approval deadline counts from
+// that time (v0.33.1, e4 followups 17).
+func TestPreRegistrationStoreTimeUnderTheLock(t *testing.T) {
+	s := openRegistrationTest(t)
+	ctx := context.Background()
+	r, c, code := preRegRow("alice")
+	if err := s.InsertRegistrationRequest(ctx, InsertRegistrationParams{Row: r, MaxOpenPerIdentity: 5, CodeRow: &c, Code: code}); err != nil {
+		t.Fatal(err)
+	}
+	const wait = 7 * 24 * hourMS
+	p := codeEnroll(c, 1, 2000)
+	p.RequestDeadline = 2000 + wait
+	p.PendingDeadline = func(now int64) int64 { return now + wait }
+	p.Clock = func() int64 { return c.ExpiresAt }
+	if _, err := s.EnrollWithCode(ctx, p); !errors.Is(err, ErrInvitationExpired) {
+		t.Fatalf("a code that expired while the enrollment waited: %v", err)
+	}
+	if got := regByID(t, s, r.ID); got.State != RegistrationAwaitingDevice || got.WorkerPub != nil {
+		t.Fatalf("request = %+v", got)
+	}
+	late := c.ExpiresAt - 10
+	p.Clock = func() int64 { return late }
+	p.RequestAudit = &AuditRow{ID: NewID(), TS: 2000, Actor: "worker:x", Action: "registration.request", Outcome: RegistrationAwaitingApproval}
+	if _, err := s.EnrollWithCode(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if got := regByID(t, s, r.ID); got.State != RegistrationAwaitingApproval || got.ExpiresAt != late+wait {
+		t.Fatalf("request = %+v, want the deadline %d", got, late+wait)
+	}
+	if u := invCodeRow(t, s, c.ID); u.UsedAt != late {
+		t.Fatalf("used at %d, want %d", u.UsedAt, late)
+	}
+	if p.RequestAudit.TS != 2000 {
+		t.Error("the caller's audit row was changed")
+	}
+}
