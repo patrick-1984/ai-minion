@@ -455,3 +455,18 @@ func TestWorkerMapPreviewOnlyEnforcedBeforeTheAck(t *testing.T) {
 		t.Fatal("the acknowledged map restricts the Worker to preview, but the Worker does not enforce it")
 	}
 }
+
+// TestWorkerMapRefusedDropsTheHeldMap: a refused map ends the connection, and
+// until it has ended nothing is decided by the map held before (e4 followups
+// 12, rejected map window during shutdown).
+func TestWorkerMapRefusedDropsTheHeldMap(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	r.sendMap(0, mapOf(5, reader()))
+	l := r.link.Load()
+	m := mapOf(6, reader())
+	m.WorkerID = "w-other"
+	_ = r.hubs[0].sendFrame(t, r.seal(m))
+	if held := l.accessMap(); held != nil {
+		t.Fatalf("the connection still decides by the map %d after a refused map", held.Serial)
+	}
+}

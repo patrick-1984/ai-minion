@@ -111,6 +111,10 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 	defer l.maps.mu.Unlock()
 	row := store.PolicyLogRow{Verdict: store.PolicyRefused}
 	refuse := func(e *proto.Error, why string) {
+		// The connection ends: from here on it decides nothing by the map it
+		// held (requests get not_ready, running reads end).
+		l.maps.cur.Store(nil)
+		l.maps.decideRunning()
 		row.Summary = why
 		c.log.Warn("refused an access map of the Hub; the connection is ended", "reason", why)
 		if err := c.appendMapLog(l, row); err != nil {
