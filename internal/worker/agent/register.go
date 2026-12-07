@@ -113,6 +113,14 @@ var errRegisterStateChanged = errors.New("the Worker's enrollment state changed 
 var errNoCodeRequest = errors.New("the Hub holds no registration request for this Worker key; run the command with the " +
 	"invitation code again")
 
+// errCodeRequestEnded: the request that an invitation code bound to this
+// Worker key (flow 4.3) no longer waits for approval at the Hub, which
+// offered another request instead. A pre-registration never continues with
+// a sign-in of its own: the record of the ended request is deleted, so that
+// a new code can be used.
+var errCodeRequestEnded = errors.New("the registration request of the invitation code no longer waits for approval at the Hub " +
+	"(it expired or ended); nothing was signed in. Get a new code and run the command with it")
+
 // States of a [RegistrationView] beyond the two of the protocol
 // (proto.RegisterAwaitingLogin, proto.RegisterAwaitingApproval).
 const (
@@ -556,6 +564,9 @@ func (r *Registerer) classify(ctx context.Context, run *registerRun, err error) 
 	case errors.Is(err, ErrRegisterHubUnverified), errors.Is(err, errRegisterStateChanged), errors.Is(err, errRegisterResumeWrite),
 		errors.Is(err, errRegisterPageOrigin), errors.Is(err, errRegisterNoPageChoice), errors.Is(err, errNoCodeRequest):
 		return r.stopped(err)
+	case errors.Is(err, errCodeRequestEnded):
+		// ended deleted the record and showed the state.
+		return err
 	case errors.Is(err, transport.ErrResumeRootMismatch):
 		r.log.Warn("a Hub with another identity answered the registration; refused before anything was sent, the record of the Hub "+
 			"it authenticated is kept", "hub", hubLabel(r.cfg.HubURL))
@@ -831,6 +842,13 @@ func browserOrigin(raw string) string {
 func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerConn, f proto.RegisterPending) error {
 	if run.fromCode && f.State != proto.RegisterAwaitingApproval {
 		return errNoCodeRequest
+	}
+	if !run.fromCode && run.rec != nil && run.rec.Basis == store.RegisterBasisCode && run.rec.RequestID != "" &&
+		(f.State != proto.RegisterAwaitingApproval || f.RequestID != run.rec.RequestID) {
+		// A converted pre-registration whose request ended while the
+		// Worker was away: the Hub's answer by key is a new request, which
+		// the trust of the old code does not cover.
+		return r.ended(ctx, run, RegistrationStopped, errCodeRequestEnded)
 	}
 	if err := hubPagesOnCheckedAddress(r.cfg.HubURL, c.tlsVerified, f); err != nil {
 		// A request that an invitation code bound to this Worker key (flow

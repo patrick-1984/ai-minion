@@ -1069,6 +1069,44 @@ func TestPreRegistrationWorkerRecoveryEnds(t *testing.T) {
 			t.Error("the registration record was kept")
 		}
 	})
+	// The converted request ended while the Worker was away (offline past
+	// the approval deadline): the Hub offers a fresh request by key, which
+	// the trust of the old code does not cover. The run stops without a
+	// sign-in and deletes the ended record, so that a new code can be used
+	// (v0.33.1, e4 followups 11).
+	t.Run("ended while the Worker was away, after the conversion", func(t *testing.T) {
+		h := newStubRegHub(t)
+		w := lostCodeAnswer(t, h)
+		r := w.registerer(t, h.url(), resumingCode)
+		done, cancel := startRegister(r)
+		h.next(t).pending(approvalFrame(h.url(), "req-pre"))
+		waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+		cancel()
+		waitRun(t, done)
+		saved, ok := w.registerRecord(t)
+		if !ok || saved.RequestID != "req-pre" {
+			t.Fatalf("record %+v", saved)
+		}
+		for _, f := range []proto.RegisterPending{deviceFrame("req-new", "ABCD-EFGH"), approvalFrame(h.url(), "req-other")} {
+			if err := w.st.SaveRegisterResume(context.Background(), saved); err != nil {
+				t.Fatal(err)
+			}
+			r := w.registerer(t, h.url())
+			done, cancel := startRegister(r)
+			h.next(t).pending(f)
+			out := waitRun(t, done)
+			cancel()
+			if !errors.Is(out.err, errCodeRequestEnded) {
+				t.Fatalf("run after %s: %v", f.RequestID, out.err)
+			}
+			if _, ok := w.registerRecord(t); ok {
+				t.Fatalf("the ended record was kept after %s", f.RequestID)
+			}
+			if v, ok := r.Status().Current(); !ok || v.State != RegistrationStopped || v.Account != "" {
+				t.Fatalf("view %+v", v)
+			}
+		}
+	})
 	t.Run("no request at the Hub", func(t *testing.T) {
 		h := newStubRegHub(t)
 		w := lostCodeAnswer(t, h)
