@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -999,7 +1000,13 @@ func (r *Registerer) finish(ctx context.Context, run *registerRun, out *register
 		}
 		live = func() bool { return !exp.Expired(clk) }
 	}
-	if err := r.cfg.Enrollment.CommitIfLive(cctx, run.gen, enr, live); err != nil {
+	// The root of the record this run started from or wrote: a record
+	// of another Hub that another run wrote meanwhile refuses the commit.
+	var own ed25519.PublicKey
+	if run.rec != nil {
+		own = run.rec.RootPub
+	}
+	if err := r.cfg.Enrollment.CommitIfLive(cctx, run.gen, enr, live, own); err != nil {
 		switch {
 		case errors.Is(err, errGuardExpired):
 			r.log.Warn("the Hub certificate expired before the registration was committed; nothing was stored", "hub", hubLabel(r.cfg.HubURL))

@@ -768,13 +768,68 @@ func (e *Enrollments) WipeIfLive(ctx context.Context, gen uint64, live func() bo
 // CommitIfLive is [Enrollments.CommitIf] with an expiry check inside the guard:
 // live is called with the locks held, immediately before the commit, and
 // nothing is stored (errGuardExpired) when it reports false.
-func (e *Enrollments) CommitIfLive(ctx context.Context, gen uint64, enr Enrollment, live func() bool) error {
+//
+// The commit deletes the resume records, so it also checks them under the
+// guard (a code exchange or registration of another run may have written one
+// after this run read them; writing a record does not move the generation):
+// a record must name the root of this enrollment or own, the root of the
+// record this run started from (nil for none); otherwise nothing is stored
+// and [ErrPendingHubChanged] is returned. The certificate memory never goes
+// back: a record of the same root with a higher serial is committed instead
+// of the run's own, and one with the same serial and another certificate
+// refuses the commit ([ErrPendingHubChanged]).
+func (e *Enrollments) CommitIfLive(ctx context.Context, gen uint64, enr Enrollment, live func() bool, own ed25519.PublicKey) error {
 	return e.lockedIf(ctx, gen, func() error {
 		if live != nil && !live() {
 			return errGuardExpired
 		}
+		if err := e.pendingAllows(ctx, &enr, own); err != nil {
+			return err
+		}
 		return e.commit(ctx, enr)
 	})
+}
+
+// pendingAllows checks the resume records under the guard before a commit of
+// enr (see [Enrollments.CommitIfLive]) and raises enr's certificate memory to
+// a higher one a record of the same root holds.
+func (e *Enrollments) pendingAllows(ctx context.Context, enr *Enrollment, own ed25519.PublicKey) error {
+	type pending struct {
+		root   []byte
+		serial uint64
+		hash   []byte
+	}
+	var recs []pending
+	if reg, ok, err := e.LoadRegisterResume(ctx); err != nil {
+		return err
+	} else if ok {
+		recs = append(recs, pending{reg.RootPub, reg.Serial, reg.CertSHA256})
+	}
+	if er, ok, err := e.LoadEnrollResume(ctx); err != nil {
+		return err
+	} else if ok {
+		recs = append(recs, pending{er.RootPub, er.Serial, er.CertSHA256})
+	}
+	root := enr.Ratchet.Root
+	if len(root) == 0 {
+		root = enr.Pin.Pub
+	}
+	for _, r := range recs {
+		switch {
+		case bytes.Equal(r.root, root):
+		case bytes.Equal(r.root, enr.Pin.Pub), len(own) > 0 && bytes.Equal(r.root, own):
+			continue
+		default:
+			return ErrPendingHubChanged
+		}
+		switch {
+		case r.serial > enr.Ratchet.MaxSerial:
+			enr.Ratchet = transport.Ratchet{Root: root, MaxSerial: r.serial, CertSHA256: r.hash}
+		case r.serial == enr.Ratchet.MaxSerial && len(enr.Ratchet.CertSHA256) > 0 && !bytes.Equal(r.hash, enr.Ratchet.CertSHA256):
+			return ErrPendingHubChanged
+		}
+	}
+	return nil
 }
 
 // wipe moves the generation and deletes the enrollment. The caller holds the
