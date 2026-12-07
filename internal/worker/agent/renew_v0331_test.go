@@ -216,3 +216,76 @@ func TestRenewalAdmissionsRefuseACertificateTheIncumbentWouldRefuse(t *testing.T
 		t.Fatal("a registration record was saved")
 	}
 }
+
+// The key renewal replaces only the identity the person confirmed at the
+// question: an enrollment that changed in between (another Hub root, another
+// key, or a Worker that was enrolled meanwhile) is kept.
+func TestRenewConfirmedIdentityKeepsAnIdentityThatChangedSinceTheQuestion(t *testing.T) {
+	ctx := context.Background()
+	commit := func(t *testing.T, e *Enrollments, root byte) {
+		t.Helper()
+		pub := bytes.Repeat([]byte{root}, 32)
+		if err := e.Commit(ctx, Enrollment{Pin: identity.Pin{Pub: pub}, HubURL: "https://hub.example",
+			Ratchet: transport.Ratchet{Root: pub}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		before func(t *testing.T, e *Enrollments)
+		change func(t *testing.T, e *Enrollments)
+	}{
+		{"another Hub root", func(t *testing.T, e *Enrollments) { commit(t, e, 3) }, func(t *testing.T, e *Enrollments) {
+			if _, err := e.Wipe(ctx); err != nil {
+				t.Fatal(err)
+			}
+			commit(t, e, 4)
+		}},
+		{"another key", func(t *testing.T, e *Enrollments) { commit(t, e, 3) }, func(t *testing.T, e *Enrollments) {
+			k, _ := identity.GenerateKey()
+			if err := identity.SaveKey(e.KeyPath(), k); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"enrolled meanwhile", func(*testing.T, *Enrollments) {}, func(t *testing.T, e *Enrollments) { commit(t, e, 4) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, _ := newEnrollments(t)
+			if _, err := e.LoadOrCreateKey(); err != nil {
+				t.Fatal(err)
+			}
+			tc.before(t, e)
+			confirmed, err := ConfirmIdentity(ctx, e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(t, e)
+			key, _ := e.LoadKey()
+			if _, err := RenewConfirmedIdentity(ctx, e, &confirmed); !errors.Is(err, ErrIdentityChangedSinceConfirmed) {
+				t.Fatalf("renewal = %v, want ErrIdentityChangedSinceConfirmed", err)
+			}
+			if _, ok, _ := e.Load(ctx); !ok {
+				t.Fatal("the enrollment was wiped")
+			}
+			if now, _ := e.LoadKey(); now.Fingerprint() != key.Fingerprint() {
+				t.Fatal("the key was replaced")
+			}
+			if p, _ := e.RetiredStore().List(); len(p) != 0 {
+				t.Fatalf("pending = %d", len(p))
+			}
+		})
+	}
+	// Unchanged, it renews.
+	e, _, _ := newEnrollments(t)
+	if _, err := e.LoadOrCreateKey(); err != nil {
+		t.Fatal(err)
+	}
+	commit(t, e, 3)
+	confirmed, err := ConfirmIdentity(ctx, e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenewConfirmedIdentity(ctx, e, &confirmed); err != nil {
+		t.Fatal(err)
+	}
+}

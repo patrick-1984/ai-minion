@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,6 +140,29 @@ var renewAfterLoad func()
 // A crash after step 2 leaves a Worker without an enrollment that still has the
 // old key and the pending revocation; running the command again repairs it.
 func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, error) {
+	return RenewConfirmedIdentity(ctx, e, nil)
+}
+
+// ConfirmedIdentity is the Worker identity a person agreed to replace at the
+// question of `minion worker up --new-key`: whether the Worker was enrolled
+// then and, if so, the Hub root it was enrolled with and the fingerprint of
+// its key.
+type ConfirmedIdentity struct {
+	Enrolled       bool
+	Root           ed25519.PublicKey
+	KeyFingerprint string
+}
+
+// ErrIdentityChangedSinceConfirmed refuses a key renewal whose Worker identity
+// is no longer the one the person confirmed.
+var ErrIdentityChangedSinceConfirmed = errors.New("the enrollment of this Worker changed after the question of --new-key, so its " +
+	"key was not replaced; nothing was changed. Run the command again to be asked")
+
+// RenewConfirmedIdentity is [RenewWorkerIdentity] for the identity the person
+// confirmed: under the enrollment lock, the enrollment and the key must still
+// be that identity, or nothing is changed
+// ([ErrIdentityChangedSinceConfirmed]). A nil confirmed checks nothing.
+func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *ConfirmedIdentity) (*identity.Key, error) {
 	// The enrollment lock covers the whole replacement: no enrollment or
 	// registration creates or replaces a key, or commits, meanwhile.
 	release, err := e.lockEnrollSettled(ctx)
@@ -157,6 +182,11 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 	_, err = e.ReplaceIdentity(ctx, func(enr Enrollment, enrolled bool) error {
 		if renewAfterLoad != nil {
 			renewAfterLoad()
+		}
+		if confirmed != nil {
+			if err := e.matchConfirmed(*confirmed, enr, enrolled); err != nil {
+				return err
+			}
 		}
 		// An admission of the old key that is under way (an invitation code
 		// whose welcome was lost, or a registration that waits) may have made
@@ -209,6 +239,9 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrIdentityChangedSinceConfirmed) {
+			return nil, ErrIdentityChangedSinceConfirmed
+		}
 		if staged != "" {
 			// The enrollment or the admission stays: so does its key.
 			_ = e.RetiredStore().Unstage(staged)
@@ -232,4 +265,36 @@ func RenewWorkerIdentity(ctx context.Context, e *Enrollments) (*identity.Key, er
 		return nil, fmt.Errorf("save the new Worker key %s: %w", e.KeyPath(), err)
 	}
 	return k, nil
+}
+
+// matchConfirmed reports [ErrIdentityChangedSinceConfirmed] when the
+// enrollment enr (enrolled) and the Worker key are not the identity c.
+func (e *Enrollments) matchConfirmed(c ConfirmedIdentity, enr Enrollment, enrolled bool) error {
+	if enrolled != c.Enrolled {
+		return ErrIdentityChangedSinceConfirmed
+	}
+	if !enrolled {
+		return nil
+	}
+	k, err := e.LoadKey()
+	if err != nil || !bytes.Equal(enr.Pin.Pub, c.Root) || string(k.Fingerprint()) != c.KeyFingerprint {
+		return ErrIdentityChangedSinceConfirmed
+	}
+	return nil
+}
+
+// ConfirmIdentity returns the identity of the Worker in e as the person is
+// asked about it ([ConfirmedIdentity]).
+func ConfirmIdentity(ctx context.Context, e *Enrollments) (ConfirmedIdentity, error) {
+	enr, enrolled, err := e.Load(ctx)
+	if err != nil || !enrolled {
+		return ConfirmedIdentity{}, err
+	}
+	c := ConfirmedIdentity{Enrolled: true, Root: enr.Pin.Pub}
+	if k, err := e.LoadKey(); err == nil {
+		c.KeyFingerprint = string(k.Fingerprint())
+	} else if !errors.Is(err, ErrNoWorkerKey) {
+		return ConfirmedIdentity{}, err
+	}
+	return c, nil
 }

@@ -104,36 +104,65 @@ func (c *upCode) renews() bool { return c != nil && c.newKey && (c.have || c.reg
 // is refused first: its old key could not be retired there
 // (agent.ErrUnknownEnrollmentHub); so is a Hub address (server) that is not
 // the one the enrollment recorded, where the old key is retired.
-func (c *upCode) confirmNewKey(ctx context.Context, st *upState, server string) error {
+func (c *upCode) confirmNewKey(ctx context.Context, st *upState, server string) (*agent.ConfirmedIdentity, error) {
 	hubURL, err := st.enrolledHubURL()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if hubURL == "" {
-		return agent.ErrUnknownEnrollmentHub
+		return nil, agent.ErrUnknownEnrollmentHub
 	}
 	if !sameHubURL(hubURL, server) {
-		return fmt.Errorf("this Worker is enrolled with the Hub at %s, and its settings name the Hub at %s; --%s renews the key "+
+		return nil, fmt.Errorf("this Worker is enrolled with the Hub at %s, and its settings name the Hub at %s; --%s renews the key "+
 			"at the Hub the Worker is enrolled with, so nothing was changed", safeURL(hubURL), safeURL(server), newKeyFlag)
+	}
+	// What the question is about: the renewal replaces only this identity.
+	confirmed, err := confirmedIdentity(ctx, st.dir)
+	if err != nil {
+		return nil, err
 	}
 	tty, err := c.deps.openTTY()
 	if err != nil {
-		return errNewKeyNoTerminal
+		return nil, errNewKeyNoTerminal
 	}
 	defer func() { _ = tty.Close() }()
 	if _, err := fmt.Fprintf(tty, "This Worker is enrolled with the Hub at %s. A new key ends this enrollment: the old key is "+
 		"retired at the Hub, and the Worker enrolls again with an invitation code or a registration. Continue? [y/N] ", safeURL(hubURL)); err != nil {
-		return fmt.Errorf("ask before the new key: %w", err)
+		return nil, fmt.Errorf("ask before the new key: %w", err)
 	}
 	line, err := readTTYAnswer(ctx, tty, errNewKeyDeclined)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":
-		return nil
+		return confirmed, nil
 	}
-	return errNewKeyDeclined
+	return nil, errNewKeyDeclined
+}
+
+// confirmedIdentity reads the identity of the enrolled Worker in dir that the
+// question of --new-key is about.
+func confirmedIdentity(ctx context.Context, dir string) (*agent.ConfirmedIdentity, error) {
+	st, err := store.OpenReadOnlyContext(ctx, dir)
+	if err != nil {
+		return nil, fmt.Errorf("open the Worker state in %s: %w", dir, err)
+	}
+	defer func() { _ = st.Close() }()
+	c, err := agent.ConfirmIdentity(ctx, agent.NewEnrollments(st, dir))
+	if err != nil {
+		return nil, fmt.Errorf("read the enrollment: %w", err)
+	}
+	return &c, nil
+}
+
+// confirmedDeps returns d with the identity confirmed at the question of
+// --new-key in this process (renewWorkerKey replaces only that one).
+func (c *upCode) confirmedDeps(d workerCodeDeps) workerCodeDeps {
+	if c != nil {
+		d.confirmed = c.renewConfirmed
+	}
+	return d
 }
 
 // newKeyBound checks, right before the renewal, that the Worker in st is the
@@ -259,7 +288,7 @@ func renewWorkerKey(ctx context.Context, s agent.Settings, d workerCodeDeps, cod
 		// key would accept.
 		s.RenewedRatchet = incumbent
 	}
-	if _, err := agent.RenewWorkerIdentity(ctx, enr); err != nil {
+	if _, err := agent.RenewConfirmedIdentity(ctx, enr, d.confirmed); err != nil {
 		return s, nothing, fmt.Errorf("new Worker key: %w; no service was installed or changed", err)
 	}
 	if enrolled {

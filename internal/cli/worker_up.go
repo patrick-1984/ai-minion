@@ -411,7 +411,7 @@ func firstRunForeground(cmd *cobra.Command, deps workerUpDeps, reg *config.Regis
 			return err
 		}
 		var stop func()
-		if s, stop, err = renewWorkerKey(cmdContext(cmd), s, deps.codes, code, cmd.OutOrStdout()); err != nil {
+		if s, stop, err = renewWorkerKey(cmdContext(cmd), s, deps.code.confirmedDeps(deps.codes), code, cmd.OutOrStdout()); err != nil {
 			return err
 		}
 		defer stop()
@@ -639,7 +639,7 @@ func installWorkerService(cmd *cobra.Command, deps workerUpDeps, det service.Det
 	afterRenewal := func(err error) error { return err }
 	if deps.code.renews() && !helper {
 		var stop func()
-		if hookSettings, stop, err = renewWorkerKey(ctx, hookSettings, deps.codes, code, out); err != nil {
+		if hookSettings, stop, err = renewWorkerKey(ctx, hookSettings, deps.code.confirmedDeps(deps.codes), code, out); err != nil {
 			return err
 		}
 		defer stop()
