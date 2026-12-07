@@ -394,7 +394,15 @@ func (l *loginRun) finish(cmd *cobra.Command, path string, p api.CLISignInPollRe
 	case err != nil:
 		return undo(fmt.Errorf("%w; fix or delete it, then sign in again", err))
 	default:
-		if _, err := signOut(cmd, l.deps, old); err != nil {
+		// The TLS flags of this command name the trust of the new Hub: the
+		// earlier sign-in at another Hub is signed out with the trust saved
+		// for it (environment, configuration), never with those flags.
+		outCmd := cmd
+		if old.HubURL != l.hubURL {
+			outCmd = &cobra.Command{}
+			outCmd.SetContext(cmd.Context())
+		}
+		if _, err := signOut(outCmd, l.deps, old); err != nil {
 			return undo(fmt.Errorf("the earlier sign-in of this command line, at %s, could not be ended: %w. To sign out of this computer only, "+
 				"delete %s (its key then stays valid until it is revoked on the Hub's API keys page), then sign in again", hubLabel(old.HubURL), err, path))
 		}
