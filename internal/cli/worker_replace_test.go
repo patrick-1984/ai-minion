@@ -268,6 +268,11 @@ func TestSetupWithoutReplaceFlagsRefusesAnIncumbentInAnotherStateDir(t *testing.
 	if len(r.events) != 0 {
 		t.Errorf("events: %v", r.events)
 	}
+	// A named state directory is the person's choice: not refused (a second Worker beside the first).
+	other := filepath.Join(r.home, "other-state")
+	if _, err := r.run(t, "--state-dir", other); err != nil && strings.Contains(err.Error(), "this command would set up a Worker in") {
+		t.Fatalf("named state directory refused: %v", err)
+	}
 	// The same directory is the ordinary set-up, not a conflict.
 	if err := os.Rename(custom, r.stateDir()); err != nil {
 		t.Fatal(err)

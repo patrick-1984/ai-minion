@@ -645,9 +645,9 @@ func refuseOtherIncumbent(cmd *cobra.Command, deps workerUpDeps, asUser string) 
 		return nil
 	}
 	if res, err := plain.Resolve(config.KeyStateDir); err == nil && res.Source != config.SourceDefault {
-		if stateDir, err = filepath.Abs(res.Value); err != nil {
-			return nil
-		}
+		// A state directory that is named (flag, environment or configuration) is the person's
+		// choice of a Worker, as in v0.33.0; the check is for a set-up that falls back to the default.
+		return nil
 	}
 	if real, err := canonicalStateDir(stateDir, deps.replace); err == nil {
 		stateDir = real

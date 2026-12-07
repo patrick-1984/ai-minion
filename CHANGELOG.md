@@ -87,8 +87,9 @@
 
 - The Linux installer now shows an existing Worker and asks whether to replace it, unless `--replace` or `--keep` is given, and it no longer says the Worker was set up when the existing one was kept. It still installs the program before that question.
 - The Windows installer puts its install folder first on your PATH, so an older Minion folder on PATH no longer starts the old `minion.exe`.
-- `minion worker up --server ...` without `--replace` or `--keep` (for example from the tray) now stops with nothing changed when the installed Worker keeps its state in another folder, instead of setting up a second Worker beside it. It names `--state-dir` and `--replace`/`--keep`.
+- `minion worker up --server ...` without `--replace` or `--keep` (for example from the tray) and without a named state folder now stops with nothing changed when the installed Worker keeps its state in another folder, instead of setting up a second Worker beside it. It names `--state-dir` and `--replace`/`--keep`.
 - The Docker Worker guide now has its own steps for starting without an invitation code, a `docker run` example without Compose, and the step for updating a v0.14.0 join-token Compose file.
+- The README says how to use Minion from the Claude desktop app (Cowork, Duet).
 - The tunnel guide explains that a Worker that checks the Hub by its key needs the sign-in page at the same address.
 
 ## v0.33.0
