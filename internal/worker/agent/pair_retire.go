@@ -588,7 +588,7 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 			continue
 		}
 		r.clearFail(fp)
-		r.log.Info("revoked the old Worker identity at the hub", "hub", hubLabel(id.HubURL), "old_fingerprint", fp, "result", done)
+		r.logDone(id, fp, done)
 		if r.cfg.Done != nil {
 			r.cfg.Done(id, done)
 		}
@@ -602,16 +602,35 @@ func (r *Retirer) RunOnce(ctx context.Context) (remaining int, err error) {
 // then, or another process completed it meanwhile). Otherwise the record
 // stays, err says why, and [Retirer.Run] of the Worker service repeats it.
 func (r *Retirer) RetireNow(ctx context.Context, fp string) (done bool, err error) {
+	_, err = r.RetireNowResult(ctx, fp)
+	return err == nil, err
+}
+
+// RetireNowResult is [Retirer.RetireNow] that also returns the Hub's answer
+// when the revocation is complete: "retired", "already_revoked" or
+// "not_enrolled" (the Hub does not know the key, nothing was removed there),
+// or "" when another process completed it meanwhile.
+func (r *Retirer) RetireNowResult(ctx context.Context, fp string) (result string, err error) {
 	id, result, err := r.retireLocked(ctx, fp)
 	if errors.Is(err, errRetiredGone) {
-		return true, nil
+		return "", nil
 	}
 	if err != nil {
 		r.logFail(fp, id, err)
-		return false, err
+		return "", err
+	}
+	r.logDone(id, fp, result)
+	return result, nil
+}
+
+// logDone logs a completed revocation by the Hub's answer.
+func (r *Retirer) logDone(id RetiredIdentity, fp, result string) {
+	if result == "not_enrolled" {
+		r.log.Info("the hub does not know the old Worker identity, so nothing was revoked there; the pending revocation ended",
+			"hub", hubLabel(id.HubURL), "old_fingerprint", fp)
+		return
 	}
 	r.log.Info("revoked the old Worker identity at the hub", "hub", hubLabel(id.HubURL), "old_fingerprint", fp, "result", result)
-	return true, nil
 }
 
 // retireLocked serializes the retirement of one identity across processes: it
@@ -825,6 +844,13 @@ func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, er
 		// Nothing is sent on the authenticated session after not_after.
 		if guard.check() {
 			return "", &admittedError{errRetireExpired}
+		}
+		// The Hub admitted the key as another Worker than the one the old
+		// enrollment recorded (the key file came from another profile, for
+		// example): that Worker is not removed.
+		if got := att.Reply.Welcome.WorkerID; id.WorkerID != "" && got != id.WorkerID {
+			return "", &admittedError{fmt.Errorf("the Hub admitted the old key as Worker %q, not as Worker %q that the old enrollment "+
+				"recorded, so it was not asked to remove it; remove the right Worker on the Hub's Workers page", got, id.WorkerID)}
 		}
 		if err := retireCall(ctx, att.Session, id.Reason); err != nil {
 			if ctx.Err() != nil {

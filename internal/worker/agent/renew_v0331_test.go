@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -287,5 +288,57 @@ func TestRenewConfirmedIdentityKeepsAnIdentityThatChangedSinceTheQuestion(t *tes
 	}
 	if _, err := RenewConfirmedIdentity(ctx, e, &confirmed); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A retirement whose Hub admits the old key as another Worker than the one
+// the old enrollment recorded removes nothing and stays pending; without a
+// recorded Worker id (an admission under way) the retirement goes ahead.
+func TestRetirementComparesTheWorkerIDOnlyWhenKnown(t *testing.T) {
+	ctx := context.Background()
+	h := newRetireHub(t)
+	rec, old := retiredFor(t, h, h.url())
+	rec.WorkerID = "w-another"
+	h.enrol(old.Public())
+	rs := NewRetiredStore(t.TempDir())
+	if err := rs.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := newRetirer(t, rs, h.url()).RetireNow(ctx, rec.Fingerprint()); done || err == nil ||
+		!strings.Contains(err.Error(), "not as Worker") {
+		t.Fatalf("RetireNow = %v, %v", done, err)
+	}
+	if known, tomb := h.state(old.Public()); !known || tomb {
+		t.Fatal("the Hub removed a Worker the old enrollment did not record")
+	}
+	rec.WorkerID = ""
+	if err := rs.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := newRetirer(t, rs, h.url()).RetireNow(ctx, rec.Fingerprint()); !done || err != nil {
+		t.Fatalf("RetireNow without a recorded id = %v, %v", done, err)
+	}
+	if _, tomb := h.state(old.Public()); !tomb {
+		t.Fatal("the old key was not removed")
+	}
+}
+
+// A revocation that ends because the Hub does not know the key is reported
+// and logged as such, not as a revocation.
+func TestRetirementReportsAnUnknownKeyAsUnknown(t *testing.T) {
+	h := newRetireHub(t)
+	rec, _ := retiredFor(t, h, h.url())
+	rec.RatchetSeeded = true
+	rs := NewRetiredStore(t.TempDir())
+	if err := rs.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuf{}
+	r := newRetirer(t, rs, h.url(), func(c *RetirerConfig) { c.Logger = slogTo(logs) })
+	if result, err := r.RetireNowResult(context.Background(), rec.Fingerprint()); err != nil || result != "not_enrolled" {
+		t.Fatalf("RetireNowResult = %q, %v", result, err)
+	}
+	if l := logs.String(); strings.Contains(l, "revoked the old Worker identity") || !strings.Contains(l, "does not know the old Worker identity") {
+		t.Fatalf("log: %s", l)
 	}
 }

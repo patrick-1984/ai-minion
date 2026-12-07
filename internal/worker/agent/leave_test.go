@@ -29,7 +29,7 @@ func leaveRig(t *testing.T, enrolledAtHub bool) (*resetRig, *retireHub, *identit
 	if enrolledAtHub {
 		h.enrol(key.Public())
 	}
-	if err := r.enr.Commit(context.Background(), Enrollment{Pin: h.pin(), WorkerID: "w1", Name: "pi", HubURL: h.url()}); err != nil {
+	if err := r.enr.Commit(context.Background(), Enrollment{Pin: h.pin(), WorkerID: "w-pi", Name: "pi", HubURL: h.url()}); err != nil {
 		t.Fatal(err)
 	}
 	return r, h, key
@@ -65,7 +65,7 @@ func TestWorkerLeaveResetRetiresTheIdentityAtTheReachableHub(t *testing.T) {
 	if err != nil || len(pending) != 1 {
 		t.Fatalf("pending = %+v, %v", pending, err)
 	}
-	if p := pending[0]; string(p.Key.Public()) != string(key.Public()) || p.HubURL != h.url() || p.WorkerID != "w1" || p.Reason != ops.RetireReasonReset {
+	if p := pending[0]; string(p.Key.Public()) != string(key.Public()) || p.HubURL != h.url() || p.WorkerID != "w-pi" || p.Reason != ops.RetireReasonReset {
 		t.Fatalf("pending record = %+v", p)
 	}
 

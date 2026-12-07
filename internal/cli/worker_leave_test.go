@@ -56,7 +56,8 @@ func (d *leaveHub) Connect(_ context.Context, p agent.ConnectParams) (*agent.Att
 		}
 		d.t.Cleanup(func() { _ = hubSess.Close(); _ = workerSess.Close() })
 		go d.serveRetire(hubSess)
-		return &agent.Attempt{Pin: p.Pin, Reply: agent.Reply{Type: proto.TypeWelcome}, Session: workerSess}, nil
+		return &agent.Attempt{Pin: p.Pin, Reply: agent.Reply{Type: proto.TypeWelcome, Welcome: agent.HubWelcome{WorkerID: "w-old"}},
+			Session: workerSess}, nil
 	}
 	return &agent.Attempt{Pin: p.Pin, Reply: agent.Reply{Type: d.reply}}, nil
 }
@@ -176,17 +177,40 @@ func TestWorkerLeaveResetGoesOnWhenTheHubIsUnreachable(t *testing.T) {
 	}
 }
 
-// A Hub that no longer knows the key completes the request.
+// A Hub that no longer knows the key completes the request, and the reset
+// says that nothing was removed there.
 func TestWorkerLeaveResetHubThatNoLongerKnowsTheKey(t *testing.T) {
 	dir := t.TempDir()
 	enrollAt(t, dir, "https://old.example:8443")
 	hub := &leaveHub{t: t, reply: proto.TypeNotEnrolled}
 	out := runLeaveReset(t, dir, hub)
-	if !strings.Contains(out, "The old Hub removed this Worker.") {
+	if strings.Contains(out, "The old Hub removed this Worker.") || !strings.Contains(out, "The old Hub does not know this Worker") {
 		t.Fatalf("output:\n%s", out)
 	}
 	if _, _, reasons := hub.seen(); len(reasons) != 0 {
 		t.Fatalf("a retirement call to a Hub that does not know the key: %q", reasons)
+	}
+	if p := pendingIn(t, dir); len(p) != 0 {
+		t.Fatalf("pending = %+v", p)
+	}
+}
+
+// A reset run again after an earlier one kept the request but did not reach
+// the Hub makes an immediate attempt for that request too.
+func TestWorkerLeaveResetAgainTellsTheHubOfAnEarlierReset(t *testing.T) {
+	dir := t.TempDir()
+	key := enrollAt(t, dir, "https://old.example:8443")
+	runLeaveReset(t, dir, &leaveHub{t: t})
+	if p := pendingIn(t, dir); len(p) != 1 {
+		t.Fatalf("pending = %+v", p)
+	}
+	hub := &leaveHub{t: t, reply: proto.TypeWelcome}
+	out := runLeaveReset(t, dir, hub)
+	if !strings.Contains(out, "The old Hub removed this Worker.") {
+		t.Fatalf("output:\n%s", out)
+	}
+	if keys, _, reasons := hub.seen(); len(keys) != 1 || !bytes.Equal(keys[0], key.Public()) || !slices.Equal(reasons, []string{ops.RetireReasonReset}) {
+		t.Fatalf("connects %x, reasons %q", keys, reasons)
 	}
 	if p := pendingIn(t, dir); len(p) != 0 {
 		t.Fatalf("pending = %+v", p)
