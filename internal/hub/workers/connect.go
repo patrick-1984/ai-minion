@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
@@ -686,8 +687,11 @@ func (h *Handler) recordHubCheck(ctx context.Context, w store.WorkerRow, check s
 const lastSeenTimeout = 5 * time.Second
 
 // lastSeenRetry is the wait between two writes of the last_seen_at of a
-// registered connection whose first write failed.
-var lastSeenRetry = 10 * time.Second
+// registered connection whose first write failed (nanoseconds; atomic, so
+// that a test can shorten it while connections of earlier tests still wait).
+var lastSeenRetry atomic.Int64
+
+func init() { lastSeenRetry.Store(int64(10 * time.Second)) }
 
 // recordLastSeen writes the present time into the Worker's last_seen_at
 // (epic E9: automatic removal of offline Workers) when its connection is about
@@ -722,7 +726,7 @@ func (h *Handler) retryLastSeen(ctx context.Context, sess interface{ Done() <-ch
 		select {
 		case <-sess.Done():
 			return
-		case <-time.After(lastSeenRetry):
+		case <-time.After(time.Duration(lastSeenRetry.Load())):
 		}
 		if h.writeLastSeen(ctx, workerID) == nil {
 			return

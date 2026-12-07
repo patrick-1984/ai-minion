@@ -551,9 +551,9 @@ func TestAutoRemoveStampWritesAnEndWhoseWriteFailed(t *testing.T) {
 // while the connection lasts, so that a Hub that stops without notice before
 // its next stamp still knows the Worker was seen.
 func TestAutoRemoveRetriesAFailedAdmissionStampWhileConnected(t *testing.T) {
-	old := lastSeenRetry
-	lastSeenRetry = 20 * time.Millisecond
-	t.Cleanup(func() { lastSeenRetry = old })
+	old := lastSeenRetry.Load()
+	lastSeenRetry.Store(int64(20 * time.Millisecond))
+	t.Cleanup(func() { lastSeenRetry.Store(old) })
 	r := newAutoRig(t, nil)
 	key, w := r.worker("pi")
 	r.setSeen(w.ID, r.now.Add(-3*day))
