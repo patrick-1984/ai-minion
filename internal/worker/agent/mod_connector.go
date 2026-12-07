@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/patrick-1984/ai-minion/internal/version"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -139,14 +140,8 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		log.Info("recovered the Hub address from the enrollment (a join that did not finish saving its settings, or a join token of an earlier release)", "hub", hubLabel(rec.URL))
 	}
 	if hub.Server == "" {
-		if u, ok := pendingRegistrationHub(ctx, enr); ok {
-			// A first install that stopped after the Hub had the Worker key
-			// and before the settings were saved (flow 4.3): the address
-			// of the Hub that the resume record authenticated, also for the
-			// connection after the approval.
+		if u, ok := recoverRegistrationHub(ctx, s, enr); ok {
 			hub.Server = u
-			log.Info("recovered the Hub address from the registration that waits (an install that did not finish saving its settings)",
-				"hub", hubLabel(u))
 		}
 	}
 	// A configured hub_fingerprint that is malformed refuses the start: it is
@@ -401,6 +396,68 @@ func pendingRegistrationHub(ctx context.Context, enr *Enrollments) (string, bool
 		return "", false
 	}
 	return u, true
+}
+
+// recoverRegistrationHub returns the Hub address of a first install that
+// stopped after the Hub had the Worker key and before the settings were saved
+// (flow 4.3): the address of the Hub that the record of the registration
+// that waits authenticated ([pendingRegistrationHub]), for the registration
+// and the connection after the approval. It saves that address as the
+// setting server, as the interrupted setup would have, so that the Worker
+// still connects after its next restart, when the record is gone. A server
+// that is set at all, also an empty one that keeps the Worker in Solo mode,
+// is left as it is and nothing is recovered.
+func recoverRegistrationHub(ctx context.Context, s Settings, enr *Enrollments) (string, bool) {
+	if s.Resolver != nil {
+		if set, err := s.Resolver.Resolve(config.KeyServer); err != nil || set.Source != config.SourceDefault {
+			return "", false
+		}
+	}
+	u, ok := pendingRegistrationHub(ctx, enr)
+	if !ok {
+		return "", false
+	}
+	log := s.logger()
+	log.Info("recovered the Hub address from the registration that waits (an install that did not finish saving its settings)",
+		"hub", hubLabel(u))
+	if err := saveRecoveredServer(s, u); err != nil {
+		log.Warn("cannot save the recovered Hub address in the config file; the Worker uses it until it stops. Run minion worker up "+
+			"--server with that address to keep it", "hub", hubLabel(u), "error", err.Error())
+	}
+	return u, true
+}
+
+// saveRecoveredServer writes hubURL as the setting server into the config
+// file of s, under the config lock of the `worker config` commands and into a
+// fresh copy of the file, unless the file names a server meanwhile.
+func saveRecoveredServer(s Settings, hubURL string) error {
+	var f interface{ Path() string }
+	if s.Resolver != nil {
+		f, _ = s.Resolver.File.(interface{ Path() string })
+	}
+	if f == nil || f.Path() == "" {
+		return errors.New("the Worker has no config file")
+	}
+	release, err := lockConfig(filepath.Join(filepath.Dir(f.Path()), configLockName))
+	if err != nil {
+		return err
+	}
+	defer release()
+	fresh, err := config.LoadFile(f.Path())
+	if err != nil {
+		return err
+	}
+	if _, has, err := fresh.Lookup(config.KeyServer); has || err != nil {
+		return err
+	}
+	fresh.Set(config.KeyServer, hubURL)
+	if err := fresh.Save(); err != nil {
+		return err
+	}
+	if mem, ok := f.(interface{ Set(key, value string) }); ok {
+		mem.Set(config.KeyServer, hubURL)
+	}
+	return nil
 }
 
 // autoRegister continues the registration of a Worker that has a Hub address,

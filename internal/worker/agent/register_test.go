@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/qr"
@@ -1293,5 +1295,52 @@ func TestPreRegistrationServiceHubFromRecord(t *testing.T) {
 	}
 	if u, ok := pendingRegistrationHub(ctx, newCodeWorker(t, "").enr); ok {
 		t.Fatalf("no record = %q", u)
+	}
+}
+
+// The Hub address that a Worker recovered from the record of its waiting
+// registration is saved as the setting server: after the approval the record
+// is gone, and the next restart still connects to that Hub instead of
+// starting in Solo mode. A server that is set, also an empty one (Solo), is
+// kept and nothing is recovered (v0.33.1 gate, finding 6).
+func TestPreRegistrationServiceKeepsTheRecoveredHub(t *testing.T) {
+	ctx := context.Background()
+	h := newStubRegHub(t)
+	w := lostCodeAnswer(t, h)
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	settings := func(flags config.MapSource) Settings {
+		f, err := config.LoadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Settings{Logger: slogTo(w.logs), Resolver: &config.Resolver{Registry: config.Default, Role: config.ScopeWorker,
+			Flags: flags, File: f, LookupEnv: func(string) (string, bool) { return "", false }}}
+	}
+
+	if u, ok := recoverRegistrationHub(ctx, settings(config.MapSource{config.KeyServer: ""}), w.enr); ok {
+		t.Fatalf("recovered %q although the server is set empty (Solo)", u)
+	}
+	if u, ok := recoverRegistrationHub(ctx, settings(nil), w.enr); !ok || u != h.url() {
+		t.Fatalf("recovered = %q, %v", u, ok)
+	}
+	// The approval commits the enrollment and ends the record.
+	r := w.registerer(t, h.url(), resumingCode)
+	done, cancel := startRegister(r)
+	defer cancel()
+	c := h.next(t)
+	c.pending(approvalFrame(h.url(), "req-pre"))
+	waitView(t, r.Status(), inState(proto.RegisterAwaitingApproval))
+	c.welcome()
+	if out := waitRun(t, done); out.err != nil {
+		t.Fatalf("run: %v", out.err)
+	}
+	// The next start: no record, and the config file names the Hub.
+	s := settings(nil)
+	if _, ok := recoverRegistrationHub(ctx, s, w.enr); ok {
+		t.Fatal("recovered from an enrolled Worker")
+	}
+	hub, err := config.ResolveWorkerHub(s.Resolver)
+	if err != nil || hub.Server != h.url() {
+		t.Fatalf("the server after a restart = %q, %v", hub.Server, err)
 	}
 }
