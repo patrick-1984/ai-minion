@@ -229,7 +229,10 @@ The map decision can be wider than the Hub's decision at one moment, never narro
 - whether a session that a grant names is still the terminal the grant was made for (`sameSessions`,
   callserver.go:154), and whether the calling session is shared (Worker-wide and everyone sources);
 - the master lease: the live link, the incarnation, the generation and the shared sessions;
-- `worker_update` while the Worker's update policy on the Hub is off (internal/hub/workers/app_update.go:22);
+- `worker_update` while the Worker's update policy on the Hub is off (internal/hub/workers/app_update.go:22).
+  The Hub's own automatic app update (internal/hub/server/mod_app_update.go) sends `worker_update` and
+  `worker_update_status` through the Router as K1, the person who switched it on, so the map decides them as
+  that person's calls;
 - `session_create` of a hidden session against the caller's hidden-sessions policy (hidden.go:178);
 - `worker_debug` and `worker_logs` only to a connection whose welcome owner is the current owner
   (route.go:973);
