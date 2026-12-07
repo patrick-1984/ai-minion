@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -783,4 +784,22 @@ func TestPackDirStopsWithinAFileWhenTheContextEnds(t *testing.T) {
 	if bytes.Contains(w.buf.Bytes(), []byte(proto.ManifestName)) {
 		t.Fatal("a manifest was written after the context ended")
 	}
+}
+
+// TestPublishGatedRefusalChangesNothing: a gate that refuses after the
+// destination check publishes nothing, not even a parent directory (e4
+// followups 3: a withdrawal during the publish preflight).
+func TestPublishGatedRefusalChangesNothing(t *testing.T) {
+	dst := t.TempDir()
+	st := stageSingle(t, dst, "sub/x.txt", []byte("ours"), stageOpts())
+	errGate := errors.New("withdrawn")
+	called := false
+	res, err := st.PublishGated(func() error { called = true; return errGate })
+	if !errors.Is(err, errGate) || !called || len(res.Published) != 0 {
+		t.Fatalf("publish = %+v, %v (gate called %v)", res, err, called)
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "sub")); !os.IsNotExist(err) {
+		t.Fatalf("the parent directory was created: %v", err)
+	}
+	noParts(t, dst)
 }

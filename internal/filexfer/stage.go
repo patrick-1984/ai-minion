@@ -419,7 +419,13 @@ var beforeRenameHook func(dir *os.File, name string)
 // then creates directories and moves files. A failure after something was
 // published returns the partial result with the error; the remaining staged
 // files are removed.
-func (s *Stager) Publish() (PublishResult, error) {
+func (s *Stager) Publish() (PublishResult, error) { return s.PublishGated(nil) }
+
+// PublishGated is [Stager.Publish] with a last check: gate, when not nil, runs
+// after the destination names were checked and before the first visible
+// change (a directory created or a file moved). An error of gate publishes
+// nothing and is returned as is.
+func (s *Stager) PublishGated(gate func() error) (PublishResult, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -433,6 +439,11 @@ func (s *Stager) Publish() (PublishResult, error) {
 	defer dirs.close()
 	if err := s.precheck(dirs); err != nil {
 		return PublishResult{}, err
+	}
+	if gate != nil {
+		if err := gate(); err != nil {
+			return PublishResult{}, err
+		}
 	}
 	var res PublishResult
 	if s.kind == ops.FileKindDir {
