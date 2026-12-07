@@ -119,20 +119,28 @@ func accessOp(ctx context.Context, stateDir string, conn *Connector, log PolicyL
 		if err != nil {
 			return nil, internalErr("read the policy log", err)
 		}
-		for _, row := range rows {
-			e := AccessLogEntry{At: ops.Timestamp(row.ReceivedAt.UTC()), Serial: row.Serial, Sig: row.Sig,
-				CertSerial: row.CertSerial, Verdict: row.Verdict, Summary: row.Summary}
-			if row.MapSHA256 != nil {
-				e.MapSHA256 = hex.EncodeToString(row.MapSHA256)
-			}
-			reply.Log = append(reply.Log, e)
-		}
+		reply.Log = AccessLogEntries(rows)
 	}
 	b, err := json.Marshal(reply)
 	if err != nil {
 		return nil, internalErr("encode who can access this Worker", err)
 	}
 	return b, nil
+}
+
+// AccessLogEntries are rows of the policy log as [OpLocalAccess] returns
+// them, in the same order.
+func AccessLogEntries(rows []store.PolicyLogRow) []AccessLogEntry {
+	out := make([]AccessLogEntry, 0, len(rows))
+	for _, row := range rows {
+		e := AccessLogEntry{At: ops.Timestamp(row.ReceivedAt.UTC()), Serial: row.Serial, Sig: row.Sig,
+			CertSerial: row.CertSerial, Verdict: row.Verdict, Summary: row.Summary}
+		if row.MapSHA256 != nil {
+			e.MapSHA256 = hex.EncodeToString(row.MapSHA256)
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // Status is the part of the reply that `minion worker status` shows.

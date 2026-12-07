@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // accessViewReply is the answer of a running Worker in map enforcement with
@@ -188,5 +190,39 @@ func TestAccessViewLog(t *testing.T) {
 	found, _, err := NewRoot().Find([]string{"worker", "access", "log"})
 	if err != nil || found.Name() != "log" {
 		t.Fatalf("worker access log is not registered: %v", err)
+	}
+}
+
+// TestAccessViewLogReadsEveryKeptRow: when the Worker's answer holds only its
+// newest rows, the command reads every row the Worker keeps from its state,
+// read only (e4 followups 11).
+func TestAccessViewLogReadsEveryKeptRow(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const kept = agent.AccessLogRows + 50
+	for i := 1; i <= kept; i++ {
+		if err := st.AppendPolicyLog(context.Background(), store.PolicyLogRow{Serial: uint64(i), Verdict: store.PolicyApplied,
+			Summary: fmt.Sprintf("change %d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := st.ListPolicyLog(context.Background(), agent.AccessLogRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	reply := agent.AccessReply{StateDir: dir, Enforcement: agent.AccessMapEnforced, Log: agent.AccessLogEntries(rows)}
+	out, err := runAccessCmd(t, func(context.Context, string, any) (json.RawMessage, error) { return json.Marshal(reply) }, "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out, "  applied  serial "); n != kept {
+		t.Fatalf("%d rows printed, want every kept row (%d):\n%s", n, kept, out)
+	}
+	if !strings.Contains(out, "  change 1\n") || strings.Contains(out, "Showing the newest") {
+		t.Fatalf("the oldest row is missing or the log says it is cut:\n%s", out)
 	}
 }
