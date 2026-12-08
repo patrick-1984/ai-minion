@@ -9,6 +9,7 @@
 - On macOS the app's Worker and its plugin servers meet at a socket in the short per-user folder `/tmp/minion-<uid>`, whatever `TMPDIR` each of them has; a long `TMPDIR` no longer keeps the Worker from starting. Right after the update, a Worker of the older version that a still-open window or Claude Code session keeps running is not reached: close them all once ([Troubleshooting](docs/guides/claude-desktop.md#troubleshooting)). The socket-path error on macOS names `TMPDIR` instead of `XDG_RUNTIME_DIR`.
 - `minion_connect` accepts another spelling of the Hub address set by the plugin's option (a trailing slash, `wss://`), so a fingerprint can be added after `hub_not_verified`; the next step asks for the full address, with any path after the host.
 - `registration_stopped` gives the step that fits the cause: a rejection is repeated for 15 minutes, an expired request can start again at once, a Hub without self-registration needs an administrator, and other causes are named in `detail`.
+- `minion_status` and `minion_connect` show the Worker fingerprint (six words) from the first answer, to compare with the Hub's registration request, and the sign-in step says that the status shows the confirmation code after the sign-in.
 - The sign-in and approval steps that `minion_status` and `minion_connect` give say when there is a code, that a Hub page needs a browser that reaches the Hub, and that self-approval needs a Hub user linked to the account that signed in.
 
 ### Documentation

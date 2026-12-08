@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -416,5 +417,51 @@ func TestOrdinaryMCPIgnoresManagedTmuxSettings(t *testing.T) {
 	got, _ := rpc(t, deps, nil, listRequest)
 	if names := toolNamesOf(t, got[2]); len(names) == 0 || names[mcp.StatusTool] {
 		t.Fatalf("tools %v", names)
+	}
+}
+
+// The status shows the six words of the Worker's fingerprint, which the Hub's
+// registration request shows too, from the first answer on, and asks to
+// compare them while the registration runs; never the key itself.
+func TestClaudeStatusShowsTheWorkerFingerprint(t *testing.T) {
+	state := filepath.Join(t.TempDir(), config.ClaudeStateDirName)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ep := &claudeEndpoint{stateDir: state, hub: "https://hub", name: "pc-claude", ver: "v0.33.2",
+		local: &fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled}}}
+	ep.setSession("app-1a2b")
+	if st := ep.status(context.Background(), ""); st.WorkerFingerprint != "" {
+		t.Fatalf("a fingerprint before the key exists: %+v", st)
+	}
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.SaveKey(filepath.Join(state, agent.WorkerKeyFile), key); err != nil {
+		t.Fatal(err)
+	}
+	words := key.Fingerprint().Words()
+	st := ep.status(context.Background(), "")
+	if st.WorkerFingerprint != words || st.State != claudeStarting {
+		t.Fatalf("starting: %+v, want the words %s", st, words)
+	}
+	for _, reg := range []*agent.RegistrationView{
+		{State: proto.RegisterAwaitingLogin, Method: proto.SignInPage, Address: "https://hub/register/8f3k2m"},
+		{State: proto.RegisterAwaitingApproval, Account: "alice@example.com", ConfirmationCode: "934-703", ApproveURL: "https://hub/register/8f3k2m"},
+	} {
+		ep.local = &fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, Registration: reg}}
+		st := ep.status(context.Background(), "")
+		if st.WorkerFingerprint != words || !strings.Contains(st.NextStep, "Compare with the Worker fingerprint on the Hub") ||
+			!strings.Contains(st.NextStep, words) {
+			t.Errorf("%s: %+v", reg.State, st)
+		}
+		if reg.State == proto.RegisterAwaitingLogin && !strings.Contains(st.NextStep, "it shows the confirmation code") {
+			t.Errorf("sign-in does not say where the confirmation code comes: %+v", st)
+		}
+		b, _ := json.Marshal(st)
+		if strings.Contains(string(b), key.Fingerprint().String()) {
+			t.Errorf("the full fingerprint is in the status: %s", b)
+		}
 	}
 }

@@ -102,6 +102,10 @@ type appStatus struct {
 	Account          string `json:"account,omitempty"`
 	ConfirmationCode string `json:"confirmation_code,omitempty"`
 	ApproveURL       string `json:"approve_url,omitempty"`
+	// WorkerFingerprint is the six words of this Worker's public key, which
+	// the Hub's registration request and Worker pages show: the person
+	// compares them there. Never the key itself.
+	WorkerFingerprint string `json:"worker_fingerprint,omitempty"`
 	// Session is the session of this connection on the Worker; Client the
 	// calling client of the app.
 	Session string `json:"session,omitempty"`
@@ -505,6 +509,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	}
 	hub, _ := e.settings()
 	st.Hub = claudeHubLabel(hub)
+	st.WorkerFingerprint = claudeWorkerWords(e.stateDir)
 	if hub == "" {
 		st.State = claudeNoHub
 		st.NextStep = "Ask the person for the address of their Minion Hub and call minion_connect with it (" + claudeHubWays(e.stateDir) + ")."
@@ -582,7 +587,7 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 				"travel unencrypted: do not sign in there. An administrator gives the Hub an https:// address and the app connects to it."
 		} else if st.SignInCode != "" {
 			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device that reaches it, check that it shows the code " +
-				st.SignInCode + ", and sign in with your account. Then ask for the Minion status again."
+				st.SignInCode + ", and sign in with your account. Then ask for the Minion status again: it shows the confirmation code."
 		} else if len(reg.Providers) > 0 {
 			names := make([]string, 0, len(reg.Providers))
 			for _, p := range reg.Providers {
@@ -590,10 +595,10 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 			}
 			st.NextStep = "Open " + st.SignInAddress + " (a page of the Hub; there is no code to compare) in a browser that reaches " +
 				"the Hub and trusts its certificate, choose the sign-in provider of your account there (" + strings.Join(names, ", ") +
-				") and sign in. Then ask for the Minion status again."
+				") and sign in. Then ask for the Minion status again: it shows the confirmation code."
 		} else {
 			st.NextStep = "Open " + st.SignInAddress + " (a page of the Hub; there is no code to compare) in a browser that reaches " +
-				"the Hub and trusts its certificate, and sign in with your account. Then ask for the Minion status again."
+				"the Hub and trusts its certificate, and sign in with your account. Then ask for the Minion status again: it shows the confirmation code."
 		}
 		if reg.Refused != "" {
 			st.Detail = "the last sign-in was refused: " + reg.Refused
@@ -652,6 +657,9 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.NextStep = "Check the Hub address (" + claudeHubWays(e.stateDir) + ") and that this computer reaches the Hub; " +
 			"on macOS allow Claude in System Settings > Privacy & Security > Local Network."
 		st.Detail = e.scrub(strings.TrimSpace(strings.Join([]string{r.Reason, r.LastError, r.Alarm}, " ")))
+	}
+	if st.WorkerFingerprint != "" && (st.State == claudeSignIn || st.State == claudeApproval) {
+		st.NextStep += " Compare with the Worker fingerprint on the Hub (its registration request shows it): " + st.WorkerFingerprint + "."
 	}
 	return st
 }
@@ -881,4 +889,15 @@ func copyWhole(src, dst string) error {
 		return err
 	}
 	return nil
+}
+
+// claudeWorkerWords returns the six words of the fingerprint of the Worker
+// key of the installation, "" before the Worker made its key. Only the
+// public fingerprint leaves this function.
+func claudeWorkerWords(stateDir string) string {
+	k, err := identity.LoadKey(filepath.Join(stateDir, agent.WorkerKeyFile))
+	if err != nil {
+		return ""
+	}
+	return k.Fingerprint().Words()
 }
