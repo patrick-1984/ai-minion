@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/mcp"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -207,6 +208,14 @@ func TestClaudeStatusStates(t *testing.T) {
 			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: agent.ErrRegisterHubUnverified.Error()}}, nil, claudeHubUnverified},
 		{"rejected", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: agent.RegistrationRejected, Error: "rejected at https://user:secret-token@hub/x?token=secret-token"}}, nil, claudeRegStopped},
+		{"expired", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationExpired, Error: "registration_expired: the registration request expired"}}, nil, claudeRegStopped},
+		{"registration disabled", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "registration_disabled: Self-registration is not enabled on this Hub. Ask for an invitation code."}}, nil, claudeRegStopped},
+		{"stopped, the code only named in the text", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "client_update_required: not registration_disabled: update the Worker"}}, nil, claudeRegStopped},
+		{"stopped on this side", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "registration: the Hub's identity changed since the registration began"}}, nil, claudeRegStopped},
 		{"approval page without HTTPS", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: proto.RegisterAwaitingApproval, Account: "alice@example.com", ConfirmationCode: "1",
 				ApproveURL: "http://hub/register/1"}}, nil, claudeApproval},
@@ -254,14 +263,33 @@ func TestClaudeStatusStates(t *testing.T) {
 				if len(tc.reply.Registration.Providers) > 0 && !strings.Contains(st.NextStep, "A, B") {
 					t.Errorf("providers %+v", st)
 				}
+				// A Hub page has no code; it needs a browser that reaches the Hub.
+				if r := tc.reply.Registration; r.Address != "" && r.SignInCode == "" && !strings.Contains(st.NextStep, "reaches the Hub and trusts its certificate") {
+					t.Errorf("Hub page sign-in %+v", st)
+				}
 			case claudeRegStopped:
 				if strings.Contains(st.Detail, "secret-token") {
 					t.Errorf("a credential reached the status: %+v", st)
+				}
+				// The next step fits the cause: a rejection is repeated for
+				// 15 minutes, only a disabled registration needs the Hub's
+				// policy, and other stops name no remedy of their own.
+				want := map[string]string{agent.RegistrationRejected: "15 minutes", agent.RegistrationExpired: "expired",
+					agent.RegistrationStopped: "reason in detail"}[tc.reply.Registration.State]
+				if strings.HasPrefix(tc.reply.Registration.Error, "registration_disabled:") {
+					want = "administrator enables it"
+				}
+				if !strings.Contains(st.NextStep, want) || (want != "administrator enables it" && strings.Contains(st.NextStep, "administrator")) {
+					t.Errorf("stopped: next step %q, want %q", st.NextStep, want)
 				}
 			case claudeApproval:
 				if r := tc.reply.Registration; r != nil && (st.Account != r.Account || st.ConfirmationCode != r.ConfirmationCode ||
 					!strings.Contains(st.NextStep, "Registration requests")) {
 					t.Errorf("approval %+v", st)
+				}
+				// Self-approval needs a Hub user linked to the sign-in.
+				if r := tc.reply.Registration; r != nil && strings.HasPrefix(r.ApproveURL, "https://") && !strings.Contains(st.NextStep, "linked to this sign-in") {
+					t.Errorf("approval without the linked-account rule %+v", st)
 				}
 				if r := tc.reply.Registration; r != nil && strings.HasPrefix(r.ApproveURL, "http://") && !strings.Contains(st.NextStep, "not an HTTPS address") {
 					t.Errorf("no warning for a page without HTTPS: %+v", st)
@@ -389,5 +417,51 @@ func TestOrdinaryMCPIgnoresManagedTmuxSettings(t *testing.T) {
 	got, _ := rpc(t, deps, nil, listRequest)
 	if names := toolNamesOf(t, got[2]); len(names) == 0 || names[mcp.StatusTool] {
 		t.Fatalf("tools %v", names)
+	}
+}
+
+// The status shows the six words of the Worker's fingerprint, which the Hub's
+// registration request shows too, from the first answer on, and asks to
+// compare them while the registration runs; never the key itself.
+func TestClaudeStatusShowsTheWorkerFingerprint(t *testing.T) {
+	state := filepath.Join(t.TempDir(), config.ClaudeStateDirName)
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ep := &claudeEndpoint{stateDir: state, hub: "https://hub", name: "pc-claude", ver: "v0.33.2",
+		local: &fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled}}}
+	ep.setSession("app-1a2b")
+	if st := ep.status(context.Background(), ""); st.WorkerFingerprint != "" {
+		t.Fatalf("a fingerprint before the key exists: %+v", st)
+	}
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := identity.SaveKey(filepath.Join(state, agent.WorkerKeyFile), key); err != nil {
+		t.Fatal(err)
+	}
+	words := key.Fingerprint().Words()
+	st := ep.status(context.Background(), "")
+	if st.WorkerFingerprint != words || st.State != claudeStarting {
+		t.Fatalf("starting: %+v, want the words %s", st, words)
+	}
+	for _, reg := range []*agent.RegistrationView{
+		{State: proto.RegisterAwaitingLogin, Method: proto.SignInPage, Address: "https://hub/register/8f3k2m"},
+		{State: proto.RegisterAwaitingApproval, Account: "alice@example.com", ConfirmationCode: "934-703", ApproveURL: "https://hub/register/8f3k2m"},
+	} {
+		ep.local = &fakeStatus{reply: agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled, Registration: reg}}
+		st := ep.status(context.Background(), "")
+		if st.WorkerFingerprint != words || !strings.Contains(st.NextStep, "Compare with the Worker fingerprint on the Hub") ||
+			!strings.Contains(st.NextStep, words) {
+			t.Errorf("%s: %+v", reg.State, st)
+		}
+		if reg.State == proto.RegisterAwaitingLogin && !strings.Contains(st.NextStep, "it shows the confirmation code") {
+			t.Errorf("sign-in does not say where the confirmation code comes: %+v", st)
+		}
+		b, _ := json.Marshal(st)
+		if strings.Contains(string(b), key.Fingerprint().String()) {
+			t.Errorf("the full fingerprint is in the status: %s", b)
+		}
 	}
 }

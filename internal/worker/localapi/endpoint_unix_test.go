@@ -94,3 +94,26 @@ func TestEndpointSocketChecksTheRuntimeDirectory(t *testing.T) {
 		t.Fatalf("VerifySocket below an open runtime directory: %v", err)
 	}
 }
+
+// On macOS every process of an installation meets at the same socket whatever
+// its TMPDIR (the Claude app may have a long one, a terminal a short one) and
+// however long its state folder is, and the path stays short enough for a
+// unix socket.
+func TestEndpointSocketPathOnMacOSIgnoresTMPDIR(t *testing.T) {
+	for _, state := range []string{"/Users/u/.minion-claude-app", "/Users/u/" + strings.Repeat("s", 90) + "/.minion-claude-app"} {
+		tag, _ := EndpointTag(state)
+		want := "/tmp/minion-501/" + tag + "/worker.sock"
+		for _, tmp := range []string{"/tmp", "/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/" + strings.Repeat("x", 60)} {
+			env := unixEnv("darwin", "")
+			env.UID = 501
+			env.TempDir = func() string { return tmp }
+			got, err := EndpointSocketPath(env, state+"/")
+			if err != nil || got != want {
+				t.Errorf("TMPDIR %s: EndpointSocketPath = %q, %v; want %q", tmp, got, err, want)
+			}
+			if len(got) > maxSocketPath {
+				t.Errorf("the socket path %q is too long for a unix socket", got)
+			}
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -17,6 +18,10 @@ import (
 // its own socket, named after its state directory: on Unix the directory
 // ep-<tag> in the runtime directory holds it, on Windows the pipe name of the
 // user carries the tag. The trust checks are the ones of the per-user socket.
+
+// appDirPrefix names the per-user runtime folder under a temporary directory
+// (config.PathEnv.RuntimeDir): minion-<uid>.
+const appDirPrefix = "minion-"
 
 // endpointPrefix starts the tag of an installation.
 const endpointPrefix = "ep-"
@@ -48,8 +53,12 @@ func validEndpointTag(tag string) bool {
 
 // EndpointSocketPath returns the control socket of the installation whose
 // state directory is stateDir: <runtime dir>/ep-<tag>/worker.sock on Unix,
-// \\.\pipe\minion-worker-<user SID>-ep-<tag> on Windows. It is never the
-// per-user socket of the normal Worker.
+// /tmp/minion-<uid>/ep-<tag>/worker.sock on macOS, \\.\pipe\minion-worker-<user
+// SID>-ep-<tag> on Windows. It is never the per-user socket of the normal
+// Worker. On macOS the runtime directory follows TMPDIR, which can differ
+// between the processes that must meet at this socket and can be too long
+// for a socket path: the socket lies in the fixed, short per-user folder
+// under /tmp instead (owner-checked like every socket folder).
 func EndpointSocketPath(env config.PathEnv, stateDir string) (string, error) {
 	tag, err := EndpointTag(stateDir)
 	if err != nil {
@@ -61,6 +70,9 @@ func EndpointSocketPath(env config.PathEnv, stateDir string) (string, error) {
 			return "", err
 		}
 		return p + "-" + tag, nil
+	}
+	if env.GOOS == "darwin" {
+		return filepath.Join("/tmp", appDirPrefix+strconv.Itoa(env.UID), tag, SocketName), nil
 	}
 	dir, err := env.RuntimeDir()
 	if err != nil {

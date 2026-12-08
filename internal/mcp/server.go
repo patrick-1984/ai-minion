@@ -252,8 +252,10 @@ func connectDef() *sdk.Tool {
 	return &sdk.Tool{
 		Name: ConnectTool,
 		Description: "Connect this Claude app to the person's Minion Hub, once: keeps the Hub address and starts the app's " +
-			"Minion Worker, which then registers at that Hub. The answer is the status: the sign-in address and code to " +
-			"show to the person, then the account and the confirmation code while an approver approves the Worker.",
+			"Minion Worker, which then registers at that Hub. The answer is the status, whose state says what comes next: " +
+			"while starting, ask for the status again; then the sign-in address to show to the person (with a code only " +
+			"when the sign-in provider gives one); then the account and the confirmation code while an approver approves " +
+			"the Worker. Show the person the worker_fingerprint words: the Hub's registration request shows the same.",
 		InputSchema: &jsonschema.Schema{
 			Type: "object",
 			Properties: map[string]*jsonschema.Schema{

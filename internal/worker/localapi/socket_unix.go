@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -41,7 +42,13 @@ func Listen(path string) (net.Listener, error) {
 		return nil, fmt.Errorf("localapi: the socket path %q must be absolute", path)
 	}
 	if len(path) > maxSocketPath {
-		return nil, fmt.Errorf("localapi: the socket path %q is longer than %d bytes, which unix sockets do not allow; set a shorter XDG_RUNTIME_DIR", path, maxSocketPath)
+		hint := "set a shorter XDG_RUNTIME_DIR"
+		if runtime.GOOS == "darwin" {
+			// macOS ignores XDG_RUNTIME_DIR: the per-user socket follows
+			// TMPDIR.
+			hint = "set a shorter TMPDIR"
+		}
+		return nil, fmt.Errorf("localapi: the socket path %q is longer than %d bytes, which unix sockets do not allow; %s", path, maxSocketPath, hint)
 	}
 	if root, ok := endpointRoot(path); ok {
 		// The socket of a Claude app installation lies one folder deeper,

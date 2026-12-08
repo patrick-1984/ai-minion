@@ -105,6 +105,26 @@ func TestClaudeConnect(t *testing.T) {
 	if _, err := opt.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example"}); err == nil || !strings.Contains(err.Error(), "option") {
 		t.Fatalf("option: %v", err)
 	}
+	// Another spelling of the option's address, with its path, is that
+	// address (fingerprint recovery from the status's advice); the
+	// configured spelling stays in effect. The origin alone is another Hub.
+	pre := newEP(&fakeStatus{err: os.ErrNotExist})
+	pre.hub, pre.fromOption = "https://hub.example/minion/", true
+	for _, a := range []mcp.ConnectArgs{{HubURL: "https://hub.example/minion", HubFingerprint: fp}, {HubURL: "wss://hub.example/minion/"}} {
+		if _, err := pre.connect(ctx, "", a); err != nil {
+			t.Fatalf("option, same address %+v: %v", a, err)
+		}
+		if hub, _ := pre.settings(); hub != "https://hub.example/minion/" {
+			t.Fatalf("option, same address %+v: the address in effect is %q", a, hub)
+		}
+	}
+	if st := pre.storedHubSettings(); st.fp != fp {
+		t.Fatalf("option, same address: the fingerprint was not kept: %+v", st)
+	}
+	if _, err := pre.connect(ctx, "", mcp.ConnectArgs{HubURL: "https://hub.example", HubFingerprint: fp}); err == nil ||
+		!strings.Contains(err.Error(), "path after the host") {
+		t.Fatalf("option, origin only: %v", err)
+	}
 	// A Worker connected to its Hub does not move to another one.
 	no := false
 	conn := newEP(&fakeStatus{reply: agent.LiveStatusReply{State: string(agent.ConnConnected), Pending: &no}})
