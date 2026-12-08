@@ -70,9 +70,14 @@ func (e *claudeEndpoint) connect(ctx context.Context, caller string, a mcp.Conne
 		}
 	}
 	cur, _ := e.settings()
-	if e.fromOption && cur != hub {
-		return nil, errors.New("the Minion app plugin's option hub_url is set (" + claudeHubLabel(cur) + ") and wins over minion_connect: " +
-			"change it in the plugin's settings")
+	if e.fromOption {
+		// Another spelling of the same address (a trailing slash, wss://)
+		// is that address: the configured one stays in effect.
+		if !sameHubAddress(cur, hub) {
+			return nil, errors.New("the Minion app plugin's option hub_url is set (" + claudeHubLabel(cur) + ") and wins over minion_connect: " +
+				"give that address in full (with any path after the host), or change it in the plugin's settings")
+		}
+		hub = cur
 	}
 	running, live := e.liveStatus(ctx)
 	enrolled := running && live.Registration == nil && live.Reason != agent.ReasonNotEnrolled
