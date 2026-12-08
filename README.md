@@ -20,6 +20,7 @@ You need a Hub only if you want the web UI, several users or Workers on several 
    [Docker](docs/install/worker-docker.md),
    [Windows (preview)](docs/install/worker-windows-preview.md).
 3. **Join the Worker to the Hub**: the Hub's Add worker page gives an invitation code and the one line to run on the machine, `minion worker up --server <Hub address> --code <code>` (or run it without `--code` and type the code when it asks); without a code, press Enter there to register the Worker by a sign-in at the Hub's identity provider (or sign in first on the Hub's page `/register` for a code), and approve it under Registration requests; a small device (ESP32, OpenWrt) gets a one-time key there. Then choose what the Hub may see: [adding a Worker and sharing](docs/guides/pairing.md).
+4. **Use Minion from the Claude desktop app (Cowork, Duet)**: install the plugin **minion-app** from the marketplace `patrick-1984/marketplace` (Claude app: **Customize > Plugins**), then say "Connect Minion to my Hub https://…" in Cowork. Steps: [Use Minion from the Claude desktop app](#use-minion-from-the-claude-desktop-app-cowork-duet).
 
 ### One-line install
 
