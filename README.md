@@ -56,13 +56,13 @@ minion sessions_list
 
 ### Use Minion from the Claude desktop app (Cowork, Duet)
 
-The Claude desktop app (Windows, macOS) works with your Minion sessions through the plugin **minion-app**. The app becomes a Worker of its own; nothing else is installed.
+The Claude desktop app (Windows, macOS) works with your Minion sessions through the plugin **minion-app**. The app becomes a Worker of its own; nothing else is installed. Set it up in Cowork on this computer. Duet is to be confirmed on your PC: [Check it with Duet](docs/guides/claude-desktop.md#check-it-with-duet).
 
 1. In the Claude desktop app: **Customize > Plugins > Add > Add marketplace** `patrick-1984/marketplace`, then install **minion-app**.
-2. In Cowork, say "Connect Minion to my Hub https://hub.example.com". If it answers `hub_not_verified`, connect again with the Hub's key (fingerprint) from **Administration > Hub identity** on the Hub.
-3. Open the sign-in address it shows and sign in.
-4. On the Hub, approve the request under **Registration requests**, then add grants for the new Worker under **Access**.
-5. Ask Duet or Cowork to list or read your Minion sessions, for example "List my Minion sessions".
+2. In Cowork, say "Connect Minion to my Hub https://hub.example.com". The answer's state says what comes next: `starting`, ask for the Minion status again after a few seconds; `hub_not_verified`, connect again with the same address and the Hub's key (fingerprint) from **Administration > Hub identity** on the Hub.
+3. `sign_in`: open the HTTPS sign-in address it shows and sign in. With a code, check that the page shows the same code; without one, it is a page of the Hub: use a browser that reaches the Hub and trusts its certificate.
+4. Ask for the Minion status again: it shows your account and a confirmation code. Approve the request: yourself on the Hub's registration page with that code, if your Hub user is linked to the account you signed in with; or an administrator under **Registration requests**, after checking the code and the Worker's owner. Then the owner of both Workers, or an administrator, adds grants for the new Worker under **Access**.
+5. Ask Cowork to list or read your Minion sessions, for example "List my Minion sessions".
 
 Details, limits and what leaves your network: [Claude desktop app](docs/guides/claude-desktop.md).
 

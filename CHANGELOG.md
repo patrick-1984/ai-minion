@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+**Claude desktop app (minion-app)**
+
+- On macOS the app's Worker and its plugin server meet at a socket in the state folder (`~/.minion-claude-app`), whatever `TMPDIR` each of them has; a long `TMPDIR` no longer keeps the Worker from starting. The socket-path error on macOS names `TMPDIR` and the state folder instead of `XDG_RUNTIME_DIR`.
+- `minion_connect` accepts another spelling of the Hub address set by the plugin's option (a trailing slash, `wss://`), so a fingerprint can be added after `hub_not_verified`; the next step asks for the full address, with any path after the host.
+- `registration_stopped` gives the step that fits the cause: a rejection is repeated for 15 minutes, an expired request can start again at once, a Hub without self-registration needs an administrator, and other causes are named in `detail`.
+- The sign-in and approval steps that `minion_status` and `minion_connect` give say when there is a code, that a Hub page needs a browser that reaches the Hub, and that self-approval needs a Hub user linked to the account that signed in.
+
+### Documentation
+
+- [Claude desktop app](docs/guides/claude-desktop.md) and the README: Cowork on this computer is the setup path, Duet is to be confirmed on your PC; the install steps follow the returned state; the approval paths, the Worker shared by all copies of the plugin under one OS user, the kept programs, and a Duet check that tests each grant with one direct `session_snapshot`.
+
 ## v0.33.1
 
 ### Fixed
