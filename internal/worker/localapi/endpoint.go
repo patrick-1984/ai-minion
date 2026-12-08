@@ -48,8 +48,11 @@ func validEndpointTag(tag string) bool {
 
 // EndpointSocketPath returns the control socket of the installation whose
 // state directory is stateDir: <runtime dir>/ep-<tag>/worker.sock on Unix,
-// \\.\pipe\minion-worker-<user SID>-ep-<tag> on Windows. It is never the
-// per-user socket of the normal Worker.
+// <stateDir>/ep-<tag>/worker.sock on macOS, \\.\pipe\minion-worker-<user
+// SID>-ep-<tag> on Windows. It is never the per-user socket of the normal
+// Worker. On macOS the runtime directory follows TMPDIR, which can differ
+// between the processes that must meet at this socket and can be too long
+// for a socket path; the state directory is the input they share.
 func EndpointSocketPath(env config.PathEnv, stateDir string) (string, error) {
 	tag, err := EndpointTag(stateDir)
 	if err != nil {
@@ -61,6 +64,9 @@ func EndpointSocketPath(env config.PathEnv, stateDir string) (string, error) {
 			return "", err
 		}
 		return p + "-" + tag, nil
+	}
+	if env.GOOS == "darwin" {
+		return filepath.Join(filepath.Clean(stateDir), tag, SocketName), nil
 	}
 	dir, err := env.RuntimeDir()
 	if err != nil {

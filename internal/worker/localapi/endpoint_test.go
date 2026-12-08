@@ -38,7 +38,7 @@ func TestEndpointSocketPathIsPerInstallation(t *testing.T) {
 	}{
 		{unixEnv("linux", "/run/user/1000"), "/run/user/1000/minion/" + tag + "/worker.sock"},
 		{unixEnv("linux", ""), "/tmp/minion-1000/" + tag + "/worker.sock"},
-		{unixEnv("darwin", "/run/user/1000"), "/tmp/minion-1000/" + tag + "/worker.sock"},
+		{unixEnv("darwin", "/run/user/1000"), "/home/u/.minion-claude-app/" + tag + "/worker.sock"},
 	}
 	for _, tc := range cases {
 		got, err := EndpointSocketPath(tc.env, "/home/u/.minion-claude-app")
