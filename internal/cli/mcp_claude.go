@@ -621,7 +621,8 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 				"the decision: ask the approver why, then call minion_connect again after that to start a new request."
 		case reg.State == agent.RegistrationExpired:
 			st.NextStep = "The request expired. Call minion_connect again to start a new one."
-		case strings.Contains(reg.Error, string(proto.CodeRegistrationDisabled)):
+		case strings.HasPrefix(reg.Error, string(proto.CodeRegistrationDisabled)+":"):
+			// The Hub's own answer: its code starts the text.
 			st.NextStep = "This Hub does not let Workers register by a sign-in. An administrator enables it (a sign-in provider " +
 				"with a registration domain that includes your account, or, on a Hub without sign-in providers, local accounts " +
 				"for registration); then call minion_connect again."

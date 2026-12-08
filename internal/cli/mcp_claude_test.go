@@ -211,6 +211,8 @@ func TestClaudeStatusStates(t *testing.T) {
 			Registration: &agent.RegistrationView{State: agent.RegistrationExpired, Error: "registration_expired: the registration request expired"}}, nil, claudeRegStopped},
 		{"registration disabled", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "registration_disabled: Self-registration is not enabled on this Hub. Ask for an invitation code."}}, nil, claudeRegStopped},
+		{"stopped, the code only named in the text", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "client_update_required: not registration_disabled: update the Worker"}}, nil, claudeRegStopped},
 		{"stopped on this side", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "registration: the Hub's identity changed since the registration began"}}, nil, claudeRegStopped},
 		{"approval page without HTTPS", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
@@ -273,7 +275,7 @@ func TestClaudeStatusStates(t *testing.T) {
 				// policy, and other stops name no remedy of their own.
 				want := map[string]string{agent.RegistrationRejected: "15 minutes", agent.RegistrationExpired: "expired",
 					agent.RegistrationStopped: "reason in detail"}[tc.reply.Registration.State]
-				if strings.Contains(tc.reply.Registration.Error, "registration_disabled") {
+				if strings.HasPrefix(tc.reply.Registration.Error, "registration_disabled:") {
 					want = "administrator enables it"
 				}
 				if !strings.Contains(st.NextStep, want) || (want != "administrator enables it" && strings.Contains(st.NextStep, "administrator")) {
