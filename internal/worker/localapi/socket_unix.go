@@ -45,8 +45,8 @@ func Listen(path string) (net.Listener, error) {
 		hint := "set a shorter XDG_RUNTIME_DIR"
 		if runtime.GOOS == "darwin" {
 			// macOS ignores XDG_RUNTIME_DIR: the per-user socket follows
-			// TMPDIR, the one of a Claude app installation its state folder.
-			hint = "use a shorter TMPDIR or state folder"
+			// TMPDIR.
+			hint = "set a shorter TMPDIR"
 		}
 		return nil, fmt.Errorf("localapi: the socket path %q is longer than %d bytes, which unix sockets do not allow; %s", path, maxSocketPath, hint)
 	}

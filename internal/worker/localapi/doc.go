@@ -40,7 +40,7 @@
 //   - pipe_other.go: [Dial] and [DialContext] on unix systems;
 //   - endpoint.go: the socket of the Worker of one Claude desktop app
 //     installation ([EndpointSocketPath]): <runtime dir>/ep-<tag>/worker.sock,
-//     <state dir>/ep-<tag>/worker.sock on macOS, or the user's pipe name with
+//     /tmp/minion-<uid>/ep-<tag>/worker.sock on macOS, or the user's pipe name with
 //     -ep-<tag> on Windows, never the per-user
 //     socket of the normal Worker.
 //
