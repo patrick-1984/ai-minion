@@ -555,7 +555,8 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	case reg != nil && agent.ClaudeRegistrationCause(*reg) == agent.ClaudeCauseHubUnverified:
 		st.State = claudeHubUnverified
 		st.NextStep = "This computer cannot verify the Hub's certificate. Ask an administrator for the Hub's fingerprint " +
-			"(Administration > Hub identity, 52 characters or six words) and call minion_connect again with hub_url and hub_fingerprint."
+			"(Administration > Hub identity, 52 characters or six words) and call minion_connect again with hub_fingerprint and, as " +
+			"hub_url, the full Hub address given before (with any path after the host)."
 	case reg != nil && reg.State == proto.RegisterAwaitingLogin && reg.Address == "" && len(reg.Providers) == 0,
 		reg != nil && reg.State == proto.RegisterAwaitingApproval && reg.Account == "":
 		// A registration resumed from its record, before the Hub answered.
@@ -580,18 +581,19 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 			st.NextStep = "The sign-in address " + st.SignInAddress + " is not an HTTPS address, so a password typed there would " +
 				"travel unencrypted: do not sign in there. An administrator gives the Hub an https:// address and the app connects to it."
 		} else if st.SignInCode != "" {
-			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device, check that it shows the code " + st.SignInCode +
-				", and sign in with your account. Then ask for the Minion status again."
+			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device that reaches it, check that it shows the code " +
+				st.SignInCode + ", and sign in with your account. Then ask for the Minion status again."
 		} else if len(reg.Providers) > 0 {
 			names := make([]string, 0, len(reg.Providers))
 			for _, p := range reg.Providers {
 				names = append(names, p.Name)
 			}
-			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device, choose the sign-in provider of your account there (" +
-				strings.Join(names, ", ") + ") and sign in. Then ask for the Minion status again."
+			st.NextStep = "Open " + st.SignInAddress + " (a page of the Hub; there is no code to compare) in a browser that reaches " +
+				"the Hub and trusts its certificate, choose the sign-in provider of your account there (" + strings.Join(names, ", ") +
+				") and sign in. Then ask for the Minion status again."
 		} else {
-			st.NextStep = "Open " + st.SignInAddress + " in a browser on any device and sign in with your account. Then ask for the " +
-				"Minion status again."
+			st.NextStep = "Open " + st.SignInAddress + " (a page of the Hub; there is no code to compare) in a browser that reaches " +
+				"the Hub and trusts its certificate, and sign in with your account. Then ask for the Minion status again."
 		}
 		if reg.Refused != "" {
 			st.Detail = "the last sign-in was refused: " + reg.Refused
@@ -600,10 +602,12 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 		st.State = claudeApproval
 		st.Account, st.ConfirmationCode = reg.Account, reg.ConfirmationCode
 		st.NextStep = "Signed in as " + reg.Account + ". A Hub administrator approves the Worker " + st.Worker +
-			" under Registration requests (confirmation code " + reg.ConfirmationCode + ")"
+			" under Registration requests after checking that the request shows the confirmation code " + reg.ConfirmationCode +
+			" and its owner (the Hub user linked to that account; for an account without one, the administrator chooses the owner)"
 		st.ApproveURL = reg.ApproveURL
 		if u, err := url.Parse(reg.ApproveURL); err == nil && strings.EqualFold(u.Scheme, "https") {
-			st.NextStep += "; with a Hub account of your own you can approve it at " + reg.ApproveURL + " with that code"
+			st.NextStep += "; a Hub user whose account is linked to this sign-in (or who signed in with that local Hub account) can " +
+				"instead sign in to the Hub and approve it at " + reg.ApproveURL + " with that code"
 		} else if reg.ApproveURL != "" {
 			st.NextStep += "; its registration page " + reg.ApproveURL + " is not an HTTPS address: do not type a password there"
 		}
@@ -611,7 +615,20 @@ func (e *claudeEndpoint) status(ctx context.Context, caller string) appStatus {
 	case reg != nil:
 		st.State = claudeRegStopped
 		st.Detail = e.scrub(reg.Error)
-		st.NextStep = "The registration ended (" + reg.State + "). Call minion_connect again to start a new one."
+		switch {
+		case reg.State == agent.RegistrationRejected:
+			st.NextStep = "An approver rejected the request. The Hub answers this Worker with that rejection for 15 minutes after " +
+				"the decision: ask the approver why, then call minion_connect again after that to start a new request."
+		case reg.State == agent.RegistrationExpired:
+			st.NextStep = "The request expired. Call minion_connect again to start a new one."
+		case strings.Contains(reg.Error, string(proto.CodeRegistrationDisabled)):
+			st.NextStep = "This Hub does not let Workers register by a sign-in. An administrator enables it (a sign-in provider " +
+				"with a registration domain that includes your account, or, on a Hub without sign-in providers, local accounts " +
+				"for registration); then call minion_connect again."
+		default:
+			st.NextStep = "The registration stopped for the reason in detail. Resolve that, then call minion_connect again to " +
+				"start a new one."
+		}
 	case r.State == string(agent.ConnConnected) && pending:
 		st.State = claudeApproval
 		st.NextStep = "An administrator approves the Worker " + st.Worker + " in the Hub (Workers)."

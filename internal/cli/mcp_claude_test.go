@@ -207,6 +207,12 @@ func TestClaudeStatusStates(t *testing.T) {
 			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: agent.ErrRegisterHubUnverified.Error()}}, nil, claudeHubUnverified},
 		{"rejected", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: agent.RegistrationRejected, Error: "rejected at https://user:secret-token@hub/x?token=secret-token"}}, nil, claudeRegStopped},
+		{"expired", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationExpired, Error: "registration_expired: the registration request expired"}}, nil, claudeRegStopped},
+		{"registration disabled", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "registration_disabled: Self-registration is not enabled on this Hub. Ask for an invitation code."}}, nil, claudeRegStopped},
+		{"stopped on this side", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
+			Registration: &agent.RegistrationView{State: agent.RegistrationStopped, Error: "registration: the Hub's identity changed since the registration began"}}, nil, claudeRegStopped},
 		{"approval page without HTTPS", "https://hub", agent.LiveStatusReply{State: "idle", Reason: agent.ReasonNotEnrolled,
 			Registration: &agent.RegistrationView{State: proto.RegisterAwaitingApproval, Account: "alice@example.com", ConfirmationCode: "1",
 				ApproveURL: "http://hub/register/1"}}, nil, claudeApproval},
@@ -254,14 +260,33 @@ func TestClaudeStatusStates(t *testing.T) {
 				if len(tc.reply.Registration.Providers) > 0 && !strings.Contains(st.NextStep, "A, B") {
 					t.Errorf("providers %+v", st)
 				}
+				// A Hub page has no code; it needs a browser that reaches the Hub.
+				if r := tc.reply.Registration; r.Address != "" && r.SignInCode == "" && !strings.Contains(st.NextStep, "reaches the Hub and trusts its certificate") {
+					t.Errorf("Hub page sign-in %+v", st)
+				}
 			case claudeRegStopped:
 				if strings.Contains(st.Detail, "secret-token") {
 					t.Errorf("a credential reached the status: %+v", st)
+				}
+				// The next step fits the cause: a rejection is repeated for
+				// 15 minutes, only a disabled registration needs the Hub's
+				// policy, and other stops name no remedy of their own.
+				want := map[string]string{agent.RegistrationRejected: "15 minutes", agent.RegistrationExpired: "expired",
+					agent.RegistrationStopped: "reason in detail"}[tc.reply.Registration.State]
+				if strings.Contains(tc.reply.Registration.Error, "registration_disabled") {
+					want = "administrator enables it"
+				}
+				if !strings.Contains(st.NextStep, want) || (want != "administrator enables it" && strings.Contains(st.NextStep, "administrator")) {
+					t.Errorf("stopped: next step %q, want %q", st.NextStep, want)
 				}
 			case claudeApproval:
 				if r := tc.reply.Registration; r != nil && (st.Account != r.Account || st.ConfirmationCode != r.ConfirmationCode ||
 					!strings.Contains(st.NextStep, "Registration requests")) {
 					t.Errorf("approval %+v", st)
+				}
+				// Self-approval needs a Hub user linked to the sign-in.
+				if r := tc.reply.Registration; r != nil && strings.HasPrefix(r.ApproveURL, "https://") && !strings.Contains(st.NextStep, "linked to this sign-in") {
+					t.Errorf("approval without the linked-account rule %+v", st)
 				}
 				if r := tc.reply.Registration; r != nil && strings.HasPrefix(r.ApproveURL, "http://") && !strings.Contains(st.NextStep, "not an HTTPS address") {
 					t.Errorf("no warning for a page without HTTPS: %+v", st)
