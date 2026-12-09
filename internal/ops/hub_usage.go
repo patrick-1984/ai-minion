@@ -148,7 +148,16 @@ type UsageBucket struct {
 	Label     string   `json:"label"`
 	Position  int      `json:"position"`
 	Nominated []string `json:"nominated,omitempty"` // "user" and/or "domain": where this bucket is published
+	// Visibility is who may read the bucket's aggregate statistics:
+	// "private" (only you) or "hub" (every signed-in user of this Hub).
+	Visibility string `json:"visibility"`
 }
+
+// Values of UsageBucket.Visibility.
+const (
+	UsageBucketPrivate = "private"
+	UsageBucketHub     = "hub"
+)
 
 type UsageBucketListArgs struct{}
 type UsageBucketListResult struct {
@@ -167,9 +176,16 @@ type UsageBucketSetArgs struct {
 	Members   []string `json:"members,omitempty"`    // canonical member IDs
 	WorkerIDs []string `json:"worker_ids,omitempty"` // all visible members on these Workers
 	All       bool     `json:"all,omitempty"`
+	// Visibility on save: "private" or "hub"; empty keeps the current value
+	// (a new bucket is private). A save of an existing bucket with a
+	// visibility and no label changes only the visibility.
+	Visibility string `json:"visibility,omitempty"`
 }
 
 func (a UsageBucketSetArgs) Validate() error {
+	if a.Visibility != "" && a.Visibility != UsageBucketPrivate && a.Visibility != UsageBucketHub {
+		return invalid("visibility", "choose private or hub")
+	}
 	if a.Kind != "session" && a.Kind != "provider" {
 		return invalid("kind", "choose session or provider")
 	}
@@ -181,6 +197,10 @@ func (a UsageBucketSetArgs) Validate() error {
 	}
 	switch a.Action {
 	case "save":
+		// An existing bucket's visibility alone changes without a label.
+		if a.BucketID != "" && a.Visibility != "" && a.Label == "" {
+			break
+		}
 		if strings.TrimSpace(a.Label) == "" || !usageText(a.Label, 80) {
 			return invalid("label", "a name of at most 80 bytes is required")
 		}
@@ -208,6 +228,25 @@ func (a UsageBucketSetArgs) Validate() error {
 	return nil
 }
 
+// OpUsageSharedList lists the buckets shared with everyone on the Hub.
+const OpUsageSharedList = "usage_shared_list"
+
+type UsageSharedListArgs struct{}
+
+// UsageSharedBucket is one shared bucket: the same aggregate slot a
+// nomination publishes to Workers (slot scope "hub"). It names no owner.
+type UsageSharedBucket struct {
+	Yours bool         `json:"yours,omitempty"` // the caller's own bucket
+	Slot  UsageSlotDoc `json:"slot"`
+}
+
+type UsageSharedListResult struct {
+	GeneratedAt int64               `json:"generated_at"`
+	Buckets     []UsageSharedBucket `json:"buckets"`
+	// Truncated is true when more buckets are shared than one read returns.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
 type UsageBucketSetResult struct {
 	ID      string `json:"id,omitempty"`
 	Updated int64  `json:"updated"`
@@ -217,7 +256,8 @@ func init() {
 	read := MustActionSet(ActionRead)
 	Register(Op{Name: OpUsageList, Summary: "Read authorized Worker, session or account usage statistics, including metadata for unshared sessions on your Workers.", Scope: ScopeHub, Actions: read, Args: reflect.TypeFor[UsageListArgs](), Result: reflect.TypeFor[UsageListResult]()})
 	Register(Op{Name: OpUsageBucketList, Summary: "List your private usage buckets.", Scope: ScopeHub, Actions: read, Args: reflect.TypeFor[UsageBucketListArgs](), Result: reflect.TypeFor[UsageBucketListResult]()})
-	Register(Op{Name: OpUsageBucketSet, Summary: "Save, reorder, delete or assign members to your private usage buckets.", Scope: ScopeHub, Actions: MustActionSet(ActionOperate), Mutates: true, Args: reflect.TypeFor[UsageBucketSetArgs](), Result: reflect.TypeFor[UsageBucketSetResult]()})
+	Register(Op{Name: OpUsageSharedList, Summary: "Read the usage buckets their owners made visible to everyone on this Hub: label, kind and aggregate meters only; no owner, session names, folders, account labels or member ids.", Scope: ScopeHub, Actions: read, Args: reflect.TypeFor[UsageSharedListArgs](), Result: reflect.TypeFor[UsageSharedListResult]()})
+	Register(Op{Name: OpUsageBucketSet, Summary: "Save, reorder, delete or assign members to your usage buckets, and set who may read a bucket's statistics (visibility private or hub).", Scope: ScopeHub, Actions: MustActionSet(ActionOperate), Mutates: true, Args: reflect.TypeFor[UsageBucketSetArgs](), Result: reflect.TypeFor[UsageBucketSetResult]()})
 	Register(Op{Name: OpWorkerUsage, Summary: "Read registered Worker usage metadata and optionally refresh its installed harness inventory.", Scope: ScopeWorker, Actions: read, Args: reflect.TypeFor[WorkerUsageArgs](), Result: reflect.TypeFor[UsageReport]()})
 }
 

@@ -5182,13 +5182,17 @@
           },
           "position": {
             "type": "integer"
+          },
+          "visibility": {
+            "type": "string"
           }
         },
         "required": [
           "id",
           "kind",
           "label",
-          "position"
+          "position",
+          "visibility"
         ],
         "type": "object"
       },
@@ -5239,6 +5243,9 @@
           },
           "position": {
             "type": "integer"
+          },
+          "visibility": {
+            "type": "string"
           },
           "worker_ids": {
             "items": {
@@ -6257,6 +6264,45 @@
           "observed_at",
           "source",
           "worker_id"
+        ],
+        "type": "object"
+      },
+      "UsageSharedBucket": {
+        "properties": {
+          "slot": {
+            "$ref": "#/components/schemas/UsageSlotDoc"
+          },
+          "yours": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "slot"
+        ],
+        "type": "object"
+      },
+      "UsageSharedListArgs": {
+        "properties": {},
+        "type": "object"
+      },
+      "UsageSharedListResult": {
+        "properties": {
+          "buckets": {
+            "items": {
+              "$ref": "#/components/schemas/UsageSharedBucket"
+            },
+            "type": "array"
+          },
+          "generated_at": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "buckets",
+          "generated_at"
         ],
         "type": "object"
       },
@@ -17569,7 +17615,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Save, reorder, delete or assign members to your private usage buckets.",
+        "summary": "Save, reorder, delete or assign members to your usage buckets, and set who may read a bucket's statistics (visibility private or hub).",
         "x-minion-actions": [
           "operate"
         ],
@@ -18329,6 +18375,161 @@
           }
         },
         "summary": "Preview the nominated usage document your Workers receive: the Hub-wide pair and your own pair. Labels are plain untrusted text; no session names, folders, account labels or member ids.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/usage_shared_list": {
+      "get": {
+        "operationId": "usage_shared_list_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSharedListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read the usage buckets their owners made visible to everyone on this Hub: label, kind and aggregate meters only; no owner, session names, folders, account labels or member ids.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "usage_shared_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageSharedListArgs"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSharedListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Read the usage buckets their owners made visible to everyone on this Hub: label, kind and aggregate meters only; no owner, session names, folders, account labels or member ids.",
         "x-minion-actions": [
           "read"
         ],

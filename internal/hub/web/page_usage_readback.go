@@ -46,6 +46,8 @@ type usagePreview struct {
 	Generated   string
 	Slots       []usagePreviewSlot
 	Empty       bool
+	// Truncated: more buckets are shared than one read returns.
+	Truncated bool
 }
 
 // usageConfirmation names the data, the receivers and the local-read exposure.
@@ -181,6 +183,24 @@ func buildUsagePreview(doc ops.UsageMeters, now time.Time) usagePreview {
 		out.Slots = append(out.Slots, slot)
 	}
 	out.Empty = len(doc.Slots) == 0
+	return out
+}
+
+// buildUsageShared renders the buckets shared with everyone on the Hub like
+// the read-back preview; only the viewer's own buckets are marked as theirs.
+func buildUsageShared(res ops.UsageSharedListResult, now time.Time) usagePreview {
+	doc := ops.UsageMeters{GeneratedAt: res.GeneratedAt}
+	for _, b := range res.Buckets {
+		doc.Slots = append(doc.Slots, b.Slot)
+	}
+	out := buildUsagePreview(doc, now)
+	for i, b := range res.Buckets {
+		out.Slots[i].Scope = "Shared"
+		if b.Yours {
+			out.Slots[i].Scope = "Shared by you"
+		}
+	}
+	out.Truncated = res.Truncated
 	return out
 }
 

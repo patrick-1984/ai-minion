@@ -36,6 +36,9 @@ type usagePage struct {
 	DomainSlots                                                             []usageDomainSlotView
 	DomainUnavailable, AllowRepublish                                       bool
 	Preview                                                                 usagePreview
+	// Shared holds the buckets their owners made visible to everyone on
+	// this Hub, as read-only aggregate slots.
+	Shared usagePreview
 	// ExporterMissing names the Workers with Claude Code but without the
 	// Minion exporter; ExporterInstalled is true when any Worker has it.
 	ExporterMissing   []string
@@ -507,6 +510,12 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 				p.Preview.Unavailable = true
 			} else {
 				p.Preview = buildUsagePreview(doc, usagePreviewNow())
+			}
+			var shared ops.UsageSharedListResult
+			if err := c.CallOp(r, ops.OpUsageSharedList, ops.UsageSharedListArgs{}, &shared); err != nil {
+				p.Shared.Unavailable = true
+			} else {
+				p.Shared = buildUsageShared(shared, usagePreviewNow())
 			}
 		}
 		return p, nil
@@ -983,6 +992,9 @@ func usageQueueAccount(r *http.Request, c OpCaller, account string) string {
 
 func usageBucketForm(r *http.Request) (ops.UsageBucketSetArgs, error) {
 	a := ops.UsageBucketSetArgs{Action: r.PostFormValue("action"), Kind: r.PostFormValue("kind"), BucketID: r.PostFormValue("bucket"), Label: r.PostFormValue("label")}
+	if a.Action == "save" {
+		a.Visibility = r.PostFormValue("visibility")
+	}
 	position, err := usagePosition(r.PostFormValue("position"))
 	if err != nil {
 		return a, err

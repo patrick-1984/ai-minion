@@ -167,6 +167,19 @@ func initUsage(ctx context.Context, env *Env) error {
 		return err
 	}
 
+	// Buckets shared with everyone on the Hub: any signed-in user with their
+	// own session or full-scope key reads the aggregate slots; the store
+	// returns nothing unless the viewer is an active account with a grant.
+	if err = api.HandleTyped(r, ops.OpUsageSharedList, func(ctx context.Context, c *api.Call, _ ops.UsageSharedListArgs) (ops.UsageSharedListResult, error) {
+		viewer := usageBucketOwner(c.Principal)
+		if viewer == "" {
+			return ops.UsageSharedListResult{}, usageForbidden()
+		}
+		return readback.sharedBuckets(ctx, viewer)
+	}, api.WithResource(usageUserResource)); err != nil {
+		return err
+	}
+
 	if err = api.HandleTyped(r, ops.OpUsageNominationSet, func(ctx context.Context, c *api.Call, a ops.UsageNominationSetArgs) (ops.UsageNominationSetResult, error) {
 		owner := usageBucketOwner(c.Principal)
 		if owner == "" {

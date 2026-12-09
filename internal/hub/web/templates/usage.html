@@ -432,7 +432,7 @@
 <label class="field">Destination
   <select name="bucket">
     <option value="">Unassigned</option>
-    {{range .Buckets}}{{if eq .Kind $.Kind}}<option value="{{.ID}}">{{.Label}}</option>{{end}}{{end}}
+    {{range .Buckets}}{{if eq .Kind $.Kind}}<option value="{{.ID}}">{{.Label}}{{if eq .Visibility "hub"}} (shown to everyone){{end}}</option>{{end}}{{end}}
   </select>
 </label>
 {{end}}
@@ -507,7 +507,7 @@
 <section aria-labelledby="consent-h" class="usage-consent">
   <h2 id="consent-h">Your publication consent</h2>
   <p class="muted">This is separate from Worker monitoring. One switch decides whether usage that other people publish may include observations of your own sessions and accounts. It is off unless you turn it on.</p>
-  <p class="muted">When it is on, two kinds of publication can include your observations. First, personal nominations of other people who may view your Workers: they can include your observations in a bucket they show on their own Workers. Second, domain nominations: an administrator can publish a bucket to every approved Worker of this Hub, including Workers of other people, and a one-source bucket can reveal that your usage is the only source. On a Worker that runs as root, every local account on that computer can read the published copy. Turn it off to keep your observations out of other people's buckets and domain buckets; it does not affect the buckets you publish from your own observations.</p>
+  <p class="muted">When it is on, three kinds of publication can include your observations. First, personal nominations of other people who may view your Workers: they can include your observations in a bucket they show on their own Workers. Second, domain nominations: an administrator can publish a bucket to every approved Worker of this Hub, including Workers of other people, and a one-source bucket can reveal that your usage is the only source. Third, shared buckets: a person who may view your Workers can make a bucket visible to everyone on this Hub, who then see its aggregate meters on the Usage page. On a Worker that runs as root, every local account on that computer can read the published copy. Turn it off to keep your observations out of other people's buckets, domain buckets and shared buckets; it does not affect the buckets you publish from your own observations.</p>
   <form class="usage-fields" method="post" action="/usage/publication" hx-post="/usage/publication" hx-target="#usage-result" hx-disabled-elt="find button">
     {{template "usage_form_state" $p}}
     <span class="badge" data-tone="{{if $p.AllowRepublish}}warning{{else}}info{{end}}">{{if $p.AllowRepublish}}Allowed{{else}}Not allowed{{end}}</span>
@@ -537,7 +537,7 @@
       {{template "usage_form_state" $p}}
       <input type="hidden" name="kind" value="{{$b.Kind}}">
       <input type="hidden" name="bucket" value="{{$b.ID}}">
-      <div class="usage-heading"><h3>{{$b.Label}}</h3><span class="badge">{{.KindLabel}}</span></div>
+      <div class="usage-heading"><h3>{{$b.Label}}</h3><span class="badge">{{.KindLabel}}</span>{{if eq $b.Visibility "hub"}}<span class="badge" data-tone="warning">Shown to everyone</span>{{end}}</div>
       <div class="usage-fields">
         <label class="field">Name <input name="label" value="{{$b.Label}}" maxlength="80" required></label>
         <label class="field">Display order <input name="position" type="number" min="0" max="1000000" value="{{$b.Position}}"></label>
@@ -547,6 +547,20 @@
         <button type="submit" name="action" value="delete" class="btn btn-secondary" formnovalidate>Remove bucket</button>
       </div>
     </form>
+    <div class="usage-window">
+      <h4>Show to everyone on this Hub</h4>
+      <form method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
+        {{template "usage_form_state" $p}}
+        <input type="hidden" name="action" value="save"><input type="hidden" name="kind" value="{{$b.Kind}}"><input type="hidden" name="bucket" value="{{$b.ID}}">
+        {{if eq $b.Visibility "hub"}}
+        <p><span class="badge" data-tone="info">Shown</span> Everyone on this Hub sees this bucket under Shared buckets.</p>
+        <input type="hidden" name="visibility" value="private"><button type="submit" class="btn btn-secondary">Stop showing to everyone</button>
+        {{else}}
+        <p class="help">Everyone on this Hub then sees the bucket name and its aggregate meters (remaining, used, limit, reset, pace and freshness) under Shared buckets, never your name, session names, folders, account labels or member ids. Other people's observations count only when they allowed it in their publication consent. This is separate from showing the bucket on Workers.</p>
+        <input type="hidden" name="visibility" value="hub"><button type="submit" class="btn btn-secondary">Show to everyone on this Hub</button>
+        {{end}}
+      </form>
+    </div>
     <div class="usage-window">
       <h4>Show on my Workers</h4>
       {{template "usage_nominate" .User}}
@@ -564,6 +578,13 @@
     <h2 id="preview-h">Worker read-back preview</h2>
     <p class="muted">This is the document your Workers receive. Meters only: no session names, folders, account labels or member ids.</p>
     {{template "usage_preview" $p.Preview}}
+  </section>
+  <section aria-labelledby="shared-h" class="usage-preview">
+    <h2 id="shared-h">Shared buckets</h2>
+    <p class="muted">Buckets that their owners show to everyone on this Hub. Read only: name and aggregate meters; no owner, session names, folders, account labels or member ids.</p>
+    {{if $p.Shared.Unavailable}}<p class="notice notice-warn">Shared buckets could not be read right now. Reload the page to try again.</p>
+    {{else if $p.Shared.Empty}}<p class="muted">No bucket is shared on this Hub yet.</p>{{else}}{{template "usage_preview" $p.Shared}}{{end}}
+    {{if $p.Shared.Truncated}}<p class="help">More buckets are shared than this page shows.</p>{{end}}
   </section>
   {{else}}
   <p class="muted">Token buckets are available in your own signed-in account.</p>
