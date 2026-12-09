@@ -23,16 +23,20 @@ func TestUsageSharedBucketsSwitchAndView(t *testing.T) {
 	mustHave(t, body, "Shared buckets", "Shown to everyone", "Stop showing to everyone", "Show to everyone on this Hub",
 		`name="visibility" value="private"`, `name="visibility" value="hub"`, "Shared by you", "75.0%", "&lt;b&gt;Team&lt;/b&gt;",
 		"More buckets are shared than this page shows.", "Third, shared buckets", "separate from showing the bucket on Workers")
-	mustNotHave(t, body, "<b>Team</b>")
+	mustNotHave(t, body, "<b>Team</b>", `name="label" value="Mine shared"><input type="hidden" name="position"`)
 
 	// The switch submits visibility; the rename form does not, so a stale tab
 	// cannot change it.
-	onbPost(t, onbUser(t), "/usage/bucket", url.Values{"for_user": {onbUserID}, "view": {"buckets"}, "action": {"save"}, "kind": {"provider"}, "bucket": {"b"}, "label": {"Mine private"}, "position": {"0"}, "visibility": {"hub"}})
+	onbPost(t, onbUser(t), "/usage/bucket", url.Values{"for_user": {onbUserID}, "view": {"buckets"}, "action": {"save"}, "kind": {"provider"}, "bucket": {"b"}, "visibility": {"hub"}})
 	onbPost(t, onbUser(t), "/usage/bucket", url.Values{"for_user": {onbUserID}, "view": {"buckets"}, "action": {"save"}, "kind": {"provider"}, "bucket": {"b"}, "label": {"Renamed"}, "position": {"0"}})
 	c := f.called(ops.OpUsageBucketSet)
-	if len(c) != 2 || c[0].Args["visibility"] != "hub" || c[1].Args["visibility"] != nil {
+	if len(c) != 2 || c[0].Args["visibility"] != "hub" || c[0].Args["label"] != nil || c[1].Args["visibility"] != nil {
 		t.Fatalf("calls %+v", c)
 	}
+
+	// A move menu marks a destination that is shown to everyone.
+	connect(t, usagePageFixtures().reply(ops.OpUsageBucketList, ops.UsageBucketListResult{Buckets: []ops.UsageBucket{{ID: "a", Kind: "session", Label: "Release validation", Visibility: ops.UsageBucketHub}}}))
+	mustHave(t, mainOf(t, onbGet(t, onbUser(t), "/usage?view=sessions").Body.String()), "Release validation (shown to everyone)")
 
 	// Unavailable and empty.
 	connect(t, readbackFixtures(nil, false, &ops.UsageMeters{}, nil))

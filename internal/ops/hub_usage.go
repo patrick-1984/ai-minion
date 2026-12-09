@@ -177,7 +177,8 @@ type UsageBucketSetArgs struct {
 	WorkerIDs []string `json:"worker_ids,omitempty"` // all visible members on these Workers
 	All       bool     `json:"all,omitempty"`
 	// Visibility on save: "private" or "hub"; empty keeps the current value
-	// (a new bucket is private).
+	// (a new bucket is private). A save of an existing bucket with a
+	// visibility and no label changes only the visibility.
 	Visibility string `json:"visibility,omitempty"`
 }
 
@@ -196,6 +197,10 @@ func (a UsageBucketSetArgs) Validate() error {
 	}
 	switch a.Action {
 	case "save":
+		// An existing bucket's visibility alone changes without a label.
+		if a.BucketID != "" && a.Visibility != "" && a.Label == "" {
+			break
+		}
 		if strings.TrimSpace(a.Label) == "" || !usageText(a.Label, 80) {
 			return invalid("label", "a name of at most 80 bytes is required")
 		}

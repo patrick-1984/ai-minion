@@ -20,7 +20,7 @@ Session lists order names naturally: `wb-2` comes before `wb-10`.
 
 **Sessions** shows disclosed metadata, including start/end observations, folder, harness, model and available counters. **History** contains cumulative snapshots. Diagnostic events carry lifecycle types and timestamps. Prompts, task descriptions, commands, tool payloads and console output are outside the Usage report.
 
-**Token buckets** organize either sessions or provider identities. Select individual members, all members on a Worker or all accessible members. A member can move to one bucket at a time within its kind or remain unassigned. This affects your view only.
+**Token buckets** organize either sessions or provider identities. Select individual members, all members on a Worker or all accessible members. A member can move to one bucket at a time within its kind or remain unassigned. This affects your view only, unless the bucket is shown to everyone (marked **shown to everyone** in the move menu): then its observations count in what everyone sees.
 
 ## Show a bucket to everyone on this Hub (shared buckets)
 

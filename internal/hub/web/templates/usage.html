@@ -432,7 +432,7 @@
 <label class="field">Destination
   <select name="bucket">
     <option value="">Unassigned</option>
-    {{range .Buckets}}{{if eq .Kind $.Kind}}<option value="{{.ID}}">{{.Label}}</option>{{end}}{{end}}
+    {{range .Buckets}}{{if eq .Kind $.Kind}}<option value="{{.ID}}">{{.Label}}{{if eq .Visibility "hub"}} (shown to everyone){{end}}</option>{{end}}{{end}}
   </select>
 </label>
 {{end}}
@@ -552,7 +552,6 @@
       <form method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
         {{template "usage_form_state" $p}}
         <input type="hidden" name="action" value="save"><input type="hidden" name="kind" value="{{$b.Kind}}"><input type="hidden" name="bucket" value="{{$b.ID}}">
-        <input type="hidden" name="label" value="{{$b.Label}}"><input type="hidden" name="position" value="{{$b.Position}}">
         {{if eq $b.Visibility "hub"}}
         <p><span class="badge" data-tone="info">Shown</span> Everyone on this Hub sees this bucket under Shared buckets.</p>
         <input type="hidden" name="visibility" value="private"><button type="submit" class="btn btn-secondary">Stop showing to everyone</button>

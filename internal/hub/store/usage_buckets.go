@@ -113,6 +113,11 @@ func (s *Store) SetUsageBucketAs(ctx context.Context, owner string, authorized [
 				if err = s.setBucketVisibilityTx(ctx, tx, owner, args, auth); err != nil {
 					return err
 				}
+				if args.Label == "" {
+					// Visibility only: name and order stay as they are now.
+					result.Updated = 1
+					return nil
+				}
 				change, err = tx.ExecContext(ctx, `UPDATE usage_buckets SET label=?,position=? WHERE owner_id=? AND kind=? AND id=?`, strings.TrimSpace(args.Label), args.Position, owner, args.Kind, args.BucketID)
 			}
 		case "delete":

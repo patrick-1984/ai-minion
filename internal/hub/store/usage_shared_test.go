@@ -56,6 +56,19 @@ func TestSharedBucketDefaultPrivateAndKeptOnSave(t *testing.T) {
 	if err := f.share("alice", "session", b, "mine", ops.UsageBucketHub, []string{"w1"}); err != nil {
 		t.Fatal(err)
 	}
+	// The switch alone (no label) keeps a newer name and order.
+	if _, err := f.s.SetUsageBucket(ctx, "alice", f.workers, ops.UsageBucketSetArgs{Action: "save", Kind: "session", BucketID: b, Label: "newer", Position: 7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.share("alice", "session", b, "", ops.UsageBucketPrivate, nil); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := f.s.UsageBuckets(ctx, "alice"); list[0].Label != "newer" || list[0].Position != 7 || list[0].Visibility != ops.UsageBucketPrivate {
+		t.Fatalf("visibility-only save changed metadata: %+v", list)
+	}
+	if err := f.share("alice", "session", b, "", ops.UsageBucketHub, nil); err != nil {
+		t.Fatal(err)
+	}
 	// A rename without visibility keeps it shared.
 	if err := f.share("alice", "session", b, "renamed", "", nil); err != nil {
 		t.Fatal(err)
@@ -71,7 +84,7 @@ func TestSharedBucketDefaultPrivateAndKeptOnSave(t *testing.T) {
 		t.Fatalf("viewer without a grant: %+v", got)
 	}
 	var n int
-	if err := f.s.db.QueryRow(`SELECT count(*) FROM audit_events WHERE action='usage.bucket.visibility'`).Scan(&n); err != nil || n != 1 {
+	if err := f.s.db.QueryRow(`SELECT count(*) FROM audit_events WHERE action='usage.bucket.visibility'`).Scan(&n); err != nil || n != 3 {
 		t.Fatalf("audit rows %d %v", n, err)
 	}
 	if err := f.share("alice", "session", b, "renamed", ops.UsageBucketPrivate, nil); err != nil {
