@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Hub only: Workers do not need this update. Nothing changed in the Worker, the clients (thin clients, Android app, tray, Claude desktop app) or the protocol; they can stay on v0.33.2. The release still builds every asset so that installers that pick a version find a complete release.
+
+### Added
+
+- **Shared token buckets.** Each token bucket on the Usage page has **Show to everyone on this Hub**: every signed-in user of the Hub then sees, read only under **Shared buckets**, the bucket name, its kind and its aggregate meters (the same meters a nomination publishes to Workers), never the owner's name, session names, folders, account labels or member ids. Buckets stay private by default, and private buckets stay private from administrators too; administrators can show their own buckets the same way. Other people's observations count only under their existing publication consent, whose text now names this third audience. New read operation `usage_shared_list`; `usage_bucket_set` takes an optional `visibility` (`private` or `hub`) on `save`, and `usage_bucket_list` returns it. Changes are audited as `usage.bucket.visibility`. The Hub database moves to schema 0052; going back to v0.33.2 needs the backup taken before the upgrade ([Usage](docs/guides/usage.md#show-a-bucket-to-everyone-on-this-hub-shared-buckets)).
+
 ## v0.33.2
 
 ### Fixed

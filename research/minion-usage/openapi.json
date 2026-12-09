@@ -75,13 +75,17 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "visibility": {
+                  "type": "string"
                 }
               },
               "required": [
                 "id",
                 "kind",
                 "label",
-                "position"
+                "position",
+                "visibility"
               ],
               "additionalProperties": false
             }
@@ -134,6 +138,9 @@
           },
           "all": {
             "type": "boolean"
+          },
+          "visibility": {
+            "type": "string"
           }
         },
         "required": [
@@ -2383,6 +2390,185 @@
         ],
         "additionalProperties": false
       },
+      "UsageSharedListArgs": {
+        "type": "object",
+        "additionalProperties": false
+      },
+      "UsageSharedListResult": {
+        "type": "object",
+        "properties": {
+          "generated_at": {
+            "type": "integer"
+          },
+          "buckets": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "yours": {
+                  "type": "boolean"
+                },
+                "slot": {
+                  "type": "object",
+                  "properties": {
+                    "slot": {
+                      "type": "object",
+                      "properties": {
+                        "scope": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string"
+                        },
+                        "label": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "scope",
+                        "kind",
+                        "label"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "headline": {
+                      "type": "string"
+                    },
+                    "omitted_groups": {
+                      "type": "integer"
+                    },
+                    "meters": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "metric": {
+                            "type": "string"
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string"
+                          },
+                          "used": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "remaining": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "limit": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "used_percent": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "remaining_percent": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "resets_at": {
+                            "type": [
+                              "null",
+                              "integer"
+                            ]
+                          },
+                          "duration_ms": {
+                            "type": [
+                              "null",
+                              "integer"
+                            ]
+                          },
+                          "pace": {
+                            "type": "string"
+                          },
+                          "observed_at": {
+                            "type": "integer"
+                          },
+                          "expires_at": {
+                            "type": "integer"
+                          },
+                          "coverage": {
+                            "type": "object",
+                            "properties": {
+                              "known": {
+                                "type": "integer"
+                              },
+                              "stale": {
+                                "type": "integer"
+                              },
+                              "unknown": {
+                                "type": "integer"
+                              }
+                            },
+                            "required": [
+                              "known",
+                              "stale",
+                              "unknown"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "metric",
+                          "label",
+                          "unit",
+                          "observed_at",
+                          "expires_at",
+                          "coverage"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "slot",
+                    "omitted_groups",
+                    "meters"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "slot"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "generated_at",
+          "buckets"
+        ],
+        "additionalProperties": false
+      },
       "WorkerUsageArgs": {
         "type": "object",
         "properties": {
@@ -2527,7 +2713,7 @@
             "description": "Hub API error"
           }
         },
-        "summary": "Save, reorder, delete or assign members to your private usage buckets."
+        "summary": "Save, reorder, delete or assign members to your usage buckets, and set who may read a bucket's statistics (visibility private or hub)."
       }
     },
     "/api/v1/ops/usage_collector_set": {
@@ -2642,6 +2828,44 @@
           }
         },
         "summary": "Preview the nominated usage document your Workers receive: the Hub-wide pair and your own pair. Labels are plain untrusted text; no session names, folders, account labels or member ids."
+      }
+    },
+    "/api/v1/ops/usage_shared_list": {
+      "post": {
+        "operationId": "usage_shared_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageSharedListArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageSharedListResult"
+                }
+              }
+            },
+            "description": "Authorized usage result"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            },
+            "description": "Hub API error"
+          }
+        },
+        "summary": "Read the usage buckets their owners made visible to everyone on this Hub: label, kind and aggregate meters only; no owner, session names, folders, account labels or member ids."
       }
     },
     "/api/v1/ops/worker_usage": {

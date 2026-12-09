@@ -11,9 +11,11 @@ import (
 )
 
 // UsageBuckets always uses the authenticated caller's own ID, including for
-// an administrator. This table has no domain-wide browsing operation.
+// an administrator. This table has no domain-wide browsing operation; the
+// buckets shared with the whole Hub are read as aggregates only
+// ([Store.UsageSharedSnapshot]).
 func (s *Store) UsageBuckets(ctx context.Context, owner string) ([]ops.UsageBucket, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,kind,label,position FROM usage_buckets WHERE owner_id=? ORDER BY kind,position,label,id`, owner)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,kind,label,position,visibility FROM usage_buckets WHERE owner_id=? ORDER BY kind,position,label,id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -21,7 +23,7 @@ func (s *Store) UsageBuckets(ctx context.Context, owner string) ([]ops.UsageBuck
 	out := []ops.UsageBucket{}
 	for rows.Next() {
 		var b ops.UsageBucket
-		if err := rows.Scan(&b.ID, &b.Kind, &b.Label, &b.Position); err != nil {
+		if err := rows.Scan(&b.ID, &b.Kind, &b.Label, &b.Position, &b.Visibility); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -99,8 +101,18 @@ func (s *Store) SetUsageBucketAs(ctx context.Context, owner string, authorized [
 		case "save":
 			if args.BucketID == "" {
 				result.ID = NewID()
-				change, err = tx.ExecContext(ctx, `INSERT INTO usage_buckets(id,owner_id,kind,label,position) VALUES(?,?,?,?,?)`, result.ID, owner, args.Kind, strings.TrimSpace(args.Label), args.Position)
+				vis := args.Visibility
+				if vis == "" {
+					vis = ops.UsageBucketPrivate
+				}
+				change, err = tx.ExecContext(ctx, `INSERT INTO usage_buckets(id,owner_id,kind,label,position,visibility) VALUES(?,?,?,?,?,?)`, result.ID, owner, args.Kind, strings.TrimSpace(args.Label), args.Position, vis)
+				if err == nil && vis != ops.UsageBucketPrivate {
+					err = s.usageAudit(ctx, tx, auditActor(owner, auth.Credential), "usage.bucket.visibility", args.Kind+"/"+result.ID+"/"+vis)
+				}
 			} else {
+				if err = s.setBucketVisibilityTx(ctx, tx, owner, args, auth); err != nil {
+					return err
+				}
 				change, err = tx.ExecContext(ctx, `UPDATE usage_buckets SET label=?,position=? WHERE owner_id=? AND kind=? AND id=?`, strings.TrimSpace(args.Label), args.Position, owner, args.Kind, args.BucketID)
 			}
 		case "delete":
@@ -115,11 +127,18 @@ func (s *Store) SetUsageBucketAs(ctx context.Context, owner string, authorized [
 		if err != nil || args.Action != "assign" || args.BucketID == "" {
 			return err
 		}
-		// Moving members into a published bucket must not smuggle in
-		// sources that their owners did not allow to be republished.
+		// Moving members into a published or shared bucket must not smuggle
+		// in sources that their owners did not allow to be republished.
 		u, d, err := nominatedTx(ctx, tx, owner, args.Kind, args.BucketID)
-		if err != nil || !u && !d {
+		if err != nil {
 			return err
+		}
+		var vis string
+		if err := tx.QueryRowContext(ctx, `SELECT visibility FROM usage_buckets WHERE owner_id=? AND kind=? AND id=?`, owner, args.Kind, args.BucketID).Scan(&vis); err != nil {
+			return err
+		}
+		if !u && !d && vis != ops.UsageBucketHub {
+			return nil
 		}
 		if n, err := blockedMembersTx(ctx, tx, owner, args.Kind, args.BucketID, auth.Restrict, auth.Visible); err != nil {
 			return err
@@ -129,6 +148,37 @@ func (s *Store) SetUsageBucketAs(ctx context.Context, owner string, authorized [
 		return nil
 	})
 	return result, err
+}
+
+// setBucketVisibilityTx changes who may read an existing bucket's statistics
+// (empty keeps it). Sharing it with the whole Hub is a publication: it is
+// refused while the bucket holds members whose owners did not allow
+// republishing, as a nomination is, and it is audited.
+func (s *Store) setBucketVisibilityTx(ctx context.Context, tx *sql.Tx, owner string, args ops.UsageBucketSetArgs, auth BucketAuthority) error {
+	if args.Visibility == "" {
+		return nil
+	}
+	var cur string
+	if err := tx.QueryRowContext(ctx, `SELECT visibility FROM usage_buckets WHERE owner_id=? AND kind=? AND id=?`, owner, args.Kind, args.BucketID).Scan(&cur); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if cur == args.Visibility {
+		return nil
+	}
+	if args.Visibility == ops.UsageBucketHub {
+		if n, err := blockedMembersTx(ctx, tx, owner, args.Kind, args.BucketID, auth.Restrict, auth.Visible); err != nil {
+			return err
+		} else if n > 0 {
+			return &NominationRefusal{Members: n}
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE usage_buckets SET visibility=? WHERE owner_id=? AND kind=? AND id=?`, args.Visibility, owner, args.Kind, args.BucketID); err != nil {
+		return err
+	}
+	return s.usageAudit(ctx, tx, auditActor(owner, auth.Credential), "usage.bucket.visibility", args.Kind+"/"+args.BucketID+"/"+args.Visibility)
 }
 
 func assignUsageMembers(ctx context.Context, tx *sql.Tx, owner string, workers []ops.WorkerInfo, args ops.UsageBucketSetArgs) (sql.Result, error) {

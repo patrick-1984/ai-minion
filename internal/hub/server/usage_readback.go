@@ -183,14 +183,7 @@ func (u *usageReadback) document(ctx context.Context, owner string) (ops.UsageMe
 	now := u.now()
 	doc := ops.UsageMeters{Schema: ops.UsageMetersSchema, GeneratedAt: now.UnixMilli(), Slots: []ops.UsageSlotDoc{}}
 	for _, sl := range slots {
-		var meters []ops.UsageMeter
-		var omitted int
-		if sl.Kind == "provider" {
-			meters, omitted = ops.ProviderMeters(sl.Data.Accounts, now)
-		} else {
-			meters, omitted = ops.SessionMeters(sl.Data.Sessions, sl.Data.Linked, now)
-		}
-		doc.Slots = append(doc.Slots, ops.NewUsageSlot(sl.Scope, sl.Kind, sl.Label, meters, omitted, now))
+		doc.Slots = append(doc.Slots, usageSlotDoc(sl, now))
 	}
 	if err := doc.Fit(ops.UsageMetersMaxBytes); err != nil {
 		return ops.UsageMeters{}, "", err
