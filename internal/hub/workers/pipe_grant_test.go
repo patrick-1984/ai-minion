@@ -58,8 +58,7 @@ func pipeGrant() store.SessionGrantRow {
 func newPipeGrantRig(t *testing.T) (*callRig, *fakePipeGrants) {
 	t.Helper()
 	g := &fakePipeGrants{converted: true}
-	var r *callRig
-	r = newCallRig(t, func(c *CallServerConfig) { c.Grants = g })
+	r := newCallRig(t, func(c *CallServerConfig) { c.Grants = g })
 	r.cs.cfg.Authz = r.az
 	return r, g
 }
