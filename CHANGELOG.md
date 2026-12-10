@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.34.0
 
 **Workers: update recommended (new session names reuse the lowest free minion-N).** The session naming fix below is in the Worker: a Worker that keeps an older version keeps its old counter and works on with this Hub. Everything else is in the Hub: the one access model changes nothing in the Worker, the clients (thin clients, Android app, tray, Claude desktop app), the protocol, the wire format of the access map or signed calls; Workers of v0.31 to v0.33 keep working with this Hub, and older Workers are decided by the Hub alone as before. Once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart); set them to manual before the Hub update to keep them on v0.33.x.
 
