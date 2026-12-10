@@ -869,6 +869,43 @@ func TestSessionCreateWithoutInstancesNeverReusesANumber(t *testing.T) {
 	}
 }
 
+// The counter of a host without instances passes over the names that are
+// reserved: a kept session's name and a name of the saved share selection.
+func TestSessionCreateWithoutInstancesSkipsReservedNames(t *testing.T) {
+	e := newEnv(t)
+	e.ex.AttachKeep(&fakeKeep{names: map[string]string{"minion-2": ""}})
+	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareNone, Sessions: []string{"minion-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-3" {
+		t.Fatalf("pane = %+v, want minion-3", res.Pane)
+	}
+}
+
+// A host that loses its instances (a boot id that cannot be read any more)
+// never gets a number again that the lowest-free path gave.
+func TestSessionCreateLosingInstancesNeverReusesAGivenNumber(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	create := func() string {
+		t.Helper()
+		res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+		if res.Pane == nil {
+			t.Fatalf("no pane: %+v", res)
+		}
+		return res.Pane.Session
+	}
+	create()
+	create()
+	e.host.removeSession("minion-1")
+	e.host.removeSession("minion-2")
+	e.host.instances = false
+	if got := create(); got != "minion-3" {
+		t.Fatalf("after losing instances: %q, want minion-3", got)
+	}
+}
+
 // A keep list that cannot be read fails the create: a name picked without it
 // could take a kept session's name.
 func TestSessionCreateFailsWhenTheKeepListCannotBeRead(t *testing.T) {

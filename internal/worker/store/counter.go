@@ -34,3 +34,15 @@ func (s *Store) NextSessionNumberContext(ctx context.Context) (int64, error) {
 	}
 	return n, nil
 }
+
+// RaiseSessionCounterContext raises the persisted session counter to n when it
+// is lower, so that [Store.NextSessionNumber] never hands out a number up to n:
+// the Worker calls it for every number it gives a session by the lowest free
+// name (agent.Executor.freeSessionName). It never lowers the counter.
+func (s *Store) RaiseSessionCounterContext(ctx context.Context, n int64) error {
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE session_counter SET last = MAX(last, ?) WHERE id = 1`, n); err != nil {
+		return fmt.Errorf("store: raise the session counter: %w", err)
+	}
+	return nil
+}

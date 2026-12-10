@@ -451,7 +451,8 @@ func TestTmuxBusyClaudeDialogAfterPasteGetsNoEnter(t *testing.T) {
 // (a new executor on the same socket and database) still lists the sessions
 // that kept running, and a new session takes the lowest name that is free
 // now: the name of a session that ended, and minion-1 again once the tmux
-// server itself is gone (the reboot of the report).
+// server itself is gone (the reboot of the report). A tmux host that cannot
+// report instances (macOS: no boot id) keeps the never-reused counter.
 func TestTmuxSessionCreateTakesTheLowestFreeNameAcrossRestarts(t *testing.T) {
 	srv := tmuxtest.New(t)
 	st, err := store.Open(t.TempDir())
@@ -462,9 +463,11 @@ func TestTmuxSessionCreateTakesTheLowestFreeNameAcrossRestarts(t *testing.T) {
 	if err := st.SaveShare(store.ShareSelection{Mode: store.ShareAll}); err != nil {
 		t.Fatal(err)
 	}
+	var th *tmux.Host
 	start := func() *Executor {
 		t.Helper()
-		th, err := tmux.New(srv.Socket())
+		var err error
+		th, err = tmux.New(srv.Socket())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -513,13 +516,15 @@ func TestTmuxSessionCreateTakesTheLowestFreeNameAcrossRestarts(t *testing.T) {
 	if _, err := srv.Tmux("kill-session", "-t", "=minion-1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := create(ex); got != "minion-1" {
-		t.Fatalf("after minion-1 ended: %q, want minion-1", got)
+	reuse := term.ReportsInstances(th) // asked after the listings above
+	want := map[bool][2]string{true: {"minion-1", "minion-1"}, false: {"minion-3", "minion-4"}}[reuse]
+	if got := create(ex); got != want[0] {
+		t.Fatalf("after minion-1 ended (instances %v): %q, want %s", reuse, got, want[0])
 	}
 	// The tmux server ends (a reboot): every name is free again.
 	srv.Stop()
 	ex = start()
-	if got := create(ex); got != "minion-1" {
-		t.Fatalf("after the tmux server ended: %q, want minion-1", got)
+	if got := create(ex); got != want[1] {
+		t.Fatalf("after the tmux server ended (instances %v): %q, want %s", reuse, got, want[1])
 	}
 }

@@ -532,23 +532,17 @@ func (e *Executor) createSession(ctx context.Context, name, cwd string, argv []s
 // take one that is not free.
 //
 // A host without instances (psmux, ConPTY, tmux where the boot id cannot be
-// read, such as macOS, or a tmux too old for them) keeps the
-// persisted counter, whose numbers are never handed out twice: there the Hub
-// could not tell a new session under a gone session's name from the gone one,
-// and what was granted for the gone one would reach the new one.
+// read, such as macOS, or a tmux too old for them) keeps the persisted
+// counter, whose numbers are never handed out twice, and passes over the names
+// that are taken or reserved as above: there the Hub could not tell a new
+// session under a gone session's name from the gone one, and what was granted
+// for the gone one would reach the new one. The lowest-free path raises the
+// counter to every number it gives, so a host that loses its instances never
+// gives such a number again.
 func (e *Executor) freeSessionName(ctx context.Context, skip map[string]bool) (string, error) {
 	all, err := e.host.ListSessions(ctx)
 	if err != nil {
 		return "", hostErr("list sessions", err)
-	}
-	// Asked after the listing: tmux answers from it (a server that leaves a
-	// session without an instance turns it off).
-	if !term.ReportsInstances(e.host) {
-		n, err := e.state.NextSessionNumberContext(ctx)
-		if err != nil {
-			return "", internalErr("take the next session number", err)
-		}
-		return store.SessionName(n), nil
 	}
 	taken := make(map[string]bool, len(all)+len(skip))
 	for n := range skip {
@@ -573,10 +567,31 @@ func (e *Executor) freeSessionName(ctx context.Context, skip map[string]bool) (s
 	for _, n := range st.Sessions {
 		taken[n] = true
 	}
+	// Asked after the listing: tmux answers from it (a server that leaves a
+	// session without an instance turns it off).
+	if !term.ReportsInstances(e.host) {
+		// The counter hands out every number once; numbers whose name is
+		// taken or reserved are passed over (at most len(taken) of them).
+		for range len(taken) + 1 {
+			n, err := e.state.NextSessionNumberContext(ctx)
+			if err != nil {
+				return "", internalErr("take the next session number", err)
+			}
+			if name := store.SessionName(n); !taken[name] {
+				return name, nil
+			}
+		}
+		return "", apiErr(proto.CodeConflict, "", "no free minion-N name was found")
+	}
 	// At most len(taken) numbers are taken, so one of the first
 	// len(taken)+1 is free.
 	for n := int64(1); ; n++ {
 		if name := store.SessionName(n); !taken[name] {
+			// The counter of a host without instances (this one, should it
+			// lose them) never hands out a number this path gave.
+			if err := e.state.RaiseSessionCounterContext(ctx, n); err != nil {
+				return "", internalErr("record the session number", err)
+			}
 			return name, nil
 		}
 	}
