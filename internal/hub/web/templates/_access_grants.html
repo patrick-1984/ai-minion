@@ -1,46 +1,44 @@
-{{define "head_extra"}}<link rel="stylesheet" href="/static/access-grants.css">{{end}}
-{{define "content"}}
-<div class="page-head access-wide"><div><h1>Access</h1>
-<p>Which sessions may reach which sessions on another Worker, and how far. <strong>View</strong> sees the screen; <strong>Message</strong> also sends prompts to AI agents; <strong>Control</strong> also types into any pane. Receiving files, sending files and installing apps are boxes of the same grant. A grant only works while the target Worker shares the session.</p></div></div>
-<nav class="access-nav" aria-label="Access views"><a href="/access">Who reaches what</a><a href="/access/grants" aria-current="page">Grants</a><a href="/access/why">Why?</a></nav>
+{{define "access_grants_section"}}<div class="access-section" id="grants">
 <div class="toolbar grant-tools">
   <label class="field grow"><span class="label">Filter</span><input type="search" id="grant-filter" placeholder="Session, Worker or owner" autocomplete="off" spellcheck="false"></label>
   <label class="check"><input type="checkbox" id="grant-only-between"> Between users</label>
   <label class="check"><input type="checkbox" id="grant-only-off"> Suspended or expired</label>
-  <button type="button" class="btn" data-grant-add hidden>{{template "icon" "i-plus"}} Add grant</button>
 </div>
-<noscript><p class="muted">Adding or changing a grant needs scripts: every change is sent with a token that a plain form cannot carry.</p></noscript>
+<noscript><p class="muted">Adding or changing access needs scripts: every change is sent with a token that a plain form cannot carry.</p></noscript>
+<span id="add-access"></span>
 <details class="panel grant-add" id="grant-add" hidden>
-  <summary><span class="summary-title">Add grant</span></summary>
-  <div class="details-body">{{template "grant_add_form" .Data}}</div>
+  <summary><span class="summary-title">Add access</span></summary>
+  <div class="details-body">{{template "grant_add_form" .}}</div>
 </details>
-<dialog id="grant-dialog" class="grant-dialog" aria-labelledby="grant-dialog-h"><h2 id="grant-dialog-h">Add grant</h2></dialog>
+<dialog id="grant-dialog" class="grant-dialog" aria-labelledby="grant-dialog-h"><h2 id="grant-dialog-h">Add access</h2></dialog>
 <div id="grant-status" class="grant-page-status" aria-live="polite"></div>
-{{if .Data.Worker}}<p class="grant-scope" id="grant-scope">Showing grants of <strong>{{.Data.WorkerName}}</strong> - <a href="/access/grants">show all</a></p>{{end}}
+{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+{{if .Worker}}<p class="grant-scope" id="grant-scope">Showing grants of <strong>{{.WorkerName}}</strong> - <a href="/access#grants">show all</a></p>{{end}}
 <section class="panel" id="grant-panel" aria-labelledby="grants-h">
   <h2 id="grants-h">Grants</h2>
-  <div id="grant-body" hx-get="{{.Data.ListURL}}" hx-select="#grant-body" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">
-  {{if .Data.Rows}}<div class="table-wrap table-wrap-full" id="grant-list"><table class="rtable grant-table">
+  <div id="grant-body" hx-get="{{.ListURL}}" hx-select="#grant-body" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">
+  {{if .Rows}}<div class="table-wrap table-wrap-full" id="grant-list"><table class="rtable grant-table">
     <thead><tr><th scope="col">From</th><th scope="col">To</th><th scope="col">Access</th><th scope="col">State</th><th scope="col">Until</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
-    <tbody id="grant-rows">{{range .Data.Rows}}{{template "grant_row" .}}{{end}}</tbody>
+    <tbody id="grant-rows">{{range .Rows}}{{template "grant_row" .}}{{end}}</tbody>
   </table></div>
   <p class="muted" id="grant-none" hidden>No grant matches the filter.</p>{{else}}<div class="empty-state" id="grant-list">
     <p>There is no grant yet: no session reaches a session on another Worker.</p>
-    <p><button type="button" class="btn" data-grant-add hidden>Add grant</button></p>
+    <p><button type="button" class="btn" data-grant-add hidden>Add access</button></p>
   </div>{{end}}
   </div>
 </section>
-<script src="/static/access-grants.js" defer></script>
-{{end}}
+</div>{{end}}
 
 {{define "grant_add_form"}}<form id="grant-add-form" class="grant-form"{{if .OpenAdd}} data-grant-open{{end}} hx-post="/access/grants/add" hx-target="#grant-add-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
-  {{if and .Sources .Targets}}
+  {{if .Targets}}
   <fieldset class="field" id="grant-add-from"><legend>From</legend>
     <label class="choice"><input type="radio" name="source_scope" id="grant-add-from-session" value="session" checked> One session</label>
     <label class="grant-pick" data-grant-for="grant-add-from-session">Session <select name="source_session" id="grant-add-source-session">
       <option value="">Choose a session</option>
       {{range .Sources}}{{$w := .}}{{if .Sessions}}<optgroup label="{{.Name}}{{if .Owner}} ({{.Owner}}){{end}}">{{range .Sessions}}<option value="{{$w.ID}}|{{.}}"{{if and (eq $w.ID $.SourceWorker) (eq . $.SourceSession)}} selected{{end}}>{{$w.SessionLabel .}}</option>{{end}}</optgroup>{{end}}{{end}}
     </select></label>
+    <label class="check grant-pick grant-verified" data-grant-for="grant-add-from-session"><input type="checkbox" name="verified" id="grant-add-verified" value="1"> Only from the prepared terminal running now (Verified)</label>
+    {{range .Sources}}{{if and .Online (not .Sessions)}}<p class="help grant-pick grant-warn" data-grant-for="grant-add-from-session">! {{.Name}} shares no session: there is no session to give access to. Share one on {{.Name}}, or choose "every shared session on {{.Name}}".</p>{{end}}{{end}}
     <label class="choice"><input type="radio" name="source_scope" id="grant-add-from-worker" value="worker"> Every shared session on a Worker</label>
     <label class="grant-pick" data-grant-for="grant-add-from-worker">Worker <select name="source_worker_id" id="grant-add-source-worker">
       <option value="">Choose a Worker</option>
@@ -49,17 +47,16 @@
     {{if .Admin}}<label class="choice"><input type="radio" name="source_scope" id="grant-add-from-everyone" value="everyone"> Everyone — every shared session on every eligible Worker</label>{{end}}
   </fieldset>
   <fieldset class="field" id="grant-add-to"><legend>To</legend>
-    <label class="choice"><input type="radio" name="target_scope" id="grant-add-to-sessions" value="sessions" checked> Choose sessions</label>
+    <label class="choice"><input type="radio" name="target_scope" id="grant-add-to-sessions" value="sessions"{{if not .ToWorker}} checked{{end}}> Choose sessions</label>
     <label class="grant-pick" data-grant-for="grant-add-to-sessions">Sessions <select name="target_sessions" id="grant-add-target-sessions" multiple size="8" aria-describedby="grant-add-to-help">
       {{range .Targets}}{{$w := .}}{{if .Sessions}}<optgroup label="{{.Name}}{{if .Owner}} ({{.Owner}}){{end}}">{{range .Sessions}}<option value="{{$w.ID}}|{{.}}" data-worker="{{$w.ID}}"{{if $w.Android}} data-android="{{$w.Name}}"{{end}}>{{$w.SessionLabel .}}</option>{{end}}</optgroup>{{end}}{{end}}
     </select></label>
     <p class="help" id="grant-add-to-help" data-grant-for="grant-add-to-sessions">Choose one or several sessions, on one or several Workers (Ctrl or Shift to add more).</p>
-    <label class="choice"><input type="radio" name="target_scope" id="grant-add-to-worker" value="worker"> Every shared session on one Worker</label>
-    <label class="grant-pick" data-grant-for="grant-add-to-worker">Worker <select name="target_worker_id" id="grant-add-target-worker">
-      <option value="">Choose a Worker</option>
-      {{range .Targets}}<option value="{{.ID}}"{{if .Android}} data-android="{{.Name}}"{{end}}>{{.Name}}{{if .Owner}} ({{.Owner}}){{end}}</option>{{end}}
-    </select></label>
-    <p class="help" data-grant-for="grant-add-to-worker">Includes sessions this Worker shares later.</p>
+    <label class="choice"><input type="radio" name="target_scope" id="grant-add-to-worker" value="worker"{{if .ToWorker}} checked{{end}}> Every shared session on</label>
+    <fieldset class="grant-pick grant-workers" data-grant-for="grant-add-to-worker"><legend class="sr-only">Target Workers</legend>
+      {{range .Targets}}<label class="check" for="grant-add-to-{{.ID}}"><input type="checkbox" name="target_workers" id="grant-add-to-{{.ID}}" value="{{.ID}}"{{if .Android}} data-android="{{.Name}}"{{end}}{{if eq .ID $.ToWorker}} checked{{end}}> <span>{{.Name}}{{if .Owner}} <span class="muted">({{.Owner}})</span>{{end}} <span class="muted grant-shares">{{.SharesText}}</span></span></label>
+      {{end}}</fieldset>
+    <p class="help" data-grant-for="grant-add-to-worker">One grant per Worker, saved together or not at all. Includes sessions a Worker shares later.</p>
   </fieldset>
   <fieldset class="field grant-levels" id="grant-add-access"><legend>Access</legend>
     <label class="grant-level"><input type="radio" name="level" id="grant-add-level-view" value="view" checked> <span><strong>View</strong><span class="grant-level-sep">:</span> See the screen.</span></label>
@@ -75,13 +72,16 @@
     </div>
   </fieldset>
   <label class="field"><span class="label">Note</span><input type="text" name="note" maxlength="200" autocomplete="off"></label>
-  <div class="grant-summary-wrap" hx-post="/access/grants/summary" hx-include="closest form" hx-trigger="load, change from:closest form, input from:closest form delay:300ms" hx-target="#grant-add-summary" hx-swap="innerHTML" hx-sync="this:replace"><p id="grant-add-summary" class="grant-summary" aria-live="polite"></p></div>
+  <div class="grant-summary-wrap" hx-post="/access/grants/summary" hx-include="closest form" hx-trigger="load, change from:closest form, input from:closest form delay:300ms" hx-target="#grant-add-summary" hx-swap="innerHTML" hx-sync="this:replace"><div id="grant-add-summary" class="grant-summary" aria-live="polite"></div></div>
   <div id="grant-add-result" aria-live="polite"></div>
-  <div class="form-actions"><button type="button" class="btn btn-secondary" data-grant-cancel hidden>Cancel</button><button type="submit" class="btn" id="grant-add-submit">Add grant</button></div>
-  {{else}}<p class="muted">No Worker with a shared session is online: there is nothing to grant from or to yet.</p>
+  <div class="form-actions"><button type="button" class="btn btn-secondary" data-grant-cancel hidden>Cancel</button><button type="submit" class="btn" id="grant-add-submit">Add access</button></div>
+  {{else}}<p class="muted">No Worker is known yet: there is nothing to give access from or to.</p>
   <div class="form-actions"><button type="button" class="btn btn-secondary" data-grant-cancel hidden>Close</button></div>{{end}}
 </form>{{end}}
 
-{{define "grant_summary"}}{{if .Refused}}<span class="grant-summary-refused">{{.Text}}</span>{{else if .Missing}}<span class="muted">{{.Text}}</span>{{else}}<strong>{{.Text}}</strong>{{end}}{{end}}
+{{define "grant_summary"}}<p class="grant-summary-line">{{if .Refused}}<span class="grant-summary-refused">{{.Text}}</span>{{else if .Missing}}<span class="muted">{{.Text}}</span>{{else}}<strong>{{.Text}}</strong>{{end}}</p>{{range .Warnings}}
+<p class="grant-warn">! {{.}}</p>{{end}}{{end}}
 
 {{define "grant_saved"}}<p class="grant-status" role="status">{{.}}</p>{{end}}
+
+{{define "grant_note"}}<p class="form-error" role="alert">{{.}} <button type="button" class="btn btn-secondary" data-grant-reload>Reload the list</button></p>{{end}}

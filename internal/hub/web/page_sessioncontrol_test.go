@@ -67,8 +67,9 @@ func TestSessionControlIsForAdminsOnly(t *testing.T) {
 	user := get(t, s, "/", "X-Test-Session", userHeader).Body.String()
 	mustNotHave(t, user, pathAdminSessionControl)
 	admin := get(t, s, "/", "X-Test-Session", adminHeader).Body.String()
-	// v0.9.0: the navigation leads to Access > Minion control instead.
-	mustHave(t, admin, `href="/access/control">`, `<span>Minion control</span>`)
+	// v0.34.0: Access is the one page; Minion control has no entry.
+	mustHave(t, admin, `href="/access">`)
+	mustNotHave(t, admin, `<span>Minion control</span>`)
 	mustNotHave(t, user, `href="/access/control">`)
 }
 

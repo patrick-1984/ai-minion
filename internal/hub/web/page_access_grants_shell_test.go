@@ -17,7 +17,7 @@ func shellFixture(marked bool) ops.GrantListResult {
 
 func TestAccessGrantRowShowsAndTogglesTheCommandShell(t *testing.T) {
 	connect(t, newFakeOps().reply(ops.OpGrantList, shellFixture(true)))
-	body := get(t, adminServer(t), pathAccessGrants, "X-Test-Session", ownerHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", ownerHeader).Body.String()
 	mustHave(t, body, `id="grant-g1-shell"`, ">Command shell</span>",
 		"Command shell: typing here from wb-4 is allowed without force.",
 		`hx-post="/access/grants/set-shell"`, `name="command_shell" value="0"`, "Unmark command shell")

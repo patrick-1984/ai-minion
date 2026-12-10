@@ -50,21 +50,32 @@ type GrantsPage struct {
 	// WorkerName names it for the "Showing grants of" line.
 	Worker, WorkerName string
 	// SourceWorker and SourceSession preselect the one source session of the
-	// Add form (?source=<worker id>|<session>); the form then opens by itself.
+	// Add form (?from=<worker id>|<session>); the form then opens by itself.
 	SourceWorker, SourceSession string
+	// ToWorker preselects one target Worker of the Add form (?to=<worker
+	// id>, "Add access to X"); the form then opens by itself.
+	ToWorker string
+	// Converted is true when the Hub runs on the one access model: the pipe
+	// box exists only there.
+	Converted bool
+	// Error says that the grants could not be read.
+	Error string
 }
 
 // ListURL is the address the list reloads itself from: it keeps the Worker
 // filter of the page.
 func (p GrantsPage) ListURL() string {
 	if p.Worker == "" {
-		return pathAccessGrants
+		return pathAccess
 	}
-	return pathAccessGrants + "?worker=" + url.QueryEscape(p.Worker)
+	return pathAccess + "?worker=" + url.QueryEscape(p.Worker)
 }
 
-// OpenAdd is true when the page was asked to open the Add form with a source.
-func (p GrantsPage) OpenAdd() bool { return p.SourceWorker != "" && p.SourceSession != "" }
+// OpenAdd is true when the page was asked to open the Add form with a source
+// or a target.
+func (p GrantsPage) OpenAdd() bool {
+	return p.SourceWorker != "" && p.SourceSession != "" || p.ToWorker != ""
+}
 
 // GrantWorkerOption is one Worker of the Add dialog with its live sessions.
 type GrantWorkerOption struct {
@@ -75,6 +86,23 @@ type GrantWorkerOption struct {
 	// Android is true for the Minion Android app: Install apps is offered
 	// for its sessions only.
 	Android bool
+	// Online is false while the Worker is not connected: what it shares is
+	// not known then.
+	Online bool
+}
+
+// SharesText is what the Worker shares now, beside its name in the To list.
+func (o GrantWorkerOption) SharesText() string {
+	switch n := len(o.Sessions); {
+	case !o.Online:
+		return "(offline: what it shares is not known)"
+	case n == 0:
+		return "(shares 0 sessions !)"
+	case n == 1:
+		return "(shares 1 session)"
+	default:
+		return "(shares " + strconv.Itoa(n) + " sessions)"
+	}
 }
 
 // SessionLabel is a session as the pickers show it: its code, then its name.
@@ -112,6 +140,71 @@ type GrantRow struct {
 	// TargetAndroid is true when the target Worker is the Minion Android
 	// app: Edit offers Install apps.
 	TargetAndroid bool
+	// Converted is true when the Hub runs on the one access model.
+	Converted bool
+	// TargetShares is what the target Worker shares now; TargetKnown is
+	// false while it is offline or not visible.
+	TargetShares int
+	TargetKnown  bool
+	// TieAll is the number of grants of the same source session, tied to a
+	// terminal, that the viewer may tie again in one step.
+	TieAll int
+}
+
+// Imported is true for a grant the conversion of a master session wrote.
+func (g GrantRow) Imported() bool { return g.ConvertedFrom == "master" }
+
+// ImportedText says where an imported grant comes from and who it stands on.
+func (g GrantRow) ImportedText() string {
+	who := g.DecidedBy
+	if who == "" {
+		who = "another user"
+	}
+	s := "Imported from Minion control"
+	if g.Revision == 1 && !g.UpdatedAt.IsZero() {
+		s += " on " + g.UpdatedAt.Time().Format("2 Jan 2006")
+	}
+	if g.Authority == ops.GrantAuthorityAdmin {
+		return s + "; it stands on " + who + "'s administrator role."
+	}
+	return s + "; it stands on " + who + ", who owns both Workers."
+}
+
+// OffersPipe is true when Edit shows the pipe box: an administrator, on a
+// converted Hub, for a grant from one session that is not tied.
+func (g GrantRow) OffersPipe() bool {
+	return g.Admin && g.Converted && g.SourceScopeKey() == ops.GrantSourceSession && !g.Verified() && !g.Masked()
+}
+
+// TerminalGone is true for a grant tied to a terminal that is not running.
+func (g GrantRow) TerminalGone() bool {
+	return g.Verified() && g.Effect.Known && g.Effect.BlockedBy == ops.AccessBlockedSourceIncarnation
+}
+
+// CanTie is true when the row offers "Tie to the terminal running now": a
+// tied grant whose terminal is gone, for an administrator or the owner of
+// both Workers (the rule of grant_bind).
+func (g GrantRow) CanTie() bool {
+	return g.TerminalGone() && !g.IsSuspended() && g.mayTie()
+}
+
+func (g GrantRow) mayTie() bool {
+	return !g.Masked() && (g.Admin || g.Viewer != "" && g.SourceOwner == g.Viewer && g.TargetOwner == g.Viewer)
+}
+
+// Warnings are the sentences of the row that say why it may give nothing.
+func (g GrantRow) Warnings() []string {
+	var out []string
+	if g.TerminalGone() {
+		out = append(out, "This grant works only from one terminal, which is not running. Tie it to the terminal running now, or revoke it.")
+	}
+	if g.TargetSession == "" && g.TargetKnown && g.TargetShares == 0 {
+		out = append(out, g.TargetWorker()+" shares no session now: this grant reaches nothing until it shares one.")
+	}
+	if g.IsSuspended() && g.SuspendCause == "converted_owner_rule" {
+		out = append(out, "Imported from Minion control, where it gave nothing (the owner of the source Worker may not reach this Worker): an administrator approves or revokes it.")
+	}
+	return out
 }
 
 // OffersApps is true when Edit shows the Install apps box: on an Android
@@ -129,6 +222,9 @@ func (g GrantRow) Permissions() []string {
 	}
 	if g.AppsInstall {
 		out = append(out, "Install apps on "+g.TargetWorker())
+	}
+	if g.Pipe {
+		out = append(out, "Pipe")
 	}
 	return out
 }
@@ -341,7 +437,7 @@ func grantLevelLabel(level string) string {
 }
 
 var grantTemplates = sync.OnceValue(func() *template.Template {
-	return template.Must(template.ParseFS(templateFiles, "templates/access_grants.html", "templates/_grant_row.html"))
+	return template.Must(template.ParseFS(templateFiles, "templates/_icons.html", "templates/_access_grants.html", "templates/_grant_row.html"))
 })
 
 // grantEffect looks a grant up in the access matrix. m is nil when the matrix
@@ -434,14 +530,38 @@ func grantRows(r *http.Request, c OpCaller, u pageUser, workerID string) ([]Gran
 	}
 	names := grantUserNames(r, c, u, res.Grants)
 	_, workers := grantWorkers(r, u)
+	facts := map[string]ops.AccessWorkerFacts{}
+	converted := false
+	if matrix != nil {
+		converted = matrix.Converted
+		for _, w := range matrix.Workers {
+			facts[w.WorkerID] = w
+		}
+	}
 	rows := make([]GrantRow, 0, len(res.Grants))
 	for _, g := range res.Grants {
-		row := GrantRow{Grant: g, Admin: admin, Viewer: u.Username, ViewerID: u.ID, DecidedBy: names[g.GrantedBy]}
+		row := GrantRow{Grant: g, Admin: admin, Viewer: u.Username, ViewerID: u.ID, DecidedBy: names[g.GrantedBy], Converted: converted}
 		if o, ok := findGrantWorker(workers, g.TargetWorkerID); ok {
 			row.TargetAndroid = o.Android
 		}
+		if w, ok := facts[g.TargetWorkerID]; ok && w.SharesKnown {
+			row.TargetShares, row.TargetKnown = w.Shares, true
+		}
 		row.Effect = grantEffect(row, matrix)
 		rows = append(rows, row)
+	}
+	// "Tie all grants of this session": the tied grants of one source
+	// session the viewer may tie, counted on each of them.
+	tied := map[[2]string]int{}
+	for _, g := range rows {
+		if g.Verified() && g.mayTie() && !g.IsSuspended() {
+			tied[[2]string{g.SourceWorkerID, g.SourceSession}]++
+		}
+	}
+	for i := range rows {
+		if rows[i].Verified() {
+			rows[i].TieAll = tied[[2]string{rows[i].SourceWorkerID, rows[i].SourceSession}]
+		}
 	}
 	return rows, nil
 }
@@ -472,7 +592,7 @@ func grantWorkers(r *http.Request, u pageUser) (sources, targets []GrantWorkerOp
 	for _, w := range d.Workers {
 		names := sessions[w.ID]
 		slices.SortFunc(names, ops.NaturalCompare)
-		o := GrantWorkerOption{ID: w.ID, Name: w.Name, Owner: w.Owner, Sessions: names, Codes: codes[w.ID], Android: w.Android}
+		o := GrantWorkerOption{ID: w.ID, Name: w.Name, Owner: w.Owner, Sessions: names, Codes: codes[w.ID], Android: w.Android, Online: w.Online}
 		targets = append(targets, o)
 		if u.Admin || w.Owner == u.Username {
 			sources = append(sources, o)
@@ -481,8 +601,10 @@ func grantWorkers(r *http.Request, u pageUser) (sources, targets []GrantWorkerOp
 	return sources, targets
 }
 
-func grantsData(r *http.Request, c OpCaller, u pageUser) (any, error) {
-	p := GrantsPage{Admin: u.Admin}
+// grantsPage builds the Grants section of the Access page. converted is the
+// state of the access model the matrix reported.
+func grantsPage(r *http.Request, c OpCaller, u pageUser, converted bool) (GrantsPage, error) {
+	p := GrantsPage{Admin: u.Admin, Converted: converted}
 	p.Sources, p.Targets = grantWorkers(r, u)
 	q := r.URL.Query()
 	// ?worker=<id>: a Worker the page knows, or a well-formed id (the
@@ -496,7 +618,7 @@ func grantsData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	}
 	rows, err := grantRows(r, c, u, p.Worker)
 	if err != nil {
-		return nil, err
+		return GrantsPage{}, err
 	}
 	p.Rows = rows
 	if p.Worker != "" && p.WorkerName == "" {
@@ -513,9 +635,14 @@ func grantsData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 			break
 		}
 	}
-	// ?source=<worker id>|<session>: only a live session the viewer may
-	// start a grant from is preselected.
-	if sw, ss := splitSession(q.Get("source")); sw != "" && ss != "" {
+	// ?from=<worker id>|<session>: only a live session the viewer may start
+	// a grant from is preselected. ?to=<worker id>: a Worker the viewer sees.
+	if to := q.Get("to"); to != "" {
+		if _, ok := findGrantWorker(p.Targets, to); ok {
+			p.ToWorker = to
+		}
+	}
+	if sw, ss := splitSession(q.Get("from")); sw != "" && ss != "" {
 		if o, ok := findGrantWorker(p.Sources, sw); ok && slices.Contains(o.Sessions, ss) {
 			p.SourceWorker, p.SourceSession = sw, ss
 		}
@@ -630,7 +757,10 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 	case "summary":
 		handleGrantSummary(w, r, u)
 		return
-	case "set-level", "set-shell", "revoke", "approve", "show":
+	case "set-level", "set-shell", "revoke", "approve", "show", "tie":
+	case "tie-all":
+		handleGrantTieAll(w, r, c, u)
+		return
 	default:
 		http.NotFound(w, r)
 		return
@@ -719,6 +849,11 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 			if f.Get("apps_offered") == "1" {
 				a.AppsInstall = &flags.Apps
 			}
+			// The pipe box only where Edit offered it (an administrator): a
+			// form without it keeps the stored box.
+			if f.Get("pipe_offered") == "1" {
+				a.Pipe = &flags.Pipe
+			}
 		}
 		var res ops.GrantSetResult
 		callErr = c.CallOp(r, ops.OpGrantSet, a, &res)
@@ -782,6 +917,12 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 		var res ops.GrantSetResult
 		callErr = c.CallOp(r, ops.OpGrantApprove, ops.GrantApproveArgs{WriteArgs: newWriteArgs(), ID: id, IfRevision: rev}, &res)
 		saved = "Approved"
+	case "tie":
+		// Tie the grant to the prepared terminal its source session runs now.
+		on := true
+		var res ops.GrantSetResult
+		callErr = c.CallOp(r, ops.OpGrantBind, ops.GrantBindArgs{WriteArgs: newWriteArgs(), ID: id, IfRevision: rev, Bind: &on}, &res)
+		saved = "Tied to the terminal running now"
 	}
 	// Answer with the row as the Hub has it now, whatever happened. When the
 	// list cannot be read the row stays on the page, marked as unconfirmed.
@@ -809,6 +950,45 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 	writeFragmentTemplate(w, grantTemplates(), "grant_row", row)
 }
 
+// handleGrantTieAll ties every grant of one source session that is tied to a
+// terminal, and that the viewer may tie, to the terminal that session runs
+// now, in one step (grant_bind with grants: all or none). The answer goes to
+// the status line of the page and the list reloads.
+func handleGrantTieAll(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
+	id := strings.TrimSpace(r.PostForm.Get("id"))
+	rows, err := grantRows(r, c, u, "")
+	if err != nil {
+		writeGrantNote(w, id, "Nothing was changed: "+failureText(err), false)
+		return
+	}
+	cur, ok := findGrantRow(rows, id)
+	if !ok || !cur.Verified() || !cur.mayTie() {
+		writeGrantNote(w, id, "Nothing was changed: this grant is no longer listed as one you may tie.", false)
+		return
+	}
+	var refs []ops.GrantRevisionRef
+	for _, g := range rows {
+		if g.Verified() && g.mayTie() && !g.IsSuspended() && g.SourceWorkerID == cur.SourceWorkerID && g.SourceSession == cur.SourceSession {
+			refs = append(refs, ops.GrantRevisionRef{ID: g.ID, IfRevision: g.Revision})
+		}
+	}
+	on := true
+	var res ops.GrantSetResult
+	if err := c.CallOp(r, ops.OpGrantBind, ops.GrantBindArgs{WriteArgs: newWriteArgs(), Grants: refs, Bind: &on}, &res); err != nil {
+		writeGrantNote(w, id, "Nothing was changed: "+grantFailure(err, false), false)
+		return
+	}
+	text := "Tied " + strconv.Itoa(len(refs)) + " grants of " + cur.SourceSession + " to the terminal running now."
+	ids := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		ids = append(ids, ref.ID)
+	}
+	if b, err := json.Marshal(map[string]any{grantsChangedEvent: map[string]any{"ids": ids, "text": text}}); err == nil {
+		w.Header().Set("HX-Trigger", string(b))
+	}
+	writeFragmentTemplate(w, grantTemplates(), "grant_saved", text)
+}
+
 // grantAdd is an Add form as it was read: the arguments of grant_set and
 // the words of its summary. Missing is the first choice still to make (the
 // form then sends nothing); Refusal a choice that cannot be saved.
@@ -820,6 +1000,9 @@ type grantAdd struct {
 	Flags            grantFlags
 	Until            string
 	Missing, Refusal string
+	// Warnings say why the grant may reach nothing once saved (a target
+	// Worker that shares no session, or is offline); they refuse nothing.
+	Warnings []string
 }
 
 // readGrantAdd reads the Add form: From (one session, every shared session
@@ -838,6 +1021,11 @@ func readGrantAdd(f url.Values, u pageUser, sources, targets []GrantWorkerOption
 		}
 		a.SourceScope, a.SourceWorkerID, a.SourceSession = ops.GrantSourceSession, sw, ss
 		g.From = ss
+		// Only from the prepared terminal running now (Verified).
+		a.Verified = f.Get("verified") == "1"
+		if a.Verified {
+			g.From = ss + " (only from the prepared terminal running now)"
+		}
 	case ops.GrantSourceWorker:
 		sw := f.Get("source_worker_id")
 		if sw == "" {
@@ -884,12 +1072,29 @@ func readGrantAdd(f url.Values, u pageUser, sources, targets []GrantWorkerOption
 			return g
 		}
 	case "worker":
-		tw := f.Get("target_worker_id")
-		if tw == "" {
-			g.Missing = "Choose the target Worker."
+		// One grant per Worker, saved together (several Workers in one step).
+		ws := f["target_workers"]
+		if tw := f.Get("target_worker_id"); tw != "" {
+			ws = append(ws, tw)
+		}
+		for _, tw := range ws {
+			if tw != "" && !slices.ContainsFunc(a.Targets, func(t ops.GrantTarget) bool { return t.WorkerID == tw }) {
+				addTarget(ops.GrantTarget{WorkerID: tw})
+			}
+		}
+		if len(a.Targets) == 0 {
+			g.Missing = "Choose at least one target Worker."
 			return g
 		}
-		addTarget(ops.GrantTarget{WorkerID: tw})
+		for _, t := range a.Targets {
+			o := grantWorkerOption(targets, t.WorkerID)
+			switch {
+			case !o.Online && o.Name != o.ID:
+				g.Warnings = append(g.Warnings, o.Name+" is offline: what it shares is not known.")
+			case o.Online && len(o.Sessions) == 0:
+				g.Warnings = append(g.Warnings, o.Name+" shares no session now. The grant is saved and reaches nothing until "+o.Name+" shares a session.")
+			}
+		}
 	default:
 		g.Missing = "Choose the target: sessions, or every shared session on one Worker."
 		return g
@@ -922,6 +1127,23 @@ func readGrantAdd(f url.Values, u pageUser, sources, targets []GrantWorkerOption
 	}
 	if g.Flags.Apps {
 		a.AppsInstall = &g.Flags.Apps
+		if len(g.Warnings) > 0 {
+			g.Warnings = append(g.Warnings, "Install apps works without a shared session.")
+		}
+	}
+	if g.Flags.Pipe {
+		switch {
+		case !u.Admin:
+			g.Refusal = "Only an administrator can give the pipe."
+			return g
+		case a.SourceScope != ops.GrantSourceSession:
+			g.Refusal = "The pipe needs one source session."
+			return g
+		case a.Verified:
+			g.Refusal = "The pipe is not for a grant tied to a terminal."
+			return g
+		}
+		a.Pipe = &g.Flags.Pipe
 	}
 	switch until := f.Get("until"); until {
 	case "7", "30":
@@ -948,14 +1170,16 @@ func handleGrantSummary(w http.ResponseWriter, r *http.Request, u pageUser) {
 	case g.Missing != "":
 		writeFragmentTemplate(w, grantTemplates(), "grant_summary", grantSummaryView{Text: g.Missing, Missing: true})
 	default:
-		writeFragmentTemplate(w, grantTemplates(), "grant_summary", grantSummaryView{Text: g.Sentence()})
+		writeFragmentTemplate(w, grantTemplates(), "grant_summary", grantSummaryView{Text: g.Sentence(), Warnings: g.Warnings})
 	}
 }
 
-// grantSummaryView is the summary line of the Add form.
+// grantSummaryView is the summary line of the Add form, with the warnings
+// of what was chosen.
 type grantSummaryView struct {
 	Text             string
 	Missing, Refused bool
+	Warnings         []string
 }
 
 // handleGrantAdd saves the Add form in one step: one grant per target, all
@@ -1004,6 +1228,15 @@ func grantWorkerOption(list []GrantWorkerOption, id string) GrantWorkerOption {
 }
 
 func init() {
-	RegisterPage(Page{Pattern: pathAccessGrants, Title: "Access", Template: "access_grants.html", Data: userPageData(grantsData)})
+	// One Access page (v0.34.0): the Grants page is its section; an old link
+	// lands there with its filter, and ?source= preselects the Add form.
+	RegisterRoute(Route{Pattern: "GET " + pathAccessGrants, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if src := q.Get("source"); src != "" {
+			q.Del("source")
+			q.Set("from", src)
+		}
+		redirectToAccess(w, r, q, "grants")
+	})})
 	RegisterRoute(Route{Pattern: "POST " + pathAccessGrants + "/{action}", Handler: userRoute(handleGrantChange)})
 }

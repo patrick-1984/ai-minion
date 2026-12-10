@@ -1,9 +1,10 @@
-// Access > Grants: the filter box and the two checkboxes, the Add dialog (the
-// form moves into the dialog; without a dialog it shows in its details
-// block), the From and To pickers of the chosen scope, the three boxes that
-// require Control, Install apps for Android targets only, the saved rows
-// marked after a save, focus after a row swap, and the rows that wait for a
-// list reload.
+// Access, the Grants section: the filter box and the two checkboxes, the Add
+// access dialog (the form moves into the dialog; without a dialog it shows
+// in its details block; #add-access opens it), the From and To pickers of
+// the chosen scope (several target Workers), the boxes that require Control,
+// the pipe box only for one source session that is not Verified, Install
+// apps for Android targets only, the saved rows marked after a save, focus
+// after a row swap, and the rows that wait for a list reload.
 (function () {
   "use strict";
   var filter = document.getElementById("grant-filter");
@@ -41,7 +42,7 @@
     if (!lastFocus || (active && active !== document.body && document.contains(active) && !active.disabled)) { return; }
     var el = document.getElementById(lastFocus);
     if (!usable(el)) {
-      var m = /^(grant-.+)-(level|save|approve|revoke|confirm|cancel)$/.exec(lastFocus);
+      var m = /^(grant-.+)-(level|save|approve|revoke|confirm|cancel|tie|tie-all)$/.exec(lastFocus);
       el = null;
       if (m) {
         ["-confirm", "-level", "-status", "-revoke"].some(function (suffix) {
@@ -178,8 +179,7 @@
     if (scope && scope.value === "sessions") {
       picked = Array.prototype.filter.call(form.elements.target_sessions.options, function (o) { return o.selected; });
     } else if (scope && scope.value === "worker") {
-      var w = form.elements.target_worker_id;
-      if (w.selectedIndex > 0) { picked = [w.options[w.selectedIndex]]; }
+      picked = Array.prototype.filter.call(form.querySelectorAll("input[name=target_workers]"), function (b) { return b.checked; });
     }
     picked.forEach(function (o) {
       any = true;
@@ -199,6 +199,16 @@
     syncBoxes(form);
     var appsBox = apps && apps.querySelector("input");
     if (apps && apps.hidden && appsBox) { appsBox.disabled = true; }
+    // The pipe: one source session, not tied to a terminal, Control.
+    var pipe = form.querySelector("input[name=pipe]");
+    if (pipe) {
+      var from = form.querySelector("input[name=source_scope]:checked");
+      var verified = form.querySelector("input[name=verified]");
+      var level = form.querySelector("input[name=level]:checked");
+      var ok = !!(from && from.value === "session" && !(verified && verified.checked) && level && level.value === "control");
+      pipe.disabled = !ok;
+      if (!ok) { pipe.checked = false; }
+    }
   }
   if (form) {
     form.addEventListener("change", function () {
@@ -206,8 +216,13 @@
       clearResult();
     });
     syncForm();
-    // ?source=<worker>|<session> preselected the source: the form opens.
-    if (form.hasAttribute("data-grant-open")) {
+    // ?from=<worker>|<session> or ?to=<worker> preselected a choice, or the
+    // address asks for the form (#add-access): the form opens.
+    window.addEventListener("hashchange", function () {
+      if (window.location.hash !== "#add-access") { return; }
+      if (modal) { if (!dialog.open) { dialog.showModal(); } } else if (fallback) { fallback.open = true; }
+    });
+    if (form.hasAttribute("data-grant-open") || window.location.hash === "#add-access") {
       if (modal) {
         dialog.showModal();
       } else if (fallback) {

@@ -15,7 +15,7 @@
   {{if .ReachedBy}}<ul class="access-rows" aria-labelledby="access-reached-h">
   {{range .ReachedBy}}{{template "access_panel_row" .}}
   {{end}}</ul>{{else}}<p class="muted">No other session can reach this session.</p>{{end}}
-  <p class="access-pane-actions">{{if .AddURL}}<a class="btn btn-secondary" href="{{.AddURL}}">Add grant</a> {{end}}<a href="{{.GrantsURL}}">All grants of this Worker</a></p>
+  <p class="access-pane-actions">{{if .AddURL}}<a class="btn btn-secondary" href="{{.AddURL}}">Add access</a> {{end}}<a href="{{.GrantsURL}}">All grants of this Worker</a></p>
 </div>{{end}}
 
 {{define "worker_accept_entry"}}<li>{{.Name}}{{if .Mark}} <span class="badge" data-tone="{{.Tone}}">{{.Mark}}</span><span class="sr-only"> {{.Label}}</span>{{end}}</li>{{end}}

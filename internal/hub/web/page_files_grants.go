@@ -16,10 +16,13 @@ import (
 // grantFlags are the boxes as a form sent them.
 type grantFlags struct {
 	Pull, Push, Apps bool
+	// Pipe is the pipe box (v0.34.0, administrators on a converted Hub).
+	Pipe bool
 }
 
 func formGrantFlags(f url.Values) grantFlags {
-	return grantFlags{Pull: f.Get("files_pull") == "1", Push: f.Get("files_push") == "1", Apps: f.Get("apps_install") == "1"}
+	return grantFlags{Pull: f.Get("files_pull") == "1", Push: f.Get("files_push") == "1", Apps: f.Get("apps_install") == "1",
+		Pipe: f.Get("pipe") == "1"}
 }
 
 // refusal is the sentence for boxes the level does not allow; empty when the
@@ -33,6 +36,8 @@ func (g grantFlags) refusal(level string) string {
 		return "Send files to target requires Control."
 	case g.Apps:
 		return "Install apps requires Control."
+	case g.Pipe:
+		return "The pipe requires Control."
 	}
 	return ""
 }
@@ -54,6 +59,9 @@ func (g grantFlags) permissionWords(device string) []string {
 			device = "the target device"
 		}
 		out = append(out, "install apps on "+device)
+	}
+	if g.Pipe {
+		out = append(out, "use the pipe")
 	}
 	return out
 }
@@ -112,15 +120,20 @@ type GrantBoxes struct {
 	// script sees Android targets. Device names the device.
 	OffersApps, Add bool
 	Device          string
+	// OffersPipe renders the pipe box (v0.34.0): only for an administrator,
+	// on a Hub that runs on the one access model, for a grant from one
+	// session that is not tied to a terminal.
+	OffersPipe, Pipe bool
 }
 
 // AddBoxes are the boxes of the Add form: all off, at View.
-func (GrantsPage) AddBoxes() GrantBoxes {
-	return GrantBoxes{Prefix: "grant-add", OffersApps: true, Add: true}
+func (p GrantsPage) AddBoxes() GrantBoxes {
+	return GrantBoxes{Prefix: "grant-add", OffersApps: true, Add: true, OffersPipe: p.Admin && p.Converted}
 }
 
 // Boxes are the boxes of Edit, as the grant has them.
 func (g GrantRow) Boxes() GrantBoxes {
 	return GrantBoxes{Prefix: "grant-" + g.ID, Pull: g.FilesPull, Push: g.FilesPush, Apps: g.AppsInstall,
-		Control: g.Level == ops.GrantLevelControl, OffersApps: g.OffersApps(), Device: g.TargetWorker()}
+		Control: g.Level == ops.GrantLevelControl, OffersApps: g.OffersApps(), Device: g.TargetWorker(),
+		OffersPipe: g.OffersPipe(), Pipe: g.Pipe}
 }

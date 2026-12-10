@@ -81,15 +81,15 @@ func TestSessionAccessPaneListsBothDirections(t *testing.T) {
 	if !found {
 		t.Fatalf("no \"Reachable by\" list:\n%s", pane)
 	}
-	why := `href="/access/why?source=` + sessWorkerID + `%7Cminion-1&amp;target=`
+	why := `href="/access?source=` + sessWorkerID + `%7Cminion-1&amp;target=`
 	// Can reach: the two grants of this session and its master reach.
 	mustHave(t, reach, ">Can reach</h3>",
 		`<strong>&lt;i&gt;t1&lt;/i&gt;</strong> @ ci <span class="muted">al</span>`, `<span class="badge plain">View</span>`,
-		`<span class="badge" data-tone="warning">Blocked: a Worker is offline</span>`, why+`wT%7C%3Ci%3Et1%3C%2Fi%3E"`,
+		`<span class="badge" data-tone="warning">Blocked: a Worker is offline</span>`, why+`wT%7C%3Ci%3Et1%3C%2Fi%3E#why"`,
 		`all shared sessions @ ci`, `<span class="badge plain">Message</span>`, `<span class="badge" data-tone="danger">Suspended</span>`,
-		`href="/access/grants?worker=`+sessWorkerID+`#grant-g2"`,
+		`href="/access?worker=`+sessWorkerID+`#grant-g2"`,
 		`<strong>b1</strong> @ ci`, `<span class="badge plain">Control</span>`, `<span class="badge" data-tone="positive">In effect</span>`,
-		`via master`, `via grant`, why+`wT%7Cb1"`)
+		`via master`, `via grant`, why+`wT%7Cb1#why"`)
 	mustNotHave(t, reach, "lead", "boss-box", "a session of carol", "sibling-7", "elsewhere-9", "<i>t1</i>")
 	if n := strings.Count(reach, ">Why?</a>"); n != 2 {
 		t.Errorf("%d Why links in \"Can reach\", want 2 (a grant for every shared session is not one pair)", n)
@@ -97,13 +97,13 @@ func TestSessionAccessPaneListsBothDirections(t *testing.T) {
 	// Reachable by: the grant for the whole Worker and the masked master.
 	mustHave(t, reached, ">Reachable by</h3>",
 		`<strong>lead</strong> @ boss-box <span class="muted">&lt;b&gt;root&lt;/b&gt;</span>`, `<span class="badge" data-tone="positive">Active</span>`,
-		`href="/access/why?source=wS%7Clead&amp;target=`+sessWorkerID+`%7Cminion-1"`, `#grant-g3"`,
+		`href="/access?source=wS%7Clead&amp;target=`+sessWorkerID+`%7Cminion-1#why"`, `#grant-g3"`,
 		`<span class="muted">a session of carol</span> @ far`, `Blocked: the session is not shared`)
 	mustNotHave(t, reached, "<b>root</b>", "other-source", "elsewhere-9", "sibling-7", `<strong>b1</strong>`)
 	if n := strings.Count(reached, ">Why?</a>"); n != 1 {
 		t.Errorf("%d Why links in \"Reachable by\", want 1 (a masked session is never a link)", n)
 	}
-	mustHave(t, body, `<a class="btn btn-secondary" href="/access/grants?source=`+sessWorkerID+`%7Cminion-1#grant-add">Add grant</a>`)
+	mustHave(t, body, `<a class="btn btn-secondary" href="/access?from=`+sessWorkerID+`%7Cminion-1#add-access">Add access</a>`)
 	for _, op := range []string{ops.OpGrantList, ops.OpAccessMatrix} {
 		got := f.called(op)
 		if len(got) != 1 || got[0].Args["worker_id"] != sessWorkerID || got[0].User != "bob" {
@@ -125,7 +125,7 @@ func TestSessionAccessPaneEmptyStatesAndViewOnly(t *testing.T) {
 	f.reply(ops.OpGrantList, ops.GrantListResult{}).reply(ops.OpAccessMatrix, ops.AccessMatrixResult{})
 	body := sessGet(t, s, "/s/pi-1/minion-1", sessUser).Body.String()
 	mustHave(t, accessPaneOf(t, body), `<p class="muted">This session can reach no other session.</p>`,
-		`<p class="muted">No other session can reach this session.</p>`, ">Add grant</a>")
+		`<p class="muted">No other session can reach this session.</p>`, ">Add access</a>")
 	mustNotHave(t, accessPaneOf(t, body), "<ul", "Why?")
 
 	// One operation fails: the other half is shown and the failure is said.
@@ -187,7 +187,7 @@ func TestWorkerAccessPanelForAnAdministrator(t *testing.T) {
 		`<li>ci <span class="badge" data-tone="warning">limited (2)</span><span class="sr-only"> laptop accepts only 2 sessions from ci</span></li>`,
 		"Except:", `<li>lab <span class="badge" data-tone="danger">blocked</span><span class="sr-only"> laptop accepts nothing from lab</span></li>`,
 		`<a href="/access/control" aria-label="Change what laptop accepts">Change</a>`,
-		"3 grants touch this Worker", "(2 from its sessions, 2 to its sessions)", `<a href="/access/grants?worker=w1">Show the grants</a>`)
+		"3 grants touch this Worker", "(2 from its sessions, 2 to its sessions)", `<a href="/access?worker=w1#grants">Show the grants</a>`)
 	mustNotHave(t, body, "boss<b>", "All Workers", "Nobody", "<form", "<input", "<button", " style=", "<style", "<script")
 	if got := f.called(ops.OpGrantList); len(got) != 1 || got[0].Args["worker_id"] != "w1" || got[0].User != "alice" {
 		t.Errorf("grant_list calls = %+v", got)
@@ -206,7 +206,7 @@ func TestWorkerAccessPanelForAnAdministrator(t *testing.T) {
 	// Nobody, and no grant.
 	f.reply(ops.OpControlList, workerAccessControl(ops.ControlWorker{})).reply(ops.OpGrantList, ops.GrantListResult{})
 	body = get(t, s, "/w/w1/access", "X-Test-Session", "alice:admin").Body.String()
-	mustHave(t, body, "<p>Nobody</p>", `<p class="muted">No grant touches this Worker.</p>`, `href="/access/grants?worker=w1"`)
+	mustHave(t, body, "<p>Nobody</p>", `<p class="muted">No grant touches this Worker.</p>`, `href="/access?worker=w1#grants"`)
 	mustNotHave(t, body, "Except:", "All Workers", "from its sessions")
 }
 
@@ -217,7 +217,7 @@ func TestWorkerAccessPanelForItsOwnerAndForOthers(t *testing.T) {
 		t.Fatalf("GET = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	mustHave(t, body, "<h3>Grants</h3>", "3 grants touch this Worker", `href="/access/grants?worker=w1"`)
+	mustHave(t, body, "<h3>Grants</h3>", "3 grants touch this Worker", `href="/access?worker=w1#grants"`)
 	mustNotHave(t, body, "Accepts master sessions from", "All Workers", "/access/control", "Change")
 	if len(f.called(ops.OpControlList)) != 0 {
 		t.Error("control_list (an administrator operation) was called for the owner")

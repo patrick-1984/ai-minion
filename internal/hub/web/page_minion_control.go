@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -338,6 +337,12 @@ func knownSessions(r *http.Request) map[string][]string {
 }
 
 func controlData(r *http.Request, c OpCaller) (any, error) {
+	// One access model (v0.34.0): on a converted Hub Minion control is no
+	// setting any more; the people switch lives with the Workers of Access.
+	var m ops.AccessMatrixResult
+	if err := c.CallOp(r, ops.OpAccessMatrix, ops.AccessMatrixArgs{}, &m); err == nil && m.Converted {
+		return nil, &StatusError{Code: http.StatusSeeOther, Location: pathAccess + "#workers"}
+	}
 	var res ops.ControlListResult
 	if err := c.CallOp(r, ops.OpControlList, ops.ControlListArgs{}, &res); err != nil {
 		return nil, err
@@ -401,7 +406,8 @@ func handleControlChange(w http.ResponseWriter, r *http.Request, c OpCaller) {
 		// change when someone else flipped it meanwhile.
 		if action == "user-managed" {
 			a.UserManaged, a.IfUserManaged = &on, seenSwitch(f.Get("if_value"))
-			saved = map[bool]string{true: "People and API keys control this Worker.", false: "Only master sessions control this Worker now."}[on]
+			saved = map[bool]string{true: "Persons and API keys may use the sessions of this Worker. This is not about sessions of other Workers.",
+				false: "Persons and API keys may no longer use the sessions of this Worker. This is not about sessions of other Workers."}[on]
 		} else {
 			a.AcceptAll, a.IfAcceptAll = &on, seenSwitch(f.Get("if_value"))
 			saved = map[bool]string{true: "Accepts control from all Workers.", false: "No longer accepts control from all Workers."}[on]
@@ -655,8 +661,9 @@ func storedAccept(r *http.Request, c OpCaller, target, source string) (acceptBef
 }
 
 func init() {
+	// No navigation entry (v0.34.0): Access is the one page; a Hub that
+	// still runs on the old rules links here from its banner.
 	RegisterPage(Page{Pattern: pathMinionControl, Title: "Minion control", Template: "minion_control.html", Data: adminPageData(controlData)})
-	RegisterNav(NavItem{Label: "Minion control", Path: pathMinionControl, Order: onboardingNavOrder + 20, Roles: []authz.Role{authz.RoleAdmin}, Group: NavGroupAccess, Icon: "i-sessions"})
 	RegisterRoute(Route{Pattern: "POST " + pathMinionControl + "/{action}", Handler: adminRoute(handleControlChange)})
 }
 

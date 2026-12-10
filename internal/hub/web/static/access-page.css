@@ -1,0 +1,63 @@
+/* The one Access page (v0.34.0): the sections, the Workers table and its
+   warnings, the folded matrix and Why?, the target Workers of Add access, the
+   warnings of the form and of a grant row. Tokens of minion.css only. */
+.access-section { margin: 0 0 24px; }
+.access-old-rules { margin: 0 0 16px; }
+.access-old-rules p { margin: 0; }
+.access-workers th[scope="row"], .access-workers td { overflow-wrap: anywhere; }
+.access-warn-mark { display: inline-block; min-width: 1.2em; font-weight: 700; color: var(--warning); text-align: center; }
+.access-warnings { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+.access-warnings li { padding: 6px 10px; border-left: 3px solid var(--warning); background: var(--warning-subtle); overflow-wrap: anywhere; }
+.access-warnings li.access-note { border-left-color: var(--input-border); background: var(--surface-subtle); }
+.access-warnings a { font-weight: 600; margin-left: 4px; }
+.access-people { margin: 0; }
+.access-people-switch { white-space: nowrap; }
+.access-people-status { margin: 8px 0 0; }
+/* the matrix and Why? are folded until asked for */
+.access-fold { margin: 0 0 16px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.access-fold > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; min-height: var(--control-h); padding: 8px 44px 8px 14px; cursor: pointer; }
+.access-fold > summary .access-fold-title { font-weight: 600; font-size: 16px; }
+.access-fold[open] > summary { border-bottom: 1px solid var(--border); }
+.access-fold > .panel, .access-fold > p { margin: 12px; }
+/* Add access: the target Workers, one per line, with what each shares */
+.grant-form .grant-workers { border: 0; padding: 0; display: grid; gap: 4px; min-width: 0; }
+.grant-form .grant-workers .check { display: flex; gap: 8px; align-items: flex-start; min-height: 24px; font-weight: 400; overflow-wrap: anywhere; }
+.grant-form .grant-verified { display: flex; gap: 8px; align-items: center; font-weight: 400; }
+.grant-warn { display: block; margin: 4px 0 0; color: var(--warning); overflow-wrap: anywhere; }
+/* a warning of a row wraps inside its cell, also where the State column keeps its badge on one line */
+.grant-table td .grant-warn { white-space: normal; max-width: 24rem; }
+.grant-summary .grant-summary-line { margin: 0; }
+.grant-imported { background: var(--surface-subtle); }
+.grant-tied { font-size: 12px; }
+/* Why?: the grants that cover the pair, the notes */
+.access-why-all { margin: 8px 0 0; color: var(--danger); }
+.access-why-note { margin: 8px 0 0; color: var(--muted); overflow-wrap: anywhere; }
+.access-why-grants-h { margin: 16px 0 8px; font-size: 14px; }
+.access-why-grants { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.access-why-grants li { padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--r-md); overflow-wrap: anywhere; }
+.access-why-grant-level { font-weight: 600; }
+.access-why-checks li.access-why-info { color: var(--muted); }
+@media (max-width: 1099px) {
+  .access-workers thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .access-workers, .access-workers tbody, .access-workers tr, .access-workers td, .access-workers th { display: block; }
+  .access-workers tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .access-workers tbody tr:last-child { border-bottom: 0; }
+  .access-workers td, .access-workers th { border: 0; padding: 3px 0; text-align: left; }
+  .access-workers td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: 12px; font-weight: 600; }
+}
+/* The grants table turns into one card per grant by the width of its own
+   container (beside the navigation rail a wide screen leaves less room than
+   its width): the same rules as the narrow screen of access-grants.css. */
+#grant-list { container-type: inline-size; }
+@container (max-width: 1240px) {
+  .grant-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .grant-table, .grant-table tbody, .grant-table tr, .grant-table td { display: block; }
+  .grant-table tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .grant-table tbody tr:last-child { border-bottom: 0; }
+  .grant-table td { border: 0; padding: 3px 0; overflow-wrap: anywhere; }
+  .grant-table td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-size: 12px; font-weight: 600; }
+  .grant-table td.grant-member { min-width: 0; }
+  .grant-table td[data-label="State"] { width: auto; white-space: normal; }
+  .grant-table td.grant-actions { white-space: normal; }
+  .grant-actions .row-actions, .grant-actions .row-actions form { flex-wrap: wrap; }
+}

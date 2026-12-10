@@ -792,6 +792,12 @@
             },
             "type": "array"
           },
+          "converted": {
+            "type": "boolean"
+          },
+          "old_rules": {
+            "type": "string"
+          },
           "sources": {
             "items": {
               "$ref": "#/components/schemas/AccessSource"
@@ -803,13 +809,21 @@
               "$ref": "#/components/schemas/AccessTarget"
             },
             "type": "array"
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/AccessWorkerFacts"
+            },
+            "type": "array"
           }
         },
         "required": [
           "as_of",
           "cells",
+          "converted",
           "sources",
-          "targets"
+          "targets",
+          "workers"
         ],
         "type": "object"
       },
@@ -872,6 +886,52 @@
           "online",
           "owner",
           "session",
+          "worker_id",
+          "worker_name"
+        ],
+        "type": "object"
+      },
+      "AccessWorkerFacts": {
+        "properties": {
+          "grants_in": {
+            "type": "integer"
+          },
+          "grants_out": {
+            "type": "integer"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "people_and_keys": {
+            "type": "boolean"
+          },
+          "shares": {
+            "type": "integer"
+          },
+          "shares_known": {
+            "type": "boolean"
+          },
+          "worker_id": {
+            "type": "string"
+          },
+          "worker_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "grants_in",
+          "grants_out",
+          "online",
+          "owner",
+          "people_and_keys",
+          "shares",
+          "shares_known",
           "worker_id",
           "worker_name"
         ],
