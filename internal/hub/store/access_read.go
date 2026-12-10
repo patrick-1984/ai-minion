@@ -37,6 +37,9 @@ type AccessSnapshot struct {
 	// rules.
 	Converted bool
 	OldRules  string
+	// Withdrawn are the converted grants on the withdrawal list that a
+	// database on the old rules skips (empty for a converted one).
+	Withdrawn ConvertWithdrawn
 }
 
 // AccessSnapshot reads the access facts in one read-only transaction: every
@@ -53,6 +56,9 @@ func (s *Store) AccessSnapshot(ctx context.Context) (AccessSnapshot, error) {
 		return AccessSnapshot{}, fmt.Errorf("store: access snapshot: %w", err)
 	}
 	out.Converted, out.OldRules = s.AccessConverted(), s.AccessOldRulesReason()
+	if !out.Converted {
+		out.Withdrawn = s.withdrawnNow()
+	}
 	return out, nil
 }
 

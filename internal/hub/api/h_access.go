@@ -70,6 +70,9 @@ type AccessFacts struct {
 	// Converted and OldRules are the state of the access model (v0.34.0).
 	Converted bool
 	OldRules  string
+	// Withdrawn are the converted grants on the withdrawal list: a Hub on the
+	// old rules skips the master reach they cover, and so does the matrix.
+	Withdrawn store.ConvertWithdrawn
 }
 
 // AccessLive is the part of the facts that is not in the store, by Worker id
@@ -87,7 +90,7 @@ type AccessLive struct {
 func AccessFactsFrom(s store.AccessSnapshot, live AccessLive) AccessFacts {
 	f := AccessFacts{Masters: s.Masters, Bound: s.Bound, Accepts: s.Accepts, Control: s.Control, Shares: s.Shares,
 		Pending: s.Pending, Grants: s.Grants, Admins: map[string]bool{}, Attached: live.Attached, Leases: live.Leases,
-		Converted: s.Converted, OldRules: s.OldRules}
+		Converted: s.Converted, OldRules: s.OldRules, Withdrawn: s.Withdrawn}
 	for id, u := range s.Users {
 		if u.Admin {
 			f.Admins[id] = true
@@ -226,6 +229,22 @@ type accessVerdict struct {
 	Proof string
 	// grant is the row behind a grant verdict.
 	grant *store.SessionGrantRow
+	// Expired is set beside a suspension when the grant has expired too.
+	Expired bool
+}
+
+// blockers are every layer that blocks the verdict, in the matrix order.
+func (v accessVerdict) blockers() []string {
+	var out []string
+	for _, b := range []string{v.Time, v.Authority, v.Pending, v.Sharing, v.Offline} {
+		if b != "" {
+			out = append(out, b)
+		}
+	}
+	if v.Expired {
+		out = append(out, ops.AccessBlockedExpired)
+	}
+	return out
 }
 
 // authorized is the level the Hub's decision (authz) gives, before the layers
@@ -416,10 +435,13 @@ func (e *accessEval) grantVerdict(g store.SessionGrantRow, src, t AccessWorker, 
 			v.Granted = ops.AccessLevelMessage
 		}
 	}
+	expired := g.ExpiresAt != nil && *g.ExpiresAt <= e.now
 	switch {
 	case g.SuspendedAt != nil:
 		v.Time = ops.AccessBlockedSuspended
-	case g.ExpiresAt != nil && *g.ExpiresAt <= e.now:
+		// Approving it would not be enough: it has expired as well.
+		v.Expired = expired
+	case expired:
 		v.Time = ops.AccessBlockedExpired
 	}
 	switch {
@@ -472,7 +494,8 @@ func (e *accessEval) pair(src AccessWorker, session string, t AccessWorker, name
 		}
 		return accessRank(v.authorized()) > accessRank(best.authorized())
 	}
-	if m, ok := e.masters[[2]string{src.ID, session}]; ok && e.accepted(src.ID, t.ID, name) && m.limit(t.ID, name) {
+	if m, ok := e.masters[[2]string{src.ID, session}]; ok && e.accepted(src.ID, t.ID, name) && m.limit(t.ID, name) &&
+		!e.masterWithdrawn(src.ID, session, t.ID, name) {
 		best = e.masterVerdict(m, src, t, name)
 	}
 	for _, g := range e.sourceGrants(src.ID, session) {
@@ -486,12 +509,31 @@ func (e *accessEval) pair(src AccessWorker, session string, t AccessWorker, name
 	return best
 }
 
+// masterWithdrawn reports whether the master reach of session on source to
+// name on target is skipped as dispatch skips it on a Hub that runs on the
+// old rules after a restore (store skipWithdrawnTargets): a withdrawn
+// converted pair covers the target the acceptance gives (the whole Worker,
+// or the named session).
+func (e *accessEval) masterWithdrawn(source, session, target, name string) bool {
+	if len(e.f.Withdrawn.IDs) == 0 && len(e.f.Withdrawn.Pairs) == 0 {
+		return false
+	}
+	t := name
+	if a, ok := e.accepts[[2]string{source, target}]; !ok || a.Sessions == nil {
+		t = "" // a whole-Worker acceptance, or all Workers
+	}
+	return e.f.Withdrawn.Covers(source, session, "", target, t)
+}
+
 // sourceGrants are the grants whose source selector covers session on worker,
 // as dispatch reads them: by name, by its Worker or everyone (a Worker-wide
 // or everyone grant only while the session is shared).
 func (e *accessEval) sourceGrants(worker, session string) []store.SessionGrantRow {
 	out := e.grants[[2]string{worker, session}]
-	if len(e.wide[worker]) == 0 && len(e.every) == 0 || !e.shared(worker, session) {
+	// A Worker-wide or everyone grant counts for a session its Worker lists
+	// now and shares (the share rule alone does not prove that it exists).
+	if len(e.wide[worker]) == 0 && len(e.every) == 0 || !e.shared(worker, session) ||
+		!slices.Contains(e.workers[worker].Sessions, session) {
 		return out
 	}
 	out = append(slices.Clone(out), e.wide[worker]...)
@@ -747,21 +789,40 @@ func accessAuthority(e *accessEval, v accessVerdict) (code, text, fix string) {
 	return v.Authority, "a Worker changed its owner since this grant was decided", fix
 }
 
-// accessServes is what the route of a grant serves, for a person.
+// accessServes is what the route of a grant serves, for a person: from its
+// level, its boxes and its path (a grant tied to a terminal is served by the
+// verified path: list, read and, from Message, prompts to agent panes).
 func accessServes(g store.SessionGrantRow) string {
+	var parts []string
+	switch {
+	case g.Tied() && g.Level >= 2:
+		parts = append(parts, "list, read and prompts to agent panes")
+	case g.Tied():
+		parts = append(parts, "list and read")
+	case g.Level == 1:
+		parts = append(parts, "read")
+	case g.Level == 2:
+		parts = append(parts, "read and prompts")
+	default:
+		parts = append(parts, "read, prompts and typing")
+	}
+	if g.FilesPull {
+		parts = append(parts, "receiving files")
+	}
+	if g.FilesPush && g.Level == 3 {
+		parts = append(parts, "sending files")
+	}
+	if g.AppsInstall && g.Level == 3 {
+		parts = append(parts, "installing apps")
+	}
+	if g.Pipe && !g.Tied() && g.Level == 3 {
+		parts = append(parts, "the pipe")
+	}
+	out := strings.Join(parts, ", ")
 	if g.Tied() {
-		return "list, read, prompt, files, apps (the verified path of one terminal)"
+		out += " (the verified path of one terminal)"
 	}
-	switch g.Level {
-	case 1:
-		return "read"
-	case 2:
-		return "read and prompts"
-	}
-	if g.Pipe {
-		return "read, prompts, typing and the pipe"
-	}
-	return "read, prompts and typing"
+	return out
 }
 
 // covering are the grants of the source session that cover the target: a
@@ -934,6 +995,9 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 			if v.grant != nil && v.grant.SuspendCause == store.SuspendCauseConvertedOwnerRule {
 				text = "the grant was imported from Minion control, where it gave nothing (the owner rule); it is suspended until an administrator approves or revokes it"
 			}
+			if v.Expired {
+				text += "; it has also expired, so an approval alone is not enough"
+			}
 			fail(ops.AccessCheckTime, v.Time, text, accessFixGrants)
 		default:
 			pass(ops.AccessCheckTime, ops.AccessCodeTimeOK, "not expired and not suspended")
@@ -969,7 +1033,11 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 		if src.Pending {
 			id = src.ID
 		}
-		fail(ops.AccessCheckWorkers, ops.AccessBlockedWorkerPending, "a Worker is waiting for approval", workerFixFor(e, own, id))
+		text := "a Worker is waiting for approval"
+		if !src.Online || !t.Online {
+			text += ", and a Worker is offline"
+		}
+		fail(ops.AccessCheckWorkers, ops.AccessBlockedWorkerPending, text, workerFixFor(e, own, id))
 	case !src.Online || !t.Online:
 		fail(ops.AccessCheckWorkers, ops.AccessBlockedWorkerOffline, "a Worker is offline", "")
 	case v.Covered && v.Limited:
@@ -1007,7 +1075,7 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 		}
 		gv := e.grantVerdict(g, src, t, name)
 		r := ops.AccessGrantReach{ID: g.ID, SourceScope: g.Scope(), TargetSession: g.TargetSession, Level: gv.Granted,
-			InEffect: gv.InEffect, BlockedBy: gv.Blocked, Proof: gv.Proof, Serves: accessServes(g),
+			InEffect: gv.InEffect, BlockedBy: gv.Blocked, Blockers: gv.blockers(), Proof: gv.Proof, Serves: accessServes(g),
 			FilesPull: g.FilesPull, FilesPush: g.FilesPush, AppsInstall: g.AppsInstall, Pipe: g.Pipe,
 			CommandShell: gv.commandShell(), ConvertedFrom: g.ConvertedFrom}
 		if !slices.Contains(t.Sessions, name) || name == "" {
@@ -1016,7 +1084,9 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 				r.BlockedBy = ops.AccessBlockedNotShared
 			}
 		}
-		apps = apps || g.AppsInstall && g.Level == authz.LevelControl
+		// The note holds for a grant by name; the verified path of a tied
+		// grant admits an app install only with a shared session.
+		apps = apps || g.AppsInstall && g.Level == authz.LevelControl && !g.Tied()
 		res.Grants = append(res.Grants, r)
 	}
 	if apps {

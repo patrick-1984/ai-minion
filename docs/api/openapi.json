@@ -725,6 +725,12 @@
           "blocked_by": {
             "type": "string"
           },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "command_shell": {
             "type": "boolean"
           },

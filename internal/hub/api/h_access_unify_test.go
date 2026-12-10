@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -103,7 +104,7 @@ func TestAccessExplainListsEveryCoveringGrant(t *testing.T) {
 	if g := got["g-view"]; g.InEffect != ops.AccessLevelView || g.Proof != ops.AccessProofClaimed || g.Serves != "read" {
 		t.Errorf("view = %+v", g)
 	}
-	if g := got["g-tied"]; g.InEffect != ops.AccessLevelMessage || g.Proof != ops.AccessProofVerified || !strings.Contains(g.Serves, "list, read, prompt") {
+	if g := got["g-tied"]; g.InEffect != ops.AccessLevelMessage || g.Proof != ops.AccessProofVerified || !strings.Contains(g.Serves, "list, read and prompts") {
 		t.Errorf("tied = %+v", g)
 	}
 	if g := got["g-pipe"]; g.InEffect != ops.AccessLevelControl || !g.Pipe || g.ConvertedFrom != "master" || !strings.Contains(g.Serves, "pipe") {
@@ -147,5 +148,71 @@ func TestAccessMatrixOldRulesDetailsForAdministratorsOnly(t *testing.T) {
 	f.OldRules = "the conversion to grants was deferred by the operator (MINION_ACCESS_CONVERSION=defer)"
 	if res := AccessMatrix(f, "u-dana", false, ""); res.OldRules != f.OldRules {
 		t.Errorf("deferred, owner sees %q", res.OldRules)
+	}
+}
+
+// Why? keeps every layer of each grant, and does not take a share rule as
+// proof that a source session exists; the matrix skips the master reach that
+// a Hub on the old rules skips after a restore; a View grant tied to a
+// terminal serves list and read only, and the app note is for grants by name.
+func TestAccessExplainGateFixesOfSliceC(t *testing.T) {
+	f := ownersCase()
+	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	past := int64(500)
+	g := store.SessionGrantRow{ID: "g-1", SourceScope: store.GrantSourceSession, SourceWorkerID: "work", SourceSession: "wb-3",
+		TargetWorkerID: "linux", Level: 3, Authority: store.GrantAuthorityAdmin, GrantedBy: "u-root", SourceOwnerID: "u-dana",
+		TargetOwnerID: "u-dana", SuspendedAt: &past, ExpiresAt: &past}
+	f.Grants = []store.SessionGrantRow{g}
+	ex, _ := AccessExplain(f, "u-dana", false, ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "wb-3", TargetWorkerID: "linux", TargetSession: "shell"})
+	if len(ex.Grants) != 1 || !slices.Contains(ex.Grants[0].Blockers, ops.AccessBlockedSuspended) || !slices.Contains(ex.Grants[0].Blockers, ops.AccessBlockedExpired) {
+		t.Errorf("blockers of a suspended and expired grant = %+v", ex.Grants)
+	}
+	for _, c := range ex.Checks {
+		if c.ID == ops.AccessCheckTime && !strings.Contains(c.Text, "also expired") {
+			t.Errorf("time = %+v", c)
+		}
+	}
+
+	// A Worker-wide grant and a session name that the Worker does not list.
+	wide := store.SessionGrantRow{ID: "g-wide", SourceScope: store.GrantSourceWorker, SourceWorkerID: "work", TargetWorkerID: "linux",
+		Level: 3, Authority: store.GrantAuthorityOwner, GrantedBy: "u-dana", SourceOwnerID: "u-dana", TargetOwnerID: "u-dana"}
+	f.Grants = []store.SessionGrantRow{wide}
+	if ex, _ := AccessExplain(f, "u-dana", false, ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "gone", TargetWorkerID: "linux", TargetSession: "shell"}); ex.InEffect != "" || len(ex.Grants) != 0 {
+		t.Errorf("a gone source session under a Worker-wide grant: %+v", ex)
+	}
+	if ex, _ := AccessExplain(f, "u-dana", false, ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "wb-3", TargetWorkerID: "linux", TargetSession: "shell"}); ex.InEffect != ops.AccessLevelControl {
+		t.Errorf("a listed source session under a Worker-wide grant: %+v", ex)
+	}
+
+	// A tied View grant: list and read; a tied apps grant: no app note.
+	tied := g
+	tied.ID, tied.SuspendedAt, tied.ExpiresAt, tied.SourceIncarnation, tied.Level = "g-tied", nil, nil, "inc-1", 1
+	if s := accessServes(tied); s != "list and read (the verified path of one terminal)" {
+		t.Errorf("tied view serves %q", s)
+	}
+	tied.Level, tied.AppsInstall, tied.TargetSession = 3, true, ""
+	f.Grants = []store.SessionGrantRow{tied}
+	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeNone}}
+	if ex, _ := AccessExplain(f, "u-dana", false, ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "wb-3", TargetWorkerID: "linux"}); len(ex.Notes) != 0 {
+		t.Errorf("app note for a tied grant: %+v", ex.Notes)
+	}
+}
+
+// The matrix of a Hub on the old rules skips a master pair whose converted
+// grant was revoked (after a restore), as dispatch does.
+func TestAccessMatrixSkipsWithdrawnMasterPairs(t *testing.T) {
+	f := accessFixture("u-admin", "u-alice", "u-bob")
+	f.Now = 1000
+	before := accessCells(AccessMatrix(f, "u-admin", true, ""))
+	if _, ok := before["B:lead>C:c1"]; !ok {
+		t.Fatalf("fixture: %v", before)
+	}
+	f.Withdrawn = store.ConvertWithdrawn{Pairs: []store.GrantPair{{SourceWorkerID: "B", SourceSession: "lead", TargetWorkerID: "C"}}}
+	after := accessCells(AccessMatrix(f, "u-admin", true, ""))
+	if _, ok := after["B:lead>C:c1"]; ok {
+		t.Errorf("the withdrawn pair is still shown: %v", after)
+	}
+	if _, ok := after["A:boss>C:c1"]; !ok {
+		t.Errorf("another master lost its reach: %v", after)
 	}
 }

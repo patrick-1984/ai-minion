@@ -241,6 +241,9 @@ type AccessGrantReach struct {
 	// layers (BlockedBy) blocks it.
 	InEffect  string `json:"in_effect"`
 	BlockedBy string `json:"blocked_by,omitempty"`
+	// Blockers are every layer that blocks the grant, the first one
+	// (BlockedBy) included.
+	Blockers []string `json:"blockers,omitempty"`
 	// Proof is "claimed" or "verified" (tied to one prepared terminal).
 	Proof string `json:"proof"`
 	// Serves names what the route of the grant serves, for a person.

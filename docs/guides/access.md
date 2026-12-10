@@ -239,7 +239,7 @@ The [Claude desktop app](claude-desktop.md) is a Worker of its own (`<computer>-
 
 A line under the checks says when **People and API keys** is on for the target: that switch is about people and keys, not about the calling session.
 
-What the calling session sees: a session that holds no grant for another Worker gets `forbidden` "this session holds no grant for another Worker; a person adds one in the Hub under Access"; a target it does not reach answers `not_found` (the Hub does not say whether it exists); a write beyond the level is refused with `forbidden`; heavy polling can be answered `rate_limited`. A person or an API key on a Worker whose **People and API keys** switch is off is refused with `forbidden`, a text that says that only sessions with a grant reach it.
+What the calling session sees: a session that holds no grant for another Worker gets `forbidden` "this session holds no grant for another Worker; a person adds one in the Hub under Access"; a target it does not reach answers `not_found` (the Hub does not say whether it exists); a write beyond the level is refused with `forbidden`; heavy polling can be answered `rate_limited`. A person or an API key on a Worker whose **People and API keys** switch is off holds nothing on its sessions: a call on one of them answers `not_found`, as for a session that does not exist (the Hub does not say which); a refusal that reaches the Router for the Worker names the switch and says that only sessions with a grant reach it.
 
 ## What ends or suspends a grant
 
