@@ -587,18 +587,35 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 	own := func(w AccessWorker) bool { return all || viewer != "" && w.OwnerID == viewer }
 	res.Workers = accessWorkers(e, own, only)
 
-	// Sources: every master session and every session that holds a grant.
+	// Sources: every master session, every session that holds a grant by
+	// name, and every shared session a grant from its whole Worker or from
+	// everyone covers now.
 	type source struct {
 		worker, session string
 		master          bool
+		// wide is a source only through a grant of its Worker or of
+		// everyone: a row only where it covers a target.
+		wide bool
 	}
 	var sources []source
+	seen := map[[2]string]bool{}
 	for k := range e.masters {
-		sources = append(sources, source{k[0], k[1], true})
+		sources, seen[k] = append(sources, source{k[0], k[1], true, false}), true
 	}
 	for k := range e.grants {
-		if _, ok := e.masters[k]; !ok {
-			sources = append(sources, source{k[0], k[1], false})
+		if !seen[k] {
+			sources, seen[k] = append(sources, source{k[0], k[1], false, false}), true
+		}
+	}
+	for _, w := range f.Workers {
+		if len(e.wide[w.ID]) == 0 && len(e.every) == 0 {
+			continue
+		}
+		for _, name := range w.Sessions {
+			k := [2]string{w.ID, name}
+			if !seen[k] && e.shared(w.ID, name) && len(e.sourceGrants(w.ID, name)) > 0 {
+				sources, seen[k] = append(sources, source{w.ID, name, false, true}), true
+			}
 		}
 	}
 	sort.Slice(sources, func(i, j int) bool {
@@ -647,7 +664,7 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 		}
 		// A source that covers nothing is still a row for its owner, unless
 		// a filter asked for another Worker.
-		if len(cells) == 0 && (!own(src) || only != "" && only != src.ID) {
+		if len(cells) == 0 && (s.wide || !own(src) || only != "" && only != src.ID) {
 			continue
 		}
 		// The proof of a row is the weakest proof of the routes its cells

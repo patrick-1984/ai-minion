@@ -429,3 +429,27 @@ func choicesMatrix(d Dashboard) ops.AccessMatrixResult {
 	}
 	return m
 }
+
+// An active grant that the matrix credits with no cell names what the
+// Workers say: the target Worker is offline, or it shares no session; else
+// its effect stays unknown.
+func TestAccessGrantWithoutCellsNamesTheWorkerLayer(t *testing.T) {
+	list := grantFixture()
+	list.Grants[1].Suspended, list.Grants[1].State = false, ops.GrantStateActive
+	g3 := list.Grants[1]
+	g3.ID, g3.TargetWorkerID, g3.TargetWorkerName = "g3", "wD", "spare"
+	list.Grants = append(list.Grants, g3)
+	matrix := ops.AccessMatrixResult{Workers: []ops.AccessWorkerFacts{
+		{WorkerID: "wA", WorkerName: "work", Online: true, Shares: 2, SharesKnown: true, Sessions: []string{"wb-4", "ci"}},
+		{WorkerID: "wB", WorkerName: "coder", Online: true, Shares: 1, SharesKnown: true, Sessions: []string{"wb-3"}},
+		{WorkerID: "wC", WorkerName: "anna-laptop"},
+		{WorkerID: "wD", WorkerName: "spare", Online: true, SharesKnown: true},
+	}}
+	connect(t, newFakeOps().reply(ops.OpGrantList, list).reply(ops.OpAccessMatrix, matrix))
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
+	g1, rest, _ := strings.Cut(body, `<tr id="grant-g2"`)
+	g2, g3row, _ := strings.Cut(rest, `<tr id="grant-g3"`)
+	mustHave(t, g1, `title="The Hub could not say whether this grant works now.">In effect: unknown</span>`)
+	mustHave(t, g2, "Blocked: "+accessBlockText(ops.AccessBlockedWorkerOffline))
+	mustHave(t, g3row, "Blocked: "+accessBlockText(ops.AccessBlockedNotShared))
+}

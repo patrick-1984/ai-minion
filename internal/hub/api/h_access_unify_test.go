@@ -231,3 +231,36 @@ func TestAccessExplainBlockersIncludeAMissingTarget(t *testing.T) {
 		t.Fatalf("blockers = %+v", ex.Grants)
 	}
 }
+
+// A grant from every shared session of a Worker, and one from everyone, are
+// cells of the matrix for each session they cover now (the rows of the
+// Grants list read their effect there); a session they cover on no target is
+// no row.
+func TestAccessMatrixListsWorkerWideAndEveryoneSources(t *testing.T) {
+	f := ownersCase()
+	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	f.Admins["u-root"] = true
+	f.Grants = []store.SessionGrantRow{
+		{ID: "g-wide", SourceScope: store.GrantSourceWorker, SourceWorkerID: "work", TargetWorkerID: "linux", Level: 3,
+			Authority: store.GrantAuthorityOwner, GrantedBy: "u-dana", SourceOwnerID: "u-dana", TargetOwnerID: "u-dana"},
+		{ID: "g-every", SourceScope: store.GrantSourceEveryone, TargetWorkerID: "work", TargetSession: "boss", Level: 1,
+			Authority: store.GrantAuthorityAdmin, GrantedBy: "u-root", TargetOwnerID: "u-dana"},
+	}
+	m := AccessMatrix(f, "u-dana", true, "")
+	via := map[string][]string{}
+	for _, c := range m.Cells {
+		s, tg := m.Sources[c.Source], m.Targets[c.Target]
+		via[c.Via] = append(via[c.Via], s.WorkerID+":"+s.Session+">"+tg.WorkerID+":"+tg.Session+"="+c.InEffect)
+	}
+	if got := strings.Join(via["g-wide"], ","); got != "work:boss>linux:shell=control,work:wb-3>linux:shell=control" {
+		t.Errorf("g-wide cells = %q", got)
+	}
+	if got := strings.Join(via["g-every"], ","); got != "linux:shell>work:boss=view" {
+		t.Errorf("g-every cells = %q", got)
+	}
+	for _, s := range m.Sources {
+		if s.WorkerID == "phone" {
+			t.Errorf("an offline Worker's sessions are rows: %+v", m.Sources)
+		}
+	}
+}
