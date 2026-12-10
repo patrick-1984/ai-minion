@@ -670,7 +670,6 @@
         "required": [
           "source_session",
           "source_worker_id",
-          "target_session",
           "target_worker_id"
         ],
         "type": "object"
@@ -683,8 +682,20 @@
             },
             "type": "array"
           },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/AccessGrantReach"
+            },
+            "type": "array"
+          },
           "in_effect": {
             "type": "string"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "source": {
             "$ref": "#/components/schemas/AccessSource"
@@ -698,10 +709,72 @@
         },
         "required": [
           "checks",
+          "grants",
           "in_effect",
           "source",
           "target",
           "via"
+        ],
+        "type": "object"
+      },
+      "AccessGrantReach": {
+        "properties": {
+          "apps_install": {
+            "type": "boolean"
+          },
+          "blocked_by": {
+            "type": "string"
+          },
+          "blockers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "command_shell": {
+            "type": "boolean"
+          },
+          "converted_from": {
+            "type": "string"
+          },
+          "files_pull": {
+            "type": "boolean"
+          },
+          "files_push": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_effect": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "pipe": {
+            "type": "boolean"
+          },
+          "proof": {
+            "type": "string"
+          },
+          "serves": {
+            "type": "string"
+          },
+          "source_scope": {
+            "type": "string"
+          },
+          "target_session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "in_effect",
+          "level",
+          "proof",
+          "serves",
+          "source_scope"
         ],
         "type": "object"
       },
@@ -725,6 +798,12 @@
             },
             "type": "array"
           },
+          "converted": {
+            "type": "boolean"
+          },
+          "old_rules": {
+            "type": "string"
+          },
           "sources": {
             "items": {
               "$ref": "#/components/schemas/AccessSource"
@@ -736,13 +815,21 @@
               "$ref": "#/components/schemas/AccessTarget"
             },
             "type": "array"
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/AccessWorkerFacts"
+            },
+            "type": "array"
           }
         },
         "required": [
           "as_of",
           "cells",
+          "converted",
           "sources",
-          "targets"
+          "targets",
+          "workers"
         ],
         "type": "object"
       },
@@ -805,6 +892,58 @@
           "online",
           "owner",
           "session",
+          "worker_id",
+          "worker_name"
+        ],
+        "type": "object"
+      },
+      "AccessWorkerFacts": {
+        "properties": {
+          "grants_in": {
+            "type": "integer"
+          },
+          "grants_out": {
+            "type": "integer"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "pending": {
+            "type": "boolean"
+          },
+          "people_and_keys": {
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "shares": {
+            "type": "integer"
+          },
+          "shares_known": {
+            "type": "boolean"
+          },
+          "worker_id": {
+            "type": "string"
+          },
+          "worker_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "grants_in",
+          "grants_out",
+          "online",
+          "owner",
+          "people_and_keys",
+          "shares",
+          "shares_known",
           "worker_id",
           "worker_name"
         ],
@@ -2323,6 +2462,9 @@
           "command_shell": {
             "type": "boolean"
           },
+          "converted_from": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2348,6 +2490,9 @@
           },
           "note": {
             "type": "string"
+          },
+          "pipe": {
+            "type": "boolean"
           },
           "revision": {
             "minimum": 0,
@@ -2397,6 +2542,12 @@
           },
           "target_worker_name": {
             "type": "string"
+          },
+          "terminal_ready": {
+            "type": "boolean"
+          },
+          "terminal_running": {
+            "type": "boolean"
           },
           "updated_at": {
             "format": "date-time",
@@ -2452,6 +2603,12 @@
           "force": {
             "type": "boolean"
           },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/GrantRevisionRef"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -2466,8 +2623,6 @@
         "required": [
           "bind",
           "force",
-          "id",
-          "if_revision",
           "request_id"
         ],
         "type": "object"
@@ -2528,6 +2683,22 @@
         ],
         "type": "object"
       },
+      "GrantRevisionRef": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "if_revision": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "if_revision"
+        ],
+        "type": "object"
+      },
       "GrantRevokeArgs": {
         "properties": {
           "force": {
@@ -2585,6 +2756,9 @@
           "note": {
             "type": "string"
           },
+          "pipe": {
+            "type": "boolean"
+          },
           "request_id": {
             "type": "string"
           },
@@ -2608,6 +2782,9 @@
               "$ref": "#/components/schemas/GrantTarget"
             },
             "type": "array"
+          },
+          "verified": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -2627,6 +2804,12 @@
           },
           "grant": {
             "$ref": "#/components/schemas/Grant"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
           },
           "note": {
             "type": "string"
@@ -7596,7 +7779,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Explain why one session can or cannot reach a session on another Worker: every layer in order, and the first one that fails.",
+        "summary": "Explain why one session can or cannot reach a session, or a whole Worker, on another Worker: every layer in order, every one that fails, and every grant that covers the pair with what it gives by itself.",
         "x-minion-actions": [
           "read"
         ],
@@ -7673,7 +7856,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Explain why one session can or cannot reach a session on another Worker: every layer in order, and the first one that fails.",
+        "summary": "Explain why one session can or cannot reach a session, or a whole Worker, on another Worker: every layer in order, every one that fails, and every grant that covers the pair with what it gives by itself.",
         "x-minion-actions": [
           "read"
         ],
@@ -7760,7 +7943,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Show which master sessions reach which sessions on other Workers, and the layer that blocks a pair (an admin sees every Worker, others their own).",
+        "summary": "Show which sessions reach which sessions on other Workers through grants, and the layer that blocks a pair (an admin sees every Worker, others their own).",
         "x-minion-actions": [
           "read"
         ],
@@ -7837,7 +8020,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Show which master sessions reach which sessions on other Workers, and the layer that blocks a pair (an admin sees every Worker, others their own).",
+        "summary": "Show which sessions reach which sessions on other Workers through grants, and the layer that blocks a pair (an admin sees every Worker, others their own).",
         "x-minion-actions": [
           "read"
         ],
@@ -9940,7 +10123,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Explain which master sessions may control a session, or why none can (admin only).",
+        "summary": "Deprecated, removed in the next release: explain which master sessions reach a session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use access_explain (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10017,7 +10200,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Explain which master sessions may control a session, or why none can (admin only).",
+        "summary": "Deprecated, removed in the next release: explain which master sessions reach a session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use access_explain (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10095,7 +10278,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List every Worker's Minion control: user-managed, which Workers it accepts control from, its master sessions (admin only).",
+        "summary": "List every Worker's user-managed switch (people and API keys may use its sessions) and, on a Hub that still runs on the old rules, its acceptances and master sessions (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10172,7 +10355,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List every Worker's Minion control: user-managed, which Workers it accepts control from, its master sessions (admin only).",
+        "summary": "List every Worker's user-managed switch (people and API keys may use its sessions) and, on a Hub that still runs on the old rules, its acceptances and master sessions (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10251,7 +10434,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Let a Worker accept control from another Worker's master sessions (optionally only some sessions), or stop it (admin only).",
+        "summary": "Deprecated, removed in the next release: let a Worker accept another Worker's master sessions on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10341,7 +10524,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Nominate or revoke a verified terminal incarnation (admin only).",
+        "summary": "Deprecated, removed in the next release: nominate or revoke a verified terminal on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set with verified, or grant_bind (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10431,7 +10614,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Nominate a session as a master session on its Worker, or make it a slave session again (admin only).",
+        "summary": "Deprecated, removed in the next release: nominate a master session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10521,7 +10704,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Set whether people and API keys control a Worker (user-managed) and whether it accepts control from all Workers (admin only).",
+        "summary": "Set whether people and API keys may use a Worker's sessions (user-managed; never about sessions of other Workers). accept_all works only on a Hub that still runs on the old rules and is removed in the next release (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -11262,7 +11445,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Lift the suspension of a session grant (admin only). Browser session with a fresh sign-in only.",
+        "summary": "Lift the suspension of a session grant (admin only): the grant then stands on the approving administrator. Browser session only.",
         "x-minion-actions": [
           "manage"
         ],
@@ -11347,7 +11530,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Deprecated, not needed to use a grant: bind a grant for one named source session to the verified terminal of that session, or unbind it (owner of both Workers or administrator). Browser session with a fresh sign-in only.",
+        "summary": "Tie a grant for one named source session to the prepared terminal of that session running now (Verified: only that terminal uses it), or untie it; with grants, tie or untie several grants of one source session together (owner of both Workers or administrator). Tying clears the pipe box, untying the file and app boxes. Browser session only.",
         "x-minion-actions": [
           "operate"
         ],
@@ -11861,7 +12044,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Create session grants in one step (one source session, every shared session of a Worker, or everyone; one or several targets; level and the file and app boxes), or change the level, expiry, note or flags of an existing one (owner of the Workers or administrator). Browser session with a fresh sign-in only.",
+        "summary": "Create session grants in one step (one source session, optionally tied to its prepared terminal, every shared session of a Worker, or everyone; one or several targets; level, the file and app boxes and, for administrators, the pipe box), or change the level, expiry, note or boxes of an existing one (owner of the Workers or administrator). Browser session only.",
         "x-minion-actions": [
           "operate"
         ],
@@ -15818,7 +16001,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List the session-control grants: which controller session may reach which Workers and sessions.",
+        "summary": "Deprecated, removed in the next release: list the session-control grants of a Hub that still runs on the old rules. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_list.",
         "x-minion-actions": [
           "manage"
         ],
@@ -15895,7 +16078,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List the session-control grants: which controller session may reach which Workers and sessions.",
+        "summary": "Deprecated, removed in the next release: list the session-control grants of a Hub that still runs on the old rules. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_list.",
         "x-minion-actions": [
           "manage"
         ],
@@ -15974,7 +16157,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Set the targets a controller session may reach (everything, or Workers and sessions); empty targets remove the grant.",
+        "summary": "Deprecated, removed in the next release: on a Hub that still runs on the old rules, empty targets end a session-control grant. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_set and grant_revoke.",
         "x-minion-actions": [
           "manage"
         ],

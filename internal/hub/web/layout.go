@@ -629,6 +629,10 @@ func (s *Server) pageHandler(p Page) http.Handler {
 			if data, err = p.Data(r); err != nil {
 				var se *StatusError
 				if errors.As(err, &se) {
+					if se.Location != "" && se.Code >= 300 && se.Code < 400 {
+						http.Redirect(w, r, se.Location, se.Code)
+						return
+					}
 					s.renderStatusFrame(w, r, se.Code, se.Message, mode)
 					return
 				}

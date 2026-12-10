@@ -29,5 +29,5 @@ Hub URL from the user, if given: $ARGUMENTS
 6. Wait for the user, then run `minion worker status` again and report: joined to which Hub, connected, share mode.
    Remind them that nothing is shared until they choose on the Worker's page in the Hub (Sharing). Then, with their
    consent, run `minion worker config unset share_existing` so their Hub choice survives restarts.
-7. Becoming a Minion master needs a master-session nomination and Workers that accept control from this one
-   (Hub: Access > Minion control); tell the user where, do not try to grant it yourself.
+7. Reaching sessions on other Workers (also as an agent that coordinates whole Workers) needs a grant that a
+   person adds in the Hub (Access > Add access); tell the user where, do not try to grant it yourself.

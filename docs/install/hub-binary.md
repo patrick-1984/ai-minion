@@ -19,7 +19,7 @@ Releases are published on `https://github.com/patrick-1984/ai-minion/releases`. 
 Verify what you downloaded before you run it. The checksum list is signed by the release workflow of this project (keyless signature, recorded in the Sigstore transparency log):
 
 ```sh
-VERSION=0.33.3
+VERSION=0.34.0
 ARCHIVE=minion_${VERSION}_linux_amd64.tar.gz
 BASE=https://github.com/patrick-1984/ai-minion/releases/download/v${VERSION}
 curl -fsSLO "$BASE/$ARCHIVE"
@@ -63,6 +63,7 @@ The Hub has no command-line flags. It reads its settings from the environment (e
 | `MINION_TRUSTED_PROXIES` | Comma-separated addresses or CIDRs of the reverse proxies whose `X-Forwarded-*` headers are trusted. |
 | `MINION_LOG_HOSTNAME` | The host name of exported logs (the syslog HOSTNAME and the OTEL `host.name`). Default: the operating system's host name, which in a container is the container id; set it, for example to `minion-hub`, to query by host. |
 | `MINION_MANAGEMENT_LISTEN` | Optional port (for example `8444`, which means `127.0.0.1:8444`) or loopback `host:port` that serves plain HTTP for the [Hub identity](../guides/hub-identity.md#the-https-rule) operations. Never point a reverse proxy at it. |
+| `MINION_ACCESS_CONVERSION` | `auto` (default) or `defer`. v0.34.0 converts master sessions into grants at its first start ([how](../guides/access.md#upgrading-to-v0340-master-sessions-become-grants)); `defer` keeps a database that is not converted yet on the old rules for this start, as an escape hatch. A converted database never goes back. |
 | `MINION_ADMIN_USERNAME`, `MINION_ADMIN_PASSWORD_FILE` | The first administrator (used only while the user table is empty). `MINION_ADMIN_PASSWORD` also works, but a file keeps the password out of the process environment. |
 | `MINION_SESSION_TTL` | Idle lifetime of a browser session, default `2h` (5m to 720h). Every page load or click extends it; background polling does not. A local sign-in ends after 12 hours whatever the activity; an expired OIDC session signs in again silently with the identity provider on the next page load ([browser sessions](../security.md#browser-sessions)). Applies without a restart; also in **Administration > Hub settings** (`session_ttl`). |
 | `MINION_HIDDEN_SESSIONS` | Whether new sessions may be **hidden** from the person who creates them (they could not see or join them from their own terminal: Windows ConPTY sessions inside the Worker, or a tmux server that is not their default one). `user-controlled` (default: each Worker's owner or an administrator allows or refuses them on the Worker's page, **Hidden sessions**; a Worker without its own choice follows each user's **Account > Sessions** setting, off until they turn it on), `allowed` (for everybody) or `disabled` (refused for everybody). Applies without a restart; also in **Administration > Hub settings**. |
@@ -120,7 +121,7 @@ Set the passphrase as above before the first Worker connects (a Hub started as a
 
 ```sh
 sudo minion update --channel 0.6      # the newest 0.6.x
-sudo minion update --version v0.33.3   # exactly this version
+sudo minion update --version v0.34.0   # exactly this version
 sudo systemctl restart minion-hub
 ```
 

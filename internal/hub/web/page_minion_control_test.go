@@ -67,7 +67,7 @@ func TestMinionControlClickSavesAndOffersUndo(t *testing.T) {
 	if rec.Header().Get("HX-Trigger") != "control-changed" {
 		t.Error("the matrix is not told to refresh")
 	}
-	mustHave(t, rec.Body.String(), `id="ctl-wB"`, "Only master sessions control this Worker now.",
+	mustHave(t, rec.Body.String(), `id="ctl-wB"`, "Persons and API keys may no longer use the sessions of this Worker. This is not about sessions of other Workers.",
 		`hx-post="/access/control/user-managed"`, `name="value" value="on"`, ">Undo</button>")
 }
 

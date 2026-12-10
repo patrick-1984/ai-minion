@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -218,6 +219,16 @@ type InstanceStore interface {
 	SaveSessionInstances(ctx context.Context, workerID string, instances map[string]string) error
 }
 
+// InstanceReplacer is the part of an [InstanceStore] that stores the new
+// instance of a replaced session together with the purge of what was set up
+// for the old terminal under the name (before the given first-seen time), in
+// one transaction: a Hub that stops in between cannot restart with the new
+// instance (first seen 0 after a restart) and the old terminal's grants.
+// *store.Store implements it.
+type InstanceReplacer interface {
+	SaveSessionInstancesReplacing(ctx context.Context, workerID string, instances map[string]string, replaced map[string]int64) error
+}
+
 // ReplacedInstance reports whether two instances of one session name are two
 // terminals: both are known and they differ. An unknown instance (a Worker or
 // host that reports none) never makes a replacement: the name alone is the
@@ -301,8 +312,14 @@ type workerState struct {
 	// instTouched is when the instances of the listed names were last all
 	// written to the instance store (see [instanceTouchEvery]).
 	instTouched time.Time
-	updated     time.Time
-	synced      bool // the current connection sent its snapshot
+	// pendingReplace are the replaced terminals whose write (the new
+	// instance with the purge of the old terminal's settings) has not
+	// committed yet, by name: the first-seen time of the new terminal, the
+	// cutoff of that purge. Every later write of instances of the Worker
+	// carries them, until one commits.
+	pendingReplace map[string]int64
+	updated        time.Time
+	synced         bool // the current connection sent its snapshot
 	// probe asks this connection for the share rule it has now (see
 	// [Link.SetShareProbe]); nil when the connection has no such port.
 	probe shareProber
@@ -795,8 +812,14 @@ func (f *Feed) Apply(c Change) error {
 	ev := h.eventLocked(w, c.Event, s.Name)
 	// A known name reported with another instance is another terminal (a
 	// Worker that predates the instance-aware diff sends no removal for it).
+	// The last known instance of the name: the session's own, else the one
+	// the Hub remembers (a report in between may have carried none).
+	last := cur.InstanceID
+	if last == "" {
+		last = w.instances[s.Name]
+	}
 	replaced := known && (c.Event == EventSessionAdded || c.Event == EventStateChanged) &&
-		ReplacedInstance(cur.InstanceID, s.InstanceID)
+		ReplacedInstance(last, s.InstanceID)
 	if pending, fenced := h.fenced[f.id][s.Name]; fenced {
 		switch {
 		case c.Event == EventSessionRemoved:
@@ -914,11 +937,29 @@ const instanceTouchEvery = time.Hour
 func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]string) {
 	at := h.now()
 	touch := h.instStore != nil && (w.instTouched.IsZero() || at.Sub(w.instTouched) >= instanceTouchEvery)
-	if len(changed) == 0 && !touch {
+	if len(changed) == 0 && !touch && len(w.pendingReplace) == 0 {
 		return
 	}
 	if w.instances == nil {
 		w.instances = map[string]string{}
+	}
+	// A name whose last known instance was another one is a replaced
+	// terminal: what was set up for the old one is purged in the write that
+	// stores the new instance, before its first-seen time. A replacement
+	// stays pending, with that first cutoff, until a write commits it.
+	for n, id := range changed {
+		if prev := w.instances[n]; prev != "" && prev != id {
+			if at := w.firstSeen[n]; at > 0 {
+				if w.pendingReplace == nil {
+					w.pendingReplace = map[string]int64{}
+				}
+				// A new distinct terminal: its own first-seen time is the
+				// cutoff (it also ends what was made for a terminal in
+				// between whose write did not commit). A retry of the same
+				// instance does not come here and keeps its cutoff.
+				w.pendingReplace[n] = at
+			}
+		}
 	}
 	for n, id := range changed {
 		w.instances[n] = id
@@ -928,7 +969,9 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 		for n := range w.instances {
 			if _, ok := w.sessions[n]; !ok {
 				if _, now := changed[n]; !now {
-					delete(w.instances, n)
+					if _, pending := w.pendingReplace[n]; !pending {
+						delete(w.instances, n)
+					}
 				}
 			}
 		}
@@ -948,14 +991,38 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 			save[n] = id
 		}
 	}
+	// Every pending replacement goes with this write: its new instance and
+	// the purge of its old terminal, with the first cutoff.
+	var replaced map[string]int64
+	if len(w.pendingReplace) > 0 {
+		if !touch {
+			save = maps.Clone(save)
+		}
+		replaced = maps.Clone(w.pendingReplace)
+		for n := range replaced {
+			if id := w.instances[n]; id != "" {
+				save[n] = id
+			}
+		}
+	}
 	if len(save) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), instanceSaveTimeout)
 	defer cancel()
-	if err := h.instStore.SaveSessionInstances(ctx, w.id, save); err != nil {
+	var err error
+	rp, canReplace := h.instStore.(InstanceReplacer)
+	if canReplace && len(replaced) > 0 {
+		err = rp.SaveSessionInstancesReplacing(ctx, w.id, save, replaced)
+	} else {
+		err = h.instStore.SaveSessionInstances(ctx, w.id, save)
+	}
+	if err != nil {
 		h.log.Warn("workers: the session instances could not be stored", "worker_id", w.id, "error", err.Error())
 		return
+	}
+	for n := range replaced {
+		delete(w.pendingReplace, n)
 	}
 	if touch {
 		w.instTouched = at

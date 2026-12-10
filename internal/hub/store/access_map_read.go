@@ -68,6 +68,12 @@ func (s *Store) AccessMapFacts(ctx context.Context) (AccessMapFacts, error) {
 }
 
 func (s *Store) readAccessMapFacts(ctx context.Context, tx *sql.Tx) (AccessMapFacts, error) {
+	return s.readAccessMapFactsAs(ctx, tx, s.AccessConverted())
+}
+
+// readAccessMapFactsAs reads the facts as a database in the state converted
+// reads them: a converted one reads no nomination and no acceptance.
+func (s *Store) readAccessMapFactsAs(ctx context.Context, tx *sql.Tx, converted bool) (AccessMapFacts, error) {
 	out := AccessMapFacts{PreviewOnly: map[string]bool{}}
 	var err error
 	if out.Revision, err = s.PolicyRevisionTx(ctx, tx); err != nil {
@@ -75,8 +81,8 @@ func (s *Store) readAccessMapFacts(ctx context.Context, tx *sql.Tx) (AccessMapFa
 	}
 	keyIndex := map[string]int{}
 	type named struct {
-		worker, session, legacy string
-		bound                   bool
+		worker, session, legacy, incarnation string
+		bound                                bool
 	}
 	var nominated []named
 	steps := []struct {
@@ -143,19 +149,27 @@ func (s *Store) readAccessMapFacts(ctx context.Context, tx *sql.Tx) (AccessMapFa
 		}},
 		// A bound nomination counts while it is active and its Worker is still
 		// enrolled with the owner and the key of the binding (masterEnrollment).
-		{`SELECT b.worker_id, b.session_name, b.legacy_targets_json FROM bound_master_session b
+		{`SELECT b.worker_id, b.session_name, b.legacy_targets_json, b.incarnation_id FROM bound_master_session b
 		  JOIN workers w ON w.id = b.worker_id AND w.owner_id = b.owner_id AND w.worker_pub = b.worker_pub AND w.approval = 'approved'
 		  WHERE b.active = 1 ORDER BY b.worker_id, b.session_name`, func(r *sql.Rows) error {
 			n := named{bound: true}
-			err := r.Scan(&n.worker, &n.session, &n.legacy)
+			err := r.Scan(&n.worker, &n.session, &n.legacy, &n.incarnation)
 			nominated = append(nominated, n)
 			return err
 		}},
+	}
+	if converted {
+		// One access model (v0.34.0): the grants alone; the nominations and
+		// acceptances are not read.
+		steps = steps[:len(steps)-2]
 	}
 	for _, st := range steps {
 		if err := accessRows(ctx, tx, st.query, st.scan); err != nil {
 			return out, err
 		}
+	}
+	if converted {
+		return out, nil
 	}
 	rows, err := tx.QueryContext(ctx,
 		`SELECT target_worker_id, source_worker_id, sessions_json, created_by, created_at, files_pull, files_push, apps_install,
@@ -173,6 +187,7 @@ func (s *Store) readAccessMapFacts(ctx context.Context, tx *sql.Tx) (AccessMapFa
 		if err != nil {
 			return out, err
 		}
+		targets = s.skipWithdrawnTargets(n.worker, n.session, n.incarnation, targets)
 		nom := AccessMapNomination{WorkerID: n.worker, SessionName: n.session, Bound: n.bound}
 		for _, t := range targets {
 			nom.Targets = append(nom.Targets, ops.KeyResource{Kind: t.Kind, WorkerID: t.WorkerID, SessionName: t.SessionName})

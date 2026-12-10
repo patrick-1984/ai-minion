@@ -741,8 +741,9 @@ func TestSnapshotAndCapture(t *testing.T) {
 
 // --- session_create, set_task, answer ----------------------------------------
 
-func TestSessionCreateNamesFromTheCounter(t *testing.T) {
+func TestSessionCreateNamesWithTheLowestFreeNumber(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	create := func(args ops.SessionCreateArgs) ops.WriteResult {
 		args.RequestID = ops.NewUUIDv7()
 		return e.mustWrite(ops.OpSessionCreate, args)
@@ -759,9 +760,189 @@ func TestSessionCreateNamesFromTheCounter(t *testing.T) {
 	if named.Pane.Session != "proj" {
 		t.Fatalf("named = %+v", named.Pane)
 	}
-	// A named session does not use up a number.
-	if n, _ := e.st.NextSessionNumber(); n != 3 {
-		t.Fatalf("next number = %d, want 3", n)
+	if c := create(ops.SessionCreateArgs{}); c.Pane.Session != "minion-3" {
+		t.Fatalf("third = %+v, want minion-3", c.Pane)
+	}
+}
+
+// Owner report (v0.33.3): a session that ended (a reboot, an exit) leaves its
+// name free, and the next new session takes the lowest free number again
+// instead of counting on.
+func TestSessionCreateTakesAGoneSessionsNameAgain(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	create := func() string {
+		t.Helper()
+		res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+		if res.Pane == nil {
+			t.Fatalf("no pane: %+v", res)
+		}
+		return res.Pane.Session
+	}
+	create()
+	create()
+	create()
+	e.host.removeSession("minion-1")
+	e.host.removeSession("minion-3")
+	if got := create(); got != "minion-1" {
+		t.Fatalf("after minion-1 ended: %q, want minion-1", got)
+	}
+	if got := create(); got != "minion-3" {
+		t.Fatalf("next: %q, want minion-3", got)
+	}
+	// All sessions gone (the reboot of the report): minion-1 again.
+	e.host.removeSession("minion-1")
+	e.host.removeSession("minion-2")
+	e.host.removeSession("minion-3")
+	if got := create(); got != "minion-1" {
+		t.Fatalf("after a reboot: %q, want minion-1", got)
+	}
+}
+
+// A kept session that is not running (yet) keeps its name: the keeper
+// recreates it under that name, so a new session must not take it.
+func TestSessionCreateSkipsKeptNames(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	e.ex.AttachKeep(&fakeKeep{names: map[string]string{"minion-1": "i1", "minion-3": ""}})
+	e.host.addSession("minion-2", "bash")
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-4" {
+		t.Fatalf("pane = %+v, want minion-4", res.Pane)
+	}
+}
+
+// A select share rule that names a gone session must not share a new session
+// that would take the name.
+func TestSessionCreateSkipsNamesOfASelectShareRule(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareSelect, Sessions: []string{"minion-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-2" {
+		t.Fatalf("pane = %+v, want minion-2", res.Pane)
+	}
+}
+
+// A share selection saved while the mode is not select (none after select)
+// still reserves its names: restoring the selection must not share a new
+// session that took one of them.
+func TestSessionCreateSkipsNamesOfASavedSelectionInAnyMode(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareSelect, Sessions: []string{"minion-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareNone, Sessions: []string{"minion-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := e.st.LoadShare(); err != nil || st.Mode != store.ShareNone || len(st.Sessions) != 1 {
+		t.Fatalf("saved selection = %+v, %v", st, err)
+	}
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-2" {
+		t.Fatalf("pane = %+v, want minion-2", res.Pane)
+	}
+}
+
+// A host without session instances (psmux, ConPTY) keeps the never-reused
+// counter: the Hub could not tell a new session under a gone session's name
+// from the gone one.
+func TestSessionCreateWithoutInstancesNeverReusesANumber(t *testing.T) {
+	e := newEnv(t)
+	create := func() string {
+		t.Helper()
+		res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+		if res.Pane == nil {
+			t.Fatalf("no pane: %+v", res)
+		}
+		return res.Pane.Session
+	}
+	if got := create(); got != "minion-1" {
+		t.Fatalf("first = %q", got)
+	}
+	e.host.removeSession("minion-1")
+	if got := create(); got != "minion-2" {
+		t.Fatalf("after minion-1 ended = %q, want minion-2", got)
+	}
+}
+
+// The counter of a host without instances passes over the names that are
+// reserved: a kept session's name and a name of the saved share selection.
+func TestSessionCreateWithoutInstancesSkipsReservedNames(t *testing.T) {
+	e := newEnv(t)
+	e.ex.AttachKeep(&fakeKeep{names: map[string]string{"minion-2": ""}})
+	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareNone, Sessions: []string{"minion-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-3" {
+		t.Fatalf("pane = %+v, want minion-3", res.Pane)
+	}
+}
+
+// A host that loses its instances (a boot id that cannot be read any more)
+// never gets a number again that the lowest-free path gave.
+func TestSessionCreateLosingInstancesNeverReusesAGivenNumber(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	create := func() string {
+		t.Helper()
+		res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+		if res.Pane == nil {
+			t.Fatalf("no pane: %+v", res)
+		}
+		return res.Pane.Session
+	}
+	create()
+	create()
+	e.host.removeSession("minion-1")
+	e.host.removeSession("minion-2")
+	e.host.instances = false
+	if got := create(); got != "minion-3" {
+		t.Fatalf("after losing instances: %q, want minion-3", got)
+	}
+}
+
+// A keep list that cannot be read fails the create: a name picked without it
+// could take a kept session's name.
+func TestSessionCreateFailsWhenTheKeepListCannotBeRead(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	e.ex.AttachKeep(&failingKeep{fakeKeep: fakeKeep{names: map[string]string{}}, reads: 1})
+	_, err := e.write(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if err == nil {
+		t.Fatal("created without the keep list")
+	}
+	if len(e.host.sessions) != 0 {
+		t.Fatalf("sessions = %+v", e.host.sessions)
+	}
+}
+
+// A name the terminal reports as taken although it does not list it is not
+// picked again: the next try takes the next number.
+func TestSessionCreateNeverRetriesAnUnlistedTakenName(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	e.host.unlisted = map[string]bool{"minion-1": true, "minion-2": true}
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-3" {
+		t.Fatalf("pane = %+v, want minion-3", res.Pane)
+	}
+}
+
+// A free name that another creator takes first is skipped: the next try picks
+// the next free one.
+func TestSessionCreateLosingTheFreeNameTakesTheNextOne(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	e.host.createRace, e.host.createErr = "minion-1", fmt.Errorf("session %q: %w", "minion-1", tmux.ErrSessionExists)
+	e.host.createErrOnce = true
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-2" {
+		t.Fatalf("pane = %+v, want minion-2", res.Pane)
 	}
 }
 

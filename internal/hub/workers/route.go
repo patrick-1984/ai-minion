@@ -297,6 +297,10 @@ type RouterConfig struct {
 	// Codes gives out and resolves the short session codes ("5-667"); nil:
 	// no codes, and a code is no target.
 	Codes *SessionCodes
+	// AccessConverted reports whether the Hub runs on the one access model
+	// (v0.34.0): the refusal of a Worker that is not user-managed then names
+	// grants, not master sessions. Nil: not converted.
+	AccessConverted func() bool
 }
 
 // Router routes catalog Worker ops to the Workers that run them.
@@ -316,8 +320,10 @@ type Router struct {
 	appUpdate  WorkerAppUpdateSource
 	mon        *compliance.Monitor
 	contentMgd func(ctx context.Context, workerID string) (bool, error)
-	telemetry  func() Telemetry
-	codes      *SessionCodes
+	// converted tells whether the Hub runs on the one access model.
+	converted func() bool
+	telemetry func() Telemetry
+	codes     *SessionCodes
 	// synced reports whether a Worker's current connection sent its session
 	// list (the event hub, set after the Router is built).
 	synced atomic.Pointer[func(workerID string) bool]
@@ -344,7 +350,8 @@ func NewRouter(c RouterConfig) (*Router, error) {
 	rt := &Router{
 		telemetry: c.Telemetry,
 		userMgd:   c.UserManaged, hidden: c.HiddenSessions, workerHidden: c.WorkerHiddenSessions, mon: c.Monitor, contentMgd: c.ContentManaged,
-		backend: c.Backend, dir: c.Directory, az: c.Authz, catalog: c.Catalog,
+		converted: c.AccessConverted,
+		backend:   c.Backend, dir: c.Directory, az: c.Authz, catalog: c.Catalog,
 		ownerName: c.OwnerName, timeout: c.ResultTimeout, log: c.Logger,
 		codes: c.Codes, appUpdate: c.WorkerAppUpdate,
 	}
@@ -1331,13 +1338,20 @@ func (rt *Router) checkUserManaged(ctx context.Context, p authz.Principal, op, w
 		return fmt.Errorf("workers: read the Minion control of the Worker: %w", err)
 	}
 	if !ok {
-		return errNotUserManaged()
+		return rt.errNotUserManaged()
 	}
 	return nil
 }
 
-func errNotUserManaged() error {
-	return proto.NewError(proto.CodeForbidden, "this Worker is not user-managed: only master sessions of the Workers it accepts control it (Access > Minion control)")
+// errNotUserManaged is the refusal of a person or an API key on the sessions
+// of a Worker that is not user-managed. It names what still reaches them:
+// sessions of other Workers with a grant (and, on a Hub that still runs on
+// the old rules, master sessions).
+func (rt *Router) errNotUserManaged() error {
+	if rt.converted != nil && rt.converted() {
+		return proto.NewError(proto.CodeForbidden, "this Worker is not user-managed: people and API keys may not use its sessions; only sessions of other Workers that hold a grant for it reach them (Access)")
+	}
+	return proto.NewError(proto.CodeForbidden, "this Worker is not user-managed: people and API keys may not use its sessions; only sessions of other Workers with a grant, and master sessions of the Workers it accepts control from, reach them (Access)")
 }
 
 // checkUserManagedAgain holds the request c of a person or an API key to the
@@ -1359,7 +1373,7 @@ func (rt *Router) checkUserManagedAgain(ctx context.Context, c *call, destinatio
 		return fmt.Errorf("workers: read the Minion control of the Worker: %w", err)
 	}
 	if !ok {
-		return errNotUserManaged()
+		return rt.errNotUserManaged()
 	}
 	return nil
 }

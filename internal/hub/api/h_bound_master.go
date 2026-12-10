@@ -32,6 +32,12 @@ func RegisterBoundMaster(r *Registry, st *store.Store, change func(context.Conte
 		return authz.WorkerResource{ID: a.WorkerID}, nil
 	}
 	return HandleTyped(r, ops.OpControlSetBoundMaster, func(ctx context.Context, c *Call, a ops.ControlSetBoundMasterArgs) (ops.WriteResult, error) {
+		if st.AccessConverted() {
+			// One access model (v0.34.0): a grant is tied to the terminal
+			// (grant_set verified, grant_bind); nominating it is gone.
+			return ops.WriteResult{}, errReplacedByGrants(ops.OpControlSetBoundMaster, ops.OpGrantSet+" with verified, or "+ops.OpGrantBind,
+				"a verified master became grants tied to its terminal (v0.34.0).")
+		}
 		p, _ := c.Args.(*ops.ControlSetBoundMasterArgs)
 		fields, err := pinned(pins.take(p))
 		if err != nil || len(fields) != 2 {

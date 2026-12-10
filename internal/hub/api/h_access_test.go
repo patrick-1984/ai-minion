@@ -273,10 +273,10 @@ func TestAccessExplainAgreesWithTheMatrix(t *testing.T) {
 					case ops.AccessCheckFail:
 						fails++
 					case ops.AccessCheckSkip:
+						// Only authority and time, when no grant covers the pair.
 						skipped = true
-					case ops.AccessCheckPass:
-						if fails > 0 {
-							t.Errorf("%+v: check %s passes after a fail", a, ch.ID)
+						if ch.ID != ops.AccessCheckAuthority && ch.ID != ops.AccessCheckTime || ex.Via != "" {
+							t.Errorf("%+v: check %s skipped", a, ch.ID)
 						}
 					}
 					if i == len(ex.Checks)-1 && (ch.ID != ops.AccessCheckPreviewOnly || ch.State != ops.AccessCheckUnknown) {
@@ -288,17 +288,19 @@ func TestAccessExplainAgreesWithTheMatrix(t *testing.T) {
 						t.Errorf("%+v: check without a code or with a fix it must not have: %+v", a, ch)
 					}
 				}
-				if len(ex.Checks) != 7 || fails > 1 || (fails == 0) != (ex.InEffect != "") || skipped && fails == 0 {
+				if len(ex.Checks) != 8 || (fails == 0) != (ex.InEffect != "") || skipped && fails == 0 {
 					t.Errorf("%+v: in effect %q with checks %+v", a, ex.InEffect, ex.Checks)
 				}
 			}
 		}
 	}
 	ex, _ := AccessExplain(f, "u-admin", true, ops.AccessExplainArgs{SourceWorkerID: "E", SourceSession: "e1", TargetWorkerID: "B", TargetSession: "b1"})
-	if ex.Checks[3].ID != ops.AccessCheckTime || ex.Checks[3].Text != "the grant has expired" || ex.Checks[4].State != ops.AccessCheckSkip {
+	// Every layer is evaluated: the expired grant fails time, and sharing
+	// is judged after it all the same.
+	if ex.Checks[3].ID != ops.AccessCheckTime || ex.Checks[3].Text != "the grant has expired" || ex.Checks[4].State != ops.AccessCheckPass {
 		t.Errorf("an expired grant: %+v", ex.Checks)
 	}
-	if ex.Checks[3].Code != ops.AccessBlockedExpired || ex.Checks[3].Fix != "/access/grants" || ex.Checks[4].Code != ops.AccessCodeSkipped {
+	if ex.Checks[3].Code != ops.AccessBlockedExpired || ex.Checks[3].Fix != "/access#grants" || ex.Checks[4].Code != ops.AccessCodeShared {
 		t.Errorf("codes of an expired grant: %+v", ex.Checks)
 	}
 	if _, ok := AccessExplain(f, "u-bob", false, ops.AccessExplainArgs{SourceWorkerID: "B", SourceSession: "b1", TargetWorkerID: "C", TargetSession: "c1"}); ok {

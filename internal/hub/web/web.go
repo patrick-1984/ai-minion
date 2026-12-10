@@ -174,6 +174,8 @@ type BannerFunc func(r *http.Request) []Banner
 type StatusError struct {
 	Code    int
 	Message string
+	// Location, with a 3xx Code, redirects the request there instead.
+	Location string
 }
 
 // Error implements error.

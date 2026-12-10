@@ -29,7 +29,7 @@ func TestAccessGrantsPageListsGrantsForEveryUser(t *testing.T) {
 		reply(ops.OpUsersList, ops.UsersListResult{Users: []ops.UserInfo{{ID: "u-root", Username: "root"}}})
 	connect(t, f)
 	s := adminServer(t)
-	admin := get(t, s, pathAccessGrants, "X-Test-Session", adminHeader)
+	admin := get(t, s, pathAccess, "X-Test-Session", adminHeader)
 	if admin.Code != http.StatusOK {
 		t.Fatalf("admin GET = %d", admin.Code)
 	}
@@ -37,7 +37,7 @@ func TestAccessGrantsPageListsGrantsForEveryUser(t *testing.T) {
 	mustHave(t, body, `<div class="page-head access-wide">`, `<h1>Access</h1>`, `class="rtable grant-table"`,
 		`<tr id="grant-g1" data-filter=`, `<strong>wb-4</strong> @ work&lt;b&gt;`, `<strong>wb-3</strong> @ coder`,
 		"Claimed: this session is named by its Worker. Any program running as that Worker's OS user can use this grant.",
-		`>Verified</span>`, "Every shared session on <strong>anna-laptop</strong>", `<span class="badge" data-tone="info">Active</span>`,
+		`>◆ Verified</span>`, "Every shared session on <strong>anna-laptop</strong>", `<span class="badge" data-tone="info">Active</span>`,
 		`<span class="badge" data-tone="danger">Suspended</span>`,
 		`<th scope="col">From</th><th scope="col">To</th><th scope="col">Access</th><th scope="col">State</th><th scope="col">Until</th>`,
 		`Decided by alice <span class="muted">owner</span>`, `Decided by root <span class="muted">administrator</span>`, `<td data-label="Until">no end</td>`,
@@ -47,13 +47,15 @@ func TestAccessGrantsPageListsGrantsForEveryUser(t *testing.T) {
 		`<link rel="stylesheet" href="/static/access-grants.css">`,
 		`name="if_revision" value="7"`, `<option value="message">Message</option>`,
 		`hx-post="/access/grants/approve"`, `hx-post="/access/grants/revoke"`,
-		`<div id="grant-body" hx-get="/access/grants" hx-select="#grant-body" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">`, `<tbody id="grant-rows">`,
+		// The row actions answer a row or a note: they must not inherit the
+		// list's hx-select, which would drop their answer and the row with it.
+		`<div id="grant-body" hx-get="/access" hx-select="#grant-body" hx-disinherit="hx-select" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">`, `<tbody id="grant-rows">`,
 		`<dialog id="grant-dialog"`, `<details class="panel grant-add" id="grant-add" hidden>`, `id="grant-only-between"`, `id="grant-only-off"`,
-		`<script src="/static/access-grants.js" defer></script>`, `href="/access/grants"`)
+		`<script src="/static/access-grants.js" defer></script>`, `<a href="#grants">Grants</a>`)
 	mustNotHave(t, body, "work<b>", "hx-trigger=\"change\"")
 
 	// Any signed-in user gets the page; Approve is for administrators.
-	user := get(t, s, pathAccessGrants, "X-Test-Session", userHeader)
+	user := get(t, s, pathAccess, "X-Test-Session", userHeader)
 	if user.Code != http.StatusOK {
 		t.Fatalf("user GET = %d", user.Code)
 	}
@@ -73,12 +75,12 @@ func TestAccessGrantsPageListsGrantsForEveryUser(t *testing.T) {
 
 func TestAccessGrantsEmptyStateOffersAdd(t *testing.T) {
 	connect(t, newFakeOps().reply(ops.OpGrantList, ops.GrantListResult{}))
-	body := get(t, adminServer(t), pathAccessGrants, "X-Test-Session", userHeader).Body.String()
-	mustHave(t, body, `class="empty-state"`, "There is no grant yet", `data-grant-add hidden>Add grant</button>`)
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
+	mustHave(t, body, `class="empty-state"`, "There is no grant yet", `data-grant-add hidden>Add access</button>`)
 	mustNotHave(t, body, `id="grant-rows"`)
 	// The empty list keeps the reload target and trigger of the full one: a
 	// reload after the last revoke must not drop the next reload.
-	mustHave(t, body, `<div id="grant-body" hx-get="/access/grants" hx-select="#grant-body" hx-swap="outerHTML" hx-trigger="grants-changed from:body"`)
+	mustHave(t, body, `<div id="grant-body" hx-get="/access" hx-select="#grant-body" hx-disinherit="hx-select" hx-swap="outerHTML" hx-trigger="grants-changed from:body"`)
 	if strings.Count(body, `hx-trigger="grants-changed from:body"`) != 1 {
 		t.Error("the list must have exactly one reload trigger")
 	}
@@ -237,7 +239,9 @@ func TestAccessGrantFailedReadbackKeepsTheRow(t *testing.T) {
 	mustHave(t, rec.Body.String(), "The change was sent, but the list could not be read after it", "Reload the list")
 	mustNotHave(t, rec.Body.String(), "<tr")
 	js := get(t, adminServer(t), "/static/access-grants.js").Body.String()
-	mustHave(t, js, `"grant-unconfirmed"`, "data-unconfirmed", "htmx:afterSwap", "restoreFocus()", "focusin", `t.id === "grant-body"`)
+	mustHave(t, js, `"grant-unconfirmed"`, "data-unconfirmed", "htmx:afterSwap", "restoreFocus()", "focusin", `t.id === "grant-body"`,
+		// Tie all is off while the filter hides one of its grants.
+		`form[hx-post="/access/grants/tie-all"]`, "btn.disabled = hidden", "htmx:beforeRequest", "e.preventDefault()")
 }
 
 func TestAccessGrantInEffectComesFromTheMatrix(t *testing.T) {
@@ -255,7 +259,7 @@ func TestAccessGrantInEffectComesFromTheMatrix(t *testing.T) {
 	}
 	f := newFakeOps().reply(ops.OpGrantList, list).reply(ops.OpAccessMatrix, matrix)
 	connect(t, f)
-	body := get(t, adminServer(t), pathAccessGrants, "X-Test-Session", adminHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
 	g1, g2, _ := strings.Cut(body, `<tr id="grant-g2"`)
 	// Active is the stored state; the matrix says that g1 does not work.
 	mustHave(t, g1, `data-tone="info">Active</span> <span class="grant-effect"><span class="chip grant-blocked" title="Blocked by: the session is not shared">Blocked: the session is not shared</span></span>`)
@@ -263,7 +267,7 @@ func TestAccessGrantInEffectComesFromTheMatrix(t *testing.T) {
 
 	// Without the matrix nothing claims an effect; a suspended grant is blocked anyway.
 	connect(t, newFakeOps().reply(ops.OpGrantList, grantFixture()))
-	body = get(t, adminServer(t), pathAccessGrants, "X-Test-Session", adminHeader).Body.String()
+	body = get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
 	g1, g2, _ = strings.Cut(body, `<tr id="grant-g2"`)
 	mustHave(t, g1, `data-tone="info">Active</span>`, `title="The Hub could not say whether this grant works now.">In effect: unknown</span>`)
 	mustHave(t, g2, `Blocked: the grant is suspended`)
@@ -299,7 +303,7 @@ func TestAccessGrantMaskedRowOffersOnlyRevoke(t *testing.T) {
 	f := newFakeOps().reply(ops.OpGrantList, list).reply(ops.OpGrantSet, ops.GrantSetResult{}).reply(ops.OpGrantRevoke, ops.WriteResult{})
 	connect(t, f)
 	s := adminServer(t)
-	body := get(t, s, pathAccessGrants, "X-Test-Session", adminHeader).Body.String()
+	body := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
 	_, g2, _ := strings.Cut(body, `<tr id="grant-g2"`)
 	mustHave(t, g2, `<em class="grant-masked">a session of anna</em> @ anna-laptop`, `hx-post="/access/grants/revoke"`, `id="grant-g2-revoke"`, "only Revoke")
 	mustNotHave(t, g2, "/access/grants/set-level", "/access/grants/approve", `id="grant-g2-level"`)
@@ -330,7 +334,7 @@ func TestAccessGrantsMaskedRowsForAPlainUser(t *testing.T) {
 	}}
 	f := newFakeOps().reply(ops.OpGrantList, list).reply(ops.OpUsersList, ops.UsersListResult{Users: []ops.UserInfo{{ID: "u-dana", Username: "dana"}}})
 	connect(t, f)
-	body := get(t, adminServer(t), pathAccessGrants, "X-Test-Session", userHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
 	_, g9, _ := strings.Cut(body, `<tr id="grant-g9"`)
 	g9, _, _ = strings.Cut(g9, "</tr>")
 	mustHave(t, g9, `<em class="grant-masked">a session of dana</em> @ dana-work`, `<strong>notes</strong> @ erin-x1`,
@@ -352,7 +356,7 @@ func TestAccessGrantsDecidedByShowsTheUserName(t *testing.T) {
 	list.Grants[1].GrantedBy = "u-dana"
 	f := newFakeOps().reply(ops.OpGrantList, list).reply(ops.OpUsersList, ops.UsersListResult{Users: []ops.UserInfo{{ID: "u-dana", Username: "dana"}}})
 	connect(t, f)
-	body := get(t, adminServer(t), pathAccessGrants, "X-Test-Session", adminHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, body, `Decided by alice <span class="muted">owner</span></p>`,
 		`Decided by dana <span class="muted">administrator</span></p>`, `<td data-label="Access" class="grant-level-cell">Control</td>`)
 	mustNotHave(t, body, ">u-dana<")
@@ -361,37 +365,37 @@ func TestAccessGrantsDecidedByShowsTheUserName(t *testing.T) {
 // (e) ?worker= limits the list through grant_list and says so; ?source=
 // preselects a live source session and opens the Add form.
 func TestAccessGrantsWorkerFilterAndSourcePreset(t *testing.T) {
-	f := newFakeOps().reply(ops.OpGrantList, grantFixture())
-	connect(t, f)
 	d := Dashboard{Workers: []WorkerRow{wPrivate, wInfra}, Sessions: []SessionRow{sAgent, sShell}}
+	f := newFakeOps().reply(ops.OpGrantList, grantFixture()).reply(ops.OpAccessMatrix, choicesMatrix(d))
+	connect(t, f)
 	s, _ := listServer(t, d, d)
 
-	body := get(t, s, pathAccessGrants+"?worker=w1", "X-Test-Session", adminHeader).Body.String()
+	body := get(t, s, pathAccess+"?worker=w1", "X-Test-Session", adminHeader).Body.String()
 	calls := f.called(ops.OpGrantList)
 	if len(calls) == 0 || calls[len(calls)-1].Args["worker_id"] != "w1" {
 		t.Fatalf("grant_list calls = %+v", calls)
 	}
-	mustHave(t, body, `Showing grants of <strong>laptop</strong> - <a href="/access/grants">show all</a>`,
-		`<div id="grant-body" hx-get="/access/grants?worker=w1"`)
+	mustHave(t, body, `Showing grants of <strong>laptop</strong> - <a href="/access#grants">show all</a>`,
+		`<div id="grant-body" hx-get="/access?worker=w1"`)
 	mustNotHave(t, body, "data-grant-open")
 
 	// Without the filter: no line, the list reloads all.
-	body = get(t, s, pathAccessGrants, "X-Test-Session", adminHeader).Body.String()
+	body = get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
 	mustNotHave(t, body, "Showing grants of")
-	mustHave(t, body, `<div id="grant-body" hx-get="/access/grants" hx-select`)
+	mustHave(t, body, `<div id="grant-body" hx-get="/access" hx-select`)
 	if calls := f.called(ops.OpGrantList); calls[len(calls)-1].Args["worker_id"] != nil {
 		t.Errorf("worker_id sent without a filter: %+v", calls[len(calls)-1].Args)
 	}
 
-	body = get(t, s, pathAccessGrants+"?source="+url.QueryEscape("w1|fix-tests"), "X-Test-Session", adminHeader).Body.String()
+	body = get(t, s, pathAccess+"?from="+url.QueryEscape("w1|fix-tests"), "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, body, `<form id="grant-add-form" class="grant-form" data-grant-open`, `<option value="w1|fix-tests" selected>fix-tests</option>`)
 	// A user may not start from a Worker of another owner: nothing is preselected.
-	body = get(t, s, pathAccessGrants+"?source="+url.QueryEscape("w1|fix-tests"), "X-Test-Session", userHeader).Body.String()
+	body = get(t, s, pathAccess+"?from="+url.QueryEscape("w1|fix-tests"), "X-Test-Session", userHeader).Body.String()
 	_, form, _ := strings.Cut(body, `id="grant-add-form"`)
 	form, _, _ = strings.Cut(form, "</form>")
 	mustNotHave(t, form, "data-grant-open", " selected>")
 	// An unknown session is not preselected either.
-	body = get(t, s, pathAccessGrants+"?source="+url.QueryEscape("w1|nope"), "X-Test-Session", adminHeader).Body.String()
+	body = get(t, s, pathAccess+"?from="+url.QueryEscape("w1|nope"), "X-Test-Session", adminHeader).Body.String()
 	mustNotHave(t, body, "data-grant-open")
 }
 
@@ -399,9 +403,29 @@ func TestAccessGrantsWorkerFilterAndSourcePreset(t *testing.T) {
 func TestAccessGrantsHistoryLinkForAdministrators(t *testing.T) {
 	connect(t, newFakeOps().reply(ops.OpGrantList, grantFixture()))
 	s := adminServer(t)
-	admin := get(t, s, pathAccessGrants, "X-Test-Session", adminHeader).Body.String()
+	admin := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, admin, `<a href="/admin/audit?grant=g1" class="grant-history" id="grant-g1-history">History</a>`,
 		`<a href="/admin/audit?grant=g2" class="grant-history" id="grant-g2-history">History</a>`)
-	user := get(t, s, pathAccessGrants, "X-Test-Session", userHeader).Body.String()
+	user := get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
 	mustNotHave(t, user, "/admin/audit", "grant-history")
+}
+
+// choicesMatrix is an access matrix whose Workers are those of a dashboard,
+// each online one sharing its sessions there: the choices of the Add form
+// and of Why? come from it.
+func choicesMatrix(d Dashboard) ops.AccessMatrixResult {
+	m := ops.AccessMatrixResult{Workers: []ops.AccessWorkerFacts{}}
+	for _, w := range d.Workers {
+		fw := ops.AccessWorkerFacts{WorkerID: w.ID, WorkerName: w.Name, Owner: w.Owner, Online: w.Online, SharesKnown: w.Online, PeopleAndKeys: true}
+		if w.Online {
+			for _, s := range d.Sessions {
+				if s.WorkerID == w.ID {
+					fw.Sessions = append(fw.Sessions, s.Name)
+				}
+			}
+			fw.Shares = len(fw.Sessions)
+		}
+		m.Workers = append(m.Workers, fw)
+	}
+	return m
 }

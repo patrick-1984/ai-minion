@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -73,8 +74,35 @@ type Withdrawal struct {
 	// that removal: a replay of a removal whose transaction did not commit
 	// restores both. Absent in a line of an earlier release.
 	Removal *WorkerRemoval `json:"removal,omitempty"`
+	// Pair is the pair of a revoked grant that the conversion of a master
+	// session wrote (v0.34.0): a backup from before the conversion may hold
+	// settings that convert the same reach under another pair (an
+	// acceptance narrowed or broadened since), so the conversion and the old
+	// rules skip every pair that overlaps it, not only its id.
+	Pair *GrantPair `json:"pair,omitempty"`
 	// At is the time of the withdrawal.
 	At ops.Timestamp `json:"at"`
+}
+
+// GrantPair is the source and the target of a grant: the source Worker,
+// session and terminal (incarnation, "" for none) and the target Worker and
+// session ("" for every shared session of the Worker).
+type GrantPair struct {
+	SourceWorkerID    string `json:"source_worker_id"`
+	SourceSession     string `json:"source_session"`
+	SourceIncarnation string `json:"source_incarnation,omitempty"`
+	TargetWorkerID    string `json:"target_worker_id"`
+	TargetSession     string `json:"target_session,omitempty"`
+}
+
+// Overlaps reports whether p and the pair of one source and target reach the
+// same target sessions in part: the same source Worker and session (tied to
+// any terminal or none: a grant can be tied and untied after the
+// conversion), the same target Worker, and a target session that is the
+// same, or the whole Worker on either side.
+func (p GrantPair) Overlaps(sourceWorker, session, _, targetWorker, targetSession string) bool {
+	return p.SourceWorkerID == sourceWorker && p.SourceSession == session &&
+		p.TargetWorkerID == targetWorker && (p.TargetSession == "" || targetSession == "" || p.TargetSession == targetSession)
 }
 
 // AuditActionWorkerRemove is the audit action of a Worker removal.
@@ -510,7 +538,19 @@ func (s *Store) applyWithdrawal(ctx context.Context, tx *sql.Tx, w Withdrawal) (
 	case WithdrawalAPIKeyRevoked:
 		return rowsChanged(tx.ExecContext(ctx, `UPDATE api_keys SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL`, at, w.ID))
 	case WithdrawalGrantRevoked:
-		return rowsChanged(tx.ExecContext(ctx, `DELETE FROM session_grant WHERE id = ?`, w.ID))
+		changed, err := rowsChanged(tx.ExecContext(ctx, `DELETE FROM session_grant WHERE id = ?`, w.ID))
+		if err != nil || w.Pair == nil {
+			return changed, err
+		}
+		// A revoked converted grant also ends every converted grant that
+		// reaches the same sessions under another pair (a database converted
+		// from other settings of the same masters). An ordinary grant stays.
+		p := *w.Pair
+		more, err := rowsChanged(tx.ExecContext(ctx, `DELETE FROM session_grant WHERE converted_from = 'master'
+			AND source_scope = 'session' AND source_worker_id = ? AND source_session = ? AND target_worker_id = ?
+			AND (? = '' OR target_session = '' OR target_session = ?)`,
+			p.SourceWorkerID, p.SourceSession, p.TargetWorkerID, p.TargetSession, p.TargetSession))
+		return changed || more, err
 	case WithdrawalInvitationKeyRevoked:
 		changed, err := rowsChanged(tx.ExecContext(ctx,
 			`UPDATE invitation_keys SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ? AND revoked = 0`, at, w.ID))
@@ -748,9 +788,23 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 			used(WithdrawalInvitationCodeUsed)},
 	}
 	if grantIDs {
-		queries = append(queries, heldQuery{"audit_events", `SELECT grant_id, MIN(ts) FROM audit_events
+		// A revoked converted grant (v0.34.0) keeps its pair, read from the
+		// source and the target of its audit row.
+		queries = append(queries, heldQuery{"audit_events", `SELECT grant_id, MIN(ts), MAX(source), MAX(target),
+			 MAX(CASE WHEN detail LIKE '%converted_from=master%' THEN detail ELSE '' END) FROM audit_events
 			 WHERE action = '` + AuditActionGrantRevoke + `' AND outcome = 'success' AND grant_id <> ''
-			 GROUP BY grant_id ORDER BY 2, 1`, revoked(WithdrawalGrantRevoked)})
+			 GROUP BY grant_id ORDER BY 2, 1`, func(r *sql.Rows) (Withdrawal, error) {
+			var id, source, target, detail string
+			var at int64
+			if err := r.Scan(&id, &at, &source, &target, &detail); err != nil {
+				return Withdrawal{}, err
+			}
+			w := line(WithdrawalGrantRevoked, id, nil, 0, at)
+			if detail != "" {
+				w.Pair = auditGrantPair(source, target, detail)
+			}
+			return w, nil
+		}})
 	}
 	for _, q := range queries {
 		if err := query(q.table, q.q, q.scan); err != nil {
@@ -760,13 +814,53 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 	return out, nil
 }
 
+// auditGrantPair is the pair of a converted grant from the source
+// ("<worker>:<session>") and the target ("<worker>:<session>", or
+// "<worker>:*" for the whole Worker) of its revoke audit row, read with the
+// scopes its detail names (source_scope, target_scope): a session may be
+// named "*". Nil when the row does not name one source session (a row
+// without the scopes, or another scope).
+func auditGrantPair(source, target, detail string) *GrantPair {
+	scope := map[string]string{}
+	for _, kv := range strings.Fields(detail) {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			scope[k] = v
+		}
+	}
+	if scope["source_scope"] != GrantSourceSession {
+		return nil
+	}
+	sw, ss, ok1 := strings.Cut(source, ":")
+	tw, ts, ok2 := strings.Cut(target, ":")
+	if !ok1 || !ok2 || sw == "" || ss == "" || tw == "" {
+		return nil
+	}
+	switch scope["target_scope"] {
+	case "worker":
+		ts = ""
+	case "session":
+		if ts == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	return &GrantPair{SourceWorkerID: sw, SourceSession: ss, TargetWorkerID: tw, TargetSession: ts}
+}
+
 // withdrawalsNotIn returns the lines of held that list lacks: a removal whose
 // key the list does not name, a revocation whose object it does not name, and
 // a count of uses higher than the highest it knows for that object.
 func withdrawalsNotIn(list, held []Withdrawal) []Withdrawal {
 	known := map[string]bool{}
 	uses := map[string]int{}
+	// paired are the revoked grants whose pair a line of list names: a held
+	// line with a pair is added for a grant the list names without one.
+	paired := map[string]bool{}
 	for _, w := range list {
+		if w.Kind == WithdrawalGrantRevoked && w.Pair != nil {
+			paired[w.ID] = true
+		}
 		switch w.Kind {
 		case WithdrawalWorkerRemoved:
 			known[w.Kind+" "+hex.EncodeToString(w.WorkerPub)] = true
@@ -788,7 +882,7 @@ func withdrawalsNotIn(list, held []Withdrawal) []Withdrawal {
 				continue
 			}
 		default:
-			if known[w.Kind+" "+w.ID] {
+			if known[w.Kind+" "+w.ID] && (w.Pair == nil || paired[w.ID]) {
 				continue
 			}
 		}

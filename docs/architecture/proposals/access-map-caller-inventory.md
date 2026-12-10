@@ -59,6 +59,15 @@ the `source_proof` when the request names its calling session.
   limits). Rule `acceptance_flags`: the files_pull, files_push and apps_install flags of the target's acceptance
   row for the calling Worker, within the reach of the nomination (internal/hub/authz/files.go:147-163, 195-204);
   a flag stored before v0.26.0 counts only for a verified session (K7).
+
+  **Since v0.34.0 (one access model)** a converted Hub reads no nomination and no acceptance: K4 keeps its row and
+  its meaning at the Worker (a `control` rule of the access map without `verified_source`), and the rule behind
+  it in the Hub is **a grant with the pipe box** (Control, one named source session, not tied to a terminal). The
+  map gives such a grant its `direct` rule and a second `control` rule without flags, so that a Worker of v0.31 to
+  v0.33 accepts `pipe_send` in K4 as before. On the call stream a pipe grant decides a pipe call per call and per
+  target (internal/hub/workers/pipe_grant.go); a call it does not cover is K3 or K6 as if the session held none.
+  The rule names `nomination` and `acceptance_flags` stay in the table for a Hub that still runs on the old rules
+  and leave with the removal release.
 - **K5, a direct session grant.** The grants whose source covers the claimed calling session: by name, the whole
   Worker or everyone; the last two only while the calling session is shared (`lookupDirect`,
   callserver.go:787). They are read only for the operations of `directGrantOps` (callserver.go:677). Level view
@@ -81,6 +90,11 @@ the `source_proof` when the request names its calling session.
   4. `pinned_grant`: legacy direct grants pinned to this incarnation, which count only here.
 
   The master lane never serves the caller's own Worker (internal/hub/workers/master_calls.go:194, 327).
+
+  **Since v0.34.0** a converted Hub reads no bound nomination: a lease stands on a grant tied to the reporting
+  terminal (`pinned_grant`, which is now the Verified form of a grant and no longer legacy), and the reach of a
+  lease is what `VerifiedSessionGrants` returns (rules 3 and 4). A converted bound master is such a tied grant.
+  K7 is unchanged at the Worker.
 - **K9, the Hub's own request.** `worker_usage` of the usage collection and of the account poll
   (internal/hub/server/usage_collection.go:95, 178), made under the receiving Worker's own identity: a worker
   origin that names the receiver (finding 1).

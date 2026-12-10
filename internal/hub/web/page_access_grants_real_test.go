@@ -99,7 +99,7 @@ func newRealGrantStack(t *testing.T) *realGrantStack {
 	k := &realGrantStack{t: t, st: st, src: worker("work-laptop"), tgt: worker("home-pc")}
 
 	cat := ops.NewRegistry()
-	for _, n := range []string{ops.OpGrantList, ops.OpGrantSet, ops.OpGrantRevoke, ops.OpGrantApprove} {
+	for _, n := range []string{ops.OpGrantList, ops.OpGrantSet, ops.OpGrantRevoke, ops.OpGrantApprove, ops.OpAccessMatrix} {
 		op, ok := ops.Lookup(n)
 		if !ok {
 			t.Fatalf("ops.Default lacks %s", n)
@@ -121,6 +121,24 @@ func newRealGrantStack(t *testing.T) *realGrantStack {
 	az := authz.New(realGrantLookups{users, st}, realGrantLookups{users, st})
 	lg := audit.New(st)
 	if err := api.RegisterGrants(handlers, st, list, az, lg); err != nil {
+		t.Fatal(err)
+	}
+	// The choices of the Add form come from the access matrix: both Workers
+	// online, sharing every session.
+	facts := func(ctx context.Context) (api.AccessFacts, error) {
+		snap, err := st.AccessSnapshot(ctx)
+		if err != nil {
+			return api.AccessFacts{}, err
+		}
+		f := api.AccessFactsFrom(snap, api.AccessLive{Online: map[string]bool{k.src.ID: true, k.tgt.ID: true},
+			Sessions: map[string][]string{k.src.ID: {"wb-2"}, k.tgt.ID: {"minion-5", "minion-6", "minion-7"}}})
+		all := ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+		f.Shares = map[string]ops.ShareDecl{k.src.ID: all, k.tgt.ID: all}
+		return f, nil
+	}
+	if err := api.RegisterAccessMatrix(handlers, facts, func(_ context.Context, id string) (bool, error) {
+		return users[id].Role == authz.RoleAdmin, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	root := http.NewServeMux()
@@ -167,14 +185,14 @@ func (k *realGrantStack) screenshotForm() url.Values {
 // list shows the saved rows.
 func TestGrantAddScreenshotCasesSaveThroughTheRealHandler(t *testing.T) {
 	k := newRealGrantStack(t)
-	page := get(t, k.s, pathAccessGrants, "X-Test-Session", "alice:user").Body.String()
+	page := get(t, k.s, pathAccess, "X-Test-Session", "alice:user").Body.String()
 	mustHave(t, page, `<option value="`+k.src.ID+`|wb-2">1-2 · wb-2</option>`,
 		`<select name="target_sessions" id="grant-add-target-sessions" multiple size="8"`,
 		`<option value="`+k.tgt.ID+`|minion-5" data-worker="`+k.tgt.ID+`" data-android="home-pc">5-8 · minion-5</option>`,
 		`<input type="radio" name="level" id="grant-add-level-view" value="view" checked>`,
 		`<input type="checkbox" name="files_pull" id="grant-add-files-pull" value="1"> Receive files from target</label>`,
 		`<input type="checkbox" name="files_push" id="grant-add-files-push" value="1" data-needs-control disabled> Send files to target <span class="help grant-needs-control">Requires Control</span>`,
-		`Includes sessions this Worker shares later.`, `id="grant-add-submit">Add grant</button>`)
+		`Includes sessions a Worker shares later.`, `id="grant-add-submit">Add access</button>`)
 	mustNotHave(t, page, "Confirm and add", "verified source", `value="everyone"`)
 
 	// Screenshot 2: one named target session. The live summary names it.
@@ -220,7 +238,7 @@ func TestGrantAddScreenshotCasesSaveThroughTheRealHandler(t *testing.T) {
 	}
 
 	// The list shows the saved rows with their boxes.
-	list := get(t, k.s, pathAccessGrants, "X-Test-Session", "alice:user").Body.String()
+	list := get(t, k.s, pathAccess, "X-Test-Session", "alice:user").Body.String()
 	mustHave(t, list, `<tr id="grant-`+w.ID+`"`, `Every shared session on <strong>home-pc</strong>`,
 		`<strong>minion-5</strong> @ home-pc`, `<span class="chip grant-perm">Receive files</span> <span class="chip grant-perm">Send files</span>`,
 		`Note: to android`)
@@ -267,7 +285,7 @@ func TestGrantAddManyTargetsInstallAndEveryoneThroughTheRealHandler(t *testing.T
 	// the Hub, an administrator's is saved.
 	all := url.Values{"source_scope": {"everyone"}, "target_scope": {"sessions"}, "target_sessions": {k.tgt.ID + "|minion-5"}, "level": {"control"}}
 	mustHave(t, post(t, k.s, pathAccessGrants+"/add", "alice:user", all).Body.String(), "Only an administrator can grant from everyone.")
-	page := get(t, k.s, pathAccessGrants, "X-Test-Session", "root:admin").Body.String()
+	page := get(t, k.s, pathAccess, "X-Test-Session", "root:admin").Body.String()
 	mustHave(t, page, `<input type="radio" name="source_scope" id="grant-add-from-everyone" value="everyone"> Everyone`)
 	mustHave(t, post(t, k.s, pathAccessGrants+"/summary", "root:admin", all).Body.String(), "Everyone can control minion-5 on home-pc.")
 	rec = post(t, k.s, pathAccessGrants+"/add", "root:admin", all)
@@ -281,7 +299,7 @@ func TestGrantAddManyTargetsInstallAndEveryoneThroughTheRealHandler(t *testing.T
 	if eg.ID == "" || eg.FilesPull || eg.FilesPush || eg.AppsInstall || eg.Level != authz.LevelControl {
 		t.Fatalf("everyone = %+v", eg)
 	}
-	list := get(t, k.s, pathAccessGrants, "X-Test-Session", "root:admin").Body.String()
+	list := get(t, k.s, pathAccess, "X-Test-Session", "root:admin").Body.String()
 	mustHave(t, list, `<strong>Everyone</strong> <span class="muted">every shared session on every eligible Worker</span>`,
 		`Every shared session on <strong>work-laptop</strong>`, `<span class="chip grant-perm">Install apps on home-pc</span>`)
 
@@ -302,7 +320,7 @@ func TestGrantEditBoxesThroughTheRealHandler(t *testing.T) {
 	f.Set("target_sessions", k.tgt.ID+"|minion-5")
 	post(t, k.s, pathAccessGrants+"/add", "alice:user", f)
 	g := k.grants()[0]
-	list := get(t, k.s, pathAccessGrants, "X-Test-Session", "alice:user").Body.String()
+	list := get(t, k.s, pathAccess, "X-Test-Session", "alice:user").Body.String()
 	mustHave(t, list, `<input type="checkbox" name="files_push" id="grant-`+g.ID+`-files-push" value="1" data-needs-control checked> Send files to target`,
 		`id="grant-`+g.ID+`-apps-install"`, `<input type="hidden" name="flags" value="1">`)
 	rev := g.Revision

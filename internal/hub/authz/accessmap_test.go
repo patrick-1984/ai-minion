@@ -43,6 +43,11 @@ var amDirectOps = map[string]bool{
 	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true, ops.OpAppInstall: true, ops.OpAppInstallStatus: true,
 }
 
+// amPipeOps are the pipe operations a Worker serves: a grant with the pipe
+// box decides them on a converted Hub (v0.34.0, pipe_grant.go of
+// internal/hub/workers).
+var amPipeOps = map[string]bool{ops.OpPipeSend: true}
+
 // amFileOps are the operations decided with the master acceptances of the
 // calling session (Router.withFileAuthority).
 var amFileOps = map[string]bool{
@@ -218,7 +223,28 @@ func amGenerate(r *rand.Rand) *amWorld {
 			}
 		}
 	}
+	// The pipe box (v0.34.0): only on a Control grant from one named session
+	// that is not tied, and only where no nomination by name exists (a Hub
+	// with pipe grants is converted and reads no nomination).
+	for i, g := range w.grants {
+		if _, nominated := w.nomination(g.SourceWorkerID, g.SourceSession, false); nominated || g.AnySource ||
+			g.SourceSession == "" || g.Pinned || g.Level != authz.LevelControl {
+			continue
+		}
+		w.grants[i].Pipe = amChance(r, 50)
+	}
 	return w
+}
+
+// pipeOf returns the grants with the pipe box of session of source.
+func (w *amWorld) pipeOf(source, session string) []authz.DirectGrant {
+	var out []authz.DirectGrant
+	for _, g := range w.grants {
+		if g.Pipe && g.SourceWorkerID == source && g.SourceSession == session {
+			out = append(out, g.DirectGrant)
+		}
+	}
+	return out
 }
 
 // controlTargets computes what a master session of source reaches, as the
@@ -442,6 +468,12 @@ func (w *amWorld) callStream(worker, session string) amCaller {
 			if session != "" && amDirectOps[op] {
 				direct = w.directOf(worker, session, false)
 			}
+			if pipe := w.pipeOf(worker, session); session != "" && amPipeOps[op] && !nominated && len(pipe) > 0 {
+				// A pipe grant decides a pipe call to a target it covers; to
+				// any other target the call is decided as by the bare
+				// identity, which holds what this principal holds there.
+				return authz.NewWorkerSessionPrincipal(worker, session, nil, pipe), []ops.CallerClass{ops.CallerNomination}
+			}
 			var p authz.Principal
 			var classes []ops.CallerClass
 			switch {
@@ -535,6 +567,7 @@ func TestAccessMapEqualsDecide(t *testing.T) {
 	r := rand.New(rand.NewPCG(4, 2026))
 	allowed := map[ops.CallerClass]int{}
 	refused := map[ops.CallerClass]int{}
+	pipeAllowed, pipeRefused := 0, 0
 	for world := range 150 {
 		w := amGenerate(r)
 		a := w.authorizer()
@@ -544,8 +577,13 @@ func TestAccessMapEqualsDecide(t *testing.T) {
 			if err != nil {
 				t.Fatalf("world %d, %s: %v", world, recv.ID, err)
 			}
-			if _, err := policymap.Encode(m); err != nil {
+			doc, err := policymap.Encode(m)
+			if err != nil {
 				t.Fatalf("world %d, %s: the map does not encode: %v", world, recv.ID, err)
+			}
+			// The unchanged decoder of a Worker reads it.
+			if back, err := policymap.Decode(doc); err != nil || back.WorkerID != m.WorkerID {
+				t.Fatalf("world %d, %s: the map does not decode: %v", world, recv.ID, err)
 			}
 			if m.Serial != 7 || m.WorkerID != recv.ID {
 				t.Fatalf("world %d: serial %d, worker %s", world, m.Serial, m.WorkerID)
@@ -599,10 +637,20 @@ func TestAccessMapEqualsDecide(t *testing.T) {
 								refused[k]++
 							}
 						}
+						if row.Op == ops.OpPipeSend && len(p.DirectGrants()) > 0 && recv.ID != c.device {
+							if derr == nil {
+								pipeAllowed++
+							} else {
+								pipeRefused++
+							}
+						}
 					}
 				}
 			}
 		}
+	}
+	if pipeAllowed == 0 || pipeRefused == 0 {
+		t.Errorf("pipe grants: %d allowed, %d refused sends to another Worker; the generated Hubs do not exercise them", pipeAllowed, pipeRefused)
 	}
 	// The worlds reach every class both ways.
 	for _, k := range []ops.CallerClass{ops.CallerUser, ops.CallerAPIKey, ops.CallerWorkerSelf, ops.CallerNomination,
@@ -735,5 +783,77 @@ func TestAccessMapRepeatedTargetsGiveOneRule(t *testing.T) {
 	}
 	if len(m.Peers) != 1 || len(m.Peers[0].Rules) != 1 {
 		t.Fatalf("peers = %+v, want one peer with one rule", m.Peers)
+	}
+}
+
+// TestAccessMapPipeGrantRules: a grant with the pipe box gives its direct
+// rule and a control rule without flags for the same pair (a Worker of v0.31
+// to v0.33 accepts pipe_send in class K4 only); a pinned grant never gets
+// the control rule, and neither does a grant below Control.
+func TestAccessMapPipeGrantRules(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	pub := make([]byte, 32)
+	g := authz.AccessGrant{SourceWorkerID: "w-src", SourceSession: "boss", DirectGrant: authz.DirectGrant{ID: "g-1",
+		TargetWorkerID: "w-1", TargetSession: "build", Level: authz.LevelControl, Authority: authz.AuthorityOwner,
+		SourceOwnerID: "u-1", TargetOwnerID: "u-1", FilesPull: true, AppsInstall: true, Pipe: true}}
+	in := authz.AccessInputs{Revision: 1, WorkerID: "w-1", Now: now,
+		Workers: []authz.AccessWorker{{ID: "w-1", Pub: pub, OwnerID: "u-1"}, {ID: "w-src", Pub: pub, OwnerID: "u-1"}},
+		Users:   []authz.AccessUser{{ID: "u-1", State: authz.UserState{Role: authz.RoleUser, Active: true}}},
+		Grants:  []authz.AccessGrant{g}}
+	m, err := authz.BuildAccessMap(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Peers) != 1 || len(m.Peers[0].Rules) != 2 {
+		t.Fatalf("peers = %+v", m.Peers)
+	}
+	var control, direct int
+	for _, r := range m.Peers[0].Rules {
+		switch r.Kind {
+		case policymap.KindControl:
+			control++
+			if len(r.Flags) != 0 || r.VerifiedSource || r.SourceSession != "boss" || r.TargetSession != "build" || r.Level != policymap.LevelControl {
+				t.Fatalf("control rule = %+v", r)
+			}
+		case policymap.KindDirect:
+			direct++
+		}
+	}
+	if control != 1 || direct != 1 {
+		t.Fatalf("rules = %+v", m.Peers[0].Rules)
+	}
+	doc, err := policymap.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := policymap.Decode(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := proto.Origin{Kind: proto.OriginWorker, SourceWorkerID: "w-src", SourceWorkerFP: "fp", SourceWorkerOwnerID: "u-1",
+		SourceSession: "boss", SourceProof: proto.OriginProofClaimed}
+	if _, err := policymap.Evaluate(&back, policymap.Request{Op: ops.OpPipeSend, Origin: o, Session: "build", Actions: amAll}); err != nil {
+		t.Fatalf("pipe_send under the pipe grant: %v", err)
+	}
+	if _, err := policymap.Evaluate(&back, policymap.Request{Op: ops.OpPipeSend, Origin: o, Session: "other", Actions: amAll}); err == nil {
+		t.Fatal("pipe_send to another session allowed")
+	}
+	for name, mut := range map[string]func(*authz.AccessGrant){
+		"pinned":  func(x *authz.AccessGrant) { x.Pinned = true },
+		"message": func(x *authz.AccessGrant) { x.Level = authz.LevelMessage },
+		"no box":  func(x *authz.AccessGrant) { x.Pipe = false },
+	} {
+		x := g
+		mut(&x)
+		in.Grants = []authz.AccessGrant{x}
+		m, err := authz.BuildAccessMap(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range m.Peers[0].Rules {
+			if r.Kind == policymap.KindControl {
+				t.Errorf("%s: a control rule %+v", name, r)
+			}
+		}
 	}
 }

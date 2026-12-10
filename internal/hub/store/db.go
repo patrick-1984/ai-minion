@@ -49,6 +49,8 @@ type Store struct {
 	// policyObs sees every committed change mark of the access maps
 	// (SetPolicyObserver, policy_marks.go).
 	policyObs atomic.Pointer[PolicyObserver]
+	// access is the state of the access model (access_model.go).
+	access accessModel
 }
 
 // Option changes how [Open] works. The defaults are what the Hub uses.
@@ -173,6 +175,10 @@ func OpenContext(ctx context.Context, dir string, opts ...Option) (*Store, error
 	if err := st.normalizeWorkerNames(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: worker names: %w", err)
+	}
+	if err := st.loadAccessModel(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	if cfg.noAdminReconcile {
 		return st, nil

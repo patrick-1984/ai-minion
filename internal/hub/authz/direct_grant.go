@@ -68,6 +68,11 @@ type DirectGrant struct {
 	// Worker or owner, so the source owner is not pinned; it stands only
 	// with admin authority.
 	AnySource bool
+	// Pipe is the pipe box of the grant (v0.34.0): the source may use the
+	// pipe of the target. It grants nothing here: the call path reads the
+	// grants with the box for a pipe operation, and the access map gives
+	// such a grant a control rule as well (BuildAccessMap).
+	Pipe bool
 }
 
 // ExpiryAt returns the ExpiresAt of a grant that ends at t.

@@ -1,9 +1,10 @@
-// Access > Grants: the filter box and the two checkboxes, the Add dialog (the
-// form moves into the dialog; without a dialog it shows in its details
-// block), the From and To pickers of the chosen scope, the three boxes that
-// require Control, Install apps for Android targets only, the saved rows
-// marked after a save, focus after a row swap, and the rows that wait for a
-// list reload.
+// Access, the Grants section: the filter box and the two checkboxes, the Add
+// access dialog (the form moves into the dialog; without a dialog it shows
+// in its details block; #add-access opens it), the From and To pickers of
+// the chosen scope (several target Workers), the boxes that require Control,
+// the pipe box only for one source session that is not Verified, Install
+// apps for Android targets only, the saved rows marked after a save, focus
+// after a row swap, and the rows that wait for a list reload.
 (function () {
   "use strict";
   var filter = document.getElementById("grant-filter");
@@ -21,9 +22,36 @@
     });
     var none = document.getElementById("grant-none");
     if (none) { none.hidden = rows.length === 0 || shown > 0; }
+    // Tie all ties only grants the page shows: while the filter hides one of
+    // its grants, the button is off.
+    document.querySelectorAll('form[hx-post="/access/grants/tie-all"]').forEach(function (form) {
+      var hidden = false;
+      form.querySelectorAll('input[name="grant"]').forEach(function (input) {
+        var id = (input.value || "").split("@")[0];
+        var tr = document.getElementById("grant-" + id);
+        if (!tr || tr.hidden) { hidden = true; }
+      });
+      var btn = form.querySelector("button[type=submit]");
+      if (btn) {
+        btn.disabled = hidden;
+        btn.title = hidden ? "Some of these grants are hidden by the filter: clear it to tie them all." : "";
+      }
+    });
   }
   [filter, between, off].forEach(function (el) {
     if (el) { el.addEventListener(el.type === "checkbox" ? "change" : "input", apply); }
+  });
+  // A Tie all that waited in the request queue is checked again when it
+  // starts: it is not sent while the filter hides one of its grants.
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var form = e.detail && e.detail.elt && e.detail.elt.closest && e.detail.elt.closest('form[hx-post="/access/grants/tie-all"]');
+    if (!form) { return; }
+    var hidden = false;
+    form.querySelectorAll('input[name="grant"]').forEach(function (input) {
+      var tr = document.getElementById("grant-" + (input.value || "").split("@")[0]);
+      if (!tr || tr.hidden) { hidden = true; }
+    });
+    if (hidden) { e.preventDefault(); }
   });
 
   // Focus: every control of a row and of the Add form has a stable id. A swap
@@ -41,7 +69,7 @@
     if (!lastFocus || (active && active !== document.body && document.contains(active) && !active.disabled)) { return; }
     var el = document.getElementById(lastFocus);
     if (!usable(el)) {
-      var m = /^(grant-.+)-(level|save|approve|revoke|confirm|cancel)$/.exec(lastFocus);
+      var m = /^(grant-.+)-(level|save|approve|revoke|confirm|cancel|tie|tie-all)$/.exec(lastFocus);
       el = null;
       if (m) {
         ["-confirm", "-level", "-status", "-revoke"].some(function (suffix) {
@@ -178,8 +206,7 @@
     if (scope && scope.value === "sessions") {
       picked = Array.prototype.filter.call(form.elements.target_sessions.options, function (o) { return o.selected; });
     } else if (scope && scope.value === "worker") {
-      var w = form.elements.target_worker_id;
-      if (w.selectedIndex > 0) { picked = [w.options[w.selectedIndex]]; }
+      picked = Array.prototype.filter.call(form.querySelectorAll("input[name=target_workers]"), function (b) { return b.checked; });
     }
     picked.forEach(function (o) {
       any = true;
@@ -199,6 +226,16 @@
     syncBoxes(form);
     var appsBox = apps && apps.querySelector("input");
     if (apps && apps.hidden && appsBox) { appsBox.disabled = true; }
+    // The pipe: one source session, not tied to a terminal, Control.
+    var pipe = form.querySelector("input[name=pipe]");
+    if (pipe) {
+      var from = form.querySelector("input[name=source_scope]:checked");
+      var verified = form.querySelector("input[name=verified]");
+      var level = form.querySelector("input[name=level]:checked");
+      var ok = !!(from && from.value === "session" && !(verified && verified.checked) && level && level.value === "control");
+      pipe.disabled = !ok;
+      if (!ok) { pipe.checked = false; }
+    }
   }
   if (form) {
     form.addEventListener("change", function () {
@@ -206,8 +243,13 @@
       clearResult();
     });
     syncForm();
-    // ?source=<worker>|<session> preselected the source: the form opens.
-    if (form.hasAttribute("data-grant-open")) {
+    // ?from=<worker>|<session> or ?to=<worker> preselected a choice, or the
+    // address asks for the form (#add-access): the form opens.
+    window.addEventListener("hashchange", function () {
+      if (window.location.hash !== "#add-access") { return; }
+      if (modal) { if (!dialog.open) { dialog.showModal(); } } else if (fallback) { fallback.open = true; }
+    });
+    if (form.hasAttribute("data-grant-open") || window.location.hash === "#add-access") {
       if (modal) {
         dialog.showModal();
       } else if (fallback) {

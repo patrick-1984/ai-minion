@@ -242,7 +242,7 @@ func TestWorkersPageOffersTheSessionsOfTheSameSnapshotAsLinks(t *testing.T) {
 		`<details class="worker-sessions" data-keep-open="ws-w1">`,
 		`<summary data-control="sessions-toggle">Show sessions<span class="sr-only"> on laptop</span></summary>`,
 		`<ul class="worker-session-list" aria-label="Sessions on laptop">`,
-		`<li data-worker="w1" data-session="fix-tests" data-key="ws-w1-fix-tests"><a href="/s/laptop/fix-tests" data-control="session:fix-tests" data-inspect data-inspect-label="fix-tests on laptop" aria-label="Open session fix-tests on laptop">fix-tests</a>`,
+		`<li data-worker="w1" data-session="fix-tests" data-key="ws-w1-fix-tests"><a href="/s/laptop/fix-tests" data-control="session:fix-tests" data-inspect data-inspect-label="fix-tests on laptop" aria-label="Open session fix-tests on laptop" title="fix-tests"><span class="worker-session-name">fix-tests</span></a>`,
 		`<li data-worker="w1" data-session="deploy" data-key="ws-w1-deploy">`,
 		`<details class="worker-sessions" data-keep-open="ws-w2">`, `<li data-worker="w2" data-session="ci" data-key="ws-w2-ci">`)
 	// The same sessions as the session list shows: nothing is added, nothing of another worker.
@@ -260,6 +260,55 @@ func TestWorkersPageOffersTheSessionsOfTheSameSnapshotAsLinks(t *testing.T) {
 	// The control center's worker table is a summary: no disclosure there.
 	_, home := page(t, s, "/", "alice:user")
 	mustNotHave(t, home, `worker-sessions`, `data-keep-open`)
+}
+
+// Owner report (v0.33.3): in a Worker's session list a long name (a Claude
+// app session, app-<hex>) ran under the session code. Each row is one flex
+// line, code and state keep their size, and the name gives way first: it wraps
+// inside its own column and keeps at least 10ch, so on a narrow row state and
+// keep move to a line of their own rather than squeezing it away; the link's
+// title holds the full name. Checked at desktop and narrow widths.
+func TestWorkersSessionListKeepsCodeNameAndStateApart(t *testing.T) {
+	long := SessionRow{WorkerID: "w1", Worker: "laptop", Owner: "alice", Name: "app-562ba8119ed6a0b1c2d3e4f5", Code: "6-4", Kind: "agent:claude", State: "idle", Online: true}
+	s, _ := listServer(t, Dashboard{Workers: []WorkerRow{wPrivate}, Sessions: []SessionRow{long}}, Dashboard{})
+	_, body := page(t, s, "/workers", "alice:user")
+	mustHave(t, body, `<code class="session-code" data-session-code="6-4">6-4</code> <a href="/s/laptop/app-562ba8119ed6a0b1c2d3e4f5" data-control="session:app-562ba8119ed6a0b1c2d3e4f5" data-inspect data-inspect-label="app-562ba8119ed6a0b1c2d3e4f5 on laptop" aria-label="Open session app-562ba8119ed6a0b1c2d3e4f5 on laptop" title="app-562ba8119ed6a0b1c2d3e4f5"><span class="worker-session-name">app-562ba8119ed6a0b1c2d3e4f5</span></a> <span class="badge" data-state="idle">`)
+
+	rules := loadSheet(t)
+	list := el("ul", "worker-session-list")
+	li := el("li", "")
+	anc := []cssEl{list} // ancestors nearest first
+	row := []cssEl{li, list}
+	code := el("code", "session-code", "data-session-code", "6-4")
+	link := el("a", "", "href", "/s/laptop/x", "title", "x")
+	state := el("span", "badge", "data-state", "idle")
+	name := el("span", "worker-session-name")
+	inLink := []cssEl{link, li, list}
+	for _, w := range []int{1440, 960, 600, 360} {
+		want := []struct {
+			e    cssEl
+			anc  []cssEl
+			prop string
+			val  string
+		}{
+			{li, anc, "display", "flex"},
+			{li, anc, "flex-wrap", "wrap"},
+			{code, row, "flex", "none"},
+			{state, row, "flex", "none"},
+			{el("form", "keep-form"), row, "flex", "none"},
+			{link, row, "flex", "1 1 10ch"},
+			{link, row, "min-width", "min(10ch, 100%)"},
+			{name, inLink, "overflow-wrap", "anywhere"},
+			{name, inLink, "white-space", ""},
+			{name, inLink, "min-width", "0"},
+			{code, row, "white-space", "nowrap"},
+		}
+		for _, c := range want {
+			if got := valueAt(rules, c.prop, c.e, c.anc, w); got != c.val {
+				t.Errorf("width %d: %s of <%s class=%v> = %q, want %q", w, c.prop, c.e.tag, c.e.classes, got, c.val)
+			}
+		}
+	}
 }
 
 func TestWorkersDisclosureIsBoundedAndSaysSo(t *testing.T) {

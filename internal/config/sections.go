@@ -31,6 +31,7 @@ var sectionOf = map[string]struct {
 }{
 	"listen":            {SectionServer, 1},
 	"management_listen": {SectionServer, 1},
+	"access_conversion": {SectionServer, 1},
 	"public_url":        {SectionServer, 1},
 	"tls":               {SectionServer, 1},
 	"trusted_proxies":   {SectionServer, 1},

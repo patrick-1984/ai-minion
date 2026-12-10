@@ -24,12 +24,14 @@ A key's scope and a **session grant** are different things. A key says what its 
 
 | Operation | With an API key | Notes |
 |---|---|---|
-| `grant_set` (create a grant, or change its level, expiry or note) | never | Needs a person signed in at a browser. Every key, whatever its actions, is answered `forbidden` "this operation is available only to a signed-in browser session". A program that holds a key cannot enlarge the reach of any session. |
+| `grant_set` (create a grant, or change its level, boxes, expiry or note) | never | Needs a person signed in at a browser. Every key, whatever its actions, is answered `forbidden` "this operation is available only to a signed-in browser session". A program that holds a key cannot enlarge the reach of any session. |
+| `grant_bind` (tie a grant to the terminal running now, or untie it) | never | A person at a browser, for the same reason. |
 | `grant_approve` (lift a suspension) | never | An administrator at a browser, for the same reason. |
 | `grant_list` | yes, with `operate` | Decided on the key owner's user: an owner's key lists the grants that touch that owner's Workers, an administrator's key lists all. |
-| `grant_revoke` | yes, with `operate` | Decided on the grant's source Worker, or on its target Worker when the key's owner owns only the target. Revoking only narrows access, so a key may do it; it takes effect at once. Pass `if_revision` to revoke only the grant you looked at. |
+| `grant_revoke` | yes, with `operate` | Decided on the grant's source Worker, or on its target Worker when the key's owner owns only the target. Revoking only narrows access, so a key may do it; it takes effect at once. `if_revision` names the grant as you looked at it. |
 | `access_matrix`, `access_explain` | yes, with `read` | Who reaches what, and why one pair is allowed or blocked. An administrator sees every Worker, others their own. |
-| `control_list`, `control_set_worker`, `control_set_master`, `control_set_bound_master`, `control_set_accept`, `control_check` | only with `manage` | Master sessions and "accepts control from" are administration ([Minion control](minion-control.md)): an administrator's key on an `everything` resource. |
+| `control_list`, `control_set_worker` | only with `manage` | The switch "People and API keys" of a Worker (user-managed): an administrator's key on an `everything` resource. |
+| `control_set_master`, `control_set_bound_master`, `control_set_accept`, `control_check` | refused | Since v0.34.0 master sessions are grants ([what became of them](minion-control.md)): on a converted Hub these answer `conflict` with a pointer to `grant_set` or `access_explain`, also for an administrator's key. A key can never create broad reach. |
 
 None of these is forwarded by a Worker: a session, with or without a grant, cannot call them from its Worker. An agent in a session learns what it reaches from `workers_list` and `sessions_list`.
 
@@ -143,7 +145,7 @@ claude mcp add minion-rw -- minion mcp --allow-writes
 
 Think before you do. A tool that can type into a session can make that session's agent run commands, and a model that can type into sessions can be talked into doing it by anything it reads. Terminal screens are sanitised on the Worker before they reach the model, but their meaning is still the session's. Prefer a Hub key with only the actions and the Workers the model needs, over writes on a Worker that serves all your sessions. See [security](../security.md).
 
-**App installs.** `app_install` is a write tool (only with `--allow-writes`, and subject to the standing allow rules below) and `app_install_status` a read tool. Both take the Android Worker's id in `worker_id`. Through a Hub the key needs the action `app_install`. Without a Hub, in a session of a Worker, the local Worker sends the call to its Hub on the master lane: it is allowed only for a **verified** session (a bound master or a grant bound to the session) whose grant or master acceptance has the flag `apps_install`; any other caller is refused with a message that says how to get one ([Who may install](android-apps.md#who-may-install)).
+**App installs.** `app_install` is a write tool (only with `--allow-writes`, and subject to the standing allow rules below) and `app_install_status` a read tool. Both take the Android Worker's id in `worker_id`. Through a Hub the key needs the action `app_install`. Without a Hub, in a session of a Worker, the local Worker sends the call to its Hub: it is allowed for a session whose Control grant has the box `apps_install`; any other caller is refused with a message that says how to get one ([Who may install](android-apps.md#who-may-install)).
 
 The narrower way for Claude Code is a standing allow rule (`minion claude allow`): the write tools then exist only for the Workers and sessions you name, Claude Code runs them without a prompt, and the Hub audit names the rule. See [Using Minion from Claude Code without per-command prompts](claude-code-standing-allow.md).
 

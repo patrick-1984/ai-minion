@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/accessconv"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 )
 
@@ -43,6 +44,13 @@ func initStore(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
+	// The one access model (v0.34.0): the master sessions become grants,
+	// before the withdrawal list deletes again a converted grant that was
+	// revoked before (a restored backup converts to the same ids).
+	if err := convertAccess(ctx, st, cfg); err != nil {
+		_ = st.Close()
+		return err
+	}
 	applied, err := st.ApplyWithdrawals(ctx)
 	if err != nil {
 		_ = st.Close()
@@ -73,3 +81,33 @@ func checkStore(ctx context.Context, st *store.Store) error {
 	}
 	return nil
 }
+
+// convertAccess converts a database that is not converted to the one access
+// model (accessconv.Start), unless the operator deferred it, and logs the
+// outcome. A conversion that fails its check leaves the database on the old
+// rules (the reason is kept for the Access page). Only a failure to read the
+// withdrawal list stops the start.
+func convertAccess(ctx context.Context, st *store.Store, cfg *Config) error {
+	res, err := accessconv.Start(ctx, st, cfg.DeferAccessConversion)
+	if err != nil {
+		return err
+	}
+	log := cfg.logger()
+	switch {
+	case res.Converted:
+		log.Info("master sessions converted into grants", "grants", res.Summary.Grants, "suspended", res.Summary.Suspended,
+			"tied", res.Summary.Tied, "pipe", res.Summary.Pipe, "nominations", res.Summary.Nominations,
+			"dropped", accessconv.DroppedTotal(res.Summary))
+	case res.Err != nil:
+		log.Error("the master sessions were not converted into grants; the Hub runs on the old rules of Minion control", "error", res.Err.Error())
+	case res.OldRules != "":
+		log.Warn("the conversion of the master sessions into grants is deferred: the Hub runs on the old rules of Minion control")
+	}
+	return nil
+}
+
+// Why a database runs on the old rules (store.AccessOldRulesReason).
+const (
+	AccessReasonDeferred    = accessconv.ReasonDeferred
+	AccessReasonCheckFailed = accessconv.ReasonCheckFailed
+)

@@ -17,7 +17,7 @@ type PairingReset struct {
 // one transaction, for `minion worker reset` (AD-9, R81), and the turn outbox
 // of the old enrollment (Story 7.3) and the resume records of a pairing, of
 // an enrollment with an invitation code and of a registration with them.
-// Nothing else is touched: the session counter (a name is never reused), the
+// Nothing else is touched: the session counter, the
 // result cache, the local audit and the Solo pipe stay, so the tmux sessions
 // and their numbering are not disturbed. It is idempotent: a second call
 // reports nothing removed.

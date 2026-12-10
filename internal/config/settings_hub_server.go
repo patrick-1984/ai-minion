@@ -17,6 +17,10 @@ const (
 	// KeyManagementListen is the optional loopback-only management listener
 	// (docs/architecture/proposals/hub-identity-v2.md, section 8.1 item 5).
 	KeyManagementListen = "management_listen"
+	// KeyAccessConversion is when the Hub converts the stored master
+	// sessions into grants (v0.34.0): auto (at the first start) or defer
+	// (the database stays on the old rules for this start).
+	KeyAccessConversion = "access_conversion"
 
 	// KeyTLSCertFile and KeyTLSKeyFile name the certificate and key file
 	// settings. Their environment names are MINION_TLS_CERT_FILE and
@@ -31,6 +35,12 @@ const (
 
 	EnvTLSCertFile = "MINION_TLS_CERT_FILE"
 	EnvTLSKeyFile  = "MINION_TLS_KEY_FILE"
+)
+
+// Values of access_conversion (v0.34.0).
+const (
+	AccessConversionAuto  = "auto"
+	AccessConversionDefer = "defer"
 )
 
 // TLS modes of the Hub listener (AD-18).
@@ -174,6 +184,13 @@ func declareHubServer(r *Registry) {
 		Scope: ScopeHub,
 		Help:  "Optional management listener: a port such as 8444 (on 127.0.0.1) or a loopback host:port, served as plain HTTP. It is the only place where a passphrase is accepted without HTTPS; never point a reverse proxy at it",
 	})
+	r.Declare(Setting{
+		Key:     KeyAccessConversion,
+		Scope:   ScopeHub,
+		Help:    "When master sessions become grants (v0.34.0): auto converts them at the first start; defer keeps the database on the old rules for this start (an escape hatch; a converted database never goes back)",
+		Default: AccessConversionAuto,
+		Choices: []string{AccessConversionAuto, AccessConversionDefer},
+	})
 }
 
 // HubServer holds the raw Hub server settings. [ResolveHubServer] fills it;
@@ -189,6 +206,8 @@ type HubServer struct {
 	// ManagementListen is the loopback address of the management listener,
 	// empty when there is none.
 	ManagementListen string
+	// AccessConversion is AccessConversionAuto or AccessConversionDefer.
+	AccessConversion string
 }
 
 // ResolveHubServer resolves the settings of the Hub's HTTP server through r
@@ -212,6 +231,7 @@ func ResolveHubServer(r *Resolver) (HubServer, error) {
 		{KeyPublicURL, &hs.PublicURL},
 		{KeyTrustedProxies, &hs.TrustedProxies},
 		{KeyManagementListen, &hs.ManagementListen},
+		{KeyAccessConversion, &hs.AccessConversion},
 	} {
 		res, err := r.Resolve(f.key)
 		if err != nil {

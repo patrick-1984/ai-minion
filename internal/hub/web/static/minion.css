@@ -1101,9 +1101,18 @@ details[open] > :last-child:not(summary) { margin-block-end: 0; }
 .worker-sessions[open] > summary + :not(summary) { clear: inline-start; margin-block-start: 4px; }
 .worker-table tbody tr:has(.worker-sessions[open]) > :is(th, td) { vertical-align: top; }
 .worker-session-list { list-style: none; margin: 0; padding: 0; }
-.worker-session-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+/* One row per session: code, name, state, keep, side by side. The name gives
+   way first: it wraps inside its own column (after a hyphen first, anywhere in
+   a long run such as app-<hex>), so it never runs under the code or the state;
+   the link's title holds the full name. It keeps at least 10ch; when the row
+   is narrower than that, state and keep move to a line of their own. Its
+   max-content width stays the whole name, so a wide table keeps it on one line. */
+.worker-session-list li { display: flex; flex-wrap: wrap; align-items: center;
   gap: 10px; padding: 4px 8px; border-block-start: 1px solid var(--border); }
-.worker-session-list a { display: flex; align-items: center; min-height: 28px; min-width: 0; overflow-wrap: anywhere; }
+.worker-session-list li > .session-code, .worker-session-list li > .badge, .worker-session-list li > .keep-form { flex: none; }
+.worker-session-list li > a { flex: 1 1 10ch; }
+.worker-session-list a { display: flex; align-items: center; min-height: 28px; min-width: min(10ch, 100%); }
+.worker-session-name { min-width: 0; overflow-wrap: anywhere; }
 .worker-sessions .details-body > a { display: inline-block; margin: 6px 8px 0; font-size: 12px; }
 .control-pick input.pick-filter { width: 0; min-width: 100%; }
 .forget-worker { margin-block-start: 8px; }

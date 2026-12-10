@@ -418,7 +418,7 @@ const RerouteWindow = 8 * time.Minute
 //     reports as failed_not_sent, leaves nothing behind: the next attempt is a
 //     new send with a new charge.
 func (p *Pipe) Send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs) (out ops.WriteResult, rerr error) {
-	return p.send(ctx, pr, args, originSource{}, nil, nil)
+	return p.send(ctx, pr, args, originSource{}, nil, nil, nil)
 }
 
 // send is [Pipe.Send] with src, the calling session of a call stream as its
@@ -429,7 +429,7 @@ func (p *Pipe) Send(ctx context.Context, pr authz.Principal, args ops.PipeSendAr
 // Router runs it before it writes the request. caller is the proof of this
 // attempt of a signed call (epic E5): a send that is routed relays it; one
 // answered from the stored result uses none.
-func (p *Pipe) send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs, src originSource, admit func(context.Context, Online) (authz.Principal, error), caller *callerRelay) (out ops.WriteResult, rerr error) {
+func (p *Pipe) send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs, src originSource, admit func(context.Context, Online) (authz.Principal, error), caller *callerRelay, granted func([]string)) (out ops.WriteResult, rerr error) {
 	peer, res, err := peerOf(args.Target)
 	if err != nil {
 		return ops.WriteResult{}, err
@@ -463,6 +463,7 @@ func (p *Pipe) send(ctx context.Context, pr authz.Principal, args ops.PipeSendAr
 	args.MessageID = msg.ID
 	routed, err := p.rt.Call(ctx, CallRequest{
 		Principal: pr, Op: ops.OpPipeSend, WorkerID: peer.WorkerID, Session: peer.SessionName, Args: args, source: src, admit: admit, caller: caller,
+		granted: granted,
 	})
 	if err != nil {
 		if created { // nothing reached the session as far as the router knows
@@ -724,7 +725,23 @@ func (p *Pipe) position(ctx context.Context, peer pipe.Peer, id string) (store.P
 // on with the turn_id of the last entry. A model gets no received turn of a
 // source its user has not trusted.
 func (p *Pipe) Read(ctx context.Context, pr authz.Principal, args ops.PipeReadArgs) (PipeReadView, error) {
+	return p.read(ctx, fixedPrincipal(pr), args)
+}
+
+// fixedPrincipal is the who of a call whose principal does not change.
+func fixedPrincipal(pr authz.Principal) func(context.Context) (authz.Principal, error) {
+	return func(context.Context) (authz.Principal, error) { return pr, nil }
+}
+
+// read is [Pipe.Read] for a caller whose principal who gives at every
+// decision: a call that a pipe grant decided reads the grant again then
+// (v0.34.0), so a revoke ends it before the next page.
+func (p *Pipe) read(ctx context.Context, who func(context.Context) (authz.Principal, error), args ops.PipeReadArgs) (PipeReadView, error) {
 	peer, res, err := peerOf(args.Target)
+	if err != nil {
+		return PipeReadView{}, err
+	}
+	pr, err := who(ctx)
 	if err != nil {
 		return PipeReadView{}, err
 	}
@@ -755,12 +772,6 @@ func (p *Pipe) Read(ctx context.Context, pr authz.Principal, args ops.PipeReadAr
 			all = append(all, receivedEntry(*e.Turn))
 		}
 	}
-	if !p.visibleNow(ctx, peer) { // unshared while the page was read
-		return PipeReadView{}, notShared()
-	}
-	if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil { // revoked while the page was read
-		return PipeReadView{}, err
-	}
 	kept, cut := cutPage(all)
 
 	view := PipeReadView{Turns: append(make([]ops.PipeTurn, 0, len(kept)), kept...)}
@@ -782,6 +793,16 @@ func (p *Pipe) Read(ctx context.Context, pr authz.Principal, args ops.PipeReadAr
 			view.Notice = fmt.Sprintf("%d pipe turn(s) of session %q were withheld because the source is not trusted. A person can read them in the web UI.",
 				n, peer.SessionName)
 		}
+	}
+	// Asked again after every query of the page, right before it leaves.
+	if !p.visibleNow(ctx, peer) { // unshared while the page was read
+		return PipeReadView{}, notShared()
+	}
+	if pr, err = who(ctx); err != nil { // the grant changed while the page was read
+		return PipeReadView{}, err
+	}
+	if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil { // revoked while the page was read
+		return PipeReadView{}, err
 	}
 	p.observeTurns(ctx, pr, ops.OpPipeRead, peer, view.Turns, view.Withheld, nil)
 	return view, nil
@@ -849,7 +870,18 @@ func (p *Pipe) announce(peer pipe.Peer) {
 // when the timeout passes. The caller is re-authorised on every wake-up, and
 // a model whose source is not trusted gets untrusted_peer instead of a turn.
 func (p *Pipe) Wait(ctx context.Context, pr authz.Principal, args ops.PipeWaitArgs, emit func(ops.PipeTurn) error) error {
+	return p.wait(ctx, fixedPrincipal(pr), args, emit)
+}
+
+// wait is [Pipe.Wait] for a caller whose principal who gives at every
+// decision (see read): a revoked pipe grant ends the wait before the next
+// turn leaves.
+func (p *Pipe) wait(ctx context.Context, who func(context.Context) (authz.Principal, error), args ops.PipeWaitArgs, emit func(ops.PipeTurn) error) error {
 	peer, res, err := peerOf(args.Target)
+	if err != nil {
+		return err
+	}
+	pr, err := who(ctx)
 	if err != nil {
 		return err
 	}
@@ -884,6 +916,9 @@ func (p *Pipe) Wait(ctx context.Context, pr authz.Principal, args ops.PipeWaitAr
 
 	for first := true; ; first = false {
 		if !first {
+			if pr, err = who(ctx); err != nil {
+				return err
+			}
 			if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil {
 				return err
 			}
@@ -912,7 +947,10 @@ func (p *Pipe) Wait(ctx context.Context, pr authz.Principal, args ops.PipeWaitAr
 				}
 				// The grants are asked again as well (F-07): a caller whose
 				// owner lost the last grant while the batch was written gets
-				// no further turn.
+				// no further turn, nor one whose pipe grant was revoked.
+				if pr, err = who(ctx); err != nil {
+					return err
+				}
 				if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil {
 					return err
 				}

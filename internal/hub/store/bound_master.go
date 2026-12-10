@@ -66,6 +66,10 @@ func boundMasterActive(ctx context.Context, q interface {
 }
 
 func (s *Store) ListBoundMasters(ctx context.Context, workerID string) ([]BoundMasterRow, error) {
+	if s.AccessConverted() {
+		// One access model (v0.34.0): a bound nomination holds no lease.
+		return nil, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+boundMasterColumns+` FROM bound_master_session
 	 WHERE (?='' OR worker_id=?) ORDER BY worker_id,session_name`, workerID, workerID)
 	if err != nil {
@@ -180,6 +184,10 @@ type MasterTarget struct {
 // ownership and share decisions are ordered by the same SQLite transaction.
 // The caller starts network I/O only after this method returns.
 func (s *Store) BoundMasterTargets(ctx context.Context, binding BoundMasterRow, target *MasterTarget) ([]ops.KeyResource, error) {
+	if s.AccessConverted() {
+		// One access model (v0.34.0): no nomination decides any more.
+		return nil, ErrMasterRevision
+	}
 	var out []ops.KeyResource
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		admin, err := masterEnrollment(ctx, tx, binding.WorkerID, binding.OwnerID, binding.WorkerPub)
@@ -202,6 +210,7 @@ func (s *Store) BoundMasterTargets(ctx context.Context, binding BoundMasterRow, 
 		if err != nil {
 			return err
 		}
+		targets = s.skipWithdrawnTargets(binding.WorkerID, binding.SessionName, binding.IncarnationID, targets)
 		allowedWorkers, err := masterAllowedWorkers(ctx, tx, binding.WorkerID, binding.OwnerID, admin)
 		if err != nil {
 			return err

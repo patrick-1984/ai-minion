@@ -372,7 +372,7 @@ func TestSessionControlRecheckEndsARunningCall(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				cs.reauthorizeWorker(ctx, cancel, authz.NewWorkerPrincipal(wRootLab.ID), "boss", grant, true)
+				cs.reauthorizeSession(ctx, cancel, authz.NewWorkerPrincipal(wRootLab.ID), "boss", grant, true)
 			}()
 			time.Sleep(20 * time.Millisecond)
 			if ctx.Err() != nil {

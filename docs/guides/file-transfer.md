@@ -61,26 +61,26 @@ the same commands, run inside that session: `minion files ls|pull|push --target 
 tools of `minion mcp`. Its Worker's daemon moves the bytes; the session's folder is the caller end.
 
 The Hub gives a session file authority through the same grant that gives it access, saved in one step on
-**Access > Grants > Add grant** (see [Access](access.md#let-one-session-read-another)):
+**Access > Add access** (see [Access](access.md#let-one-session-read-another)):
 
 1. **From** the calling session (or every shared session on its Worker, or Everyone), **To** the target session or
    sessions (or every shared session on the target Worker);
 2. the level, and under it the boxes **Receive files from target** (`files_pull`: list and pull, any level) and
    **Send files to target** (`files_push`: push, needs Control). Both are off until you tick them; Control ticks
    neither;
-3. **Add grant**. The boxes work at once: there is no second step, no bind and no prepared terminal.
+3. **Add access**. The boxes work at once: there is no second step and no prepared terminal.
 
-A nominated master session can instead use the target Worker's master acceptance, which has the same two boxes on
-**Access > Minion control** (on a whole-Worker or a limited acceptance). One of the two is enough.
+Since v0.34.0 the boxes of a former master acceptance are the boxes of the grants it was converted into
+([Access](access.md#upgrading-to-v0340-master-sessions-become-grants)).
 
-The daemon sends the request to the Hub, which decides it on the grant or acceptance, checks it again every 15
-seconds while bytes move and once more before the receiver publishes. Revoking or changing the grant, ending the
-master, clearing a box or unsharing a session stops a running transfer and publishes nothing. A session with no
-grant or acceptance that has the box is refused with `forbidden`. A Hub older than v0.24.0 answers `unsupported_op`.
+The daemon sends the request to the Hub, which decides it on the grant, checks it again every 15 seconds while
+bytes move and once more before the receiver publishes. Revoking or changing the grant, clearing a box or unsharing
+a session stops a running transfer and publishes nothing. A session with no grant that has the box is refused with
+`forbidden`. A Hub older than v0.24.0 answers `unsupported_op`.
 
 ```sh
-# Owner, once: Access > Grants > Add grant: From boss on box-a, To build on box-b,
-# Control, Receive files from target and Send files to target ticked, Add grant.
+# Owner, once: Access > Add access: From boss on box-a, To build on box-b,
+# Control, Receive files from target and Send files to target ticked, Add access.
 # Inside the session boss on box-a (an agent's tool or the shell):
 minion files pull --target box-b:build dist/app.tar
 minion files push --target box-b:build ./fix.patch --as patches/fix.patch
@@ -108,7 +108,7 @@ the receiver may publish (the commit gate). A refusal at any of these points pub
 | Administrator (browser) | every session |
 | Owner (browser, act-as) | own sessions |
 | API key | only the file actions the key **names**: `file_read` (list, pull) and `file_write` (push). A key with "everything" or a wildcard scope, and every key created before v0.24.0, has no file action. |
-| Session on another Worker | only through a grant or master acceptance with the box **Receive files from target** (`files_pull`) or **Send files to target** (`files_push`), default off ([how](#from-a-session-on-another-worker)). `files_pull` works at any level, `files_push` needs Control. |
+| Session on another Worker | only through a grant with the box **Receive files from target** (`files_pull`) or **Send files to target** (`files_push`), default off ([how](#from-a-session-on-another-worker)). `files_pull` works at any level, `files_push` needs Control. |
 | Worker identity | none |
 
 On top of the caller's authority:
@@ -118,7 +118,7 @@ On top of the caller's authority:
   applies at once, also to transfers that are running.
 - **The Worker's local switch** (next section) of each Worker end.
 - **Sharing**: the target session, and a calling session, must be shared with the Hub.
-- **Revocation**: revoking an API key, a grant or an acceptance, or switching the policy or a Worker off, stops a
+- **Revocation**: revoking an API key or a grant, or switching the policy or a Worker off, stops a
   running transfer at the next decision; nothing is published.
 
 ## The off switch on each Worker
@@ -205,7 +205,7 @@ the manifest's digest, the end of the archive and the HTTP trailers, and publish
 ## Security trade-offs
 
 - **File transfer is on by default on v0.24.0 Workers**, but no caller has file authority until you give it: API keys
-  need the named actions, and grants and acceptances need the boxes. Owners and
+  need the named actions, and grants need the boxes. Owners and
   administrators can transfer on their own sessions from the browser. If a Worker should never send or receive files,
   set `file_transfer off` on it: the Hub cannot turn it back on.
 - **The folder of a session is what the pane is in now.** An agent in a pane can `cd` before a transfer. Keep

@@ -1,0 +1,24 @@
+{{define "access_workers_section"}}<section class="panel access-section" id="workers" aria-labelledby="workers-h">
+  <h2 id="workers-h">Workers</h2>
+  {{if and .Error (not .Rows)}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+  {{if .Rows}}<div class="table-wrap table-wrap-full"><table class="rtable access-workers">
+    <thead><tr><th scope="col">Worker</th><th scope="col">Owner</th><th scope="col">Shares</th><th scope="col">People and API keys</th><th scope="col">Grants that reach it</th><th scope="col">Its grants</th></tr></thead>
+    <tbody>{{range .Rows}}<tr id="access-worker-{{.WorkerID}}" data-worker="{{.WorkerID}}">
+      <th scope="row" data-label="Worker"><span class="access-name">{{.WorkerName}}</span>{{if .Pending}} <span class="muted">(waiting for approval)</span>{{end}}</th>
+      <td data-label="Owner">{{.Owner}}</td>
+      <td data-label="Shares">{{if not .SharesKnown}}unknown <span class="muted">(offline)</span>{{else if eq .Shares 0}}0 sessions <span class="access-warn-mark" title="shares no session">!</span>{{else if eq .Shares 1}}1 session{{else}}{{.Shares}} sessions{{end}}</td>
+      <td data-label="People and API keys">{{if $.Admin}}<form hx-post="/access/workers/people" hx-target="#workers" hx-select="#workers" hx-swap="outerHTML" hx-disabled-elt="find button" class="access-people">
+        <input type="hidden" name="worker_id" value="{{.WorkerID}}"><input type="hidden" name="if_value" value="{{if .PeopleAndKeys}}on{{else}}off{{end}}"><input type="hidden" name="value" value="{{if .PeopleAndKeys}}off{{else}}on{{end}}">
+        <button type="submit" class="btn btn-secondary access-people-switch" id="access-people-{{.WorkerID}}" aria-pressed="{{if .PeopleAndKeys}}true{{else}}false{{end}}" title="{{if .PeopleAndKeys}}Switch off: persons and API keys may no longer use the sessions of {{.WorkerName}}{{else}}Switch on: persons and API keys may use the sessions of {{.WorkerName}}{{end}}">{{if .PeopleAndKeys}}[x] may use its sessions{{else}}[ ] off{{end}}</button>
+      </form>{{else}}<span class="access-people-state">{{if .PeopleAndKeys}}may use its sessions{{else}}off{{end}}</span>{{end}}</td>
+      <td data-label="Grants that reach it">{{if .GrantsIn}}<a href="{{.GrantsHref}}">{{.GrantsIn}}</a>{{else}}none{{if .NoGrants}} <span class="access-warn-mark" title="no grant reaches it">!</span>{{end}}{{end}}</td>
+      <td data-label="Its grants">{{if .GrantsOut}}<a href="{{.GrantsHref}}">{{.GrantsOut}}</a>{{else}}none{{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{if .Status}}<p class="access-people-status" role="status">{{.Status}}</p>{{end}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
+  <ul class="access-warnings">{{range .Rows}}{{if .NoShares}}
+    <li>! {{.WorkerName}} shares no session: no session of another Worker can read or type on it until it shares one. <a href="{{.SharingHref}}">Open sharing of {{.WorkerName}}</a></li>{{end}}{{if .NoGrants}}
+    <li>! No grant reaches {{.WorkerName}}. <a href="{{.AddHref}}">Add access to {{.WorkerName}}</a></li>{{end}}{{end}}
+    <li class="access-note">i "People and API keys" is about persons: the browser, and the command line or MCP with an API key. It never lets a session in. Sessions need a grant, below.</li>
+  </ul>{{else if not .Error}}<p class="muted">You may see no Worker yet.</p>{{end}}
+</section>{{end}}

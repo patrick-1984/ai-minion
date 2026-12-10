@@ -146,6 +146,10 @@ func applyWithdrawals(ctx context.Context, dir string) (store.WithdrawalsApplied
 	// The restored database does not know the connections after its backup:
 	// every Worker starts a fresh offline interval (epic E9).
 	err = st.RestartOfflineTime(ctx, store.NowMS())
+	// A backup from before v0.34.0 is converted to the one access model by
+	// the Hub at its next start, after it reconciled the roles of the
+	// accounts and before it applies the withdrawal list again (a revoked
+	// converted grant is not written again).
 	var applied store.WithdrawalsApplied
 	if err == nil {
 		applied, err = st.ApplyWithdrawals(ctx)

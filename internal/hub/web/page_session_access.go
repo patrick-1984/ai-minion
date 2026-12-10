@@ -64,7 +64,8 @@ type AccessPanelRow struct {
 	State, Tone string
 	// Via is "grant" or "master".
 	Via string
-	// WhyURL is empty when the pair is not one pair of named sessions.
+	// WhyURL is empty when the pair has no named source session, or when the
+	// viewer does not see both ends (see whyViewer.whyLink).
 	WhyURL    string
 	GrantsURL string
 }
@@ -93,12 +94,14 @@ func opUnsupported(err error) bool {
 
 func panelPair(workerID, session string) string { return workerID + "|" + session }
 
-func accessPairWhy(sourceWorker, sourceSession, targetWorker, targetSession string) string {
-	return pathAccessWhy + "?" + url.Values{"source": {panelPair(sourceWorker, sourceSession)}, "target": {panelPair(targetWorker, targetSession)}}.Encode()
+// accessGrantsQuery is the Access page with the grants of one Worker, without
+// a fragment.
+func accessGrantsQuery(workerID string) string {
+	return pathAccess + "?" + url.Values{"worker": {workerID}}.Encode()
 }
 
 func accessGrantsOf(workerID string) string {
-	return pathAccessGrants + "?" + url.Values{"worker": {workerID}}.Encode()
+	return accessGrantsQuery(workerID) + "#grants"
 }
 
 // panelCellState is the state of a pair the matrix knows. effective is the
@@ -134,8 +137,13 @@ func accessGrantState(g ops.Grant, cell *ops.AccessCell) (state, tone, effective
 func sessionAccessView(r *http.Request, c OpCaller, s SessionContext) (v SessionAccessView, ok bool) {
 	v = SessionAccessView{Session: s.Session, Worker: s.Worker, GrantsURL: accessGrantsOf(s.WorkerID)}
 	if s.Operate {
-		v.AddURL = pathAccessGrants + "?" + url.Values{"source": {panelPair(s.WorkerID, s.Session)}}.Encode() + "#grant-add"
+		v.AddURL = pathAccess + "?" + url.Values{"from": {panelPair(s.WorkerID, s.Session)}}.Encode() + "#add-access"
 	}
+	viewer := whyViewer{}
+	if u, ok := userOf(r); ok {
+		viewer = whyViewer{Admin: u.Admin, User: u.Username}
+	}
+	here := whyEnd{WorkerID: s.WorkerID, Session: s.Session, Owner: s.Owner}
 	var grants ops.GrantListResult
 	gerr := c.CallOp(r, ops.OpGrantList, ops.GrantListArgs{WorkerID: s.WorkerID}, &grants)
 	var m ops.AccessMatrixResult
@@ -167,7 +175,7 @@ func sessionAccessView(r *http.Request, c OpCaller, s SessionContext) (v Session
 	}
 	for _, g := range grants.Grants {
 		gr := GrantRow{Grant: g}
-		link := accessGrantsOf(s.WorkerID) + "#grant-" + url.PathEscape(g.ID)
+		link := accessGrantsQuery(s.WorkerID) + "#grant-" + url.PathEscape(g.ID)
 		// The source selector as dispatch matches it: this session by name,
 		// every shared session of its Worker, or everyone on another Worker.
 		scope := gr.SourceScopeKey()
@@ -180,8 +188,8 @@ func sessionAccessView(r *http.Request, c OpCaller, s SessionContext) (v Session
 			var cell *ops.AccessCell
 			if !row.AllSessions {
 				cell = cellOf(g.ID, s.WorkerID, s.Session, g.TargetWorkerID, g.TargetSession)
-				row.WhyURL = accessPairWhy(s.WorkerID, s.Session, g.TargetWorkerID, g.TargetSession)
 			}
+			row.WhyURL = viewer.whyLink(here, whyEnd{WorkerID: g.TargetWorkerID, Session: g.TargetSession, Owner: g.TargetOwner, Masked: g.TargetMasked})
 			row.State, row.Tone, row.Effective = accessGrantState(g, cell)
 			v.Reach = append(v.Reach, row)
 		}
@@ -195,7 +203,7 @@ func sessionAccessView(r *http.Request, c OpCaller, s SessionContext) (v Session
 			case ops.GrantSourceWorker:
 				row.AllSessions = true
 			default:
-				row.WhyURL = accessPairWhy(g.SourceWorkerID, g.SourceSession, s.WorkerID, s.Session)
+				row.WhyURL = viewer.whyLink(whyEnd{WorkerID: g.SourceWorkerID, Session: g.SourceSession, Owner: g.SourceOwner, Masked: g.SourceMasked}, here)
 				cell = cellOf(g.ID, g.SourceWorkerID, g.SourceSession, s.WorkerID, s.Session)
 			}
 			row.State, row.Tone, row.Effective = accessGrantState(g, cell)
@@ -207,7 +215,7 @@ func sessionAccessView(r *http.Request, c OpCaller, s SessionContext) (v Session
 			continue
 		}
 		src, tg := m.Sources[cell.Source], m.Targets[cell.Target]
-		row := AccessPanelRow{Level: accessLevelLabel(cell.Granted), Via: accessRowMaster, GrantsURL: accessGrantsOf(s.WorkerID), WhyURL: accessWhyHref(src, tg)}
+		row := AccessPanelRow{Level: accessLevelLabel(cell.Granted), Via: accessRowMaster, GrantsURL: accessGrantsOf(s.WorkerID), WhyURL: viewer.matrixWhy(src, tg)}
 		row.State, row.Tone, row.Effective = panelCellState(cell, row.Level)
 		if !src.Masked && src.WorkerID == s.WorkerID && src.Session == s.Session {
 			row.Session, row.Masked, row.Worker, row.Owner = tg.Session, tg.Masked, cmp.Or(tg.WorkerName, tg.WorkerID), tg.Owner

@@ -27,6 +27,7 @@ const (
 type GrantBindStore interface {
 	SessionGrant(ctx context.Context, id string) (store.SessionGrantRow, error)
 	BindSessionGrant(ctx context.Context, id, incarnation string, ifRevision uint64, w store.GrantWrite) (store.SessionGrantRow, error)
+	BindSessionGrants(ctx context.Context, refs []store.GrantRef, incarnation string, w store.GrantWrite) ([]store.SessionGrantRow, error)
 }
 
 var _ GrantBindStore = (*store.Store)(nil)
@@ -68,7 +69,7 @@ func (h grantBindHandler) resource(_ authz.Principal, args any) (authz.Resource,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), trustCaptureTimeout)
 	defer cancel()
-	g, err := h.st.SessionGrant(ctx, a.ID)
+	g, err := h.st.SessionGrant(ctx, a.Refs()[0].ID)
 	if err != nil {
 		return nil, grantStoreErr(err)
 	}
@@ -76,6 +77,16 @@ func (h grantBindHandler) resource(_ authz.Principal, args any) (authz.Resource,
 }
 
 func (h grantBindHandler) bind(ctx context.Context, c *Call, a ops.GrantBindArgs) (ops.GrantSetResult, error) {
+	if a.Grants != nil {
+		res, err := h.doBindMany(ctx, c, a)
+		if err != nil {
+			for _, r := range a.Grants {
+				g, _ := h.st.SessionGrant(ctx, r.ID)
+				h.record(ctx, c, grantBindEvent(r.ID, a.Binds(), g), err)
+			}
+		}
+		return res, err
+	}
 	res, err := h.doBind(ctx, c, a)
 	if err != nil {
 		// The store wrote nothing: the refusal is audited by itself, with the
@@ -100,6 +111,89 @@ func grantBindEvent(id string, bind bool, g store.SessionGrantRow) audit.Event {
 		ev.Detail += " level=" + grantAuditLevel(g.Level) + " rev=" + strconv.FormatUint(g.Revision, 10)
 	}
 	return ev
+}
+
+// doBindMany ties or unties several grants of one source session together
+// (owner decision D4): every grant must be one the caller may decide, of the
+// same source session, at the revision named; all change or none does.
+func (h grantBindHandler) doBindMany(ctx context.Context, c *Call, a ops.GrantBindArgs) (ops.GrantSetResult, error) {
+	var none ops.GrantSetResult
+	p := c.Principal
+	if p.UserID == "" {
+		return none, NewError(proto.CodeForbidden, "not allowed")
+	}
+	ws, err := h.byID(ctx)
+	if err != nil {
+		return none, err
+	}
+	admin, err := h.isAdmin(ctx, p)
+	if err != nil {
+		return none, err
+	}
+	var first store.SessionGrantRow
+	refs := make([]store.GrantRef, 0, len(a.Grants))
+	for i, r := range a.Grants {
+		cur, err := h.st.SessionGrant(ctx, r.ID)
+		if err != nil {
+			return none, grantStoreErr(err)
+		}
+		src, okS := ws[cur.SourceWorkerID]
+		tgt, okT := ws[cur.TargetWorkerID]
+		if !admin && (!okS || !okT || src.OwnerID != p.UserID || tgt.OwnerID != p.UserID) {
+			return none, NewError(proto.CodeForbidden, "not allowed")
+		}
+		if i == 0 {
+			first = cur
+		} else if cur.SourceWorkerID != first.SourceWorkerID || cur.SourceSession != first.SourceSession {
+			return none, NewError(proto.CodeInvalidArgument, "the grants are not of one source session")
+		}
+		if !cur.NamedSource() {
+			return none, NewError(proto.CodeInvalidArgument, "only a grant for one named source session can be tied")
+		}
+		if cur.Revision != r.IfRevision {
+			return none, grantStoreErr(store.ErrGrantRevision)
+		}
+		if a.Binds() && cur.SuspendedAt != nil {
+			return none, NewError(proto.CodeConflict, "a grant is suspended; an administrator must approve it first")
+		}
+		refs = append(refs, store.GrantRef{ID: r.ID, IfRevision: r.IfRevision})
+	}
+	incarnation := ""
+	if a.Binds() {
+		var ok bool
+		if incarnation, ok = h.lane.PreparedIncarnation(ctx, first.SourceWorkerID, first.SourceSession); !ok {
+			return none, NewError(proto.CodeConflict, "this session is not a prepared terminal right now")
+		}
+	}
+	many := func(gs []store.SessionGrantRow) ops.GrantSetResult {
+		res := ops.GrantSetResult{Outcome: ops.OutcomeDelivered}
+		for _, g := range gs {
+			res.Grants = append(res.Grants, h.info(g, ws))
+		}
+		if len(res.Grants) > 0 {
+			res.Grant = res.Grants[0]
+		}
+		if incarnation != "" {
+			res.Note = ops.GrantBindNote
+		}
+		return res
+	}
+	var res ops.GrantSetResult
+	write := store.GrantWrite{ActorID: p.UserID, Audit: func(_ *store.SessionGrantRow, now store.SessionGrantRow) (store.AuditRow, error) {
+		return grantAuditRow(c, grantBindEvent(now.ID, a.Binds(), now))
+	}, ReceiptMany: func(now []store.SessionGrantRow) (*store.OpRequestRow, error) {
+		res = many(now)
+		return requestReceipt(ctx, res)
+	}}
+	gs, err := h.st.BindSessionGrants(ctx, refs, incarnation, write)
+	if err != nil {
+		return none, grantStoreErr(err)
+	}
+	h.lane.RefreshLeases(first.SourceWorkerID)
+	if res.Grant.ID == "" {
+		res = many(gs)
+	}
+	return res, nil
 }
 
 func (h grantBindHandler) doBind(ctx context.Context, c *Call, a ops.GrantBindArgs) (ops.GrantSetResult, error) {

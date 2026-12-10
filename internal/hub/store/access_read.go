@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -31,6 +32,14 @@ type AccessSnapshot struct {
 	// settled: a session one of them excludes does not count as shared.
 	Pending []PendingShare
 	Grants  []SessionGrantRow
+	// Converted is true when the database runs on the one access model
+	// (v0.34.0); OldRules is why one that is not converted runs on the old
+	// rules.
+	Converted bool
+	OldRules  string
+	// Withdrawn are the converted grants on the withdrawal list that a
+	// database on the old rules skips (empty for a converted one).
+	Withdrawn ConvertWithdrawn
 }
 
 // AccessSnapshot reads the access facts in one read-only transaction: every
@@ -43,10 +52,26 @@ func (s *Store) AccessSnapshot(ctx context.Context) (AccessSnapshot, error) {
 		return out, fmt.Errorf("store: access snapshot: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := readAccessSnapshot(ctx, tx, &out); err != nil {
+	if err := s.readAccessSnapshot(ctx, tx, &out); err != nil {
 		return AccessSnapshot{}, fmt.Errorf("store: access snapshot: %w", err)
 	}
+	out.Converted, out.OldRules = s.AccessConverted(), s.AccessOldRulesReason()
+	if !out.Converted {
+		out.Withdrawn = s.withdrawnNow()
+	}
 	return out, nil
+}
+
+// legacyAccessQuery reports whether a query of the snapshot reads a table of
+// the old rules (master sessions, bound nominations, acceptances), which a
+// converted database does not read.
+func legacyAccessQuery(q string) bool {
+	for _, t := range []string{"FROM master_session", "FROM bound_master_session", "FROM control_accept"} {
+		if strings.Contains(q, t) {
+			return true
+		}
+	}
+	return false
 }
 
 // accessRows runs one query of the snapshot and scans every row.
@@ -75,7 +100,7 @@ func accessShareRule(mode, names string) (ops.ShareRule, error) {
 	return r, nil
 }
 
-func readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessSnapshot) error {
+func (s *Store) readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessSnapshot) error {
 	out.Users, out.Control, out.Shares = map[string]AccessUser{}, map[string]WorkerControlRow{}, map[string]ops.ShareDecl{}
 	steps := []struct {
 		query string
@@ -161,9 +186,22 @@ func readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessSnapshot) er
 			return err
 		}},
 	}
+	converted := s.AccessConverted()
 	for _, st := range steps {
+		if converted && legacyAccessQuery(st.query) {
+			// One access model (v0.34.0): no master reach; the old tables are
+			// not read at all.
+			continue
+		}
 		if err := accessRows(ctx, tx, st.query, st.scan); err != nil {
 			return err
+		}
+	}
+	if converted {
+		// accept_all is no setting any more; the user-managed switch stays.
+		for id, c := range out.Control {
+			c.AcceptAll = false
+			out.Control[id] = c
 		}
 	}
 	return nil

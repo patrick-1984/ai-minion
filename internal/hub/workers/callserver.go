@@ -133,6 +133,27 @@ type GrantStore interface {
 
 var _ GrantStore = (*store.Store)(nil)
 
+// PipeGrantStore is the part of a [GrantStore] of the one access model
+// (v0.34.0): on a converted Hub a grant with the pipe box decides a pipe
+// operation, per call and per target. A GrantStore without it, or one that
+// is not converted, has no pipe grants. *store.Store implements it.
+type PipeGrantStore interface {
+	AccessConverted() bool
+	// PipeGrantsFor returns the grants with the pipe box of the session
+	// (expired and suspended ones included).
+	PipeGrantsFor(ctx context.Context, workerID, sessionName string) ([]store.SessionGrantRow, error)
+}
+
+var _ PipeGrantStore = (*store.Store)(nil)
+
+// GrantJudge tells which direct grants of a principal authorize an operation
+// on a resource by themselves; *authz.Authorizer implements it.
+type GrantJudge interface {
+	GrantIDs(ctx context.Context, p authz.Principal, accepted ops.ActionSet, res authz.Resource) ([]string, error)
+}
+
+var _ GrantJudge = (*authz.Authorizer)(nil)
+
 // SessionGenerations reports when the Hub first observed a session it lists
 // now (unix ms, 0 when it was listed before the Hub could observe it; ok false
 // when it does not list it); *EventHub implements it.
@@ -215,6 +236,9 @@ type CallContext struct {
 	// admit is the dispatch fence of a call that a grant authorized: the
 	// Router runs it on the opened connection, before it writes the request.
 	admit func(context.Context, Online) (authz.Principal, error)
+	// pipeGrant is true when a grant with the pipe box decided this pipe
+	// call (v0.34.0): its ids are collected for the audit and the use count.
+	pipeGrant bool
 	// grantIDs are the direct grants that authorized the routed request, as
 	// the Router read them at its final admission; for the audit event of a write
 	// and for the usage of the grants.
@@ -227,6 +251,19 @@ type CallContext struct {
 	// E5), nil for a call without one. A handler that routes the call to a
 	// Worker passes it on (CallRequest.caller).
 	caller *callerRelay
+}
+
+// who is the principal of a call that the Hub answers itself (pipe_read,
+// pipe_wait), asked at every decision: for a call that a pipe grant decided
+// it reads the pipe grants of the target again (its admission), so a revoke
+// ends the call before the next page or turn; for any other call it is the
+// principal of the call.
+func (c *CallContext) who() func(context.Context) (authz.Principal, error) {
+	if c.pipeGrant && c.admit != nil {
+		return func(ctx context.Context) (authz.Principal, error) { return c.admit(ctx, Online{}) }
+	}
+	pr := c.Principal
+	return func(context.Context) (authz.Principal, error) { return pr, nil }
 }
 
 // source is the calling session of the call as its admission knows it: the
@@ -559,7 +596,6 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		authOp = op
 	}
 	pr, actor, grant, err := s.authenticate(ctx, workerID, key, req.SourceSession, authOp)
-	direct := directGrantOps[authOp]
 	switch {
 	case grant != "":
 		credential = "session_control_grant"
@@ -568,13 +604,57 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	default:
 		credential = "worker"
 	}
+	// The pipe grants of the calling session (a converted Hub only): a grant
+	// with the pipe box that covers the target of the call and stands decides
+	// it, also when the call key of the frame does not authenticate; any other
+	// call is decided as if the session held none (pipe_grant.go). A target
+	// given as text is resolved in the space of the call's own credential
+	// first.
+	var (
+		pipeCall      *pipeAuth
+		pipeArgs      any
+		pipeReqWorker string
+		// pipeAnswer is the answer to a name that several Workers of the
+		// pipe grants take; it is given after the proof check, so a call
+		// without the proof it needs is refused (and audited) as such.
+		pipeAnswer error
+	)
+	if pipeOps[authOp] {
+		pipe, perr := s.lookupPipe(ctx, workerID, req.SourceSession)
+		if perr == nil && pipe != nil {
+			own := pr
+			if err != nil {
+				own = authz.NewWorkerPrincipal(workerID)
+			}
+			pipeArgs, pipeReqWorker, pipeCall, perr = s.pipeResolve(ctx, pipe, own, workerID, op, authOp, req.Args)
+		}
+		if perr != nil {
+			var pe *proto.Error
+			if errors.As(perr, &pe) && pe.Code != proto.CodeInternal {
+				pipeAnswer = perr // a name that several Workers of the grants take
+			} else {
+				s.log.Error("workers: cannot read or judge the pipe grants", "worker_id", workerID, "error", perr.Error())
+				fail(proto.NewError(proto.CodeInternal, ""))
+				return
+			}
+		}
+	}
+	switch {
+	case pipeCall != nil:
+		pr, actor, grant, credential, err = pipeCall.principal, "worker:"+workerID, pipeCall.key, "pipe_grant", nil
+	case pipeAnswer != nil:
+		// The name was resolved in the scope of the pipe grants: the answer
+		// (after the proof check) does not depend on the call key.
+		actor, err = "worker:"+workerID, nil
+	}
 	if err != nil {
 		s.auditCall(ctx, actor, "call.auth", workerID, denialOutcome(err))
 		fail(err)
 		return
 	}
+	direct := directGrantOps[authOp]
 	if grantOnly && grant == "" {
-		fail(proto.NewError(proto.CodeForbidden, "not allowed"))
+		fail(proto.NewError(proto.CodeForbidden, s.noGrantText(req.SourceSession)))
 		return
 	}
 	if err := proofGate(req.Op, req.Caller); err != nil {
@@ -591,15 +671,43 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		fail(err)
 		return
 	}
-	args, reqWorker, err := s.decodeArgs(ctx, pr, workerID, op, req.Args)
-	if err != nil {
-		fail(err)
+	if pipeAnswer != nil {
+		fail(pipeAnswer)
 		return
+	}
+	args, reqWorker := pipeArgs, pipeReqWorker
+	if pipeCall == nil {
+		if args, reqWorker, err = s.decodeArgs(ctx, pr, workerID, op, req.Args); err != nil {
+			fail(err)
+			return
+		}
+	}
+	var rekey func(context.Context) (string, error)
+	if pipeCall != nil {
+		// The grant decides: the target's pipe_accept_from is not asked
+		// (origin.grant). The re-check reads the pipe grants of this target
+		// again: a change to a grant of another target does not end it.
+		t := pipeCall.target
+		rekey = func(ctx context.Context) (string, error) {
+			p, err := s.lookupPipe(ctx, workerID, req.SourceSession)
+			if err != nil || p == nil {
+				return "", err
+			}
+			f, err := s.pipeFor(ctx, p, workerID, req.SourceSession, t, authOp)
+			if err != nil || f == nil {
+				return "", err
+			}
+			return f.key, nil
+		}
 	}
 	c := &CallContext{WorkerID: workerID, Principal: pr, Actor: actor, Op: op, Args: args,
 		SourceSession: req.SourceSession, RequestWorkerID: reqWorker, caller: newCallerRelay(req.Caller, req.Args, req.SourceSession)}
 
-	if grant != "" {
+	switch {
+	case rekey != nil:
+		c.pipeGrant = true
+		c.admit = s.admitPipe(workerID, req.SourceSession, authOp, pipeCall.target, grant)
+	case grant != "":
 		c.admit = s.admitGrant(workerID, key, req.SourceSession, req.Op, grant)
 	}
 
@@ -621,12 +729,14 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		<-gone
 	}()
 	switch {
+	case rekey != nil:
+		go s.reauthorizeWorker(cctx, cancel, pr, grant, rekey)
 	case grant != "":
-		go s.reauthorizeWorker(cctx, cancel, pr, req.SourceSession, grant, direct)
+		go s.reauthorizeSession(cctx, cancel, pr, req.SourceSession, grant, direct)
 	case key != "":
 		go s.reauthenticate(cctx, cancel, workerID, key)
 	case s.cfg.Authz != nil:
-		go s.reauthorizeWorker(cctx, cancel, pr, "", "", false)
+		go s.reauthorizeWorker(cctx, cancel, pr, "", nil)
 	}
 
 	var res any
@@ -841,6 +951,16 @@ func (s *CallServer) lookupGrant(ctx context.Context, workerID, source string) (
 	}), nil
 }
 
+// noGrantText is the refusal of an operation that only a grant reaches, for
+// a caller without one: on a Hub of the one access model it says where a
+// person adds a grant (v0.34.0).
+func (s *CallServer) noGrantText(source string) string {
+	if pg, ok := s.cfg.Grants.(PipeGrantStore); ok && pg.AccessConverted() && source != "" {
+		return "this session holds no grant for another Worker; a person adds one in the Hub under Access"
+	}
+	return "not allowed"
+}
+
 // lookupDirect returns the direct session grants whose source selector covers
 // the session source on the Worker (by name, by its Worker or everyone), nil
 // when it has none. A grant whose named sessions are not the terminals it was
@@ -934,7 +1054,7 @@ func directGrantsOf(rows []store.SessionGrantRow) []authz.DirectGrant {
 			Authority: g.Authority, GrantedBy: g.GrantedBy, SourceOwnerID: g.SourceOwnerID, TargetOwnerID: g.TargetOwnerID,
 			Suspended: g.SuspendedAt != nil, CommandShell: g.CommandShell,
 			FilesPull: g.FilesPull, FilesPush: g.FilesPush, AppsInstall: g.AppsInstall,
-			AnySource: g.Scope() == store.GrantSourceEveryone,
+			AnySource: g.Scope() == store.GrantSourceEveryone, Pipe: g.Pipe,
 		}
 		if g.ExpiresAt != nil {
 			// A stored expiry always ends the grant, the zero time included.
@@ -1002,16 +1122,24 @@ func (s *CallServer) reauthenticate(ctx context.Context, cancel context.CancelCa
 	}
 }
 
+// reauthorizeSession is [CallServer.reauthorizeWorker] for a call that the
+// grants of the session source authorized (direct is as for grantKey).
+func (s *CallServer) reauthorizeSession(ctx context.Context, cancel context.CancelCauseFunc, pr authz.Principal, source, grant string, direct bool) {
+	s.reauthorizeWorker(ctx, cancel, pr, grant, func(ctx context.Context) (string, error) {
+		return s.grantKey(ctx, pr.WorkerID, source, direct)
+	})
+}
+
 // reauthorizeWorker withdraws a running keyless call when its Worker identity
 // stops being valid: the Worker was removed, or its owner was deactivated or
-// holds no grant any more (F-07). A call authorized by the session-control
-// grant of the session source (stored targets grant) also ends when that
-// grant was removed or changed, or when a direct grant of the session expired
-// (direct is as for grantKey). One failing re-check (a store error) is
-// passed over and the second in a row ends the call, except for a call that
-// direct grants authorized: it ends at once (fail closed, D5 bounds the end
-// of a withdrawn grant to 30 s).
-func (s *CallServer) reauthorizeWorker(ctx context.Context, cancel context.CancelCauseFunc, pr authz.Principal, source, grant string, direct bool) {
+// holds no grant any more (F-07). A call authorized by grants (grant, the key
+// of the grants it was decided on) also ends when rekey answers another key:
+// the session-control grant of the session was removed or changed, a direct
+// grant expired, or a pipe grant changed. One failing re-check (a store
+// error) is passed over and the second in a row ends the call, except for a
+// call that direct grants authorized: it ends at once (fail closed, D5 bounds
+// the end of a withdrawn grant to 30 s).
+func (s *CallServer) reauthorizeWorker(ctx context.Context, cancel context.CancelCauseFunc, pr authz.Principal, grant string, rekey func(context.Context) (string, error)) {
 	t := time.NewTicker(s.cfg.ReauthInterval)
 	defer t.Stop()
 	failures := 0
@@ -1030,8 +1158,8 @@ func (s *CallServer) reauthorizeWorker(ctx context.Context, cancel context.Cance
 			}
 			failed = err != nil
 		}
-		if grant != "" {
-			cur, err := s.grantKey(ctx, pr.WorkerID, source, direct)
+		if grant != "" && rekey != nil {
+			cur, err := rekey(ctx)
 			if err == nil && cur != grant {
 				cancel(proto.NewError(proto.CodeForbidden, "the session-control grant was removed, changed or expired"))
 				return
@@ -1192,7 +1320,13 @@ func (s *CallServer) auditEvent(ctx context.Context, ev audit.Event) {
 // streams, served by the Hub pipe p.
 func (p *Pipe) RegisterCalls(cs *CallServer) error {
 	if err := cs.Handle(ops.OpPipeSend, func(ctx context.Context, c *CallContext, _ func(any) error) (any, error) {
-		res, err := p.send(ctx, c.Principal, *c.Args.(*ops.PipeSendArgs), c.source(), c.admit, c.caller)
+		var granted func([]string)
+		if c.pipeGrant {
+			// The pipe grant behind the send: named by its audit row and
+			// counted as used (v0.34.0).
+			granted = func(ids []string) { c.grantIDs = ids }
+		}
+		res, err := p.send(ctx, c.Principal, *c.Args.(*ops.PipeSendArgs), c.source(), c.admit, c.caller, granted)
 		if err != nil {
 			return nil, err
 		}
@@ -1201,7 +1335,7 @@ func (p *Pipe) RegisterCalls(cs *CallServer) error {
 		return err
 	}
 	if err := cs.Handle(ops.OpPipeRead, func(ctx context.Context, c *CallContext, _ func(any) error) (any, error) {
-		view, err := p.Read(ctx, c.Principal, *c.Args.(*ops.PipeReadArgs))
+		view, err := p.read(ctx, c.who(), *c.Args.(*ops.PipeReadArgs))
 		if err != nil {
 			return nil, err
 		}
@@ -1210,7 +1344,7 @@ func (p *Pipe) RegisterCalls(cs *CallServer) error {
 		return err
 	}
 	return cs.Handle(ops.OpPipeWait, func(ctx context.Context, c *CallContext, emit func(any) error) (any, error) {
-		return nil, p.Wait(ctx, c.Principal, *c.Args.(*ops.PipeWaitArgs), func(t ops.PipeTurn) error { return emit(t) })
+		return nil, p.wait(ctx, c.who(), *c.Args.(*ops.PipeWaitArgs), func(t ops.PipeTurn) error { return emit(t) })
 	})
 }
 
@@ -1221,3 +1355,7 @@ type TurnSink interface {
 }
 
 var _ TurnSink = (*Pipe)(nil)
+
+// DirectGrantsOf maps stored session grants to what the decision judges, as
+// the call path does.
+func DirectGrantsOf(rows []store.SessionGrantRow) []authz.DirectGrant { return directGrantsOf(rows) }

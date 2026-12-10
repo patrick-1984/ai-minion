@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/server"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -211,7 +212,9 @@ func (c *controller) mcpCall(t *testing.T, session, tool string, args map[string
 }
 
 func TestSessionControlE2EGrantFromAControllerSessionAcrossWorkers(t *testing.T) {
-	ph := startShareHub(t)
+	// The old rules of Minion control, which a database that is not
+	// converted keeps in v0.34.0 (MINION_ACCESS_CONVERSION=defer).
+	ph := startShareHub(t, func(c *server.Config) { c.DeferAccessConversion = true })
 	ownerID, _ := (&shareE2E{t: t, ph: ph}).user("olivia")
 	w2 := startCallPeer(t, ph, ownerID, "w2", "", "x")
 	w3 := startCallPeer(t, ph, ownerID, "w3", "", "build", "other")

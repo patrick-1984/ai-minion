@@ -169,7 +169,7 @@ It can also be set by the environment (`MINION_COMPLIANCE_MONITORING`), like eve
 ### What is captured, and what is not
 
 - Captured: terminal operations that pass the Hub's Worker router (the browser, the `minion` command line, MCP, API keys, and session-control calls from other Workers), and the Hub's pipe broker. Calls that were refused (not allowed, a Worker that is not user-managed) are not recorded. The record is the request as submitted and the outcome the call returned; a retry is simply another record.
-- The content of a Worker that is not user-managed (Access > Minion control) is never recorded; its action records are.
+- The content of a Worker that is not user-managed (the switch "People and API keys" on Access) is never recorded; its action records are.
 - **Not captured:** text typed in a local terminal or tmux, calls a Worker executes only on its own local socket, and screens nobody read through the Hub. Repeated reads can record the same screen or turn more than once.
 - A program that does not echo (a password prompt) keeps what is typed there off the screen, so it stays out of `output`. But text that is **sent through Minion is recorded as sent** at `full`: a password pasted into a prompt is in the input event. Minion cannot tell a secret from other text: Claude and Codex do not mark theirs.
 
