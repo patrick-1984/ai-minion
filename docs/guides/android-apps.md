@@ -43,8 +43,8 @@ minion apps status --target <android-worker>
 - The Hub authorizes and audits every install. With `MINION_HUB_URL` and
   `MINION_API_KEY_FILE` the commands call the Hub with that key. Without them,
   in a session of another Worker, the local Worker sends the request to its
-  Hub: it is allowed for a session whose grant or master acceptance has the
-  box **Install apps** (`apps_install`, see [Who may install](#who-may-install)).
+  Hub: it is allowed for a session whose grant has the box **Install apps**
+  (`apps_install`, see [Who may install](#who-may-install)).
   A session on the Android device itself is refused (see
   [Security trade-offs](#security-trade-offs)).
 - Exit status of `install`: 0 for `installed`, `needs_confirmation_on_device`
@@ -126,17 +126,15 @@ SHA-256, the APK's SHA-256 and size, and whether it is a new install.
 | Administrator | every Android Worker |
 | Owner | own Android Workers |
 | API key | only when its scope names the action `app_install`; a key with "everything", a wildcard or the file actions has none |
-| Session on another Worker | only through a Control grant or master acceptance with the box **Install apps on** the device (`apps_install`, default off): `minion apps install` (or the MCP tool) in the session, without a Hub API key, goes there through the local Worker. **Send files to target** never implies it. A session without such a grant or acceptance is refused with `forbidden` |
+| Session on another Worker | only through a Control grant with the box **Install apps on** the device (`apps_install`, default off): `minion apps install` (or the MCP tool) in the session, without a Hub API key, goes there through the local Worker. **Send files to target** never implies it. A session without such a grant is refused with `forbidden` |
 | Worker identity | none |
 | A session on the Android device itself (local socket) | none: the Worker refuses `app_install` that does not come through the Hub |
 
-Tick **Install apps on** the device when you add the grant on **Access >
-Grants > Add grant** (it is offered once the chosen targets are on an Android
-Worker, and needs Control), or later with **Edit** on the grant's row. The
-grant is saved and usable in that one step. For nominated master sessions,
-administrators tick the same box under the accepted Worker on **Access >
-Minion control**, on a whole-Worker or a limited acceptance (the session list
-stays as it is).
+Tick **Install apps on** the device when you add the grant on **Access > Add
+access** (it needs Control), or later with **Edit** on the grant's row. The
+grant is saved and usable in that one step. Install apps works on the Worker
+itself: the grant needs no shared session for it. Since v0.34.0 the app box of
+a former master acceptance is on the grants it was converted into.
 
 From a session on Worker A, with a Control grant to the Android Worker that
 has **Install apps** ticked (and **Send files to target** for the push):

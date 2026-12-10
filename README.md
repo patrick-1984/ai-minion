@@ -187,8 +187,8 @@ docker compose exec hub minion hub identity set-passphrase
 
 ## Guides
 
-Session-bound Master attachments are qualified for Claude Code 2.1.330 in a prepared Linux tmux pane with
-`SO_PEERPIDFD`. An existing unprepared session needs a deliberate launch with `exec minion master claude`.
+Verified grants (a grant tied to one prepared terminal) are qualified for Claude Code 2.1.330 in a prepared Linux
+tmux pane with `SO_PEERPIDFD`. An existing unprepared session needs a deliberate launch with `exec minion master claude`.
 A neutral Minion MCP entry or historical tool definitions can remain in Claude after revocation. The Hub
 denies later calls from the revoked attachment even if Claude presents a cached tool. Follow the
 [session-bound setup guide](docs/guides/agents.md#prepare-one-claude-code-terminal).
@@ -207,10 +207,10 @@ denies later calls from the revoked attachment even if Claude presents a cached 
 | [Claude Code without per-command prompts](docs/guides/claude-code-standing-allow.md) | Using Minion from Claude Code without per-command prompts: `minion claude allow`, `status`, `revoke`, the target limit of `minion mcp`, the audit and the security trade-off |
 | [File transfer](docs/guides/file-transfer.md) | Copy files and folders between session folders, the CLI and the browser (v0.33.3): `minion files ls\|pull\|push`, who may transfer, the off switch `file_transfer` on each Worker, protected and sensitive names, limits, resume, security trade-offs |
 | [The pipe](docs/guides/pipe.md) | Sending a message to an agent and reading its replies |
-| [AI agents](docs/guides/agents.md) | `minion llm-help`, the Claude Code and Codex plugin (`/plugin marketplace add patrick-1984/ai-minion`), the Minion master |
-| [Access: who reaches what](docs/guides/access.md) | Start here for access between Workers: grants from one session to another (View, Message, Control), who may decide, Claimed and Verified sessions, the Access pages (matrix, Grants, Why?), revoking, why a call is refused |
-| [Minion control](docs/guides/minion-control.md) | Master sessions (the broad form of access), which Workers accept control from which, user-managed Workers (Access > Minion control, 0.9.0) |
-| [Session control](docs/guides/session-control.md) | The calls a session with access makes to list, read and type into sessions on other Workers, and the 0.8.0 operations `session_control_list` and `session_control_set` |
+| [AI agents](docs/guides/agents.md) | `minion llm-help`, the Claude Code and Codex plugin (`/plugin marketplace add patrick-1984/ai-minion`), an agent that coordinates others with grants, the prepared terminal |
+| [Access: who reaches what](docs/guides/access.md) | The one access model (v0.34.0): grants from one session to another (View, Message, Control, the boxes, the pipe), Verified grants tied to one terminal, the switch People and API keys, who may decide, the Access page (Workers, Grants, matrix, Why?), how master sessions became grants, why a call is refused |
+| [Minion control](docs/guides/minion-control.md) | What became of master sessions and "accepts control from" (converted into grants in v0.34.0) |
+| [Session control](docs/guides/session-control.md) | What became of the 0.8 session control and its operations |
 | [Hub identity](docs/guides/hub-identity.md) | The sealed root key and its passphrase, certificate re-issue, master-key rotation, `minion hub identity` |
 | [Usage and subscription limits](docs/guides/usage.md) | Harness inventory, session and account telemetry, token buckets, native collectors and enrollment notice |
 | [Log export](docs/guides/observability.md) | Sending the Hub's and the Workers' logs to syslog (RFC 5424, TLS) and OpenTelemetry (OTLP/HTTP), per-sink levels, what is masked |
