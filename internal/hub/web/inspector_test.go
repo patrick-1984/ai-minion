@@ -264,9 +264,10 @@ func TestWorkersPageOffersTheSessionsOfTheSameSnapshotAsLinks(t *testing.T) {
 
 // Owner report (v0.33.3): in a Worker's session list a long name (a Claude
 // app session, app-<hex>) ran under the session code. Each row is one flex
-// line, code and state keep their size, and only the name gives way: it wraps
-// inside its own column; the link's title holds the full name. Checked at
-// desktop and narrow widths.
+// line, code and state keep their size, and the name gives way first: it wraps
+// inside its own column and keeps at least 10ch, so on a narrow row state and
+// keep move to a line of their own rather than squeezing it away; the link's
+// title holds the full name. Checked at desktop and narrow widths.
 func TestWorkersSessionListKeepsCodeNameAndStateApart(t *testing.T) {
 	long := SessionRow{WorkerID: "w1", Worker: "laptop", Owner: "alice", Name: "app-562ba8119ed6a0b1c2d3e4f5", Code: "6-4", Kind: "agent:claude", State: "idle", Online: true}
 	s, _ := listServer(t, Dashboard{Workers: []WorkerRow{wPrivate}, Sessions: []SessionRow{long}}, Dashboard{})
@@ -291,10 +292,12 @@ func TestWorkersSessionListKeepsCodeNameAndStateApart(t *testing.T) {
 			val  string
 		}{
 			{li, anc, "display", "flex"},
+			{li, anc, "flex-wrap", "wrap"},
 			{code, row, "flex", "none"},
 			{state, row, "flex", "none"},
-			{link, row, "flex", "1 1 auto"},
-			{link, row, "min-width", "0"},
+			{el("form", "keep-form"), row, "flex", "none"},
+			{link, row, "flex", "1 1 10ch"},
+			{link, row, "min-width", "min(10ch, 100%)"},
 			{name, inLink, "overflow-wrap", "anywhere"},
 			{name, inLink, "white-space", ""},
 			{name, inLink, "min-width", "0"},

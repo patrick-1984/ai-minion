@@ -339,7 +339,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
     - Before every write the adapter re-checks `pane_pid` and the current command. If either changed, it stops and returns `partial` or `unknown`.
     - Text goes through a named buffer (`load-buffer` from stdin, then `paste-buffer -d -t %id`). Content never goes on argv.
   - **Session naming and adoption.**
-    - Sessions the Worker creates are named `minion-N` with the lowest N that is free now: no session of the terminal has the name, the keep list does not hold it, and a select share rule does not name it. A gone session's name is taken again (since v0.34.0; before, N came from a persisted counter and was never reused). The Hub treats a session that takes a gone session's name as a new session (first-seen fence, session purge).
+    - Sessions the Worker creates are named `minion-N`. On a host that reports session instances (tmux) N is the lowest that is free now: no session of the terminal has the name, the keep list does not hold it, and the saved share selection does not name it (in any mode). A gone session's name is taken again (since v0.34.0); the Hub tells the new session from the gone one by its instance and treats it as new (first-seen fence, session purge). A session-scoped API key names the session by name only and covers the new session too. On a host without instances (psmux, ConPTY) N comes from a persisted monotonic counter and is never reused.
     - Adopted sessions are never renamed or killed.
     - The Worker never kills a session on its own initiative.
   - **Windows (ConPTY).** The ConPTY host (behind the Windows build tag) implements the same port. Each session has one pane, and sessions live inside the Worker process.
@@ -573,7 +573,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
 | Env and flags | Env names are `MINION_UPPER_SNAKE`. The flag is the same name in kebab-case. Secrets use `_FILE`. |
 | Formats | API key `mn_…`, invitation key `mnk_<fpr>.<secret>`, pairing code `MN-XXXX-XXXX`, invitation code `MN-XXXX-XXXX` or `MN-XXXX-XXXX-XXXX` (AM-23), 52-character base32 fingerprints, base64url binary fields in JSON. |
 | IDs and time | UUIDv7 text. RFC 3339 UTC with milliseconds in JSON, unix milliseconds in SQLite. |
-| Session names | `minion-N` takes the lowest free N (not running, not kept, not named by a select share rule). Adopted names never change. |
+| Session names | `minion-N` takes the lowest free N (not running, not kept, not in the saved share selection) on a host with session instances; a never-reused counter on one without. Adopted names never change. |
 | Language | All UI, CLI, logs, errors and docs are in English. There is no i18n. |
 | Go errors | Wrap with `%w`. Map to one API code at the adapter edge. |
 | Restart | The service and the Hub connection come back by themselves. Agent sessions never resume by themselves. |

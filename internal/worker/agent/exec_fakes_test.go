@@ -79,6 +79,10 @@ type fakeHost struct {
 	// createGone makes CreateSession start the program, which exits at once,
 	// so that no session is left, and then fail with createErr.
 	createGone bool
+	// instances makes the host report session instances
+	// (term.InstanceReporter), which lets session_create take a gone
+	// session's name again.
+	instances bool
 	// createErrOnce clears createErr after it was returned once.
 	createErrOnce bool
 	// unlisted holds names that CreateSession reports as taken although
@@ -115,6 +119,13 @@ func (h *fakeHost) addSession(name, command string) term.PaneRef {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.addLocked(name, command)
+}
+
+// ReportsInstances implements term.InstanceReporter.
+func (h *fakeHost) ReportsInstances() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.instances
 }
 
 // removeSession ends the named session (its program exited, a reboot).

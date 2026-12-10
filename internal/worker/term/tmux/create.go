@@ -31,8 +31,8 @@ var (
 )
 
 // CreateSession creates a detached session named name on the configured
-// socket. name is used exactly as given: the caller picks the lowest free
-// "minion-N" (AD-13); the adapter neither generates nor rewrites names.
+// socket. name is used exactly as given: the caller picks "minion-N"
+// (AD-13); the adapter neither generates nor rewrites names.
 //
 // cwd is the starting directory; it must be an absolute path of an existing
 // directory, or empty for the working directory of the tmux client. A

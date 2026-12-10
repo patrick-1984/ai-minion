@@ -743,6 +743,7 @@ func TestSnapshotAndCapture(t *testing.T) {
 
 func TestSessionCreateNamesWithTheLowestFreeNumber(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	create := func(args ops.SessionCreateArgs) ops.WriteResult {
 		args.RequestID = ops.NewUUIDv7()
 		return e.mustWrite(ops.OpSessionCreate, args)
@@ -769,6 +770,7 @@ func TestSessionCreateNamesWithTheLowestFreeNumber(t *testing.T) {
 // instead of counting on.
 func TestSessionCreateTakesAGoneSessionsNameAgain(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	create := func() string {
 		t.Helper()
 		res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
@@ -801,6 +803,7 @@ func TestSessionCreateTakesAGoneSessionsNameAgain(t *testing.T) {
 // recreates it under that name, so a new session must not take it.
 func TestSessionCreateSkipsKeptNames(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	e.ex.AttachKeep(&fakeKeep{names: map[string]string{"minion-1": "i1", "minion-3": ""}})
 	e.host.addSession("minion-2", "bash")
 	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
@@ -813,6 +816,7 @@ func TestSessionCreateSkipsKeptNames(t *testing.T) {
 // that would take the name.
 func TestSessionCreateSkipsNamesOfASelectShareRule(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareSelect, Sessions: []string{"minion-1"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -822,10 +826,54 @@ func TestSessionCreateSkipsNamesOfASelectShareRule(t *testing.T) {
 	}
 }
 
+// A share selection saved while the mode is not select (none after select)
+// still reserves its names: restoring the selection must not share a new
+// session that took one of them.
+func TestSessionCreateSkipsNamesOfASavedSelectionInAnyMode(t *testing.T) {
+	e := newEnv(t)
+	e.host.instances = true
+	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareSelect, Sessions: []string{"minion-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveShare(store.ShareSelection{Mode: store.ShareNone, Sessions: []string{"minion-1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := e.st.LoadShare(); err != nil || st.Mode != store.ShareNone || len(st.Sessions) != 1 {
+		t.Fatalf("saved selection = %+v, %v", st, err)
+	}
+	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+	if res.Pane == nil || res.Pane.Session != "minion-2" {
+		t.Fatalf("pane = %+v, want minion-2", res.Pane)
+	}
+}
+
+// A host without session instances (psmux, ConPTY) keeps the never-reused
+// counter: the Hub could not tell a new session under a gone session's name
+// from the gone one.
+func TestSessionCreateWithoutInstancesNeverReusesANumber(t *testing.T) {
+	e := newEnv(t)
+	create := func() string {
+		t.Helper()
+		res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
+		if res.Pane == nil {
+			t.Fatalf("no pane: %+v", res)
+		}
+		return res.Pane.Session
+	}
+	if got := create(); got != "minion-1" {
+		t.Fatalf("first = %q", got)
+	}
+	e.host.removeSession("minion-1")
+	if got := create(); got != "minion-2" {
+		t.Fatalf("after minion-1 ended = %q, want minion-2", got)
+	}
+}
+
 // A keep list that cannot be read fails the create: a name picked without it
 // could take a kept session's name.
 func TestSessionCreateFailsWhenTheKeepListCannotBeRead(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	e.ex.AttachKeep(&failingKeep{fakeKeep: fakeKeep{names: map[string]string{}}, reads: 1})
 	_, err := e.write(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
 	if err == nil {
@@ -840,6 +888,7 @@ func TestSessionCreateFailsWhenTheKeepListCannotBeRead(t *testing.T) {
 // picked again: the next try takes the next number.
 func TestSessionCreateNeverRetriesAnUnlistedTakenName(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	e.host.unlisted = map[string]bool{"minion-1": true, "minion-2": true}
 	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})
 	if res.Pane == nil || res.Pane.Session != "minion-3" {
@@ -851,6 +900,7 @@ func TestSessionCreateNeverRetriesAnUnlistedTakenName(t *testing.T) {
 // the next free one.
 func TestSessionCreateLosingTheFreeNameTakesTheNextOne(t *testing.T) {
 	e := newEnv(t)
+	e.host.instances = true
 	e.host.createRace, e.host.createErr = "minion-1", fmt.Errorf("session %q: %w", "minion-1", tmux.ErrSessionExists)
 	e.host.createErrOnce = true
 	res := e.mustWrite(ops.OpSessionCreate, ops.SessionCreateArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}})

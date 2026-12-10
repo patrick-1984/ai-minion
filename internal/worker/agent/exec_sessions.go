@@ -408,8 +408,10 @@ func trimBottomBlank(lines []string) []string {
 }
 
 // sessionCreate creates a detached session. Without a name it takes the lowest
-// free minion-N (see [Executor.freeSessionName], R74); a name that is taken is
-// a conflict and the existing session is never touched (R86).
+// free minion-N on a host that reports session instances, the next number of
+// the persisted counter on any other (see [Executor.freeSessionName], R74); a
+// name that is taken is a conflict and the existing session is never touched
+// (R86).
 func (e *Executor) sessionCreate(ctx context.Context, rq Request) (any, error) {
 	// The local block of new sessions (allow_new_sessions off) holds for every
 	// origin: this is the one entry point of the Hub, the local socket, mn and
@@ -514,20 +516,39 @@ func (e *Executor) createSession(ctx context.Context, name, cwd string, argv []s
 	return term.Session{}, apiErr(proto.CodeConflict, "", "no free minion-N name was found")
 }
 
-// freeSessionName returns the lowest minion-N (N from 1) that is free on this
-// Worker now: no session of the terminal has it, no row of the keep list holds
-// it (a kept session that is not running yet is recreated under its name), the
-// share rule does not name it (a select rule that names a gone session must not
-// share a new one by accident) and it is not in skip (names this call already
-// lost to another creator). A gone session's name is taken again, so a Worker
-// whose sessions ended with a reboot starts at minion-1 again; the Hub treats
-// a session that takes a gone session's name as a new session (first-seen
-// fence, session purge). Any of the three reads that fails fails the create:
-// a name picked without them could take one that is not free.
+// freeSessionName returns the name of a new session that has none.
+//
+// On a host that reports session instances (tmux, term.ReportsInstances) it is
+// the lowest minion-N (N from 1) that is free on this Worker now: no session of
+// the terminal has it, no row of the keep list holds it (a kept session that is
+// not running yet is recreated under its name), the saved share selection does
+// not name it in any mode (a selection made for a gone session must not share
+// a new one, also once it is restored after "none") and it is not in skip
+// (names this call already lost to another creator). A gone session's name is
+// taken again, so a Worker whose sessions ended with a reboot starts at
+// minion-1 again; the Hub tells the new session from the gone one by its
+// instance and treats it as new (first-seen fence, session purge). Any of the
+// three reads that fails fails the create: a name picked without them could
+// take one that is not free.
+//
+// A host without instances (psmux, ConPTY, tmux where the boot id cannot be
+// read, such as macOS, or a tmux too old for them) keeps the
+// persisted counter, whose numbers are never handed out twice: there the Hub
+// could not tell a new session under a gone session's name from the gone one,
+// and what was granted for the gone one would reach the new one.
 func (e *Executor) freeSessionName(ctx context.Context, skip map[string]bool) (string, error) {
 	all, err := e.host.ListSessions(ctx)
 	if err != nil {
 		return "", hostErr("list sessions", err)
+	}
+	// Asked after the listing: tmux answers from it (a server that leaves a
+	// session without an instance turns it off).
+	if !term.ReportsInstances(e.host) {
+		n, err := e.state.NextSessionNumberContext(ctx)
+		if err != nil {
+			return "", internalErr("take the next session number", err)
+		}
+		return store.SessionName(n), nil
 	}
 	taken := make(map[string]bool, len(all)+len(skip))
 	for n := range skip {
@@ -549,10 +570,8 @@ func (e *Executor) freeSessionName(ctx context.Context, skip map[string]bool) (s
 	if err != nil {
 		return "", internalErr("read the share selection", err)
 	}
-	if st.Mode == store.ShareSelect {
-		for _, n := range st.Sessions {
-			taken[n] = true
-		}
+	for _, n := range st.Sessions {
+		taken[n] = true
 	}
 	// At most len(taken) numbers are taken, so one of the first
 	// len(taken)+1 is free.

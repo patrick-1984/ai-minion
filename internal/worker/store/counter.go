@@ -9,15 +9,17 @@ import (
 const SessionPrefix = "minion-"
 
 // SessionName returns the tmux session name for number n, "minion-N". Since
-// v0.34.0 the Worker names a new session with the lowest free number
-// (agent.Executor.freeSessionName) and no longer reads the counter below.
+// v0.34.0 a Worker whose host reports session instances names a new session
+// with the lowest free number (agent.Executor.freeSessionName); a host without
+// them still takes the counter below.
 func SessionName(n int64) string { return fmt.Sprintf("%s%d", SessionPrefix, n) }
 
 // NextSessionNumber increments the persisted session counter and returns the
 // new value: 1 on a new database, then 2, 3, and so on. The increment is one
 // atomic statement, so concurrent callers (also in other processes) get
-// distinct numbers, and the value survives a reopen. The table stays for
-// databases of older releases; session names no longer come from it.
+// distinct numbers, and the value survives a reopen. A number is never handed
+// out twice, whether or not its session still exists (AD-13, R74); a host that
+// reports session instances does not use it (agent.Executor.freeSessionName).
 func (s *Store) NextSessionNumber() (int64, error) {
 	return s.NextSessionNumberContext(context.Background())
 }
