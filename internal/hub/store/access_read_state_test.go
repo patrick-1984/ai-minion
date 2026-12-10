@@ -10,7 +10,7 @@ import (
 func TestAccessSnapshotCarriesTheModelState(t *testing.T) {
 	ctx := context.Background()
 	s, dir := accessFleet(t)
-	s.SetAccessOldRules("deferred", nil)
+	s.SetAccessOldRules("deferred", ConvertWithdrawn{})
 	snap, err := s.AccessSnapshot(ctx)
 	if err != nil || snap.Converted || snap.OldRules != "deferred" {
 		t.Fatalf("old rules: %+v, %v", snap.OldRules, err)
