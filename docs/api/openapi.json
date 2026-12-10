@@ -670,7 +670,6 @@
         "required": [
           "source_session",
           "source_worker_id",
-          "target_session",
           "target_worker_id"
         ],
         "type": "object"
@@ -683,8 +682,20 @@
             },
             "type": "array"
           },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/AccessGrantReach"
+            },
+            "type": "array"
+          },
           "in_effect": {
             "type": "string"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "source": {
             "$ref": "#/components/schemas/AccessSource"
@@ -698,10 +709,66 @@
         },
         "required": [
           "checks",
+          "grants",
           "in_effect",
           "source",
           "target",
           "via"
+        ],
+        "type": "object"
+      },
+      "AccessGrantReach": {
+        "properties": {
+          "apps_install": {
+            "type": "boolean"
+          },
+          "blocked_by": {
+            "type": "string"
+          },
+          "command_shell": {
+            "type": "boolean"
+          },
+          "converted_from": {
+            "type": "string"
+          },
+          "files_pull": {
+            "type": "boolean"
+          },
+          "files_push": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_effect": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "pipe": {
+            "type": "boolean"
+          },
+          "proof": {
+            "type": "string"
+          },
+          "serves": {
+            "type": "string"
+          },
+          "source_scope": {
+            "type": "string"
+          },
+          "target_session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "in_effect",
+          "level",
+          "proof",
+          "serves",
+          "source_scope"
         ],
         "type": "object"
       },
@@ -7634,7 +7701,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Explain why one session can or cannot reach a session on another Worker: every layer in order, and the first one that fails.",
+        "summary": "Explain why one session can or cannot reach a session, or a whole Worker, on another Worker: every layer in order, every one that fails, and every grant that covers the pair with what it gives by itself.",
         "x-minion-actions": [
           "read"
         ],
@@ -7711,7 +7778,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Explain why one session can or cannot reach a session on another Worker: every layer in order, and the first one that fails.",
+        "summary": "Explain why one session can or cannot reach a session, or a whole Worker, on another Worker: every layer in order, every one that fails, and every grant that covers the pair with what it gives by itself.",
         "x-minion-actions": [
           "read"
         ],
@@ -7798,7 +7865,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Show which master sessions reach which sessions on other Workers, and the layer that blocks a pair (an admin sees every Worker, others their own).",
+        "summary": "Show which sessions reach which sessions on other Workers through grants, and the layer that blocks a pair (an admin sees every Worker, others their own).",
         "x-minion-actions": [
           "read"
         ],
@@ -7875,7 +7942,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Show which master sessions reach which sessions on other Workers, and the layer that blocks a pair (an admin sees every Worker, others their own).",
+        "summary": "Show which sessions reach which sessions on other Workers through grants, and the layer that blocks a pair (an admin sees every Worker, others their own).",
         "x-minion-actions": [
           "read"
         ],

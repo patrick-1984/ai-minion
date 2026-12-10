@@ -1,9 +1,11 @@
 package api
 
-// The access matrix: a read-only view of who reaches what on today's model
-// (master sessions and the Workers that accept them). Nothing decides from
-// it. Unlike control_check it applies the owner rule and the target's
-// sharing, and names the first layer that blocks a pair.
+// The access matrix: a read-only view of who reaches what. On a Hub that runs
+// on the one access model (v0.34.0) every route is a grant; a Hub that still
+// runs on the old rules also shows master sessions and the Workers that
+// accept them. Nothing decides from it. It applies the owner rule and the
+// target's sharing, and names the first layer that blocks a pair; the
+// explainer names every one.
 
 import (
 	"context"
@@ -12,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -145,8 +148,8 @@ func RegisterAccessExplain(r *Registry, facts func(context.Context) (AccessFacts
 		if err := requireHubWideScope(c.Principal); err != nil {
 			return none, err
 		}
-		if a.SourceWorkerID == "" || a.SourceSession == "" || a.TargetWorkerID == "" || a.TargetSession == "" {
-			return none, NewError(proto.CodeInvalidArgument, "source and target need a Worker and a session")
+		if a.SourceWorkerID == "" || a.SourceSession == "" || a.TargetWorkerID == "" {
+			return none, NewError(proto.CodeInvalidArgument, "the source needs a Worker and a session, the target a Worker")
 		}
 		f, err := facts(ctx)
 		if err != nil {
@@ -640,9 +643,12 @@ func accessLevelWord(level string) string {
 	return "nothing"
 }
 
-// The pages a failing layer is changed on (relative URLs of the Hub).
+// The pages a failing layer is changed on (relative URLs of the Hub): the
+// grants of the one Access page, its form to add access, and the old Minion
+// control page of a Hub that still runs on the old rules.
 const (
-	accessFixGrants  = "/access/grants"
+	accessFixGrants  = "/access#grants"
+	accessFixAdd     = "/access#add-access"
 	accessFixControl = "/access/control"
 )
 
@@ -661,6 +667,8 @@ func accessAuthority(e *accessEval, v accessVerdict) (code, text, fix string) {
 		switch {
 		case master:
 			return ops.AccessCodeAuthorityOK, "the owner of the source Worker may reach this Worker", ""
+		case v.grant != nil && v.grant.Authority == store.GrantAuthorityAdmin && v.grant.ConvertedFrom == store.GrantConvertedFromMaster:
+			return ops.AccessCodeAuthorityOK, "imported from Minion control; it stands on the administrator role of the owner of the source Worker", ""
 		case v.grant != nil && v.grant.Authority == store.GrantAuthorityAdmin:
 			return ops.AccessCodeAuthorityOK, "an active administrator decided this grant", ""
 		}
@@ -672,15 +680,60 @@ func accessAuthority(e *accessEval, v accessVerdict) (code, text, fix string) {
 	case ops.AccessBlockedMasterNotAttached:
 		return v.Authority, "the terminal this master session was nominated on is not attached now", fix
 	case ops.AccessBlockedSourceIncarnation:
-		return v.Authority, "the grant is bound to one terminal incarnation of the source session, which holds no lease of its Worker's master lane now", fix
+		return v.Authority, "the grant is tied to one terminal of the source session, which is not running now; tie it to the terminal running now, or revoke it", fix
 	}
 	if master {
 		return v.Authority, "the source Worker changed its owner since this master session was nominated", fix
 	}
 	if g := v.grant; g != nil && g.Authority == store.GrantAuthorityAdmin && !e.f.Admins[g.GrantedBy] {
-		return v.Authority, "the administrator who decided this grant is no longer an active administrator", fix
+		return v.Authority, "the administrator this grant stands on is no longer an active administrator", fix
 	}
 	return v.Authority, "a Worker changed its owner since this grant was decided", fix
+}
+
+// accessServes is what the route of a grant serves, for a person.
+func accessServes(g store.SessionGrantRow) string {
+	if g.Tied() {
+		return "list, read, prompt, files, apps (the verified path of one terminal)"
+	}
+	switch g.Level {
+	case 1:
+		return "read"
+	case 2:
+		return "read and prompts"
+	}
+	if g.Pipe {
+		return "read, prompts, typing and the pipe"
+	}
+	return "read, prompts and typing"
+}
+
+// covering are the grants of the source session that cover the target: a
+// grant to the whole target Worker, or to the target session (to any session
+// of it when the question is about the whole Worker). A Worker-wide or
+// everyone grant counts only while the calling session is shared.
+func (e *accessEval) covering(src AccessWorker, session string, t AccessWorker, name string) []store.SessionGrantRow {
+	var out []store.SessionGrantRow
+	for _, g := range e.sourceGrants(src.ID, session) {
+		if g.TargetWorkerID == t.ID && (name == "" || g.TargetSession == "" || g.TargetSession == name) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// sharedNow is how many live sessions of t its share rule includes; known is
+// false while t is offline (its list is not known).
+func (e *accessEval) sharedNow(t AccessWorker) (n int, known bool) {
+	if !t.Online {
+		return 0, false
+	}
+	for _, name := range t.Sessions {
+		if e.shared(t.ID, name) {
+			n++
+		}
+	}
+	return n, true
 }
 
 // AccessExplain answers one pair from the same evaluator as the matrix. It
@@ -690,6 +743,12 @@ func accessAuthority(e *accessEval, v accessVerdict) (code, text, fix string) {
 // included, would confirm a name the matrix masks. A session of another
 // owner is then answered the same whether it exists or not, whether a grant
 // covers it or not, and whether or not it is a master.
+//
+// The target may be a whole Worker (an empty target session), also one that
+// shares no session. Every failing layer is reported (v0.34.0): "no grant"
+// and "shares no session" are both named when both hold; authority and time
+// are skipped only when no grant covers the pair. Grants lists every grant
+// that covers the pair with what it gives by itself.
 func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainArgs) (ops.AccessExplainResult, bool) {
 	e := newAccessEval(f)
 	src, ok := e.workers[a.SourceWorkerID]
@@ -698,7 +757,40 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 	if !ok || !ok2 || !own(src) || !own(t) {
 		return ops.AccessExplainResult{}, false
 	}
-	v := e.pair(src, a.SourceSession, t, a.TargetSession)
+	whole := a.TargetSession == ""
+	// The verdict of the pair: for a whole Worker the best over its live
+	// sessions.
+	var v accessVerdict
+	if whole {
+		for _, name := range t.Sessions {
+			c := e.pair(src, a.SourceSession, t, name)
+			if !c.Covered {
+				continue
+			}
+			if !v.Covered || accessRank(c.InEffect) > accessRank(v.InEffect) ||
+				accessRank(c.InEffect) == accessRank(v.InEffect) && accessRank(c.authorized()) > accessRank(v.authorized()) {
+				v = c
+			}
+		}
+	} else {
+		v = e.pair(src, a.SourceSession, t, a.TargetSession)
+	}
+	covering := e.covering(src, a.SourceSession, t, a.TargetSession)
+	if !v.Covered && len(covering) > 0 && src.ID != t.ID {
+		// A grant covers the pair but no live session of it: judge the best
+		// grant alone, so that its own layers are named.
+		for _, g := range covering {
+			name := a.TargetSession
+			if name == "" {
+				name = g.TargetSession
+			}
+			c := e.grantVerdict(g, src, t, name)
+			if !v.Covered || accessRank(c.authorized()) > accessRank(v.authorized()) {
+				v = c
+			}
+		}
+		v.InEffect = ""
+	}
 	_, master := e.masters[[2]string{src.ID, a.SourceSession}]
 	// The proof of the route that covers the pair; without one, how the Hub
 	// knows the source session.
@@ -709,82 +801,180 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 	res := ops.AccessExplainResult{
 		Source: ops.AccessSource{WorkerID: src.ID, WorkerName: src.Name, Owner: src.Owner, Session: a.SourceSession, Proof: proof, Master: master},
 		Target: ops.AccessTarget{WorkerID: t.ID, WorkerName: t.Name, Owner: t.Owner, Online: t.Online, Session: a.TargetSession},
+		Grants: []ops.AccessGrantReach{},
 	}
 	res.InEffect, res.Via = v.InEffect, v.Via
+	if v.Covered && v.Blocked != "" {
+		res.InEffect = ""
+	}
 
-	failed := false
 	// add appends one check: pass with its code and text, or fail with the
-	// failing code, text and fix; after the first failure the rest are skipped.
-	add := func(id string, fail bool, code, text, fix string) {
-		c := ops.AccessCheck{ID: id, State: ops.AccessCheckPass, Code: code, Text: text}
-		switch {
-		case failed:
-			c.State, c.Code, c.Text = ops.AccessCheckSkip, ops.AccessCodeSkipped, "not evaluated: an earlier check failed"
-		case fail:
-			c.State, c.Fix = ops.AccessCheckFail, fix
-			failed = true
+	// failing code, text and fix. Every check is evaluated.
+	add := func(id, state, code, text, fix string) {
+		c := ops.AccessCheck{ID: id, State: state, Code: code, Text: text}
+		if state == ops.AccessCheckFail {
+			c.Fix = fix
 		}
 		res.Checks = append(res.Checks, c)
 	}
-	if proof == ops.AccessProofVerified {
-		add(ops.AccessCheckCaller, false, ops.AccessCodeCallerVerified, "the source session is a kernel-proven terminal (Verified)", "")
-	} else {
-		add(ops.AccessCheckCaller, false, ops.AccessCodeCallerClaimed, "the source session is named by its Worker (Claimed)", "")
+	pass := func(id, code, text string) { add(id, ops.AccessCheckPass, code, text, "") }
+	fail := func(id, code, text, fix string) { add(id, ops.AccessCheckFail, code, text, fix) }
+
+	// Grants for every shared session of the source Worker, or for everyone,
+	// that would cover the pair if the calling session were shared.
+	wideUnshared := false
+	if !e.shared(src.ID, a.SourceSession) {
+		for _, g := range append(slices.Clone(e.wide[src.ID]), e.every...) {
+			if g.TargetWorkerID == t.ID && g.TargetWorkerID != src.ID && (whole || g.TargetSession == "" || g.TargetSession == a.TargetSession) {
+				wideUnshared = true
+			}
+		}
+	}
+	switch {
+	case wideUnshared:
+		fail(ops.AccessCheckCaller, ops.AccessCodeSourceNotShared,
+			"the calling session is not shared by its Worker: the grants for every shared session of its Worker, or for everyone, do not count for it", workerFixFor(e, own, src.ID))
+	case proof == ops.AccessProofVerified:
+		pass(ops.AccessCheckCaller, ops.AccessCodeCallerVerified, "the source session is a kernel-proven terminal (Verified)")
+	default:
+		pass(ops.AccessCheckCaller, ops.AccessCodeCallerClaimed, "the source session is named by its Worker (Claimed)")
+	}
+	target := "this session"
+	if whole {
+		target = t.Name
 	}
 	switch {
 	case v.Covered && v.Via == ops.AccessViaMaster:
-		add(ops.AccessCheckGrant, false, ops.AccessCodeMaster,
-			"master reach gives "+accessLevelWord(v.Granted)+": the target Worker accepts this master session", "")
+		pass(ops.AccessCheckGrant, ops.AccessCodeMaster, "master reach gives "+accessLevelWord(v.Granted)+": the target Worker accepts this master session")
+	case v.Covered && len(covering) > 1:
+		pass(ops.AccessCheckGrant, ops.AccessCodeGrant, strconv.Itoa(len(covering))+" grants cover "+target+"; grant "+v.Via+" gives "+accessLevelWord(v.Granted))
 	case v.Covered:
-		add(ops.AccessCheckGrant, false, ops.AccessCodeGrant, "grant "+v.Via+" gives "+accessLevelWord(v.Granted), "")
+		pass(ops.AccessCheckGrant, ops.AccessCodeGrant, "grant "+v.Via+" gives "+accessLevelWord(v.Granted))
 	case src.ID == t.ID:
-		add(ops.AccessCheckGrant, true, ops.AccessCodeSameWorker,
-			"no grant and no master reach covers this pair: sessions of one Worker reach each other without a grant", "")
-	case !slices.Contains(t.Sessions, a.TargetSession):
-		add(ops.AccessCheckGrant, true, ops.AccessCodeNoSuchSession,
-			"no grant and no master reach covers this pair: the target Worker does not list a session of that name now", "")
+		fail(ops.AccessCheckGrant, ops.AccessCodeSameWorker,
+			"no grant covers this pair: sessions of one Worker reach each other without a grant", "")
 	default:
-		add(ops.AccessCheckGrant, true, ops.AccessCodeNoGrant, "no grant and no master reach covers this pair", accessFixGrants)
-	}
-	code, text, fix := accessAuthority(e, v)
-	add(ops.AccessCheckAuthority, v.Authority != "", code, text, fix)
-	switch v.Time {
-	case ops.AccessBlockedExpired:
-		add(ops.AccessCheckTime, true, v.Time, "the grant has expired", accessFixGrants)
-	case ops.AccessBlockedSuspended:
-		add(ops.AccessCheckTime, true, v.Time, "the grant is suspended until an administrator approves it again", accessFixGrants)
-	default:
-		add(ops.AccessCheckTime, false, ops.AccessCodeTimeOK, "not expired and not suspended", "")
-	}
-	// A link to a Worker only for a viewer who may open it.
-	workerFix := func(id string) string {
-		if w, ok := e.workers[id]; ok && own(w) {
-			return accessFixWorker(id)
+		text := "no grant covers " + target + " for " + a.SourceSession
+		if len(e.sourceGrants(src.ID, a.SourceSession)) == 0 && !master {
+			text += " (" + a.SourceSession + " holds no grant at all)"
 		}
-		return ""
+		fail(ops.AccessCheckGrant, ops.AccessCodeNoGrant, text, accessFixAdd)
+	}
+	skip := func(id string) {
+		add(id, ops.AccessCheckSkip, ops.AccessCodeSkipped, "not evaluated: no grant covers this pair", "")
+	}
+	if v.Covered {
+		code, text, fix := accessAuthority(e, v)
+		if v.Authority != "" {
+			fail(ops.AccessCheckAuthority, code, text, fix)
+		} else {
+			pass(ops.AccessCheckAuthority, code, text)
+		}
+		switch v.Time {
+		case ops.AccessBlockedExpired:
+			fail(ops.AccessCheckTime, v.Time, "the grant has expired", accessFixGrants)
+		case ops.AccessBlockedSuspended:
+			text := "the grant is suspended until an administrator approves it again"
+			if v.grant != nil && v.grant.SuspendCause == store.SuspendCauseConvertedOwnerRule {
+				text = "the grant was imported from Minion control, where it gave nothing (the owner rule); it is suspended until an administrator approves or revokes it"
+			}
+			fail(ops.AccessCheckTime, v.Time, text, accessFixGrants)
+		default:
+			pass(ops.AccessCheckTime, ops.AccessCodeTimeOK, "not expired and not suspended")
+		}
+	} else {
+		skip(ops.AccessCheckAuthority)
+		skip(ops.AccessCheckTime)
+	}
+	// Sharing: from the stored share rule and the live list; unknown while
+	// the target Worker is offline.
+	n, known := e.sharedNow(t)
+	switch {
+	case src.ID == t.ID:
+		pass(ops.AccessCheckSharing, ops.AccessCodeShared, "sessions of one Worker reach each other")
+	case !known:
+		add(ops.AccessCheckSharing, ops.AccessCheckUnknown, ops.AccessCodeShareUnknown, t.Name+" is offline: what it shares is not known", "")
+	case whole && n == 0:
+		fail(ops.AccessCheckSharing, ops.AccessCodeNoSharedSession, t.Name+" shares no session: a grant would reach nothing", workerFixFor(e, own, t.ID))
+	case whole:
+		pass(ops.AccessCheckSharing, ops.AccessCodeShared, t.Name+" shares "+strconv.Itoa(n)+" session(s)")
+	case !slices.Contains(t.Sessions, a.TargetSession):
+		fail(ops.AccessCheckSharing, ops.AccessCodeNoSuchSession, "the target Worker does not list a session of that name now", "")
+	case v.Sharing != "" && v.SharingWorker == src.ID:
+		fail(ops.AccessCheckSharing, v.Sharing, "the source session is not shared by its Worker", workerFixFor(e, own, src.ID))
+	case !e.shared(t.ID, a.TargetSession):
+		fail(ops.AccessCheckSharing, ops.AccessBlockedNotShared, "the session is not shared by its Worker", workerFixFor(e, own, t.ID))
+	default:
+		pass(ops.AccessCheckSharing, ops.AccessCodeShared, "the target Worker shares the session")
 	}
 	switch {
-	case v.Sharing == "":
-		add(ops.AccessCheckSharing, false, ops.AccessCodeShared, "the target Worker shares the session", "")
-	case v.SharingWorker == src.ID:
-		add(ops.AccessCheckSharing, true, v.Sharing, "the master session is not shared by its Worker", workerFix(src.ID))
+	case src.Pending || t.Pending:
+		id := t.ID
+		if src.Pending {
+			id = src.ID
+		}
+		fail(ops.AccessCheckWorkers, ops.AccessBlockedWorkerPending, "a Worker is waiting for approval", workerFixFor(e, own, id))
+	case !src.Online || !t.Online:
+		fail(ops.AccessCheckWorkers, ops.AccessBlockedWorkerOffline, "a Worker is offline", "")
+	case v.Covered && v.Limited:
+		pass(ops.AccessCheckWorkers, ops.AccessCodeMessageAsView,
+			"both Workers are approved and connected; the target Worker cannot take a prompt for agent panes only, so Message works as View until it is updated")
 	default:
-		add(ops.AccessCheckSharing, true, v.Sharing, "the session is not shared by its Worker", workerFix(t.ID))
+		pass(ops.AccessCheckWorkers, ops.AccessCodeWorkersOK, "both Workers are approved and connected")
 	}
-	switch {
-	case v.Pending != "":
-		add(ops.AccessCheckWorkers, true, v.Pending, "a Worker is waiting for approval", workerFix(v.PendingWorker))
-	case v.Offline != "":
-		add(ops.AccessCheckWorkers, true, v.Offline, "a Worker is offline", "")
-	case v.Limited:
-		add(ops.AccessCheckWorkers, false, ops.AccessCodeMessageAsView,
-			"both Workers are approved and connected; the target Worker cannot take a prompt for agent panes only, so Message works as View until it is updated", "")
-	default:
-		add(ops.AccessCheckWorkers, false, ops.AccessCodeWorkersOK, "both Workers are approved and connected", "")
+	people := e.f.Control[t.ID]
+	if _, has := e.f.Control[t.ID]; !has || people.UserManaged {
+		add(ops.AccessCheckPeople, ops.AccessCheckInfo, ops.AccessCodePeopleOn, "People and API keys is on for "+t.Name+
+			". That is about persons in the browser or with an API key, not about "+a.SourceSession+".", "")
+	} else {
+		add(ops.AccessCheckPeople, ops.AccessCheckInfo, ops.AccessCodePeopleOff, "People and API keys is off for "+t.Name+
+			". That keeps persons and API keys out of its sessions; it is not about "+a.SourceSession+".", "")
 	}
 	res.Checks = append(res.Checks, ops.AccessCheck{ID: ops.AccessCheckPreviewOnly, State: ops.AccessCheckUnknown,
 		Code: ops.AccessBlockedPreviewOnlyUnknown, Text: "the target Worker decides this and does not report it"})
+
+	apps := false
+	for _, g := range covering {
+		name := a.TargetSession
+		if name == "" {
+			name = g.TargetSession
+		}
+		if name == "" {
+			// A grant to the whole Worker: judged on a shared live session
+			// of it when there is one.
+			for _, s := range t.Sessions {
+				if e.shared(t.ID, s) {
+					name = s
+					break
+				}
+			}
+		}
+		gv := e.grantVerdict(g, src, t, name)
+		r := ops.AccessGrantReach{ID: g.ID, SourceScope: g.Scope(), TargetSession: g.TargetSession, Level: gv.Granted,
+			InEffect: gv.InEffect, BlockedBy: gv.Blocked, Proof: gv.Proof, Serves: accessServes(g),
+			FilesPull: g.FilesPull, FilesPush: g.FilesPush, AppsInstall: g.AppsInstall, Pipe: g.Pipe,
+			CommandShell: gv.commandShell(), ConvertedFrom: g.ConvertedFrom}
+		if !slices.Contains(t.Sessions, name) || name == "" {
+			r.InEffect = ""
+			if r.BlockedBy == "" {
+				r.BlockedBy = ops.AccessBlockedNotShared
+			}
+		}
+		apps = apps || g.AppsInstall && g.Level == authz.LevelControl
+		res.Grants = append(res.Grants, r)
+	}
+	if apps {
+		res.Notes = append(res.Notes, "Install apps works on the Worker itself, without a shared session.")
+	}
 	return res, true
+}
+
+// workerFixFor is the page of a Worker for a viewer who may open it.
+func workerFixFor(e *accessEval, own func(AccessWorker) bool, id string) string {
+	if w, ok := e.workers[id]; ok && own(w) {
+		return accessFixWorker(id)
+	}
+	return ""
 }
 
 // legacyLimit is the extra limit of a migrated v0.8 grant: nothing it did not

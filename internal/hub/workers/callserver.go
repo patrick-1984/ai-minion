@@ -609,7 +609,7 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		}
 	}
 	if grantOnly && grant == "" {
-		fail(proto.NewError(proto.CodeForbidden, "not allowed"))
+		fail(proto.NewError(proto.CodeForbidden, s.noGrantText(req.SourceSession)))
 		return
 	}
 	if err := proofGate(req.Op, req.Caller); err != nil {
@@ -901,6 +901,16 @@ func (s *CallServer) lookupGrant(ctx context.Context, workerID, source string) (
 		at, ok := seen.FirstSeen(t.WorkerID, t.SessionName)
 		return !ok || at > t.NamedAt
 	}), nil
+}
+
+// noGrantText is the refusal of an operation that only a grant reaches, for
+// a caller without one: on a Hub of the one access model it says where a
+// person adds a grant (v0.34.0).
+func (s *CallServer) noGrantText(source string) string {
+	if pg, ok := s.cfg.Grants.(PipeGrantStore); ok && pg.AccessConverted() && source != "" {
+		return "this session holds no grant for another Worker; a person adds one in the Hub under Access"
+	}
+	return "not allowed"
 }
 
 // lookupDirect returns the direct session grants whose source selector covers

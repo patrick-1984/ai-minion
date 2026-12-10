@@ -375,8 +375,10 @@ func TestAccessExplainAnswersForeignGuessesAlike(t *testing.T) {
 		t.Errorf("alice asks about a covered pair with a masked end: %+v", res)
 	}
 	// Between her own Workers every answer is given, with the reason.
+	// A session that is not listed now: the grant to the whole Worker
+	// covers the name, the sharing layer names what is missing.
 	res, ok := ask("u-alice", "B", "b1", "C", "nope")
-	if !ok || res.Checks[1].Code != ops.AccessCodeNoSuchSession || res.Checks[1].State != ops.AccessCheckFail {
+	if !ok || res.Checks[4].Code != ops.AccessCodeNoSuchSession || res.Checks[4].State != ops.AccessCheckFail || res.InEffect != "" {
 		t.Errorf("alice asks about her own Workers: %+v %v", res, ok)
 	}
 	res, ok = ask("u-alice", "B", "b1", "C", "c2")

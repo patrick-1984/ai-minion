@@ -36,18 +36,24 @@ const OpAccessExplain = "access_explain"
 const (
 	AccessCheckPass    = "pass"
 	AccessCheckFail    = "fail"
-	AccessCheckSkip    = "skip" // not evaluated: an earlier check failed
+	AccessCheckSkip    = "skip" // not evaluated: nothing to judge (no grant covers the pair)
 	AccessCheckUnknown = "unknown"
+	// AccessCheckInfo is a note that decides nothing (v0.34.0): the people
+	// switch of the target Worker.
+	AccessCheckInfo = "info"
 )
 
 // Values of AccessCheck.ID, in the order access_explain reports them.
 const (
-	AccessCheckCaller      = "caller"
-	AccessCheckGrant       = "grant"
-	AccessCheckAuthority   = "authority"
-	AccessCheckTime        = "time"
-	AccessCheckSharing     = "sharing"
-	AccessCheckWorkers     = "workers"
+	AccessCheckCaller    = "caller"
+	AccessCheckGrant     = "grant"
+	AccessCheckAuthority = "authority"
+	AccessCheckTime      = "time"
+	AccessCheckSharing   = "sharing"
+	AccessCheckWorkers   = "workers"
+	// AccessCheckPeople is the note on the people switch of the target
+	// Worker: it is about persons and API keys, never about sessions.
+	AccessCheckPeople      = "people"
 	AccessCheckPreviewOnly = "preview_only"
 )
 
@@ -132,12 +138,14 @@ type AccessMatrixResult struct {
 	Cells   []AccessCell   `json:"cells"`
 }
 
-// AccessExplainArgs name one pair.
+// AccessExplainArgs name one pair. TargetSession may be empty: the question
+// is then about the whole target Worker (v0.34.0), also one that shares no
+// session.
 type AccessExplainArgs struct {
 	SourceWorkerID string `json:"source_worker_id"`
 	SourceSession  string `json:"source_session"`
 	TargetWorkerID string `json:"target_worker_id"`
-	TargetSession  string `json:"target_session"`
+	TargetSession  string `json:"target_session,omitempty"`
 }
 
 // AccessCheck is one layer of the answer. Code is the stable reason of the
@@ -171,26 +179,74 @@ const (
 	// level works as View.
 	AccessCodeMessageAsView = "message_as_view"
 	AccessCodeSkipped       = "skipped"
+	// AccessCodeNoSharedSession: the target Worker is online and shares no
+	// session, so a grant to it reaches nothing (v0.34.0).
+	AccessCodeNoSharedSession = "no_shared_session"
+	// AccessCodeShareUnknown: the target Worker is offline; what it shares
+	// is not known.
+	AccessCodeShareUnknown = "share_unknown"
+	// AccessCodeSourceNotShared: grants for every shared session of the
+	// source Worker, or for everyone, cover the pair but the calling session
+	// is not shared by its Worker.
+	AccessCodeSourceNotShared = "source_not_shared"
+	// AccessCodePeopleOn and AccessCodePeopleOff are the people switch of
+	// the target Worker (AccessCheckPeople).
+	AccessCodePeopleOn  = "people_on"
+	AccessCodePeopleOff = "people_off"
 )
 
+// AccessGrantReach is one grant that covers the pair of an access_explain,
+// with what it gives by itself: so it is plain which grants keep access when
+// one of them is revoked (v0.34.0).
+type AccessGrantReach struct {
+	ID string `json:"id"`
+	// SourceScope is "session", "worker" or "everyone"; TargetSession is
+	// empty for every shared session of the target Worker.
+	SourceScope   string `json:"source_scope"`
+	TargetSession string `json:"target_session,omitempty"`
+	// Level is the level of the grant; for a grant tied to a terminal the
+	// level the master lane serves (at most message).
+	Level string `json:"level"`
+	// InEffect is what the grant gives now by itself; empty while one of its
+	// layers (BlockedBy) blocks it.
+	InEffect  string `json:"in_effect"`
+	BlockedBy string `json:"blocked_by,omitempty"`
+	// Proof is "claimed" or "verified" (tied to one prepared terminal).
+	Proof string `json:"proof"`
+	// Serves names what the route of the grant serves, for a person.
+	Serves       string `json:"serves"`
+	FilesPull    bool   `json:"files_pull,omitempty"`
+	FilesPush    bool   `json:"files_push,omitempty"`
+	AppsInstall  bool   `json:"apps_install,omitempty"`
+	Pipe         bool   `json:"pipe,omitempty"`
+	CommandShell bool   `json:"command_shell,omitempty"`
+	// ConvertedFrom is "master" for a grant imported from Minion control.
+	ConvertedFrom string `json:"converted_from,omitempty"`
+}
+
 // AccessExplainResult is the answer for one pair: what works now, through
-// which grant ("master" or a grant id), and every layer in order. After the
-// first failing check the rest are "skip".
+// which grant ("master" or a grant id), and every layer in order. Every
+// failing layer is reported, not only the first (v0.34.0); authority and
+// time are "skip" when no grant covers the pair. Grants lists every grant
+// that covers the pair, each with what it gives by itself; Notes are remarks
+// for a person (an app install needs no shared session).
 type AccessExplainResult struct {
-	Source   AccessSource  `json:"source"`
-	Target   AccessTarget  `json:"target"`
-	InEffect string        `json:"in_effect"`
-	Via      string        `json:"via"`
-	Checks   []AccessCheck `json:"checks"`
+	Source   AccessSource       `json:"source"`
+	Target   AccessTarget       `json:"target"`
+	InEffect string             `json:"in_effect"`
+	Via      string             `json:"via"`
+	Checks   []AccessCheck      `json:"checks"`
+	Grants   []AccessGrantReach `json:"grants"`
+	Notes    []string           `json:"notes,omitempty"`
 }
 
 func init() {
 	Register(Op{Name: OpAccessExplain,
-		Summary: "Explain why one session can or cannot reach a session on another Worker: every layer in order, and the first one that fails.",
+		Summary: "Explain why one session can or cannot reach a session, or a whole Worker, on another Worker: every layer in order, every one that fails, and every grant that covers the pair with what it gives by itself.",
 		Scope:   ScopeHub, Actions: MustActionSet(ActionRead),
 		Args: reflect.TypeFor[AccessExplainArgs](), Result: reflect.TypeFor[AccessExplainResult]()})
 	Register(Op{Name: OpAccessMatrix,
-		Summary: "Show which master sessions reach which sessions on other Workers, and the layer that blocks a pair (an admin sees every Worker, others their own).",
+		Summary: "Show which sessions reach which sessions on other Workers through grants, and the layer that blocks a pair (an admin sees every Worker, others their own).",
 		Scope:   ScopeHub, Actions: MustActionSet(ActionRead),
 		Args: reflect.TypeFor[AccessMatrixArgs](), Result: reflect.TypeFor[AccessMatrixResult]()})
 }
