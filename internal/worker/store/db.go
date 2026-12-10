@@ -179,8 +179,7 @@ func (s *Store) Close() error { return s.db.Close() }
 // dsn builds the modernc.org/sqlite DSN for path. The pragmas apply to every
 // connection of the pool; _txlock=immediate makes every transaction take the
 // write lock when it begins. synchronous=FULL syncs the WAL on every commit,
-// so an acknowledged counter increment or share change survives a power
-// failure (AD-13: a session number is never reused).
+// so an acknowledged share change survives a power failure.
 func dsn(path string) string {
 	q := url.Values{}
 	q.Set("_txlock", "immediate")

@@ -16,7 +16,7 @@
 //   - db.go: [Open], [Store], connection settings, owner-only file creation;
 //   - statedir_windows.go, statedir_other.go: the owner-only state directory ACL (no-op off Windows);
 //   - migrate.go: the embedded Worker migrations and the sqlmigrate wiring;
-//   - counter.go: [Store.NextSessionNumber], the persisted minion-N counter (AD-13);
+//   - counter.go: [Store.NextSessionNumber], the persisted minion-N counter of hosts without session instances (AD-13);
 //   - share.go: [ShareMode], [ShareSelection] and [Store.IsShared] (R75);
 //   - results.go: the 10-minute write result cache for duplicate request ids ([Store.PutResult], [Store.GetResult], AD-15);
 //   - audit.go: the local audit of write ops, without content ([Store.AppendAudit], AD-20);

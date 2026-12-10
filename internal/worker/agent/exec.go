@@ -35,6 +35,7 @@ type Classifier interface {
 // implements it.
 type State interface {
 	NextSessionNumberContext(ctx context.Context) (int64, error)
+	RaiseSessionCounterContext(ctx context.Context, n int64) error
 	GetResult(ctx context.Context, requestID string) (store.ResultRecord, bool, error)
 	PutResult(ctx context.Context, rec store.ResultRecord) error
 	ReplaceResult(ctx context.Context, rec store.ResultRecord) error

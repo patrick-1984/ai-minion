@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"sort"
 	"sync"
 	"testing"
@@ -142,5 +143,19 @@ func TestCounterSurvivesAMigrationUpgrade(t *testing.T) {
 func TestSessionName(t *testing.T) {
 	if got := SessionName(7); got != "minion-7" {
 		t.Fatalf("SessionName(7) = %q", got)
+	}
+}
+
+func TestRaiseSessionCounterOnlyRaises(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	ctx := context.Background()
+	if err := s.RaiseSessionCounterContext(ctx, 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RaiseSessionCounterContext(ctx, 2); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.NextSessionNumber(); err != nil || n != 6 {
+		t.Fatalf("next = %d, %v; want 6", n, err)
 	}
 }

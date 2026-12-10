@@ -592,6 +592,14 @@ func (s *Server) runCtx(ctx context.Context, args ...string) (string, error) {
 	return buf.String(), err
 }
 
+// Stop ends this private server (every session on it), as a reboot of the
+// machine would, and waits until it no longer answers. A later command on the
+// socket starts a new server; the cleanup ends that one too.
+func (s *Server) Stop() {
+	s.t.Helper()
+	s.shutdown()
+}
+
 // shutdown is the t.Cleanup: kill-server for this socket only, then wait until
 // the server no longer accepts connections.
 func (s *Server) shutdown() {
