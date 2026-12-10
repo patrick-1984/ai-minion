@@ -1038,6 +1038,11 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 	if !ok {
 		row = GrantRow{Grant: ops.Grant{ID: id}, Admin: u.Admin, Gone: true}
 	}
+	// A row answered alone offers no "Tie all": its batch would come from a
+	// list the page does not show (another filter, newer revisions of rows
+	// that stay as they were). The whole list offers it again when it is
+	// read again.
+	row.TieAll = nil
 	if callErr != nil {
 		row.Error = grantFailure(callErr, true)
 	} else {
@@ -1252,7 +1257,9 @@ func readGrantAdd(f url.Values, u pageUser, sources, targets []GrantWorkerOption
 	}
 	if g.Flags.Apps {
 		a.AppsInstall = &g.Flags.Apps
-		if len(g.Warnings) > 0 {
+		// A grant by name installs on the Worker itself; the verified path
+		// of a grant tied to a terminal needs a shared session of the target.
+		if len(g.Warnings) > 0 && !a.Verified {
 			g.Warnings = append(g.Warnings, "Install apps works without a shared session.")
 		}
 	}

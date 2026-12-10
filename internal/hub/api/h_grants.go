@@ -278,13 +278,14 @@ func (h grantHandlers) list(ctx context.Context, c *Call, a ops.GrantListArgs) (
 			continue
 		}
 		gi := h.info(g, ws)
-		if g.Tied() && h.lane != nil {
-			// The terminal of a tied grant, read from the live lane.
-			inc, ok := h.lane.PreparedIncarnation(ctx, g.SourceWorkerID, g.SourceSession)
-			gi.TerminalRunning, gi.TerminalReady = ok && inc == g.SourceIncarnation, ok && inc != g.SourceIncarnation
-		}
 		if !admin {
 			maskGrant(&gi, c.Principal.UserID, ws)
+		}
+		if g.Tied() && h.lane != nil && !gi.SourceMasked {
+			// The terminal of a tied grant, read from the live lane, only for
+			// a viewer who sees the source session.
+			inc, ok := h.lane.PreparedIncarnation(ctx, g.SourceWorkerID, g.SourceSession)
+			gi.TerminalRunning, gi.TerminalReady = ok && inc == g.SourceIncarnation, ok && inc != g.SourceIncarnation
 		}
 		out.Grants = append(out.Grants, gi)
 	}

@@ -213,3 +213,32 @@ func TestGrantListReportsTheTerminalOfATiedGrant(t *testing.T) {
 		t.Fatalf("gone: %+v", gs)
 	}
 }
+
+// The live state of a tied grant's terminal is given only to a viewer who
+// sees its source session: the owner of the target alone gets none.
+func TestGrantListMasksTheTerminalOfAnotherOwner(t *testing.T) {
+	var converted atomic.Bool
+	converted.Store(true)
+	lane := &fakeBindLane{live: map[string]string{"agent": "inc-1"}}
+	k := newPipeGrantStack(t, lane, &converted)
+	a1, b1 := k.worker(k.u1, "a1", store.WorkerKindPrivate), k.worker(k.u2, "b1", store.WorkerKindPrivate)
+	if _, err := k.st.DB().ExecContext(t.Context(), `UPDATE workers SET approval='approved'`); err != nil {
+		t.Fatal(err)
+	}
+	k.as(k.admin)
+	args := grantArgs(a1, b1, ops.GrantLevelControl)
+	args["verified"] = true
+	k.setGrant(args)
+	if gs := k.listGrants(); len(gs) != 1 || !gs[0].TerminalRunning {
+		t.Fatalf("administrator: %+v", gs)
+	}
+	k.as(k.u2)
+	gs := k.listGrants()
+	if len(gs) != 1 || !gs[0].SourceMasked || gs[0].TerminalRunning || gs[0].TerminalReady {
+		t.Fatalf("owner of the target: %+v", gs)
+	}
+	k.as(k.u1)
+	if gs := k.listGrants(); len(gs) != 1 || gs[0].SourceMasked || !gs[0].TerminalRunning {
+		t.Fatalf("owner of the source: %+v", gs)
+	}
+}

@@ -216,3 +216,18 @@ func TestAccessMatrixSkipsWithdrawnMasterPairs(t *testing.T) {
 		t.Errorf("another master lost its reach: %v", after)
 	}
 }
+
+// A grant whose target session is not listed names that beside its own
+// layers (the blockers are computed after the target is checked).
+func TestAccessExplainBlockersIncludeAMissingTarget(t *testing.T) {
+	f := ownersCase()
+	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	past := int64(500)
+	f.Grants = []store.SessionGrantRow{{ID: "g-1", SourceScope: store.GrantSourceSession, SourceWorkerID: "work", SourceSession: "wb-3",
+		TargetWorkerID: "linux", TargetSession: "gone", Level: 3, Authority: store.GrantAuthorityOwner, GrantedBy: "u-dana",
+		SourceOwnerID: "u-dana", TargetOwnerID: "u-dana", SuspendedAt: &past}}
+	ex, _ := AccessExplain(f, "u-dana", false, ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "wb-3", TargetWorkerID: "linux", TargetSession: "gone"})
+	if len(ex.Grants) != 1 || !slices.Contains(ex.Grants[0].Blockers, ops.AccessBlockedSuspended) || !slices.Contains(ex.Grants[0].Blockers, ops.AccessBlockedNotShared) {
+		t.Fatalf("blockers = %+v", ex.Grants)
+	}
+}

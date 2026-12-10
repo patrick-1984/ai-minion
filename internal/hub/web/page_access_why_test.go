@@ -400,3 +400,19 @@ func TestAccessWhyRendersTheReasonCodeAndTheFixLinkWhenTheOperationGivesThem(t *
 		}
 	}
 }
+
+// A grant that gives nothing names every layer that blocks it.
+func TestAccessWhyGrantNamesEveryBlocker(t *testing.T) {
+	g := AccessWhyGrant{AccessGrantReach: ops.AccessGrantReach{BlockedBy: ops.AccessBlockedSuspended,
+		Blockers: []string{ops.AccessBlockedSuspended, ops.AccessBlockedNotShared, ops.AccessBlockedExpired}}}
+	got := g.ReachText()
+	for _, want := range []string{accessBlockText(ops.AccessBlockedSuspended), accessBlockText(ops.AccessBlockedNotShared), accessBlockText(ops.AccessBlockedExpired)} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q lacks %q", got, want)
+		}
+	}
+	old := AccessWhyGrant{AccessGrantReach: ops.AccessGrantReach{BlockedBy: ops.AccessBlockedExpired}}
+	if got := old.ReachText(); got != "gives nothing now: "+accessBlockText(ops.AccessBlockedExpired) {
+		t.Errorf("a result without blockers: %q", got)
+	}
+}

@@ -69,12 +69,26 @@ func (g AccessWhyGrant) Imported() bool { return g.ConvertedFrom == "master" }
 // LevelText is the level of the grant.
 func (g AccessWhyGrant) LevelText() string { return accessLevelLabel(g.Level) }
 
-// ReachText is what the grant gives now by itself.
+// ReachText is what the grant gives now by itself, with every layer that
+// blocks it.
 func (g AccessWhyGrant) ReachText() string {
 	if g.InEffect != "" {
 		return "gives " + accessLevelLabel(g.InEffect) + " now"
 	}
-	return "gives nothing now: " + accessBlockText(g.BlockedBy)
+	blockers := g.Blockers
+	if len(blockers) == 0 && g.BlockedBy != "" {
+		blockers = []string{g.BlockedBy}
+	}
+	words := make([]string, 0, len(blockers))
+	for _, b := range blockers {
+		if w := accessBlockText(b); !slices.Contains(words, w) {
+			words = append(words, w)
+		}
+	}
+	if len(words) == 0 {
+		words = append(words, accessBlockText(""))
+	}
+	return "gives nothing now: " + strings.Join(words, "; ")
 }
 
 // Boxes are the boxes of the grant in words.

@@ -158,6 +158,13 @@ func TestAccessPageAddAccessForm(t *testing.T) {
 	sum := post(t, s, pathAccessGrants+"/summary", adminHeader, form).Body.String()
 	mustHave(t, sum, "linux-pc shares no session now. The grant is saved and reaches nothing until linux-pc shares a session.",
 		"phone is offline: what it shares is not known.", "Install apps works without a shared session.")
+	// A grant tied to a terminal installs through the verified path, which
+	// needs a shared session of the target: no such promise.
+	form.Set("verified", "1")
+	sum = post(t, s, pathAccessGrants+"/summary", adminHeader, form).Body.String()
+	mustHave(t, sum, "linux-pc shares no session now.")
+	mustNotHave(t, sum, "Install apps works without a shared session.")
+	form.Del("verified")
 	form.Del("apps_install")
 	form.Set("pipe", "1")
 	form.Set("verified", "1")
@@ -266,6 +273,11 @@ func TestAccessPageGrantRowsOfTheOneModel(t *testing.T) {
 	// A list of one Worker says that Tie all ties the grants it shows.
 	mustHave(t, get(t, s, pathAccess+"?worker=wW", "X-Test-Session", ownerHeader).Body.String(), `id="grant-g2-tie-all">Tie the 2 grants of boss shown here</button>`)
 
+	// A row answered alone (after an action on it) offers no Tie all: its
+	// batch would come from a list the page does not show.
+	shown := post(t, s, pathAccessGrants+"/show", ownerHeader, url.Values{"id": {"g2"}}).Body.String()
+	mustHave(t, shown, `id="grant-g2-tie">Tie to the terminal running now</button>`)
+	mustNotHave(t, shown, "tie-all")
 	// Tie one grant, then all of the session in one step.
 	post(t, s, pathAccessGrants+"/tie", ownerHeader, url.Values{"id": {"g2"}, "if_revision": {"4"}})
 	binds := f.called(ops.OpGrantBind)

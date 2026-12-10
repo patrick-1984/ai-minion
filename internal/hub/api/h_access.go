@@ -1088,9 +1088,14 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 			FilesPull: g.FilesPull, FilesPush: g.FilesPush, AppsInstall: g.AppsInstall, Pipe: g.Pipe,
 			CommandShell: gv.commandShell(), ConvertedFrom: g.ConvertedFrom}
 		if !slices.Contains(t.Sessions, name) || name == "" {
+			// No live session of the target to reach: a blocker of its own,
+			// beside every layer of the grant.
 			r.InEffect = ""
 			if r.BlockedBy == "" {
 				r.BlockedBy = ops.AccessBlockedNotShared
+			}
+			if !slices.Contains(r.Blockers, ops.AccessBlockedNotShared) {
+				r.Blockers = append(r.Blockers, ops.AccessBlockedNotShared)
 			}
 		}
 		// The note holds for a grant by name; the verified path of a tied
