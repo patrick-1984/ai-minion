@@ -1,6 +1,7 @@
 package api
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
@@ -42,9 +43,25 @@ func TestAccessMatrixWorkers(t *testing.T) {
 	if res.Workers[0].WorkerName != "linux-pc" || res.Workers[2].WorkerName != "work" {
 		t.Errorf("order = %+v", res.Workers)
 	}
+	// The shared session names are the choices of the pickers of the page:
+	// in natural order, none while a Worker shares nothing or is offline.
+	if w := got["work"]; !slices.Equal(w.Sessions, []string{"boss", "wb-3"}) {
+		t.Errorf("work shares %q", w.Sessions)
+	}
+	if got["linux"].Sessions != nil || got["phone"].Sessions != nil {
+		t.Errorf("linux shares %q, phone %q", got["linux"].Sessions, got["phone"].Sessions)
+	}
+	// People and API keys off is about persons only: the Worker and what it
+	// shares stay choices of the page, also for an administrator.
+	f.Control["other"] = store.WorkerControlRow{WorkerID: "other", UserManaged: false}
 	all := AccessMatrix(f, "u-root", true, "")
 	if len(all.Workers) != 4 {
 		t.Errorf("an administrator sees %d Workers", len(all.Workers))
+	}
+	for _, w := range all.Workers {
+		if w.WorkerID == "other" && (w.PeopleAndKeys || !slices.Equal(w.Sessions, []string{"x"}) || w.Shares != 1) {
+			t.Errorf("other = %+v", w)
+		}
 	}
 	if only := AccessMatrix(f, "u-root", true, "linux"); len(only.Workers) != 1 {
 		t.Errorf("the Worker filter keeps %d Workers", len(only.Workers))

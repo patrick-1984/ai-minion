@@ -351,12 +351,12 @@ func accessWhyRefused(err error) bool {
 func accessWhyPage(r *http.Request, c OpCaller, u pageUser, m ops.AccessMatrixResult) (AccessWhyPage, error) {
 	p := AccessWhyPage{Source: r.URL.Query().Get("source"), Target: r.URL.Query().Get("target")}
 	var opts accessWhyOptions
-	// The live sessions the viewer may see (the snapshot of the Grants page)
-	// come first: a pair without any grant is the one most often asked about.
-	_, live := grantWorkers(r, u)
-	for _, w := range live {
+	// The sessions the Workers the viewer may see share now come first (the
+	// Workers of the matrix, filtered by ownership by the Hub): a pair
+	// without any grant is the one most often asked about.
+	for _, w := range m.Workers {
 		for _, s := range w.Sessions {
-			opts.add(w.ID, w.Name, w.Owner, s)
+			opts.add(w.WorkerID, w.WorkerName, w.Owner, s)
 		}
 	}
 	// Then the ends of the matrix: sessions with reach that are not live now.
@@ -414,6 +414,11 @@ func accessWhyPage(r *http.Request, c OpCaller, u pageUser, m ops.AccessMatrixRe
 			// Minion control is for administrators (404 for anyone else): the
 			// check keeps its text, without a link that cannot work.
 			v.FixHref, v.FixLabel = "", ""
+		}
+		if u.Admin && strings.HasPrefix(v.FixHref, "/workers/") && !strings.ContainsAny(v.FixHref, "?#") {
+			// The page of a Worker of another owner is found in the All
+			// users scope only.
+			v.FixHref = scopedLink(v.FixHref, true)
 		}
 		p.Checks = append(p.Checks, v)
 	}

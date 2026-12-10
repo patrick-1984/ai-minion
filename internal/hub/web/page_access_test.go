@@ -40,7 +40,7 @@ func TestAccessPageShowsWhoReachesWhat(t *testing.T) {
 	f := newFakeOps().reply(ops.OpAccessMatrix, accessFixture())
 	connect(t, f)
 	s := adminServer(t)
-	rec := get(t, s, pathAccess, "X-Test-Session", userHeader)
+	rec := get(t, s, pathAccess, "X-Test-Session", adminHeader)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("a signed-in user GET %s = %d", pathAccess, rec.Code)
 	}
@@ -123,7 +123,7 @@ func TestAccessPageGrantCells(t *testing.T) {
 		ops.AccessCell{Source: 3, Target: 0, Granted: "control", Via: "g4", BlockedBy: ops.AccessBlockedExpired},
 		ops.AccessCell{Source: 3, Target: 1, Granted: "view", InEffect: "view", Via: "g5"})
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, m))
-	body := get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, body,
 		`data-state="view/grant" class="access-ok" title="View of b1 on ci, by a grant"><a href="/access?source=wC%7Chelper&amp;target=wB%7Cb1#why">V<span class="sr-only"> view by a grant</span></a></td>`,
 		`<a href="/access?source=wC%7Chelper&amp;target=wB%7Cb2#why">M<span class="sr-only"> message by a grant</span></a>`,
@@ -172,7 +172,7 @@ func TestAccessPageListNamesEveryPair(t *testing.T) {
 		ops.AccessCell{Source: 2, Target: 1, Granted: "message", InEffect: "message", Via: "g2"},
 		ops.AccessCell{Source: 3, Target: 0, Granted: "view", Via: "g4", BlockedBy: ops.AccessBlockedExpired})
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, m))
-	body := get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
 	list := body[strings.Index(body, `<ul class="access-list">`):]
 	mustHave(t, list,
 		`<strong class="access-name">boss</strong> on <span class="access-name">boss-box</span> <span class="muted">root</span> ◇ Claimed master`,

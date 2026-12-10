@@ -47,7 +47,9 @@ func TestAccessGrantsPageListsGrantsForEveryUser(t *testing.T) {
 		`<link rel="stylesheet" href="/static/access-grants.css">`,
 		`name="if_revision" value="7"`, `<option value="message">Message</option>`,
 		`hx-post="/access/grants/approve"`, `hx-post="/access/grants/revoke"`,
-		`<div id="grant-body" hx-get="/access" hx-select="#grant-body" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">`, `<tbody id="grant-rows">`,
+		// The row actions answer a row or a note: they must not inherit the
+		// list's hx-select, which would drop their answer and the row with it.
+		`<div id="grant-body" hx-get="/access" hx-select="#grant-body" hx-disinherit="hx-select" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">`, `<tbody id="grant-rows">`,
 		`<dialog id="grant-dialog"`, `<details class="panel grant-add" id="grant-add" hidden>`, `id="grant-only-between"`, `id="grant-only-off"`,
 		`<script src="/static/access-grants.js" defer></script>`, `<a href="#grants">Grants</a>`)
 	mustNotHave(t, body, "work<b>", "hx-trigger=\"change\"")
@@ -78,7 +80,7 @@ func TestAccessGrantsEmptyStateOffersAdd(t *testing.T) {
 	mustNotHave(t, body, `id="grant-rows"`)
 	// The empty list keeps the reload target and trigger of the full one: a
 	// reload after the last revoke must not drop the next reload.
-	mustHave(t, body, `<div id="grant-body" hx-get="/access" hx-select="#grant-body" hx-swap="outerHTML" hx-trigger="grants-changed from:body"`)
+	mustHave(t, body, `<div id="grant-body" hx-get="/access" hx-select="#grant-body" hx-disinherit="hx-select" hx-swap="outerHTML" hx-trigger="grants-changed from:body"`)
 	if strings.Count(body, `hx-trigger="grants-changed from:body"`) != 1 {
 		t.Error("the list must have exactly one reload trigger")
 	}
@@ -361,9 +363,9 @@ func TestAccessGrantsDecidedByShowsTheUserName(t *testing.T) {
 // (e) ?worker= limits the list through grant_list and says so; ?source=
 // preselects a live source session and opens the Add form.
 func TestAccessGrantsWorkerFilterAndSourcePreset(t *testing.T) {
-	f := newFakeOps().reply(ops.OpGrantList, grantFixture())
-	connect(t, f)
 	d := Dashboard{Workers: []WorkerRow{wPrivate, wInfra}, Sessions: []SessionRow{sAgent, sShell}}
+	f := newFakeOps().reply(ops.OpGrantList, grantFixture()).reply(ops.OpAccessMatrix, choicesMatrix(d))
+	connect(t, f)
 	s, _ := listServer(t, d, d)
 
 	body := get(t, s, pathAccess+"?worker=w1", "X-Test-Session", adminHeader).Body.String()
@@ -404,4 +406,24 @@ func TestAccessGrantsHistoryLinkForAdministrators(t *testing.T) {
 		`<a href="/admin/audit?grant=g2" class="grant-history" id="grant-g2-history">History</a>`)
 	user := get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
 	mustNotHave(t, user, "/admin/audit", "grant-history")
+}
+
+// choicesMatrix is an access matrix whose Workers are those of a dashboard,
+// each online one sharing its sessions there: the choices of the Add form
+// and of Why? come from it.
+func choicesMatrix(d Dashboard) ops.AccessMatrixResult {
+	m := ops.AccessMatrixResult{Workers: []ops.AccessWorkerFacts{}}
+	for _, w := range d.Workers {
+		fw := ops.AccessWorkerFacts{WorkerID: w.ID, WorkerName: w.Name, Owner: w.Owner, Online: w.Online, SharesKnown: w.Online, PeopleAndKeys: true}
+		if w.Online {
+			for _, s := range d.Sessions {
+				if s.WorkerID == w.ID {
+					fw.Sessions = append(fw.Sessions, s.Name)
+				}
+			}
+			fw.Shares = len(fw.Sessions)
+		}
+		m.Workers = append(m.Workers, fw)
+	}
+	return m
 }

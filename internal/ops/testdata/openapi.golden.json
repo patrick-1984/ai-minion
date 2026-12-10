@@ -911,6 +911,12 @@
           "people_and_keys": {
             "type": "boolean"
           },
+          "sessions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "shares": {
             "type": "integer"
           },

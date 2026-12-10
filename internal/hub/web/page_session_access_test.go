@@ -8,17 +8,20 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
-// sessionAccessGrants are grants around the session minion-1 of pi-1: two it
-// holds, one that reaches it through the whole Worker, two that are about
-// other sessions of the Worker.
+// sessionAccessGrants are grants around the session minion-1 of pi-1 (both
+// Workers pi-1 and ci are bob's): two it holds, one that reaches it from a
+// session of another owner through the whole Worker, one from a session of
+// bob, two that are about other sessions of the Worker.
 func sessionAccessGrants() ops.GrantListResult {
 	return ops.GrantListResult{Grants: []ops.Grant{
-		{ID: "g1", SourceWorkerID: sessWorkerID, SourceSession: "minion-1", TargetWorkerID: "wT", TargetSession: "<i>t1</i>",
-			TargetWorkerName: "ci", TargetOwner: "al", Level: ops.GrantLevelView, State: ops.GrantStateActive},
-		{ID: "g2", SourceWorkerID: sessWorkerID, SourceSession: "minion-1", TargetWorkerID: "wT",
-			TargetWorkerName: "ci", TargetOwner: "al", Level: ops.GrantLevelMessage, State: ops.GrantStateSuspended, Suspended: true},
+		{ID: "g1", SourceWorkerID: sessWorkerID, SourceSession: "minion-1", SourceOwner: "bob", TargetWorkerID: "wT", TargetSession: "<i>t1</i>",
+			TargetWorkerName: "ci", TargetOwner: "bob", Level: ops.GrantLevelView, State: ops.GrantStateActive},
+		{ID: "g2", SourceWorkerID: sessWorkerID, SourceSession: "minion-1", SourceOwner: "bob", TargetWorkerID: "wT",
+			TargetWorkerName: "ci", TargetOwner: "bob", Level: ops.GrantLevelMessage, State: ops.GrantStateSuspended, Suspended: true},
 		{ID: "g3", SourceWorkerID: "wS", SourceSession: "lead", SourceWorkerName: "boss-box", SourceOwner: "<b>root</b>",
 			TargetWorkerID: sessWorkerID, Level: ops.GrantLevelControl, State: ops.GrantStateActive},
+		{ID: "g6", SourceWorkerID: "wT", SourceSession: "helper", SourceWorkerName: "ci", SourceOwner: "bob",
+			TargetWorkerID: sessWorkerID, TargetSession: "minion-1", TargetOwner: "bob", Level: ops.GrantLevelView, State: ops.GrantStateActive},
 		{ID: "g4", SourceWorkerID: "wS", SourceSession: "other-source", SourceWorkerName: "boss-box",
 			TargetWorkerID: sessWorkerID, TargetSession: "elsewhere-9", Level: ops.GrantLevelControl, State: ops.GrantStateActive},
 		{ID: "g5", SourceWorkerID: sessWorkerID, SourceSession: "sibling-7", TargetWorkerID: "wT", TargetSession: "t2",
@@ -36,9 +39,9 @@ func sessionAccessMatrix() ops.AccessMatrixResult {
 			{WorkerID: "wM", WorkerName: "far", Owner: "carol", Session: "a session of carol", Master: true, Masked: true},
 		},
 		Targets: []ops.AccessTarget{
-			{WorkerID: "wT", WorkerName: "ci", Owner: "al", Online: true, Session: "b1"},
+			{WorkerID: "wT", WorkerName: "ci", Owner: "bob", Online: true, Session: "b1"},
 			{WorkerID: sessWorkerID, WorkerName: "pi-1", Owner: "bob", Online: true, Session: "minion-1"},
-			{WorkerID: "wT", WorkerName: "ci", Owner: "al", Session: "<i>t1</i>"},
+			{WorkerID: "wT", WorkerName: "ci", Owner: "bob", Session: "<i>t1</i>"},
 		},
 		Cells: []ops.AccessCell{
 			{Source: 0, Target: 0, Granted: ops.AccessLevelControl, InEffect: ops.AccessLevelControl, Via: ops.AccessViaMaster},
@@ -82,26 +85,29 @@ func TestSessionAccessPaneListsBothDirections(t *testing.T) {
 		t.Fatalf("no \"Reachable by\" list:\n%s", pane)
 	}
 	why := `href="/access?source=` + sessWorkerID + `%7Cminion-1&amp;target=`
-	// Can reach: the two grants of this session and its master reach.
+	// Can reach: the two grants of this session and its master reach; the
+	// grant for the whole Worker asks Why? about the whole Worker.
 	mustHave(t, reach, ">Can reach</h3>",
-		`<strong>&lt;i&gt;t1&lt;/i&gt;</strong> @ ci <span class="muted">al</span>`, `<span class="badge plain">View</span>`,
+		`<strong>&lt;i&gt;t1&lt;/i&gt;</strong> @ ci <span class="muted">bob</span>`, `<span class="badge plain">View</span>`,
 		`<span class="badge" data-tone="warning">Blocked: a Worker is offline</span>`, why+`wT%7C%3Ci%3Et1%3C%2Fi%3E#why"`,
 		`all shared sessions @ ci`, `<span class="badge plain">Message</span>`, `<span class="badge" data-tone="danger">Suspended</span>`,
 		`href="/access?worker=`+sessWorkerID+`#grant-g2"`,
 		`<strong>b1</strong> @ ci`, `<span class="badge plain">Control</span>`, `<span class="badge" data-tone="positive">In effect</span>`,
-		`via master`, `via grant`, why+`wT%7Cb1#why"`)
+		`via master`, `via grant`, why+`wT%7Cb1#why"`, why+`wT%7C#why"`)
 	mustNotHave(t, reach, "lead", "boss-box", "a session of carol", "sibling-7", "elsewhere-9", "<i>t1</i>")
-	if n := strings.Count(reach, ">Why?</a>"); n != 2 {
-		t.Errorf("%d Why links in \"Can reach\", want 2 (a grant for every shared session is not one pair)", n)
+	if n := strings.Count(reach, ">Why?</a>"); n != 3 {
+		t.Errorf("%d Why links in \"Can reach\", want 3", n)
 	}
-	// Reachable by: the grant for the whole Worker and the masked master.
+	// Reachable by: the grant for the whole Worker, the grant from helper and
+	// the masked master. Only the pair whose both ends bob sees is a link: a
+	// session of another owner never is, masked or not.
 	mustHave(t, reached, ">Reachable by</h3>",
 		`<strong>lead</strong> @ boss-box <span class="muted">&lt;b&gt;root&lt;/b&gt;</span>`, `<span class="badge" data-tone="positive">Active</span>`,
-		`href="/access?source=wS%7Clead&amp;target=`+sessWorkerID+`%7Cminion-1#why"`, `#grant-g3"`,
+		`#grant-g3"`, `href="/access?source=wT%7Chelper&amp;target=`+sessWorkerID+`%7Cminion-1#why"`,
 		`<span class="muted">a session of carol</span> @ far`, `Blocked: the session is not shared`)
-	mustNotHave(t, reached, "<b>root</b>", "other-source", "elsewhere-9", "sibling-7", `<strong>b1</strong>`)
+	mustNotHave(t, reached, "<b>root</b>", "other-source", "elsewhere-9", "sibling-7", `<strong>b1</strong>`, "source=wS", "source=wM", "carol%")
 	if n := strings.Count(reached, ">Why?</a>"); n != 1 {
-		t.Errorf("%d Why links in \"Reachable by\", want 1 (a masked session is never a link)", n)
+		t.Errorf("%d Why links in \"Reachable by\", want 1 (an end bob may not see is never a link)", n)
 	}
 	mustHave(t, body, `<a class="btn btn-secondary" href="/access?from=`+sessWorkerID+`%7Cminion-1#add-access">Add access</a>`)
 	for _, op := range []string{ops.OpGrantList, ops.OpAccessMatrix} {

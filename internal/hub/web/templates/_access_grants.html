@@ -16,7 +16,7 @@
 {{if .Worker}}<p class="grant-scope" id="grant-scope">Showing grants of <strong>{{.WorkerName}}</strong> - <a href="/access#grants">show all</a></p>{{end}}
 <section class="panel" id="grant-panel" aria-labelledby="grants-h">
   <h2 id="grants-h">Grants</h2>
-  <div id="grant-body" hx-get="{{.ListURL}}" hx-select="#grant-body" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">
+  <div id="grant-body" hx-get="{{.ListURL}}" hx-select="#grant-body" hx-disinherit="hx-select" hx-swap="outerHTML" hx-trigger="grants-changed from:body" hx-sync="#grant-panel:queue last">
   {{if .Rows}}<div class="table-wrap table-wrap-full" id="grant-list"><table class="rtable grant-table">
     <thead><tr><th scope="col">From</th><th scope="col">To</th><th scope="col">Access</th><th scope="col">State</th><th scope="col">Until</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
     <tbody id="grant-rows">{{range .Rows}}{{template "grant_row" .}}{{end}}</tbody>
@@ -38,7 +38,7 @@
       {{range .Sources}}{{$w := .}}{{if .Sessions}}<optgroup label="{{.Name}}{{if .Owner}} ({{.Owner}}){{end}}">{{range .Sessions}}<option value="{{$w.ID}}|{{.}}"{{if and (eq $w.ID $.SourceWorker) (eq . $.SourceSession)}} selected{{end}}>{{$w.SessionLabel .}}</option>{{end}}</optgroup>{{end}}{{end}}
     </select></label>
     <label class="check grant-pick grant-verified" data-grant-for="grant-add-from-session"><input type="checkbox" name="verified" id="grant-add-verified" value="1"> Only from the prepared terminal running now (Verified)</label>
-    {{range .Sources}}{{if and .Online (not .Sessions)}}<p class="help grant-pick grant-warn" data-grant-for="grant-add-from-session">! {{.Name}} shares no session: there is no session to give access to. Share one on {{.Name}}, or choose "every shared session on {{.Name}}".</p>{{end}}{{end}}
+    {{range .Sources}}{{if and .Known (not .Sessions)}}<p class="help grant-pick grant-warn" data-grant-for="grant-add-from-session">! {{.Name}} shares no session: there is no session to give access to. Share one on {{.Name}}, or choose "every shared session on {{.Name}}".</p>{{end}}{{end}}
     <label class="choice"><input type="radio" name="source_scope" id="grant-add-from-worker" value="worker"> Every shared session on a Worker</label>
     <label class="grant-pick" data-grant-for="grant-add-from-worker">Worker <select name="source_worker_id" id="grant-add-source-worker">
       <option value="">Choose a Worker</option>
@@ -83,5 +83,7 @@
 <p class="grant-warn">! {{.}}</p>{{end}}{{end}}
 
 {{define "grant_saved"}}<p class="grant-status" role="status">{{.}}</p>{{end}}
+
+{{define "grant_tie_stale"}}<p class="form-error" role="alert">{{.}}</p>{{end}}
 
 {{define "grant_note"}}<p class="form-error" role="alert">{{.}} <button type="button" class="btn btn-secondary" data-grant-reload>Reload the list</button></p>{{end}}

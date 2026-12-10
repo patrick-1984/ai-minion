@@ -668,12 +668,21 @@ func accessWorkers(e *accessEval, own func(AccessWorker) bool, only string) []op
 			continue
 		}
 		n, known := e.sharedNow(w)
+		var names []string
+		if known {
+			for _, name := range w.Sessions {
+				if e.shared(w.ID, name) {
+					names = append(names, name)
+				}
+			}
+			slices.SortFunc(names, ops.NaturalCompare)
+		}
 		people := true
 		if c, ok := e.f.Control[w.ID]; ok {
 			people = c.UserManaged
 		}
 		res = append(res, ops.AccessWorkerFacts{WorkerID: w.ID, WorkerName: w.Name, Owner: w.Owner, Online: w.Online,
-			Pending: w.Pending, Shares: n, SharesKnown: known, PeopleAndKeys: people, GrantsIn: in[w.ID], GrantsOut: out[w.ID]})
+			Pending: w.Pending, Shares: n, SharesKnown: known, Sessions: names, PeopleAndKeys: people, GrantsIn: in[w.ID], GrantsOut: out[w.ID]})
 	}
 	sort.SliceStable(res, func(i, j int) bool {
 		if c := ops.NaturalCompare(res[i].WorkerName, res[j].WorkerName); c != 0 {

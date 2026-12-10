@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -77,7 +78,8 @@ func (p GrantsPage) OpenAdd() bool {
 	return p.SourceWorker != "" && p.SourceSession != "" || p.ToWorker != ""
 }
 
-// GrantWorkerOption is one Worker of the Add dialog with its live sessions.
+// GrantWorkerOption is one Worker of the Add dialog with the sessions it
+// shares now.
 type GrantWorkerOption struct {
 	ID, Name, Owner string
 	Sessions        []string
@@ -86,15 +88,15 @@ type GrantWorkerOption struct {
 	// Android is true for the Minion Android app: Install apps is offered
 	// for its sessions only.
 	Android bool
-	// Online is false while the Worker is not connected: what it shares is
-	// not known then.
-	Online bool
+	// Online is false while the Worker is not connected. Known is false
+	// while what it shares is not known (offline).
+	Online, Known bool
 }
 
 // SharesText is what the Worker shares now, beside its name in the To list.
 func (o GrantWorkerOption) SharesText() string {
 	switch n := len(o.Sessions); {
-	case !o.Online:
+	case !o.Known:
 		return "(offline: what it shares is not known)"
 	case n == 0:
 		return "(shares 0 sessions !)"
@@ -137,6 +139,10 @@ type GrantRow struct {
 	Confirm      string
 	ConfirmLevel string
 	ConfirmFlags *grantFlags
+	// ConfirmUntil and ConfirmNote are the Until choice and the note of
+	// Edit, carried to the second step (empty: keep).
+	ConfirmUntil string
+	ConfirmNote  *string
 	// TargetAndroid is true when the target Worker is the Minion Android
 	// app: Edit offers Install apps.
 	TargetAndroid bool
@@ -146,9 +152,13 @@ type GrantRow struct {
 	// false while it is offline or not visible.
 	TargetShares int
 	TargetKnown  bool
-	// TieAll is the number of grants of the same source session, tied to a
-	// terminal, that the viewer may tie again in one step.
-	TieAll int
+	// TieAll are the grants of the same source session, shown in the same
+	// list, that the viewer may tie to the terminal running now in one step,
+	// each at the revision the list shows (this row's own included).
+	// TieShown is set when the list shows the grants of one Worker only: the
+	// button then says that it ties only the grants shown.
+	TieAll   []ops.GrantRevisionRef
+	TieShown bool
 }
 
 // Imported is true for a grant the conversion of a master session wrote.
@@ -176,16 +186,31 @@ func (g GrantRow) OffersPipe() bool {
 	return g.Admin && g.Converted && g.SourceScopeKey() == ops.GrantSourceSession && !g.Verified() && !g.Masked()
 }
 
-// TerminalGone is true for a grant tied to a terminal that is not running.
+// TerminalGone is true for a grant tied to a terminal that is not running,
+// as grant_list reports it (terminal_running), whatever cell of the matrix
+// the grant is credited with.
 func (g GrantRow) TerminalGone() bool {
-	return g.Verified() && g.Effect.Known && g.Effect.BlockedBy == ops.AccessBlockedSourceIncarnation
+	return g.Verified() && !g.TerminalRunning
 }
 
 // CanTie is true when the row offers "Tie to the terminal running now": a
-// tied grant whose terminal is gone, for an administrator or the owner of
+// tied grant whose terminal is gone while another prepared terminal of its
+// source session runs (terminal_ready), for an administrator or the owner of
 // both Workers (the rule of grant_bind).
 func (g GrantRow) CanTie() bool {
-	return g.TerminalGone() && !g.IsSuspended() && g.mayTie()
+	return g.TerminalGone() && g.TerminalReady && !g.IsSuspended() && g.mayTie()
+}
+
+// TieAllCount is the number of grants "Tie all" ties; TieAllRefs are the
+// grant ids with the revisions the list shows, as the form sends them.
+func (g GrantRow) TieAllCount() int { return len(g.TieAll) }
+
+func (g GrantRow) TieAllRefs() []string {
+	out := make([]string, 0, len(g.TieAll))
+	for _, ref := range g.TieAll {
+		out = append(out, ref.ID+"@"+strconv.FormatUint(ref.IfRevision, 10))
+	}
+	return out
 }
 
 func (g GrantRow) mayTie() bool {
@@ -195,8 +220,11 @@ func (g GrantRow) mayTie() bool {
 // Warnings are the sentences of the row that say why it may give nothing.
 func (g GrantRow) Warnings() []string {
 	var out []string
-	if g.TerminalGone() {
+	switch {
+	case g.TerminalGone() && g.TerminalReady:
 		out = append(out, "This grant works only from one terminal, which is not running. Tie it to the terminal running now, or revoke it.")
+	case g.TerminalGone():
+		out = append(out, "This grant works only from one terminal, which is not running, and no other prepared terminal of "+g.SourceSession+" runs now. Once one runs it can be tied to it; or revoke the grant.")
 	}
 	if g.TargetSession == "" && g.TargetKnown && g.TargetShares == 0 {
 		out = append(out, g.TargetWorker()+" shares no session now: this grant reaches nothing until it shares one.")
@@ -313,6 +341,18 @@ func (g GrantRow) ShellText() string {
 	return "Command shell: typing here from " + g.SourceSession + " is allowed without force. Every other check still applies."
 }
 
+// WhyURL is the Why? answer of the grant's pair: its named source session
+// and its target session, or the whole target Worker. Empty for a source of
+// a whole Worker or everyone, and where the viewer does not see both ends.
+func (g GrantRow) WhyURL() string {
+	if g.SourceScopeKey() != ops.GrantSourceSession {
+		return ""
+	}
+	return whyViewer{Admin: g.Admin, User: g.Viewer}.whyLink(
+		whyEnd{WorkerID: g.SourceWorkerID, Session: g.SourceSession, Owner: g.SourceOwner, Masked: g.SourceMasked},
+		whyEnd{WorkerID: g.TargetWorkerID, Session: g.TargetSession, Owner: g.TargetOwner, Masked: g.TargetMasked})
+}
+
 // Masked is true when the grant names a session the viewer may not see: the
 // row shows the name as the Hub gives it and offers nothing but Revoke.
 func (g GrantRow) Masked() bool { return g.SourceMasked || g.TargetMasked }
@@ -402,6 +442,9 @@ func (g GrantRow) UntilText() string {
 	}
 	return g.ExpiresAt.Time().Format("2 Jan 2006")
 }
+
+// HasEnd is true for a grant with an end date.
+func (g GrantRow) HasEnd() bool { return g.ExpiresAt != nil && !g.ExpiresAt.IsZero() }
 
 // ExpiresAtValue is the end of the grant in the form the operations read, so
 // that a change of the level keeps it.
@@ -529,7 +572,7 @@ func grantRows(r *http.Request, c OpCaller, u pageUser, workerID string) ([]Gran
 		}
 	}
 	names := grantUserNames(r, c, u, res.Grants)
-	_, workers := grantWorkers(r, u)
+	_, workers := grantChoices(r, u, matrix)
 	facts := map[string]ops.AccessWorkerFacts{}
 	converted := false
 	if matrix != nil {
@@ -550,49 +593,59 @@ func grantRows(r *http.Request, c OpCaller, u pageUser, workerID string) ([]Gran
 		row.Effect = grantEffect(row, matrix)
 		rows = append(rows, row)
 	}
-	// "Tie all grants of this session": the tied grants of one source
-	// session the viewer may tie, counted on each of them.
-	tied := map[[2]string]int{}
+	// "Tie all grants of this session": the grants of one source session in
+	// this list that the viewer may tie now, with the revisions shown. The
+	// button sends exactly these; a list of one Worker says so.
+	tie := map[[2]string][]ops.GrantRevisionRef{}
 	for _, g := range rows {
-		if g.Verified() && g.mayTie() && !g.IsSuspended() {
-			tied[[2]string{g.SourceWorkerID, g.SourceSession}]++
+		if g.CanTie() {
+			k := [2]string{g.SourceWorkerID, g.SourceSession}
+			tie[k] = append(tie[k], ops.GrantRevisionRef{ID: g.ID, IfRevision: g.Revision})
 		}
 	}
 	for i := range rows {
-		if rows[i].Verified() {
-			rows[i].TieAll = tied[[2]string{rows[i].SourceWorkerID, rows[i].SourceSession}]
+		if rows[i].CanTie() {
+			rows[i].TieAll = tie[[2]string{rows[i].SourceWorkerID, rows[i].SourceSession}]
+			rows[i].TieShown = workerID != ""
 		}
 	}
 	return rows, nil
 }
 
-// grantWorkers are the Workers and live sessions of the Add dialog, from the
-// snapshot the session list uses. A non-administrator may start a grant only
-// from a Worker of their own.
-func grantWorkers(r *http.Request, u pageUser) (sources, targets []GrantWorkerOption) {
-	src := currentLiveSource()
-	if src == nil {
+// grantChoices are the Workers and shared sessions of the Add form, and the
+// facts of its "shares N" warnings. They come from the Workers of the access
+// matrix m, which the Hub filters by ownership (an administrator sees every
+// Worker, anyone else their own) and which keeps a Worker whose People and
+// API keys are off. The session list of the dashboard only decorates them
+// with session codes and the Android flag: a Worker missing there stays a
+// choice. m is nil when the matrix could not be read: there is no choice
+// then. A non-administrator may start a grant only from a Worker of their own.
+func grantChoices(r *http.Request, u pageUser, m *ops.AccessMatrixResult) (sources, targets []GrantWorkerOption) {
+	if m == nil || len(m.Workers) == 0 {
 		return nil, nil
 	}
-	d, err := src.Snapshot(r, u.Admin)
-	if err != nil {
-		return nil, nil
-	}
-	sessions := map[string][]string{}
+	android := map[string]bool{}
 	codes := map[string]map[string]string{}
-	for _, s := range d.Sessions {
-		sessions[s.WorkerID] = append(sessions[s.WorkerID], s.Name)
-		if s.Code != "" {
-			if codes[s.WorkerID] == nil {
-				codes[s.WorkerID] = map[string]string{}
+	if src := currentLiveSource(); src != nil {
+		if d, err := src.Snapshot(r, u.Admin); err == nil {
+			for _, w := range d.Workers {
+				android[w.ID] = w.Android
 			}
-			codes[s.WorkerID][s.Name] = s.Code
+			for _, s := range d.Sessions {
+				if s.Code == "" {
+					continue
+				}
+				if codes[s.WorkerID] == nil {
+					codes[s.WorkerID] = map[string]string{}
+				}
+				codes[s.WorkerID][s.Name] = s.Code
+			}
 		}
 	}
-	for _, w := range d.Workers {
-		names := sessions[w.ID]
-		slices.SortFunc(names, ops.NaturalCompare)
-		o := GrantWorkerOption{ID: w.ID, Name: w.Name, Owner: w.Owner, Sessions: names, Codes: codes[w.ID], Android: w.Android, Online: w.Online}
+	for _, w := range m.Workers {
+		o := GrantWorkerOption{ID: w.WorkerID, Name: w.WorkerName, Owner: w.Owner, Sessions: slices.Clone(w.Sessions),
+			Codes: codes[w.WorkerID], Android: android[w.WorkerID], Online: w.Online, Known: w.SharesKnown}
+		slices.SortFunc(o.Sessions, ops.NaturalCompare)
 		targets = append(targets, o)
 		if u.Admin || w.Owner == u.Username {
 			sources = append(sources, o)
@@ -601,11 +654,21 @@ func grantWorkers(r *http.Request, u pageUser) (sources, targets []GrantWorkerOp
 	return sources, targets
 }
 
-// grantsPage builds the Grants section of the Access page. converted is the
-// state of the access model the matrix reported.
-func grantsPage(r *http.Request, c OpCaller, u pageUser, converted bool) (GrantsPage, error) {
-	p := GrantsPage{Admin: u.Admin, Converted: converted}
-	p.Sources, p.Targets = grantWorkers(r, u)
+// readAccessMatrix reads the access matrix for the choices of a form; nil
+// when it cannot be read.
+func readAccessMatrix(r *http.Request, c OpCaller) *ops.AccessMatrixResult {
+	var m ops.AccessMatrixResult
+	if err := c.CallOp(r, ops.OpAccessMatrix, ops.AccessMatrixArgs{}, &m); err != nil {
+		return nil
+	}
+	return &m
+}
+
+// grantsPage builds the Grants section of the Access page from the matrix m
+// of the same request (nil when it could not be read).
+func grantsPage(r *http.Request, c OpCaller, u pageUser, m *ops.AccessMatrixResult) (GrantsPage, error) {
+	p := GrantsPage{Admin: u.Admin, Converted: m != nil && m.Converted}
+	p.Sources, p.Targets = grantChoices(r, u, m)
 	q := r.URL.Query()
 	// ?worker=<id>: a Worker the page knows, or a well-formed id (the
 	// operation decides what it lists); anything else shows every grant.
@@ -665,12 +728,26 @@ func findGrantWorker(list []GrantWorkerOption, id string) (GrantWorkerOption, bo
 // operation. The operations answer all of them with the code "conflict", so
 // the revision conflict is told apart by its field or its message.
 func grantFailure(err error, row bool) string {
-	var oe *OpError
-	if row && errors.As(err, &oe) && (oe.Status == http.StatusConflict || oe.Code == "conflict") &&
-		(oe.Field == "if_revision" || strings.Contains(oe.Message, "changed meanwhile") || strings.Contains(oe.Message, "revision")) {
+	if row && grantRevisionConflict(err) {
 		return grantConflictText
 	}
 	return failureText(err)
+}
+
+// grantRevisionConflict tells whether err is the Hub's "the grant was changed
+// meanwhile" (a revision that is not the stored one).
+func grantRevisionConflict(err error) bool {
+	var oe *OpError
+	return errors.As(err, &oe) && (oe.Status == http.StatusConflict || oe.Code == "conflict") &&
+		(oe.Field == "if_revision" || strings.Contains(oe.Message, "changed meanwhile") || strings.Contains(oe.Message, "revision"))
+}
+
+// grantStale tells whether a change of several grants was refused because
+// the list it was decided on is no longer current: a grant changed (another
+// revision) or is gone.
+func grantStale(err error) bool {
+	var oe *OpError
+	return grantRevisionConflict(err) || errors.As(err, &oe) && (oe.Status == http.StatusNotFound || oe.Code == "not_found")
 }
 
 // splitSession reads a session choice "<worker id>|<session>" (ids never
@@ -755,7 +832,7 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 		handleGrantAdd(w, r, c, u)
 		return
 	case "summary":
-		handleGrantSummary(w, r, u)
+		handleGrantSummary(w, r, c, u)
 		return
 	case "set-level", "set-shell", "revoke", "approve", "show", "tie":
 	case "tie-all":
@@ -798,7 +875,21 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 			return
 		}
 		// The change is built from the grant as the Hub lists it, not from
-		// what the form carried.
+		// what the form carried; Until and Note are the choices of Edit.
+		untilChoice := f.Get("until")
+		if !slices.Contains([]string{"", "keep", "none", "7", "30"}, untilChoice) {
+			writeGrantNote(w, id, "Nothing was changed: choose until when the grant lasts.", false)
+			return
+		}
+		var note *string
+		if f.Get("note_offered") == "1" {
+			n := strings.TrimSpace(f.Get("note"))
+			if !utf8.ValidString(n) || utf8.RuneCountInString(n) > ops.MaxGrantNote {
+				writeGrantNote(w, id, "Nothing was changed: the note is longer than "+strconv.Itoa(ops.MaxGrantNote)+" characters.", false)
+				return
+			}
+			note = &n
+		}
 		rows, err := grantRows(r, c, u, "")
 		if err != nil {
 			writeGrantNote(w, id, "Nothing was changed: "+failureText(err), false)
@@ -812,16 +903,14 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 		case cur.Masked():
 			cur.Error = "This grant names a session you may not see: it can only be revoked."
 		case !cur.CanEdit():
-			cur.Error = "Nothing was changed: only an administrator, or the owner of both Workers of a grant an owner decided, can change its level."
+			cur.Error = "Nothing was changed: only an administrator, or the owner of both Workers of a grant an owner decided, can change it."
 		case cur.Revision != rev:
 			cur.Error = grantConflictText
 		case flagsSent && flags.refusal(level) != "":
 			cur.Error = "Nothing was changed: " + flags.refusal(level)
-		case f.Get("confirm") != "1" && grantRank(level) > grantRank(cur.Level) && grantWidens(level, cur.TargetSession, cur.SourceOwner, cur.TargetOwner):
-			until := "with no end"
-			if cur.ExpiresAt != nil && !cur.ExpiresAt.IsZero() {
-				until = "until " + cur.UntilText()
-			}
+		}
+		expires, until := grantEditUntil(cur, untilChoice)
+		if cur.Error == "" && f.Get("confirm") != "1" && grantRank(level) > grantRank(cur.Level) && grantWidens(level, cur.TargetSession, cur.SourceOwner, cur.TargetOwner) {
 			src := cur.SourceSession
 			if cur.SourceScopeKey() != ops.GrantSourceSession {
 				src = ""
@@ -831,6 +920,10 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 			if flagsSent {
 				cur.ConfirmFlags = &flags
 			}
+			if untilChoice != "keep" {
+				cur.ConfirmUntil = untilChoice
+			}
+			cur.ConfirmNote = note
 		}
 		if cur.Error != "" || cur.Confirm != "" {
 			writeFragmentTemplate(w, grantTemplates(), "grant_row", cur)
@@ -840,7 +933,10 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 			WriteArgs: newWriteArgs(), ID: id, IfRevision: rev, Level: level, SourceScope: cur.SourceScope,
 			SourceWorkerID: cur.SourceWorkerID, SourceSession: cur.SourceSession,
 			TargetWorkerID: cur.TargetWorkerID, TargetSession: cur.TargetSession,
-			ExpiresAt: cur.ExpiresAtValue(), Note: cur.Note,
+			ExpiresAt: expires, Note: cur.Note,
+		}
+		if note != nil {
+			a.Note = *note
 		}
 		// Edit sends the boxes it shows: a cleared box is an explicit false.
 		// Install apps counts only where Edit offered it.
@@ -950,35 +1046,64 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 	writeFragmentTemplate(w, grantTemplates(), "grant_row", row)
 }
 
-// handleGrantTieAll ties every grant of one source session that is tied to a
-// terminal, and that the viewer may tie, to the terminal that session runs
-// now, in one step (grant_bind with grants: all or none). The answer goes to
-// the status line of the page and the list reloads.
+// grantEditUntil is the end a change of Edit sends, and the words of it for
+// the confirmation: "keep" (or nothing chosen) keeps the stored end, "none"
+// removes it, "7" and "30" end the grant that many days from now.
+func grantEditUntil(cur GrantRow, choice string) (expires, words string) {
+	switch choice {
+	case "none":
+		return "", "with no end"
+	case "7", "30":
+		days, _ := strconv.Atoi(choice)
+		return time.Now().UTC().Add(time.Duration(days) * 24 * time.Hour).Format("2006-01-02T15:04:05.000Z"), "for " + choice + " days"
+	}
+	if cur.HasEnd() {
+		return cur.ExpiresAtValue(), "until " + cur.UntilText()
+	}
+	return "", "with no end"
+}
+
+// handleGrantTieAll ties the grants of one source session that the row's
+// "Tie all" button names, each at the revision the list showed, to the
+// terminal that session runs now, in one step (grant_bind with grants: all
+// or none). Nothing is read again: a grant that changed meanwhile makes the
+// Hub refuse the whole batch, and the page asks to review the current
+// grants. The answer goes to the status line of the page and the list
+// reloads.
 func handleGrantTieAll(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
-	id := strings.TrimSpace(r.PostForm.Get("id"))
-	rows, err := grantRows(r, c, u, "")
-	if err != nil {
-		writeGrantNote(w, id, "Nothing was changed: "+failureText(err), false)
-		return
-	}
-	cur, ok := findGrantRow(rows, id)
-	if !ok || !cur.Verified() || !cur.mayTie() {
-		writeGrantNote(w, id, "Nothing was changed: this grant is no longer listed as one you may tie.", false)
-		return
-	}
+	f := r.PostForm
+	id := strings.TrimSpace(f.Get("id"))
+	session := strings.TrimSpace(f.Get("source_session"))
 	var refs []ops.GrantRevisionRef
-	for _, g := range rows {
-		if g.Verified() && g.mayTie() && !g.IsSuspended() && g.SourceWorkerID == cur.SourceWorkerID && g.SourceSession == cur.SourceSession {
-			refs = append(refs, ops.GrantRevisionRef{ID: g.ID, IfRevision: g.Revision})
+	for _, v := range f["grant"] {
+		gid, revText, ok := strings.Cut(strings.TrimSpace(v), "@")
+		rev, err := strconv.ParseUint(revText, 10, 64)
+		if !ok || err != nil || rev == 0 || gid == "" {
+			writeGrantNote(w, id, "Nothing was changed: the button did not say which version of each grant it shows. Reload the list.", false)
+			return
 		}
+		refs = append(refs, ops.GrantRevisionRef{ID: gid, IfRevision: rev})
+	}
+	if len(refs) == 0 || len(refs) > ops.MaxGrantBindMany {
+		writeGrantNote(w, id, "Nothing was changed: the button named no grant to tie. Reload the list.", false)
+		return
 	}
 	on := true
 	var res ops.GrantSetResult
 	if err := c.CallOp(r, ops.OpGrantBind, ops.GrantBindArgs{WriteArgs: newWriteArgs(), Grants: refs, Bind: &on}, &res); err != nil {
+		if grantStale(err) {
+			// The list reloads with the grants as the Hub has them now.
+			w.Header().Set("HX-Trigger", grantsChangedEvent)
+			writeFragmentTemplate(w, grantTemplates(), "grant_tie_stale", "Nothing was changed: at least one of these grants changed after the list was shown. The list now shows the current grants: review them, then tie them again.")
+			return
+		}
 		writeGrantNote(w, id, "Nothing was changed: "+grantFailure(err, false), false)
 		return
 	}
-	text := "Tied " + strconv.Itoa(len(refs)) + " grants of " + cur.SourceSession + " to the terminal running now."
+	text := "Tied " + strconv.Itoa(len(refs)) + " grants to the terminal running now."
+	if session != "" {
+		text = "Tied " + strconv.Itoa(len(refs)) + " grants of " + session + " to the terminal running now."
+	}
 	ids := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		ids = append(ids, ref.ID)
@@ -1089,9 +1214,9 @@ func readGrantAdd(f url.Values, u pageUser, sources, targets []GrantWorkerOption
 		for _, t := range a.Targets {
 			o := grantWorkerOption(targets, t.WorkerID)
 			switch {
-			case !o.Online && o.Name != o.ID:
+			case !o.Known && o.Name != o.ID:
 				g.Warnings = append(g.Warnings, o.Name+" is offline: what it shares is not known.")
-			case o.Online && len(o.Sessions) == 0:
+			case o.Known && len(o.Sessions) == 0:
 				g.Warnings = append(g.Warnings, o.Name+" shares no session now. The grant is saved and reaches nothing until "+o.Name+" shares a session.")
 			}
 		}
@@ -1161,8 +1286,8 @@ func (g grantAdd) Sentence() string {
 
 // handleGrantSummary answers the live one-sentence summary of the Add form.
 // It writes nothing.
-func handleGrantSummary(w http.ResponseWriter, r *http.Request, u pageUser) {
-	sources, targets := grantWorkers(r, u)
+func handleGrantSummary(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
+	sources, targets := grantChoices(r, u, readAccessMatrix(r, c))
 	g := readGrantAdd(r.PostForm, u, sources, targets)
 	switch {
 	case g.Refusal != "":
@@ -1186,7 +1311,7 @@ type grantSummaryView struct {
 // together or none, with the boxes that were ticked. A refusal stays in the
 // form, which keeps every choice; a save closes it and reloads the list.
 func handleGrantAdd(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
-	sources, targets := grantWorkers(r, u)
+	sources, targets := grantChoices(r, u, readAccessMatrix(r, c))
 	g := readGrantAdd(r.PostForm, u, sources, targets)
 	switch {
 	case g.Missing != "":
