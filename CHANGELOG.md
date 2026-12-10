@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Workers need this update for the session names: the name is chosen by the Worker. The session list fix is in the Hub.
+
+### Fixed
+
+- **New sessions take the lowest free name.** A new session without a name is `minion-N` with the lowest N that is free on the Worker now, instead of the next number of a counter that never went back: after a reboot ended `minion-1` (a session that was not kept), the next new session is `minion-1` again, not `minion-2`. A name is free when no session of the terminal has it, no kept session holds it (a kept session that is not running yet comes back under its name) and a `select` share rule does not name it (so a new session is never shared by a rule made for a gone one). The Hub already treats a session that takes a gone session's name as a new session: settings and name-only grants of the old one do not carry over. Sessions that keep running across a Worker restart were and are listed as before (the Worker never forgets or ends them).
+- **Workers page: session list layout.** In a Worker's expanded session list, the session code, the name, the state and the keep box sit side by side on one row; a long name (such as a Claude app session `app-<hex>`) wraps inside its own column instead of running under the code, and the link's tooltip shows the full name.
+
 ## v0.33.3
 
 Hub only: Workers do not need this update. Nothing changed in the Worker, the clients (thin clients, Android app, tray, Claude desktop app) or the protocol; they can stay on v0.33.2. The release still builds every asset so that installers that pick a version find a complete release. Once the Hub runs v0.33.3, Android Workers whose app updates are set to automatic install it by themselves (an app restart with no change); set them to manual before the Hub update to keep them on v0.33.2.

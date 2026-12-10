@@ -446,3 +446,80 @@ func TestTmuxBusyClaudeDialogAfterPasteGetsNoEnter(t *testing.T) {
 		t.Fatalf("the Enter reached the dialog:\n%s", out)
 	}
 }
+
+// Owner report (v0.33.3): on a real tmux server, a Worker that starts again
+// (a new executor on the same socket and database) still lists the sessions
+// that kept running, and a new session takes the lowest name that is free
+// now: the name of a session that ended, and minion-1 again once the tmux
+// server itself is gone (the reboot of the report).
+func TestTmuxSessionCreateTakesTheLowestFreeNameAcrossRestarts(t *testing.T) {
+	srv := tmuxtest.New(t)
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	if err := st.SaveShare(store.ShareSelection{Mode: store.ShareAll}); err != nil {
+		t.Fatal(err)
+	}
+	start := func() *Executor {
+		t.Helper()
+		th, err := tmux.New(srv.Socket())
+		if err != nil {
+			t.Fatal(err)
+		}
+		ex, err := NewExecutor(Config{Host: th, Classifier: agentdetect.New(), State: st, Policy: NewPolicy(st), LockWait: 10 * time.Second})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ex
+	}
+	create := func(ex *Executor) string {
+		t.Helper()
+		res := realWrite(t, ex, ops.OpSessionCreate, ops.SessionCreateArgs{
+			WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Argv: []string{"cat"},
+		})
+		if res.Outcome != ops.OutcomeDelivered || res.Pane == nil {
+			t.Fatalf("create = %+v", res)
+		}
+		return res.Pane.Session
+	}
+	listed := func(ex *Executor) []string {
+		t.Helper()
+		raw, err := ex.Execute(context.Background(), Request{Op: ops.OpSessionsList, Actions: []ops.Action{ops.ActionRead}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var list ops.SessionsListResult
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, s := range list.Sessions {
+			out = append(out, s.Name)
+		}
+		return out
+	}
+
+	ex := start()
+	if a, b := create(ex), create(ex); a != "minion-1" || b != "minion-2" {
+		t.Fatalf("created %q and %q", a, b)
+	}
+	// The Worker starts again; its sessions ran on and are listed.
+	ex = start()
+	if got := listed(ex); strings.Join(got, ",") != "minion-1,minion-2" {
+		t.Fatalf("listed after a Worker restart: %v", got)
+	}
+	if _, err := srv.Tmux("kill-session", "-t", "=minion-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := create(ex); got != "minion-1" {
+		t.Fatalf("after minion-1 ended: %q, want minion-1", got)
+	}
+	// The tmux server ends (a reboot): every name is free again.
+	srv.Stop()
+	ex = start()
+	if got := create(ex); got != "minion-1" {
+		t.Fatalf("after the tmux server ended: %q, want minion-1", got)
+	}
+}

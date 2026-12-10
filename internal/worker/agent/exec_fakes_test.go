@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
 )
 
 // fakeClock is a store.Clock the test moves.
@@ -77,6 +79,11 @@ type fakeHost struct {
 	// createGone makes CreateSession start the program, which exits at once,
 	// so that no session is left, and then fail with createErr.
 	createGone bool
+	// createErrOnce clears createErr after it was returned once.
+	createErrOnce bool
+	// unlisted holds names that CreateSession reports as taken although
+	// ListSessions does not list them.
+	unlisted map[string]bool
 	// creates counts the programs CreateSession started.
 	creates    int
 	createCwd  string
@@ -108,6 +115,13 @@ func (h *fakeHost) addSession(name, command string) term.PaneRef {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.addLocked(name, command)
+}
+
+// removeSession ends the named session (its program exited, a reboot).
+func (h *fakeHost) removeSession(name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sessions = slices.DeleteFunc(h.sessions, func(s term.Session) bool { return s.Name == name })
 }
 
 func (h *fakeHost) addLocked(name, command string) term.PaneRef {
@@ -255,14 +269,20 @@ func (h *fakeHost) CreateSession(_ context.Context, name, cwd string, argv []str
 		h.addLocked(h.createRace, "bash")
 		h.createRace = ""
 	}
-	if h.createErr != nil {
+	if h.unlisted[name] {
+		return term.Session{}, fmt.Errorf("session %q: %w", name, tmux.ErrSessionExists)
+	}
+	if err := h.createErr; err != nil {
 		if h.createAfter {
 			h.addLocked(name, "bash")
 		}
 		if h.createAfter || h.createGone {
 			h.creates++
 		}
-		return term.Session{}, h.createErr
+		if h.createErrOnce {
+			h.createErr = nil
+		}
+		return term.Session{}, err
 	}
 	h.creates++
 	h.addLocked(name, "bash")

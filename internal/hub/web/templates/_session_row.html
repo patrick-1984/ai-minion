@@ -8,7 +8,7 @@
       <summary data-control="sessions-toggle">Show sessions<span class="sr-only"> on {{.Name}}</span></summary>
       <div class="details-body">
         <ul class="worker-session-list" aria-label="Sessions on {{.Name}}">
-          {{range .Sessions}}<li data-worker="{{.WorkerID}}" data-session="{{.Name}}" data-key="ws-{{.WorkerID}}-{{.Name}}">{{if .Code}}<code class="session-code" data-session-code="{{.Code}}">{{.Code}}</code> {{end}}<a href="{{.Path}}" data-control="session:{{.Name}}" data-inspect data-inspect-label="{{.Name}} on {{.Worker}}" aria-label="Open session {{.Name}} on {{.Worker}}">{{.Name}}</a> <span class="badge" data-state="{{.State}}">{{.StateLabel}}</span>{{if or .CanKeep .Keep}} {{template "keep_toggle" .}}{{end}}</li>
+          {{range .Sessions}}<li data-worker="{{.WorkerID}}" data-session="{{.Name}}" data-key="ws-{{.WorkerID}}-{{.Name}}">{{if .Code}}<code class="session-code" data-session-code="{{.Code}}">{{.Code}}</code> {{end}}<a href="{{.Path}}" data-control="session:{{.Name}}" data-inspect data-inspect-label="{{.Name}} on {{.Worker}}" aria-label="Open session {{.Name}} on {{.Worker}}" title="{{.Name}}"><span class="worker-session-name">{{.Name}}</span></a> <span class="badge" data-state="{{.State}}">{{.StateLabel}}</span>{{if or .CanKeep .Keep}} {{template "keep_toggle" .}}{{end}}</li>
           {{end}}
         </ul>{{if gt .SessionCount (len .Sessions)}}
         <a class="worker-session-more" href="{{.SessionsURL}}" data-control="sessions-all">All {{.SessionCount}} sessions</a>{{end}}

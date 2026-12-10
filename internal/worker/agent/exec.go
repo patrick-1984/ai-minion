@@ -34,7 +34,6 @@ type Classifier interface {
 // State is the Worker database as the executor uses it. *store.Store
 // implements it.
 type State interface {
-	NextSessionNumberContext(ctx context.Context) (int64, error)
 	GetResult(ctx context.Context, requestID string) (store.ResultRecord, bool, error)
 	PutResult(ctx context.Context, rec store.ResultRecord) error
 	ReplaceResult(ctx context.Context, rec store.ResultRecord) error
