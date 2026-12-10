@@ -90,10 +90,13 @@ func initRoute(ctx context.Context, env *Env) error {
 			}
 			return u.Username
 		},
-		Logger:         cfg.logger(),
-		UserManaged:    userManaged(st),
-		ContentManaged: contentManaged(st),
-		HiddenSessions: hiddenSessionsPolicy(hubPolicy, st),
+		Logger:      cfg.logger(),
+		UserManaged: userManaged(st),
+		// v0.34.0: the refusal of a Worker that is not user-managed names
+		// grants on a converted Hub.
+		AccessConverted: st.AccessConverted,
+		ContentManaged:  contentManaged(st),
+		HiddenSessions:  hiddenSessionsPolicy(hubPolicy, st),
 		// Each Worker's own choice (v0.23.0) wins over the caller's
 		// account-wide preference.
 		WorkerHiddenSessions: st,

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+Hub only: Workers do not need this update. Nothing changed in the Worker, the clients (thin clients, Android app, tray, Claude desktop app), the protocol, the wire format of the access map or signed calls; Workers of v0.31 to v0.33 keep working with this Hub, and older Workers are decided by the Hub alone as before. The release still builds every asset so that installers that pick a version find a complete release. Once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart with no change); set them to manual before the Hub update to keep them on v0.33.x.
+
+### Changed
+
+- **One access model: master sessions become grants.** Everything a session reaches on another Worker is now a grant. At its first start the Hub converts the stored settings of Minion control, in one transaction and before it opens any endpoint ([how](docs/guides/access.md#upgrading-to-v0340-master-sessions-become-grants)):
+  - a master session by name becomes one Control grant per Worker that accepted it (every shared session, or exactly the sessions a limited acceptance named), with the new **Pipe** box on;
+  - a session-bound (Verified) master becomes the same grants, tied to its prepared terminal, without the Pipe box;
+  - "Accepts control from: All Workers" becomes one grant per master session that exists at the upgrade; nothing is implied for master sessions or Workers that come later;
+  - the file and app boxes of an acceptance become the boxes of those grants, exactly where they gave that master the action before; a 0.8 "limited" master becomes grants to exactly its remaining targets;
+  - a master that gave nothing because its owner could not reach the target becomes a **suspended** grant (`converted_owner_rule`) for an administrator to approve or revoke;
+  - between two owners a converted grant stands on the owner of the calling Worker, whose administrator role carried that reach before; the audit log records each converted grant (`grant.create`, actor `system`, `converted_from=master`, who nominated and who accepted), each setting not carried over (`access.convert_drop`) and a summary (`access.convert`).
+  The conversion is checked before it commits: for every former master the Hub compares what it reached under the old rules with what its grants reach, and builds every Worker's access map to prove it fits. On a difference nothing is committed and the Hub keeps running on the old rules exactly as in v0.33.3, with the reason in the log. `MINION_ACCESS_CONVERSION=defer` keeps a database on the old rules for a start (an escape hatch). The Hub database moves to schema 0053.
+- **No way back after the conversion.** A converted database never returns to the old rules: revokes stay final, and mistakes are fixed forward by editing, suspending or revoking grants. A backup from before the conversion restores into this release or later (it converts again to the same grant ids, and the withdrawal list deletes again what was revoked); restoring it into v0.33.x or older after a converted grant was revoked is not supported ([backup and restore](docs/guides/backup-restore.md#removals-and-revocations-are-final)).
+- **The pipe box.** A Control grant from one named session can carry the box **Pipe** (administrators only, not on a grant tied to a terminal): the source then uses `pipe_send`, `pipe_read` and `pipe_wait` on that target without a call key, and the target's `pipe_accept_from` is not asked, as for a master session before. It is decided per call and per target; a call to any other target is decided by the call key or the bare identity as before. A `pipe_send` under a pipe grant names the grant in its audit row and counts as a use of it. The access map gives such a grant a second `control` rule, so Workers of v0.31 to v0.33 accept it unchanged.
+- **Verified is a grant tied to one terminal.** `grant_set` takes `verified` to create grants already tied to the prepared terminal running now, and `grant_bind` (no longer deprecated) ties one grant, or with `grants` every grant of a session together, to the terminal running now; nominating terminals is gone. A tied grant ends when its Worker's enrollment key changes.
+- **One Access page.** `/access` shows the Workers (what each shares, the switch **People and API keys**, which is about people and API keys and never about sessions, the grants that reach it), the Grants (Add access with several Workers under To, the boxes, the Pipe box, the tie, warnings such as "shares no session"), the matrix and **Why?**, which also answers for a whole Worker and for a session without any grant, names every blocker and lists every grant that covers a pair. `/access/grants`, `/access/why` and `/access/control` lead to their section. A session that holds no grant is refused with "this session holds no grant for another Worker; a person adds one in the Hub under Access".
+- **Old operations refused.** On a converted Hub `control_set_master`, `control_set_accept`, `control_set_bound_master`, `control_check`, `session_control_list`, `session_control_set` and the `accept_all` member of `control_set_worker` answer `conflict` with a pointer (`details.replaced_by`, `details.page`) to `grant_set`, `grant_bind` or `access_explain` and the Access page; `control_list` shows only the switch People and API keys. They are removed in the next release. Broad reach can no longer be created with an administrator API key, only by a person in a browser session.
+
+### What owners and administrators check after upgrading
+
+- **Access > Grants**: the rows marked "imported from Minion control". Revoke what is no longer wanted and set end dates where they fit; one revoke ends one pair.
+- Suspended rows with the cause `converted_owner_rule`: approve (the grant then stands on you) or revoke.
+- Verified coordinators: after the next restart of the prepared terminal, press **Tie all grants of this session** once.
+- Scripts and agents that called the old `control_*` operations: use `grant_set` (in a browser session), `grant_bind` and `access_explain`.
+
+### Documentation
+
+- [Access](docs/guides/access.md) is the one guide for the model, the page, the flows, the refusals and the upgrade; [Minion control](docs/guides/minion-control.md) and [Session control](docs/guides/session-control.md) say what became of them. The agents guide, `minion llm-help` and the plugin skill describe grants only; security, backup and restore, file transfer, Android apps, the pipe and API keys follow. The catalog and the guides say "browser session" where they said "fresh sign-in": no sign-in age is checked.
+
 ## v0.33.3
 
 Hub only: Workers do not need this update. Nothing changed in the Worker, the clients (thin clients, Android app, tray, Claude desktop app) or the protocol; they can stay on v0.33.2. The release still builds every asset so that installers that pick a version find a complete release. Once the Hub runs v0.33.3, Android Workers whose app updates are set to automatic install it by themselves (an app restart with no change); set them to manual before the Hub update to keep them on v0.33.2.

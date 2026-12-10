@@ -78,6 +78,8 @@ docker compose -f hub.yaml up -d
 
 With an exact tag, change `MINION_VERSION` (an environment variable or a `.env` file next to `hub.yaml`) first. A newer Hub upgrades its database when it starts. There is no database downgrade: an older Hub refuses a database that a newer one has changed, so take a [backup](../guides/backup-restore.md) before an update you may want to undo. The Hub identity (its fingerprint) does not change, but an update from 0.6 to 0.7 is not a plain pull: see the next section.
 
+The first start of v0.34.0 converts master sessions and "accepts control from" into grants, and a converted database does not go back ([what owners check afterwards](../guides/access.md#upgrading-to-v0340-master-sessions-become-grants)). To keep a database on the old rules for a start, add `MINION_ACCESS_CONVERSION: defer` under `environment:` in `hub.yaml` (an escape hatch; the default is `auto`).
+
 ### Let the Hub update itself (opt-in)
 
 From 0.9.0 an administrator can update the Hub from **Administration > Updates** (the left rail shows `vX → vY` when a newer release exists in the channel `update_channel`). It needs the Docker socket and a channel tag, both given by the overlay [`deploy/compose/hub.self-update.yaml`](../../deploy/compose/hub.self-update.yaml):

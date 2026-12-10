@@ -4,6 +4,12 @@ package api
 // let Workers accept control from other Workers. The grant a master session
 // holds is computed from these rows (store.SessionControl); the call path,
 // authz and origins are those of session control.
+//
+// On a Hub that runs on the one access model (v0.34.0) master sessions and
+// acceptances are grants: control_set_master, control_set_accept,
+// control_check and the accept_all member of control_set_worker are refused
+// with a pointer to grant_set and access_explain (access_replaced.go), and
+// control_list shows only the user-managed switch. The switch itself stays.
 
 import (
 	"context"
@@ -148,6 +154,14 @@ func (h controlHandlers) list(ctx context.Context, c *Call, _ ops.ControlListArg
 		return ops.ControlListResult{}, err
 	}
 	ws, _, err := h.state(ctx)
+	if err == nil && accessConverted(h.st) {
+		// One access model: the user-managed switch is the only setting
+		// left; master sessions and acceptances are grants (grant_list).
+		for i := range ws {
+			ws[i].AcceptAll, ws[i].Accepts, ws[i].Masters = false, []ops.ControlAccept{}, []ops.ControlMaster{}
+			ws[i].MasterCandidates, ws[i].BoundMasters = nil, nil
+		}
+	}
 	return ops.ControlListResult{Workers: ws}, err
 }
 
@@ -194,6 +208,14 @@ func (h controlHandlers) setWorker(ctx context.Context, c *Call, a ops.ControlSe
 		return ops.WriteResult{}, err
 	}
 	c.AuditDetail = workerControlDetail(a)
+	if accessConverted(h.st) {
+		if a.AcceptAll != nil {
+			return ops.WriteResult{}, errMastersAreGrants(ops.OpControlSetWorker + " accept_all")
+		}
+		// "Accepts all Workers" is no setting any more: what was seen of it
+		// is no precondition.
+		a.IfAcceptAll = nil
+	}
 	if err := h.st.SetWorkerControlIfSeen(ctx, a.WorkerID, owners[0], a.UserManaged, a.AcceptAll, a.IfUserManaged, a.IfAcceptAll); err != nil {
 		return ops.WriteResult{}, ownerErr(err)
 	}
@@ -201,6 +223,9 @@ func (h controlHandlers) setWorker(ctx context.Context, c *Call, a ops.ControlSe
 }
 
 func (h controlHandlers) setMaster(ctx context.Context, c *Call, a ops.ControlSetMasterArgs) (ops.WriteResult, error) {
+	if accessConverted(h.st) {
+		return ops.WriteResult{}, errMastersAreGrants(ops.OpControlSetMaster)
+	}
 	m, err := h.known(ctx, a.WorkerID)
 	if err != nil {
 		return ops.WriteResult{}, err
@@ -239,6 +264,9 @@ func (h controlHandlers) setMaster(ctx context.Context, c *Call, a ops.ControlSe
 }
 
 func (h controlHandlers) setAccept(ctx context.Context, c *Call, a ops.ControlSetAcceptArgs) (ops.WriteResult, error) {
+	if accessConverted(h.st) {
+		return ops.WriteResult{}, errMastersAreGrants(ops.OpControlSetAccept)
+	}
 	m, err := h.known(ctx, a.WorkerID, a.SourceWorkerID)
 	if err != nil {
 		return ops.WriteResult{}, err
@@ -349,6 +377,9 @@ func pinned(owners string, ok bool) ([]string, error) {
 func (h controlHandlers) check(ctx context.Context, c *Call, a ops.ControlCheckArgs) (ops.ControlCheckResult, error) {
 	if err := requireHubWideScope(c.Principal); err != nil {
 		return ops.ControlCheckResult{}, err
+	}
+	if accessConverted(h.st) {
+		return ops.ControlCheckResult{}, errCheckIsExplain()
 	}
 	m, err := h.known(ctx, a.WorkerID)
 	if err != nil {

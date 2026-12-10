@@ -2,13 +2,13 @@
 
 Back to the [README](../../README.md). Related: [API keys and MCP](api-keys-and-mcp.md), [AI agents](agents.md), [Access](access.md).
 
-A Claude Code session that drives other Minion sessions (a master session, or one that holds a grant) sends many small commands: read a screen, type a prompt, press Enter. In auto mode, Claude Code's classifier often stops these calls and asks you, because typing into another terminal looks like a risky action to it. A **standing allow rule** is your approval, given once, for a fixed list of Minion tools on Workers and sessions you choose. Claude Code then runs those calls without asking, and `minion mcp` refuses those tools on any other Worker or session. Everything else is still asked.
+A Claude Code session that drives other Minion sessions (one that holds grants) sends many small commands: read a screen, type a prompt, press Enter. In auto mode, Claude Code's classifier often stops these calls and asks you, because typing into another terminal looks like a risky action to it. A **standing allow rule** is your approval, given once, for a fixed list of Minion tools on Workers and sessions you choose. Claude Code then runs those calls without asking, and `minion mcp` refuses those tools on any other Worker or session. Everything else is still asked.
 
 ## What is allowed
 
 One rule holds:
 
-- **Ops**: the Minion MCP tools Claude Code may run without a prompt. The default is the session ops of a master: `send_text`, `send_keys`, `answer`, `session_snapshot`, `session_capture`, `sessions_list`, `workers_list`, `pipe_send`, `pipe_read`. No admin op is ever in the default. You can list other tools of `minion mcp` with `--ops` (for example `set_task`); the command then warns you. Ops that `minion mcp` does not serve, such as `invitation_create`, cannot be allowed: they stay on the normal path, which asks you.
+- **Ops**: the Minion MCP tools Claude Code may run without a prompt. The default is the session ops of a session that drives others: `send_text`, `send_keys`, `answer`, `session_snapshot`, `session_capture`, `sessions_list`, `workers_list`, `pipe_send`, `pipe_read`. No admin op is ever in the default. You can list other tools of `minion mcp` with `--ops` (for example `set_task`); the command then warns you. Ops that `minion mcp` does not serve, such as `invitation_create`, cannot be allowed: they stay on the normal path, which asks you.
 - **Targets**: one or more Workers, by id, and optionally the session names on them. Without `--session` the rule reaches every session of those Workers.
 
 A rule changes two files, both yours and both outside any project:
@@ -29,7 +29,7 @@ The target is judged as it will run:
 
 Explicit allow rules are applied before the auto mode classifier, so a matching call runs without a prompt and without a classifier verdict. A Minion write that the allowlist refuses never reaches the target.
 
-Nothing in Minion's own checks changes: the Hub still decides every call (sharing, grants, master sessions, preview-only Workers, approvals). A rule only saves the Claude Code prompt for calls Minion would allow anyway. Nothing is sent to, or shown in, the sessions you control.
+Nothing in Minion's own checks changes: the Hub still decides every call (sharing, grants, preview-only Workers, approvals). A rule only saves the Claude Code prompt for calls Minion would allow anyway. Nothing is sent to, or shown in, the sessions you control.
 
 ## Grant
 
@@ -72,7 +72,7 @@ Every write sent under a rule carries the rule id to the Hub. The Hub audit even
 ## The security trade-off, in plain words
 
 - **You give up a prompt, not a check.** Without a rule, you see and approve each command. With a rule, Claude Code types into the chosen sessions on its own, as often as it decides to, for as long as the rule exists. If the agent is confused or is steered by something it read (a web page, a file, another session's screen), it can send unwanted input to those sessions without asking you. Minion still enforces who may reach what, but within the rule nobody asks.
-- **A rule is per user, not per session.** The settings are your Claude Code user settings, so every Claude Code session of your user with the `minion` server gets the same tools without a prompt. The Hub still decides by the calling session: a session on another Worker is reached only from a session that holds a grant or a master nomination there, so another session of yours without one is refused by the Hub. Targets on the same Worker as `minion mcp` are reached by any of your sessions there.
-- **Keep rules narrow.** Name sessions, not whole Workers, where you can. Prefer a dedicated shell session for the master over a session where you work yourself. Leave `send_keys` and `answer` out with `--ops` if you only need reads and prompts.
+- **A rule is per user, not per session.** The settings are your Claude Code user settings, so every Claude Code session of your user with the `minion` server gets the same tools without a prompt. The Hub still decides by the calling session: a session on another Worker is reached only from a session that holds a grant there, so another session of yours without one is refused by the Hub. Targets on the same Worker as `minion mcp` are reached by any of your sessions there.
+- **Keep rules narrow.** Name sessions, not whole Workers, where you can. Prefer a dedicated shell session for the coordinating agent over a session where you work yourself. Leave `send_keys` and `answer` out with `--ops` if you only need reads and prompts.
 - **The allowlist is a file of your user.** A program that runs as you, including a shell command an agent runs, could edit it or your Claude Code settings. Claude Code asks or its classifier reviews such writes, but they are not impossible. Revoke rules you no longer need, and check `minion claude status` from time to time.
 - **Revoke is immediate** for new calls; a call that already left is not recalled.

@@ -6,10 +6,14 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
-// Names of the Minion control operations (v0.9.0, A17). A session controls
-// sessions on other Workers only when it is a master session on its Worker
-// and the target Worker accepts control from that Worker; every other
-// session is a slave session. All of them are administrator operations.
+// Names of the Minion control operations (v0.9.0, A17). On a Hub that still
+// runs on the old rules a session controls sessions on other Workers when it
+// is a master session on its Worker and the target Worker accepts control
+// from that Worker. On a Hub that converted them into grants (v0.34.0, the
+// one access model) only the user-managed switch is left: the operations for
+// master sessions, acceptances and terminal nominations are refused with
+// conflict and a pointer to grant_set, and they are removed in the next
+// release. All of them are administrator operations.
 const (
 	OpControlList           = "control_list"
 	OpControlSetWorker      = "control_set_worker"
@@ -226,25 +230,25 @@ var guardControlOwner = Guard{Name: "control_owner_unchanged", Class: GuardKeep,
 
 func init() {
 	manage := MustActionSet(ActionManage)
-	Register(Op{Name: OpControlList, Summary: "List every Worker's Minion control: user-managed, which Workers it accepts control from, its master sessions (admin only).",
+	Register(Op{Name: OpControlList, Summary: "List every Worker's user-managed switch (people and API keys may use its sessions) and, on a Hub that still runs on the old rules, its acceptances and master sessions (admin only).",
 		Scope: ScopeHub, Actions: manage,
 		Args: reflect.TypeFor[ControlListArgs](), Result: reflect.TypeFor[ControlListResult]()})
 	// The setters are writes: the dispatcher audits each one (also when it is
 	// refused) with the changed Worker as target, and a request id makes a
 	// repeat safe.
-	Register(Op{Name: OpControlSetWorker, Summary: "Set whether people and API keys control a Worker (user-managed) and whether it accepts control from all Workers (admin only).",
+	Register(Op{Name: OpControlSetWorker, Summary: "Set whether people and API keys may use a Worker's sessions (user-managed; never about sessions of other Workers). accept_all works only on a Hub that still runs on the old rules and is removed in the next release (admin only).",
 		Scope: ScopeHub, Actions: manage, Write: true, Guards: []Guard{guardWorkerKnown, guardControlOwner},
 		Args: reflect.TypeFor[ControlSetWorkerArgs](), Result: reflect.TypeFor[WriteResult]()})
-	Register(Op{Name: OpControlSetMaster, Summary: "Nominate a session as a master session on its Worker, or make it a slave session again (admin only).",
+	Register(Op{Name: OpControlSetMaster, Summary: "Deprecated, removed in the next release: nominate a master session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
 		Scope: ScopeHub, Actions: manage, Write: true, Guards: []Guard{guardWorkerKnown, guardControlOwner},
 		Args: reflect.TypeFor[ControlSetMasterArgs](), Result: reflect.TypeFor[WriteResult]()})
-	Register(Op{Name: OpControlSetBoundMaster, Summary: "Nominate or revoke a verified terminal incarnation (admin only).",
+	Register(Op{Name: OpControlSetBoundMaster, Summary: "Deprecated, removed in the next release: nominate or revoke a verified terminal on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set with verified, or grant_bind (admin only).",
 		Scope: ScopeHub, Actions: manage, Write: true, Guards: []Guard{guardWorkerKnown, guardControlOwner},
 		Args: reflect.TypeFor[ControlSetBoundMasterArgs](), Result: reflect.TypeFor[WriteResult]()})
-	Register(Op{Name: OpControlSetAccept, Summary: "Let a Worker accept control from another Worker's master sessions (optionally only some sessions), or stop it (admin only).",
+	Register(Op{Name: OpControlSetAccept, Summary: "Deprecated, removed in the next release: let a Worker accept another Worker's master sessions on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
 		Scope: ScopeHub, Actions: manage, Write: true, Guards: []Guard{guardWorkerKnown, guardControlOwner},
 		Args: reflect.TypeFor[ControlSetAcceptArgs](), Result: reflect.TypeFor[WriteResult]()})
-	Register(Op{Name: OpControlCheck, Summary: "Explain which master sessions may control a session, or why none can (admin only).",
+	Register(Op{Name: OpControlCheck, Summary: "Deprecated, removed in the next release: explain which master sessions reach a session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use access_explain (admin only).",
 		Scope: ScopeHub, Actions: manage,
 		Args: reflect.TypeFor[ControlCheckArgs](), Result: reflect.TypeFor[ControlCheckResult]()})
 }

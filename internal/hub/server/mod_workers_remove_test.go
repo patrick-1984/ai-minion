@@ -43,6 +43,13 @@ func startRemoveHub(t *testing.T) *apiHub {
 // service, so that a test can connect a Worker to the real endpoint.
 func startRemoveHubWithService(t *testing.T) (*apiHub, *workers.Service) {
 	t.Helper()
+	return startRemoveHubConverted(t, false)
+}
+
+// startRemoveHubConverted is startRemoveHubWithService on a Hub that converts
+// to the one access model at its start (converted) or keeps the old rules.
+func startRemoveHubConverted(t *testing.T, converted bool) (*apiHub, *workers.Service) {
+	t.Helper()
 	var svc *workers.Service
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
 	t.Setenv("MINION_ADMIN_PASSWORD", "remove-integration-pw-1")
@@ -91,7 +98,7 @@ func startRemoveHubWithService(t *testing.T) (*apiHub, *workers.Service) {
 	}
 	// These tests exercise the old rules of Minion control and session
 	// control, which a database that is not converted keeps in v0.34.0.
-	ah.h = startHub(t, &Config{DataDir: hubstore.Dir(t), DeferAccessConversion: true}, r)
+	ah.h = startHub(t, &Config{DataDir: hubstore.Dir(t), DeferAccessConversion: !converted}, r)
 	ah.hc = newHubClient(t, ah.h, "https")
 	return ah, svc
 }

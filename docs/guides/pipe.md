@@ -43,6 +43,8 @@ minion worker config set call_api_key_file /home/me/.config/minion-call-key
 
 `pipe_accept_from` is a local setting. No Hub operation, key or administrator can change it; only someone with access to the Worker's own configuration can. A refused message is answered `pipe_origin_refused`, nothing reaches the session, and the Worker's local audit records the refusal with the origin the Hub reported. The same rule covers `send_text`, `send_keys`, `answer` and `set_task`, not only `pipe_send`. The Hub derives the origin from the authenticated caller (never from the request), and a Worker refuses a message that arrives without one.
 
+**Without a call key: the Pipe box of a grant.** A session that holds a Control grant with the box **Pipe** for a target (only an administrator ticks it; one named source session, not tied to a terminal; [the pipe box](access.md#the-pipe-box)) uses the pipe of that target without a call key, and the target's `pipe_accept_from` is not asked for a call the grant covers, as for a master session before v0.34.0. A call to a target no such grant covers is decided as above, by the call key and `pipe_accept_from`.
+
 The honest limit: this protects each Worker against a compromised **peer Worker** (or its agent) while the Hub is honest. A compromised Hub or administrator can still reach the sessions it may reach ([security](../security.md)).
 
 ## When no reply turn appears
