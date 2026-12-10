@@ -22,6 +22,21 @@
     });
     var none = document.getElementById("grant-none");
     if (none) { none.hidden = rows.length === 0 || shown > 0; }
+    // Tie all ties only grants the page shows: while the filter hides one of
+    // its grants, the button is off.
+    document.querySelectorAll('form[hx-post="/access/grants/tie-all"]').forEach(function (form) {
+      var hidden = false;
+      form.querySelectorAll('input[name="grant"]').forEach(function (input) {
+        var id = (input.value || "").split("@")[0];
+        var tr = document.getElementById("grant-" + id);
+        if (!tr || tr.hidden) { hidden = true; }
+      });
+      var btn = form.querySelector("button[type=submit]");
+      if (btn) {
+        btn.disabled = hidden;
+        btn.title = hidden ? "Some of these grants are hidden by the filter: clear it to tie them all." : "";
+      }
+    });
   }
   [filter, between, off].forEach(function (el) {
     if (el) { el.addEventListener(el.type === "checkbox" ? "change" : "input", apply); }

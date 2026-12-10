@@ -791,18 +791,17 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 		// A revoked converted grant (v0.34.0) keeps its pair, read from the
 		// source and the target of its audit row.
 		queries = append(queries, heldQuery{"audit_events", `SELECT grant_id, MIN(ts), MAX(source), MAX(target),
-			 MAX(CASE WHEN detail LIKE '%converted_from=master%' THEN 1 ELSE 0 END) FROM audit_events
+			 MAX(CASE WHEN detail LIKE '%converted_from=master%' THEN detail ELSE '' END) FROM audit_events
 			 WHERE action = '` + AuditActionGrantRevoke + `' AND outcome = 'success' AND grant_id <> ''
 			 GROUP BY grant_id ORDER BY 2, 1`, func(r *sql.Rows) (Withdrawal, error) {
-			var id, source, target string
+			var id, source, target, detail string
 			var at int64
-			var converted bool
-			if err := r.Scan(&id, &at, &source, &target, &converted); err != nil {
+			if err := r.Scan(&id, &at, &source, &target, &detail); err != nil {
 				return Withdrawal{}, err
 			}
 			w := line(WithdrawalGrantRevoked, id, nil, 0, at)
-			if converted {
-				w.Pair = auditGrantPair(source, target)
+			if detail != "" {
+				w.Pair = auditGrantPair(source, target, detail)
 			}
 			return w, nil
 		}})
@@ -815,17 +814,36 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 	return out, nil
 }
 
-// auditGrantPair is the pair of a grant from the source ("<worker>:<session>")
-// and the target ("<worker>:<session>" or "<worker>:*") of its audit row; nil
-// when they do not name one session and one target Worker.
-func auditGrantPair(source, target string) *GrantPair {
-	sw, ss, ok1 := strings.Cut(source, ":")
-	tw, ts, ok2 := strings.Cut(target, ":")
-	if !ok1 || !ok2 || sw == "" || ss == "" || ss == "*" || tw == "" || ts == "" {
+// auditGrantPair is the pair of a converted grant from the source
+// ("<worker>:<session>") and the target ("<worker>:<session>", or
+// "<worker>:*" for the whole Worker) of its revoke audit row, read with the
+// scopes its detail names (source_scope, target_scope): a session may be
+// named "*". Nil when the row does not name one source session (a row
+// without the scopes, or another scope).
+func auditGrantPair(source, target, detail string) *GrantPair {
+	scope := map[string]string{}
+	for _, kv := range strings.Fields(detail) {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			scope[k] = v
+		}
+	}
+	if scope["source_scope"] != GrantSourceSession {
 		return nil
 	}
-	if ts == "*" {
+	sw, ss, ok1 := strings.Cut(source, ":")
+	tw, ts, ok2 := strings.Cut(target, ":")
+	if !ok1 || !ok2 || sw == "" || ss == "" || tw == "" {
+		return nil
+	}
+	switch scope["target_scope"] {
+	case "worker":
 		ts = ""
+	case "session":
+		if ts == "" {
+			return nil
+		}
+	default:
+		return nil
 	}
 	return &GrantPair{SourceWorkerID: sw, SourceSession: ss, TargetWorkerID: tw, TargetSession: ts}
 }

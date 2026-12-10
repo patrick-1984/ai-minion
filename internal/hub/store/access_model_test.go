@@ -210,7 +210,7 @@ func TestWithdrawnConvertedPairEndsOverlappingConvertedGrants(t *testing.T) {
 	// The list rebuilt from the audit log of a revoke keeps the pair, also
 	// when the list already names the grant without one.
 	if err := s.InsertAudit(ctx, nil, AuditRow{ID: NewID(), TS: 5, Actor: "user:root", Action: AuditActionGrantRevoke, Target: "w2:*",
-		Outcome: "success", Source: "w1:lead", GrantID: "g-lead", Detail: "level=control authority=owner rev=1 converted_from=master"}); err != nil {
+		Outcome: "success", Source: "w1:lead", GrantID: "g-lead", Detail: "level=control authority=owner rev=1 converted_from=master source_scope=session target_scope=worker"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.appendWithdrawals(Withdrawal{Kind: WithdrawalGrantRevoked, ID: "g-lead", At: withdrawalAt(5)}); err != nil {
@@ -232,5 +232,28 @@ func TestWithdrawnConvertedPairEndsOverlappingConvertedGrants(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the pair of the revoke was not rebuilt from the audit log: %+v", got.Pairs)
+	}
+}
+
+// A session may be named "*": the pair of a revoke is read with the scopes
+// the audit row names, not from the text alone.
+func TestAuditGrantPairReadsTheScopes(t *testing.T) {
+	for _, c := range []struct {
+		source, target, detail string
+		want                   *GrantPair
+	}{
+		{"w1:*", "w2:x", "converted_from=master source_scope=session target_scope=session",
+			&GrantPair{SourceWorkerID: "w1", SourceSession: "*", TargetWorkerID: "w2", TargetSession: "x"}},
+		{"w1:a", "w2:*", "converted_from=master source_scope=session target_scope=session",
+			&GrantPair{SourceWorkerID: "w1", SourceSession: "a", TargetWorkerID: "w2", TargetSession: "*"}},
+		{"w1:a", "w2:*", "converted_from=master source_scope=session target_scope=worker",
+			&GrantPair{SourceWorkerID: "w1", SourceSession: "a", TargetWorkerID: "w2"}},
+		{"w1:a", "w2:*", "converted_from=master", nil},
+		{"w1:*", "w2:x", "converted_from=master source_scope=worker target_scope=session", nil},
+	} {
+		got := auditGrantPair(c.source, c.target, c.detail)
+		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
+			t.Errorf("%s %s %q = %+v, want %+v", c.source, c.target, c.detail, got, c.want)
+		}
 	}
 }

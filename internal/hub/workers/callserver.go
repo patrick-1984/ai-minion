@@ -614,6 +614,10 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		pipeCall      *pipeAuth
 		pipeArgs      any
 		pipeReqWorker string
+		// pipeAnswer is the answer to a name that several Workers of the
+		// pipe grants take; it is given after the proof check, so a call
+		// without the proof it needs is refused (and audited) as such.
+		pipeAnswer error
 	)
 	if pipeOps[authOp] {
 		pipe, perr := s.lookupPipe(ctx, workerID, req.SourceSession)
@@ -627,12 +631,12 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		if perr != nil {
 			var pe *proto.Error
 			if errors.As(perr, &pe) && pe.Code != proto.CodeInternal {
-				fail(perr) // a name that several Workers of the grants take
+				pipeAnswer = perr // a name that several Workers of the grants take
+			} else {
+				s.log.Error("workers: cannot read or judge the pipe grants", "worker_id", workerID, "error", perr.Error())
+				fail(proto.NewError(proto.CodeInternal, ""))
 				return
 			}
-			s.log.Error("workers: cannot read or judge the pipe grants", "worker_id", workerID, "error", perr.Error())
-			fail(proto.NewError(proto.CodeInternal, ""))
-			return
 		}
 	}
 	if pipeCall != nil {
@@ -660,6 +664,10 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 			s.auditEvent(ctx, ev)
 		}
 		fail(err)
+		return
+	}
+	if pipeAnswer != nil {
+		fail(pipeAnswer)
 		return
 	}
 	args, reqWorker := pipeArgs, pipeReqWorker

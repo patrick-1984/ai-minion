@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -311,8 +312,14 @@ type workerState struct {
 	// instTouched is when the instances of the listed names were last all
 	// written to the instance store (see [instanceTouchEvery]).
 	instTouched time.Time
-	updated     time.Time
-	synced      bool // the current connection sent its snapshot
+	// pendingReplace are the replaced terminals whose write (the new
+	// instance with the purge of the old terminal's settings) has not
+	// committed yet, by name: the first-seen time of the new terminal, the
+	// cutoff of that purge. Every later write of instances of the Worker
+	// carries them, until one commits.
+	pendingReplace map[string]int64
+	updated        time.Time
+	synced         bool // the current connection sent its snapshot
 	// probe asks this connection for the share rule it has now (see
 	// [Link.SetShareProbe]); nil when the connection has no such port.
 	probe shareProber
@@ -930,7 +937,7 @@ const instanceTouchEvery = time.Hour
 func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]string) {
 	at := h.now()
 	touch := h.instStore != nil && (w.instTouched.IsZero() || at.Sub(w.instTouched) >= instanceTouchEvery)
-	if len(changed) == 0 && !touch {
+	if len(changed) == 0 && !touch && len(w.pendingReplace) == 0 {
 		return
 	}
 	if w.instances == nil {
@@ -938,38 +945,31 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 	}
 	// A name whose last known instance was another one is a replaced
 	// terminal: what was set up for the old one is purged in the write that
-	// stores the new instance, before its new first-seen time.
-	var replaced map[string]int64
-	prevOf := map[string]string{}
+	// stores the new instance, before its first-seen time. A replacement
+	// stays pending, with that first cutoff, until a write commits it.
 	for n, id := range changed {
 		if prev := w.instances[n]; prev != "" && prev != id {
 			if at := w.firstSeen[n]; at > 0 {
-				if replaced == nil {
-					replaced = map[string]int64{}
+				if w.pendingReplace == nil {
+					w.pendingReplace = map[string]int64{}
 				}
-				replaced[n], prevOf[n] = at, prev
+				if _, held := w.pendingReplace[n]; !held {
+					w.pendingReplace[n] = at
+				}
 			}
 		}
 	}
 	for n, id := range changed {
 		w.instances[n] = id
 	}
-	// A replacement whose write fails stays pending: the old instance is
-	// remembered again, so the next report of the name is again a
-	// replacement and its write purges the old terminal's settings.
-	undo := func() {
-		for n, prev := range prevOf {
-			if w.instances[n] == changed[n] {
-				w.instances[n] = prev
-			}
-		}
-	}
 	if len(w.instances) > 2*maxSessionsPerWorker {
 		// Bounded like the store: forget the names that are not listed now.
 		for n := range w.instances {
 			if _, ok := w.sessions[n]; !ok {
 				if _, now := changed[n]; !now {
-					delete(w.instances, n)
+					if _, pending := w.pendingReplace[n]; !pending {
+						delete(w.instances, n)
+					}
 				}
 			}
 		}
@@ -989,21 +989,38 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 			save[n] = id
 		}
 	}
+	// Every pending replacement goes with this write: its new instance and
+	// the purge of its old terminal, with the first cutoff.
+	var replaced map[string]int64
+	if len(w.pendingReplace) > 0 {
+		if !touch {
+			save = maps.Clone(save)
+		}
+		replaced = maps.Clone(w.pendingReplace)
+		for n := range replaced {
+			if id := w.instances[n]; id != "" {
+				save[n] = id
+			}
+		}
+	}
 	if len(save) == 0 {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), instanceSaveTimeout)
 	defer cancel()
 	var err error
-	if rp, ok := h.instStore.(InstanceReplacer); ok && len(replaced) > 0 {
+	rp, canReplace := h.instStore.(InstanceReplacer)
+	if canReplace && len(replaced) > 0 {
 		err = rp.SaveSessionInstancesReplacing(ctx, w.id, save, replaced)
 	} else {
 		err = h.instStore.SaveSessionInstances(ctx, w.id, save)
 	}
 	if err != nil {
 		h.log.Warn("workers: the session instances could not be stored", "worker_id", w.id, "error", err.Error())
-		undo()
 		return
+	}
+	for n := range replaced {
+		delete(w.pendingReplace, n)
 	}
 	if touch {
 		w.instTouched = at

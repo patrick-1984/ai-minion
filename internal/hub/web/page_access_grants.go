@@ -190,7 +190,9 @@ func (g GrantRow) OffersPipe() bool {
 // as grant_list reports it (terminal_running), whatever cell of the matrix
 // the grant is credited with.
 func (g GrantRow) TerminalGone() bool {
-	return g.Verified() && !g.TerminalRunning
+	// The Hub gives the state of the terminal only to a viewer who sees the
+	// source session: for anyone else it is unknown, not gone.
+	return g.Verified() && !g.TerminalRunning && !g.SourceMasked
 }
 
 // CanTie is true when the row offers "Tie to the terminal running now": a
@@ -898,7 +900,7 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 		cur, ok := findGrantRow(rows, id)
 		switch {
 		case !ok:
-			writeFragmentTemplate(w, grantTemplates(), "grant_row", GrantRow{Grant: ops.Grant{ID: id}, Gone: true, Error: "Nothing was changed."})
+			writeGrantRow(w, GrantRow{Grant: ops.Grant{ID: id}, Gone: true, Error: "Nothing was changed."})
 			return
 		case cur.Masked():
 			cur.Error = "This grant names a session you may not see: it can only be revoked."
@@ -926,7 +928,7 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 			cur.ConfirmNote = note
 		}
 		if cur.Error != "" || cur.Confirm != "" {
-			writeFragmentTemplate(w, grantTemplates(), "grant_row", cur)
+			writeGrantRow(w, cur)
 			return
 		}
 		a := ops.GrantSetArgs{
@@ -965,7 +967,7 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 		cur, ok := findGrantRow(rows, id)
 		switch {
 		case !ok:
-			writeFragmentTemplate(w, grantTemplates(), "grant_row", GrantRow{Grant: ops.Grant{ID: id}, Gone: true, Error: "Nothing was changed."})
+			writeGrantRow(w, GrantRow{Grant: ops.Grant{ID: id}, Gone: true, Error: "Nothing was changed."})
 			return
 		case cur.Masked():
 			cur.Error = "This grant names a session you may not see: it can only be revoked."
@@ -977,7 +979,7 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 			cur.Error = "Nothing was changed: only a Control grant on one named session can mark a command shell."
 		}
 		if cur.Error != "" {
-			writeFragmentTemplate(w, grantTemplates(), "grant_row", cur)
+			writeGrantRow(w, cur)
 			return
 		}
 		a := ops.GrantSetArgs{
@@ -999,11 +1001,11 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 		cur, ok := findGrantRow(rows, id)
 		switch {
 		case !ok:
-			writeFragmentTemplate(w, grantTemplates(), "grant_row", GrantRow{Grant: ops.Grant{ID: id}, Gone: true, Error: "Nothing was changed."})
+			writeGrantRow(w, GrantRow{Grant: ops.Grant{ID: id}, Gone: true, Error: "Nothing was changed."})
 			return
 		case !cur.CanRevoke():
 			cur.Error = "Nothing was changed: only an administrator or the owner of one of its Workers can revoke this grant."
-			writeFragmentTemplate(w, grantTemplates(), "grant_row", cur)
+			writeGrantRow(w, cur)
 			return
 		}
 		var res ops.WriteResult
@@ -1048,6 +1050,15 @@ func handleGrantChange(w http.ResponseWriter, r *http.Request, c OpCaller, u pag
 	} else {
 		row.Saved = saved
 	}
+	writeGrantRow(w, row)
+}
+
+// writeGrantRow answers with one grant row alone (after an action on it).
+// Such a row offers no "Tie all": its batch would come from a list the page
+// does not show (another filter, newer revisions of rows that stay as they
+// were); the whole list offers it again when it is read again.
+func writeGrantRow(w http.ResponseWriter, row GrantRow) {
+	row.TieAll = nil
 	writeFragmentTemplate(w, grantTemplates(), "grant_row", row)
 }
 

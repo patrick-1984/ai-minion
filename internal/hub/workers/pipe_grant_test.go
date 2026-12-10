@@ -368,3 +368,30 @@ func TestPipeGrantNameConflictIsAnswered(t *testing.T) {
 		t.Fatalf("a name of two granted Workers: %q", c)
 	}
 }
+
+// A pipe_send without the proof it needs is refused as such (and audited),
+// also when its target names several Workers of the pipe grants.
+func TestPipeGrantConflictComesAfterTheProof(t *testing.T) {
+	r, g := newPipeGrantRig(t)
+	toBob := bobPipeGrant()
+	toAlice := pipeGrant()
+	toAlice.ID, toAlice.SourceWorkerID, toAlice.TargetWorkerID, toAlice.TargetSession = "g-alice", wAlicePi2.ID, wAlicePi1.ID, "build"
+	g.setPipe(wAlicePi2.ID, "agent", toBob, toAlice)
+	req := scRequestUnsigned(ops.OpPipeSend, map[string]any{"request_id": ops.NewUUIDv7(), "target": "pi-1:build", "text": "hi"}, "", "agent")
+	if c := errCodeOf(t, r.call(t, wAlicePi2.ID, req)); c != proto.CodeCallerProofRequired {
+		t.Fatalf("an unsigned send to a name of two granted Workers: %q", c)
+	}
+	denied := false
+	for _, ev := range r.audit.all() {
+		if ev.Action == ops.OpPipeSend && ev.Outcome == "denied" {
+			denied = true
+		}
+	}
+	if !denied {
+		t.Fatalf("no denied write row: %+v", r.audit.all())
+	}
+	signed := scRequest(ops.OpPipeSend, map[string]any{"request_id": ops.NewUUIDv7(), "target": "pi-1:build", "text": "hi"}, "", "agent")
+	if c := errCodeOf(t, r.call(t, wAlicePi2.ID, signed)); c != proto.CodeConflict {
+		t.Fatalf("a signed send to a name of two granted Workers: %q", c)
+	}
+}

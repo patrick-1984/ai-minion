@@ -416,3 +416,21 @@ func TestAccessWhyGrantNamesEveryBlocker(t *testing.T) {
 		t.Errorf("a result without blockers: %q", got)
 	}
 }
+
+// The state of a tied grant's terminal is unknown to a viewer who does not
+// see its source session: no "not running" warning and no Tie.
+func TestTiedGrantOfAMaskedSourceIsNotCalledGone(t *testing.T) {
+	g := GrantRow{Grant: ops.Grant{ID: "g1", SourceProof: ops.GrantProofVerified, SourceMasked: true, SourceSession: "a session of bob"}}
+	if g.TerminalGone() || g.CanTie() {
+		t.Fatalf("a masked tied grant is called gone: %+v", g)
+	}
+	for _, w := range g.Warnings() {
+		if strings.Contains(w, "not running") {
+			t.Fatalf("warning %q", w)
+		}
+	}
+	seen := GrantRow{Grant: ops.Grant{ID: "g2", SourceProof: ops.GrantProofVerified, SourceSession: "boss"}}
+	if !seen.TerminalGone() {
+		t.Fatal("a visible tied grant without a running terminal is not called gone")
+	}
+}

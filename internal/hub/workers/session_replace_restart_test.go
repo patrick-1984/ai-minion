@@ -118,9 +118,10 @@ func (f *failingReplacer) SaveSessionInstancesReplacing(ctx context.Context, wor
 	return f.SaveSessionInstances(ctx, workerID, in)
 }
 
-// A replacement whose write failed stays pending: the next report of the name
-// writes the replacement (with the purge) again, with the time of the first
-// replacement as the cutoff.
+// A replacement whose write failed stays pending: every later write of the
+// Worker's instances (also one for another name) writes the replacement with
+// the purge again, with the first-seen time of the new terminal as the
+// cutoff, so a grant made for the new terminal in between survives.
 func TestFailedReplacementIsRetried(t *testing.T) {
 	inst := &failingReplacer{}
 	nowMS := int64(10_000)
@@ -148,14 +149,33 @@ func TestFailedReplacementIsRetried(t *testing.T) {
 		t.Fatalf("replacing writes = %+v", inst.replaced)
 	}
 	inst.fail = false
-	l.Disconnect()
+	// An update of another name writes the pending replacement with it.
 	nowMS = 25_000
-	snap(SessionState{Name: "build", InstanceID: "b2"})
-	if len(inst.replaced) != 2 || inst.replaced[1]["build"] == 0 {
-		t.Fatalf("the failed replacement was not written again: %+v", inst.replaced)
+	f, err := l.NewFeed()
+	if err == nil {
+		err = f.Snapshot(0, []SessionState{{Name: "build", InstanceID: "b2"}})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Apply(Change{Seq: 1, Event: EventSessionAdded, Session: SessionState{Name: "other", InstanceID: "o1"}}); err != nil {
+		t.Fatal(err)
+	}
+	last := inst.replaced[len(inst.replaced)-1]
+	if len(inst.replaced) < 2 || last["build"] != 20_000 {
+		t.Fatalf("the pending replacement was not written with its first cutoff: %+v", inst.replaced)
 	}
 	if inst.rows[wAlicePi2.ID]["build"] != "b2" {
 		t.Fatalf("stored instance = %+v", inst.rows)
+	}
+	// Committed: a later write carries it no more.
+	n := len(inst.replaced)
+	nowMS = 26_000
+	if err := f.Apply(Change{Seq: 2, Event: EventSessionAdded, Session: SessionState{Name: "third", InstanceID: "t1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(inst.replaced) != n {
+		t.Fatalf("a committed replacement was written again: %+v", inst.replaced)
 	}
 }
 

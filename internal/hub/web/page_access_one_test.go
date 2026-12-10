@@ -278,6 +278,10 @@ func TestAccessPageGrantRowsOfTheOneModel(t *testing.T) {
 	shown := post(t, s, pathAccessGrants+"/show", ownerHeader, url.Values{"id": {"g2"}}).Body.String()
 	mustHave(t, shown, `id="grant-g2-tie">Tie to the terminal running now</button>`)
 	mustNotHave(t, shown, "tie-all")
+	// Also a row answered for a refused (stale) Edit.
+	stale := post(t, s, pathAccessGrants+"/set-level", ownerHeader, url.Values{"id": {"g2"}, "if_revision": {"99"}, "level": {"view"}}).Body.String()
+	mustHave(t, stale, `<tr id="grant-g2"`)
+	mustNotHave(t, stale, "tie-all")
 	// Tie one grant, then all of the session in one step.
 	post(t, s, pathAccessGrants+"/tie", ownerHeader, url.Values{"id": {"g2"}, "if_revision": {"4"}})
 	binds := f.called(ops.OpGrantBind)

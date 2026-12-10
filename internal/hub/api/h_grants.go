@@ -773,7 +773,13 @@ func (h grantHandlers) revoke(ctx context.Context, c *Call, a ops.GrantRevokeArg
 		// audit log keeps its pair (store.GrantPair).
 		detail := "level=" + grantAuditLevel(g.Level) + " authority=" + g.Authority + " rev=" + strconv.FormatUint(g.Revision, 10)
 		if g.ConvertedFrom != "" {
-			detail += " converted_from=" + g.ConvertedFrom
+			// The scopes say how to read source and target: a session may be
+			// named "*" (store.auditGrantPair).
+			targetScope := "session"
+			if g.TargetSession == "" {
+				targetScope = "worker"
+			}
+			detail += " converted_from=" + g.ConvertedFrom + " source_scope=" + g.Scope() + " target_scope=" + targetScope
 		}
 		return grantAuditRow(c, audit.Event{Action: AuditActionGrantRevoke, GrantID: g.ID,
 			Source: store.GrantSourceAudit(g), Target: grantAuditTarget(g.TargetWorkerID, g.TargetSession), Detail: detail})
