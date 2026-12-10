@@ -41,6 +41,18 @@
   [filter, between, off].forEach(function (el) {
     if (el) { el.addEventListener(el.type === "checkbox" ? "change" : "input", apply); }
   });
+  // A Tie all that waited in the request queue is checked again when it
+  // starts: it is not sent while the filter hides one of its grants.
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var form = e.detail && e.detail.elt && e.detail.elt.closest && e.detail.elt.closest('form[hx-post="/access/grants/tie-all"]');
+    if (!form) { return; }
+    var hidden = false;
+    form.querySelectorAll('input[name="grant"]').forEach(function (input) {
+      var tr = document.getElementById("grant-" + (input.value || "").split("@")[0]);
+      if (!tr || tr.hidden) { hidden = true; }
+    });
+    if (hidden) { e.preventDefault(); }
+  });
 
   // Focus: every control of a row and of the Add form has a stable id. A swap
   // replaces the focused control, so the last focused id is kept and focus

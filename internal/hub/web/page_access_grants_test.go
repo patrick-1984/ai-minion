@@ -241,7 +241,7 @@ func TestAccessGrantFailedReadbackKeepsTheRow(t *testing.T) {
 	js := get(t, adminServer(t), "/static/access-grants.js").Body.String()
 	mustHave(t, js, `"grant-unconfirmed"`, "data-unconfirmed", "htmx:afterSwap", "restoreFocus()", "focusin", `t.id === "grant-body"`,
 		// Tie all is off while the filter hides one of its grants.
-		`form[hx-post="/access/grants/tie-all"]`, "btn.disabled = hidden")
+		`form[hx-post="/access/grants/tie-all"]`, "btn.disabled = hidden", "htmx:beforeRequest", "e.preventDefault()")
 }
 
 func TestAccessGrantInEffectComesFromTheMatrix(t *testing.T) {

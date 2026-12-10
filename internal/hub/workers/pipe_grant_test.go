@@ -395,3 +395,22 @@ func TestPipeGrantConflictComesAfterTheProof(t *testing.T) {
 		t.Fatalf("a signed send to a name of two granted Workers: %q", c)
 	}
 }
+
+// With a call key that does not authenticate, a name of several pipe-granted
+// Workers is still checked for its proof and answered with the conflict.
+func TestPipeGrantConflictWithAStaleKey(t *testing.T) {
+	r, g := newPipeGrantRig(t)
+	toBob := bobPipeGrant()
+	toAlice := pipeGrant()
+	toAlice.ID, toAlice.SourceWorkerID, toAlice.TargetWorkerID, toAlice.TargetSession = "g-alice", wAlicePi2.ID, wAlicePi1.ID, "build"
+	g.setPipe(wAlicePi2.ID, "agent", toBob, toAlice)
+	args := func() map[string]any {
+		return map[string]any{"request_id": ops.NewUUIDv7(), "target": "pi-1:build", "text": "hi"}
+	}
+	if c := errCodeOf(t, r.call(t, wAlicePi2.ID, scRequestUnsigned(ops.OpPipeSend, args(), "mn_no_such_key", "agent"))); c != proto.CodeCallerProofRequired {
+		t.Fatalf("unsigned with a stale key: %q", c)
+	}
+	if c := errCodeOf(t, r.call(t, wAlicePi2.ID, scRequest(ops.OpPipeSend, args(), "mn_no_such_key", "agent"))); c != proto.CodeConflict {
+		t.Fatalf("signed with a stale key: %q", c)
+	}
+}

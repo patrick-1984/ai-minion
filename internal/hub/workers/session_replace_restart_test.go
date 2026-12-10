@@ -208,3 +208,36 @@ func TestReplacementAfterAReportWithoutInstance(t *testing.T) {
 		t.Fatalf("first seen after the replacement = %d, want 12000", at)
 	}
 }
+
+// Two replacements in a row after a failed write: the write of the last
+// terminal carries its own first-seen time as the cutoff, so what was made
+// for the terminal in between is ended too.
+func TestSecondReplacementTakesItsOwnCutoff(t *testing.T) {
+	inst := &failingReplacer{}
+	nowMS := int64(10_000)
+	h := NewEventHub(EventHubOptions{Now: func() time.Time { return time.UnixMilli(nowMS) }, Instances: inst})
+	snap := func(s ...SessionState) {
+		t.Helper()
+		l := h.Connect(wAlicePi2.ID, "pi-2")
+		f, err := l.NewFeed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Snapshot(0, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap()
+	nowMS = 10_700
+	snap(SessionState{Name: "build", InstanceID: "a"})
+	inst.fail = true
+	nowMS = 20_000
+	snap(SessionState{Name: "build", InstanceID: "b"})
+	inst.fail = false
+	nowMS = 30_000
+	snap(SessionState{Name: "build", InstanceID: "c"})
+	last := inst.replaced[len(inst.replaced)-1]
+	if last["build"] != 30_000 || inst.rows[wAlicePi2.ID]["build"] != "c" {
+		t.Fatalf("writes = %+v, stored %+v", inst.replaced, inst.rows)
+	}
+}

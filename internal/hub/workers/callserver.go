@@ -639,8 +639,13 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 			}
 		}
 	}
-	if pipeCall != nil {
+	switch {
+	case pipeCall != nil:
 		pr, actor, grant, credential, err = pipeCall.principal, "worker:"+workerID, pipeCall.key, "pipe_grant", nil
+	case pipeAnswer != nil:
+		// The name was resolved in the scope of the pipe grants: the answer
+		// (after the proof check) does not depend on the call key.
+		actor, err = "worker:"+workerID, nil
 	}
 	if err != nil {
 		s.auditCall(ctx, actor, "call.auth", workerID, denialOutcome(err))

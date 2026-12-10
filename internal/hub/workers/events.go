@@ -953,9 +953,11 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 				if w.pendingReplace == nil {
 					w.pendingReplace = map[string]int64{}
 				}
-				if _, held := w.pendingReplace[n]; !held {
-					w.pendingReplace[n] = at
-				}
+				// A new distinct terminal: its own first-seen time is the
+				// cutoff (it also ends what was made for a terminal in
+				// between whose write did not commit). A retry of the same
+				// instance does not come here and keeps its cutoff.
+				w.pendingReplace[n] = at
 			}
 		}
 	}
