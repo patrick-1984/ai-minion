@@ -214,7 +214,12 @@ func (s *Store) ConvertAccess(ctx context.Context, o ConvertOptions) (ConvertSum
 		if err := s.writeConversion(ctx, tx, conv, sum); err != nil {
 			return err
 		}
-		// The maps are read as a converted database reads them.
+		// The check compares what was stored: the converted grants are read
+		// back in the transaction, and the maps are read as a converted
+		// database reads them.
+		if conv.Grants, err = convertedGrantsTx(ctx, tx); err != nil {
+			return err
+		}
 		if conv.Facts, err = s.readAccessMapFactsAs(ctx, tx, true); err != nil {
 			return err
 		}
@@ -241,6 +246,15 @@ func planAccessConversion(ctx context.Context, tx *sql.Tx, now int64, withdrawn 
 	}
 	if err := convertReadNominations(ctx, tx, &c); err != nil {
 		return c, err
+	}
+	// An acceptance that allows no session keeps its source out of "All
+	// Workers" and gives no grant: it is reported, as every setting that is
+	// not carried over.
+	for _, a := range c.Accepts {
+		if a.Sessions != nil && len(a.Sessions) == 0 {
+			c.Dropped = append(c.Dropped, ConvertDropped{Reason: ConvertDropAcceptEmpty, SourceWorkerID: a.SourceWorkerID,
+				TargetWorkerID: a.TargetWorkerID, Detail: "accepted for no session: no grant"})
+		}
 	}
 	seen := map[string]bool{}
 	for _, n := range c.Nominations {
@@ -423,13 +437,20 @@ func convertReadNominations(ctx context.Context, tx *sql.Tx, c *AccessConversion
 			d.Reason, d.Detail = ConvertDropBoundStale, "a bound nomination without an incarnation cannot stay verified"
 		default:
 			var created int64
-			// The time of the decision: changed_at of the slot.
+			// The time of the decision: changed_at of the slot; who decided it:
+			// the actor of the last request that nominated this terminal.
 			if err := tx.QueryRowContext(ctx, `SELECT changed_at FROM bound_master_session WHERE worker_id = ? AND session_name = ?`,
 				b.WorkerID, b.SessionName).Scan(&created); err != nil {
 				return err
 			}
+			var by sql.NullString
+			if err := tx.QueryRowContext(ctx, `SELECT actor FROM bound_master_request WHERE worker_id = ?
+				AND json_extract(decision, '$.session_name') = ? AND json_extract(decision, '$.incarnation_id') = ?
+				ORDER BY rowid DESC LIMIT 1`, b.WorkerID, b.SessionName, b.IncarnationID).Scan(&by); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
 			named = append(named, ConvertNomination{WorkerID: b.WorkerID, Session: b.SessionName, Incarnation: b.IncarnationID,
-				Bound: true, Legacy: b.LegacyTargetsJSON, CreatedAt: created})
+				Bound: true, Legacy: b.LegacyTargetsJSON, CreatedAt: created, CreatedBy: by.String})
 			continue
 		}
 		c.Dropped = append(c.Dropped, d)
@@ -534,7 +555,7 @@ func (s *Store) writeConversion(ctx context.Context, tx *sql.Tx, c AccessConvers
 		if g.TargetSession != "" {
 			target = g.TargetWorkerID + ":" + g.TargetSession
 		}
-		if err := s.InsertAudit(ctx, tx, AuditRow{ID: NewID(), TS: c.Now, Actor: "system", Action: AuditActionGrantCreate,
+		if err := s.insertReplayedAudit(ctx, tx, AuditRow{ID: NewID(), TS: c.Now, Actor: "system", Action: AuditActionGrantCreate,
 			Target: target, Outcome: "success", Source: GrantSourceAudit(g), GrantID: g.ID, Detail: detail}); err != nil {
 			return err
 		}
@@ -548,7 +569,7 @@ func (s *Store) writeConversion(ctx context.Context, tx *sql.Tx, c AccessConvers
 		if d.SourceWorkerID != "" {
 			source = d.SourceWorkerID + ":" + d.SourceSession
 		}
-		if err := s.InsertAudit(ctx, tx, AuditRow{ID: NewID(), TS: c.Now, Actor: "system", Action: AuditActionAccessConvertDrop,
+		if err := s.insertReplayedAudit(ctx, tx, AuditRow{ID: NewID(), TS: c.Now, Actor: "system", Action: AuditActionAccessConvertDrop,
 			Target: target, Outcome: "success", Source: source, Detail: "reason=" + d.Reason}); err != nil {
 			return err
 		}
@@ -562,7 +583,7 @@ func (s *Store) writeConversion(ctx context.Context, tx *sql.Tx, c AccessConvers
 		" bound_nominations=" + strconv.Itoa(sum.BoundNominations) + " legacy_limits=" + strconv.Itoa(sum.LegacyLimits) +
 		" accept_all_workers=" + strconv.Itoa(sum.AcceptAll) + " pending_endpoints=" + strconv.Itoa(sum.PendingEndpoints) +
 		" cross_owner=" + strconv.Itoa(sum.CrossOwner) + " dropped=" + strconv.Itoa(len(c.Dropped))
-	if err := s.InsertAudit(ctx, tx, AuditRow{ID: NewID(), TS: c.Now, Actor: "system", Action: AuditActionAccessConvert,
+	if err := s.insertReplayedAudit(ctx, tx, AuditRow{ID: NewID(), TS: c.Now, Actor: "system", Action: AuditActionAccessConvert,
 		Target: "access", Outcome: "success", Detail: detail}); err != nil {
 		return err
 	}
@@ -571,6 +592,17 @@ func (s *Store) writeConversion(ctx context.Context, tx *sql.Tx, c AccessConvers
 	}
 	// Every connected Worker receives one new map.
 	return s.MarkPolicyTx(ctx, tx, true)
+}
+
+// convertedGrantsTx reads back the grants that the conversion wrote.
+func convertedGrantsTx(ctx context.Context, tx *sql.Tx) ([]SessionGrantRow, error) {
+	var out []SessionGrantRow
+	err := accessRows(ctx, tx, `SELECT `+sessionGrantCols+` FROM session_grant WHERE converted_from = 'master' ORDER BY id`, func(r *sql.Rows) error {
+		g, err := scanSessionGrant(r)
+		out = append(out, g)
+		return err
+	})
+	return out, err
 }
 
 // auditValue is v as an audit detail value: "none" for empty.

@@ -356,3 +356,52 @@ func TestWithdrawalsRestoreRefusedOverAnUnreadableDatabaseAndList(t *testing.T) 
 		t.Errorf("the database was replaced: %q, %v", b, err)
 	}
 }
+
+// A backup from before v0.34.0 is converted by the restore itself, before the
+// withdrawal list is applied: the restored database is converted, and a
+// converted grant revoked after the backup stays revoked (v0.34.0).
+func TestRestoreConvertsTheMasterSessions(t *testing.T) {
+	ctx := context.Background()
+	dir := filepath.Join(t.TempDir(), "hub")
+	withStore(t, dir, func(s *store.Store) {
+		for _, q := range []string{
+			`INSERT INTO users(id,username,active,created_at,updated_at) VALUES('root','root',1,1,1)`,
+			`INSERT INTO user_roles(user_id,role,source) VALUES('root','admin','local')`,
+			`INSERT INTO workers(id,worker_pub,name,owner_id,kind,created_at,approval) VALUES('w1',zeroblob(32),'w1','root','private',1,'approved')`,
+			`INSERT INTO workers(id,worker_pub,name,owner_id,kind,created_at,approval) VALUES('w2',randomblob(32),'w2','root','private',1,'approved')`,
+			`INSERT INTO master_session(worker_id,session_name,legacy_targets_json,created_by,created_at) VALUES('w1','boss1',NULL,'root',1)`,
+			`INSERT INTO master_session(worker_id,session_name,legacy_targets_json,created_by,created_at) VALUES('w1','boss2',NULL,'root',1)`,
+			`INSERT INTO control_accept(target_worker_id,source_worker_id,sessions_json,created_by,created_at) VALUES('w2','w1',NULL,'root',1)`,
+		} {
+			if _, err := s.DB().ExecContext(ctx, q); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	archive := backupOf(t, dir)
+	id1, id2 := store.ConvertedGrantID("w1", "boss1", "", "w2", ""), store.ConvertedGrantID("w1", "boss2", "", "w2", "")
+	withStore(t, dir, func(s *store.Store) {
+		if _, err := s.ConvertAccess(ctx, store.ConvertOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		g, err := s.SessionGrant(ctx, id1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RevokeSessionGrant(ctx, id1, g.Revision, store.GrantWrite{ActorID: "root"}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	restoreInto(t, dir, archive, true)
+	withStore(t, dir, func(s *store.Store) {
+		if !s.AccessConverted() {
+			t.Fatal("the restore did not convert the restored database")
+		}
+		if _, err := s.SessionGrant(ctx, id1); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("the revoked grant came back: %v", err)
+		}
+		if _, err := s.SessionGrant(ctx, id2); err != nil {
+			t.Fatalf("the other grant: %v", err)
+		}
+	})
+}

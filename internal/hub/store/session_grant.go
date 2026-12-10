@@ -405,7 +405,11 @@ func (s *Store) PutSessionGrant(ctx context.Context, row SessionGrantRow, ifRevi
 			if row.Pipe && !pipe {
 				return fmt.Errorf("%w: the pipe needs Control from one session that is not tied to a terminal", ErrGrantInvalid)
 			}
-			if err := grantActorMay(ctx, tx, w, cur, pipe && !cur.Pipe); err != nil {
+			// Switching the box on, and keeping it for longer than the
+			// administrator decided (a later end, or none), need an
+			// administrator; an owner may keep or shorten it.
+			longer := pipe && cur.ExpiresAt != nil && (row.ExpiresAt == nil || *row.ExpiresAt > *cur.ExpiresAt)
+			if err := grantActorMay(ctx, tx, w, cur, pipe && (!cur.Pipe || longer)); err != nil {
 				return err
 			}
 			old = &cur
@@ -647,9 +651,13 @@ func (s *Store) ApproveSessionGrant(ctx context.Context, id string, ifRevision u
 		if cur.SuspendedAt == nil {
 			return ErrGrantNotSuspended
 		}
+		// A converted grant that gave nothing before the conversion (the
+		// owner rule, v0.34.0) stands on the approving administrator from now
+		// on: an approval is a new decision, also for two Workers of one owner.
 		if _, err := tx.ExecContext(ctx, `UPDATE session_grant SET suspended_at = NULL, suspend_cause = '', granted_by = ?,
+			authority = CASE WHEN suspend_cause = ? THEN 'admin' ELSE authority END,
 			revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?`,
-			w.ActorID, time.Now().UnixMilli(), id, int64(ifRevision)); err != nil {
+			w.ActorID, SuspendCauseConvertedOwnerRule, time.Now().UnixMilli(), id, int64(ifRevision)); err != nil {
 			return fmt.Errorf("store: approve session grant: %w", err)
 		}
 		if out, err = sessionGrantByID(ctx, tx, id); err != nil {

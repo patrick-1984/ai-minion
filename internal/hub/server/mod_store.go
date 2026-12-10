@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/accessconv"
@@ -84,50 +83,31 @@ func checkStore(ctx context.Context, st *store.Store) error {
 }
 
 // convertAccess converts a database that is not converted to the one access
-// model (store.ConvertAccess, checked by accessconv.Check), unless the
-// operator deferred it. A conversion that fails its check leaves the database
-// on the old rules, which then decide exactly as in v0.33; the reason is kept
-// for the Access page and logged. Only a failure to read the withdrawal list
-// stops the start.
+// model (accessconv.Start), unless the operator deferred it, and logs the
+// outcome. A conversion that fails its check leaves the database on the old
+// rules (the reason is kept for the Access page). Only a failure to read the
+// withdrawal list stops the start.
 func convertAccess(ctx context.Context, st *store.Store, cfg *Config) error {
-	if st.AccessConverted() {
-		return nil
-	}
-	list, err := store.ReadWithdrawals(st.Dir())
+	res, err := accessconv.Start(ctx, st, cfg.DeferAccessConversion)
 	if err != nil {
 		return err
 	}
-	withdrawn := store.ConvertWithdrawnFrom(list)
 	log := cfg.logger()
-	if cfg.DeferAccessConversion {
-		st.SetAccessOldRules(AccessReasonDeferred, withdrawn)
-		log.Warn("the conversion of the master sessions into grants is deferred: the Hub runs on the old rules of Minion control")
-		return nil
-	}
-	sum, err := st.ConvertAccess(ctx, store.ConvertOptions{Withdrawn: withdrawn, Check: accessconv.Check})
 	switch {
-	case err == nil:
-		log.Info("master sessions converted into grants", "grants", sum.Grants, "suspended", sum.Suspended, "tied", sum.Tied,
-			"pipe", sum.Pipe, "nominations", sum.Nominations, "dropped", droppedTotal(sum))
-		return nil
-	case errors.Is(err, store.ErrAccessConverted):
-		return nil
+	case res.Converted:
+		log.Info("master sessions converted into grants", "grants", res.Summary.Grants, "suspended", res.Summary.Suspended,
+			"tied", res.Summary.Tied, "pipe", res.Summary.Pipe, "nominations", res.Summary.Nominations,
+			"dropped", accessconv.DroppedTotal(res.Summary))
+	case res.Err != nil:
+		log.Error("the master sessions were not converted into grants; the Hub runs on the old rules of Minion control", "error", res.Err.Error())
+	case res.OldRules != "":
+		log.Warn("the conversion of the master sessions into grants is deferred: the Hub runs on the old rules of Minion control")
 	}
-	st.SetAccessOldRules(AccessReasonCheckFailed+": "+err.Error(), withdrawn)
-	log.Error("the master sessions were not converted into grants; the Hub runs on the old rules of Minion control", "error", err.Error())
 	return nil
 }
 
 // Why a database runs on the old rules (store.AccessOldRulesReason).
 const (
-	AccessReasonDeferred    = "the conversion to grants was deferred by the operator (MINION_ACCESS_CONVERSION=defer)"
-	AccessReasonCheckFailed = "the conversion to grants did not pass its check and was not committed"
+	AccessReasonDeferred    = accessconv.ReasonDeferred
+	AccessReasonCheckFailed = accessconv.ReasonCheckFailed
 )
-
-func droppedTotal(s store.ConvertSummary) int {
-	n := 0
-	for _, c := range s.Dropped {
-		n += c
-	}
-	return n
-}

@@ -575,8 +575,10 @@ func TestRunHubRestoreOfASchema50ArchiveGainsThePolicyRevision(t *testing.T) {
 	if m := regexp.MustCompile(`archive schema (\d+),`).FindStringSubmatch(out); m == nil || m[1] != "50" {
 		t.Fatalf("want archive schema 50 in %q", out)
 	}
-	if v, err := r.PolicyRevision(ctx); err != nil || v != 1 {
-		t.Fatalf("policy revision after the restore = %d, %v; want 1", v, err)
+	// Migration 0051 starts the counter at 1; the conversion to the one
+	// access model at the end of the restore (v0.34.0) raises it once.
+	if v, err := r.PolicyRevision(ctx); err != nil || v != 2 {
+		t.Fatalf("policy revision after the restore = %d, %v; want 2", v, err)
 	}
 
 	cur := filepath.Join(t.TempDir(), "hub")
@@ -591,7 +593,7 @@ func TestRunHubRestoreOfASchema50ArchiveGainsThePolicyRevision(t *testing.T) {
 	}
 	_ = s.Close()
 	r, _ = restore(cur)
-	if v, err := r.PolicyRevision(ctx); err != nil || v != 5 {
-		t.Fatalf("policy revision after the restore = %d, %v; want 5", v, err)
+	if v, err := r.PolicyRevision(ctx); err != nil || v != 6 {
+		t.Fatalf("policy revision after the restore = %d, %v; want 6 (5 and the conversion)", v, err)
 	}
 }

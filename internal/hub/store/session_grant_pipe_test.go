@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 )
 
 // The pipe box (v0.34.0): Control, one named source session, not tied, set by
@@ -166,5 +167,60 @@ func TestBindSessionGrantsAllOrNothing(t *testing.T) {
 	// alice owns a's Workers but not b's target: she cannot tie b.
 	if _, err := f.s.BindSessionGrants(ctx, []GrantRef{{a.ID, rows[0].Revision}, {b.ID, rows[1].Revision}}, "", GrantWrite{ActorID: "alice"}); !errors.Is(err, ErrGrantAuthority) {
 		t.Fatalf("untie a grant of another owner: %v", err)
+	}
+}
+
+// An approval of a converted grant that gave nothing before the conversion
+// is a new decision of the approving administrator: the grant stands on that
+// administrator from then on, also between two Workers of one owner, and a
+// demotion of that administrator suspends it again.
+func TestApproveConvertedOwnerRuleGrantStandsOnTheAdministrator(t *testing.T) {
+	f := newGrantFixture(t)
+	ctx := t.Context()
+	at := int64(5)
+	g := f.ownerGrant("boss")
+	g.ID, g.SourceScope, g.Level, g.ConvertedFrom, g.SuspendedAt, g.SuspendCause = NewID(), GrantSourceSession, 3,
+		GrantConvertedFromMaster, &at, SuspendCauseConvertedOwnerRule
+	if err := f.s.Tx(ctx, func(tx *sql.Tx) error { return insertSessionGrant(ctx, tx, g, 1, 1) }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.s.ApproveSessionGrant(ctx, g.ID, 1, GrantWrite{ActorID: f.admin})
+	if err != nil || got.Authority != GrantAuthorityAdmin || got.GrantedBy != f.admin || got.SuspendedAt != nil {
+		t.Fatalf("approved = %+v, %v", got, err)
+	}
+	f.exec(t, `DELETE FROM user_roles WHERE user_id = ? AND role = 'admin'`, f.admin)
+	if after, _ := f.s.SessionGrant(ctx, g.ID); after.SuspendedAt == nil {
+		t.Fatalf("the approved grant outlived its administrator: %+v", after)
+	}
+}
+
+// An owner may not keep an administrator's pipe box for longer than the
+// administrator decided; a shorter end is fine.
+func TestOwnerCannotExtendAPipeGrant(t *testing.T) {
+	f := newGrantFixture(t)
+	ctx := t.Context()
+	exp := int64(time.Now().Add(time.Hour).UnixMilli())
+	row := f.ownerGrant("boss")
+	row.Level, row.Pipe, row.ExpiresAt = 3, true, &exp
+	g, err := f.s.PutSessionGrant(ctx, row, 0, GrantWrite{ActorID: f.admin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := exp + 3_600_000
+	longer := g
+	longer.ExpiresAt = &later
+	if _, err := f.s.PutSessionGrant(ctx, longer, g.Revision, GrantWrite{ActorID: "alice"}); !errors.Is(err, ErrGrantAuthority) {
+		t.Fatalf("owner extends the pipe: %v", err)
+	}
+	none := g
+	none.ExpiresAt = nil
+	if _, err := f.s.PutSessionGrant(ctx, none, g.Revision, GrantWrite{ActorID: "alice"}); !errors.Is(err, ErrGrantAuthority) {
+		t.Fatalf("owner removes the end of the pipe: %v", err)
+	}
+	earlier := exp - 60_000
+	shorter := g
+	shorter.ExpiresAt = &earlier
+	if got, err := f.s.PutSessionGrant(ctx, shorter, g.Revision, GrantWrite{ActorID: "alice"}); err != nil || !got.Pipe {
+		t.Fatalf("owner shortens the pipe: %+v, %v", got, err)
 	}
 }
