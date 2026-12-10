@@ -108,6 +108,10 @@ type Config struct {
 	// Verbose is -v/--verbose when it was given (nil otherwise), for the
 	// resolution of the live log level.
 	Verbose *bool
+	// DeferAccessConversion keeps a database that is not converted to the
+	// one access model on the old rules for this start
+	// (MINION_ACCESS_CONVERSION=defer, v0.34.0).
+	DeferAccessConversion bool
 }
 
 // NewConfig validates the raw settings and builds the Config. It fails, with
@@ -115,10 +119,11 @@ type Config struct {
 // public URL or proxy list, and when TLS is off without a public URL.
 func NewConfig(hs config.HubServer, logger *slog.Logger) (*Config, error) {
 	cfg := &Config{
-		DataDir: hs.DataDir,
-		Listen:  hs.Listen,
-		TLSOff:  hs.TLS == config.TLSOff,
-		Logger:  logger,
+		DataDir:               hs.DataDir,
+		Listen:                hs.Listen,
+		TLSOff:                hs.TLS == config.TLSOff,
+		Logger:                logger,
+		DeferAccessConversion: hs.AccessConversion == config.AccessConversionDefer,
 	}
 	if strings.TrimSpace(cfg.Listen) == "" {
 		cfg.Listen = config.DefaultListen

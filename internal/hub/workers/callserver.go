@@ -1297,3 +1297,7 @@ type TurnSink interface {
 }
 
 var _ TurnSink = (*Pipe)(nil)
+
+// DirectGrantsOf maps stored session grants to what the decision judges, as
+// the call path does.
+func DirectGrantsOf(rows []store.SessionGrantRow) []authz.DirectGrant { return directGrantsOf(rows) }

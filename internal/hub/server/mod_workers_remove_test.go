@@ -89,7 +89,9 @@ func startRemoveHubWithService(t *testing.T) (*apiHub, *workers.Service) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ah.h = startHub(t, &Config{DataDir: hubstore.Dir(t)}, r)
+	// These tests exercise the old rules of Minion control and session
+	// control, which a database that is not converted keeps in v0.34.0.
+	ah.h = startHub(t, &Config{DataDir: hubstore.Dir(t), DeferAccessConversion: true}, r)
 	ah.hc = newHubClient(t, ah.h, "https")
 	return ah, svc
 }

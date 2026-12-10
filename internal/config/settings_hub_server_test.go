@@ -39,7 +39,7 @@ func TestResolveHubServerDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := HubServer{DataDir: "/data", Listen: "8443", TLS: TLSAuto}
+	want := HubServer{DataDir: "/data", Listen: "8443", TLS: TLSAuto, AccessConversion: AccessConversionAuto}
 	if hs != want {
 		t.Fatalf("got %+v, want %+v", hs, want)
 	}
