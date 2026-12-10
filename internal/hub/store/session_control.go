@@ -97,6 +97,10 @@ func (s *Store) ListSessionControl(ctx context.Context) ([]SessionControlRow, er
 // [ErrNotFound] when the session is no master session or no Worker accepts
 // control from its Worker. It reads the tables on every call (no cache).
 func (s *Store) SessionControl(ctx context.Context, workerID, sessionName string) (SessionControlRow, error) {
+	if s.AccessConverted() {
+		// One access model (v0.34.0): no nomination decides any more.
+		return SessionControlRow{}, ErrNotFound
+	}
 	m, err := s.MasterSession(ctx, workerID, sessionName)
 	if err != nil {
 		return SessionControlRow{}, err
@@ -105,6 +109,7 @@ func (s *Store) SessionControl(ctx context.Context, workerID, sessionName string
 	if err != nil {
 		return SessionControlRow{}, err
 	}
+	targets = s.skipWithdrawnTargets(workerID, sessionName, "", targets)
 	if len(targets) == 0 {
 		return SessionControlRow{}, ErrNotFound
 	}

@@ -418,7 +418,7 @@ const RerouteWindow = 8 * time.Minute
 //     reports as failed_not_sent, leaves nothing behind: the next attempt is a
 //     new send with a new charge.
 func (p *Pipe) Send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs) (out ops.WriteResult, rerr error) {
-	return p.send(ctx, pr, args, originSource{}, nil, nil)
+	return p.send(ctx, pr, args, originSource{}, nil, nil, nil)
 }
 
 // send is [Pipe.Send] with src, the calling session of a call stream as its
@@ -429,7 +429,7 @@ func (p *Pipe) Send(ctx context.Context, pr authz.Principal, args ops.PipeSendAr
 // Router runs it before it writes the request. caller is the proof of this
 // attempt of a signed call (epic E5): a send that is routed relays it; one
 // answered from the stored result uses none.
-func (p *Pipe) send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs, src originSource, admit func(context.Context, Online) (authz.Principal, error), caller *callerRelay) (out ops.WriteResult, rerr error) {
+func (p *Pipe) send(ctx context.Context, pr authz.Principal, args ops.PipeSendArgs, src originSource, admit func(context.Context, Online) (authz.Principal, error), caller *callerRelay, granted func([]string)) (out ops.WriteResult, rerr error) {
 	peer, res, err := peerOf(args.Target)
 	if err != nil {
 		return ops.WriteResult{}, err
@@ -463,6 +463,7 @@ func (p *Pipe) send(ctx context.Context, pr authz.Principal, args ops.PipeSendAr
 	args.MessageID = msg.ID
 	routed, err := p.rt.Call(ctx, CallRequest{
 		Principal: pr, Op: ops.OpPipeSend, WorkerID: peer.WorkerID, Session: peer.SessionName, Args: args, source: src, admit: admit, caller: caller,
+		granted: granted,
 	})
 	if err != nil {
 		if created { // nothing reached the session as far as the router knows

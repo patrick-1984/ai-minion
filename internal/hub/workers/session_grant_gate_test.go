@@ -87,7 +87,7 @@ func TestSessionGrantExpiryEndsARunningCall(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		cs.reauthorizeWorker(ctx, cancel, pr, "agent", key, true)
+		cs.reauthorizeSession(ctx, cancel, pr, "agent", key, true)
 	}()
 	time.Sleep(20 * time.Millisecond)
 	if ctx.Err() != nil {

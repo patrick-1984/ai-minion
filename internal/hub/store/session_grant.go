@@ -711,6 +711,19 @@ func (s *Store) SessionGrantsFor(ctx context.Context, sourceWorkerID, sourceSess
 	return s.querySessionGrants(ctx, `WHERE `+grantSourceMatch(""), sourceWorkerID, sourceSession)
 }
 
+// PipeGrantsFor returns the grants with the pipe box of the session
+// sourceSession of sourceWorkerID (v0.34.0): only one-session grants of that
+// name that are not tied to a terminal carry it. A database on the old rules
+// has none that count: it answers nil. Expired and suspended rows are
+// included, the caller judges them.
+func (s *Store) PipeGrantsFor(ctx context.Context, sourceWorkerID, sourceSession string) ([]SessionGrantRow, error) {
+	if !s.AccessConverted() || sourceWorkerID == "" || sourceSession == "" {
+		return nil, nil
+	}
+	return s.querySessionGrants(ctx, `WHERE pipe = 1 AND source_scope = 'session' AND source_worker_id = ? AND source_session = ?
+		AND source_incarnation = ''`, sourceWorkerID, sourceSession)
+}
+
 // grantSourceMatch is the condition of the grants whose source selector
 // covers the session ?1:?2 (worker id, session name): by name, by its Worker,
 // or everyone on another Worker. incarnation, when not "", is the SQL

@@ -43,7 +43,7 @@ func (s *Store) AccessSnapshot(ctx context.Context) (AccessSnapshot, error) {
 		return out, fmt.Errorf("store: access snapshot: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := readAccessSnapshot(ctx, tx, &out); err != nil {
+	if err := s.readAccessSnapshot(ctx, tx, &out); err != nil {
 		return AccessSnapshot{}, fmt.Errorf("store: access snapshot: %w", err)
 	}
 	return out, nil
@@ -75,7 +75,7 @@ func accessShareRule(mode, names string) (ops.ShareRule, error) {
 	return r, nil
 }
 
-func readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessSnapshot) error {
+func (s *Store) readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessSnapshot) error {
 	out.Users, out.Control, out.Shares = map[string]AccessUser{}, map[string]WorkerControlRow{}, map[string]ops.ShareDecl{}
 	steps := []struct {
 		query string
@@ -164,6 +164,15 @@ func readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessSnapshot) er
 	for _, st := range steps {
 		if err := accessRows(ctx, tx, st.query, st.scan); err != nil {
 			return err
+		}
+	}
+	if s.AccessConverted() {
+		// One access model (v0.34.0): no master reach. The user-managed
+		// switch stays; accept_all is no setting any more.
+		out.Masters, out.Bound, out.Accepts = nil, nil, nil
+		for id, c := range out.Control {
+			c.AcceptAll = false
+			out.Control[id] = c
 		}
 	}
 	return nil

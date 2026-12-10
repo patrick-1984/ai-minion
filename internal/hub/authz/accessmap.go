@@ -333,6 +333,14 @@ func (b *accessBuild) grantRules() {
 		}
 		if w, ok := b.workers[g.SourceWorkerID]; ok && b.sourceUsable(g.DirectGrant, w) {
 			b.addRule(w.ID, r)
+			if g.Pipe && g.SourceSession != "" && !g.Pinned && g.Level == LevelControl {
+				// A grant with the pipe box (v0.34.0) also gets a control
+				// rule, without flags: a Worker of v0.31 to v0.33 accepts
+				// pipe_send only in the class of a control rule (K4). Never
+				// for a grant tied to a terminal.
+				b.addRule(w.ID, policymap.Rule{SourceSession: g.SourceSession, TargetSession: g.TargetSession,
+					Kind: policymap.KindControl, Level: policymap.LevelControl, Flags: []ops.RuleFlag{}})
+			}
 		}
 	}
 }

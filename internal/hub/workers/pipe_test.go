@@ -43,12 +43,17 @@ type fakePipeRouter struct {
 	calls  []CallRequest
 	result any
 	err    error
+	// grantIDs are told to a request that asks for the grants behind it.
+	grantIDs []string
 }
 
 func (r *fakePipeRouter) Call(_ context.Context, req CallRequest) (any, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, req)
+	if req.granted != nil && r.grantIDs != nil {
+		req.granted(r.grantIDs)
+	}
 	if r.err != nil {
 		return nil, r.err
 	}
