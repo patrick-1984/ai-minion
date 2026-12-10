@@ -102,14 +102,14 @@ func init() {
 
 	Register(Op{
 		Name:    OpSessionControlList,
-		Summary: "List the session-control grants: which controller session may reach which Workers and sessions.",
+		Summary: "Deprecated, removed in the next release: list the session-control grants of a Hub that still runs on the old rules. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_list.",
 		Scope:   ScopeHub, Actions: manage,
 		Args: reflect.TypeFor[SessionControlListArgs](), Result: reflect.TypeFor[SessionControlListResult](),
 	})
 	Register(Op{
 		Name: OpSessionControlSet,
-		Summary: "Set the targets a controller session may reach (everything, or Workers and sessions); " +
-			"empty targets remove the grant.",
+		Summary: "Deprecated, removed in the next release: on a Hub that still runs on the old rules, empty targets end a " +
+			"session-control grant. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_set and grant_revoke.",
 		Scope: ScopeHub, Actions: manage, Write: true,
 		Guards: []Guard{guardWorkerKnown},
 		Args:   reflect.TypeFor[SessionControlSetArgs](), Result: reflect.TypeFor[WriteResult](),

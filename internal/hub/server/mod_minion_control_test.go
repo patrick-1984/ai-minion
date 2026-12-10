@@ -89,3 +89,30 @@ func TestOnlyFullWorkersCanBeMasters(t *testing.T) {
 		t.Fatal("full and 0.8 online = master, thin online = not, offline = may be")
 	}
 }
+
+// On a converted Hub (v0.34.0) the operations of master sessions are refused
+// with conflict and a pointer to grant_set; the people switch still works.
+func TestMinionControlOnAConvertedHub(t *testing.T) {
+	ah, _ := startRemoveHubConverted(t, true)
+	ctx := context.Background()
+	if !ah.st.AccessConverted() {
+		t.Fatal("the Hub did not convert at its start")
+	}
+	alice := ah.user(t, "alice")
+	w := store.WorkerRow{ID: store.NewID(), Pub: mustKey(t).Public(), Name: "boss-box", OwnerID: alice,
+		Kind: store.WorkerKindPrivate, CreatedAt: time.Now().UnixMilli()}
+	if err := ah.st.InsertWorker(ctx, nil, w); err != nil {
+		t.Fatal(err)
+	}
+	tok, csrf := ah.login(t, "root")
+	r := ah.call(t, "POST", "/api/v1/ops/"+ops.OpControlSetMaster, map[string]any{"request_id": ops.NewUUIDv7(),
+		"worker_id": w.ID, "session_name": "boss", "master": true}, asSession(tok, csrf))
+	if r.code != 409 || !strings.Contains(r.body, `"replaced_by":"grant_set"`) {
+		t.Fatalf("control_set_master on a converted Hub = %d %s", r.code, r.body)
+	}
+	r = ah.call(t, "POST", "/api/v1/ops/"+ops.OpControlSetWorker, map[string]any{"request_id": ops.NewUUIDv7(),
+		"worker_id": w.ID, "user_managed": false}, asSession(tok, csrf))
+	if r.code != 200 {
+		t.Fatalf("user_managed on a converted Hub = %d %s", r.code, r.body)
+	}
+}

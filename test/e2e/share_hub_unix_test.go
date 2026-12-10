@@ -75,7 +75,7 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-func startShareHub(t *testing.T) *shareHub {
+func startShareHub(t *testing.T, tweak ...func(*server.Config)) *shareHub {
 	t.Helper()
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
 	t.Setenv("MINION_ADMIN_PASSWORD", "share-e2e-password-1")
@@ -100,6 +100,9 @@ func startShareHub(t *testing.T) *shareHub {
 	dataDir := t.TempDir()
 	hubidtest.Provision(t, dataDir) // protocol 3.0: an established, certified Hub identity
 	cfg := &server.Config{DataDir: dataDir, Listen: "127.0.0.1:0", Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	for _, f := range tweak {
+		f(cfg)
+	}
 	srv := server.New(cfg, reg)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

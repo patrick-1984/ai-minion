@@ -9978,7 +9978,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Explain which master sessions may control a session, or why none can (admin only).",
+        "summary": "Deprecated, removed in the next release: explain which master sessions reach a session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use access_explain (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10055,7 +10055,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Explain which master sessions may control a session, or why none can (admin only).",
+        "summary": "Deprecated, removed in the next release: explain which master sessions reach a session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use access_explain (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10133,7 +10133,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List every Worker's Minion control: user-managed, which Workers it accepts control from, its master sessions (admin only).",
+        "summary": "List every Worker's user-managed switch (people and API keys may use its sessions) and, on a Hub that still runs on the old rules, its acceptances and master sessions (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10210,7 +10210,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List every Worker's Minion control: user-managed, which Workers it accepts control from, its master sessions (admin only).",
+        "summary": "List every Worker's user-managed switch (people and API keys may use its sessions) and, on a Hub that still runs on the old rules, its acceptances and master sessions (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10289,7 +10289,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Let a Worker accept control from another Worker's master sessions (optionally only some sessions), or stop it (admin only).",
+        "summary": "Deprecated, removed in the next release: let a Worker accept another Worker's master sessions on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10379,7 +10379,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Nominate or revoke a verified terminal incarnation (admin only).",
+        "summary": "Deprecated, removed in the next release: nominate or revoke a verified terminal on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set with verified, or grant_bind (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10469,7 +10469,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Nominate a session as a master session on its Worker, or make it a slave session again (admin only).",
+        "summary": "Deprecated, removed in the next release: nominate a master session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10559,7 +10559,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Set whether people and API keys control a Worker (user-managed) and whether it accepts control from all Workers (admin only).",
+        "summary": "Set whether people and API keys may use a Worker's sessions (user-managed; never about sessions of other Workers). accept_all works only on a Hub that still runs on the old rules and is removed in the next release (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -15856,7 +15856,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List the session-control grants: which controller session may reach which Workers and sessions.",
+        "summary": "Deprecated, removed in the next release: list the session-control grants of a Hub that still runs on the old rules. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_list.",
         "x-minion-actions": [
           "manage"
         ],
@@ -15933,7 +15933,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List the session-control grants: which controller session may reach which Workers and sessions.",
+        "summary": "Deprecated, removed in the next release: list the session-control grants of a Hub that still runs on the old rules. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_list.",
         "x-minion-actions": [
           "manage"
         ],
@@ -16012,7 +16012,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Set the targets a controller session may reach (everything, or Workers and sessions); empty targets remove the grant.",
+        "summary": "Deprecated, removed in the next release: on a Hub that still runs on the old rules, empty targets end a session-control grant. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_set and grant_revoke.",
         "x-minion-actions": [
           "manage"
         ],

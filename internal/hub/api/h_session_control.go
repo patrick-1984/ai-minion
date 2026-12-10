@@ -92,6 +92,9 @@ func (h sessionControlHandlers) list(ctx context.Context, c *Call, _ ops.Session
 	if err := requireHubWideScope(c.Principal); err != nil {
 		return ops.SessionControlListResult{}, err
 	}
+	if accessConverted(h.st) {
+		return ops.SessionControlListResult{}, errSessionControlIsGrants(ops.OpSessionControlList)
+	}
 	rows, err := h.st.ListSessionControl(ctx)
 	if err != nil {
 		return ops.SessionControlListResult{}, err
@@ -113,6 +116,9 @@ func (h sessionControlHandlers) list(ctx context.Context, c *Call, _ ops.Session
 func (h sessionControlHandlers) set(ctx context.Context, c *Call, a ops.SessionControlSetArgs) (ops.WriteResult, error) {
 	if err := requireHubWideScope(c.Principal); err != nil {
 		return ops.WriteResult{}, err
+	}
+	if accessConverted(h.st) {
+		return ops.WriteResult{}, errSessionControlIsGrants(ops.OpSessionControlSet)
 	}
 	if len(a.Targets) > 0 {
 		// v0.9.0: a grant with targets would also need acceptances, which can
