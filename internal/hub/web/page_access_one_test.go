@@ -1,10 +1,12 @@
 package web
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -19,7 +21,7 @@ func oneMatrix(converted bool) ops.AccessMatrixResult {
 			{WorkerID: "wL", WorkerName: "linux-pc", Owner: "alice", Online: true, Shares: 0, SharesKnown: true, PeopleAndKeys: true},
 			{WorkerID: "wP", WorkerName: "phone", Owner: "alice", PeopleAndKeys: false, GrantsIn: 2},
 			{WorkerID: "wW", WorkerName: "work-with-a-really-long-name-for-the-layout", Owner: "alice", Online: true, Shares: 2, SharesKnown: true,
-				PeopleAndKeys: true, GrantsOut: 1},
+				Sessions: []string{"boss", "wb-3"}, PeopleAndKeys: true, GrantsOut: 1},
 		}}
 }
 
@@ -37,13 +39,16 @@ func TestAccessPageWorkersSection(t *testing.T) {
 		`<form hx-post="/access/workers/people" hx-target="#workers" hx-select="#workers"`,
 		`id="access-people-wL" aria-pressed="true"`, `[x] may use its sessions</button>`, `[ ] off</button>`,
 		`<a href="/access?worker=wP#grants">2</a>`,
-		`! linux-pc shares no session: no session of another Worker can read or type on it until it shares one. <a href="/workers/wL">Open sharing of linux-pc</a>`,
+		// An administrator opens the sharing of a Worker in the All users
+		// scope, where a Worker of another owner is found.
+		`! linux-pc shares no session: no session of another Worker can read or type on it until it shares one. <a href="/workers/wL?scope=all">Open sharing of linux-pc</a>`,
 		`! No grant reaches linux-pc. <a href="/access?to=wL#add-access">Add access to linux-pc</a>`,
 		`"People and API keys" is about persons: the browser, and the command line or MCP with an API key. It never lets a session in.`)
 	mustNotHave(t, body, "No grant reaches phone", "No grant reaches work", "phone shares no session", "This Hub still runs on the old rules")
 	// Anyone else reads the switch.
 	user := get(t, s, pathAccess, "X-Test-Session", ownerHeader).Body.String()
-	mustHave(t, user, `<span class="access-people-state">may use its sessions</span>`, `<span class="access-people-state">off</span>`)
+	mustHave(t, user, `<span class="access-people-state">may use its sessions</span>`, `<span class="access-people-state">off</span>`,
+		`<a href="/workers/wL">Open sharing of linux-pc</a>`)
 	mustNotHave(t, user, `hx-post="/access/workers/people"`)
 }
 
@@ -105,9 +110,19 @@ func TestAccessPageOldAddressesRedirect(t *testing.T) {
 			t.Errorf("GET %s = %d to %q, want 303 to %q", path, rec.Code, rec.Header().Get("Location"), want)
 		}
 	}
+	// On a converted Hub Minion control is no page for anyone: a signed-in
+	// person who is no administrator lands on the Workers of Access too.
+	if rec := get(t, s, pathMinionControl, "X-Test-Session", userHeader); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/access#workers" {
+		t.Errorf("a user's GET %s = %d to %q, want 303 to /access#workers", pathMinionControl, rec.Code, rec.Header().Get("Location"))
+	}
+	// The legacy page of a Hub on the old rules stays for administrators.
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, oneMatrix(false)).reply(ops.OpControlList, ops.ControlListResult{}))
-	if rec := get(t, adminServer(t), pathMinionControl, "X-Test-Session", adminHeader); rec.Code != http.StatusOK {
+	s = adminServer(t)
+	if rec := get(t, s, pathMinionControl, "X-Test-Session", adminHeader); rec.Code != http.StatusOK {
 		t.Errorf("Minion control on the old rules = %d", rec.Code)
+	}
+	if rec := get(t, s, pathMinionControl, "X-Test-Session", userHeader); rec.Code != http.StatusNotFound {
+		t.Errorf("a user's Minion control on the old rules = %d, want 404", rec.Code)
 	}
 }
 
@@ -115,9 +130,14 @@ func TestAccessPageOldAddressesRedirect(t *testing.T) {
 // administrator on a converted Hub only, several target Workers with what each
 // shares, the warnings of the summary, and what is sent to grant_set.
 func TestAccessPageAddAccessForm(t *testing.T) {
+	// The choices come from the Workers of the matrix: boss, which the
+	// session list of the dashboard leaves out (as it does every session of a
+	// Worker whose People and API keys are off), is still a choice, and work
+	// shares 2 sessions. The dashboard only adds session codes and the
+	// Android flag.
 	d := Dashboard{Workers: []WorkerRow{{ID: "wW", Name: "work", Owner: "alice", Online: true}, {ID: "wL", Name: "linux-pc", Owner: "alice", Online: true, Android: true},
 		{ID: "wP", Name: "phone", Owner: "alice", Android: true}},
-		Sessions: []SessionRow{{WorkerID: "wW", Worker: "work", Owner: "alice", Name: "wb-3"}, {WorkerID: "wW", Worker: "work", Owner: "alice", Name: "boss"}}}
+		Sessions: []SessionRow{{WorkerID: "wW", Worker: "work", Owner: "alice", Name: "wb-3", Code: "3-1"}}}
 	f := newFakeOps().reply(ops.OpAccessMatrix, oneMatrix(true)).reply(ops.OpGrantList, ops.GrantListResult{}).
 		reply(ops.OpGrantSet, ops.GrantSetResult{Outcome: ops.OutcomeDelivered, CreatedIDs: []string{"n1", "n2"}})
 	connect(t, f)
@@ -128,7 +148,8 @@ func TestAccessPageAddAccessForm(t *testing.T) {
 		`<input type="radio" name="target_scope" id="grant-add-to-worker" value="worker" checked> Every shared session on`,
 		`<input type="checkbox" name="target_workers" id="grant-add-to-wL" value="wL" data-android="linux-pc" checked>`,
 		`<span class="muted grant-shares">(shares 0 sessions !)</span>`, `<span class="muted grant-shares">(offline: what it shares is not known)</span>`,
-		`<span class="muted grant-shares">(shares 2 sessions)</span>`,
+		`<span class="muted grant-shares">(shares 2 sessions)</span>`, `id="grant-add-to-wP" value="wP" data-android="phone">`,
+		`<option value="wW|wb-3">3-1 · wb-3</option>`, `<option value="wW|boss">boss</option>`,
 		`<input type="checkbox" name="pipe" id="grant-add-pipe" value="1" data-needs-control disabled> Pipe`)
 	mustNotHave(t, get(t, s, pathAccess, "X-Test-Session", ownerHeader).Body.String(), `name="pipe"`)
 
@@ -171,30 +192,79 @@ func TestAccessPageGrantRowsOfTheOneModel(t *testing.T) {
 			SourceWorkerName: "work", TargetWorkerName: "linux-pc", SourceOwner: "alice", TargetOwner: "alice", State: ops.GrantStateActive},
 		{ID: "g2", SourceScope: "session", SourceWorkerID: "wW", SourceSession: "boss", SourceProof: ops.GrantProofVerified, TargetWorkerID: "wL",
 			TargetSession: "shell", Level: ops.GrantLevelControl, Authority: ops.GrantAuthorityOwner, GrantedBy: "u-alice", Revision: 4,
-			SourceWorkerName: "work", TargetWorkerName: "linux-pc", SourceOwner: "alice", TargetOwner: "alice", State: ops.GrantStateActive},
+			SourceWorkerName: "work", TargetWorkerName: "linux-pc", SourceOwner: "alice", TargetOwner: "alice", State: ops.GrantStateActive,
+			TerminalReady: true},
 		{ID: "g3", SourceScope: "session", SourceWorkerID: "wW", SourceSession: "boss", SourceProof: ops.GrantProofVerified, TargetWorkerID: "wP",
 			Level: ops.GrantLevelMessage, Authority: ops.GrantAuthorityOwner, GrantedBy: "u-alice", Revision: 2,
+			SourceWorkerName: "work", TargetWorkerName: "phone", SourceOwner: "alice", TargetOwner: "alice", State: ops.GrantStateActive,
+			TerminalReady: true},
+		// Tied, and its terminal runs: nothing to tie, whatever the matrix says.
+		{ID: "g4", SourceScope: "session", SourceWorkerID: "wW", SourceSession: "boss", SourceProof: ops.GrantProofVerified, TargetWorkerID: "wP",
+			TargetSession: "notes", Level: ops.GrantLevelView, Authority: ops.GrantAuthorityOwner, GrantedBy: "u-alice", Revision: 7,
+			SourceWorkerName: "work", TargetWorkerName: "phone", SourceOwner: "alice", TargetOwner: "alice", State: ops.GrantStateActive,
+			TerminalRunning: true},
+		// Tied, its terminal is gone and no other one runs: no Tie button.
+		{ID: "g5", SourceScope: "session", SourceWorkerID: "wW", SourceSession: "lead", SourceProof: ops.GrantProofVerified, TargetWorkerID: "wP",
+			Level: ops.GrantLevelView, Authority: ops.GrantAuthorityOwner, GrantedBy: "u-alice", Revision: 3,
 			SourceWorkerName: "work", TargetWorkerName: "phone", SourceOwner: "alice", TargetOwner: "alice", State: ops.GrantStateActive},
+		// From every shared session of a Worker: no Why? (no named source).
+		{ID: "g6", SourceScope: "worker", SourceWorkerID: "wW", TargetWorkerID: "wP", Level: ops.GrantLevelView, Authority: ops.GrantAuthorityOwner,
+			Revision: 1, SourceWorkerName: "work", TargetWorkerName: "phone", SourceOwner: "alice", TargetOwner: "alice", State: ops.GrantStateActive,
+			ExpiresAt: ptrTime(time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC))},
 	}}
 	m := oneMatrix(true)
 	m.Sources = []ops.AccessSource{{WorkerID: "wW", WorkerName: "work", Owner: "alice", Session: "boss", Proof: ops.AccessProofVerified}}
-	m.Targets = []ops.AccessTarget{{WorkerID: "wL", WorkerName: "linux-pc", Owner: "alice", Online: true, Session: "shell"}}
-	m.Cells = []ops.AccessCell{{Source: 0, Target: 0, Granted: "message", Via: "g2", BlockedBy: ops.AccessBlockedSourceIncarnation}}
+	m.Targets = []ops.AccessTarget{{WorkerID: "wL", WorkerName: "linux-pc", Owner: "alice", Online: true, Session: "shell"},
+		{WorkerID: "wP", WorkerName: "phone", Owner: "alice", Session: "notes"}}
+	// The matrix credits g2 with nothing that names its terminal, and g4 with
+	// "not running": the row follows grant_list, not the cell.
+	m.Cells = []ops.AccessCell{{Source: 0, Target: 0, Granted: "message", Via: "g2", BlockedBy: ops.AccessBlockedWorkerOffline},
+		{Source: 0, Target: 1, Granted: "view", Via: "g4", BlockedBy: ops.AccessBlockedSourceIncarnation}}
 	f := newFakeOps().reply(ops.OpAccessMatrix, m).reply(ops.OpGrantList, grants).
 		reply(ops.OpUsersList, ops.UsersListResult{Users: []ops.UserInfo{{ID: "u-root", Username: "root"}}}).
 		reply(ops.OpGrantBind, ops.GrantSetResult{Outcome: ops.OutcomeDelivered}).reply(ops.OpGrantSet, ops.GrantSetResult{Outcome: ops.OutcomeDelivered})
 	connect(t, f)
 	s := adminServer(t)
 	body := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
+	row := func(body, id string) string {
+		t.Helper()
+		_, r, ok := strings.Cut(body, `<tr id="grant-`+id+`"`)
+		if !ok {
+			t.Fatalf("no row %s", id)
+		}
+		r, _, _ = strings.Cut(r, "</tr>")
+		return r
+	}
 	mustHave(t, body, `<span class="chip grant-imported" title="Imported from Minion control; it stands on root&#39;s administrator role.">imported from Minion control</span>`,
 		`<span class="chip grant-perm">Pipe</span>`,
-		"! This grant works only from one terminal, which is not running. Tie it to the terminal running now, or revoke it.",
 		"! linux-pc shares no session now: this grant reaches nothing until it shares one.",
-		`hx-post="/access/grants/tie"`, `id="grant-g2-tie">Tie to the terminal running now</button>`,
-		`id="grant-g2-tie-all">Tie all 2 grants of boss</button>`,
 		`<input type="hidden" name="pipe_offered" value="1">`, `id="grant-g1-pipe" value="1" data-needs-control checked> Pipe`)
+	g2 := row(body, "g2")
+	mustHave(t, g2, "! This grant works only from one terminal, which is not running. Tie it to the terminal running now, or revoke it.",
+		`hx-post="/access/grants/tie"`, `id="grant-g2-tie">Tie to the terminal running now</button>`,
+		// Tie all sends exactly the grants and revisions the list shows.
+		`<input type="hidden" name="source_session" value="boss"><input type="hidden" name="grant" value="g2@4"><input type="hidden" name="grant" value="g3@2">`,
+		`id="grant-g2-tie-all">Tie all 2 grants of boss</button>`)
+	mustNotHave(t, row(body, "g4"), "grant-warn", "/access/grants/tie")
+	mustHave(t, row(body, "g5"), "! This grant works only from one terminal, which is not running, and no other prepared terminal of lead runs now.")
+	mustNotHave(t, row(body, "g5"), "/access/grants/tie")
+	// Why? where both ends are seen: a session to a session, a session to a
+	// whole Worker; not from every shared session of a Worker.
+	mustHave(t, g2, `<a href="/access?source=wW%7Cboss&amp;target=wL%7Cshell#why" class="grant-why" id="grant-g2-why">Why?</a>`)
+	mustHave(t, row(body, "g1"), `<a href="/access?source=wW%7Cwb-3&amp;target=wL%7C#why" class="grant-why" id="grant-g1-why">Why?</a>`)
+	mustNotHave(t, row(body, "g6"), "grant-why")
+	// Edit offers Until and the note: keep (with the end it keeps) or no end
+	// for a grant with an end, no end for one without.
+	mustHave(t, row(body, "g6"), `<input type="radio" name="until" value="keep" checked> Keep: 2 Jan 2027</label>`,
+		`<input type="radio" name="until" value="none"> No end</label>`, `<input type="radio" name="until" value="30"> 30 days</label>`,
+		`<input type="text" name="note" id="grant-g6-note" maxlength="200" value="" autocomplete="off"></label><input type="hidden" name="note_offered" value="1">`)
+	mustHave(t, row(body, "g1"), `<input type="radio" name="until" value="keep" checked> No end</label>`)
+	mustNotHave(t, row(body, "g1"), `value="none"`)
 	owner := get(t, s, pathAccess, "X-Test-Session", ownerHeader).Body.String()
 	mustNotHave(t, owner, `name="pipe_offered"`, `id="grant-g1-pipe"`)
+	mustHave(t, row(owner, "g2"), `id="grant-g2-why">Why?</a>`)
+	// A list of one Worker says that Tie all ties the grants it shows.
+	mustHave(t, get(t, s, pathAccess+"?worker=wW", "X-Test-Session", ownerHeader).Body.String(), `id="grant-g2-tie-all">Tie the 2 grants of boss shown here</button>`)
 
 	// Tie one grant, then all of the session in one step.
 	post(t, s, pathAccessGrants+"/tie", ownerHeader, url.Values{"id": {"g2"}, "if_revision": {"4"}})
@@ -202,12 +272,34 @@ func TestAccessPageGrantRowsOfTheOneModel(t *testing.T) {
 	if len(binds) != 1 || binds[0].Args["id"] != "g2" || binds[0].Args["bind"] != true {
 		t.Fatalf("grant_bind = %+v", binds)
 	}
-	rec := post(t, s, pathAccessGrants+"/tie-all", ownerHeader, url.Values{"id": {"g2"}, "if_revision": {"4"}})
+	lists := len(f.called(ops.OpGrantList))
+	tieAll := url.Values{"id": {"g2"}, "source_session": {"boss"}, "grant": {"g2@4", "g3@2"}}
+	rec := post(t, s, pathAccessGrants+"/tie-all", ownerHeader, tieAll)
 	binds = f.called(ops.OpGrantBind)
 	refs, _ := binds[len(binds)-1].Args["grants"].([]any)
-	if len(binds) != 2 || len(refs) != 2 || !strings.Contains(rec.Body.String(), "Tied 2 grants of boss") {
+	if len(binds) != 2 || fmt.Sprint(refs) != "[map[id:g2 if_revision:4] map[id:g3 if_revision:2]]" || !strings.Contains(rec.Body.String(), "Tied 2 grants of boss") {
 		t.Fatalf("tie all = %+v, %s", binds, rec.Body)
 	}
+	if n := len(f.called(ops.OpGrantList)); n != lists {
+		t.Errorf("tie all read the grants again (%d grant_list calls)", n-lists)
+	}
+	// A stale batch is refused as a whole: the page says so and reloads the
+	// list to review.
+	f.on(ops.OpGrantBind, func(map[string]any) (any, error) {
+		return nil, &OpError{Status: http.StatusConflict, Code: "conflict", Message: "the grant was changed meanwhile; reload and decide again"}
+	})
+	rec = post(t, s, pathAccessGrants+"/tie-all", ownerHeader, tieAll)
+	mustHave(t, rec.Body.String(), "Nothing was changed: at least one of these grants changed after the list was shown. The list now shows the current grants: review them, then tie them again.")
+	if rec.Header().Get("HX-Trigger") != grantsChangedEvent {
+		t.Errorf("a stale batch does not reload the list: %v", rec.Header())
+	}
+	// A button without revisions sends nothing.
+	before := len(f.called(ops.OpGrantBind))
+	mustHave(t, post(t, s, pathAccessGrants+"/tie-all", ownerHeader, url.Values{"id": {"g2"}, "grant": {"g2"}}).Body.String(), "Nothing was changed")
+	if len(f.called(ops.OpGrantBind)) != before {
+		t.Error("tie all without revisions called grant_bind")
+	}
+
 	// Edit by an owner sends no pipe member: the stored box stays.
 	post(t, s, pathAccessGrants+"/set-level", adminHeader, url.Values{"id": {"g1"}, "if_revision": {"1"}, "level": {"control"},
 		"flags": {"1"}, "pipe_offered": {"1"}})
@@ -220,6 +312,37 @@ func TestAccessPageGrantRowsOfTheOneModel(t *testing.T) {
 	if len(sets) != 2 || sets[1].Args["pipe"] != nil {
 		t.Fatalf("an owner's Edit = %+v", sets)
 	}
+	// An administrator sets an end and a note on an imported grant, checked
+	// against the revision the row showed.
+	post(t, s, pathAccessGrants+"/set-level", adminHeader, url.Values{"id": {"g1"}, "if_revision": {"1"}, "level": {"control"},
+		"flags": {"1"}, "until": {"30"}, "note_offered": {"1"}, "note": {"  ends with the migration  "}})
+	sets = f.called(ops.OpGrantSet)
+	a := sets[len(sets)-1].Args
+	end, err := time.Parse(time.RFC3339, fmt.Sprint(a["expires_at"]))
+	if len(sets) != 3 || err != nil || time.Until(end) < 29*24*time.Hour || time.Until(end) > 31*24*time.Hour ||
+		a["note"] != "ends with the migration" || a["if_revision"] != float64(1) || a["id"] != "g1" {
+		t.Fatalf("Until 30 days = %+v", a)
+	}
+	// Keep keeps the stored end and the note; No end removes the end.
+	post(t, s, pathAccessGrants+"/set-level", ownerHeader, url.Values{"id": {"g6"}, "if_revision": {"1"}, "level": {"view"}, "flags": {"1"}, "until": {"keep"}})
+	post(t, s, pathAccessGrants+"/set-level", ownerHeader, url.Values{"id": {"g6"}, "if_revision": {"1"}, "level": {"view"}, "flags": {"1"}, "until": {"none"}})
+	sets = f.called(ops.OpGrantSet)
+	if len(sets) != 5 || sets[3].Args["expires_at"] != "2027-01-02T03:04:05.000Z" || sets[4].Args["expires_at"] != nil {
+		t.Fatalf("keep / no end = %+v / %+v", sets[3].Args, sets[4].Args)
+	}
+	// A widening change carries Until and the note to its second step.
+	confirm := post(t, s, pathAccessGrants+"/set-level", ownerHeader, url.Values{"id": {"g6"}, "if_revision": {"1"}, "level": {"control"}, "flags": {"1"},
+		"until": {"7"}, "note_offered": {"1"}, "note": {"for the week"}}).Body.String()
+	if n := len(f.called(ops.OpGrantSet)); n != 5 {
+		t.Fatalf("a widening change was saved without the second step (%d grant_set calls)", n)
+	}
+	mustHave(t, confirm, "for 7 days.", `<input type="hidden" name="until" value="7">`,
+		`<input type="hidden" name="note_offered" value="1"><input type="hidden" name="note" value="for the week">`)
+}
+
+func ptrTime(t time.Time) *ops.Timestamp {
+	ts := ops.Timestamp(t)
+	return &ts
 }
 
 // Why? on the page: a whole Worker is a target, every failing check is
@@ -258,12 +381,60 @@ func TestAccessPageWhyForAWholeWorker(t *testing.T) {
 		`autofocus>Why can wb-3 on work not reach linux-pc?</h3>`,
 		`<li class="access-why-fail access-why-blocking" data-check="grant" data-state="fail" data-code="no_grant">`,
 		`<li class="access-why-fail access-why-blocking" data-check="sharing" data-state="fail" data-code="no_shared_session">`,
-		`<a class="access-why-fix" href="/access#add-access">Fix this</a>`, `<a class="access-why-fix" href="/workers/wL">Fix this</a>`,
+		`<a class="access-why-fix" href="/access#add-access">Fix this</a>`, `<a class="access-why-fix" href="/workers/wL?scope=all">Fix this</a>`,
 		`<p class="access-why-all"><strong>Both ✘ have to be fixed.</strong></p>`,
 		`<li class="access-why-info" data-check="people" data-state="info"`, `<span class="access-why-id">People</span>`,
 		`<p class="access-why-note">i Install apps works on the Worker itself, without a shared session.</p>`,
 		`<li data-grant="g9"><span class="access-why-grant-level">Control</span> <span class="chip">◇ Claimed</span> <span class="chip grant-imported">imported from Minion control</span> <span class="access-why-grant-reach">gives nothing now: the session is not shared</span> <span class="muted">install apps, pipe</span> <span class="muted">serves read, prompts, typing and the pipe</span></li>`)
 	if strings.Count(why, "access-why-first") != 1 {
 		t.Error("exactly one check is the first blocker")
+	}
+}
+
+// One builder of Why? links: a named source session and a target session
+// or whole Worker, only where the viewer sees both ends (gate finding C10).
+func TestWhyLinkOnlyWhereTheViewerSeesBothEnds(t *testing.T) {
+	bob, admin := whyViewer{User: "bob"}, whyViewer{Admin: true, User: "root"}
+	mine := whyEnd{WorkerID: "w1", Session: "s", Owner: "bob"}
+	carols := whyEnd{WorkerID: "w3", Session: "x", Owner: "carol"}
+	masked := whyEnd{WorkerID: "w3", Session: "a session of carol", Owner: "carol", Masked: true}
+	for i, c := range []struct {
+		v       whyViewer
+		src, tg whyEnd
+		want    string
+	}{
+		{bob, mine, whyEnd{WorkerID: "w2", Session: "t", Owner: "bob"}, "/access?source=w1%7Cs&target=w2%7Ct#why"},
+		{bob, mine, whyEnd{WorkerID: "w2", Owner: "bob"}, "/access?source=w1%7Cs&target=w2%7C#why"},
+		{bob, mine, whyEnd{WorkerID: "w3", Owner: "carol"}, ""},
+		{bob, mine, masked, ""},
+		{bob, carols, mine, ""},
+		{bob, whyEnd{WorkerID: "w1", Owner: "bob"}, whyEnd{WorkerID: "w2", Owner: "bob"}, ""},
+		{admin, carols, whyEnd{WorkerID: "w2", Owner: "bob"}, "/access?source=w3%7Cx&target=w2%7C#why"},
+		{admin, masked, mine, ""},
+		{admin, mine, masked, ""},
+		{whyViewer{}, mine, mine, ""},
+	} {
+		if got := c.v.whyLink(c.src, c.tg); got != c.want {
+			t.Errorf("%d: %q, want %q", i, got, c.want)
+		}
+	}
+	// A grant row asks the same builder: a masked end, another owner's
+	// whole Worker or a source of a whole Worker is no link.
+	g := GrantRow{Viewer: "bob", Grant: ops.Grant{SourceScope: "session", SourceWorkerID: "w1", SourceSession: "s", SourceOwner: "bob",
+		TargetWorkerID: "w3", TargetOwner: "carol"}}
+	if g.WhyURL() != "" {
+		t.Errorf("a grant to a Worker of another owner links %q", g.WhyURL())
+	}
+	g.TargetOwner = "bob"
+	if g.WhyURL() != "/access?source=w1%7Cs&target=w3%7C#why" {
+		t.Errorf("a grant to a whole Worker of bob links %q", g.WhyURL())
+	}
+	g.SourceMasked = true
+	if g.WhyURL() != "" {
+		t.Errorf("a masked source links %q", g.WhyURL())
+	}
+	g.SourceMasked, g.SourceScope = false, "worker"
+	if g.WhyURL() != "" {
+		t.Errorf("a source of a whole Worker links %q", g.WhyURL())
 	}
 }

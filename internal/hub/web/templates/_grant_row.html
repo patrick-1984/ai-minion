@@ -3,7 +3,7 @@
     {{if .Verified}}<span class="chip" title="Verified: this grant is tied to one terminal that proved its identity to the Hub; only that terminal uses it.">◆ Verified</span> <span class="muted grant-tied">tied to one terminal</span>{{else}}<span class="chip grant-claimed" title="Claimed: this session is named by its Worker. Any program running as that Worker's OS user can use this grant.">◇ Claimed</span>{{end}}{{end}}{{if .Imported}} <span class="chip grant-imported" title="{{.ImportedText}}">imported from Minion control</span>{{end}}</td>
   <td data-label="To" class="grant-member">{{if .TargetMasked}}<em class="grant-masked">{{.TargetSession}}</em> @ {{.TargetWorker}}{{else if .TargetSession}}<strong>{{.TargetSession}}</strong> @ {{.TargetWorker}}{{else}}Every shared session on <strong>{{.TargetWorker}}</strong>{{end}}{{if .TargetOwner}} <span class="muted">{{.TargetOwner}}</span>{{end}}</td>
   <td data-label="Access" class="grant-level-cell">{{.LevelLabel}}{{range .Permissions}} <span class="chip grant-perm">{{.}}</span>{{end}}{{if .CommandShell}} <span class="chip grant-shell" id="grant-{{.ID}}-shell" title="{{.ShellText}}">Command shell</span><span class="help grant-shell-help">{{.ShellText}}</span>{{end}}</td>
-  <td data-label="State"><span class="badge" data-tone="{{.StateTone}}">{{.StateLabel}}</span> <span class="grant-effect">{{if not .Effect.Known}}<span class="muted" title="The Hub could not say whether this grant works now.">In effect: unknown</span>{{else if .Effect.Level}}In effect: {{.EffectLabel}}{{else}}<span class="chip grant-blocked" title="Blocked by: {{.BlockedText}}">Blocked: {{.BlockedText}}</span>{{end}}</span>{{range .Warnings}}<span class="grant-warn">! {{.}}</span>{{end}}</td>
+  <td data-label="State"><span class="badge" data-tone="{{.StateTone}}">{{.StateLabel}}</span> <span class="grant-effect">{{if not .Effect.Known}}<span class="muted" title="The Hub could not say whether this grant works now.">In effect: unknown</span>{{else if .Effect.Level}}In effect: {{.EffectLabel}}{{else}}<span class="chip grant-blocked" title="Blocked by: {{.BlockedText}}">Blocked: {{.BlockedText}}</span>{{end}}</span>{{range .Warnings}}<span class="grant-warn">! {{.}}</span>{{end}}{{with .WhyURL}} <a href="{{.}}" class="grant-why" id="grant-{{$.ID}}-why">Why?</a>{{end}}</td>
   <td data-label="Until">{{.UntilText}}</td>
   <td data-label="Actions" class="grant-actions">{{if .Confirm}}<div class="grant-confirm" role="group" aria-labelledby="grant-{{.ID}}-confirm-text">
     <p id="grant-{{.ID}}-confirm-text" class="grant-confirm-text" tabindex="-1">{{.Confirm}}</p>
@@ -11,7 +11,8 @@
     <form hx-post="/access/grants/set-level" hx-target="closest tr" hx-swap="outerHTML" hx-sync="#grant-panel:queue all" hx-disabled-elt="find button">
       <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="if_revision" value="{{.Revision}}">
       <input type="hidden" name="level" value="{{.ConfirmLevel}}"><input type="hidden" name="confirm" value="1">{{with .ConfirmFlags}}
-      <input type="hidden" name="flags" value="1">{{if .Pull}}<input type="hidden" name="files_pull" value="1">{{end}}{{if .Push}}<input type="hidden" name="files_push" value="1">{{end}}{{end}}{{if and .ConfirmFlags .OffersApps}}<input type="hidden" name="apps_offered" value="1">{{if .ConfirmFlags.Apps}}<input type="hidden" name="apps_install" value="1">{{end}}{{end}}{{if and .ConfirmFlags .OffersPipe}}<input type="hidden" name="pipe_offered" value="1">{{if .ConfirmFlags.Pipe}}<input type="hidden" name="pipe" value="1">{{end}}{{end}}
+      <input type="hidden" name="flags" value="1">{{if .Pull}}<input type="hidden" name="files_pull" value="1">{{end}}{{if .Push}}<input type="hidden" name="files_push" value="1">{{end}}{{end}}{{if and .ConfirmFlags .OffersApps}}<input type="hidden" name="apps_offered" value="1">{{if .ConfirmFlags.Apps}}<input type="hidden" name="apps_install" value="1">{{end}}{{end}}{{if and .ConfirmFlags .OffersPipe}}<input type="hidden" name="pipe_offered" value="1">{{if .ConfirmFlags.Pipe}}<input type="hidden" name="pipe" value="1">{{end}}{{end}}{{if .ConfirmUntil}}
+      <input type="hidden" name="until" value="{{.ConfirmUntil}}">{{end}}{{with .ConfirmNote}}<input type="hidden" name="note_offered" value="1"><input type="hidden" name="note" value="{{.}}">{{end}}
       <button type="submit" class="btn" id="grant-{{.ID}}-confirm">Confirm</button>
     </form>
     <form hx-post="/access/grants/show" hx-target="closest tr" hx-swap="outerHTML" hx-sync="#grant-panel:queue all" hx-disabled-elt="find button">
@@ -28,6 +29,13 @@
           <option value="control"{{if eq .Level "control"}} selected{{end}}>Control</option>
         </select>
       {{template "grant_boxes" .Boxes}}
+      <fieldset class="grant-edit-until" id="grant-{{.ID}}-until"><legend>Until</legend>
+        {{if .HasEnd}}<label class="choice"><input type="radio" name="until" value="keep" checked> Keep: {{.UntilText}}</label>
+        <label class="choice"><input type="radio" name="until" value="none"> No end</label>{{else}}<label class="choice"><input type="radio" name="until" value="keep" checked> No end</label>{{end}}
+        <label class="choice"><input type="radio" name="until" value="7"> 7 days</label>
+        <label class="choice"><input type="radio" name="until" value="30"> 30 days</label>
+      </fieldset>
+      <label class="field grant-edit-note" for="grant-{{.ID}}-note"><span class="label">Note</span><input type="text" name="note" id="grant-{{.ID}}-note" maxlength="200" value="{{.Note}}" autocomplete="off"></label><input type="hidden" name="note_offered" value="1">
       <button type="submit" class="btn btn-secondary" id="grant-{{.ID}}-save">Save</button>
     </form></details>{{if or .CommandShell .CanBeShell}}<form hx-post="/access/grants/set-shell" hx-target="closest tr" hx-swap="outerHTML" hx-sync="#grant-panel:queue all" hx-disabled-elt="find button">
       <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="if_revision" value="{{.Revision}}">
@@ -41,9 +49,9 @@
     {{if .CanTie}}<form hx-post="/access/grants/tie" hx-target="closest tr" hx-swap="outerHTML" hx-sync="#grant-panel:queue all" hx-disabled-elt="find button">
       <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="if_revision" value="{{.Revision}}">
       <button type="submit" class="btn btn-secondary" id="grant-{{.ID}}-tie">Tie to the terminal running now</button>
-    </form>{{if gt .TieAll 1}}<form hx-post="/access/grants/tie-all" hx-target="#grant-status" hx-swap="innerHTML" hx-sync="#grant-panel:queue all" hx-disabled-elt="find button">
-      <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="if_revision" value="{{.Revision}}">
-      <button type="submit" class="btn btn-secondary" id="grant-{{.ID}}-tie-all">Tie all {{.TieAll}} grants of {{.SourceSession}}</button>
+    </form>{{if gt .TieAllCount 1}}<form hx-post="/access/grants/tie-all" hx-target="#grant-status" hx-swap="innerHTML" hx-sync="#grant-panel:queue all" hx-disabled-elt="find button">
+      <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="source_session" value="{{.SourceSession}}">{{range .TieAllRefs}}<input type="hidden" name="grant" value="{{.}}">{{end}}
+      <button type="submit" class="btn btn-secondary" id="grant-{{.ID}}-tie-all">{{if .TieShown}}Tie the {{.TieAllCount}} grants of {{.SourceSession}} shown here{{else}}Tie all {{.TieAllCount}} grants of {{.SourceSession}}{{end}}</button>
     </form>{{end}}{{end}}
     {{if .CanRevoke}}<form hx-post="/access/grants/revoke" hx-target="closest tr" hx-swap="outerHTML" hx-sync="#grant-panel:queue all" hx-disabled-elt="find button">
       <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="if_revision" value="{{.Revision}}">

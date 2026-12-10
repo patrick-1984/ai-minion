@@ -336,13 +336,27 @@ func knownSessions(r *http.Request) map[string][]string {
 	return out
 }
 
-func controlData(r *http.Request, c OpCaller) (any, error) {
-	// One access model (v0.34.0): on a converted Hub Minion control is no
-	// setting any more; the people switch lives with the Workers of Access.
+// controlPageData is the data of the Minion control page. On a converted Hub
+// (v0.34.0) Minion control is no setting any more: every signed-in person,
+// administrator or not, lands on the Workers of the Access page, where the
+// people switch lives. Only the legacy page of a Hub that still runs on the
+// old rules is for administrators (404 for anyone else).
+func controlPageData(r *http.Request) (any, error) {
+	if _, ok := userOf(r); !ok {
+		return nil, ErrNotFound()
+	}
+	c, err := adminCaller()
+	if err != nil {
+		return nil, err
+	}
 	var m ops.AccessMatrixResult
 	if err := c.CallOp(r, ops.OpAccessMatrix, ops.AccessMatrixArgs{}, &m); err == nil && m.Converted {
 		return nil, &StatusError{Code: http.StatusSeeOther, Location: pathAccess + "#workers"}
 	}
+	return adminPageData(controlData)(r)
+}
+
+func controlData(r *http.Request, c OpCaller) (any, error) {
 	var res ops.ControlListResult
 	if err := c.CallOp(r, ops.OpControlList, ops.ControlListArgs{}, &res); err != nil {
 		return nil, err
@@ -663,7 +677,7 @@ func storedAccept(r *http.Request, c OpCaller, target, source string) (acceptBef
 func init() {
 	// No navigation entry (v0.34.0): Access is the one page; a Hub that
 	// still runs on the old rules links here from its banner.
-	RegisterPage(Page{Pattern: pathMinionControl, Title: "Minion control", Template: "minion_control.html", Data: adminPageData(controlData)})
+	RegisterPage(Page{Pattern: pathMinionControl, Title: "Minion control", Template: "minion_control.html", Data: controlPageData})
 	RegisterRoute(Route{Pattern: "POST " + pathMinionControl + "/{action}", Handler: adminRoute(handleControlChange)})
 }
 

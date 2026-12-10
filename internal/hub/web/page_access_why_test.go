@@ -1,7 +1,6 @@
 package web
 
 import (
-	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -215,18 +214,27 @@ func whySelect(t *testing.T, body, name string) (values []string, selected strin
 	return values, selected
 }
 
-// The finding "Why cannot select the sessions most likely to need diagnosis":
-// with an empty matrix the selects still list the live sessions the caller
-// may see, and a user gets only their own snapshot.
+// The finding "Why cannot select the sessions most likely to need diagnosis"
+// and gate finding C5: the selects list the sessions that the Workers of the
+// matrix share (the Hub filters them by ownership), also with an empty
+// matrix, also without a dashboard; a user gets only their own Workers.
 func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
-	connect(t, newFakeOps().reply(ops.OpAccessMatrix, ops.AccessMatrixResult{}))
-	second := SessionRow{WorkerID: "w1", Worker: "laptop", Owner: "alice", Name: "s10"}
-	third := SessionRow{WorkerID: "w1", Worker: "laptop", Owner: "alice", Name: "s9"}
-	twin := WorkerRow{ID: "w3", Name: "buildbox", Owner: "carol"}
-	twinSession := SessionRow{WorkerID: "w3", Worker: "buildbox", Owner: "carol", Name: "ci"}
-	mine := Dashboard{Workers: []WorkerRow{wInfra}, Sessions: []SessionRow{sShell}}
-	all := Dashboard{Workers: []WorkerRow{wPrivate, wInfra, twin}, Sessions: []SessionRow{sAgent, sShell, second, third, twinSession}}
-	s, src := listServer(t, mine, all)
+	shares := func(id, name, owner string, sessions ...string) ops.AccessWorkerFacts {
+		return ops.AccessWorkerFacts{WorkerID: id, WorkerName: name, Owner: owner, Online: true, SharesKnown: true, Shares: len(sessions), Sessions: sessions}
+	}
+	mine := ops.AccessMatrixResult{Workers: []ops.AccessWorkerFacts{shares("w2", "buildbox", "bob", "ci")}}
+	all := ops.AccessMatrixResult{Workers: []ops.AccessWorkerFacts{shares("w1", "laptop", "alice", "s10", "fix-tests", "s9"),
+		shares("w2", "buildbox", "bob", "ci"), shares("w3", "buildbox", "carol", "ci")}}
+	f := newFakeOps()
+	f.on(ops.OpAccessMatrix, func(map[string]any) (any, error) {
+		if calls := f.called(ops.OpAccessMatrix); calls[len(calls)-1].User == "alice" {
+			return all, nil
+		}
+		return mine, nil
+	})
+	connect(t, f)
+	SetLiveSource(nil)
+	s := adminServer(t)
 
 	body := get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
 	for _, name := range []string{"source", "target"} {
@@ -234,7 +242,7 @@ func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
 			t.Errorf("a user's %s select = %q", name, got)
 		}
 	}
-	mustHave(t, body, `<optgroup label="buildbox"><option value="w2|ci">ci @ buildbox</option></optgroup>`)
+	mustHave(t, whyPart(t, body), `<optgroup label="buildbox"><option value="w2|ci">ci @ buildbox</option></optgroup>`)
 	mustNotHave(t, body, "fix-tests", "laptop", "There is nothing to pick yet")
 
 	body = get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
@@ -245,17 +253,11 @@ func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
 		}
 	}
 	mustHave(t, body, `<optgroup label="buildbox (bob)">`, `<optgroup label="buildbox (carol)">`, `<optgroup label="laptop">`)
-	// One page load asks for the Grants section and for Why?.
-	if strings.Trim(fmt.Sprint(src.askedAll), "[]") != "false false true true" {
-		t.Errorf("snapshots asked with all = %v, want [false false true true]", src.askedAll)
-	}
 
-	// Live sessions and matrix ends are one list without duplicates.
-	connect(t, newFakeOps().reply(ops.OpAccessMatrix, ops.AccessMatrixResult{
-		Sources: []ops.AccessSource{{WorkerID: "w2", WorkerName: "buildbox", Owner: "bob", Session: "ci"}, {WorkerID: "w2", WorkerName: "buildbox", Owner: "bob", Session: "gone"},
-			{WorkerID: "w9", WorkerName: "far", Owner: "eve", Session: "a session of eve", Masked: true}},
-		Targets: []ops.AccessTarget{{WorkerID: "w9", WorkerName: "far", Owner: "eve", Session: "a session of eve", Masked: true}},
-	}))
+	// Shared sessions and matrix ends are one list without duplicates.
+	mine.Sources = []ops.AccessSource{{WorkerID: "w2", WorkerName: "buildbox", Owner: "bob", Session: "ci"}, {WorkerID: "w2", WorkerName: "buildbox", Owner: "bob", Session: "gone"},
+		{WorkerID: "w9", WorkerName: "far", Owner: "eve", Session: "a session of eve", Masked: true}}
+	mine.Targets = []ops.AccessTarget{{WorkerID: "w9", WorkerName: "far", Owner: "eve", Session: "a session of eve", Masked: true}}
 	body = get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
 	if got, _ := whySelect(t, body, "source"); strings.Join(got, " ") != "w2|ci w2|gone" {
 		t.Errorf("merged select = %q", got)
@@ -264,7 +266,6 @@ func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
 
 	// Nothing at all: the page says so instead of an empty form.
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, ops.AccessMatrixResult{}))
-	SetLiveSource(nil)
 	body = get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
 	mustHave(t, body, "There is nothing to pick yet")
 	mustNotHave(t, whyPart(t, body), "<select")
@@ -285,11 +286,10 @@ func whyPart(t *testing.T, body string) string {
 // the select through the query string to the operation and back unchanged.
 func TestAccessWhyNamesRoundTripThroughTheSelectsAndTheQuery(t *testing.T) {
 	names := []string{`a"b`, `it's`, `r&d`, `a&amp;b`, `<script>alert(1)</script>`, `left|right`, `|lead`, `tail|`, `a b+c%7Cd`, `x=1&target=wB|y#z`, "caf\u00e9 \u2603"}
-	d := Dashboard{Workers: []WorkerRow{{ID: "wA", Name: `box "one" <&>`, Owner: "root"}, {ID: "wB", Name: "box|two", Owner: "root"}}}
-	for _, n := range names {
-		d.Sessions = append(d.Sessions, SessionRow{WorkerID: "wA", Name: n}, SessionRow{WorkerID: "wB", Name: n})
-	}
-	f := newFakeOps().reply(ops.OpAccessMatrix, ops.AccessMatrixResult{}).on(ops.OpAccessExplain, func(a map[string]any) (any, error) {
+	m := ops.AccessMatrixResult{Workers: []ops.AccessWorkerFacts{
+		{WorkerID: "wA", WorkerName: `box "one" <&>`, Owner: "root", Online: true, SharesKnown: true, Sessions: names},
+		{WorkerID: "wB", WorkerName: "box|two", Owner: "root", Online: true, SharesKnown: true, Sessions: names}}}
+	f := newFakeOps().reply(ops.OpAccessMatrix, m).on(ops.OpAccessExplain, func(a map[string]any) (any, error) {
 		str := func(k string) string { v, _ := a[k].(string); return v }
 		return ops.AccessExplainResult{
 			Source: ops.AccessSource{WorkerID: str("source_worker_id"), WorkerName: `box "one" <&>`, Session: str("source_session")},
@@ -298,7 +298,7 @@ func TestAccessWhyNamesRoundTripThroughTheSelectsAndTheQuery(t *testing.T) {
 		}, nil
 	})
 	connect(t, f)
-	s, _ := listServer(t, d, d)
+	s := adminServer(t)
 	form := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, form, `<optgroup label="box &#34;one&#34; &lt;&amp;&gt;">`, `<optgroup label="box|two">`)
 	mustNotHave(t, form, "<script>alert", `a"b`)
@@ -389,6 +389,11 @@ func TestAccessWhyRendersTheReasonCodeAndTheFixLinkWhenTheOperationGivesThem(t *
 	if n := strings.Count(body, `class="access-why-fix"`); n != 4 {
 		t.Errorf("%d fix links, want 4", n)
 	}
+	// An administrator opens the page of a Worker in the All users scope,
+	// where a Worker of another owner is found.
+	admin := get(t, adminServer(t), pathAccess+whyPairQuery, "X-Test-Session", adminHeader).Body.String()
+	mustHave(t, admin, `<a class="access-why-fix" href="/workers/wA?scope=all">Fix this</a>`,
+		`<a class="access-why-fix" href="/workers/wB/share?scope=all">Open Sharing on ci</a>`)
 	for raw, want := range map[string]string{`"/a"`: "/a", `"a"`: "", `"/\\evil"`: "", `{"href":"//x"}`: "", `null`: "", `""`: "", `[1]`: ""} {
 		if got, _ := accessWhyFix([]byte(raw)); got != want {
 			t.Errorf("accessWhyFix(%s) = %q, want %q", raw, got, want)

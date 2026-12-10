@@ -97,6 +97,8 @@ type AccessWorkersView struct {
 // AccessWorkerRow is one Worker of the Workers section.
 type AccessWorkerRow struct {
 	ops.AccessWorkerFacts
+	// Admin is true for an administrator: the links keep the All users scope.
+	Admin bool
 }
 
 // NoShares is true for an online Worker that shares no session.
@@ -106,8 +108,10 @@ func (w AccessWorkerRow) NoShares() bool { return w.SharesKnown && w.Shares == 0
 // case of a session refused as "not allowed" with both causes at once.
 func (w AccessWorkerRow) NoGrants() bool { return w.GrantsIn == 0 && w.NoShares() }
 
-// SharingHref is the page where the sharing of the Worker is set.
-func (w AccessWorkerRow) SharingHref() string { return "/workers/" + url.PathEscape(w.WorkerID) }
+// SharingHref is the page where the sharing of the Worker is set. For an
+// administrator it keeps the All users scope of the Workers pages, where a
+// Worker of another owner is found (in Mine it is not).
+func (w AccessWorkerRow) SharingHref() string { return WorkerPath(w.WorkerID, w.Admin) }
 
 // AddHref opens Add access with the Worker as the target.
 func (w AccessWorkerRow) AddHref() string {
@@ -122,7 +126,7 @@ func (w AccessWorkerRow) GrantsHref() string {
 func accessWorkersView(m ops.AccessMatrixResult, admin bool) AccessWorkersView {
 	v := AccessWorkersView{Admin: admin}
 	for _, w := range m.Workers {
-		v.Rows = append(v.Rows, AccessWorkerRow{w})
+		v.Rows = append(v.Rows, AccessWorkerRow{AccessWorkerFacts: w, Admin: admin})
 	}
 	return v
 }
@@ -201,12 +205,45 @@ type AccessListPair struct {
 	Href, Key, State       string
 }
 
-// accessWhyHref is the link from a cell to its explanation.
-func accessWhyHref(src ops.AccessSource, tg ops.AccessTarget) string {
-	if src.Masked || tg.Masked {
+// whyViewer is who follows a Why? link: an administrator sees every Worker,
+// anyone else the Workers they own. User is the user name, as the
+// operations name owners (the user acted as, for an administrator acting as
+// a user).
+type whyViewer struct {
+	Admin bool
+	User  string
+}
+
+// whyEnd is one end of a Why? pair: a session on a Worker, or for a target
+// the whole Worker (an empty Session). Masked is the Hub's mark of an end the
+// viewer may not see by name.
+type whyEnd struct {
+	WorkerID, Session, Owner string
+	Masked                   bool
+}
+
+// sees tells whether the viewer sees the end: not masked, and on a Worker
+// of their own unless they are an administrator (access_explain answers
+// anything else only neutrally).
+func (v whyViewer) sees(e whyEnd) bool {
+	return !e.Masked && e.WorkerID != "" && !strings.Contains(e.WorkerID, "|") && (v.Admin || v.User != "" && e.Owner == v.User)
+}
+
+// whyLink is the one builder of Why? links: the matrix, the grant rows and
+// the session panel all ask it. It links a named source session with a
+// target session or a whole target Worker (also one that shares nothing),
+// and returns "" when the viewer may not see both ends.
+func (v whyViewer) whyLink(src, tg whyEnd) string {
+	if src.Session == "" || !v.sees(src) || !v.sees(tg) {
 		return ""
 	}
 	return pathAccess + "?" + url.Values{"source": {src.WorkerID + "|" + src.Session}, "target": {tg.WorkerID + "|" + tg.Session}}.Encode() + "#why"
+}
+
+// matrixWhy is the link from a pair of the matrix to its explanation.
+func (v whyViewer) matrixWhy(src ops.AccessSource, tg ops.AccessTarget) string {
+	return v.whyLink(whyEnd{WorkerID: src.WorkerID, Session: src.Session, Owner: src.Owner, Masked: src.Masked},
+		whyEnd{WorkerID: tg.WorkerID, Session: tg.Session, Owner: tg.Owner, Masked: tg.Masked})
 }
 
 func accessLevelLabel(level string) string {
@@ -293,6 +330,7 @@ func (e accessEnd) group() string {
 // two axes in the chosen direction, show says which rows the filters keep.
 type accessGrid struct {
 	res        ops.AccessMatrixResult
+	viewer     whyViewer
 	src, tg    []accessEnd
 	rows, cols []accessEnd
 	swap       bool
@@ -401,7 +439,7 @@ func (g *accessGrid) view(row, col int) AccessCellView {
 	case src.WorkerID == tg.WorkerID:
 		v.Kind, v.Key, v.State = "same", "", ""
 	case ok && c.InEffect != "":
-		v.Kind, v.State, v.Href = "ok", accessCellState(c), accessWhyHref(g.res.Sources[si], g.res.Targets[ti])
+		v.Kind, v.State, v.Href = "ok", accessCellState(c), g.viewer.matrixWhy(g.res.Sources[si], g.res.Targets[ti])
 		label, what := accessLevelLabel(c.InEffect), " of "+tg.name()
 		if g.swap {
 			what = " for " + src.name()
@@ -414,7 +452,7 @@ func (g *accessGrid) view(row, col int) AccessCellView {
 			v.Glyph, v.Title, v.Spoken = label[:1], label+what+", by a grant", strings.ToLower(label)+" by a grant"
 		}
 	case ok:
-		v.Kind, v.State, v.Reason, v.Href = "blocked", accessCellState(c), accessBlockText(c.BlockedBy), accessWhyHref(g.res.Sources[si], g.res.Targets[ti])
+		v.Kind, v.State, v.Reason, v.Href = "blocked", accessCellState(c), accessBlockText(c.BlockedBy), g.viewer.matrixWhy(g.res.Sources[si], g.res.Targets[ti])
 	}
 	return v
 }
@@ -446,7 +484,7 @@ func (g *accessGrid) aggregate(row int, grp AccessColumnGroup, first int) Access
 	return v
 }
 
-func accessPage(res ops.AccessMatrixResult, q accessQuery) AccessPage {
+func accessPage(res ops.AccessMatrixResult, q accessQuery, v whyViewer) AccessPage {
 	p := AccessPage{Empty: len(res.Cells) == 0, Q: q.Q, Owner: q.Owner, OnlyAccess: q.OnlyAccess, Swap: q.Swap}
 	t := time.Time(res.AsOf)
 	if !t.IsZero() {
@@ -454,6 +492,7 @@ func accessPage(res ops.AccessMatrixResult, q accessQuery) AccessPage {
 		p.AsOf = checkedTime(&ms, "")
 	}
 	g := newAccessGrid(res, q)
+	g.viewer = v
 
 	// Columns: one group per Worker, open or collapsed.
 	defaultOpen := len(g.cols) <= accessOpenColumns
@@ -524,7 +563,7 @@ func accessPage(res ops.AccessMatrixResult, q accessQuery) AccessPage {
 			}
 			tg := g.tg[pr.ti]
 			lp := AccessListPair{Source: src.name(), Target: tg.name(), Via: "by a grant", Granted: accessLevelLabel(pr.cell.Granted),
-				Href: accessWhyHref(res.Sources[si], res.Targets[pr.ti]), Key: accessPairKey(src, tg), State: accessCellState(pr.cell)}
+				Href: g.viewer.matrixWhy(res.Sources[si], res.Targets[pr.ti]), Key: accessPairKey(src, tg), State: accessCellState(pr.cell)}
 			if pr.cell.Via == ops.AccessViaMaster {
 				lp.Via = "via master"
 			}
@@ -570,7 +609,7 @@ func accessData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	q := r.URL.Query()
 	p := AccessHubPage{Admin: u.Admin, Converted: res.Converted, OldRules: res.OldRules,
 		WorkersView: accessWorkersView(res, u.Admin), StateKnown: matrixErr == nil}
-	p.Matrix = accessPage(res, parseAccessQuery(q))
+	p.Matrix = accessPage(res, parseAccessQuery(q), whyViewer{Admin: u.Admin, User: u.Username})
 	p.Matrix.Admin, p.Matrix.Converted = u.Admin, res.Converted
 	if matrixErr != nil {
 		p.Matrix.Error = "The matrix could not be read: " + failureText(matrixErr)
@@ -578,7 +617,11 @@ func accessData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	}
 	// A section that cannot be read says so; the others stay.
 	var err error
-	if p.Grants, err = grantsPage(r, c, u, res.Converted); err != nil {
+	m := &res
+	if matrixErr != nil {
+		m = nil
+	}
+	if p.Grants, err = grantsPage(r, c, u, m); err != nil {
 		p.Grants = GrantsPage{Admin: u.Admin, Converted: res.Converted, Error: "The grants could not be read: " + failureText(err)}
 	}
 	if p.Why, err = accessWhyPage(r, c, u, res); err != nil {

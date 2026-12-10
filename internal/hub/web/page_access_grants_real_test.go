@@ -99,7 +99,7 @@ func newRealGrantStack(t *testing.T) *realGrantStack {
 	k := &realGrantStack{t: t, st: st, src: worker("work-laptop"), tgt: worker("home-pc")}
 
 	cat := ops.NewRegistry()
-	for _, n := range []string{ops.OpGrantList, ops.OpGrantSet, ops.OpGrantRevoke, ops.OpGrantApprove} {
+	for _, n := range []string{ops.OpGrantList, ops.OpGrantSet, ops.OpGrantRevoke, ops.OpGrantApprove, ops.OpAccessMatrix} {
 		op, ok := ops.Lookup(n)
 		if !ok {
 			t.Fatalf("ops.Default lacks %s", n)
@@ -121,6 +121,24 @@ func newRealGrantStack(t *testing.T) *realGrantStack {
 	az := authz.New(realGrantLookups{users, st}, realGrantLookups{users, st})
 	lg := audit.New(st)
 	if err := api.RegisterGrants(handlers, st, list, az, lg); err != nil {
+		t.Fatal(err)
+	}
+	// The choices of the Add form come from the access matrix: both Workers
+	// online, sharing every session.
+	facts := func(ctx context.Context) (api.AccessFacts, error) {
+		snap, err := st.AccessSnapshot(ctx)
+		if err != nil {
+			return api.AccessFacts{}, err
+		}
+		f := api.AccessFactsFrom(snap, api.AccessLive{Online: map[string]bool{k.src.ID: true, k.tgt.ID: true},
+			Sessions: map[string][]string{k.src.ID: {"wb-2"}, k.tgt.ID: {"minion-5", "minion-6", "minion-7"}}})
+		all := ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+		f.Shares = map[string]ops.ShareDecl{k.src.ID: all, k.tgt.ID: all}
+		return f, nil
+	}
+	if err := api.RegisterAccessMatrix(handlers, facts, func(_ context.Context, id string) (bool, error) {
+		return users[id].Role == authz.RoleAdmin, nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	root := http.NewServeMux()

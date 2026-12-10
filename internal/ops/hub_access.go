@@ -159,6 +159,10 @@ type AccessWorkerFacts struct {
 	// known), Shares is then 0.
 	Shares      int  `json:"shares"`
 	SharesKnown bool `json:"shares_known"`
+	// Sessions are the names of the live sessions it shares now (the Shares
+	// of them), in natural order: the choices of the pickers of the Access
+	// page. Empty while the Worker is offline.
+	Sessions []string `json:"sessions,omitempty"`
 	// PeopleAndKeys is the user-managed switch: persons and API keys may use
 	// its sessions. It is never about sessions of other Workers.
 	PeopleAndKeys bool `json:"people_and_keys"`
