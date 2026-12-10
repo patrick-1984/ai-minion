@@ -136,6 +136,36 @@ type AccessMatrixResult struct {
 	Sources []AccessSource `json:"sources"`
 	Targets []AccessTarget `json:"targets"`
 	Cells   []AccessCell   `json:"cells"`
+	// Converted is true when the Hub runs on the one access model (v0.34.0):
+	// every route is a grant. OldRules says why a Hub that is not converted
+	// runs on the old rules of Minion control.
+	Converted bool   `json:"converted"`
+	OldRules  string `json:"old_rules,omitempty"`
+	// Workers are the Workers the caller may see (an administrator every
+	// one, anyone else their own), with what they share and the grants that
+	// touch them: the Workers table of the Access page.
+	Workers []AccessWorkerFacts `json:"workers"`
+}
+
+// AccessWorkerFacts is one Worker of the Access page.
+type AccessWorkerFacts struct {
+	WorkerID   string `json:"worker_id"`
+	WorkerName string `json:"worker_name"`
+	Owner      string `json:"owner"`
+	Online     bool   `json:"online"`
+	Pending    bool   `json:"pending,omitempty"`
+	// Shares is the number of live sessions its share rule includes;
+	// SharesKnown is false while the Worker is offline (its list is not
+	// known), Shares is then 0.
+	Shares      int  `json:"shares"`
+	SharesKnown bool `json:"shares_known"`
+	// PeopleAndKeys is the user-managed switch: persons and API keys may use
+	// its sessions. It is never about sessions of other Workers.
+	PeopleAndKeys bool `json:"people_and_keys"`
+	// GrantsIn are the grants that reach it (its sessions are their target),
+	// GrantsOut the grants from its sessions.
+	GrantsIn  int `json:"grants_in"`
+	GrantsOut int `json:"grants_out"`
 }
 
 // AccessExplainArgs name one pair. TargetSession may be empty: the question

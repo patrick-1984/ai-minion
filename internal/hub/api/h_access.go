@@ -66,6 +66,9 @@ type AccessFacts struct {
 	Leases map[[3]string]bool
 	// Now (Unix milliseconds) decides expiry; 0 means the current time.
 	Now int64
+	// Converted and OldRules are the state of the access model (v0.34.0).
+	Converted bool
+	OldRules  string
 }
 
 // AccessLive is the part of the facts that is not in the store, by Worker id
@@ -82,7 +85,8 @@ type AccessLive struct {
 // AccessFactsFrom joins one store snapshot with the live state.
 func AccessFactsFrom(s store.AccessSnapshot, live AccessLive) AccessFacts {
 	f := AccessFacts{Masters: s.Masters, Bound: s.Bound, Accepts: s.Accepts, Control: s.Control, Shares: s.Shares,
-		Pending: s.Pending, Grants: s.Grants, Admins: map[string]bool{}, Attached: live.Attached, Leases: live.Leases}
+		Pending: s.Pending, Grants: s.Grants, Admins: map[string]bool{}, Attached: live.Attached, Leases: live.Leases,
+		Converted: s.Converted, OldRules: s.OldRules}
 	for id, u := range s.Users {
 		if u.Admin {
 			f.Admins[id] = true
@@ -520,9 +524,11 @@ func accessMask(owner string) string { return "a session of " + owner }
 // either end; a session of another owner is then shown without its name.
 // only, when set, keeps the pairs with that Worker at either end.
 func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.AccessMatrixResult {
-	res := ops.AccessMatrixResult{Sources: []ops.AccessSource{}, Targets: []ops.AccessTarget{}, Cells: []ops.AccessCell{}}
+	res := ops.AccessMatrixResult{Sources: []ops.AccessSource{}, Targets: []ops.AccessTarget{}, Cells: []ops.AccessCell{},
+		Converted: f.Converted, OldRules: f.OldRules, Workers: []ops.AccessWorkerFacts{}}
 	e := newAccessEval(f)
 	own := func(w AccessWorker) bool { return all || viewer != "" && w.OwnerID == viewer }
+	res.Workers = accessWorkers(e, own, only)
 
 	// Sources: every master session and every session that holds a grant.
 	type source struct {
@@ -628,6 +634,38 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 		c.cell.Target = index[[2]string{c.worker, c.session}]
 		res.Cells = append(res.Cells, c.cell)
 	}
+	return res
+}
+
+// accessWorkers are the Workers the viewer may see, sorted by name, with
+// what they share now and the grants that touch them.
+func accessWorkers(e *accessEval, own func(AccessWorker) bool, only string) []ops.AccessWorkerFacts {
+	in, out := map[string]int{}, map[string]int{}
+	for _, g := range e.f.Grants {
+		in[g.TargetWorkerID]++
+		if g.SourceWorkerID != "" {
+			out[g.SourceWorkerID]++
+		}
+	}
+	res := []ops.AccessWorkerFacts{}
+	for _, w := range e.f.Workers {
+		if !own(w) || only != "" && only != w.ID {
+			continue
+		}
+		n, known := e.sharedNow(w)
+		people := true
+		if c, ok := e.f.Control[w.ID]; ok {
+			people = c.UserManaged
+		}
+		res = append(res, ops.AccessWorkerFacts{WorkerID: w.ID, WorkerName: w.Name, Owner: w.Owner, Online: w.Online,
+			Pending: w.Pending, Shares: n, SharesKnown: known, PeopleAndKeys: people, GrantsIn: in[w.ID], GrantsOut: out[w.ID]})
+	}
+	sort.SliceStable(res, func(i, j int) bool {
+		if c := ops.NaturalCompare(res[i].WorkerName, res[j].WorkerName); c != 0 {
+			return c < 0
+		}
+		return res[i].WorkerID < res[j].WorkerID
+	})
 	return res
 }
 

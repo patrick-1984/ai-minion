@@ -130,7 +130,7 @@ func TestGrantEditabilityIsOneRuleForRowAndHandler(t *testing.T) {
 	f := newFakeOps().reply(ops.OpGrantList, grantFixture()).reply(ops.OpGrantSet, ops.GrantSetResult{}).reply(ops.OpGrantRevoke, ops.WriteResult{})
 	connect(t, f)
 	s := adminServer(t)
-	body := get(t, s, pathAccessGrants, "X-Test-Session", ownerHeader).Body.String()
+	body := get(t, s, pathAccess, "X-Test-Session", ownerHeader).Body.String()
 	g1, g2, _ := strings.Cut(body, `<tr id="grant-g2"`)
 	// g1: owner authority, alice owns both Workers.
 	mustHave(t, g1, `id="grant-g1-level"`, `id="grant-g1-revoke"`)
@@ -153,7 +153,7 @@ func TestGrantEditabilityIsOneRuleForRowAndHandler(t *testing.T) {
 		t.Error("the source owner could not revoke")
 	}
 	// An administrator may edit every grant.
-	admin := get(t, s, pathAccessGrants, "X-Test-Session", adminHeader).Body.String()
+	admin := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, admin, `id="grant-g1-level"`, `id="grant-g2-level"`)
 }
 
@@ -178,10 +178,10 @@ func TestMinionControlLinksOnlyForAdministrators(t *testing.T) {
 		},
 	}
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, accessFixture()).reply(ops.OpAccessExplain, answer))
-	user = get(t, s, pathAccessWhy+whyPairQuery, "X-Test-Session", userHeader).Body.String()
+	user = get(t, s, pathAccess+whyPairQuery, "X-Test-Session", userHeader).Body.String()
 	mustHave(t, user, "No master session reaches it.")
 	mustNotHave(t, user, "/access/control", "Open Minion control")
-	admin = get(t, s, pathAccessWhy+whyPairQuery, "X-Test-Session", adminHeader).Body.String()
+	admin = get(t, s, pathAccess+whyPairQuery, "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, admin, `<a class="access-why-fix" href="/access/control?worker=wB">Open Minion control</a>`)
 	for href, want := range map[string]bool{"/access/control": true, "/access/control#x": true, "/access/control/accept": true, "/access/controls": false, "/access/grants": false} {
 		if minionControlLink(href) != want {

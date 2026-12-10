@@ -80,7 +80,7 @@ func TestNoPageUsesInlineStylesOrAThirdPartyOrigin(t *testing.T) {
 	s, _ := listServer(t, Dashboard{Workers: []WorkerRow{wPrivate}, Sessions: []SessionRow{sAgent}}, Dashboard{})
 	external := regexp.MustCompile(`(?i)(src|href|action|srcset)\s*=\s*["']?(https?:)?//`)
 	for _, p := range []string{"/", "/workers", "/sessions", "/account", "/admin", "/admin/users", "/admin/settings", "/admin/oidc", "/admin/audit",
-		"/invitations", "/api-keys", "/access", "/access/grants", "/workers/add", "/account/password", "/s/pi-1/minion-1", "/nope"} {
+		"/invitations", "/api-keys", "/access", "/workers/add", "/account/password", "/s/pi-1/minion-1", "/nope"} {
 		rec := get(t, s, p, "X-Test-Session", "alice:admin")
 		body := rec.Body.String()
 		if strings.Contains(body, " style=") || strings.Contains(body, "<style") {
@@ -121,7 +121,7 @@ func TestNavigationGroupsFollowTheRoleAndKeepEveryDestination(t *testing.T) {
 	if got := navPaths(user); strings.Join(got, ",") != strings.Join(wantUser, ",") {
 		t.Errorf("user navigation = %v, want %v", got, wantUser)
 	}
-	wantAdmin := append(append([]string{}, wantUser...), "/access/control", "/admin/users", "/admin/settings", "/admin/updates", "/admin/identity", "/admin/oidc", "/admin/diagnostics", "/admin/audit")
+	wantAdmin := append(append([]string{}, wantUser...), "/admin/users", "/admin/settings", "/admin/updates", "/admin/identity", "/admin/oidc", "/admin/diagnostics", "/admin/audit")
 	if got := navPaths(admin); strings.Join(got, ",") != strings.Join(wantAdmin, ",") {
 		t.Errorf("admin navigation = %v, want %v", got, wantAdmin)
 	}

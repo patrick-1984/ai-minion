@@ -45,7 +45,8 @@ func TestAccessPageShowsWhoReachesWhat(t *testing.T) {
 		t.Fatalf("a signed-in user GET %s = %d", pathAccess, rec.Code)
 	}
 	body := rec.Body.String()
-	mustHave(t, body, `<title>Access`, `class="page-head access-wide"`, `<h1>Who reaches what</h1>`,
+	mustHave(t, body, `<title>Access`, `class="page-head access-wide"`, `<h1>Access</h1>`,
+		`<details class="access-fold" id="matrix">`, `<span class="access-fold-title">Who reaches what</span>`,
 		`href="/access"`,
 		`As of <time datetime="2026-11-25T14:02:11Z">`,
 		`<section class="panel" aria-labelledby="access-matrix-h" id="access-matrix">`,
@@ -62,10 +63,10 @@ func TestAccessPageShowsWhoReachesWhat(t *testing.T) {
 		`<th scope="row"><span class="access-name">boss</span> <span class="badge plain access-proof">◇ Claimed</span> <span class="muted">master</span></th>`,
 		`<th scope="row"><span class="access-name">lead</span> <span class="badge plain access-proof">◆ Verified</span> <span class="muted">master</span></th>`,
 		// glyphs
-		`<td data-pair="wA|boss&gt;wB|b1" data-state="control/master" class="access-ok" title="Control of b1 on ci, via master"><a href="/access/why?source=wA%7Cboss&amp;target=wB%7Cb1">C★<span class="sr-only"> control via master</span></a></td>`,
-		`data-state="blocked:not_shared" class="access-blocked" title="Blocked: the session is not shared"><a href="/access/why?source=wA%7Cboss&amp;target=wB%7C%3Ci%3Ex%3C%2Fi%3E">⊘<span class="sr-only"> blocked: the session is not shared</span></a></td>`,
+		`<td data-pair="wA|boss&gt;wB|b1" data-state="control/master" class="access-ok" title="Control of b1 on ci, via master"><a href="/access?source=wA%7Cboss&amp;target=wB%7Cb1#why">C★<span class="sr-only"> control via master</span></a></td>`,
+		`data-state="blocked:not_shared" class="access-blocked" title="Blocked: the session is not shared"><a href="/access?source=wA%7Cboss&amp;target=wB%7C%3Ci%3Ex%3C%2Fi%3E#why">⊘<span class="sr-only"> blocked: the session is not shared</span></a></td>`,
 		`<b>V</b> View`, `<b>M</b> Message`,
-		`<a href="/access" aria-current="page">Who reaches what</a><a href="/access/grants">Grants</a><a href="/access/why">Why?</a></nav>`,
+		`<nav class="access-nav" aria-label="Access sections"><a href="#workers">Workers</a><a href="#grants">Grants</a><a href="#matrix">Who reaches what</a><a href="#why">Why?</a></nav>`,
 		`data-state="none" class="muted">·<span class="sr-only"> none</span></td>`,
 		`title="same Worker: sessions of one Worker can already reach each other">=`,
 		// the list form for a narrow container
@@ -77,11 +78,12 @@ func TestAccessPageShowsWhoReachesWhat(t *testing.T) {
 	if strings.Count(body, "C★") != 3 || strings.Count(body, `class="access-blocked"`) != 1 {
 		t.Errorf("glyphs: %d in effect, %d blocked; want 3 and 1", strings.Count(body, "C★"), strings.Count(body, `class="access-blocked"`))
 	}
-	// Navigation: Access sits in the Access group after API keys and before Minion control.
+	// Navigation: Access sits in the Access group after API keys; Minion
+	// control has no entry of its own any more (one Access page).
 	admin := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
-	keys, access, control := strings.Index(admin, `href="/api-keys"`), strings.Index(admin, `href="/access"`), strings.Index(admin, `href="/access/control"`)
-	if keys < 0 || access < keys || control < access {
-		t.Errorf("navigation order: API keys %d, Access %d, Minion control %d", keys, access, control)
+	keys, access := strings.Index(admin, `href="/api-keys"`), strings.Index(admin, `href="/access"`)
+	if keys < 0 || access < keys || strings.Contains(admin, ">Minion control</span></a>") {
+		t.Errorf("navigation: API keys %d, Access %d, or a Minion control entry", keys, access)
 	}
 	css, err := staticFiles.ReadFile("static/minion.css")
 	if err != nil {
@@ -123,9 +125,9 @@ func TestAccessPageGrantCells(t *testing.T) {
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, m))
 	body := get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
 	mustHave(t, body,
-		`data-state="view/grant" class="access-ok" title="View of b1 on ci, by a grant"><a href="/access/why?source=wC%7Chelper&amp;target=wB%7Cb1">V<span class="sr-only"> view by a grant</span></a></td>`,
-		`<a href="/access/why?source=wC%7Chelper&amp;target=wB%7Cb2">M<span class="sr-only"> message by a grant</span></a>`,
-		`target=wB%7C%3Ci%3Ex%3C%2Fi%3E">C<span class="sr-only"> control by a grant</span></a>`,
+		`data-state="view/grant" class="access-ok" title="View of b1 on ci, by a grant"><a href="/access?source=wC%7Chelper&amp;target=wB%7Cb1#why">V<span class="sr-only"> view by a grant</span></a></td>`,
+		`<a href="/access?source=wC%7Chelper&amp;target=wB%7Cb2#why">M<span class="sr-only"> message by a grant</span></a>`,
+		`target=wB%7C%3Ci%3Ex%3C%2Fi%3E#why">C<span class="sr-only"> control by a grant</span></a>`,
 		`<th scope="row"><span class="access-name">helper</span> <span class="badge plain access-proof">◇ Claimed</span></th>`,
 		// the hidden source: glyphs without a link
 		`data-state="blocked:expired" class="access-blocked" title="Blocked: the grant has expired">⊘<span class="sr-only"> blocked: the grant has expired</span></td>`,
@@ -140,8 +142,11 @@ func TestAccessPageGrantCells(t *testing.T) {
 func TestAccessPageRefreshOnlyFromTheButton(t *testing.T) {
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, accessFixture()))
 	body := get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
-	if n := strings.Count(body, "hx-get="); n != 1 {
-		t.Errorf("hx-get appears %d times, want 1 (the Refresh button)", n)
+	// The other hx-get is the grants list of its own section, which
+	// reloads itself only after a change of a grant.
+	matrix := body[strings.Index(body, `id="matrix"`):strings.Index(body, `id="why"`)]
+	if n := strings.Count(matrix, "hx-get="); n != 1 {
+		t.Errorf("hx-get appears %d times in the matrix, want 1 (the Refresh button)", n)
 	}
 	status, section := strings.Index(body, `role="status"`), strings.Index(body, `id="access-matrix"`)
 	if status < 0 || section < status {
@@ -171,7 +176,7 @@ func TestAccessPageListNamesEveryPair(t *testing.T) {
 	list := body[strings.Index(body, `<ul class="access-list">`):]
 	mustHave(t, list,
 		`<strong class="access-name">boss</strong> on <span class="access-name">boss-box</span> <span class="muted">root</span> ◇ Claimed master`,
-		`<li data-pair="wA|boss&gt;wB|b1" data-state="control/master"><a href="/access/why?source=wA%7Cboss&amp;target=wB%7Cb1">boss on boss-box → b1 on ci: Control</a> <span class="muted">via master</span></li>`,
+		`<li data-pair="wA|boss&gt;wB|b1" data-state="control/master"><a href="/access?source=wA%7Cboss&amp;target=wB%7Cb1#why">boss on boss-box → b1 on ci: Control</a> <span class="muted">via master</span></li>`,
 		`boss on boss-box → &lt;i&gt;x&lt;/i&gt; on ci: blocked, the session is not shared</a> <span class="muted">via master, granted Control</span></li>`,
 		`lead on ci → c1 on lab: Control</a>`,
 		`helper on lab → b2 on ci: Message</a> <span class="muted">by a grant</span></li>`,
@@ -250,7 +255,7 @@ func TestAccessPageToolbar(t *testing.T) {
 	s := adminServer(t)
 	row := func(name string) string { return `<th scope="row"><span class="access-name">` + name + `</span>` }
 	body := get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
-	mustHave(t, body, `<form id="access-form" method="get" action="/access" class="settings-tools access-tools access-form">`,
+	mustHave(t, body, `<form id="access-form" method="get" action="/access#matrix" class="settings-tools access-tools access-form">`,
 		`<input type="search" id="access-filter" name="q" value=""`,
 		`<select name="owner"><option value="">all</option><option value="&lt;b&gt;al&lt;/b&gt;">&lt;b&gt;al&lt;/b&gt;</option><option value="root">root</option></select>`,
 		`<input type="checkbox" name="access" value="1"> Only rows with access`,

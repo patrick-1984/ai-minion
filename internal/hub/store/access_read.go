@@ -32,6 +32,11 @@ type AccessSnapshot struct {
 	// settled: a session one of them excludes does not count as shared.
 	Pending []PendingShare
 	Grants  []SessionGrantRow
+	// Converted is true when the database runs on the one access model
+	// (v0.34.0); OldRules is why one that is not converted runs on the old
+	// rules.
+	Converted bool
+	OldRules  string
 }
 
 // AccessSnapshot reads the access facts in one read-only transaction: every
@@ -47,6 +52,7 @@ func (s *Store) AccessSnapshot(ctx context.Context) (AccessSnapshot, error) {
 	if err := s.readAccessSnapshot(ctx, tx, &out); err != nil {
 		return AccessSnapshot{}, fmt.Errorf("store: access snapshot: %w", err)
 	}
+	out.Converted, out.OldRules = s.AccessConverted(), s.AccessOldRulesReason()
 	return out, nil
 }
 

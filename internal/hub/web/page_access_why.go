@@ -1,9 +1,12 @@
 package web
 
-// Access, "Why?": the layered explainer of one pair (DESIGN 11.4). The page
-// asks access_explain and shows every check in order, with the first failing
-// one as "Blocked by". It is a plain GET form: it works without scripts, and
-// a link with ?source=...&target=... opens the answer directly.
+// Access, "Why?": the layered explainer of one pair (DESIGN 11.4), a section
+// of the one Access page (v0.34.0). It asks access_explain and shows every
+// check in order, every failing one marked and the first as "Blocked by",
+// and every grant that covers the pair with what it gives by itself. The
+// target may be a whole Worker, also one that shares no session. It is a
+// plain GET form: it works without scripts, and a link with
+// ?source=...&target=... opens the answer directly.
 //
 // What the page may reveal is decided here in one place: a pair the viewer
 // may not see in full (the operation refuses it, or masks one end) gets the
@@ -15,6 +18,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -40,6 +44,58 @@ type AccessWhyPage struct {
 	// Blocked is the first failing check ("Blocked by"), nil when none fails.
 	Blocked *AccessWhyCheck
 	Checks  []AccessWhyCheck
+	// AllFix says that every failing check has to be fixed, when more than
+	// one fails.
+	AllFix string
+	// Grants are the grants that cover the pair, each with what it gives by
+	// itself; Notes the remarks of the answer.
+	Grants []AccessWhyGrant
+	Notes  []string
+	// Error says that the section could not be built.
+	Error string
+}
+
+// AccessWhyGrant is one grant that covers the pair of the answer.
+type AccessWhyGrant struct {
+	ops.AccessGrantReach
+}
+
+// Verified is true for a grant tied to one prepared terminal.
+func (g AccessWhyGrant) Verified() bool { return g.Proof == ops.AccessProofVerified }
+
+// Imported is true for a grant imported from Minion control.
+func (g AccessWhyGrant) Imported() bool { return g.ConvertedFrom == "master" }
+
+// LevelText is the level of the grant.
+func (g AccessWhyGrant) LevelText() string { return accessLevelLabel(g.Level) }
+
+// ReachText is what the grant gives now by itself.
+func (g AccessWhyGrant) ReachText() string {
+	if g.InEffect != "" {
+		return "gives " + accessLevelLabel(g.InEffect) + " now"
+	}
+	return "gives nothing now: " + accessBlockText(g.BlockedBy)
+}
+
+// Boxes are the boxes of the grant in words.
+func (g AccessWhyGrant) Boxes() string {
+	var out []string
+	if g.FilesPull {
+		out = append(out, "receive files")
+	}
+	if g.FilesPush {
+		out = append(out, "send files")
+	}
+	if g.AppsInstall {
+		out = append(out, "install apps")
+	}
+	if g.Pipe {
+		out = append(out, "pipe")
+	}
+	if g.CommandShell {
+		out = append(out, "command shell")
+	}
+	return strings.Join(out, ", ")
 }
 
 // AccessWhyGroup is one Worker and its sessions in the two selects. Label is
@@ -62,14 +118,14 @@ type AccessWhyCheck struct {
 	// FixHref and FixLabel are the link that repairs a failing check, when
 	// the operation gives one.
 	FixHref, FixLabel string
-	// Blocking marks the first failing check.
-	Blocking bool
+	// Blocking marks every failing check, First the first of them.
+	Blocking, First bool
 }
 
-// StateClass is the state as a class suffix: one of the four known states.
+// StateClass is the state as a class suffix: one of the five known states.
 func (c AccessWhyCheck) StateClass() string {
 	switch c.State {
-	case ops.AccessCheckPass, ops.AccessCheckFail, ops.AccessCheckSkip:
+	case ops.AccessCheckPass, ops.AccessCheckFail, ops.AccessCheckSkip, ops.AccessCheckInfo:
 		return c.State
 	}
 	return ops.AccessCheckUnknown
@@ -95,6 +151,8 @@ func (c AccessWhyCheck) Label() string {
 		return "Workers"
 	case ops.AccessCheckPreviewOnly:
 		return "Preview-only"
+	case ops.AccessCheckPeople:
+		return "People"
 	}
 	return c.ID
 }
@@ -107,6 +165,8 @@ func accessCheckMark(state string) string {
 		return "✘ fail"
 	case ops.AccessCheckSkip:
 		return "– not evaluated"
+	case ops.AccessCheckInfo:
+		return "i note"
 	}
 	return "? unknown"
 }
@@ -126,6 +186,8 @@ type accessWhyAnswer struct {
 		Code  string          `json:"code"`
 		Fix   json.RawMessage `json:"fix"`
 	} `json:"checks"`
+	Grants []ops.AccessGrantReach `json:"grants"`
+	Notes  []string               `json:"notes"`
 }
 
 const accessWhyFixLabel = "Fix this"
@@ -178,9 +240,18 @@ func accessWhyVerb(level string) string {
 	return ""
 }
 
+// accessWhyTarget is the target of an answer in words: a session on its
+// Worker, or the whole Worker.
+func accessWhyTarget(t ops.AccessTarget) string {
+	if t.Session == "" {
+		return t.WorkerName
+	}
+	return t.Session + " on " + t.WorkerName
+}
+
 // accessWhySummary is the one sentence above the checks.
 func accessWhySummary(res ops.AccessExplainResult) string {
-	src, tg := res.Source.Session+" on "+res.Source.WorkerName, res.Target.Session+" on "+res.Target.WorkerName
+	src, tg := res.Source.Session+" on "+res.Source.WorkerName, accessWhyTarget(res.Target)
 	if verb := accessWhyVerb(res.InEffect); verb != "" {
 		return src + " can " + verb + " " + tg + "."
 	}
@@ -194,7 +265,7 @@ func accessWhySummary(res ops.AccessExplainResult) string {
 
 // accessWhyQuestion is the heading of the answer, the question it answers.
 func accessWhyQuestion(res ops.AccessExplainResult) string {
-	src, tg := res.Source.Session+" on "+res.Source.WorkerName, res.Target.Session+" on "+res.Target.WorkerName
+	src, tg := res.Source.Session+" on "+res.Source.WorkerName, accessWhyTarget(res.Target)
 	if verb := accessWhyVerb(res.InEffect); verb != "" {
 		return "Why can " + src + " " + verb + " " + tg + "?"
 	}
@@ -205,6 +276,20 @@ func accessWhyQuestion(res ops.AccessExplainResult) string {
 type accessWhyOptions struct {
 	groups []AccessWhyGroup
 	seen   map[string]bool
+}
+
+// addWorker lists a Worker without a session yet: it can be a whole-Worker
+// target, also when it shares no session.
+func (o *accessWhyOptions) addWorker(workerID, worker, owner string) {
+	if workerID == "" || strings.Contains(workerID, "|") {
+		return
+	}
+	for _, g := range o.groups {
+		if g.ID == workerID {
+			return
+		}
+	}
+	o.groups = append(o.groups, AccessWhyGroup{ID: workerID, Name: worker, Owner: owner})
 }
 
 func (o *accessWhyOptions) add(workerID, worker, owner, session string) {
@@ -261,11 +346,9 @@ func accessWhyRefused(err error) bool {
 		oe.Status != http.StatusUnauthorized && oe.Status != http.StatusTooManyRequests
 }
 
-func accessWhyData(r *http.Request, c OpCaller, u pageUser) (any, error) {
-	var m ops.AccessMatrixResult
-	if err := c.CallOp(r, ops.OpAccessMatrix, ops.AccessMatrixArgs{}, &m); err != nil {
-		return nil, err
-	}
+// accessWhyPage builds the Why? section of the Access page from the matrix m
+// of the same request.
+func accessWhyPage(r *http.Request, c OpCaller, u pageUser, m ops.AccessMatrixResult) (AccessWhyPage, error) {
 	p := AccessWhyPage{Source: r.URL.Query().Get("source"), Target: r.URL.Query().Get("target")}
 	var opts accessWhyOptions
 	// The live sessions the viewer may see (the snapshot of the Grants page)
@@ -287,9 +370,14 @@ func accessWhyData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 			opts.add(t.WorkerID, t.WorkerName, t.Owner, t.Session)
 		}
 	}
+	// Every Worker the viewer may see is a whole-Worker target, also one
+	// that shares no session.
+	for _, w := range m.Workers {
+		opts.addWorker(w.WorkerID, w.WorkerName, w.Owner)
+	}
 	sw, ss, okS := strings.Cut(p.Source, "|")
 	tw, ts, okT := strings.Cut(p.Target, "|")
-	if !okS || !okT || sw == "" || ss == "" || tw == "" || ts == "" {
+	if !okS || !okT || sw == "" || ss == "" || tw == "" {
 		p.Workers = opts.sorted()
 		return p, nil
 	}
@@ -297,7 +385,7 @@ func accessWhyData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	var res accessWhyAnswer
 	if err := c.CallOp(r, ops.OpAccessExplain, ops.AccessExplainArgs{SourceWorkerID: sw, SourceSession: ss, TargetWorkerID: tw, TargetSession: ts}, &res); err != nil {
 		if !accessWhyRefused(err) {
-			return nil, err
+			return AccessWhyPage{}, err
 		}
 		p.Neutral = accessWhyNeutral
 		p.Workers = opts.sorted()
@@ -315,6 +403,7 @@ func accessWhyData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	// A pair that came by link and is not in the lists is still selectable,
 	// under the names the operation returned.
 	opts.add(res.Source.WorkerID, res.Source.WorkerName, res.Source.Owner, res.Source.Session)
+	opts.addWorker(res.Target.WorkerID, res.Target.WorkerName, res.Target.Owner)
 	opts.add(res.Target.WorkerID, res.Target.WorkerName, res.Target.Owner, res.Target.Session)
 	plain := ops.AccessExplainResult{Source: res.Source, Target: res.Target, InEffect: res.InEffect, Via: res.Via}
 	for _, ch := range res.Checks {
@@ -328,13 +417,29 @@ func accessWhyData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 		}
 		p.Checks = append(p.Checks, v)
 	}
+	// Every failing check is a blocker (v0.34.0); the first is "Blocked by".
+	fails := 0
 	for i := range p.Checks {
-		if p.Checks[i].State == ops.AccessCheckFail {
-			p.Checks[i].Blocking = true
+		if p.Checks[i].State != ops.AccessCheckFail {
+			continue
+		}
+		fails++
+		p.Checks[i].Blocking = true
+		if p.Blocked == nil {
+			p.Checks[i].First = true
 			p.Blocked = &p.Checks[i]
-			break
 		}
 	}
+	switch {
+	case fails == 2:
+		p.AllFix = "Both ✘ have to be fixed."
+	case fails > 2:
+		p.AllFix = "All " + strconv.Itoa(fails) + " ✘ have to be fixed."
+	}
+	for _, g := range res.Grants {
+		p.Grants = append(p.Grants, AccessWhyGrant{g})
+	}
+	p.Notes = res.Notes
 	p.Reaches = accessWhyVerb(res.InEffect) != ""
 	p.Question, p.Summary = accessWhyQuestion(plain), accessWhySummary(plain)
 	p.Workers = opts.sorted()
@@ -342,5 +447,9 @@ func accessWhyData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 }
 
 func init() {
-	RegisterPage(Page{Pattern: pathAccessWhy, Title: "Access", Template: "access_why.html", Data: userPageData(accessWhyData)})
+	// One Access page (v0.34.0): Why? is its section; an old link lands
+	// there with its pair.
+	RegisterRoute(Route{Pattern: "GET " + pathAccessWhy, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		redirectToAccess(w, r, r.URL.Query(), "why")
+	})})
 }

@@ -176,6 +176,37 @@ func TestDemoHub(t *testing.T) {
 		notes = append(notes, "expire the grant in the store: "+err.Error())
 	}
 
+	// v0.34.0, one access model: a Worker that shares no session, grants
+	// imported from Minion control (one suspended by the owner rule), and a
+	// grant tied to a terminal that is not running.
+	lpc := connect("dana-linux-pc-with-a-long-hostname", ph.admin, nil)
+	insert := func(src, tgt *pipeWorker, srcOwner, tgtOwner, session, tgtSession, inc, authority string, pipe bool, suspended bool, converted string) {
+		t.Helper()
+		id := store.ConvertedGrantID(src.id, session, inc, tgt.id, tgtSession)
+		if converted == "" {
+			id = store.NewID()
+		}
+		var sus any
+		cause := ""
+		if suspended {
+			sus, cause = time.Now().UnixMilli(), store.SuspendCauseConvertedOwnerRule
+		}
+		if _, err := ph.st.DB().ExecContext(ctx, `INSERT INTO session_grant (id, source_scope, source_worker_id, source_session,
+			source_incarnation, target_worker_id, target_session, level, authority, granted_by, source_owner_id, target_owner_id, note,
+			revision, created_at, updated_at, suspended_at, suspend_cause, files_pull, pipe, converted_from)
+			VALUES (?, 'session', ?, ?, ?, ?, ?, 3, ?, ?, ?, ?, '', 1, 1, ?, ?, ?, 1, ?, ?)`,
+			id, src.id, session, inc, tgt.id, tgtSession, authority, srcOwner, srcOwner, tgtOwner, time.Now().UnixMilli(), sus, cause, pipe, converted); err != nil {
+			notes = append(notes, "insert a grant: "+err.Error())
+		}
+	}
+	insert(w1, w2, ph.admin.ID, ph.admin.ID, "master", "", "", store.GrantAuthorityOwner, true, false, "master")
+	insert(w1, lpc, ph.admin.ID, ph.admin.ID, "master", "", "", store.GrantAuthorityOwner, true, false, "master")
+	insert(w1, w3, ph.admin.ID, erin.ID, "master", "minion-1", "", store.GrantAuthorityAdmin, true, false, "master")
+	insert(w3, w2, erin.ID, ph.admin.ID, "minion-2", "", "", store.GrantAuthorityAdmin, true, true, "master")
+	insert(w1, w2, ph.admin.ID, ph.admin.ID, "minion-2", "minion-1", "inc-gone-1", store.GrantAuthorityOwner, false, false, "")
+	insert(w1, w2, ph.admin.ID, ph.admin.ID, "minion-2", "scratch", "inc-gone-1", store.GrantAuthorityOwner, false, false, "")
+	_ = ph.st.MarkPolicy(ctx, true)
+
 	info := map[string]any{
 		"url":   "http://" + addr,
 		"admin": map[string]string{"username": demoAdminName, "password": demoAdminPass},
@@ -264,13 +295,26 @@ func demoDeclare(t *testing.T, ph *pipeHub, pw *pipeWorker, names []string) {
 	states := []string{ops.PaneStateStable, ops.PaneStateBusy, ops.PaneStateStable, ops.PaneStateDialog}
 	tasks := []string{"Review the store slice of the session grants", "Waiting for the integration branch",
 		"Write the architecture page of the access model and link it from the guide", ""}
-	var snap []map[string]any
+	snap := []map[string]any{}
 	for i, n := range names {
 		snap = append(snap, map[string]any{"name": n, "kind": kinds[i%len(kinds)], "state": states[i%len(states)], "task": tasks[i%len(tasks)]})
 	}
+	mode := "all"
+	if len(names) == 0 {
+		// A Worker that shares nothing (v0.34.0): one session, shared with no one.
+		mode = "none"
+		snap = append(snap, map[string]any{"name": "private-shell", "kind": "shell", "state": ops.PaneStateStable, "task": ""})
+	}
 	if err := evs.WriteFrame(map[string]any{"type": proto.TypeEventsSnap, "seq": 0, "sessions": snap,
-		"share": map[string]any{"rule": map[string]any{"mode": "all"}, "revision": 1}}); err != nil {
+		"share": map[string]any{"rule": map[string]any{"mode": mode}, "revision": 1}}); err != nil {
 		t.Fatal(err)
+	}
+	if len(names) == 0 {
+		waitFor(t, pw.name+" synced", func() bool {
+			s, ok := ph.events.Sessions(pw.id)
+			return ok && s.Synced
+		})
+		return
 	}
 	waitFor(t, pw.name+" sessions held", func() bool {
 		s, ok := ph.events.Sessions(pw.id)

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"html"
 	"net/http"
 	"net/url"
@@ -36,10 +37,10 @@ func TestAccessWhyPage(t *testing.T) {
 	connect(t, f)
 	s := adminServer(t)
 	// Without a pair: the form only.
-	body := get(t, s, pathAccessWhy, "X-Test-Session", userHeader).Body.String()
-	mustHave(t, body, `<title>Access`, `<h1>Why?</h1>`, `<link rel="stylesheet" href="/static/access-why.css">`,
-		`<a href="/access">Who reaches what</a><a href="/access/grants">Grants</a><a href="/access/why" aria-current="page">Why?</a></nav>`,
-		`<form method="get" action="/access/why"`, `<select name="source" required>`, `<select name="target" required>`,
+	body := get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
+	mustHave(t, body, `<title>Access`, `<h1>Access</h1>`, `<link rel="stylesheet" href="/static/access-why.css">`,
+		`<a href="#why">Why?</a></nav>`, `<details class="access-fold" id="why">`,
+		`<form method="get" action="/access#why"`, `<select name="source" required>`, `<select name="target" required>`,
 		`<optgroup label="boss-box"><option value="wA|boss">boss @ boss-box</option></optgroup>`,
 		`<option value="wB|&lt;i&gt;x&lt;/i&gt;">&lt;i&gt;x&lt;/i&gt; @ ci</option>`, `<button type="submit" class="btn">Check</button>`)
 	mustNotHave(t, body, "access-why-checks", "access-why-answer", "onchange", "autofocus")
@@ -49,7 +50,7 @@ func TestAccessWhyPage(t *testing.T) {
 
 	// A deep link answers at once: the question (focused), the summary, the
 	// first failing check as "Blocked by", every check in order with a mark.
-	rec := get(t, s, pathAccessWhy+whyPairQuery, "X-Test-Session", userHeader)
+	rec := get(t, s, pathAccess+whyPairQuery, "X-Test-Session", userHeader)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET why = %d", rec.Code)
 	}
@@ -63,12 +64,11 @@ func TestAccessWhyPage(t *testing.T) {
 		`<li class="access-why-fail access-why-blocking" data-check="sharing" data-state="fail"><span class="access-why-mark">✘ fail</span> <span class="access-why-id">Sharing</span> <span class="access-why-text">the session is not shared by its Worker</span> <span class="access-why-first">Blocked by this check</span></li>`,
 		`<li class="access-why-skip" data-check="workers" data-state="skip"><span class="access-why-mark">– not evaluated</span> <span class="access-why-id">Workers</span>`,
 		`<span class="access-why-mark">? unknown</span> <span class="access-why-id">Preview-only</span> <span class="access-why-text">the target Worker decides this and does not report it</span></li></ol>`)
-	mustNotHave(t, body, "<i>x</i>", "data-code", "access-why-fix", "<script>", ` style="`)
+	mustHave(t, body, `<details class="access-fold" id="why" open>`)
+	mustNotHave(t, body, "<i>x</i>", ` style="`)
+	mustNotHave(t, whyPart(t, body), "data-code", "access-why-fix", "<script>")
 	if strings.Count(body, "access-why-blocking") != 1 || strings.Count(body, "autofocus") != 1 {
 		t.Error("exactly one check is the blocking one and exactly one element takes the focus")
-	}
-	if strings.Count(body, `href="/access/why"`) != 1 {
-		t.Error("the why page has a navigation entry of its own")
 	}
 	// The checks keep the order of the operation.
 	last := -1
@@ -106,7 +106,7 @@ func TestAccessWhyPageOfAPairThatReaches(t *testing.T) {
 		}
 	}
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, accessFixture()).reply(ops.OpAccessExplain, explain))
-	body := get(t, adminServer(t), pathAccessWhy+whyPairQuery, "X-Test-Session", userHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess+whyPairQuery, "X-Test-Session", userHeader).Body.String()
 	mustHave(t, body, `data-answer="reaches"`, `autofocus>Why can boss on boss-box send messages to &lt;i&gt;x&lt;/i&gt; on ci?</h3>`,
 		`<strong>boss on boss-box can send messages to &lt;i&gt;x&lt;/i&gt; on ci.</strong>`)
 	mustNotHave(t, body, "Blocked by", "access-why-blocking")
@@ -151,7 +151,7 @@ func TestAccessWhyGivesOneNeutralAnswerForHiddenAndAbsentPairs(t *testing.T) {
 	bodies := map[string]string{}
 	for name, fn := range replies {
 		connect(t, newFakeOps().reply(ops.OpAccessMatrix, accessFixture()).on(ops.OpAccessExplain, fn))
-		rec := get(t, adminServer(t), pathAccessWhy+query, "X-Test-Session", userHeader)
+		rec := get(t, adminServer(t), pathAccess+query, "X-Test-Session", userHeader)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s: GET = %d", name, rec.Code)
 		}
@@ -159,7 +159,8 @@ func TestAccessWhyGivesOneNeutralAnswerForHiddenAndAbsentPairs(t *testing.T) {
 		mustHave(t, body, `<div class="access-why-answer" data-answer="none">`,
 			`<h3 id="access-why-answer" class="access-why-question" tabindex="-1" autofocus>No explanation</h3>`,
 			`<p class="access-why-summary" role="status">There is no explanation for this pair. Either it does not exist, or you may not see one of its sessions.</p>`)
-		mustNotHave(t, body, "secret-plan", "a session of al", "access-why-checks", "does not list", "no grant", "Blocked by")
+		mustNotHave(t, body, "secret-plan", "a session of al")
+		mustNotHave(t, whyPart(t, body), "access-why-checks", "does not list", "no grant", "Blocked by")
 		bodies[name] = body
 	}
 	for name, body := range bodies {
@@ -171,7 +172,7 @@ func TestAccessWhyGivesOneNeutralAnswerForHiddenAndAbsentPairs(t *testing.T) {
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, accessFixture()).on(ops.OpAccessExplain, func(map[string]any) (any, error) {
 		return nil, &OpError{Status: http.StatusInternalServerError, Code: "internal", Message: "boom"}
 	}))
-	if body := get(t, adminServer(t), pathAccessWhy+query, "X-Test-Session", userHeader).Body.String(); strings.Contains(body, "No explanation") {
+	if body := get(t, adminServer(t), pathAccess+query, "X-Test-Session", userHeader).Body.String(); strings.Contains(body, "No explanation") {
 		t.Error("a Hub failure is shown as the neutral answer")
 	}
 }
@@ -190,6 +191,16 @@ func whySelect(t *testing.T, body, name string) (values []string, selected strin
 	for _, m := range whyOption.FindAllStringSubmatch(rest, -1) {
 		v := html.UnescapeString(m[1])
 		if v == "" {
+			continue
+		}
+		if v[strings.IndexByte(v, '|')+1:] == "" {
+			// A whole Worker (v0.34.0): "<name> (the whole Worker)".
+			if !strings.HasSuffix(html.UnescapeString(m[3]), " (the whole Worker)") {
+				t.Errorf("option %q is labelled %q", v, html.UnescapeString(m[3]))
+			}
+			if m[2] != "" {
+				selected = v
+			}
 			continue
 		}
 		// The label is the session name, then " @ " and the Worker label.
@@ -217,16 +228,16 @@ func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
 	all := Dashboard{Workers: []WorkerRow{wPrivate, wInfra, twin}, Sessions: []SessionRow{sAgent, sShell, second, third, twinSession}}
 	s, src := listServer(t, mine, all)
 
-	body := get(t, s, pathAccessWhy, "X-Test-Session", userHeader).Body.String()
+	body := get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
 	for _, name := range []string{"source", "target"} {
 		if got, _ := whySelect(t, body, name); strings.Join(got, " ") != "w2|ci" {
 			t.Errorf("a user's %s select = %q", name, got)
 		}
 	}
 	mustHave(t, body, `<optgroup label="buildbox"><option value="w2|ci">ci @ buildbox</option></optgroup>`)
-	mustNotHave(t, body, "fix-tests", "laptop", "There is no session to pick yet")
+	mustNotHave(t, body, "fix-tests", "laptop", "There is nothing to pick yet")
 
-	body = get(t, s, pathAccessWhy, "X-Test-Session", adminHeader).Body.String()
+	body = get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
 	for _, name := range []string{"source", "target"} {
 		// Workers by name, two of one name told apart by owner; sessions in natural order.
 		if got, _ := whySelect(t, body, name); strings.Join(got, " ") != "w2|ci w3|ci w1|fix-tests w1|s9 w1|s10" {
@@ -234,8 +245,9 @@ func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
 		}
 	}
 	mustHave(t, body, `<optgroup label="buildbox (bob)">`, `<optgroup label="buildbox (carol)">`, `<optgroup label="laptop">`)
-	if len(src.askedAll) != 2 || src.askedAll[0] || !src.askedAll[1] {
-		t.Errorf("snapshots asked with all = %v, want [false true]", src.askedAll)
+	// One page load asks for the Grants section and for Why?.
+	if strings.Trim(fmt.Sprint(src.askedAll), "[]") != "false false true true" {
+		t.Errorf("snapshots asked with all = %v, want [false false true true]", src.askedAll)
 	}
 
 	// Live sessions and matrix ends are one list without duplicates.
@@ -244,7 +256,7 @@ func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
 			{WorkerID: "w9", WorkerName: "far", Owner: "eve", Session: "a session of eve", Masked: true}},
 		Targets: []ops.AccessTarget{{WorkerID: "w9", WorkerName: "far", Owner: "eve", Session: "a session of eve", Masked: true}},
 	}))
-	body = get(t, s, pathAccessWhy, "X-Test-Session", userHeader).Body.String()
+	body = get(t, s, pathAccess, "X-Test-Session", userHeader).Body.String()
 	if got, _ := whySelect(t, body, "source"); strings.Join(got, " ") != "w2|ci w2|gone" {
 		t.Errorf("merged select = %q", got)
 	}
@@ -253,9 +265,20 @@ func TestAccessWhySelectsListTheLiveSessionsTheCallerSees(t *testing.T) {
 	// Nothing at all: the page says so instead of an empty form.
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, ops.AccessMatrixResult{}))
 	SetLiveSource(nil)
-	body = get(t, adminServer(t), pathAccessWhy, "X-Test-Session", userHeader).Body.String()
-	mustHave(t, body, "There is no session to pick yet")
-	mustNotHave(t, body, "<select")
+	body = get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
+	mustHave(t, body, "There is nothing to pick yet")
+	mustNotHave(t, whyPart(t, body), "<select")
+}
+
+// whyPart is the Why? section of the Access page.
+func whyPart(t *testing.T, body string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(body, `<details class="access-fold" id="why"`)
+	if !ok {
+		t.Fatal("the page has no Why? section")
+	}
+	part, _, _ := strings.Cut(rest, "</details>")
+	return part
 }
 
 // Names with quotes, ampersands, angle brackets and the "|" delimiter go from
@@ -276,7 +299,7 @@ func TestAccessWhyNamesRoundTripThroughTheSelectsAndTheQuery(t *testing.T) {
 	})
 	connect(t, f)
 	s, _ := listServer(t, d, d)
-	form := get(t, s, pathAccessWhy, "X-Test-Session", adminHeader).Body.String()
+	form := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
 	mustHave(t, form, `<optgroup label="box &#34;one&#34; &lt;&amp;&gt;">`, `<optgroup label="box|two">`)
 	mustNotHave(t, form, "<script>alert", `a"b`)
 	sources, _ := whySelect(t, form, "source")
@@ -292,7 +315,7 @@ func TestAccessWhyNamesRoundTripThroughTheSelectsAndTheQuery(t *testing.T) {
 		// What a browser sends for the chosen options.
 		q := url.Values{"source": {src}, "target": {tgt}}.Encode()
 		before := len(f.called(ops.OpAccessExplain))
-		body := get(t, s, pathAccessWhy+"?"+q, "X-Test-Session", adminHeader).Body.String()
+		body := get(t, s, pathAccess+"?"+q, "X-Test-Session", adminHeader).Body.String()
 		calls := f.called(ops.OpAccessExplain)
 		if len(calls) != before+1 {
 			t.Fatalf("%q: no explain call", n)
@@ -318,7 +341,7 @@ func TestAccessWhyNamesRoundTripThroughTheSelectsAndTheQuery(t *testing.T) {
 	// A value without the delimiter, or with an empty half, asks nothing.
 	before := len(f.called(ops.OpAccessExplain))
 	for _, q := range []string{"source=wA&target=wB%7Cx", "source=%7Cx&target=wB%7Cx", "source=wA%7C&target=wB%7Cx", "source=wA%7Cx"} {
-		body := get(t, s, pathAccessWhy+"?"+q, "X-Test-Session", adminHeader).Body.String()
+		body := get(t, s, pathAccess+"?"+q, "X-Test-Session", adminHeader).Body.String()
 		mustNotHave(t, body, "access-why-answer")
 	}
 	if len(f.called(ops.OpAccessExplain)) != before {
@@ -351,7 +374,7 @@ func TestAccessWhyRendersTheReasonCodeAndTheFixLinkWhenTheOperationGivesThem(t *
 		},
 	}
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, accessFixture()).reply(ops.OpAccessExplain, answer))
-	body := get(t, adminServer(t), pathAccessWhy+whyPairQuery, "X-Test-Session", userHeader).Body.String()
+	body := get(t, adminServer(t), pathAccess+whyPairQuery, "X-Test-Session", userHeader).Body.String()
 	mustHave(t, body,
 		`data-check="caller" data-state="pass" data-code="caller_claimed">`, `<a class="access-why-fix" href="/workers/wA">Fix this</a>`,
 		`<a class="access-why-fix" href="/access/grants?q=a&amp;b=%3cc%3e">Open &#34;Grants&#34; &lt;now&gt;</a>`,
