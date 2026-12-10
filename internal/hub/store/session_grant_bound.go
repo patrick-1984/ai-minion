@@ -14,62 +14,137 @@ import (
 	"time"
 )
 
-// BindSessionGrant sets source_incarnation of the grant: an incarnation id
-// makes it Verified, "" makes it Claimed again. The revision is checked, both
-// Workers' owners are pinned and the revision goes up. The acting user
-// w.ActorID must be, in the same transaction, an active administrator or the
-// active owner of both Workers, else [ErrGrantAuthority]; the audit row of w
-// (old = the grant before, now = the grant as stored) commits with the
-// change. A second grant for the same source (with that incarnation) and
-// target returns [ErrGrantExists].
+// BindSessionGrant ties the grant to one prepared terminal of its source
+// session: an incarnation id makes it Verified, "" makes it Claimed again.
+// The revision is checked, both Workers' owners are pinned and the revision
+// goes up. The acting user w.ActorID must be, in the same transaction, an
+// active administrator or the active owner of both Workers, else
+// [ErrGrantAuthority]; the audit row of w (old = the grant before, now = the
+// grant as stored) commits with the change. A second grant for the same
+// source (with that incarnation) and target returns [ErrGrantExists]. Tying
+// clears the pipe box; untying clears the file and app boxes.
 func (s *Store) BindSessionGrant(ctx context.Context, id, incarnation string, ifRevision uint64, w GrantWrite) (SessionGrantRow, error) {
 	var out SessionGrantRow
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		cur, err := sessionGrantByID(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		if ifRevision == 0 || cur.Revision != ifRevision {
-			return ErrGrantRevision
-		}
-		if !cur.NamedSource() {
-			// Deprecated binding names one source session; a Worker-wide or
-			// everyone grant has none.
-			return fmt.Errorf("%w: only a grant for one named source session can be bound", ErrGrantInvalid)
-		}
-		if err := pinGrantOwners(ctx, tx, cur); err != nil {
-			return err
-		}
-		// Whoever owns both Workers may bind, whatever authority stands
-		// behind the grant: binding changes the proof of the source only.
-		may := cur
-		may.Authority = GrantAuthorityOwner
-		if err := grantActorMay(ctx, tx, w, may, false); err != nil {
-			return err
-		}
-		// A claimed grant carries no file authority: unbinding clears the
-		// file transfer flags (files.v1) and the app install flag.
-		if _, err := tx.ExecContext(ctx, `UPDATE session_grant SET source_incarnation = ?1,
-			files_pull = CASE WHEN ?1 = '' THEN 0 ELSE files_pull END, files_push = CASE WHEN ?1 = '' THEN 0 ELSE files_push END,
-			apps_install = CASE WHEN ?1 = '' THEN 0 ELSE apps_install END,
-			revision = revision + 1, updated_at = ?2 WHERE id = ?3 AND revision = ?4`, incarnation, time.Now().UnixMilli(), id, int64(ifRevision)); err != nil {
-			if strings.Contains(err.Error(), "UNIQUE constraint") {
-				return ErrGrantExists
-			}
-			return fmt.Errorf("store: bind session grant: %w", err)
-		}
-		if out, err = sessionGrantByID(ctx, tx, id); err != nil {
-			return err
-		}
-		if err := s.markGrantsTx(ctx, tx, out); err != nil {
-			return err
-		}
-		return w.audit(ctx, s, tx, &cur, out)
+		var err error
+		out, err = s.bindSessionGrantTx(ctx, tx, id, incarnation, ifRevision, w)
+		return err
 	})
 	if err != nil {
 		return SessionGrantRow{}, err
 	}
 	return out, nil
+}
+
+// GrantRef names one grant at the revision a caller looked at.
+type GrantRef struct {
+	ID         string
+	IfRevision uint64
+}
+
+// BindSessionGrants ties several grants of one source session to the same
+// terminal (or unties them), each as [Store.BindSessionGrant] does, in one
+// transaction: all of them change or none does (owner decision D4, "tie all
+// grants of this session"). Every grant must name the same source Worker and
+// session. A grant that is tied to that terminal already is left as it is.
+// The request receipt is w.ReceiptMany of the rows (w.Receipt is not used);
+// the rows are returned in the order given.
+func (s *Store) BindSessionGrants(ctx context.Context, refs []GrantRef, incarnation string, w GrantWrite) ([]SessionGrantRow, error) {
+	if len(refs) == 0 {
+		return nil, fmt.Errorf("%w: no grant", ErrGrantInvalid)
+	}
+	var out []SessionGrantRow
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		out = make([]SessionGrantRow, 0, len(refs))
+		one := w
+		one.Receipt = nil
+		var worker, session string
+		for i, r := range refs {
+			cur, err := sessionGrantByID(ctx, tx, r.ID)
+			if err != nil {
+				return err
+			}
+			if i == 0 {
+				worker, session = cur.SourceWorkerID, cur.SourceSession
+			} else if cur.SourceWorkerID != worker || cur.SourceSession != session {
+				return fmt.Errorf("%w: the grants are not of one source session", ErrGrantInvalid)
+			}
+			if cur.SourceIncarnation == incarnation {
+				if cur.Revision != r.IfRevision {
+					return ErrGrantRevision
+				}
+				out = append(out, cur)
+				continue
+			}
+			g, err := s.bindSessionGrantTx(ctx, tx, r.ID, incarnation, r.IfRevision, one)
+			if err != nil {
+				return err
+			}
+			out = append(out, g)
+		}
+		if w.ReceiptMany == nil {
+			return nil
+		}
+		r, err := w.ReceiptMany(out)
+		if err != nil || r == nil {
+			return err
+		}
+		if r.CreatedAt == 0 {
+			r.CreatedAt = time.Now().UnixMilli()
+		}
+		_, err = putOpRequestTx(ctx, tx, *r)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// bindSessionGrantTx is [Store.BindSessionGrant] inside tx.
+func (s *Store) bindSessionGrantTx(ctx context.Context, tx *sql.Tx, id, incarnation string, ifRevision uint64, w GrantWrite) (SessionGrantRow, error) {
+	cur, err := sessionGrantByID(ctx, tx, id)
+	if err != nil {
+		return SessionGrantRow{}, err
+	}
+	if ifRevision == 0 || cur.Revision != ifRevision {
+		return SessionGrantRow{}, ErrGrantRevision
+	}
+	if !cur.NamedSource() {
+		// A tie names one source session; a Worker-wide or everyone grant
+		// has none.
+		return SessionGrantRow{}, fmt.Errorf("%w: only a grant for one named source session can be tied", ErrGrantInvalid)
+	}
+	if err := pinGrantOwners(ctx, tx, cur); err != nil {
+		return SessionGrantRow{}, err
+	}
+	// Whoever owns both Workers may tie, whatever authority stands behind
+	// the grant: tying changes the proof of the source only.
+	may := cur
+	may.Authority = GrantAuthorityOwner
+	if err := grantActorMay(ctx, tx, w, may, false); err != nil {
+		return SessionGrantRow{}, err
+	}
+	// A claimed grant carries no file authority: untying clears the file
+	// transfer flags (files.v1) and the app install flag. Tying clears the
+	// pipe box, which needs a grant that is not tied (v0.34.0).
+	if _, err := tx.ExecContext(ctx, `UPDATE session_grant SET source_incarnation = ?1,
+		files_pull = CASE WHEN ?1 = '' THEN 0 ELSE files_pull END, files_push = CASE WHEN ?1 = '' THEN 0 ELSE files_push END,
+		apps_install = CASE WHEN ?1 = '' THEN 0 ELSE apps_install END, pipe = CASE WHEN ?1 <> '' THEN 0 ELSE pipe END,
+		revision = revision + 1, updated_at = ?2 WHERE id = ?3 AND revision = ?4`, incarnation, time.Now().UnixMilli(), id, int64(ifRevision)); err != nil {
+		if strings.Contains(err.Error(), "UNIQUE constraint") {
+			return SessionGrantRow{}, ErrGrantExists
+		}
+		return SessionGrantRow{}, fmt.Errorf("store: bind session grant: %w", err)
+	}
+	out, err := sessionGrantByID(ctx, tx, id)
+	if err != nil {
+		return SessionGrantRow{}, err
+	}
+	if err := s.markGrantsTx(ctx, tx, out); err != nil {
+		return SessionGrantRow{}, err
+	}
+	return out, w.audit(ctx, s, tx, &cur, out)
 }
 
 // VerifiedGrantSource is one terminal incarnation of a source session that

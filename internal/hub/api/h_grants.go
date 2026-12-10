@@ -78,7 +78,28 @@ type grantHandlers struct {
 	// targetGuard refuses a grant to a target Worker that must stay
 	// unshared (device control on); nil refuses nothing.
 	targetGuard func(ctx context.Context, p authz.Principal, workerID string) error
+	// lane is the live master lane: a grant created with verified is tied
+	// to the prepared terminal it reports. Nil refuses verified.
+	lane GrantBindLane
+	// converted reports whether the Hub runs on the one access model; the
+	// pipe box exists only there. Nil is a Hub that is not converted.
+	converted func() bool
 }
+
+// WithGrantLane gives grant_set the live master lane: a grant created with
+// verified is tied to the prepared terminal of its source session.
+func WithGrantLane(lane GrantBindLane) GrantOption {
+	return func(h *grantHandlers) { h.lane = lane }
+}
+
+// WithAccessConverted tells grant_set whether the Hub runs on the one access
+// model (v0.34.0): only then can a grant carry the pipe box.
+func WithAccessConverted(converted func() bool) GrantOption {
+	return func(h *grantHandlers) { h.converted = converted }
+}
+
+// isConverted reports whether the Hub runs on the one access model.
+func (h grantHandlers) isConverted() bool { return h.converted != nil && h.converted() }
 
 // GrantOption configures the grant handlers.
 type GrantOption func(*grantHandlers)
@@ -207,7 +228,7 @@ func (h grantHandlers) info(g store.SessionGrantRow, ws map[string]GrantWorker) 
 		GrantedBy: g.GrantedBy, Revision: g.Revision,
 		CreatedAt: ops.Timestamp(time.UnixMilli(g.CreatedAt)), UpdatedAt: ops.Timestamp(time.UnixMilli(g.UpdatedAt)),
 		Suspended: g.SuspendedAt != nil, SuspendCause: g.SuspendCause, Note: g.Note, CommandShell: g.CommandShell,
-		FilesPull: g.FilesPull, FilesPush: g.FilesPush, AppsInstall: g.AppsInstall,
+		FilesPull: g.FilesPull, FilesPush: g.FilesPush, AppsInstall: g.AppsInstall, Pipe: g.Pipe, ConvertedFrom: g.ConvertedFrom,
 		SourceWorkerName: ws[g.SourceWorkerID].Name, TargetWorkerName: ws[g.TargetWorkerID].Name,
 		SourceOwner: ws[g.SourceWorkerID].Owner, TargetOwner: ws[g.TargetWorkerID].Owner,
 		State: ops.GrantStateActive,
@@ -411,6 +432,9 @@ func grantSetEvent(a ops.GrantSetArgs, old, now *store.SessionGrantRow) audit.Ev
 			if old != nil && old.AppsInstall != now.AppsInstall {
 				ev.Detail += " apps_install=" + strconv.FormatBool(now.AppsInstall)
 			}
+			if old != nil && old.Pipe != now.Pipe {
+				ev.Detail += " pipe=" + strconv.FormatBool(now.Pipe)
+			}
 		}
 	case now != nil:
 		// The selector the grant was created with: "<worker>:*" for every
@@ -433,6 +457,12 @@ func grantSetEvent(a ops.GrantSetArgs, old, now *store.SessionGrantRow) audit.Ev
 		}
 		if now.AppsInstall {
 			ev.Detail += " apps_install=true"
+		}
+		if now.Pipe {
+			ev.Detail += " pipe=true"
+		}
+		if now.Tied() {
+			ev.Detail += " tied=true"
 		}
 	default:
 		ev.Detail = "level=" + newLevel
@@ -462,6 +492,16 @@ func (h grantHandlers) doSet(ctx context.Context, c *Call, a ops.GrantSetArgs, o
 	}
 	if scope == store.GrantSourceEveryone && !admin {
 		return none, NewError(proto.CodeForbidden, "only an administrator can grant from everyone")
+	}
+	// The pipe box (v0.34.0) is as narrow as a master session was: an
+	// administrator ticks it, on a Hub that runs on the one access model.
+	if a.Pipe != nil && *a.Pipe {
+		if !admin {
+			return none, NewError(proto.CodeForbidden, "only an administrator can give the pipe")
+		}
+		if !h.isConverted() {
+			return none, NewError(proto.CodeConflict, "this Hub still runs on the old rules of Minion control; the pipe box needs the conversion to grants")
+		}
 	}
 	var src GrantWorker
 	if scope != store.GrantSourceEveryone {
@@ -573,6 +613,17 @@ func (h grantHandlers) doSet(ctx context.Context, c *Call, a ops.GrantSetArgs, o
 		if level != authz.LevelControl {
 			cur.AppsInstall = false
 		}
+		// The pipe box: the same rules, and never on a grant tied to a
+		// terminal.
+		if a.Pipe != nil {
+			if *a.Pipe && cur.Tied() {
+				return none, NewError(proto.CodeInvalidArgument, "the pipe is not for a grant tied to a terminal")
+			}
+			cur.Pipe = *a.Pipe
+		}
+		if level != authz.LevelControl {
+			cur.Pipe = false
+		}
 		g, err := h.st.PutSessionGrant(ctx, cur, a.IfRevision, write)
 		if err != nil {
 			return none, grantStoreErr(err)
@@ -581,6 +632,21 @@ func (h grantHandlers) doSet(ctx context.Context, c *Call, a ops.GrantSetArgs, o
 	}
 	if scope != store.GrantSourceEveryone && !src.CanBeSource {
 		return none, NewError(proto.CodeConflict, "this Worker cannot reach others (a thin Worker)")
+	}
+	// verified (v0.34.0): the new grants are tied to the prepared terminal
+	// the source Worker reports now, so that no grant is Claimed for a
+	// moment before it is tied.
+	incarnation := ""
+	if a.Verified {
+		var ok bool
+		if h.lane != nil {
+			incarnation, ok = h.lane.PreparedIncarnation(ctx, src.ID, a.SourceSession)
+		}
+		if !ok {
+			return none, NewError(proto.CodeConflict, "this session is not a prepared terminal right now")
+		}
+		// The lease of the terminal starts once the grants are stored.
+		defer h.lane.RefreshLeases(src.ID)
 	}
 	rows := make([]store.SessionGrantRow, 0, len(targets))
 	for _, t := range targets {
@@ -609,6 +675,7 @@ func (h grantHandlers) doSet(ctx context.Context, c *Call, a ops.GrantSetArgs, o
 			CommandShell: a.CommandShell != nil && *a.CommandShell,
 			FilesPull:    a.FilesPull != nil && *a.FilesPull, FilesPush: a.FilesPush != nil && *a.FilesPush,
 			AppsInstall: a.AppsInstall != nil && *a.AppsInstall,
+			Pipe:        a.Pipe != nil && *a.Pipe, SourceIncarnation: incarnation,
 		})
 	}
 	if a.Targets == nil {

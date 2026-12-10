@@ -71,10 +71,13 @@ func initGrants(_ context.Context, env *Env) error {
 		}
 		return out, nil
 	}
-	var opts []api.GrantOption
+	opts := []api.GrantOption{api.WithAccessConverted(st.AccessConverted)}
 	if rt, err := Require[*workers.Router](env); err == nil {
 		opts = append(opts, api.WithGrantTargetGuard(deviceControlGuard(rt)))
 	}
+	// A grant created with verified is tied to the prepared terminal the
+	// master lane reports; the lane module starts after this one.
+	opts = append(opts, api.WithGrantLane(lazyMasterLane{env: env}))
 	if err := api.RegisterGrants(handlers, st, list, az, alog, opts...); err != nil {
 		return fmt.Errorf("grants: %w", err)
 	}
@@ -127,5 +130,30 @@ func sweepExpiredGrants(ctx context.Context, st expiredGrantStore, every time.Du
 		case now := <-tick.C:
 			_, _ = st.DeleteExpiredSessionGrants(ctx, now.Add(-grantExpiredKeep).UnixMilli())
 		}
+	}
+}
+
+// lazyMasterLane is the master lane of the Hub, looked up when a grant_set
+// asks for it: the module that provides it starts after the grant module.
+type lazyMasterLane struct{ env *Env }
+
+func (l lazyMasterLane) lane() (*workers.MasterControl, bool) {
+	m, err := Require[*workers.MasterControl](l.env)
+	return m, err == nil && m != nil
+}
+
+// PreparedIncarnation is [workers.MasterControl.PreparedIncarnation]; false
+// without a master lane.
+func (l lazyMasterLane) PreparedIncarnation(ctx context.Context, workerID, session string) (string, bool) {
+	if m, ok := l.lane(); ok {
+		return m.PreparedIncarnation(ctx, workerID, session)
+	}
+	return "", false
+}
+
+// RefreshLeases is [workers.MasterControl.RefreshLeases].
+func (l lazyMasterLane) RefreshLeases(workerID string) {
+	if m, ok := l.lane(); ok {
+		m.RefreshLeases(workerID)
 	}
 }

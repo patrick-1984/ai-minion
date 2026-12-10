@@ -269,7 +269,22 @@ type SessionGrantRow struct {
 	FilesPull, FilesPush bool
 	// AppsInstall is the app install flag (v0.25.0), only at Control.
 	AppsInstall bool
+	// Pipe lets the source use the pipe of the target (v0.34.0): only at
+	// Control, for one named source session, not tied to a terminal.
+	Pipe bool
+	// ConvertedFrom is "" for a grant a person decided and
+	// [GrantConvertedFromMaster] for one the conversion of a master session
+	// wrote (v0.34.0).
+	ConvertedFrom string
 }
+
+// GrantConvertedFromMaster is the converted_from of a grant that the
+// conversion of a master session wrote.
+const GrantConvertedFromMaster = "master"
+
+// Tied reports whether g is tied to one prepared terminal of its source
+// session (Verified): source_incarnation is set.
+func (g SessionGrantRow) Tied() bool { return g.SourceIncarnation != "" }
 
 // SessionGrantFilter narrows [Store.ListSessionGrants]. An empty member does
 // not filter. WorkerID and OwnerID match the source or the target side.
@@ -280,17 +295,17 @@ type SessionGrantFilter struct {
 
 const sessionGrantCols = `id, source_scope, COALESCE(source_worker_id, ''), source_session, source_incarnation, target_worker_id, target_session,
 	level, authority, granted_by, source_owner_id, target_owner_id, note, expires_at, revision, created_at, updated_at,
-	suspended_at, suspend_cause, command_shell, files_pull, files_push, apps_install`
+	suspended_at, suspend_cause, command_shell, files_pull, files_push, apps_install, pipe, converted_from`
 
 func scanSessionGrant(sc rowScanner) (SessionGrantRow, error) {
 	var g SessionGrantRow
 	var exp, sus sql.NullInt64
-	var rev, shell, pull, push, apps int64
+	var rev, shell, pull, push, apps, pipe int64
 	err := sc.Scan(&g.ID, &g.SourceScope, &g.SourceWorkerID, &g.SourceSession, &g.SourceIncarnation, &g.TargetWorkerID, &g.TargetSession,
 		&g.Level, &g.Authority, &g.GrantedBy, &g.SourceOwnerID, &g.TargetOwnerID, &g.Note, &exp, &rev, &g.CreatedAt,
-		&g.UpdatedAt, &sus, &g.SuspendCause, &shell, &pull, &push, &apps)
+		&g.UpdatedAt, &sus, &g.SuspendCause, &shell, &pull, &push, &apps, &pipe, &g.ConvertedFrom)
 	g.CommandShell = shell != 0
-	g.FilesPull, g.FilesPush, g.AppsInstall = pull != 0, push != 0, apps != 0
+	g.FilesPull, g.FilesPush, g.AppsInstall, g.Pipe = pull != 0, push != 0, apps != 0, pipe != 0
 	if err != nil {
 		return g, err
 	}
@@ -383,14 +398,21 @@ func (s *Store) PutSessionGrant(ctx context.Context, row SessionGrantRow, ifRevi
 			if err := pinGrantOwners(ctx, tx, cur); err != nil {
 				return err
 			}
-			if err := grantActorMay(ctx, tx, w, cur, false); err != nil {
+			// The pipe box is as narrow as a master session (v0.34.0): it
+			// goes with Control on one named source session that is not tied
+			// to a terminal, and only an administrator switches it on.
+			pipe := row.Pipe && row.Level == 3 && cur.NamedSource() && !cur.Tied()
+			if row.Pipe && !pipe {
+				return fmt.Errorf("%w: the pipe needs Control from one session that is not tied to a terminal", ErrGrantInvalid)
+			}
+			if err := grantActorMay(ctx, tx, w, cur, pipe && !cur.Pipe); err != nil {
 				return err
 			}
 			old = &cur
 			if _, err := tx.ExecContext(ctx, `UPDATE session_grant SET level = ?, expires_at = ?, note = ?, command_shell = ?,
-				files_pull = ?, files_push = ?, apps_install = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?`,
+				files_pull = ?, files_push = ?, apps_install = ?, pipe = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND revision = ?`,
 				row.Level, nullInt64(row.ExpiresAt), row.Note, boolInt(row.CommandShell), boolInt(row.FilesPull), boolInt(row.FilesPush),
-				boolInt(row.AppsInstall), now, row.ID, int64(ifRevision)); err != nil {
+				boolInt(row.AppsInstall), boolInt(pipe), now, row.ID, int64(ifRevision)); err != nil {
 				if strings.Contains(err.Error(), "CHECK constraint") {
 					return fmt.Errorf("%w: %v", ErrGrantInvalid, err)
 				}
@@ -431,28 +453,26 @@ func createSessionGrantTx(ctx context.Context, tx *sql.Tx, row *SessionGrantRow,
 	if row.SourceWorkerID == row.TargetWorkerID {
 		return fmt.Errorf("%w: source and target on the same Worker", ErrGrantInvalid)
 	}
+	if row.Pipe && (row.Level != 3 || row.SourceScope != GrantSourceSession || row.Tied()) {
+		return fmt.Errorf("%w: the pipe needs Control from one session that is not tied to a terminal", ErrGrantInvalid)
+	}
+	// Only the conversion writes a converted grant (convertWriteGrants).
+	row.ConvertedFrom = ""
 	if err := pinGrantOwners(ctx, tx, *row); err != nil {
 		return err
 	}
 	row.GrantedBy = w.ActorID
-	if err := grantActorMay(ctx, tx, w, *row, false); err != nil {
+	// The pipe box needs an administrator (v0.34.0).
+	if err := grantActorMay(ctx, tx, w, *row, row.Pipe); err != nil {
 		return err
 	}
 	created := row.CreatedAt
 	if created == 0 {
 		created = now
 	}
-	var source any
-	if row.SourceWorkerID != "" {
-		source = row.SourceWorkerID
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO session_grant (id, source_scope, source_worker_id, source_session, source_incarnation,
-		target_worker_id, target_session, level, authority, granted_by, source_owner_id, target_owner_id, note,
-		expires_at, revision, created_at, updated_at, command_shell, files_pull, files_push, apps_install) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?)`,
-		row.ID, row.SourceScope, source, row.SourceSession, row.SourceIncarnation, row.TargetWorkerID, row.TargetSession,
-		row.Level, row.Authority, row.GrantedBy, row.SourceOwnerID, row.TargetOwnerID, row.Note,
-		nullInt64(row.ExpiresAt), created, now, boolInt(row.CommandShell), boolInt(row.FilesPull), boolInt(row.FilesPush),
-		boolInt(row.AppsInstall))
+	// A new grant is never written suspended by a person.
+	row.SuspendedAt, row.SuspendCause = nil, ""
+	err := insertSessionGrant(ctx, tx, *row, created, now)
 	if err != nil {
 		msg := err.Error()
 		switch {
@@ -464,6 +484,24 @@ func createSessionGrantTx(ctx context.Context, tx *sql.Tx, row *SessionGrantRow,
 		return fmt.Errorf("store: create session grant: %w", err)
 	}
 	return nil
+}
+
+// insertSessionGrant inserts row as it is, at revision 1, created at created
+// and updated at now. The callers check it first.
+func insertSessionGrant(ctx context.Context, tx *sql.Tx, row SessionGrantRow, created, now int64) error {
+	var source any
+	if row.SourceWorkerID != "" {
+		source = row.SourceWorkerID
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO session_grant (id, source_scope, source_worker_id, source_session, source_incarnation,
+		target_worker_id, target_session, level, authority, granted_by, source_owner_id, target_owner_id, note,
+		expires_at, revision, created_at, updated_at, suspended_at, suspend_cause, command_shell, files_pull, files_push, apps_install,
+		pipe, converted_from) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?)`,
+		row.ID, row.SourceScope, source, row.SourceSession, row.SourceIncarnation, row.TargetWorkerID, row.TargetSession,
+		row.Level, row.Authority, row.GrantedBy, row.SourceOwnerID, row.TargetOwnerID, row.Note,
+		nullInt64(row.ExpiresAt), created, now, nullInt64(row.SuspendedAt), row.SuspendCause, boolInt(row.CommandShell),
+		boolInt(row.FilesPull), boolInt(row.FilesPush), boolInt(row.AppsInstall), boolInt(row.Pipe), row.ConvertedFrom)
+	return err
 }
 
 // PutSessionGrants creates several grants in one transaction: each is

@@ -2323,6 +2323,9 @@
           "command_shell": {
             "type": "boolean"
           },
+          "converted_from": {
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "type": "string"
@@ -2348,6 +2351,9 @@
           },
           "note": {
             "type": "string"
+          },
+          "pipe": {
+            "type": "boolean"
           },
           "revision": {
             "minimum": 0,
@@ -2452,6 +2458,12 @@
           "force": {
             "type": "boolean"
           },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/GrantRevisionRef"
+            },
+            "type": "array"
+          },
           "id": {
             "type": "string"
           },
@@ -2466,8 +2478,6 @@
         "required": [
           "bind",
           "force",
-          "id",
-          "if_revision",
           "request_id"
         ],
         "type": "object"
@@ -2528,6 +2538,22 @@
         ],
         "type": "object"
       },
+      "GrantRevisionRef": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "if_revision": {
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "if_revision"
+        ],
+        "type": "object"
+      },
       "GrantRevokeArgs": {
         "properties": {
           "force": {
@@ -2585,6 +2611,9 @@
           "note": {
             "type": "string"
           },
+          "pipe": {
+            "type": "boolean"
+          },
           "request_id": {
             "type": "string"
           },
@@ -2608,6 +2637,9 @@
               "$ref": "#/components/schemas/GrantTarget"
             },
             "type": "array"
+          },
+          "verified": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -2627,6 +2659,12 @@
           },
           "grant": {
             "$ref": "#/components/schemas/Grant"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "type": "array"
           },
           "note": {
             "type": "string"
@@ -11262,7 +11300,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Lift the suspension of a session grant (admin only). Browser session with a fresh sign-in only.",
+        "summary": "Lift the suspension of a session grant (admin only): the grant then stands on the approving administrator. Browser session only.",
         "x-minion-actions": [
           "manage"
         ],
@@ -11347,7 +11385,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Deprecated, not needed to use a grant: bind a grant for one named source session to the verified terminal of that session, or unbind it (owner of both Workers or administrator). Browser session with a fresh sign-in only.",
+        "summary": "Tie a grant for one named source session to the prepared terminal of that session running now (Verified: only that terminal uses it), or untie it; with grants, tie or untie several grants of one source session together (owner of both Workers or administrator). Tying clears the pipe box, untying the file and app boxes. Browser session only.",
         "x-minion-actions": [
           "operate"
         ],
@@ -11861,7 +11899,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Create session grants in one step (one source session, every shared session of a Worker, or everyone; one or several targets; level and the file and app boxes), or change the level, expiry, note or flags of an existing one (owner of the Workers or administrator). Browser session with a fresh sign-in only.",
+        "summary": "Create session grants in one step (one source session, optionally tied to its prepared terminal, every shared session of a Worker, or everyone; one or several targets; level, the file and app boxes and, for administrators, the pipe box), or change the level, expiry, note or boxes of an existing one (owner of the Workers or administrator). Browser session only.",
         "x-minion-actions": [
           "operate"
         ],

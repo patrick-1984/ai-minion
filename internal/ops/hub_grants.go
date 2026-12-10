@@ -91,8 +91,9 @@ type Grant struct {
 	SourceWorkerID string `json:"source_worker_id"`
 	SourceSession  string `json:"source_session"`
 	// SourceProof is "claimed" (the source is identified by its name, its
-	// Worker or everyone) or "verified" (a legacy grant pinned to a bound
-	// master incarnation).
+	// Worker or everyone) or "verified" (the grant is tied to one prepared
+	// terminal of its source session: only that terminal uses it, through
+	// the verified path).
 	SourceProof    string `json:"source_proof"`
 	TargetWorkerID string `json:"target_worker_id"`
 	// TargetSession is empty for every shared session of the target Worker,
@@ -124,6 +125,14 @@ type Grant struct {
 	// Worker from its Minion files folder (app_install, v0.25.0). Level
 	// control only; never implied by files_push.
 	AppsInstall bool `json:"apps_install,omitempty"`
+	// Pipe lets the source use the pipe of the target: pipe_send, pipe_read
+	// and pipe_wait (v0.34.0). Only on a Control grant from one named source
+	// session that is not tied to a terminal; set by an administrator.
+	Pipe bool `json:"pipe,omitempty"`
+	// ConvertedFrom is "master" for a grant that the conversion of a master
+	// session wrote (v0.34.0, imported from Minion control); empty for a
+	// grant a person decided.
+	ConvertedFrom string `json:"converted_from,omitempty"`
 
 	// Display members, filled by the handler.
 	SourceWorkerName string `json:"source_worker_name,omitempty"`
@@ -216,6 +225,15 @@ type GrantSetArgs struct {
 	// keeps the stored flag on a change (unset on a create); true needs
 	// level control.
 	AppsInstall *bool `json:"apps_install,omitempty"`
+	// Pipe sets the pipe box (see Grant.Pipe; administrators only). Absent
+	// keeps the stored box on a change (off on a create); a level below
+	// control clears it. true needs level control, source_scope session and
+	// no verified.
+	Pipe *bool `json:"pipe,omitempty"`
+	// Verified, on a create, ties the new grants to the prepared terminal
+	// that the source Worker reports now for the source session; without one
+	// the request is refused. Only for source_scope session.
+	Verified bool `json:"verified,omitempty"`
 }
 
 // Validate checks the shape of a grant. Whether the caller may decide it is
@@ -300,6 +318,20 @@ func (a GrantSetArgs) Validate() error {
 	if a.AppsInstall != nil && *a.AppsInstall && a.Level != GrantLevelControl {
 		return invalid("apps_install", "installing apps needs level control")
 	}
+	oneSession := a.SourceScope == "" || a.SourceScope == GrantSourceSession
+	if a.Verified && (a.ID != "" || !oneSession) {
+		return invalid("verified", "only a new grant from one session can be tied to its prepared terminal")
+	}
+	if a.Pipe != nil && *a.Pipe {
+		switch {
+		case a.Level != GrantLevelControl:
+			return invalid("pipe", "the pipe needs level control")
+		case !oneSession:
+			return invalid("pipe", "the pipe needs one source session")
+		case a.Verified:
+			return invalid("pipe", "the pipe is not for a grant tied to a terminal")
+		}
+	}
 	return nil
 }
 
@@ -341,6 +373,9 @@ type GrantSetResult struct {
 	Note       string   `json:"note,omitempty"`
 	Grant      Grant    `json:"grant"`
 	CreatedIDs []string `json:"created_ids,omitempty"`
+	// Grants are the grants a grant_bind with grants tied or untied, as
+	// they now stand (Grant is the first of them).
+	Grants []Grant `json:"grants,omitempty"`
 }
 
 // GrantRevokeArgs revoke one grant at the revision the caller looked at
@@ -398,13 +433,13 @@ func init() {
 	// grant_set and grant_approve are SessionOnly, which the catalog allows
 	// only on a Mutates op: they return the grant, not a WriteResult, declare
 	// no guards, and their handlers audit them.
-	Register(Op{Name: OpGrantSet, Summary: "Create session grants in one step (one source session, every shared session of a Worker, or everyone; one or several targets; level and the file and app boxes), or change the level, expiry, note or flags of an existing one (owner of the Workers or administrator). Browser session with a fresh sign-in only.",
+	Register(Op{Name: OpGrantSet, Summary: "Create session grants in one step (one source session, optionally tied to its prepared terminal, every shared session of a Worker, or everyone; one or several targets; level, the file and app boxes and, for administrators, the pipe box), or change the level, expiry, note or boxes of an existing one (owner of the Workers or administrator). Browser session only.",
 		Scope: ScopeHub, Actions: operate, Mutates: true, SessionOnly: true,
 		Args: reflect.TypeFor[GrantSetArgs](), Result: reflect.TypeFor[GrantSetResult]()})
 	Register(Op{Name: OpGrantRevoke, Summary: "Revoke a session grant (owner of a Worker it touches or administrator).",
 		Scope: ScopeHub, Actions: operate, Write: true, Guards: []Guard{guardWorkerKnown},
 		Args: reflect.TypeFor[GrantRevokeArgs](), Result: reflect.TypeFor[WriteResult]()})
-	Register(Op{Name: OpGrantApprove, Summary: "Lift the suspension of a session grant (admin only). Browser session with a fresh sign-in only.",
+	Register(Op{Name: OpGrantApprove, Summary: "Lift the suspension of a session grant (admin only): the grant then stands on the approving administrator. Browser session only.",
 		Scope: ScopeHub, Actions: MustActionSet(ActionManage), Mutates: true, SessionOnly: true,
 		Args: reflect.TypeFor[GrantApproveArgs](), Result: reflect.TypeFor[GrantSetResult]()})
 }
