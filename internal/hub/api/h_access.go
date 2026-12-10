@@ -667,8 +667,11 @@ func accessAuthority(e *accessEval, v accessVerdict) (code, text, fix string) {
 		switch {
 		case master:
 			return ops.AccessCodeAuthorityOK, "the owner of the source Worker may reach this Worker", ""
-		case v.grant != nil && v.grant.Authority == store.GrantAuthorityAdmin && v.grant.ConvertedFrom == store.GrantConvertedFromMaster:
+		case v.grant != nil && v.grant.Authority == store.GrantAuthorityAdmin && v.grant.ConvertedFrom == store.GrantConvertedFromMaster &&
+			v.grant.GrantedBy == v.grant.SourceOwnerID:
 			return ops.AccessCodeAuthorityOK, "imported from Minion control; it stands on the administrator role of the owner of the source Worker", ""
+		case v.grant != nil && v.grant.Authority == store.GrantAuthorityAdmin && v.grant.ConvertedFrom == store.GrantConvertedFromMaster:
+			return ops.AccessCodeAuthorityOK, "imported from Minion control and approved; it stands on the administrator who approved it", ""
 		case v.grant != nil && v.grant.Authority == store.GrantAuthorityAdmin:
 			return ops.AccessCodeAuthorityOK, "an active administrator decided this grant", ""
 		}

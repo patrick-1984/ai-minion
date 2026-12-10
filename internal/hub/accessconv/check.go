@@ -285,9 +285,13 @@ func Compare(c store.AccessConversion) ([]Difference, error) {
 // larger than its limit. Another error of a map is returned as is.
 func CheckMaps(c store.AccessConversion) ([]string, error) {
 	now := time.UnixMilli(c.Now)
+	// The longest serial a map can carry: the serial grows with every change
+	// after the conversion.
+	facts := c.Facts
+	facts.Revision = proto.MaxPolicyMapSerial
 	var over []string
-	for _, w := range c.Facts.Workers {
-		m, err := authz.BuildAccessMap(workers.AccessMapInputs(c.Facts, w.ID, now))
+	for _, w := range facts.Workers {
+		m, err := authz.BuildAccessMap(workers.AccessMapInputs(facts, w.ID, now))
 		if err != nil {
 			return nil, fmt.Errorf("accessconv: the access map of %s: %w", w.ID, err)
 		}

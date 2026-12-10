@@ -625,6 +625,11 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 			pipeArgs, pipeReqWorker, pipeCall, perr = s.pipeResolve(ctx, pipe, own, workerID, op, authOp, req.Args)
 		}
 		if perr != nil {
+			var pe *proto.Error
+			if errors.As(perr, &pe) && pe.Code != proto.CodeInternal {
+				fail(perr) // a name that several Workers of the grants take
+				return
+			}
 			s.log.Error("workers: cannot read or judge the pipe grants", "worker_id", workerID, "error", perr.Error())
 			fail(proto.NewError(proto.CodeInternal, ""))
 			return
@@ -675,10 +680,11 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 			if err != nil || p == nil {
 				return "", err
 			}
-			if f := p.forTarget(workerID, req.SourceSession, t, s.cfg.Now()); f != nil {
-				return f.key, nil
+			f, err := s.pipeFor(ctx, p, workerID, req.SourceSession, t, authOp)
+			if err != nil || f == nil {
+				return "", err
 			}
-			return "", nil
+			return f.key, nil
 		}
 	}
 	c := &CallContext{WorkerID: workerID, Principal: pr, Actor: actor, Op: op, Args: args,
@@ -687,7 +693,7 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	switch {
 	case rekey != nil:
 		c.pipeGrant = true
-		c.admit = s.admitPipe(workerID, req.SourceSession, pipeCall.target, grant)
+		c.admit = s.admitPipe(workerID, req.SourceSession, authOp, pipeCall.target, grant)
 	case grant != "":
 		c.admit = s.admitGrant(workerID, key, req.SourceSession, req.Op, grant)
 	}

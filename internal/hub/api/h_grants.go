@@ -762,10 +762,15 @@ func (h grantHandlers) revoke(ctx context.Context, c *Call, a ops.GrantRevokeArg
 		if asGrantor && !grantorPerson(c.Principal, g) {
 			return store.AuditRow{}, NewError(proto.CodeForbidden, "not allowed")
 		}
-		// The row commits with the delete; the dispatcher then adds none.
+		// The row commits with the delete; the dispatcher then adds none. A
+		// converted grant says so: the withdrawal list rebuilt from the
+		// audit log keeps its pair (store.GrantPair).
+		detail := "level=" + grantAuditLevel(g.Level) + " authority=" + g.Authority + " rev=" + strconv.FormatUint(g.Revision, 10)
+		if g.ConvertedFrom != "" {
+			detail += " converted_from=" + g.ConvertedFrom
+		}
 		return grantAuditRow(c, audit.Event{Action: AuditActionGrantRevoke, GrantID: g.ID,
-			Source: store.GrantSourceAudit(g), Target: grantAuditTarget(g.TargetWorkerID, g.TargetSession),
-			Detail: "level=" + grantAuditLevel(g.Level) + " authority=" + g.Authority + " rev=" + strconv.FormatUint(g.Revision, 10)})
+			Source: store.GrantSourceAudit(g), Target: grantAuditTarget(g.TargetWorkerID, g.TargetSession), Detail: detail})
 	}, Receipt: func(store.SessionGrantRow) (*store.OpRequestRow, error) {
 		// The answer commits with the delete: a repeat after a stop at the
 		// commit is answered delivered, not not_found.

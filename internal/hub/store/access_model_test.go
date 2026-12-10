@@ -162,3 +162,75 @@ func TestConvertedGrantIDIsStableAndAUUIDv7(t *testing.T) {
 		}
 	}
 }
+
+// A revoked converted grant (with its pair on the withdrawal list) ends, when
+// the list is applied, every converted grant that reaches the same sessions
+// under another pair, tied or not; an ordinary grant of the pair stays. The
+// list rebuilt from the audit log keeps the pair.
+func TestWithdrawnConvertedPairEndsOverlappingConvertedGrants(t *testing.T) {
+	ctx := context.Background()
+	s, _ := accessFleet(t)
+	mk := func(id, incarnation, target string, converted bool) SessionGrantRow {
+		g := SessionGrantRow{ID: id, SourceScope: GrantSourceSession, SourceWorkerID: "w1", SourceSession: "boss",
+			SourceIncarnation: incarnation, TargetWorkerID: "w2", TargetSession: target, Level: 3, Authority: GrantAuthorityOwner,
+			GrantedBy: "root", SourceOwnerID: "root", TargetOwnerID: "root"}
+		if converted {
+			g.ConvertedFrom = GrantConvertedFromMaster
+		}
+		if err := s.Tx(ctx, func(tx *sql.Tx) error { return insertSessionGrant(ctx, tx, g, 1, 1) }); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	whole := mk(ConvertedGrantID("w1", "boss", "", "w2", ""), "", "", true)
+	named := mk(ConvertedGrantID("w1", "boss", "", "w2", "x"), "", "x", true)
+	plain := mk(NewID(), "", "x", false)
+	// The whole-Worker grant was tied and then revoked: its pair names the
+	// terminal; the untied named grant of another conversion is ended too.
+	if err := s.appendWithdrawals(Withdrawal{Kind: WithdrawalGrantRevoked, ID: whole.ID, At: withdrawalAt(NowMS()),
+		Pair: &GrantPair{SourceWorkerID: "w1", SourceSession: "boss", SourceIncarnation: "inc-9", TargetWorkerID: "w2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApplyWithdrawals(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{whole.ID, named.ID} {
+		if _, err := s.SessionGrant(ctx, id); !errors.Is(err, ErrNotFound) {
+			t.Errorf("converted grant %s survived: %v", id, err)
+		}
+	}
+	if _, err := s.SessionGrant(ctx, plain.ID); err != nil {
+		t.Fatalf("the ordinary grant: %v", err)
+	}
+	w := ConvertWithdrawn{Pairs: []GrantPair{{SourceWorkerID: "w1", SourceSession: "boss", SourceIncarnation: "inc-9", TargetWorkerID: "w2", TargetSession: "x"}}}
+	if !w.Covers("w1", "boss", "", "w2", "") || !w.Covers("w1", "boss", "inc-1", "w2", "x") || w.Covers("w1", "boss", "", "w2", "y") || w.Covers("w1", "other", "", "w2", "x") {
+		t.Fatal("Covers")
+	}
+
+	// The list rebuilt from the audit log of a revoke keeps the pair, also
+	// when the list already names the grant without one.
+	if err := s.InsertAudit(ctx, nil, AuditRow{ID: NewID(), TS: 5, Actor: "user:root", Action: AuditActionGrantRevoke, Target: "w2:*",
+		Outcome: "success", Source: "w1:lead", GrantID: "g-lead", Detail: "level=control authority=owner rev=1 converted_from=master"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.appendWithdrawals(Withdrawal{Kind: WithdrawalGrantRevoked, ID: "g-lead", At: withdrawalAt(5)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApplyWithdrawals(ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ReadWithdrawals(s.Dir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := ConvertWithdrawnFrom(list)
+	found := false
+	for _, p := range got.Pairs {
+		if p.SourceSession == "lead" && p.TargetWorkerID == "w2" && p.TargetSession == "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("the pair of the revoke was not rebuilt from the audit log: %+v", got.Pairs)
+	}
+}

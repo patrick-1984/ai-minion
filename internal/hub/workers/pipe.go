@@ -772,15 +772,6 @@ func (p *Pipe) read(ctx context.Context, who func(context.Context) (authz.Princi
 			all = append(all, receivedEntry(*e.Turn))
 		}
 	}
-	if !p.visibleNow(ctx, peer) { // unshared while the page was read
-		return PipeReadView{}, notShared()
-	}
-	if pr, err = who(ctx); err != nil { // the grant changed while the page was read
-		return PipeReadView{}, err
-	}
-	if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil { // revoked while the page was read
-		return PipeReadView{}, err
-	}
 	kept, cut := cutPage(all)
 
 	view := PipeReadView{Turns: append(make([]ops.PipeTurn, 0, len(kept)), kept...)}
@@ -802,6 +793,16 @@ func (p *Pipe) read(ctx context.Context, who func(context.Context) (authz.Princi
 			view.Notice = fmt.Sprintf("%d pipe turn(s) of session %q were withheld because the source is not trusted. A person can read them in the web UI.",
 				n, peer.SessionName)
 		}
+	}
+	// Asked again after every query of the page, right before it leaves.
+	if !p.visibleNow(ctx, peer) { // unshared while the page was read
+		return PipeReadView{}, notShared()
+	}
+	if pr, err = who(ctx); err != nil { // the grant changed while the page was read
+		return PipeReadView{}, err
+	}
+	if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil { // revoked while the page was read
+		return PipeReadView{}, err
 	}
 	p.observeTurns(ctx, pr, ops.OpPipeRead, peer, view.Turns, view.Withheld, nil)
 	return view, nil

@@ -13,8 +13,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/patrick-1984/ai-minion/internal/config"
-	"github.com/patrick-1984/ai-minion/internal/hub/accessconv"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 )
 
@@ -148,13 +146,10 @@ func applyWithdrawals(ctx context.Context, dir string) (store.WithdrawalsApplied
 	// The restored database does not know the connections after its backup:
 	// every Worker starts a fresh offline interval (epic E9).
 	err = st.RestartOfflineTime(ctx, store.NowMS())
-	// A backup from before v0.34.0 is converted to the one access model as
-	// the Hub converts it at its start (also deferred with
-	// MINION_ACCESS_CONVERSION=defer), before the withdrawal list: a revoked
-	// converted grant is not written again.
-	if err == nil {
-		_, err = accessconv.Start(ctx, st, os.Getenv("MINION_ACCESS_CONVERSION") == config.AccessConversionDefer)
-	}
+	// A backup from before v0.34.0 is converted to the one access model by
+	// the Hub at its next start, after it reconciled the roles of the
+	// accounts and before it applies the withdrawal list again (a revoked
+	// converted grant is not written again).
 	var applied store.WithdrawalsApplied
 	if err == nil {
 		applied, err = st.ApplyWithdrawals(ctx)

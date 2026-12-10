@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/accessconv"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 )
 
@@ -357,10 +358,11 @@ func TestWithdrawalsRestoreRefusedOverAnUnreadableDatabaseAndList(t *testing.T) 
 	}
 }
 
-// A backup from before v0.34.0 is converted by the restore itself, before the
-// withdrawal list is applied: the restored database is converted, and a
-// converted grant revoked after the backup stays revoked (v0.34.0).
-func TestRestoreConvertsTheMasterSessions(t *testing.T) {
+// A backup from before v0.34.0 is restored as it is and converted by the next
+// Hub start (accessconv.Start, after the roles are reconciled), before the
+// withdrawal list is applied again: a converted grant revoked after the
+// backup stays revoked (v0.34.0).
+func TestRestoreThenStartKeepsAConvertedRevoke(t *testing.T) {
 	ctx := context.Background()
 	dir := filepath.Join(t.TempDir(), "hub")
 	withStore(t, dir, func(s *store.Store) {
@@ -394,8 +396,18 @@ func TestRestoreConvertsTheMasterSessions(t *testing.T) {
 	})
 	restoreInto(t, dir, archive, true)
 	withStore(t, dir, func(s *store.Store) {
+		if s.AccessConverted() {
+			t.Fatal("the restore converted the restored database before the Hub start")
+		}
+		// The Hub start: convert, then apply the withdrawal list.
+		if _, err := accessconv.Start(ctx, s, false); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.ApplyWithdrawals(ctx); err != nil {
+			t.Fatal(err)
+		}
 		if !s.AccessConverted() {
-			t.Fatal("the restore did not convert the restored database")
+			t.Fatal("the start did not convert the restored database")
 		}
 		if _, err := s.SessionGrant(ctx, id1); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("the revoked grant came back: %v", err)

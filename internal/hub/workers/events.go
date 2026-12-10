@@ -805,8 +805,14 @@ func (f *Feed) Apply(c Change) error {
 	ev := h.eventLocked(w, c.Event, s.Name)
 	// A known name reported with another instance is another terminal (a
 	// Worker that predates the instance-aware diff sends no removal for it).
+	// The last known instance of the name: the session's own, else the one
+	// the Hub remembers (a report in between may have carried none).
+	last := cur.InstanceID
+	if last == "" {
+		last = w.instances[s.Name]
+	}
 	replaced := known && (c.Event == EventSessionAdded || c.Event == EventStateChanged) &&
-		ReplacedInstance(cur.InstanceID, s.InstanceID)
+		ReplacedInstance(last, s.InstanceID)
 	if pending, fenced := h.fenced[f.id][s.Name]; fenced {
 		switch {
 		case c.Event == EventSessionRemoved:
@@ -934,18 +940,29 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 	// terminal: what was set up for the old one is purged in the write that
 	// stores the new instance, before its new first-seen time.
 	var replaced map[string]int64
+	prevOf := map[string]string{}
 	for n, id := range changed {
 		if prev := w.instances[n]; prev != "" && prev != id {
 			if at := w.firstSeen[n]; at > 0 {
 				if replaced == nil {
 					replaced = map[string]int64{}
 				}
-				replaced[n] = at
+				replaced[n], prevOf[n] = at, prev
 			}
 		}
 	}
 	for n, id := range changed {
 		w.instances[n] = id
+	}
+	// A replacement whose write fails stays pending: the old instance is
+	// remembered again, so the next report of the name is again a
+	// replacement and its write purges the old terminal's settings.
+	undo := func() {
+		for n, prev := range prevOf {
+			if w.instances[n] == changed[n] {
+				w.instances[n] = prev
+			}
+		}
 	}
 	if len(w.instances) > 2*maxSessionsPerWorker {
 		// Bounded like the store: forget the names that are not listed now.
@@ -985,6 +1002,7 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 	}
 	if err != nil {
 		h.log.Warn("workers: the session instances could not be stored", "worker_id", w.id, "error", err.Error())
+		undo()
 		return
 	}
 	if touch {

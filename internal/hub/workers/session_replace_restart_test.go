@@ -101,3 +101,90 @@ func TestReplacedSessionGrantDoesNotComeBackAfterARestart(t *testing.T) {
 		t.Fatalf("the new terminal's grant: %v", err)
 	}
 }
+
+// failingReplacer is an instance store whose replacing write fails until it
+// is told otherwise.
+type failingReplacer struct {
+	memInstances
+	fail     bool
+	replaced []map[string]int64
+}
+
+func (f *failingReplacer) SaveSessionInstancesReplacing(ctx context.Context, workerID string, in map[string]string, replaced map[string]int64) error {
+	f.replaced = append(f.replaced, replaced)
+	if f.fail {
+		return errors.New("disk full")
+	}
+	return f.SaveSessionInstances(ctx, workerID, in)
+}
+
+// A replacement whose write failed stays pending: the next report of the name
+// writes the replacement (with the purge) again, with the time of the first
+// replacement as the cutoff.
+func TestFailedReplacementIsRetried(t *testing.T) {
+	inst := &failingReplacer{}
+	nowMS := int64(10_000)
+	h := NewEventHub(EventHubOptions{Now: func() time.Time { return time.UnixMilli(nowMS) }, Instances: inst})
+	snap := func(s ...SessionState) *Link {
+		t.Helper()
+		l := h.Connect(wAlicePi2.ID, "pi-2")
+		f, err := l.NewFeed()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Snapshot(0, s); err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	snap()
+	nowMS = 10_700
+	l := snap(SessionState{Name: "build", InstanceID: "b1"})
+	l.Disconnect()
+	inst.fail = true
+	nowMS = 20_000
+	l = snap(SessionState{Name: "build", InstanceID: "b2"})
+	if len(inst.replaced) != 1 || inst.replaced[0]["build"] != 20_000 {
+		t.Fatalf("replacing writes = %+v", inst.replaced)
+	}
+	inst.fail = false
+	l.Disconnect()
+	nowMS = 25_000
+	snap(SessionState{Name: "build", InstanceID: "b2"})
+	if len(inst.replaced) != 2 || inst.replaced[1]["build"] == 0 {
+		t.Fatalf("the failed replacement was not written again: %+v", inst.replaced)
+	}
+	if inst.rows[wAlicePi2.ID]["build"] != "b2" {
+		t.Fatalf("stored instance = %+v", inst.rows)
+	}
+}
+
+// A report without an instance between two terminals of one name does not
+// hide the replacement: the event is compared with the last known instance.
+func TestReplacementAfterAReportWithoutInstance(t *testing.T) {
+	nowMS := int64(10_000)
+	h := NewEventHub(EventHubOptions{Now: func() time.Time { return time.UnixMilli(nowMS) }})
+	l := h.Connect(wAlicePi2.ID, "pi-2")
+	f, err := l.NewFeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Snapshot(0, nil); err != nil {
+		t.Fatal(err)
+	}
+	nowMS = 10_700
+	if err := f.Apply(Change{Seq: 1, Event: EventSessionAdded, Session: SessionState{Name: "build", InstanceID: "b1"}}); err != nil {
+		t.Fatal(err)
+	}
+	nowMS = 11_000
+	if err := f.Apply(Change{Seq: 2, Event: EventStateChanged, Session: SessionState{Name: "build", State: "busy"}}); err != nil {
+		t.Fatal(err)
+	}
+	nowMS = 12_000
+	if err := f.Apply(Change{Seq: 3, Event: EventStateChanged, Session: SessionState{Name: "build", InstanceID: "b2", State: "idle"}}); err != nil {
+		t.Fatal(err)
+	}
+	if at, _ := h.FirstSeen(wAlicePi2.ID, "build"); at != 12_000 {
+		t.Fatalf("first seen after the replacement = %d, want 12000", at)
+	}
+}

@@ -332,3 +332,39 @@ func TestPipeReadAsksTheGrantBeforeThePage(t *testing.T) {
 		t.Fatalf("read with a standing grant: %v", err)
 	}
 }
+
+// Only the grants that authorize the operation on the target count for the
+// admission: an expired overlapping grant that is cleaned up does not refuse
+// the call.
+func TestPipeGrantAdmissionIgnoresGrantsThatDoNotStand(t *testing.T) {
+	r, g := newPipeGrantRig(t)
+	expired := pipeGrant()
+	past := int64(1)
+	expired.ID, expired.ExpiresAt, expired.TargetSession = "g-old", &past, ""
+	g.setPipe(wAlicePi1.ID, "agent", pipeGrant(), expired)
+	if typ, body := lastFrame(t, r.call(t, wAlicePi1.ID, pipeSendReq(grantedBuild, "", "agent"))); typ != proto.TypeOpResult {
+		t.Fatalf("covered send = %s", body)
+	}
+	req := r.rt.last()
+	g.setPipe(wAlicePi1.ID, "agent", pipeGrant())
+	if _, err := req.admit(context.Background(), Online{}); err != nil {
+		t.Fatalf("admission after the expired grant was cleaned up: %v", err)
+	}
+}
+
+// Two Workers that the pipe grants reach take one name, and the call's own
+// credential reaches neither: the caller gets the conflict with the
+// qualified names, not "not found".
+func TestPipeGrantNameConflictIsAnswered(t *testing.T) {
+	r, g := newPipeGrantRig(t)
+	toBob := bobPipeGrant()
+	toAlice := pipeGrant()
+	toAlice.ID, toAlice.SourceWorkerID, toAlice.TargetWorkerID, toAlice.TargetSession = "g-alice", wAlicePi2.ID, wAlicePi1.ID, "build"
+	g.setPipe(wAlicePi2.ID, "agent", toBob, toAlice)
+	// The bare identity of pi-2 reaches no pi-1; both granted ones are named
+	// pi-1.
+	frames := r.call(t, wAlicePi2.ID, scRequest(ops.OpTargetResolve, map[string]any{"target": "pi-1:build", "op": ops.OpPipeSend}, "", "agent"))
+	if c := errCodeOf(t, frames); c != proto.CodeConflict {
+		t.Fatalf("a name of two granted Workers: %q", c)
+	}
+}

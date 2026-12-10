@@ -27,6 +27,7 @@ package workers
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -111,23 +112,58 @@ func (s *CallServer) pipeResolve(ctx context.Context, pipe *pipeAuth, own authz.
 	args, reqWorker, err := s.decodeArgs(ctx, own, workerID, op, raw)
 	if err != nil && proto.CodeOf(err) == proto.CodeTargetNotFound {
 		args, reqWorker, err = s.decodeArgs(ctx, pipe.principal, workerID, op, raw)
+		if proto.CodeOf(err) == proto.CodeConflict {
+			// Several Workers that the pipe grants reach take the name, and
+			// the call's own credential reaches none of them: the caller gets
+			// the qualified names to choose from.
+			return nil, "", nil, err
+		}
 	}
 	if err != nil {
 		return nil, "", nil, nil
 	}
 	t, ok := pipeTarget(args)
-	if !ok || t.WorkerID == "" || t.SessionName == "" {
+	if !ok {
 		return nil, "", nil, nil
 	}
-	forT := pipe.forTarget(workerID, pipe.principal.SessionName(), t, s.cfg.Now())
-	if forT == nil {
-		return nil, "", nil, nil
-	}
-	decided, err := s.pipeDecides(ctx, forT, authOp, args)
-	if err != nil || !decided {
+	forT, err := s.pipeFor(ctx, pipe, workerID, pipe.principal.SessionName(), t, authOp)
+	if err != nil || forT == nil {
 		return nil, "", nil, err
 	}
 	return args, reqWorker, forT, nil
+}
+
+// pipeFor narrows the pipe grants to those that by themselves authorize the
+// operation op on the target t now (cover it and stand): the principal, the
+// admission and the re-check of a call to t are built on them alone, so a
+// grant that does not count (another target, expired, suspended) neither
+// decides the call nor ends it when it changes. Nil when none does.
+func (s *CallServer) pipeFor(ctx context.Context, pipe *pipeAuth, workerID, source string, t ops.Target, op string) (*pipeAuth, error) {
+	if t.WorkerID == "" || t.SessionName == "" || !pipeOps[op] {
+		return nil, nil
+	}
+	forT := pipe.forTarget(workerID, source, t, s.cfg.Now())
+	if forT == nil {
+		return nil, nil
+	}
+	o, ok := s.cfg.Catalog.Lookup(op)
+	judge, ok2 := s.cfg.Authz.(GrantJudge)
+	if !ok || !ok2 {
+		return nil, nil
+	}
+	ids, err := judge.GrantIDs(ctx, forT.principal, o.Actions, authz.SessionResource{WorkerID: t.WorkerID, Name: t.SessionName})
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	var rows []store.SessionGrantRow
+	for _, g := range forT.rows {
+		if slices.Contains(ids, g.ID) {
+			rows = append(rows, g)
+		}
+	}
+	out := newPipeAuth(workerID, source, rows, s.cfg.Now())
+	out.target = t
+	return out, nil
 }
 
 // pipeTarget is the target of the arguments of a pipe operation (and of a
@@ -146,39 +182,13 @@ func pipeTarget(args any) (ops.Target, bool) {
 	return ops.Target{}, false
 }
 
-// pipeDecides reports whether a pipe grant of pipe covers the target of the
-// arguments and stands now for the operation op (the operation a
-// target_resolve resolves for): it by itself authorizes one of the accepted
-// actions of op there.
-func (s *CallServer) pipeDecides(ctx context.Context, pipe *pipeAuth, op string, args any) (bool, error) {
-	t, ok := pipeTarget(args)
-	if !ok || t.WorkerID == "" || t.SessionName == "" {
-		return false, nil
-	}
-	if a, isResolve := args.(*ops.TargetResolveArgs); isResolve {
-		op = a.Op
-	}
-	o, ok := s.cfg.Catalog.Lookup(op)
-	if !ok || !pipeOps[op] {
-		return false, nil
-	}
-	judge, ok := s.cfg.Authz.(GrantJudge)
-	if !ok {
-		return false, nil
-	}
-	ids, err := judge.GrantIDs(ctx, pipe.principal, o.Actions, authz.SessionResource{WorkerID: t.WorkerID, Name: t.SessionName})
-	if err != nil {
-		return false, err
-	}
-	return len(ids) > 0, nil
-}
-
 // admitPipe is the dispatch fence of a pipe call that a pipe grant decided:
 // the pipe grants that cover its target t are read again and must be the
 // ones (key) the call was decided on; the principal built from them is
-// decided on again by the Router before it writes the request. A change to
-// a grant of another target does not refuse it.
-func (s *CallServer) admitPipe(workerID, source string, t ops.Target, key string) func(context.Context, Online) (authz.Principal, error) {
+// decided on again by the Router before it writes the request. Only the
+// grants that authorize the operation on t count (pipeFor): a change to a
+// grant of another target, or to one that does not stand, does not refuse it.
+func (s *CallServer) admitPipe(workerID, source, op string, t ops.Target, key string) func(context.Context, Online) (authz.Principal, error) {
 	return func(ctx context.Context, _ Online) (authz.Principal, error) {
 		cur, err := s.lookupPipe(ctx, workerID, source)
 		if err != nil {
@@ -186,7 +196,9 @@ func (s *CallServer) admitPipe(workerID, source string, t ops.Target, key string
 		}
 		var forT *pipeAuth
 		if cur != nil {
-			forT = cur.forTarget(workerID, source, t, s.cfg.Now())
+			if forT, err = s.pipeFor(ctx, cur, workerID, source, t, op); err != nil {
+				return authz.Principal{}, err
+			}
 		}
 		if forT == nil || forT.key != key {
 			return authz.Principal{}, proto.NewError(proto.CodeForbidden, "the pipe grant was removed, changed or expired")

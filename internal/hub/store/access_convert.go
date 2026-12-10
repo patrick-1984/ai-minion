@@ -443,10 +443,13 @@ func convertReadNominations(ctx context.Context, tx *sql.Tx, c *AccessConversion
 				b.WorkerID, b.SessionName).Scan(&created); err != nil {
 				return err
 			}
+			// The request that moved the slot to its current generation (a
+			// later request that changed nothing does not count).
 			var by sql.NullString
 			if err := tx.QueryRowContext(ctx, `SELECT actor FROM bound_master_request WHERE worker_id = ?
 				AND json_extract(decision, '$.session_name') = ? AND json_extract(decision, '$.incarnation_id') = ?
-				ORDER BY rowid DESC LIMIT 1`, b.WorkerID, b.SessionName, b.IncarnationID).Scan(&by); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				AND json_extract(decision, '$.master') = 1 AND json_extract(decision, '$.if_generation') = ?
+				ORDER BY rowid LIMIT 1`, b.WorkerID, b.SessionName, b.IncarnationID, int64(b.Generation)-1).Scan(&by); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
 			named = append(named, ConvertNomination{WorkerID: b.WorkerID, Session: b.SessionName, Incarnation: b.IncarnationID,
