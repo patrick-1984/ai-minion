@@ -17,15 +17,20 @@ package workers
 //
 // So a pipe grant for B never changes a call to C, an expired or suspended
 // pipe grant changes nothing, and revoking one never makes another target
-// reachable. The same rule resolves a target given as text, admits the call
-// at its final dispatch (admitPipe) and re-checks a running pipe_wait (the key
-// of the grants it was decided on).
+// reachable. The pipe grants are judged before the call key of the frame is
+// read: a call they decide does not depend on that key. The same rule
+// resolves a target given as text (in the caller's own space first), admits
+// the call at its final dispatch (admitPipe, on the grants of that target
+// only), and is asked again before every page of a pipe_read and every turn
+// of a pipe_wait.
 
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -33,12 +38,39 @@ import (
 // pipeOps are the operations a grant with the pipe box can decide.
 var pipeOps = map[string]bool{ops.OpPipeSend: true, ops.OpPipeRead: true, ops.OpPipeWait: true}
 
-// pipeAuth is what the pipe grants of a calling session are, read once.
+// pipeAuth is what the pipe grants of a calling session are, read once: all
+// of them (to resolve a target among what they reach), or those that cover
+// one target (to decide, admit and re-check a call to it).
 type pipeAuth struct {
-	// principal carries the pipe grants of the session (and nothing else).
+	rows []store.SessionGrantRow
+	// principal carries the grants (and nothing else).
 	principal authz.Principal
 	// key identifies the grants at the time of the read (directDigest).
 	key string
+	// target is the target the grants were narrowed to; zero for all.
+	target ops.Target
+}
+
+func newPipeAuth(workerID, source string, rows []store.SessionGrantRow, now time.Time) *pipeAuth {
+	return &pipeAuth{rows: rows, principal: authz.NewWorkerSessionPrincipal(workerID, source, nil, directGrantsOf(rows)),
+		key: "#pipe" + directDigest(rows, now)}
+}
+
+// forTarget narrows the pipe grants to those that cover t: a grant to its
+// Worker, or to its session. Nil when none does.
+func (p *pipeAuth) forTarget(workerID, source string, t ops.Target, now time.Time) *pipeAuth {
+	var rows []store.SessionGrantRow
+	for _, g := range p.rows {
+		if g.TargetWorkerID == t.WorkerID && (g.TargetSession == "" || g.TargetSession == t.SessionName) {
+			rows = append(rows, g)
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	out := newPipeAuth(workerID, source, rows, now)
+	out.target = t
+	return out
 }
 
 // lookupPipe reads the pipe grants of the calling session source of the
@@ -61,27 +93,41 @@ func (s *CallServer) lookupPipe(ctx context.Context, workerID, source string) (*
 	if len(rows) == 0 {
 		return nil, nil
 	}
-	return &pipeAuth{principal: authz.NewWorkerSessionPrincipal(workerID, source, nil, directGrantsOf(rows)),
-		key: "#pipe" + directDigest(rows, s.cfg.Now())}, nil
+	return newPipeAuth(workerID, source, rows, s.cfg.Now()), nil
 }
 
-// decodeArgsPipe is [CallServer.decodeArgs] for a call whose session holds
-// pipe grants: a target given as text is resolved first among what the pipe
-// grants reach, and, when no such Worker is visible to them, as the call
-// would be resolved without them.
-func (s *CallServer) decodeArgsPipe(ctx context.Context, pr authz.Principal, pipe *pipeAuth, workerID string, op ops.Op, raw json.RawMessage) (any, string, error) {
-	if pipe == nil {
-		return s.decodeArgs(ctx, pr, workerID, op, raw)
+// pipeResolve decodes the arguments of a pipe call of a session that holds
+// pipe grants and tells whether those grants decide it: it returns the
+// grants that cover the target and stand for the operation (nil when they do
+// not; the call is then decided as if the session held none, by its call key
+// or its bare identity, and the arguments are decoded again for that
+// principal). A target given as text is resolved first as own, the call's
+// own credential (its call key, or its bare identity), would resolve it, so
+// that a name the caller could already reach keeps its meaning; only a name
+// that matches no Worker there is resolved among what the pipe grants reach.
+// An error is a failure to judge (the store); a target that cannot be
+// resolved is left to the normal path.
+func (s *CallServer) pipeResolve(ctx context.Context, pipe *pipeAuth, own authz.Principal, workerID string, op ops.Op, authOp string, raw json.RawMessage) (any, string, *pipeAuth, error) {
+	args, reqWorker, err := s.decodeArgs(ctx, own, workerID, op, raw)
+	if err != nil && proto.CodeOf(err) == proto.CodeTargetNotFound {
+		args, reqWorker, err = s.decodeArgs(ctx, pipe.principal, workerID, op, raw)
 	}
-	args, reqWorker, err := s.decodeArgs(ctx, pipe.principal, workerID, op, raw)
-	if err == nil {
-		if decided, jerr := s.pipeDecides(ctx, pipe, op.Name, args); jerr == nil && decided {
-			return args, reqWorker, nil
-		}
-	} else if proto.CodeOf(err) != proto.CodeTargetNotFound {
-		return nil, "", err
+	if err != nil {
+		return nil, "", nil, nil
 	}
-	return s.decodeArgs(ctx, pr, workerID, op, raw)
+	t, ok := pipeTarget(args)
+	if !ok || t.WorkerID == "" || t.SessionName == "" {
+		return nil, "", nil, nil
+	}
+	forT := pipe.forTarget(workerID, pipe.principal.SessionName(), t, s.cfg.Now())
+	if forT == nil {
+		return nil, "", nil, nil
+	}
+	decided, err := s.pipeDecides(ctx, forT, authOp, args)
+	if err != nil || !decided {
+		return nil, "", nil, err
+	}
+	return args, reqWorker, forT, nil
 }
 
 // pipeTarget is the target of the arguments of a pipe operation (and of a
@@ -128,18 +174,23 @@ func (s *CallServer) pipeDecides(ctx context.Context, pipe *pipeAuth, op string,
 }
 
 // admitPipe is the dispatch fence of a pipe call that a pipe grant decided:
-// the pipe grants are read again and must be the ones (key) the call was
-// decided on; the principal built from them is decided on again by the
-// Router before it writes the request.
-func (s *CallServer) admitPipe(workerID, source, key string) func(context.Context, Online) (authz.Principal, error) {
+// the pipe grants that cover its target t are read again and must be the
+// ones (key) the call was decided on; the principal built from them is
+// decided on again by the Router before it writes the request. A change to
+// a grant of another target does not refuse it.
+func (s *CallServer) admitPipe(workerID, source string, t ops.Target, key string) func(context.Context, Online) (authz.Principal, error) {
 	return func(ctx context.Context, _ Online) (authz.Principal, error) {
 		cur, err := s.lookupPipe(ctx, workerID, source)
 		if err != nil {
 			return authz.Principal{}, err
 		}
-		if cur == nil || cur.key != key {
+		var forT *pipeAuth
+		if cur != nil {
+			forT = cur.forTarget(workerID, source, t, s.cfg.Now())
+		}
+		if forT == nil || forT.key != key {
 			return authz.Principal{}, proto.NewError(proto.CodeForbidden, "the pipe grant was removed, changed or expired")
 		}
-		return cur.principal, nil
+		return forT.principal, nil
 	}
 }

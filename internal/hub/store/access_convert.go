@@ -61,6 +61,9 @@ const (
 	// ConvertDropWithdrawn: the converted grant of this pair is on the
 	// withdrawal list (it was revoked after an earlier conversion).
 	ConvertDropWithdrawn = "withdrawn"
+	// ConvertDropSourceOwnerGone: the Worker of the master has no owner; the
+	// master reaches nothing today and no grant can name its owner.
+	ConvertDropSourceOwnerGone = "source_owner_gone"
 )
 
 // ErrAccessConverted reports a conversion of a database that is converted.
@@ -177,9 +180,10 @@ type ConvertSummary struct {
 type ConvertOptions struct {
 	// Now is the time of the conversion (unix milliseconds); 0 is now.
 	Now int64
-	// Withdrawn are grant ids on the withdrawal list: a converted grant with
-	// one of them is not written again.
-	Withdrawn map[string]bool
+	// Withdrawn are the grants on the withdrawal list: a converted grant with
+	// one of their ids, or whose pair overlaps a withdrawn converted pair, is
+	// not written again.
+	Withdrawn ConvertWithdrawn
 	// Check runs before the commit on what was read and written; an error
 	// rolls the conversion back. Nil checks nothing.
 	Check func(AccessConversion) error
@@ -229,7 +233,7 @@ func (s *Store) ConvertAccess(ctx context.Context, o ConvertOptions) (ConvertSum
 }
 
 // planAccessConversion reads the old tables in tx and computes the grants.
-func planAccessConversion(ctx context.Context, tx *sql.Tx, now int64, withdrawn map[string]bool) (AccessConversion, error) {
+func planAccessConversion(ctx context.Context, tx *sql.Tx, now int64, withdrawn ConvertWithdrawn) (AccessConversion, error) {
 	c := AccessConversion{Now: now, Workers: map[string]ConvertWorker{}, Users: map[string]ConvertUser{}, Accepts: map[[2]string]ConvertAccept{},
 		AcceptAll: map[string]bool{}}
 	if err := convertReadState(ctx, tx, &c); err != nil {
@@ -253,6 +257,10 @@ func planAccessConversion(ctx context.Context, tx *sql.Tx, now int64, withdrawn 
 		}
 		srcW := c.Workers[n.WorkerID]
 		owner := c.Users[srcW.OwnerID]
+		if srcW.OwnerID == "" {
+			drop(ConvertDropSourceOwnerGone, "", "", "the Worker of this master session has no owner")
+			continue
+		}
 		for _, t := range n.Targets {
 			name := ""
 			if t.Kind == ops.KeyResourceSession {
@@ -275,8 +283,8 @@ func planAccessConversion(ctx context.Context, tx *sql.Tx, now int64, withdrawn 
 				continue
 			}
 			seen[id] = true
-			if withdrawn[id] {
-				drop(ConvertDropWithdrawn, t.WorkerID, name, "this converted grant was revoked before")
+			if withdrawn.Covers(n.WorkerID, n.Session, n.Incarnation, t.WorkerID, name) {
+				drop(ConvertDropWithdrawn, t.WorkerID, name, "this converted grant, or one that reaches the same sessions, was revoked before")
 				continue
 			}
 			g := SessionGrantRow{ID: id, SourceScope: GrantSourceSession, SourceWorkerID: n.WorkerID, SourceSession: n.Session,

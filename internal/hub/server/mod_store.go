@@ -97,12 +97,7 @@ func convertAccess(ctx context.Context, st *store.Store, cfg *Config) error {
 	if err != nil {
 		return err
 	}
-	withdrawn := map[string]bool{}
-	for _, w := range list {
-		if w.Kind == store.WithdrawalGrantRevoked {
-			withdrawn[w.ID] = true
-		}
-	}
+	withdrawn := store.ConvertWithdrawnFrom(list)
 	log := cfg.logger()
 	if cfg.DeferAccessConversion {
 		st.SetAccessOldRules(AccessReasonDeferred, withdrawn)

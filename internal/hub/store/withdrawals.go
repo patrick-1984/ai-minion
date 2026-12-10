@@ -73,8 +73,33 @@ type Withdrawal struct {
 	// that removal: a replay of a removal whose transaction did not commit
 	// restores both. Absent in a line of an earlier release.
 	Removal *WorkerRemoval `json:"removal,omitempty"`
+	// Pair is the pair of a revoked grant that the conversion of a master
+	// session wrote (v0.34.0): a backup from before the conversion may hold
+	// settings that convert the same reach under another pair (an
+	// acceptance narrowed or broadened since), so the conversion and the old
+	// rules skip every pair that overlaps it, not only its id.
+	Pair *GrantPair `json:"pair,omitempty"`
 	// At is the time of the withdrawal.
 	At ops.Timestamp `json:"at"`
+}
+
+// GrantPair is the source and the target of a grant: the source Worker,
+// session and terminal (incarnation, "" for none) and the target Worker and
+// session ("" for every shared session of the Worker).
+type GrantPair struct {
+	SourceWorkerID    string `json:"source_worker_id"`
+	SourceSession     string `json:"source_session"`
+	SourceIncarnation string `json:"source_incarnation,omitempty"`
+	TargetWorkerID    string `json:"target_worker_id"`
+	TargetSession     string `json:"target_session,omitempty"`
+}
+
+// Overlaps reports whether p and the pair of one source and target reach the
+// same target sessions in part: the same source and target Worker, and a
+// target session that is the same, or the whole Worker on either side.
+func (p GrantPair) Overlaps(sourceWorker, session, incarnation, targetWorker, targetSession string) bool {
+	return p.SourceWorkerID == sourceWorker && p.SourceSession == session && p.SourceIncarnation == incarnation &&
+		p.TargetWorkerID == targetWorker && (p.TargetSession == "" || targetSession == "" || p.TargetSession == targetSession)
 }
 
 // AuditActionWorkerRemove is the audit action of a Worker removal.

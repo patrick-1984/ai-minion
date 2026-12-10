@@ -51,6 +51,17 @@ func (s *Store) PurgeSessionsNotIn(ctx context.Context, workerID string, live []
 func (s *Store) purgeSessions(ctx context.Context, workerID string, gone func(string) bool, asOf int64) (int64, error) {
 	var total int64
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		total, err = s.purgeSessionsTx(ctx, tx, workerID, gone, asOf)
+		return err
+	})
+	return total, err
+}
+
+// purgeSessionsTx is the purge of [Store.PurgeGoneSessions] inside tx.
+func (s *Store) purgeSessionsTx(ctx context.Context, tx *sql.Tx, workerID string, gone func(string) bool, asOf int64) (int64, error) {
+	var total int64
+	err := func() error {
 		rows, err := tx.QueryContext(ctx, `SELECT session_name FROM master_session WHERE worker_id = ? AND created_at < ?`, workerID, asOf)
 		if err != nil {
 			return fmt.Errorf("store: purge sessions: %w", err)
@@ -140,7 +151,7 @@ func (s *Store) purgeSessions(ctx context.Context, workerID string, gone func(st
 		n, err = s.endGoneSessionGrants(ctx, tx, workerID, gone, asOf)
 		total += n
 		return err
-	})
+	}()
 	return total, err
 }
 

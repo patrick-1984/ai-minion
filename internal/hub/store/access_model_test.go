@@ -126,7 +126,7 @@ func TestAccessOldRulesSkipWithdrawnPairs(t *testing.T) {
 	if row.TargetsJSON != `[{"kind":"worker","worker_id":"w2"},{"kind":"worker","worker_id":"w3"}]` {
 		t.Fatalf("targets = %s", row.TargetsJSON)
 	}
-	s.SetAccessOldRules("deferred", map[string]bool{ConvertedGrantID("w1", "boss", "", "w2", ""): true})
+	s.SetAccessOldRules("deferred", ConvertWithdrawn{IDs: map[string]bool{ConvertedGrantID("w1", "boss", "", "w2", ""): true}})
 	row, err = s.SessionControl(ctx, "w1", "boss")
 	if err != nil || row.TargetsJSON != `[{"kind":"worker","worker_id":"w3"}]` {
 		t.Fatalf("targets after the withdrawal = %s, %v", row.TargetsJSON, err)

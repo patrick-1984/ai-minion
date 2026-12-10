@@ -58,8 +58,7 @@ func pipeGrant() store.SessionGrantRow {
 func newPipeGrantRig(t *testing.T) (*callRig, *fakePipeGrants) {
 	t.Helper()
 	g := &fakePipeGrants{converted: true}
-	var r *callRig
-	r = newCallRig(t, func(c *CallServerConfig) { c.Grants = g })
+	r := newCallRig(t, func(c *CallServerConfig) { c.Grants = g })
 	r.cs.cfg.Authz = r.az
 	return r, g
 }
@@ -234,5 +233,102 @@ func TestNoGrantRefusalNamesAccess(t *testing.T) {
 	g.converted = false
 	if got := cs.noGrantText("agent"); got != "not allowed" {
 		t.Fatalf("old rules: %q", got)
+	}
+}
+
+// bobPipeGrant is a pipe grant of alice's pi-2 "agent" to bob's pi-1
+// "build", decided by the administrator.
+func bobPipeGrant() store.SessionGrantRow {
+	return store.SessionGrantRow{ID: "g-bob", SourceWorkerID: wAlicePi2.ID, SourceSession: "agent", TargetWorkerID: wBobPi1.ID,
+		TargetSession: "build", Level: authz.LevelControl, Authority: store.GrantAuthorityAdmin, GrantedBy: idRoot,
+		SourceOwnerID: idAlice, TargetOwnerID: idBob, Revision: 1, Pipe: true}
+}
+
+// A name the caller can reach in its own space keeps its meaning: alice's
+// "pi-1" is not redirected to bob's Worker of the same name that a pipe grant
+// reaches; bob's is reached by its owner-qualified name.
+func TestPipeGrantDoesNotRedirectAName(t *testing.T) {
+	r, g := newPipeGrantRig(t)
+	g.setPipe(wAlicePi2.ID, "agent", bobPipeGrant())
+	var got ops.Target
+	resultOf(t, r.call(t, wAlicePi2.ID, scRequest(ops.OpTargetResolve, map[string]any{"target": "pi-1:build", "op": ops.OpPipeSend},
+		keyBoundPi2, "agent")), &got)
+	if got.WorkerID != wAlicePi1.ID {
+		t.Fatalf("pi-1:build resolved to %s, want alice's pi-1", got.WorkerID)
+	}
+	resultOf(t, r.call(t, wAlicePi2.ID, scRequest(ops.OpTargetResolve, map[string]any{"target": "bob/pi-1:build", "op": ops.OpPipeSend},
+		"", "agent")), &got)
+	if got.WorkerID != wBobPi1.ID {
+		t.Fatalf("bob/pi-1:build resolved to %s, want bob's pi-1", got.WorkerID)
+	}
+}
+
+// A pipe grant that covers the target decides before the call key of the
+// frame is read: a stale key does not block it, and the write is audited as
+// the Worker's (the grant), not the key's.
+func TestPipeGrantDecidesBeforeTheCallKey(t *testing.T) {
+	r, g := newPipeGrantRig(t)
+	g.setPipe(wAlicePi1.ID, "agent", pipeGrant())
+	frames := r.call(t, wAlicePi1.ID, pipeSendReq(grantedBuild, "mn_no_such_key", "agent"))
+	if typ, body := lastFrame(t, frames); typ != proto.TypeOpResult {
+		t.Fatalf("covered send with a stale key = %s", body)
+	}
+	for _, ev := range r.audit.all() {
+		if ev.Action == ops.OpPipeSend && ev.Actor != "worker:"+wAlicePi1.ID {
+			t.Fatalf("audit actor = %q", ev.Actor)
+		}
+	}
+	// An uncovered target with the stale key is refused by the key.
+	other := ops.Target{WorkerID: wAlicePi2.ID, SessionName: "other"}
+	if c := errCodeOf(t, r.call(t, wAlicePi1.ID, pipeSendReq(other, "mn_no_such_key", "agent"))); c != proto.CodeUnauthenticated {
+		t.Fatalf("uncovered target with a stale key: %q", c)
+	}
+}
+
+// The admission and the re-check of a pipe call look at the grants of its
+// target only: a change to a grant of another target does not refuse it.
+func TestPipeGrantAdmissionIgnoresOtherTargets(t *testing.T) {
+	r, g := newPipeGrantRig(t)
+	g.setPipe(wAlicePi1.ID, "agent", pipeGrant())
+	if typ, body := lastFrame(t, r.call(t, wAlicePi1.ID, pipeSendReq(grantedBuild, "", "agent"))); typ != proto.TypeOpResult {
+		t.Fatalf("covered send = %s", body)
+	}
+	req := r.rt.last()
+	other := pipeGrant()
+	other.ID, other.TargetSession = "g-other", "logs"
+	g.setPipe(wAlicePi1.ID, "agent", pipeGrant(), other)
+	if _, err := req.admit(context.Background(), Online{}); err != nil {
+		t.Fatalf("admission after a grant of another target was added: %v", err)
+	}
+	changed := pipeGrant()
+	changed.Revision = 2
+	g.setPipe(wAlicePi1.ID, "agent", changed, other)
+	if _, err := req.admit(context.Background(), Online{}); proto.CodeOf(err) != proto.CodeForbidden {
+		t.Fatalf("admission after the grant of this target changed: %v", err)
+	}
+}
+
+// pipe_read asks its principal again before it returns a page: a pipe grant
+// revoked while the page is read ends the call.
+func TestPipeReadAsksTheGrantBeforeThePage(t *testing.T) {
+	r, _ := newPipeGrantRig(t)
+	calls := 0
+	pr := authz.NewWorkerSessionPrincipal(wAlicePi1.ID, "agent", nil, DirectGrantsOf([]store.SessionGrantRow{pipeGrant()}))
+	who := func(context.Context) (authz.Principal, error) {
+		calls++
+		if calls > 1 {
+			return authz.Principal{}, proto.NewError(proto.CodeForbidden, "the pipe grant was removed, changed or expired")
+		}
+		return pr, nil
+	}
+	if err := r.ts.PutTrust(context.Background(), idAlice, wAlicePi2.ID, "build", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.p.read(context.Background(), who, ops.PipeReadArgs{Target: grantedBuild}); proto.CodeOf(err) != proto.CodeForbidden || calls != 2 {
+		t.Fatalf("read with a grant revoked during the page: %v after %d asks", err, calls)
+	}
+	calls = -10
+	if _, err := r.p.read(context.Background(), who, ops.PipeReadArgs{Target: grantedBuild}); err != nil {
+		t.Fatalf("read with a standing grant: %v", err)
 	}
 }

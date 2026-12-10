@@ -218,6 +218,16 @@ type InstanceStore interface {
 	SaveSessionInstances(ctx context.Context, workerID string, instances map[string]string) error
 }
 
+// InstanceReplacer is the part of an [InstanceStore] that stores the new
+// instance of a replaced session together with the purge of what was set up
+// for the old terminal under the name (before the given first-seen time), in
+// one transaction: a Hub that stops in between cannot restart with the new
+// instance (first seen 0 after a restart) and the old terminal's grants.
+// *store.Store implements it.
+type InstanceReplacer interface {
+	SaveSessionInstancesReplacing(ctx context.Context, workerID string, instances map[string]string, replaced map[string]int64) error
+}
+
 // ReplacedInstance reports whether two instances of one session name are two
 // terminals: both are known and they differ. An unknown instance (a Worker or
 // host that reports none) never makes a replacement: the name alone is the
@@ -920,6 +930,20 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 	if w.instances == nil {
 		w.instances = map[string]string{}
 	}
+	// A name whose last known instance was another one is a replaced
+	// terminal: what was set up for the old one is purged in the write that
+	// stores the new instance, before its new first-seen time.
+	var replaced map[string]int64
+	for n, id := range changed {
+		if prev := w.instances[n]; prev != "" && prev != id {
+			if at := w.firstSeen[n]; at > 0 {
+				if replaced == nil {
+					replaced = map[string]int64{}
+				}
+				replaced[n] = at
+			}
+		}
+	}
 	for n, id := range changed {
 		w.instances[n] = id
 	}
@@ -953,7 +977,13 @@ func (h *EventHub) rememberInstancesLocked(w *workerState, changed map[string]st
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), instanceSaveTimeout)
 	defer cancel()
-	if err := h.instStore.SaveSessionInstances(ctx, w.id, save); err != nil {
+	var err error
+	if rp, ok := h.instStore.(InstanceReplacer); ok && len(replaced) > 0 {
+		err = rp.SaveSessionInstancesReplacing(ctx, w.id, save, replaced)
+	} else {
+		err = h.instStore.SaveSessionInstances(ctx, w.id, save)
+	}
+	if err != nil {
 		h.log.Warn("workers: the session instances could not be stored", "worker_id", w.id, "error", err.Error())
 		return
 	}

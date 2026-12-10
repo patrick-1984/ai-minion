@@ -520,9 +520,10 @@ func policyLabel(s string) string {
 }
 
 // AccessMapInputs are the inputs of the access map of workerID from the
-// stored facts, judged at now, as the policy push builds them (every Worker
-// counted as one that signs its calls). The conversion of v0.34.0 builds the
-// map of every Worker with them before it commits, to prove that it fits.
+// stored facts, judged at now, as the policy push builds them, with every
+// Worker counted as one that does not sign its calls (the longer encoding).
+// The conversion of v0.34.0 builds the map of every Worker with them before
+// it commits, to prove that it fits.
 func AccessMapInputs(f store.AccessMapFacts, workerID string, now time.Time) authz.AccessInputs {
-	return accessInputs(f, workerID, now, func(string) bool { return true })
+	return accessInputs(f, workerID, now, func(string) bool { return false })
 }

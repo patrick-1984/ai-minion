@@ -725,7 +725,23 @@ func (p *Pipe) position(ctx context.Context, peer pipe.Peer, id string) (store.P
 // on with the turn_id of the last entry. A model gets no received turn of a
 // source its user has not trusted.
 func (p *Pipe) Read(ctx context.Context, pr authz.Principal, args ops.PipeReadArgs) (PipeReadView, error) {
+	return p.read(ctx, fixedPrincipal(pr), args)
+}
+
+// fixedPrincipal is the who of a call whose principal does not change.
+func fixedPrincipal(pr authz.Principal) func(context.Context) (authz.Principal, error) {
+	return func(context.Context) (authz.Principal, error) { return pr, nil }
+}
+
+// read is [Pipe.Read] for a caller whose principal who gives at every
+// decision: a call that a pipe grant decided reads the grant again then
+// (v0.34.0), so a revoke ends it before the next page.
+func (p *Pipe) read(ctx context.Context, who func(context.Context) (authz.Principal, error), args ops.PipeReadArgs) (PipeReadView, error) {
 	peer, res, err := peerOf(args.Target)
+	if err != nil {
+		return PipeReadView{}, err
+	}
+	pr, err := who(ctx)
 	if err != nil {
 		return PipeReadView{}, err
 	}
@@ -758,6 +774,9 @@ func (p *Pipe) Read(ctx context.Context, pr authz.Principal, args ops.PipeReadAr
 	}
 	if !p.visibleNow(ctx, peer) { // unshared while the page was read
 		return PipeReadView{}, notShared()
+	}
+	if pr, err = who(ctx); err != nil { // the grant changed while the page was read
+		return PipeReadView{}, err
 	}
 	if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil { // revoked while the page was read
 		return PipeReadView{}, err
@@ -850,7 +869,18 @@ func (p *Pipe) announce(peer pipe.Peer) {
 // when the timeout passes. The caller is re-authorised on every wake-up, and
 // a model whose source is not trusted gets untrusted_peer instead of a turn.
 func (p *Pipe) Wait(ctx context.Context, pr authz.Principal, args ops.PipeWaitArgs, emit func(ops.PipeTurn) error) error {
+	return p.wait(ctx, fixedPrincipal(pr), args, emit)
+}
+
+// wait is [Pipe.Wait] for a caller whose principal who gives at every
+// decision (see read): a revoked pipe grant ends the wait before the next
+// turn leaves.
+func (p *Pipe) wait(ctx context.Context, who func(context.Context) (authz.Principal, error), args ops.PipeWaitArgs, emit func(ops.PipeTurn) error) error {
 	peer, res, err := peerOf(args.Target)
+	if err != nil {
+		return err
+	}
+	pr, err := who(ctx)
 	if err != nil {
 		return err
 	}
@@ -885,6 +915,9 @@ func (p *Pipe) Wait(ctx context.Context, pr authz.Principal, args ops.PipeWaitAr
 
 	for first := true; ; first = false {
 		if !first {
+			if pr, err = who(ctx); err != nil {
+				return err
+			}
 			if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil {
 				return err
 			}
@@ -913,7 +946,10 @@ func (p *Pipe) Wait(ctx context.Context, pr authz.Principal, args ops.PipeWaitAr
 				}
 				// The grants are asked again as well (F-07): a caller whose
 				// owner lost the last grant while the batch was written gets
-				// no further turn.
+				// no further turn, nor one whose pipe grant was revoked.
+				if pr, err = who(ctx); err != nil {
+					return err
+				}
 				if err := p.az.Decide(ctx, pr, p.readActions, res); err != nil {
 					return err
 				}

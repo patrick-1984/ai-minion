@@ -366,18 +366,13 @@ func TestConversionRestoreKeepsARevokeFinal(t *testing.T) {
 		if st.AccessConverted() {
 			t.Fatal("the restored database is converted")
 		}
-		withdrawn := map[string]bool{}
 		list, err := store.ReadWithdrawals(f.dir)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, w := range list {
-			if w.Kind == store.WithdrawalGrantRevoked {
-				withdrawn[w.ID] = true
-			}
-		}
-		if !withdrawn[id1] {
-			t.Fatal("the revoke is not on the withdrawal list")
+		withdrawn := store.ConvertWithdrawnFrom(list)
+		if !withdrawn.IDs[id1] || len(withdrawn.Pairs) != 1 || withdrawn.Pairs[0].SourceSession != "boss1" {
+			t.Fatalf("the revoke is not on the withdrawal list with its pair: %+v", withdrawn)
 		}
 		if !withList {
 			// On the old rules (deferred): the revoked pair is skipped.
@@ -390,7 +385,7 @@ func TestConversionRestoreKeepsARevokeFinal(t *testing.T) {
 			}
 			// Converted without the list: the withdrawal list applied after
 			// the conversion deletes it again.
-			withdrawn = nil
+			withdrawn = store.ConvertWithdrawn{}
 		}
 		if _, err := st.ConvertAccess(ctx, store.ConvertOptions{Withdrawn: withdrawn, Check: accessconv.Check}); err != nil {
 			t.Fatal(err)
@@ -410,6 +405,61 @@ func TestConversionRestoreKeepsARevokeFinal(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+// A backup from before the conversion may hold settings that reach the same
+// sessions under another pair: the acceptance named one session then and was
+// broadened to the whole Worker before the conversion. The revoke of the
+// converted whole-Worker grant also keeps the session grant of the restored
+// settings out (on the old rules and after converting again).
+func TestConversionRestoreAcrossAnAcceptanceChange(t *testing.T) {
+	ctx := context.Background()
+	f := newFleet(t)
+	f.user("root", "admin", true)
+	f.worker("w1", "root", true)
+	f.worker("w2", "root", true)
+	f.master("w1", "boss", nil, 1)
+	f.accept("w2", "w1", []string{"x"}, 1, false, false, false)
+	archive := filepath.Join(t.TempDir(), "named.tar.gz")
+	if _, err := store.Backup(ctx, f.dir, archive, "test"); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(`UPDATE control_accept SET sessions_json = NULL`)
+	f.convert()
+	whole := store.ConvertedGrantID("w1", "boss", "", "w2", "")
+	g, err := f.st.SessionGrant(ctx, whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.RevokeSessionGrant(ctx, whole, g.Revision, store.GrantWrite{ActorID: "root"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.st.Close()
+	if _, err := store.Restore(ctx, archive, f.dir, true); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	list, err := store.ReadWithdrawals(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withdrawn := store.ConvertWithdrawnFrom(list)
+	st.SetAccessOldRules("deferred", withdrawn)
+	if _, err := st.SessionControl(ctx, "w1", "boss"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the named session on the old rules after the restore: %v", err)
+	}
+	sum, err := st.ConvertAccess(ctx, store.ConvertOptions{Withdrawn: withdrawn, Check: accessconv.Check})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SessionGrant(ctx, store.ConvertedGrantID("w1", "boss", "", "w2", "x")); !errors.Is(err, store.ErrNotFound) || sum.Grants != 0 ||
+		sum.Dropped[store.ConvertDropWithdrawn] != 1 {
+		t.Fatalf("the named grant came back: %v, %+v", err, sum)
 	}
 }
 

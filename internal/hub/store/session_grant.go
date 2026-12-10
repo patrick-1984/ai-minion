@@ -610,7 +610,12 @@ func (s *Store) RevokeSessionGrant(ctx context.Context, id string, ifRevision ui
 		if err := w.audit(ctx, s, tx, &cur, cur); err != nil {
 			return err
 		}
-		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalGrantRevoked, ID: id, At: withdrawalAt(NowMS())})
+		w := Withdrawal{Kind: WithdrawalGrantRevoked, ID: id, At: withdrawalAt(NowMS())}
+		if cur.ConvertedFrom == GrantConvertedFromMaster {
+			w.Pair = &GrantPair{SourceWorkerID: cur.SourceWorkerID, SourceSession: cur.SourceSession,
+				SourceIncarnation: cur.SourceIncarnation, TargetWorkerID: cur.TargetWorkerID, TargetSession: cur.TargetSession}
+		}
+		return s.appendWithdrawals(w)
 	})
 	if err != nil {
 		return SessionGrantRow{}, err

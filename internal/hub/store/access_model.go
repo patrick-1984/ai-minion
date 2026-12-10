@@ -35,8 +35,10 @@ type accessModel struct {
 	// ("" before the Hub decided).
 	oldRules string
 	// withdrawn are the stable ids of converted grants that are on the
-	// withdrawal list: the old readers skip their pairs.
+	// withdrawal list, and pairs their pairs: the old readers skip every pair
+	// that overlaps one.
 	withdrawn map[string]bool
+	pairs     []GrantPair
 }
 
 // AccessConverted reports whether the database was converted to the one
@@ -56,28 +58,65 @@ func (s *Store) AccessOldRulesReason() string {
 }
 
 // SetAccessOldRules records why the database stays on the old rules, and the
-// stable ids of converted grants that were withdrawn (the old readers skip
-// their pairs). The Hub calls it when it starts without converting.
-func (s *Store) SetAccessOldRules(reason string, withdrawn map[string]bool) {
+// converted grants that were withdrawn (w.Withdrawn ids and w.Pairs; the old
+// readers skip every pair they cover). The Hub calls it when it starts
+// without converting.
+func (s *Store) SetAccessOldRules(reason string, w ConvertWithdrawn) {
 	s.access.mu.Lock()
 	defer s.access.mu.Unlock()
 	s.access.oldRules = reason
-	s.access.withdrawn = withdrawn
+	s.access.withdrawn, s.access.pairs = w.IDs, w.Pairs
 }
 
-// convertWithdrawn reports whether the pair of the stable id was withdrawn
-// (a revoked converted grant), for a database on the old rules.
-func (s *Store) convertWithdrawn(id string) bool {
+// ConvertWithdrawn are the grants on the withdrawal list as the conversion
+// and the old rules use them: every revoked grant id, and the pairs of the
+// revoked converted grants.
+type ConvertWithdrawn struct {
+	IDs   map[string]bool
+	Pairs []GrantPair
+}
+
+// Covers reports whether the converted grant of the pair is withdrawn: its
+// stable id is on the list, or a withdrawn converted pair overlaps it.
+func (w ConvertWithdrawn) Covers(sourceWorker, session, incarnation, targetWorker, targetSession string) bool {
+	if w.IDs[ConvertedGrantID(sourceWorker, session, incarnation, targetWorker, targetSession)] {
+		return true
+	}
+	for _, p := range w.Pairs {
+		if p.Overlaps(sourceWorker, session, incarnation, targetWorker, targetSession) {
+			return true
+		}
+	}
+	return false
+}
+
+// ConvertWithdrawnFrom collects the grant withdrawals of a withdrawal list.
+func ConvertWithdrawnFrom(list []Withdrawal) ConvertWithdrawn {
+	out := ConvertWithdrawn{IDs: map[string]bool{}}
+	for _, w := range list {
+		if w.Kind != WithdrawalGrantRevoked {
+			continue
+		}
+		out.IDs[w.ID] = true
+		if w.Pair != nil {
+			out.Pairs = append(out.Pairs, *w.Pair)
+		}
+	}
+	return out
+}
+
+// withdrawnNow is the withdrawn grants of a database on the old rules.
+func (s *Store) withdrawnNow() ConvertWithdrawn {
 	s.access.mu.RLock()
 	defer s.access.mu.RUnlock()
-	return s.access.withdrawn[id]
+	return ConvertWithdrawn{IDs: s.access.withdrawn, Pairs: s.access.pairs}
 }
 
 // hasConvertWithdrawn reports whether any pair is withdrawn.
 func (s *Store) hasConvertWithdrawn() bool {
 	s.access.mu.RLock()
 	defer s.access.mu.RUnlock()
-	return len(s.access.withdrawn) > 0
+	return len(s.access.withdrawn) > 0 || len(s.access.pairs) > 0
 }
 
 // AccessConversionRow is the marker of a converted database.
@@ -145,13 +184,14 @@ func (s *Store) skipWithdrawnTargets(worker, session, incarnation string, target
 	if s.AccessConverted() || !s.hasConvertWithdrawn() {
 		return targets
 	}
+	w := s.withdrawnNow()
 	kept := targets[:0:0]
 	for _, t := range targets {
 		name := t.SessionName
 		if t.Kind == ops.KeyResourceWorker {
 			name = ""
 		}
-		if s.convertWithdrawn(ConvertedGrantID(worker, session, incarnation, t.WorkerID, name)) {
+		if w.Covers(worker, session, incarnation, t.WorkerID, name) {
 			continue
 		}
 		kept = append(kept, t)

@@ -253,6 +253,19 @@ type CallContext struct {
 	caller *callerRelay
 }
 
+// who is the principal of a call that the Hub answers itself (pipe_read,
+// pipe_wait), asked at every decision: for a call that a pipe grant decided
+// it reads the pipe grants of the target again (its admission), so a revoke
+// ends the call before the next page or turn; for any other call it is the
+// principal of the call.
+func (c *CallContext) who() func(context.Context) (authz.Principal, error) {
+	if c.pipeGrant && c.admit != nil {
+		return func(ctx context.Context) (authz.Principal, error) { return c.admit(ctx, Online{}) }
+	}
+	pr := c.Principal
+	return func(context.Context) (authz.Principal, error) { return pr, nil }
+}
+
 // source is the calling session of the call as its admission knows it: the
 // source_session the calling Worker named, claimed (the Hub does not verify
 // which of its sessions made the call), whatever grant authorizes it.
@@ -583,7 +596,6 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		authOp = op
 	}
 	pr, actor, grant, err := s.authenticate(ctx, workerID, key, req.SourceSession, authOp)
-	direct := directGrantOps[authOp]
 	switch {
 	case grant != "":
 		credential = "session_control_grant"
@@ -592,22 +604,41 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	default:
 		credential = "worker"
 	}
+	// The pipe grants of the calling session (a converted Hub only): a grant
+	// with the pipe box that covers the target of the call and stands decides
+	// it, also when the call key of the frame does not authenticate; any other
+	// call is decided as if the session held none (pipe_grant.go). A target
+	// given as text is resolved in the space of the call's own credential
+	// first.
+	var (
+		pipeCall      *pipeAuth
+		pipeArgs      any
+		pipeReqWorker string
+	)
+	if pipeOps[authOp] {
+		pipe, perr := s.lookupPipe(ctx, workerID, req.SourceSession)
+		if perr == nil && pipe != nil {
+			own := pr
+			if err != nil {
+				own = authz.NewWorkerPrincipal(workerID)
+			}
+			pipeArgs, pipeReqWorker, pipeCall, perr = s.pipeResolve(ctx, pipe, own, workerID, op, authOp, req.Args)
+		}
+		if perr != nil {
+			s.log.Error("workers: cannot read or judge the pipe grants", "worker_id", workerID, "error", perr.Error())
+			fail(proto.NewError(proto.CodeInternal, ""))
+			return
+		}
+	}
+	if pipeCall != nil {
+		pr, actor, grant, credential, err = pipeCall.principal, "worker:"+workerID, pipeCall.key, "pipe_grant", nil
+	}
 	if err != nil {
 		s.auditCall(ctx, actor, "call.auth", workerID, denialOutcome(err))
 		fail(err)
 		return
 	}
-	// The pipe grants of the calling session (a converted Hub only): they
-	// decide a pipe call whose target one of them covers and stands for;
-	// any other call is decided as if the session held none (pipeDecide).
-	var pipe *pipeAuth
-	if pipeOps[authOp] {
-		if pipe, err = s.lookupPipe(ctx, workerID, req.SourceSession); err != nil {
-			s.log.Error("workers: cannot read the pipe grants", "worker_id", workerID, "error", err.Error())
-			fail(proto.NewError(proto.CodeInternal, ""))
-			return
-		}
-	}
+	direct := directGrantOps[authOp]
 	if grantOnly && grant == "" {
 		fail(proto.NewError(proto.CodeForbidden, s.noGrantText(req.SourceSession)))
 		return
@@ -626,30 +657,28 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		fail(err)
 		return
 	}
-	args, reqWorker, err := s.decodeArgsPipe(ctx, pr, pipe, workerID, op, req.Args)
-	if err != nil {
-		fail(err)
-		return
-	}
-	var rekey func(context.Context) (string, error)
-	if pipe != nil {
-		decided, err := s.pipeDecides(ctx, pipe, authOp, args)
-		if err != nil {
-			s.log.Error("workers: cannot judge the pipe grants", "worker_id", workerID, "error", err.Error())
-			fail(proto.NewError(proto.CodeInternal, ""))
+	args, reqWorker := pipeArgs, pipeReqWorker
+	if pipeCall == nil {
+		if args, reqWorker, err = s.decodeArgs(ctx, pr, workerID, op, req.Args); err != nil {
+			fail(err)
 			return
 		}
-		if decided {
-			// The grant decides: the target's pipe_accept_from is not asked
-			// (origin.grant), and the call key of the frame is not used.
-			pr, grant, credential = pipe.principal, pipe.key, "pipe_grant"
-			rekey = func(ctx context.Context) (string, error) {
-				p, err := s.lookupPipe(ctx, workerID, req.SourceSession)
-				if err != nil || p == nil {
-					return "", err
-				}
-				return p.key, nil
+	}
+	var rekey func(context.Context) (string, error)
+	if pipeCall != nil {
+		// The grant decides: the target's pipe_accept_from is not asked
+		// (origin.grant). The re-check reads the pipe grants of this target
+		// again: a change to a grant of another target does not end it.
+		t := pipeCall.target
+		rekey = func(ctx context.Context) (string, error) {
+			p, err := s.lookupPipe(ctx, workerID, req.SourceSession)
+			if err != nil || p == nil {
+				return "", err
 			}
+			if f := p.forTarget(workerID, req.SourceSession, t, s.cfg.Now()); f != nil {
+				return f.key, nil
+			}
+			return "", nil
 		}
 	}
 	c := &CallContext{WorkerID: workerID, Principal: pr, Actor: actor, Op: op, Args: args,
@@ -658,7 +687,7 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	switch {
 	case rekey != nil:
 		c.pipeGrant = true
-		c.admit = s.admitPipe(workerID, req.SourceSession, grant)
+		c.admit = s.admitPipe(workerID, req.SourceSession, pipeCall.target, grant)
 	case grant != "":
 		c.admit = s.admitGrant(workerID, key, req.SourceSession, req.Op, grant)
 	}
@@ -1287,7 +1316,7 @@ func (p *Pipe) RegisterCalls(cs *CallServer) error {
 		return err
 	}
 	if err := cs.Handle(ops.OpPipeRead, func(ctx context.Context, c *CallContext, _ func(any) error) (any, error) {
-		view, err := p.Read(ctx, c.Principal, *c.Args.(*ops.PipeReadArgs))
+		view, err := p.read(ctx, c.who(), *c.Args.(*ops.PipeReadArgs))
 		if err != nil {
 			return nil, err
 		}
@@ -1296,7 +1325,7 @@ func (p *Pipe) RegisterCalls(cs *CallServer) error {
 		return err
 	}
 	return cs.Handle(ops.OpPipeWait, func(ctx context.Context, c *CallContext, emit func(any) error) (any, error) {
-		return nil, p.Wait(ctx, c.Principal, *c.Args.(*ops.PipeWaitArgs), func(t ops.PipeTurn) error { return emit(t) })
+		return nil, p.wait(ctx, c.who(), *c.Args.(*ops.PipeWaitArgs), func(t ops.PipeTurn) error { return emit(t) })
 	})
 }
 
