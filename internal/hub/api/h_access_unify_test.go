@@ -132,3 +132,20 @@ func TestAccessExplainListsEveryCoveringGrant(t *testing.T) {
 		}
 	}
 }
+
+// The details of a failed conversion name Workers and sessions of every
+// owner: only an administrator reads them in the matrix.
+func TestAccessMatrixOldRulesDetailsForAdministratorsOnly(t *testing.T) {
+	f := ownersCase()
+	f.OldRules = "the conversion to grants did not pass its check and was not committed: w1:secret -> w9:other: old [read], new []"
+	if res := AccessMatrix(f, "u-dana", false, ""); strings.Contains(res.OldRules, "secret") || !strings.Contains(res.OldRules, "did not pass its check") {
+		t.Errorf("owner sees %q", res.OldRules)
+	}
+	if res := AccessMatrix(f, "u-root", true, ""); !strings.Contains(res.OldRules, "secret") {
+		t.Errorf("administrator sees %q", res.OldRules)
+	}
+	f.OldRules = "the conversion to grants was deferred by the operator (MINION_ACCESS_CONVERSION=defer)"
+	if res := AccessMatrix(f, "u-dana", false, ""); res.OldRules != f.OldRules {
+		t.Errorf("deferred, owner sees %q", res.OldRules)
+	}
+}

@@ -2531,6 +2531,12 @@
           "target_worker_name": {
             "type": "string"
           },
+          "terminal_ready": {
+            "type": "boolean"
+          },
+          "terminal_running": {
+            "type": "boolean"
+          },
           "updated_at": {
             "format": "date-time",
             "type": "string"

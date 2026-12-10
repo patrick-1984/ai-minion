@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -519,6 +520,15 @@ func (e *accessEval) grantsProof(worker, session string) string {
 
 func accessMask(owner string) string { return "a session of " + owner }
 
+// publicOldRules is why the Hub runs on the old rules, without the details
+// after the first ": " (the differences a failed check found).
+func publicOldRules(reason string) string {
+	if i := strings.Index(reason, ": "); i > 0 {
+		return reason[:i] + " (an administrator sees why in the Hub log)"
+	}
+	return reason
+}
+
 // AccessMatrix computes the matrix from one set of facts for a viewer: all
 // sees every pair, otherwise only the pairs with a Worker owned by viewer at
 // either end; a session of another owner is then shown without its name.
@@ -526,6 +536,11 @@ func accessMask(owner string) string { return "a session of " + owner }
 func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.AccessMatrixResult {
 	res := ops.AccessMatrixResult{Sources: []ops.AccessSource{}, Targets: []ops.AccessTarget{}, Cells: []ops.AccessCell{},
 		Converted: f.Converted, OldRules: f.OldRules, Workers: []ops.AccessWorkerFacts{}}
+	if !all {
+		// The details of a failed conversion name Workers and sessions of
+		// every owner: only an administrator reads them.
+		res.OldRules = publicOldRules(f.OldRules)
+	}
 	e := newAccessEval(f)
 	own := func(w AccessWorker) bool { return all || viewer != "" && w.OwnerID == viewer }
 	res.Workers = accessWorkers(e, own, only)

@@ -30,7 +30,7 @@
 
 - **Access > Grants**: the rows marked "imported from Minion control". Revoke what is no longer wanted and set end dates where they fit; one revoke ends one pair.
 - Suspended rows with the cause `converted_owner_rule`: approve (the grant then stands on you) or revoke.
-- Verified coordinators: after the next restart of the prepared terminal, press **Tie all grants of this session** once.
+- Verified coordinators: after the next restart of the prepared terminal, press **Tie all N grants of &lt;session&gt;** once.
 - Scripts and agents that called the old `control_*` operations: use `grant_set` (in a browser session), `grant_bind` and `access_explain`.
 
 ### Documentation

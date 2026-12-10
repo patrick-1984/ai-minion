@@ -133,6 +133,13 @@ type Grant struct {
 	// session wrote (v0.34.0, imported from Minion control); empty for a
 	// grant a person decided.
 	ConvertedFrom string `json:"converted_from,omitempty"`
+	// TerminalRunning is true for a grant tied to a terminal (verified) whose
+	// terminal is the prepared terminal its Worker reports now;
+	// TerminalReady is true when another prepared terminal of the source
+	// session runs now, to tie the grant to (grant_bind). Both false for a
+	// grant that is not tied.
+	TerminalRunning bool `json:"terminal_running,omitempty"`
+	TerminalReady   bool `json:"terminal_ready,omitempty"`
 
 	// Display members, filled by the handler.
 	SourceWorkerName string `json:"source_worker_name,omitempty"`

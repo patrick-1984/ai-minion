@@ -78,7 +78,7 @@ The pipe box is decided **per call and per target**. When a grant of the calling
 A grant from one session can be **tied** to one prepared terminal: a Claude Code terminal on Linux that the Worker pins by kernel proof ([prepare one terminal](agents.md#prepare-one-claude-code-terminal)). A tied grant is used only by that terminal, through the verified path (listing Workers and sessions, reading a snapshot, sending a prompt to an agent pane, and the file and app operations of its boxes; never the pipe). It is shown as **Verified**.
 
 - On **Add access**, tick **only from the prepared terminal running now (Verified)**; the box is shown when that session is a prepared terminal now. The grant is saved already tied, so it is never Claimed for a moment.
-- When the terminal ends (a restart, a new launch), the grant row says so and offers **Tie to the terminal running now**. **Tie all grants of this session** does it for every grant of the session in one step, all or none. A new terminal inherits nothing until a person who may decide the grant ties it again.
+- When the terminal ends (a restart, a new launch), the grant row says so and offers **Tie to the terminal running now**. **Tie all N grants of &lt;session&gt;** does it for every grant of the session in one step, all or none. A new terminal inherits nothing until a person who may decide the grant ties it again.
 - A tied grant ends with its session name, like every grant of one session, and when the enrollment key of its Worker changes.
 - Untying makes the grant Claimed again and clears its file and app boxes.
 
@@ -198,7 +198,7 @@ A session that sends to other agents over [the pipe](pipe.md) without a call key
 
 ### Only from this terminal
 
-Tick **only from the prepared terminal running now (Verified)** on **Add access**. When that terminal ends, the row says "This grant works only from one terminal, which is not running. Tie it to the terminal running now, or revoke it." Press **Tie to the terminal running now**, or **Tie all grants of this session**.
+Tick **only from the prepared terminal running now (Verified)** on **Add access**. When that terminal ends, the row says "This grant works only from one terminal, which is not running. Tie it to the terminal running now, or revoke it." Press **Tie to the terminal running now**, or **Tie all N grants of &lt;session&gt;**.
 
 ### Change or revoke
 
@@ -330,7 +330,7 @@ A converted grant has no end date. Between two Workers of one owner it has the a
 
 - **Access > Grants**: the rows "imported from Minion control". Revoke what is no longer wanted; set an end date where one fits. One revoke ends one pair (removing an acceptance used to end every master of a Worker in one step).
 - **Suspended** rows with the cause `converted_owner_rule`: an administrator approves (the grant then stands on that administrator) or revokes them.
-- Verified coordinators: after the next restart of their terminal, **Tie all grants of this session** once.
+- Verified coordinators: after the next restart of their terminal, **Tie all N grants of &lt;session&gt;** once.
 - The **Workers** section: a Worker that shares no session, and a Worker no grant reaches, are marked.
 - Agents and scripts that called `control_set_master` or `control_set_accept` now get `conflict`: use `grant_set` in the browser.
 

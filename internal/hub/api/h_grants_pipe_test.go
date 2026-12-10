@@ -185,3 +185,31 @@ func TestGrantSetVerifiedAndTieAllOfOneSession(t *testing.T) {
 		t.Fatalf("the first grant changed although the second failed: %+v", row)
 	}
 }
+
+// grant_list says whether the terminal of a tied grant runs now, and whether
+// another prepared terminal of its session is ready to tie it to.
+func TestGrantListReportsTheTerminalOfATiedGrant(t *testing.T) {
+	var converted atomic.Bool
+	converted.Store(true)
+	lane := &fakeBindLane{live: map[string]string{"agent": "inc-1"}}
+	k := newPipeGrantStack(t, lane, &converted)
+	a1, a2 := k.worker(k.u1, "a1", store.WorkerKindPrivate), k.worker(k.u1, "a2", store.WorkerKindPrivate)
+	if _, err := k.st.DB().ExecContext(t.Context(), `UPDATE workers SET approval='approved'`); err != nil {
+		t.Fatal(err)
+	}
+	k.as(k.u1)
+	args := grantArgs(a1, a2, ops.GrantLevelControl)
+	args["verified"] = true
+	g := k.setGrant(args)
+	if gs := k.listGrants(); len(gs) != 1 || !gs[0].TerminalRunning || gs[0].TerminalReady || gs[0].ID != g.ID {
+		t.Fatalf("running: %+v", gs)
+	}
+	lane.live["agent"] = "inc-2"
+	if gs := k.listGrants(); gs[0].TerminalRunning || !gs[0].TerminalReady {
+		t.Fatalf("replaced: %+v", gs)
+	}
+	delete(lane.live, "agent")
+	if gs := k.listGrants(); gs[0].TerminalRunning || gs[0].TerminalReady {
+		t.Fatalf("gone: %+v", gs)
+	}
+}
