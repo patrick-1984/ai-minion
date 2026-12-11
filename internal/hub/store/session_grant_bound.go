@@ -8,6 +8,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -290,4 +291,37 @@ func (s *Store) VerifiedSessionGrants(ctx context.Context, c VerifiedGrantCaller
 		return nil, err
 	}
 	return out, nil
+}
+
+// MasterTarget is a captured destination link and the shared session names
+// relevant to the call. A session listing needs at least one allowed name.
+type MasterTarget struct {
+	WorkerID, OwnerID string
+	Sessions          []string
+}
+
+// ErrMasterCandidate is returned when the prepared shared session of a
+// verified call is no longer available (not shared, or not reported).
+var ErrMasterCandidate = errors.New("the prepared shared session is no longer available")
+
+// requireMasterShare checks, inside tx, that the Worker shares one of the
+// names now (no pending restriction excludes it).
+func requireMasterShare(ctx context.Context, tx *sql.Tx, workerID string, names []string) error {
+	if len(names) == 0 {
+		return ErrMasterCandidate
+	}
+	data, err := json.Marshal(names)
+	if err != nil {
+		return err
+	}
+	var allowed bool
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM json_each(?1) choice
+	 JOIN worker_share s ON s.worker_id=?2 WHERE
+	 (s.mode='all' OR s.mode='select' AND choice.value IN (SELECT value FROM json_each(s.names)))
+	 AND NOT EXISTS(SELECT 1 FROM worker_share_pending p WHERE p.worker_id=s.worker_id
+	  AND NOT(p.mode='all' OR p.mode='select' AND choice.value IN (SELECT value FROM json_each(p.names)))))`, string(data), workerID).Scan(&allowed)
+	if err == nil && !allowed {
+		err = ErrMasterCandidate
+	}
+	return err
 }

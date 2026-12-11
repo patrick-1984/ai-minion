@@ -518,7 +518,9 @@ func migrateAndClose(ctx context.Context, p string, cfg openConfig) error {
 			_ = db.Close()
 		}
 	}()
-	if _, err := migrate(ctx, db, "", cfg.migrations, cfg.clock); err != nil {
+	// The removal of the tables of Minion control waits for the conversion
+	// at the start of the Hub (access_model.go).
+	if _, err := migrate(ctx, db, "", cfg.migrations, cfg.clock, holdAccessRemoval); err != nil {
 		return fmt.Errorf("%w: migrate the database of the archive: %w", ErrBackup, err)
 	}
 	// The restored database does not know the connections after its backup:

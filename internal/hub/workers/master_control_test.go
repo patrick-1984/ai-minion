@@ -65,10 +65,13 @@ func (s *masterGateStream) ReadFrame() (json.RawMessage, error) {
 }
 
 type masterRig struct {
-	master  *MasterControl
-	source  store.WorkerRow
-	target  store.WorkerRow
-	lane    *masterLane
+	master *MasterControl
+	source store.WorkerRow
+	target store.WorkerRow
+	lane   *masterLane
+	// base is the rig's own verified grant (prepared, incarnation first ->
+	// build, Message).
+	base    store.SessionGrantRow
 	backend *masterGateBackend
 	stream  *masterGateStream
 	now     time.Time
@@ -137,15 +140,41 @@ func newMasterRig(t *testing.T) *masterRig {
 		t.Fatal("verified report was refused")
 	}
 	r := &masterRig{master: m, source: source, target: target, lane: lane, backend: backend, stream: stream, now: now}
-	if _, err := m.SetBoundMaster(ctx, source, r.change(0, true), "owner"); err != nil {
-		t.Fatal(err)
-	}
+	// The terminal holds one verified grant (Message on every shared session
+	// of the target): its lease.
+	r.base = r.wholeWorkerGrant(t, "first")
 	return r
 }
 
-func (r *masterRig) change(revision uint64, active bool) ops.ControlSetBoundMasterArgs {
-	return ops.ControlSetBoundMasterArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
-		WorkerID: r.source.ID, SessionName: "prepared", IncarnationID: "first", IfGeneration: &revision, Master: active}
+// wholeWorkerGrant stores a grant prepared -> every shared session of the
+// target at Message and binds it to incarnation.
+func (r *masterRig) wholeWorkerGrant(t *testing.T, incarnation string) store.SessionGrantRow {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := r.master.db.DB().ExecContext(ctx, `UPDATE workers SET approval='approved'`); err != nil {
+		t.Fatal(err)
+	}
+	g, err := r.master.db.PutSessionGrant(ctx, store.SessionGrantRow{SourceWorkerID: r.source.ID, SourceSession: "prepared",
+		TargetWorkerID: r.target.ID, Level: 2, Authority: store.GrantAuthorityOwner, GrantedBy: "owner",
+		SourceOwnerID: "owner", TargetOwnerID: "owner"}, 0, store.GrantWrite{ActorID: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g, err = r.master.db.BindSessionGrant(ctx, g.ID, incarnation, g.Revision, store.GrantWrite{ActorID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	r.master.RefreshLeases(r.source.ID)
+	return g
+}
+
+// endNomination revokes the rig's own verified grant: the terminal is then a
+// candidate whose only authority is what other verified grants give it.
+func (r *masterRig) endNomination(t *testing.T) {
+	t.Helper()
+	if _, err := r.master.db.RevokeSessionGrant(t.Context(), r.base.ID, r.base.Revision, store.GrantWrite{ActorID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	r.master.RefreshLeases(r.source.ID)
 }
 
 // call is the master call of op as a Worker of this release makes it: with
@@ -169,12 +198,7 @@ func TestMasterRevocationOrdersFinalDispatchAndPreservesAdmittedOutcome(t *testi
 			m := r.master
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
-			if out, err := m.runMasterCall(ctx, r.call(ops.OpWorkersList)); err != nil || len(out.(ops.WorkersListResult).Workers) != 0 {
-				t.Fatalf("unconsenting targets or implicit own-Worker discovery: %+v, %v", out, err)
-			}
-			if err := m.db.PutAccept(ctx, store.AcceptRow{TargetWorkerID: r.target.ID, SourceWorkerID: r.source.ID, Sessions: []string{"build"}}); err != nil {
-				t.Fatal(err)
-			}
+			r.backend.on.Features = []string{proto.FeatureSendTextAgentOnly}
 			c := r.call(ops.OpSendText)
 			c.Master.Arguments, _ = json.Marshal(ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: c.RequestID},
 				Target: ops.Target{WorkerID: r.target.ID, SessionName: "build"}, Text: "Check the test result", Submit: true})
@@ -193,7 +217,7 @@ func TestMasterRevocationOrdersFinalDispatchAndPreservesAdmittedOutcome(t *testi
 					t.Fatal("destination was not required to support the agent-only guard")
 				}
 			case got := <-done:
-				t.Fatalf("call ended before the dispatch barrier: %+v", got)
+				t.Fatalf("call ended before the dispatch barrier: %+v (%v)", got, got.err)
 			case <-ctx.Done():
 				t.Fatal("did not reach destination stream open")
 			}
@@ -205,12 +229,9 @@ func TestMasterRevocationOrdersFinalDispatchAndPreservesAdmittedOutcome(t *testi
 					t.Fatal("the request did not reach the destination")
 				}
 			}
-			if _, err := m.SetBoundMaster(ctx, r.source, r.change(1, false), "owner"); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := m.SetBoundMaster(ctx, r.source, r.change(2, true), "owner"); err != nil {
-				t.Fatal(err)
-			}
+			// Revoke the grant and tie an identical one again: a new lease.
+			r.endNomination(t)
+			r.base = r.wholeWorkerGrant(t, "first")
 			if revokeFirst {
 				close(r.backend.goOn)
 			}
@@ -231,14 +252,13 @@ func TestMasterRevocationOrdersFinalDispatchAndPreservesAdmittedOutcome(t *testi
 					request.RequestID != c.RequestID || !request.Origin.Grant {
 					t.Fatalf("destination frame omitted the scoped delivery guard: %+v, %+v", request, args)
 				}
-				// A nomination-only master: the bound master principal keeps no
-				// session, the admission names the lease's one, verified.
-				if o := request.Origin; o.SourceSession != "prepared" || o.SourceProof != proto.OriginProofVerified || o.GrantID != "" {
+				// The verified grant names the lease's session, verified.
+				if o := request.Origin; o.SourceSession != "prepared" || o.SourceProof != proto.OriginProofVerified || o.GrantID == "" {
 					t.Fatalf("destination frame lost the verified source: %+v", o)
 				}
 			}
 			if _, err := m.runMasterCall(ctx, c); !errors.Is(err, errMasterDenied) {
-				t.Fatalf("old handle worked after identical re-nomination: %v", err)
+				t.Fatalf("old handle worked after an identical grant was tied again: %v", err)
 			}
 		})
 	}
@@ -249,10 +269,6 @@ func TestMasterFinalAdmissionDoesNotOutliveLeaseWhileStoreWaits(t *testing.T) {
 	m := r.master
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	if err := m.db.PutAccept(ctx, store.AcceptRow{TargetWorkerID: r.target.ID, SourceWorkerID: r.source.ID}); err != nil {
-		t.Fatal(err)
-	}
-
 	busy, release := make(chan struct{}), make(chan struct{})
 	writer := make(chan error, 1)
 	go func() {

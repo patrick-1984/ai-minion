@@ -18,8 +18,8 @@ func accessFixture() ops.AccessMatrixResult {
 	return ops.AccessMatrixResult{
 		AsOf: ops.Timestamp(time.Date(2026, 11, 25, 14, 2, 11, 0, time.UTC)),
 		Sources: []ops.AccessSource{
-			{WorkerID: "wA", WorkerName: "boss-box", Owner: "root", Session: "boss", Proof: ops.AccessProofClaimed, Master: true},
-			{WorkerID: "wB", WorkerName: "ci", Owner: "<b>al</b>", Session: "lead", Proof: ops.AccessProofVerified, Master: true},
+			{WorkerID: "wA", WorkerName: "boss-box", Owner: "root", Session: "boss", Proof: ops.AccessProofClaimed},
+			{WorkerID: "wB", WorkerName: "ci", Owner: "<b>al</b>", Session: "lead", Proof: ops.AccessProofVerified},
 		},
 		Targets: []ops.AccessTarget{
 			{WorkerID: "wB", WorkerName: "ci", Owner: "<b>al</b>", Online: true, Session: "b1"},
@@ -28,10 +28,10 @@ func accessFixture() ops.AccessMatrixResult {
 			{WorkerID: "wC", WorkerName: "lab", Owner: "root", Session: "c1"},
 		},
 		Cells: []ops.AccessCell{
-			{Source: 0, Target: 0, Granted: "control", InEffect: "control", Via: "master"},
-			{Source: 0, Target: 1, Granted: "control", InEffect: "control", Via: "master"},
-			{Source: 0, Target: 2, Granted: "control", Via: "master", BlockedBy: ops.AccessBlockedNotShared},
-			{Source: 1, Target: 3, Granted: "control", InEffect: "control", Via: "master"},
+			{Source: 0, Target: 0, Granted: "control", InEffect: "control", Via: "g1"},
+			{Source: 0, Target: 1, Granted: "control", InEffect: "control", Via: "g1"},
+			{Source: 0, Target: 2, Granted: "control", Via: "g1", BlockedBy: ops.AccessBlockedNotShared},
+			{Source: 1, Target: 3, Granted: "control", InEffect: "control", Via: "g1"},
 		},
 	}
 }
@@ -52,7 +52,7 @@ func TestAccessPageShowsWhoReachesWhat(t *testing.T) {
 		`<section class="panel" aria-labelledby="access-matrix-h" id="access-matrix">`,
 		`id="access-refresh" class="btn btn-secondary" data-control="refresh" hx-get="/access" hx-target="#access-matrix" hx-select="#access-matrix" hx-swap="outerHTML" hx-disabled-elt="this"`, `<span class="refresh-idle">Refresh</span>`,
 		`<button type="button" class="btn btn-secondary" data-access="print">Print</button>`, `<script src="/static/access.js" defer></script>`,
-		`id="access-filter"`, `<b>C</b> Control`, `<b>★</b> via master`, `<b>⊘</b> blocked`, `<b>·</b> none`, `<b>◇</b> Claimed`, `<b>◆</b> Verified`,
+		`id="access-filter"`, `<b>C</b> Control`, `<b>⊘</b> blocked`, `<b>·</b> none`, `<b>◇</b> Claimed`, `<b>◆</b> Verified`,
 		`class="access-scroll" tabindex="0" role="region" aria-label="`,
 		// target Workers span their sessions; names are escaped
 		`<th scope="colgroup" colspan="3" class="access-tw"><button type="submit" form="access-form" name="g" value="c:wB" class="access-toggle" aria-expanded="true" aria-label="Collapse ci">▾</button> <span class="access-name">ci</span> <span class="muted matrix-owner">&lt;b&gt;al&lt;/b&gt;</span></th>`,
@@ -60,10 +60,10 @@ func TestAccessPageShowsWhoReachesWhat(t *testing.T) {
 		`<th scope="col" class="access-ts"><span class="access-name">&lt;i&gt;x&lt;/i&gt;</span></th>`,
 		// sources, grouped by Worker, with the proof chip
 		`<th scope="rowgroup" colspan="1"><span class="access-name">boss-box</span> <span class="muted matrix-owner">root</span></th>`,
-		`<th scope="row"><span class="access-name">boss</span> <span class="badge plain access-proof">◇ Claimed</span> <span class="muted">master</span></th>`,
-		`<th scope="row"><span class="access-name">lead</span> <span class="badge plain access-proof">◆ Verified</span> <span class="muted">master</span></th>`,
+		`<th scope="row"><span class="access-name">boss</span> <span class="badge plain access-proof">◇ Claimed</span></th>`,
+		`<th scope="row"><span class="access-name">lead</span> <span class="badge plain access-proof">◆ Verified</span></th>`,
 		// glyphs
-		`<td data-pair="wA|boss&gt;wB|b1" data-state="control/master" class="access-ok" title="Control of b1 on ci, via master"><a href="/access?source=wA%7Cboss&amp;target=wB%7Cb1#why">C★<span class="sr-only"> control via master</span></a></td>`,
+		`<td data-pair="wA|boss&gt;wB|b1" data-state="control/grant" class="access-ok" title="Control of b1 on ci, by a grant"><a href="/access?source=wA%7Cboss&amp;target=wB%7Cb1#why">C<span class="sr-only"> control by a grant</span></a></td>`,
 		`data-state="blocked:not_shared" class="access-blocked" title="Blocked: the session is not shared"><a href="/access?source=wA%7Cboss&amp;target=wB%7C%3Ci%3Ex%3C%2Fi%3E#why">⊘<span class="sr-only"> blocked: the session is not shared</span></a></td>`,
 		`<b>V</b> View`, `<b>M</b> Message`,
 		`<nav class="access-nav" aria-label="Access sections"><a href="#workers">Workers</a><a href="#grants">Grants</a><a href="#matrix">Who reaches what</a><a href="#why">Why?</a></nav>`,
@@ -75,8 +75,8 @@ func TestAccessPageShowsWhoReachesWhat(t *testing.T) {
 	if strings.Contains(body, "<i>x</i>") || strings.Contains(body, "<b>al</b>") {
 		t.Error("a name is not escaped")
 	}
-	if strings.Count(body, "C★") != 3 || strings.Count(body, `class="access-blocked"`) != 1 {
-		t.Errorf("glyphs: %d in effect, %d blocked; want 3 and 1", strings.Count(body, "C★"), strings.Count(body, `class="access-blocked"`))
+	if strings.Count(body, `class="access-ok"`) != 3 || strings.Count(body, `class="access-blocked"`) != 1 {
+		t.Errorf("glyphs: %d in effect, %d blocked; want 3 and 1", strings.Count(body, `class="access-ok"`), strings.Count(body, `class="access-blocked"`))
 	}
 	// Navigation: Access sits in the Access group after API keys; Minion
 	// control has no entry of its own any more (one Access page).
@@ -103,7 +103,7 @@ func TestAccessPageEmptyState(t *testing.T) {
 	f := newFakeOps().reply(ops.OpAccessMatrix, ops.AccessMatrixResult{Sources: []ops.AccessSource{}, Targets: []ops.AccessTarget{}, Cells: []ops.AccessCell{}})
 	connect(t, f)
 	body := get(t, adminServer(t), pathAccess, "X-Test-Session", userHeader).Body.String()
-	mustHave(t, body, `No session reaches another Worker yet.`, `set in Minion control, by an administrator.`, `<span class="refresh-idle">Refresh</span>`)
+	mustHave(t, body, `No session reaches another Worker yet. Access is added under <a href="#grants">Grants</a>.`, `<span class="refresh-idle">Refresh</span>`)
 	mustNotHave(t, body, `href="/access/control"`)
 	if strings.Contains(body, `class="access-matrix"`) {
 		t.Error("an empty matrix renders a table")
@@ -132,8 +132,9 @@ func TestAccessPageGrantCells(t *testing.T) {
 		// the hidden source: glyphs without a link
 		`data-state="blocked:expired" class="access-blocked" title="Blocked: the grant has expired">⊘<span class="sr-only"> blocked: the grant has expired</span></td>`,
 		`class="access-ok" title="View of b2 on ci, by a grant">V<span class="sr-only"> view by a grant</span></td>`)
-	if strings.Count(body, "C★") != 3 || strings.Contains(body, "wD%7C") {
-		t.Errorf("stars: %d, want 3; no link may name the hidden session", strings.Count(body, "C★"))
+	// The three cells of the fixture, three of helper, one of the hidden source.
+	if strings.Count(body, `class="access-ok"`) != 7 || strings.Contains(body, "wD%7C") {
+		t.Errorf("cells in effect: %d, want 7; no link may name the hidden session", strings.Count(body, `class="access-ok"`))
 	}
 }
 
@@ -175,9 +176,9 @@ func TestAccessPageListNamesEveryPair(t *testing.T) {
 	body := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
 	list := body[strings.Index(body, `<ul class="access-list">`):]
 	mustHave(t, list,
-		`<strong class="access-name">boss</strong> on <span class="access-name">boss-box</span> <span class="muted">root</span> ◇ Claimed master`,
-		`<li data-pair="wA|boss&gt;wB|b1" data-state="control/master"><a href="/access?source=wA%7Cboss&amp;target=wB%7Cb1#why">boss on boss-box → b1 on ci: Control</a> <span class="muted">via master</span></li>`,
-		`boss on boss-box → &lt;i&gt;x&lt;/i&gt; on ci: blocked, the session is not shared</a> <span class="muted">via master, granted Control</span></li>`,
+		`<strong class="access-name">boss</strong> on <span class="access-name">boss-box</span> <span class="muted">root</span> ◇ Claimed`,
+		`<li data-pair="wA|boss&gt;wB|b1" data-state="control/grant"><a href="/access?source=wA%7Cboss&amp;target=wB%7Cb1#why">boss on boss-box → b1 on ci: Control</a> <span class="muted">by a grant</span></li>`,
+		`boss on boss-box → &lt;i&gt;x&lt;/i&gt; on ci: blocked, the session is not shared</a> <span class="muted">by a grant, granted Control</span></li>`,
 		`lead on ci → c1 on lab: Control</a>`,
 		`helper on lab → b2 on ci: Message</a> <span class="muted">by a grant</span></li>`,
 		// a hidden session: the line without a link
@@ -192,14 +193,14 @@ func TestAccessPageListNamesEveryPair(t *testing.T) {
 
 // accessWide is one source on wA and n target sessions on each of two Workers.
 func accessWide(n int) ops.AccessMatrixResult {
-	m := ops.AccessMatrixResult{Sources: []ops.AccessSource{{WorkerID: "wA", WorkerName: "boss-box", Owner: "root", Session: "boss", Master: true}}}
+	m := ops.AccessMatrixResult{Sources: []ops.AccessSource{{WorkerID: "wA", WorkerName: "boss-box", Owner: "root", Session: "boss"}}}
 	for _, w := range []string{"wB", "wC"} {
 		for i := 0; i < n; i++ {
 			m.Targets = append(m.Targets, ops.AccessTarget{WorkerID: w, WorkerName: "name-" + w, Owner: "root", Online: true, Session: "s" + strconv.Itoa(i)})
 		}
 	}
 	for i := 0; i < n; i++ {
-		m.Cells = append(m.Cells, ops.AccessCell{Source: 0, Target: i, Granted: "control", InEffect: "control", Via: "master"})
+		m.Cells = append(m.Cells, ops.AccessCell{Source: 0, Target: i, Granted: "control", InEffect: "control", Via: "g1"})
 	}
 	return m
 }
@@ -218,7 +219,7 @@ func TestAccessPageCollapsesWorkerGroups(t *testing.T) {
 		`<input type="hidden" name="g" value="c:wB">`, `hx-get="/access?g=c%3AwB"`, `href="/access.csv?g=c%3AwB"`,
 		// the other group stays open; the list still names every pair
 		`value="c:wC" class="access-toggle" aria-expanded="true" aria-label="Collapse lab"`, `boss on boss-box → b2 on ci: Control`)
-	mustNotHave(t, body, `<span class="access-name">b1</span>`, `title="Control of b1 on ci, via master"`)
+	mustNotHave(t, body, `<span class="access-name">b1</span>`, `title="Control of b1 on ci, by a grant"`)
 	// The last g for a Worker wins: the button adds its value after the hidden field.
 	body = get(t, s, pathAccess+"?g=c:wB&g=o:wB", "X-Test-Session", userHeader).Body.String()
 	mustHave(t, body, `value="c:wB" class="access-toggle" aria-expanded="true"`, `<input type="hidden" name="g" value="o:wB">`, `<span class="access-name">b1</span>`)
@@ -242,7 +243,7 @@ func TestAccessPageCollapsesWorkerGroups(t *testing.T) {
 	}
 	mustHave(t, body, `title="20 of 20 sessions on name-wB in effect">20/20<`, `title="0 of 21 sessions on name-wC in effect">0/21<`)
 	body = get(t, s, pathAccess+"?g=o:wB", "X-Test-Session", userHeader).Body.String()
-	if strings.Count(body, `class="access-toggle" aria-expanded="true"`) != 1 || strings.Count(body, `class="access-toggle" aria-expanded="false"`) != 1 || strings.Count(body, "C★") != 20 {
+	if strings.Count(body, `class="access-toggle" aria-expanded="true"`) != 1 || strings.Count(body, `class="access-toggle" aria-expanded="false"`) != 1 || strings.Count(body, `class="access-ok"`) != 20 {
 		t.Error("one opened group: its 20 cells are shown, the other stays collapsed")
 	}
 }
@@ -289,7 +290,7 @@ func TestAccessPageToolbar(t *testing.T) {
 		`<th scope="col" class="access-ts access-first"><span class="access-name">boss</span> ◇<span class="sr-only"> Claimed</span></th>`,
 		`<th scope="col" class="access-ts access-first"><span class="access-name">lead</span> ◆<span class="sr-only"> Verified</span></th>`,
 		`<th scope="row"><span class="access-name">c1</span></th>`,
-		`<td data-pair="wB|lead&gt;wC|c1" data-state="control/master" class="access-ok" title="Control for lead on ci, via master">`,
+		`<td data-pair="wB|lead&gt;wC|c1" data-state="control/grant" class="access-ok" title="Control for lead on ci, by a grant">`,
 		`hx-get="/access?dir=what&amp;owner=root"`, `lead on ci → c1 on lab: Control`)
 	// owner=root keeps the rows of lab only: no target of ci is a row
 	mustNotHave(t, body, `<th scope="row"><span class="access-name">b1</span>`, "boss on boss-box → b1 on ci")
@@ -308,10 +309,10 @@ func TestAccessCSV(t *testing.T) {
 		t.Fatalf("GET %s = %d, %v", pathAccessCSV, rec.Code, rec.Header())
 	}
 	want := "source worker,source session,proof,target worker,target session,granted,in effect,via,blocked by\n" +
-		"boss-box,boss,claimed,ci,b1,control,control,master,\n" +
-		"boss-box,boss,claimed,ci,'=b2,control,control,master,\n" +
-		"boss-box,boss,claimed,ci,<i>x</i>,control,,master,not_shared\n" +
-		"ci,lead,verified,lab,c1,control,control,master,\n" +
+		"boss-box,boss,claimed,ci,b1,control,control,g1,\n" +
+		"boss-box,boss,claimed,ci,'=b2,control,control,g1,\n" +
+		"boss-box,boss,claimed,ci,<i>x</i>,control,,g1,not_shared\n" +
+		"ci,lead,verified,lab,c1,control,control,g1,\n" +
 		"lab,helper,claimed,ci,b1,control,,g7,expired\n"
 	if got := rec.Body.String(); got != want {
 		t.Errorf("csv =\n%s\nwant\n%s", got, want)
@@ -322,7 +323,7 @@ func TestAccessCSV(t *testing.T) {
 		t.Errorf("filtered csv =\n%s", got)
 	}
 	got = get(t, s, pathAccessCSV+"?dir=what&q=c1", "X-Test-Session", userHeader).Body.String()
-	if strings.Count(got, "\n") != 2 || !strings.Contains(got, "ci,lead,verified,lab,c1,control,control,master,\n") {
+	if strings.Count(got, "\n") != 2 || !strings.Contains(got, "ci,lead,verified,lab,c1,control,control,g1,\n") {
 		t.Errorf("csv by target =\n%s", got)
 	}
 	if rec := get(t, s, pathAccessCSV); rec.Code == http.StatusOK {

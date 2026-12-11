@@ -450,45 +450,9 @@ func TestMapPushTriggers(t *testing.T) {
 			_, err := st.RevokeAPIKeysOfOwner(ctx, nil, f.admin, time.Now().UnixMilli())
 			fail(err)
 		}, func(m policymap.Map) bool { return !hasKey(m, k.ID) }},
-		{"acceptance given", func() {
-			fail(st.PutAcceptIfState(ctx, store.AcceptRow{TargetWorkerID: f.a.ID, SourceWorkerID: f.b.ID, CreatedBy: f.owner,
-				CreatedAt: time.Now().UnixMilli()}, f.owner, f.owner, ""))
-		}, nil},
-		{"nomination made", func() {
-			fail(st.PutMasterSessionIfSeen(ctx, store.MasterRow{WorkerID: f.b.ID, SessionName: "ctl", CreatedBy: f.owner,
-				CreatedAt: time.Now().UnixMilli()}, f.owner, nil))
-		}, func(m policymap.Map) bool {
-			r, ok := peerRules(m, f.b.ID)
-			return ok && slices.ContainsFunc(r, func(r policymap.Rule) bool { return r.Kind == policymap.KindControl && r.SourceSession == "ctl" })
-		}},
-		{"nomination ended", func() {
-			_, err := st.DeleteMasterSessionIfSeen(ctx, f.b.ID, "ctl", f.owner, nil)
-			fail(err)
-		}, func(m policymap.Map) bool { _, ok := peerRules(m, f.b.ID); return !ok }},
-		{"nomination made again", func() {
-			fail(st.PutMasterSessionIfSeen(ctx, store.MasterRow{WorkerID: f.b.ID, SessionName: "ctl", CreatedBy: f.owner,
-				CreatedAt: time.Now().UnixMilli()}, f.owner, nil))
-		}, func(m policymap.Map) bool { _, ok := peerRules(m, f.b.ID); return ok }},
-		{"nomination of a gone session purged", func() {
-			_, err := st.PurgeGoneSessions(ctx, f.b.ID, []string{"ctl"}, time.Now().Add(time.Second).UnixMilli())
-			fail(err)
-		}, func(m policymap.Map) bool { _, ok := peerRules(m, f.b.ID); return !ok }},
-		{"session control set", func() {
-			fail(st.PutSessionControlIfOwner(ctx, store.SessionControlRow{WorkerID: f.b.ID, SessionName: "ctl2",
-				TargetsJSON: `[{"kind":"worker","worker_id":"` + f.a.ID + `"}]`, CreatedBy: f.owner, CreatedAt: time.Now().UnixMilli()}, f.owner))
-		}, func(m policymap.Map) bool { _, ok := peerRules(m, f.b.ID); return ok }},
-		{"session control ended", func() {
-			_, err := st.DeleteSessionControl(ctx, f.b.ID, "ctl2")
-			fail(err)
-		}, func(m policymap.Map) bool { _, ok := peerRules(m, f.b.ID); return !ok }},
-		{"accept all switched", func() {
-			on := true
-			fail(st.SetWorkerControlIfSeen(ctx, f.a.ID, f.owner, nil, &on, nil, nil))
-		}, nil},
-		{"acceptance withdrawn", func() {
-			_, err := st.RevokeAcceptIfState(ctx, store.AcceptRow{TargetWorkerID: f.a.ID, SourceWorkerID: f.b.ID, CreatedBy: f.owner,
-				CreatedAt: time.Now().UnixMilli()}, f.owner, f.owner, "")
-			fail(err)
+		{"people switch changed", func() {
+			off := false
+			fail(st.SetWorkerControlIfSeen(ctx, f.a.ID, f.owner, &off, nil))
 		}, nil},
 		{"role changed", func() {
 			_, err := st.SetLocalRole(ctx, store.SetLocalRoleParams{UserID: f.owner, Role: "admin", NowMS: time.Now().UnixMilli()})

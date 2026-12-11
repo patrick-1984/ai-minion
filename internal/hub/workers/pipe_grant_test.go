@@ -219,8 +219,7 @@ func TestPipeGrantReadWaitAndResolve(t *testing.T) {
 	}
 }
 
-// A session that holds no grant is told where a person adds one (v0.34.0);
-// on a Hub on the old rules the answer stays "not allowed".
+// A session that holds no grant is told where a person adds one (v0.34.0).
 func TestNoGrantRefusalNamesAccess(t *testing.T) {
 	g := &fakePipeGrants{converted: true}
 	cs := NewCallServer(CallServerConfig{Grants: g})
@@ -229,10 +228,6 @@ func TestNoGrantRefusalNamesAccess(t *testing.T) {
 	}
 	if got := cs.noGrantText(""); got != "not allowed" {
 		t.Fatalf("no source session: %q", got)
-	}
-	g.converted = false
-	if got := cs.noGrantText("agent"); got != "not allowed" {
-		t.Fatalf("old rules: %q", got)
 	}
 }
 

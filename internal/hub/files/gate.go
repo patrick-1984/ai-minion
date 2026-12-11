@@ -84,32 +84,18 @@ func (s *Service) end(ctx context.Context, workerID string) (authz.FileEnd, erro
 	return authz.FileEnd{WorkerID: workerID, Mode: mode, PreviewOnly: preview}, nil
 }
 
-// fileAuthority returns p with the master acceptance rows with flags that the
-// target Workers have for p's Worker, read now, for its calling session
-// (bound: the Hub verified its lease). A principal without a calling session
-// is returned as it is (it holds no file action through flags).
-func (s *Service) fileAuthority(ctx context.Context, p authz.Principal, verified string, bound bool) (authz.Principal, error) {
+// fileAuthority returns p with its calling session (bound: the Hub verified
+// its lease) as the session of its file and app actions. Since v0.34.1 these
+// actions stand on the boxes of grants alone: no master acceptance is read. A
+// principal without a calling session is returned as it is.
+func (s *Service) fileAuthority(_ context.Context, p authz.Principal, verified string, bound bool) (authz.Principal, error) {
 	if p.Kind != authz.KindWorker || verified == "" {
 		return p, nil
 	}
-	rows, err := s.cfg.Store.FileAcceptances(ctx, p.WorkerID)
-	if err != nil {
-		return p, fmt.Errorf("files: read the master acceptances: %w", err)
-	}
-	accepts := make([]authz.FileAcceptance, 0, len(rows))
-	for _, r := range rows {
-		accepts = append(accepts, authz.FileAcceptance{
-			ID:             store.AcceptanceID(r.TargetWorkerID, r.SourceWorkerID),
-			TargetWorkerID: r.TargetWorkerID, Sessions: r.Sessions,
-			FilesPull: r.FilesPull != nil && *r.FilesPull, FilesPush: r.FilesPush != nil && *r.FilesPush,
-			AppsInstall:    r.AppsInstall != nil && *r.AppsInstall,
-			FilesPullBound: r.FilesPullBound, FilesPushBound: r.FilesPushBound, AppsInstallBound: r.AppsInstallBound,
-		})
-	}
-	return p.WithFileAcceptances(verified, bound, accepts), nil
+	return p.WithFileAcceptances(verified, bound, nil), nil
 }
 
-// FileAuthority returns p with the master acceptances of its calling session
+// FileAuthority returns p with its calling session
 // (workers.FileAuthorizer): for file_list, the app install ops and the
 // re-decisions of a file op.
 func (s *Service) FileAuthority(ctx context.Context, p authz.Principal, session string, bound bool) (authz.Principal, error) {

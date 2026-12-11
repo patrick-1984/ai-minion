@@ -264,7 +264,7 @@ func TestCallRelayMasterLane(t *testing.T) {
 // asked.
 func TestCallRelayTargetResolve(t *testing.T) {
 	r := newSCRig(t)
-	r.grants.set(t, wRootLab.ID, "boss", gAlicePi2, gBobBuild)
+	r.grants.grantTargets(wRootLab.ID, "boss", gAlicePi2, gBobBuild)
 	cases := []struct {
 		name, worker, key, source string
 		target                    any
@@ -309,7 +309,7 @@ func TestCallRelayTargetResolve(t *testing.T) {
 func TestCallRelayHubAnswered(t *testing.T) {
 	key := newKey(t)
 	r := newSCRig(t)
-	r.grants.set(t, wRootLab.ID, "boss", gAlicePi2)
+	r.grants.grantTargets(wRootLab.ID, "boss", gAlicePi2)
 	signed := func(op, worker, source string, args any) map[string]any {
 		raw, proof := signCall(t, key, worker, worker, op, source, args)
 		req := scRequest(op, raw, "", source)

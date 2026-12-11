@@ -3,12 +3,11 @@ package api
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"errors"
 	"testing"
 	"time"
 
-	"github.com/patrick-1984/ai-minion/internal/hub/auth/apikey"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -74,7 +73,7 @@ func newAccessFleet(t *testing.T) *accessFleet {
 	}
 	t.Cleanup(func() { _ = st.Close() })
 	f := &accessFleet{t: t, st: st, az: authz.New(accessUsers{st}, accessOwners{st}), id: map[string]string{}, own: map[string]string{},
-		live: AccessLive{Online: map[string]bool{}, AgentOnly: map[string]bool{}, Sessions: map[string][]string{}, Attached: map[[2]string]bool{}}}
+		live: AccessLive{Online: map[string]bool{}, AgentOnly: map[string]bool{}, Sessions: map[string][]string{}}}
 	ctx := t.Context()
 	for _, u := range []struct{ id, role string }{{"root", "admin"}, {"dave", "admin"}, {"alice", "user"}, {"bob", "user"}, {"carol", "user"}} {
 		f.exec(`INSERT INTO users(id,username,created_at,updated_at) VALUES(?,?,1,1)`, u.id, u.id)
@@ -100,35 +99,6 @@ func newAccessFleet(t *testing.T) *accessFleet {
 		}
 	}
 	f.exec(`UPDATE workers SET approval='approved'`)
-	// Master sessions and what accepts them.
-	for _, m := range [][2]string{{"A", "boss"}, {"B", "lead"}, {"F", "f1"}} {
-		if err := st.PutMasterSession(ctx, store.MasterRow{WorkerID: f.id[m[0]], SessionName: m[1], CreatedBy: "root", CreatedAt: 1}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	accept := func(target, source string, names []string) {
-		if err := st.PutAccept(ctx, store.AcceptRow{TargetWorkerID: f.id[target], SourceWorkerID: f.id[source], Sessions: names, CreatedBy: "root", CreatedAt: 1}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	accept("C", "A", []string{"c1", "c2"})
-	accept("C", "B", nil)
-	accept("E", "A", []string{})
-	accept("C", "F", nil)
-	accept("C", "H", nil)
-	accept("B", "H", []string{"b1"})
-	all := true
-	for _, l := range []string{"D", "E"} {
-		if err := st.SetWorkerControl(ctx, f.id[l], nil, &all); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// Session-bound masters on H: hv holds a lease, h2 does not.
-	for _, name := range []string{"hv", "h2"} {
-		f.exec(`INSERT INTO bound_master_session(worker_id,owner_id,session_name,incarnation_id,worker_pub,generation,active,changed_at)
-			VALUES(?,?,?,?,?,1,1,1)`, f.id["H"], "alice", name, "inc-"+name, bytes.Repeat([]byte{8}, 32))
-	}
-	f.live.Attached[[2]string{f.id["H"], "hv"}] = true
 	// Direct grants.
 	f.grant("B", "b1", "C", "", 1, "alice")
 	f.grant("A", "helper", "E", "e1", 2, "root")
@@ -195,27 +165,12 @@ func (f *accessFleet) level(p authz.Principal, worker, session string) string {
 func (f *accessFleet) principal(worker, session string) authz.Principal {
 	f.t.Helper()
 	ctx := f.t.Context()
-	var legacy authz.Scope
-	row, err := f.st.SessionControl(ctx, worker, session)
-	switch {
-	case err == nil:
-		var targets []ops.KeyResource
-		if err := json.Unmarshal([]byte(row.TargetsJSON), &targets); err != nil {
-			f.t.Fatal(err)
-		}
-		legacy = apikey.NewScope(targets, authz.GrantActions())
-	case !errors.Is(err, store.ErrNotFound):
-		f.t.Fatal(err)
-	}
 	rows, err := f.st.SessionGrantsFor(ctx, worker, session)
 	if err != nil {
 		f.t.Fatal(err)
 	}
 	if len(rows) == 0 {
-		if legacy == nil {
-			return authz.NewWorkerPrincipal(worker)
-		}
-		return authz.NewWorkerGrantPrincipal(worker, legacy)
+		return authz.NewWorkerPrincipal(worker)
 	}
 	direct := make([]authz.DirectGrant, 0, len(rows))
 	for _, g := range rows {
@@ -227,26 +182,7 @@ func (f *accessFleet) principal(worker, session string) authz.Principal {
 		}
 		direct = append(direct, d)
 	}
-	return authz.NewWorkerSessionPrincipal(worker, session, legacy, direct)
-}
-
-// boundLevel is what the master broker gives a session-bound master that
-// holds a lease: the store admission of the destination (BoundMasterTargets)
-// and the decision on its scope, within the master catalog (Message).
-func (f *accessFleet) boundLevel(b store.BoundMasterRow, target, owner, session string) string {
-	f.t.Helper()
-	targets, err := f.st.BoundMasterTargets(f.t.Context(), b, &store.MasterTarget{WorkerID: target, OwnerID: owner, Sessions: []string{session}})
-	if errors.Is(err, store.ErrMasterCandidate) || errors.Is(err, store.ErrMasterRevision) || errors.Is(err, store.ErrWorkerOwnerChanged) {
-		return ""
-	}
-	if err != nil {
-		f.t.Fatal(err)
-	}
-	l := f.level(authz.NewBoundMasterPrincipal(b.WorkerID, apikey.NewScope(targets, authz.GrantActions())), target, session)
-	if accessRank(l) > accessRank(ops.AccessLevelMessage) {
-		l = ops.AccessLevelMessage
-	}
-	return l
+	return authz.NewWorkerSessionPrincipal(worker, session, nil, direct)
 }
 
 // The property of the read model: for every session of the fleet as a source
@@ -269,10 +205,6 @@ func TestAccessMatrixAgreesWithTheDecision(t *testing.T) {
 		s, tg := res.Sources[c.Source], res.Targets[c.Target]
 		cells[[4]string{s.WorkerID, s.Session, tg.WorkerID, tg.Session}] = c
 	}
-	bound := map[[2]string]store.BoundMasterRow{}
-	for _, b := range snap.Bound {
-		bound[[2]string{b.WorkerID, b.SessionName}] = b
-	}
 	name := map[string]string{}
 	for l, id := range f.id {
 		name[id] = l
@@ -281,7 +213,6 @@ func TestAccessMatrixAgreesWithTheDecision(t *testing.T) {
 	for _, src := range snap.Workers {
 		for _, session := range f.live.Sessions[src.ID] {
 			p := f.principal(src.ID, session)
-			b, verified := bound[[2]string{src.ID, session}]
 			for _, tg := range snap.Workers {
 				if tg.ID == src.ID {
 					continue
@@ -291,11 +222,6 @@ func TestAccessMatrixAgreesWithTheDecision(t *testing.T) {
 					pair := name[src.ID] + ":" + session + " > " + name[tg.ID] + ":" + target
 					direct := f.level(p, tg.ID, target)
 					want := direct
-					if verified && f.live.Attached[[2]string{src.ID, session}] {
-						if l := f.boundLevel(b, tg.ID, tg.OwnerID, target); accessRank(l) > accessRank(want) {
-							want = l
-						}
-					}
 					c, has := cells[[4]string{src.ID, session, tg.ID, target}]
 					ex, ok := AccessExplain(facts, "root", true, ops.AccessExplainArgs{SourceWorkerID: src.ID, SourceSession: session,
 						TargetWorkerID: tg.ID, TargetSession: target})
@@ -308,7 +234,7 @@ func TestAccessMatrixAgreesWithTheDecision(t *testing.T) {
 						if c.InEffect != "" {
 							t.Errorf("%s: in effect %q although blocked by %s", pair, c.InEffect, c.BlockedBy)
 						}
-						if !verified && direct != c.Granted {
+						if direct != c.Granted {
 							t.Errorf("%s: blocked by %s with %q granted, the decision gives %q", pair, c.BlockedBy, c.Granted, direct)
 						}
 					default:
@@ -332,8 +258,8 @@ func TestAccessMatrixAgreesWithTheDecision(t *testing.T) {
 			t.Errorf("no pair is in effect at %s: %v", l, inEffect)
 		}
 	}
-	for _, b := range []string{ops.AccessBlockedSuspended, ops.AccessBlockedExpired, ops.AccessBlockedAuthority, ops.AccessBlockedOwnerRule,
-		ops.AccessBlockedOwnerInactive, ops.AccessBlockedSourceIncarnation, ops.AccessBlockedMasterNotAttached,
+	for _, b := range []string{ops.AccessBlockedSuspended, ops.AccessBlockedExpired, ops.AccessBlockedAuthority,
+		ops.AccessBlockedOwnerInactive, ops.AccessBlockedSourceIncarnation,
 		ops.AccessBlockedWorkerPending, ops.AccessBlockedNotShared, ops.AccessBlockedWorkerOffline} {
 		if blocked[b] == 0 {
 			t.Errorf("no cell is blocked by %s: %v", b, blocked)

@@ -234,7 +234,7 @@ func TestListAuditByGrant(t *testing.T) {
 // The session purge is one audited transaction under the created_at fence: a
 // grant edited after the removal evidence (but created before it) still ends
 // with its audit row, and an audit insert that fails rolls the whole purge
-// back (the grant and the master nomination stay, no silent delete).
+// back (the grant stays, no silent delete).
 func TestSessionPurgeEndsEditedGrantWithAuditOrRollsBack(t *testing.T) {
 	f := newGrantFixture(t)
 	ctx := t.Context()
@@ -245,10 +245,6 @@ func TestSessionPurgeEndsEditedGrantWithAuditOrRollsBack(t *testing.T) {
 	if _, err := f.s.PutSessionGrant(ctx, edit, g.Revision, GrantWrite{ActorID: "alice"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.PutMasterSession(ctx, MasterRow{WorkerID: f.a.ID, SessionName: "gone", CreatedBy: "alice"}); err != nil {
-		t.Fatal(err)
-	}
-	f.exec(t, `UPDATE master_session SET created_at = 100`)
 
 	// The audit store refuses the row: nothing is deleted.
 	f.exec(t, `CREATE TRIGGER test_audit_down BEFORE INSERT ON audit_events WHEN NEW.action = 'grant.end'
@@ -258,9 +254,6 @@ func TestSessionPurgeEndsEditedGrantWithAuditOrRollsBack(t *testing.T) {
 	}
 	if _, err := f.s.SessionGrant(ctx, g.ID); err != nil {
 		t.Fatalf("grant deleted without its audit row: %v", err)
-	}
-	if _, err := f.s.MasterSession(ctx, f.a.ID, "gone"); err != nil {
-		t.Fatalf("the failed purge was not rolled back: %v", err)
 	}
 	if _, err := f.s.PurgeSessionsNotIn(ctx, f.a.ID, nil, 300); err == nil {
 		t.Fatal("resync purge succeeded although the audit insert failed")
@@ -289,8 +282,5 @@ func TestSessionPurgeEndsEditedGrantWithAuditOrRollsBack(t *testing.T) {
 	}
 	if ends != 1 {
 		t.Fatalf("%d grant.end rows, want 1: %+v", ends, rows)
-	}
-	if _, err := f.s.MasterSession(ctx, f.a.ID, "gone"); err == nil {
-		t.Fatal("master nomination of a gone session survived")
 	}
 }

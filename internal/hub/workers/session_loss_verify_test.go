@@ -10,13 +10,11 @@ import (
 	"encoding/json"
 	"maps"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
-	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -222,114 +220,20 @@ func TestVerifyLossEventWithAnotherInstanceIsANewTerminal(t *testing.T) {
 	}
 }
 
-// A Claimed (name-only) master nomination is fenced at call time like a
-// direct grant: the source session ends and a new terminal takes its name;
-// before the session purge module (server/mod_session_purge.go) has deleted
-// the nomination, a call from the new terminal is refused.
-func TestVerifyLossClaimedMasterIsFencedAtCallTime(t *testing.T) {
-	now := time.UnixMilli(50_000)
-	hub := NewEventHub(EventHubOptions{Now: func() time.Time { return now }})
-	f, err := hub.Connect(wRootLab.ID, wRootLab.ID).NewFeed()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.Snapshot(0, []SessionState{{Name: "boss", Kind: "agent:claude"}}); err != nil {
-		t.Fatal(err)
-	}
-	r := newSCRig(t)
-	r.cs.cfg.Sessions = hub
-	r.grants.set(t, wRootLab.ID, "boss", gAlicePi2) // the name-only master row
-	r.grants.setMeta(wRootLab.ID, "boss", 50_000)
-	args := scArgs(ops.OpSessionSnapshot, ops.Target{WorkerID: wAlicePi2.ID, SessionName: "x"})
-	call := func() []json.RawMessage {
-		frames, _ := r.call(t, wRootLab.ID, scRequest(ops.OpSessionSnapshot, args, "", "boss"), map[string]any{})
-		return frames
-	}
-	var snap ops.SessionSnapshotResult
-	resultOf(t, call(), &snap)
-	// "boss" ends and a new terminal takes the name; no purge has run.
-	now = now.Add(time.Second)
-	if err := f.Apply(Change{Seq: 1, Event: EventSessionRemoved, Session: SessionState{Name: "boss"}}); err != nil {
-		t.Fatal(err)
-	}
-	wantRefused(t, call()) // not listed
-	if err := f.Apply(Change{Seq: 2, Event: EventSessionAdded, Session: SessionState{Name: "boss", Kind: "agent:claude"}}); err != nil {
-		t.Fatal(err)
-	}
-	wantRefused(t, call()) // first seen after the nomination
-}
-
-// A session target of a session-limited acceptance is fenced at call time:
-// a target first seen after it was accepted (another terminal under the name)
-// or not listed is left out of the grant; the other targets stay.
-func TestVerifyLossAcceptedTargetSessionIsFencedAtCallTime(t *testing.T) {
-	now := time.UnixMilli(50_000)
-	hub := NewEventHub(EventHubOptions{Now: func() time.Time { return now }})
-	for id, names := range map[string][]string{wRootLab.ID: {"boss"}, wBobPi1.ID: {"build"}} {
-		f, err := hub.Connect(id, id).NewFeed()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var s []SessionState
-		for _, n := range names {
-			s = append(s, SessionState{Name: n, Kind: "agent:claude"})
-		}
-		if err := f.Snapshot(0, s); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := newSCRig(t)
-	r.cs.cfg.Sessions = hub
-	r.grants.set(t, wRootLab.ID, "boss", gAlicePi2, gBobBuild)
-	named := store.ControlSessionTarget{WorkerID: wBobPi1.ID, SessionName: "build", NamedAt: 40_000}
-	r.grants.setMeta(wRootLab.ID, "boss", 40_000, named)
-	grant := func() string {
-		g, err := r.cs.lookupGrant(t.Context(), wRootLab.ID, "boss")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return g
-	}
-	if g := grant(); !strings.Contains(g, `"build"`) || !strings.Contains(g, wAlicePi2.ID) {
-		t.Fatalf("grant = %s, want both targets", g)
-	}
-	// "build" ends (a snapshot without it), then a new terminal takes the
-	// name: first seen 50000, after it was accepted at 40000.
-	f, _ := hub.Connect(wBobPi1.ID, wBobPi1.ID).NewFeed()
-	if err := f.Snapshot(0, nil); err != nil {
-		t.Fatal(err)
-	}
-	if g := grant(); strings.Contains(g, `"build"`) || !strings.Contains(g, wAlicePi2.ID) {
-		t.Fatalf("grant = %s, want the unlisted target left out", g)
-	}
-	if err := f.Apply(Change{Seq: 1, Event: EventSessionAdded, Session: SessionState{Name: "build", Kind: "agent:claude"}}); err != nil {
-		t.Fatal(err)
-	}
-	if g := grant(); strings.Contains(g, `"build"`) || !strings.Contains(g, wAlicePi2.ID) {
-		t.Fatalf("grant = %s, want the new terminal under the name left out", g)
-	}
-	// Only a session target that is left: no grant at all.
-	r.grants.set(t, wRootLab.ID, "boss", gBobBuild)
-	if g := grant(); g != "" {
-		t.Fatalf("grant = %s, want none", g)
-	}
-}
-
-// A session-bound (Verified) master nomination belongs to one incarnation
-// (a random id the Worker makes per prepared harness process). When the
-// terminal ends and a new terminal under the same name is prepared, the lane
-// reports a new incarnation: the old lease is dropped at once, a call with
-// the old lease is refused, the new incarnation gets no lease, and the
-// stored row shows "retired" (not active) while the old incarnation is not
-// reported. When the terminal is not reported at all, no lease remains.
-func TestVerifyLossBoundMasterDoesNotPassToANewIncarnationOfTheName(t *testing.T) {
+// A grant tied to a terminal (Verified) belongs to one incarnation (a random
+// id the Worker makes per prepared harness process). When the terminal ends
+// and a new terminal under the same name is prepared, the lane reports a new
+// incarnation: the old lease is dropped at once, a call with the old lease is
+// refused and the new incarnation gets no lease. When the terminal is not
+// reported at all, no lease remains.
+func TestVerifyLossTiedGrantDoesNotPassToANewIncarnationOfTheName(t *testing.T) {
 	r := newMasterRig(t)
 	m := r.master
 	old := r.call(ops.OpSendText)
 	m.mu.Lock()
 	if _, _, err := m.authorizeLocked(old); err != nil {
 		m.mu.Unlock()
-		t.Fatalf("setup: the bound master is not authorized: %v", err)
+		t.Fatalf("setup: the tied grant is not authorized: %v", err)
 	}
 	m.mu.Unlock()
 
@@ -361,30 +265,12 @@ func TestVerifyLossBoundMasterDoesNotPassToANewIncarnationOfTheName(t *testing.T
 	_, _, err = m.authorizeLocked(forged)
 	m.mu.Unlock()
 	if err == nil {
-		t.Fatal("the new incarnation is authorized by the old nomination")
+		t.Fatal("the new incarnation is authorized by the grant of the old one")
 	}
-	view, err := m.MasterView(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := view[r.source.ID].Bound
-	if len(b) != 1 || b[0].Attachment != "retired" || b[0].IncarnationID != "first" {
-		t.Fatalf("bound view = %+v, want the old incarnation retired", b)
-	}
-	if c := view[r.source.ID].Candidates; len(c) != 1 || c[0].Master || c[0].Attachment != "ready" {
-		t.Fatalf("the new terminal is shown as master: %+v", c)
-	}
-	// The terminal is gone (nothing reported): no lease, nothing live, and
-	// the stored row of the old incarnation still shows "retired".
+	// The terminal is gone (nothing reported): no lease, nothing live.
 	report(3)
 	if len(r.lane.leases) != 0 || len(m.LiveLeases()) != 0 {
 		t.Fatalf("leases after the terminal ended: %+v %+v", r.lane.leases, m.LiveLeases())
-	}
-	if view, err = m.MasterView(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if b := view[r.source.ID].Bound; len(b) != 1 || b[0].Attachment != "retired" {
-		t.Fatalf("bound view with no candidates = %+v, want retired", b)
 	}
 }
 

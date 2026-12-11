@@ -45,9 +45,9 @@ func backupOf(t *testing.T, dir string) string {
 	return archive
 }
 
-func withStore(t *testing.T, dir string, fn func(*store.Store)) {
+func withStore(t *testing.T, dir string, fn func(*store.Store), opts ...store.Option) {
 	t.Helper()
-	s, err := store.Open(dir)
+	s, err := store.Open(dir, opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -379,7 +379,7 @@ func TestRestoreThenStartKeepsAConvertedRevoke(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-	})
+	}, store.WithAccessRemovalHeld())
 	archive := backupOf(t, dir)
 	id1, id2 := store.ConvertedGrantID("w1", "boss1", "", "w2", ""), store.ConvertedGrantID("w1", "boss2", "", "w2", "")
 	withStore(t, dir, func(s *store.Store) {

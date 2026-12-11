@@ -1268,9 +1268,9 @@ func TestForeignWorkerTargetIsDelegatedToTheLocalWorker(t *testing.T) {
 func noLock(context.Context, string) (func(), error) { return func() {}, nil }
 
 func TestLongHelpExplainsHubOnlyOpsAndSessionsListTarget(t *testing.T) {
-	op, _ := ops.Lookup(ops.OpControlCheck)
+	op, _ := ops.Lookup(ops.OpControlList)
 	if h := longHelp(op); !strings.Contains(h, "forwards only workers_list") {
-		t.Errorf("control_check help: %s", h)
+		t.Errorf("control_list help: %s", h)
 	}
 	sl, _ := ops.Lookup(ops.OpSessionsList)
 	if h := longHelp(sl); !strings.Contains(h, "--hub-worker ID") {

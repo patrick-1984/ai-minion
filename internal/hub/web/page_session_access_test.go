@@ -29,14 +29,12 @@ func sessionAccessGrants() ops.GrantListResult {
 	}}
 }
 
-// sessionAccessMatrix: minion-1 is a master that reaches b1 on ci, a masked
-// master of carol would reach minion-1 but the session is not shared, and the
-// grant g1 is blocked by an offline Worker.
+// sessionAccessMatrix: the grant g1 is blocked by an offline Worker.
 func sessionAccessMatrix() ops.AccessMatrixResult {
 	return ops.AccessMatrixResult{
 		Sources: []ops.AccessSource{
-			{WorkerID: sessWorkerID, WorkerName: "pi-1", Owner: "bob", Session: "minion-1", Master: true},
-			{WorkerID: "wM", WorkerName: "far", Owner: "carol", Session: "a session of carol", Master: true, Masked: true},
+			{WorkerID: sessWorkerID, WorkerName: "pi-1", Owner: "bob", Session: "minion-1"},
+			{WorkerID: "wM", WorkerName: "far", Owner: "carol", Session: "a session of carol", Masked: true},
 		},
 		Targets: []ops.AccessTarget{
 			{WorkerID: "wT", WorkerName: "ci", Owner: "bob", Online: true, Session: "b1"},
@@ -44,8 +42,6 @@ func sessionAccessMatrix() ops.AccessMatrixResult {
 			{WorkerID: "wT", WorkerName: "ci", Owner: "bob", Session: "<i>t1</i>"},
 		},
 		Cells: []ops.AccessCell{
-			{Source: 0, Target: 0, Granted: ops.AccessLevelControl, InEffect: ops.AccessLevelControl, Via: ops.AccessViaMaster},
-			{Source: 1, Target: 1, Granted: ops.AccessLevelControl, Via: ops.AccessViaMaster, BlockedBy: ops.AccessBlockedNotShared},
 			{Source: 0, Target: 2, Granted: ops.AccessLevelView, Via: "g1", BlockedBy: ops.AccessBlockedWorkerOffline},
 		},
 	}
@@ -85,26 +81,25 @@ func TestSessionAccessPaneListsBothDirections(t *testing.T) {
 		t.Fatalf("no \"Reachable by\" list:\n%s", pane)
 	}
 	why := `href="/access?source=` + sessWorkerID + `%7Cminion-1&amp;target=`
-	// Can reach: the two grants of this session and its master reach; the
-	// grant for the whole Worker asks Why? about the whole Worker.
+	// Can reach: the two grants of this session; the grant for the whole
+	// Worker asks Why? about the whole Worker.
 	mustHave(t, reach, ">Can reach</h3>",
 		`<strong>&lt;i&gt;t1&lt;/i&gt;</strong> @ ci <span class="muted">bob</span>`, `<span class="badge plain">View</span>`,
 		`<span class="badge" data-tone="warning">Blocked: a Worker is offline</span>`, why+`wT%7C%3Ci%3Et1%3C%2Fi%3E#why"`,
 		`all shared sessions @ ci`, `<span class="badge plain">Message</span>`, `<span class="badge" data-tone="danger">Suspended</span>`,
 		`href="/access?worker=`+sessWorkerID+`#grant-g2"`,
-		`<strong>b1</strong> @ ci`, `<span class="badge plain">Control</span>`, `<span class="badge" data-tone="positive">In effect</span>`,
-		`via master`, `via grant`, why+`wT%7Cb1#why"`, why+`wT%7C#why"`)
+		`via grant`, why+`wT%7C#why"`)
 	mustNotHave(t, reach, "lead", "boss-box", "a session of carol", "sibling-7", "elsewhere-9", "<i>t1</i>")
-	if n := strings.Count(reach, ">Why?</a>"); n != 3 {
-		t.Errorf("%d Why links in \"Can reach\", want 3", n)
+	if n := strings.Count(reach, ">Why?</a>"); n != 2 {
+		t.Errorf("%d Why links in \"Can reach\", want 2", n)
 	}
-	// Reachable by: the grant for the whole Worker, the grant from helper and
-	// the masked master. Only the pair whose both ends bob sees is a link: a
-	// session of another owner never is, masked or not.
+	mustNotHave(t, pane, "via master")
+	// Reachable by: the grant for the whole Worker and the grant from helper.
+	// Only the pair whose both ends bob sees is a link: a session of another
+	// owner never is.
 	mustHave(t, reached, ">Reachable by</h3>",
 		`<strong>lead</strong> @ boss-box <span class="muted">&lt;b&gt;root&lt;/b&gt;</span>`, `<span class="badge" data-tone="positive">Active</span>`,
-		`#grant-g3"`, `href="/access?source=wT%7Chelper&amp;target=`+sessWorkerID+`%7Cminion-1#why"`,
-		`<span class="muted">a session of carol</span> @ far`, `Blocked: the session is not shared`)
+		`#grant-g3"`, `href="/access?source=wT%7Chelper&amp;target=`+sessWorkerID+`%7Cminion-1#why"`)
 	mustNotHave(t, reached, "<b>root</b>", "other-source", "elsewhere-9", "sibling-7", `<strong>b1</strong>`, "source=wS", "source=wM", "carol%")
 	if n := strings.Count(reached, ">Why?</a>"); n != 1 {
 		t.Errorf("%d Why links in \"Reachable by\", want 1 (an end bob may not see is never a link)", n)
@@ -139,7 +134,7 @@ func TestSessionAccessPaneEmptyStatesAndViewOnly(t *testing.T) {
 		return nil, &OpError{Status: 500, Code: "internal", Message: "boom <b>"}
 	})
 	mustHave(t, accessPaneOf(t, sessGet(t, s, "/s/pi-1/minion-1", sessUser).Body.String()),
-		"The reach of master sessions could not be read just now.", "can reach no other session")
+		"What is in effect could not be read just now.", "can reach no other session")
 
 	// A person who may only view the session is not offered "Add grant".
 	f.reply(ops.OpAccessMatrix, ops.AccessMatrixResult{})
@@ -180,44 +175,28 @@ var workerAccessGrants = ops.GrantListResult{Grants: []ops.Grant{
 }}
 
 func TestWorkerAccessPanelForAnAdministrator(t *testing.T) {
-	two := []string{"s1", "s2"}
-	none := []string{}
-	s, f := workerAccessServer(t, workerAccessControl(ops.ControlWorker{Accepts: []ops.ControlAccept{
-		{SourceWorkerID: "wX"}, {SourceWorkerID: "wY", Sessions: &two}, {SourceWorkerID: "wZ", Sessions: &none}}}), workerAccessGrants)
+	s, f := workerAccessServer(t, workerAccessControl(ops.ControlWorker{}), workerAccessGrants)
 	rec := get(t, s, "/w/w1/access", "X-Test-Session", "alice:admin")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET = %d", rec.Code)
 	}
 	body := rec.Body.String()
-	mustHave(t, body, "<h3>Accepts master sessions from</h3>", `<li>boss&lt;b&gt;</li>`,
-		`<li>ci <span class="badge" data-tone="warning">limited (2)</span><span class="sr-only"> laptop accepts only 2 sessions from ci</span></li>`,
-		"Except:", `<li>lab <span class="badge" data-tone="danger">blocked</span><span class="sr-only"> laptop accepts nothing from lab</span></li>`,
-		`<a href="/access/control" aria-label="Change what laptop accepts">Change</a>`,
-		"3 grants touch this Worker", "(2 from its sessions, 2 to its sessions)", `<a href="/access?worker=w1#grants">Show the grants</a>`)
-	mustNotHave(t, body, "boss<b>", "All Workers", "Nobody", "<form", "<input", "<button", " style=", "<style", "<script")
+	mustHave(t, body, "<h3>Grants</h3>", "3 grants touch this Worker", "(2 from its sessions, 2 to its sessions)", `<a href="/access?worker=w1#grants">Show the grants</a>`)
+	mustNotHave(t, body, "Accepts master sessions from", "/access/control", "<form", "<input", "<button", " style=", "<style", "<script")
 	if got := f.called(ops.OpGrantList); len(got) != 1 || got[0].Args["worker_id"] != "w1" || got[0].User != "alice" {
 		t.Errorf("grant_list calls = %+v", got)
 	}
-	if len(f.called(ops.OpControlList)) != 1 {
+	if len(f.called(ops.OpControlList)) != 0 {
 		t.Errorf("control_list calls = %+v", f.called(ops.OpControlList))
 	}
-
-	// All Workers, with the limited source as the exception.
-	f.reply(ops.OpControlList, workerAccessControl(ops.ControlWorker{AcceptAll: true, Accepts: []ops.ControlAccept{
-		{SourceWorkerID: "wX"}, {SourceWorkerID: "wY", Sessions: &two}}}))
+	f.reply(ops.OpGrantList, ops.GrantListResult{})
 	body = get(t, s, "/w/w1/access", "X-Test-Session", "alice:admin").Body.String()
-	mustHave(t, body, "<p>All Workers</p>", "Except:", "limited (2)")
-	mustNotHave(t, body, "boss", "Nobody")
-
-	// Nobody, and no grant.
-	f.reply(ops.OpControlList, workerAccessControl(ops.ControlWorker{})).reply(ops.OpGrantList, ops.GrantListResult{})
-	body = get(t, s, "/w/w1/access", "X-Test-Session", "alice:admin").Body.String()
-	mustHave(t, body, "<p>Nobody</p>", `<p class="muted">No grant touches this Worker.</p>`, `href="/access?worker=w1#grants"`)
-	mustNotHave(t, body, "Except:", "All Workers", "from its sessions")
+	mustHave(t, body, `<p class="muted">No grant touches this Worker.</p>`, `href="/access?worker=w1#grants"`)
+	mustNotHave(t, body, "from its sessions")
 }
 
 func TestWorkerAccessPanelForItsOwnerAndForOthers(t *testing.T) {
-	s, f := workerAccessServer(t, workerAccessControl(ops.ControlWorker{AcceptAll: true}), workerAccessGrants)
+	s, f := workerAccessServer(t, workerAccessControl(ops.ControlWorker{}), workerAccessGrants)
 	rec := get(t, s, "/w/w1/access", "X-Test-Session", "alice:user")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET = %d", rec.Code)

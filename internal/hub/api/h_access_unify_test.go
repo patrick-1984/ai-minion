@@ -118,7 +118,7 @@ func TestAccessExplainListsEveryCoveringGrant(t *testing.T) {
 		t.Errorf("after the revoke of the pipe grant: %+v", ex)
 	}
 	m := AccessMatrix(f, "u-dana", false, "")
-	if len(m.Cells) != 1 || m.Cells[0].InEffect != ops.AccessLevelMessage || m.Sources[0].Master {
+	if len(m.Cells) != 1 || m.Cells[0].InEffect != ops.AccessLevelMessage {
 		t.Errorf("matrix = %+v", m)
 	}
 	// The terminal is gone: the tied grant says so, the View grant remains.
@@ -131,23 +131,6 @@ func TestAccessExplainListsEveryCoveringGrant(t *testing.T) {
 		if g.ID == "g-tied" && g.BlockedBy != ops.AccessBlockedSourceIncarnation {
 			t.Errorf("tied grant without its terminal = %+v", g)
 		}
-	}
-}
-
-// The details of a failed conversion name Workers and sessions of every
-// owner: only an administrator reads them in the matrix.
-func TestAccessMatrixOldRulesDetailsForAdministratorsOnly(t *testing.T) {
-	f := ownersCase()
-	f.OldRules = "the conversion to grants did not pass its check and was not committed: w1:secret -> w9:other: old [read], new []"
-	if res := AccessMatrix(f, "u-dana", false, ""); strings.Contains(res.OldRules, "secret") || !strings.Contains(res.OldRules, "did not pass its check") {
-		t.Errorf("owner sees %q", res.OldRules)
-	}
-	if res := AccessMatrix(f, "u-root", true, ""); !strings.Contains(res.OldRules, "secret") {
-		t.Errorf("administrator sees %q", res.OldRules)
-	}
-	f.OldRules = "the conversion to grants was deferred by the operator (MINION_ACCESS_CONVERSION=defer)"
-	if res := AccessMatrix(f, "u-dana", false, ""); res.OldRules != f.OldRules {
-		t.Errorf("deferred, owner sees %q", res.OldRules)
 	}
 }
 
@@ -195,25 +178,6 @@ func TestAccessExplainGateFixesOfSliceC(t *testing.T) {
 	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeNone}}
 	if ex, _ := AccessExplain(f, "u-dana", false, ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "wb-3", TargetWorkerID: "linux"}); len(ex.Notes) != 0 {
 		t.Errorf("app note for a tied grant: %+v", ex.Notes)
-	}
-}
-
-// The matrix of a Hub on the old rules skips a master pair whose converted
-// grant was revoked (after a restore), as dispatch does.
-func TestAccessMatrixSkipsWithdrawnMasterPairs(t *testing.T) {
-	f := accessFixture("u-admin", "u-alice", "u-bob")
-	f.Now = 1000
-	before := accessCells(AccessMatrix(f, "u-admin", true, ""))
-	if _, ok := before["B:lead>C:c1"]; !ok {
-		t.Fatalf("fixture: %v", before)
-	}
-	f.Withdrawn = store.ConvertWithdrawn{Pairs: []store.GrantPair{{SourceWorkerID: "B", SourceSession: "lead", TargetWorkerID: "C"}}}
-	after := accessCells(AccessMatrix(f, "u-admin", true, ""))
-	if _, ok := after["B:lead>C:c1"]; ok {
-		t.Errorf("the withdrawn pair is still shown: %v", after)
-	}
-	if _, ok := after["A:boss>C:c1"]; !ok {
-		t.Errorf("another master lost its reach: %v", after)
 	}
 }
 

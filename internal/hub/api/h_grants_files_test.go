@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -162,62 +161,5 @@ func TestGrantSetSelectors(t *testing.T) {
 	code, body = k.call(ops.OpGrantSet, grantArgs(a1, a2, ops.GrantLevelView))
 	if code != http.StatusOK || strings.Contains(body, "created_ids") {
 		t.Fatalf("legacy singleton = %d %s", code, body)
-	}
-}
-
-// files.v1: control_set_accept stores the file flags of an acceptance, keeps
-// them when a change does not name them, refuses them with accept false,
-// shows them in control_list and audits them.
-func TestControlAcceptFileFlags(t *testing.T) {
-	k := newSessionControlStack(t)
-	a, b := k.worker(k.u1, "a", store.WorkerKindPrivate), k.worker(k.u1, "b", store.WorkerKindPrivate)
-	k.as(k.admin)
-	set := func(args map[string]any) {
-		t.Helper()
-		if code, body := k.call(ops.OpControlSetAccept, args); code != http.StatusOK {
-			t.Fatalf("control_set_accept %v = %d %s", args, code, body)
-		}
-	}
-	flags := func() (pull, push bool) {
-		t.Helper()
-		rows, err := k.st.ListAccepts(context.Background())
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("accepts = %+v, %v", rows, err)
-		}
-		return *rows[0].FilesPull, *rows[0].FilesPush
-	}
-	set(map[string]any{"worker_id": b.ID, "source_worker_id": a.ID, "accept": true})
-	if pull, push := flags(); pull || push {
-		t.Fatalf("new acceptance: pull=%t push=%t", pull, push)
-	}
-	set(map[string]any{"worker_id": b.ID, "source_worker_id": a.ID, "accept": true, "files_pull": true})
-	if pull, push := flags(); !pull || push {
-		t.Fatalf("pull set: pull=%t push=%t", pull, push)
-	}
-	set(map[string]any{"worker_id": b.ID, "source_worker_id": a.ID, "accept": true, "sessions": []string{"ci"}})
-	if pull, _ := flags(); !pull {
-		t.Fatal("a change without the flags cleared files_pull")
-	}
-	if code, body := k.call(ops.OpControlSetAccept, map[string]any{"worker_id": b.ID, "source_worker_id": a.ID,
-		"accept": false, "files_push": true}); kindErrCode(t, body) != proto.CodeInvalidArgument {
-		t.Fatalf("flag with accept false = %d %s", code, body)
-	}
-	var detail string
-	for _, ev := range k.audit.all() {
-		if ev.Action == ops.OpControlSetAccept && ev.Outcome == AuditOutcomeSuccess && strings.Contains(ev.Detail, "files_pull") {
-			detail = ev.Detail
-		}
-	}
-	if !strings.Contains(detail, "files_pull=true") {
-		t.Errorf("audit detail = %q", detail)
-	}
-	code, body := k.call(ops.OpControlList, map[string]any{})
-	if code != http.StatusOK || !strings.Contains(body, `"files_pull":true`) {
-		t.Errorf("control_list = %d %s", code, body)
-	}
-	// Revoking clears the flags (no row is left without accept_all).
-	set(map[string]any{"worker_id": b.ID, "source_worker_id": a.ID, "accept": false})
-	if rows, err := k.st.FileAcceptances(context.Background(), a.ID); err != nil || len(rows) != 0 {
-		t.Errorf("file acceptances after the revoke = %+v, %v", rows, err)
 	}
 }

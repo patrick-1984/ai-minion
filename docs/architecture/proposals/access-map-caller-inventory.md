@@ -66,8 +66,8 @@ the `source_proof` when the request names its calling session.
   map gives such a grant its `direct` rule and a second `control` rule without flags, so that a Worker of v0.31 to
   v0.33 accepts `pipe_send` in K4 as before. On the call stream a pipe grant decides a pipe call per call and per
   target (internal/hub/workers/pipe_grant.go); a call it does not cover is K3 or K6 as if the session held none.
-  The rule names `nomination` and `acceptance_flags` stay in the table for a Hub that still runs on the old rules
-  and leave with the removal release.
+  The rule names `nomination` and `acceptance_flags` stay in the table: since v0.34.1 they name the converted grants
+  that took their place (a Control grant by name with the Pipe box, and the boxes of the converted grants).
 - **K5, a direct session grant.** The grants whose source covers the claimed calling session: by name, the whole
   Worker or everyone; the last two only while the calling session is shared (`lookupDirect`,
   callserver.go:787). They are read only for the operations of `directGrantOps` (callserver.go:677). Level view

@@ -122,16 +122,6 @@ func TestDemoHub(t *testing.T) {
 		return code, body
 	}
 
-	// Two name-only master sessions, and acceptances of all three kinds:
-	// everything, limited to some sessions, and explicitly nothing.
-	op(ph.asAdmin, ops.OpControlSetMaster, map[string]any{"worker_id": w1.id, "session_name": "master", "master": true})
-	op(ph.asAdmin, ops.OpControlSetMaster, map[string]any{"worker_id": w2.id, "session_name": "master", "master": true})
-	op(ph.asAdmin, ops.OpControlSetAccept, map[string]any{"worker_id": w2.id, "source_worker_id": w1.id, "accept": true})
-	op(ph.asAdmin, ops.OpControlSetAccept, map[string]any{"worker_id": w3.id, "source_worker_id": w1.id, "accept": true,
-		"sessions": []string{"minion-1", "frontend-redesign"}})
-	op(ph.asAdmin, ops.OpControlSetWorker, map[string]any{"worker_id": w1.id, "accept_all": true})
-	op(ph.asAdmin, ops.OpControlSetAccept, map[string]any{"worker_id": w1.id, "source_worker_id": w2.id, "accept": false})
-
 	// Eight grants.
 	type g struct {
 		as                   map[string]string

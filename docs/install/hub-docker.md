@@ -78,7 +78,7 @@ docker compose -f hub.yaml up -d
 
 With an exact tag, change `MINION_VERSION` (an environment variable or a `.env` file next to `hub.yaml`) first. A newer Hub upgrades its database when it starts. There is no database downgrade: an older Hub refuses a database that a newer one has changed, so take a [backup](../guides/backup-restore.md) before an update you may want to undo. The Hub identity (its fingerprint) does not change, but an update from 0.6 to 0.7 is not a plain pull: see the next section.
 
-The first start of v0.34.0 converts master sessions and "accepts control from" into grants, and a converted database does not go back ([what owners check afterwards](../guides/access.md#upgrading-to-v0340-master-sessions-become-grants)). To keep a database on the old rules for a start, add `MINION_ACCESS_CONVERSION: defer` under `environment:` in `hub.yaml` (an escape hatch; the default is `auto`).
+The first start of v0.34.0 or later converts master sessions and "accepts control from" into grants, and a converted database does not go back ([what owners check afterwards](../guides/access.md#upgrading-to-v0340-master-sessions-become-grants)). v0.34.1 then drops the tables of Minion control; a database whose conversion does not pass its check keeps them and v0.34.1 does not start on it (v0.34.0 still runs it on the old rules, also with `MINION_ACCESS_CONVERSION: defer` under `environment:` in `hub.yaml`).
 
 ### Let the Hub update itself (opt-in)
 

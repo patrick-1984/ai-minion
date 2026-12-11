@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/patrick-1984/ai-minion/internal/hub/server"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -24,11 +23,12 @@ import (
 	wstore "github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
-// SC-7: session control end to end. A real Hub and three Workers of one owner:
-// W1, the controller, is the real binary ("minion worker up") with its local
-// control socket; W2 and W3 are real Workers in this process with the default
-// pipe_accept_from (none). The admin grants the session W1:boss all of W2 plus
-// the session W3:build through the op. The controller session is simulated the
+// SC-7: session grants end to end (since v0.34.1 the only reach between
+// Workers). A real Hub and three Workers of one owner: W1, the controller, is
+// the real binary ("minion worker up") with its local control socket; W2 and
+// W3 are real Workers in this process with the default pipe_accept_from
+// (none). The admin grants the session W1:boss Control on every shared session
+// of W2 and on the session W3:build through grant_set. The controller session is simulated the
 // way the local client names it: the real CLI runs with $TMUX_PANE set to a
 // pane of W1's tmux server, and W1 maps that pane to its session.
 
@@ -212,9 +212,7 @@ func (c *controller) mcpCall(t *testing.T, session, tool string, args map[string
 }
 
 func TestSessionControlE2EGrantFromAControllerSessionAcrossWorkers(t *testing.T) {
-	// The old rules of Minion control, which a database that is not
-	// converted keeps in v0.34.0 (MINION_ACCESS_CONVERSION=defer).
-	ph := startShareHub(t, func(c *server.Config) { c.DeferAccessConversion = true })
+	ph := startShareHub(t)
 	ownerID, _ := (&shareE2E{t: t, ph: ph}).user("olivia")
 	w2 := startCallPeer(t, ph, ownerID, "w2", "", "x")
 	w3 := startCallPeer(t, ph, ownerID, "w3", "", "build", "other")
@@ -222,19 +220,16 @@ func TestSessionControlE2EGrantFromAControllerSessionAcrossWorkers(t *testing.T)
 	w2.tmux.SendKeys("=x:", "SCREEN-OF-W2-X", "Enter")
 	w2.tmux.WaitFor("=x:", "SCREEN-OF-W2-X", 5*time.Second)
 
-	list := func() []ops.SessionControlInfo {
+	list := func() []ops.Grant {
 		t.Helper()
-		code, body := ph.do("POST", "/api/v1/ops/"+ops.OpSessionControlList, map[string]any{}, ph.admin)
-		var res ops.SessionControlListResult
+		code, body := ph.do("POST", "/api/v1/ops/"+ops.OpGrantList, map[string]any{}, ph.admin)
+		var res ops.GrantListResult
 		if code != 200 || json.Unmarshal([]byte(body), &res) != nil {
-			t.Fatalf("session_control_list = %d %s", code, body)
+			t.Fatalf("grant_list = %d %s", code, body)
 		}
 		return res.Grants
 	}
-	// v0.9.0: the grant is made in Minion control: W1:boss becomes a master
-	// session, W2 accepts W1 (all its shared sessions) and W3 accepts W1 for
-	// build only. set(nil) ends the master session.
-	control := func(op string, b map[string]any) {
+	write := func(op string, b map[string]any) {
 		t.Helper()
 		b["request_id"] = ops.NewUUIDv7()
 		code, body := ph.do("POST", "/api/v1/ops/"+op, b, ph.admin)
@@ -242,15 +237,20 @@ func TestSessionControlE2EGrantFromAControllerSessionAcrossWorkers(t *testing.T)
 			t.Fatalf("%s = %d %s", op, code, body)
 		}
 	}
-	set := func(targets []map[string]any) {
+	// set grants W1:boss Control on W2 (every shared session) and on
+	// W3:build; set(false) revokes both.
+	set := func(on bool) {
 		t.Helper()
-		if targets == nil {
-			control(ops.OpControlSetMaster, map[string]any{"worker_id": w1.wid, "session_name": "boss", "master": false})
+		if !on {
+			for _, g := range list() {
+				write(ops.OpGrantRevoke, map[string]any{"id": g.ID, "if_revision": g.Revision})
+			}
 			return
 		}
-		control(ops.OpControlSetMaster, map[string]any{"worker_id": w1.wid, "session_name": "boss", "master": true})
-		control(ops.OpControlSetAccept, map[string]any{"worker_id": w2.wid, "source_worker_id": w1.wid, "accept": true})
-		control(ops.OpControlSetAccept, map[string]any{"worker_id": w3.wid, "source_worker_id": w1.wid, "accept": true, "sessions": []string{"build"}})
+		write(ops.OpGrantSet, map[string]any{"source_worker_id": w1.wid, "source_session": "boss", "target_worker_id": w2.wid,
+			"level": ops.GrantLevelControl})
+		write(ops.OpGrantSet, map[string]any{"source_worker_id": w1.wid, "source_session": "boss", "target_worker_id": w3.wid,
+			"target_session": "build", "level": ops.GrantLevelControl})
 	}
 	// refused runs the CLI from session and wants it refused with the error code want.
 	refused := func(session, want string, args ...string) {
@@ -268,12 +268,10 @@ func TestSessionControlE2EGrantFromAControllerSessionAcrossWorkers(t *testing.T)
 	refused("boss", "forbidden", "workers_list")
 	refused("boss", "forbidden", "send_text", "--target", w3.wid+":build", "--text", "BEFORE-GRANT")
 
-	// Acceptance 1: the admin creates the grant W1:boss -> W2 (whole) + W3:build.
-	set([]map[string]any{
-		{"kind": "worker", "worker_id": w2.wid},
-		{"kind": "session", "worker_id": w3.wid, "session_name": "build"},
-	})
-	if g := list(); len(g) != 1 || g[0].WorkerID != w1.wid || g[0].SessionName != "boss" || len(g[0].Targets) != 2 {
+	// Acceptance 1: the admin creates the grants W1:boss -> W2 (whole) and
+	// W1:boss -> W3:build.
+	set(true)
+	if g := list(); len(g) != 2 || g[0].SourceWorkerID != w1.wid || g[0].SourceSession != "boss" || g[1].SourceSession != "boss" {
 		t.Fatalf("grants after the set = %+v", g)
 	}
 
@@ -317,8 +315,8 @@ func TestSessionControlE2EGrantFromAControllerSessionAcrossWorkers(t *testing.T)
 	refused("boss", "not_found", "send_text", "--target", w3.wid+":other", "--text", "OUT-OF-SCOPE")
 	refused("boss", "not_found", "session_snapshot", "--target", w3.wid+":other")
 
-	// Acceptance 5: removing the grant ends access on the next call.
-	set(nil)
+	// Acceptance 5: revoking the grants ends access on the next call.
+	set(false)
 	if g := list(); len(g) != 0 {
 		t.Fatalf("grants after the removal = %+v", g)
 	}

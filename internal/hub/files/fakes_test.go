@@ -154,9 +154,6 @@ func (m *memStore) WorkerFileMode(context.Context, string) (string, error) {
 	return ops.FileModeOn, nil
 }
 func (m *memStore) WorkerPreviewOnly(context.Context, string) (bool, error) { return false, nil }
-func (m *memStore) FileAcceptances(context.Context, string) ([]store.AcceptRow, error) {
-	return nil, nil
-}
 
 // switchDecider allows while allowed is true; calls counts the decisions.
 type switchDecider struct {

@@ -13,7 +13,7 @@ import (
 
 func whyExplainFixture() ops.AccessExplainResult {
 	return ops.AccessExplainResult{
-		Source: ops.AccessSource{WorkerID: "wA", WorkerName: "boss-box", Owner: "root", Session: "boss", Proof: ops.AccessProofClaimed, Master: true},
+		Source: ops.AccessSource{WorkerID: "wA", WorkerName: "boss-box", Owner: "root", Session: "boss", Proof: ops.AccessProofClaimed},
 		Target: ops.AccessTarget{WorkerID: "wB", WorkerName: "ci", Owner: "al", Online: true, Session: "<i>x</i>"},
 		Via:    "master",
 		Checks: []ops.AccessCheck{

@@ -5,6 +5,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 )
@@ -14,7 +15,7 @@ import (
 func seedMasters(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(dir)
+	st, err := store.Open(dir, store.WithAccessRemovalHeld())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,20 +60,24 @@ func startStoreHub(t *testing.T, cfg *Config) (*store.Store, *running) {
 	return st, h
 }
 
-// The Hub of v0.34.0 converts the master sessions at its first start, before
-// the withdrawal list is applied; a second start converts nothing.
+// A database that skipped v0.34.0 is converted at the first start, before the
+// withdrawal list is applied, and loses the tables of Minion control; a
+// second start converts nothing.
 func TestHubStartConvertsTheMasterSessions(t *testing.T) {
 	dir := seedMasters(t)
 	st, h := startStoreHub(t, &Config{DataDir: dir})
-	if !st.AccessConverted() || st.AccessOldRulesReason() != "" {
-		t.Fatalf("converted %t, reason %q", st.AccessConverted(), st.AccessOldRulesReason())
+	if !st.AccessConverted() {
+		t.Fatal("not converted")
+	}
+	if pending, err := st.AccessRemovalPending(context.Background()); err != nil || pending {
+		t.Fatalf("removal pending = %v, %v", pending, err)
 	}
 	id := store.ConvertedGrantID("w1", "boss", "", "w2", "")
 	g, err := st.SessionGrant(context.Background(), id)
 	if err != nil || !g.Pipe || g.ConvertedFrom != store.GrantConvertedFromMaster {
 		t.Fatalf("converted grant = %+v, %v", g, err)
 	}
-	if !strings.Contains(h.logs.String(), "master sessions converted into grants") {
+	if !strings.Contains(h.logs.String(), "master sessions converted into grants") || !strings.Contains(h.logs.String(), "tables of Minion control were dropped") {
 		t.Errorf("no log line of the conversion:\n%s", h.logs.String())
 	}
 	h.stop(t)
@@ -83,18 +88,34 @@ func TestHubStartConvertsTheMasterSessions(t *testing.T) {
 	}
 }
 
-// MINION_ACCESS_CONVERSION=defer keeps the database on the old rules, and
-// says why.
-func TestHubStartDefersTheConversion(t *testing.T) {
+// MINION_ACCESS_CONVERSION=defer stops the start of a Hub whose database is
+// not converted (there are no old rules to run on since v0.34.1); the
+// database keeps its tables of Minion control.
+func TestHubStartRefusesADeferredConversion(t *testing.T) {
 	dir := seedMasters(t)
-	st, _ := startStoreHub(t, &Config{DataDir: dir, DeferAccessConversion: true})
-	if st.AccessConverted() || st.AccessOldRulesReason() != AccessReasonDeferred {
-		t.Fatalf("converted %t, reason %q", st.AccessConverted(), st.AccessOldRulesReason())
+	r := NewRegistry()
+	for _, err := range []error{registerCore(r), registerStore(r)} {
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := st.SessionControl(context.Background(), "w1", "boss"); err != nil {
-		t.Fatalf("the old rules do not decide: %v", err)
+	cfg := &Config{DataDir: dir, DeferAccessConversion: true, Listen: "127.0.0.1:0", Logger: testLogger(&syncBuf{})}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := New(cfg, r).Run(ctx)
+	if err == nil || !strings.Contains(err.Error(), "MINION_ACCESS_CONVERSION=defer") {
+		t.Fatalf("start = %v", err)
 	}
-	if rows, _ := st.ListSessionGrants(context.Background(), store.SessionGrantFilter{}); len(rows) != 0 {
-		t.Fatalf("grants of a deferred conversion: %d", len(rows))
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = st.Close() }()
+	if st.AccessConverted() {
+		t.Fatal("converted although deferred")
+	}
+	var n int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM master_session`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("master_session = %d, %v", n, err)
 	}
 }

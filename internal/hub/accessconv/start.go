@@ -3,58 +3,67 @@ package accessconv
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 )
 
-// Why a database runs on the old rules (store.AccessOldRulesReason).
-const (
-	ReasonDeferred    = "the conversion to grants was deferred by the operator (MINION_ACCESS_CONVERSION=defer)"
-	ReasonCheckFailed = "the conversion to grants did not pass its check and was not committed"
-)
+// ErrDeferred refuses to start a Hub whose database is not converted while
+// the operator asks to defer the conversion: since v0.34.1 there are no old
+// rules to run on.
+var ErrDeferred = errors.New("the database is not converted to grants and MINION_ACCESS_CONVERSION=defer asks to keep it so: " +
+	"v0.34.1 has no old rules of Minion control to run on; run v0.34.0 to keep them, or remove the setting to convert now")
 
 // StartResult is what [Start] did.
 type StartResult struct {
 	// Converted is true when this call converted the database.
 	Converted bool
 	Summary   store.ConvertSummary
-	// OldRules is why the database stays on the old rules ("" when it is
-	// converted); Err the refusal of a failed conversion.
-	OldRules string
-	Err      error
+	// Removed is true when this call applied the removal of the tables of
+	// Minion control (migration 0054).
+	Removed bool
 }
 
 // Start converts a database that is not converted to the one access model
-// (store.ConvertAccess, checked by [Check]), unless deferred: the Hub calls
-// it at every start and "minion hub restore" at its end, in both cases
-// before the withdrawal list is applied (a revoked converted grant is not
-// written again: the conversion reads the list too). A conversion that fails
-// its check leaves the database on the old rules, which then decide exactly
-// as in v0.33 and skip the withdrawn pairs; the reason is kept in the store.
-// Only a failure to read the withdrawal list is an error.
+// (store.ConvertAccess, checked by [Check]) and then applies the removal of
+// the tables of Minion control (store.ApplyAccessRemoval). The Hub calls it
+// at every start, before the withdrawal list is applied (a revoked converted
+// grant is not written again: the conversion reads the list too).
+//
+// A conversion that fails its check commits nothing and is an error: the Hub
+// does not start, the database stays at schema 53 with its old settings, and
+// v0.34.0 can still run it. deferred (MINION_ACCESS_CONVERSION=defer) is
+// [ErrDeferred] for a database that is not converted, and nothing for one
+// that is.
 func Start(ctx context.Context, st *store.Store, deferred bool) (StartResult, error) {
-	if st.AccessConverted() {
-		return StartResult{}, nil
+	var res StartResult
+	if !st.AccessConverted() {
+		if deferred {
+			return res, ErrDeferred
+		}
+		list, err := store.ReadWithdrawals(st.Dir())
+		if err != nil {
+			return res, err
+		}
+		sum, err := st.ConvertAccess(ctx, store.ConvertOptions{Withdrawn: store.ConvertWithdrawnFrom(list), Check: Check})
+		switch {
+		case err == nil:
+			res.Converted, res.Summary = true, sum
+		case errors.Is(err, store.ErrAccessConverted):
+		default:
+			return res, fmt.Errorf("the master sessions could not be converted into grants, so the tables of Minion control are kept and the Hub does not start "+
+				"(v0.34.0 can still run this database): %w", err)
+		}
 	}
-	list, err := store.ReadWithdrawals(st.Dir())
-	if err != nil {
-		return StartResult{}, err
+	pending, err := st.AccessRemovalPending(ctx)
+	if err != nil || !pending {
+		return res, err
 	}
-	withdrawn := store.ConvertWithdrawnFrom(list)
-	if deferred {
-		st.SetAccessOldRules(ReasonDeferred, withdrawn)
-		return StartResult{OldRules: ReasonDeferred}, nil
+	if err := st.ApplyAccessRemoval(ctx); err != nil {
+		return res, err
 	}
-	sum, err := st.ConvertAccess(ctx, store.ConvertOptions{Withdrawn: withdrawn, Check: Check})
-	switch {
-	case err == nil:
-		return StartResult{Converted: true, Summary: sum}, nil
-	case errors.Is(err, store.ErrAccessConverted):
-		return StartResult{}, nil
-	}
-	reason := ReasonCheckFailed + ": " + err.Error()
-	st.SetAccessOldRules(reason, withdrawn)
-	return StartResult{OldRules: reason, Err: err}, nil
+	res.Removed = true
+	return res, nil
 }
 
 // DroppedTotal is the number of settings a conversion did not carry over.

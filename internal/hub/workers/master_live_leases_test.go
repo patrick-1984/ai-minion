@@ -27,12 +27,8 @@ func TestLiveLeasesListsLeasesNotCandidates(t *testing.T) {
 	m.mu.Lock()
 	clear(r.lane.leases)
 	m.mu.Unlock()
-	view, err := m.MasterView(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(view[r.source.ID].Candidates) != 1 {
-		t.Fatalf("candidates = %+v", view[r.source.ID].Candidates)
+	if inc, ok := m.PreparedIncarnation(ctx, r.source.ID, "prepared"); !ok || inc != "first" {
+		t.Fatalf("the candidate = %q, %v", inc, ok)
 	}
 	if got := m.LiveLeases(); len(got) != 0 {
 		t.Fatalf("a candidate without lease is listed as a live lease: %+v", got)
@@ -41,7 +37,7 @@ func TestLiveLeasesListsLeasesNotCandidates(t *testing.T) {
 		Master: &proto.MasterCallArgs{Generation: 1, IncarnationID: "first", LeaseID: ops.NewUUIDv7(),
 			Operation: ops.OpWorkersList, Arguments: []byte(`{}`)}}
 	m.mu.Lock()
-	_, _, err = m.authorizeLocked(call)
+	_, _, err := m.authorizeLocked(call)
 	m.mu.Unlock()
 	if err == nil {
 		t.Fatal("authorization accepted an incarnation without lease")

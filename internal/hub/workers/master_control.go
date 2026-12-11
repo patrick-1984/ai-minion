@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sort"
 	"sync"
 	"time"
 
@@ -36,17 +35,15 @@ type MasterControl struct {
 	lanes map[string]*masterLane
 }
 
+// masterLease is the lease of one prepared terminal: it stands on the verified
+// session grants of that incarnation (since v0.34.1 there is no nomination).
 type masterLease struct {
 	binding proto.MasterBinding
 	row     store.BoundMasterRow
-	// master is true for a lease that stands on an active nomination. A lease
-	// with master false stands only on the verified session grants of that
-	// incarnation; its row is not a stored nomination.
-	master bool
 }
 
-// grantLeaseGeneration is the generation of a lease that stands only on
-// verified session grants (it has no nomination and so no stored generation).
+// grantLeaseGeneration is the generation of every lease: a lease stands only
+// on verified session grants, which have no stored generation.
 const grantLeaseGeneration = 1
 
 type masterLane struct {
@@ -189,26 +186,7 @@ func (m *MasterControl) pushLocked(l *masterLane) {
 	}
 	next := map[string]masterLease{}
 	if left > 0 && l.ctx.Err() == nil && m.currentLink(l.info) {
-		ctx, cancel := context.WithTimeout(l.ctx, masterIOTimeout)
-		rows, err := m.db.ListBoundMasters(ctx, l.info.WorkerID)
-		cancel()
-		if err == nil {
-			for _, row := range rows {
-				if !row.Active || row.OwnerID != l.info.OwnerID || !bytes.Equal(row.WorkerPub, l.info.EnrollmentKey[:]) ||
-					!m.eligible(l, row.SessionName, row.IncarnationID) {
-					continue
-				}
-				lease := l.leases[row.IncarnationID]
-				if !lease.master || lease.binding.Generation != row.Generation {
-					lease = masterLease{binding: proto.MasterBinding{
-						IncarnationID: row.IncarnationID, Generation: row.Generation, LeaseID: ops.NewUUIDv7(),
-					}, row: row, master: true}
-				}
-				next[row.IncarnationID] = lease
-				state.Active = append(state.Active, lease.binding)
-			}
-			m.grantLeasesLocked(l, next, &state)
-		}
+		m.grantLeasesLocked(l, next, &state)
 	}
 	for pending := range l.pending {
 		if next[pending.incarnation].binding != l.leases[pending.incarnation].binding {
@@ -224,10 +202,10 @@ func (m *MasterControl) pushLocked(l *masterLane) {
 	l.updates <- state
 }
 
-// grantLeasesLocked adds a lease for every reported candidate that is not a
-// nominated master but whose (Worker, session, incarnation) holds at least one
-// verified session grant. The store checks the owner and the enrollment key
-// of the lane, eligible the report and the share, as for a nomination.
+// grantLeasesLocked adds a lease for every reported candidate whose (Worker,
+// session, incarnation) holds at least one verified session grant. The store
+// checks the owner and the enrollment key of the lane, eligible the report
+// and the share.
 func (m *MasterControl) grantLeasesLocked(l *masterLane, next map[string]masterLease, state *proto.MasterState) {
 	ctx, cancel := context.WithTimeout(l.ctx, masterIOTimeout)
 	sources, err := m.db.VerifiedGrantSources(ctx, l.info.WorkerID, l.info.OwnerID, l.info.EnrollmentKey[:])
@@ -240,7 +218,7 @@ func (m *MasterControl) grantLeasesLocked(l *masterLane, next map[string]masterL
 			continue
 		}
 		lease := l.leases[src.IncarnationID]
-		if lease.master || lease.binding.LeaseID == "" || lease.row.SessionName != src.SessionName {
+		if lease.binding.LeaseID == "" || lease.row.SessionName != src.SessionName {
 			lease = masterLease{binding: proto.MasterBinding{
 				IncarnationID: src.IncarnationID, Generation: grantLeaseGeneration, LeaseID: ops.NewUUIDv7(),
 			}, row: store.BoundMasterRow{
@@ -304,80 +282,6 @@ func (m *MasterControl) eligible(l *masterLane, name, incarnation string) bool {
 	return false
 }
 
-func (m *MasterControl) SetBoundMaster(ctx context.Context, w store.WorkerRow, a ops.ControlSetBoundMasterArgs, actor string) (bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	l := m.lanes[w.ID]
-	verified := l != nil && l.ctx.Err() == nil && m.currentLink(l.info) && m.now().Before(l.expires) &&
-		l.info.OwnerID == w.OwnerID && bytes.Equal(l.info.EnrollmentKey[:], w.Pub) && m.eligible(l, a.SessionName, a.IncarnationID)
-	changed, err := m.db.SetBoundMaster(ctx, w, a, actor, m.now().UnixMilli(), verified)
-	if err == nil && changed && l != nil {
-		m.pushLocked(l)
-	}
-	return changed, err
-}
-
-// MasterView returns the admin-facing evidence and never includes lease IDs.
-func (m *MasterControl) MasterView(ctx context.Context) (map[string]MasterWorkerView, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rows, err := m.db.ListBoundMasters(ctx, "")
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]MasterWorkerView{}
-	type slot struct{ worker, name string }
-	known := map[slot]store.BoundMasterRow{}
-	for _, r := range rows {
-		known[slot{r.WorkerID, r.SessionName}] = r
-		v := out[r.WorkerID]
-		state := "inactive"
-		if r.Active {
-			state = "waiting"
-			if on, ok := m.registry.Get(r.WorkerID); !ok {
-				state = "offline"
-			} else if !on.MasterSessionV1 {
-				state = "unsupported"
-			} else if l := m.lanes[r.WorkerID]; l != nil && l.ctx.Err() == nil && m.currentLink(l.info) && m.now().Before(l.expires) {
-				if lease := l.leases[r.IncarnationID]; lease.binding.Generation == r.Generation && m.eligible(l, r.SessionName, r.IncarnationID) {
-					state = "active"
-				} else if l.report.Seq > 0 && !m.eligible(l, r.SessionName, r.IncarnationID) {
-					// The lane reported and the incarnation is not among its
-					// candidates (also a report with none: the terminal ended).
-					state = "retired"
-				}
-			}
-		}
-		v.Bound = append(v.Bound, ops.ControlBoundMaster{
-			SessionName: r.SessionName, IncarnationID: r.IncarnationID, Generation: r.Generation, Master: r.Active, Attachment: state,
-		})
-		out[r.WorkerID] = v
-	}
-	for id, l := range m.lanes {
-		if l.ctx.Err() != nil || !m.currentLink(l.info) || !m.now().Before(l.expires) {
-			continue
-		}
-		v := out[id]
-		for _, c := range l.report.Candidates {
-			if !m.eligible(l, c.SessionName, c.IncarnationID) {
-				continue
-			}
-			r := known[slot{id, c.SessionName}]
-			active := r.Active && r.IncarnationID == c.IncarnationID
-			state := "ready"
-			if active {
-				state = "waiting"
-				if l.leases[c.IncarnationID].binding.Generation == r.Generation {
-					state = "active"
-				}
-			}
-			v.Candidates = append(v.Candidates, ops.ControlMasterCandidate{MasterCandidate: c, Generation: r.Generation, Master: active, Attachment: state})
-		}
-		out[id] = v
-	}
-	return out, nil
-}
-
 // LiveLease names a terminal incarnation that holds a master lease now. It
 // carries no lease id or generation.
 type LiveLease struct {
@@ -406,11 +310,6 @@ func (m *MasterControl) LiveLeases() []LiveLease {
 	return out
 }
 
-type MasterWorkerView struct {
-	Candidates []ops.ControlMasterCandidate
-	Bound      []ops.ControlBoundMaster
-}
-
 func (m *MasterControl) authorizeLocked(c Call) (*masterLane, masterLease, error) {
 	l := m.lanes[c.Worker.ID]
 	if c.Master == nil || l == nil || l.ctx.Err() != nil || !m.now().Before(l.expires) || !m.currentLink(l.info) ||
@@ -427,40 +326,3 @@ func (m *MasterControl) authorizeLocked(c Call) (*masterLane, masterLease, error
 }
 
 var errMasterDenied = proto.NewError(proto.CodeForbidden, "the session master attachment is inactive or stale")
-
-// Controllers reports attached nominations whose current two-sided grant
-// reaches one shared destination session. It makes no terminal calls.
-func (m *MasterControl) Controllers(ctx context.Context, workerID, session string) ([]ops.ControlChain, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	on, ok := m.registry.Get(workerID)
-	if !ok || on.Pending || !m.registry.hasLiveLink(workerID, on.TranscriptHash) || !m.events.masterShare(workerID, session) {
-		return nil, nil
-	}
-	var out []ops.ControlChain
-	for _, l := range m.lanes {
-		if l.ctx.Err() != nil || !m.currentLink(l.info) || !m.now().Before(l.expires) {
-			continue
-		}
-		for _, lease := range l.leases {
-			// A lease that stands only on verified grants is no nomination.
-			if !lease.master || l.info.WorkerID == workerID || !m.eligible(l, lease.row.SessionName, lease.row.IncarnationID) {
-				continue
-			}
-			if _, err := m.db.BoundMasterTargets(ctx, lease.row, &store.MasterTarget{WorkerID: workerID, OwnerID: on.OwnerID, Sessions: []string{session}}); err != nil {
-				if masterAuthorityError(err) == errMasterDenied {
-					continue
-				}
-				return nil, err
-			}
-			out = append(out, ops.ControlChain{WorkerID: l.info.WorkerID, Worker: l.info.Name, SessionName: lease.row.SessionName})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Worker != out[j].Worker {
-			return out[i].Worker < out[j].Worker
-		}
-		return ops.NaturalCompare(out[i].SessionName, out[j].SessionName) < 0
-	})
-	return out, nil
-}

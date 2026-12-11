@@ -21,8 +21,8 @@ func TestAccessMatrixWorkers(t *testing.T) {
 	f.Grants = []store.SessionGrantRow{{ID: "g1", SourceScope: store.GrantSourceSession, SourceWorkerID: "work", SourceSession: "wb-3",
 		TargetWorkerID: "phone", Level: 1, Authority: store.GrantAuthorityOwner, SourceOwnerID: "u-dana", TargetOwnerID: "u-dana"}}
 	res := AccessMatrix(f, "u-dana", false, "")
-	if !res.Converted || res.OldRules != "" {
-		t.Fatalf("state = %t %q", res.Converted, res.OldRules)
+	if !res.Converted {
+		t.Fatalf("converted = %t", res.Converted)
 	}
 	got := map[string]ops.AccessWorkerFacts{}
 	for _, w := range res.Workers {
@@ -65,9 +65,5 @@ func TestAccessMatrixWorkers(t *testing.T) {
 	}
 	if only := AccessMatrix(f, "u-root", true, "linux"); len(only.Workers) != 1 {
 		t.Errorf("the Worker filter keeps %d Workers", len(only.Workers))
-	}
-	f.Converted, f.OldRules = false, "deferred"
-	if res := AccessMatrix(f, "u-dana", false, ""); res.Converted || res.OldRules != "deferred" {
-		t.Errorf("old rules = %t %q", res.Converted, res.OldRules)
 	}
 }

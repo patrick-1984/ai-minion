@@ -121,11 +121,9 @@ type PrincipalChecker interface {
 
 var _ PrincipalChecker = (*authz.Authorizer)(nil)
 
-// GrantStore reads the session-control grant of a controller session; it
-// returns store.ErrNotFound when the session has none. *store.Store
+// GrantStore reads the session grants of a calling session. *store.Store
 // implements it.
 type GrantStore interface {
-	SessionControl(ctx context.Context, workerID, sessionName string) (store.SessionControlRow, error)
 	// SessionGrantsFor returns the direct session grants of the session
 	// (identified by name), expired and suspended ones included.
 	SessionGrantsFor(ctx context.Context, workerID, sessionName string) ([]store.SessionGrantRow, error)
@@ -856,17 +854,13 @@ var directGrantOps = map[string]bool{
 	ops.OpTargetResolve: true,
 }
 
-// authenticate decides who a call stream speaks for on the operation op. A
-// session-control grant of the source session wins over the key; grant is
-// then the stored targets of the grant (for the re-check), else "". Direct
-// session grants count only for the operations of directGrantOps. The
-// returned actor is set even on failure, for the audit row.
+// authenticate decides who a call stream speaks for on the operation op. The
+// session grants of the source session count only for the operations of
+// directGrantOps and win over the key; grant is then the digest of those
+// grants (for the re-check), else "". The returned actor is set even on
+// failure, for the audit row.
 func (s *CallServer) authenticate(ctx context.Context, workerID, key, source, op string) (pr authz.Principal, actor, grant string, err error) {
 	actor = "worker:" + workerID
-	if grant, err = s.lookupGrant(ctx, workerID, source); err != nil {
-		s.log.Error("workers: cannot read a session-control grant", "worker_id", workerID, "error", err.Error())
-		return authz.Principal{}, actor, "", proto.NewError(proto.CodeInternal, "")
-	}
 	var direct []store.SessionGrantRow
 	if directGrantOps[op] {
 		if direct, err = s.lookupDirect(ctx, workerID, source); err != nil {
@@ -875,27 +869,9 @@ func (s *CallServer) authenticate(ctx context.Context, workerID, key, source, op
 		}
 	}
 	if len(direct) > 0 {
-		// Direct session grants: the session principal carries them beside
-		// the session-control grant (nil scope when it has none).
-		var legacy authz.Scope
-		if grant != "" {
-			var targets []ops.KeyResource
-			if err := json.Unmarshal([]byte(grant), &targets); err != nil {
-				s.log.Error("workers: a session-control grant cannot be read", "worker_id", workerID, "error", err.Error())
-				return authz.Principal{}, actor, "", proto.NewError(proto.CodeInternal, "")
-			}
-			legacy = apikey.NewScope(targets, authz.GrantActions())
-		}
-		return authz.NewWorkerSessionPrincipal(workerID, source, legacy, directGrantsOf(direct)), actor,
-			grant + directDigest(direct, s.cfg.Now()), nil
-	}
-	if grant != "" {
-		var targets []ops.KeyResource
-		if err := json.Unmarshal([]byte(grant), &targets); err != nil {
-			s.log.Error("workers: a session-control grant cannot be read", "worker_id", workerID, "error", err.Error())
-			return authz.Principal{}, actor, "", proto.NewError(proto.CodeInternal, "")
-		}
-		return authz.NewWorkerGrantPrincipal(workerID, apikey.NewScope(targets, authz.GrantActions())), actor, grant, nil
+		// Session grants: the session principal carries them.
+		return authz.NewWorkerSessionPrincipal(workerID, source, nil, directGrantsOf(direct)), actor,
+			directDigest(direct, s.cfg.Now()), nil
 	}
 	if key == "" {
 		return authz.NewWorkerPrincipal(workerID), actor, "", nil
@@ -920,42 +896,11 @@ func (s *CallServer) authenticate(ctx context.Context, workerID, key, source, op
 	return pr, "key:" + id.KeyID, "", nil
 }
 
-// lookupGrant returns the stored targets of the session-control grant of the
-// session source on the Worker, or "" when it has none. The name-only (Claimed)
-// nomination is fenced like a direct grant (sameSessions): the source must be
-// listed now and first seen no later than it was nominated, else it is
-// another terminal under the name and has no grant, also before the session
-// purge has deleted the nomination. A session target of a session-limited
-// acceptance first seen after it was accepted (or not listed) is left out.
-func (s *CallServer) lookupGrant(ctx context.Context, workerID, source string) (string, error) {
-	if source == "" || s.cfg.Grants == nil {
-		return "", nil
-	}
-	row, err := s.cfg.Grants.SessionControl(ctx, workerID, source)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return "", nil
-	case err != nil:
-		return "", err
-	}
-	seen := s.cfg.Sessions
-	if seen == nil {
-		return row.TargetsJSON, nil
-	}
-	if at, ok := seen.FirstSeen(workerID, source); !ok || at > row.CreatedAt {
-		return "", nil
-	}
-	return row.TargetsJSONWithout(func(t store.ControlSessionTarget) bool {
-		at, ok := seen.FirstSeen(t.WorkerID, t.SessionName)
-		return !ok || at > t.NamedAt
-	}), nil
-}
-
 // noGrantText is the refusal of an operation that only a grant reaches, for
 // a caller without one: on a Hub of the one access model it says where a
 // person adds a grant (v0.34.0).
 func (s *CallServer) noGrantText(source string) string {
-	if pg, ok := s.cfg.Grants.(PipeGrantStore); ok && pg.AccessConverted() && source != "" {
+	if source != "" {
 		return "this session holds no grant for another Worker; a person adds one in the Hub under Access"
 	}
 	return "not allowed"
@@ -1003,22 +948,19 @@ func (s *CallServer) lookupDirect(ctx context.Context, workerID, source string) 
 	return kept, nil
 }
 
-// grantKey is the value the re-check of a running call compares: the stored
-// targets of the session-control grant, followed by a digest of the direct
-// grants when the session has any and direct is set (the op is one a direct
-// grant reaches, as in authenticate). Without direct grants it is exactly the
-// stored targets. The digest is taken at the clock of the server, so the key
-// of a grant changes at the instant it expires.
+// grantKey is the value the re-check of a running call compares: a digest of
+// the session grants when direct is set (the op is one a grant reaches, as in
+// authenticate), else "". The digest is taken at the clock of the server, so
+// the key of a grant changes at the instant it expires.
 func (s *CallServer) grantKey(ctx context.Context, workerID, source string, direct bool) (string, error) {
-	grant, err := s.lookupGrant(ctx, workerID, source)
-	if err != nil || !direct {
-		return grant, err
+	if !direct {
+		return "", nil
 	}
 	rows, err := s.lookupDirect(ctx, workerID, source)
 	if err != nil {
 		return "", err
 	}
-	return grant + directDigest(rows, s.cfg.Now()), nil
+	return directDigest(rows, s.cfg.Now()), nil
 }
 
 // directDigest identifies the state of direct grant rows at the time now: it

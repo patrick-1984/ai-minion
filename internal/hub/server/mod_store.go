@@ -44,9 +44,10 @@ func initStore(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
-	// The one access model (v0.34.0): the master sessions become grants,
-	// before the withdrawal list deletes again a converted grant that was
-	// revoked before (a restored backup converts to the same ids).
+	// The one access model: the master sessions become grants (a database
+	// that skipped v0.34.0), and the tables of Minion control are dropped
+	// (v0.34.1), before the withdrawal list deletes again a converted grant
+	// that was revoked before (a restored backup converts to the same ids).
 	if err := convertAccess(ctx, st, cfg); err != nil {
 		_ = st.Close()
 		return err
@@ -83,31 +84,25 @@ func checkStore(ctx context.Context, st *store.Store) error {
 }
 
 // convertAccess converts a database that is not converted to the one access
-// model (accessconv.Start), unless the operator deferred it, and logs the
-// outcome. A conversion that fails its check leaves the database on the old
-// rules (the reason is kept for the Access page). Only a failure to read the
-// withdrawal list stops the start.
+// model and drops the tables of Minion control (accessconv.Start), and logs
+// the outcome. A conversion that fails its check, or a deferred one, stops
+// the start.
 func convertAccess(ctx context.Context, st *store.Store, cfg *Config) error {
 	res, err := accessconv.Start(ctx, st, cfg.DeferAccessConversion)
 	if err != nil {
 		return err
 	}
 	log := cfg.logger()
-	switch {
-	case res.Converted:
+	if res.Converted {
 		log.Info("master sessions converted into grants", "grants", res.Summary.Grants, "suspended", res.Summary.Suspended,
 			"tied", res.Summary.Tied, "pipe", res.Summary.Pipe, "nominations", res.Summary.Nominations,
 			"dropped", accessconv.DroppedTotal(res.Summary))
-	case res.Err != nil:
-		log.Error("the master sessions were not converted into grants; the Hub runs on the old rules of Minion control", "error", res.Err.Error())
-	case res.OldRules != "":
-		log.Warn("the conversion of the master sessions into grants is deferred: the Hub runs on the old rules of Minion control")
+	}
+	if res.Removed {
+		log.Info("the tables of Minion control were dropped (the grants decide since the conversion)")
+	}
+	if cfg.DeferAccessConversion {
+		log.Warn("MINION_ACCESS_CONVERSION=defer has no effect any more: the database is converted")
 	}
 	return nil
 }
-
-// Why a database runs on the old rules (store.AccessOldRulesReason).
-const (
-	AccessReasonDeferred    = accessconv.ReasonDeferred
-	AccessReasonCheckFailed = accessconv.ReasonCheckFailed
-)

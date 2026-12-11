@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+Hub only: Workers do not need this update. Nothing changed in the Worker, the clients (thin clients, Android app, tray, Claude desktop app), the protocol, the access map or signed calls; Workers of v0.31 and later keep working. The release still builds every asset so that installers that pick a version find a complete release. Once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart with no change); set them to manual before the Hub update to keep them on v0.34.0.
+
+### Changed
+
+- **The tables of Minion control are dropped (the removal release of the one access model).** Migration 0054 drops the master sessions, the acceptances ("accepts control from"), "accepts control from all Workers" and the session-bound nominations. It runs only on a database that carries the marker of the conversion: a Hub converted by v0.34.0 drops them at its first start. A database that skipped v0.34.0 is converted first, with the same code and check; when the check fails the Hub commits nothing, keeps the old tables, logs the differences and does not start, and v0.34.0 can still run that database on the old rules. A new database, and one that never used Minion control, is marked converted when it opens. A backup is written before the migration, as for every migration.
+- **`MINION_ACCESS_CONVERSION=defer`** (`access_conversion`) has no old rules to keep any more: a Hub whose database is not converted does not start with it, and it has no effect on a converted one.
+- **Operations removed:** `control_set_master`, `control_set_accept`, `control_set_bound_master`, `control_check`, `session_control_list` and `session_control_set` (the Hub answers `unsupported_op`; use `grant_set`, `grant_bind`, `access_explain`, `grant_list`). `control_set_worker` has only `user_managed` and refuses a member it does not declare (`accept_all` gets `invalid_argument` instead of being ignored); `control_list` lists only the switch **People and API keys**; `access_matrix` sources have no `master` member and the result no `old_rules`.
+- **The old decision paths are gone:** the session-control principal of call streams, the nomination leases of the verified lane (a prepared terminal now holds a lease only through grants tied to it), the file authority of acceptances, the nominations and acceptances in the access maps, the session purge of nominations and acceptances, and the old-rules state of the Access page. The conversion and its check stay for a database that skipped v0.34.0.
+- **Old pages removed:** `/access/control` (Minion control) and `/admin/session-control` lead to the Workers and the Grants of **Access**; the Worker page's Access panel no longer shows "Accepts master sessions from"; the admin overview card of Minion control is now **Access**.
+
+### Fixed
+
+- **Access page: no htmx error in the browser console.** The summary of **Add access** inherited the form's `hx-disabled-elt="find button[type=submit]"` and htmx logged that the selector matched nothing.
+- **A grant from every shared session of a Worker, or from everyone, read "In effect: unknown"** on the Grants list although it worked: the matrix now lists the sessions such a grant covers.
+- **An active grant without a cell in the matrix names what blocks it** when the Workers say so ("Blocked: a Worker is offline", or "the session is not shared" for a target Worker that shares no session or not the named one) instead of "In effect: unknown". The imported grants to offline Workers showed this.
+
 ## v0.34.0
 
 **Workers: update recommended (new session names reuse the lowest free minion-N).** The session naming fix below is in the Worker: a Worker that keeps an older version keeps its old counter and works on with this Hub. Everything else is in the Hub: the one access model changes nothing in the Worker, the clients (thin clients, Android app, tray, Claude desktop app), the protocol, the wire format of the access map or signed calls; Workers of v0.31 to v0.33 keep working with this Hub, and older Workers are decided by the Hub alone as before. Once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart); set them to manual before the Hub update to keep them on v0.33.x.

@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"strings"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -23,23 +22,15 @@ type AccessUser struct {
 type AccessSnapshot struct {
 	Workers []WorkerRow
 	Users   map[string]AccessUser
-	Masters []MasterRow
-	Bound   []BoundMasterRow
-	Accepts []AcceptRow
 	Control map[string]WorkerControlRow
 	Shares  map[string]ops.ShareDecl
 	// Pending are the restrictive share changes that are dispatched and not
 	// settled: a session one of them excludes does not count as shared.
 	Pending []PendingShare
 	Grants  []SessionGrantRow
-	// Converted is true when the database runs on the one access model
-	// (v0.34.0); OldRules is why one that is not converted runs on the old
-	// rules.
+	// Converted is true when the database carries the conversion marker of
+	// the one access model (always, once the Hub started).
 	Converted bool
-	OldRules  string
-	// Withdrawn are the converted grants on the withdrawal list that a
-	// database on the old rules skips (empty for a converted one).
-	Withdrawn ConvertWithdrawn
 }
 
 // AccessSnapshot reads the access facts in one read-only transaction: every
@@ -55,23 +46,8 @@ func (s *Store) AccessSnapshot(ctx context.Context) (AccessSnapshot, error) {
 	if err := s.readAccessSnapshot(ctx, tx, &out); err != nil {
 		return AccessSnapshot{}, fmt.Errorf("store: access snapshot: %w", err)
 	}
-	out.Converted, out.OldRules = s.AccessConverted(), s.AccessOldRulesReason()
-	if !out.Converted {
-		out.Withdrawn = s.withdrawnNow()
-	}
+	out.Converted = s.AccessConverted()
 	return out, nil
-}
-
-// legacyAccessQuery reports whether a query of the snapshot reads a table of
-// the old rules (master sessions, bound nominations, acceptances), which a
-// converted database does not read.
-func legacyAccessQuery(q string) bool {
-	for _, t := range []string{"FROM master_session", "FROM bound_master_session", "FROM control_accept"} {
-		if strings.Contains(q, t) {
-			return true
-		}
-	}
-	return false
 }
 
 // accessRows runs one query of the snapshot and scans every row.
@@ -121,40 +97,11 @@ func (s *Store) readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessS
 			out.Users[id] = u
 			return err
 		}},
-		{`SELECT worker_id, session_name, COALESCE(legacy_targets_json, ''), created_by, created_at
-		  FROM master_session ORDER BY worker_id, session_name`, func(r *sql.Rows) error {
-			var m MasterRow
-			err := r.Scan(&m.WorkerID, &m.SessionName, &m.LegacyTargetsJSON, &m.CreatedBy, &m.CreatedAt)
-			out.Masters = append(out.Masters, m)
-			return err
-		}},
-		{`SELECT ` + boundMasterColumns + ` FROM bound_master_session ORDER BY worker_id, session_name`, func(r *sql.Rows) error {
-			b, err := scanBoundMaster(r)
-			out.Bound = append(out.Bound, b)
-			return err
-		}},
-		{`SELECT target_worker_id, source_worker_id, sessions_json, created_by, created_at
-		  FROM control_accept ORDER BY target_worker_id, source_worker_id`, func(r *sql.Rows) error {
-			var a AcceptRow
-			var sess sql.NullString
-			if err := r.Scan(&a.TargetWorkerID, &a.SourceWorkerID, &sess, &a.CreatedBy, &a.CreatedAt); err != nil {
-				return err
-			}
-			if sess.Valid {
-				// As ListAccepts: an unreadable limit names no session.
-				_ = json.Unmarshal([]byte(sess.String), &a.Sessions)
-				if a.Sessions == nil {
-					a.Sessions = []string{}
-				}
-			}
-			out.Accepts = append(out.Accepts, a)
-			return nil
-		}},
-		{`SELECT worker_id, user_managed, accept_all FROM worker_control`, func(r *sql.Rows) error {
+		{`SELECT worker_id, user_managed FROM worker_control`, func(r *sql.Rows) error {
 			var c WorkerControlRow
-			var um, all int
-			err := r.Scan(&c.WorkerID, &um, &all)
-			c.UserManaged, c.AcceptAll = um == 1, all == 1
+			var um int
+			err := r.Scan(&c.WorkerID, &um)
+			c.UserManaged = um == 1
 			out.Control[c.WorkerID] = c
 			return err
 		}},
@@ -186,22 +133,9 @@ func (s *Store) readAccessSnapshot(ctx context.Context, tx *sql.Tx, out *AccessS
 			return err
 		}},
 	}
-	converted := s.AccessConverted()
 	for _, st := range steps {
-		if converted && legacyAccessQuery(st.query) {
-			// One access model (v0.34.0): no master reach; the old tables are
-			// not read at all.
-			continue
-		}
 		if err := accessRows(ctx, tx, st.query, st.scan); err != nil {
 			return err
-		}
-	}
-	if converted {
-		// accept_all is no setting any more; the user-managed switch stays.
-		for id, c := range out.Control {
-			c.AcceptAll = false
-			out.Control[id] = c
 		}
 	}
 	return nil
