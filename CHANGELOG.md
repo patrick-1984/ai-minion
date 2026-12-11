@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.34.1
 
 Hub only: Workers do not need this update. Nothing changed in the Worker, the clients (thin clients, Android app, tray, Claude desktop app), the protocol, the access map or signed calls; Workers of v0.31 and later keep working. The release still builds every asset so that installers that pick a version find a complete release. Once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart with no change); set them to manual before the Hub update to keep them on v0.34.0.
 
