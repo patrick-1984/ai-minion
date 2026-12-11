@@ -582,7 +582,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
 
 | Name | Version |
 | --- | --- |
-| Go | 1.27.4 |
+| Go | 1.27.5 |
 | github.com/coreos/go-oidc/v3 | v3.21.0 |
 | golang.org/x/oauth2 | v0.38.0 |
 | golang.org/x/crypto (argon2, chacha20poly1305) | v0.58.1-0.20261009181718-2f1f834330b2 |

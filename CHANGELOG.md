@@ -12,6 +12,10 @@ Hub only: Workers do not need this update. Nothing changed in the Worker, the cl
 - **The old decision paths are gone:** the session-control principal of call streams, the nomination leases of the verified lane (a prepared terminal now holds a lease only through grants tied to it, and the lease ends with the last of them also while grants by name of the session remain), the file authority of acceptances, the nominations and acceptances in the access maps, the session purge of nominations and acceptances, and the old-rules state of the Access page. The conversion and its check stay for a database that skipped v0.34.0.
 - **Old pages removed:** `/access/control` (Minion control) and `/admin/session-control` lead to the Workers and the Grants of **Access**; the Worker page's Access panel no longer shows "Accepts master sessions from"; the admin overview card of Minion control is now **Access**.
 
+### Security
+
+- Built with Go 1.27.5 and golang.org/x/net 0.64.0 (with x/crypto 0.60.0, x/term 0.48.0, x/text 0.44.0 and x/sync 0.25.0, which it needs): the fixes of GO-2026-7049, GO-2026-7051, GO-2026-7052, GO-2026-7039 and GO-2026-7038 (net/http and its HTTP/2, IDNA, mime/multipart, encoding/json).
+
 ### Fixed
 
 - **Access page: no htmx error in the browser console.** The summary of **Add access** inherited the form's `hx-disabled-elt="find button[type=submit]"` and htmx logged that the selector matched nothing.
