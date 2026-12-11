@@ -178,10 +178,14 @@ func OpenContext(ctx context.Context, dir string, opts ...Option) (*Store, error
 		_ = db.Close()
 		return nil, fmt.Errorf("store: open database %q: %w", dbPath, err)
 	}
-	if _, err := migrate(ctx, db, abs, cfg.migrations, cfg.clock, holdAccessRemoval); err != nil {
+	res, err := migrate(ctx, db, abs, cfg.migrations, cfg.clock, holdAccessRemoval)
+	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: migrate database: %w", err)
 	}
+	// A database is fresh when this opening created it: its first migration
+	// ran now.
+	fresh := len(res.Applied) > 0 && res.Applied[0] == 1
 	st := &Store{db: db, box: box, dir: abs, migrations: cfg.migrations, migrationDir: abs, clock: cfg.clock}
 	if st.auditExport, err = auditExportColumn(ctx, db); err != nil {
 		_ = db.Close()
@@ -196,7 +200,7 @@ func OpenContext(ctx context.Context, dir string, opts ...Option) (*Store, error
 		return nil, err
 	}
 	if !cfg.holdRemoval {
-		if err := st.removeOldModel(ctx); err != nil {
+		if err := st.removeOldModel(ctx, fresh); err != nil {
 			_ = db.Close()
 			return nil, err
 		}

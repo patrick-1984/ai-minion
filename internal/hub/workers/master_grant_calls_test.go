@@ -194,3 +194,33 @@ func TestVerifiedReadEndsWhenItsGrantIsRevokedWhileTheTargetStalls(t *testing.T)
 		t.Fatal("an admitted read outlived the revoke of its only grant")
 	}
 }
+
+// A lease stands on the grants tied to its incarnation: once the last of
+// them is revoked, a grant by name of the same session does not keep the
+// verified lane open (it is served by the call stream, Claimed).
+func TestLeaseEndsWithItsLastTiedGrant(t *testing.T) {
+	r := newMasterRig(t)
+	m := r.master
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if _, err := m.db.PutSessionGrant(ctx, store.SessionGrantRow{SourceWorkerID: r.source.ID, SourceSession: "prepared",
+		TargetWorkerID: r.target.ID, TargetSession: "build", Level: 2, Authority: store.GrantAuthorityOwner, GrantedBy: "owner",
+		SourceOwnerID: "owner", TargetOwnerID: "owner"}, 0, store.GrantWrite{ActorID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	call := r.call(ops.OpWorkersList)
+	if _, _, err := m.masterAuthority(ctx, call); err != nil {
+		t.Fatalf("with the tied grant: %v", err)
+	}
+	// Revoke the tied grant without a refresh of the lane: the next call
+	// already finds no tied grant.
+	if _, err := m.db.RevokeSessionGrant(ctx, r.base.ID, r.base.Revision, store.GrantWrite{ActorID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.masterAuthority(ctx, call); !errors.Is(err, errMasterDenied) {
+		t.Fatalf("a grant by name kept the verified lane: %v", err)
+	}
+	if len(r.lane.leases) != 0 {
+		t.Fatalf("the lease stayed: %+v", r.lane.leases)
+	}
+}

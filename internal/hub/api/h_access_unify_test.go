@@ -228,3 +228,56 @@ func TestAccessMatrixListsWorkerWideAndEveryoneSources(t *testing.T) {
 		}
 	}
 }
+
+// Every grant has its own effect, also where another grant wins the cell,
+// counted over distinct target sessions; a grant from every shared session of
+// a Worker is no row for a viewer who owns only the target.
+func TestAccessMatrixGrantEffects(t *testing.T) {
+	f := ownersCase()
+	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	f.Workers[1].Sessions = []string{"shell", "db"}
+	f.Workers = append(f.Workers, AccessWorker{ID: "erin", Name: "erin-pc", Owner: "erin", OwnerID: "u-erin", OwnerActive: true, Online: true,
+		AgentOnly: true, Sessions: []string{"e1", "e2"}})
+	f.Shares["erin"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	f.Admins["u-root"] = true
+	owner := func(id, scope, src, session, target, ts string, level int) store.SessionGrantRow {
+		return store.SessionGrantRow{ID: id, SourceScope: scope, SourceWorkerID: src, SourceSession: session, TargetWorkerID: target,
+			TargetSession: ts, Level: level, Authority: store.GrantAuthorityOwner, GrantedBy: "u-dana", SourceOwnerID: "u-dana", TargetOwnerID: "u-dana"}
+	}
+	wideErin := store.SessionGrantRow{ID: "g-erin", SourceScope: store.GrantSourceWorker, SourceWorkerID: "erin", TargetWorkerID: "linux",
+		TargetSession: "db", Level: 1, Authority: store.GrantAuthorityAdmin, GrantedBy: "u-root", SourceOwnerID: "u-erin", TargetOwnerID: "u-dana"}
+	f.Grants = []store.SessionGrantRow{
+		owner("g-wide", store.GrantSourceWorker, "work", "", "linux", "", 1), // View on shell and db, from wb-3 and boss
+		owner("g-ctl", store.GrantSourceSession, "work", "wb-3", "linux", "shell", 3),
+		wideErin,
+	}
+	m := AccessMatrix(f, "u-dana", false, "")
+	got := map[string]ops.AccessGrantEffect{}
+	for _, ge := range m.Grants {
+		got[ge.ID] = ge
+	}
+	if ge := got["g-wide"]; ge.InEffect != ops.AccessLevelView || ge.Covered != 2 || ge.Reached != 2 {
+		t.Errorf("g-wide = %+v (two target sessions, from two sources)", ge)
+	}
+	if ge := got["g-ctl"]; ge.InEffect != ops.AccessLevelControl || ge.Covered != 1 {
+		t.Errorf("g-ctl = %+v", ge)
+	}
+	if ge := got["g-erin"]; ge.InEffect != ops.AccessLevelView || ge.Covered != 1 {
+		t.Errorf("g-erin = %+v (dana owns its target)", ge)
+	}
+	for _, s := range m.Sources {
+		if s.WorkerID == "erin" {
+			t.Errorf("dana sees a row of erin's sessions: %+v", s)
+		}
+	}
+	// The administrator sees erin's sessions as rows.
+	rows := 0
+	for _, s := range AccessMatrix(f, "u-root", true, "").Sources {
+		if s.WorkerID == "erin" {
+			rows++
+		}
+	}
+	if rows != 2 {
+		t.Errorf("the administrator sees %d rows of erin", rows)
+	}
+}

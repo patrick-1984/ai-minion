@@ -135,6 +135,27 @@ type AccessMatrixResult struct {
 	// one, anyone else their own), with what they share and the grants that
 	// touch them: the Workers table of the Access page.
 	Workers []AccessWorkerFacts `json:"workers"`
+	// Grants are what each grant the caller may see gives by itself now
+	// (v0.34.1): a cell names only the grant that wins its pair, so a grant
+	// that another one outranks has no cell of its own. A grant that covers
+	// no live session now is not listed.
+	Grants []AccessGrantEffect `json:"grants,omitempty"`
+}
+
+// AccessGrantEffect is what one grant gives by itself now, over the live
+// target sessions it covers (counted once each, whatever the number of
+// source sessions).
+type AccessGrantEffect struct {
+	ID string `json:"id"`
+	// InEffect is the highest level it gives now on any covered session;
+	// empty when every one is blocked.
+	InEffect string `json:"in_effect,omitempty"`
+	// Covered and Reached count the target sessions it covers and those on
+	// which it is in effect now.
+	Covered int `json:"covered"`
+	Reached int `json:"reached"`
+	// BlockedBy is the first blocking layer of a grant in effect nowhere.
+	BlockedBy string `json:"blocked_by,omitempty"`
 }
 
 // AccessWorkerFacts is one Worker of the Access page.

@@ -521,13 +521,62 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 	}
 	var covered []found
 	used := map[[2]string]bool{}
+	// What each grant gives by itself, over the distinct target sessions
+	// it covers (any source session).
+	type effect struct {
+		level            string
+		covered, reached map[[2]string]bool
+		blocked          string
+	}
+	effects := map[string]*effect{}
 	for _, s := range sources {
 		src, ok := e.workers[s.worker]
 		if !ok {
 			continue
 		}
+		// Only the Workers a grant of this source names are visited.
+		reach := map[string]bool{}
+		for _, g := range e.sourceGrants(src.ID, s.session) {
+			reach[g.TargetWorkerID] = true
+		}
 		var cells []found
 		for _, t := range targets {
+			if !reach[t.ID] || src.ID == t.ID {
+				continue
+			}
+			for _, g := range e.sourceGrants(src.ID, s.session) {
+				if g.TargetWorkerID != t.ID || !own(src) && !own(t) && !all {
+					continue
+				}
+				for _, name := range t.Sessions {
+					if g.TargetSession != "" && g.TargetSession != name || !slices.Contains(t.Sessions, name) {
+						continue
+					}
+					v := e.grantVerdict(g, src, t, name)
+					ef := effects[g.ID]
+					if ef == nil {
+						ef = &effect{covered: map[[2]string]bool{}, reached: map[[2]string]bool{}}
+						effects[g.ID] = ef
+					}
+					key := [2]string{t.ID, name}
+					ef.covered[key] = true
+					if v.InEffect != "" {
+						ef.reached[key] = true
+						if accessRank(v.InEffect) > accessRank(ef.level) {
+							ef.level = v.InEffect
+						}
+					} else if ef.blocked == "" {
+						ef.blocked = v.Blocked
+					}
+				}
+			}
+			if s.wide && !all && !own(src) {
+				// A source only through a grant of its Worker or of
+				// everyone is a row for its owner and an administrator;
+				// anyone else sees what the grant gives, not how many
+				// sessions it has.
+				continue
+			}
 			if !own(src) && !own(t) || only != "" && only != src.ID && only != t.ID {
 				continue
 			}
@@ -585,6 +634,19 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 	for _, c := range covered {
 		c.cell.Target = index[[2]string{c.worker, c.session}]
 		res.Cells = append(res.Cells, c.cell)
+	}
+	ids := make([]string, 0, len(effects))
+	for id := range effects {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		ef := effects[id]
+		ge := ops.AccessGrantEffect{ID: id, Covered: len(ef.covered), Reached: len(ef.reached), InEffect: ef.level}
+		if ef.level == "" {
+			ge.BlockedBy = ef.blocked
+		}
+		res.Grants = append(res.Grants, ge)
 	}
 	return res
 }

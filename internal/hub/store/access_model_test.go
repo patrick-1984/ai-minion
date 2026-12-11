@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"path/filepath"
 	"testing"
+	"testing/fstest"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -122,8 +125,9 @@ func TestAccessRemovalWaitsForTheMarker(t *testing.T) {
 	}
 }
 
-// A new database, and one whose tables of Minion control hold nothing, is
-// converted (an empty conversion) and loses the old tables when it opens.
+// A new database is converted (an empty conversion) and loses the old tables
+// when it opens. An existing database that is not converted waits for the
+// conversion of the Hub start, also when its old tables hold nothing.
 func TestAccessRemovalOfAnEmptyOldModelAtOpen(t *testing.T) {
 	s := openTest(t)
 	if !s.AccessConverted() || !oldTablesGone(t, s) {
@@ -143,10 +147,17 @@ func TestAccessRemovalOfAnEmptyOldModelAtOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s2.Close() })
-	if !s2.AccessConverted() || !oldTablesGone(t, s2) {
-		t.Fatalf("empty old model: converted %v, old tables gone %v", s2.AccessConverted(), oldTablesGone(t, s2))
+	ctx := context.Background()
+	if pending, err := s2.AccessRemovalPending(ctx); s2.AccessConverted() || err != nil || !pending || oldTablesGone(t, s2) {
+		t.Fatalf("existing database: converted %v, pending %v (%v), old tables gone %v", s2.AccessConverted(), pending, err, oldTablesGone(t, s2))
 	}
-	if c, err := s2.WorkerControl(context.Background(), "w1"); err != nil || c.UserManaged {
+	if _, err := s2.ConvertAccess(ctx, ConvertOptions{Check: func(AccessConversion) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.ApplyAccessRemoval(ctx); err != nil || !oldTablesGone(t, s2) {
+		t.Fatalf("removal: %v, old tables gone %v", err, oldTablesGone(t, s2))
+	}
+	if c, err := s2.WorkerControl(ctx, "w1"); err != nil || c.UserManaged {
 		t.Fatalf("the switch did not survive the removal: %+v, %v", c, err)
 	}
 }
@@ -275,5 +286,67 @@ func TestAuditGrantPairReadsTheScopes(t *testing.T) {
 		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
 			t.Errorf("%s %s %q = %+v, want %+v", c.source, c.target, c.detail, got, c.want)
 		}
+	}
+}
+
+// Once 0054 is applied nothing is held: a later migration runs when the
+// database opens.
+func TestAMigrationAfterTheRemovalRunsAtOpen(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	files := fstest.MapFS{}
+	entries, err := fs.ReadDir(hubMigrations, migrationsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := fs.ReadFile(hubMigrations, migrationsDir+"/"+e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["m/"+e.Name()] = &fstest.MapFile{Data: b}
+	}
+	files["m/9999_after_removal.sql"] = &fstest.MapFile{Data: []byte(`CREATE TABLE after_removal (id INTEGER PRIMARY KEY);`)}
+	s, err = Open(dir, WithMigrations(files, "m"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if !tableExists(t, s, "after_removal") {
+		t.Fatal("the migration after 0054 was held")
+	}
+}
+
+// A backup of a database that v0.34.0 converted (schema 53 with the marker)
+// loses the tables of Minion control in the staged copy, before the restore
+// installs it: nothing is migrated in the data directory afterwards.
+func TestRestoreOfAConvertedArchiveDropsTheOldTablesInTheStagedCopy(t *testing.T) {
+	ctx := context.Background()
+	s, dir := accessFleet(t)
+	cvExec(t, s, `INSERT INTO access_conversion (id, converted_at, summary) VALUES (1, 1, '{}')`)
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "converted.tar.gz")
+	if _, err := Backup(ctx, dir, archive, "test"); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if _, err := Restore(ctx, archive, dest, true); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn(filepath.Join(dest, DBFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('master_session','control_accept','bound_master_session','bound_master_request')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("old tables in the restored copy: %d, %v", n, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, accessRemovalVersion).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("0054 in the restored copy: %d, %v", n, err)
 	}
 }

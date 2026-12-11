@@ -453,3 +453,22 @@ func TestAccessGrantWithoutCellsNamesTheWorkerLayer(t *testing.T) {
 	mustHave(t, g2, "Blocked: "+accessBlockText(ops.AccessBlockedWorkerOffline))
 	mustHave(t, g3row, "Blocked: "+accessBlockText(ops.AccessBlockedNotShared))
 }
+
+// The Grants list reads what each grant gives by itself from the matrix
+// (v0.34.1), also a grant another one outranks on every cell.
+func TestAccessGrantEffectOfAnOutrankedGrant(t *testing.T) {
+	list := grantFixture()
+	list.Grants[1].Suspended, list.Grants[1].State = false, ops.GrantStateActive
+	matrix := ops.AccessMatrixResult{
+		Sources: []ops.AccessSource{{WorkerID: "wA", Session: "wb-4"}},
+		Targets: []ops.AccessTarget{{WorkerID: "wB", Session: "wb-3"}},
+		Cells:   []ops.AccessCell{{Source: 0, Target: 0, Granted: "control", InEffect: "control", Via: "g-other"}},
+		Grants: []ops.AccessGrantEffect{{ID: "g1", InEffect: "view", Covered: 1, Reached: 1},
+			{ID: "g2", InEffect: "control", Covered: 3, Reached: 2}},
+	}
+	connect(t, newFakeOps().reply(ops.OpGrantList, list).reply(ops.OpAccessMatrix, matrix))
+	body := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
+	g1, g2, _ := strings.Cut(body, `<tr id="grant-g2"`)
+	mustHave(t, g1, `<span class="grant-effect">In effect: View</span>`)
+	mustHave(t, g2, `<span class="grant-effect">In effect: Control on 2 of 3 sessions</span>`)
+}

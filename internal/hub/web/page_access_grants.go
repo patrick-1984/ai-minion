@@ -500,6 +500,26 @@ func grantEffect(g GrantRow, m *ops.AccessMatrixResult) GrantEffect {
 	}
 	var e GrantEffect
 	if m != nil && g.ID != "" {
+		// What the grant gives by itself (v0.34.1): the cells name only the
+		// grant that wins each pair.
+		for _, ge := range m.Grants {
+			if ge.ID != g.ID {
+				continue
+			}
+			e = GrantEffect{Known: true, Level: ge.InEffect, BlockedBy: ge.BlockedBy, Reached: ge.Reached, Covered: ge.Covered}
+			if e.Level != "" {
+				e.BlockedBy = ""
+				return e
+			}
+			if e.BlockedBy == "" {
+				return GrantEffect{}
+			}
+			return e
+		}
+	}
+	if m != nil && g.ID != "" && len(m.Grants) == 0 {
+		// A Hub before v0.34.1 has no grant effects: the cells it credits
+		// to this grant.
 		for _, c := range m.Cells {
 			if c.Via != g.ID || c.Source < 0 || c.Source >= len(m.Sources) || c.Target < 0 || c.Target >= len(m.Targets) {
 				continue

@@ -91,9 +91,15 @@ func (m *MasterControl) authorityLocked(check context.Context, c Call, l *master
 	if err != nil {
 		return masterAuth{}, err
 	}
-	if len(direct) == 0 {
-		// The last verified grant is gone (revoked or unbound): the lease
-		// ends now, not at the next report.
+	// A lease stands on the grants tied to its incarnation: when the last of
+	// them is gone (revoked or untied) the lease ends now, not at the next
+	// report, also while grants by name of the session remain (those are
+	// served by the call stream, Claimed).
+	tied := false
+	for _, g := range direct {
+		tied = tied || g.SourceIncarnation != "" && g.SourceIncarnation == lease.binding.IncarnationID
+	}
+	if !tied {
 		m.pushLocked(l)
 		return masterAuth{}, errMasterDenied
 	}

@@ -35,10 +35,11 @@ const accessRemovalVersion = 54
 // database without the conversion marker.
 var ErrAccessNotConverted = errors.New("store: the database is not converted to the one access model")
 
-// holdAccessRemoval holds migration 0054 (and every later one) in the
-// migrations that run when a database opens; [Store.ApplyAccessRemoval]
-// applies it once the conversion committed.
-func holdAccessRemoval(version int) bool { return version >= accessRemovalVersion }
+// holdAccessRemoval holds a pending migration 0054 in the migrations that run
+// when a database opens (the runner keeps every later one pending too);
+// [Store.ApplyAccessRemoval] applies it once the conversion committed. Once
+// 0054 is applied nothing is held: a later migration runs at open.
+func holdAccessRemoval(version int) bool { return version == accessRemovalVersion }
 
 // accessModel is the state of the database, kept by the Store.
 type accessModel struct {
@@ -85,17 +86,20 @@ func (s *Store) ApplyAccessRemoval(ctx context.Context) error {
 }
 
 // removeOldModel applies the removal when the database opens: at once for a
-// converted database, and for one whose old tables hold nothing (a new
-// database, or one that never used Minion control): it gets the marker of an
-// empty conversion, without an audit row or a new policy revision, since no
-// access changes. A database with old settings waits for the conversion and
-// its check at the start of the Hub.
-func (s *Store) removeOldModel(ctx context.Context) error {
+// converted database, and for a database created by this opening (fresh):
+// it gets the marker of an empty conversion, without an audit row or a new
+// policy revision, since there is no access to change. Every other database
+// that is not converted waits for the conversion and its check at the start
+// of the Hub (accessconv.Start), which also honours the deferring option.
+func (s *Store) removeOldModel(ctx context.Context, fresh bool) error {
 	pending, err := s.AccessRemovalPending(ctx)
 	if err != nil || !pending {
 		return err
 	}
 	if !s.AccessConverted() {
+		if !fresh {
+			return nil
+		}
 		empty, err := s.oldModelEmpty(ctx)
 		if err != nil || !empty {
 			return err
