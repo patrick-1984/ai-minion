@@ -214,24 +214,3 @@ func parseConvertLimit(legacy string) (lim convertLimit, readable bool) {
 	}
 	return lim, true
 }
-
-// narrow returns what the limit leaves of one accepted target: all reports
-// the whole Worker, otherwise the named sessions. session "" asks for the
-// whole Worker.
-func (l convertLimit) narrow(worker, session string) (all bool, names []string) {
-	switch {
-	case !l.limited || l.whole[worker]:
-		if session == "" {
-			return true, nil
-		}
-		return false, []string{session}
-	case session == "":
-		return false, l.sessions[worker]
-	}
-	for _, n := range l.sessions[worker] {
-		if n == session {
-			return false, []string{session}
-		}
-	}
-	return false, nil
-}

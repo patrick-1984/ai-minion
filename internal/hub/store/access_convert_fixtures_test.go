@@ -2,7 +2,6 @@ package store
 
 import (
 	"bytes"
-	"encoding/json"
 	"testing"
 )
 
@@ -50,18 +49,8 @@ func cvAccept(t *testing.T, s *Store, target, source string, sessions any) {
 		target, source, sessions)
 }
 
-func cvAcceptAll(t *testing.T, s *Store, worker string) {
-	t.Helper()
-	cvExec(t, s, `INSERT INTO worker_control(worker_id,user_managed,accept_all) VALUES(?,1,1)`, worker)
-}
-
 func cvBound(t *testing.T, s *Store, i int, worker, owner, session string, active bool, legacy string) {
 	t.Helper()
 	cvExec(t, s, `INSERT INTO bound_master_session(worker_id,owner_id,session_name,incarnation_id,worker_pub,generation,active,legacy_targets_json,changed_at)
 	 VALUES(?,?,?,?,?,1,?,?,1)`, worker, owner, session, "inc-"+worker+"-"+session, cvPub(i), active, legacy)
-}
-
-func cvJSON(v any) string {
-	b, _ := json.Marshal(v)
-	return string(b)
 }

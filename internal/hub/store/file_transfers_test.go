@@ -17,8 +17,6 @@ const (
 	v0240Schema          = 43
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 // Migrations 0042 and 0043 on a database at v0.23.0's schema: every stored
 // grant, acceptance and Worker reads as no file access / the default, and the
 // new tables of both exist.
