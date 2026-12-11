@@ -16,7 +16,7 @@ import (
 // no grant reaches it, phone is offline.
 func oneMatrix(converted bool) ops.AccessMatrixResult {
 	return ops.AccessMatrixResult{Sources: []ops.AccessSource{}, Targets: []ops.AccessTarget{}, Cells: []ops.AccessCell{},
-		Converted: converted, OldRules: "the conversion to grants was deferred by the operator",
+		Converted: converted,
 		Workers: []ops.AccessWorkerFacts{
 			{WorkerID: "wL", WorkerName: "linux-pc", Owner: "alice", Online: true, Shares: 0, SharesKnown: true, PeopleAndKeys: true},
 			{WorkerID: "wP", WorkerName: "phone", Owner: "alice", PeopleAndKeys: false, GrantsIn: 2},
@@ -69,32 +69,9 @@ func TestAccessPagePeopleSwitch(t *testing.T) {
 	mustHave(t, rec.Body.String(), `id="workers"`, "Persons and API keys may no longer use the sessions of linux-pc. Sessions of other Workers are not affected")
 }
 
-// A Hub that still runs on the old rules says so, with the reason; one that
-// cannot tell (the matrix is unreadable) says nothing about it.
-func TestAccessPageOldRulesBanner(t *testing.T) {
-	connect(t, newFakeOps().reply(ops.OpAccessMatrix, oneMatrix(false)).reply(ops.OpGrantList, ops.GrantListResult{}))
-	s := adminServer(t)
-	body := get(t, s, pathAccess, "X-Test-Session", adminHeader).Body.String()
-	mustHave(t, body, `<div class="notice notice-warning access-old-rules" role="note">`, "This Hub still runs on the old rules of Minion control.",
-		"the conversion to grants was deferred by the operator.", `<a href="/access/control">Minion control</a>`)
-	mustNotHave(t, get(t, s, pathAccess, "X-Test-Session", ownerHeader).Body.String(), `<a href="/access/control">`)
-	connect(t, newFakeOps().reply(ops.OpGrantList, ops.GrantListResult{}))
-	mustNotHave(t, get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String(), "access-old-rules")
-	connect(t, newFakeOps().reply(ops.OpAccessMatrix, oneMatrix(true)).reply(ops.OpGrantList, ops.GrantListResult{}))
-	converted := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
-	mustNotHave(t, converted, "access-old-rules")
-	// The matrix of a converted Hub has no master reach: no star in its
-	// legend.
-	m := accessFixture()
-	m.Converted = true
-	connect(t, newFakeOps().reply(ops.OpAccessMatrix, m).reply(ops.OpGrantList, ops.GrantListResult{}))
-	legend := get(t, adminServer(t), pathAccess, "X-Test-Session", adminHeader).Body.String()
-	mustHave(t, legend, `<b>V</b> View`)
-	mustNotHave(t, legend, `<b>★</b> via master`)
-}
-
-// The old addresses lead to their section, with their query; Minion control
-// leads to the Workers on a converted Hub and stays on a Hub on the old rules.
+// The old addresses lead to their section, with their query; the pages of
+// Minion control and session control (removed in v0.34.1) lead to the
+// Workers and the Grants, for everyone.
 func TestAccessPageOldAddressesRedirect(t *testing.T) {
 	connect(t, newFakeOps().reply(ops.OpAccessMatrix, oneMatrix(true)).reply(ops.OpControlList, ops.ControlListResult{}))
 	s := adminServer(t)
@@ -104,25 +81,17 @@ func TestAccessPageOldAddressesRedirect(t *testing.T) {
 		pathAccessGrants:                            "/access#grants",
 		pathAccessWhy + "?source=a%7Cb&target=c%7C": "/access?source=a%7Cb&target=c%7C#why",
 		pathMinionControl:                           "/access#workers",
+		pathAdminSessionControl:                     "/access#grants",
 	} {
 		rec := get(t, s, path, "X-Test-Session", adminHeader)
 		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != want {
 			t.Errorf("GET %s = %d to %q, want 303 to %q", path, rec.Code, rec.Header().Get("Location"), want)
 		}
 	}
-	// On a converted Hub Minion control is no page for anyone: a signed-in
-	// person who is no administrator lands on the Workers of Access too.
+	// A signed-in person who is no administrator lands on the Workers of
+	// Access too.
 	if rec := get(t, s, pathMinionControl, "X-Test-Session", userHeader); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/access#workers" {
 		t.Errorf("a user's GET %s = %d to %q, want 303 to /access#workers", pathMinionControl, rec.Code, rec.Header().Get("Location"))
-	}
-	// The legacy page of a Hub on the old rules stays for administrators.
-	connect(t, newFakeOps().reply(ops.OpAccessMatrix, oneMatrix(false)).reply(ops.OpControlList, ops.ControlListResult{}))
-	s = adminServer(t)
-	if rec := get(t, s, pathMinionControl, "X-Test-Session", adminHeader); rec.Code != http.StatusOK {
-		t.Errorf("Minion control on the old rules = %d", rec.Code)
-	}
-	if rec := get(t, s, pathMinionControl, "X-Test-Session", userHeader); rec.Code != http.StatusNotFound {
-		t.Errorf("a user's Minion control on the old rules = %d, want 404", rec.Code)
 	}
 }
 

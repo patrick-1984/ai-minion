@@ -47,37 +47,4 @@ func TestAppsInstallFlag(t *testing.T) {
 	if g, err = f.s.BindSessionGrant(ctx, g.ID, "", g.Revision, GrantWrite{ActorID: "alice"}); err != nil || g.AppsInstall {
 		t.Fatalf("unbound = %+v, %v", g, err)
 	}
-
-	base := AcceptRow{TargetWorkerID: f.b.ID, SourceWorkerID: f.a.ID, CreatedBy: "alice", CreatedAt: 1}
-	if err := f.s.PutAcceptIfOwners(ctx, base, "alice", "alice"); err != nil {
-		t.Fatal(err)
-	}
-	read := func() AcceptRow {
-		t.Helper()
-		rows, err := f.s.ListAccepts(ctx)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("accepts = %+v, %v", rows, err)
-		}
-		return rows[0]
-	}
-	if r := read(); *r.AppsInstall {
-		t.Fatalf("new acceptance = %+v", r)
-	}
-	if fa, err := f.s.FileAcceptances(ctx, f.a.ID); err != nil || len(fa) != 0 {
-		t.Fatalf("flag rows without a flag = %+v, %v", fa, err)
-	}
-	with := base
-	with.AppsInstall = boolPtr(true)
-	if err := f.s.PutAcceptIfOwners(ctx, with, "alice", "alice"); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.PutAcceptIfOwners(ctx, base, "alice", "alice"); err != nil {
-		t.Fatal(err)
-	}
-	if r := read(); !*r.AppsInstall || *r.FilesPush || *r.FilesPull {
-		t.Fatalf("kept = %+v", r)
-	}
-	if fa, err := f.s.FileAcceptances(ctx, f.a.ID); err != nil || len(fa) != 1 || !*fa[0].AppsInstall {
-		t.Fatalf("flag rows = %+v, %v", fa, err)
-	}
 }

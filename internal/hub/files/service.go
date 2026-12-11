@@ -31,7 +31,6 @@ type Store interface {
 	ListFileTransfers(ctx context.Context, f store.FileTransferFilter) ([]store.FileTransferRow, string, error)
 	WorkerFileMode(ctx context.Context, workerID string) (string, error)
 	WorkerPreviewOnly(ctx context.Context, workerID string) (bool, error)
-	FileAcceptances(ctx context.Context, source string) ([]store.AcceptRow, error)
 }
 
 // Decider decides the file action of a transfer on its target session;

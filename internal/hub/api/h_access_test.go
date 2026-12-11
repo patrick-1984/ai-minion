@@ -23,13 +23,6 @@ func accessFixture(admin, alice, bob string) AccessFacts {
 			{ID: "D", Name: "d-bob", Owner: "bob", OwnerID: bob, Online: false, Sessions: []string{"d1"}},
 			{ID: "E", Name: "e-bob", Owner: "bob", OwnerID: bob, Online: true, Sessions: []string{"e1"}},
 		},
-		Masters: []store.MasterRow{{WorkerID: "A", SessionName: "boss"}, {WorkerID: "B", SessionName: "lead"}},
-		Accepts: []store.AcceptRow{
-			{TargetWorkerID: "C", SourceWorkerID: "A", Sessions: []string{"c1", "c2"}}, // limited
-			{TargetWorkerID: "C", SourceWorkerID: "B"},                                 // every session
-			{TargetWorkerID: "E", SourceWorkerID: "A", Sessions: []string{}},           // explicit empty override
-		},
-		Control: map[string]store.WorkerControlRow{"D": {WorkerID: "D", AcceptAll: true}, "E": {WorkerID: "E", AcceptAll: true}},
 		Shares: map[string]ops.ShareDecl{"A": all, "B": all, "D": all, "E": all,
 			"C": {Rule: ops.ShareRule{Mode: ops.ShareModeSelect, Names: []string{"c1", "c3"}}}},
 	}
@@ -37,88 +30,6 @@ func accessFixture(admin, alice, bob string) AccessFacts {
 		f.Workers[i].OwnerActive, f.Workers[i].AgentOnly = true, true
 	}
 	return f
-}
-
-func accessCells(res ops.AccessMatrixResult) map[string]string {
-	out := map[string]string{}
-	for _, c := range res.Cells {
-		s, t := res.Sources[c.Source], res.Targets[c.Target]
-		v := c.InEffect
-		if c.BlockedBy != "" {
-			v = "blocked:" + c.BlockedBy
-		}
-		granted := ops.AccessLevelControl
-		if s.Proof == ops.AccessProofVerified {
-			granted = ops.AccessLevelMessage // the catalog of a session-bound master
-		}
-		if c.Granted != granted || c.Via != ops.AccessViaMaster {
-			v += " BAD"
-		}
-		out[s.WorkerID+":"+s.Session+">"+t.WorkerID+":"+t.Session] = v
-	}
-	return out
-}
-
-func TestAccessMatrixAppliesEveryLayer(t *testing.T) {
-	got := accessCells(AccessMatrix(accessFixture("u-admin", "u-alice", "u-bob"), "u-admin", true, ""))
-	want := map[string]string{
-		"A:boss>C:c1": "control",                // limited acceptance, shared
-		"A:boss>C:c2": "blocked:not_shared",     // accepted, not shared
-		"A:boss>D:d1": "blocked:worker_offline", // accept_all, admin owner, offline
-		"B:lead>C:c1": "control",                // same owner
-		"B:lead>C:c2": "blocked:not_shared",
-		"B:lead>C:c3": "control",
-		"B:lead>D:d1": "blocked:owner_rule", // the owner rule comes first
-		"B:lead>E:e1": "blocked:owner_rule",
-	}
-	if len(got) != len(want) {
-		t.Errorf("cells = %v, want %v", got, want)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Errorf("%s = %q, want %q", k, got[k], v)
-		}
-	}
-	// accept_all with an explicit empty list for A means nothing; c3 is not
-	// in A's limit; a master never reaches its own Worker.
-	for _, k := range []string{"A:boss>E:e1", "A:boss>C:c3", "B:lead>B:b1"} {
-		if v, ok := got[k]; ok {
-			t.Errorf("%s = %q, want no cell", k, v)
-		}
-	}
-}
-
-func TestAccessMatrixPendingBoundAndFilter(t *testing.T) {
-	f := accessFixture("u-admin", "u-alice", "u-bob")
-	f.Workers[2].Pending = true
-	f.Masters = f.Masters[:1]
-	f.Bound = []store.BoundMasterRow{{WorkerID: "B", OwnerID: "u-alice", SessionName: "lead", Active: true}, {WorkerID: "B", SessionName: "old"}}
-	// Without a lease for the nominated incarnation a bound master reaches nothing.
-	if got := accessCells(AccessMatrix(f, "u-admin", true, "")); got["B:lead>C:c3"] != "blocked:master_not_attached" {
-		t.Errorf("a bound master without a lease: %v", got)
-	}
-	f.Attached = map[[2]string]bool{{"B", "lead"}: true}
-	res := AccessMatrix(f, "u-admin", true, "")
-	got := accessCells(res)
-	if got["A:boss>C:c1"] != "blocked:worker_pending" || got["B:lead>C:c3"] != "blocked:worker_pending" {
-		t.Errorf("a pending target: %v", got)
-	}
-	var proofs []string
-	for _, s := range res.Sources {
-		proofs = append(proofs, s.Session+"="+s.Proof)
-	}
-	if strings.Join(proofs, ",") != "boss=claimed,lead=verified" {
-		t.Errorf("sources = %v (an inactive bound row is no master)", proofs)
-	}
-	only := AccessMatrix(f, "u-admin", true, "D")
-	for k := range accessCells(only) {
-		if !strings.Contains(k, ">D:") {
-			t.Errorf("filter on D kept %s", k)
-		}
-	}
-	if len(only.Cells) != 2 {
-		t.Errorf("filter on D: %d cells, want 2", len(only.Cells))
-	}
 }
 
 func TestAccessMatrixOpShowsAUserOnlyTheirOwnWorkers(t *testing.T) {
@@ -131,6 +42,17 @@ func TestAccessMatrixOpShowsAUserOnlyTheirOwnWorkers(t *testing.T) {
 	cat.Register(op)
 	handlers := NewRegistry(cat)
 	facts := accessFixture(k.admin, k.u1, k.u2)
+	facts.Admins = map[string]bool{k.admin: true}
+	grant := func(id, sw, ss, tw, so, to string, authority string) store.SessionGrantRow {
+		return store.SessionGrantRow{ID: id, SourceScope: store.GrantSourceSession, SourceWorkerID: sw, SourceSession: ss, TargetWorkerID: tw,
+			Level: 3, Authority: authority, GrantedBy: so, SourceOwnerID: so, TargetOwnerID: to}
+	}
+	facts.Grants = []store.SessionGrantRow{
+		grant("g1", "A", "boss", "C", k.admin, k.u1, store.GrantAuthorityAdmin), // c1, c2 (not shared), c3
+		grant("g2", "A", "boss", "D", k.admin, k.u2, store.GrantAuthorityAdmin), // d1, offline
+		grant("g3", "B", "lead", "C", k.u1, k.u1, store.GrantAuthorityOwner),    // c1, c2, c3
+		grant("g4", "B", "lead", "E", k.u1, k.u2, store.GrantAuthorityOwner),    // e1, no authority
+	}
 	err := RegisterAccessMatrix(handlers, func(context.Context) (AccessFacts, error) { return facts, nil },
 		func(_ context.Context, id string) (bool, error) { return id == k.admin, nil })
 	if err != nil {
@@ -173,7 +95,7 @@ func TestAccessMatrixOpShowsAUserOnlyTheirOwnWorkers(t *testing.T) {
 			t.Errorf("alice sees target %+v", tg)
 		}
 	}
-	if res := ask(k.u2); len(res.Sources) != 2 || len(res.Cells) != 3 || !res.Sources[0].Masked || !res.Sources[1].Masked {
+	if res := ask(k.u2); len(res.Sources) != 2 || len(res.Cells) != 2 || !res.Sources[0].Masked || !res.Sources[1].Masked {
 		t.Errorf("bob sees %+v", res)
 	}
 }
@@ -181,8 +103,7 @@ func TestAccessMatrixOpShowsAUserOnlyTheirOwnWorkers(t *testing.T) {
 // grantFixture adds direct grants to accessFixture: g-view (owner grant
 // B:b1 > C, whole Worker), g-msg (admin grant A:helper > E:e1), g-exp
 // (expired), g-sus (suspended), g-gone (granted by a former administrator),
-// g-own (owner grant across owners) and g-lead (View for the master B:lead
-// on C:c1, which the master reach outranks).
+// g-own (owner grant across owners) and g-lead (View for B:lead on C:c1).
 func grantFixture() AccessFacts {
 	f := accessFixture("u-admin", "u-alice", "u-bob")
 	past, at := int64(500), int64(900)
@@ -224,7 +145,7 @@ func TestAccessMatrixDirectGrants(t *testing.T) {
 		"E:e1>B:lead":   "control//g-sus/suspended",
 		"E:e1>C:c1":     "control//g-gone/authority",
 		"B:b1>E:e1":     "control//g-own/authority",
-		"B:lead>C:c1":   "control/control/master/", // the master outranks g-lead
+		"B:lead>C:c1":   "view/view/g-lead/",
 	}
 	for k, v := range want {
 		if got[k] != v {
@@ -232,7 +153,7 @@ func TestAccessMatrixDirectGrants(t *testing.T) {
 		}
 	}
 	for _, s := range res.Sources {
-		if s.Proof != ops.AccessProofClaimed || s.Master != (s.Session == "boss" || s.Session == "lead") {
+		if s.Proof != ops.AccessProofClaimed {
 			t.Errorf("source %+v", s)
 		}
 	}
@@ -255,7 +176,7 @@ func TestAccessExplainAgreesWithTheMatrix(t *testing.T) {
 		s, tg := res.Sources[c.Source], res.Targets[c.Target]
 		cells[[4]string{s.WorkerID, s.Session, tg.WorkerID, tg.Session}] = c
 	}
-	if len(cells) < 15 {
+	if len(cells) < 10 {
 		t.Fatalf("the fixture has %d cells", len(cells))
 	}
 	for _, s := range res.Sources {
@@ -315,18 +236,14 @@ func TestAccessExplainAgreesWithTheMatrix(t *testing.T) {
 	}
 }
 
-// The read model takes proof and level from the route that authorizes a
-// pair: a grant bound to one terminal incarnation is served by the master
-// broker while that incarnation holds a lease (at most Message), and a grant
-// by name stays Claimed although its source session is a session-bound
-// master.
+// The read model takes proof and level from the grant that authorizes a
+// pair: a grant bound to one terminal incarnation is served by the verified
+// path while that incarnation holds a lease (at most Message), and a grant by
+// name is Claimed.
 func TestAccessRouteDecidesProofAndLevel(t *testing.T) {
 	f := accessFixture("u-admin", "u-alice", "u-bob")
 	f.Now = 1000
 	f.Admins = map[string]bool{"u-admin": true}
-	f.Masters = f.Masters[:1] // B:lead becomes a session-bound master
-	f.Bound = []store.BoundMasterRow{{WorkerID: "B", OwnerID: "u-alice", SessionName: "lead", Active: true}}
-	f.Attached = map[[2]string]bool{{"B", "lead"}: true}
 	verified := store.SessionGrantRow{ID: "g-ver", SourceWorkerID: "B", SourceSession: "b1", SourceIncarnation: "inc-1",
 		TargetWorkerID: "C", TargetSession: "c1", Level: 1, Authority: store.GrantAuthorityOwner, GrantedBy: "u-alice",
 		SourceOwnerID: "u-alice", TargetOwnerID: "u-alice"}
@@ -387,22 +304,13 @@ func TestAccessRouteDecidesProofAndLevel(t *testing.T) {
 		t.Errorf("verified grant with another incarnation's lease: %v", got)
 	}
 
-	// The grant by name from the session-bound master B:lead to E (whose
-	// owner rule refuses master reach) is Claimed; the master's own reach
-	// to C stays Verified; the row holds both, so it is Claimed.
+	// A grant by name from B:lead is Claimed.
 	got, proofs = cells(f)
-	if got["B:lead>E:e1"] != "view/view/g-claim/" || got["B:lead>C:c1"] != "message/message/master/" {
-		t.Errorf("claimed grant from a bound master: %v", got)
-	}
-	if proofs["B:lead"] != ops.AccessProofClaimed {
-		t.Errorf("row of a source with a claimed route: %v", proofs)
+	if got["B:lead>E:e1"] != "view/view/g-claim/" || proofs["B:lead"] != ops.AccessProofClaimed {
+		t.Errorf("claimed grant: %v %v", got, proofs)
 	}
 	if ex := explain(f, "lead", "E", "e1"); ex.Via != "g-claim" || ex.Source.Proof != ops.AccessProofClaimed ||
 		callerCode(ex) != ops.AccessCodeCallerClaimed {
-		t.Errorf("explain of a claimed grant from a bound master: %+v", ex)
-	}
-	if ex := explain(f, "lead", "C", "c1"); ex.Via != ops.AccessViaMaster || ex.Source.Proof != ops.AccessProofVerified ||
-		callerCode(ex) != ops.AccessCodeCallerVerified {
-		t.Errorf("explain of the bound master's reach: %+v", ex)
+		t.Errorf("explain of a claimed grant: %+v", ex)
 	}
 }

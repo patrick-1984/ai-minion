@@ -7,12 +7,13 @@ import (
 func init() {
 	Register(func(root *cobra.Command) {
 		master := &cobra.Command{
-			Use: "master", Short: "Prepare one terminal for a Minion master nomination",
+			Use: "master", Short: "Prepare one terminal for grants tied to it (Verified)",
 		}
 		master.AddCommand(&cobra.Command{
 			Use: "claude [-- CLAUDE_ARGS...]", Short: "Launch Claude Code with a session-only Minion attachment",
 			Long: "From a shared Linux tmux pane, use exec minion master claude. " +
-				"This deliberately starts Claude in that pane. Nominate the prepared session in Access > Minion control.",
+				"This deliberately starts Claude in that pane. Then add access from the prepared session in Access > Add access " +
+				"with \"Only from the prepared terminal running now (Verified)\", or tie its grants to it (Tie).",
 			DisableFlagParsing: true,
 			RunE:               runMasterClaude,
 		})

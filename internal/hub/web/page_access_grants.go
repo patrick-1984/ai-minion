@@ -500,6 +500,26 @@ func grantEffect(g GrantRow, m *ops.AccessMatrixResult) GrantEffect {
 	}
 	var e GrantEffect
 	if m != nil && g.ID != "" {
+		// What the grant gives by itself (v0.34.1): the cells name only the
+		// grant that wins each pair.
+		for _, ge := range m.Grants {
+			if ge.ID != g.ID {
+				continue
+			}
+			e = GrantEffect{Known: true, Level: ge.InEffect, BlockedBy: ge.BlockedBy, Reached: ge.Reached, Covered: ge.Covered}
+			if e.Level != "" {
+				e.BlockedBy = ""
+				return e
+			}
+			if e.BlockedBy == "" {
+				return GrantEffect{}
+			}
+			return e
+		}
+	}
+	if m != nil && g.ID != "" && len(m.Grants) == 0 {
+		// A Hub before v0.34.1 has no grant effects: the cells it credits
+		// to this grant.
 		for _, c := range m.Cells {
 			if c.Via != g.ID || c.Source < 0 || c.Source >= len(m.Sources) || c.Target < 0 || c.Target >= len(m.Targets) {
 				continue
@@ -525,6 +545,22 @@ func grantEffect(g GrantRow, m *ops.AccessMatrixResult) GrantEffect {
 		return GrantEffect{}
 	}
 	return e
+}
+
+// grantEffectOfWorkers names the layer that blocks an active grant that the
+// matrix credits with no cell, when the Workers say it: the target (or the
+// source) Worker is offline, or the target Worker shares no session. Else
+// the effect stays unknown.
+func grantEffectOfWorkers(g GrantRow, facts map[string]ops.AccessWorkerFacts) GrantEffect {
+	t, tok := facts[g.TargetWorkerID]
+	s, sok := facts[g.SourceWorkerID]
+	switch {
+	case tok && !t.Online, g.SourceScopeKey() != ops.GrantSourceEveryone && sok && !s.Online:
+		return GrantEffect{Known: true, BlockedBy: ops.AccessBlockedWorkerOffline}
+	case tok && t.SharesKnown && (t.Shares == 0 || g.TargetSession != "" && !slices.Contains(t.Sessions, g.TargetSession)):
+		return GrantEffect{Known: true, BlockedBy: ops.AccessBlockedNotShared}
+	}
+	return GrantEffect{}
 }
 
 func grantRank(level string) int {
@@ -593,6 +629,9 @@ func grantRows(r *http.Request, c OpCaller, u pageUser, workerID string) ([]Gran
 			row.TargetShares, row.TargetKnown = w.Shares, true
 		}
 		row.Effect = grantEffect(row, matrix)
+		if !row.Effect.Known && row.StateKey() == ops.GrantStateActive {
+			row.Effect = grantEffectOfWorkers(row, facts)
+		}
 		rows = append(rows, row)
 	}
 	// "Tie all grants of this session": the grants of one source session in

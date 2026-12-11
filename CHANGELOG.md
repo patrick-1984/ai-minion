@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.34.1
+
+The changes are in the Hub: nothing changed in the Worker, the clients (thin clients, Android app, tray, Claude desktop app), the protocol, the access map or signed calls, and Workers of v0.31 and later keep working. Every binary of this release is built with Go 1.27.5 and golang.org/x/net 0.64.0 (see Security): **Workers: update recommended for those fixes** (an HTTPS proxy in front of the Hub, or long-running HTTP clients), not for a change in behaviour. Once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart with no change); set them to manual before the Hub update to keep them on v0.34.0.
+
+### Changed
+
+- **The tables of Minion control are dropped (the removal release of the one access model).** Migration 0054 drops the master sessions, the acceptances ("accepts control from"), "accepts control from all Workers" and the session-bound nominations. It runs only on a database that carries the marker of the conversion: a Hub converted by v0.34.0 drops them at its first start. A database that skipped v0.34.0 is converted first, with the same code and check; when the check fails the Hub commits nothing, keeps the old tables, logs the differences and does not start, and v0.34.0 can still run that database on the old rules. A new database is marked converted when it opens; a restored archive that v0.34.0 converted loses the old tables in its staged copy, before it is installed. A backup is written before the migration, as for every migration.
+- **`MINION_ACCESS_CONVERSION=defer`** (`access_conversion`) has no old rules to keep any more: a Hub whose database is not converted does not start with it, and it has no effect on a converted one.
+- **Operations removed:** `control_set_master`, `control_set_accept`, `control_set_bound_master`, `control_check`, `session_control_list` and `session_control_set` (the Hub answers `unsupported_op`; use `grant_set`, `grant_bind`, `access_explain`, `grant_list`). `control_set_worker` has only `user_managed` and refuses a member it does not declare (`accept_all` gets `invalid_argument` instead of being ignored); `control_list` lists only the switch **People and API keys**; `access_matrix` sources have no `master` member and the result no `old_rules`.
+- **The old decision paths are gone:** the session-control principal of call streams, the nomination leases of the verified lane (a prepared terminal now holds a lease only through grants tied to it, and the lease ends with the last of them also while grants by name of the session remain), the file authority of acceptances, the nominations and acceptances in the access maps, the session purge of nominations and acceptances, and the old-rules state of the Access page. The conversion and its check stay for a database that skipped v0.34.0.
+- **Old pages removed:** `/access/control` (Minion control) and `/admin/session-control` lead to the Workers and the Grants of **Access**; the Worker page's Access panel no longer shows "Accepts master sessions from"; the admin overview card of Minion control is now **Access**.
+
+### Security
+
+- Built with Go 1.27.5 and golang.org/x/net 0.64.0 (with x/crypto 0.60.0, x/term 0.48.0, x/text 0.44.0 and x/sync 0.25.0, which it needs): the fixes of GO-2026-7049, GO-2026-7051, GO-2026-7052, GO-2026-7039 and GO-2026-7038 (net/http and its HTTP/2, IDNA, mime/multipart, encoding/json).
+
+### Fixed
+
+- **Access page: no htmx error in the browser console.** The summary of **Add access** inherited the form's `hx-disabled-elt="find button[type=submit]"` and htmx logged that the selector matched nothing.
+- **A grant from every shared session of a Worker, or from everyone, read "In effect: unknown"** on the Grants list although it worked: the matrix now lists the sessions such a grant covers.
+- **Every grant shows what it gives by itself.** `access_matrix` lists the effect of each grant the caller may see (`grants`: in effect, target sessions covered and reached, counted once each, or the first blocker): a grant that another grant outranks on every cell read "In effect: unknown", and a grant reached from two source sessions counted one target session twice. The matrix visits only the Workers a source's grants name, and a session that is a source only through a grant from its whole Worker or from everyone is a row only for the owner of that Worker and for administrators.
+- **An active grant without a cell in the matrix names what blocks it** when the Workers say so ("Blocked: a Worker is offline", or "the session is not shared" for a target Worker that shares no session or not the named one) instead of "In effect: unknown". The imported grants to offline Workers showed this.
+
 ## v0.34.0
 
 **Workers: update recommended (new session names reuse the lowest free minion-N).** The session naming fix below is in the Worker: a Worker that keeps an older version keeps its old counter and works on with this Hub. Everything else is in the Hub: the one access model changes nothing in the Worker, the clients (thin clients, Android app, tray, Claude desktop app), the protocol, the wire format of the access map or signed calls; Workers of v0.31 to v0.33 keep working with this Hub, and older Workers are decided by the Hub alone as before. Once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart); set them to manual before the Hub update to keep them on v0.33.x.

@@ -39,6 +39,10 @@ type Options struct {
 	// Now returns the current time; nil means [time.Now]. It stamps the
 	// backup name and the applied_at column.
 	Now func() time.Time
+	// Hold, when set, is asked for every pending migration in order: the
+	// first one it holds and every later one stay pending (a migration that
+	// may run only once a condition of the data holds). Nil holds nothing.
+	Hold func(version int) bool
 }
 
 // Result describes what [Apply] did.
@@ -143,7 +147,7 @@ func Apply(ctx context.Context, db *sql.DB, opts Options) (Result, error) {
 	if err := checkNotNewer(applied, migs); err != nil {
 		return Result{}, err
 	}
-	pending := pendingOf(applied, migs)
+	pending := held(pendingOf(applied, migs), opts.Hold)
 	res := Result{Current: highest(applied)}
 	if len(pending) == 0 {
 		return res, nil
@@ -171,7 +175,7 @@ func Apply(ctx context.Context, db *sql.DB, opts Options) (Result, error) {
 	if err := checkNotNewer(applied, migs); err != nil {
 		return Result{}, err
 	}
-	pending = pendingOf(applied, migs)
+	pending = held(pendingOf(applied, migs), opts.Hold)
 	res.Current = highest(applied)
 	for _, m := range pending {
 		if _, err := tx.ExecContext(ctx, m.SQL); err != nil {
@@ -248,6 +252,19 @@ func highest(applied map[int]bool) int {
 		h = max(h, v)
 	}
 	return h
+}
+
+// held cuts pending before the first migration that hold holds.
+func held(pending []Migration, hold func(int) bool) []Migration {
+	if hold == nil {
+		return pending
+	}
+	for i, m := range pending {
+		if hold(m.Version) {
+			return pending[:i]
+		}
+	}
+	return pending
 }
 
 func pendingOf(applied map[int]bool, migs []Migration) []Migration {

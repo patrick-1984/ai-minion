@@ -198,30 +198,4 @@ func TestGrantSourceScopeMigration(t *testing.T) {
 	if ids := grantIDsOf(rows); err != nil || len(ids) != 1 || ids[0] != "g-named" {
 		t.Fatalf("grants of a named caller = %v, %v", ids, err)
 	}
-	acc, err := s.ListAccepts(ctx)
-	if err != nil || len(acc) != 1 || !*acc[0].FilesPull || !acc[0].FilesPullBound || acc[0].FilesPushBound ||
-		len(acc[0].Sessions) != 1 || acc[0].Sessions[0] != "t" {
-		t.Fatalf("migrated acceptance = %+v, %v", acc, err)
-	}
-	// Another flag or the same flag kept on keeps the marker; switching the
-	// flag off and on again clears it.
-	on, off := true, false
-	put := func(pull, push *bool) AcceptRow {
-		t.Helper()
-		if err := s.PutAcceptIfOwners(ctx, AcceptRow{TargetWorkerID: b, SourceWorkerID: a, Sessions: []string{"t"}, CreatedBy: "alice",
-			CreatedAt: 2, FilesPull: pull, FilesPush: push}, "alice", "alice"); err != nil {
-			t.Fatal(err)
-		}
-		acc, _ := s.ListAccepts(ctx)
-		return acc[0]
-	}
-	if r := put(&on, &on); !r.FilesPullBound || r.FilesPushBound {
-		t.Fatalf("kept on = %+v", r)
-	}
-	if r := put(&off, nil); r.FilesPullBound || *r.FilesPull {
-		t.Fatalf("switched off = %+v", r)
-	}
-	if r := put(&on, nil); r.FilesPullBound || !*r.FilesPull {
-		t.Fatalf("switched on again = %+v", r)
-	}
 }

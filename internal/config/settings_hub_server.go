@@ -18,8 +18,9 @@ const (
 	// (docs/architecture/proposals/hub-identity-v2.md, section 8.1 item 5).
 	KeyManagementListen = "management_listen"
 	// KeyAccessConversion is when the Hub converts the stored master
-	// sessions into grants (v0.34.0): auto (at the first start) or defer
-	// (the database stays on the old rules for this start).
+	// sessions into grants: auto (at the first start). defer kept a database
+	// on the old rules in v0.34.0; since v0.34.1 there are none, and a Hub
+	// whose database is not converted refuses to start with defer.
 	KeyAccessConversion = "access_conversion"
 
 	// KeyTLSCertFile and KeyTLSKeyFile name the certificate and key file
@@ -187,7 +188,7 @@ func declareHubServer(r *Registry) {
 	r.Declare(Setting{
 		Key:     KeyAccessConversion,
 		Scope:   ScopeHub,
-		Help:    "When master sessions become grants (v0.34.0): auto converts them at the first start; defer keeps the database on the old rules for this start (an escape hatch; a converted database never goes back)",
+		Help:    "When master sessions become grants: auto converts them at the first start. defer has no old rules to keep since v0.34.1: a Hub whose database is not converted refuses to start with it (run v0.34.0 to keep the old rules)",
 		Default: AccessConversionAuto,
 		Choices: []string{AccessConversionAuto, AccessConversionDefer},
 	})

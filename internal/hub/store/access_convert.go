@@ -220,7 +220,7 @@ func (s *Store) ConvertAccess(ctx context.Context, o ConvertOptions) (ConvertSum
 		if conv.Grants, err = convertedGrantsTx(ctx, tx); err != nil {
 			return err
 		}
-		if conv.Facts, err = s.readAccessMapFactsAs(ctx, tx, true); err != nil {
+		if conv.Facts, err = s.readAccessMapFacts(ctx, tx); err != nil {
 			return err
 		}
 		if o.Check != nil {

@@ -235,13 +235,6 @@ func accessWhyFix(raw json.RawMessage) (href, label string) {
 	return href, label
 }
 
-// minionControlLink reports whether href leads to Minion control, a page for
-// administrators only.
-func minionControlLink(href string) bool {
-	rest, ok := strings.CutPrefix(href, pathMinionControl)
-	return ok && (rest == "" || strings.ContainsRune("/?#", rune(rest[0])))
-}
-
 func accessWhyVerb(level string) string {
 	switch level {
 	case ops.AccessLevelControl:
@@ -424,11 +417,6 @@ func accessWhyPage(r *http.Request, c OpCaller, u pageUser, m ops.AccessMatrixRe
 		plain.Checks = append(plain.Checks, ops.AccessCheck{ID: ch.ID, State: ch.State, Text: ch.Text})
 		v := AccessWhyCheck{ID: ch.ID, State: ch.State, Text: ch.Text, Code: ch.Code}
 		v.FixHref, v.FixLabel = accessWhyFix(ch.Fix)
-		if !u.Admin && minionControlLink(v.FixHref) {
-			// Minion control is for administrators (404 for anyone else): the
-			// check keeps its text, without a link that cannot work.
-			v.FixHref, v.FixLabel = "", ""
-		}
 		if u.Admin && strings.HasPrefix(v.FixHref, "/workers/") && !strings.ContainsAny(v.FixHref, "?#") {
 			// The page of a Worker of another owner is found in the All
 			// users scope only.

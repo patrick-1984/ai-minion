@@ -15,14 +15,8 @@ func TestAccessSnapshotReadsEveryTableWithoutTheWriteLock(t *testing.T) {
 	f := newGrantFixture(t)
 	ctx := t.Context()
 	g := f.put(t, f.ownerGrant("s"))
-	if err := f.s.PutMasterSession(ctx, MasterRow{WorkerID: f.a.ID, SessionName: "boss", CreatedBy: "alice", CreatedAt: 1}); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.PutAccept(ctx, AcceptRow{TargetWorkerID: f.b.ID, SourceWorkerID: f.a.ID, Sessions: []string{"x"}, CreatedBy: "alice", CreatedAt: 1}); err != nil {
-		t.Fatal(err)
-	}
-	all := true
-	if err := f.s.SetWorkerControl(ctx, f.c.ID, nil, &all); err != nil {
+	off := false
+	if err := f.s.SetWorkerControl(ctx, f.c.ID, &off); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.s.SaveWorkerShare(ctx, f.b.ID, ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeSelect, Names: []string{"x", "y"}}, Revision: 3}); err != nil {
@@ -31,8 +25,6 @@ func TestAccessSnapshotReadsEveryTableWithoutTheWriteLock(t *testing.T) {
 	if err := f.s.SavePendingShare(ctx, PendingShare{Seq: 7, WorkerID: f.b.ID, Rule: ops.ShareRule{Mode: ops.ShareModeSelect, Names: []string{"x"}}, BaseRevision: 3}); err != nil {
 		t.Fatal(err)
 	}
-	f.exec(t, `INSERT INTO bound_master_session(worker_id,owner_id,session_name,incarnation_id,worker_pub,generation,active,changed_at)
-		VALUES(?,?,?,?,?,1,1,1)`, f.b.ID, "alice", "lead", "inc-1", f.b.Pub)
 	f.exec(t, `UPDATE users SET active = 0 WHERE id = 'bob'`)
 	// The grant fixture gives alice a user role; take it away for the check
 	// below (an account without a role has no access).
@@ -54,7 +46,7 @@ func TestAccessSnapshotReadsEveryTableWithoutTheWriteLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("snapshot under a write transaction: %v", err)
 	}
-	if len(snap.Workers) != 3 || len(snap.Masters) != 1 || len(snap.Accepts) != 1 || len(snap.Bound) != 1 || len(snap.Pending) != 1 || len(snap.Grants) != 1 {
+	if len(snap.Workers) != 3 || len(snap.Pending) != 1 || len(snap.Grants) != 1 {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	for _, w := range snap.Workers {
@@ -69,8 +61,7 @@ func TestAccessSnapshotReadsEveryTableWithoutTheWriteLock(t *testing.T) {
 	if snap.Users["alice"].Active || snap.Users["bob"].Active || snap.Users["bob"].Admin {
 		t.Errorf("users = %+v", snap.Users)
 	}
-	if snap.Grants[0].ID != g.ID || snap.Masters[0].SessionName != "boss" || !snap.Control[f.c.ID].AcceptAll ||
-		len(snap.Accepts[0].Sessions) != 1 || !snap.Bound[0].Active || snap.Bound[0].IncarnationID != "inc-1" {
+	if snap.Grants[0].ID != g.ID || snap.Control[f.c.ID].UserManaged || !snap.Converted {
 		t.Errorf("rows = %+v", snap)
 	}
 	if d := snap.Shares[f.b.ID]; d.Revision != 3 || !d.Rule.Includes("y") || snap.Pending[0].Rule.Includes("y") || snap.Pending[0].Seq != 7 {

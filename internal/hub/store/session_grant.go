@@ -177,7 +177,7 @@ func grantActorMay(ctx context.Context, tx *sql.Tx, w GrantWrite, g SessionGrant
 
 // grantSourceEnrollment checks, inside tx, that the source Worker of a direct
 // grant is enrolled as the caller says (owner, key, approved) and that its
-// owner is an active account. Unlike [masterEnrollment] it asks for no
+// owner is an active account. It asks for no
 // effective role: the authority of a direct grant stands behind the grant
 // (D4), and the owner's role limits only legacy master reach.
 func grantSourceEnrollment(ctx context.Context, tx *sql.Tx, workerID, owner string, pub []byte) error {

@@ -717,6 +717,31 @@
         ],
         "type": "object"
       },
+      "AccessGrantEffect": {
+        "properties": {
+          "blocked_by": {
+            "type": "string"
+          },
+          "covered": {
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "in_effect": {
+            "type": "string"
+          },
+          "reached": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "covered",
+          "id",
+          "reached"
+        ],
+        "type": "object"
+      },
       "AccessGrantReach": {
         "properties": {
           "apps_install": {
@@ -801,8 +826,11 @@
           "converted": {
             "type": "boolean"
           },
-          "old_rules": {
-            "type": "string"
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/AccessGrantEffect"
+            },
+            "type": "array"
           },
           "sources": {
             "items": {
@@ -838,9 +866,6 @@
           "masked": {
             "type": "boolean"
           },
-          "master": {
-            "type": "boolean"
-          },
           "owner": {
             "type": "string"
           },
@@ -858,7 +883,6 @@
           }
         },
         "required": [
-          "master",
           "owner",
           "proof",
           "session",
@@ -1441,111 +1465,6 @@
         ],
         "type": "object"
       },
-      "ControlAccept": {
-        "properties": {
-          "apps_install": {
-            "type": "boolean"
-          },
-          "files_pull": {
-            "type": "boolean"
-          },
-          "files_push": {
-            "type": "boolean"
-          },
-          "sessions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "source_worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "source_worker_id"
-        ],
-        "type": "object"
-      },
-      "ControlBoundMaster": {
-        "properties": {
-          "attachment": {
-            "type": "string"
-          },
-          "generation": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "incarnation_id": {
-            "type": "string"
-          },
-          "master": {
-            "type": "boolean"
-          },
-          "session_name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "attachment",
-          "generation",
-          "incarnation_id",
-          "master",
-          "session_name"
-        ],
-        "type": "object"
-      },
-      "ControlChain": {
-        "properties": {
-          "session_name": {
-            "type": "string"
-          },
-          "worker": {
-            "type": "string"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_name",
-          "worker",
-          "worker_id"
-        ],
-        "type": "object"
-      },
-      "ControlCheckArgs": {
-        "properties": {
-          "session_name": {
-            "type": "string"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_name",
-          "worker_id"
-        ],
-        "type": "object"
-      },
-      "ControlCheckResult": {
-        "properties": {
-          "controllers": {
-            "items": {
-              "$ref": "#/components/schemas/ControlChain"
-            },
-            "type": "array"
-          },
-          "note": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "controllers"
-        ],
-        "type": "object"
-      },
       "ControlListArgs": {
         "properties": {},
         "type": "object"
@@ -1564,174 +1483,9 @@
         ],
         "type": "object"
       },
-      "ControlMaster": {
-        "properties": {
-          "legacy": {
-            "type": "boolean"
-          },
-          "session_name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "session_name"
-        ],
-        "type": "object"
-      },
-      "ControlMasterCandidate": {
-        "properties": {
-          "adapter": {
-            "type": "string"
-          },
-          "attachment": {
-            "type": "string"
-          },
-          "catalog_result": {
-            "type": "string"
-          },
-          "generation": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "incarnation_id": {
-            "type": "string"
-          },
-          "master": {
-            "type": "boolean"
-          },
-          "session_name": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "adapter",
-          "attachment",
-          "generation",
-          "incarnation_id",
-          "master",
-          "session_name"
-        ],
-        "type": "object"
-      },
-      "ControlSetAcceptArgs": {
-        "properties": {
-          "accept": {
-            "type": "boolean"
-          },
-          "apps_install": {
-            "type": "boolean"
-          },
-          "files_pull": {
-            "type": "boolean"
-          },
-          "files_push": {
-            "type": "boolean"
-          },
-          "force": {
-            "type": "boolean"
-          },
-          "if_state": {
-            "type": "string"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "sessions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "source_worker_id": {
-            "type": "string"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "accept",
-          "force",
-          "request_id",
-          "source_worker_id",
-          "worker_id"
-        ],
-        "type": "object"
-      },
-      "ControlSetBoundMasterArgs": {
-        "properties": {
-          "force": {
-            "type": "boolean"
-          },
-          "if_generation": {
-            "minimum": 0,
-            "type": "integer"
-          },
-          "incarnation_id": {
-            "type": "string"
-          },
-          "master": {
-            "type": "boolean"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "session_name": {
-            "type": "string"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "force",
-          "incarnation_id",
-          "master",
-          "request_id",
-          "session_name",
-          "worker_id"
-        ],
-        "type": "object"
-      },
-      "ControlSetMasterArgs": {
-        "properties": {
-          "force": {
-            "type": "boolean"
-          },
-          "if_master": {
-            "type": "boolean"
-          },
-          "master": {
-            "type": "boolean"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "session_name": {
-            "type": "string"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "force",
-          "master",
-          "request_id",
-          "session_name",
-          "worker_id"
-        ],
-        "type": "object"
-      },
       "ControlSetWorkerArgs": {
         "properties": {
-          "accept_all": {
-            "type": "boolean"
-          },
           "force": {
-            "type": "boolean"
-          },
-          "if_accept_all": {
             "type": "boolean"
           },
           "if_user_managed": {
@@ -1756,38 +1510,11 @@
       },
       "ControlWorker": {
         "properties": {
-          "accept_all": {
-            "type": "boolean"
-          },
-          "accepts": {
-            "items": {
-              "$ref": "#/components/schemas/ControlAccept"
-            },
-            "type": "array"
-          },
-          "bound_masters": {
-            "items": {
-              "$ref": "#/components/schemas/ControlBoundMaster"
-            },
-            "type": "array"
-          },
           "can_be_master": {
             "type": "boolean"
           },
-          "master_candidates": {
-            "items": {
-              "$ref": "#/components/schemas/ControlMasterCandidate"
-            },
-            "type": "array"
-          },
           "master_session_v1": {
             "type": "boolean"
-          },
-          "masters": {
-            "items": {
-              "$ref": "#/components/schemas/ControlMaster"
-            },
-            "type": "array"
           },
           "name": {
             "type": "string"
@@ -1806,10 +1533,7 @@
           }
         },
         "required": [
-          "accept_all",
-          "accepts",
           "can_be_master",
-          "masters",
           "name",
           "online",
           "owner",
@@ -4552,84 +4276,6 @@
         "required": [
           "pane",
           "screen"
-        ],
-        "type": "object"
-      },
-      "SessionControlInfo": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "created_by": {
-            "type": "string"
-          },
-          "session_name": {
-            "type": "string"
-          },
-          "targets": {
-            "items": {
-              "$ref": "#/components/schemas/KeyResource"
-            },
-            "type": "array"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "created_at",
-          "created_by",
-          "session_name",
-          "targets",
-          "worker_id"
-        ],
-        "type": "object"
-      },
-      "SessionControlListArgs": {
-        "properties": {},
-        "type": "object"
-      },
-      "SessionControlListResult": {
-        "properties": {
-          "grants": {
-            "items": {
-              "$ref": "#/components/schemas/SessionControlInfo"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "grants"
-        ],
-        "type": "object"
-      },
-      "SessionControlSetArgs": {
-        "properties": {
-          "force": {
-            "type": "boolean"
-          },
-          "request_id": {
-            "type": "string"
-          },
-          "session_name": {
-            "type": "string"
-          },
-          "targets": {
-            "items": {
-              "$ref": "#/components/schemas/KeyResource"
-            },
-            "type": "array"
-          },
-          "worker_id": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "force",
-          "request_id",
-          "session_name",
-          "worker_id"
         ],
         "type": "object"
       },
@@ -10040,178 +9686,6 @@
         "x-minion-write": false
       }
     },
-    "/api/v1/ops/control_check": {
-      "get": {
-        "operationId": "control_check_get",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "session_name",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "in": "query",
-            "name": "worker_id",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlCheckResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "security": [
-          {
-            "bearerApiKey": []
-          },
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "Deprecated, removed in the next release: explain which master sessions reach a session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use access_explain (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": false
-      },
-      "post": {
-        "operationId": "control_check",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ControlCheckArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ControlCheckResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Deprecated, removed in the next release: explain which master sessions reach a session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use access_explain (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": false
-      }
-    },
     "/api/v1/ops/control_list": {
       "get": {
         "operationId": "control_list_get",
@@ -10278,7 +9752,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List every Worker's user-managed switch (people and API keys may use its sessions) and, on a Hub that still runs on the old rules, its acceptances and master sessions (admin only).",
+        "summary": "List every Worker's user-managed switch: people and API keys may use its sessions (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10355,7 +9829,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List every Worker's user-managed switch (people and API keys may use its sessions) and, on a Hub that still runs on the old rules, its acceptances and master sessions (admin only).",
+        "summary": "List every Worker's user-managed switch: people and API keys may use its sessions (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -10365,276 +9839,6 @@
         "x-minion-session-only": false,
         "x-minion-stream": false,
         "x-minion-write": false
-      }
-    },
-    "/api/v1/ops/control_set_accept": {
-      "post": {
-        "operationId": "control_set_accept",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ControlSetAcceptArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Deprecated, removed in the next release: let a Worker accept another Worker's master sessions on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "worker_known",
-            "reads": "worker.id"
-          },
-          {
-            "class": "KEEP",
-            "name": "control_owner_unchanged",
-            "reads": "worker.owner"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
-      }
-    },
-    "/api/v1/ops/control_set_bound_master": {
-      "post": {
-        "operationId": "control_set_bound_master",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ControlSetBoundMasterArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Deprecated, removed in the next release: nominate or revoke a verified terminal on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set with verified, or grant_bind (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "worker_known",
-            "reads": "worker.id"
-          },
-          {
-            "class": "KEEP",
-            "name": "control_owner_unchanged",
-            "reads": "worker.owner"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
-      }
-    },
-    "/api/v1/ops/control_set_master": {
-      "post": {
-        "operationId": "control_set_master",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ControlSetMasterArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Deprecated, removed in the next release: nominate a master session on a Hub that still runs on the old rules. Refused (conflict) once master sessions became grants (v0.34.0): use grant_set (admin only).",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "worker_known",
-            "reads": "worker.id"
-          },
-          {
-            "class": "KEEP",
-            "name": "control_owner_unchanged",
-            "reads": "worker.owner"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
       }
     },
     "/api/v1/ops/control_set_worker": {
@@ -10704,7 +9908,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Set whether people and API keys may use a Worker's sessions (user-managed; never about sessions of other Workers). accept_all works only on a Hub that still runs on the old rules and is removed in the next release (admin only).",
+        "summary": "Set whether people and API keys may use a Worker's sessions (user-managed; never about sessions of other Workers, which reach it only through grants) (admin only).",
         "x-minion-actions": [
           "manage"
         ],
@@ -15933,246 +15137,6 @@
         "x-minion-session-only": false,
         "x-minion-stream": false,
         "x-minion-write": false
-      }
-    },
-    "/api/v1/ops/session_control_list": {
-      "get": {
-        "operationId": "session_control_list_get",
-        "parameters": [],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionControlListResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "security": [
-          {
-            "bearerApiKey": []
-          },
-          {
-            "sessionCookie": []
-          }
-        ],
-        "summary": "Deprecated, removed in the next release: list the session-control grants of a Hub that still runs on the old rules. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_list.",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": false
-      },
-      "post": {
-        "operationId": "session_control_list",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SessionControlListArgs"
-              }
-            }
-          },
-          "required": false
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SessionControlListResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Deprecated, removed in the next release: list the session-control grants of a Hub that still runs on the old rules. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_list.",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": false
-      }
-    },
-    "/api/v1/ops/session_control_set": {
-      "post": {
-        "operationId": "session_control_set",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SessionControlSetArgs"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WriteResult"
-                }
-              }
-            },
-            "description": "The result of the operation."
-          },
-          "400": {
-            "$ref": "#/components/responses/Error400"
-          },
-          "401": {
-            "$ref": "#/components/responses/Error401"
-          },
-          "403": {
-            "$ref": "#/components/responses/Error403"
-          },
-          "404": {
-            "$ref": "#/components/responses/Error404"
-          },
-          "405": {
-            "$ref": "#/components/responses/Error405"
-          },
-          "409": {
-            "$ref": "#/components/responses/Error409"
-          },
-          "410": {
-            "$ref": "#/components/responses/Error410"
-          },
-          "413": {
-            "$ref": "#/components/responses/Error413"
-          },
-          "426": {
-            "$ref": "#/components/responses/Error426"
-          },
-          "429": {
-            "$ref": "#/components/responses/Error429"
-          },
-          "500": {
-            "$ref": "#/components/responses/Error500"
-          },
-          "501": {
-            "$ref": "#/components/responses/Error501"
-          },
-          "502": {
-            "$ref": "#/components/responses/Error502"
-          },
-          "503": {
-            "$ref": "#/components/responses/Error503"
-          }
-        },
-        "summary": "Deprecated, removed in the next release: on a Hub that still runs on the old rules, empty targets end a session-control grant. Refused (conflict) on a Hub that converted master sessions into grants (v0.34.0): use grant_set and grant_revoke.",
-        "x-minion-actions": [
-          "manage"
-        ],
-        "x-minion-guards": [
-          {
-            "class": "KEEP",
-            "name": "worker_known",
-            "reads": "worker.id"
-          }
-        ],
-        "x-minion-mutates": false,
-        "x-minion-scope": "hub",
-        "x-minion-session-only": false,
-        "x-minion-stream": false,
-        "x-minion-write": true
       }
     },
     "/api/v1/ops/session_create": {

@@ -51,6 +51,11 @@ type Store struct {
 	policyObs atomic.Pointer[PolicyObserver]
 	// access is the state of the access model (access_model.go).
 	access accessModel
+	// migrations, migrationDir and clock are what the database was migrated
+	// with: [Store.ApplyAccessRemoval] applies the held migrations with them.
+	migrations   migrationSet
+	migrationDir string
+	clock        Clock
 }
 
 // Option changes how [Open] works. The defaults are what the Hub uses.
@@ -68,6 +73,8 @@ type openConfig struct {
 	hasPassphrase bool
 	// maxRestoreBytes is the Restore size limit; 0 means the default.
 	maxRestoreBytes int64
+	// holdRemoval keeps migration 0054 pending at open (tests).
+	holdRemoval bool
 	// noAdminReconcile leaves out the start-up reconciliation of IdP admin
 	// grants (WithoutAdminReconcile).
 	noAdminReconcile bool
@@ -97,6 +104,14 @@ func WithClock(c Clock) Option {
 // the restored database runs the reconciliation itself.
 func WithoutAdminReconcile() Option {
 	return func(cfg *openConfig) { cfg.noAdminReconcile = true }
+}
+
+// WithAccessRemovalHeld keeps migration 0054 (the removal of the tables of
+// Minion control) pending when the database opens, also for a database
+// whose old tables are empty: the conversion and [Store.ApplyAccessRemoval]
+// apply it later. It exists for tests that fill the old tables first.
+func WithAccessRemovalHeld() Option {
+	return func(cfg *openConfig) { cfg.holdRemoval = true }
 }
 
 // WithBackupSnapshotHook makes [Backup] call fn after it copied the database
@@ -163,11 +178,15 @@ func OpenContext(ctx context.Context, dir string, opts ...Option) (*Store, error
 		_ = db.Close()
 		return nil, fmt.Errorf("store: open database %q: %w", dbPath, err)
 	}
-	if _, err := migrate(ctx, db, abs, cfg.migrations, cfg.clock); err != nil {
+	res, err := migrate(ctx, db, abs, cfg.migrations, cfg.clock, holdAccessRemoval)
+	if err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("store: migrate database: %w", err)
 	}
-	st := &Store{db: db, box: box, dir: abs}
+	// A database is fresh when this opening created it: its first migration
+	// ran now.
+	fresh := len(res.Applied) > 0 && res.Applied[0] == 1
+	st := &Store{db: db, box: box, dir: abs, migrations: cfg.migrations, migrationDir: abs, clock: cfg.clock}
 	if st.auditExport, err = auditExportColumn(ctx, db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -179,6 +198,12 @@ func OpenContext(ctx context.Context, dir string, opts ...Option) (*Store, error
 	if err := st.loadAccessModel(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	if !cfg.holdRemoval {
+		if err := st.removeOldModel(ctx, fresh); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
 	}
 	if cfg.noAdminReconcile {
 		return st, nil
@@ -282,3 +307,6 @@ func refuseKeyReplacement(dbPath, keyPath string) error {
 	return fmt.Errorf("store: the database %q exists but the data key %q is missing; restore %s from your backup, or move the database away to start a new empty Hub (a new key cannot decrypt the old data)",
 		dbPath, keyPath, DataKeyFile)
 }
+
+// rowScanner is a *sql.Row or *sql.Rows.
+type rowScanner interface{ Scan(...any) error }

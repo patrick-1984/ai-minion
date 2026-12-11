@@ -119,24 +119,19 @@ func TestSessionGrantSessionsListShowsOnlyTheGrantedSession(t *testing.T) {
 	}
 }
 
-// The value the 30 s re-check compares changes with the direct rows, and is
-// the stored targets alone for a session without direct grants.
+// The value the 30 s re-check compares changes with the grant rows, and is
+// empty for a session without grants.
 func TestSessionGrantRecheckKeyFollowsTheDirectRows(t *testing.T) {
 	g := &fakeGrants{}
-	g.set(t, wRootLab.ID, "boss", gAlicePi2)
 	cs := NewCallServer(CallServerConfig{Grants: g, Logger: slog.New(slog.DiscardHandler)})
 	ctx := context.Background()
-	legacy, err := cs.lookupGrant(ctx, wRootLab.ID, "boss")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, key, err := cs.authenticate(ctx, wRootLab.ID, "", "boss", ops.OpSendText); err != nil || key != legacy {
-		t.Fatalf("without direct rows: key %q, want the stored targets %q (%v)", key, legacy, err)
+	if _, _, key, err := cs.authenticate(ctx, wRootLab.ID, "", "boss", ops.OpSendText); err != nil || key != "" {
+		t.Fatalf("without grants: key %q (%v)", key, err)
 	}
 	row := aliceGrant(authz.LevelView)
 	g.setDirect(wRootLab.ID, "boss", row)
 	pr, _, k1, err := cs.authenticate(ctx, wRootLab.ID, "", "boss", ops.OpSendText)
-	if err != nil || k1 == legacy || pr.SessionName() != "boss" || len(pr.DirectGrants()) != 1 || pr.Scope == nil {
+	if err != nil || k1 == "" || pr.SessionName() != "boss" || len(pr.DirectGrants()) != 1 || pr.Scope != nil {
 		t.Fatalf("with a direct row: key %q principal %+v (%v)", k1, pr, err)
 	}
 	if cur, _ := cs.grantKey(ctx, wRootLab.ID, "boss", true); cur != k1 {

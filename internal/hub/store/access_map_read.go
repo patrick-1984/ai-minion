@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
-
-	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
 // AccessMapFacts are the stored facts the access maps of the Workers are built
@@ -25,11 +23,6 @@ type AccessMapFacts struct {
 	// Keys are the API keys that are not revoked, with their scopes.
 	Keys   []APIKeyRow
 	Grants []SessionGrantRow
-	// Nominations are the nominations by name and the active bound master
-	// nominations of a Worker that is still enrolled as the binding says,
-	// each with its computed targets.
-	Nominations []AccessMapNomination
-	Accepts     []AcceptRow
 }
 
 // AccessMapUser is a user account with its effective role ("admin", "user"
@@ -39,17 +32,6 @@ type AccessMapUser struct {
 	Username string
 	Role     string
 	Active   bool
-}
-
-// AccessMapNomination is a nominated session with the targets the
-// nomination computes (what [Store.SessionControl] and
-// [Store.BoundMasterTargets] compute before their checks of the moment).
-type AccessMapNomination struct {
-	WorkerID    string
-	SessionName string
-	// Bound is true for a bound master nomination.
-	Bound   bool
-	Targets []ops.KeyResource
 }
 
 // AccessMapFacts reads the facts of the access maps and the policy revision in
@@ -68,23 +50,12 @@ func (s *Store) AccessMapFacts(ctx context.Context) (AccessMapFacts, error) {
 }
 
 func (s *Store) readAccessMapFacts(ctx context.Context, tx *sql.Tx) (AccessMapFacts, error) {
-	return s.readAccessMapFactsAs(ctx, tx, s.AccessConverted())
-}
-
-// readAccessMapFactsAs reads the facts as a database in the state converted
-// reads them: a converted one reads no nomination and no acceptance.
-func (s *Store) readAccessMapFactsAs(ctx context.Context, tx *sql.Tx, converted bool) (AccessMapFacts, error) {
 	out := AccessMapFacts{PreviewOnly: map[string]bool{}}
 	var err error
 	if out.Revision, err = s.PolicyRevisionTx(ctx, tx); err != nil {
 		return out, err
 	}
 	keyIndex := map[string]int{}
-	type named struct {
-		worker, session, legacy, incarnation string
-		bound                                bool
-	}
-	var nominated []named
 	steps := []struct {
 		query string
 		scan  func(*sql.Rows) error
@@ -141,58 +112,11 @@ func (s *Store) readAccessMapFactsAs(ctx context.Context, tx *sql.Tx, converted 
 			out.Grants = append(out.Grants, g)
 			return err
 		}},
-		{`SELECT worker_id, session_name, COALESCE(legacy_targets_json, '') FROM master_session ORDER BY worker_id, session_name`, func(r *sql.Rows) error {
-			var n named
-			err := r.Scan(&n.worker, &n.session, &n.legacy)
-			nominated = append(nominated, n)
-			return err
-		}},
-		// A bound nomination counts while it is active and its Worker is still
-		// enrolled with the owner and the key of the binding (masterEnrollment).
-		{`SELECT b.worker_id, b.session_name, b.legacy_targets_json, b.incarnation_id FROM bound_master_session b
-		  JOIN workers w ON w.id = b.worker_id AND w.owner_id = b.owner_id AND w.worker_pub = b.worker_pub AND w.approval = 'approved'
-		  WHERE b.active = 1 ORDER BY b.worker_id, b.session_name`, func(r *sql.Rows) error {
-			n := named{bound: true}
-			err := r.Scan(&n.worker, &n.session, &n.legacy, &n.incarnation)
-			nominated = append(nominated, n)
-			return err
-		}},
-	}
-	if converted {
-		// One access model (v0.34.0): the grants alone; the nominations and
-		// acceptances are not read.
-		steps = steps[:len(steps)-2]
 	}
 	for _, st := range steps {
 		if err := accessRows(ctx, tx, st.query, st.scan); err != nil {
 			return out, err
 		}
-	}
-	if converted {
-		return out, nil
-	}
-	rows, err := tx.QueryContext(ctx,
-		`SELECT target_worker_id, source_worker_id, sessions_json, created_by, created_at, files_pull, files_push, apps_install,
-		 files_pull_bound, files_push_bound, apps_install_bound FROM control_accept ORDER BY target_worker_id, source_worker_id`)
-	if err != nil {
-		return out, err
-	}
-	out.Accepts, err = scanAccepts(rows)
-	_ = rows.Close()
-	if err != nil {
-		return out, err
-	}
-	for _, n := range nominated {
-		targets, err := controlTargetsFrom(ctx, tx, n.worker, n.legacy)
-		if err != nil {
-			return out, err
-		}
-		targets = s.skipWithdrawnTargets(n.worker, n.session, n.incarnation, targets)
-		nom := AccessMapNomination{WorkerID: n.worker, SessionName: n.session, Bound: n.bound}
-		for _, t := range targets {
-			nom.Targets = append(nom.Targets, ops.KeyResource{Kind: t.Kind, WorkerID: t.WorkerID, SessionName: t.SessionName})
-		}
-		out.Nominations = append(out.Nominations, nom)
 	}
 	return out, nil
 }

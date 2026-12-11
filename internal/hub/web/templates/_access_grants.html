@@ -29,7 +29,7 @@
 </section>
 </div>{{end}}
 
-{{define "grant_add_form"}}<form id="grant-add-form" class="grant-form"{{if .OpenAdd}} data-grant-open{{end}} hx-post="/access/grants/add" hx-target="#grant-add-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+{{define "grant_add_form"}}<form id="grant-add-form" class="grant-form"{{if .OpenAdd}} data-grant-open{{end}} hx-post="/access/grants/add" hx-target="#grant-add-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]" hx-disinherit="hx-disabled-elt">
   {{if .Targets}}
   <fieldset class="field" id="grant-add-from"><legend>From</legend>
     <label class="choice"><input type="radio" name="source_scope" id="grant-add-from-session" value="session" checked> One session</label>

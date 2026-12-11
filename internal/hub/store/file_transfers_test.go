@@ -17,8 +17,6 @@ const (
 	v0240Schema          = 43
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 // Migrations 0042 and 0043 on a database at v0.23.0's schema: every stored
 // grant, acceptance and Worker reads as no file access / the default, and the
 // new tables of both exist.
@@ -57,12 +55,11 @@ func TestUpgradeFromV0230SchemaFileTransfer(t *testing.T) {
 	if err != nil || g.FilesPull || g.FilesPush {
 		t.Errorf("v0.23 grant = %+v, %v", g, err)
 	}
-	acc, err := cur.ListAccepts(ctx)
-	if err != nil || len(acc) != 1 || *acc[0].FilesPull || *acc[0].FilesPush {
-		t.Errorf("v0.23 acceptance = %+v, %v", acc, err)
-	}
-	if fa, err := cur.FileAcceptances(ctx, "wa"); err != nil || len(fa) != 0 {
-		t.Errorf("file acceptances = %+v, %v", fa, err)
+	// The acceptance waits for the conversion of the Hub start (migration
+	// 0054 is held for it), with no file flag.
+	var pull, push bool
+	if err := cur.DB().QueryRow(`SELECT files_pull, files_push FROM control_accept`).Scan(&pull, &push); err != nil || pull || push {
+		t.Errorf("v0.23 acceptance: pull %v push %v, %v", pull, push, err)
 	}
 	if m, err := cur.WorkerFileMode(ctx, "wa"); err != nil || m != ops.FileModeOn {
 		t.Errorf("worker file mode = %q, %v", m, err)
@@ -153,65 +150,6 @@ func TestSessionGrantFileFlags(t *testing.T) {
 	g, err = f.s.BindSessionGrant(ctx, g.ID, "", g.Revision, GrantWrite{ActorID: "alice"})
 	if err != nil || g.FilesPull || g.FilesPush || g.SourceIncarnation != "" {
 		t.Fatalf("unbound = %+v, %v", g, err)
-	}
-}
-
-// Acceptance flags: unset on a new row, kept by a put without them, set by a
-// put with them, cleared by a revoke, listed only from their own row.
-func TestAcceptFileFlags(t *testing.T) {
-	f := newGrantFixture(t)
-	ctx := t.Context()
-	put := func(a AcceptRow) {
-		t.Helper()
-		if err := f.s.PutAcceptIfOwners(ctx, a, "alice", "alice"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	read := func() AcceptRow {
-		t.Helper()
-		rows, err := f.s.ListAccepts(ctx)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("accepts = %+v, %v", rows, err)
-		}
-		return rows[0]
-	}
-	base := AcceptRow{TargetWorkerID: f.b.ID, SourceWorkerID: f.a.ID, CreatedBy: "alice", CreatedAt: 1}
-	put(base)
-	if r := read(); *r.FilesPull || *r.FilesPush {
-		t.Fatalf("new row = %+v", r)
-	}
-	with := base
-	with.FilesPull = boolPtr(true)
-	put(with)
-	if r := read(); !*r.FilesPull || *r.FilesPush {
-		t.Fatalf("pull set = %+v", r)
-	}
-	narrowed := base
-	narrowed.Sessions = []string{"x"}
-	put(narrowed) // no flags given: kept
-	if r := read(); !*r.FilesPull || !slices.Equal(r.Sessions, []string{"x"}) {
-		t.Fatalf("flags kept = %+v", r)
-	}
-	fa, err := f.s.FileAcceptances(ctx, f.a.ID)
-	if err != nil || len(fa) != 1 || fa[0].TargetWorkerID != f.b.ID || AcceptanceID(fa[0].TargetWorkerID, fa[0].SourceWorkerID) != f.b.ID+"/"+f.a.ID {
-		t.Fatalf("file acceptances = %+v, %v", fa, err)
-	}
-	if fa, err := f.s.FileAcceptances(ctx, f.b.ID); err != nil || len(fa) != 0 {
-		t.Fatalf("file acceptances of another source = %+v, %v", fa, err)
-	}
-	// A revoke on a Worker that accepts all keeps a '[]' row without flags.
-	all := true
-	if err := f.s.SetWorkerControl(ctx, f.b.ID, nil, &all); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.s.RevokeAcceptIfOwners(ctx, base, "alice", "alice"); err != nil {
-		t.Fatal(err)
-	}
-	if r := read(); *r.FilesPull || *r.FilesPush || r.Sessions == nil || len(r.Sessions) != 0 {
-		t.Fatalf("revoked = %+v", r)
-	}
-	if fa, err := f.s.FileAcceptances(ctx, f.a.ID); err != nil || len(fa) != 0 {
-		t.Fatalf("file acceptances after the revoke = %+v, %v", fa, err)
 	}
 }
 

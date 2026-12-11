@@ -21,17 +21,7 @@
 {{define "worker_accept_entry"}}<li>{{.Name}}{{if .Mark}} <span class="badge" data-tone="{{.Tone}}">{{.Mark}}</span><span class="sr-only"> {{.Label}}</span>{{end}}</li>{{end}}
 
 {{define "worker_access_panel"}}<div class="access-worker">
-  {{if .Admin}}<div class="access-worker-part">
-    <h3>Accepts master sessions from</h3>
-    {{if .AcceptNote}}<p class="muted">{{.AcceptNote}}</p>
-    {{else}}{{if .AcceptAll}}<p>All Workers</p>
-    {{else if .Accepts}}<ul class="access-accepts">{{range .Accepts}}{{template "worker_accept_entry" .}}{{end}}</ul>
-    {{else}}<p>Nobody</p>
-    {{end}}{{if .Exceptions}}<p class="muted" id="access-except-{{.WorkerID}}">Except:</p>
-    <ul class="access-accepts" aria-labelledby="access-except-{{.WorkerID}}">{{range .Exceptions}}{{template "worker_accept_entry" .}}{{end}}</ul>
-    {{end}}{{end}}<p><a href="{{.ControlURL}}" aria-label="Change what {{.Worker}} accepts">Change</a></p>
-  </div>
-  {{end}}<div class="access-worker-part">
+  <div class="access-worker-part">
     <h3>Grants</h3>
     {{if .GrantNote}}<p class="muted">{{.GrantNote}}</p>
     {{else if .Grants}}<p>{{.GrantSentence}} <span class="muted">({{.GrantsFrom}} from its sessions, {{.GrantsTo}} to its sessions)</span>.</p>

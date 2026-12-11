@@ -305,17 +305,6 @@ func TestFileGrantAndAcceptanceFlags(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"id":"x","level":"control"}`), &g); err != nil || g.FilesPull || g.FilesPush {
 		t.Errorf("an old grant reads %+v, %v", g, err)
 	}
-	acc := ControlSetAcceptArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, WorkerID: fxWorker, SourceWorkerID: fxWorker, FilesPull: &yes}
-	if err := acc.Validate(); !errors.As(err, &ae) || ae.Field != "files_pull" {
-		t.Errorf("accept false + files_pull = %v", err)
-	}
-	acc.Accept = true
-	if err := acc.Validate(); err != nil {
-		t.Errorf("accept + files_pull: %v", err)
-	}
-	if err := (ControlSetAcceptArgs{}).Validate(); !errors.As(err, &ae) || ae.Field != "request_id" {
-		t.Errorf("the request id is still checked: %v", err)
-	}
 }
 
 func TestFileOpsInOpenAPI(t *testing.T) {

@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 
-	"github.com/patrick-1984/ai-minion/internal/hub/api"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
@@ -19,10 +18,6 @@ func registerBoundMasterModule(r *Registry) {
 
 func initBoundMaster(_ context.Context, env *Env) error {
 	st, err := Require[*store.Store](env)
-	if err != nil {
-		return err
-	}
-	h, err := Require[*api.Registry](env)
 	if err != nil {
 		return err
 	}
@@ -55,9 +50,6 @@ func initBoundMaster(_ context.Context, env *Env) error {
 		la.WithLogger(cfg.logger())
 	}
 	if err := la.Bind(service); err != nil {
-		return err
-	}
-	if err := api.RegisterBoundMaster(h, st, master.SetBoundMaster); err != nil {
 		return err
 	}
 	return Provide(env, master)

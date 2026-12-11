@@ -518,8 +518,18 @@ func migrateAndClose(ctx context.Context, p string, cfg openConfig) error {
 			_ = db.Close()
 		}
 	}()
-	if _, err := migrate(ctx, db, "", cfg.migrations, cfg.clock); err != nil {
+	// The removal of the tables of Minion control waits for the conversion
+	// at the start of the Hub (access_model.go); an archive that carries the
+	// marker loses them here, before the copy is installed.
+	if _, err := migrate(ctx, db, "", cfg.migrations, cfg.clock, holdAccessRemoval); err != nil {
 		return fmt.Errorf("%w: migrate the database of the archive: %w", ErrBackup, err)
+	}
+	if _, converted, err := readAccessConversion(ctx, db); err != nil {
+		return fmt.Errorf("%w: read the access conversion of the archive: %w", ErrBackup, err)
+	} else if converted {
+		if _, err := migrate(ctx, db, "", cfg.migrations, cfg.clock, nil); err != nil {
+			return fmt.Errorf("%w: migrate the database of the archive: %w", ErrBackup, err)
+		}
 	}
 	// The restored database does not know the connections after its backup:
 	// every Worker starts a fresh offline interval (epic E9), already in the

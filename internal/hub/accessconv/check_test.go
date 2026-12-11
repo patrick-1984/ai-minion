@@ -26,7 +26,8 @@ type fleet struct {
 func newFleet(t *testing.T) *fleet {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(dir)
+	// The tables of Minion control are filled first: migration 0054 waits.
+	st, err := store.Open(dir, store.WithAccessRemovalHeld())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -271,8 +272,8 @@ func check(ok bool) string {
 }
 
 // A planted difference, or an access map that would not fit, rolls the
-// conversion back: no grant, no marker, the old rules still decide.
-func TestConversionCheckFailureLeavesTheOldRules(t *testing.T) {
+// conversion back: no grant, no marker, the old tables stay.
+func TestConversionCheckFailureLeavesTheOldTables(t *testing.T) {
 	seed := func(t *testing.T) *fleet {
 		f := newFleet(t)
 		f.user("root", "admin", true)
@@ -293,7 +294,7 @@ func TestConversionCheckFailureLeavesTheOldRules(t *testing.T) {
 	if !errors.As(err, &ce) || len(ce.Differences) == 0 {
 		t.Fatalf("planted difference: %v", err)
 	}
-	assertOldRules(t, f)
+	assertNotConverted(t, f)
 
 	// An access map over its limit: a master with thousands of named
 	// sessions of one Worker gets two rules per session.
@@ -308,10 +309,10 @@ func TestConversionCheckFailureLeavesTheOldRules(t *testing.T) {
 	if !errors.As(err, &ce) || len(ce.Oversized) != 1 || ce.Oversized[0] != "w2" {
 		t.Fatalf("oversized map: %v", err)
 	}
-	assertOldRules(t, f)
+	assertNotConverted(t, f)
 }
 
-func assertOldRules(t *testing.T, f *fleet) {
+func assertNotConverted(t *testing.T, f *fleet) {
 	t.Helper()
 	if f.st.AccessConverted() {
 		t.Fatal("converted after a failed check")
@@ -322,16 +323,17 @@ func assertOldRules(t *testing.T, f *fleet) {
 	if rows, _ := f.st.ListSessionGrants(context.Background(), store.SessionGrantFilter{}); len(rows) != 0 {
 		t.Fatalf("grants after a failed check: %d", len(rows))
 	}
-	if _, err := f.st.SessionControl(context.Background(), "w1", "boss"); err != nil {
-		t.Fatalf("old rules after a failed check: %v", err)
+	var n int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM master_session`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("the master session after a failed check: %d, %v", n, err)
 	}
 }
 
 // Two masters share one acceptance; one converted grant is revoked; the
 // backup from before the conversion is restored and converted again: the
 // revoked grant stays revoked (stable id and withdrawal list), the other one
-// comes back with the same id. A restored database run on the old rules
-// skips the revoked pair.
+// comes back with the same id, also when the conversion runs without the
+// list (the list applied after it deletes the revoked grant again).
 func TestConversionRestoreKeepsARevokeFinal(t *testing.T) {
 	ctx := context.Background()
 	f := newFleet(t)
@@ -375,14 +377,6 @@ func TestConversionRestoreKeepsARevokeFinal(t *testing.T) {
 			t.Fatalf("the revoke is not on the withdrawal list with its pair: %+v", withdrawn)
 		}
 		if !withList {
-			// On the old rules (deferred): the revoked pair is skipped.
-			st.SetAccessOldRules("deferred", withdrawn)
-			if _, err := st.SessionControl(ctx, "w1", "boss1"); !errors.Is(err, store.ErrNotFound) {
-				t.Fatalf("boss1 on the old rules after the restore: %v", err)
-			}
-			if row, err := st.SessionControl(ctx, "w1", "boss2"); err != nil || !strings.Contains(row.TargetsJSON, "w2") {
-				t.Fatalf("boss2 on the old rules: %+v, %v", row, err)
-			}
 			// Converted without the list: the withdrawal list applied after
 			// the conversion deletes it again.
 			withdrawn = store.ConvertWithdrawn{}
@@ -412,7 +406,7 @@ func TestConversionRestoreKeepsARevokeFinal(t *testing.T) {
 // sessions under another pair: the acceptance named one session then and was
 // broadened to the whole Worker before the conversion. The revoke of the
 // converted whole-Worker grant also keeps the session grant of the restored
-// settings out (on the old rules and after converting again).
+// settings out when the restored database is converted again.
 func TestConversionRestoreAcrossAnAcceptanceChange(t *testing.T) {
 	ctx := context.Background()
 	f := newFleet(t)
@@ -449,10 +443,6 @@ func TestConversionRestoreAcrossAnAcceptanceChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	withdrawn := store.ConvertWithdrawnFrom(list)
-	st.SetAccessOldRules("deferred", withdrawn)
-	if _, err := st.SessionControl(ctx, "w1", "boss"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("the named session on the old rules after the restore: %v", err)
-	}
 	sum, err := st.ConvertAccess(ctx, store.ConvertOptions{Withdrawn: withdrawn, Check: accessconv.Check})
 	if err != nil {
 		t.Fatal(err)
@@ -464,3 +454,50 @@ func TestConversionRestoreAcrossAnAcceptanceChange(t *testing.T) {
 }
 
 var _ = ops.KeyResourceWorker
+
+// Start converts and then drops the tables of Minion control; a conversion
+// that fails its check is an error (the Hub does not start) and leaves the
+// database at schema 53; a deferred conversion of a database that is not
+// converted is refused, and has no effect on a converted one.
+func TestStartConvertsThenRemovesOrStops(t *testing.T) {
+	ctx := context.Background()
+	f := newFleet(t)
+	f.user("root", "admin", true)
+	f.worker("w1", "root", true)
+	f.worker("w2", "root", true)
+	f.master("w1", "boss", nil, 1)
+	f.accept("w2", "w1", nil, 1, false, false, false)
+	if _, err := accessconv.Start(ctx, f.st, true); !errors.Is(err, accessconv.ErrDeferred) {
+		t.Fatalf("deferred: %v", err)
+	}
+	// A failing check: planted by an access map over its limit.
+	names := make([]string, 2600)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s-%04d", strings.Repeat("s", 50), i)
+	}
+	f.exec(`DELETE FROM control_accept`)
+	f.accept("w2", "w1", names, 1, false, false, false)
+	if _, err := accessconv.Start(ctx, f.st, false); err == nil {
+		t.Fatal("a failed check started the Hub")
+	}
+	assertNotConverted(t, f)
+	if pending, err := f.st.AccessRemovalPending(ctx); err != nil || !pending {
+		t.Fatalf("pending after a failed check = %v, %v", pending, err)
+	}
+	f.exec(`DELETE FROM control_accept`)
+	f.accept("w2", "w1", nil, 1, false, false, false)
+	res, err := accessconv.Start(ctx, f.st, false)
+	if err != nil || !res.Converted || !res.Removed || res.Summary.Grants != 1 {
+		t.Fatalf("start = %+v, %v", res, err)
+	}
+	if pending, err := f.st.AccessRemovalPending(ctx); err != nil || pending {
+		t.Fatalf("pending after the start = %v, %v", pending, err)
+	}
+	var n int
+	if err := f.st.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('master_session','control_accept','bound_master_session','bound_master_request')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("old tables left: %d, %v", n, err)
+	}
+	if res, err := accessconv.Start(ctx, f.st, true); err != nil || res.Converted || res.Removed {
+		t.Fatalf("a second start = %+v, %v", res, err)
+	}
+}

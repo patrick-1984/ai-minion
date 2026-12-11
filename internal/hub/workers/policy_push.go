@@ -492,18 +492,6 @@ func accessInputs(f store.AccessMapFacts, workerID string, now time.Time, signs 
 		in.Grants = append(in.Grants, authz.AccessGrant{DirectGrant: d, SourceWorkerID: g.SourceWorkerID,
 			SourceSession: g.SourceSession, Pinned: g.SourceIncarnation != ""})
 	}
-	for _, n := range f.Nominations {
-		in.Nominations = append(in.Nominations, authz.AccessNomination{WorkerID: n.WorkerID, Session: n.SessionName,
-			Bound: n.Bound, Targets: n.Targets})
-	}
-	for _, a := range f.Accepts {
-		in.Acceptances = append(in.Acceptances, authz.AccessAcceptance{SourceWorkerID: a.SourceWorkerID, FileAcceptance: authz.FileAcceptance{
-			ID: store.AcceptanceID(a.TargetWorkerID, a.SourceWorkerID), TargetWorkerID: a.TargetWorkerID, Sessions: a.Sessions,
-			FilesPull: a.FilesPull != nil && *a.FilesPull, FilesPush: a.FilesPush != nil && *a.FilesPush,
-			AppsInstall:    a.AppsInstall != nil && *a.AppsInstall,
-			FilesPullBound: a.FilesPullBound, FilesPushBound: a.FilesPushBound, AppsInstallBound: a.AppsInstallBound,
-		}})
-	}
 	return in
 }
 

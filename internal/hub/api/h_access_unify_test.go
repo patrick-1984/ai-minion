@@ -118,7 +118,7 @@ func TestAccessExplainListsEveryCoveringGrant(t *testing.T) {
 		t.Errorf("after the revoke of the pipe grant: %+v", ex)
 	}
 	m := AccessMatrix(f, "u-dana", false, "")
-	if len(m.Cells) != 1 || m.Cells[0].InEffect != ops.AccessLevelMessage || m.Sources[0].Master {
+	if len(m.Cells) != 1 || m.Cells[0].InEffect != ops.AccessLevelMessage {
 		t.Errorf("matrix = %+v", m)
 	}
 	// The terminal is gone: the tied grant says so, the View grant remains.
@@ -131,23 +131,6 @@ func TestAccessExplainListsEveryCoveringGrant(t *testing.T) {
 		if g.ID == "g-tied" && g.BlockedBy != ops.AccessBlockedSourceIncarnation {
 			t.Errorf("tied grant without its terminal = %+v", g)
 		}
-	}
-}
-
-// The details of a failed conversion name Workers and sessions of every
-// owner: only an administrator reads them in the matrix.
-func TestAccessMatrixOldRulesDetailsForAdministratorsOnly(t *testing.T) {
-	f := ownersCase()
-	f.OldRules = "the conversion to grants did not pass its check and was not committed: w1:secret -> w9:other: old [read], new []"
-	if res := AccessMatrix(f, "u-dana", false, ""); strings.Contains(res.OldRules, "secret") || !strings.Contains(res.OldRules, "did not pass its check") {
-		t.Errorf("owner sees %q", res.OldRules)
-	}
-	if res := AccessMatrix(f, "u-root", true, ""); !strings.Contains(res.OldRules, "secret") {
-		t.Errorf("administrator sees %q", res.OldRules)
-	}
-	f.OldRules = "the conversion to grants was deferred by the operator (MINION_ACCESS_CONVERSION=defer)"
-	if res := AccessMatrix(f, "u-dana", false, ""); res.OldRules != f.OldRules {
-		t.Errorf("deferred, owner sees %q", res.OldRules)
 	}
 }
 
@@ -198,25 +181,6 @@ func TestAccessExplainGateFixesOfSliceC(t *testing.T) {
 	}
 }
 
-// The matrix of a Hub on the old rules skips a master pair whose converted
-// grant was revoked (after a restore), as dispatch does.
-func TestAccessMatrixSkipsWithdrawnMasterPairs(t *testing.T) {
-	f := accessFixture("u-admin", "u-alice", "u-bob")
-	f.Now = 1000
-	before := accessCells(AccessMatrix(f, "u-admin", true, ""))
-	if _, ok := before["B:lead>C:c1"]; !ok {
-		t.Fatalf("fixture: %v", before)
-	}
-	f.Withdrawn = store.ConvertWithdrawn{Pairs: []store.GrantPair{{SourceWorkerID: "B", SourceSession: "lead", TargetWorkerID: "C"}}}
-	after := accessCells(AccessMatrix(f, "u-admin", true, ""))
-	if _, ok := after["B:lead>C:c1"]; ok {
-		t.Errorf("the withdrawn pair is still shown: %v", after)
-	}
-	if _, ok := after["A:boss>C:c1"]; !ok {
-		t.Errorf("another master lost its reach: %v", after)
-	}
-}
-
 // A grant whose target session is not listed names that beside its own
 // layers (the blockers are computed after the target is checked).
 func TestAccessExplainBlockersIncludeAMissingTarget(t *testing.T) {
@@ -229,5 +193,91 @@ func TestAccessExplainBlockersIncludeAMissingTarget(t *testing.T) {
 	ex, _ := AccessExplain(f, "u-dana", false, ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "wb-3", TargetWorkerID: "linux", TargetSession: "gone"})
 	if len(ex.Grants) != 1 || !slices.Contains(ex.Grants[0].Blockers, ops.AccessBlockedSuspended) || !slices.Contains(ex.Grants[0].Blockers, ops.AccessBlockedNotShared) {
 		t.Fatalf("blockers = %+v", ex.Grants)
+	}
+}
+
+// A grant from every shared session of a Worker, and one from everyone, are
+// cells of the matrix for each session they cover now (the rows of the
+// Grants list read their effect there); a session they cover on no target is
+// no row.
+func TestAccessMatrixListsWorkerWideAndEveryoneSources(t *testing.T) {
+	f := ownersCase()
+	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	f.Admins["u-root"] = true
+	f.Grants = []store.SessionGrantRow{
+		{ID: "g-wide", SourceScope: store.GrantSourceWorker, SourceWorkerID: "work", TargetWorkerID: "linux", Level: 3,
+			Authority: store.GrantAuthorityOwner, GrantedBy: "u-dana", SourceOwnerID: "u-dana", TargetOwnerID: "u-dana"},
+		{ID: "g-every", SourceScope: store.GrantSourceEveryone, TargetWorkerID: "work", TargetSession: "boss", Level: 1,
+			Authority: store.GrantAuthorityAdmin, GrantedBy: "u-root", TargetOwnerID: "u-dana"},
+	}
+	m := AccessMatrix(f, "u-dana", true, "")
+	via := map[string][]string{}
+	for _, c := range m.Cells {
+		s, tg := m.Sources[c.Source], m.Targets[c.Target]
+		via[c.Via] = append(via[c.Via], s.WorkerID+":"+s.Session+">"+tg.WorkerID+":"+tg.Session+"="+c.InEffect)
+	}
+	if got := strings.Join(via["g-wide"], ","); got != "work:boss>linux:shell=control,work:wb-3>linux:shell=control" {
+		t.Errorf("g-wide cells = %q", got)
+	}
+	if got := strings.Join(via["g-every"], ","); got != "linux:shell>work:boss=view" {
+		t.Errorf("g-every cells = %q", got)
+	}
+	for _, s := range m.Sources {
+		if s.WorkerID == "phone" {
+			t.Errorf("an offline Worker's sessions are rows: %+v", m.Sources)
+		}
+	}
+}
+
+// Every grant has its own effect, also where another grant wins the cell,
+// counted over distinct target sessions; a grant from every shared session of
+// a Worker is no row for a viewer who owns only the target.
+func TestAccessMatrixGrantEffects(t *testing.T) {
+	f := ownersCase()
+	f.Shares["linux"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	f.Workers[1].Sessions = []string{"shell", "db"}
+	f.Workers = append(f.Workers, AccessWorker{ID: "erin", Name: "erin-pc", Owner: "erin", OwnerID: "u-erin", OwnerActive: true, Online: true,
+		AgentOnly: true, Sessions: []string{"e1", "e2"}})
+	f.Shares["erin"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	f.Admins["u-root"] = true
+	owner := func(id, scope, src, session, target, ts string, level int) store.SessionGrantRow {
+		return store.SessionGrantRow{ID: id, SourceScope: scope, SourceWorkerID: src, SourceSession: session, TargetWorkerID: target,
+			TargetSession: ts, Level: level, Authority: store.GrantAuthorityOwner, GrantedBy: "u-dana", SourceOwnerID: "u-dana", TargetOwnerID: "u-dana"}
+	}
+	wideErin := store.SessionGrantRow{ID: "g-erin", SourceScope: store.GrantSourceWorker, SourceWorkerID: "erin", TargetWorkerID: "linux",
+		TargetSession: "db", Level: 1, Authority: store.GrantAuthorityAdmin, GrantedBy: "u-root", SourceOwnerID: "u-erin", TargetOwnerID: "u-dana"}
+	f.Grants = []store.SessionGrantRow{
+		owner("g-wide", store.GrantSourceWorker, "work", "", "linux", "", 1), // View on shell and db, from wb-3 and boss
+		owner("g-ctl", store.GrantSourceSession, "work", "wb-3", "linux", "shell", 3),
+		wideErin,
+	}
+	m := AccessMatrix(f, "u-dana", false, "")
+	got := map[string]ops.AccessGrantEffect{}
+	for _, ge := range m.Grants {
+		got[ge.ID] = ge
+	}
+	if ge := got["g-wide"]; ge.InEffect != ops.AccessLevelView || ge.Covered != 2 || ge.Reached != 2 {
+		t.Errorf("g-wide = %+v (two target sessions, from two sources)", ge)
+	}
+	if ge := got["g-ctl"]; ge.InEffect != ops.AccessLevelControl || ge.Covered != 1 {
+		t.Errorf("g-ctl = %+v", ge)
+	}
+	if ge := got["g-erin"]; ge.InEffect != ops.AccessLevelView || ge.Covered != 1 {
+		t.Errorf("g-erin = %+v (dana owns its target)", ge)
+	}
+	for _, s := range m.Sources {
+		if s.WorkerID == "erin" {
+			t.Errorf("dana sees a row of erin's sessions: %+v", s)
+		}
+	}
+	// The administrator sees erin's sessions as rows.
+	rows := 0
+	for _, s := range AccessMatrix(f, "u-root", true, "").Sources {
+		if s.WorkerID == "erin" {
+			rows++
+		}
+	}
+	if rows != 2 {
+		t.Errorf("the administrator sees %d rows of erin", rows)
 	}
 }

@@ -115,7 +115,7 @@ func TestUnsignedRefused(t *testing.T) {
 
 	t.Run("calls the Hub answers itself", func(t *testing.T) {
 		r := newSCRig(t)
-		r.grants.set(t, wRootLab.ID, "boss", gAlicePi2)
+		r.grants.grantTargets(wRootLab.ID, "boss", gAlicePi2)
 		frames, _ := r.call(t, wRootLab.ID, scRequestUnsigned(ops.OpWorkersList, map[string]any{}, "", "boss"), nil)
 		var list ops.WorkersListResult
 		resultOf(t, frames, &list)

@@ -5,8 +5,8 @@ package web
 // people switch, the grants that touch it, and the warnings), the Grants
 // (the list and Add access, page_access_grants.go), the read-only matrix
 // "Who reaches what" and Why? (page_access_why.go). The old addresses
-// /access/grants and /access/why lead to their sections; /access/control to
-// the Workers on a Hub that runs on the one access model.
+// /access/grants and /access/why lead to their sections; /access/control (the
+// page of Minion control until v0.34.0) to the Workers.
 //
 // The matrix: rows are the sessions that reach other Workers, columns the
 // sessions they reach, grouped by Worker ("what <- who" swaps the axes).
@@ -59,10 +59,9 @@ type AccessPage struct {
 	GroupState []string
 	// Self is this view's address (Refresh), CSV the same view as a file.
 	Self, CSV string
-	// Admin: the viewer is an administrator, so Minion control (an
-	// administrator page) is a link.
+	// Admin: the viewer is an administrator.
 	Admin bool
-	// Converted: the Hub runs on the one access model (no master reach).
+	// Converted: the Hub runs on the one access model (always since v0.34.1).
 	Converted bool
 	// Error says that the matrix could not be read.
 	Error string
@@ -71,10 +70,8 @@ type AccessPage struct {
 // AccessHubPage is what access.html sees as .Data: the sections of the one
 // Access page.
 type AccessHubPage struct {
-	Admin     bool
-	Converted bool
-	// OldRules is why a Hub that is not converted runs on the old rules.
-	OldRules    string
+	Admin       bool
+	Converted   bool
 	WorkersView AccessWorkersView
 	Grants      GrantsPage
 	Matrix      AccessPage
@@ -170,14 +167,14 @@ type AccessSourceGroup struct {
 // axes are swapped (Source false: no proof chip).
 type AccessRow struct {
 	Session, Proof string
-	Master, Source bool
+	Source         bool
 	Filter         string
 	Cells          []AccessCellView
 }
 
 // AccessCellView is one cell: Kind is "ok", "blocked", "none", "same" or
-// "agg" (the aggregate of a collapsed group, Glyph "3/6"). Glyph is "C★" for
-// master reach and "V", "M" or "C" for a grant; Href leads to the explanation
+// "agg" (the aggregate of a collapsed group, Glyph "3/6"). Glyph is "V", "M"
+// or "C" for the level in effect; Href leads to the explanation
 // of the pair (empty when a session name is hidden). Key and State are what
 // access.js compares after a Refresh.
 type AccessCellView struct {
@@ -190,7 +187,6 @@ type AccessCellView struct {
 // AccessListGroup is one source session in the long form.
 type AccessListGroup struct {
 	Session, Worker, Owner, Proof string
-	Master                        bool
 	Filter                        string
 	Pairs                         []AccessListPair
 }
@@ -279,8 +275,6 @@ func accessBlockText(code string) string {
 		return "its terminal is not running"
 	case ops.AccessBlockedOwnerInactive:
 		return "the owner of the source Worker is not active"
-	case ops.AccessBlockedMasterNotAttached:
-		return "the terminal of the master session is not attached"
 	}
 	return "a layer blocks it"
 }
@@ -312,7 +306,7 @@ func parseAccessQuery(v url.Values) accessQuery {
 // accessEnd is one session on an axis: a source or a target.
 type accessEnd struct {
 	WorkerID, Worker, Owner, Session, Proof string
-	Online, Master, Source                  bool
+	Online, Source                          bool
 }
 
 func (e accessEnd) name() string { return e.Session + " on " + e.Worker }
@@ -341,7 +335,7 @@ type accessGrid struct {
 func newAccessGrid(res ops.AccessMatrixResult, q accessQuery) *accessGrid {
 	g := &accessGrid{res: res, swap: q.Swap, cells: map[[2]int]ops.AccessCell{}}
 	for _, s := range res.Sources {
-		g.src = append(g.src, accessEnd{WorkerID: s.WorkerID, Worker: s.WorkerName, Owner: s.Owner, Session: s.Session, Proof: s.Proof, Online: true, Master: s.Master, Source: true})
+		g.src = append(g.src, accessEnd{WorkerID: s.WorkerID, Worker: s.WorkerName, Owner: s.Owner, Session: s.Session, Proof: s.Proof, Online: true, Source: true})
 	}
 	for _, t := range res.Targets {
 		g.tg = append(g.tg, accessEnd{WorkerID: t.WorkerID, Worker: t.WorkerName, Owner: t.Owner, Session: t.Session, Online: t.Online})
@@ -423,9 +417,6 @@ func accessCellState(c ops.AccessCell) string {
 	if c.InEffect == "" {
 		return "blocked:" + c.BlockedBy
 	}
-	if c.Via == ops.AccessViaMaster {
-		return c.InEffect + "/master"
-	}
 	return c.InEffect + "/grant"
 }
 
@@ -444,13 +435,8 @@ func (g *accessGrid) view(row, col int) AccessCellView {
 		if g.swap {
 			what = " for " + src.name()
 		}
-		// The glyph and the words follow the level in effect: a master can
-		// hold Message or View, not only Control.
-		if c.Via == ops.AccessViaMaster {
-			v.Glyph, v.Title, v.Spoken = label[:1]+"★", label+what+", via master", strings.ToLower(label)+" via master"
-		} else {
-			v.Glyph, v.Title, v.Spoken = label[:1], label+what+", by a grant", strings.ToLower(label)+" by a grant"
-		}
+		// The glyph and the words follow the level in effect.
+		v.Glyph, v.Title, v.Spoken = label[:1], label+what+", by a grant", strings.ToLower(label)+" by a grant"
 	case ok:
 		v.Kind, v.State, v.Reason, v.Href = "blocked", accessCellState(c), accessBlockText(c.BlockedBy), g.viewer.matrixWhy(g.res.Sources[si], g.res.Targets[ti])
 	}
@@ -527,7 +513,7 @@ func accessPage(res ops.AccessMatrixResult, q accessQuery, v whyViewer) AccessPa
 		if !g.show[i] {
 			continue
 		}
-		row := AccessRow{Session: r.Session, Proof: r.Proof, Master: r.Master, Source: r.Source, Filter: r.Session + " " + r.Worker + " " + r.Owner}
+		row := AccessRow{Session: r.Session, Proof: r.Proof, Source: r.Source, Filter: r.Session + " " + r.Worker + " " + r.Owner}
 		for k, grp := range p.Columns {
 			if !grp.Open {
 				row.Cells = append(row.Cells, g.aggregate(i, grp, firsts[k]))
@@ -556,7 +542,7 @@ func accessPage(res ops.AccessMatrixResult, q accessQuery, v whyViewer) AccessPa
 	// The long form: every pair of the kept rows, by source.
 	pairs := g.pairs()
 	for si, src := range g.src {
-		lg := AccessListGroup{Session: src.Session, Worker: src.Worker, Owner: src.Owner, Proof: src.Proof, Master: src.Master, Filter: src.Session + " " + src.Worker + " " + src.Owner}
+		lg := AccessListGroup{Session: src.Session, Worker: src.Worker, Owner: src.Owner, Proof: src.Proof, Filter: src.Session + " " + src.Worker + " " + src.Owner}
 		for _, pr := range pairs {
 			if pr.si != si {
 				continue
@@ -564,9 +550,6 @@ func accessPage(res ops.AccessMatrixResult, q accessQuery, v whyViewer) AccessPa
 			tg := g.tg[pr.ti]
 			lp := AccessListPair{Source: src.name(), Target: tg.name(), Via: "by a grant", Granted: accessLevelLabel(pr.cell.Granted),
 				Href: g.viewer.matrixWhy(res.Sources[si], res.Targets[pr.ti]), Key: accessPairKey(src, tg), State: accessCellState(pr.cell)}
-			if pr.cell.Via == ops.AccessViaMaster {
-				lp.Via = "via master"
-			}
 			if pr.cell.InEffect != "" {
 				lp.Level = accessLevelLabel(pr.cell.InEffect)
 			} else {
@@ -607,7 +590,7 @@ func accessData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	var res ops.AccessMatrixResult
 	matrixErr := c.CallOp(r, ops.OpAccessMatrix, ops.AccessMatrixArgs{}, &res)
 	q := r.URL.Query()
-	p := AccessHubPage{Admin: u.Admin, Converted: res.Converted, OldRules: res.OldRules,
+	p := AccessHubPage{Admin: u.Admin, Converted: res.Converted,
 		WorkersView: accessWorkersView(res, u.Admin), StateKnown: matrixErr == nil}
 	p.Matrix = accessPage(res, parseAccessQuery(q), whyViewer{Admin: u.Admin, User: u.Username})
 	p.Matrix.Admin, p.Matrix.Converted = u.Admin, res.Converted
@@ -717,4 +700,18 @@ func init() {
 	RegisterPage(Page{Pattern: pathAccess, Title: "Access", Template: "access.html", Data: userPageData(accessData)})
 	RegisterRoute(Route{Pattern: "POST " + pathAccess + "/workers/people", Handler: userRoute(handleAccessPeople)})
 	RegisterNav(NavItem{Label: "Access", Path: pathAccess, Order: onboardingNavOrder + 15, Group: NavGroupAccess, Icon: "i-sessions"})
+}
+
+// seenSwitch reads what a form says the page showed for a switch: nil when
+// the form does not say.
+func seenSwitch(v string) *bool {
+	switch v {
+	case "on":
+		t := true
+		return &t
+	case "off":
+		f := false
+		return &f
+	}
+	return nil
 }

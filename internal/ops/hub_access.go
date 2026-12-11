@@ -11,12 +11,8 @@ const OpAccessMatrix = "access_matrix"
 // Values of AccessSource.Proof: how the Hub knows the source session.
 const (
 	AccessProofClaimed  = "claimed"  // a name the Worker reports
-	AccessProofVerified = "verified" // a session-bound (attested) master
+	AccessProofVerified = "verified" // a kernel-proven terminal (a grant tied to it)
 )
-
-// AccessViaMaster is AccessCell.Via for reach that comes from a master
-// nomination. A direct grant will name its grant id there.
-const AccessViaMaster = "master"
 
 // Levels of AccessCell.Granted and InEffect. A name-only master session holds
 // control; a session-bound (verified) master holds message, because its
@@ -74,9 +70,6 @@ const (
 	// AccessBlockedSourceIncarnation: the grant is bound to one incarnation
 	// of the source session; the call path does not read such grants yet.
 	AccessBlockedSourceIncarnation = "source_incarnation"
-	// AccessBlockedMasterNotAttached: a session-bound master whose terminal
-	// holds no lease for the nominated incarnation now.
-	AccessBlockedMasterNotAttached = "master_not_attached"
 	// AccessBlockedPreviewOnlyUnknown is reserved: the Hub does not know a
 	// Worker's preview-only policy yet.
 	AccessBlockedPreviewOnlyUnknown = "preview_only_unknown"
@@ -95,7 +88,6 @@ type AccessSource struct {
 	Owner      string `json:"owner"`
 	Session    string `json:"session"`
 	Proof      string `json:"proof"`
-	Master     bool   `json:"master"`
 	// Masked: the session belongs to another owner; Session is then
 	// "a session of <owner>", not its name.
 	Masked bool `json:"masked,omitempty"`
@@ -137,14 +129,33 @@ type AccessMatrixResult struct {
 	Targets []AccessTarget `json:"targets"`
 	Cells   []AccessCell   `json:"cells"`
 	// Converted is true when the Hub runs on the one access model (v0.34.0):
-	// every route is a grant. OldRules says why a Hub that is not converted
-	// runs on the old rules of Minion control.
-	Converted bool   `json:"converted"`
-	OldRules  string `json:"old_rules,omitempty"`
+	// every route is a grant. Since v0.34.1 a Hub always does.
+	Converted bool `json:"converted"`
 	// Workers are the Workers the caller may see (an administrator every
 	// one, anyone else their own), with what they share and the grants that
 	// touch them: the Workers table of the Access page.
 	Workers []AccessWorkerFacts `json:"workers"`
+	// Grants are what each grant the caller may see gives by itself now
+	// (v0.34.1): a cell names only the grant that wins its pair, so a grant
+	// that another one outranks has no cell of its own. A grant that covers
+	// no live session now is not listed.
+	Grants []AccessGrantEffect `json:"grants,omitempty"`
+}
+
+// AccessGrantEffect is what one grant gives by itself now, over the live
+// target sessions it covers (counted once each, whatever the number of
+// source sessions).
+type AccessGrantEffect struct {
+	ID string `json:"id"`
+	// InEffect is the highest level it gives now on any covered session;
+	// empty when every one is blocked.
+	InEffect string `json:"in_effect,omitempty"`
+	// Covered and Reached count the target sessions it covers and those on
+	// which it is in effect now.
+	Covered int `json:"covered"`
+	Reached int `json:"reached"`
+	// BlockedBy is the first blocking layer of a grant in effect nowhere.
+	BlockedBy string `json:"blocked_by,omitempty"`
 }
 
 // AccessWorkerFacts is one Worker of the Access page.
@@ -200,7 +211,6 @@ const (
 	AccessCodeCallerClaimed  = "caller_claimed"
 	AccessCodeCallerVerified = "caller_verified"
 	AccessCodeGrant          = "grant"
-	AccessCodeMaster         = "master"
 	AccessCodeNoGrant        = "no_grant"
 	AccessCodeSameWorker     = "same_worker"
 	AccessCodeNoSuchSession  = "no_such_session"

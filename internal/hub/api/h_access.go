@@ -1,15 +1,12 @@
 package api
 
-// The access matrix: a read-only view of who reaches what. On a Hub that runs
-// on the one access model (v0.34.0) every route is a grant; a Hub that still
-// runs on the old rules also shows master sessions and the Workers that
-// accept them. Nothing decides from it. It applies the owner rule and the
+// The access matrix: a read-only view of who reaches what. Every route is a
+// grant (the one access model, v0.34.0). Nothing decides from it. It applies the owner rule and the
 // target's sharing, and names the first layer that blocks a pair; the
 // explainer names every one.
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"slices"
@@ -43,9 +40,6 @@ type AccessWorker struct {
 // AccessFacts is one reading of the durable tables plus the live sessions.
 type AccessFacts struct {
 	Workers []AccessWorker
-	Masters []store.MasterRow
-	Bound   []store.BoundMasterRow
-	Accepts []store.AcceptRow
 	Control map[string]store.WorkerControlRow
 	Shares  map[string]ops.ShareDecl
 	// Pending are the dispatched, unsettled share restrictions: a session one
@@ -55,10 +49,6 @@ type AccessFacts struct {
 	// expired ones); Admins the ids of the active administrators.
 	Grants []store.SessionGrantRow
 	Admins map[string]bool
-	// Attached tells, per (Worker, session) of a session-bound master,
-	// whether its terminal holds a lease for the nominated incarnation now.
-	// A missing entry is "not attached": the broker would refuse.
-	Attached map[[2]string]bool
 	// Leases tells, per (Worker, session, incarnation), whether the terminal
 	// incarnation is a live, eligible candidate of its Worker's master lane
 	// now: the lane then holds a lease for it as soon as a verified grant
@@ -67,30 +57,25 @@ type AccessFacts struct {
 	Leases map[[3]string]bool
 	// Now (Unix milliseconds) decides expiry; 0 means the current time.
 	Now int64
-	// Converted and OldRules are the state of the access model (v0.34.0).
+	// Converted is true once the database carries the conversion marker
+	// (always, once the Hub started).
 	Converted bool
-	OldRules  string
-	// Withdrawn are the converted grants on the withdrawal list: a Hub on the
-	// old rules skips the master reach they cover, and so does the matrix.
-	Withdrawn store.ConvertWithdrawn
 }
 
 // AccessLive is the part of the facts that is not in the store, by Worker id
-// (Attached: by Worker id and session name; Leases: by Worker id, session
-// name and incarnation id).
+// (Leases: by Worker id, session name and incarnation id).
 type AccessLive struct {
 	Online    map[string]bool
 	AgentOnly map[string]bool
 	Sessions  map[string][]string
-	Attached  map[[2]string]bool
 	Leases    map[[3]string]bool
 }
 
 // AccessFactsFrom joins one store snapshot with the live state.
 func AccessFactsFrom(s store.AccessSnapshot, live AccessLive) AccessFacts {
-	f := AccessFacts{Masters: s.Masters, Bound: s.Bound, Accepts: s.Accepts, Control: s.Control, Shares: s.Shares,
-		Pending: s.Pending, Grants: s.Grants, Admins: map[string]bool{}, Attached: live.Attached, Leases: live.Leases,
-		Converted: s.Converted, OldRules: s.OldRules, Withdrawn: s.Withdrawn}
+	f := AccessFacts{Control: s.Control, Shares: s.Shares,
+		Pending: s.Pending, Grants: s.Grants, Admins: map[string]bool{}, Leases: live.Leases,
+		Converted: s.Converted}
 	for id, u := range s.Users {
 		if u.Admin {
 			f.Admins[id] = true
@@ -186,21 +171,12 @@ func RegisterAccessExplain(r *Registry, facts func(context.Context) (AccessFacts
 	}))
 }
 
-type accessMaster struct {
-	worker, session, proof string
-	// owner is the owner a session-bound nomination was decided under.
-	owner string
-	limit func(worker, session string) bool
-}
-
 // accessEval is one set of facts prepared for the matrix and the explainer.
 // Both ask pair, so they cannot disagree.
 type accessEval struct {
 	f       AccessFacts
 	now     int64
 	workers map[string]AccessWorker
-	accepts map[[2]string]store.AcceptRow
-	masters map[[2]string]accessMaster
 	grants  map[[2]string][]store.SessionGrantRow
 	// wide are the grants for every shared session of a source Worker, by
 	// that Worker; every the grants for everyone.
@@ -257,31 +233,13 @@ func (v accessVerdict) authorized() string {
 }
 
 func newAccessEval(f AccessFacts) *accessEval {
-	e := &accessEval{f: f, now: f.Now, workers: map[string]AccessWorker{}, accepts: map[[2]string]store.AcceptRow{},
-		masters: map[[2]string]accessMaster{}, grants: map[[2]string][]store.SessionGrantRow{},
+	e := &accessEval{f: f, now: f.Now, workers: map[string]AccessWorker{}, grants: map[[2]string][]store.SessionGrantRow{},
 		wide: map[string][]store.SessionGrantRow{}}
 	if e.now == 0 {
 		e.now = time.Now().UnixMilli()
 	}
 	for _, w := range f.Workers {
 		e.workers[w.ID] = w
-	}
-	// An explicit acceptance row wins over accept_all, also when it names no
-	// session at all.
-	for _, a := range f.Accepts {
-		e.accepts[[2]string{a.SourceWorkerID, a.TargetWorkerID}] = a
-	}
-	// Master sessions: session-bound nominations (verified) and name-only
-	// rows (claimed). A bound row replaces the name-only row of its name.
-	for _, b := range f.Bound {
-		if b.Active {
-			e.masters[[2]string{b.WorkerID, b.SessionName}] = accessMaster{b.WorkerID, b.SessionName, ops.AccessProofVerified, b.OwnerID, legacyLimit(b.LegacyTargetsJSON)}
-		}
-	}
-	for _, m := range f.Masters {
-		if _, ok := e.masters[[2]string{m.WorkerID, m.SessionName}]; !ok {
-			e.masters[[2]string{m.WorkerID, m.SessionName}] = accessMaster{m.WorkerID, m.SessionName, ops.AccessProofClaimed, "", legacyLimit(m.LegacyTargetsJSON)}
-		}
 	}
 	// Direct grants by name (the call path of the Worker's socket) and the
 	// ones bound to one incarnation of the source (the master broker, while
@@ -316,21 +274,9 @@ func (e *accessEval) shared(worker, session string) bool {
 	return true
 }
 
-func (e *accessEval) accepted(source, target, session string) bool {
-	if a, ok := e.accepts[[2]string{source, target}]; ok {
-		return a.Sessions == nil || slices.Contains(a.Sessions, session)
-	}
-	return e.f.Control[target].AcceptAll
-}
-
 // proof tells how the Hub knows a source session when no route covers a
-// pair: by its master nomination, else by name.
-func (e *accessEval) proof(worker, session string) string {
-	if m, ok := e.masters[[2]string{worker, session}]; ok {
-		return m.proof
-	}
-	return ops.AccessProofClaimed
-}
+// pair: by name.
+func (e *accessEval) proof(string, string) string { return ops.AccessProofClaimed }
 
 func accessGrantLevel(level int) string {
 	switch level {
@@ -389,33 +335,6 @@ func (v *accessVerdict) settle(order ...string) {
 	if v.Limited {
 		v.InEffect = ops.AccessLevelView
 	}
-}
-
-// masterVerdict judges master reach as the call path does. A name-only master
-// is decided by authz on its computed targets: the owner of the source Worker
-// must be an active account and an administrator or the owner of the target.
-// A session-bound master is served by the master catalog (list, snapshot and
-// a prompt to an agent pane: the Message level) and only while its terminal
-// holds a lease for the nominated incarnation.
-func (e *accessEval) masterVerdict(m accessMaster, src, t AccessWorker, name string) accessVerdict {
-	v := accessVerdict{Via: ops.AccessViaMaster, Granted: ops.AccessLevelControl, Proof: m.proof}
-	verified := m.proof == ops.AccessProofVerified
-	if verified {
-		v.Granted = ops.AccessLevelMessage
-	}
-	switch {
-	case !src.OwnerActive:
-		v.Authority = ops.AccessBlockedOwnerInactive
-	case !src.OwnerAdmin && src.OwnerID != t.OwnerID:
-		v.Authority = ops.AccessBlockedOwnerRule
-	case verified && m.owner != src.OwnerID:
-		v.Authority = ops.AccessBlockedAuthority
-	case verified && !e.f.Attached[[2]string{src.ID, m.session}]:
-		v.Authority = ops.AccessBlockedMasterNotAttached
-	}
-	e.workerLayers(&v, src, t, m.session, name, verified)
-	v.settle(v.Authority, v.Pending, v.Sharing, v.Offline)
-	return v
 }
 
 // grantVerdict judges a direct grant as authz does (directUsable and
@@ -494,10 +413,6 @@ func (e *accessEval) pair(src AccessWorker, session string, t AccessWorker, name
 		}
 		return accessRank(v.authorized()) > accessRank(best.authorized())
 	}
-	if m, ok := e.masters[[2]string{src.ID, session}]; ok && e.accepted(src.ID, t.ID, name) && m.limit(t.ID, name) &&
-		!e.masterWithdrawn(src.ID, session, t.ID, name) {
-		best = e.masterVerdict(m, src, t, name)
-	}
 	for _, g := range e.sourceGrants(src.ID, session) {
 		if g.TargetWorkerID != t.ID || g.TargetSession != "" && g.TargetSession != name {
 			continue
@@ -507,22 +422,6 @@ func (e *accessEval) pair(src AccessWorker, session string, t AccessWorker, name
 		}
 	}
 	return best
-}
-
-// masterWithdrawn reports whether the master reach of session on source to
-// name on target is skipped as dispatch skips it on a Hub that runs on the
-// old rules after a restore (store skipWithdrawnTargets): a withdrawn
-// converted pair covers the target the acceptance gives (the whole Worker,
-// or the named session).
-func (e *accessEval) masterWithdrawn(source, session, target, name string) bool {
-	if len(e.f.Withdrawn.IDs) == 0 && len(e.f.Withdrawn.Pairs) == 0 {
-		return false
-	}
-	t := name
-	if a, ok := e.accepts[[2]string{source, target}]; !ok || a.Sessions == nil {
-		t = "" // a whole-Worker acceptance, or all Workers
-	}
-	return e.f.Withdrawn.Covers(source, session, "", target, t)
 }
 
 // sourceGrants are the grants whose source selector covers session on worker,
@@ -562,43 +461,39 @@ func (e *accessEval) grantsProof(worker, session string) string {
 
 func accessMask(owner string) string { return "a session of " + owner }
 
-// publicOldRules is why the Hub runs on the old rules, without the details
-// after the first ": " (the differences a failed check found).
-func publicOldRules(reason string) string {
-	if i := strings.Index(reason, ": "); i > 0 {
-		return reason[:i] + " (an administrator sees why in the Hub log)"
-	}
-	return reason
-}
-
 // AccessMatrix computes the matrix from one set of facts for a viewer: all
 // sees every pair, otherwise only the pairs with a Worker owned by viewer at
 // either end; a session of another owner is then shown without its name.
 // only, when set, keeps the pairs with that Worker at either end.
 func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.AccessMatrixResult {
 	res := ops.AccessMatrixResult{Sources: []ops.AccessSource{}, Targets: []ops.AccessTarget{}, Cells: []ops.AccessCell{},
-		Converted: f.Converted, OldRules: f.OldRules, Workers: []ops.AccessWorkerFacts{}}
-	if !all {
-		// The details of a failed conversion name Workers and sessions of
-		// every owner: only an administrator reads them.
-		res.OldRules = publicOldRules(f.OldRules)
-	}
+		Converted: f.Converted, Workers: []ops.AccessWorkerFacts{}}
 	e := newAccessEval(f)
 	own := func(w AccessWorker) bool { return all || viewer != "" && w.OwnerID == viewer }
 	res.Workers = accessWorkers(e, own, only)
 
-	// Sources: every master session and every session that holds a grant.
+	// Sources: every session that holds a grant by name, and every shared
+	// session a grant from its whole Worker or from everyone covers now.
 	type source struct {
 		worker, session string
-		master          bool
+		// wide is a source only through a grant of its Worker or of
+		// everyone: a row only where it covers a target.
+		wide bool
 	}
 	var sources []source
-	for k := range e.masters {
-		sources = append(sources, source{k[0], k[1], true})
-	}
+	seen := map[[2]string]bool{}
 	for k := range e.grants {
-		if _, ok := e.masters[k]; !ok {
-			sources = append(sources, source{k[0], k[1], false})
+		sources, seen[k] = append(sources, source{k[0], k[1], false}), true
+	}
+	for _, w := range f.Workers {
+		if len(e.wide[w.ID]) == 0 && len(e.every) == 0 {
+			continue
+		}
+		for _, name := range w.Sessions {
+			k := [2]string{w.ID, name}
+			if !seen[k] && e.shared(w.ID, name) && len(e.sourceGrants(w.ID, name)) > 0 {
+				sources, seen[k] = append(sources, source{w.ID, name, true}), true
+			}
 		}
 	}
 	sort.Slice(sources, func(i, j int) bool {
@@ -626,13 +521,62 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 	}
 	var covered []found
 	used := map[[2]string]bool{}
+	// What each grant gives by itself, over the distinct target sessions
+	// it covers (any source session).
+	type effect struct {
+		level            string
+		covered, reached map[[2]string]bool
+		blocked          string
+	}
+	effects := map[string]*effect{}
 	for _, s := range sources {
 		src, ok := e.workers[s.worker]
 		if !ok {
 			continue
 		}
+		// Only the Workers a grant of this source names are visited.
+		reach := map[string]bool{}
+		for _, g := range e.sourceGrants(src.ID, s.session) {
+			reach[g.TargetWorkerID] = true
+		}
 		var cells []found
 		for _, t := range targets {
+			if !reach[t.ID] || src.ID == t.ID {
+				continue
+			}
+			for _, g := range e.sourceGrants(src.ID, s.session) {
+				if g.TargetWorkerID != t.ID || !own(src) && !own(t) && !all {
+					continue
+				}
+				for _, name := range t.Sessions {
+					if g.TargetSession != "" && g.TargetSession != name || !slices.Contains(t.Sessions, name) {
+						continue
+					}
+					v := e.grantVerdict(g, src, t, name)
+					ef := effects[g.ID]
+					if ef == nil {
+						ef = &effect{covered: map[[2]string]bool{}, reached: map[[2]string]bool{}}
+						effects[g.ID] = ef
+					}
+					key := [2]string{t.ID, name}
+					ef.covered[key] = true
+					if v.InEffect != "" {
+						ef.reached[key] = true
+						if accessRank(v.InEffect) > accessRank(ef.level) {
+							ef.level = v.InEffect
+						}
+					} else if ef.blocked == "" {
+						ef.blocked = v.Blocked
+					}
+				}
+			}
+			if s.wide && !all && !own(src) {
+				// A source only through a grant of its Worker or of
+				// everyone is a row for its owner and an administrator;
+				// anyone else sees what the grant gives, not how many
+				// sessions it has.
+				continue
+			}
 			if !own(src) && !own(t) || only != "" && only != src.ID && only != t.ID {
 				continue
 			}
@@ -647,13 +591,13 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 		}
 		// A source that covers nothing is still a row for its owner, unless
 		// a filter asked for another Worker.
-		if len(cells) == 0 && (!own(src) || only != "" && only != src.ID) {
+		if len(cells) == 0 && (s.wide || !own(src) || only != "" && only != src.ID) {
 			continue
 		}
 		// The proof of a row is the weakest proof of the routes its cells
 		// use: Verified only when every cell is served by a verified route.
 		proof := e.proof(src.ID, s.session)
-		if len(cells) == 0 && !s.master {
+		if len(cells) == 0 {
 			proof = e.grantsProof(src.ID, s.session)
 		}
 		for i, c := range cells {
@@ -662,7 +606,7 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 			}
 		}
 		row := ops.AccessSource{WorkerID: src.ID, WorkerName: src.Name, Owner: src.Owner,
-			Session: s.session, Proof: proof, Master: s.master}
+			Session: s.session, Proof: proof}
 		if !own(src) {
 			row.Session, row.Masked = accessMask(src.Owner), true
 		}
@@ -690,6 +634,19 @@ func AccessMatrix(f AccessFacts, viewer string, all bool, only string) ops.Acces
 	for _, c := range covered {
 		c.cell.Target = index[[2]string{c.worker, c.session}]
 		res.Cells = append(res.Cells, c.cell)
+	}
+	ids := make([]string, 0, len(effects))
+	for id := range effects {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		ef := effects[id]
+		ge := ops.AccessGrantEffect{ID: id, Covered: len(ef.covered), Reached: len(ef.reached), InEffect: ef.level}
+		if ef.level == "" {
+			ge.BlockedBy = ef.blocked
+		}
+		res.Grants = append(res.Grants, ge)
 	}
 	return res
 }
@@ -751,9 +708,8 @@ func accessLevelWord(level string) string {
 // grants of the one Access page, its form to add access, and the old Minion
 // control page of a Hub that still runs on the old rules.
 const (
-	accessFixGrants  = "/access#grants"
-	accessFixAdd     = "/access#add-access"
-	accessFixControl = "/access/control"
+	accessFixGrants = "/access#grants"
+	accessFixAdd    = "/access#add-access"
 )
 
 func accessFixWorker(id string) string { return "/workers/" + url.PathEscape(id) }
@@ -761,16 +717,10 @@ func accessFixWorker(id string) string { return "/workers/" + url.PathEscape(id)
 // accessAuthority is the authority check of a covered pair: the stable code,
 // the sentence and the page where it is changed.
 func accessAuthority(e *accessEval, v accessVerdict) (code, text, fix string) {
-	master := v.Via == ops.AccessViaMaster
 	fix = accessFixGrants
-	if master {
-		fix = accessFixControl
-	}
 	switch v.Authority {
 	case "":
 		switch {
-		case master:
-			return ops.AccessCodeAuthorityOK, "the owner of the source Worker may reach this Worker", ""
 		case v.grant != nil && v.grant.Authority == store.GrantAuthorityAdmin && v.grant.ConvertedFrom == store.GrantConvertedFromMaster &&
 			v.grant.GrantedBy == v.grant.SourceOwnerID:
 			return ops.AccessCodeAuthorityOK, "imported from Minion control; it stands on the administrator role of the owner of the source Worker", ""
@@ -784,13 +734,8 @@ func accessAuthority(e *accessEval, v accessVerdict) (code, text, fix string) {
 		return v.Authority, "the owner of the source Worker is not an active account", ""
 	case ops.AccessBlockedOwnerRule:
 		return v.Authority, "the owner of the source Worker is neither an administrator nor the owner of the target Worker", fix
-	case ops.AccessBlockedMasterNotAttached:
-		return v.Authority, "the terminal this master session was nominated on is not attached now", fix
 	case ops.AccessBlockedSourceIncarnation:
 		return v.Authority, "the grant is tied to one terminal of the source session, which is not running now; tie it to the terminal running now, or revoke it", fix
-	}
-	if master {
-		return v.Authority, "the source Worker changed its owner since this master session was nominated", fix
 	}
 	if g := v.grant; g != nil && g.Authority == store.GrantAuthorityAdmin && !e.f.Admins[g.GrantedBy] {
 		return v.Authority, "the administrator this grant stands on is no longer an active administrator", fix
@@ -868,7 +813,7 @@ func (e *accessEval) sharedNow(t AccessWorker) (n int, known bool) {
 // so any answer about a hidden end, a covered pair or a suspended grant
 // included, would confirm a name the matrix masks. A session of another
 // owner is then answered the same whether it exists or not, whether a grant
-// covers it or not, and whether or not it is a master.
+// covers it or not.
 //
 // The target may be a whole Worker (an empty target session), also one that
 // shares no session. Every failing layer is reported (v0.34.0): "no grant"
@@ -917,7 +862,6 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 		}
 		v.InEffect = ""
 	}
-	_, master := e.masters[[2]string{src.ID, a.SourceSession}]
 	// The proof of the route that covers the pair; without one, how the Hub
 	// knows the source session.
 	proof := e.proof(src.ID, a.SourceSession)
@@ -925,7 +869,7 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 		proof = v.Proof
 	}
 	res := ops.AccessExplainResult{
-		Source: ops.AccessSource{WorkerID: src.ID, WorkerName: src.Name, Owner: src.Owner, Session: a.SourceSession, Proof: proof, Master: master},
+		Source: ops.AccessSource{WorkerID: src.ID, WorkerName: src.Name, Owner: src.Owner, Session: a.SourceSession, Proof: proof},
 		Target: ops.AccessTarget{WorkerID: t.ID, WorkerName: t.Name, Owner: t.Owner, Online: t.Online, Session: a.TargetSession},
 		Grants: []ops.AccessGrantReach{},
 	}
@@ -970,8 +914,6 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 		target = t.Name
 	}
 	switch {
-	case v.Covered && v.Via == ops.AccessViaMaster:
-		pass(ops.AccessCheckGrant, ops.AccessCodeMaster, "master reach gives "+accessLevelWord(v.Granted)+": the target Worker accepts this master session")
 	case v.Covered && len(covering) > 1:
 		pass(ops.AccessCheckGrant, ops.AccessCodeGrant, strconv.Itoa(len(covering))+" grants cover "+target+"; grant "+v.Via+" gives "+accessLevelWord(v.Granted))
 	case v.Covered:
@@ -981,7 +923,7 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 			"no grant covers this pair: sessions of one Worker reach each other without a grant", "")
 	default:
 		text := "no grant covers " + target + " for " + a.SourceSession
-		if len(e.sourceGrants(src.ID, a.SourceSession)) == 0 && !master {
+		if len(e.sourceGrants(src.ID, a.SourceSession)) == 0 {
 			text += " (" + a.SourceSession + " holds no grant at all)"
 		}
 		fail(ops.AccessCheckGrant, ops.AccessCodeNoGrant, text, accessFixAdd)
@@ -1115,33 +1057,4 @@ func workerFixFor(e *accessEval, own func(AccessWorker) bool, id string) string 
 		return accessFixWorker(id)
 	}
 	return ""
-}
-
-// legacyLimit is the extra limit of a migrated v0.8 grant: nothing it did not
-// name is reachable, and an unreadable limit allows nothing.
-func legacyLimit(legacy string) func(worker, session string) bool {
-	if legacy == "" {
-		return func(string, string) bool { return true }
-	}
-	var lim []ops.KeyResource
-	if err := json.Unmarshal([]byte(legacy), &lim); err != nil {
-		return func(string, string) bool { return false }
-	}
-	return func(worker, session string) bool {
-		for _, l := range lim {
-			switch l.Kind {
-			case ops.KeyResourceEverything:
-				return true
-			case ops.KeyResourceWorker:
-				if l.WorkerID == worker {
-					return true
-				}
-			case ops.KeyResourceSession:
-				if l.WorkerID == worker && l.SessionName == session {
-					return true
-				}
-			}
-		}
-		return false
-	}
 }

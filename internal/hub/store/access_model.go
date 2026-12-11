@@ -1,15 +1,16 @@
 package store
 
-// The two states of a Hub database in v0.34.0 (one access model, DESIGN 3.3):
+// The one access model (DESIGN 3.3), removal release N+1 (v0.34.1):
 //
 //   - converted: the master sessions, acceptances and bound nominations were
 //     converted into session grants (access_convert.go), and the marker row of
-//     access_conversion records it. The grants alone decide; the old tables
-//     stay in the database, unread, until the removal release drops them.
-//   - not converted: the conversion check failed, or the operator deferred
-//     the conversion. The old rules decide exactly as in v0.33, except that a
-//     converted grant revoked earlier (its stable id on the withdrawal list,
-//     after a restore of an older backup) is skipped.
+//     access_conversion records it. The grants alone decide. Migration 0054
+//     then drops the old tables of Minion control.
+//   - not converted: only a database that skipped v0.34.0 (or whose
+//     conversion never committed) between its opening and the conversion at
+//     the start of the Hub. Migration 0054 is held for it (it stays at schema
+//     53), so the conversion still reads the old tables; when the conversion
+//     check fails, the Hub does not start and v0.34.0 can still run it.
 //
 // The state is read once when the database opens and changes only when the
 // conversion commits; there is no way back.
@@ -21,55 +22,115 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 
-	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/sqlmigrate"
 )
+
+// accessRemovalVersion is the migration that drops the tables of Minion
+// control (0054_access_removal.sql). It runs only on a converted database.
+const accessRemovalVersion = 54
+
+// ErrAccessNotConverted is returned by [Store.ApplyAccessRemoval] for a
+// database without the conversion marker.
+var ErrAccessNotConverted = errors.New("store: the database is not converted to the one access model")
+
+// holdAccessRemoval holds a pending migration 0054 in the migrations that run
+// when a database opens (the runner keeps every later one pending too);
+// [Store.ApplyAccessRemoval] applies it once the conversion committed. Once
+// 0054 is applied nothing is held: a later migration runs at open.
+func holdAccessRemoval(version int) bool { return version == accessRemovalVersion }
 
 // accessModel is the state of the database, kept by the Store.
 type accessModel struct {
 	converted atomic.Bool
-	mu        sync.RWMutex
-	// oldRules is why a database that is not converted runs on the old rules
-	// ("" before the Hub decided).
-	oldRules string
-	// withdrawn are the stable ids of converted grants that are on the
-	// withdrawal list, and pairs their pairs: the old readers skip every pair
-	// that overlaps one.
-	withdrawn map[string]bool
-	pairs     []GrantPair
 }
 
 // AccessConverted reports whether the database was converted to the one
-// access model: then the grants alone decide, and the old minion-control and
-// bound-master tables are not read by any decision.
+// access model: then the grants alone decide.
 func (s *Store) AccessConverted() bool { return s.access.converted.Load() }
 
-// AccessOldRulesReason is why a database that is not converted runs on the old
-// rules ("" when it is converted or nothing was decided yet).
-func (s *Store) AccessOldRulesReason() string {
-	if s.AccessConverted() {
-		return ""
+// AccessRemovalPending reports whether migration 0054 (the removal of the
+// tables of Minion control) is still to be applied.
+func (s *Store) AccessRemovalPending(ctx context.Context) (bool, error) {
+	migs, err := sqlmigrate.Load(s.migrations.fsys, s.migrations.dir)
+	if err != nil {
+		return false, err
 	}
-	s.access.mu.RLock()
-	defer s.access.mu.RUnlock()
-	return s.access.oldRules
+	known := false
+	for _, m := range migs {
+		known = known || m.Version == accessRemovalVersion
+	}
+	if !known {
+		return false, nil
+	}
+	var applied bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = ?)`, accessRemovalVersion).Scan(&applied); err != nil {
+		return false, fmt.Errorf("store: read the schema version: %w", err)
+	}
+	return !applied, nil
 }
 
-// SetAccessOldRules records why the database stays on the old rules, and the
-// converted grants that were withdrawn (w.Withdrawn ids and w.Pairs; the old
-// readers skip every pair they cover). The Hub calls it when it starts
-// without converting.
-func (s *Store) SetAccessOldRules(reason string, w ConvertWithdrawn) {
-	s.access.mu.Lock()
-	defer s.access.mu.Unlock()
-	s.access.oldRules = reason
-	s.access.withdrawn, s.access.pairs = w.IDs, w.Pairs
+// ApplyAccessRemoval applies the held migrations: 0054 drops the tables of
+// Minion control, and every later one follows. It requires the conversion
+// marker ([ErrAccessNotConverted] otherwise) and writes the backup of every
+// migration first.
+func (s *Store) ApplyAccessRemoval(ctx context.Context) error {
+	if !s.AccessConverted() {
+		return ErrAccessNotConverted
+	}
+	if _, err := migrateAs(ctx, s.db, s.migrationDir, backupPrefix+"-before-access-removal", s.migrations, s.clock, nil); err != nil {
+		return fmt.Errorf("store: migrate database: %w", err)
+	}
+	return nil
+}
+
+// removeOldModel applies the removal when the database opens: at once for a
+// converted database, and for a database created by this opening (fresh):
+// it gets the marker of an empty conversion, without an audit row or a new
+// policy revision, since there is no access to change. Every other database
+// that is not converted waits for the conversion and its check at the start
+// of the Hub (accessconv.Start), which also honours the deferring option.
+func (s *Store) removeOldModel(ctx context.Context, fresh bool) error {
+	pending, err := s.AccessRemovalPending(ctx)
+	if err != nil || !pending {
+		return err
+	}
+	if !s.AccessConverted() {
+		if !fresh {
+			return nil
+		}
+		empty, err := s.oldModelEmpty(ctx)
+		if err != nil || !empty {
+			return err
+		}
+		if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO access_conversion (id, converted_at, summary) VALUES (1, ?, '{}')`,
+			s.openNow()); err != nil {
+			return fmt.Errorf("store: mark the empty conversion: %w", err)
+		}
+		if err := s.loadAccessModel(ctx); err != nil {
+			return err
+		}
+	}
+	return s.ApplyAccessRemoval(ctx)
+}
+
+// oldModelEmpty reports whether the tables of Minion control give nothing:
+// no nomination, no bound nomination, no acceptance and no accept-all.
+func (s *Store) oldModelEmpty(ctx context.Context) (bool, error) {
+	var any bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM master_session)
+		OR EXISTS (SELECT 1 FROM bound_master_session)
+		OR EXISTS (SELECT 1 FROM control_accept)
+		OR EXISTS (SELECT 1 FROM worker_control WHERE accept_all = 1)`).Scan(&any)
+	if err != nil {
+		return false, fmt.Errorf("store: read the tables of Minion control: %w", err)
+	}
+	return !any, nil
 }
 
 // ConvertWithdrawn are the grants on the withdrawal list as the conversion
-// and the old rules use them: every revoked grant id, and the pairs of the
+// uses them: every revoked grant id, and the pairs of the
 // revoked converted grants.
 type ConvertWithdrawn struct {
 	IDs   map[string]bool
@@ -103,20 +164,6 @@ func ConvertWithdrawnFrom(list []Withdrawal) ConvertWithdrawn {
 		}
 	}
 	return out
-}
-
-// withdrawnNow is the withdrawn grants of a database on the old rules.
-func (s *Store) withdrawnNow() ConvertWithdrawn {
-	s.access.mu.RLock()
-	defer s.access.mu.RUnlock()
-	return ConvertWithdrawn{IDs: s.access.withdrawn, Pairs: s.access.pairs}
-}
-
-// hasConvertWithdrawn reports whether any pair is withdrawn.
-func (s *Store) hasConvertWithdrawn() bool {
-	s.access.mu.RLock()
-	defer s.access.mu.RUnlock()
-	return len(s.access.withdrawn) > 0 || len(s.access.pairs) > 0
 }
 
 // AccessConversionRow is the marker of a converted database.
@@ -176,25 +223,11 @@ func ConvertedGrantID(sourceWorker, session, incarnation, targetWorker, targetSe
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }
 
-// skipWithdrawnTargets leaves out of the computed targets of a nomination the
-// pairs whose converted grant is on the withdrawal list: a database restored
-// from before its conversion and run on the old rules does not bring back a
-// reach that was revoked as a grant.
-func (s *Store) skipWithdrawnTargets(worker, session, incarnation string, targets []controlResource) []controlResource {
-	if s.AccessConverted() || !s.hasConvertWithdrawn() {
-		return targets
+// openNow is the time of the clock the database was opened with, in unix
+// milliseconds.
+func (s *Store) openNow() int64 {
+	if s.clock != nil {
+		return UnixMS(s.clock())
 	}
-	w := s.withdrawnNow()
-	kept := targets[:0:0]
-	for _, t := range targets {
-		name := t.SessionName
-		if t.Kind == ops.KeyResourceWorker {
-			name = ""
-		}
-		if w.Covers(worker, session, incarnation, t.WorkerID, name) {
-			continue
-		}
-		kept = append(kept, t)
-	}
-	return kept
+	return NowMS()
 }

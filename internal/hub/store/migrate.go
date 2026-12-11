@@ -36,13 +36,22 @@ func embeddedMigrations() migrationSet {
 
 // migrate applies the pending migrations of set to db. Backups go to
 // <dataDir>/backups/minion-<timestamp>.db.
-func migrate(ctx context.Context, db *sql.DB, dataDir string, set migrationSet, clock Clock) (sqlmigrate.Result, error) {
+// hold holds a pending migration and every later one (nil holds nothing).
+func migrate(ctx context.Context, db *sql.DB, dataDir string, set migrationSet, clock Clock, hold func(int) bool) (sqlmigrate.Result, error) {
+	return migrateAs(ctx, db, dataDir, backupPrefix, set, clock, hold)
+}
+
+// migrateAs is migrate with the prefix of the backup file name: the removal
+// of the tables of Minion control may run right after the migrations of the
+// same opening, in the same millisecond, and its backup needs another name.
+func migrateAs(ctx context.Context, db *sql.DB, dataDir, prefix string, set migrationSet, clock Clock, hold func(int) bool) (sqlmigrate.Result, error) {
 	return sqlmigrate.Apply(ctx, db, sqlmigrate.Options{
 		FS:           set.fsys,
 		Dir:          set.dir,
 		BackupDir:    backupDirOf(dataDir),
-		BackupPrefix: backupPrefix,
+		BackupPrefix: prefix,
 		Now:          clock,
+		Hold:         hold,
 	})
 }
 

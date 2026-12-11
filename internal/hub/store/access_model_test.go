@@ -4,17 +4,20 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io/fs"
+	"path/filepath"
 	"testing"
+	"testing/fstest"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
-// accessFleet is a small fleet with a master by name, a bound master, an
-// acceptance with boxes and a pipe grant row.
+// accessFleet is a small fleet with a master by name, a bound master and an
+// acceptance with boxes, on a database whose removal is held (schema 53).
 func accessFleet(t *testing.T) (*Store, string) {
 	t.Helper()
 	dir := t.TempDir()
-	s, err := Open(dir)
+	s, err := Open(dir, WithAccessRemovalHeld())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,121 +32,149 @@ func accessFleet(t *testing.T) (*Store, string) {
 	return s, dir
 }
 
-// markConverted writes the marker as the conversion does and opens the
-// database again, as a Hub start does.
-func markConverted(t *testing.T, s *Store, dir string) *Store {
+func tableExists(t *testing.T, s *Store, name string) bool {
 	t.Helper()
-	cvExec(t, s, `INSERT INTO access_conversion (id, converted_at, summary) VALUES (1, 1, '{}')`)
+	var n int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+func columnExists(t *testing.T, s *Store, table, column string) bool {
+	t.Helper()
+	var n int
+	if err := s.DB().QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, table, column).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+func oldTablesGone(t *testing.T, s *Store) bool {
+	t.Helper()
+	for _, tb := range []string{"master_session", "control_accept", "bound_master_session", "bound_master_request"} {
+		if tableExists(t, s, tb) {
+			return false
+		}
+	}
+	return !columnExists(t, s, "worker_control", "accept_all")
+}
+
+// Migration 0054 waits for the conversion marker. A database with settings
+// of Minion control and no marker stays at schema 53 when it opens (also
+// after a reopen); ApplyAccessRemoval refuses it; once the conversion
+// committed the removal drops the old tables, and a pipe grant decides.
+func TestAccessRemovalWaitsForTheMarker(t *testing.T) {
+	ctx := context.Background()
+	s, dir := accessFleet(t)
 	_ = s.Close()
-	s2, err := Open(dir)
+	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = s2.Close() })
-	return s2
-}
-
-// A converted database reads no nomination, acceptance or bound nomination
-// in any decision (the old tables stay); one on the old rules reads them as
-// in v0.33, and has no pipe grant that counts.
-func TestAccessModelTwoStates(t *testing.T) {
-	ctx := context.Background()
-	s, dir := accessFleet(t)
+	t.Cleanup(func() { _ = s.Close() })
 	if s.AccessConverted() {
-		t.Fatal("a fresh database is converted before the conversion")
+		t.Fatal("converted before the conversion")
 	}
-	if _, err := s.SessionControl(ctx, "w1", "boss"); err != nil {
-		t.Fatalf("old rules: session control %v", err)
+	if pending, err := s.AccessRemovalPending(ctx); err != nil || !pending {
+		t.Fatalf("pending = %v, %v", pending, err)
 	}
-	if rows, err := s.FileAcceptances(ctx, "w1"); err != nil || len(rows) != 1 {
-		t.Fatalf("old rules: file acceptances %+v, %v", rows, err)
+	if oldTablesGone(t, s) || !tableExists(t, s, "master_session") {
+		t.Fatal("the old tables were dropped before the conversion")
 	}
-	if rows, err := s.ListBoundMasters(ctx, ""); err != nil || len(rows) != 1 {
-		t.Fatalf("old rules: bound masters %+v, %v", rows, err)
+	if err := s.ApplyAccessRemoval(ctx); !errors.Is(err, ErrAccessNotConverted) {
+		t.Fatalf("removal without the marker: %v", err)
 	}
-	f, err := s.AccessMapFacts(ctx)
-	if err != nil || len(f.Nominations) != 2 || len(f.Accepts) != 1 {
-		t.Fatalf("old rules: map facts %+v, %v", f, err)
+	if _, err := s.ConvertAccess(ctx, ConvertOptions{Check: func(AccessConversion) error { return nil }}); err != nil {
+		t.Fatal(err)
 	}
-	if rows, err := s.PipeGrantsFor(ctx, "w1", "boss"); err != nil || rows != nil {
-		t.Fatalf("old rules: pipe grants %+v, %v", rows, err)
-	}
-
-	s = markConverted(t, s, dir)
 	if !s.AccessConverted() {
-		t.Fatal("the marker was not read")
+		t.Fatal("the conversion did not mark the database")
 	}
-	if _, err := s.SessionControl(ctx, "w1", "boss"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("converted: session control %v", err)
+	if err := s.ApplyAccessRemoval(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if rows, err := s.FileAcceptances(ctx, "w1"); err != nil || rows != nil {
-		t.Fatalf("converted: file acceptances %+v, %v", rows, err)
+	if pending, err := s.AccessRemovalPending(ctx); err != nil || pending || !oldTablesGone(t, s) {
+		t.Fatalf("after the removal: pending %v, %v; old tables gone %v", pending, err, oldTablesGone(t, s))
 	}
-	if rows, err := s.ListBoundMasters(ctx, ""); err != nil || rows != nil {
-		t.Fatalf("converted: bound masters %+v, %v", rows, err)
+	// The switch People and API keys stays.
+	no := false
+	if err := s.SetWorkerControl(ctx, "w1", &no); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.BoundMasterTargets(ctx, BoundMasterRow{WorkerID: "w1", SessionName: "lead"}, nil); !errors.Is(err, ErrMasterRevision) {
-		t.Fatalf("converted: bound targets %v", err)
-	}
-	f, err = s.AccessMapFacts(ctx)
-	if err != nil || len(f.Nominations) != 0 || len(f.Accepts) != 0 || len(f.Workers) != 2 {
-		t.Fatalf("converted: map facts %+v, %v", f, err)
-	}
-	snap, err := s.AccessSnapshot(ctx)
-	if err != nil || len(snap.Masters) != 0 || len(snap.Bound) != 0 || len(snap.Accepts) != 0 {
-		t.Fatalf("converted: snapshot %+v, %v", snap, err)
-	}
-	// The old tables are kept, unread.
-	var n int
-	if err := s.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM master_session`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("master_session rows = %d, %v", n, err)
+	if c, err := s.WorkerControl(ctx, "w1"); err != nil || c.UserManaged {
+		t.Fatalf("switch = %+v, %v", c, err)
 	}
 	g := SessionGrantRow{ID: NewID(), SourceScope: GrantSourceSession, SourceWorkerID: "w1", SourceSession: "boss",
 		TargetWorkerID: "w2", Level: 3, Authority: GrantAuthorityOwner, GrantedBy: "root", SourceOwnerID: "root", TargetOwnerID: "root", Pipe: true}
 	if err := s.Tx(ctx, func(tx *sql.Tx) error { return insertSessionGrant(ctx, tx, g, 1, 1) }); err != nil {
 		t.Fatal(err)
 	}
-	if rows, err := s.PipeGrantsFor(ctx, "w1", "boss"); err != nil || len(rows) != 1 || rows[0].ID != g.ID {
-		t.Fatalf("converted: pipe grants %+v, %v", rows, err)
+	rows, err := s.PipeGrantsFor(ctx, "w1", "boss")
+	ids := map[string]bool{}
+	for _, r := range rows {
+		ids[r.ID] = true
 	}
-	if rows, _ := s.PipeGrantsFor(ctx, "w1", "other"); len(rows) != 0 {
-		t.Fatalf("pipe grants of another session: %+v", rows)
+	// The grant above and the one converted from the master by name.
+	if err != nil || len(rows) != 2 || !ids[g.ID] || !ids[ConvertedGrantID("w1", "boss", "", "w2", "")] {
+		t.Fatalf("pipe grants %+v, %v", rows, err)
+	}
+	f, err := s.AccessMapFacts(ctx)
+	if err != nil || len(f.Workers) != 2 {
+		t.Fatalf("map facts %+v, %v", f, err)
 	}
 }
 
-// A database on the old rules skips the pairs whose converted grant is on the
-// withdrawal list: a reach revoked as a grant does not come back by running a
-// restored backup on the old rules.
-func TestAccessOldRulesSkipWithdrawnPairs(t *testing.T) {
+// A new database is converted (an empty conversion) and loses the old tables
+// when it opens. An existing database that is not converted waits for the
+// conversion of the Hub start, also when its old tables hold nothing.
+func TestAccessRemovalOfAnEmptyOldModelAtOpen(t *testing.T) {
+	s := openTest(t)
+	if !s.AccessConverted() || !oldTablesGone(t, s) {
+		t.Fatalf("new database: converted %v, old tables gone %v", s.AccessConverted(), oldTablesGone(t, s))
+	}
+	dir := t.TempDir()
+	s2, err := Open(dir, WithAccessRemovalHeld())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cvUser(t, s2, "root", "admin", true)
+	cvWorker(t, s2, 1, "w1", "root", true)
+	cvExec(t, s2, `INSERT INTO worker_control(worker_id,user_managed,accept_all) VALUES('w1',0,0)`)
+	_ = s2.Close()
+	s2, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s2.Close() })
 	ctx := context.Background()
-	s, _ := accessFleet(t)
-	cvWorker(t, s, 3, "w3", "root", true)
-	cvAccept(t, s, "w3", "w1", nil)
-	row, err := s.SessionControl(ctx, "w1", "boss")
+	if pending, err := s2.AccessRemovalPending(ctx); s2.AccessConverted() || err != nil || !pending || oldTablesGone(t, s2) {
+		t.Fatalf("existing database: converted %v, pending %v (%v), old tables gone %v", s2.AccessConverted(), pending, err, oldTablesGone(t, s2))
+	}
+	if _, err := s2.ConvertAccess(ctx, ConvertOptions{Check: func(AccessConversion) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.ApplyAccessRemoval(ctx); err != nil || !oldTablesGone(t, s2) {
+		t.Fatalf("removal: %v, old tables gone %v", err, oldTablesGone(t, s2))
+	}
+	if c, err := s2.WorkerControl(ctx, "w1"); err != nil || c.UserManaged {
+		t.Fatalf("the switch did not survive the removal: %+v, %v", c, err)
+	}
+}
+
+// A database that v0.34.0 converted (the marker at schema 53) loses the old
+// tables when it opens.
+func TestAccessRemovalOfAConvertedDatabaseAtOpen(t *testing.T) {
+	s, dir := accessFleet(t)
+	cvExec(t, s, `INSERT INTO access_conversion (id, converted_at, summary) VALUES (1, 1, '{}')`)
+	_ = s.Close()
+	s, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if row.TargetsJSON != `[{"kind":"worker","worker_id":"w2"},{"kind":"worker","worker_id":"w3"}]` {
-		t.Fatalf("targets = %s", row.TargetsJSON)
-	}
-	s.SetAccessOldRules("deferred", ConvertWithdrawn{IDs: map[string]bool{ConvertedGrantID("w1", "boss", "", "w2", ""): true}})
-	row, err = s.SessionControl(ctx, "w1", "boss")
-	if err != nil || row.TargetsJSON != `[{"kind":"worker","worker_id":"w3"}]` {
-		t.Fatalf("targets after the withdrawal = %s, %v", row.TargetsJSON, err)
-	}
-	f, err := s.AccessMapFacts(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, nom := range f.Nominations {
-		for _, tg := range nom.Targets {
-			if nom.WorkerID == "w1" && nom.SessionName == "boss" && tg.WorkerID == "w2" {
-				t.Fatalf("the map still carries the withdrawn pair: %+v", nom)
-			}
-		}
-	}
-	if s.AccessOldRulesReason() != "deferred" {
-		t.Fatalf("reason = %q", s.AccessOldRulesReason())
+	t.Cleanup(func() { _ = s.Close() })
+	if !s.AccessConverted() || !oldTablesGone(t, s) {
+		t.Fatalf("converted %v, old tables gone %v", s.AccessConverted(), oldTablesGone(t, s))
 	}
 }
 
@@ -255,5 +286,67 @@ func TestAuditGrantPairReadsTheScopes(t *testing.T) {
 		if (got == nil) != (c.want == nil) || got != nil && *got != *c.want {
 			t.Errorf("%s %s %q = %+v, want %+v", c.source, c.target, c.detail, got, c.want)
 		}
+	}
+}
+
+// Once 0054 is applied nothing is held: a later migration runs when the
+// database opens.
+func TestAMigrationAfterTheRemovalRunsAtOpen(t *testing.T) {
+	dir := t.TempDir()
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Close()
+	files := fstest.MapFS{}
+	entries, err := fs.ReadDir(hubMigrations, migrationsDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		b, err := fs.ReadFile(hubMigrations, migrationsDir+"/"+e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		files["m/"+e.Name()] = &fstest.MapFile{Data: b}
+	}
+	files["m/9999_after_removal.sql"] = &fstest.MapFile{Data: []byte(`CREATE TABLE after_removal (id INTEGER PRIMARY KEY);`)}
+	s, err = Open(dir, WithMigrations(files, "m"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if !tableExists(t, s, "after_removal") {
+		t.Fatal("the migration after 0054 was held")
+	}
+}
+
+// A backup of a database that v0.34.0 converted (schema 53 with the marker)
+// loses the tables of Minion control in the staged copy, before the restore
+// installs it: nothing is migrated in the data directory afterwards.
+func TestRestoreOfAConvertedArchiveDropsTheOldTablesInTheStagedCopy(t *testing.T) {
+	ctx := context.Background()
+	s, dir := accessFleet(t)
+	cvExec(t, s, `INSERT INTO access_conversion (id, converted_at, summary) VALUES (1, 1, '{}')`)
+	_ = s.Close()
+	archive := filepath.Join(t.TempDir(), "converted.tar.gz")
+	if _, err := Backup(ctx, dir, archive, "test"); err != nil {
+		t.Fatal(err)
+	}
+	dest := t.TempDir()
+	if _, err := Restore(ctx, archive, dest, true); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dsn(filepath.Join(dest, DBFile)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('master_session','control_accept','bound_master_session','bound_master_request')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("old tables in the restored copy: %d, %v", n, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, accessRemovalVersion).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("0054 in the restored copy: %d, %v", n, err)
 	}
 }

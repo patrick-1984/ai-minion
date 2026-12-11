@@ -88,20 +88,17 @@ func (r *masterRig) wrote() bool {
 }
 
 // Finding: a Verified View grant admitted a prompt prepared under Control.
-// The final admission decides the requested action again: once the Control
-// that the legacy acceptance gave is withdrawn, the View grant that remains
-// does not admit the prompt.
+// The final admission decides the requested action again: once the Message
+// grant of the rig is revoked, the View grant that remains does not admit
+// the prompt.
 func TestVerifiedViewGrantDoesNotAdmitAPromptAfterControlIsWithdrawn(t *testing.T) {
 	r := newMasterRig(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
-	if err := r.master.db.PutAccept(ctx, store.AcceptRow{TargetWorkerID: r.target.ID, SourceWorkerID: r.source.ID, Sessions: []string{"build"}}); err != nil {
-		t.Fatal(err)
-	}
 	r.verifiedGrantLevel(t, "first", authz.LevelView)
 	r.backend.on.Features = []string{proto.FeatureSendTextAgentOnly}
 	_, err := r.runBlocked(t, ctx, r.prompt(t), func() {
-		if _, err := r.master.db.DeleteAccept(ctx, r.target.ID, r.source.ID); err != nil {
+		if _, err := r.master.db.RevokeSessionGrant(ctx, r.base.ID, r.base.Revision, store.GrantWrite{ActorID: "owner"}); err != nil {
 			t.Error(err)
 		}
 	})

@@ -29,32 +29,20 @@ func (s masterScope) Actions(r authz.ResolvedResource) []ops.Action {
 	return nil
 }
 
-// masterAuth is one snapshot of what a lease may reach. scope is the reach of
-// the nomination (nil for a lease that stands only on verified grants),
-// direct the verified session grants of the incarnation with their digest
-// key, and reach what results may show: scope and the shared targets of the
-// grants that are usable now.
+// masterAuth is one snapshot of what a lease may reach: direct the verified
+// session grants of the incarnation with their digest key, and reach what
+// results may show: the shared targets of the grants that are usable now.
 type masterAuth struct {
 	session string
-	scope   masterScope
 	direct  []store.SessionGrantRow
 	key     string
 	reach   masterScope
 }
 
-// principal builds the caller of a master call. Without verified grants it is
-// the bound master principal as before. With them it is the session principal
-// that carries the grants; the nomination scope is its legacy part only when
-// the incarnation is also a master.
+// principal builds the caller of a verified call: the session principal that
+// carries the verified grants.
 func (a masterAuth) principal(workerID string) authz.Principal {
-	if len(a.direct) == 0 {
-		return authz.NewBoundMasterPrincipal(workerID, a.scope)
-	}
-	var legacy authz.Scope
-	if a.scope != nil {
-		legacy = a.scope
-	}
-	return authz.NewWorkerSessionPrincipal(workerID, a.session, legacy, directGrantsOf(a.direct))
+	return authz.NewWorkerSessionPrincipal(workerID, a.session, nil, directGrantsOf(a.direct))
 }
 
 func (s masterScope) add(workerID, name string) {
@@ -92,44 +80,26 @@ func (m *MasterControl) masterAuthority(ctx context.Context, c Call) (masterAuth
 	return out, l, nil
 }
 
-// authorityLocked reads the authority of the lease of lane l: its nomination
-// scope and the verified session grants of its incarnation whose named
-// target is still the terminal the grant was made for (sameSessions). The
-// caller holds m.mu and checks the lane again afterwards.
+// authorityLocked reads the authority of the lease of lane l: the verified
+// session grants of its incarnation whose named target is still the terminal
+// the grant was made for (sameSessions). The caller holds m.mu and checks the
+// lane again afterwards.
 func (m *MasterControl) authorityLocked(check context.Context, c Call, l *masterLane, lease masterLease) (masterAuth, error) {
 	out := masterAuth{session: lease.row.SessionName, reach: masterScope{}}
-	if lease.master {
-		grants, err := m.db.BoundMasterTargets(check, lease.row, nil)
-		if check.Err() != nil {
-			return masterAuth{}, errMasterDenied
-		}
-		if err != nil {
-			return masterAuth{}, masterAuthorityError(err)
-		}
-		out.scope = masterScope{}
-		for _, g := range grants {
-			if out.scope[g.WorkerID] == nil {
-				out.scope[g.WorkerID] = map[string]bool{}
-			}
-			if g.Kind == ops.KeyResourceWorker {
-				for _, name := range m.events.masterSharedNames(g.WorkerID) {
-					out.scope.add(g.WorkerID, name)
-					out.reach.add(g.WorkerID, name)
-				}
-			} else if m.events.masterShare(g.WorkerID, g.SessionName) {
-				out.scope.add(g.WorkerID, g.SessionName)
-				out.reach.add(g.WorkerID, g.SessionName)
-			}
-		}
-	}
 	// The verified session grants of this incarnation, read for every call.
 	direct, err := m.verifiedGrantsLocked(check, lease, nil)
 	if err != nil {
 		return masterAuth{}, err
 	}
-	if !lease.master && len(direct) == 0 {
-		// The last verified grant is gone (revoked or unbound): the lease
-		// ends now, not at the next report.
+	// A lease stands on the grants tied to its incarnation: when the last of
+	// them is gone (revoked or untied) the lease ends now, not at the next
+	// report, also while grants by name of the session remain (those are
+	// served by the call stream, Claimed).
+	tied := false
+	for _, g := range direct {
+		tied = tied || g.SourceIncarnation != "" && g.SourceIncarnation == lease.binding.IncarnationID
+	}
+	if !tied {
 		m.pushLocked(l)
 		return masterAuth{}, errMasterDenied
 	}
@@ -167,7 +137,7 @@ func (m *MasterControl) verifiedGrantsLocked(check context.Context, lease master
 }
 
 func masterAuthorityError(err error) error {
-	if errors.Is(err, store.ErrMasterRevision) || errors.Is(err, store.ErrMasterCandidate) || errors.Is(err, store.ErrWorkerOwnerChanged) {
+	if errors.Is(err, store.ErrMasterCandidate) || errors.Is(err, store.ErrWorkerOwnerChanged) {
 		return errMasterDenied
 	}
 	if errors.Is(err, context.Canceled) {
@@ -203,20 +173,10 @@ func (m *MasterControl) admitMaster(ctx context.Context, c Call, p *masterPendin
 	check, cancel := context.WithTimeout(ctx, l.expires.Sub(m.now()))
 	defer cancel()
 	target := &store.MasterTarget{WorkerID: on.WorkerID, OwnerID: on.OwnerID, Sessions: names}
-	err = store.ErrMasterCandidate
-	if lease.master {
-		_, err = m.db.BoundMasterTargets(check, lease.row, target)
-		if check.Err() != nil {
-			return authz.Principal{}, errMasterDenied
-		}
-	}
-	if errors.Is(err, store.ErrMasterCandidate) && len(auth.direct) != 0 {
-		// Not reached by a nomination: the verified grants decide.
-		var direct []store.SessionGrantRow
-		direct, err = m.verifiedGrantsLocked(check, lease, target)
-		if err == nil && directDigest(direct, m.now()) != auth.key {
-			return authz.Principal{}, errMasterDenied
-		}
+	// The verified grants decide.
+	direct, err := m.verifiedGrantsLocked(check, lease, target)
+	if err == nil && directDigest(direct, m.now()) != auth.key {
+		return authz.Principal{}, errMasterDenied
 	}
 	if err != nil {
 		return authz.Principal{}, masterAuthorityError(err)
@@ -225,7 +185,7 @@ func (m *MasterControl) admitMaster(ctx context.Context, c Call, p *masterPendin
 	if err != nil {
 		return authz.Principal{}, err
 	}
-	if len(auth.direct) != 0 && fresh.key != auth.key {
+	if fresh.key != auth.key {
 		return authz.Principal{}, errMasterDenied
 	}
 	// A database writer can delay the proof. The source's clock and either

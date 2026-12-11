@@ -113,20 +113,17 @@ const (
 	// RuleOwnWorker is the read and message a Worker identity holds on its own
 	// Worker and that Worker's sessions.
 	RuleOwnWorker RuleKind = "own_worker"
-	// RuleNomination is the session-control nomination of a calling session by
-	// its name (store table master_session; a row migrated from
-	// session_control keeps its saved targets, which narrow them): read,
-	// operate and message on the targets the acceptances of the other Workers
-	// give it.
+	// RuleNomination was the session-control nomination of a calling session
+	// by its name (a master session). Since v0.34.1 the class keeps its name
+	// for what took its place: a Control grant by name with the pipe box,
+	// which the Hub converted from each nomination.
 	RuleNomination RuleKind = "nomination"
-	// RuleBoundNomination is the bound master nomination of one verified
-	// incarnation of a session (store table bound_master_session), with its
-	// targets from the same acceptances. It counts on the master lane only.
+	// RuleBoundNomination was the bound master nomination of one verified
+	// incarnation of a session; since v0.34.1 a grant tied to that terminal.
+	// It counts on the master lane only.
 	RuleBoundNomination RuleKind = "bound_nomination"
-	// RuleAcceptanceFlags are the file and app flags of an acceptance row of
-	// the target Worker for the calling Worker (store table control_accept),
-	// within the reach of a nomination. A flag stored before v0.26.0 counts
-	// only with a verified calling session.
+	// RuleAcceptanceFlags were the file and app flags of an acceptance of the
+	// target Worker; since v0.34.1 the boxes of the converted grants.
 	RuleAcceptanceFlags RuleKind = "acceptance_flags"
 	// RuleDirectGrant is a direct session grant whose source (a session by
 	// name, a whole Worker or everyone) covers the calling session: its level

@@ -108,9 +108,9 @@ type Config struct {
 	// Verbose is -v/--verbose when it was given (nil otherwise), for the
 	// resolution of the live log level.
 	Verbose *bool
-	// DeferAccessConversion keeps a database that is not converted to the
-	// one access model on the old rules for this start
-	// (MINION_ACCESS_CONVERSION=defer, v0.34.0).
+	// DeferAccessConversion is MINION_ACCESS_CONVERSION=defer: since v0.34.1
+	// a database that is not converted stops the start with it (there are
+	// no old rules to run on), and it has no effect on a converted one.
 	DeferAccessConversion bool
 }
 

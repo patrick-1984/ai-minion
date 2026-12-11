@@ -34,6 +34,10 @@ var strictOps = map[string]struct{}{
 	OpFilePush:          {},
 	OpFileReceipt:       {},
 	OpFileTransfersList: {},
+
+	// v0.34.1: accept_all is gone; a client that still sends it is told so
+	// instead of being ignored.
+	OpControlSetWorker: {},
 }
 
 // StrictArgs reports whether the operation name refuses unknown argument

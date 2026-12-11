@@ -14,9 +14,9 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
-// On the real Hub: an admin nominates a master session and lets another Worker
-// accept its Worker; the computed grant appears; a plain user is refused the
-// control ops; a Worker that is not user-managed refuses people its sessions.
+// On the real Hub: a plain user is refused the control ops; a Worker that is
+// not user-managed refuses people its sessions; the operations of master
+// sessions are gone (v0.34.1).
 func TestMinionControlOnTheRealHub(t *testing.T) {
 	ah := startRemoveHub(t)
 	ctx := context.Background()
@@ -31,7 +31,7 @@ func TestMinionControlOnTheRealHub(t *testing.T) {
 	}
 	boss, target := mk("boss-box"), mk("ci")
 	op := func(user, name string, args map[string]any) apiResp {
-		if name != ops.OpControlList && name != ops.OpControlCheck {
+		if name != ops.OpControlList {
 			args["request_id"] = ops.NewUUIDv7()
 		}
 		tok, csrf := ah.login(t, user)
@@ -40,23 +40,15 @@ func TestMinionControlOnTheRealHub(t *testing.T) {
 	if r := op("alice", ops.OpControlList, map[string]any{}); r.code != 403 {
 		t.Fatalf("control_list by a user = %d %s, want 403", r.code, r.body)
 	}
-	if r := op("root", ops.OpControlSetMaster, map[string]any{"worker_id": boss.ID, "session_name": "boss", "master": true}); r.code != 200 {
-		t.Fatalf("set master = %d %s", r.code, r.body)
+	for _, gone := range []string{"control_set_master", "control_set_accept", "control_set_bound_master", "control_check",
+		"session_control_list", "session_control_set"} {
+		if r := op("root", gone, map[string]any{"worker_id": boss.ID}); r.code != 501 || !strings.Contains(r.body, "unsupported_op") {
+			t.Fatalf("%s = %d %s, want unsupported_op", gone, r.code, r.body)
+		}
 	}
-	if rows, _ := ah.st.ListSessionControl(ctx); len(rows) != 0 {
-		t.Fatalf("a master without acceptance reached something: %+v", rows)
-	}
-	if r := op("root", ops.OpControlSetAccept, map[string]any{"worker_id": target.ID, "source_worker_id": boss.ID, "accept": true}); r.code != 200 {
-		t.Fatalf("set accept = %d %s", r.code, r.body)
-	}
-	rows, _ := ah.st.ListSessionControl(ctx)
-	if len(rows) != 1 || rows[0].WorkerID != boss.ID || !strings.Contains(rows[0].TargetsJSON, target.ID) {
-		t.Fatalf("computed grant = %+v", rows)
-	}
-	r := op("root", ops.OpControlCheck, map[string]any{"worker_id": target.ID, "session_name": "build"})
-	var chk ops.ControlCheckResult
-	if err := json.Unmarshal([]byte(r.body), &chk); err != nil || len(chk.Controllers) != 1 || chk.Controllers[0].SessionName != "boss" {
-		t.Fatalf("check = %s", r.body)
+	r := op("root", ops.OpControlList, map[string]any{})
+	if r.code != 200 || strings.Contains(r.body, "accept") || strings.Contains(r.body, `"masters"`) {
+		t.Fatalf("control_list = %d %s", r.code, r.body)
 	}
 	// Not user-managed: people are refused the Worker's sessions (before routing).
 	if r := op("root", ops.OpControlSetWorker, map[string]any{"worker_id": target.ID, "user_managed": false}); r.code != 200 {
@@ -90,13 +82,16 @@ func TestOnlyFullWorkersCanBeMasters(t *testing.T) {
 	}
 }
 
-// On a converted Hub (v0.34.0) the operations of master sessions are refused
-// with conflict and a pointer to grant_set; the people switch still works.
+// The Hub start converts and drops the tables of Minion control; the
+// people switch still works.
 func TestMinionControlOnAConvertedHub(t *testing.T) {
 	ah, _ := startRemoveHubConverted(t, true)
 	ctx := context.Background()
 	if !ah.st.AccessConverted() {
 		t.Fatal("the Hub did not convert at its start")
+	}
+	if pending, err := ah.st.AccessRemovalPending(ctx); err != nil || pending {
+		t.Fatalf("removal pending = %v, %v", pending, err)
 	}
 	alice := ah.user(t, "alice")
 	w := store.WorkerRow{ID: store.NewID(), Pub: mustKey(t).Public(), Name: "boss-box", OwnerID: alice,
@@ -105,14 +100,14 @@ func TestMinionControlOnAConvertedHub(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok, csrf := ah.login(t, "root")
-	r := ah.call(t, "POST", "/api/v1/ops/"+ops.OpControlSetMaster, map[string]any{"request_id": ops.NewUUIDv7(),
-		"worker_id": w.ID, "session_name": "boss", "master": true}, asSession(tok, csrf))
-	if r.code != 409 || !strings.Contains(r.body, `"replaced_by":"grant_set"`) {
-		t.Fatalf("control_set_master on a converted Hub = %d %s", r.code, r.body)
-	}
-	r = ah.call(t, "POST", "/api/v1/ops/"+ops.OpControlSetWorker, map[string]any{"request_id": ops.NewUUIDv7(),
+	r := ah.call(t, "POST", "/api/v1/ops/"+ops.OpControlSetWorker, map[string]any{"request_id": ops.NewUUIDv7(),
 		"worker_id": w.ID, "user_managed": false}, asSession(tok, csrf))
 	if r.code != 200 {
-		t.Fatalf("user_managed on a converted Hub = %d %s", r.code, r.body)
+		t.Fatalf("user_managed = %d %s", r.code, r.body)
+	}
+	r = ah.call(t, "POST", "/api/v1/ops/"+ops.OpControlSetWorker, map[string]any{"request_id": ops.NewUUIDv7(),
+		"worker_id": w.ID, "accept_all": true}, asSession(tok, csrf))
+	if r.code != 400 || !strings.Contains(r.body, "refuses members it does not declare") {
+		t.Fatalf("accept_all = %d %s, want invalid_argument (no such member)", r.code, r.body)
 	}
 }
