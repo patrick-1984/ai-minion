@@ -46,6 +46,17 @@ release_legacy_component() {
   printf '%s\n' "${1%%-*}"
 }
 
+# Read an artifact's build tag from a verified manifest, including legacy keys.
+release_artifact_build() {
+  local manifest=$1 version=$2 artifact=$3 legacy
+  legacy=$(release_legacy_component "$artifact")
+  jq -er --arg artifact "$artifact" --arg legacy "$legacy" --arg version "$version" '
+    (if has("components") then .components | objects else {} end) as $components |
+    if $components | has($artifact) then $components[$artifact]
+    elif $components | has($legacy) then $components[$legacy]
+    else $version end | strings' "$manifest"
+}
+
 # Compare the stable version numbers even when the candidate is an RC. Digit
 # counts keep the comparison correct for components larger than a Bash integer.
 release_version_less() {
@@ -65,6 +76,23 @@ release_version_less() {
     fi
   done
   return 1
+}
+
+# Read the full release list, including drafts, as tag, draft, prerelease.
+release_list() {
+  gh api "repos/$1/releases" --paginate --jq '.[] | [.tag_name, .draft, .prerelease] | @tsv'
+}
+
+# Read tags on stdin and print the highest stable tag below VERSION, if any.
+release_highest_stable_before() {
+  local version=$1 candidate highest=
+  while IFS= read -r candidate; do
+    if [[ $candidate =~ ^${release_stable_pattern}$ ]] && release_version_less "$candidate" "$version" &&
+      { [[ -z $highest ]] || release_version_less "$highest" "$candidate"; }; then
+      highest=$candidate
+    fi
+  done
+  printf '%s\n' "$highest"
 }
 
 release_require_previous() {

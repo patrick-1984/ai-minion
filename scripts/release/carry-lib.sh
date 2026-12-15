@@ -12,9 +12,5 @@ release_download_previous() {
   state=$(gh release view "$previous" --repo "$release_repo" --json tagName,isDraft,isPrerelease)
   jq -e --arg tag "$previous" '.tagName == $tag and .isDraft == false and .isPrerelease == false' <<< "$state" >/dev/null ||
     release_die "previous release $previous is not published as stable"
-  gh release download "$previous" --repo "$release_repo" --dir "$dir" \
-    --pattern release-manifest.json --pattern release-manifest.json.sigstore.json "$@" >&2
-  smoke_verify_blob "$dir/release-manifest.json" "$previous"
-  jq -e --arg tag "$previous" '.schema == 1 and .version == $tag' "$dir/release-manifest.json" >/dev/null ||
-    release_die "invalid release manifest for $previous"
+  smoke_download_release_manifest "$previous" "$dir" "$@"
 }

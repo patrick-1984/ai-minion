@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ci-evidence.sh TAG. Query and log source test evidence for the tag.
+# Usage: ci-evidence.sh TAG. Set WINDOWS_NEEDED=true for a Windows build.
 set -euo pipefail
 # shellcheck source=scripts/release/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -61,7 +61,7 @@ pr_tested_tree() {
       if (checkout) done = 1
       checkout = / ##\[group\]Run actions\/checkout@[a-f0-9]+$/
     }
-    checkout && !done && / \[command\].*\/git log -1 --format=%H$/ {
+    checkout && !done && / \[command\].*[/\\]git(\.exe)?"? log -1 "?--format=%H"?\r?$/ {
       if (getline && length($NF) == 40 && $NF ~ /^[a-f0-9]+$/) sha = $NF
       done = 1
     }
@@ -77,7 +77,13 @@ accept_run() {
   local workflow=$1 run=$2 id attempt event head conclusion
   run=$(wait_for_run "$workflow" "$run") || exit "$?"
   IFS=$'\t' read -r id attempt event head conclusion < <(jq -r '[.id, .run_attempt, .event, .head_sha, .conclusion] | @tsv' <<< "$run")
-  [[ "$conclusion" == success ]] || release_die "$workflow run $id attempt $attempt concluded $conclusion"
+  case $conclusion in
+    success) ;;
+    cancelled|skipped|neutral|stale)
+      printf '%s run %s attempt %s concluded %s\n' "$workflow" "$id" "$attempt" "$conclusion" >&2
+      return 1 ;;
+    *) release_die "$workflow run $id attempt $attempt concluded $conclusion" ;;
+  esac
   if [[ "$event" == pull_request ]] && ! pr_tested_tree "$id" "$attempt" "$head"; then
     printf 'Could not verify the tested tree of %s PR run %s attempt %s\n' "$workflow" "$id" "$attempt" >&2
     return 1
@@ -86,7 +92,7 @@ accept_run() {
 }
 
 workflow_trusted() {
-  local workflow=$1 exact pr
+  local workflow=$1 exact pr=null
   exact=$(latest_run "$workflow" "$commit") || release_die "could not list $workflow runs for $commit"
   if [[ "$exact" != null ]] && completed "$exact"; then
     if accept_run "$workflow" "$exact"; then printf 'true\n'; return; fi
@@ -95,12 +101,13 @@ workflow_trusted() {
   if [[ -n "$merge_head" ]]; then
     pr=$(latest_run "$workflow" "$merge_head" pull_request) || release_die "could not list $workflow PR runs for $merge_head"
     # A completed equivalent PR can supply evidence while main CI is queued.
-    if [[ "$pr" != null ]] && { [[ "$exact" == null ]] || completed "$pr"; } && accept_run "$workflow" "$pr"; then
-      printf 'true\n'
-      return
+    if [[ "$pr" != null ]] && { [[ "$exact" == null ]] || completed "$pr"; }; then
+      if accept_run "$workflow" "$pr"; then printf 'true\n'; return; fi
+      pr=null
     fi
   fi
-  if [[ "$exact" != null ]] && accept_run "$workflow" "$exact"; then
+  if { [[ "$exact" != null ]] && accept_run "$workflow" "$exact"; } ||
+    { [[ "$pr" != null ]] && accept_run "$workflow" "$pr"; }; then
     printf 'true\n'
   else
     printf 'No trusted %s run for %s\n' "$workflow" "$commit" >&2
@@ -110,4 +117,8 @@ workflow_trusted() {
 
 ci=$(workflow_trusted ci.yml)
 e2e=$(workflow_trusted e2e.yml)
-printf 'ci_trusted=%s\ne2e_trusted=%s\n' "$ci" "$e2e"
+windows=false
+if [[ ${WINDOWS_NEEDED:-false} == true ]]; then
+  windows=$(workflow_trusted windows.yml)
+fi
+printf 'ci_trusted=%s\ne2e_trusted=%s\nwindows_trusted=%s\n' "$ci" "$e2e" "$windows"

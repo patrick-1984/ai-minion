@@ -41,12 +41,7 @@ done < "$work/checksums.txt"
 
 origins='{}'
 for artifact in "$@"; do
-  legacy=$(release_legacy_component "$artifact")
-  origin=$(jq -er --arg artifact "$artifact" --arg legacy "$legacy" --arg previous "$previous" '
-    (if has("components") then .components | objects else {} end) as $components |
-    if $components | has($artifact) then $components[$artifact]
-    elif $components | has($legacy) then $components[$legacy]
-    else $previous end | strings' "$work/release-manifest.json") ||
+  origin=$(release_artifact_build "$work/release-manifest.json" "$previous" "$artifact") ||
     release_die "invalid build tag for $artifact in $previous"
   if [[ ! $origin =~ ^${release_stable_pattern}$ ]] || release_version_less "$previous" "$origin"; then
     release_die "invalid build tag for $artifact in $previous: $origin"
@@ -58,6 +53,10 @@ done
 for i in "${!old_names[@]}"; do
   name=${old_names[i]} renamed=${new_names[i]}
   [[ ${signed[$name]+set} ]] || release_die "missing signed checksum for $name in $previous"
+  jq -e --arg name "$name" --arg sum "${signed[$name]}" '
+    all(.artifacts[]? | select(.name == $name); .sha256 == $sum)
+  ' "$work/release-manifest.json" >/dev/null ||
+    release_die "$name does not match the signed release manifest for $previous"
   [[ -f $work/$name ]] || release_die "missing previous asset $name"
   [[ $(smoke_sha256 "$work/$name") == "${signed[$name]}" ]] ||
     release_die "$name does not match the signed checksum for $previous"

@@ -134,7 +134,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     permissions:
-      contents: read
+      contents: write # list draft releases
       actions: read
     outputs:
       previous: ${{ steps.plan.outputs.previous }}
@@ -147,6 +147,7 @@ jobs:
       build_hub: ${{ steps.plan.outputs.build_hub }}
       ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}
       e2e_trusted: ${{ steps.evidence.outputs.e2e_trusted }}
+      windows_trusted: ${{ steps.evidence.outputs.windows_trusted }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -173,6 +174,7 @@ jobs:
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WINDOWS_NEEDED: ${{ contains(fromJSON(steps.plan.outputs.built), 'worker-windows') || contains(fromJSON(steps.plan.outputs.built), 'tray-windows') }}
         run: |
           set -euo pipefail
           scripts/release/ci-evidence.sh "$TAG" | tee -a "$GITHUB_OUTPUT"
@@ -186,6 +188,13 @@ jobs:
     needs: plan
     if: github.ref_type == 'tag' && needs.plan.outputs.e2e_trusted != 'true'
     uses: ./.github/workflows/e2e.yml
+
+  windows:
+    needs: plan
+    if: github.ref_type == 'tag' &&
+      (contains(fromJSON(needs.plan.outputs.built), 'worker-windows') || contains(fromJSON(needs.plan.outputs.built), 'tray-windows')) &&
+      needs.plan.outputs.windows_trusted != 'true'
+    uses: ./.github/workflows/windows.yml
 
   build-linux:
     name: build ${{ matrix.artifact }}
@@ -298,6 +307,9 @@ jobs:
        needs.ci.result == 'success') &&
       ((needs.plan.outputs.e2e_trusted == 'true' && needs.e2e.result == 'skipped') ||
        needs.e2e.result == 'success') &&
+      (((!(contains(fromJSON(needs.plan.outputs.built), 'worker-windows') || contains(fromJSON(needs.plan.outputs.built), 'tray-windows')) ||
+         needs.plan.outputs.windows_trusted == 'true') && needs.windows.result == 'skipped') ||
+       needs.windows.result == 'success') &&
       ((needs.plan.outputs.build_linux == 'true' && needs.build-linux.result == 'success') ||
        (needs.plan.outputs.build_linux == 'false' && needs.build-linux.result == 'skipped')) &&
       ((needs.plan.outputs.build_tray_macos == 'true' && needs.build-tray-macos.result == 'success') ||
@@ -311,6 +323,7 @@ jobs:
       - snapshot
       - ci
       - e2e
+      - windows
       - build-linux
       - build-tray-macos
       - smoke-tray-windows

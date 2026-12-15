@@ -38,17 +38,13 @@ selected_names=$(release_expand_artifacts "$(trim "$selection")")
 declare -A listed=()
 while IFS= read -r name; do listed[$name]=1; done <<< "$selected_names"
 
-# Paginate the release list so a higher version published earlier cannot be
-# hidden by the CLI's default limit. A release must have a stable tag and be public.
-tags=$(gh api --paginate "repos/$release_repo/releases" \
-  --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-previous=
-while IFS= read -r candidate; do
-  if [[ $candidate =~ ^${release_stable_pattern}$ ]] && release_version_less "$candidate" "$tag" &&
-    { [[ -z $previous ]] || release_version_less "$previous" "$candidate"; }; then
-    previous=$candidate
-  fi
-done <<< "$tags"
+# A draft may have no git tag yet, and a git tag may have no release yet.
+releases=$(release_list "$release_repo")
+git_tags=$(git -C "$release_root" tag --list)
+previous=$(printf '%s\n' "$git_tags" "$releases" | cut -f1 | release_highest_stable_before "$tag")
+if [[ -n $previous ]] && ! grep -Fxq "$previous"$'\tfalse\tfalse' <<< "$releases"; then
+  release_die "$previous is not published yet: publish or delete it first"
+fi
 
 built=() carried=() linux=()
 build_linux=false build_tray_macos=false build_android=false build_hub=false

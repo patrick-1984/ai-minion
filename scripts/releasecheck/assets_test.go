@@ -217,3 +217,33 @@ func TestReleaseCarryPrefersArtifactOriginAndFallsBackForLegacy(t *testing.T) {
 		})
 	}
 }
+
+func TestReleaseCarryChecksBothSignedAPKDigests(t *testing.T) {
+	needTools(t, "bash", "jq", "sha256sum")
+	const apk = "minion-android-0.35.0.apk"
+	const body = "previous APK"
+	sum := sha256Hex([]byte(body))
+	for _, digest := range []string{sum, sha256Hex([]byte("other APK"))} {
+		t.Run(digest[:8], func(t *testing.T) {
+			source, bin, work := t.TempDir(), t.TempDir(), t.TempDir()
+			writeReleaseFixture(t, bin, "gh", fakeReleaseDownload)
+			writeReleaseFixture(t, bin, "cosign", fakeBaseSignature)
+			writeReleaseFixture(t, source, apk, body)
+			writeReleaseFixture(t, source, "checksums.txt", sum+"  "+apk+"\n")
+			writeReleaseFixture(t, source, "checksums.txt.sigstore.json", "valid")
+			writeReleaseFixture(t, source, "release-manifest.json",
+				`{"schema":1,"version":"v0.35.0","artifacts":[{"name":"`+apk+`","sha256":"`+digest+`"}]}`)
+			writeReleaseFixture(t, source, "release-manifest.json.sigstore.json", "valid")
+			env := []string{"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"), "FIXTURE_DIR=" + source}
+			res := run(t, work, env, "bash", scriptPath(t, "scripts/release/carry.sh"), "v0.35.0", "v0.35.1", work, "android-apk")
+			out := filepath.Join(work, "minion-android-0.35.1.apk")
+			if digest == sum {
+				if got, err := os.ReadFile(out); res.code != 0 || err != nil || string(got) != body {
+					t.Fatalf("matching signed digests: exit %d %s, output %q (%v)", res.code, res.combined(), got, err)
+				}
+			} else if _, err := os.Stat(out); res.code != 1 || !os.IsNotExist(err) || !strings.Contains(res.stderr, "does not match the signed release manifest") {
+				t.Errorf("conflicting signed APK digests were not rejected: exit %d %s, output stat %v", res.code, res.combined(), err)
+			}
+		})
+	}
+}

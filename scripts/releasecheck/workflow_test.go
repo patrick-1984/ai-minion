@@ -37,7 +37,7 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 	mustNotContain(t, "on", on, "branches:")
 	plan := jobBlock(t, doc, "plan")
 	mustContain(t, "plan job", plan, "inputs.artifacts", "scripts/release/select.sh", "GITHUB_OUTPUT",
-		"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "actions: read", "contents: read",
+		"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "actions: read", "contents: write", "fetch-depth: 0",
 		`ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}`,
 		`e2e_trusted: ${{ steps.evidence.outputs.e2e_trusted }}`,
 		`scripts/release/ci-evidence.sh "$TAG"`, "sigstore/cosign-installer@")
@@ -89,6 +89,21 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 		`$name = "minion-tray-$version-windows-amd64"`, `Join-Path "pkg" "$name.zip"`,
 		"Expand-Archive", "Start-Process", "--version")
 	mustNotContain(t, "exact Windows tray smoke job", windowsTray, "run-id:", "github-token:", "secrets.")
+}
+
+func TestReleaseWorkflowRequiresNativeWindowsEvidence(t *testing.T) {
+	doc := readRepoFile(t, ".github/workflows/release.yml")
+	const windowsArtifacts = "contains(fromJSON(needs.plan.outputs.built), 'worker-windows') || contains(fromJSON(needs.plan.outputs.built), 'tray-windows')"
+	const selectedWindows = "(" + windowsArtifacts + ")"
+	mustContain(t, "plan job", jobBlock(t, doc, "plan"), `windows_trusted: ${{ steps.evidence.outputs.windows_trusted }}`,
+		"WINDOWS_NEEDED: ${{ "+strings.ReplaceAll(windowsArtifacts, "needs.plan", "steps.plan")+" }}")
+	mustContain(t, "Windows trigger", section(t, readRepoFile(t, ".github/workflows/windows.yml"), "on"), "workflow_call:")
+	mustContain(t, "Windows fallback", jobBlock(t, doc, "windows"), "needs: plan",
+		"if: github.ref_type == 'tag' &&\n      "+selectedWindows+" &&\n      needs.plan.outputs.windows_trusted != 'true'",
+		"uses: ./.github/workflows/windows.yml")
+	mustContain(t, "release gate", jobBlock(t, doc, "release"),
+		"      - windows\n",
+		"(((!"+selectedWindows+" ||\n         needs.plan.outputs.windows_trusted == 'true') && needs.windows.result == 'skipped') ||\n       needs.windows.result == 'success')")
 }
 
 func TestReleaseAssemblesSameRunArtifactsBeforeSigning(t *testing.T) {

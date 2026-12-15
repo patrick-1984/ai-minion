@@ -27,7 +27,7 @@ set -euo pipefail
 if [[ "$1" == run ]]; then
   [ "$*" = 'run view --repo patrick-1984/ai-minion --job 100 --log' ]
   printf 'runner time ##[group]Run actions/checkout@%s\n' "$EVIDENCE_COMMIT"
-  printf '%s\n' 'runner time [command]/usr/bin/git log -1 --format=%H'
+  printf 'runner time [command]%s log -1 --format=%%H\n' "$EVIDENCE_GIT_COMMAND"
   printf 'runner time %s\n' "$EVIDENCE_TESTED_COMMIT"
   exit
 fi
@@ -68,9 +68,10 @@ func newEvidenceFixture(t *testing.T) planFixture {
 	dir := t.TempDir()
 	p := planFixture{t: t, dir: dir, env: []string{
 		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"FIXTURE_DIR=" + dir, "EVIDENCE_API_ERROR=", "EVIDENCE_PARENTS=",
+		"FIXTURE_DIR=" + dir, "EVIDENCE_API_ERROR=", "EVIDENCE_PARENTS=", "WINDOWS_NEEDED=false",
 		"EVIDENCE_COMMIT=" + evidenceCommit, "EVIDENCE_FIRST=" + evidenceFirst,
 		"EVIDENCE_HEAD=" + evidenceHead, "EVIDENCE_ANCESTOR_RESULT=0",
+		"EVIDENCE_GIT_COMMAND=/usr/bin/git",
 		"EVIDENCE_TREE=" + evidenceTree, "EVIDENCE_HEAD_TREE=" + evidenceTree,
 		"EVIDENCE_TESTED_COMMIT=" + evidenceTested, "EVIDENCE_TESTED_TREE=" + evidenceTree,
 	}}
@@ -105,7 +106,7 @@ func TestCIEvidenceAcceptsExactSHA(t *testing.T) {
 		evidenceRun(10, 2, evidenceCommit, "push", "completed", "success"),
 		evidenceRun(11, 1, evidenceHead, "push", "completed", "failure"))
 	writeEvidenceRuns(p, "e2e", evidenceCommit, evidenceRun(12, 1, evidenceCommit, "workflow_dispatch", "completed", "success"))
-	checkEvidence(t, p, 0, "ci_trusted=true\ne2e_trusted=true\n", "Accepted ci.yml run 10 attempt 2", "Accepted e2e.yml run 12 attempt 1")
+	checkEvidence(t, p, 0, "ci_trusted=true\ne2e_trusted=true\nwindows_trusted=false\n", "Accepted ci.yml run 10 attempt 2", "Accepted e2e.yml run 12 attempt 1")
 }
 
 func TestCIEvidenceChecksPRTreeBeforeReusingIt(t *testing.T) {
@@ -130,23 +131,23 @@ func TestCIEvidenceChecksPRTreeBeforeReusingIt(t *testing.T) {
 				writeEvidenceRuns(p, "ci", evidenceCommit, evidenceRun(22, 1, evidenceCommit, "push", "queued", ""))
 				messages = []string{"Accepted ci.yml run 20"}
 			}
-			checkEvidence(t, p, 0, "ci_trusted="+tc.trusted+"\ne2e_trusted=false\n", messages...)
+			checkEvidence(t, p, 0, "ci_trusted="+tc.trusted+"\ne2e_trusted=false\nwindows_trusted=false\n", messages...)
 		})
 	}
 }
 
 func TestCIEvidenceUsesTheLatestRunAndAttempt(t *testing.T) {
-	for _, conclusion := range []string{"success", "failure"} {
+	for _, conclusion := range []string{"success", "failure", "timed_out", "startup_failure", "action_required"} {
 		t.Run(conclusion, func(t *testing.T) {
 			p := newEvidenceFixture(t)
 			writeEvidenceRuns(p, "ci", evidenceCommit,
 				evidenceRun(31, 1, evidenceCommit, "push", "in_progress", ""),
 				evidenceRun(30, 1, evidenceCommit, "push", "completed", "success"))
 			p.write("run-31.json", evidenceRun(31, 2, evidenceCommit, "push", "completed", conclusion))
-			if conclusion == "failure" {
-				checkEvidence(t, p, 1, "", "Waiting for ci.yml run 31", "ci.yml run 31 attempt 2 concluded failure")
+			if conclusion == "success" {
+				checkEvidence(t, p, 0, "ci_trusted=true\ne2e_trusted=false\nwindows_trusted=false\n", "Waiting for ci.yml run 31", "Accepted ci.yml run 31 attempt 2")
 			} else {
-				checkEvidence(t, p, 0, "ci_trusted=true\ne2e_trusted=false\n", "Waiting for ci.yml run 31", "Accepted ci.yml run 31 attempt 2")
+				checkEvidence(t, p, 1, "", "Waiting for ci.yml run 31", "ci.yml run 31 attempt 2 concluded "+conclusion)
 			}
 		})
 	}
@@ -154,7 +155,53 @@ func TestCIEvidenceUsesTheLatestRunAndAttempt(t *testing.T) {
 
 func TestCIEvidenceSeparatesMissingRunsFromAPIErrors(t *testing.T) {
 	p := newEvidenceFixture(t)
-	checkEvidence(t, p, 0, "ci_trusted=false\ne2e_trusted=false\n", "No trusted ci.yml run", "No trusted e2e.yml run")
+	checkEvidence(t, p, 0, "ci_trusted=false\ne2e_trusted=false\nwindows_trusted=false\n", "No trusted ci.yml run", "No trusted e2e.yml run")
 	p.env = append(p.env, "EVIDENCE_API_ERROR=e2e.yml")
 	checkEvidence(t, p, 1, "", "could not list e2e.yml runs")
+}
+
+func TestCIEvidenceFallsBackAfterAnUnavailableMainRun(t *testing.T) {
+	for _, conclusion := range []string{"cancelled", "skipped", "neutral", "stale"} {
+		t.Run(conclusion, func(t *testing.T) {
+			p := newEvidenceFixture(t)
+			writeEvidenceRuns(p, "ci", evidenceCommit, evidenceRun(40, 1, evidenceCommit, "push", "completed", conclusion))
+			checkEvidence(t, p, 0, "ci_trusted=false\ne2e_trusted=false\nwindows_trusted=false\n", "No trusted ci.yml run")
+			p.env = append(p.env, "EVIDENCE_PARENTS="+evidenceFirst+" "+evidenceHead)
+			writeEvidenceRuns(p, "ci", evidenceHead, evidenceRun(41, 1, evidenceHead, "pull_request", "completed", "success"))
+			checkEvidence(t, p, 0, "ci_trusted=true\ne2e_trusted=false\nwindows_trusted=false\n", "Accepted ci.yml run 41")
+		})
+	}
+}
+
+func TestCIEvidenceChecksWindowsOnlyForWindowsBuilds(t *testing.T) {
+	p := newEvidenceFixture(t)
+	const noEvidence = "ci_trusted=false\ne2e_trusted=false\nwindows_trusted=false\n"
+	writeEvidenceRuns(p, "windows", evidenceCommit, evidenceRun(50, 1, evidenceCommit, "push", "completed", "failure"))
+	checkEvidence(t, p, 0, noEvidence)
+
+	p.env = append(p.env, "WINDOWS_NEEDED=true")
+	checkEvidence(t, p, 1, "", "windows.yml run 50 attempt 1 concluded failure")
+	writeEvidenceRuns(p, "windows", evidenceCommit, evidenceRun(51, 1, evidenceCommit, "push", "completed", "success"))
+	checkEvidence(t, p, 0, "ci_trusted=false\ne2e_trusted=false\nwindows_trusted=true\n", "Accepted windows.yml run 51")
+	writeEvidenceRuns(p, "windows", evidenceCommit)
+	checkEvidence(t, p, 0, noEvidence, "No trusted windows.yml run")
+}
+
+func TestCIEvidenceReusesTheWindowsPRTestedTree(t *testing.T) {
+	p := newEvidenceFixture(t)
+	p.env = append(p.env, "WINDOWS_NEEDED=true", "EVIDENCE_PARENTS="+evidenceFirst+" "+evidenceHead,
+		`EVIDENCE_GIT_COMMAND="C:\Program Files\Git\bin\git.exe"`)
+	writeEvidenceRuns(p, "windows", evidenceHead, evidenceRun(61, 1, evidenceHead, "pull_request", "completed", "success"))
+	checkEvidence(t, p, 0, "ci_trusted=false\ne2e_trusted=false\nwindows_trusted=true\n", "Accepted windows.yml run 61")
+}
+
+func TestCIEvidenceUsesPRWhenTheMainRunIsCancelledWhileWaiting(t *testing.T) {
+	p := newEvidenceFixture(t)
+	p.env = append(p.env, "EVIDENCE_PARENTS="+evidenceFirst+" "+evidenceHead)
+	writeEvidenceRuns(p, "ci", evidenceCommit, evidenceRun(71, 1, evidenceCommit, "push", "in_progress", ""))
+	writeEvidenceRuns(p, "ci", evidenceHead, evidenceRun(72, 1, evidenceHead, "pull_request", "in_progress", ""))
+	p.write("run-71.json", evidenceRun(71, 1, evidenceCommit, "push", "completed", "cancelled"))
+	p.write("run-72.json", evidenceRun(72, 1, evidenceHead, "pull_request", "completed", "success"))
+	checkEvidence(t, p, 0, "ci_trusted=true\ne2e_trusted=false\nwindows_trusted=false\n",
+		"ci.yml run 71 attempt 1 concluded cancelled", "Accepted ci.yml run 72")
 }

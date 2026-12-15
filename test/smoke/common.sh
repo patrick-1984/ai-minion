@@ -186,6 +186,18 @@ smoke_verify_blob() {
 		"$file" >/dev/null || smoke_die "the cosign bundle of $(basename "$file") does not verify for $tag"
 }
 
+# smoke_download_release_manifest TAG DIR [DOWNLOAD_OPTIONS]: download and
+# verify the signed manifest for TAG, along with any requested payloads.
+smoke_download_release_manifest() {
+	local tag=$1 dir=$2
+	shift 2
+	gh release download "$tag" --repo "$SMOKE_REPO" --dir "$dir" \
+		--pattern release-manifest.json --pattern release-manifest.json.sigstore.json "$@" >&2
+	smoke_verify_blob "$dir/release-manifest.json" "$tag"
+	jq -e --arg tag "$tag" '.schema == 1 and .version == $tag' "$dir/release-manifest.json" >/dev/null ||
+		smoke_die "invalid release manifest for $tag"
+}
+
 # smoke_verify_release_assets DIR TAG FILE...: DIR holds the downloaded assets
 # of release TAG. Verifies the cosign bundle of checksums.txt, then that every
 # FILE (names relative to DIR) hashes to a line of that checksums.txt.

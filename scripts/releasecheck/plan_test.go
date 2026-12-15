@@ -14,7 +14,7 @@ set -euo pipefail
 case "$1" in
 api)
   [ "$#" -eq 5 ]
-  [ "$1 $2 $3 $4" = "api --paginate repos/patrick-1984/ai-minion/releases --jq" ]
+  [ "$1 $2 $3 $4" = "api repos/patrick-1984/ai-minion/releases --paginate --jq" ]
   jq -r "$5" "$RELEASE_LIST" ;;
 release)
   [ "$3" = v1.10.0 ]
@@ -40,10 +40,13 @@ set -euo pipefail
 
 const fakeReleaseConfig = `#!/usr/bin/env bash
 set -euo pipefail
-[ "$#" -eq 4 ]
 [ "$1" = -C ]
-[ "$3 $4" = "show HEAD:release/ARTIFACTS" ]
-cat "$RELEASE_CONFIG"
+shift 2
+case "$*" in
+  "show HEAD:release/ARTIFACTS") cat "$RELEASE_CONFIG" ;;
+  "tag --list") cat "$FIXTURE_DIR/tags" ;;
+  *) exit 42 ;;
+esac
 `
 
 type planFixture struct {
@@ -67,10 +70,11 @@ func newPlanFixture(t *testing.T) planFixture {
 	}
 	p.write("release-manifest.json", `{"schema":1,"version":"v1.10.0"}`)
 	p.write("release-manifest.json.sigstore.json", "valid\n")
+	p.write("tags", "v1.9.9\nv1.10.3\nv1.10.2-rc.12\n")
 	p.write("releases.json", `[
 		{"tag_name":"v1.10.3","draft":false,"prerelease":false},
-		{"tag_name":"v1.10.2","draft":true,"prerelease":false},
-		{"tag_name":"v1.10.1","draft":false,"prerelease":true},
+		{"tag_name":"v1.10.4","draft":true,"prerelease":false},
+		{"tag_name":"v1.10.5","draft":false,"prerelease":true},
 		{"tag_name":"v1.10.2-rc.12","draft":false,"prerelease":false},
 		{"tag_name":"android-v1.10.2","draft":false,"prerelease":false},
 		{"tag_name":"v1.9.9","draft":false,"prerelease":false}
@@ -148,6 +152,7 @@ func TestReleaseSelectUsesOnlyConfigForTheRequestedTag(t *testing.T) {
 func TestReleaseSelectAllAllowsFirstRelease(t *testing.T) {
 	p := newPlanFixture(t)
 	p.write("releases.json", `[]`)
+	p.write("tags", "")
 	p.write("ARTIFACTS", "version=v1.10.3\nartifacts=all\n")
 	assertPlan(t, p.plan("v1.10.3"), "", artifactGroups, []string{},
 		[]string{"worker-linux", "worker-macos", "worker-windows", "worker-packages", "tray-linux", "tray-windows"},
@@ -169,6 +174,24 @@ func TestReleaseSelectChecksTheCarryBaselineBeforeEmittingAPlan(t *testing.T) {
 			res := p.plan("v1.10.3", "hub-image")
 			if res.code == 0 || res.stdout != "" || !strings.Contains(res.stderr, tc.message) {
 				t.Errorf("unverified baseline did not fail before plan outputs: %+v", res)
+			}
+		})
+	}
+}
+
+func TestReleaseSelectRejectsAnUnpublishedPredecessor(t *testing.T) {
+	for _, tc := range []struct{ name, releases, gitTags string }{
+		{"git tag only", `[{"tag_name":"v1.10.0","draft":false,"prerelease":false}]`, "v1.9.9\nv1.10.2\nv1.10.3\n"},
+		{"draft only", `[{"tag_name":"v1.10.0","draft":false,"prerelease":false},{"tag_name":"v1.10.2","draft":true,"prerelease":false}]`, ""},
+		{"prerelease with stable tag", `[{"tag_name":"v1.10.0","draft":false,"prerelease":false},{"tag_name":"v1.10.2","draft":false,"prerelease":true}]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPlanFixture(t)
+			p.write("releases.json", tc.releases)
+			p.write("tags", tc.gitTags)
+			res := p.plan("v1.10.3", "android-apk")
+			if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "v1.10.2 is not published yet: publish or delete it first") {
+				t.Errorf("unpublished predecessor was not rejected: %+v", res)
 			}
 		})
 	}
