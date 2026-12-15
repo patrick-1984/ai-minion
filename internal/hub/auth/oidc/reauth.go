@@ -86,6 +86,26 @@ func (s *Service) invitationRevealer() InvitationRevealer {
 	return s.revealer
 }
 
+// RevealPanelFunc renders, for the answer page of a reveal, the QR code of the
+// code with the panel that waits for the devices that use it (the Hub's web
+// pages provide it: web.RevealPanel). It returns "" when it has nothing to
+// show; the page then shows the code alone.
+type RevealPanelFunc func(r *http.Request, invitationID, code string) template.HTML
+
+// SetRevealPanel makes the answer of a reveal show the QR code of the code
+// with f; nil shows the code alone.
+func (s *Service) SetRevealPanel(f RevealPanelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.revealPanel = f
+}
+
+func (s *Service) revealPanelFunc() RevealPanelFunc {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revealPanel
+}
+
 // ReauthResultPath is the page the callback sends the browser to; the query
 // parameter reauth is "ok" or "unavailable".
 const ReauthResultPath = "/admin/identity"
@@ -444,13 +464,14 @@ func (s *Service) reauthCallback(w http.ResponseWriter, r *http.Request, tx reau
 	if tx.purpose == ReauthPurposeReveal {
 		// The session that started the reveal must still be valid: one that
 		// was signed out or revoked meanwhile shows no code.
-		if !s.startedBySession(r, tx) {
+		csrf, ok := s.startedBySession(r, tx)
+		if !ok {
 			fail("session")
 			return
 		}
 		// The proof was made for this invitation alone: it shows its code and
 		// leaves the session as it was.
-		s.reveal(w, r, tx)
+		s.reveal(w, r, tx, csrf)
 		return
 	}
 	if err := s.markSession(ctx, tx, at); err != nil {
@@ -465,20 +486,24 @@ func (s *Service) reauthCallback(w http.ResponseWriter, r *http.Request, tx reau
 
 // startedBySession reports whether the request carries the session that
 // started tx and that session is still valid (not signed out, revoked,
-// expired, or of a deactivated account).
-func (s *Service) startedBySession(r *http.Request, tx reauthTx) bool {
+// expired, or of a deactivated account), with the session's CSRF token, which
+// the answer page of a reveal needs for the posts of its wait panel.
+func (s *Service) startedBySession(r *http.Request, tx reauthTx) (string, bool) {
 	c, err := r.Cookie(session.CookieName)
 	if err != nil || c.Value == "" {
-		return false
+		return "", false
 	}
 	sess, err := s.Sessions.Resolve(r.Context(), c.Value)
 	if err != nil {
 		if !errors.Is(err, session.ErrNoSession) {
 			s.logger().Error("OIDC re-authentication: check the session", "error", err)
 		}
-		return false
+		return "", false
 	}
-	return sess.ID == tx.sessionID && sess.UserID == tx.userID && sess.ActAs == nil
+	if sess.ID != tx.sessionID || sess.UserID != tx.userID || sess.ActAs != nil {
+		return "", false
+	}
+	return sess.CSRFToken, true
 }
 
 // markSession stores the verified auth_time of the ID token as the session's
@@ -492,7 +517,7 @@ func (s *Service) markSession(ctx context.Context, tx reauthTx, at time.Time) er
 // reveal answers a re-authentication made for one invitation with the code of
 // that invitation, or with the reason it is not shown. The revealer audits
 // both.
-func (s *Service) reveal(w http.ResponseWriter, r *http.Request, tx reauthTx) {
+func (s *Service) reveal(w http.ResponseWriter, r *http.Request, tx reauthTx, csrf string) {
 	rv := s.invitationRevealer()
 	if rv == nil {
 		s.audit(r.Context(), tx.userID, reauthTarget("unavailable", tx.purpose), AuditActionReauthFailed, OutcomeFailed)
@@ -514,27 +539,54 @@ func (s *Service) reveal(w http.ResponseWriter, r *http.Request, tx reauthTx) {
 		}
 		return
 	}
-	s.revealPage(w, http.StatusOK, code, "")
+	page := revealView{Code: code}
+	if f := s.revealPanelFunc(); f != nil {
+		page.Panel = f(r, tx.invitationID, code)
+		if page.Panel != "" {
+			page.CSRF = csrf
+		}
+	}
+	s.revealPageView(w, http.StatusOK, page)
 }
 
+// The answer of a reveal. With a panel (the QR code of the code and the panel
+// that waits for its devices) it loads the scripts of the Hub's pages and
+// sends the session's CSRF header with their posts, as every page of the Hub
+// does.
 var revealTemplate = template.Must(template.New("reveal").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{if .Code}}Invitation code{{else}}Code not shown{{end}}</title><link rel="stylesheet" href="/static/minion.css"></head>
-<body><main class="card auth-card">{{if .Code}}<h1>Invitation code</h1>
-<p>You signed in again for this invitation. Type the code on the new Worker when <code>minion worker up</code> asks for it.</p>
-<p><strong><code>{{.Code}}</code></strong></p>
+<title>{{if .Code}}Invitation code{{else}}Code not shown{{end}}</title><link rel="stylesheet" href="/static/minion.css">
+{{- if .Panel}}
+<meta name="csrf-token" content="{{.CSRF}}"><meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
+<script src="/static/theme.js"></script><script src="/static/htmx.min.js" defer></script><script src="/static/forms.js" defer></script>
+<script src="/onboarding.js" defer></script>{{end}}</head>
+<body{{if .Panel}} hx-headers='{"X-Minion-CSRF":"{{.CSRF}}"}'{{end}}><main class="card auth-card{{if .Panel}} reveal-card{{end}}">{{if .Code}}<h1>Invitation code</h1>
+{{if .Panel}}<p>You signed in again for this invitation. Scan the QR code with the Minion app, or type the code on the new Worker when <code>minion worker up</code> asks for it.</p>
+{{.Panel}}{{else}}<p>You signed in again for this invitation. Type the code on the new Worker when <code>minion worker up</code> asks for it.</p>
+<p><strong><code>{{.Code}}</code></strong></p>{{end}}
 <p>It is shown again only after you sign in again for it.</p>{{else}}<h1>Code not shown</h1>
 <p>{{.Message}}</p>{{end}}
 <p><a class="btn" href="{{.Back}}">Back to invitations</a></p></main></body></html>
 `))
 
+// revealView is what the answer of a reveal renders.
+type revealView struct {
+	Code, Message, Back, CSRF string
+	Panel                     template.HTML
+}
+
 // revealPage renders the answer of a reveal: the code, or the message why it
 // is not shown. It is never stored by a cache.
 func (s *Service) revealPage(w http.ResponseWriter, status int, code, message string) {
+	s.revealPageView(w, status, revealView{Code: code, Message: message})
+}
+
+func (s *Service) revealPageView(w http.ResponseWriter, status int, v revealView) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	if err := revealTemplate.Execute(w, struct{ Code, Message, Back string }{code, message, revealBackPath}); err != nil {
+	v.Back = revealBackPath
+	if err := revealTemplate.Execute(w, v); err != nil {
 		s.logger().Error("render the invitation code page", "error", err)
 	}
 }

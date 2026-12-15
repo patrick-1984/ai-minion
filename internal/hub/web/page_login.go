@@ -142,7 +142,8 @@ func PollRoute(r *http.Request) bool {
 		return false
 	}
 	p := r.URL.Path
-	if p == pathInspectorPrincipal || p == "/workers/pairing-requests" || sessionPollRoute(r.URL.EscapedPath()) {
+	if p == pathInspectorPrincipal || p == "/workers/pairing-requests" || sessionPollRoute(r.URL.EscapedPath()) ||
+		invitationDevicesPollRoute(r.URL.EscapedPath()) {
 		return true
 	}
 	if r.Header.Get("HX-Request") == "true" {
@@ -152,6 +153,14 @@ func PollRoute(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// invitationDevicesPollRoute reports whether the escaped path p is the wait
+// panel of an invitation (/invitations/{id}/devices), which the page that
+// shows a code polls on its own.
+func invitationDevicesPollRoute(p string) bool {
+	seg := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	return len(seg) == 3 && "/"+seg[0] == pathInvitations && seg[1] != "" && seg[2] == "devices"
 }
 
 // sessionPollSuffixes are the polled routes below a session page

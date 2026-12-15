@@ -247,8 +247,9 @@ func shellArg(s string) string {
 // header, and opens the identity provider's page that the answer names; a
 // refusal is shown in the element data-reveal-result names. A "Show code"
 // form with a password (data-reveal-password) is cleared when its request
-// ends, so that every reveal asks for the password again. The
-// Content-Security-Policy allows scripts only from this origin, so it is
+// ends, so that every reveal asks for the password again. It also shows the
+// large view of a QR code and drives the wait panel of a code
+// (page_invite_qr.go). The Content-Security-Policy allows scripts only from this origin, so it is
 // served by a route instead of being inline.
 const onboardingScript = `(function () {
   'use strict';
@@ -298,6 +299,118 @@ const onboardingScript = `(function () {
     var form = ev.target && ev.target.closest ? ev.target.closest('[data-reveal-password]') : null;
     if (form) { form.reset(); }
   });
+
+  // Scan to join (page_invite_qr.go). The large view of a QR code is a dialog:
+  // Esc (the browser's own), a click anywhere in it, or Close ends it.
+  function closeDialogs(root) {
+    if (!root) { return; }
+    var open = root.querySelectorAll('dialog.qr-dialog');
+    for (var i = 0; i < open.length; i++) { if (open[i].open) { open[i].close(); } }
+  }
+  document.addEventListener('click', function (ev) {
+    var btn = ev.target.closest ? ev.target.closest('[data-qr-open]') : null;
+    if (btn) {
+      var dlg = document.getElementById(btn.getAttribute('data-qr-open'));
+      if (dlg && typeof dlg.showModal === 'function' && !dlg.open) { dlg.showModal(); }
+      return;
+    }
+    var inDialog = ev.target.closest ? ev.target.closest('dialog.qr-dialog') : null;
+    if (inDialog && inDialog.open) { inDialog.close(); }
+  });
+
+  // The wait panel of a code ([data-invite-wait]) is polled every 2 seconds
+  // while the page is visible and the panel says so (data-poll), sooner after
+  // Approve or Reject, and less often after a failed poll. The Hub answers 204
+  // when nothing changed. When a device that the page did not see before
+  // appears, the page closes the large QR code, moves to the panel and says
+  // so; when the code can enroll no more devices, the QR code is marked as
+  // used.
+  var seen = {};
+  var backoff = {};
+  function poll(el) {
+    if (window.htmx && el && el.isConnected) { window.htmx.trigger(el, 'invite-poll'); }
+  }
+  function tick() {
+    if (document.visibilityState === 'hidden') { return; }
+    var now = Date.now();
+    var panels = document.querySelectorAll('[data-invite-wait][data-poll]');
+    for (var i = 0; i < panels.length; i++) {
+      var b = backoff[panels[i].getAttribute('data-invite-wait')];
+      if (b && now < b.next) { continue; }
+      poll(panels[i]);
+    }
+  }
+  setInterval(tick, 2000);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') { backoff = {}; tick(); }
+  });
+  function failed(ev) {
+    var el = ev.target;
+    if (!el || !el.matches || !el.matches('[data-invite-wait]')) { return; }
+    var id = el.getAttribute('data-invite-wait');
+    var b = backoff[id] || { fails: 0 };
+    b.fails++;
+    b.next = Date.now() + Math.min(30000, 2000 * Math.pow(2, b.fails));
+    backoff[id] = b;
+  }
+  document.addEventListener('htmx:responseError', failed);
+  document.addEventListener('htmx:sendError', failed);
+  document.addEventListener('invite-poll-now', function (ev) {
+    var box = ev.target && ev.target.closest ? ev.target.closest('[data-invite-qr]') : null;
+    if (box) { setTimeout(function () { poll(box.querySelector('[data-invite-wait]')); }, 0); }
+  });
+  function panel(el) {
+    var id = el.getAttribute('data-invite-wait');
+    var box = el.closest('[data-invite-qr]');
+    var ids = (el.getAttribute('data-devices') || '').split(' ').filter(function (x) { return x !== ''; });
+    var before = seen[id];
+    seen[id] = ids;
+    delete backoff[id];
+    if (box) {
+      var warn = box.querySelectorAll('[data-qr-at-once]');
+      for (var i = 0; i < warn.length; i++) { if (el.hasAttribute('data-at-once')) { warn[i].hidden = false; } }
+    }
+    if (before === undefined) {
+      // The first render of the panel on this page: ask at once.
+      if (el.hasAttribute('data-poll')) { setTimeout(function () { poll(el); }, 0); }
+      return;
+    }
+    var fresh = ids.filter(function (x) { return before.indexOf(x) < 0; });
+    var ended = el.hasAttribute('data-ended');
+    if ((fresh.length || ended) && box) { closeDialogs(box); }
+    if (ended && box) {
+      box.classList.add('invite-qr-ended');
+      var thumb = box.querySelector('[data-qr-open]');
+      if (thumb) { thumb.disabled = true; }
+    }
+    if (fresh.length) {
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
+      var head = el.querySelector('.invite-wait-head');
+      if (head) { head.focus({ preventScroll: true }); }
+      var dev = el.querySelector('[data-invite-device="' + fresh[0] + '"] strong');
+      var say = box ? box.querySelector('[data-invite-announce]') : null;
+      if (say) {
+        say.textContent = (dev ? dev.textContent : 'A device') + ' used the code' +
+          (el.querySelector('[data-invite-device="' + fresh[0] + '"][data-pending]') ? ': compare the words and approve it below.' : '.');
+      }
+    }
+  }
+  document.addEventListener('htmx:load', function (ev) {
+    var root = ev.target;
+    if (!root || !root.querySelectorAll) { return; }
+    if (root.matches && root.matches('[data-invite-wait]')) { panel(root); }
+    var inner = root.querySelectorAll('[data-invite-wait]');
+    for (var i = 0; i < inner.length; i++) { panel(inner[i]); }
+  });
+  // A code shown again with a password appears above the table: go there.
+  document.addEventListener('htmx:afterSwap', function (ev) {
+    var t = ev.detail && ev.detail.target;
+    if (!t || t.id !== 'code-revealed') { return; }
+    var shown = t.querySelector('[data-code-revealed]') || t;
+    shown.scrollIntoView({ block: 'start' });
+    if (shown.focus) { shown.focus({ preventScroll: true }); }
+  });
 })();
 `
 
@@ -327,6 +440,9 @@ type InvitationsPage struct {
 	// Notices are the texts the upgrade left on keys it limited (F-02), so the
 	// owner learns why a key now expires or runs out.
 	Notices []InvitationNotice
+	// RevealOIDC: Show code signs in again at the identity provider (said
+	// once above the codes, not in every row).
+	RevealOIDC bool
 }
 
 // InvitationNotice is the upgrade notice of one key.
@@ -349,6 +465,9 @@ type InvitationRow struct {
 	ExpiresAt  string
 	Status     string
 	CreatorID  string
+	// CreatorName is the creator's name (the id, or "the key file", when the
+	// name is not known).
+	CreatorName string
 	// CanRevoke is true for a key that can still enroll Workers.
 	CanRevoke bool
 	// Notice is the text the upgrade to 0.6 left on the key.
@@ -387,6 +506,7 @@ func invitationRow(i ops.InvitationInfo) InvitationRow {
 		row.Name += " (MINION_INFRA_INVITE_KEY_FILE)"
 		row.CreatorID = "the key file"
 	}
+	row.CreatorName = row.CreatorID
 	row.Mode = "one-time"
 	if i.Mode == ops.InvitationReusable {
 		row.Mode = "reusable"

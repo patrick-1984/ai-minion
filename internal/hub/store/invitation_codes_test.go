@@ -224,6 +224,14 @@ func TestInvitationCodeEnrollWithCodeThreeCases(t *testing.T) {
 		detail != "invitation="+r.ID {
 		t.Errorf("audit detail = %q, %v", detail, err)
 	}
+	// The Worker names the code it enrolled with when it is read again (the
+	// page that shows the code lists the devices that used it).
+	if got, err := s.WorkerByID(ctx, w.ID); err != nil || got.InvitationCodeID != r.ID {
+		t.Errorf("WorkerByID: invitation %q, %v; want %q", got.InvitationCodeID, err, r.ID)
+	}
+	if all, err := s.ListWorkers(ctx); err != nil || len(all) != 1 || all[0].InvitationCodeID != r.ID {
+		t.Errorf("ListWorkers = %+v, %v", all, err)
+	}
 
 	// b. The same key again (the reply was lost) gets its row back; nothing
 	// is consumed again and nothing is audited again.

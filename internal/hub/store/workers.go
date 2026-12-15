@@ -65,6 +65,10 @@ type WorkerRow struct {
 	// HubCheck is the hub_check of the Worker's last hello ("" when it never
 	// reported one), see [Store.SetWorkerHubCheck].
 	HubCheck string
+	// InvitationCodeID is the id of the invitation code the Worker enrolled
+	// with ("" for any other way in); the Hub's page that shows a code finds
+	// the devices that used it by this.
+	InvitationCodeID string
 }
 
 // TombstoneRow is the record a removed Worker leaves behind (AD-9).
@@ -151,11 +155,11 @@ func (s *Store) InsertWorker(ctx context.Context, ex Execer, w WorkerRow) error 
 	return nil
 }
 
-const workerColumns = `id, worker_pub, name, owner_id, kind, created_at, approval = 'pending', enroll_addr, COALESCE(approved_at, 0), approved_by, COALESCE(first_connected_at, 0), hub_check`
+const workerColumns = `id, worker_pub, name, owner_id, kind, created_at, approval = 'pending', enroll_addr, COALESCE(approved_at, 0), approved_by, COALESCE(first_connected_at, 0), hub_check, invitation_code_id`
 
 func scanWorker(row interface{ Scan(...any) error }) (WorkerRow, error) {
 	var w WorkerRow
-	err := row.Scan(&w.ID, &w.Pub, &w.Name, &w.OwnerID, &w.Kind, &w.CreatedAt, &w.Pending, &w.EnrollAddr, &w.ApprovedAt, &w.ApprovedBy, &w.FirstConnectedAt, &w.HubCheck)
+	err := row.Scan(&w.ID, &w.Pub, &w.Name, &w.OwnerID, &w.Kind, &w.CreatedAt, &w.Pending, &w.EnrollAddr, &w.ApprovedAt, &w.ApprovedBy, &w.FirstConnectedAt, &w.HubCheck, &w.InvitationCodeID)
 	return w, err
 }
 

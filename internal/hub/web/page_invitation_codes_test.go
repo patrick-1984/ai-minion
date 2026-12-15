@@ -15,6 +15,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/qr"
 )
 
 const (
@@ -133,9 +134,27 @@ func TestWebInvitationCodeCreateShowsTheCodeAndTheCommandOnce(t *testing.T) {
 		t.Fatalf("create calls = %+v", c)
 	}
 	body := rec.Body.String()
-	mustHave(t, body, "data-code-created", `<code class="copy-value" id="code-value">`+codeShort+`</code>`,
+	mustHave(t, body, "data-code-created", `<code class="copy-value" id="code-value-`+codeUnused+`">`+codeShort+`</code>`,
 		`<pre class="copy-value" id="code-command">minion worker up --server `+codeHub+` --code `+codeShort+`</pre>`,
-		"data-code-saved", "approve it on the Workers page", "data-code-done")
+		"data-code-saved", "approve it right here when it appears below", "data-code-done")
+	// The QR code of the code, its large view and the wait panel (v0.35.0).
+	qrc, err := qr.Encode(codeHub + "/join#code=" + codeShort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svg := qrc.SVG("QR code of the invitation code H7Q4: scan it with the Minion app")
+	if n := strings.Count(body, svg); n != 2 {
+		t.Errorf("the QR code of %s/join#code=%s is in the answer %d times, want 2 (small and large)", codeHub, codeShort, n)
+	}
+	mustHave(t, body, `data-invite-qr="`+codeUnused+`"`, `data-qr-open="qr-dialog-`+codeUnused+`"`,
+		`<dialog class="qr-dialog" id="qr-dialog-`+codeUnused+`"`, `data-invite-wait="`+codeUnused+`"`,
+		`data-poll hx-get="/invitations/`+codeUnused+`/devices" hx-trigger="invite-poll" hx-target="this" hx-swap="outerHTML"`,
+		`id="invite-result-`+codeUnused+`"`, "Waiting for a device to use this code")
+	mustNotHave(t, body, "<script", "style=")
+	// Nothing of the answer is inside the create form: no form is nested.
+	if strings.Count(body, "<form") != strings.Count(body, "</form>") {
+		t.Error("unbalanced forms in the answer")
+	}
 	p := pres(body)
 	for id, want := range map[string]string{
 		"code-oneliner":        "sh -s -- --server " + codeHub + " --code " + codeShort + " --name build-1 --accept-usage",
@@ -156,7 +175,7 @@ func TestWebInvitationCodeCreateShowsTheCodeAndTheCommandOnce(t *testing.T) {
 
 	// A code for several machines has the long form.
 	rec = onbPost(t, s, pathAddWorkerCode, url.Values{"max_uses": {"3"}})
-	mustHave(t, rec.Body.String(), `id="code-value">`+codeLong+`</code>`, "It is for 3 machines")
+	mustHave(t, rec.Body.String(), `">`+codeLong+`</code>`, "It is for 3 machines")
 }
 
 // An admin's choices reach the operation; the Hub decides who may make them.
@@ -236,8 +255,8 @@ func TestWebInvitationCodeInvitationsPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	body := mainOf(t, onbGet(t, onbUser(t), pathInvitations).Body.String())
-	mustHave(t, body, "<h1>Invitations</h1>", "Your invitation codes", "<code>ABCD</code> build-1", "<code>WXYZ</code> fleet",
-		"<td>0 of 1</td>", "<td>1 of 3</td>", "<td>unlimited</td>", "<td>yes</td>", "data-key-list", "esp-1")
+	mustHave(t, body, "<h1>Invitations</h1>", "Your invitation codes", `<code class="nowrap">ABCD</code> <span class="nowrap">build-1</span>`,
+		`<code class="nowrap">WXYZ</code> <span class="nowrap">fleet</span>`, `<td class="nowrap">0 of 1</td>`, `<td class="nowrap">1 of 3</td>`, "<td>unlimited</td>", "<td>yes</td>", "data-key-list", "esp-1")
 	if n := strings.Count(body, "data-reveal-password"); n != 1 || !strings.Contains(body, `hx-post="/invitations/`+codeUnused+`/reveal"`) {
 		t.Errorf("Show code forms = %d, want 1 for the unused code", n)
 	}

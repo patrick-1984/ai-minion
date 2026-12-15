@@ -64,7 +64,7 @@ func (s *Store) readAccessMapFacts(ctx context.Context, tx *sql.Tx) (AccessMapFa
 			var w WorkerRow
 			var preview bool
 			if err := r.Scan(&w.ID, &w.Pub, &w.Name, &w.OwnerID, &w.Kind, &w.CreatedAt, &w.Pending, &w.EnrollAddr, &w.ApprovedAt,
-				&w.ApprovedBy, &w.FirstConnectedAt, &w.HubCheck, &preview); err != nil {
+				&w.ApprovedBy, &w.FirstConnectedAt, &w.HubCheck, &w.InvitationCodeID, &preview); err != nil {
 				return err
 			}
 			out.Workers = append(out.Workers, w)

@@ -15,6 +15,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/hub/web"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -244,6 +245,9 @@ func registerInvitationCodes(env *Env, handlers *api.Registry, inv *workers.Invi
 		return fmt.Errorf("register the API handlers: %w", err)
 	}
 	oidcSvc.SetInvitationRevealer(invitationRevealer{inv: inv, users: st})
+	// The answer page of a reveal shows the code's QR code and the panel that
+	// waits for its devices, as the Hub's own pages do (v0.35.0).
+	oidcSvc.SetRevealPanel(web.RevealPanel)
 	return nil
 }
 

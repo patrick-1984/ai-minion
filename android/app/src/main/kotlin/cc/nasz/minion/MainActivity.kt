@@ -75,6 +75,7 @@ class MainActivity : Activity() {
     private lateinit var fileTransfer: CheckBox
     private lateinit var filesFolder: TextView
     private lateinit var done: Button
+    private lateinit var scan: Button
     private lateinit var token: Button
     private lateinit var signIn: Button
     private lateinit var chooseProvider: Button
@@ -120,8 +121,21 @@ class MainActivity : Activity() {
         bound = bindService(Intent(this, WorkerService::class.java), service, Context.BIND_AUTO_CREATE)
     }
 
+    // The scan screen's "Type the code" result: the typed dialog opens once this screen is resumed.
+    private var typeCodeNext = false
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == SCAN_REQUEST && resultCode == ScanActivity.RESULT_TYPE_CODE) typeCodeNext = true
+    }
+
     override fun onResume() {
         super.onResume()
+        if (typeCodeNext) {
+            typeCodeNext = false
+            showJoin(Join.CODE)
+        }
         // Only the visible screen may start the system confirmation.
         val updater = ApkUpdater.get(this)
         updater.launcher = ::confirmUpdate
@@ -234,6 +248,8 @@ class MainActivity : Activity() {
         details.addView(updateStatus, row(8))
 
         done = button("OK, keep running in the background") { keepRunningInBackground() }
+        // v0.35.0: the camera reads the QR code of an invitation on the Hub's Add worker page and joins at once.
+        scan = button("Scan QR code") { startActivityForResult(Intent(this, ScanActivity::class.java), SCAN_REQUEST) }
         // Epic E1: the invitation code replaced the join token.
         token = button("Use an invitation code") { showJoin(Join.CODE) }
         // Epic E2: register this device by signing in, once the embedded Worker registers.
@@ -259,7 +275,7 @@ class MainActivity : Activity() {
         installUpdate = button("Install update") { installUpdateNow() }
         // An app install from Minion files waits for the system confirmation (D-pad: no touch on TV).
         installApp = button("Install app") { worker?.confirmAppInstall() }
-        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, token, signIn, start, pause, stop, enable,
+        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, pause, stop, enable,
             disable)) page.addView(action, row(10))
 
         share = CheckBox(this).apply {
@@ -339,8 +355,9 @@ class MainActivity : Activity() {
         // A saved Hub without an enrollment or a registration, saved or running (a pairing that never finished
         // before the pairing code was retired, epic E6): the stopped Worker enrolls again.
         // A saved registration that waits is never replaced by a new enrollment.
-        val enroll = !value.busy && !value.registrationSaved &&
-            (!configured || (value.reported && !value.wanted && !value.paired && registration == null))
+        val enroll = value.canEnroll(registration != null)
+        // Only with a camera: an Android TV without one does not offer it.
+        scan.visible(enroll && hasCamera)
         token.visible(enroll)
         signIn.visible(enroll)
         chooseProvider.visible(registration?.choose == true && !value.busy)
@@ -376,7 +393,7 @@ class MainActivity : Activity() {
             it.text = value.deviceControl.ifEmpty { "Device control: off" }
         }
         val controls = listOfNotNull(
-            chooseProvider, openSignIn, installApp, installUpdate, done, token, signIn, start, pause, stop, enable, disable, share, fileTransfer,
+            chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, pause, stop, enable, disable, share, fileTransfer,
             reviewUsage, forget, clearOverride, allowInstalls, updatePolicy, deviceControl,
         )
         for (control in controls) control.isEnabled = worker != null
@@ -721,8 +738,8 @@ class MainActivity : Activity() {
                 dialog.dismiss()
                 if (!television && Build.VERSION.SDK_INT >= 33 &&
                     checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                    !workerPreferences(this).getBoolean("notification_asked", false)) {
-                    workerPreferences(this).edit().putBoolean("notification_asked", true).apply()
+                    !workerPreferences(this).getBoolean(ScanActivity.NOTIFICATION_ASKED, false)) {
+                    workerPreferences(this).edit().putBoolean(ScanActivity.NOTIFICATION_ASKED, true).apply()
                     requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
                 }
             }
@@ -811,7 +828,11 @@ class MainActivity : Activity() {
     private val mint = Color.parseColor("#83E2BA")
     private val ink = Color.parseColor("#CFD8DA")
 
+    private val hasCamera by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
+
     private companion object {
+        // The request code of the scan screen.
+        const val SCAN_REQUEST = 21
         // The removed start-on-boot question's pending flag (A112), dropped on start.
         const val OLD_BOOT_QUESTION = "boot_question_pending"
         // Set when the one-time "Allow Minion to install updates" question was answered.

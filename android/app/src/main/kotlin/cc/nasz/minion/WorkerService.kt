@@ -58,6 +58,12 @@ internal data class WorkerView(
     val registrationSaved: Boolean = false,
 )
 
+// Whether the screen offers joining a Hub (Scan QR code, Use an invitation code, Sign in to a Hub): no Hub, or a saved
+// Hub without an enrollment or a registration (a pairing that never finished before the pairing code was retired, epic
+// E6), and nothing running, starting or waiting. registrationShown: the screen shows a registration.
+internal fun WorkerView.canEnroll(registrationShown: Boolean): Boolean =
+    !busy && !registrationSaved && (hub.isBlank() || (reported && !wanted && !paired && !registrationShown))
+
 internal fun workerPreferences(context: Context): SharedPreferences =
     context.getSharedPreferences("supervisor", Context.MODE_PRIVATE)
 
@@ -145,6 +151,9 @@ class WorkerService : Service() {
                 nextUsageReport = 0
             }
         }
+
+        // The state the screen shows now (main thread), for a screen that does not observe it (the scan screen).
+        fun snapshot(): WorkerView = view
 
         fun start() = launch(null, "all")
         // The invitation code of epic E1, handed to the embedded Worker on stdin. dialOverride is

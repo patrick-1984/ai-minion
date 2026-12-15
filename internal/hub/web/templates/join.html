@@ -1,0 +1,10 @@
+{{/* The page a camera app opens for the QR code of an invitation code (page_invite_qr.go): "<Hub>/join#code=...".
+The code is in the fragment, which the browser never sends, so the page has nothing of it: it says to scan the QR code
+in the Minion app instead. It needs no sign-in and shows nothing of the Hub. */}}
+{{define "content"}}
+<section class="card auth-card" aria-labelledby="join-h" data-join-page>
+  <h1 id="join-h">Join a Minion Hub</h1>
+  <p>This QR code adds a device to a Minion Hub as a Worker. Open the <strong>Minion</strong> app on the device and choose <strong>Scan QR code</strong>, then scan the QR code again.</p>
+  <p class="muted">The invitation code in the QR code was not sent to the Hub.</p>
+</section>
+{{end}}

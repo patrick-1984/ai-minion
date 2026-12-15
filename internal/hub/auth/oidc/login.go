@@ -160,6 +160,10 @@ type Service struct {
 	// it (reauth.go, [Service.SetInvitationRevealer]); nil refuses that
 	// purpose. It is guarded by mu.
 	revealer InvitationRevealer
+	// revealPanel renders the QR code of the code that the answer of a reveal
+	// shows, with its wait panel ([Service.SetRevealPanel]); nil shows the
+	// code alone. It is guarded by mu.
+	revealPanel RevealPanelFunc
 
 	// registers holds the started sign-ins of the purpose register
 	// (registerpage.go), in memory like the requests they name.

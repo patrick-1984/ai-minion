@@ -14,7 +14,7 @@ In the Hub open **Workers**, **Add worker**, and use **Invite with a code**:
 - **Kind** (administrators only): **Private** (the Worker joins your space) or **Infrastructure** (a shared Worker that only an administrator can reassign).
 - **Approve the Worker at once** (administrators only, off unless you turn it on): a Worker that uses the code is approved without waiting for you, as long as you are an active administrator when it does. Leave it off unless you trust every machine that may get the code.
 
-The page shows the code and the one line with it, with a copy button, and the installer commands of this Hub's release that install `minion` first and pass the code on. Copy the line and run it on the machine that should become a Worker:
+The page shows the code as a **QR code**, the code itself and the one line with it, with a copy button, and the installer commands of this Hub's release that install `minion` first and pass the code on. For a phone or tablet, [scan the QR code with the Android app](#scan-the-qr-code-with-the-android-app). For any other machine, copy the line and run it on the machine that should become a Worker:
 
 ```sh
 minion worker up --server https://hub.example.com --code MN-7K3Q-9FXT
@@ -49,6 +49,18 @@ Android displays the disclosure and accepts from the app. An older Hub
 keeps its previous enrollment behavior.
 
 A Worker older than this release cannot use a code: update it first (the installer commands of the page install the current release), or enroll it with the [infrastructure key file](#the-infrastructure-key-file).
+
+### Scan the QR code with the Android app
+
+The QR code next to a new code holds the Hub address and the code: `https://hub.example.com/join#code=MN-7K3Q-9FXT`. The code is after the `#`, so a browser that opens the address (an ordinary camera app does that) never sends it to the Hub; the page it opens, `/join`, only says to use the Minion app. Click the QR code to show it large, ready to scan from across the desk; Esc or a click closes it.
+
+1. In the Minion app, on the start screen of a device without a Hub, choose **Scan QR code** (shown only on a device with a camera). Allow the camera when Android asks.
+2. Tick **I accept usage monitoring for this enrollment** (**What is shared?** shows the full text) and leave **Share this device's terminal sessions** as you want it. The camera reads QR codes only while the usage box is ticked.
+3. Point the camera at the QR code. **Use the front camera** / **Use the back camera** switches cameras when the device has more than one. The app joins at once: nothing more to confirm on the phone. Its main screen then shows the Hub and the six **Worker key words**.
+
+The Hub page that shows the QR code notices the device by itself: the panel under the QR code switches to **Approve this device**, with the device's name, platform, source address and the six words of its key. Compare all six words with the app's **Worker key words**, then **Approve**, or **Reject** a device you do not recognise (it is removed and cannot connect again with its key). There is no need to go to the Workers page. A code for several machines lists each device as it arrives; a code that approves at once shows the device as joined. When the code is used up, has expired or was revoked, the page says so and marks the QR code as no longer usable.
+
+Anyone who scans the QR code can use the code, exactly as anyone who reads the code: keep it to the device you mean. A code made with **Approve the Worker at once** admits a device without approval; the page warns about that next to the QR code. **Show code** on the Invitations page shows the QR code again, with the same panel, while the code is unused. If the app cannot use the camera, **Type the code** opens the usual form.
 
 ## Register a Worker by a sign-in
 

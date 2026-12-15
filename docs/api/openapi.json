@@ -6896,6 +6896,9 @@
           "id": {
             "type": "string"
           },
+          "invitation_id": {
+            "type": "string"
+          },
           "kind": {
             "type": "string"
           },

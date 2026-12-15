@@ -6,55 +6,54 @@
 <p class="notice notice-info" role="note">A Worker that enrolls with an invitation starts as <strong>pending</strong> and receives no operations until it is approved on the Workers page, unless an admin made the invitation with "Approve the Worker at once".</p>
 <section aria-labelledby="code-list" data-code-list>
   <h2 id="code-list">Your invitation codes</h2>
-  <p class="muted">A code is never listed. While a code is unused, Show code shows it again after you sign in again, every time.</p>
+  <p class="muted">A code is never listed. While a code is unused, Show code shows it again, with its QR code, after you sign in again, every time.</p>
+  <div id="code-revealed" class="code-revealed" aria-live="polite"></div>
   <div class="table-wrap"><table data-sortable>
     <thead><tr><th scope="col" data-sort="text">Invitation</th><th scope="col" data-sort="text">State</th><th scope="col" data-sort="text">Kind</th><th scope="col">Uses</th><th scope="col" data-sort="text">Valid until</th><th scope="col" data-sort="text">Approve at once</th><th scope="col"><span class="muted">Actions</span></th></tr></thead>
     <tbody>
     <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f1">
-      <th scope="row"><code>ABCD</code> build-1</th>
+      <th scope="row" class="invite-name"><code class="nowrap">ABCD</code> <span class="nowrap">build-1</span></th>
       <td>active</td>
       <td>private</td>
-      <td>0 of 1</td>
+      <td class="nowrap">0 of 1</td>
       <td><time datetime="2026-11-09T09:30:00Z">2026-11-09 09:30 UTC</time></td>
       <td>no</td>
       
-      <td><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/reveal" hx-target="#reveal-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions" data-reveal-password>
-          <label for="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1">Your password</label>
-          <input type="password" id="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" name="password" autocomplete="current-password" required>
+      <td><div class="invite-actions"><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/reveal" hx-target="#code-revealed" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions invite-reveal" data-reveal-password>
+          <label for="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" class="sr-only">Your password, to show the code of ABCD</label>
+          <input type="password" id="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" name="password" autocomplete="current-password" placeholder="Your password" required>
           <button type="submit" class="btn btn-secondary">Show code</button>
-        </form><div id="reveal-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" aria-live="polite"></div><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button">
+        </form><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button" class="row-actions">
           <button type="submit" class="btn-danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Revoke ABCD</span></button>
-          <span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" aria-live="polite"></span>
-        </form></td>
+        </form></div><div id="reveal-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" aria-live="polite"></div><span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" aria-live="polite"></span></td>
     </tr>
     <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f2">
-      <th scope="row"><code>WXYZ</code> fleet</th>
+      <th scope="row" class="invite-name"><code class="nowrap">WXYZ</code> <span class="nowrap">fleet</span></th>
       <td>active</td>
       <td>infrastructure</td>
-      <td>1 of 3</td>
+      <td class="nowrap">1 of 3</td>
       <td>unlimited</td>
       <td>yes</td>
       
-      <td><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f2/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f2" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button">
+      <td><div class="invite-actions"><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f2/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f2" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button" class="row-actions">
           <button type="submit" class="btn-danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Revoke WXYZ</span></button>
-          <span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f2" aria-live="polite"></span>
-        </form></td>
+        </form></div><span id="revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f2" aria-live="polite"></span></td>
     </tr>
     <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f3">
-      <th scope="row"><code>QRST</code></th>
+      <th scope="row" class="invite-name"><code class="nowrap">QRST</code></th>
       <td>used</td>
       <td>private</td>
-      <td>1 of 1</td>
+      <td class="nowrap">1 of 1</td>
       <td><time datetime="2026-11-09T09:30:00Z">2026-11-09 09:30 UTC</time></td>
       <td>no</td>
       
       <td><span class="muted">none</span></td>
     </tr>
     <tr data-code-row="0190a1b2-c3d4-7e5f-8a6b-0000000000f4">
-      <th scope="row"><code>JKLM</code></th>
+      <th scope="row" class="invite-name"><code class="nowrap">JKLM</code></th>
       <td>revoked</td>
       <td>private</td>
-      <td>0 of 1</td>
+      <td class="nowrap">0 of 1</td>
       <td><time datetime="2026-11-09T09:30:00Z">2026-11-09 09:30 UTC</time></td>
       <td>no</td>
       
@@ -74,7 +73,7 @@
       <th scope="row">build-farm</th>
       <td>reusable</td>
       <td>private</td>
-      <td>3</td>
+      <td class="nowrap">3</td>
       <td><time datetime="2026-11-16T08:30:00Z">2026-11-16 08:30 UTC</time></td>
       <td>active</td>
       
@@ -87,7 +86,7 @@
       <th scope="row">laptop</th>
       <td>one-time</td>
       <td>private</td>
-      <td>0 of 1</td>
+      <td class="nowrap">0 of 1</td>
       <td>never</td>
       <td>active</td>
       
@@ -100,7 +99,7 @@
       <th scope="row">old</th>
       <td>one-time</td>
       <td>private</td>
-      <td>1 of 1</td>
+      <td class="nowrap">1 of 1</td>
       <td><time datetime="2026-11-09T08:30:00Z">2026-11-09 08:30 UTC</time></td>
       <td>used</td>
       
