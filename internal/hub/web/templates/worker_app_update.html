@@ -2,7 +2,12 @@
 An administrator changes it; the owner's Updates setting in the app still wins. */}}
 {{define "worker_app_update_panel"}}{{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p>{{range .Warnings}}<p class="help">{{.}}</p>{{end}}</div>
 {{end}}<p class="help">An app update installs a new version of the Minion app and restarts it: every session on this worker restarts, kept sessions come back. The Updates setting in the app on the device still wins (Off there refuses every update).</p>
-{{if .Admin}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#app-update-panel" hx-swap="innerHTML" hx-disabled-elt="find button" aria-label="App updates of {{.Worker}}" data-key="app-update-{{.WorkerID}}">
+{{with .Report}}<dl class="facts-grid" data-android-releases>
+  <div><dt>Release check</dt><dd>{{if .Off}}off (update_check){{else}}{{if .LastCheck}}last {{.LastCheck}}{{else}}not yet{{end}}{{if .Channel}}, channel {{.Channel}}{{end}}{{if .NextCheck}}; next {{.NextCheck}}{{end}}{{end}}{{if .CheckReason}} <span class="muted">({{.CheckReason}})</span>{{end}}</dd></div>
+  <div><dt>Newest for this worker</dt><dd>{{if .Target}}{{.Target}}{{end}}{{if .Reason}}{{if .Target}} {{end}}<span class="muted">{{if .Target}}({{.Reason}}){{else}}{{.Reason}}{{end}}</span>{{end}}</dd></div>
+  {{if .Attempt}}<div><dt>Automatic update</dt><dd>{{.Attempt}}{{if .NextAttempt}}; next attempt {{.NextAttempt}}{{end}}</dd></div>{{end}}
+</dl>
+{{end}}{{if .Admin}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#app-update-panel" hx-swap="innerHTML" hx-disabled-elt="find button" aria-label="App updates of {{.Worker}}" data-key="app-update-{{.WorkerID}}">
   <fieldset><legend>Updates from the Hub</legend>
     <label><input type="radio" name="policy" value="auto"{{if eq .Policy "auto"}} checked{{end}}> Automatic: the Hub sends each new release; the app installs it when no client is attached and no agent is busy</label>
     <label><input type="radio" name="policy" value="manual"{{if eq .Policy "manual"}} checked{{end}}> Manual: only when an administrator presses Update</label>

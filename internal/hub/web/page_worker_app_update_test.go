@@ -1,10 +1,13 @@
 package web
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/updates"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -28,7 +31,8 @@ func TestAndroidWorkerUpdateWarnsAboutSessions(t *testing.T) {
 // Update now sends now=true.
 func TestAndroidUpdateNowSendsNow(t *testing.T) {
 	withHubVersion(t, "v0.24.0")
-	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.23.0", To: "v0.24.0"})
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.23.0", To: "v0.24.0"}).
+		reply(ops.OpWorkersList, listing(ops.WorkerInfo{ID: "w1", Online: true, Build: "v0.23.0", OS: "android"}))
 	connect(t, f)
 	rec := post(t, adminServer(t), "/workers/w1/update", adminHeader, url.Values{"android": {"1"}, "now": {"1"}})
 	if rec.Code != 200 {
@@ -62,4 +66,36 @@ func TestUpdateStatusTextAndroidStates(t *testing.T) {
 	if got := updateStatusText(ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.23.5"}, to); got != "" {
 		t.Errorf("other target: %q", got)
 	}
+}
+
+// The App updates panel of an Android Worker reports the release check
+// (last check, channel, next attempt, reason), the newest build for this
+// Worker or the exact reason there is none, and the Hub's automatic attempt
+// with its next retry.
+func TestAppUpdatePanelReportsDiscovery(t *testing.T) {
+	d := Dashboard{Workers: []WorkerRow{wPrivate}}
+	w := wAliceInfo
+	w.OS, w.Online, w.Build = "android", true, "v0.35.0"
+	f := newFakeOps().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w}})
+	connect(t, f)
+	checked := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	withAndroidCatalog(t, func(string) updates.AndroidTarget {
+		return updates.AndroidTarget{Reason: "v0.35.6 cannot be installed: v0.35.6 speaks protocol 4.0..4.0 and this Hub 3.0..3.0; update the Hub first"}
+	}, updates.AndroidStatus{Channel: "minor", LastSuccess: checked, NextAttempt: checked.Add(time.Hour), Reason: "listing releases: HTTP 503 from the release host"})
+	SetAndroidAttempts(func(context.Context, string) (AndroidAttemptInfo, bool) {
+		return AndroidAttemptInfo{Tag: "v0.35.1", State: "retry", Reason: "network is unreachable", NextAt: checked.Add(6 * time.Hour)}, true
+	}, func(context.Context, string) error { return nil })
+	t.Cleanup(func() { SetAndroidAttempts(nil, nil) })
+	s, _ := listServer(t, d, d)
+	body := get(t, s, "/w/w1/app-update", "X-Test-Session", "alice:user").Body.String()
+	mustHave(t, body, `data-android-releases`, "last 2026-12-01 10:00 UTC, channel minor; next 2026-12-01 11:00 UTC",
+		"HTTP 503 from the release host", "update the Hub first",
+		"v0.35.1: failed for a passing reason; the Hub tries again by itself (network is unreachable); next attempt 2026-12-01 16:00 UTC")
+
+	// Discovery off says so.
+	withAndroidCatalog(t, func(string) updates.AndroidTarget {
+		return updates.AndroidTarget{Tag: "v0.35.1", Build: "v0.35.1", Reason: "release discovery is off (update_check off): the Android build shipped with this Hub (v0.35.1) can be sent with Update"}
+	}, updates.AndroidStatus{Off: true, Reason: "release discovery is off (update_check off)"})
+	body = get(t, s, "/w/w1/app-update", "X-Test-Session", "alice:user").Body.String()
+	mustHave(t, body, "off (update_check)", "can be sent with Update")
 }

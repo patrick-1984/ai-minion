@@ -29,15 +29,25 @@ func WorkerUpdatePath(id string) string { return "/workers/" + url.PathEscape(id
 
 const WorkersUpdateAllPath = "/workers/update-all"
 
-// maxUpdatesPerClick bounds the Workers one "Update all outdated" starts.
+// maxUpdatesPerClick bounds the Workers of "Update all outdated" that update
+// at the same time; the others wait in the Hub's queue.
 const maxUpdatesPerClick = 8
 
-// updateTarget is the release a Worker is updated to: the Worker build (for
-// an Android Worker, the Android app build) that the Hub's own release ships.
-// In a component release that is the release whose build was carried forward
+// updateTarget is the release a Worker that runs build is updated to. A
+// Worker follows the Worker build that the Hub's own release ships; in a
+// component release that is the release whose build was carried forward
 // (CONTRIBUTING.md, "Releases"), so a Worker on that build is not outdated and
-// is not sent the same binary again. A development build of the Hub has none.
-func updateTarget(goos string) (string, bool) {
+// is not sent the same binary again. An Android Worker follows the Hub's
+// shared Android catalog (AND-04): the newest verified, compatible build in
+// the Hub's channel above build, sent as its exact release tag; without a
+// catalog, the Android build of the Hub's release. A development build of the
+// Hub has no Worker target.
+func updateTarget(goos, build string) (string, bool) {
+	if goos == "android" {
+		if t, ok := androidTarget(build); ok {
+			return t.Tag, t.Tag != ""
+		}
+	}
 	v, err := version.ParseVersion(version.Version)
 	if err != nil {
 		return "", false
@@ -71,10 +81,10 @@ func osOfRow(android bool) string {
 }
 
 // workerOutdated reports whether a Worker that reported build b runs an older
-// release than target.
+// release than target (an APK-only "android-vX.Y.Z" counts as vX.Y.Z).
 func workerOutdated(b, target string) bool {
 	bv, err1 := version.ParseVersion(b)
-	tv, err2 := version.ParseVersion(target)
+	tv, _, err2 := version.ParseReleaseTag(target)
 	return err1 == nil && err2 == nil && bv.Compare(tv) < 0
 }
 
@@ -82,7 +92,7 @@ func workerOutdated(b, target string) bool {
 // release it updates w to. A Worker whose updates from the Hub are off is
 // never updated.
 func updatable(w ops.WorkerInfo) (string, bool) {
-	target, ok := updateTarget(w.OS)
+	target, ok := updateTarget(w.OS, w.Build)
 	return target, ok && w.Online && !w.Pending && w.AppUpdate != ops.WorkerAppUpdateOff &&
 		proto.HasFeature(w.Features, proto.FeatureSelfUpdate) && workerOutdated(w.Build, target)
 }
@@ -303,29 +313,53 @@ func updateOne(r *http.Request, c OpCaller, id, target string, force, now bool) 
 	return res, err
 }
 
+// workerForUpdate looks the Worker up on the server: its OS and build decide
+// the target, never a field the browser posts.
+func workerForUpdate(r *http.Request, c OpCaller, id string) (ops.WorkerInfo, error) {
+	var list ops.WorkersListResult
+	if err := c.CallOp(r, ops.OpWorkersList, ops.WorkersListArgs{All: true}, &list); err != nil {
+		return ops.WorkerInfo{}, err
+	}
+	for _, w := range list.Workers {
+		if w.ID == id {
+			return w, nil
+		}
+	}
+	return ops.WorkerInfo{}, proto.NewError(proto.CodeNotFound, "no such worker")
+}
+
 func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
 	now := r.PostFormValue("now") == "1"
-	// The Android row posts android=1 (its button names the app update); it
-	// only picks which build of the Hub's release is asked for, and the
-	// Worker verifies that signed release itself.
-	goos := ""
-	if r.PostFormValue("android") == "1" {
-		goos = "android"
+	id := r.PathValue("worker")
+	wk, err := workerForUpdate(r, c, id)
+	if err != nil {
+		writeResultError(w, failureText(err))
+		return
 	}
-	target, ok := updateTarget(goos)
+	android := wk.OS == "android"
+	target, ok := updateTarget(wk.OS, wk.Build)
 	if !ok {
+		if t, has := androidTarget(wk.Build); android && has {
+			writeResultError(w, "There is no Android release to update this worker to: "+t.Reason+".")
+			return
+		}
 		writeResultError(w, "This Hub is a development build: there is no release to update Workers to.")
 		return
 	}
-	res, err := updateOne(r, c, r.PathValue("worker"), target, r.PostFormValue("force") == "1", now)
+	res, err := updateOne(r, c, id, target, r.PostFormValue("force") == "1", now)
+	if err == nil && res.Accepted && android {
+		// An explicit Update is a new attempt: the Hub's automatic retries
+		// of the previous one end.
+		resetAndroidAttempt(r.Context(), id)
+	}
 	switch {
 	case err != nil:
 		writeResultError(w, failureText(err))
 	case !res.Accepted:
 		writeResultError(w, "The Worker did not start the update: "+res.Reason+".")
-	case r.PostFormValue("android") == "1" && now:
+	case android && now:
 		done(w, r, fmt.Sprintf("Updating the Minion app from %s to %s now: it installs the new version and restarts; every session restarts, kept sessions come back. The Version column shows the new version when it reconnects.", res.From, res.To), ops.WriteResult{})
-	case r.PostFormValue("android") == "1":
+	case android:
 		done(w, r, fmt.Sprintf("Updating the Minion app from %s to %s: it downloads and verifies the release now and installs it when no client is attached and no agent is busy. The Version column shows each step.", res.From, res.To), ops.WriteResult{})
 	default:
 		done(w, r, fmt.Sprintf("Updating the Worker from %s to %s. It restarts by itself and shows the new version when it reconnects.", res.From, res.To), ops.WriteResult{})
@@ -335,7 +369,7 @@ func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pa
 // handleWorkersUpdateAll asks every online, outdated, self-updatable Worker
 // the caller may see. Each call returns at once, so the loop is short.
 func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
-	if _, ok := updateTarget(""); !ok {
+	if _, ok := updateTarget("", ""); !ok {
 		writeResultError(w, "This Hub is a development build: there is no release to update Workers to.")
 		return
 	}
@@ -348,9 +382,11 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 	}
 	var started, skipped, targets []string
 	// A Worker and an Android app can have different targets (component
-	// releases); each target is checked for publication once.
+	// releases, the Android catalog); each target is checked for
+	// publication once.
 	unpublished := map[string]string{}
-	queued := 0
+	queued, already := 0, 0
+	free := updateQueue.free()
 	for _, wk := range list.Workers {
 		target, ok := updatable(wk)
 		if !ok {
@@ -365,9 +401,15 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		if reason != "" {
 			continue
 		}
-		// At most maxUpdatesPerClick Workers download and restart at once;
-		// the next click updates the next ones.
-		if len(started) >= maxUpdatesPerClick {
+		if updateQueue.has(wk.ID) {
+			already++
+			continue
+		}
+		job := bulkJob{id: wk.ID, name: wk.Name, target: target, android: wk.OS == "android", r: detached(r), c: c}
+		// At most bulkConcurrency Workers download and restart at once; the
+		// Hub starts the others as these finish.
+		if free <= 0 {
+			updateQueue.enqueue(job)
 			queued++
 			continue
 		}
@@ -378,10 +420,19 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		case !res.Accepted:
 			skipped = append(skipped, wk.Name+" ("+res.Reason+")")
 		default:
+			if job.android {
+				resetAndroidAttempt(r.Context(), wk.ID)
+			}
+			free--
 			started = append(started, wk.Name)
+			updateQueue.started(job)
 		}
 	}
-	if len(started) == 0 && len(skipped) == 0 {
+	if len(started) == 0 && len(skipped) == 0 && queued == 0 {
+		if already > 0 {
+			writeResultError(w, fmt.Sprintf("Every outdated Worker is already updating or queued (%d).", already))
+			return
+		}
 		if len(targets) == 0 {
 			writeResultError(w, "No Worker needs an update.")
 			return
@@ -397,13 +448,13 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 	}
 	msg := fmt.Sprintf("Updating %d Workers to %s: %s.", len(started), strings.Join(targets, " / "), strings.Join(started, ", "))
 	if len(started) == 0 {
-		msg = "No Worker started the update."
+		msg = "No Worker started the update yet."
 	}
 	if len(skipped) > 0 {
 		msg += " Not updated: " + strings.Join(skipped, "; ") + "."
 	}
 	if queued > 0 {
-		msg += fmt.Sprintf(" %d more wait: click Update all outdated again when these show the new version.", queued)
+		msg += fmt.Sprintf(" %d more are queued: the Hub starts each one as a running update finishes, %d at a time.", queued, bulkConcurrency)
 	}
 	done(w, r, msg, ops.WriteResult{})
 }

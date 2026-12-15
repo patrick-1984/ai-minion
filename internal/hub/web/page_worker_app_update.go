@@ -35,6 +35,9 @@ type WorkerAppUpdateView struct {
 	// Admin is whether this person may change it.
 	Admin   bool
 	Results []ActionResult
+	// Report is what the Hub knows about Android releases for this Worker
+	// (AND-39); nil for another Worker or without the Hub's catalog.
+	Report *AndroidUpdateReport
 }
 
 var workerAppUpdateTemplates = sync.OnceValue(func() *template.Template {
@@ -54,6 +57,11 @@ func workerAppUpdateView(r *http.Request, t target) WorkerAppUpdateView {
 		Policy: workerAppUpdatePolicy(t.worker), Admin: isAdminRequest(r)}
 	if v.Worker == "" {
 		v.Worker = t.worker.ID
+	}
+	if t.worker.OS == "android" {
+		if rep, ok := androidUpdateReport(r.Context(), t.worker.ID, t.worker.Build); ok {
+			v.Report = &rep
+		}
 	}
 	return v
 }

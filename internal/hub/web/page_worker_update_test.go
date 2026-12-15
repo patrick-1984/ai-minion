@@ -1,20 +1,32 @@
 package web
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
+	"github.com/patrick-1984/ai-minion/internal/hub/updates"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/version"
 )
+
+// listing is a workers_list answer with the Workers of the update tests.
+func listing(ws ...ops.WorkerInfo) ops.WorkersListResult {
+	if len(ws) == 0 {
+		ws = []ops.WorkerInfo{{ID: "w1", Name: "laptop", Online: true, Build: "v0.8.2", Features: []string{proto.FeatureSelfUpdate}}}
+	}
+	return ops.WorkersListResult{Workers: ws}
+}
 
 func withHubVersion(t *testing.T, v string) {
 	t.Helper()
@@ -55,7 +67,7 @@ func TestDevHubOffersNoWorkerUpdate(t *testing.T) {
 // The Update button sends worker_update with the Hub's exact release.
 func TestWorkerUpdatePostsTheHubRelease(t *testing.T) {
 	withHubVersion(t, "v0.9.0")
-	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.8.2", To: "v0.9.0"})
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.8.2", To: "v0.9.0"}).reply(ops.OpWorkersList, listing())
 	connect(t, f)
 	s := adminServer(t)
 	rec := post(t, s, "/workers/w1/update", adminHeader, url.Values{})
@@ -70,7 +82,7 @@ func TestWorkerUpdatePostsTheHubRelease(t *testing.T) {
 
 func TestWorkerUpdateRefusalIsShown(t *testing.T) {
 	withHubVersion(t, "v0.9.0")
-	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Reason: "refusing a downgrade from v0.9.1"})
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Reason: "refusing a downgrade from v0.9.1"}).reply(ops.OpWorkersList, listing())
 	connect(t, f)
 	rec := post(t, adminServer(t), "/workers/w1/update", adminHeader, url.Values{})
 	mustHave(t, rec.Body.String(), "refusing a downgrade from v0.9.1")
@@ -263,7 +275,7 @@ func TestUpdateNeverDispatchesAKnownUnpublishedRelease(t *testing.T) {
 // A refusal that carries the old wording is reworded in the answer.
 func TestWorkerUpdateRefusalWordsAnUnpublishedRelease(t *testing.T) {
 	withHubVersion(t, "v0.9.0")
-	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Reason: `no matching release for "v0.9.0"`})
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Reason: `no matching release for "v0.9.0"`}).reply(ops.OpWorkersList, listing())
 	connect(t, f)
 	rec := post(t, adminServer(t), "/workers/w1/update", adminHeader, url.Values{})
 	mustHave(t, rec.Body.String(), "v0.9.0 is not published on GitHub yet")
@@ -347,7 +359,10 @@ func TestWorkerUpdateFollowsTheComponentBuild(t *testing.T) {
 	mustHave(t, body, `→ v0.35.0`, `action="/workers/w1/update"`, `→ v0.35.1`, `action="/workers/w4/update"`)
 	mustNotHave(t, body, `action="/workers/w3/update"`, `→ v0.35.2`)
 
-	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.34.1", To: "v0.35.0"})
+	feats := []string{proto.FeatureSelfUpdate}
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.34.1", To: "v0.35.0"}).
+		reply(ops.OpWorkersList, listing(ops.WorkerInfo{ID: "w1", Online: true, Build: "v0.34.1", Features: feats},
+			ops.WorkerInfo{ID: "w4", Online: true, Build: "v0.35.0", OS: "android", Features: feats}))
 	connect(t, f)
 	srv := adminServer(t)
 	if rec := post(t, srv, "/workers/w1/update", adminHeader, url.Values{}); rec.Code != 200 {
@@ -366,6 +381,7 @@ func TestWorkerUpdateFollowsTheComponentBuild(t *testing.T) {
 // Worker that already runs it.
 func TestUpdateAllFollowsTheComponentBuild(t *testing.T) {
 	withHubVersion(t, "v0.35.2")
+	resetUpdateQueue(t)
 	withComponentReleases(t, "v0.35.0", "v0.35.1")
 	feats := []string{proto.FeatureSelfUpdate}
 	f := newFakeOps().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{
@@ -383,4 +399,172 @@ func TestUpdateAllFollowsTheComponentBuild(t *testing.T) {
 	if len(calls) != 2 || got["w1"] != "v0.35.0" || got["w3"] != "v0.35.1" {
 		t.Fatalf("calls = %+v", calls)
 	}
+}
+
+// resetUpdateQueue empties the Hub's Update all queue before and after a test.
+func resetUpdateQueue(t *testing.T) {
+	t.Helper()
+	clear := func() {
+		updateQueue.mu.Lock()
+		// A loop of an earlier test may still sleep; a new one starts.
+		updateQueue.waiting, updateQueue.running, updateQueue.draining = nil, map[string]bulkJob{}, false
+		updateQueue.mu.Unlock()
+	}
+	clear()
+	t.Cleanup(clear)
+}
+
+// withAndroidCatalog installs a fake shared Android catalog.
+func withAndroidCatalog(t *testing.T, target func(string) updates.AndroidTarget, status updates.AndroidStatus) {
+	t.Helper()
+	SetAndroidCatalog(target, func() updates.AndroidStatus { return status })
+	t.Cleanup(func() { SetAndroidCatalog(nil, nil) })
+}
+
+// catalogTarget answers like the catalog with one verified APK-only build.
+func catalogTarget(installed string) updates.AndroidTarget {
+	if installed == "v0.35.3" {
+		return updates.AndroidTarget{Reason: "up to date"}
+	}
+	return updates.AndroidTarget{Tag: "android-v0.35.3", Build: "v0.35.3", Verified: true}
+}
+
+// The server decides the target from the Worker it looks up, never from
+// the browser's android field: a Linux Worker posted with android=1 gets
+// the Worker build, an Android Worker posted without it gets the catalog's
+// build, the same one its row shows; Update all sends the same targets.
+func TestWorkerUpdateResolvesTheOSOnTheServer(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	resetUpdateQueue(t)
+	withAndroidCatalog(t, catalogTarget, updates.AndroidStatus{Channel: "minor"})
+	feats := []string{proto.FeatureSelfUpdate}
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).
+		reply(ops.OpWorkersList, listing(ops.WorkerInfo{ID: "w1", Name: "laptop", Online: true, Build: "v0.34.0", Features: feats},
+			ops.WorkerInfo{ID: "w4", Name: "tablet", Online: true, Build: "v0.35.0", OS: "android", Features: feats},
+			ops.WorkerInfo{ID: "w5", Name: "phone", Online: true, Build: "v0.35.3", OS: "android", Features: feats}))
+	connect(t, f)
+	srv := adminServer(t)
+	_ = post(t, srv, "/workers/w1/update", adminHeader, url.Values{"android": {"1"}})
+	_ = post(t, srv, "/workers/w4/update", adminHeader, url.Values{})
+	calls := f.called(ops.OpWorkerUpdate)
+	if len(calls) != 2 || calls[0].Args["version"] != "v0.35.0" || calls[1].Args["version"] != "android-v0.35.3" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	if rec := post(t, srv, "/workers/w5/update", adminHeader, url.Values{}); !strings.Contains(rec.Body.String(), "up to date") {
+		t.Fatalf("current Android Worker: %s", rec.Body.String())
+	}
+
+	phone := wOld
+	phone.ID, phone.Name, phone.Build, phone.Android = "w4", "tablet", "v0.35.0", true
+	admin := Dashboard{Admin: true, Workers: []WorkerRow{phone}}
+	s, _ := listServer(t, admin, admin)
+	mustHave(t, get(t, s, "/workers?scope=all", "X-Test-Session", adminHeader).Body.String(), `→ android-v0.35.3`, `action="/workers/w4/update"`)
+
+	f2 := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).
+		reply(ops.OpWorkersList, listing(ops.WorkerInfo{ID: "w1", Name: "laptop", Online: true, Build: "v0.34.0", Features: feats},
+			ops.WorkerInfo{ID: "w4", Name: "tablet", Online: true, Build: "v0.35.0", OS: "android", Features: feats}))
+	connect(t, f2)
+	_ = post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+	got := map[any]any{}
+	for _, c := range f2.called(ops.OpWorkerUpdate) {
+		got[c.Args["worker_id"]] = c.Args["version"]
+	}
+	if len(got) != 2 || got["w1"] != "v0.35.0" || got["w4"] != "android-v0.35.3" {
+		t.Fatalf("update all = %+v", got)
+	}
+}
+
+// An explicit Update of an Android Worker is a new attempt: the Hub's
+// stored automatic attempt is reset.
+func TestExplicitAndroidUpdateResetsTheAttempt(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	withAndroidCatalog(t, catalogTarget, updates.AndroidStatus{})
+	var reset []string
+	SetAndroidAttempts(func(context.Context, string) (AndroidAttemptInfo, bool) { return AndroidAttemptInfo{}, false },
+		func(_ context.Context, id string) error { reset = append(reset, id); return nil })
+	t.Cleanup(func() { SetAndroidAttempts(nil, nil) })
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).
+		reply(ops.OpWorkersList, listing(ops.WorkerInfo{ID: "w4", Online: true, Build: "v0.35.0", OS: "android"}))
+	connect(t, f)
+	_ = post(t, adminServer(t), "/workers/w4/update", adminHeader, url.Values{})
+	if len(reset) != 1 || reset[0] != "w4" {
+		t.Fatalf("reset = %v", reset)
+	}
+}
+
+// Update all outdated with nine Workers of mixed OS starts eight at once and
+// queues the ninth, which the Hub starts by itself when a running update
+// finishes.
+func TestUpdateAllQueuesBeyondEight(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	withAndroidCatalog(t, catalogTarget, updates.AndroidStatus{})
+	oldPoll := bulkPollEvery.Load()
+	bulkPollEvery.Store(int64(20 * time.Millisecond))
+	t.Cleanup(func() { bulkPollEvery.Store(oldPoll) })
+	resetUpdateQueue(t)
+	feats := []string{proto.FeatureSelfUpdate}
+	var ws []ops.WorkerInfo
+	for i := range 9 {
+		w := ops.WorkerInfo{ID: fmt.Sprintf("w%d", i), Name: fmt.Sprintf("dev%d", i), Online: true, Build: "v0.34.0", Features: feats}
+		if i%2 == 1 {
+			w.OS = "android"
+		}
+		ws = append(ws, w)
+	}
+	var mu sync.Mutex
+	finished := map[string]bool{}
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).
+		reply(ops.OpWorkersList, listing(ws...)).
+		on(ops.OpWorkerUpdateStatus, func(args map[string]any) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			id, _ := args["worker_id"].(string)
+			if finished[id] {
+				return ops.WorkerUpdateStatus{State: ops.UpdateStateIdle, Running: "v0.35.3"}, nil
+			}
+			return ops.WorkerUpdateStatus{State: ops.UpdateStateDownloading, Running: "v0.34.0"}, nil
+		})
+	connect(t, f)
+	rec := post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+	if n := len(f.called(ops.OpWorkerUpdate)); n != 8 {
+		t.Fatalf("started %d, want 8: %s", n, rec.Body.String())
+	}
+	updateQueue.mu.Lock()
+	queued := len(updateQueue.waiting)
+	updateQueue.mu.Unlock()
+	if queued != 1 || rec.Code != 200 {
+		t.Fatalf("queued = %d, answer %d", queued, rec.Code)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := len(f.called(ops.OpWorkerUpdate)); n != 8 {
+		t.Fatalf("the ninth started before a slot was free (%d)", n)
+	}
+	mu.Lock()
+	finished["w0"] = true
+	mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(f.called(ops.OpWorkerUpdate)) < 9 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	calls := f.called(ops.OpWorkerUpdate)
+	if len(calls) != 9 || calls[8].Args["worker_id"] != "w8" || calls[8].Args["version"] != "v0.35.0" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	// Everything finishes: the queue empties and stops.
+	mu.Lock()
+	for _, w := range ws {
+		finished[w.ID] = true
+	}
+	mu.Unlock()
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		updateQueue.mu.Lock()
+		idle := !updateQueue.draining
+		updateQueue.mu.Unlock()
+		if idle {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("the queue did not empty")
 }

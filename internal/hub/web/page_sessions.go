@@ -635,7 +635,7 @@ func newFilteredView(d Dashboard, all bool, f ListFilter) DashboardView {
 		} else if len(v.Attention) < maxAttention {
 			v.Attention = append(v.Attention, AttentionItem{Text: "Worker " + w.Name + " is offline.", Link: scopedLink("/workers", all, "worker", w.ID), LinkText: "View worker"})
 		}
-		if target, ok := updateTarget(osOfRow(w.Android)); ok && workerOutdated(w.Build, target) {
+		if target, ok := updateTarget(osOfRow(w.Android), w.Build); ok && workerOutdated(w.Build, target) {
 			w.UpdateTo = target
 			if d.Admin && w.Online && !w.Pending && w.SelfUpdate {
 				w.UpdateUnpublished = notPublishedText(target)
@@ -1293,7 +1293,7 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			InstallsApps: workerInstallsApps(w),
 		})
 		if row := &d.Workers[len(d.Workers)-1]; d.Admin && w.Online && !w.Pending && (row.SelfUpdate || row.Android) {
-			if target, ok := updateTarget(w.OS); ok && workerOutdated(w.Build, target) {
+			if target, ok := updateTarget(w.OS, w.Build); ok && workerOutdated(w.Build, target) {
 				// An Android app update in progress can take the Worker's
 				// self.update away (the app reports it is busy): ask anyway.
 				if text := updateFailureText(r, s.c, w.ID, target); isUpdateProgress(text) {
