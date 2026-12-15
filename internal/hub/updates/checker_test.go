@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -84,6 +85,88 @@ func TestSameOrOlderIsNotNewerAndDevNeverIs(t *testing.T) {
 	c.CheckOnce(context.Background())
 	if r := c.Latest(); r.Newer || r.Latest != "v0.9.0" {
 		t.Fatalf("dev: %+v", r)
+	}
+}
+
+type carriedHubSource struct{ fakeSource }
+
+func (s *carriedHubSource) Open(_ context.Context, a version.Asset) (io.ReadCloser, error) {
+	raw := a.Name
+	if a.Name == version.ManifestAsset {
+		raw = `{"schema":1,"version":"v0.35.1","protocol_range":{"min":"1.0","max":"1.1"},"artifacts":[],"components":{"hub":"v0.35.0","worker":"v0.35.0","android":"v0.35.1"}}`
+	}
+	return io.NopCloser(strings.NewReader(raw)), nil
+}
+
+func TestCheckCarriedHub(t *testing.T) {
+	rel := version.Release{Tag: "v0.35.1", Assets: []version.Asset{{Name: version.ManifestAsset}}}
+	src := &carriedHubSource{fakeSource: fakeSource{rels: []version.Release{rel}}}
+	c := newChecker(src, "v0.35.0", nil)
+	c.VerifiedManifest = func(ctx context.Context, r version.Release) (version.Manifest, error) {
+		data, err := src.Open(ctx, r.Assets[0])
+		if err != nil {
+			return version.Manifest{}, err
+		}
+		defer func() { _ = data.Close() }()
+		raw, err := io.ReadAll(data)
+		if err != nil {
+			return version.Manifest{}, err
+		}
+		return version.ParseManifest(raw, r.Tag)
+	}
+	c.CheckOnce(context.Background())
+	if got := c.Latest(); got.Latest != "v0.35.1" || got.Newer {
+		t.Fatalf("the checker offered a new Hub for the same build: %+v", got)
+	}
+	if got, ok := c.WorkerTarget("android"); !ok || got != "v0.35.1" {
+		t.Fatalf("Android target = %s, want v0.35.1", got)
+	}
+}
+
+func TestWorkerTargetsUseNewestVerifiedReleaseCarryingThisHub(t *testing.T) {
+	const current = "v0.35.0"
+	src := &fakeSource{rels: []version.Release{
+		{Tag: "v0.35.1"}, {Tag: "v0.36.2"}, {Tag: "v0.36.0"}, {Tag: "v0.36.1"},
+		{Tag: "v0.37.0", Draft: true}, {Tag: "v0.37.1", Prerelease: true},
+	}}
+	settings := map[string]string{}
+	c := newChecker(src, current, settings)
+	var verified []string
+	c.VerifiedManifest = func(_ context.Context, r version.Release) (version.Manifest, error) {
+		verified = append(verified, r.Tag)
+		switch r.Tag {
+		case "v0.35.1":
+			return version.Manifest{Version: r.Tag, Components: map[string]string{"hub": current, "android": r.Tag}}, nil
+		case "v0.36.2":
+			return version.Manifest{Version: r.Tag, Components: map[string]string{"hub-image": current, "android-apk": r.Tag}}, errors.New("bad signature")
+		case "v0.36.1":
+			return version.Manifest{Version: r.Tag}, nil // a different Hub
+		case "v0.36.0":
+			return version.Manifest{Version: r.Tag, Components: map[string]string{
+				"hub-image": current, "worker": current, "worker-linux": "v0.35.2",
+				"worker-macos": "v0.35.3", "worker-windows": "v0.35.4", "android-apk": r.Tag,
+			}}, nil
+		default:
+			t.Fatalf("unexpected verification of %s", r.Tag)
+			return version.Manifest{}, nil
+		}
+	}
+	c.CheckOnce(context.Background())
+	for os, want := range map[string]string{
+		"linux": "v0.35.2", "darwin": "v0.35.3", "windows": "v0.35.4",
+		"android": "v0.36.0", "": current,
+	} {
+		if got, ok := c.WorkerTarget(os); !ok || got != want {
+			t.Errorf("target for %q = %s, %v; want %s", os, got, ok, want)
+		}
+	}
+	if got := strings.Join(verified, ","); got != "v0.35.1,v0.36.2,v0.36.1,v0.36.0" {
+		t.Errorf("verified %s", got)
+	}
+	settings[config.KeyUpdateCheck] = "off"
+	c.CheckOnce(context.Background())
+	if got, ok := c.WorkerTarget("android"); !ok || got != current {
+		t.Errorf("disabled check target: %s, %v", got, ok)
 	}
 }
 

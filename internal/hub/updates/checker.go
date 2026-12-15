@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -35,12 +36,16 @@ type Result struct {
 	CheckedAt time.Time
 	// Err is the error of the last check; the last good answer stays.
 	Err string
+	// components is the newest verified release that carries this Hub build.
+	components *version.Manifest
 }
 
 // Checker runs the daily check.
 type Checker struct {
 	// Source lists the releases (version.NewGitHubSource).
 	Source version.Source
+	// VerifiedManifest checks the signed metadata for an already listed release.
+	VerifiedManifest func(context.Context, version.Release) (version.Manifest, error)
 	// Current is the running version (version.Version).
 	Current string
 	// Setting resolves a Hub setting on every check (live: a change in the
@@ -364,8 +369,59 @@ func (c *Checker) check(ctx context.Context, channel string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Latest: rel.Tag, URL: ReleasesURL + rel.Tag, Channel: channel, CheckedAt: time.Now(),
-		Newer: curErr == nil && v.Compare(cur) > 0}, nil
+	result := Result{Latest: rel.Tag, URL: ReleasesURL + rel.Tag, Channel: channel,
+		Newer: curErr == nil && v.Compare(cur) > 0}
+	if curErr == nil && c.VerifiedManifest != nil {
+		selected, err := c.VerifiedManifest(ctx, rel)
+		if err != nil {
+			c.Log.Debug("release manifest unavailable", "release", rel.Tag, "error", err)
+			selected = version.Manifest{}
+		} else if build, err := selected.ComponentBuild("hub-image"); err == nil {
+			result.Newer = build.Compare(cur) > 0
+		}
+		result.components = c.newestForHub(ctx, rels, cur, rel.Tag, selected)
+	}
+	result.CheckedAt = time.Now()
+	return result, nil
+}
+
+func (c *Checker) newestForHub(ctx context.Context, releases []version.Release, current version.SemVer, selectedTag string, selected version.Manifest) *version.Manifest {
+	type candidate struct {
+		release version.Release
+		tag     version.SemVer
+	}
+	var candidates []candidate
+	for _, rel := range releases {
+		tag, err := version.ParseVersion(rel.Tag)
+		if err != nil || tag.String() != rel.Tag || rel.Draft || tag.Compare(current) < 0 {
+			continue
+		}
+		// Channels never choose prereleases. A prerelease Hub can still read
+		// the metadata signed for its own build.
+		if (rel.Prerelease || tag.IsPrerelease()) && tag.Compare(current) != 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{rel, tag})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int { return b.tag.Compare(a.tag) })
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			break
+		}
+		manifest := selected
+		if cand.release.Tag != selectedTag {
+			var err error
+			manifest, err = c.VerifiedManifest(ctx, cand.release)
+			if err != nil {
+				c.Log.Debug("release manifest unavailable", "release", cand.release.Tag, "error", err)
+				continue
+			}
+		}
+		if build, err := manifest.ComponentBuild("hub-image"); err == nil && build.Compare(current) == 0 {
+			return &manifest
+		}
+	}
+	return nil
 }
 
 // ImageTag is the Hub image tag that follows a channel, relative to the

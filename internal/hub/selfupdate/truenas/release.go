@@ -32,9 +32,13 @@ func (v VersionReleases) Verified(ctx context.Context, selector string) (Release
 	if man.Image == nil {
 		return Release{}, errors.New("the signed release manifest names no container image")
 	}
+	build, err := man.ComponentBuild("hub-image")
+	if err != nil {
+		return Release{}, err
+	}
 	rng, err := man.Range()
 	if err != nil {
 		return Release{}, err
 	}
-	return Release{Tag: rel.Tag, Prerelease: rel.Prerelease, Repo: man.Image.Repository, Digest: man.Image.Digest, Range: rng}, nil
+	return Release{Tag: rel.Tag, Build: build.String(), Prerelease: rel.Prerelease, Repo: man.Image.Repository, Digest: man.Image.Digest, Range: rng}, nil
 }

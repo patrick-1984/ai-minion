@@ -236,6 +236,22 @@ func TestUpdateCommandUpToDate(t *testing.T) {
 	}
 }
 
+func TestUpdateCommandReportsCarriedBuild(t *testing.T) {
+	h := newHarness(t)
+	h.src.addRelease(t, "v0.35.1", "1.0", "1.1", false)
+	key := "mem://v0.35.1/" + version.ManifestAsset
+	raw := h.src.assets[key]
+	h.src.assets[key] = append(raw[:len(raw)-1], `,"components":{"worker":"v0.35.0"}}`...)
+	out, err := h.run("v0.35.0")
+	if err != nil || !strings.Contains(out, "already up to date (build v0.35.0, carried into v0.35.1)") || h.installed() != "installed" {
+		t.Fatalf("%v, %q, installed %q", err, out, h.installed())
+	}
+	out, err = h.run("v0.34.0")
+	if err != nil || !strings.Contains(out, "updated minion from v0.34.0 to v0.35.0") {
+		t.Fatalf("%v, %q", err, out)
+	}
+}
+
 func TestUpdateCommandDowngradeNeedsFlag(t *testing.T) {
 	h := newHarness(t)
 	h.src.addRelease(t, "v1.4.1", "1.0", "1.1", false)

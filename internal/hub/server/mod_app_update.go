@@ -79,7 +79,7 @@ func initAppUpdate(_ context.Context, env *Env) error {
 		online:    svc.Registry().List,
 		call:      rt.Call,
 		published: chk.Published,
-		target:    hubReleaseTarget,
+		target:    func() (string, bool) { return chk.WorkerTarget("android") },
 		log:       log,
 		now:       time.Now,
 		audit: func(ctx context.Context, ev audit.Event) {
@@ -108,21 +108,6 @@ func initAppUpdate(_ context.Context, env *Env) error {
 		return nil
 	})
 	return nil
-}
-
-// hubReleaseTarget is the release the Android app is updated to: the Android
-// build that the Hub's own release ships (in a component release, the release
-// whose APK was carried forward); a development build of the Hub has none.
-func hubReleaseTarget() (string, bool) {
-	v, err := version.ParseVersion(version.Version)
-	if err != nil {
-		return "", false
-	}
-	t, err := version.ParseVersion(updates.AndroidRelease(v.String()))
-	if err != nil {
-		return v.String(), true
-	}
-	return t.String(), true
 }
 
 type appAutoUpdater struct {
