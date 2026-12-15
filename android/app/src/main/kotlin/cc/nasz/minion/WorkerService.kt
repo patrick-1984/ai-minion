@@ -225,6 +225,8 @@ class WorkerService : Service() {
     private var unattended = false
     private var startupFailed = false
     private var batteryAtAcquire = -1
+    // The power facts, read with every Worker report (every 4 s) and after a power transition, not every second.
+    private var powerFacts = PowerView()
     // A pause command runs (AND-09).
     private var pauseTransition = false
     // The C2 device status last written (AND-07/08/09/27/31) and when the slowly changing facts were.
@@ -506,7 +508,7 @@ class WorkerService : Service() {
         if (!::wakeLock.isInitialized) return
         val now = SystemClock.elapsedRealtime()
         val want = PowerPolicy.wakeLockWanted(
-            wanted = wanted, running = !busy && !stopping.get(), unattended = unattended, charging = charging() == true,
+            wanted = wanted, running = !busy && !stopping.get(), unattended = unattended, charging = powerFacts.charging == true,
             hardPaused = currentPauseMode() == PauseControls.HARD, startupFailed = startupFailed,
         )
         when (runCatching { wakeLock.apply(want, now) }.getOrNull()) {
@@ -831,6 +833,7 @@ class WorkerService : Service() {
                 rememberHub(report)
                 fileTransfer = native.fileTransferMode()
                 unattended = HubPolicy.unattended(this)
+                powerFacts = readPowerFacts(report?.optJSONObject("connection"))
                 nextReport = now + 4_000
                 // AND-07: the stale-link watchdog while running.
                 val connection = report?.optJSONObject("connection")
@@ -964,7 +967,7 @@ class WorkerService : Service() {
                 ?: r?.optJSONObject("work_pause")?.optString("error").orEmpty(),
             pauseBusy = pauseTransition,
             unattended = unattended,
-            power = powerView(connection),
+            power = powerFacts.copy(wakeLockHeld = ::wakeLock.isInitialized && wakeLock.held),
             dialOverrideError = dialOverrideError(r),
             nextStart = Autostart.nextStart(wanted || busy, autostartEnabled(preferences),
                 preferences.getBoolean(Autostart.STOPPED_BY_USER, false)),
@@ -983,7 +986,7 @@ class WorkerService : Service() {
         }
     }
 
-    private fun powerView(connection: JSONObject?): PowerView {
+    private fun readPowerFacts(connection: JSONObject?): PowerView {
         val pm = getSystemService(PowerManager::class.java)
         val heardAt = connection?.optString("last_heard_at").orEmpty()
         return PowerView(
@@ -991,7 +994,6 @@ class WorkerService : Service() {
             idle = runCatching { pm.isDeviceIdleMode }.getOrNull(),
             charging = charging(),
             backgroundRestricted = runCatching { getSystemService(ActivityManager::class.java).isBackgroundRestricted }.getOrNull(),
-            wakeLockHeld = ::wakeLock.isInitialized && wakeLock.held,
             lastNetworkTransition = if (lastNetworkAt == 0L) "" else
                 "$lastNetworkEvent ${Instant.ofEpochMilli(lastNetworkAt)}",
             lastHeartbeat = heardAt,
