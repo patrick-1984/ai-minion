@@ -309,14 +309,15 @@ func TestInvitationOpsRevealNeedsTheSessionThatStartedIt(t *testing.T) {
 func TestInvitationOpsRevealShowsThePanelOfTheHub(t *testing.T) {
 	h, _ := newRevealHub(t)
 	var gotID, gotCode string
-	h.svc.SetRevealPanel(func(_ *http.Request, invitationID, code string) template.HTML {
-		gotID, gotCode = invitationID, code
+	var gotUser string
+	h.svc.SetRevealPanel(func(_ *http.Request, userID, invitationID, code string) template.HTML {
+		gotUser, gotID, gotCode = userID, invitationID, code
 		return `<div data-invite-qr="panel"></div>`
 	})
 	idpURL, _, _ := h.startPath(t, RevealStartPath(revealA))
 	h.setAuthTime(time.Now().Unix())
 	status, body, _ := h.callback(t, h.walk(t, idpURL))
-	if status != http.StatusOK || gotID != revealA || gotCode != codeA {
+	if status != http.StatusOK || gotUser != h.sess.UserID || gotID != revealA || gotCode != codeA {
 		t.Fatalf("callback = %d, panel for %q %q\n%s", status, gotID, gotCode, body)
 	}
 	csrf := session.CSRFToken(h.token)
@@ -328,7 +329,7 @@ func TestInvitationOpsRevealShowsThePanelOfTheHub(t *testing.T) {
 		}
 	}
 	// Without a panel, no script and no token.
-	h.svc.SetRevealPanel(func(*http.Request, string, string) template.HTML { return "" })
+	h.svc.SetRevealPanel(func(*http.Request, string, string, string) template.HTML { return "" })
 	idpURL, _, _ = h.startPath(t, RevealStartPath(revealB))
 	h.setAuthTime(time.Now().Unix())
 	_, body, _ = h.callback(t, h.walk(t, idpURL))

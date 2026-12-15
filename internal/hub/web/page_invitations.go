@@ -267,9 +267,19 @@ const onboardingScript = `(function () {
     if (!btn) { return; }
     var el = document.querySelector(btn.getAttribute('data-copy'));
     if (!el) { return; }
+    selectAll(el);
+    // A copy button with an icon keeps it: it shows the copy by its class.
+    if (btn.querySelector && btn.querySelector('svg')) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(textOf(el)).then(function () {
+          btn.classList.add('is-copied');
+          setTimeout(function () { btn.classList.remove('is-copied'); }, 2000);
+        }, function () {});
+      }
+      return;
+    }
     var label = btn.getAttribute('data-label') || btn.textContent;
     btn.setAttribute('data-label', label);
-    selectAll(el);
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(textOf(el)).then(
         function () { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = label; }, 2000); },
@@ -355,6 +365,13 @@ const onboardingScript = `(function () {
   }
   document.addEventListener('htmx:responseError', failed);
   document.addEventListener('htmx:sendError', failed);
+  // Any answer of the Hub, also 204 (nothing changed), ends the back-off.
+  document.addEventListener('htmx:afterRequest', function (ev) {
+    var el = ev.target;
+    if (el && el.matches && el.matches('[data-invite-wait]') && ev.detail && ev.detail.successful) {
+      delete backoff[el.getAttribute('data-invite-wait')];
+    }
+  });
   document.addEventListener('invite-poll-now', function (ev) {
     var box = ev.target && ev.target.closest ? ev.target.closest('[data-invite-qr]') : null;
     if (box) { setTimeout(function () { poll(box.querySelector('[data-invite-wait]')); }, 0); }
@@ -383,12 +400,22 @@ const onboardingScript = `(function () {
       return;
     }
     var fresh = ids.filter(function (x) { return before.indexOf(x) < 0; });
-    if (fresh.length && box) { closeDialogs(box); }
     if (fresh.length) {
-      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
-      var head = el.querySelector('.invite-wait-head');
-      if (head) { head.focus({ preventScroll: true }); }
+      // The page moves only for the first device, or when the large QR code
+      // was open: later devices are added below without moving anything
+      // under the pointer, and are announced.
+      var large = false;
+      if (box) {
+        var dl = box.querySelectorAll('dialog.qr-dialog');
+        for (var j = 0; j < dl.length; j++) { if (dl[j].open) { large = true; } }
+        closeDialogs(box);
+      }
+      if (before.length === 0 || large) {
+        var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });
+        var head = el.querySelector('.invite-wait-head');
+        if (head) { head.focus({ preventScroll: true }); }
+      }
       var dev = el.querySelector('[data-invite-device="' + fresh[0] + '"] strong');
       var say = box ? box.querySelector('[data-invite-announce]') : null;
       if (say) {

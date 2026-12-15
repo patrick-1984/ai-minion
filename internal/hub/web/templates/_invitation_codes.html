@@ -137,9 +137,9 @@ A code or a key is in an answer to the post that made it, or to a credential che
       {{if $.Admin}}<td class="cell-clamp" title="{{.Creator}}" tabindex="0">{{.CreatorName}}</td>{{end}}
       <td>{{if or .Reveal .CanRevoke}}<div class="invite-actions">{{if .Reveal}}{{if .RevealStart}}<div class="row-actions" data-reveal-oidc>
           <button type="button" class="btn btn-secondary" data-reveal-start="{{.RevealStart}}" data-reveal-result="reveal-{{.ID}}">Show code</button>
-        </div>{{else}}<form method="post" hx-post="/invitations/{{.ID}}/reveal" hx-target="#code-revealed" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions invite-reveal" data-reveal-password>
-          <label for="reveal-password-{{.ID}}" class="sr-only">Your password, to show the code of {{.PairingID}}</label>
-          <input type="password" id="reveal-password-{{.ID}}" name="password" autocomplete="current-password" placeholder="Your password" required>
+        </div>{{else}}<form method="post" hx-post="/invitations/{{.ID}}/reveal" hx-target="#code-revealed" hx-swap="innerHTML" hx-disabled-elt="find button" hx-sync="#code-revealed:replace" class="row-actions invite-reveal" data-reveal-password>
+          <label for="reveal-password-{{.ID}}">Password<span class="sr-only">, to show the code of {{.PairingID}}</span></label>
+          <input type="password" id="reveal-password-{{.ID}}" name="password" autocomplete="current-password" required>
           <button type="submit" class="btn btn-secondary">Show code</button>
         </form>{{end}}{{end}}{{if .CanRevoke}}<form method="post" hx-post="/invitations/{{.ID}}/revoke" hx-target="#revoke-{{.ID}}" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button" class="row-actions">
           <button type="submit" class="btn-danger">{{template "icon" "i-trash"}}<span>Revoke {{.PairingID}}</span></button>
@@ -212,7 +212,7 @@ nothing here is inside another form. */}}
 </div>{{end}}
 {{/* The wait panel: polled by onboarding.js (event invite-poll) while it has data-poll; the answer replaces it whole,
 or is 204 when nothing changed. data-devices lists the ids of its devices, so that the script notices a new one. */}}
-{{define "invite_devices"}}<div class="invite-wait" id="invite-wait-{{.ID}}" data-invite-wait="{{.ID}}" data-devices="{{.DeviceIDs}}"{{if .AtOnce}} data-at-once{{end}}{{if and .Ended (not .Pending)}} data-ended{{end}}{{if .URL}} data-poll hx-get="{{.URL}}" hx-trigger="invite-poll" hx-target="this" hx-swap="outerHTML"{{end}}>{{template "invite_devices_body" .}}</div>{{end}}
+{{define "invite_devices"}}<div class="invite-wait" id="invite-wait-{{.ID}}" data-invite-wait="{{.ID}}" data-devices="{{.DeviceIDs}}"{{if .AtOnce}} data-at-once{{end}}{{if .Ended}} data-ended{{end}}{{if .URL}} data-poll hx-get="{{.URL}}" hx-trigger="invite-poll" hx-target="this" hx-swap="outerHTML"{{end}}>{{template "invite_devices_body" .}}</div>{{end}}
 {{define "invite_devices_body"}}{{if .Devices}}<h3 class="invite-wait-head" tabindex="-1">{{if .Pending}}Approve {{if eq .Pending 1}}this device{{else}}these devices{{end}}{{else}}Devices that used this code{{end}}</h3>
 {{if .Pending}}<p class="muted">Compare all six words with the ones the Minion app shows under <strong>Worker key words</strong>. Approve only a device you recognise; reject one you do not.</p>
 {{end}}<ul class="invite-devices">{{range .Devices}}<li class="invite-device" data-invite-device="{{.ID}}"{{if .Pending}} data-pending{{end}}>

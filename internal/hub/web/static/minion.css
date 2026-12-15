@@ -1615,7 +1615,10 @@ main:has(> .access-wide) { max-width: none; }
 .qr-thumb svg, .qr-dialog-code svg { display: block; width: 100%; height: auto; }
 .invite-qr-ended .qr-thumb { opacity: 0.3; cursor: not-allowed; }
 dialog.qr-dialog { width: auto; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 16px; background: #fff;
-  color: #111; border: 0; border-radius: var(--r-lg); overflow: auto; }
+  color: #111; border: 0; border-radius: var(--r-lg); overflow: auto;
+  /* Light colours in every theme: the dialog is a white card. */
+  --text: #111; --muted: #4b5763; --secret: #111; --secret-subtle: #fff; --surface: #fff; --hover: #e6edf1;
+  --border: #c4cdd5; --focus: #50616c; color-scheme: light; }
 dialog.qr-dialog::backdrop { background: rgba(0, 0, 0, 0.85); }
 .qr-dialog-body { display: grid; justify-items: center; gap: 8px; cursor: zoom-out; }
 .qr-dialog-code { width: min(calc(100vw - 48px), calc(100dvh - 12rem), 720px); min-width: 180px; }
@@ -1623,6 +1626,7 @@ dialog.qr-dialog::backdrop { background: rgba(0, 0, 0, 0.85); }
 .qr-dialog-text code { background: transparent; color: #111; font-size: 1.15em; letter-spacing: 0.04em; }
 .qr-dialog-warning { color: #8a4b00; font-weight: 650; }
 .qr-dialog .btn-secondary { background: #fff; color: #111; border-color: #6b7785; }
+.qr-dialog .btn-secondary:hover { background: #e6edf1; color: #111; }
 .invite-wait { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); padding: 12px 16px; }
 .invite-wait-head { margin: 0 0 4px; font-size: 1.05rem; }
 .invite-wait-head:focus { outline: none; }
@@ -1649,6 +1653,9 @@ dialog.qr-dialog::backdrop { background: rgba(0, 0, 0, 0.85); }
 .invite-result:empty { display: none; }
 .invite-result .notice, .invite-result .form-error { margin: 0; }
 .code-revealed:empty { display: none; }
+/* Scrolled to by the page script: below the sticky header (taller on a phone). */
+.code-revealed, .code-revealed > *, .invite-wait { scroll-margin-top: calc(var(--head-h) + 16px); }
+@media (max-width: 719px) { .code-revealed, .code-revealed > *, .invite-wait { scroll-margin-top: 152px; } }
 .code-revealed { margin-block-end: 16px; }
 .code-revealed [data-code-revealed]:focus { outline: none; }
 @media (max-width: 599px) {
@@ -1661,6 +1668,7 @@ dialog.qr-dialog::backdrop { background: rgba(0, 0, 0, 0.85); }
 .invite-actions form { margin: 0; }
 .invite-actions .btn, .invite-actions button { white-space: nowrap; }
 .invite-reveal { flex-wrap: nowrap; }
+.invite-reveal label { margin: 0; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .invite-reveal input[type="password"] { width: 11rem; min-width: 0; flex: 0 1 11rem; }
 /* The rail column keeps the rail's colour to the end of a long page (the rail itself is sticky,
    one screen tall): also a full-page capture shows it full height. */

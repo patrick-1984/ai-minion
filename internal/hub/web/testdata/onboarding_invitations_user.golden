@@ -19,9 +19,9 @@
       <td><time datetime="2026-11-09T09:30:00Z">2026-11-09 09:30 UTC</time></td>
       <td>no</td>
       
-      <td><div class="invite-actions"><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/reveal" hx-target="#code-revealed" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions invite-reveal" data-reveal-password>
-          <label for="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" class="sr-only">Your password, to show the code of ABCD</label>
-          <input type="password" id="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" name="password" autocomplete="current-password" placeholder="Your password" required>
+      <td><div class="invite-actions"><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/reveal" hx-target="#code-revealed" hx-swap="innerHTML" hx-disabled-elt="find button" hx-sync="#code-revealed:replace" class="row-actions invite-reveal" data-reveal-password>
+          <label for="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1">Password<span class="sr-only">, to show the code of ABCD</span></label>
+          <input type="password" id="reveal-password-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" name="password" autocomplete="current-password" required>
           <button type="submit" class="btn btn-secondary">Show code</button>
         </form><form method="post" hx-post="/invitations/0190a1b2-c3d4-7e5f-8a6b-0000000000f1/revoke" hx-target="#revoke-0190a1b2-c3d4-7e5f-8a6b-0000000000f1" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button" class="row-actions">
           <button type="submit" class="btn-danger"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-trash"/></svg><span>Revoke ABCD</span></button>

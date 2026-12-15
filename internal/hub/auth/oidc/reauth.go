@@ -86,11 +86,11 @@ func (s *Service) invitationRevealer() InvitationRevealer {
 	return s.revealer
 }
 
-// RevealPanelFunc renders, for the answer page of a reveal, the QR code of the
-// code with the panel that waits for the devices that use it (the Hub's web
-// pages provide it: web.RevealPanel). It returns "" when it has nothing to
-// show; the page then shows the code alone.
-type RevealPanelFunc func(r *http.Request, invitationID, code string) template.HTML
+// RevealPanelFunc renders, for the answer page of a reveal that userID made,
+// the QR code of the code with the panel that waits for the devices that use
+// it (the Hub provides it, with web.RevealPanel). It returns "" when it has
+// nothing to show; the page then shows the code alone.
+type RevealPanelFunc func(r *http.Request, userID, invitationID, code string) template.HTML
 
 // SetRevealPanel makes the answer of a reveal show the QR code of the code
 // with f; nil shows the code alone.
@@ -541,7 +541,7 @@ func (s *Service) reveal(w http.ResponseWriter, r *http.Request, tx reauthTx, cs
 	}
 	page := revealView{Code: code}
 	if f := s.revealPanelFunc(); f != nil {
-		page.Panel = f(r, tx.invitationID, code)
+		page.Panel = f(r, tx.userID, tx.invitationID, code)
 		if page.Panel != "" {
 			page.CSRF = csrf
 		}

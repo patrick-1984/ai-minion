@@ -112,8 +112,8 @@ func TestInvitationDevicesPanel(t *testing.T) {
 	t.Run("a used-up code with a pending device still polls", func(t *testing.T) {
 		devicesFixture(t, ops.WorkerInfo{ID: devA, Name: "box", OwnerID: onbUserID, Pending: true, InvitationID: codeUsed})
 		body := onbGet(t, onbUser(t), invitationDevicesPath(codeUsed)).Body.String()
-		mustHave(t, body, "data-poll", "Approve this device", "This code is used up.")
-		mustNotHave(t, body, "data-ended")
+		// The QR code is marked as used (data-ended) while the panel still polls for the approval.
+		mustHave(t, body, "data-ended data-poll", "Approve this device", "This code is used up.")
 	})
 	t.Run("unchanged is 204", func(t *testing.T) {
 		devicesFixture(t)
@@ -210,7 +210,7 @@ func TestInvitationRevealShowsTheQRCode(t *testing.T) {
 	s := onbUser(t)
 	page := mainOf(t, onbGet(t, s, pathInvitations).Body.String())
 	mustHave(t, page, `<div id="code-revealed" class="code-revealed" aria-live="polite"></div>`, `hx-target="#code-revealed"`,
-		`<div class="invite-actions">`, `placeholder="Your password"`)
+		`<div class="invite-actions">`, `hx-sync="#code-revealed:replace"`, `>Password<span class="sr-only">, to show the code of ABCD</span></label>`)
 	body := onbPost(t, s, pathInvitations+"/"+codeUnused+"/reveal", url.Values{"password": {"pw"}}).Body.String()
 	qrc, err := qr.Encode(codeHub + "/join#code=" + codeShort)
 	if err != nil {
@@ -260,10 +260,14 @@ func registeredPublicPage(pattern string) bool {
 func TestRevealPanel(t *testing.T) {
 	withCodes(t)
 	r := httptest.NewRequest(http.MethodGet, "https://hub.example.com:8443/auth/reauth/oidc/callback", nil)
-	got := string(RevealPanel(r, codeUnused, codeShort))
+	got := string(RevealPanel(r, codeUnused, codeShort, false))
 	mustHave(t, got, `data-invite-qr="`+codeUnused+`"`, `<dialog class="qr-dialog"`, `data-invite-wait="`+codeUnused+`"`, codeShort,
-		`class="icon-sprite"`)
-	if RevealPanel(r, codeUnused, "MN-H7Q4") != "" {
+		`class="icon-sprite"`, `data-qr-at-once hidden`)
+	// A code that approves at once shows its warning from the start.
+	atOnce := string(RevealPanel(r, codeUnused, codeShort, true))
+	mustNotHave(t, atOnce, `data-qr-at-once hidden`)
+	mustHave(t, atOnce, "Anyone who scans this QR code joins at once, approved.", `data-invite-wait="`+codeUnused+`" data-devices="" data-at-once`)
+	if RevealPanel(r, codeUnused, "MN-H7Q4", false) != "" {
 		t.Error("a panel for a bad code")
 	}
 }

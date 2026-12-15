@@ -364,14 +364,15 @@ func handleInviteReject(w http.ResponseWriter, r *http.Request, c OpCaller, u pa
 
 // RevealPanel renders the QR block of a code that the answer page of a new
 // sign-in at the identity provider shows (internal/hub/auth/oidc): the same
-// block as the other answers, or "" when the Hub knows no address a Worker
-// can use. The page loads the scripts and the CSRF header it needs.
-func RevealPanel(r *http.Request, invitationID, code string) template.HTML {
+// block as the other answers, with the warning when the code approves at
+// once, or "" when the Hub knows no address a Worker can use. The page loads
+// the scripts and the CSRF header it needs.
+func RevealPanel(r *http.Request, invitationID, code string, atOnce bool) template.HTML {
 	pc, err := identity.ParsePairingCode(code)
 	if err != nil {
 		return ""
 	}
-	q := newInviteQR(usableHubURL(r), invitationID, pc.PairingID(), pc.String(), false)
+	q := newInviteQR(usableHubURL(r), invitationID, pc.PairingID(), pc.String(), atOnce)
 	if q == nil {
 		return ""
 	}

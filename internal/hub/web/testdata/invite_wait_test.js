@@ -128,6 +128,12 @@ if (polls.length !== 2) fail('no back-off after a failed poll');
 now += 5000;
 tick();
 if (polls.length !== 3) fail('no poll after the back-off');
+// A successful answer, also 204, ends the back-off at once.
+fire('htmx:responseError', { target: current });
+fire('htmx:responseError', { target: current });
+fire('htmx:afterRequest', { target: current, detail: { successful: true } });
+tick();
+if (polls.length !== 4) fail('a successful poll did not end the back-off');
 
 // The large QR code: a click on the QR code opens it, a click in it closes it.
 fire('click', { target: thumb });
@@ -147,14 +153,22 @@ if (warn.hidden) fail('the approve-at-once warning is not shown');
 const againA = panel(['A'], { 'data-poll': '' });
 swap(againA);
 if (againA.scrolled !== 0) fail('the page moved for a device it saw before');
-// A replacement (A removed, B new, same count) still moves.
-const withB = panel(['B'], { 'data-poll': '' });
+// A second device while the person looks at the first: nothing moves under
+// the pointer, but it is announced.
+const withAB = panel(['A', 'B'], { 'data-poll': '' });
+swap(withAB);
+if (withAB.scrolled !== 0 || withAB.head.focused !== 0) fail('a second device moved the page');
+if (!/device B used the code/.test(say.textContent)) fail('the second device was not announced: ' + say.textContent);
+// A replacement (A removed, C new, same count) is noticed; with the large QR
+// code open, the dialog closes and the page moves.
+fire('click', { target: thumb });
+const withB = panel(['B', 'C'], { 'data-poll': '' });
 swap(withB);
-if (withB.scrolled !== 1) fail('a replacement device was not noticed');
+if (dialog.open || withB.scrolled !== 1) fail('a replacement device was not noticed');
 
 // An ended code: the dialog closes and the QR code is marked.
 fire('click', { target: thumb });
-const ended = panel(['B'], { 'data-ended': '' });
+const ended = panel(['B', 'C'], { 'data-ended': '' });
 swap(ended);
 if (dialog.open || !box.classes.has('invite-qr-ended') || thumb.disabled !== true) fail('an ended code is not marked');
 const before = polls.length;
