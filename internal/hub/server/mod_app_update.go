@@ -365,7 +365,7 @@ func (a *appAutoUpdater) failed(ctx context.Context, att store.AndroidUpdateAtte
 	}
 	att.Reason = reason
 	switch {
-	case state == ops.UpdateStateRolledBack || !(state == "lost" || transientFailure(reason)):
+	case state == ops.UpdateStateRolledBack || (state != "lost" && !transientFailure(reason)):
 		att.State, att.NextAt = store.AndroidAttemptBlocked, time.Time{}
 	case att.Tries > len(appUpdateRetries):
 		att.State, att.NextAt = store.AndroidAttemptExhausted, time.Time{}
