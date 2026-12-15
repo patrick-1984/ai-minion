@@ -174,7 +174,9 @@ jobs:
   macos:
     name: macOS binary (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # Homebrew builds no bottles for macOS on Intel any more (since September
+    # 2026): there tmux and its libraries are built from source.
+    timeout-minutes: 60
     permissions:
       contents: write # read the draft release
     strategy:
@@ -192,6 +194,11 @@ jobs:
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
       - name: Install tmux (the Worker drives it)
+        env:
+          # Only what tmux needs: no update of Homebrew and no upgrade of
+          # installed formulae (on Intel each one is a build from source).
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: brew install tmux
       - name: Download the exact draft assets and verify them
         env:
