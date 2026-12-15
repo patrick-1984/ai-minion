@@ -336,6 +336,46 @@ func TestPaneRootSymlinkInPath(t *testing.T) {
 	}
 }
 
+// TestOpenConfineRootThroughASymlinkedParent: the Confine folder is opened
+// the way a pane root is confined to it, so a symlink in its configured path
+// (Android: /data/user/0 -> /data/data) is resolved once and then the
+// canonical path is opened without following symlinks. OpenDirRoot keeps
+// refusing such a path.
+func TestOpenConfineRootThroughASymlinkedParent(t *testing.T) {
+	for _, mode := range testModes(t) {
+		t.Run(mode.String(), func(t *testing.T) {
+			base := tempDir(t)
+			files := filepath.Join(base, "real", "files")
+			mustMkdir(t, filepath.Join(base, "real"))
+			mustMkdir(t, files)
+			mustSymlink(t, filepath.Join(base, "real"), filepath.Join(base, "user0"))
+			configured := filepath.Join(base, "user0", "files")
+			if _, err := OpenDirRoot(configured, RootOptions{Mode: mode}); codeOf(err) != proto.CodeFilesRootUnknown {
+				t.Fatalf("OpenDirRoot through a symlinked parent: %v", err)
+			}
+			r, err := OpenConfineRoot(RootOptions{Mode: mode, Confine: configured, ConfineLabel: "Minion files"})
+			if err != nil {
+				t.Fatalf("OpenConfineRoot through a symlinked parent: %v", err)
+			}
+			defer func() { _ = r.Close() }()
+			want, err := OpenDirRoot(files, RootOptions{Mode: mode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = want.Close() }()
+			if r.id != want.id {
+				t.Fatalf("root identity %v, want the canonical folder %v", r.id, want.id)
+			}
+			if _, err := OpenConfineRoot(RootOptions{Mode: mode}); codeOf(err) != proto.CodeFilesRootUnknown {
+				t.Fatalf("no Confine: %v", err)
+			}
+			if _, err := OpenConfineRoot(RootOptions{Mode: mode, Confine: filepath.Join(base, "missing")}); codeOf(err) != proto.CodeFilesRootUnknown {
+				t.Fatalf("missing Confine: %v", err)
+			}
+		})
+	}
+}
+
 // homeTree is a fake home for the floor tests.
 type homeTree struct {
 	home, state, app, hooks, ssh, other string

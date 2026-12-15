@@ -153,7 +153,10 @@ func (a *appInstaller) openRoot() (*filexfer.Root, error) {
 	if a.floor != nil {
 		fl = a.floor()
 	}
-	return filexfer.OpenDirRoot(a.confine, filexfer.RootOptions{Floor: fl, Confine: a.confine, ConfineLabel: ConfineLabelAndroid})
+	// The same resolution as a file copy into the folder (the pane root
+	// confined to it): the configured path is made canonical first, so a
+	// symlink in its system part (/data/user/0 -> /data/data) is not refused.
+	return filexfer.OpenConfineRoot(filexfer.RootOptions{Floor: fl, Confine: a.confine, ConfineLabel: ConfineLabelAndroid})
 }
 
 // appState reads app-install-status.json; ok is false when the app has not

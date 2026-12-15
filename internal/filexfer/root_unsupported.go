@@ -29,6 +29,9 @@ func OpenCwdRoot(RootOptions) (*Root, error) { return nil, errUnsupported() }
 // OpenDirRoot answers files_root_unknown on this OS.
 func OpenDirRoot(string, RootOptions) (*Root, error) { return nil, errUnsupported() }
 
+// OpenConfineRoot answers files_root_unknown on this OS.
+func OpenConfineRoot(RootOptions) (*Root, error) { return nil, errUnsupported() }
+
 // The root policy is shared with the Unix builds; this build only refuses.
 var (
 	_ = (*Floor).checkRoot

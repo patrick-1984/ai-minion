@@ -509,6 +509,29 @@ func OpenDirRoot(path string, opts RootOptions) (*Root, error) {
 	return finishRoot(fd, mode, opts)
 }
 
+// OpenConfineRoot opens the Confine folder itself as a root, exactly the way a
+// pane root is confined to it (applyConfine, openConfine): the path comes from
+// the app's own configuration and is made canonical first (Android: the
+// system part of noBackupFilesDir may be a symlink such as /data/user/0 ->
+// /data/data), then the canonical path is opened without following any
+// symlink. It is the root of the Android app install (app_install,
+// app_install_status), which must find the Minion files folder where a file
+// copy put it.
+func OpenConfineRoot(opts RootOptions) (*Root, error) {
+	mode, err := usableMode(opts.Mode)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Confine == "" {
+		return nil, rootUnknown("no confined folder is configured", nil)
+	}
+	fd, err := openConfine(opts.Confine, mode)
+	if err != nil {
+		return nil, err
+	}
+	return finishRoot(fd, mode, opts)
+}
+
 // checkAbs requires a clean absolute path.
 func checkAbs(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path || strings.ContainsRune(path, 0) {

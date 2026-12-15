@@ -115,6 +115,44 @@ func TestAppInstallHandsTheAPKToTheApp(t *testing.T) {
 	}
 }
 
+// TestAppInstallFindsTheFilesFolderThroughASymlink: on Android the
+// configured Minion files folder lies below a symlink (/data/user/0 ->
+// /data/data). A file copy resolves it once (the pane root confined to it);
+// app_install and app_install_status must find the folder the same way
+// instead of refusing it as "the path of the folder of the session contains
+// a symbolic link" and listing no files.
+func TestAppInstallFindsTheFilesFolderThroughASymlink(t *testing.T) {
+	a, _, files := testAppInstaller(t)
+	alias := filepath.Join(filepath.Dir(filepath.Dir(files)), "user0")
+	if err := os.Symlink(filepath.Dir(files), alias); err != nil {
+		t.Fatal(err)
+	}
+	a.confine = filepath.Join(alias, filepath.Base(files))
+	writeAppStatus(t, a, appInstallAppState{Ready: true})
+	body := []byte("PK\x03\x04 fake apk bytes")
+	if err := os.WriteFile(filepath.Join(files, "notepad.apk"), body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st := res.(ops.AppInstallStatus); len(st.Files) != 1 || st.Files[0].Path != "notepad.apk" {
+		t.Fatalf("files = %+v", st.Files)
+	}
+	seen := fakeInstallApp(t, a, appStateInstalled, "")
+	got, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "notepad.apk", AllowNew: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Outcome != ops.AppInstallInstalled || got.Size != int64(len(body)) {
+		t.Fatalf("result = %+v", got)
+	}
+	if r := <-seen; r.RelPath != "notepad.apk" || r.Path != filepath.Join(a.confine, "notepad.apk") {
+		t.Fatalf("request = %+v", r)
+	}
+}
+
 func TestAppInstallOutcomes(t *testing.T) {
 	for _, tc := range []struct{ state, want string }{
 		{appStateConfirmation, ops.AppInstallNeedsConfirmation},
