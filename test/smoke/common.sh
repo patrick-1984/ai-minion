@@ -66,15 +66,66 @@ PY
 		smoke_die "could not read the $component version of $tag"
 }
 
+# smoke_release_plan MANIFEST TAG: emit the rebuilt artifact flags and image
+# digest for a manifest already verified by fetch.sh. Pre-artifact manifests
+# provide no basis for skipping a job, so they run the full smoke suite.
+smoke_release_plan() {
+	local manifest=$1 tag=$2
+	python3 -I - "$manifest" "$tag" "$SMOKE_IMAGE" <<'PY' ||
+import json
+import re
+import sys
+
+path, tag, repository = sys.argv[1:]
+with open(path, encoding="utf-8") as file:
+    manifest = json.load(file)
+if not isinstance(manifest, dict) or manifest.get("schema") != 1 or manifest.get("version") != tag:
+    sys.exit("release-manifest.json does not describe schema 1 release " + tag)
+
+artifacts = (
+    "hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages",
+    "android-apk", "tray-linux", "tray-windows", "tray-macos",
+)
+components = manifest.get("components", {})
+if not isinstance(components, dict):
+    sys.exit("release-manifest.json components must be an object")
+if set(artifacts).intersection(components):
+    if set(components) != set(artifacts):
+        sys.exit("release-manifest.json must name all artifact build tags")
+    stable_tag = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+    release = tuple(map(int, tag.split("-", 1)[0][1:].split(".")))
+    for artifact, version in components.items():
+        if version == tag:
+            continue
+        origin = stable_tag.fullmatch(version) if isinstance(version, str) else None
+        if origin is None or tuple(map(int, origin.groups())) >= release:
+            sys.exit("release-manifest.json has an invalid " + artifact + " build tag")
+else:
+    components = dict.fromkeys(artifacts, tag)
+
+image = manifest.get("image")
+if not isinstance(image, dict) or image.get("repository") != repository:
+    sys.exit("release-manifest.json does not name image repository " + repository)
+digest = image.get("digest")
+if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+    sys.exit("release-manifest.json has an invalid image digest")
+
+for artifact in artifacts:
+    print(artifact + "=" + ("true" if components[artifact] == tag else "false"))
+print("image_digest=" + digest)
+PY
+		smoke_die "could not plan the smoke tests of $tag"
+}
+
 # smoke_check_manifest_image MANIFEST DIGEST: the signed release manifest
-# names exactly the tested image repository and digest.
+# names exactly the selected image repository and digest.
 smoke_check_manifest_image() {
 	local manifest=$1 digest=$2
 	python3 -I -c 'import json, sys
 i = json.load(open(sys.argv[1])).get("image") or {}
 sys.exit(0 if (i.get("repository"), i.get("digest")) == (sys.argv[2], sys.argv[3]) else 1)' \
 		"$manifest" "$SMOKE_IMAGE" "$digest" ||
-		smoke_die "release-manifest.json does not name exactly the image '$SMOKE_IMAGE@$digest' that the smoke tests tested"
+		smoke_die "release-manifest.json does not name exactly the image '$SMOKE_IMAGE@$digest' selected by the smoke workflow"
 }
 
 # smoke_sha256 FILE: the sha256 of a file (Linux and macOS).

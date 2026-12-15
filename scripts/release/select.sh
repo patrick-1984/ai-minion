@@ -3,8 +3,8 @@
 # ARTIFACTS is a comma-separated list or all. With one argument, read
 # version= and artifacts= from release/ARTIFACTS at the checked-out commit.
 set -euo pipefail
-# shellcheck source=scripts/release/lib.sh
-. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+# shellcheck source=scripts/release/carry-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/carry-lib.sh"
 
 [[ $# == 1 || $# == 2 ]] || release_die 'usage: select.sh TAG [ARTIFACTS]'
 tag=$1
@@ -66,6 +66,11 @@ for name in "${release_artifacts[@]}"; do
   fi
 done
 [[ -n $previous || ${#carried[@]} == 0 ]] || release_die 'no previous published stable release to carry from; select all'
+if [[ ${#carried[@]} != 0 ]]; then
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  release_download_previous "$previous" "$work"
+fi
 
 built_json=$(jq -cn '$ARGS.positional' --args "${built[@]}")
 carried_json=$(jq -cn '$ARGS.positional' --args "${carried[@]}")

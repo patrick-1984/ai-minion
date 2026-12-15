@@ -7,18 +7,14 @@ import (
 	"testing"
 )
 
-// Story 9.6: the container end-to-end job is a gate. e2e.yml runs on the right
-// pull requests and on every tag; release.yml repeats its jobs on the tagged
-// commit. The release job requires success from both jobs before it can create
-// a draft, push an image or sign an artifact. These
-// tests read the workflow files as text, like the other tests of this package,
-// and check what the jobs run and what gates what, not how it is spelled.
+// Both end-to-end jobs must pass for the release source. The reusable workflow
+// supplies that evidence when no previous run can be trusted.
 
 func TestE2EWorkflowTriggers(t *testing.T) {
 	doc := readRepoFile(t, ".github/workflows/e2e.yml")
 	on := section(t, doc, "on")
-	mustContain(t, "on", on, "pull_request:", "push:", "tags:", `- "**"`) // every tag
-	mustNotContain(t, "on", on, "branches:")
+	mustContain(t, "on", on, "pull_request:", "workflow_call:", "workflow_dispatch:")
+	mustNotContain(t, "on", on, "push:", "tags:")
 	for _, p := range []string{"internal/hub/**", "internal/worker/**", "internal/transport/**", "cmd/**", "test/e2e/**",
 		"Makefile", "scripts/release/**", ".ko.yaml", "deploy/**", "go.mod", ".github/workflows/e2e.yml",
 		".github/workflows/release.yml", "scripts/releasecheck/**"} {
@@ -29,11 +25,13 @@ func TestE2EWorkflowTriggers(t *testing.T) {
 	mustNotContain(t, "permissions", perms, "write")
 }
 
-// release.yml runs the end-to-end jobs on tags only, so a pull request that
-// changes the release pipeline would reach a tag without having run them. Every
-// path that starts release.yml's own pull request run must therefore also
-// start e2e.yml's; a path added to release.yml later fails here until e2e.yml
-// follows.
+func TestWindowsWorkflowRunsBeforeTagging(t *testing.T) {
+	on := section(t, readRepoFile(t, ".github/workflows/windows.yml"), "on")
+	mustContain(t, "Windows triggers", on, "pull_request:", "push:", "branches: [main]")
+	mustNotContain(t, "Windows triggers", on, "tags:")
+}
+
+// Every release pipeline PR gets e2e evidence before tagging.
 func TestE2EWorkflowRunsOnEveryPullRequestPathOfTheReleaseWorkflow(t *testing.T) {
 	e2ePaths := pullRequestPaths(t, ".github/workflows/e2e.yml")
 	releasePaths := pullRequestPaths(t, ".github/workflows/release.yml")
@@ -42,7 +40,7 @@ func TestE2EWorkflowRunsOnEveryPullRequestPathOfTheReleaseWorkflow(t *testing.T)
 	}
 	for _, p := range releasePaths {
 		if !slices.Contains(e2ePaths, p) {
-			t.Errorf("release.yml runs on pull requests that change %s but e2e.yml does not; its tag-only end-to-end jobs would be skipped", p)
+			t.Errorf("release.yml runs on pull requests that change %s but e2e.yml does not", p)
 		}
 	}
 	for _, p := range []string{".github/workflows/release.yml", "scripts/releasecheck/**"} {
@@ -116,47 +114,14 @@ func TestE2EWorkflowIsPinnedAndHasNoSecretsOrWrites(t *testing.T) {
 	mustNotContain(t, "e2e.yml", doc, "secrets.", "id-token", "packages: write", "contents: write", "docker login", "docker push", "--push")
 }
 
-// Every command e2e.yml runs is run, verbatim, by the tag-only copies in
-// release.yml, and the release job needs those copies.
+// The fallback reuses both e2e jobs on the tag under read-only permissions.
 func TestReleaseWorkflowGatesDraftAssemblyOnTheE2EJobs(t *testing.T) {
-	e2e := readRepoFile(t, ".github/workflows/e2e.yml")
 	rel := readRepoFile(t, ".github/workflows/release.yml")
-
-	relCount := map[string]int{}
-	for _, s := range runSteps(rel) {
-		relCount[s]++
-	}
-	steps := runSteps(e2e)
-	if len(steps) < 5 {
-		t.Fatalf("parsed only %d run steps from e2e.yml, the parser is broken", len(steps))
-	}
-	want := map[string]int{}
-	for _, s := range steps {
-		want[s]++
-	}
-	for step, n := range want {
-		if relCount[step] < n {
-			t.Errorf("release.yml runs this e2e.yml step %d time(s), want at least %d:\n%s", relCount[step], n, step)
-		}
-	}
-
-	release := jobBlock(t, rel, "release")
-	needs := regexp.MustCompile(`needs:\n((?:      - .*\n)+)`).FindStringSubmatch(release)
-	if needs == nil {
-		t.Fatal("the release job has no needs list")
-	}
-	for _, j := range []string{"tests-e2e", "e2e-docker"} {
-		if !strings.Contains(needs[1], "- "+j+"\n") {
-			t.Errorf("the release job must need %s", j)
-		}
-		mustContain(t, j, jobBlock(t, rel, j), "if: github.ref_type == 'tag'")
-	}
-	// Both jobs build and test the commit that the tag points at: they check it
-	// out themselves (no ref override) and never see publishing permissions.
-	for _, j := range []string{"tests-e2e", "e2e-docker"} {
-		b := jobBlock(t, rel, j)
-		mustNotContain(t, j, b, "permissions:", "secrets.", "ref:")
-	}
+	fallback := jobBlock(t, rel, "e2e")
+	mustContain(t, "e2e fallback", fallback, "needs: plan", "uses: ./.github/workflows/e2e.yml",
+		"if: github.ref_type == 'tag' && needs.plan.outputs.e2e_trusted != 'true'")
+	mustNotContain(t, "e2e fallback", fallback, "steps:", "secrets:", "write")
+	mustNotContain(t, "release workflow", rel, "  tests-e2e:", "  e2e-docker:")
 }
 
 // The compose file is the contract of the container job: what the Hub runs as,

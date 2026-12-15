@@ -13,10 +13,9 @@
 #               MINION_PUBLIC_URL, MINION_TRUSTED_PROXIES). It asserts that the
 #               default tmux socket was never created.
 #
-# It runs on pull requests that touch transport, Hub, Worker or release files,
-# and on every tag. release.yml repeats both jobs on the tagged commit and its
-# release job requires both to assemble a draft (scripts/releasecheck verifies
-# that the two files run the same commands).
+# Pull requests that touch transport, Hub, Worker or release files run both
+# jobs. When the release plan has no trusted evidence, it calls this workflow
+# on the tag before assembling the draft.
 name: e2e
 
 on:
@@ -42,11 +41,10 @@ on:
       - .ko.yaml
       - deploy/**
       - .github/workflows/e2e.yml
-      # Every path that makes release.yml's own pull request run, because
-      # that workflow runs the end-to-end jobs on tags only: a change to the
-      # release pipeline must run them here, before it can be tagged.
+      # Run these suites on PRs that change the release pipeline.
       - .github/workflows/release.yml
       - .github/workflows/android-apk.yml
+      - .github/workflows/android-sign.yml
       - release/ARTIFACTS
       - scripts/android/**
       - scripts/assert-image-platforms.sh
@@ -57,9 +55,7 @@ on:
       - scripts/releasecheck/**
       - scripts/tray-package.sh
       - test/smoke/**
-  push:
-    tags:
-      - "**"
+  workflow_call:
   # A manual run on a pushed commit, so the end-to-end jobs can pass before
   # the commit is tagged.
   workflow_dispatch:

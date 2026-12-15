@@ -105,6 +105,10 @@ func TestSmokeWorkflowJobs(t *testing.T) {
 		"macos":     {"brew install tmux", "macos-latest", "macos-15-intel", `test/smoke/macos.sh assets "$TAG"`, "_darwin_${arch}.tar.gz"},
 		"windows":   {"windows-latest", "_windows_amd64_preview.zip", "./test/smoke/windows.ps1 -Assets assets -Tag $env:TAG"},
 	}
+	groups := map[string]string{
+		"deb": "worker-packages", "rpm": "worker-packages", "image": "hub-image",
+		"macos": "worker-macos", "windows": "worker-windows",
+	}
 	for name, subs := range jobs {
 		b := jobBlock(t, doc, name)
 		mustContain(t, "job "+name, b,
@@ -113,20 +117,38 @@ func TestSmokeWorkflowJobs(t *testing.T) {
 			"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
 			"TAG: ${{ inputs.tag }}",
 			"persist-credentials: false",
+			"needs: plan",
 		)
 		mustContain(t, "job "+name, b, subs...)
-		if name != "image" {
-			mustContain(t, "job "+name, b, "test/smoke/fetch.sh")
+		if group := groups[name]; group != "" {
+			mustContain(t, "job "+name, b, "\n    if: needs.plan.outputs."+group+" == 'true'\n")
+		} else {
+			mustNotContain(t, "bootstrap job", b, "\n    if:")
 		}
 	}
-	// The gate job is green only when every smoke job passed.
+	mustContain(t, "plan", jobBlock(t, doc, "plan"),
+		"ref: ${{ github.workflow_sha }}",
+		`test/smoke/fetch.sh "$TAG" assets --manifest-only`,
+		`smoke_release_plan "$manifest" "$TAG" >>"$GITHUB_OUTPUT"`,
+	)
+	mustContain(t, "macos", jobBlock(t, doc, "macos"),
+		"if: runner.arch == 'ARM64'",
+		"if: runner.arch == 'X64' && steps.tmux-cache.outputs.cache-hit != 'true'",
+		"actions/cache@",
+		"${{ env.TMUX_SHA256 }}-${{ env.LIBEVENT_SHA256 }}",
+		`shasum -a 256 -c -`,
+		`printf '%s\n' "$prefix" >>"$GITHUB_PATH"`,
+	)
+	// The gate job sees every result, including intentionally skipped jobs.
 	gate := jobBlock(t, doc, "smoke-passed")
-	for name := range jobs {
-		if !regexp.MustCompile(`needs: \[[^\]]*\b` + name + `\b`).MatchString(gate) {
-			t.Errorf("smoke-passed does not need %s", name)
-		}
-	}
-	mustContain(t, "smoke-passed", gate, "if: always()", `[ "$r" = success ] || exit 1`)
+	mustContain(t, "smoke-passed", gate,
+		"if: always()",
+		"needs: [plan, deb, rpm, bootstrap, image, macos, windows]",
+		"PACKAGES_REBUILT: ${{ needs.plan.outputs.worker-packages }}",
+		"IMAGE_REBUILT: ${{ needs.plan.outputs.hub-image }}",
+		"MACOS_REBUILT: ${{ needs.plan.outputs.worker-macos }}",
+		"WINDOWS_REBUILT: ${{ needs.plan.outputs.worker-windows }}",
+	)
 }
 
 // AC: publish.yml publishes only when every smoke job passed.
@@ -168,7 +190,7 @@ func TestPublishCandidateAndFinal(t *testing.T) {
 	doc := readRepoFile(t, ".github/workflows/publish.yml")
 	publish := jobBlock(t, doc, "publish")
 	mustContain(t, "publish", publish,
-		`test/smoke/promote.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$TESTED_DIGEST"`,
+		`test/smoke/promote.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$IMAGE_DIGEST"`,
 		"--password-stdin", // the pin step logs in to the registry through stdin
 	)
 	// Nothing in the workflow publishes or moves a tag by itself: that would
@@ -210,7 +232,7 @@ func TestPublishCandidateAndFinal(t *testing.T) {
 		}
 		last = i
 	}
-	// The tested digest is used as given, never looked up again.
+	// The pinned digest is used as given, never looked up again.
 	mustNotContain(t, "promote.sh", promote, `imagetools inspect "$SMOKE_IMAGE:$tag"`)
 	// The rollback covers the channels and the release, and runs on any failure.
 	mustContain(t, "promote.sh", promote, "trap on_exit EXIT", "restore_channels", "restore_release", "--draft=true", "--latest=true", "ROLLBACK INCOMPLETE")
@@ -325,7 +347,7 @@ func TestSmokeWorkflowTokenIsOnlyInTheFetchSteps(t *testing.T) {
 	doc := readRepoFile(t, ".github/workflows/smoke.yml")
 	stepStart := regexp.MustCompile(`(?m)^      - `)
 	tokenRE := regexp.MustCompile(`GH_TOKEN|secrets\.GITHUB_TOKEN|github\.token`)
-	for _, name := range []string{"deb", "rpm", "bootstrap", "image", "macos", "windows", "smoke-passed"} {
+	for _, name := range []string{"plan", "deb", "rpm", "bootstrap", "image", "macos", "windows", "smoke-passed"} {
 		job := jobBlock(t, doc, name)
 		locs := stepStart.FindAllStringIndex(job, -1)
 		if len(locs) == 0 {
@@ -345,11 +367,16 @@ func TestSmokeWorkflowTokenIsOnlyInTheFetchSteps(t *testing.T) {
 			}
 			switch {
 			case strings.Contains(step, "test/smoke/fetch.sh"):
-				mustContain(t, "fetch step of "+name, step,
-					"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
-					"SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}",
-					"SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}",
-				)
+				mustContain(t, "fetch step of "+name, step, "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}")
+				if name == "plan" {
+					mustContain(t, "manifest fetch", step,
+						"SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}")
+				} else {
+					mustContain(t, "fetch step of "+name, step,
+						"SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}",
+						"SMOKE_RELEASE_MANIFEST_SHA256: ${{ needs.plan.outputs.manifest_sha256 }}",
+					)
+				}
 			case strings.Contains(step, "docker login") && strings.Contains(step, "REGISTRY_TOKEN") && name == "image":
 				// The registry credential of the image job (packages: read); the
 				// image runs in containers that do not see the docker config.
@@ -359,11 +386,13 @@ func TestSmokeWorkflowTokenIsOnlyInTheFetchSteps(t *testing.T) {
 			}
 		}
 	}
-	// No step that runs test/smoke/fetch.sh lacks either pin.
-	for _, pin := range []string{"SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}", "SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}"} {
-		if n, m := strings.Count(doc, `test/smoke/fetch.sh "$TAG"`), strings.Count(doc, pin); n != m {
-			t.Errorf("%d fetch.sh steps but %d carry %q", n, m, pin)
-		}
+	// The plan verifies the manifest on its own. Every install step pins both.
+	const fetch = `test/smoke/fetch.sh "$TAG"`
+	if n, m := strings.Count(doc, fetch), strings.Count(doc, "SMOKE_RELEASE_MANIFEST_SHA256:"); n != m {
+		t.Errorf("%d fetch.sh steps but %d manifest pins", n, m)
+	}
+	if n, m := strings.Count(doc, fetch)-1, strings.Count(doc, "SMOKE_CHECKSUMS_SHA256:"); n != m {
+		t.Errorf("%d install fetch.sh steps but %d checksums pins", n, m)
 	}
 }
 
@@ -375,8 +404,11 @@ func TestPublishPinsTheTestedArtifacts(t *testing.T) {
 		"checksums_sha256:",
 		"release_manifest_sha256:",
 		"image_digest:",
-		"value: ${{ jobs.image.outputs.digest }}",
+		"value: ${{ jobs.smoke-passed.outputs.digest }}",
 		"digest: ${{ steps.image.outputs.digest }}",
+		"digest: ${{ steps.gate.outputs.digest }}",
+		"MANIFEST_DIGEST: ${{ needs.plan.outputs.image_digest }}",
+		"TESTED_DIGEST: ${{ needs.image.outputs.digest }}",
 		"id: image",
 		"SMOKE_RELEASE_MANIFEST: assets/release-manifest.json",
 		`SMOKE_DIGEST_OUTPUT="$GITHUB_OUTPUT" test/smoke/image.sh "$TAG"`,
@@ -396,9 +428,9 @@ func TestPublishPinsTheTestedArtifacts(t *testing.T) {
 		`smoke_require_signed_assets "$RUNNER_TEMP/pin"`,
 		`smoke_asset_manifest "$RUNNER_TEMP/pin" >"$RUNNER_TEMP/assets.manifest"`,
 		`pin=$(smoke_sha256 "$RUNNER_TEMP/pin/checksums.txt")`,
-		`echo "checksums_sha256=$pin" >>"$GITHUB_OUTPUT"`,
+		`echo "checksums_sha256=$pin"`,
 		`manifest_pin=$(smoke_sha256 "$RUNNER_TEMP/pin/release-manifest.json")`,
-		`echo "release_manifest_sha256=$manifest_pin" >>"$GITHUB_OUTPUT"`,
+		`echo "release_manifest_sha256=$manifest_pin"`,
 		`echo "assets_manifest<<ASSETS_MANIFEST_END"`,
 	)
 	mustNotContain(t, "resolve", resolve, "--pattern")
@@ -410,8 +442,8 @@ func TestPublishPinsTheTestedArtifacts(t *testing.T) {
 	publish := jobBlock(t, doc, "publish")
 	mustContain(t, "publish", publish,
 		"ASSETS_MANIFEST: ${{ needs.resolve.outputs.assets_manifest }}",
-		"TESTED_DIGEST: ${{ needs.smoke.outputs.image_digest }}",
-		`test/smoke/pin.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$TESTED_DIGEST"`,
+		"IMAGE_DIGEST: ${{ needs.smoke.outputs.image_digest }}",
+		`test/smoke/pin.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$IMAGE_DIGEST"`,
 	)
 	pin := strings.Index(publish, "pin.sh")
 	promote := strings.Index(publish, "promote.sh")

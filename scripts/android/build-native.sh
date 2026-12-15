@@ -21,7 +21,10 @@
 #   --version    version string injected into the Worker (default: dev)
 #   --fetch-ndk  cache the pinned NDK archive in WORK/dl and use it (otherwise
 #                ANDROID_NDK_HOME must be the pinned revision)
-# Needs: bash, curl, tar, unzip, make, patch, gcc (host tools of ncurses), go.
+# CI may set MINION_ANDROID_NATIVE_CACHE=1 for the universal build. WORK/reuse
+# contains only the unpacked NDK and the version-independent tmux, terminfo and
+# license outputs. The workflow keys it on the inputs to this build.
+# Needs: bash, curl, flock, tar, unzip, make, patch, gcc (host tools of ncurses), go.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -70,6 +73,45 @@ publish="$out"
 out="$stage"
 jobs="$(nproc 2>/dev/null || echo 2)"
 
+reuse=""
+if [ "${MINION_ANDROID_NATIVE_CACHE:-0}" = 1 ] && [ "${abis[*]}" = "$ABIS" ] && [ "$fetch_ndk" = 1 ]; then
+  reuse="$(dirname "$cache")/reuse"
+  mkdir -p "$reuse"
+  exec 8>"$reuse.lock"
+  flock 8
+fi
+
+# Keep the checksums and layout of verified cache outputs together. The
+# pinned upstream archives are checked when populating the cache. Restores
+# are checked before using any of the binaries or copying build outputs.
+snapshot() (
+  cd "$1" || exit
+  # Cache extraction can apply a different umask. Compare file types, link
+  # targets and whether the owner can execute each file.
+  find . -printf '%y %P %l\n' | LC_ALL=C sort || exit
+  find . -type f -perm -u=x -printf '%P\n' | LC_ALL=C sort || exit
+  find . -type f -print0 | LC_ALL=C sort -z | xargs -0r sha256sum
+)
+
+restore_reuse() {
+  local dir="$1"
+  [ -d "$dir" ] && [ -f "$dir.manifest" ] || return 1
+  if snapshot "$dir" > "$work/reuse.manifest" && cmp -s "$dir.manifest" "$work/reuse.manifest"; then
+    log "reuse verified ${dir##*/}"
+    return 0
+  fi
+  log "${dir##*/} cache failed verification; rebuilding"
+  return 1
+}
+
+save_reuse() {
+  local from="$1" to="$2"
+  snapshot "$from" > "$work/reuse.manifest"
+  rm -rf "${to:?}"
+  mv -T "$from" "$to"
+  mv -T "$work/reuse.manifest" "$to.manifest"
+}
+
 # Verify the archive on every use. The lock is shared by concurrent builds
 # using the same download cache.
 fetch() (
@@ -96,24 +138,32 @@ fetch() (
 # --- NDK ----------------------------------------------------------------------
 # --fetch-ndk always uses the pinned download (CI images preset ANDROID_NDK_HOME
 # with another NDK revision).
+ndk_dir=""
 if [ "$fetch_ndk" = 1 ] || [ -z "${ANDROID_NDK_HOME:-}" ]; then
   [ "$fetch_ndk" = 1 ] || die "set ANDROID_NDK_HOME to NDK $NDK_VERSION, or pass --fetch-ndk"
-  ndk_dir="$work/ndk"
-  ndk_zip="$cache/android-ndk-$NDK_VERSION-linux.zip"
-  fetch "$NDK_URL" "$NDK_SHA256" "$ndk_zip"
-  mkdir -p "$ndk_dir"
-  unzip -q "$ndk_zip" -d "$ndk_dir"
+  if [ -n "$reuse" ] && restore_reuse "$reuse/ndk"; then
+    ndk_dir="$reuse/ndk"
+  else
+    ndk_dir="$work/ndk"
+    ndk_zip="$cache/android-ndk-$NDK_VERSION-linux.zip"
+    fetch "$NDK_URL" "$NDK_SHA256" "$ndk_zip"
+    mkdir -p "$ndk_dir"
+    unzip -q "$ndk_zip" -d "$ndk_dir"
+  fi
   ANDROID_NDK_HOME="$ndk_dir/android-ndk-$NDK_VERSION"
 fi
 rev="$(sed -n 's/^Pkg.Revision *= *//p' "$ANDROID_NDK_HOME/source.properties" 2>/dev/null || true)"
 [ "$rev" = "$NDK_REVISION" ] || die "the NDK at $ANDROID_NDK_HOME is revision '$rev', versions.lock pins $NDK_REVISION ($NDK_VERSION)"
+if [ -n "$reuse" ] && [ "$ndk_dir" = "$work/ndk" ]; then
+  save_reuse "$ndk_dir" "$reuse/ndk"
+  ANDROID_NDK_HOME="$reuse/ndk/android-ndk-$NDK_VERSION"
+fi
 export ANDROID_NDK_HOME
 tc="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64"
 export NDK_BIN="$tc/bin"
 
 # --- Sources, patches ---------------------------------------------------------
 src="$work/src"
-mkdir -p "$src"
 unpack() { # NAME VERSION URL SHA [MIRROR]...
   local name="$1" ver="$2" url="$3" sha="$4"
   shift 4
@@ -122,9 +172,6 @@ unpack() { # NAME VERSION URL SHA [MIRROR]...
   mkdir -p "$src/$name-$ver"
   tar xzf "$archive" -C "$src/$name-$ver" --strip-components=1
 }
-unpack tmux "$TMUX_VERSION" "$TMUX_URL" "$TMUX_SHA256"
-unpack libevent "$LIBEVENT_VERSION" "$LIBEVENT_URL" "$LIBEVENT_SHA256"
-unpack ncurses "$NCURSES_VERSION" "$NCURSES_URL" "$NCURSES_SHA256" "$NCURSES_MIRROR_URL" "$NCURSES_GNU_URL"
 
 apply_patches() {
   local dir="$1" pdir="$root/android/native/patches" listed=() f sha p
@@ -141,27 +188,40 @@ apply_patches() {
     case " ${listed[*]:-} " in *" $(basename "$p") "*) ;; *) die "patches/$(basename "$p") is not listed in series" ;; esac
   done
 }
-apply_patches "$src/tmux-$TMUX_VERSION"
 
-# --- Host tic (terminfo is compiled with the pinned ncurses, not the host's) --
-host="$work/host"
-log "build the host tic of ncurses $NCURSES_VERSION"
-mkdir -p "$work/build/ncurses-host" "$host"
-(
-  cd "$work/build/ncurses-host"
-  "$src/ncurses-$NCURSES_VERSION/configure" --prefix="$host" --without-shared --with-normal \
-    --without-debug --without-cxx --without-cxx-binding --without-ada --without-manpages --without-tests \
-    --disable-stripping --enable-widec --without-gpm > configure.log 2>&1
-  make -j"$jobs" -C include > make.log 2>&1
-  make -j"$jobs" -C ncurses >> make.log 2>&1
-  make -j"$jobs" -C progs tic >> make.log 2>&1
-  install -D progs/tic "$host/bin/tic"
-) || die "the host tic did not build (see $work/build/ncurses-host/*.log)"
+deps="$work/deps"
+if [ -n "$reuse" ] && restore_reuse "$reuse/deps"; then
+  deps="$reuse/deps"
+else
+  unpack tmux "$TMUX_VERSION" "$TMUX_URL" "$TMUX_SHA256"
+  unpack libevent "$LIBEVENT_VERSION" "$LIBEVENT_URL" "$LIBEVENT_SHA256"
+  unpack ncurses "$NCURSES_VERSION" "$NCURSES_URL" "$NCURSES_SHA256" "$NCURSES_MIRROR_URL" "$NCURSES_GNU_URL"
+  apply_patches "$src/tmux-$TMUX_VERSION"
 
-# --- terminfo -----------------------------------------------------------------
-log "compile the terminfo entries: $TERMINFO_ENTRIES"
-mkdir -p "$out/terminfo"
-"$host/bin/tic" -x -e "$TERMINFO_ENTRIES" -o "$out/terminfo" "$src/ncurses-$NCURSES_VERSION/misc/terminfo.src"
+  # Compile terminfo with the pinned ncurses tic.
+  host="$work/host"
+  log "build the host tic of ncurses $NCURSES_VERSION"
+  mkdir -p "$work/build/ncurses-host" "$host"
+  (
+    cd "$work/build/ncurses-host" &&
+    "$src/ncurses-$NCURSES_VERSION/configure" --prefix="$host" --without-shared --with-normal \
+      --without-debug --without-cxx --without-cxx-binding --without-ada --without-manpages --without-tests \
+      --disable-stripping --enable-widec --without-gpm > configure.log 2>&1 &&
+    make -j"$jobs" -C include > make.log 2>&1 &&
+    make -j"$jobs" -C ncurses >> make.log 2>&1 &&
+    make -j"$jobs" -C progs tic >> make.log 2>&1 &&
+    install -D progs/tic "$host/bin/tic"
+  ) || die "the host tic did not build (see $work/build/ncurses-host/*.log)"
+
+  log "compile the terminfo entries: $TERMINFO_ENTRIES"
+  mkdir -p "$deps/terminfo" "$deps/licenses"
+  "$host/bin/tic" -x -e "$TERMINFO_ENTRIES" -o "$deps/terminfo" "$src/ncurses-$NCURSES_VERSION/misc/terminfo.src"
+  cp "$src/tmux-$TMUX_VERSION/COPYING" "$deps/licenses/tmux-COPYING.txt"
+  cp "$src/libevent-$LIBEVENT_VERSION/LICENSE" "$deps/licenses/libevent-LICENSE.txt"
+  cp "$src/ncurses-$NCURSES_VERSION/COPYING" "$deps/licenses/ncurses-COPYING.txt"
+fi
+
+cp -a "$deps/terminfo" "$deps/licenses" "$out"
 IFS=, read -r -a want <<<"$TERMINFO_ENTRIES"
 for t in "${want[@]}"; do
   [ -f "$out/terminfo/${t:0:1}/$t" ] || die "terminfo entry $t was not compiled"
@@ -178,41 +238,45 @@ build_abi() {
   esac
   local cc="$NDK_BIN/${clang_prefix}${ANDROID_API}-clang"
   [ -x "$cc" ] || die "$cc not found"
-  local prefix="$work/prefix/$abi" b="$work/build/$abi"
-  mkdir -p "$prefix" "$b"
   local cflags="$baseline -O2 -fPIC -ffile-prefix-map=$work=/build -ffile-prefix-map=$root=/src"
   local ldpage="-Wl,-z,max-page-size=$MAX_PAGE_SIZE -Wl,-z,common-page-size=$MAX_PAGE_SIZE"
-  local env_cc=(env "CC=$cc" "AR=$NDK_BIN/llvm-ar" "RANLIB=$NDK_BIN/llvm-ranlib" "STRIP=$NDK_BIN/llvm-strip"
-                "CPPFLAGS=" "CXXFLAGS=$cflags" "PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig" "PKG_CONFIG_PATH=" "PATH=$NDK_BIN:$PATH")
+  if [ "$deps" = "$work/deps" ]; then
+    local prefix="$work/prefix/$abi" b="$work/build/$abi"
+    mkdir -p "$prefix" "$b"
+    local env_cc=(env "CC=$cc" "AR=$NDK_BIN/llvm-ar" "RANLIB=$NDK_BIN/llvm-ranlib" "STRIP=$NDK_BIN/llvm-strip"
+                  "CPPFLAGS=" "CXXFLAGS=$cflags" "PKG_CONFIG_LIBDIR=$prefix/lib/pkgconfig" "PKG_CONFIG_PATH=" "PATH=$NDK_BIN:$PATH")
 
-  log "[$abi] libevent $LIBEVENT_VERSION"
-  mkdir -p "$b/libevent"
-  (cd "$b/libevent" && "${env_cc[@]}" "$src/libevent-$LIBEVENT_VERSION/configure" --host="$host_triple" --prefix="$prefix" \
-      --disable-shared --enable-static --disable-openssl --disable-samples --disable-libevent-regress --disable-debug-mode \
-      CFLAGS="$cflags" LDFLAGS="$ldpage" > configure.log 2>&1 \
-    && "${env_cc[@]}" make -j"$jobs" > make.log 2>&1 && "${env_cc[@]}" make install > install.log 2>&1) \
-    || die "[$abi] libevent failed (see $b/libevent/*.log)"
+    log "[$abi] libevent $LIBEVENT_VERSION"
+    mkdir -p "$b/libevent"
+    (cd "$b/libevent" && "${env_cc[@]}" "$src/libevent-$LIBEVENT_VERSION/configure" --host="$host_triple" --prefix="$prefix" \
+        --disable-shared --enable-static --disable-openssl --disable-samples --disable-libevent-regress --disable-debug-mode \
+        CFLAGS="$cflags" LDFLAGS="$ldpage" > configure.log 2>&1 \
+      && "${env_cc[@]}" make -j"$jobs" > make.log 2>&1 && "${env_cc[@]}" make install > install.log 2>&1) \
+      || die "[$abi] libevent failed (see $b/libevent/*.log)"
 
-  log "[$abi] ncurses $NCURSES_VERSION"
-  mkdir -p "$b/ncurses"
-  (cd "$b/ncurses" && "${env_cc[@]}" "$src/ncurses-$NCURSES_VERSION/configure" --host="$host_triple" --build="$(gcc -dumpmachine)" \
-      --prefix="$prefix" --with-build-cc=gcc --without-shared --with-normal --without-debug --without-cxx --without-cxx-binding \
-      --without-ada --without-manpages --without-tests --without-progs --disable-stripping --enable-widec --enable-pc-files \
-      --with-pkg-config-libdir="$prefix/lib/pkgconfig" --with-termlib --disable-home-terminfo --without-gpm --without-pthread \
-      --enable-overwrite --with-default-terminfo-dir=/system/etc/terminfo --with-terminfo-dirs=/system/etc/terminfo \
-      CFLAGS="$cflags" LDFLAGS="$ldpage" > configure.log 2>&1 \
-    && "${env_cc[@]}" make -j"$jobs" > make.log 2>&1 && "${env_cc[@]}" make install.libs install.includes > install.log 2>&1) \
-    || die "[$abi] ncurses failed (see $b/ncurses/*.log)"
+    log "[$abi] ncurses $NCURSES_VERSION"
+    mkdir -p "$b/ncurses"
+    (cd "$b/ncurses" && "${env_cc[@]}" "$src/ncurses-$NCURSES_VERSION/configure" --host="$host_triple" --build="$(gcc -dumpmachine)" \
+        --prefix="$prefix" --with-build-cc=gcc --without-shared --with-normal --without-debug --without-cxx --without-cxx-binding \
+        --without-ada --without-manpages --without-tests --without-progs --disable-stripping --enable-widec --enable-pc-files \
+        --with-pkg-config-libdir="$prefix/lib/pkgconfig" --with-termlib --disable-home-terminfo --without-gpm --without-pthread \
+        --enable-overwrite --with-default-terminfo-dir=/system/etc/terminfo --with-terminfo-dirs=/system/etc/terminfo \
+        CFLAGS="$cflags" LDFLAGS="$ldpage" > configure.log 2>&1 \
+      && "${env_cc[@]}" make -j"$jobs" > make.log 2>&1 && "${env_cc[@]}" make install.libs install.includes > install.log 2>&1) \
+      || die "[$abi] ncurses failed (see $b/ncurses/*.log)"
 
-  log "[$abi] tmux $TMUX_VERSION"
-  mkdir -p "$b/tmux"
-  (cd "$b/tmux" && "${env_cc[@]}" "$src/tmux-$TMUX_VERSION/configure" --host="$host_triple" --build="$(gcc -dumpmachine)" \
-      --prefix="$prefix" --with-TERM="$TMUX_DEFAULT_TERM" \
-      CFLAGS="$cflags -fPIE" LDFLAGS="-pie $ldpage -Wl,-z,relro,-z,now" > configure.log 2>&1 \
-    && "${env_cc[@]}" make -j"$jobs" > make.log 2>&1) || die "[$abi] tmux failed (see $b/tmux/*.log)"
+    log "[$abi] tmux $TMUX_VERSION"
+    mkdir -p "$b/tmux"
+    (cd "$b/tmux" && "${env_cc[@]}" "$src/tmux-$TMUX_VERSION/configure" --host="$host_triple" --build="$(gcc -dumpmachine)" \
+        --prefix="$prefix" --with-TERM="$TMUX_DEFAULT_TERM" \
+        CFLAGS="$cflags -fPIE" LDFLAGS="-pie $ldpage -Wl,-z,relro,-z,now" > configure.log 2>&1 \
+      && "${env_cc[@]}" make -j"$jobs" > make.log 2>&1) || die "[$abi] tmux failed (see $b/tmux/*.log)"
+    mkdir -p "$deps/$abi"
+    "$NDK_BIN/llvm-strip" --strip-unneeded -o "$deps/$abi/libtmux.so" "$b/tmux/tmux"
+    chmod 755 "$deps/$abi/libtmux.so"
+  fi
   mkdir -p "$out/$abi"
-  "$NDK_BIN/llvm-strip" --strip-unneeded -o "$out/$abi/libtmux.so" "$b/tmux/tmux"
-  chmod 755 "$out/$abi/libtmux.so"
+  install -m 755 "$deps/$abi/libtmux.so" "$out/$abi/libtmux.so"
 
   log "[$abi] Worker (cgo, $cc)"
   local commit date
@@ -241,11 +305,7 @@ build_abi() {
 
 for abi in "${abis[@]}"; do build_abi "$abi"; done
 
-# --- Notices and manifest -----------------------------------------------------
-mkdir "$out/licenses"
-cp "$src/tmux-$TMUX_VERSION/COPYING" "$out/licenses/tmux-COPYING.txt"
-cp "$src/libevent-$LIBEVENT_VERSION/LICENSE" "$out/licenses/libevent-LICENSE.txt"
-cp "$src/ncurses-$NCURSES_VERSION/COPYING" "$out/licenses/ncurses-COPYING.txt"
+# --- Manifest -----------------------------------------------------------------
 (
   cd "$out"
   {
@@ -258,5 +318,8 @@ cp "$src/ncurses-$NCURSES_VERSION/COPYING" "$out/licenses/ncurses-COPYING.txt"
   find "${abis[@]}" terminfo licenses native-manifest.txt -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
   sha256sum -c --quiet SHA256SUMS
 )
+if [ -n "$reuse" ] && [ "$deps" = "$work/deps" ]; then
+  save_reuse "$deps" "$reuse/deps"
+fi
 mv -T "$out" "$publish"
 log "done: $publish"

@@ -11,9 +11,31 @@ import (
 
 const fakeReleaseList = `#!/usr/bin/env bash
 set -euo pipefail
-[ "$#" -eq 5 ]
-[ "$1 $2 $3 $4" = "api --paginate repos/patrick-1984/ai-minion/releases --jq" ]
-jq -r "$5" "$RELEASE_LIST"
+case "$1" in
+api)
+  [ "$#" -eq 5 ]
+  [ "$1 $2 $3 $4" = "api --paginate repos/patrick-1984/ai-minion/releases --jq" ]
+  jq -r "$5" "$RELEASE_LIST" ;;
+release)
+  [ "$3" = v1.10.0 ]
+  case "$2" in
+  view) printf '%s\n' '{"tagName":"v1.10.0","isDraft":false,"isPrerelease":false}' ;;
+  download)
+    [ "$6" = --dir ]
+    [ "${*:8}" = '--pattern release-manifest.json --pattern release-manifest.json.sigstore.json' ]
+    cp "$FIXTURE_DIR"/release-manifest.json "$FIXTURE_DIR"/release-manifest.json.sigstore.json "$7" ;;
+  *) exit 42 ;;
+  esac ;;
+*) exit 42 ;;
+esac
+`
+
+const fakePlanSignature = `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == verify-blob && "$2" == --bundle ]]
+[[ "$*" == *'--certificate-identity https://github.com/patrick-1984/ai-minion/.github/workflows/release.yml@refs/tags/v1.10.0 '* ]]
+[[ "$*" == *'--certificate-oidc-issuer https://token.actions.githubusercontent.com '* ]]
+[ "$(cat "$3")" = valid ]
 `
 
 const fakeReleaseConfig = `#!/usr/bin/env bash
@@ -37,11 +59,14 @@ func newPlanFixture(t *testing.T) planFixture {
 	dir := t.TempDir()
 	writeReleaseFixture(t, dir, "gh", fakeReleaseList)
 	writeReleaseFixture(t, dir, "git", fakeReleaseConfig)
+	writeReleaseFixture(t, dir, "cosign", fakePlanSignature)
 	p := planFixture{t: t, dir: dir, config: filepath.Join(dir, "ARTIFACTS"), pages: filepath.Join(dir, "releases.json")}
 	p.env = []string{
 		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"RELEASE_CONFIG=" + p.config, "RELEASE_LIST=" + p.pages,
+		"RELEASE_CONFIG=" + p.config, "RELEASE_LIST=" + p.pages, "FIXTURE_DIR=" + dir,
 	}
+	p.write("release-manifest.json", `{"schema":1,"version":"v1.10.0"}`)
+	p.write("release-manifest.json.sigstore.json", "valid\n")
 	p.write("releases.json", `[
 		{"tag_name":"v1.10.3","draft":false,"prerelease":false},
 		{"tag_name":"v1.10.2","draft":true,"prerelease":false},
@@ -129,6 +154,23 @@ func TestReleaseSelectAllAllowsFirstRelease(t *testing.T) {
 		"true", "true", "true", "true")
 	if res := p.plan("v1.10.3", "hub-image"); res.code == 0 || res.stdout != "" {
 		t.Errorf("partial release without a prior stable release passed: %+v", res)
+	}
+}
+
+func TestReleaseSelectChecksTheCarryBaselineBeforeEmittingAPlan(t *testing.T) {
+	for _, tc := range []struct{ name, manifest, bundle, message string }{
+		{"bad signature", `{"schema":1,"version":"v1.10.0"}`, "invalid", "cosign bundle"},
+		{"wrong version", `{"schema":1,"version":"v1.9.9"}`, "valid", "invalid release manifest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPlanFixture(t)
+			p.write("release-manifest.json", tc.manifest)
+			p.write("release-manifest.json.sigstore.json", tc.bundle)
+			res := p.plan("v1.10.3", "hub-image")
+			if res.code == 0 || res.stdout != "" || !strings.Contains(res.stderr, tc.message) {
+				t.Errorf("unverified baseline did not fail before plan outputs: %+v", res)
+			}
+		})
 	}
 }
 

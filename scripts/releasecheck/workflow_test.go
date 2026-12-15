@@ -24,8 +24,8 @@ func jobBlock(t *testing.T, doc, name string) string {
 	return rest[:next[0]+1]
 }
 
-// A release requires success for every exact-commit check and every selected
-// builder. Only builders omitted by the plan may skip.
+// Draft assembly requires source evidence or success from the corresponding
+// reusable workflow as well as success from every selected builder.
 func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 	doc := readRepoFile(t, ".github/workflows/release.yml")
 	on := section(t, doc, "on")
@@ -37,7 +37,13 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 	mustNotContain(t, "on", on, "branches:")
 	plan := jobBlock(t, doc, "plan")
 	mustContain(t, "plan job", plan, "inputs.artifacts", "scripts/release/select.sh", "GITHUB_OUTPUT",
-		"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}")
+		"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "actions: read", "contents: read",
+		`ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}`,
+		`e2e_trusted: ${{ steps.evidence.outputs.e2e_trusted }}`,
+		`scripts/release/ci-evidence.sh "$TAG"`, "sigstore/cosign-installer@")
+	if strings.Index(plan, "scripts/release/select.sh") > strings.Index(plan, "scripts/release/ci-evidence.sh") {
+		t.Error("the plan must verify the carry baseline before waiting for source evidence")
+	}
 	mustNotContain(t, "plan script", strings.Join(runSteps(plan), "\n"), "${{ inputs.artifacts }}")
 	release := jobBlock(t, doc, "release")
 	mustContain(t, "release job", release, "!cancelled() && github.ref_type == 'tag'",
@@ -46,15 +52,16 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 	if needs == nil {
 		t.Fatal("the release job has no needs list")
 	}
-	for _, j := range []string{"plan", "snapshot", "tests-lint", "tests-distro-tmux", "tests-tmux-3-8", "tests-tmux-3-0", "tests-vuln", "tests-cross", "tests-e2e", "e2e-docker"} {
+	for _, j := range []string{"plan", "snapshot", "ci", "e2e"} {
 		if !strings.Contains(needs[1], "- "+j+"\n") {
 			t.Errorf("the release job must need %s", j)
 		}
 		jobBlock(t, doc, j)
-		mustContain(t, "release gate", release, "needs."+j+".result == 'success'")
-	}
-	for _, j := range []string{"tests-lint", "tests-distro-tmux", "tests-tmux-3-8", "tests-vuln", "tests-cross"} {
-		mustContain(t, j, jobBlock(t, doc, j), "if: github.ref_type == 'tag'")
+		if j == "plan" || j == "snapshot" {
+			mustContain(t, "release gate", release, "needs."+j+".result == 'success'")
+			continue
+		}
+		mustContain(t, "release gate", release, "(needs.plan.outputs."+j+"_trusted == 'true' && needs."+j+".result == 'skipped') ||\n       needs."+j+".result == 'success'")
 	}
 
 	mustContain(t, "workflow env", section(t, doc, "env"), "KO_VERSION: v0.19.1", "COSIGN_VERSION: v3.1.4")
@@ -104,6 +111,27 @@ func TestReleaseAssemblesSameRunArtifactsBeforeSigning(t *testing.T) {
 	}
 }
 
+func TestAndroidReleaseWaitsForTheUnsignedBuildAndTestsBeforeSigning(t *testing.T) {
+	doc := readRepoFile(t, ".github/workflows/android-release.yml")
+	build := jobBlock(t, doc, "android-apk")
+	mustContain(t, "unsigned Android build", build, "uses: ./.github/workflows/android-apk.yml", "build_only: true")
+	mustNotContain(t, "unsigned Android build", build, "needs:", "secrets:", "KEYSTORE")
+	sign := jobBlock(t, doc, "sign")
+	mustContain(t, "Android signing gate", sign, "needs: [tests, android-apk]", "uses: ./.github/workflows/android-sign.yml",
+		"MINION_ANDROID_KEYSTORE_BASE64", "MINION_ANDROID_KEYSTORE_PASSWORD")
+	mustNotContain(t, "Android signing gate", sign, "always()", "!cancelled()")
+	publish := jobBlock(t, doc, "release")
+	mustContain(t, "Android publication gate", publish, "needs: sign", "name: android-apk-signed")
+	mustNotContain(t, "Android publication gate", publish, "always()", "!cancelled()")
+
+	apk := readRepoFile(t, ".github/workflows/android-apk.yml")
+	mustContain(t, "native Android cache", jobBlock(t, apk, "build"), "actions/cache/restore@", "actions/cache/save@",
+		"android/native/versions.lock", "android/native/patches/**", "scripts/android/build-native.sh",
+		"github.ref_name == github.event.repository.default_branch", "name: android-apk-unsigned")
+	mustContain(t, "full release signing", jobBlock(t, apk, "sign"), "needs: build", "!inputs.build_only",
+		"uses: ./.github/workflows/android-sign.yml")
+}
+
 // runSteps returns every "run:" step of a workflow as its command text: the
 // value of a single-line "run: cmd", or the dedented lines of a "run: |"
 // block. The workflow files are read as text on purpose (the project has no
@@ -151,59 +179,18 @@ func runSteps(doc string) []string {
 	return steps
 }
 
-// topEnv returns the entries ("KEY: value") of the top-level env: block.
-func topEnv(t *testing.T, doc string) []string {
-	t.Helper()
-	var entries []string
-	for _, l := range strings.Split(section(t, doc, "env"), "\n")[1:] {
-		l = strings.TrimSpace(l)
-		if l != "" && !strings.HasPrefix(l, "#") {
-			entries = append(entries, l)
-		}
-	}
-	return entries
-}
-
-// The tag test jobs run the same steps as ci.yml: every "run:" step and every
-// top-level env entry of ci.yml appears verbatim in release.yml (and as often
-// as in ci.yml), so a step added to ci.yml later fails this test until
-// release.yml repeats it.
+// The fallback calls the entire source workflow at the release tag.
 func TestReleaseWorkflowRunsTheCISuite(t *testing.T) {
 	rel := readRepoFile(t, ".github/workflows/release.yml")
-	ci := readRepoFile(t, ".github/workflows/ci.yml")
-
-	ciSteps := runSteps(ci)
-	if len(ciSteps) < 10 {
-		t.Fatalf("parsed only %d run steps from ci.yml, the parser is broken", len(ciSteps))
-	}
-	relCount := map[string]int{}
-	for _, s := range runSteps(rel) {
-		relCount[s]++
-	}
-	ciCount := map[string]int{}
-	for _, s := range ciSteps {
-		ciCount[s]++
-	}
-	for step, n := range ciCount {
-		if relCount[step] < n {
-			t.Errorf("release.yml runs this ci.yml step %d time(s), want at least %d:\n%s", relCount[step], n, step)
-		}
-	}
-
-	ciEnv := topEnv(t, ci)
-	if len(ciEnv) == 0 {
-		t.Fatal("ci.yml has no top-level env entries, the parser is broken")
-	}
-	relEnv := strings.Join(topEnv(t, rel), "\n")
-	for _, e := range ciEnv {
-		if !strings.Contains("\n"+relEnv+"\n", "\n"+e+"\n") {
-			t.Errorf("release.yml lacks the ci.yml env entry %q", e)
-		}
-	}
+	fallback := jobBlock(t, rel, "ci")
+	mustContain(t, "CI fallback", fallback, "needs: plan", "uses: ./.github/workflows/ci.yml",
+		"if: github.ref_type == 'tag' && needs.plan.outputs.ci_trusted != 'true'")
+	mustNotContain(t, "CI fallback", fallback, "steps:", "secrets:", "write")
+	mustNotContain(t, "release workflow", rel, "  tests-lint:", "  tests-distro-tmux:",
+		"  tests-tmux-3-8:", "  tests-tmux-3-0:", "  tests-vuln:", "  tests-cross:")
 }
 
-// The parser behind TestReleaseWorkflowRunsTheCISuite sees single-line and
-// block steps and the entries of the top-level env.
+// The parser sees both single-line and block steps.
 func TestRunStepsParser(t *testing.T) {
 	doc := "env:\n  A: b\n  # c\n  D: \"e\"\njobs:\n  j:\n    steps:\n      - name: x\n        run: one\n" +
 		"      - name: y\n        run: |\n          set -e\n\n          two\n            indented\n      - name: z\n        run: three\n"
@@ -212,9 +199,6 @@ func TestRunStepsParser(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("runSteps = %q, want %q", got, want)
 	}
-	if env := topEnv(t, doc); strings.Join(env, "|") != `A: b|D: "e"` {
-		t.Errorf("topEnv = %q", env)
-	}
 }
 
 // Every action is pinned to a commit SHA. Only the publisher can make the
@@ -222,7 +206,7 @@ func TestRunStepsParser(t *testing.T) {
 func TestReleaseWorkflowIsPinnedAndNeverPublishes(t *testing.T) {
 	pinned := regexp.MustCompile(`^[\w./-]+@[0-9a-f]{40}( #.*)?$`)
 	local := regexp.MustCompile(`^\./\.github/workflows/[\w.-]+\.yml$`)
-	for _, path := range []string{".github/workflows/release.yml", ".github/workflows/android-apk.yml", ".github/workflows/tray.yml"} {
+	for _, path := range []string{".github/workflows/release.yml", ".github/workflows/android-apk.yml", ".github/workflows/android-sign.yml", ".github/workflows/tray.yml"} {
 		doc := readRepoFile(t, path)
 		for _, m := range regexp.MustCompile(`(?m)^\s*(?:- )?uses: (.*)$`).FindAllStringSubmatch(doc, -1) {
 			if u := strings.TrimSpace(m[1]); !pinned.MatchString(u) && !local.MatchString(u) {
