@@ -172,9 +172,12 @@ else
   read -r hub worker android tray <<< "$flags"
   # Release-Only narrows the plan to the named components (a change whose
   # effect is limited to them although its paths are shared, for example Go
-  # code that runs only in the Android build). Several trailers add up. It is
+  # code that runs only in the Android build). It is a release-wide decision,
+  # so it is read from the released commit itself (the merge commit of the
+  # release pull request), never from earlier commits of the range, where it
+  # could hide a later unrelated change. Several trailers add up. It is
   # applied before Release-Rebuild, so a rebuild can still be added.
-  only=$(git log --no-show-signature --format='%(trailers:key=Release-Only,valueonly,unfold)' "$base..$commit")
+  only=$(git log -1 --no-show-signature --format='%(trailers:key=Release-Only,valueonly,unfold)' "$commit")
   if [[ -n ${only//[[:space:]]/} ]]; then
     keep_hub=false keep_worker=false keep_android=false keep_tray=false
     while IFS= read -r value; do

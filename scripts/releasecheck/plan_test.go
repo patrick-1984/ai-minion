@@ -251,9 +251,12 @@ func TestReleasePlanReleaseOnlyNarrows(t *testing.T) {
 	if !strings.Contains(res.stderr, "narrowed by Release-Only") {
 		t.Errorf("the narrowing is not reported: %q", res.stderr)
 	}
-	f.commit("Add the tray\n\nRelease-Rebuild: tray")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", false, false, true, true)
-	f.commit("Keep the Hub as well\n\nRelease-Only: hub")
+	// Only the released commit narrows: a trailer of an earlier commit does
+	// not hide a later change.
+	f.write("internal/hub/web/page.go", "a later Hub fix\n")
+	f.commit("Hub fix")
+	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, true, true, false)
+	f.commit("Merge the release\n\nRelease-Only: android, hub\nRelease-Only: tray\nRelease-Rebuild: tray")
 	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, false, true, true)
 	for _, invalid := range []string{"worker,", "typo", "android, nothing"} {
 		f.head = base

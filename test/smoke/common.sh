@@ -185,11 +185,19 @@ smoke_asset_manifest() {
 # are all there: checksums.txt and release-manifest.json with their cosign
 # bundles, and each installer script that exists with its matching bundle.
 smoke_require_signed_assets() {
-	local dir=$1 f
+	local dir=$1 f name
 	for f in checksums.txt release-manifest.json; do
 		[ -f "$dir/$f" ] || smoke_die "the release has no $f"
 		[ -f "$dir/$f.sigstore.json" ] || smoke_die "the release has no cosign bundle $f.sigstore.json"
 	done
+	# A complete download has every payload that checksums.txt lists: a
+	# release whose only rebuilt asset (a component release) went missing
+	# must not pass.
+	while read -r _ name; do
+		name=${name#\*}
+		[ -n "$name" ] || continue
+		[ -f "$dir/$name" ] || smoke_die "the release has no $name, which its checksums.txt lists"
+	done <"$dir/checksums.txt"
 	for f in "${smoke_signed_scripts[@]}"; do
 		if [ -f "$dir/$f" ] || [ -f "$dir/$f.sigstore.json" ]; then
 			[ -f "$dir/$f" ] || smoke_die "the release has a $f.sigstore.json but no $f"

@@ -157,7 +157,10 @@ components of what the paths selected, for a change whose effect is limited to
 them although its paths are shared, for example Go code that runs only in the
 Android build (v0.35.1: the app install fix in `internal/filexfer` and
 `internal/worker/agent`, reachable only when `runtime.GOOS == "android"`). It is
-applied before `Release-Rebuild`. State the reason in the pull request.
+a release-wide decision, so only the released commit counts: put it in the
+body of the merge commit of the release pull request, after checking the whole
+range with `scripts/release-plan.sh vX.Y.Z HEAD`. It is applied before
+`Release-Rebuild`. State the reason in the pull request.
 
 | Paths | Components rebuilt |
 | --- | --- |
