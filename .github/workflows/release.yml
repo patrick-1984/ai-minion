@@ -389,7 +389,10 @@ jobs:
           android=$(jq -er '."android-apk"' <<<"$components")
           printf 'components=%s\nworker=%s\nandroid=%s\n' "$components" "$worker" "$android" >>"$GITHUB_OUTPUT"
       - name: Check that the release payloads are complete and generate their checksums
-        run: scripts/release/checksums.sh "$TAG" dist
+        run: |
+          set -euo pipefail
+          for name in bootstrap.sh install.sh install.ps1 android.sh esp32.sh; do cp "deploy/$name" "dist/$name"; done
+          scripts/release/checksums.sh "$TAG" dist
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         if: needs.plan.outputs.build_hub == 'true'
         with:
@@ -440,7 +443,6 @@ jobs:
           extras=()
           installers=()
           for name in bootstrap.sh install.sh install.ps1 android.sh esp32.sh; do
-            cp "deploy/$name" "dist/$name"
             extras+=(--extra "dist/$name")
             installers+=("dist/$name")
           done

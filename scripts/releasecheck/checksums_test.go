@@ -22,6 +22,8 @@ func TestReleaseChecksumsRequireEveryPayload(t *testing.T) {
 		"minion-android-0.35.1-rc.2.apk", "minion-tray-0.35.1-rc.2-darwin-universal.tar.gz",
 		"minion-tray-0.35.1-rc.2-windows-amd64.zip", "minion-tray-0.35.1-rc.2-windows-arm64.zip",
 		"minion-tray-0.35.1-rc.2-linux-amd64.tar.gz", "minion-tray-0.35.1-rc.2-linux-arm64.tar.gz",
+		// The installer scripts are listed too (each also has its own bundle).
+		"bootstrap.sh", "install.sh", "install.ps1", "android.sh", "esp32.sh",
 	}
 	for _, suffix := range workerArchiveSuffixes {
 		name := "minion_0.35.1-rc.2_" + suffix
@@ -46,7 +48,7 @@ func TestReleaseChecksumsRequireEveryPayload(t *testing.T) {
 			t.Fatalf("checksums (exit %d): %s (%v)\ngot:\n%s\nwant:\n%s", res.code, res.combined(), err, got, want.String())
 		}
 	}
-	for _, unexpected := range []string{"bootstrap.sh", "release-manifest.json", ".unexpected"} {
+	for _, unexpected := range []string{"bootstrap.sh.sigstore.json", "release-manifest.json", ".unexpected"} {
 		writeReleaseFixture(t, dir, unexpected, "not a payload")
 		if res := verify(); res.code == 0 || !strings.Contains(res.stderr, unexpected) {
 			t.Errorf("unexpected payload %s was accepted (exit %d): %s", unexpected, res.code, res.combined())
@@ -61,5 +63,12 @@ func TestReleaseChecksumsRequireEveryPayload(t *testing.T) {
 	}
 	if res := verify(); res.code == 0 || !strings.Contains(res.stderr, omitted) {
 		t.Errorf("missing payload %s was accepted (exit %d): %s", omitted, res.code, res.combined())
+	}
+	writeReleaseFixture(t, dir, omitted, omitted+" bytes")
+	if err := os.Remove(filepath.Join(dir, "esp32.sh")); err != nil {
+		t.Fatal(err)
+	}
+	if res := verify(); res.code == 0 || !strings.Contains(res.stderr, "esp32.sh") {
+		t.Errorf("missing installer esp32.sh was accepted (exit %d): %s", res.code, res.combined())
 	}
 }

@@ -11,6 +11,9 @@ release_stable_pattern='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 release_tag_pattern="^${release_stable_pattern}(-rc\.[1-9][0-9]*)?$"
 release_artifacts=(hub-image worker-linux worker-macos worker-windows worker-packages
   android-apk tray-linux tray-windows tray-macos)
+# The installer scripts come fresh from deploy/ in every release. checksums.txt
+# lists them with the payloads; each is also signed on its own.
+release_installers=(bootstrap.sh install.sh install.ps1 android.sh esp32.sh)
 
 release_die() { printf '%s: %s\n' "${0##*/}" "$*" >&2; exit 1; }
 release_require_tag() { [[ $1 =~ $release_tag_pattern ]] || release_die "invalid release tag: $1"; }

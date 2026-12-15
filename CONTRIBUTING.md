@@ -236,6 +236,6 @@ package version and SBOM bytes stay as they were built.
 `scripts/release/carry-hub-image.sh` tags the previous Hub image digest for
 the new version and signs it. `scripts/release/checksums.sh` refuses an
 incomplete or unexpected payload set and writes `checksums.txt` over all
-payloads, built and carried. The signed `components` object of
+payloads, built and carried, and the installer scripts. The signed `components` object of
 `release-manifest.json` records the release that built each artifact (keys
 are the artifact names; v0.35.1 used `hub`, `worker`, `android` and `tray`).

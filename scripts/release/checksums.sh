@@ -16,6 +16,7 @@ declare -A expected=()
 for artifact in "${release_artifacts[@]}"; do
   while IFS= read -r name; do expected[$name]=1; done < <(release_payloads "$artifact" "$tag")
 done
+for name in "${release_installers[@]}"; do expected[$name]=1; done
 for name in "${!expected[@]}"; do
   [[ -f $dir/$name && ! -L $dir/$name ]] || release_die "missing or non-regular payload: $name"
 done
