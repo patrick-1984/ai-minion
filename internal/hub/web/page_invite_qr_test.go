@@ -80,7 +80,7 @@ func TestInvitationDevicesPanel(t *testing.T) {
 		mustHave(t, body, `data-devices="`+devA+` `+devB+`"`, "data-at-once", "data-poll", "Approve this device",
 			"Compare all six words", `<span class="fp-words">orbit-canvas-tiger-melody-rapid-salt</span>`, "android/arm64", "<code>192.0.2.44</code>",
 			`hx-post="/invitations/`+codePartly+`/devices/`+devB+`/approve" hx-target="#invite-result-`+codePartly+`"`,
-			`<input type="hidden" name="fingerprint" value="`+fp+`">`, "Approve pixel-8",
+			`<input type="hidden" name="fingerprint" value="`+fp+`">`, "<span>Approve</span><span class=\"sr-only\"> pixel-8</span>",
 			`hx-post="/invitations/`+codePartly+`/devices/`+devB+`/reject"`, `hx-confirm="Reject pixel-8?`,
 			"Joined, approved at once by this invitation.", `href="/workers/`+devA+`"`,
 			"Waiting for another device to use this code… 2 of 3 uses left.")
@@ -258,7 +258,8 @@ func TestRevealPanel(t *testing.T) {
 	withCodes(t)
 	r := httptest.NewRequest(http.MethodGet, "https://hub.example.com:8443/auth/reauth/oidc/callback", nil)
 	got := string(RevealPanel(r, codeUnused, codeShort))
-	mustHave(t, got, `data-invite-qr="`+codeUnused+`"`, `<dialog class="qr-dialog"`, `data-invite-wait="`+codeUnused+`"`, codeShort)
+	mustHave(t, got, `data-invite-qr="`+codeUnused+`"`, `<dialog class="qr-dialog"`, `data-invite-wait="`+codeUnused+`"`, codeShort,
+		`class="icon-sprite"`)
 	if RevealPanel(r, codeUnused, "MN-H7Q4") != "" {
 		t.Error("a panel for a bad code")
 	}

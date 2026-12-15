@@ -222,10 +222,10 @@ or is 204 when nothing changed. data-devices lists the ids of its devices, so th
   <div class="row-actions">
     <form method="post" action="{{.ApproveURL}}" hx-post="{{.ApproveURL}}" hx-target="#invite-result-{{$.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button">
       <input type="hidden" name="fingerprint" value="{{.Fingerprint}}">
-      <button type="submit" class="btn" data-control="approve">{{template "icon" "i-check"}}<span>Approve {{.Name}}</span></button>
+      <button type="submit" class="btn" data-control="approve">{{template "icon" "i-check"}}<span>Approve</span><span class="sr-only"> {{.Name}}</span></button>
     </form>
     <form method="post" action="{{.RejectURL}}" hx-post="{{.RejectURL}}" hx-target="#invite-result-{{$.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button" hx-confirm="Reject {{.Name}}? It is removed and cannot connect again with its key.">
-      <button type="submit" class="btn btn-danger" data-control="reject">{{template "icon" "i-trash"}}<span>Reject</span></button>
+      <button type="submit" class="btn btn-danger" data-control="reject">{{template "icon" "i-trash"}}<span>Reject</span><span class="sr-only"> {{.Name}}</span></button>
     </form>
   </div>{{else}}<p class="invite-joined">{{template "icon" "i-check"}}<span>{{if .AtOnce}}Joined, approved at once by this invitation.{{else}}Approved. It receives operations within moments.{{end}}</span> <a href="{{.WorkerURL}}">Open {{.Name}}</a></p>{{end}}
 </li>{{end}}</ul>

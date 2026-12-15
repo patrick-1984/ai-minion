@@ -375,8 +375,13 @@ func RevealPanel(r *http.Request, invitationID, code string) template.HTML {
 	if q == nil {
 		return ""
 	}
+	// The page has no icon sprite of its own: the panel's icons come with it.
 	var buf bytes.Buffer
-	if err := invitationFragments().ExecuteTemplate(&buf, "invite_qr", q); err != nil {
+	t := invitationFragments()
+	if err := t.ExecuteTemplate(&buf, "icons", nil); err != nil {
+		return ""
+	}
+	if err := t.ExecuteTemplate(&buf, "invite_qr", q); err != nil {
 		return ""
 	}
 	return template.HTML(buf.String()) //nolint:gosec // rendered by html/template
