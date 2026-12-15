@@ -156,7 +156,8 @@ func inviteDevicePath(id, worker, action string) string {
 
 // inviteDevices reads the wait panel of invitation id as the signed-in user:
 // the code from invitation_list, the Workers that enrolled with it from
-// workers_list (every user's only when the code is not the viewer's own).
+// workers_list (an admin's list of every user's Workers: a device of the code
+// that an admin reassigned stays in the panel).
 func inviteDevices(r *http.Request, c OpCaller, u pageUser, id string) (InviteDevices, error) {
 	out := InviteDevices{ID: id}
 	var codes ops.InvitationCodeListResult
@@ -176,7 +177,7 @@ func inviteDevices(r *http.Request, c OpCaller, u pageUser, id string) (InviteDe
 	}
 	out.AtOnce, out.MaxUses = code.ApproveAtOnce, code.MaxUses
 	var list ops.WorkersListResult
-	if err := c.CallOp(r, ops.OpWorkersList, ops.WorkersListArgs{All: u.Admin && code.Creator != u.ID}, &list); err != nil {
+	if err := c.CallOp(r, ops.OpWorkersList, ops.WorkersListArgs{All: u.Admin}, &list); err != nil {
 		return out, err
 	}
 	var mine []ops.WorkerInfo
@@ -329,8 +330,9 @@ func handleInviteApprove(w http.ResponseWriter, r *http.Request, c OpCaller, u p
 }
 
 // handleInviteReject removes a device of the wait panel that still waits for
-// approval: it reads the device again first and refuses one that was approved
-// meanwhile (its own page removes it on purpose).
+// approval: it reads the device again first, and the removal itself
+// (only_pending) refuses one that was approved meanwhile, in its transaction
+// (its own page removes such a Worker on purpose).
 func handleInviteReject(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 	id, worker := r.PathValue("id"), r.PathValue("worker")
 	if !ops.ValidUUIDv7(id) || !ops.ValidUUIDv7(worker) {
@@ -349,7 +351,9 @@ func handleInviteReject(w http.ResponseWriter, r *http.Request, c OpCaller, u pa
 		writeResultError(w, d.Name+" was approved meanwhile, so it was not rejected. Remove it on its Worker page if you mean to.")
 		return
 	}
-	args := ops.WorkerRemoveArgs{WriteArgs: newWriteArgs(), WorkerID: worker}
+	// only_pending: the Hub checks again, in the removal itself, that the
+	// device still waits for approval.
+	args := ops.WorkerRemoveArgs{WriteArgs: newWriteArgs(), WorkerID: worker, OnlyPending: true}
 	var res ops.WriteResult
 	if err := c.CallOp(r, ops.OpWorkerRemove, args, &res); err != nil {
 		writeResultError(w, failureText(err))

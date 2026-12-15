@@ -369,11 +369,30 @@ func handleInvitationReveal(w http.ResponseWriter, r *http.Request, c OpCaller, 
 	out := codeRevealed{ID: args.ID, PairingID: code.PairingID(), Code: code.String()}
 	if server := usableHubURL(r); server != "" {
 		out.Command = api.WorkerUpCommand(server, code)
-		// Whether the code approves at once is not in this answer: the wait
-		// panel says it on its first poll, and the page shows the warning.
-		out.QR = newInviteQR(server, args.ID, code.PairingID(), code.String(), false)
+		// The QR code comes with the warning of a code that approves at once
+		// from the start: the mode is read as the same user, and without it
+		// the answer shows no QR code.
+		if atOnce, ok := codeApprovesAtOnce(r, c, args.ID); ok {
+			out.QR = newInviteQR(server, args.ID, code.PairingID(), code.String(), atOnce)
+		}
 	}
 	writeFragmentTemplate(w, invitationFragments(), "code_revealed", out)
+}
+
+// codeApprovesAtOnce reports whether the invitation code id approves its
+// Worker at once, read with invitation_list as the signed-in user; ok is
+// false when it cannot be read.
+func codeApprovesAtOnce(r *http.Request, c OpCaller, id string) (atOnce, ok bool) {
+	var res ops.InvitationCodeListResult
+	if err := c.CallOp(r, ops.OpInvitationList, ops.InvitationCodeListArgs{}, &res); err != nil {
+		return false, false
+	}
+	for _, i := range res.Invitations {
+		if i.ID == id {
+			return i.ApproveAtOnce, true
+		}
+	}
+	return false, false
 }
 
 func handleKeyRevoke(w http.ResponseWriter, r *http.Request, _ OpCaller, _ pageUser) {

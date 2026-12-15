@@ -560,7 +560,7 @@ var revealTemplate = template.Must(template.New("reveal").Parse(`<!doctype html>
 <meta name="csrf-token" content="{{.CSRF}}"><meta name="htmx-config" content='{"includeIndicatorStyles":false}'>
 <script src="/static/theme.js"></script><script src="/static/htmx.min.js" defer></script><script src="/static/forms.js" defer></script>
 <script src="/onboarding.js" defer></script>{{end}}</head>
-<body{{if .Panel}} hx-headers='{"X-Minion-CSRF":"{{.CSRF}}"}'{{end}}><main class="card auth-card{{if .Panel}} reveal-card{{end}}">{{if .Code}}<h1>Invitation code</h1>
+<body{{if .Panel}} hx-headers='{"X-Minion-CSRF":"{{.CSRF}}"}'{{end}}>{{if .Panel}}<div id="flash-area" aria-live="polite"></div>{{end}}<main class="card auth-card{{if .Panel}} reveal-card{{end}}">{{if .Code}}<h1>Invitation code</h1>
 {{if .Panel}}<p>You signed in again for this invitation. Scan the QR code with the Minion app, or type the code on the new Worker when <code>minion worker up</code> asks for it.</p>
 {{.Panel}}{{else}}<p>You signed in again for this invitation. Type the code on the new Worker when <code>minion worker up</code> asks for it.</p>
 <p><strong><code>{{.Code}}</code></strong></p>{{end}}

@@ -166,6 +166,17 @@ const withB = panel(['B', 'C'], { 'data-poll': '' });
 swap(withB);
 if (dialog.open || withB.scrolled !== 1) fail('a replacement device was not noticed');
 
+// The last device of a code ends it while the large QR code is open: the dialog
+// closes, the code is marked and the page still moves to the new device.
+fire('click', { target: thumb });
+const last = panel(['B', 'C', 'D'], { 'data-ended': '', 'data-poll': '' });
+swap(last);
+if (dialog.open || last.scrolled !== 1 || !box.classes.has('invite-qr-ended')) fail('the last device with the large QR code open');
+// A poll that timed out backs off like a failed one.
+fire('htmx:timeout', { target: last });
+const atTimeout = polls.length;
+tick();
+if (polls.length !== atTimeout) fail('no back-off after a timed-out poll');
 // An ended code: the dialog closes and the QR code is marked.
 fire('click', { target: thumb });
 const ended = panel(['B', 'C'], { 'data-ended': '' });

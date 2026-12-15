@@ -93,7 +93,7 @@ func TestInvitationDevicesPanel(t *testing.T) {
 		if strings.Index(body, devA) > strings.Index(body, devB) {
 			t.Error("the devices are not in the order they enrolled")
 		}
-		// The creator's own list holds every device of the code.
+		// A user reads their own Workers.
 		if c := f.called(ops.OpWorkersList); len(c) != 1 || c[0].Args["all"] != nil {
 			t.Errorf("workers_list calls = %+v", c)
 		}
@@ -131,16 +131,17 @@ func TestInvitationDevicesPanel(t *testing.T) {
 			t.Errorf("changed = %d", rec.Code)
 		}
 	})
-	t.Run("an admin and another user's code", func(t *testing.T) {
-		codes := sampleCodes()
-		codes.Invitations[0].Creator = adminUserID
+	t.Run("an admin reads every user's Workers, also for their own code", func(t *testing.T) {
+		// A device of the admin's code that was reassigned to another owner stays in the panel.
 		withCodes(t)
-		f := newFakeOps().reply(ops.OpInvitationList, codes).reply(ops.OpWorkersList, ops.WorkersListResult{})
+		f := newFakeOps().reply(ops.OpInvitationList, sampleCodes()).reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{
+			{ID: devA, Name: "fleet-1", OwnerID: adminUserID, Pending: true, InvitationID: codeUnused}}})
 		connect(t, f)
-		onbGet(t, onbAdmin(t), invitationDevicesPath(codeUnused))
+		body := onbGet(t, onbAdmin(t), invitationDevicesPath(codeUnused)).Body.String()
 		if c := f.called(ops.OpWorkersList); len(c) != 1 || c[0].Args["all"] != true {
 			t.Errorf("workers_list calls = %+v", c)
 		}
+		mustHave(t, body, "fleet-1", "Approve this device")
 	})
 	t.Run("a failed read keeps the panel", func(t *testing.T) {
 		withCodes(t)
@@ -183,7 +184,7 @@ func TestInvitationDevicePosts(t *testing.T) {
 		t.Error("reject reloads the page")
 	}
 	mustHave(t, rec.Body.String(), "pixel-8 is rejected and removed.")
-	if c := f.called(ops.OpWorkerRemove); len(c) != 1 || c[0].Args["worker_id"] != devA {
+	if c := f.called(ops.OpWorkerRemove); len(c) != 1 || c[0].Args["worker_id"] != devA || c[0].Args["only_pending"] != true {
 		t.Fatalf("remove calls = %+v", c)
 	}
 	// ...and refuses one that was approved meanwhile.
@@ -217,7 +218,16 @@ func TestInvitationRevealShowsTheQRCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustHave(t, body, "<h3>Invitation H7Q4</h3>", qrc.SVG("QR code of the invitation code H7Q4: scan it with the Minion app"),
-		`data-invite-wait="`+codeUnused+`"`, "minion worker up --server "+codeHub+" --code "+codeShort)
+		`data-invite-wait="`+codeUnused+`"`, "minion worker up --server "+codeHub+" --code "+codeShort, `data-qr-at-once hidden`)
+	// A code that approves at once warns from the start.
+	body = onbPost(t, s, pathInvitations+"/"+codePartly+"/reveal", url.Values{"password": {"pw"}}).Body.String()
+	mustHave(t, body, "Anyone who scans this QR code joins at once, approved.")
+	mustNotHave(t, body, `data-qr-at-once hidden`)
+	// Without the mode (a code the list does not show), the code without a QR code.
+	f.on(ops.OpInvitationList, func(map[string]any) (any, error) { return ops.InvitationCodeListResult{}, nil })
+	body = onbPost(t, s, pathInvitations+"/"+codeUnused+"/reveal", url.Values{"password": {"pw"}}).Body.String()
+	mustHave(t, body, `id="revealed-code-`+codeUnused+`">`+codeShort+`</code>`)
+	mustNotHave(t, body, `role="img"`, "data-invite-qr")
 }
 
 // An admin sees the creator's name, not the user id.

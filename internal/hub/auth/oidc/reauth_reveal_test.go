@@ -323,7 +323,8 @@ func TestInvitationOpsRevealShowsThePanelOfTheHub(t *testing.T) {
 	csrf := session.CSRFToken(h.token)
 	for _, want := range []string{`<div data-invite-qr="panel"></div>`, `<meta name="csrf-token" content="` + csrf + `">`,
 		`hx-headers='{"X-Minion-CSRF":"` + csrf + `"}'`, `<script src="/static/htmx.min.js" defer>`,
-		`<script src="/onboarding.js" defer>`, "Scan the QR code with the Minion app", "reveal-card"} {
+		`<script src="/onboarding.js" defer>`, "Scan the QR code with the Minion app", "reveal-card",
+		`<div id="flash-area" aria-live="polite"></div>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("the answer lacks %s:\n%s", want, body)
 		}

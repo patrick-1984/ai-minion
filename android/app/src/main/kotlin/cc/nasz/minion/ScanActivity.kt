@@ -43,6 +43,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 
 // The scan screen (v0.35.0): the camera reads the QR code of an invitation on the Hub's Add worker page and the app
@@ -71,7 +72,11 @@ class ScanActivity : Activity() {
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var surfaceReady = false
-    private var previewSize: ScanCameras.Size? = null
+    // active: the camera runs (or starts) for this resumed screen. cameraBusy: a camera is opening, open or closing,
+    // until its onClosed. next: the camera to open once none is busy (index, tries left, small sizes).
+    private var active = false
+    private var cameraBusy = false
+    private var next: Triple<Int, Int, Boolean>? = null
     @Volatile private var reading = false
     @Volatile private var lastDecode = 0L
     private var lastBad = ""
@@ -204,79 +209,109 @@ class ScanActivity : Activity() {
     }
 
     // -- the camera -------------------------------------------------------------------------------------------------
+    //
+    // One camera at a time, on the main thread. A camera is busy from its open until its onClosed: a switch, a
+    // failover or a new start waits for that (some devices open only one camera at a time), then opens the camera
+    // asked for last. A start that finds the camera already active does nothing.
 
     private fun startCamera() {
-        if (!resumed || device != null || cameras.isEmpty() || !surfaceReady) return
+        if (!resumed || active || cameras.isEmpty() || !surfaceReady) return
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return
+        active = true
         val thread = HandlerThread("minion-scan").also { it.start() }
         scanThread = thread
         scanHandler = Handler(thread.looper)
-        open(cameraIndex, cameras.size)
+        request(cameraIndex, cameras.size, false)
     }
 
-    // Opens camera index; on a failure the next one, tries cameras in all.
-    private fun open(index: Int, tries: Int) {
+    // Opens camera index once no camera is busy; on a failure the next one, tries cameras in all. small: the sizes
+    // that every camera supports together (after the camera refused the first pair).
+    private fun request(index: Int, tries: Int, small: Boolean) {
+        next = Triple(index, tries, small)
+        if (!cameraBusy) openNext()
+    }
+
+    private fun openNext() {
+        val (index, tries, small) = next ?: return
+        next = null
+        if (active && resumed && surfaceReady && scanHandler != null) open(index, tries, small)
+    }
+
+    private fun open(index: Int, tries: Int, small: Boolean) {
         val gen = gate.next()
         val manager = getSystemService(CameraManager::class.java)
         val camera = cameras[index]
-        val sizes = runCatching {
+        val metrics = resources.displayMetrics
+        val bound = ScanCameras.Size(maxOf(metrics.widthPixels, metrics.heightPixels), minOf(metrics.widthPixels, metrics.heightPixels))
+        val chosen = runCatching {
             val chars = manager.getCameraCharacteristics(camera.id)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return@runCatching null
-            val analysis = ScanCameras.analysisSize(map.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
-                .map { ScanCameras.Size(it.width, it.height) }) ?: return@runCatching null
-            val shown = ScanCameras.previewSize(map.getOutputSizes(SurfaceHolder::class.java).orEmpty()
-                .map { ScanCameras.Size(it.width, it.height) }, analysis) ?: analysis
+            val yuv = map.getOutputSizes(ImageFormat.YUV_420_888).orEmpty().map { ScanCameras.Size(it.width, it.height) }
+            val shown = map.getOutputSizes(SurfaceHolder::class.java).orEmpty().map { ScanCameras.Size(it.width, it.height) }
+            val pair = (if (small) ScanCameras.smallPair(yuv, shown) else ScanCameras.pair(yuv, shown, bound)) ?: return@runCatching null
             val autofocus = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
                 ?.contains(CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true
-            Triple(analysis, shown, Pair(chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90, autofocus))
+            Triple(pair, chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90, autofocus)
         }.getOrNull()
-        if (sizes == null) {
+        if (chosen == null) {
             failed(index, tries)
             return
         }
-        val (analysis, shown, extra) = sizes
+        val (pair, sensor, autofocus) = chosen
+        val (analysis, shown) = pair
         cameraIndex = index
         showSwitch()
-        previewSize = shown
-        preview.aspect = displayedAspect(shown, extra.first, camera.facing)
+        preview.aspect = displayedAspect(shown, sensor, camera.facing)
         preview.requestLayout()
         preview.holder.setFixedSize(shown.width, shown.height)
         val frames = ImageReader.newInstance(analysis.width, analysis.height, ImageFormat.YUV_420_888, 2)
         frames.setOnImageAvailableListener({ onFrame(it, gen) }, scanHandler)
         reader = frames
+        cameraBusy = true
         try {
             manager.openCamera(camera.id, object : CameraDevice.StateCallback() {
                 override fun onOpened(opened: CameraDevice) {
-                    if (!gate.current(gen) || !resumed) {
+                    if (!gate.current(gen) || !active) {
                         opened.close()
                         return
                     }
                     device = opened
-                    configure(opened, frames, extra.second, gen, index, tries)
+                    configure(opened, frames, autofocus, gen, index, tries, small)
                 }
 
-                override fun onDisconnected(closed: CameraDevice) {
-                    closed.close()
+                override fun onClosed(closed: CameraDevice) {
                     if (device === closed) device = null
-                    if (gate.current(gen)) failed(index, tries)
+                    cameraBusy = false
+                    openNext()
+                }
+
+                // The camera is closed in any case (its onClosed releases it), and while it is the current one
+                // the next camera is asked for.
+                override fun onDisconnected(closed: CameraDevice) {
+                    val current = gate.current(gen)
+                    closed.close()
+                    if (current) failed(index, tries)
                 }
 
                 override fun onError(closed: CameraDevice, error: Int) {
+                    val current = gate.current(gen)
                     closed.close()
-                    if (device === closed) device = null
-                    if (gate.current(gen)) failed(index, tries)
+                    if (current) failed(index, tries)
                 }
             }, main)
         } catch (_: CameraAccessException) {
+            cameraBusy = false
             failed(index, tries)
         } catch (_: SecurityException) {
+            cameraBusy = false
             failed(index, tries)
         } catch (_: IllegalArgumentException) {
+            cameraBusy = false
             failed(index, tries)
         }
     }
 
-    private fun configure(opened: CameraDevice, frames: ImageReader, autofocus: Boolean, gen: Int, index: Int, tries: Int) {
+    private fun configure(opened: CameraDevice, frames: ImageReader, autofocus: Boolean, gen: Int, index: Int, tries: Int, small: Boolean) {
         val surface = preview.holder.surface
         if (surface == null || !surface.isValid) {
             failed(index, tries)
@@ -309,7 +344,15 @@ class ScanActivity : Activity() {
 
                     override fun onConfigureFailed(failedSession: CameraCaptureSession) {
                         failedSession.close()
-                        if (gate.current(gen)) failed(index, tries)
+                        if (!gate.current(gen)) return
+                        // The camera refused this pair of sizes together: once more with the small pair, then the
+                        // next camera.
+                        if (small) {
+                            failed(index, tries)
+                        } else {
+                            closeCamera()
+                            if (active) request(index, tries, true)
+                        }
                     }
                 }))
         } catch (_: CameraAccessException) {
@@ -324,20 +367,20 @@ class ScanActivity : Activity() {
     // A camera that cannot be used: the next one, while there is one left to try.
     private fun failed(index: Int, tries: Int) {
         closeCamera()
-        if (!resumed) return
+        if (!active) return
         if (tries > 1 && cameras.size > 1) {
-            open((index + 1) % cameras.size, tries - 1)
+            request((index + 1) % cameras.size, tries - 1, false)
             return
         }
         status.text = "The camera could not be opened. Type the code instead."
     }
 
+    // Closes the camera (its onClosed opens the camera asked for next) and the reader.
     private fun closeCamera() {
         gate.next()
         session?.close()
         session = null
         device?.close()
-        device = null
         val frames = reader
         reader = null
         // The reader closes on the thread that reads its frames, after the frame being read.
@@ -345,6 +388,8 @@ class ScanActivity : Activity() {
     }
 
     private fun stopCamera() {
+        active = false
+        next = null
         closeCamera()
         scanThread?.quitSafely()
         scanThread = null
@@ -391,7 +436,7 @@ class ScanActivity : Activity() {
     // -- a scan (main thread) ---------------------------------------------------------------------------------------
 
     private fun onScanned(text: String, gen: Int) {
-        if (!resumed || !gate.current(gen) || !usage.isChecked) return
+        if (isFinishing || !resumed || !gate.current(gen) || !usage.isChecked) return
         val invitation = JoinQr.parse(text)
         if (invitation == null) {
             if (text != lastBad) {
@@ -418,20 +463,26 @@ class ScanActivity : Activity() {
 
     // -- the screen -------------------------------------------------------------------------------------------------
 
+    // The page scrolls, so that a short window (landscape, split screen, large text) keeps every control reachable;
+    // the preview keeps a usable height of its own.
     private fun screen(): View {
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            setBackgroundColor(Color.parseColor("#13171B"))
+        }
         val page = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#13171B"))
             setPadding(dp(18), dp(18), dp(18), dp(18))
         }
+        scroll.addView(page, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
         if (Build.VERSION.SDK_INT >= 30) {
-            page.setOnApplyWindowInsetsListener { view, insets ->
+            scroll.setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                view.setPadding(dp(18) + bars.left, dp(18) + bars.top, dp(18) + bars.right, dp(18) + bars.bottom)
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
                 insets
             }
         } else {
-            page.fitsSystemWindows = true
+            scroll.fitsSystemWindows = true
         }
         page.addView(label("Scan the QR code", 24f, Color.WHITE, true))
         page.addView(label("On the Hub: Add worker, Create the code. Scan only an invitation of your own Hub: it can approve " +
@@ -484,7 +535,8 @@ class ScanActivity : Activity() {
         })
         frame.addView(preview, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.CENTER))
-        page.addView(frame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(10) })
+        val previewHeight = (resources.displayMetrics.heightPixels * 0.45f).toInt().coerceIn(dp(220), dp(560))
+        page.addView(frame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, previewHeight).apply { topMargin = dp(10) })
 
         status = label("", 16f, mint).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
         page.addView(status, row(10))
@@ -493,21 +545,26 @@ class ScanActivity : Activity() {
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         switchCamera = button("") {
             if (cameras.size < 2) return@button
+            // The next camera opens once the current one is released.
             stopCamera()
             cameraIndex = (cameraIndex + 1) % cameras.size
             showSwitch()
             startCamera()
         }
         val typeCode = button("Type the code") {
+            gate.close()
             setResult(RESULT_TYPE_CODE)
             finish()
         }
-        val cancel = button("Cancel") { finish() }
+        val cancel = button("Cancel") {
+            gate.close()
+            finish()
+        }
         for (b in listOf(switchCamera, typeCode, cancel)) {
             actions.addView(b, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
         }
         page.addView(actions, row(8))
-        return page
+        return scroll
     }
 
     private fun label(text: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {

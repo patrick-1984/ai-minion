@@ -20,10 +20,12 @@ internal object ScanCameras {
         val area: Long get() = width.toLong() * height
     }
 
-    // The most the scan screen asks of a camera: 1920×1080 (the PREVIEW size every camera2 device supports with a
-    // preview and a YUV stream), and the analysis size it prefers.
+    // The most the scan screen asks of a camera: 1920×1080 and the display, which bound the PREVIEW size that every
+    // camera2 device supports with a preview and a YUV stream together; and the analysis size it prefers.
     private val MAX = Size(1920, 1080)
     private val WANTED = Size(1280, 720)
+    // The pair a camera gets after it refused the first one: both streams at most 640×480.
+    private val SMALL = Size(640, 480)
 
     // The cameras the scan screen offers, in the order Switch camera goes through them: the first back camera, the
     // first front camera and the first external camera. It starts with the first of these.
@@ -41,23 +43,47 @@ internal object ScanCameras {
         else -> "Use the external camera"
     }
 
-    private fun fits(s: Size) = maxOf(s.width, s.height) <= MAX.width && minOf(s.width, s.height) <= MAX.height
+    private fun fits(s: Size, max: Size) =
+        s.width > 0 && s.height > 0 && maxOf(s.width, s.height) <= max.width && minOf(s.width, s.height) <= max.height
 
-    // The size of the frames the decoder reads: of the supported YUV sizes up to 1920×1080, the one closest to
-    // 1280×720; when none is that small, the smallest. null when the camera offers none.
-    fun analysisSize(supported: List<Size>): Size? {
-        val small = supported.filter { fits(it) && it.width > 0 && it.height > 0 }
+    // The bound of both streams: 1920×1080 and the display (its long and short side).
+    fun bound(display: Size): Size = Size(
+        minOf(MAX.width, maxOf(display.width, display.height)).coerceAtLeast(SMALL.width),
+        minOf(MAX.height, minOf(display.width, display.height)).coerceAtLeast(SMALL.height),
+    )
+
+    // The size of the frames the decoder reads: of the supported YUV sizes within max, the one closest to 1280×720;
+    // when none is that small, the smallest. null when the camera offers none.
+    fun analysisSize(supported: List<Size>, max: Size = MAX): Size? {
+        val small = supported.filter { fits(it, max) }
         if (small.isEmpty()) return supported.filter { it.width > 0 && it.height > 0 }.minByOrNull { it.area }
         return small.minWithOrNull(compareBy<Size> { kotlin.math.abs(it.area - WANTED.area) }.thenByDescending { it.area })
     }
 
-    // The size of the preview: the largest supported one up to 1920×1080 with the aspect ratio of the analysis
-    // size; without one, the largest up to 1920×1080; null when the camera offers none.
-    fun previewSize(supported: List<Size>, analysis: Size): Size? {
-        val small = supported.filter { fits(it) && it.width > 0 && it.height > 0 }
+    // The size of the preview: the largest supported one within max with the aspect ratio of the analysis size;
+    // without one, the largest within max; null when the camera offers none.
+    fun previewSize(supported: List<Size>, analysis: Size, max: Size = MAX): Size? {
+        val small = supported.filter { fits(it, max) }
         val ratio = analysis.width.toDouble() / analysis.height
         return small.filter { kotlin.math.abs(it.width.toDouble() / it.height - ratio) < 0.01 }.maxByOrNull { it.area }
             ?: small.maxByOrNull { it.area }
+    }
+
+    // The analysis and preview sizes of a camera, both within 1920×1080 and the display; null when it offers none.
+    fun pair(yuv: List<Size>, preview: List<Size>, display: Size): Pair<Size, Size>? {
+        val max = bound(display)
+        val analysis = analysisSize(yuv, max) ?: return null
+        return analysis to (previewSize(preview, analysis, max) ?: analysis)
+    }
+
+    // The pair after a camera refused the first one: the largest size up to 640×480 that both streams offer, else
+    // the smallest of each; null when the camera offers none.
+    fun smallPair(yuv: List<Size>, preview: List<Size>): Pair<Size, Size>? {
+        val common = yuv.filter { fits(it, SMALL) && it in preview }.maxByOrNull { it.area }
+        if (common != null) return common to common
+        val a = yuv.filter { it.width > 0 && it.height > 0 }.minByOrNull { it.area } ?: return null
+        val p = preview.filter { it.width > 0 && it.height > 0 }.minByOrNull { it.area } ?: a
+        return a to p
     }
 
     // The luminance (Y plane) of a frame as width × height bytes, one row after the other: the plane's rows are

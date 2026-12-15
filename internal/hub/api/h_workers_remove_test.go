@@ -59,6 +59,15 @@ type fakeRemover struct {
 	}
 	res workers.RemoveResult
 	err error
+	// pending are the ids removed with only_pending.
+	pending []string
+}
+
+func (f *fakeRemover) RemovePending(ctx context.Context, a workers.RemoveActor, id string) (workers.RemoveResult, error) {
+	f.mu.Lock()
+	f.pending = append(f.pending, id)
+	f.mu.Unlock()
+	return f.Remove(ctx, a, id)
 }
 
 func (f *fakeRemover) Remove(_ context.Context, a workers.RemoveActor, id string) (workers.RemoveResult, error) {
@@ -219,5 +228,23 @@ func TestRegisterWorkerRemoveChecksTheCatalog(t *testing.T) {
 	h := &WorkerRemoveHandler{}
 	if _, err := h.Remove(context.Background(), &Call{}, ops.WorkerRemoveArgs{}); err == nil {
 		t.Error("a handler without a remover answered")
+	}
+}
+
+// only_pending goes to the removal that keeps a Worker approved meanwhile
+// (v0.35.0); without it the plain removal runs.
+func TestWorkerRemoveOnlyPending(t *testing.T) {
+	r := newRemoveRig(t)
+	r.as("owner")
+	body, _ := json.Marshal(map[string]any{"request_id": ops.NewUUIDv7(), "worker_id": r.wid, "only_pending": true})
+	w := httptest.NewRecorder()
+	r.mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/ops/worker_remove", strings.NewReader(string(body))))
+	if w.Code != 200 || len(r.rem.pending) != 1 || r.rem.pending[0] != r.wid {
+		t.Fatalf("only_pending: %d %s, pending removals %v", w.Code, w.Body, r.rem.pending)
+	}
+	r = newRemoveRig(t)
+	r.as("owner")
+	if w := r.remove(r.wid); w.Code != 200 || len(r.rem.pending) != 0 || len(r.rem.calls) != 1 {
+		t.Fatalf("plain removal: %d %s, pending %v", w.Code, w.Body, r.rem.pending)
 	}
 }

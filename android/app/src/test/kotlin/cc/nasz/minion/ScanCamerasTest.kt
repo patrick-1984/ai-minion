@@ -53,6 +53,26 @@ class ScanCamerasTest {
     }
 
     @Test
+    fun theDisplayBoundsBothSizesAndASmallPairIsTheFallback() {
+        fun sizes(vararg s: Pair<Int, Int>) = s.map { ScanCameras.Size(it.first, it.second) }
+        val yuv = sizes(1920 to 1080, 1280 to 720, 640 to 480, 320 to 240)
+        val preview = sizes(1920 to 1080, 1280 to 720, 960 to 540, 640 to 480)
+        // A 720p display: no stream above 1280×720 (the guaranteed PREVIEW size), whichever way the display is held.
+        assertEquals(ScanCameras.Size(1280, 720) to ScanCameras.Size(1280, 720),
+            ScanCameras.pair(yuv, preview, ScanCameras.Size(720, 1280)))
+        // A 1440p display: up to 1080p.
+        assertEquals(ScanCameras.Size(1280, 720) to ScanCameras.Size(1920, 1080),
+            ScanCameras.pair(yuv, preview, ScanCameras.Size(1440, 3120)))
+        // A small display still gets the 640×480 floor.
+        assertEquals(ScanCameras.Size(640, 480), ScanCameras.bound(ScanCameras.Size(320, 480)))
+        // After a refusal: the largest size up to 640×480 that both streams offer, else the smallest of each.
+        assertEquals(ScanCameras.Size(640, 480) to ScanCameras.Size(640, 480), ScanCameras.smallPair(yuv, preview))
+        assertEquals(ScanCameras.Size(320, 240) to ScanCameras.Size(960, 540),
+            ScanCameras.smallPair(sizes(1280 to 720, 320 to 240), sizes(1920 to 1080, 960 to 540)))
+        assertNull(ScanCameras.smallPair(emptyList(), preview))
+    }
+
+    @Test
     fun theLuminanceLeavesTheRowPaddingOut() {
         val width = 3
         val height = 2

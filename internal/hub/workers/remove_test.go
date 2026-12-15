@@ -885,3 +885,43 @@ func TestWorkerRemovedWhileItConnectsIsDisconnectedAndRevokedOnReconnect(t *test
 		t.Fatalf("the reconnect got %q, want a signed revoke", got)
 	}
 }
+
+// RemovePending removes a Worker only while it waits for approval, decided in
+// the removal transaction: a Worker approved before it ran is kept, with
+// nothing removed or audited, and the answer is conflict (v0.35.0).
+func TestRemovePendingKeepsAWorkerApprovedMeanwhile(t *testing.T) {
+	r := newRemoveRig(t)
+	ctx := context.Background()
+	_, waiting := r.enrol("owner-1", "phone")
+	if _, err := r.st.DB().Exec(`UPDATE workers SET approval = 'pending', approved_at = NULL WHERE id = ?`, waiting.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, approved := r.enrol("owner-1", "tablet")
+	if _, err := r.st.DB().Exec(`UPDATE workers SET approval = 'pending', approved_at = NULL WHERE id = ?`, approved.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.st.ApproveWorker(ctx, approved.ID, "admin-1", time.Now().UnixMilli(), nil); err != nil {
+		t.Fatal(err)
+	}
+	r.seed(approved.ID)
+	audits := r.count("audit_events")
+	if _, err := r.rm.RemovePending(ctx, RemoveActor{ID: "owner-1"}, approved.ID); proto.CodeOf(err) != proto.CodeConflict {
+		t.Fatalf("RemovePending of an approved Worker = %v, want conflict", err)
+	}
+	if _, err := r.st.WorkerByID(ctx, approved.ID); err != nil {
+		t.Errorf("the approved Worker was removed: %v", err)
+	}
+	if r.count("test_trust") != 3 || r.count("audit_events") != audits {
+		t.Errorf("a kept Worker changed something: trust %d, audit %d (was %d)", r.count("test_trust"), r.count("audit_events"), audits)
+	}
+	// A Worker that still waits is removed as by Remove.
+	if _, err := r.rm.RemovePending(ctx, RemoveActor{ID: "owner-1"}, waiting.ID); err != nil {
+		t.Fatalf("RemovePending of a pending Worker: %v", err)
+	}
+	if _, err := r.st.WorkerByID(ctx, waiting.ID); !errors.Is(err, store.ErrWorkerNotFound) {
+		t.Errorf("the pending Worker is still there: %v", err)
+	}
+	if _, err := r.rm.RemovePending(ctx, RemoveActor{ID: "owner-1"}, waiting.ID); proto.CodeOf(err) != proto.CodeNotFound {
+		t.Errorf("RemovePending of a removed Worker = %v, want not_found", err)
+	}
+}

@@ -365,6 +365,7 @@ const onboardingScript = `(function () {
   }
   document.addEventListener('htmx:responseError', failed);
   document.addEventListener('htmx:sendError', failed);
+  document.addEventListener('htmx:timeout', failed);
   // Any answer of the Hub, also 204 (nothing changed), ends the back-off.
   document.addEventListener('htmx:afterRequest', function (ev) {
     var el = ev.target;
@@ -388,6 +389,12 @@ const onboardingScript = `(function () {
       for (var i = 0; i < warn.length; i++) { if (el.hasAttribute('data-at-once')) { warn[i].hidden = false; } }
     }
     var ended = el.hasAttribute('data-ended');
+    // Whether the large QR code is open, before anything closes it.
+    var large = false;
+    if (box) {
+      var dl = box.querySelectorAll('dialog.qr-dialog');
+      for (var j = 0; j < dl.length; j++) { if (dl[j].open) { large = true; } }
+    }
     if (ended && box) {
       closeDialogs(box);
       box.classList.add('invite-qr-ended');
@@ -404,12 +411,7 @@ const onboardingScript = `(function () {
       // The page moves only for the first device, or when the large QR code
       // was open: later devices are added below without moving anything
       // under the pointer, and are announced.
-      var large = false;
-      if (box) {
-        var dl = box.querySelectorAll('dialog.qr-dialog');
-        for (var j = 0; j < dl.length; j++) { if (dl[j].open) { large = true; } }
-        closeDialogs(box);
-      }
+      if (box) { closeDialogs(box); }
       if (before.length === 0 || large) {
         var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
         el.scrollIntoView({ block: 'start', behavior: reduce ? 'auto' : 'smooth' });

@@ -7054,6 +7054,9 @@
           "force": {
             "type": "boolean"
           },
+          "only_pending": {
+            "type": "boolean"
+          },
           "request_id": {
             "type": "string"
           },

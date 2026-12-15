@@ -302,6 +302,17 @@ func deleteWorkerRow(ctx context.Context, tx *sql.Tx, id string) error {
 	return nil
 }
 
+// WorkerPendingTx reports, inside tx, whether the Worker id still waits for
+// approval (F-02); ErrWorkerNotFound for an unknown id.
+func (s *Store) WorkerPendingTx(ctx context.Context, tx *sql.Tx, id string) (bool, error) {
+	var pending bool
+	err := tx.QueryRowContext(ctx, `SELECT approval = 'pending' FROM workers WHERE id = ?`, id).Scan(&pending)
+	if err := rowErr("read worker approval", err); err != nil {
+		return false, err
+	}
+	return pending, nil
+}
+
 // TombstoneWorker is TombstoneWorkerTx in a transaction of its own.
 func (s *Store) TombstoneWorker(ctx context.Context, id, removedBy string, removedAt int64) error {
 	return s.Tx(ctx, func(tx *sql.Tx) error {
