@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.35.0
 
 **Android app: update it to scan.** The changes are in the Hub and the Android app. Nothing changed in the Worker's behaviour, the protocol, the access map, signed calls, the thin clients, the tray or the CLI (`workers_list` gains one optional field); Workers of v0.31 and later keep working with this Hub. **Scan QR code** needs the Android app of this release: once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart); a phone that joins for the first time installs this release's APK.
 
