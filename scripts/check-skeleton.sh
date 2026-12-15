@@ -6,10 +6,9 @@
 #   2. The make targets documented in CONTRIBUTING.md are exactly the targets
 #      of the Makefile that carry a "##" help text (help itself excluded).
 #   3. .github/workflows/ci.yml keeps the required jobs: lint and the negative
-#      import check, the race tests on the distribution tmux and on tmux 3.8
-#      from source (both with the tmux build tag), the CPace vector tests,
-#      govulncheck, the cross-build, the ldflags assertions and the Compose
-#      file validation.
+#      import check, the sharded distribution tmux race suite and the source
+#      tmux compatibility jobs, the CPace vector tests, govulncheck, the
+#      cross-build, the ldflags assertions and the Compose file validation.
 #
 # Usage: scripts/check-skeleton.sh [repo-root]   (default: the parent of scripts/)
 set -euo pipefail
@@ -44,6 +43,7 @@ done
 
 # 2. CONTRIBUTING.md target table against the Makefile.
 mk_targets="$(grep -E '^[a-z][a-z0-9-]*:.*## ' Makefile | sed -E 's/:.*//' | grep -vx help | LC_ALL=C sort)"
+# shellcheck disable=SC2016
 doc_targets="$(grep -oE '^\| `make [a-z][a-z0-9-]*`' CONTRIBUTING.md | sed -E 's/^\| `make ([a-z0-9-]+)`/\1/' | LC_ALL=C sort)"
 if [ "$mk_targets" != "$doc_targets" ]; then
   bad "CONTRIBUTING.md make targets differ from the Makefile (< Makefile, > CONTRIBUTING.md):"
@@ -53,21 +53,41 @@ fi
 # 3. CI composition.
 ci=.github/workflows/ci.yml
 need() { grep -Fq -- "$1" "$ci" || bad "$ci lacks: $1"; }
-need 'run: make lint'
+need_in_job() {
+  local job="$1" command="$2"
+  awk -v job="$job" -v command="$command" '
+      /^  [a-z][a-z0-9-]*:$/ { active = ($0 == "  " job ":") }
+      active && index($0, command) { found = 1 }
+      END { exit !found }
+  ' "$ci" || bad "$ci job $job lacks: $command"
+}
+need '  workflow_call:'
+need 'run: make lint-contexts'
+need 'run: make lint-checks'
 need 'run: make lint-negative'
 need 'run: make check-compose'
-need 'run: make test-race TAGS=tmux'
+need 'MINION_REQUIRE_TMUX: "1"'
+mk_lint_targets="$(awk '/^LINT_TARGETS[[:space:]]*:=/ { for (i = 3; i <= NF; i++) print $i }' Makefile | LC_ALL=C sort)"
+ci_lint_targets="$(awk '/^[[:space:]]+- contexts:/ { for (i = 3; i <= NF; i++) print $i }' "$ci" | LC_ALL=C sort)"
+if [ -z "$mk_lint_targets" ] || [ "$mk_lint_targets" != "$ci_lint_targets" ]; then
+  bad "$ci lint matrix must run each Makefile LINT_TARGETS context exactly once"
+fi
 need 'run: make vuln'
 need 'run: make cross'
+need_in_job test-distro-tmux 'scripts/check-race-packages.sh shard'
+need_in_job test-distro-tmux 'go test -race -count=1 -v -run Vector ./internal/pake/...'
+for job in test-distro-tmux test-tmux-3-8 test-tmux-3-0; do
+  need_in_job "$job" "go test -race -timeout 20m -tags tmux \"\${packages[@]}\""
+done
+for job in test-tmux-3-8 test-tmux-3-0; do
+  need_in_job "$job" 'scripts/check-race-packages.sh tmux'
+done
 need 'TMUX_VERSION: "3.8"'
-need 'go test -race -count=1 -v -run Vector ./internal/pake/...'
+need_in_job test-tmux-3-0 'TMUX_VERSION: "3.0a"'
 need 'make build VERSION=ci COMMIT=cafe0123 DATE=2026-01-02T03:04:05Z'
 need 'grep -Fx "version: ci"'
 need 'grep -Fx "commit: cafe0123"'
 need 'grep -Fx "built: 2026-01-02T03:04:05Z"'
-if [ "$(grep -Fc 'run: make test-race TAGS=tmux' "$ci")" -lt 2 ]; then
-  bad "$ci must run the tmux-tagged race tests in both the distribution and the tmux 3.8 job"
-fi
 
 [ "$fail" = 0 ] || exit 1
 echo "check-skeleton: ok"

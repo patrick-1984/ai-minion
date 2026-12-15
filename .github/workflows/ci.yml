@@ -1,17 +1,18 @@
-# Continuous integration (AD-24, AD-25). Every job runs on pull requests and on
-# pushes to main. Actions are pinned to commit SHAs (the comment gives the tag).
+# Continuous integration (AD-24, AD-25). Runs on pull requests, pushes to
+# main, and when called by a release. Action pin comments give the tags.
 name: ci
 
 on:
   pull_request:
   push:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -22,25 +23,65 @@ env:
 
 jobs:
   lint:
-    name: vet, lint and import rules
+    name: lint (${{ matrix.contexts }})
     runs-on: ubuntu-latest
+    # Group contexts to leave runners for the other workflows on the PR.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - contexts: linux/amd64 linux/arm64 linux/arm
+            checks: true
+          - contexts: windows/amd64 windows/arm64
+          - contexts: darwin/amd64 darwin/arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        id: go
         with:
           go-version-file: go.mod
+      - name: Cache the pinned golangci-lint binary
+        id: lint-binary
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/golangci-bin
+          key: golangci-bin-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ env.GOLANGCI_LINT_VERSION }}
       - name: Install golangci-lint (built with the project Go version)
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}
-      - name: go vet, golangci-lint (release GOOS/GOARCH, tmux and e2e tags), tmux, English, documentation-link and skeleton checks
-        run: make lint
-      - name: Negative check of the import rules (forbidden imports must fail)
+        if: steps.lint-binary.outputs.cache-hit != 'true'
+        env:
+          GOBIN: ${{ runner.temp }}/golangci-bin
+        run: go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@${GOLANGCI_LINT_VERSION}"
+      - name: Cache golangci-lint analysis
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/golangci-cache
+          key: golangci-analysis-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ strategy.job-index }}-${{ hashFiles('.golangci.yml', 'go.mod', 'go.sum') }}-${{ github.sha }}
+          restore-keys: golangci-analysis-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ env.GOLANGCI_LINT_VERSION }}-${{ strategy.job-index }}-${{ hashFiles('.golangci.yml', 'go.mod', 'go.sum') }}-
+      - name: Configure golangci-lint
+        run: |
+          echo "$RUNNER_TEMP/golangci-bin" >> "$GITHUB_PATH"
+          echo "GOLANGCI_LINT_CACHE=$RUNNER_TEMP/golangci-cache" >> "$GITHUB_ENV"
+      - name: golangci-lint (release GOOS/GOARCH, tmux and e2e tags)
+        env:
+          LINT_CONTEXTS: ${{ matrix.contexts }}
+        run: make lint-contexts LINT_TARGETS="$LINT_CONTEXTS"
+      - name: go vet, tmux, English, private-name, docs, skeleton and headless checks
+        if: matrix.checks
+        run: make lint-checks
+      - name: Check that the import rules reject and allow the fixtures
+        if: matrix.checks
         run: make lint-negative
       - name: Validate the deploy Compose files (docker compose config, dummy environment, no daemon)
+        if: matrix.checks
         run: make check-compose
 
   test-distro-tmux:
-    name: test (race, distribution tmux)
+    name: test (race, distribution tmux, shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -51,9 +92,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y tmux
           tmux -V
-      - name: go test -race -tags tmux ./...
-        run: make test-race TAGS=tmux
+      - name: Race-test the shard with the tmux tag
+        env:
+          SHARD: ${{ strategy.job-index }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+        run: |
+          package_list="$(scripts/check-race-packages.sh shard "$SHARD" "$SHARD_COUNT")"
+          mapfile -t packages <<< "$package_list"
+          CGO_ENABLED=1 go test -race -timeout 20m -tags tmux "${packages[@]}"
       - name: CPace vector tests (internal/pake)
+        if: strategy.job-index == 0
         run: go test -race -count=1 -v -run Vector ./internal/pake/...
 
   test-tmux-3-8:
@@ -92,8 +140,11 @@ jobs:
         run: |
           echo "$HOME/tmux-${TMUX_VERSION}/bin" >> "$GITHUB_PATH"
           "$HOME/tmux-${TMUX_VERSION}/bin/tmux" -V | grep -F "tmux ${TMUX_VERSION}"
-      - name: go test -race -tags tmux ./...
-        run: make test-race TAGS=tmux
+      - name: Race-test packages with tmux tests
+        run: |
+          package_list="$(scripts/check-race-packages.sh tmux)"
+          mapfile -t packages <<< "$package_list"
+          CGO_ENABLED=1 go test -race -timeout 20m -tags tmux "${packages[@]}"
 
   test-tmux-3-0:
     name: test (race, tmux 3.0a from source, the oldest supported)
@@ -134,8 +185,11 @@ jobs:
         run: |
           echo "$HOME/tmux-${TMUX_VERSION}/bin" >> "$GITHUB_PATH"
           "$HOME/tmux-${TMUX_VERSION}/bin/tmux" -V | grep -F "tmux ${TMUX_VERSION}"
-      - name: go test -race -tags tmux ./...
-        run: make test-race TAGS=tmux
+      - name: Race-test packages with tmux tests
+        run: |
+          package_list="$(scripts/check-race-packages.sh tmux)"
+          mapfile -t packages <<< "$package_list"
+          CGO_ENABLED=1 go test -race -timeout 20m -tags tmux "${packages[@]}"
 
   vuln:
     name: govulncheck
@@ -156,7 +210,9 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - name: Build every release target
+      - name: Build every release target in parallel
+        env:
+          GOMAXPROCS: "2"
         run: make cross
       - name: Version, commit and date are injected through -ldflags
         run: |
