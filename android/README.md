@@ -13,8 +13,8 @@ authorized to operate this Worker.
    against the intended device. Find **Minion Worker** in the phone or Android
    TV launcher.
 3. Make an invitation code under **Workers > Add worker** on the Hub and
-   choose **Scan QR code** in the app: tick the usage monitoring box and point
-   the camera at the QR code on the Hub page; the app joins at once and the
+   choose **Scan QR code** in the app and point the camera at the QR code on
+   the Hub page; the app joins at once and the
    Hub page asks you to approve the device right there, with the six words to
    compare ([scan the QR code](../docs/guides/pairing.md#scan-the-qr-code-with-the-android-app)).
    Or choose **Use an invitation code** and type the Hub URL and the code; or
@@ -27,7 +27,7 @@ authorized to operate this Worker.
 
 **Scan QR code** is shown only on a device with a camera (not on an Android
 TV without one). It asks for the camera (and, once, for notifications) when
-it opens, reads QR codes only while the usage monitoring box is ticked, and
+it opens, reads QR codes as soon as the camera runs, and
 offers **Use the front camera** / **Use the back camera** when the device has
 both. It uses the platform camera API and the ZXing decoder: no Google Play
 services. The code goes to the Worker like a typed code; the scan screen
@@ -35,8 +35,12 @@ allows no screenshot and keeps no frame. A QR code that is not a Minion
 invitation is refused with a message; **Type the code** opens the usual form.
 The app opens no links: only its own scanner reads these QR codes.
 
-The Android app asks you to review and accept usage monitoring when you
-use an invitation code, scan one or sign in. On Hubs that support it, the Hub administrator
+Joining (scan, invitation code or sign-in) turns usage monitoring on and
+shares the device's terminal sessions with the Hub, without a box to tick;
+the join screen says so in one line, **What is shared?** shows the details,
+and sharing can be changed later on the main screen. Security comes from the
+Hub side: you approve the device there after comparing its six key words.
+On Hubs that support it, the Hub administrator
 and Worker owner can see usage for every session, including unshared
 sessions. That includes session names, folders, models, timing, token counts
 and usage limits. This grants no access to terminal content or controls.
