@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -23,8 +24,6 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		`DELETE FROM worker_hidden_sessions WHERE worker_id = ?1`,
 		// So was the Hub's update policy of it (v0.24.0).
 		`DELETE FROM worker_app_update WHERE worker_id = ?1`,
-		// And the Unattended preset an administrator assigned (C1).
-		`DELETE FROM worker_unattended WHERE worker_id = ?1`,
 	} {
 		res, err := ex.ExecContext(ctx, q, workerID)
 		if err != nil {
@@ -36,5 +35,27 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		}
 		total += n
 	}
-	return total, nil
+	// And the Unattended preset an administrator assigned (C1). The table is
+	// newer than archives a restore applies withdrawals to, so the delete
+	// runs only where it exists.
+	if q, ok := ex.(interface {
+		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	}); ok {
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'worker_unattended'`).Scan(&n); err != nil {
+			return total, fmt.Errorf("store: delete minion control of worker: %w", err)
+		}
+		if n == 0 {
+			return total, nil
+		}
+	}
+	res, err := ex.ExecContext(ctx, `DELETE FROM worker_unattended WHERE worker_id = ?1`, workerID)
+	if err != nil {
+		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
+	}
+	return total + n, nil
 }
