@@ -545,7 +545,10 @@ func TestPinAndFetchVerifyDeviceInstallerAssets(t *testing.T) {
 	}
 
 	writeFile(t, filepath.Join(fixture, apk), "other-apk-bytes", 0o644)
-	if r := pin(); r.code == 0 || !strings.Contains(r.stderr, apk+" does not match the signed checksums.txt") {
+	// Refused either way: no downloaded file has the APK's signed digest, or
+	// the file does not match it.
+	if r := pin(); r.code == 0 || (!strings.Contains(r.stderr, apk+" does not match the signed checksums.txt") &&
+		!strings.Contains(r.stderr, "no asset with the sha256 of "+apk)) {
 		t.Errorf("pin.sh accepted a tampered APK: exit %d %s", r.code, r.all())
 	}
 }
