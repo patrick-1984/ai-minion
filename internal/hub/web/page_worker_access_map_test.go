@@ -93,3 +93,36 @@ func TestAccessViewWorkerPage(t *testing.T) {
 		t.Fatal("worker_access_get was called for a person who may not operate the Worker")
 	}
 }
+
+// AND-23: the Worker page shows the person looking their own rights on the
+// Worker, read, write and install separately, and offers one action that
+// creates an API key for this Worker only with those actions; the form's
+// values build exactly that key (never operate, never another Worker).
+func TestWorkerPageShowsYourRightsAndOneAutomationKeyAction(t *testing.T) {
+	res := ops.WorkerAccessGetResult{Map: &ops.WorkerAccessMap{Serial: 1, WorkerID: "w1", IssuedAt: ops.Timestamp(time.Now()),
+		Users: []ops.WorkerAccessUser{{UserID: "u-alice", Name: "alice", Actions: []ops.Action{ops.ActionRead, ops.ActionOperate,
+			ops.ActionFileRead, ops.ActionFileWrite}}}}}
+	f := newFakeOps().
+		reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{wAliceInfo, wBobInfo}}).
+		reply(ops.OpWorkerAccessGet, res)
+	connect(t, f)
+	s, _ := listServer(t, snapMine, snapAll)
+	body := get(t, s, "/workers/w1", "X-Test-Session", "alice:user").Body.String()
+	mustHave(t, body, "Your rights here", "Sessions: view yes, type yes", "Files: list and pull yes, push yes", "Apps: install no",
+		`data-control="automation-key"`, `name="resource" value="worker:w1"`, `name="action" value="app_install"`)
+	mustNotHave(t, body, `name="action" value="operate"`)
+
+	form := map[string][]string{"name": {"laptop automation"}, "resource": {"worker:w1"},
+		"action": {"read", "file_read", "file_write", "app_install"}}
+	args, err := buildAPIKeyArgs(form, pageUser{ID: "alice"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args.Resources) != 1 || args.Resources[0].Kind != ops.KeyResourceWorker || args.Resources[0].WorkerID != "w1" ||
+		len(args.Actions) != 4 || args.Never || args.ExpiresAt == nil {
+		t.Fatalf("key args = %+v", args)
+	}
+	if got := yourRights(nil, "carol"); len(got) != 1 || !strings.Contains(got[0], "no right") {
+		t.Errorf("no rights = %v", got)
+	}
+}

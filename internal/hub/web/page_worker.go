@@ -149,6 +149,13 @@ type WorkerMapView struct {
 	Peers       []WorkerMapPeer
 	Users       []WorkerMapUser
 	Keys        []WorkerMapKey
+	// You are the effective rights of the person looking, on this Worker
+	// (AND-23): one line per kind of action, separately.
+	You []string
+	// KeyWorker is the Worker an automation key would reach (one Hub
+	// delegation action, AND-23): a new API key for this Worker with read,
+	// file and app install actions, shown once.
+	KeyWorker, KeyName, KeysURL string
 }
 
 // WorkerMapPeer is a Worker of the map with its rules, one line each.
@@ -166,7 +173,7 @@ type WorkerMapKey struct{ Name, ID, User, Actions, HeldBy string }
 
 // workerAccessMap reads the section "Who can access this Worker". A failure
 // is shown in the section; the rest of the page does not depend on it.
-func workerAccessMap(r *http.Request, id string) *WorkerMapView {
+func workerAccessMap(r *http.Request, id, name string) *WorkerMapView {
 	c, err := sessionCaller()
 	if err != nil {
 		return &WorkerMapView{Error: "This page is not connected to the Hub yet."}
@@ -175,7 +182,44 @@ func workerAccessMap(r *http.Request, id string) *WorkerMapView {
 	if err := c.CallOp(r, ops.OpWorkerAccessGet, ops.WorkerAccessGetArgs{WorkerID: id}, &res); err != nil {
 		return &WorkerMapView{Error: "Could not read who can access this Worker: " + failureText(err)}
 	}
-	return newWorkerMapView(res)
+	v := newWorkerMapView(res)
+	if uid, _, ok := requestUser(r); ok && res.Map != nil {
+		v.You = yourRights(res.Map.Users, uid)
+		v.KeyWorker, v.KeysURL = id, pathAPIKeys
+		v.KeyName = "automation"
+		if name != "" {
+			v.KeyName = name + " automation"
+		}
+		if len(v.KeyName) > ops.MaxAPIKeyNameLen {
+			v.KeyName = v.KeyName[:ops.MaxAPIKeyNameLen]
+		}
+	}
+	return v
+}
+
+// yourRights is what the person uid may do on the Worker of the map, one
+// line per kind of action (AND-23: read, write and install stay separate).
+func yourRights(users []ops.WorkerAccessUser, uid string) []string {
+	var held []ops.Action
+	for _, u := range users {
+		if u.UserID == uid {
+			held = u.Actions
+		}
+	}
+	has := func(a ops.Action) string {
+		if slices.Contains(held, a) {
+			return "yes"
+		}
+		return "no"
+	}
+	if len(held) == 0 {
+		return []string{"You hold no right on this Worker (not its owner or an administrator, or People and API keys is off for it)."}
+	}
+	return []string{
+		"Sessions: view " + has(ops.ActionRead) + ", type " + has(ops.ActionOperate),
+		"Files: list and pull " + has(ops.ActionFileRead) + ", push " + has(ops.ActionFileWrite),
+		"Apps: install " + has(ops.ActionAppInstall),
+	}
 }
 
 // newWorkerMapView lays out the result of worker_access_get, in the order of
@@ -358,7 +402,7 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			}
 		}
 		if operate {
-			p.AccessMap = workerAccessMap(r, id)
+			p.AccessMap = workerAccessMap(r, id, v.Worker.Name)
 		}
 		if v.Worker.Android && isAdminRequest(r) {
 			p.AppUpdateURL = WorkerAppUpdatePath(id)
