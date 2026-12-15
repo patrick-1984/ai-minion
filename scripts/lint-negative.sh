@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # lint-negative.sh: proves that the depguard rules of .golangci.yml reject
 # forbidden imports (AD-1). It copies the repository to a scratch directory,
-# adds one file with a forbidden import per case and asserts that
-# golangci-lint fails with a depguard finding that names the expected rule.
+# batches the fixtures by build context and checks that golangci-lint reports
+# the expected depguard rule at each forbidden import's own file.
 # Every rule family is exercised: the Hub/Worker separation, the shared
 # kernel (including internal/testutil and the kernel edges) and each library
 # of the allow-list (cobra, SQLite, yamux, websocket, go-oidc, oauth2, argon2,
@@ -25,8 +25,9 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 # Scratch copy without VCS data and build output.
-(cd "$repo" && tar --exclude=.git --exclude=./bin --exclude=./dist -cf - .) | (cd "$tmp" && tar -xf -)
-cd "$tmp"
+mkdir "$tmp/repo"
+(cd "$repo" && tar --exclude=.git --exclude=./bin --exclude=./dist -cf - .) | tar -xf - -C "$tmp/repo"
+cd "$tmp/repo"
 # The scratch go.mod may need go.sum and indirect requirement updates once a
 # fixture imports a module that is only a transitive dependency of the repository.
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-mod=mod"
@@ -83,92 +84,47 @@ stub github.com/aymanbagabas/go-pty "$v0"
 stub github.com/sigstore/sigstore-go "$v0"
 stub github.com/Microsoft/go-winio "$v0"
 
-# Build contexts that are linted: files with a GOOS or GOARCH suffix or a build
-# constraint are invisible to the other contexts, and so are the files behind
-# the tmux and e2e build tags. The list is the release matrix (Makefile:
-# CROSS_TARGETS); the tags are linted in every context.
-contexts="linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64"
+# The clean, full-repository release matrix runs in make lint. Here each context
+# lints only the packages with fixtures and checks every reported diagnostic.
 tags="tmux,e2e"
 
-# lint_ <goos> <goarch> <tags>: one lint run in a build context.
-lint_() {
-  GOOS="$1" GOARCH="$2" "$lint" run --build-tags "$3" ./...
-}
-
-# The unmodified copy must be clean for every checked context, otherwise a
-# failure below proves nothing.
-for ctx in $contexts; do
-  if ! lint_ "${ctx%/*}" "${ctx#*/}" "$tags" >/dev/null 2>&1; then
-    echo "lint-negative: the scratch copy is not lint-clean for GOOS=${ctx%/*} GOARCH=${ctx#*/} tags=$tags before adding violations" >&2
-    lint_ "${ctx%/*}" "${ctx#*/}" "$tags" >&2 || true
-    exit 1
-  fi
-done
-
-# The real dependencies must stay the real ones (the repository's own code uses
-# their API, and the baseline above typechecked it): no module that the
-# repository's go.mod requires may be replaced by a stub.
-for m in $(awk '$1 ~ /\./ && $2 ~ /^v[0-9]/ { print $1 }' "$repo/go.mod"); do
+# A module the repository requires must keep its real API.
+while IFS= read -r m; do
   if grep -Eq "^(replace )?[[:space:]]*${m//./\\.}( [^ ]+)? => \./zz-stubs/" go.mod; then
     echo "lint-negative: FAIL: the required module $m is replaced by a stub in the scratch copy" >&2
     exit 1
   fi
-done
+done < <(awk '$1 ~ /\./ && $2 ~ /^v[0-9]/ { print $1 }' "$repo/go.mod")
 
-fail=0
-# case_ <name> <dir under internal/> <imported package> <expected rule> [goos [goarch [tag]]]
-# With a goos, goarch or tag the fixture is a file with that GOOS or GOARCH
-# suffix or build constraint and the lint runs for that context (such files
-# are invisible to the other contexts); the remaining context is linux/amd64
-# with no tags.
-case_() {
-  local name="$1" dir="$2" imp="$3" rule="$4" os="${5:-}" arch="${6:-}" tag="${7:-}" suffix="" pkg out
-  [ -z "$tag" ] || suffix="${suffix}_tag"
+fixture_number=0
+# Stage uniquely named fixtures outside the scratch module until their context
+# runs. Two kernel rules may legitimately report the same forbidden import.
+fixture() {
+  local name="$1" dir="$2" imp="$3" rule="$4" code="$5" os="$6" arch="$7" tag="$8"
+  local suffix="" batch="$tmp/fixtures/${os:-linux}/${arch:-amd64}" file import_prefix="_ "
+  [ -z "$tag" ] || suffix="_tag"
   [ -z "$os" ] || suffix="${suffix}_$os"
   [ -z "$arch" ] || suffix="${suffix}_$arch"
-  local file="$tmp/internal/$2/zz_forbidden$suffix.go"
-  pkg="$(basename "$dir")"
-  mkdir -p "$(dirname "$file")"
+  fixture_number=$((fixture_number + 1))
+  file="internal/$dir/zz_depguard_$fixture_number$suffix.go"
+  mkdir -p "$batch/internal/$dir"
   {
     [ -z "$tag" ] || printf '//go:build %s\n\n' "$tag"
-    printf 'package %s\n\nimport _ "%s"\n' "$pkg" "$imp"
-  } >"$file"
-  if out="$(lint_ "${os:-linux}" "${arch:-amd64}" "$tags" 2>&1)"; then
-    echo "lint-negative: FAIL: $name: golangci-lint accepted the forbidden import $imp in internal/$dir" >&2
-    fail=1
-  elif ! grep -q "depguard" <<<"$out" || ! grep -q "'$rule'" <<<"$out"; then
-    echo "lint-negative: FAIL: $name: lint failed but not with depguard rule '$rule'" >&2
-    echo "$out" >&2
-    fail=1
-  else
-    echo "lint-negative: ok: $name ($rule)"
-  fi
-  rm -f "$file"
+    [ -z "$code" ] || import_prefix=""
+    printf 'package %s\n\nimport %s"%s"\n' "${dir##*/}" "$import_prefix" "$imp"
+    [ -z "$code" ] || printf '\n%s\n' "$code"
+  } >"$batch/$file"
+  printf '%s\t%s\t%s\t%s\n' "$file" "$imp" "$rule" "$name" >>"$batch/expect"
+}
+
+# case_ <name> <dir under internal/> <imported package> <expected rule> [goos [goarch [tag]]]
+case_() {
+  fixture "$1" "$2" "$3" "$4" "" "${5:-}" "${6:-}" "${7:-}"
 }
 
 # allowed_ <name> <dir under internal/> <imported package> [<code> [<goos>]]:
-# must stay clean (linux/amd64, all tags; with a goos the fixture is a file with
-# that GOOS suffix and the lint runs for goos/amd64). Without <code> the fixture
-# is a blank import; with <code> it is the given declarations, which use the
-# real API of the library.
 allowed_() {
-  local name="$1" dir="$2" imp="$3" code="${4:-}" os="${5:-}" file="$tmp/internal/$2/zz_allowed${5:+_$5}.go" pkg out
-  pkg="$(basename "$dir")"
-  mkdir -p "$(dirname "$file")"
-  if [ -z "$code" ]; then
-    printf 'package %s\n\nimport _ "%s"\n' "$pkg" "$imp" >"$file"
-  else
-    printf 'package %s\n\nimport "%s"\n\n%s\n' "$pkg" "$imp" "$code" >"$file"
-  fi
-  if ! out="$(lint_ "${os:-linux}" amd64 "$tags" 2>&1)"; then
-    echo "lint-negative: FAIL: $name was rejected" >&2
-    echo "$out" >&2
-    fail=1
-    rm -f "$file"
-    return
-  fi
-  echo "lint-negative: ok: $name is allowed"
-  rm -f "$file"
+  fixture "$1" "$2" "$3" - "${4:-}" "${5:-}" "" ""
 }
 
 # Packages whose names merely start with the name of a kernel package: the
@@ -248,4 +204,81 @@ allowed_ "go-pty in worker/term/conpty" worker/term/conpty github.com/aymanbagab
 allowed_ "sigstore-go in version" version github.com/sigstore/sigstore-go/pkg/root
 allowed_ "go-winio in worker/localapi" worker/localapi github.com/Microsoft/go-winio "" windows
 
+# Check JSON so a finding in one fixture cannot satisfy a different fixture's
+# assertion, and verify that Go actually selected each allowed fixture.
+check_findings() {
+  perl -MJSON::PP - "$1" "$tmp/active" "$tmp/issues.json" <<'PERL'
+use strict;
+use warnings;
+
+open my $expected, '<', shift @ARGV or die $!;
+my (%fixtures, @files);
+while (<$expected>) {
+    chomp;
+    my ($file, $import, $rule, $name) = split /\t/, $_, 4;
+    $fixtures{$file} = [$import, $rule, $name];
+    push @files, $file;
+}
+open my $active, '<', shift @ARGV or die $!;
+my %active = map { chomp; $_ => 1 } <$active>;
+open my $issues, '<', shift @ARGV or die $!;
+my $report = decode_json(do { local $/; <$issues> });
+
+my (%seen, %rejected, $failed);
+for my $issue (@{$report->{Issues} // []}) {
+    my $file = $issue->{Pos}{Filename};
+    my ($import, $rule) = @{$fixtures{$file} // []};
+    my $message = $issue->{Text};
+    if (defined $rule && $rule ne '-' && $issue->{FromLinter} eq 'depguard'
+            && $message =~ /^import '\Q$import\E' is not allowed from list '([^']+)'/) {
+        $seen{$file} = 1 if $1 eq $rule;
+        next;
+    }
+    warn "lint-negative: unexpected $issue->{FromLinter} finding in $file: $message\n";
+    $rejected{$file} = 1;
+    $failed = 1;
+}
+
+for my $file (@files) {
+    next if $rejected{$file};
+    my ($import, $rule, $name) = @{$fixtures{$file}};
+    if ($rule eq '-' && !$active{"$ENV{PWD}/$file"}) {
+        warn "lint-negative: FAIL: $name fixture was not loaded ($file)\n";
+    } elsif ($rule ne '-' && !$seen{$file}) {
+        warn "lint-negative: FAIL: $name lacks depguard rule '$rule' ($file)\n";
+    } else {
+        print "lint-negative: ok: $name ", $rule eq '-' ? "is allowed\n" : "($rule)\n";
+        next;
+    }
+    $failed = 1;
+}
+exit($failed // 0);
+PERL
+}
+
+fail=0
+for batch in "$tmp"/fixtures/*/*; do
+  arch="${batch##*/}"
+  os="${batch%/*}"
+  os="${os##*/}"
+  cp -R "$batch/internal" .
+  paths="$(cut -f1 "$batch/expect" | sed -E 's|/[^/]+$||;s|^|./|' | LC_ALL=C sort -u)"
+  packages=()
+  while IFS= read -r path; do packages+=("$path"); done <<<"$paths"
+  fast_only=true
+  : >"$tmp/active"
+  if grep -Fq $'\t-\t' "$batch/expect"; then
+    fast_only=false
+    GOOS="$os" GOARCH="$arch" go list -tags "$tags" \
+      -f '{{range .GoFiles}}{{$.Dir}}/{{.}}{{"\n"}}{{end}}' "${packages[@]}" >"$tmp/active"
+  fi
+  echo "lint-negative: GOOS=$os GOARCH=$arch tags=$tags"
+  # Positive controls need the type-checking linters for their real API calls.
+  # The other batches only need the fast linters enabled by the configuration.
+  GOOS="$os" GOARCH="$arch" "$lint" run --config .golangci.yml --build-tags "$tags" \
+    --fast-only="$fast_only" --max-issues-per-linter=0 --max-same-issues=0 --issues-exit-code=0 \
+    --output.text.path= --output.json.path="$tmp/issues.json" "${packages[@]}"
+  check_findings "$batch/expect" || fail=1
+  while IFS=$'\t' read -r file _; do rm -- "$file"; done <"$batch/expect"
+done
 exit "$fail"

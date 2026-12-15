@@ -17,6 +17,7 @@ LDFLAGS := -s -w \
 
 # GOOS/GOARCH[/GOARM] triples built by "make cross" (AD-24 targets).
 CROSS_TARGETS := linux/amd64 linux/arm64 linux/arm/7 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+CROSS_JOBS ?= 2
 
 .DEFAULT_GOAL := build
 # Extra build tags for the tests, for example TAGS=tmux to include the
@@ -31,7 +32,7 @@ TESTTAGS := $(if $(TAGS),-tags $(TAGS))
 LINT_TARGETS := linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64
 LINT_TAGS    := tmux,e2e
 
-.PHONY: tray check-headless build cross test test-race lint lint-negative check-english check-private-names check-tmux check-docs check-compose check-skeleton vuln e2e snapshot clean help
+.PHONY: tray check-headless build cross test test-race lint lint-checks lint-contexts lint-negative check-english check-private-names check-tmux check-docs check-compose check-skeleton vuln e2e snapshot clean help
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -39,15 +40,18 @@ help: ## List the targets
 build: ## Build bin/minion (CGO_ENABLED=0, version injected through -ldflags)
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/minion ./cmd/minion
 
-cross: ## Build every release target into bin/cross/ (CGO_ENABLED=0)
-	@set -e; for t in $(CROSS_TARGETS); do \
+cross: ## Build every release target in parallel into bin/cross/ (CGO_ENABLED=0)
+	+$(MAKE) --no-print-directory -j$(CROSS_JOBS) $(addprefix cross-,$(CROSS_TARGETS))
+
+.PHONY: $(addprefix cross-,$(CROSS_TARGETS))
+$(addprefix cross-,$(CROSS_TARGETS)): cross-%:
+	@set -e; t='$*'; \
 		os=$${t%%/*}; rest=$${t#*/}; arch=$${rest%%/*}; arm=; name=$$os-$$arch; \
 		if [ "$$rest" != "$$arch" ]; then arm=$${rest#*/}; name=$$os-armv$$arm; fi; \
 		ext=; [ "$$os" = windows ] && ext=.exe; \
 		echo "build $$name"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch GOARM=$$arm \
-			go build -trimpath -ldflags '$(LDFLAGS)' -o bin/cross/minion-$$name$$ext ./cmd/minion; \
-	done
+			go build -trimpath -ldflags '$(LDFLAGS)' -o bin/cross/minion-$$name$$ext ./cmd/minion
 
 tray: ## Build bin/minion-tray (the opt-in desktop tray; macOS needs CGO_ENABLED=1)
 	go build -trimpath -ldflags '$(LDFLAGS)' -o bin/minion-tray ./cmd/minion-tray
@@ -61,14 +65,18 @@ test: ## Run all tests (TAGS=tmux adds the tmux-tagged tests)
 test-race: ## Run all tests with the race detector, needs CGO (TAGS=tmux adds the tmux-tagged tests)
 	CGO_ENABLED=1 go test -race -timeout 20m $(TESTTAGS) ./...
 
-lint: check-tmux check-english check-private-names check-docs check-skeleton check-headless ## Run go vet, golangci-lint (incl. import rules) for every release GOOS/GOARCH with the tmux and e2e tags, tmux, English, private-name, documentation-link and skeleton checks
+lint: lint-checks lint-contexts ## Run go vet, release-context golangci-lint, tmux, English, private-name, documentation-link, skeleton and headless checks
+
+lint-checks: check-tmux check-english check-private-names check-docs check-skeleton check-headless
 	go vet -tags $(LINT_TAGS) ./...
+
+lint-contexts:
 	@set -e; for t in $(LINT_TARGETS); do \
 		echo "golangci-lint GOOS=$${t%/*} GOARCH=$${t#*/} tags=$(LINT_TAGS)"; \
 		GOOS=$${t%/*} GOARCH=$${t#*/} $(GOLANGCI_LINT) run --build-tags $(LINT_TAGS) ./...; \
 	done
 
-lint-negative: ## Prove that the import rules reject forbidden imports (scratch copy, no network)
+lint-negative: ## Check forbidden and allowed import fixtures in batches (scratch copy)
 	GOLANGCI_LINT='$(GOLANGCI_LINT)' scripts/lint-negative.sh
 
 check-private-names: ## Fail if an owner-internal name (private domain or Hub host name, internal address, device or Wi-Fi name; the app ID is allowed) is in the tree

@@ -27,7 +27,8 @@ if grep -nH 'cmd/minion-tray' "${headless[@]}"; then
   echo "headless release inputs must not build minion-tray"
   fail=1
 fi
-if grep -q 'minion-tray' <(sed -n '/^cross:/,/^$/p' Makefile); then echo "make cross must not build minion-tray"; fail=1; fi
+cross_builds=$(make --no-print-directory -n cross)
+if grep -Fq 'cmd/minion-tray' <<< "$cross_builds"; then echo "make cross must not build minion-tray"; fail=1; fi
 if grep -nwH -e arm -e armv7 -e GOARM -e goarm .github/workflows/tray.yml scripts/release/build-tray-*.sh |
   grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'; then
   echo "tray jobs must not build for 32-bit ARM"

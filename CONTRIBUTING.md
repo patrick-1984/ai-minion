@@ -14,24 +14,24 @@ English.
 - `make`, `git`, `perl` (for `scripts/check-english.sh`)
 - [golangci-lint](https://golangci-lint.run/) v2, built with the Go version of
   this module (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`)
-- `tmux` for the tests of the Worker (CI tests the distribution tmux and tmux 3.8)
+- `tmux` for the tests of the Worker (CI tests the distribution tmux, tmux 3.8 and tmux 3.0a)
 
 ## Make targets
 
 | Target | What it does |
 | --- | --- |
 | `make build` | Builds `bin/minion` with `CGO_ENABLED=0`. Version, commit and build date are injected with `-ldflags` (`VERSION`, `COMMIT`, `DATE` can be overridden; the default version is `dev`). |
-| `make cross` | Builds linux amd64/arm64/armv7 (`GOARM=7`), darwin amd64/arm64 and windows amd64/arm64 into `bin/cross/`, all with `CGO_ENABLED=0`. |
+| `make cross` | Builds linux amd64/arm64/armv7 (`GOARM=7`), darwin amd64/arm64 and windows amd64/arm64 into `bin/cross/`, all with `CGO_ENABLED=0`. Runs up to two builds in parallel (`CROSS_JOBS`). Fails if any build fails. |
 | `make tray` | Builds `bin/minion-tray`, the optional desktop tray (a separate binary; macOS needs `CGO_ENABLED=1`). See [Desktop tray](docs/guides/tray.md). |
 | `make check-headless` | Fails if a package other than `cmd/minion-tray` imports a GUI library, if the armv7 tray build links one, or if a Worker release script, `make cross` or the tray workflow would build the tray for the headless targets or for armv7. |
 | `make test` | `go test ./...` (`TAGS=tmux` adds the tmux-tagged tests). |
 | `make test-race` | `go test -race ./...` (needs CGO; `TAGS=tmux` adds the tmux-tagged tests, which CI always runs). |
-| `make lint` | `go vet`, golangci-lint with the import rules (run for every release `GOOS`/`GOARCH` and with the `tmux` and `e2e` build tags, so platform-, architecture- and tag-specific files are covered), the tmux check, the English check, the private-name check, the documentation-link check, the skeleton check and the headless check. |
+| `make lint` | `go vet`, golangci-lint with the import rules for every release `GOOS`/`GOARCH` with the `tmux` and `e2e` tags, and the tmux, English, private-name, documentation-link, skeleton and headless checks. CI runs the release contexts in parallel groups. |
 | `make check-tmux` | Parses the test files and fails on `kill-server` or on tmux started directly in a test (nested and multi-line calls included); tests use `internal/testutil/tmuxtest`. |
 | `make check-docs` | Fails on a relative Markdown link or `#anchor` in `README.md`, `CONTRIBUTING.md`, `docs/install`, `docs/guides` and `docs/security.md` that does not resolve, on a page without a link back to the README, and on a page the README does not link to. Needs no network. |
 | `make check-compose` | Runs `docker compose config` on `deploy/compose/*.yaml` with dummy variables and dummy secret files in a scratch directory (it only reads the files: no daemon, no pull, no build, nothing started). Needs the docker CLI with the compose plugin; first runs a self test with a stand-in `docker`. |
-| `make check-skeleton` | Fails if a Structural Seed package lacks a `doc.go` with purpose and owner story, if this table and the Makefile disagree, or if `ci.yml` lost a required job or the ldflags assertions. |
-| `make lint-negative` | Proves that the import rules reject forbidden imports, using a scratch copy of the repository (needs no network; a library that `go.mod` requires is used as it is, only a library that is not in `go.mod` yet is replaced by a local stub). |
+| `make check-skeleton` | Fails if a Structural Seed package lacks a `doc.go` with purpose and owner story, if this table and the Makefile disagree, or if `ci.yml` drops a lint context, required check or ldflags assertion. |
+| `make lint-negative` | Batches import fixtures by build context in a scratch copy. Checks that the configured depguard rules report each forbidden import in its own fixture, and that allowed fixtures load and pass lint. Uses the real dependencies from the module graph and local stubs for absent libraries. |
 | `make check-private-names` | Fails if a tracked or untracked (not ignored) text file contains an owner-internal name: the private domain or a Hub host name, an internal network address, a device or Wi-Fi name or a personal host name. The Android application ID and Kotlin package are allowed (dotted, path and JNI spellings). Use RFC 2606 / RFC 5737 examples (`minion.example`, `192.0.2.10`). The patterns are in `scripts/check-private-names.sh`. |
 | `make check-english` | Fails on non-English letters in every line of the `internal/` Go files (including multi-line raw strings) and in `docs/`; exemptions go into `scripts/check-english.allow`. |
 | `make vuln` | `govulncheck` (golang.org/x/vuln v1.9.0). |
@@ -131,10 +131,13 @@ deterministic.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs on every pull request: `go vet` and
-golangci-lint (with the negative check of the import rules), `go test -race`
-once with the distribution tmux and once with tmux 3.8 built from source and
-cached, `govulncheck`, the cross-build, the English and documentation-link checks, and the Compose file validation (`make check-compose`). `release.yml` runs the same steps on a tag.
+`.github/workflows/ci.yml` runs on pull requests and pushes to main and can
+be called by a release. It runs `go vet`, golangci-lint, the import rule
+fixtures, `govulncheck`, the cross-build, and the repository and Compose
+checks. Five distribution-tmux shards cover the full `go test -race -tags
+tmux ./...` suite. The jobs for tmux 3.8 and 3.0a build tmux from source
+and cache the binaries. They run the race tests of packages selected by
+`scripts/check-race-packages.sh tmux`.
 
 An Android app fix can ship alone: the tag `android-vX.Y.Z` runs
 `.github/workflows/android-release.yml`, which tests the commit, builds and
