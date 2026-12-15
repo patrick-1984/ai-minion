@@ -4,7 +4,8 @@
 # Usage: pwsh test/smoke/windows.ps1 -Assets <dir> -Tag vX.Y.Z[-rc.N]
 #
 # Checks: the preview zip hashes to a line of the signed checksums.txt (the
-# workflow verified the cosign bundle before), "minion version" prints the tag,
+# workflow verified the cosign bundle before), "minion version" prints the
+# Worker version from the signed release manifest,
 # and a Worker runs in the foreground ("worker run") with a throw-away state
 # directory: it must stay up, report that its core started (the Windows session
 # host is ConPTY, AD-13, constructed at Worker start) and "minion worker
@@ -34,8 +35,23 @@ function Fail([string]$Message) {
     exit 1
 }
 
-if ($Tag -notmatch '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$') {
+$tagPattern = '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?\z'
+if ($Tag -cnotmatch $tagPattern) {
     Fail "'$Tag' is not a release tag (vX.Y.Z or vX.Y.Z-rc.N)"
+}
+$workerVersion = $Tag
+$manifestPath = Join-Path $Assets 'release-manifest.json'
+if (Test-Path -LiteralPath $manifestPath) {
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+    if ($manifest.schema -ne 1 -or $manifest.version -cne $Tag) {
+        Fail "release-manifest.json does not describe schema 1 release $Tag"
+    }
+    if ($manifest.Contains('components')) {
+        $workerVersion = $manifest.components.worker
+        if ($workerVersion -isnot [string] -or $workerVersion -cnotmatch $tagPattern) {
+            Fail 'release-manifest.json has an invalid Worker version'
+        }
+    }
 }
 $version = $Tag.Substring(1)
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
@@ -59,8 +75,8 @@ try {
 
     $versionOut = & $minion version
     if ($LASTEXITCODE -ne 0) { Fail "minion version exited with $LASTEXITCODE" }
-    if (($versionOut -split "`r?`n") -notcontains "version: $Tag") {
-        Fail "minion version printed '$($versionOut | Select-Object -First 1)', expected 'version: $Tag'"
+    if (($versionOut -split "`r?`n") -cnotcontains "version: $workerVersion") {
+        Fail "minion version printed '$($versionOut | Select-Object -First 1)', expected 'version: $workerVersion'"
     }
     Write-Host "smoke: $($versionOut | Select-Object -First 1)"
 
@@ -88,7 +104,7 @@ try {
 
     $status = (& $minion worker status) -join "`n"
     if ($LASTEXITCODE -ne 0) { Fail "minion worker status exited with $LASTEXITCODE" }
-    if ($status -notmatch "(?m)^Version:\s+$([regex]::Escape($Tag))\s*$") { Fail "worker status shows another version: $status" }
+    if ($status -cnotmatch "(?m)^Version:\s+$([regex]::Escape($workerVersion))\s*$") { Fail "worker status shows another version: $status" }
     if ($status -notmatch '(?m)^Preview only:\s+yes\s*$') { Fail "worker status does not show the preview-only flag: $status" }
     Write-Host 'smoke: windows smoke test passed'
 }

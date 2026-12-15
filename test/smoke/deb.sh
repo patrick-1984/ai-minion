@@ -18,11 +18,12 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 [ $# -ge 2 ] || smoke_die "usage: deb.sh ASSETS_DIR TAG [amd64|arm64]"
 assets=$(cd "$1" && pwd)
-SMOKE_TAG=$2
+tag=$2
 arch=${3:-amd64}
-smoke_require_tag "$SMOKE_TAG"
+smoke_require_tag "$tag"
 case "$arch" in amd64 | arm64) ;; *) smoke_die "unsupported deb architecture '$arch'" ;; esac
 
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
 deb=$(smoke_one_file "$assets" "minion_*_${arch}.deb")
 smoke_log "deb smoke test: $(basename "$deb") on debian:13 ($arch)"
 
@@ -31,5 +32,5 @@ trap sd_cleanup EXIT
 sd_start debian:13 "linux/$arch" "" "$assets"
 sd_sh "cat /etc/os-release | grep -Fx 'VERSION_ID=\"13\"'" >/dev/null || smoke_die "the container is not Debian 13"
 sd_sh "apt-get update -qq && apt-get install -y /assets/$(basename "$deb")" >/dev/null
-sd_check_worker smokeuser
+sd_check_worker smokeuser "$worker_version"
 smoke_log "deb smoke test passed ($arch)"

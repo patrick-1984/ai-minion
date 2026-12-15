@@ -344,6 +344,24 @@ func TestFetchRefusesAChecksumsTxtThatIsNotPinned(t *testing.T) {
 	}
 }
 
+func TestFetchPinsTheSignedReleaseManifest(t *testing.T) {
+	env, logPath := stubBin(t, map[string]string{"cosign": cosignStub, "gh": ghStub})
+	fixture := fixtureAssets(t, map[string]string{"release-manifest.json": componentTestManifest})
+	pin, err := os.ReadFile(filepath.Join(fixture, "checksums.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "FIXTURE="+fixture, "SMOKE_CHECKSUMS_SHA256="+sha(string(pin)), "SMOKE_RELEASE_MANIFEST_SHA256="+sha(componentTestManifest))
+	if r := script(t, env, "", "fetch.sh", componentTestTag, t.TempDir(), "checksums.txt"); r.code != 0 {
+		t.Fatalf("the pinned manifest was refused: exit %d %s", r.code, r.all())
+	}
+	mustContain(t, "fetch cosign call", readLog(t, logPath), "--bundle ", "/release-manifest.json.sigstore.json")
+	writeFile(t, filepath.Join(fixture, "release-manifest.json"), strings.Replace(componentTestManifest, `"worker":"v0.1.0"`, `"worker":"v0.1.1"`, 1), 0o644)
+	if r := script(t, env, "", "fetch.sh", componentTestTag, t.TempDir(), "checksums.txt"); r.code == 0 || !strings.Contains(r.stderr, "release-manifest.json has sha256") {
+		t.Fatalf("the replacement manifest with unchanged checksums passed: exit %d %s", r.code, r.all())
+	}
+}
+
 // --- pin.sh: right before the publish -------------------------------------------
 
 // dockerPin answers "docker buildx imagetools inspect" with STUB_DIGEST.
@@ -527,7 +545,10 @@ func TestPinAndFetchVerifyDeviceInstallerAssets(t *testing.T) {
 	}
 
 	writeFile(t, filepath.Join(fixture, apk), "other-apk-bytes", 0o644)
-	if r := pin(); r.code == 0 || !strings.Contains(r.stderr, apk+" does not match the signed checksums.txt") {
+	// Refused either way: no downloaded file has the APK's signed digest, or
+	// the file does not match it.
+	if r := pin(); r.code == 0 || (!strings.Contains(r.stderr, apk+" does not match the signed checksums.txt") &&
+		!strings.Contains(r.stderr, "no asset with the sha256 of "+apk)) {
 		t.Errorf("pin.sh accepted a tampered APK: exit %d %s", r.code, r.all())
 	}
 }
@@ -557,5 +578,26 @@ func TestSmokeGateFailsWhenAnyJobFails(t *testing.T) {
 		if gate(results) == 0 {
 			t.Errorf("the gate passed with the results %q", results)
 		}
+	}
+}
+
+// A complete download must hold every payload that checksums.txt lists, by
+// hash: a component release without its only rebuilt asset (the APK) is
+// refused, while a package that GitHub renamed ("~" becomes ".") still counts.
+func TestRequireSignedAssetsNeedsEveryChecksummedPayload(t *testing.T) {
+	files := fullReleaseFiles()
+	files["minion-android-0.1.0.apk"] = "apk-bytes"
+	files["minion_0.1.0~rc.1_arm64.deb"] = "rc-deb-bytes"
+	dir := fixtureAssets(t, files)
+	if err := os.Rename(filepath.Join(dir, "minion_0.1.0~rc.1_arm64.deb"), filepath.Join(dir, "minion_0.1.0.rc.1_arm64.deb")); err != nil {
+		t.Fatal(err)
+	}
+	if r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir)); r.code != 0 {
+		t.Fatalf("a complete release with a renamed package was refused: %s", r.all())
+	}
+	rmFile(t, filepath.Join(dir, "minion-android-0.1.0.apk"))
+	r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir))
+	if r.code == 0 || !strings.Contains(r.all(), "minion-android-0.1.0.apk") {
+		t.Fatalf("a release without its APK was accepted: %s", r.all())
 	}
 }

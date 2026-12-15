@@ -143,3 +143,50 @@ signs the APK through `android-apk.yml` and publishes a release with only
 (never marked latest; `release.yml` and `publish.yml` do not run). Pick an
 X.Y.Z between the newest full release and the next one, and never tag a full
 `vX.Y.Z` with the same number later.
+
+## Releases
+
+For `vX.Y.Z`, `scripts/release-plan.sh` selects the highest lower `vX.Y.Z` tag
+reachable from the release commit and compares the two trees. The first
+release and `vX.Y.Z-rc.N` candidates build every component. Preview a plan
+before tagging with `scripts/release-plan.sh vX.Y.Z HEAD` from a full checkout.
+Only committed paths are considered. A commit trailer such as
+`Release-Rebuild: hub, tray` or `Release-Rebuild: all` adds builds to the plan.
+A `Release-Only: android` trailer (several add up) keeps only the named
+components of what the paths selected, for a change whose effect is limited to
+them although its paths are shared, for example Go code that runs only in the
+Android build (v0.35.1: the app install fix in `internal/filexfer` and
+`internal/worker/agent`, reachable only when `runtime.GOOS == "android"`). It is
+a release-wide decision, so only the released commit counts: put it in the
+body of the merge commit of the release pull request, after checking the whole
+range with `scripts/release-plan.sh vX.Y.Z HEAD`. It is applied before
+`Release-Rebuild`. State the reason in the pull request.
+
+| Paths | Components rebuilt |
+| --- | --- |
+| `internal/hub/**`, `.ko.yaml`, the GoReleaser `kos` recipe | Hub image |
+| `internal/worker/**` and Worker-only runtime packages | Worker archives, packages and SBOMs, plus the Android APK that embeds the Worker. Local API changes also rebuild the tray. |
+| `deploy/nfpm/**`, `deploy/systemd/**`, GoReleaser archives, packages and SBOM recipes | Worker |
+| `android/**`, `scripts/android/**`, APK and Android native build workflows | Android |
+| `cmd/minion-tray/**`, `internal/tray/**`, `scripts/tray-package.sh`, `tray.yml` | Tray archives |
+| `go.mod`, `go.sum`, shared Go packages and `cmd/minion/**` | Hub, Worker and Android. The tray also rebuilds for shared code it links and dependency changes. |
+| Docs, tests, research, release orchestration, signing and publish checks | No component. The release always generates fresh signed metadata and deploy script bundles. |
+
+The planner lists the exact shared package dependencies. Unrecognized paths
+rebuild all components. GoReleaser settings shared by the image and the native
+build rebuild both. Build tool pin changes rebuild the components that use
+them. A change to draft assembly alone leaves the component builds reusable.
+
+Unchanged payloads come from the previous published stable release after
+verification against its signed `checksums.txt`. The new download filenames
+carry the new release tag so installed updaters and installers can still find
+them. The contents, embedded version, package version and SBOM bytes carry
+forward. The signed `components` object of `release-manifest.json` records
+each original build tag across successive releases. The previous Hub image is
+reused by digest when unchanged and signed for the new tag. Release CI tests
+the tagged commit, and the publication gate smoke-tests the exact draft assets
+using their recorded component versions.
+
+A native Hub runs from the Worker archive and receives Hub-only fixes on the
+next Worker rebuild. The Hub image's embedded Worker and Android versions
+describe the release that built that image.

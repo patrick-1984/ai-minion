@@ -12,10 +12,9 @@
 # only the matching assets are downloaded in addition to the signed files and
 # their bundles. Each archive, package and APK is checked against checksums.txt.
 #
-# SMOKE_CHECKSUMS_SHA256 (optional, 64 hex digits) pins the draft: the
-# downloaded checksums.txt must have exactly that sha256 (publish.yml records
-# it when it resolves the draft), otherwise the draft is not the release that
-# the publish gate resolved and nothing is installed or tested.
+# SMOKE_CHECKSUMS_SHA256 and SMOKE_RELEASE_MANIFEST_SHA256 (optional, 64 hex
+# digits) pin checksums.txt and release-manifest.json to the draft that
+# publish.yml resolved. A mismatch stops the smoke test before installation.
 #
 # GH_TOKEN is only for this script: the workflow gives it to the step that runs
 # fetch.sh and to no step that executes a downloaded artifact.
@@ -45,6 +44,9 @@ gh release download "$tag" "${args[@]}"
 
 [ -f "$dir/checksums.txt" ] || smoke_die "release $tag has no checksums.txt"
 if [ -n "${SMOKE_CHECKSUMS_SHA256:-}" ]; then
-	smoke_check_pinned_checksums "$dir/checksums.txt" "$SMOKE_CHECKSUMS_SHA256"
+	smoke_check_pinned_asset "$dir/checksums.txt" "$SMOKE_CHECKSUMS_SHA256"
+fi
+if [ -n "${SMOKE_RELEASE_MANIFEST_SHA256:-}" ]; then
+	smoke_check_pinned_asset "$dir/release-manifest.json" "$SMOKE_RELEASE_MANIFEST_SHA256"
 fi
 smoke_verify_downloaded_assets "$dir" "$tag"

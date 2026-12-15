@@ -133,6 +133,14 @@ func TestKoConfigMatchesGoreleaser(t *testing.T) {
 		"- CGO_ENABLED=0", "-trimpath", "main: ./cmd/minion",
 		"-X "+versionPkg+".Version=", "-X "+versionPkg+".Commit=", "-X "+versionPkg+".Date=")
 	mustContain(t, ".goreleaser.yaml", gr, "base_image: "+base)
+	for _, flag := range []string{
+		`/internal/hub/updates.workerRelease={{ index .Env "MINION_WORKER_RELEASE" }}`,
+		`/internal/hub/updates.androidRelease={{ index .Env "MINION_ANDROID_RELEASE" }}`,
+	} {
+		mustContain(t, ".ko.yaml", ko, flag)
+		mustContain(t, "GoReleaser ko recipe", section(t, gr, "kos"), flag)
+		mustNotContain(t, "native build flags", section(t, gr, "builds"), flag)
+	}
 }
 
 // The systemd unit is created and owned by this story (A-6); Story 4.11

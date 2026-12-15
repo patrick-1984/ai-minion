@@ -633,19 +633,8 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         }
-        val selection = CheckBox(this).apply {
-            text = "Share this device's terminal sessions with the Hub"
-            isChecked = true
-        }
-        val disclosure = TextView(this).apply {
-            setText(R.string.usage_enrollment_disclosure)
-            textSize = 16f
-        }
-        val usage = CheckBox(this).apply {
-            setText(R.string.accept_usage_enrollment)
-            isSaveEnabled = false
-            setOnCheckedChangeListener { _, checked -> if (checked) error = null }
-        }
+        val notice = label(JoinDefaults.NOTICE, 16f, ink)
+        val details = button("What is shared?") { showUsageDisclosure() }
         val overrideHelp = TextView(this).apply {
             text = "Advanced: Hub address override (optional)\n" +
                 "Use only when this network's DNS cannot find the Hub. Enter the Hub's IP address, such as 192.0.2.10; " +
@@ -671,9 +660,8 @@ class MainActivity : Activity() {
             addView(input)
             if (byCode) addView(codeInput, row(8))
             addView(keyInput, row(8))
-            addView(disclosure, row(12))
-            addView(usage, row(8))
-            addView(selection, row(12))
+            addView(notice, row(12))
+            addView(details, row(8))
             addView(overrideHelp, row(16))
             addView(overrideInput, row(4))
         }
@@ -721,17 +709,12 @@ class MainActivity : Activity() {
                     }
                     dialValue = "$host=$address"
                 }
-                if (!usage.isChecked) {
-                    usage.error = getString(R.string.usage_enrollment_required)
-                    usage.requestFocus()
-                    return@setOnClickListener
-                }
                 val target = worker ?: return@setOnClickListener
-                val selectionValue = if (selection.isChecked) "all" else "none"
+                val hubKey = keyInput.text.toString().trim()
                 when (kind) {
-                    Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, selectionValue, usage.isChecked, dialValue,
-                        keyInput.text.toString().trim())
-                    Join.SIGN_IN -> target.register(value, selectionValue, usage.isChecked, dialValue, keyInput.text.toString().trim())
+                    Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, JoinDefaults.SHARE,
+                        JoinDefaults.ACCEPT_USAGE, dialValue, hubKey)
+                    Join.SIGN_IN -> target.register(value, JoinDefaults.SHARE, JoinDefaults.ACCEPT_USAGE, dialValue, hubKey)
                 }
                 input.text.clear()
                 codeInput.text.clear()
@@ -838,4 +821,15 @@ class MainActivity : Activity() {
         // Set when the one-time "Allow Minion to install updates" question was answered.
         const val INSTALL_SETUP_ASKED = "install_setup_asked"
     }
+}
+
+// "What is shared?" of the join screens: usage monitoring and session sharing, the two defaults of a join. onDismiss
+// runs when the dialog closes (the scan screen holds scanning while it is open).
+internal fun Activity.showUsageDisclosure(onDismiss: (() -> Unit)? = null) {
+    AlertDialog.Builder(this)
+        .setTitle("What is shared")
+        .setMessage(getString(R.string.usage_enrollment_disclosure) + "\n\n" + JoinDefaults.SHARING)
+        .setPositiveButton("OK", null)
+        .setOnDismissListener { onDismiss?.invoke() }
+        .show()
 }

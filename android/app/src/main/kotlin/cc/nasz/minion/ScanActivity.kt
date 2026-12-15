@@ -2,7 +2,6 @@ package cc.nasz.minion
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
@@ -40,16 +39,13 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-// The scan screen (v0.35.0): the camera reads the QR code of an invitation on the Hub's Add worker page and the app
-// joins that Hub with its code at once, the same way as the typed "Use an invitation code" dialog. Usage monitoring
-// is accepted first (frames are read only while its box is ticked); after a scan nothing is asked on the phone: the
-// Hub's page shows the device and asks there to approve it.
+// Scanning starts as soon as the camera runs. The first valid invitation from the Hub's Add worker page joins
+// immediately with the same usage and session sharing defaults as a typed code. Approval happens on the Hub.
 //
 // The code stays in memory: it goes to the Worker service on stdin like a typed code, the window is secure (no
 // screenshot, no recents thumbnail), no frame is kept, and the screen is reached only from the app's own main screen
@@ -81,12 +77,11 @@ class ScanActivity : Activity() {
     private var attempts = 0
     private var busyOwner = 0
     private var next: Triple<Int, Int, Boolean>? = null
-    @Volatile private var reading = false
+    // holding: "What is shared?" is open; no frame is read and no scan joins until it closes.
+    @Volatile private var holding = false
     @Volatile private var lastDecode = 0L
     private var lastBad = ""
 
-    private lateinit var usage: CheckBox
-    private lateinit var share: CheckBox
     private lateinit var status: TextView
     private lateinit var preview: AspectSurface
     private lateinit var switchCamera: Button
@@ -205,10 +200,10 @@ class ScanActivity : Activity() {
     }
 
     private fun showStatus() {
-        status.text = when {
-            cameras.isEmpty() -> "This device has no camera that Minion can use. Type the code instead."
-            !usage.isChecked -> "Tick \"${getString(R.string.accept_usage_enrollment)}\" to start scanning."
-            else -> "Point the camera at the QR code."
+        status.text = if (cameras.isEmpty()) {
+            "This device has no camera that Minion can use. Type the code instead."
+        } else {
+            "Point the camera at the QR code."
         }
     }
 
@@ -431,7 +426,7 @@ class ScanActivity : Activity() {
         } ?: return
         try {
             val now = SystemClock.elapsedRealtime()
-            if (!reading || !gate.current(gen) || now - lastDecode < DECODE_INTERVAL_MS) return
+            if (holding || !gate.current(gen) || now - lastDecode < DECODE_INTERVAL_MS) return
             lastDecode = now
             val plane = image.planes[0]
             val luminance = ScanCameras.luminance(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride)
@@ -447,7 +442,7 @@ class ScanActivity : Activity() {
     // -- a scan (main thread) ---------------------------------------------------------------------------------------
 
     private fun onScanned(text: String, gen: Int) {
-        if (isFinishing || !resumed || !gate.current(gen) || !usage.isChecked) return
+        if (holding || isFinishing || !resumed || !gate.current(gen)) return
         val invitation = JoinQr.parse(text)
         if (invitation == null) {
             if (text != lastBad) {
@@ -467,7 +462,7 @@ class ScanActivity : Activity() {
             return
         }
         if (!gate.take(gen)) return
-        target.joinWithCode(invitation.server, invitation.code, if (share.isChecked) "all" else "none", true, "")
+        target.joinWithCode(invitation.server, invitation.code, JoinDefaults.SHARE, JoinDefaults.ACCEPT_USAGE, "")
         setResult(RESULT_OK)
         finish()
     }
@@ -498,36 +493,15 @@ class ScanActivity : Activity() {
         page.addView(label("Scan the QR code", 24f, Color.WHITE, true))
         page.addView(label("On the Hub: Add worker, Create the code. Scan only an invitation of your own Hub: it can approve " +
             "this device at once.", 15f, ink), row(6))
-        usage = CheckBox(this).apply {
-            setText(R.string.accept_usage_enrollment)
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            minHeight = dp(48)
-            isSaveEnabled = false
-            setOnCheckedChangeListener { _, checked ->
-                reading = checked
-                if (checked) lastDecode = 0L
-                showStatus()
+        page.addView(label(JoinDefaults.NOTICE, 15f, ink), row(8))
+        val details = button("What is shared?") {
+            holding = true
+            showUsageDisclosure {
+                holding = false
+                lastDecode = 0L
             }
         }
-        page.addView(usage, row(8))
-        val details = button("What is shared?") {
-            AlertDialog.Builder(this)
-                .setTitle("Usage monitoring")
-                .setMessage(R.string.usage_enrollment_disclosure)
-                .setPositiveButton("OK", null)
-                .show()
-        }
         page.addView(details, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        share = CheckBox(this).apply {
-            text = "Share this device's terminal sessions with the Hub"
-            textSize = 16f
-            setTextColor(Color.WHITE)
-            minHeight = dp(48)
-            isChecked = true
-            isSaveEnabled = false
-        }
-        page.addView(share, row(4))
 
         val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         preview = AspectSurface(this)

@@ -19,6 +19,7 @@ case "$1" in
   logs) echo "stub log"; exit 0 ;;
   run)
     case "$*" in
+      *" version") printf 'version: %s\n' "${STUB_VERSION:-v0.0.9}" ;;
       *unprepared-parent/data*)
         case "${STUB_UNPREPARED:-exact}" in
           exact) echo "Error: data dir /data is not writable by uid 65532; run: chown 65532:65532 <host dir> (permission denied)" >&2; exit 1 ;;
@@ -41,6 +42,38 @@ func imageEnv(t *testing.T, extra ...string) (env []string, logPath string) {
 		"docker": dockerImage, "curl": curlStub, "cosign": cosignStub, "sleep": "exit 0",
 	})
 	return append(env, extra...), logPath
+}
+
+func TestImageSmokeUsesTheSignedComponentVersionAndDigest(t *testing.T) {
+	needTools(t, "python3")
+	for _, c := range []struct {
+		name string
+		body string
+		env  string
+		want string
+	}{
+		{"component release", componentTestManifest, "STUB_VERSION=v0.0.9", ""},
+		{"legacy release", strings.Replace(componentTestManifest, `"components":{"hub":"v0.0.9","worker":"v0.1.0","android":"v0.1.1","tray":"v0.1.0"},`, "", 1), "STUB_VERSION=v0.1.1", ""},
+		{"wrong component version", componentTestManifest, "STUB_VERSION=v0.1.0", "expected 'version: v0.0.9'"},
+		{"wrong digest", strings.ReplaceAll(componentTestManifest, stubDigest, "sha256:"+strings.Repeat("b", 64)), "STUB_VERSION=v0.0.9", "does not name exactly the image"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := fixtureAssets(t, map[string]string{"release-manifest.json": c.body})
+			output := filepath.Join(t.TempDir(), "output")
+			env, logPath := imageEnv(t, "SMOKE_RELEASE_MANIFEST="+filepath.Join(dir, "release-manifest.json"), "SMOKE_DIGEST_OUTPUT="+output, c.env)
+			r := script(t, env, "", "image.sh", componentTestTag)
+			if c.want == "" {
+				if r.code != 0 || !fileExists(output) {
+					t.Fatalf("component smoke did not report a tested digest: exit %d %s", r.code, r.all())
+				}
+			} else if r.code == 0 || !strings.Contains(r.all(), c.want) || fileExists(output) {
+				t.Fatalf("expected rejection containing %q, got exit %d: %s", c.want, r.code, r.all())
+			}
+			if c.name == "wrong digest" && strings.Contains(readLog(t, logPath), "docker pull") {
+				t.Error("the image was pulled before its digest matched the signed manifest")
+			}
+		})
+	}
 }
 
 // AC: pull the image by digest and start "hub serve" as UID 65532 on a fresh

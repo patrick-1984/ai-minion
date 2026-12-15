@@ -22,8 +22,9 @@
 # every asset of the draft and records the complete asset set ("<sha256>  <name>"
 # for each file: archives, packages, SBOMs, checksums.txt, release-manifest.json,
 # bootstrap.sh, install.sh, install.ps1 and every cosign bundle; checksums.txt alone lists only part of
-# them), the smoke jobs refuse any other checksums.txt and the image job outputs
-# the digest it tested. Right before the draft is published, test/smoke/pin.sh
+# them). The smoke jobs pin checksums.txt and release-manifest.json to the
+# recorded set and the image job outputs the digest it tested. Right before
+# the draft is published, test/smoke/pin.sh
 # checks that the draft has exactly the recorded assets, that their signatures
 # verify and that the image tag still resolves to the tested digest; the channel
 # tags then move to the tested digest, not to one that is looked up again.
@@ -94,6 +95,7 @@ jobs:
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       checksums_sha256: ${{ steps.resolve.outputs.checksums_sha256 }}
+      release_manifest_sha256: ${{ steps.resolve.outputs.release_manifest_sha256 }}
       assets_manifest: ${{ steps.resolve.outputs.assets_manifest }}
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -134,8 +136,11 @@ jobs:
           [ -s "$RUNNER_TEMP/assets.manifest" ] || smoke_die "release $tag has no assets"
           pin=$(smoke_sha256 "$RUNNER_TEMP/pin/checksums.txt")
           printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{64}$' || smoke_die "could not hash the checksums.txt of $tag"
+          manifest_pin=$(smoke_sha256 "$RUNNER_TEMP/pin/release-manifest.json")
+          printf '%s\n' "$manifest_pin" | grep -Eq '^[0-9a-f]{64}$' || smoke_die "could not hash the release-manifest.json of $tag"
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
           echo "checksums_sha256=$pin" >>"$GITHUB_OUTPUT"
+          echo "release_manifest_sha256=$manifest_pin" >>"$GITHUB_OUTPUT"
           {
             echo "assets_manifest<<ASSETS_MANIFEST_END"
             cat "$RUNNER_TEMP/assets.manifest"
@@ -151,6 +156,7 @@ jobs:
     with:
       tag: ${{ needs.resolve.outputs.tag }}
       checksums_sha256: ${{ needs.resolve.outputs.checksums_sha256 }}
+      release_manifest_sha256: ${{ needs.resolve.outputs.release_manifest_sha256 }}
     permissions:
       contents: write # read the draft release
       packages: read # pull the image

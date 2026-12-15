@@ -7,8 +7,9 @@
 # the rpm (Fedora with systemd), bootstrap.sh (alpine and debian), the image by
 # digest (fresh, restored and unprepared data dirs, UID 65532), the macOS
 # binary and the Windows preview zip. Every job first downloads the assets of
-# the release and verifies checksums.txt against its cosign bundle and the
-# release workflow identity (test/smoke/fetch.sh). It never publishes anything:
+# the release and verifies checksums.txt and release-manifest.json against
+# their cosign bundles and the release workflow identity (test/smoke/fetch.sh).
+# It never publishes anything:
 # publish.yml calls it and publishes only when every job passed. It can also be
 # run by hand for a tag (workflow_dispatch), for example to repeat a failed job.
 #
@@ -18,10 +19,10 @@
 # execute the artifacts under test (the binary, minion.exe, the packages, the
 # image) must not be able to edit or publish the draft.
 #
-# Exact artifacts: publish.yml records the sha256 of the draft's checksums.txt
-# (checksums_sha256) and fetch.sh refuses any other checksums.txt; the image job
-# outputs the digest it verified and tested (image_digest) so that publish.yml
-# moves the channels to that digest.
+# Exact artifacts: publish.yml records the hashes of checksums.txt and
+# release-manifest.json from the draft. The smoke jobs use the signed component
+# versions to check the running artifacts. The image job checks the manifest's
+# digest and outputs the tested digest so publish.yml can move the channels.
 name: smoke
 
 on:
@@ -33,6 +34,10 @@ on:
         required: true
       checksums_sha256:
         description: sha256 of the checksums.txt of the draft, recorded by publish.yml; any other checksums.txt is refused
+        type: string
+        required: true
+      release_manifest_sha256:
+        description: sha256 of the signed release-manifest.json of the draft, recorded by publish.yml
         type: string
         required: true
     outputs:
@@ -47,6 +52,10 @@ on:
         required: true
       checksums_sha256:
         description: Optional sha256 of the checksums.txt of the draft (empty is not pinned)
+        type: string
+        required: false
+      release_manifest_sha256:
+        description: Optional sha256 of the signed release-manifest.json of the draft
         type: string
         required: false
 
@@ -86,6 +95,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*_${{ matrix.arch }}.deb"
       - name: Install the deb and check version, Worker unit and status
         run: test/smoke/deb.sh assets "$TAG" "${{ matrix.arch }}"
@@ -110,6 +120,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*.x86_64.rpm"
       - name: Install the rpm and check version, Worker unit and status
         run: test/smoke/rpm.sh assets "$TAG"
@@ -134,6 +145,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*_linux_amd64.tar.gz" "bootstrap.sh"
       - name: Run the release bootstrap.sh in alpine and debian
         run: test/smoke/bootstrap.sh assets "$TAG"
@@ -161,14 +173,17 @@ jobs:
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      - name: Download checksums.txt of the exact draft and verify its cosign bundle
+      - name: Download the signed draft manifests and verify their cosign bundles
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "checksums.txt"
       - name: Pull the image by digest and run the Hub on fresh, restored and unprepared data dirs
         id: image
         # The digest that was verified and tested goes to the job output.
+        env:
+          SMOKE_RELEASE_MANIFEST: assets/release-manifest.json
         run: SMOKE_DIGEST_OUTPUT="$GITHUB_OUTPUT" test/smoke/image.sh "$TAG"
 
   macos:
@@ -204,6 +219,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
         run: |
           case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=amd64 ;; esac
           test/smoke/fetch.sh "$TAG" assets "*_darwin_${arch}.tar.gz"
@@ -231,6 +247,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*_windows_amd64_preview.zip"
       - name: Run version and a foreground Worker from the zip
         shell: pwsh

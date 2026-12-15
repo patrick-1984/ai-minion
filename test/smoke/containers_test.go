@@ -91,6 +91,27 @@ func TestDebSmoke(t *testing.T) {
 	}
 }
 
+func TestPackagesUseTheWorkerComponentVersion(t *testing.T) {
+	needTools(t, "python3")
+	assets := fixtureAssets(t, map[string]string{
+		"minion_0.1.1_amd64.deb":  "deb",
+		"minion-0.1.1.x86_64.rpm": "rpm",
+		"release-manifest.json":   componentTestManifest,
+	})
+	for _, file := range []string{"deb.sh", "rpm.sh"} {
+		t.Run(file, func(t *testing.T) {
+			env, _ := systemdEnv(t, "STUB_VERSION=v0.1.0")
+			if r := script(t, env, "", file, assets, componentTestTag); r.code != 0 {
+				t.Fatalf("copied Worker version refused: exit %d %s", r.code, r.all())
+			}
+			env, _ = systemdEnv(t, "STUB_VERSION="+componentTestTag)
+			if r := script(t, env, "", file, assets, componentTestTag); r.code == 0 || !strings.Contains(r.all(), "expected 'version: v0.1.0'") {
+				t.Errorf("wrong Worker version: exit %d %s", r.code, r.all())
+			}
+		})
+	}
+}
+
 func TestDebSmokeFailures(t *testing.T) {
 	cases := []struct {
 		name  string

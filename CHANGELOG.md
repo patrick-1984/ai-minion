@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.35.1
+
+**Android only; other assets are the v0.35.0 builds.** This is the first component release: only the Android APK is rebuilt. Every other asset (Worker archives and packages for Linux, macOS and Windows, their SBOMs and the tray) is the v0.35.0 build, verified against the signed v0.35.0 checksums and copied byte for byte under the v0.35.1 file names, and the Hub image is the v0.35.0 image, tagged and signed for v0.35.1. checksums.txt (which now also lists the deploy scripts) and release-manifest.json (with a new `components` object that names the build of each component: `hub`, `worker` and `tray` v0.35.0, `android` v0.35.1) are new and signed for v0.35.1. Workers and Hubs of v0.35.0 have nothing to update. Update the Android app to get both fixes.
+
+### Release process
+
+- **Component releases.** A release rebuilds only the components whose sources changed since the previous release (Hub image, Worker archives and packages, Android APK, tray) and carries every other asset forward from the previous release after checking its signature; see CONTRIBUTING.md, "Releases". The install smoke tests expect each carried component's recorded version.
+
+### Changed
+
+- **Android: scanning and joining need no tick.** **Scan QR code** opens the camera and the first valid invitation joins at once; the box "I accept usage monitoring for this enrollment" that had to be ticked before the camera read anything is gone, and so is the share box. Joining (scan, invitation code or sign-in) accepts usage monitoring and shares the device's sessions with the Hub by default; one line on the screen says so, **What is shared?** shows the full disclosure, and sharing can be changed later on the main screen. The safeguard stays on the Hub: a device that joins with a code waits there for approval (compare its six key words) unless the code was made to approve at once, and a sign-in registration is confirmed on the Hub. **What is shared?** now also explains session sharing, and scanning holds while it is open.
+
+### Fixed
+
+- **Android: installing an app from the Minion files folder.** On devices where the app's data path goes through a symbolic link (`/data/user/0` -> `/data/data`), `minion apps install` was refused every time with `files_root_unknown` ("the path of the folder of the session contains a symbolic link") and `minion apps status` listed no files, although `minion files push` had put the APK into the same folder. App install now finds the folder exactly the way the file copy does; the folder itself must be a real directory, never a symbolic link, for both.
+
 ## v0.35.0
 
 **Android app: update it to scan.** The changes are in the Hub and the Android app. Nothing changed in the Worker's behaviour, the protocol, the access map, signed calls, the thin clients, the tray or the CLI (`workers_list` gains one optional field); Workers of v0.31 and later keep working with this Hub. **Scan QR code** needs the Android app of this release: once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart); a phone that joins for the first time installs this release's APK.

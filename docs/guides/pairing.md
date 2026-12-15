@@ -45,7 +45,7 @@ acceptance if you enroll it without the flag. Run `minion worker config usage`
 on the Worker to review the current enrollment and
 `minion worker config usage --accept` to accept it. Previously enrolled
 Workers keep their console access and can accept from the same command.
-Android displays the disclosure and accepts from the app. An older Hub
+The Android app accepts it when it joins (scan, code or sign-in), with one passive line on the join screen and **What is shared?** for the full text; nothing to tick. An older Hub
 keeps its previous enrollment behavior.
 
 A Worker older than this release cannot use a code: update it first (the installer commands of the page install the current release), or enroll it with the [infrastructure key file](#the-infrastructure-key-file).
@@ -55,8 +55,7 @@ A Worker older than this release cannot use a code: update it first (the install
 The QR code next to a new code holds the Hub address and the code: `https://hub.example.com/join#code=MN-7K3Q-9FXT`. The code is after the `#`, so a browser that opens the address (an ordinary camera app does that) never sends it to the Hub; the page it opens, `/join`, only says to use the Minion app. Click the QR code to show it large, ready to scan from across the desk; Esc or a click closes it.
 
 1. In the Minion app, on the start screen of a device without a Hub, choose **Scan QR code** (shown only on a device with a camera). Allow the camera when Android asks.
-2. Tick **I accept usage monitoring for this enrollment** (**What is shared?** shows the full text) and leave **Share this device's terminal sessions** as you want it. The camera reads QR codes only while the usage box is ticked.
-3. Point the camera at the QR code. **Use the front camera** / **Use the back camera** switches cameras when the device has more than one. The app joins at once: nothing more to confirm on the phone. Its main screen then shows the Hub and the six **Worker key words**.
+2. Point the camera at the QR code. **Use the front camera** / **Use the back camera** switches cameras when the device has more than one. The app joins at once: nothing to tick and nothing more to confirm on the phone. One line on the scan screen says that the device reports usage and shares its sessions with your Hub (**What is shared?** shows the full text); sharing can be changed later on the app's main screen. Its main screen then shows the Hub and the six **Worker key words**.
 
 The Hub page that shows the QR code notices the device by itself: the panel under the QR code switches to **Approve this device**, with the device's name, platform, source address and the six words of its key. Compare all six words with the app's **Worker key words**, then **Approve**, or **Reject** a device you do not recognise (it is removed and cannot connect again with its key). There is no need to go to the Workers page. A code for several machines lists each device as it arrives; a code that approves at once shows the device as joined. When the code is used up, has expired or was revoked, the page says so and marks the QR code as no longer usable.
 

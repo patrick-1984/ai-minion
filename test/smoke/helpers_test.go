@@ -17,6 +17,11 @@ import (
 
 const testTag = "v0.1.0"
 
+const componentTestTag = "v0.1.1"
+const componentTestManifest = `{"schema":1,"version":"v0.1.1",
+	"components":{"hub":"v0.0.9","worker":"v0.1.0","android":"v0.1.1","tray":"v0.1.0"},
+	"image":{"repository":"ghcr.io/patrick-1984/minion","digest":"` + stubDigest + `"}}`
+
 func repoRoot(t *testing.T) string {
 	t.Helper()
 	root, err := filepath.Abs(filepath.Join("..", ".."))

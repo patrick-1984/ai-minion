@@ -26,6 +26,7 @@ builds:
   - id: minion
     main: ./cmd/minion
     binary: minion
+    skip: '{{ eq (index .Env "MINION_BUILD_WORKER") "false" }}'
     env:
       - CGO_ENABLED=0 # AD-1: every target is a pure Go build
     flags:
@@ -108,10 +109,17 @@ checksum:
   algorithm: sha256
   # The optional desktop tray archives (built by tray.yml, called from
   # release.yml into tray-dist/) are covered by the same signed checksums.txt.
-  # No match (snapshot, local build) is fine.
+  # The release workflow stages verified copies here as well. The deploy
+  # scripts are also signed individually by the workflow.
   extra_files:
+    - glob: worker-dist/minion*
     - glob: tray-dist/minion-tray-*
     - glob: android-dist/minion-android-*.apk
+    - glob: deploy/bootstrap.sh
+    - glob: deploy/install.sh
+    - glob: deploy/install.ps1
+    - glob: deploy/android.sh
+    - glob: deploy/esp32.sh
 
 # checksums.txt is signed with cosign keyless (GitHub OIDC): the bundle
 # checksums.txt.sigstore.json carries the certificate, the signature and the
@@ -145,6 +153,13 @@ signs:
 kos:
   - id: minion
     build: minion
+    ldflags:
+      - -s -w
+      - -X github.com/patrick-1984/ai-minion/internal/version.Version=v{{ .Version }}
+      - -X github.com/patrick-1984/ai-minion/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/patrick-1984/ai-minion/internal/version.Date={{ .CommitDate }}
+      - -X github.com/patrick-1984/ai-minion/internal/hub/updates.workerRelease={{ index .Env "MINION_WORKER_RELEASE" }}
+      - -X github.com/patrick-1984/ai-minion/internal/hub/updates.androidRelease={{ index .Env "MINION_ANDROID_RELEASE" }}
     repositories:
       - ghcr.io/patrick-1984/minion
     base_image: gcr.io/distroless/static-debian12:nonroot
@@ -179,6 +194,7 @@ docker_signs:
 
 release:
   extra_files:
+    - glob: worker-dist/minion*
     - glob: tray-dist/minion-tray-*
     - glob: android-dist/minion-android-*.apk
   github:

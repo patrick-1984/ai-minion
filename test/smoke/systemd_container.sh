@@ -57,17 +57,17 @@ sd_cleanup() {
 	[ -z "${SD_IMG:-}" ] || docker rmi -f "$SD_IMG" >/dev/null 2>&1 || true
 }
 
-# sd_check_worker USER: the shared part of the deb and rpm smoke tests, run
+# sd_check_worker USER WORKER_VERSION: the shared part of the deb and rpm smoke tests, run
 # once the package is installed. Checks "minion version" (the binary and the mn
 # link), starts a test Hub (the installed binary, plain HTTP on loopback, a
 # throw-away admin password from a file), starts minion-worker@USER pointed at
-# it and checks "minion worker status". SMOKE_TAG is the expected release tag.
+# it and checks "minion worker status".
 sd_check_worker() {
-	local user=$1 out status
+	local user=$1 version=$2 out status
 	out=$(sd_exec minion version)
-	smoke_expect_version "$out" "$SMOKE_TAG"
+	smoke_expect_version "$out" "$version"
 	out=$(sd_exec mn version)
-	smoke_expect_version "$out" "$SMOKE_TAG"
+	smoke_expect_version "$out" "$version"
 	sd_sh 'command -v tmux >/dev/null' || smoke_die "tmux was not installed as a dependency of the package"
 	sd_sh 'test -f /usr/lib/systemd/system/minion-worker@.service' || smoke_die "the package installed no minion-worker@.service"
 
@@ -115,8 +115,8 @@ $(sd_exec journalctl -u "minion-worker@$user" --no-pager -n 40 2>&1 | tail -n 40
 	status=$(sd_as "$user" minion worker status --server http://127.0.0.1:8443)
 	printf '%s\n' "$status" | grep -Eq '^Hub URL: +http://127\.0\.0\.1:8443' ||
 		smoke_die "worker status does not show the test Hub URL: $status"
-	printf '%s\n' "$status" | grep -Eq "^Version: +$SMOKE_TAG\$" ||
-		smoke_die "worker status shows another version than $SMOKE_TAG: $status"
+	[ "$(smoke_worker_status_version "$status")" = "$version" ] ||
+		smoke_die "worker status shows another version than $version: $status"
 	smoke_log "worker status ok: $(printf '%s\n' "$status" | grep '^Connection:' | sed 's/  */ /g')"
 
 	# A package removal stops cleanly.

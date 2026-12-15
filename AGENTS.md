@@ -32,3 +32,11 @@ After a major change and at close-out, save generalized lessons that will help o
 the verified symptom or gap, the useful change, and how it was checked. Deduplicate existing lessons.
 Keep the file local and outside the repository. Share any relevant core-project fix or feature suggestion
 with the user, including its expected benefit. A suggestion stays a proposal until the user asks to implement it.
+
+## Component releases
+
+Use the [release planner](CONTRIBUTING.md#releases) on every `vX.Y.Z` release.
+Rebuild the affected components and carry forward other payloads byte for byte
+under the new download names after verifying their signed checksums. Sign the
+new release metadata, deploy scripts and image for the new tag, and keep the
+draft gated on install smoke tests of the exact assets.
