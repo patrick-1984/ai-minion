@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -262,5 +265,25 @@ func TestRevealPanel(t *testing.T) {
 		`class="icon-sprite"`)
 	if RevealPanel(r, codeUnused, "MN-H7Q4") != "" {
 		t.Error("a panel for a bad code")
+	}
+}
+
+// TestInviteWaitScript runs the scan-to-join part of /onboarding.js against a
+// DOM stub (testdata/invite_wait_test.js).
+func TestInviteWaitScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	script, err := filepath.Abs(filepath.Join("testdata", "invite_wait_test.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "onboarding.js")
+	if err := os.WriteFile(src, []byte(onboardingScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, script, src).CombinedOutput(); err != nil {
+		t.Fatalf("onboarding.js: %v\n%s", err, out)
 	}
 }

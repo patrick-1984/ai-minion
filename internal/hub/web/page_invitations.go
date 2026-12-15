@@ -370,19 +370,20 @@ const onboardingScript = `(function () {
       var warn = box.querySelectorAll('[data-qr-at-once]');
       for (var i = 0; i < warn.length; i++) { if (el.hasAttribute('data-at-once')) { warn[i].hidden = false; } }
     }
+    var ended = el.hasAttribute('data-ended');
+    if (ended && box) {
+      closeDialogs(box);
+      box.classList.add('invite-qr-ended');
+      var thumb = box.querySelector('[data-qr-open]');
+      if (thumb) { thumb.disabled = true; }
+    }
     if (before === undefined) {
       // The first render of the panel on this page: ask at once.
       if (el.hasAttribute('data-poll')) { setTimeout(function () { poll(el); }, 0); }
       return;
     }
     var fresh = ids.filter(function (x) { return before.indexOf(x) < 0; });
-    var ended = el.hasAttribute('data-ended');
-    if ((fresh.length || ended) && box) { closeDialogs(box); }
-    if (ended && box) {
-      box.classList.add('invite-qr-ended');
-      var thumb = box.querySelector('[data-qr-open]');
-      if (thumb) { thumb.disabled = true; }
-    }
+    if (fresh.length && box) { closeDialogs(box); }
     if (fresh.length) {
       var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       el.scrollIntoView({ block: 'center', behavior: reduce ? 'auto' : 'smooth' });
