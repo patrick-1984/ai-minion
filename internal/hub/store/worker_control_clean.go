@@ -7,7 +7,7 @@ import (
 
 // DeleteSessionControlOfWorker deletes the control rows of the Worker on ex:
 // its People and API keys switch, its v0.8 session-control rows, its hidden
-// sessions and its app update policy. It runs in the open transaction of a
+// sessions, its app update policy and its Android update attempt. It runs in the open transaction of a
 // reassignment or a removal, next to [Store.DeleteTrustOfWorker], so no
 // setting decided for the old owner survives (its grants end with their own
 // triggers). It returns the number of rows deleted.
@@ -23,6 +23,9 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		`DELETE FROM worker_hidden_sessions WHERE worker_id = ?1`,
 		// So was the Hub's update policy of it (v0.24.0).
 		`DELETE FROM worker_app_update WHERE worker_id = ?1`,
+		// And the Android update attempt sent with an administrator's rights
+		// under that policy (AND-04).
+		`DELETE FROM android_update_attempt WHERE worker_id = ?1`,
 	} {
 		res, err := ex.ExecContext(ctx, q, workerID)
 		if err != nil {
