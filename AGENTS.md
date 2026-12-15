@@ -2,6 +2,16 @@
 
 These rules apply to every agent (Claude Code, Codex and others) that changes this repository. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the build, test and documentation rules; this file adds what agents must not skip.
 
+## UX directive (owner, binding)
+
+Minion is streamlined the way NetBird is. Every design, plan, review and change of a screen, dialog, page or command follows these rules; they win over any other design note in this repository or in research documents:
+
+- The basic flows (join, scan a QR code, sign in, connect, open a session) work with one action. Scan QR code opens the camera and the first valid code joins; nothing else is asked.
+- No checkbox, consent tick or extra confirmation gates a primary action. A required tick before a button is a defect, not a safeguard.
+- Use sensible defaults and one passive line that says what the default does and where to change it later (for example "This device reports usage and shares its sessions with your Hub; change it later in Settings"). Settings change behavior after the fact; they never block the first run.
+- Security comes from the Hub side: the approval of a new device with its fingerprint words or confirmation code, the invitation code, the administrator's policy. It never comes from friction on the device. Friction makes people click blindly, so it makes the product less secure, not more.
+- Every design or UI review counts the taps and ticks of each basic flow and reports them. A tap, tick or dialog that is not essential to the flow is a defect and is removed before the change ships. "It makes it more secure" or "it makes consent explicit" is not a reason to keep one.
+
 ## Review the visuals of every UI change
 
 Any change that affects what a person sees (templates, CSS, client scripts, the tray, text printed to a terminal) is reviewed visually before it is reported as done:

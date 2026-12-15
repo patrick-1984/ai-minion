@@ -318,3 +318,69 @@ func TestForgetUpdateFailureKeepsTheInflightReservation(t *testing.T) {
 		t.Errorf("a pre-update answer survived: %q", got)
 	}
 }
+
+// withComponentReleases sets the Worker and Android build tags that a Hub
+// image of a component release carries.
+func withComponentReleases(t *testing.T, worker, android string) {
+	t.Helper()
+	oldW, oldA := workerRelease, androidRelease
+	workerRelease = func(string) string { return worker }
+	androidRelease = func(string) string { return android }
+	t.Cleanup(func() { workerRelease, androidRelease = oldW, oldA })
+}
+
+// In a component release (Hub v0.35.2 carrying the v0.35.0 Worker build), a
+// Worker on v0.35.0 is current and an older one is updated to v0.35.0, not
+// to the Hub's version; an Android Worker follows the Android build.
+func TestWorkerUpdateFollowsTheComponentBuild(t *testing.T) {
+	withHubVersion(t, "v0.35.2")
+	withComponentReleases(t, "v0.35.0", "v0.35.1")
+	current := wOld
+	current.ID, current.Name, current.Build = "w3", "fresh", "v0.35.0"
+	old := wOld
+	old.Build = "v0.34.1"
+	phone := wOld
+	phone.ID, phone.Name, phone.Build, phone.Android = "w4", "phone", "v0.35.0", true
+	admin := Dashboard{Admin: true, Workers: []WorkerRow{old, current, phone}}
+	s, _ := listServer(t, admin, admin)
+	body := get(t, s, "/workers?scope=all", "X-Test-Session", adminHeader).Body.String()
+	mustHave(t, body, `→ v0.35.0`, `action="/workers/w1/update"`, `→ v0.35.1`, `action="/workers/w4/update"`)
+	mustNotHave(t, body, `action="/workers/w3/update"`, `→ v0.35.2`)
+
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.34.1", To: "v0.35.0"})
+	connect(t, f)
+	srv := adminServer(t)
+	if rec := post(t, srv, "/workers/w1/update", adminHeader, url.Values{}); rec.Code != 200 {
+		t.Fatalf("POST = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := post(t, srv, "/workers/w4/update", adminHeader, url.Values{"android": {"1"}}); rec.Code != 200 {
+		t.Fatalf("POST android = %d %s", rec.Code, rec.Body.String())
+	}
+	calls := f.called(ops.OpWorkerUpdate)
+	if len(calls) != 2 || calls[0].Args["version"] != "v0.35.0" || calls[1].Args["version"] != "v0.35.1" {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
+
+// Update all outdated sends each Worker its own component build and skips a
+// Worker that already runs it.
+func TestUpdateAllFollowsTheComponentBuild(t *testing.T) {
+	withHubVersion(t, "v0.35.2")
+	withComponentReleases(t, "v0.35.0", "v0.35.1")
+	feats := []string{proto.FeatureSelfUpdate}
+	f := newFakeOps().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{
+		{ID: "w1", Name: "laptop", Online: true, Build: "v0.34.1", Features: feats},
+		{ID: "w2", Name: "nas", Online: true, Build: "v0.35.0", Features: feats},
+		{ID: "w3", Name: "phone", Online: true, Build: "v0.35.0", OS: "android", Features: feats},
+	}}).reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true})
+	connect(t, f)
+	_ = post(t, adminServer(t), "/workers/update-all", adminHeader, url.Values{"scope": {"all"}})
+	calls := f.called(ops.OpWorkerUpdate)
+	got := map[any]any{}
+	for _, c := range calls {
+		got[c.Args["worker_id"]] = c.Args["version"]
+	}
+	if len(calls) != 2 || got["w1"] != "v0.35.0" || got["w3"] != "v0.35.1" {
+		t.Fatalf("calls = %+v", calls)
+	}
+}
