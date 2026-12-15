@@ -110,14 +110,19 @@ func initAppUpdate(_ context.Context, env *Env) error {
 	return nil
 }
 
-// hubReleaseTarget is the release Workers are updated to: the Hub's own; a
-// development build of the Hub has none.
+// hubReleaseTarget is the release the Android app is updated to: the Android
+// build that the Hub's own release ships (in a component release, the release
+// whose APK was carried forward); a development build of the Hub has none.
 func hubReleaseTarget() (string, bool) {
 	v, err := version.ParseVersion(version.Version)
 	if err != nil {
 		return "", false
 	}
-	return v.String(), true
+	t, err := version.ParseVersion(updates.AndroidRelease(v.String()))
+	if err != nil {
+		return v.String(), true
+	}
+	return t.String(), true
 }
 
 type appAutoUpdater struct {

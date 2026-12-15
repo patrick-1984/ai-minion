@@ -18,6 +18,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
+	"github.com/patrick-1984/ai-minion/internal/hub/updates"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/version"
@@ -31,14 +32,42 @@ const WorkersUpdateAllPath = "/workers/update-all"
 // maxUpdatesPerClick bounds the Workers one "Update all outdated" starts.
 const maxUpdatesPerClick = 8
 
-// updateTarget is the release Workers are updated to: the Hub's own. A
-// development build of the Hub has none.
-func updateTarget() (string, bool) {
+// updateTarget is the release a Worker is updated to: the Worker build (for
+// an Android Worker, the Android app build) that the Hub's own release ships.
+// In a component release that is the release whose build was carried forward
+// (CONTRIBUTING.md, "Releases"), so a Worker on that build is not outdated and
+// is not sent the same binary again. A development build of the Hub has none.
+func updateTarget(goos string) (string, bool) {
 	v, err := version.ParseVersion(version.Version)
 	if err != nil {
 		return "", false
 	}
-	return v.String(), true
+	hub := v.String()
+	t := workerRelease(hub)
+	if goos == "android" {
+		t = androidRelease(hub)
+	}
+	tv, err := version.ParseVersion(t)
+	if err != nil {
+		return hub, true
+	}
+	return tv.String(), true
+}
+
+// workerRelease and androidRelease are the component build tags of the
+// Hub's release (variables so that tests can set them).
+var (
+	workerRelease  = updates.WorkerRelease
+	androidRelease = updates.AndroidRelease
+)
+
+// osOfRow is the GOOS updateTarget needs for a row that knows only whether
+// the Worker is Android.
+func osOfRow(android bool) string {
+	if android {
+		return "android"
+	}
+	return ""
 }
 
 // workerOutdated reports whether a Worker that reported build b runs an older
@@ -49,10 +78,12 @@ func workerOutdated(b, target string) bool {
 	return err1 == nil && err2 == nil && bv.Compare(tv) < 0
 }
 
-// updatable reports whether the Hub offers the Update button for w. A Worker
-// whose updates from the Hub are off is never updated.
-func updatable(w ops.WorkerInfo, target string) bool {
-	return w.Online && !w.Pending && w.AppUpdate != ops.WorkerAppUpdateOff &&
+// updatable reports whether the Hub offers the Update button for w, and the
+// release it updates w to. A Worker whose updates from the Hub are off is
+// never updated.
+func updatable(w ops.WorkerInfo) (string, bool) {
+	target, ok := updateTarget(w.OS)
+	return target, ok && w.Online && !w.Pending && w.AppUpdate != ops.WorkerAppUpdateOff &&
 		proto.HasFeature(w.Features, proto.FeatureSelfUpdate) && workerOutdated(w.Build, target)
 }
 
@@ -255,11 +286,7 @@ func friendlyUpdateError(msg, target string) string {
 	return msg
 }
 
-func updateOne(r *http.Request, c OpCaller, id string, force, now bool) (ops.WorkerUpdateResult, error) {
-	target, ok := updateTarget()
-	if !ok {
-		return ops.WorkerUpdateResult{}, fmt.Errorf("this Hub is a development build: there is no release to update Workers to")
-	}
+func updateOne(r *http.Request, c OpCaller, id, target string, force, now bool) (ops.WorkerUpdateResult, error) {
 	if reason := notPublishedFresh(r.Context(), target); reason != "" {
 		// A release the Hub cannot see publicly cannot be downloaded: do not send it.
 		return ops.WorkerUpdateResult{Reason: reason}, nil
@@ -278,7 +305,19 @@ func updateOne(r *http.Request, c OpCaller, id string, force, now bool) (ops.Wor
 
 func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
 	now := r.PostFormValue("now") == "1"
-	res, err := updateOne(r, c, r.PathValue("worker"), r.PostFormValue("force") == "1", now)
+	// The Android row posts android=1 (its button names the app update); it
+	// only picks which build of the Hub's release is asked for, and the
+	// Worker verifies that signed release itself.
+	goos := ""
+	if r.PostFormValue("android") == "1" {
+		goos = "android"
+	}
+	target, ok := updateTarget(goos)
+	if !ok {
+		writeResultError(w, "This Hub is a development build: there is no release to update Workers to.")
+		return
+	}
+	res, err := updateOne(r, c, r.PathValue("worker"), target, r.PostFormValue("force") == "1", now)
 	switch {
 	case err != nil:
 		writeResultError(w, failureText(err))
@@ -296,13 +335,8 @@ func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pa
 // handleWorkersUpdateAll asks every online, outdated, self-updatable Worker
 // the caller may see. Each call returns at once, so the loop is short.
 func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
-	target, ok := updateTarget()
-	if !ok {
+	if _, ok := updateTarget(""); !ok {
 		writeResultError(w, "This Hub is a development build: there is no release to update Workers to.")
-		return
-	}
-	if reason := notPublishedFresh(r.Context(), target); reason != "" {
-		writeResultError(w, "No Worker was sent the update: "+reason+". Try again after it is published.")
 		return
 	}
 	var list ops.WorkersListResult
@@ -312,10 +346,23 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		writeResultError(w, failureText(err))
 		return
 	}
-	var started, skipped []string
+	var started, skipped, targets []string
+	// A Worker and an Android app can have different targets (component
+	// releases); each target is checked for publication once.
+	unpublished := map[string]string{}
 	queued := 0
 	for _, wk := range list.Workers {
-		if !updatable(wk, target) {
+		target, ok := updatable(wk)
+		if !ok {
+			continue
+		}
+		reason, checked := unpublished[target]
+		if !checked {
+			reason = notPublishedFresh(r.Context(), target)
+			unpublished[target] = reason
+			targets = append(targets, target)
+		}
+		if reason != "" {
 			continue
 		}
 		// At most maxUpdatesPerClick Workers download and restart at once;
@@ -324,7 +371,7 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 			queued++
 			continue
 		}
-		res, err := updateOne(r, c, wk.ID, false, false)
+		res, err := updateOne(r, c, wk.ID, target, false, false)
 		switch {
 		case err != nil:
 			skipped = append(skipped, wk.Name+" ("+failureText(err)+")")
@@ -335,10 +382,20 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		}
 	}
 	if len(started) == 0 && len(skipped) == 0 {
-		writeResultError(w, "No Worker needs an update to "+target+".")
+		if len(targets) == 0 {
+			writeResultError(w, "No Worker needs an update.")
+			return
+		}
+		var reasons []string
+		for _, t := range targets {
+			if unpublished[t] != "" {
+				reasons = append(reasons, unpublished[t])
+			}
+		}
+		writeResultError(w, "No Worker was sent the update: "+strings.Join(reasons, "; ")+". Try again after it is published.")
 		return
 	}
-	msg := fmt.Sprintf("Updating %d Workers to %s: %s.", len(started), target, strings.Join(started, ", "))
+	msg := fmt.Sprintf("Updating %d Workers to %s: %s.", len(started), strings.Join(targets, " / "), strings.Join(started, ", "))
 	if len(started) == 0 {
 		msg = "No Worker started the update."
 	}
