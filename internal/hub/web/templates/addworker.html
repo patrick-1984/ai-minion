@@ -8,7 +8,7 @@
 <section class="panel" aria-labelledby="other-devices">
   <h2 id="other-devices">Other devices</h2>
   {{if .Data.Android.Text}}<h3>Android and Android TV (ADB)</h3>
-  <p>Run on a computer with ADB after enabling debugging on the device. Review and accept usage monitoring in the app when you use an invitation code or sign in.</p>
+  <p>Run on a computer with ADB after enabling debugging on the device. Then choose <strong>Scan QR code</strong> in the app and point it at the QR code above: it joins at once, reports usage and shares its sessions with this Hub, and you approve it here.</p>
   {{template "fold" .Data.Android}}
   {{end}}<p><a href="/workers/esphome">ESP32 and ESPHome setup</a></p>
 </section>
