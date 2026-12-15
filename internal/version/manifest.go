@@ -27,6 +27,25 @@ type Manifest struct {
 	// release workflow, a Hub can pull exactly this image without verifying
 	// an image signature itself.
 	Image *ManifestImage `json:"image,omitempty"`
+	// Components are the build tags of the release's components ("hub",
+	// "worker", "android", "tray"; v0.35.0, absent in older manifests). In a
+	// component release a component that was not rebuilt keeps the tag of the
+	// release it was built in: its renamed, carried artifact holds exactly
+	// those bytes. See [Manifest.ComponentTag].
+	Components map[string]string `json:"components,omitempty"`
+}
+
+// ComponentAndroid is the Android app in [Manifest.Components].
+const ComponentAndroid = "android"
+
+// ComponentTag returns the build tag of a component: its signed entry in
+// Components, or the release version when the manifest has no components (a
+// release before component releases built everything itself).
+func (m Manifest) ComponentTag(name string) string {
+	if t, ok := m.Components[name]; ok {
+		return t
+	}
+	return m.Version
 }
 
 // ManifestImage is the image of a release: repository and index digest.
@@ -79,10 +98,35 @@ func ParseManifest(data []byte, wantTag string) (Manifest, error) {
 			return Manifest{}, fmt.Errorf("release manifest: %w", err)
 		}
 	}
+	if err := m.validComponents(); err != nil {
+		return Manifest{}, fmt.Errorf("release manifest: %w", err)
+	}
 	if m.Image != nil && (!imageDigestRE.MatchString(m.Image.Digest) || !imageRepoRE.MatchString(m.Image.Repository)) {
 		return Manifest{}, fmt.Errorf("release manifest: invalid image %q@%q", m.Image.Repository, m.Image.Digest)
 	}
 	return m, nil
+}
+
+// validComponents checks every component build tag: a canonical release tag
+// "vX.Y.Z[-rc.N]" that is not newer than the release itself.
+func (m Manifest) validComponents() error {
+	if m.Components == nil {
+		return nil
+	}
+	rel, err := ParseVersion(m.Version)
+	if err != nil {
+		return err
+	}
+	for name, tag := range m.Components {
+		v, err := ParseVersion(tag)
+		if err != nil || v.String() != tag {
+			return fmt.Errorf("component %q has an invalid build tag %q", name, tag)
+		}
+		if v.Compare(rel) > 0 {
+			return fmt.Errorf("component %q has the build tag %s, newer than the release %s", name, tag, m.Version)
+		}
+	}
+	return nil
 }
 
 // Range returns the protocol range the release supports.

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ type apkRelease struct {
 	protoMax string
 	signAs   string // sign checksums.txt for this tag's identity (default tag)
 	draft    bool
+	android  string // full releases: signed components.android (empty: no components)
+	script   string // full releases: android.sh content (empty: none)
 }
 
 type apkHost struct {
@@ -32,6 +35,8 @@ type apkHost struct {
 	releases []apkRelease
 	assets   map[string]map[string][]byte
 	tamper   map[string][]byte // asset name -> content served instead
+	// lists and notModified count release listings and 304 answers.
+	lists, notModified int
 }
 
 func newAPKHost(t *testing.T, rels ...apkRelease) *apkHost {
@@ -59,6 +64,12 @@ func (h *apkHost) build(r apkRelease) map[string][]byte {
 		sums.WriteString(hex.EncodeToString(s[:]) + "  " + name + "\n")
 	}
 	sums.WriteString(strings.Repeat("ab", 32) + "  other.tar.gz\n")
+	artifacts := `{"name":"other.tar.gz","sha256":"` + strings.Repeat("ab", 32) + `"}`
+	if r.script != "" && !apkOnly {
+		out[AndroidInstallerAsset] = []byte(r.script)
+		s := sha256.Sum256([]byte(r.script))
+		artifacts += `,{"name":"` + AndroidInstallerAsset + `","sha256":"` + hex.EncodeToString(s[:]) + `"}`
+	}
 	signAs := r.signAs
 	if signAs == "" {
 		signAs = r.tag
@@ -71,7 +82,10 @@ func (h *apkHost) build(r apkRelease) map[string][]byte {
 		if lo == "" {
 			lo, hi = "1.0", "1.1"
 		}
-		m := manifestJSON(r.tag, lo, hi, `{"name":"other.tar.gz","sha256":"`+strings.Repeat("ab", 32)+`"}`)
+		m := manifestJSON(r.tag, lo, hi, artifacts)
+		if r.android != "" {
+			m = []byte(strings.Replace(string(m), `"artifacts":`, `"components":{"hub":"`+r.tag+`","worker":"`+r.tag+`","android":"`+r.android+`","tray":"`+r.tag+`"},"artifacts":`, 1))
+		}
 		out[ManifestAsset] = m
 		out[BundleName(ManifestAsset)] = h.sig.sign(h.t, m, spec)
 	}
@@ -84,12 +98,28 @@ func (h *apkHost) serve(w http.ResponseWriter, req *http.Request) {
 		var out []ghRelease
 		for _, r := range h.releases {
 			gr := ghRelease{TagName: r.tag, Draft: r.draft}
-			for name, data := range h.assets[r.tag] {
+			names := make([]string, 0, len(h.assets[r.tag]))
+			for name := range h.assets[r.tag] {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				data := h.assets[r.tag][name]
 				gr.Assets = append(gr.Assets, ghAsset{Name: name, URL: h.srv.URL + "/dl/" + r.tag + "/" + name, Size: int64(len(data))})
 			}
 			out = append(out, gr)
 		}
-		_ = json.NewEncoder(w).Encode(out)
+		body, _ := json.Marshal(out)
+		sum := sha256.Sum256(body)
+		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+		h.lists++
+		if req.Header.Get("If-None-Match") == etag {
+			h.notModified++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", etag)
+		_, _ = w.Write(body)
 	case strings.HasPrefix(req.URL.Path, "/dl/"):
 		parts := strings.SplitN(strings.TrimPrefix(req.URL.Path, "/dl/"), "/", 2)
 		data, ok := h.assets[parts[0]][parts[1]]
