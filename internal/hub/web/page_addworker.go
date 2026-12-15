@@ -35,7 +35,11 @@ func addWorkerData(_ *http.Request, _ OpCaller, u pageUser) (any, error) {
 		UsageDisclosure: ops.UsageDisclosure,
 		Validities:      codeValidityChoices(u.Admin), MaxUses: maxCodeUses(u.Admin), Admin: u.Admin,
 	}
-	if tag := installerTag(); tag != "" {
+	if t, ok := androidTarget(""); ok && t.Verified {
+		// The newest verified Android build in the Hub's channel (AND-39),
+		// which can be newer than the Hub's own release.
+		p.Android = foldBlock("android-install", "Copy the ADB command", androidCandidateLine(t.Candidate))
+	} else if tag := installerTag(); tag != "" {
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidInstallerLine(tag))
 	}
 	return p, nil

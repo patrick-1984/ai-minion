@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Hub: Android updates without a Hub update.** The Hub lists the published releases itself (at start, when the channel changes, and hourly while an Android Worker is set to Automatic, with cached conditional requests) and verifies the signed metadata of each APK, so it offers and sends a newer Android build (also an APK-only `android-vX.Y.Z` release) than the one its own image ships. Every path uses the same answer: automatic updates, Update, Update all outdated, the pages and Add worker. A carried APK is sent as its original release; with release discovery off an explicit Update still sends the Hub's own Android build.
+- **Hub: automatic Android updates are retried and remembered.** Each attempt is stored per Worker and build, so a Hub restart neither repeats nor forgets it. Only a passing failure (network, a lost request) is retried, after 1 h, 6 h and 24 h; a prompt, a refusal, a bad signature or a rollback is never repeated by itself. Success is recorded when the device reconnects with the new build.
+- **Hub: Update all outdated updates every outdated Worker.** Eight update at a time; the Hub starts the others as these finish, instead of asking for another click.
+- **Hub: the App updates panel of an Android Worker** shows the last release check, the channel, the next check, the newest build for this device or exactly why there is none, and the automatic attempt with its next retry.
+
 ## v0.35.1
 
 **Android only; other assets are the v0.35.0 builds.** This is the first component release: only the Android APK is rebuilt. Every other asset (Worker archives and packages for Linux, macOS and Windows, their SBOMs and the tray) is the v0.35.0 build, verified against the signed v0.35.0 checksums and copied byte for byte under the v0.35.1 file names, and the Hub image is the v0.35.0 image, tagged and signed for v0.35.1. checksums.txt (which now also lists the deploy scripts) and release-manifest.json (with a new `components` object that names the build of each component: `hub`, `worker` and `tray` v0.35.0, `android` v0.35.1) are new and signed for v0.35.1. Workers and Hubs of v0.35.0 have nothing to update. Update the Android app to get both fixes.
