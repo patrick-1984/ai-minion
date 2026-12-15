@@ -265,7 +265,7 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 	if base, need := localapi.SplitOp(rq.Op); len(need) > 0 {
 		// The local socket also forwards session control (local_forward.go).
 		// So does it app installs on another Worker (local_apps.go).
-		have := proto.NormaliseFeatures(append(l.ex.Features(), proto.FeatureSessionForward, proto.FeatureAppInstallForward))
+		have := proto.NormaliseFeatures(append(l.ex.Features(), proto.FeatureSessionForward, proto.FeatureAppInstallForward, proto.FeatureAppInstallCancelForward))
 		if l.app != nil && forwardsToHub(base, rq.Args, l.ex.policy.WorkerID()) {
 			// The Worker of a Claude app serves no write itself: it sends a
 			// request that names another Worker on to the Hub unchanged, and

@@ -284,7 +284,7 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 		// The operation of the envelope can reach a Worker: the call carries
 		// the proof of the calling Worker, in its form (epic E5/2). A refused
 		// write leaves its audit row.
-		if op == ops.OpSendText || op == ops.OpAppInstall {
+		if op == ops.OpSendText || isAppWrite(op) {
 			req, _ := masterRoute(c.RequestID, op, raw)
 			req.Op = op
 			m.recordMasterProofRefusal(ctx, c.Worker.ID, auth.session, req, err)
@@ -363,11 +363,11 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 	// audit event names the one the final admission decided on, as the
 	// transfer record of a file op does.
 	var appBasis authz.FileBasis
-	if op == ops.OpAppInstall {
+	if isAppWrite(op) {
 		req.appBasis = func(b authz.FileBasis) { appBasis = b }
 	}
 	var withdrawn atomic.Bool
-	if op != ops.OpSendText && op != ops.OpAppInstall && len(auth.direct) != 0 {
+	if op != ops.OpSendText && !isAppWrite(op) && len(auth.direct) != 0 {
 		// An admitted read leaves the pending set: a verified grant that
 		// stops authorizing it ends it within the re-check interval (D5),
 		// not when a stalled target answers. A write (send_text,
@@ -385,7 +385,7 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 	if err == nil {
 		m.grantUse.Used(grantIDs...)
 	}
-	if op == ops.OpAppInstall {
+	if isAppWrite(op) {
 		m.recordMasterWrite(ctx, c.Worker.ID, lease.row.SessionName, req, appAuditIDs(appBasis), result, err)
 	}
 	if isAppOp(op) {
@@ -523,13 +523,19 @@ func masterRoute(requestID, op string, raw json.RawMessage) (CallRequest, error)
 			return r, err
 		}
 		r.WorkerID, r.Session, r.Args = t.WorkerID, t.SessionName, args
-	case ops.OpAppInstall, ops.OpAppInstallStatus:
+	case ops.OpAppInstall, ops.OpAppInstallStatus, ops.OpAppInstallCancel:
 		// v0.25.0: an app install on another Android Worker, decided on the
 		// apps_install flag of the verified grants and acceptances.
 		var args ops.Validator
 		var workerID string
 		if op == ops.OpAppInstall {
 			var a ops.AppInstallArgs
+			if err := proto.DecodeMasterJSON(raw, &a); err != nil {
+				return r, err
+			}
+			args, workerID, r.Args = a, a.WorkerID, a
+		} else if op == ops.OpAppInstallCancel {
+			var a ops.AppInstallCancelArgs
 			if err := proto.DecodeMasterJSON(raw, &a); err != nil {
 				return r, err
 			}
@@ -584,7 +590,12 @@ func masterFileArgs(op string, raw json.RawMessage) (ops.Target, any, error) {
 }
 
 // isAppOp reports whether op is an app install op of the master lane.
-func isAppOp(op string) bool { return op == ops.OpAppInstall || op == ops.OpAppInstallStatus }
+func isAppOp(op string) bool { return ops.IsAppInstallOp(op) }
+
+// isAppWrite reports whether op is an app install op that changes state
+// (app_install, app_install_cancel): audited like a write, never re-checked
+// after its final admission.
+func isAppWrite(op string) bool { return op == ops.OpAppInstall || op == ops.OpAppInstallCancel }
 
 // isFileOp reports whether op is a file op of the master lane.
 func isFileOp(op string) bool {
@@ -601,7 +612,7 @@ func (m *MasterControl) recordMasterProofRefusal(ctx context.Context, workerID, 
 	defer cancel()
 	ev := audit.Event{Actor: "worker:" + workerID, Action: req.Op, Target: req.WorkerID + ":" + req.Session,
 		Outcome: "denied", Detail: proto.AppendDetail("proof=bound", proofRefusalDetail(err))}
-	if req.Op == ops.OpAppInstall || req.WorkerID == "" {
+	if isAppWrite(req.Op) || req.WorkerID == "" {
 		ev.Target = req.WorkerID
 	}
 	if session != "" {
@@ -625,7 +636,7 @@ func (m *MasterControl) recordMasterWrite(ctx context.Context, workerID, session
 		Actor: "worker:" + workerID, Action: req.Op, Target: req.WorkerID + ":" + req.Session,
 		Outcome: writeAuditOutcome(result, err), Detail: "proof=bound", GrantID: strings.Join(grantIDs, ","),
 	}
-	if req.Op == ops.OpAppInstall {
+	if isAppWrite(req.Op) {
 		ev.Target = req.WorkerID
 		if r, ok := appInstallResultOf(result); ok && err == nil {
 			ev.Outcome = r.Outcome

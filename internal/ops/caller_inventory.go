@@ -303,6 +303,8 @@ var callerInventory = []OpCallers{
 		Resource: CallResourceSession, Target: TargetFromTarget, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpAppInstall, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerNomination, CallerDirectGrant, CallerMasterLease},
 		Flag: FlagAppsInstall, Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
+	{Op: OpAppInstallCancel, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerNomination, CallerDirectGrant, CallerMasterLease},
+		Flag: FlagAppsInstall, Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpAppInstallStatus, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerNomination, CallerDirectGrant, CallerMasterLease},
 		Flag: FlagAppsInstall, Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpFileList, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerNomination, CallerDirectGrant, CallerMasterLease},

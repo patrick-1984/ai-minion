@@ -8,20 +8,29 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/filexfer"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
-// testAppInstaller returns an installer over a temporary state folder and
-// Minion files folder, and the two paths.
-func testAppInstaller(t *testing.T) (*appInstaller, string, string) {
+// appFixture is an installer over a temporary state folder (with a real
+// Worker store) and Minion files folder.
+type appFixture struct {
+	a            *appInstaller
+	state, files string
+	st           *store.Store
+}
+
+func newAppFixture(t *testing.T) *appFixture {
 	t.Helper()
 	filexfer.SetDefaultResolveMode(filexfer.ResolveWalk)
 	base := t.TempDir()
@@ -31,9 +40,42 @@ func testAppInstaller(t *testing.T) (*appInstaller, string, string) {
 			t.Fatal(err)
 		}
 	}
-	a := &appInstaller{dir: filepath.Join(state, apkUpdateDir), confine: files,
-		poll: 5 * time.Millisecond, ttl: 300 * time.Millisecond, wait: 2 * time.Second}
-	return a, state, files
+	st, err := store.OpenContext(context.Background(), state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	f := &appFixture{state: state, files: files, st: st}
+	f.a = f.installer()
+	return f
+}
+
+// installer is a fresh installer over the fixture's folders and store (a
+// Worker restart).
+func (f *appFixture) installer() *appInstaller {
+	return &appInstaller{dir: filepath.Join(f.state, apkUpdateDir), confine: f.files, st: f.st, wake: make(chan struct{}, 1),
+		poll: 5 * time.Millisecond, handoff: 2 * time.Second, confirm: 30 * time.Second, wait: 3 * time.Second}
+}
+
+// run starts the dispatcher of the current installer until the test ends.
+func (f *appFixture) run(t *testing.T) {
+	t.Helper()
+	a := f.a
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); a.Run(ctx) }()
+	t.Cleanup(func() { cancel(); <-done })
+}
+
+func (f *appFixture) apk(t *testing.T, rel string, body []byte) {
+	t.Helper()
+	p := filepath.Join(f.files, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func writeAppStatus(t *testing.T, a *appInstaller, st appInstallAppState) {
@@ -41,9 +83,15 @@ func writeAppStatus(t *testing.T, a *appInstaller, st appInstallAppState) {
 	if err := os.MkdirAll(a.dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	st.Schema = 1
+	if st.Schema == 0 {
+		st.Schema = 2
+	}
 	b, _ := json.Marshal(st)
-	if err := os.WriteFile(filepath.Join(a.dir, appInstallAppFile), b, 0o600); err != nil {
+	tmp := filepath.Join(a.dir, ".status.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(a.dir, appInstallAppFile)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -63,174 +111,285 @@ func callAppInstall(t *testing.T, a *appInstaller, args ops.AppInstallArgs) (ops
 	return res.(ops.AppInstallResult), nil
 }
 
-// fakeInstallApp answers the first request it sees with state (and the facts).
-func fakeInstallApp(t *testing.T, a *appInstaller, state, reason string) <-chan appInstallRequest {
+func appStatus(t *testing.T, a *appInstaller, args ops.AppInstallStatusArgs) ops.AppInstallStatus {
 	t.Helper()
-	seen := make(chan appInstallRequest, 1)
+	res, err := a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.(ops.AppInstallStatus)
+}
+
+func cancelApp(t *testing.T, a *appInstaller, id string) ops.AppInstallResult {
+	t.Helper()
+	res, err := a.handleCancel(context.Background(), appRequest(ops.OpAppInstallCancel, ops.AppInstallCancelArgs{ID: id}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.(ops.AppInstallResult)
+}
+
+// fakeInstallerApp plays the app: it reads the hand-off and reports for every job
+// what decide answers (nil: no report yet), as AppInstaller.kt does. It
+// keeps reporting a job while it is in the hand-off, and once more after.
+type fakeInstallerApp struct {
+	a      *appInstaller
+	mu     sync.Mutex
+	decide func(it appHandoffItem, prev *appInstallAppAttempt) *appInstallAppAttempt
+	seen   map[string]appHandoffItem
+	jobs   map[string]appInstallAppAttempt
+}
+
+func startFakeApp(t *testing.T, a *appInstaller, decide func(it appHandoffItem, prev *appInstallAppAttempt) *appInstallAppAttempt) *fakeInstallerApp {
+	t.Helper()
+	fa := &fakeInstallerApp{a: a, decide: decide, seen: map[string]appHandoffItem{}, jobs: map[string]appInstallAppAttempt{}}
+	writeAppStatus(t, a, appInstallAppState{Ready: true})
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		for ctx.Err() == nil {
-			if r, ok := a.readRequest(); ok {
-				writeAppStatus(t, a, appInstallAppState{Ready: true, Attempt: &appInstallAppAttempt{ID: r.ID, State: state, Reason: reason,
-					Package: "org.example.app", VersionCode: 7, VersionName: "1.7", Label: "Example",
-					SignerSHA256: strings.Repeat("AB", 32), NewInstall: true}})
-				seen <- r
-				return
-			}
+			fa.step()
 			time.Sleep(2 * time.Millisecond)
 		}
 	}()
-	return seen
+	t.Cleanup(func() { cancel(); <-done })
+	return fa
+}
+
+func (fa *fakeInstallerApp) step() {
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	h, _ := fa.a.readHandoff()
+	in := map[string]bool{}
+	for _, it := range h.Jobs {
+		in[it.ID] = true
+		fa.seen[it.ID] = it
+		var prev *appInstallAppAttempt
+		if p, ok := fa.jobs[it.ID]; ok {
+			prev = &p
+		}
+		if r := fa.decide(it, prev); r != nil {
+			r.ID, r.Generation = it.ID, it.Generation
+			fa.jobs[it.ID] = *r
+		}
+	}
+	st := appInstallAppState{Schema: 2, Ready: true}
+	for id, r := range fa.jobs {
+		st.Jobs = append(st.Jobs, r)
+		if !in[id] {
+			delete(fa.jobs, id)
+		}
+	}
+	b, _ := json.Marshal(st)
+	_ = os.MkdirAll(fa.a.dir, 0o700)
+	tmp := filepath.Join(fa.a.dir, ".fake.tmp")
+	if os.WriteFile(tmp, b, 0o600) == nil {
+		_ = os.Rename(tmp, filepath.Join(fa.a.dir, appInstallAppFile))
+	}
+}
+
+func (fa *fakeInstallerApp) item(id string) (appHandoffItem, bool) {
+	fa.mu.Lock()
+	defer fa.mu.Unlock()
+	it, ok := fa.seen[id]
+	return it, ok
+}
+
+func answer(state, reason string) func(appHandoffItem, *appInstallAppAttempt) *appInstallAppAttempt {
+	return func(appHandoffItem, *appInstallAppAttempt) *appInstallAppAttempt {
+		return &appInstallAppAttempt{State: state, Reason: reason, Package: "org.example.app", VersionCode: 7,
+			VersionName: "1.7", Label: "Example", SignerSHA256: strings.Repeat("AB", 32), NewInstall: true}
+	}
+}
+
+func waitJob(t *testing.T, f *appFixture, id string, ok func(store.AppJob) bool) store.AppJob {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		j, found, err := f.st.AppJob(context.Background(), id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found && ok(j) {
+			return j
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %s = %+v (found %v)", id, j, found)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func handoffEmpty(f *appFixture) func(store.AppJob) bool {
+	return func(store.AppJob) bool { h, _ := f.a.readHandoff(); return len(h.Jobs) == 0 }
 }
 
 func TestAppInstallHandsTheAPKToTheApp(t *testing.T) {
-	a, _, files := testAppInstaller(t)
-	writeAppStatus(t, a, appInstallAppState{Ready: true})
+	f := newAppFixture(t)
+	f.run(t)
 	body := []byte("PK\x03\x04 fake apk bytes")
-	if err := os.MkdirAll(filepath.Join(files, "apps"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(files, "apps", "example.apk"), body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	seen := fakeInstallApp(t, a, appStateInstalled, "")
-	res, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "apps/example.apk", AllowNew: true})
+	f.apk(t, "apps/example.apk", body)
+	fa := startFakeApp(t, f.a, answer(appStateInstalled, ""))
+	res, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "apps/example.apk", ops.AppInstallIntentInstall))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(body)
 	want := hex.EncodeToString(sum[:])
-	if res.Outcome != ops.AppInstallInstalled || res.SHA256 != want || res.Size != int64(len(body)) ||
-		res.Package != "org.example.app" || res.VersionCode != 7 || res.SignerSHA256 != strings.Repeat("ab", 32) {
+	if res.Outcome != ops.AppInstallInstalled || res.Phase != ops.AppJobInstalled || res.SHA256 != want || res.Size != int64(len(body)) ||
+		res.Package != "org.example.app" || res.VersionCode != 7 || res.SignerSHA256 != strings.Repeat("ab", 32) ||
+		res.JobID == "" || res.RequestID != res.JobID || res.Source != ops.AppJobSourceHub || res.FinishedAt == "" {
 		t.Fatalf("result = %+v", res)
 	}
-	r := <-seen
-	if r.Path != filepath.Join(files, "apps", "example.apk") || r.RelPath != "apps/example.apk" || r.SHA256 != want ||
-		!r.AllowNew || r.Size != int64(len(body)) || len(r.ID) != 24 || !r.ExpiresAt.After(r.CreatedAt) {
-		t.Fatalf("request = %+v", r)
+	it, ok := fa.item(res.JobID)
+	if !ok || it.Path != f.a.stagePath(res.JobID) || it.RelPath != "apps/example.apk" || it.SHA256 != want ||
+		it.Intent != ops.AppInstallIntentInstall || !it.AllowNew || it.Size != int64(len(body)) || it.Generation != 1 ||
+		it.ConfirmDeadlineMS != (30*time.Second).Milliseconds() {
+		t.Fatalf("hand-off = %+v", it)
 	}
-	// A final outcome withdraws the request.
-	if _, ok := a.readRequest(); ok {
-		t.Fatal("the request is still there after a final outcome")
+	// The staged copy is removed once the terminal result is stored.
+	waitJob(t, f, res.JobID, func(j store.AppJob) bool { return j.Staged == "" })
+	if _, err := os.Stat(f.a.stagePath(res.JobID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("staged copy after the result: %v", err)
+	}
+	// The result stays reportable by its id.
+	st := appStatus(t, f.a, ops.AppInstallStatusArgs{ID: res.JobID})
+	if st.Job == nil || st.Job.Phase != ops.AppJobInstalled || st.Last == nil || st.Last.JobID != res.JobID {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+// The staged copy holds the bytes the Worker hashed, stored before the
+// answer: a file replaced in the Minion files folder afterwards does not
+// change what is installed.
+func TestAppInstallStagesImmutableBytesBeforeTheAnswer(t *testing.T) {
+	f := newAppFixture(t)
+	body := []byte("PK\x03\x04 original")
+	f.apk(t, "x.apk", body)
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	f.a.wait = 50 * time.Millisecond // no dispatcher: the answer is the queued job
+	res, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Phase != ops.AppJobQueued || res.Outcome != ops.AppInstallInstalling || res.JobID == "" || res.Position != 1 || res.NextAction == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	f.apk(t, "x.apk", []byte("PK\x03\x04 replaced!"))
+	got, err := os.ReadFile(f.a.stagePath(res.JobID))
+	if err != nil || string(got) != string(body) {
+		t.Fatalf("staged = %q, %v", got, err)
+	}
+	j, ok, _ := f.st.AppJob(context.Background(), res.JobID)
+	if !ok || j.Phase != ops.AppJobQueued || j.Staged == "" {
+		t.Fatalf("stored job = %+v", j)
 	}
 }
 
 // TestAppInstallFindsTheFilesFolderThroughASymlink: on Android the
 // configured Minion files folder lies below a symlink (/data/user/0 ->
 // /data/data). A file copy resolves it once (the pane root confined to it);
-// app_install and app_install_status must find the folder the same way
-// instead of refusing it as "the path of the folder of the session contains
-// a symbolic link" and listing no files.
+// app_install and app_install_status must find the folder the same way.
 func TestAppInstallFindsTheFilesFolderThroughASymlink(t *testing.T) {
-	a, _, files := testAppInstaller(t)
-	alias := filepath.Join(filepath.Dir(filepath.Dir(files)), "user0")
-	if err := os.Symlink(filepath.Dir(files), alias); err != nil {
+	f := newAppFixture(t)
+	f.run(t)
+	alias := filepath.Join(filepath.Dir(filepath.Dir(f.files)), "user0")
+	if err := os.Symlink(filepath.Dir(f.files), alias); err != nil {
 		t.Fatal(err)
 	}
-	a.confine = filepath.Join(alias, filepath.Base(files))
-	writeAppStatus(t, a, appInstallAppState{Ready: true})
+	f.a.confine = filepath.Join(alias, filepath.Base(f.files))
 	body := []byte("PK\x03\x04 fake apk bytes")
-	if err := os.WriteFile(filepath.Join(files, "notepad.apk"), body, 0o600); err != nil {
-		t.Fatal(err)
+	f.apk(t, "notepad.apk", body)
+	if st := appStatus(t, f.a, ops.AppInstallStatusArgs{}); len(st.Files) != 1 || st.Files[0].Path != "notepad.apk" || st.FilesState != ops.AppFilesOK {
+		t.Fatalf("files = %+v", st)
 	}
-	res, err := a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if st := res.(ops.AppInstallStatus); len(st.Files) != 1 || st.Files[0].Path != "notepad.apk" {
-		t.Fatalf("files = %+v", st.Files)
-	}
-	seen := fakeInstallApp(t, a, appStateInstalled, "")
-	got, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "notepad.apk", AllowNew: true})
+	startFakeApp(t, f.a, answer(appStateInstalled, ""))
+	got, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "notepad.apk", ops.AppInstallIntentInstall))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got.Outcome != ops.AppInstallInstalled || got.Size != int64(len(body)) {
 		t.Fatalf("result = %+v", got)
 	}
-	if r := <-seen; r.RelPath != "notepad.apk" || r.Path != filepath.Join(a.confine, "notepad.apk") {
-		t.Fatalf("request = %+v", r)
-	}
 	// The Minion files folder itself must be the directory: a symlink put in
 	// its place (by a shell of the app user) is refused, not followed.
-	leaf := filepath.Join(filepath.Dir(files), "leaf")
-	if err := os.Symlink(files, leaf); err != nil {
+	leaf := filepath.Join(filepath.Dir(f.files), "leaf")
+	if err := os.Symlink(f.files, leaf); err != nil {
 		t.Fatal(err)
 	}
-	a.confine = filepath.Join(alias, "leaf")
+	f.a.confine = filepath.Join(alias, "leaf")
 	var refusal *APIError
-	if _, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "notepad.apk", AllowNew: true}); !errors.As(err, &refusal) || refusal.Code != proto.CodeFilesRootUnknown {
+	if _, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "notepad.apk", ops.AppInstallIntentInstall)); !errors.As(err, &refusal) || refusal.Code != proto.CodeFilesRootUnknown {
 		t.Fatalf("install through a symlinked Minion files folder: %v", err)
+	}
+	if st := appStatus(t, f.a, ops.AppInstallStatusArgs{}); st.FilesState != ops.AppFilesUnavailable || st.FilesReason == "" {
+		t.Fatalf("a root that cannot be opened listed as %q (%q)", st.FilesState, st.FilesReason)
 	}
 }
 
 func TestAppInstallOutcomes(t *testing.T) {
-	for _, tc := range []struct{ state, want string }{
-		{appStateConfirmation, ops.AppInstallNeedsConfirmation},
-		{appStateRefused, ops.AppInstallRefused},
-		{appStateDeclined, ops.AppInstallRefused},
-		{appStateFailed, ops.AppInstallFailed},
+	for _, tc := range []struct{ state, outcome, phase string }{
+		{appStateConfirmation, ops.AppInstallNeedsConfirmation, ops.AppJobWaitingForAndroid},
+		{appStateRefused, ops.AppInstallRefused, ops.AppJobBlocked},
+		{appStateDeclined, ops.AppInstallRefused, ops.AppJobCancelled},
+		{appStateFailed, ops.AppInstallFailed, ops.AppJobFailed},
+		{appStateAlreadyInstalled, ops.AppInstallAlreadyInstalled, ops.AppJobAlreadyInstalled},
 	} {
 		t.Run(tc.state, func(t *testing.T) {
-			a, _, files := testAppInstaller(t)
-			writeAppStatus(t, a, appInstallAppState{Ready: true})
-			if err := os.WriteFile(filepath.Join(files, "x.apk"), []byte("apk"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			fakeInstallApp(t, a, tc.state, "why")
-			res, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "x.apk"})
+			f := newAppFixture(t)
+			f.run(t)
+			f.apk(t, "x.apk", []byte("apk"))
+			startFakeApp(t, f.a, answer(tc.state, "why"))
+			res, err := callAppInstall(t, f.a, ops.AppInstallArgs{Path: "x.apk"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if res.Outcome != tc.want || res.Reason == "" {
-				t.Fatalf("result = %+v, want %s", res, tc.want)
+			if res.Outcome != tc.outcome || res.Phase != tc.phase || res.Reason == "" || res.JobID == "" {
+				t.Fatalf("result = %+v", res)
 			}
-			_, pending := a.readRequest()
-			if pending != (tc.state == appStateConfirmation) {
-				t.Fatalf("request present = %v after %s", pending, tc.state)
+			if tc.phase != ops.AppJobWaitingForAndroid {
+				// A finished job leaves the hand-off.
+				waitJob(t, f, res.JobID, handoffEmpty(f))
 			}
 		})
 	}
 }
 
 func TestAppInstallNotTakenInTime(t *testing.T) {
-	a, _, files := testAppInstaller(t)
-	writeAppStatus(t, a, appInstallAppState{Ready: true})
-	if err := os.WriteFile(filepath.Join(files, "x.apk"), []byte("apk"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	res, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "x.apk"})
+	f := newAppFixture(t)
+	f.a.handoff = 100 * time.Millisecond
+	f.run(t)
+	f.apk(t, "x.apk", []byte("apk"))
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	res, err := callAppInstall(t, f.a, ops.AppInstallArgs{Path: "x.apk"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Outcome != ops.AppInstallFailed || !strings.Contains(res.Reason, "did not take") {
+	if res.Outcome != ops.AppInstallFailed || res.Phase != ops.AppJobExpired || res.ReasonCode != ops.AppReasonHandoffTimeout ||
+		!strings.Contains(res.Reason, "did not take") {
 		t.Fatalf("result = %+v", res)
 	}
-	if _, ok := a.readRequest(); ok {
-		t.Fatal("an expired request was not withdrawn")
-	}
+	waitJob(t, f, res.JobID, handoffEmpty(f))
 }
 
 func TestAppInstallConfinement(t *testing.T) {
-	a, state, files := testAppInstaller(t)
-	writeAppStatus(t, a, appInstallAppState{Ready: true})
-	outside := filepath.Join(state, "secret.apk")
+	f := newAppFixture(t)
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	outside := filepath.Join(f.state, "secret.apk")
 	if err := os.WriteFile(outside, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(files, "link.apk")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(f.files, "link.apk")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(state, filepath.Join(files, "dir")); err != nil {
+	if err := os.Symlink(f.state, filepath.Join(f.files, "dir")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(files, "folder.apk"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(f.files, "folder.apk"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(files, "empty.apk"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.apk(t, "empty.apk", nil)
 	for _, tc := range []struct {
 		path string
 		code proto.Code
@@ -244,112 +403,468 @@ func TestAppInstallConfinement(t *testing.T) {
 		{"missing.apk", proto.CodeNotFound},
 		{"empty.apk", proto.CodeInvalidArgument},
 	} {
-		_, err := callAppInstall(t, a, ops.AppInstallArgs{Path: tc.path, AllowNew: true})
+		_, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", tc.path, ops.AppInstallIntentInstall))
 		ae, ok := AsAPIError(err)
 		if !ok || ae.Code != tc.code {
 			t.Fatalf("%s: error = %v, want %s", tc.path, err, tc.code)
 		}
 	}
-	if _, ok := a.readRequest(); ok {
-		t.Fatal("a refused path reached the app")
+	if jobs, _ := f.st.ActiveAppJobs(context.Background()); len(jobs) != 0 {
+		t.Fatalf("a refused path became a job: %+v", jobs)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(f.a.dir, appInstallStageDir)); len(entries) != 0 {
+		t.Fatalf("a refused path left a staged copy: %v", entries)
 	}
 }
 
 func TestAppInstallSizeLimit(t *testing.T) {
-	a, _, files := testAppInstaller(t)
-	writeAppStatus(t, a, appInstallAppState{Ready: true})
-	f, err := os.Create(filepath.Join(files, "big.apk"))
+	f := newAppFixture(t)
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	fh, err := os.Create(filepath.Join(f.files, "big.apk"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(ops.AppInstallMaxBytes + 1); err != nil {
+	if err := fh.Truncate(ops.AppInstallMaxBytes + 1); err != nil {
 		t.Fatal(err)
 	}
-	_ = f.Close()
-	_, err = callAppInstall(t, a, ops.AppInstallArgs{Path: "big.apk"})
+	_ = fh.Close()
+	_, err = callAppInstall(t, f.a, ops.AppInstallArgs{Path: "big.apk"})
 	if ae, ok := AsAPIError(err); !ok || ae.Code != proto.CodeTransferTooLarge {
 		t.Fatalf("error = %v, want transfer_too_large", err)
 	}
 }
 
-func TestAppInstallNeedsAReadyApp(t *testing.T) {
-	a, _, files := testAppInstaller(t)
-	if err := os.WriteFile(filepath.Join(files, "x.apk"), []byte("apk"), 0o600); err != nil {
+// AND-36: too little free space for the job's copies is its own reason, on a
+// job with an id; the limits say so before an upload.
+func TestAppInstallDiskSpace(t *testing.T) {
+	f := newAppFixture(t)
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	f.apk(t, "x.apk", make([]byte, 4096))
+	f.a.free = func() (int64, bool) { return appInstallReserve + 4096, true }
+	res, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall))
+	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "x.apk"})
-	if err != nil || res.Outcome != ops.AppInstallRefused || !strings.Contains(res.Reason, "open the app") {
+	if res.Outcome != ops.AppInstallRefused || res.Phase != ops.AppJobBlocked || res.ReasonCode != ops.AppReasonDiskSpace || res.JobID == "" {
+		t.Fatalf("result = %+v", res)
+	}
+	if lim := appStatus(t, f.a, ops.AppInstallStatusArgs{}).Limits; lim == nil || lim.MaxInstallBytes != 2048 || lim.MaxUploadBytes != 1365 ||
+		lim.MaxAPKBytes != ops.AppInstallMaxBytes || lim.FreeBytes == 0 {
+		t.Fatalf("limits = %+v", lim)
+	}
+}
+
+func TestAppInstallNeedsAReadyApp(t *testing.T) {
+	f := newAppFixture(t)
+	f.apk(t, "x.apk", []byte("apk"))
+	res, err := callAppInstall(t, f.a, ops.AppInstallArgs{Path: "x.apk"})
+	if err != nil || res.Outcome != ops.AppInstallRefused || res.Phase != ops.AppJobBlocked || res.ReasonCode != ops.AppReasonAppNotReady ||
+		res.JobID == "" || !strings.Contains(res.Reason, "open the app") {
 		t.Fatalf("no app status: %+v, %v", res, err)
 	}
-	writeAppStatus(t, a, appInstallAppState{Ready: false, BlockReason: "Install unknown apps is not allowed for Minion"})
-	res, err = callAppInstall(t, a, ops.AppInstallArgs{Path: "x.apk"})
+	writeAppStatus(t, f.a, appInstallAppState{Ready: false, BlockReason: "Install unknown apps is not allowed for Minion"})
+	res, err = callAppInstall(t, f.a, ops.AppInstallArgs{Path: "x.apk"})
 	if err != nil || res.Outcome != ops.AppInstallRefused || !strings.Contains(res.Reason, "Install unknown apps") {
 		t.Fatalf("blocked app: %+v, %v", res, err)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(f.a.dir, appInstallStageDir)); len(entries) != 0 {
+		t.Fatalf("a blocked job kept its staged copy: %v", entries)
 	}
 }
 
 func TestAppInstallRefusesLocalCallersAndOtherWorkers(t *testing.T) {
-	a, _, _ := testAppInstaller(t)
+	f := newAppFixture(t)
 	raw, _ := json.Marshal(ops.AppInstallArgs{Path: "x.apk"})
-	_, err := a.handleInstall(context.Background(), Request{Op: ops.OpAppInstall, Args: raw, Actions: []ops.Action{ops.ActionAppInstall}})
+	_, err := f.a.handleInstall(context.Background(), Request{Op: ops.OpAppInstall, Args: raw, Actions: []ops.Action{ops.ActionAppInstall}})
 	if ae, ok := AsAPIError(err); !ok || ae.Code != proto.CodeForbidden {
 		t.Fatalf("local caller: %v", err)
 	}
 	other := "01890000-0000-7000-8000-000000000001"
 	rq := appRequest(ops.OpAppInstall, ops.AppInstallArgs{WorkerID: other, Path: "x.apk"})
 	rq.TargetWorkerID = "01890000-0000-7000-8000-000000000002"
-	if _, err := a.handleInstall(context.Background(), rq); err == nil {
+	if _, err := f.a.handleInstall(context.Background(), rq); err == nil {
 		t.Fatal("another Worker's id was accepted")
 	}
 	// operate alone is not app_install.
 	rq = appRequest(ops.OpAppInstall, ops.AppInstallArgs{Path: "x.apk"})
 	rq.Actions = []ops.Action{ops.ActionRead, ops.ActionOperate, ops.ActionFileWrite}
-	if _, err := a.handleInstall(context.Background(), rq); err == nil {
+	if _, err := f.a.handleInstall(context.Background(), rq); err == nil {
 		t.Fatal("operate and file_write allowed app_install")
+	}
+	// Cancel is a Hub request too.
+	raw, _ = json.Marshal(ops.AppInstallCancelArgs{ID: "abc"})
+	_, err = f.a.handleCancel(context.Background(), Request{Op: ops.OpAppInstallCancel, Args: raw, Actions: []ops.Action{ops.ActionAppInstall}})
+	if ae, ok := AsAPIError(err); !ok || ae.Code != proto.CodeForbidden {
+		t.Fatalf("local cancel: %v", err)
 	}
 }
 
+// AND-36: the listing names nested folders and relative APK paths, includes
+// dot-named APKs (as install accepts them), pages at AppInstallMaxListed and
+// tells empty from unavailable.
 func TestAppInstallStatusListsAPKs(t *testing.T) {
-	a, _, files := testAppInstaller(t)
-	for _, n := range []string{"b.apk", "A.APK", ".hidden.apk", "notes.txt"} {
-		if err := os.WriteFile(filepath.Join(files, n), []byte("x"), 0o600); err != nil {
-			t.Fatal(err)
+	f := newAppFixture(t)
+	if st := appStatus(t, f.a, ops.AppInstallStatusArgs{}); st.FilesState != ops.AppFilesEmpty || len(st.Files) != 0 {
+		t.Fatalf("empty folder = %+v", st)
+	}
+	for _, n := range []string{"b.apk", "A.APK", ".hidden.apk", "notes.txt", proto.StagingPrefix + "t-1"} {
+		f.apk(t, n, []byte("x"))
+	}
+	f.apk(t, "sub/inner.apk", []byte("xy"))
+	if err := os.Mkdir(filepath.Join(f.files, "d.apk"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.files, "b.apk"), filepath.Join(f.files, "l.apk")); err != nil {
+		t.Fatal(err)
+	}
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	st := appStatus(t, f.a, ops.AppInstallStatusArgs{})
+	if !st.Ready || st.FilesState != ops.AppFilesOK || st.Limits == nil || st.Limits.MaxPathBytes != ops.AppInstallMaxPath {
+		t.Fatalf("status = %+v", st)
+	}
+	var names []string
+	for _, x := range st.Files {
+		names = append(names, x.Path)
+	}
+	if strings.Join(names, ",") != ".hidden.apk,A.APK,b.apk" || strings.Join(st.Dirs, ",") != "d.apk,sub" || st.NextCursor != "" {
+		t.Fatalf("files = %v, dirs = %v, next = %q", names, st.Dirs, st.NextCursor)
+	}
+	sub := appStatus(t, f.a, ops.AppInstallStatusArgs{Dir: "sub"})
+	if len(sub.Files) != 1 || sub.Files[0].Path != "sub/inner.apk" || sub.Files[0].Size != 2 || sub.Dir != "sub" {
+		t.Fatalf("sub = %+v", sub)
+	}
+	if missing := appStatus(t, f.a, ops.AppInstallStatusArgs{Dir: "nope"}); missing.FilesState != ops.AppFilesUnavailable || missing.FilesReason == "" {
+		t.Fatalf("missing folder = %+v", missing)
+	}
+	// 201 files: two pages, nothing lost or repeated.
+	many := newAppFixture(t)
+	for i := range ops.AppInstallMaxListed + 1 {
+		many.apk(t, fmt.Sprintf("app-%03d.apk", i), []byte("x"))
+	}
+	p1 := appStatus(t, many.a, ops.AppInstallStatusArgs{})
+	p2 := appStatus(t, many.a, ops.AppInstallStatusArgs{Cursor: p1.NextCursor})
+	if len(p1.Files) != ops.AppInstallMaxListed || p1.NextCursor != "app-199.apk" || len(p2.Files) != 1 ||
+		p2.Files[0].Path != "app-200.apk" || p2.NextCursor != "" {
+		t.Fatalf("pages: %d (next %q), %d %+v", len(p1.Files), p1.NextCursor, len(p2.Files), p2.Files)
+	}
+	// A failed files probe: unavailable with the probe's reason.
+	f.a.unavailable = "this system offers no safe way to confine file transfers"
+	if st := appStatus(t, f.a, ops.AppInstallStatusArgs{}); st.FilesState != ops.AppFilesUnavailable || !strings.Contains(st.FilesReason, "confine") {
+		t.Fatalf("probe failed = %+v", st)
+	}
+}
+
+// AND-06: A waits for a confirmation on the device; B, submitted at once,
+// and C, submitted after the hand-off deadline (the old 60-second take
+// timeout), are installed meanwhile; A keeps its id and state.
+func TestAppInstallWaitingJobDoesNotHoldTheQueue(t *testing.T) {
+	f := newAppFixture(t)
+	f.a.handoff = 150 * time.Millisecond
+	f.run(t)
+	f.apk(t, "a.apk", []byte("apk A"))
+	f.apk(t, "b.apk", []byte("apk B"))
+	f.apk(t, "c.apk", []byte("apk C"))
+	startFakeApp(t, f.a, func(it appHandoffItem, _ *appInstallAppAttempt) *appInstallAppAttempt {
+		if it.RelPath == "a.apk" {
+			return &appInstallAppAttempt{State: appStateConfirmation, Package: "org.example.a"}
 		}
+		return &appInstallAppAttempt{State: appStateInstalled, Package: "org.example." + strings.TrimSuffix(it.RelPath, ".apk")}
+	})
+	ra, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	if err != nil || ra.Phase != ops.AppJobWaitingForAndroid || ra.Deadline == "" {
+		t.Fatalf("A = %+v, %v", ra, err)
 	}
-	if err := os.Mkdir(filepath.Join(files, "d.apk"), 0o700); err != nil {
-		t.Fatal(err)
+	rb, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
+	if err != nil || rb.Phase != ops.AppJobInstalled || rb.JobID == ra.JobID {
+		t.Fatalf("B at once = %+v, %v", rb, err)
 	}
-	if err := os.Symlink(filepath.Join(files, "b.apk"), filepath.Join(files, "l.apk")); err != nil {
-		t.Fatal(err)
+	time.Sleep(3 * f.a.handoff)
+	rc, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "c.apk", ops.AppInstallIntentInstall))
+	if err != nil || rc.Phase != ops.AppJobInstalled {
+		t.Fatalf("C later = %+v, %v", rc, err)
 	}
-	writeAppStatus(t, a, appInstallAppState{Ready: true, Attempt: &appInstallAppAttempt{ID: "abc", State: appStateConfirmation, Package: "org.example.app"}})
-	res, err := a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{}))
+	st := appStatus(t, f.a, ops.AppInstallStatusArgs{ID: ra.JobID})
+	if st.Job == nil || st.Job.Phase != ops.AppJobWaitingForAndroid || st.Job.Package != "org.example.a" {
+		t.Fatalf("A after B and C = %+v", st.Job)
+	}
+	h, _ := f.a.readHandoff()
+	if len(h.Jobs) != 1 || h.Jobs[0].ID != ra.JobID {
+		t.Fatalf("hand-off = %+v", h.Jobs)
+	}
+	if len(st.Jobs) != 3 || st.Jobs[0].JobID != ra.JobID {
+		t.Fatalf("jobs = %+v", st.Jobs)
+	}
+}
+
+// AND-06: a transport retry (same submission id, same bytes) answers with the
+// first job; changed bytes under the same submission id are a new job.
+func TestAppInstallDeduplicatesASubmission(t *testing.T) {
+	f := newAppFixture(t)
+	f.run(t)
+	f.apk(t, "x.apk", []byte("apk one"))
+	startFakeApp(t, f.a, answer(appStateInstalled, ""))
+	args := ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall)
+	args.SubmissionID = "sub-1"
+	r1, err := callAppInstall(t, f.a, args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st := res.(ops.AppInstallStatus)
-	if !st.Ready || st.Last == nil || st.Last.Outcome != ops.AppInstallNeedsConfirmation || st.Last.Package != "org.example.app" {
-		t.Fatalf("status = %+v", st)
+	r2, err := callAppInstall(t, f.a, args)
+	if err != nil || r2.JobID != r1.JobID || r2.Phase != ops.AppJobInstalled {
+		t.Fatalf("retry = %+v (first %s), %v", r2, r1.JobID, err)
 	}
-	if len(st.Files) != 2 || st.Files[0].Path != "A.APK" || st.Files[1].Path != "b.apk" {
-		t.Fatalf("files = %+v", st.Files)
+	f.apk(t, "x.apk", []byte("apk two"))
+	r3, err := callAppInstall(t, f.a, args)
+	if err != nil || r3.JobID == r1.JobID {
+		t.Fatalf("changed bytes = %+v, %v", r3, err)
+	}
+	waitJob(t, f, r3.JobID, func(j store.AppJob) bool { return j.Staged == "" })
+	if entries, _ := os.ReadDir(filepath.Join(f.a.dir, appInstallStageDir)); len(entries) != 0 {
+		t.Fatalf("staged copies left: %v", entries)
+	}
+}
+
+// AND-06/AND-19: cancel ends a queued job at once, withdraws a waiting one
+// from the app (only that one), and reports a late success accurately.
+func TestAppInstallCancel(t *testing.T) {
+	f := newAppFixture(t)
+	f.run(t)
+	for _, n := range []string{"a.apk", "b.apk", "c.apk"} {
+		f.apk(t, n, []byte(n))
+	}
+	startFakeApp(t, f.a, func(it appHandoffItem, _ *appInstallAppAttempt) *appInstallAppAttempt {
+		switch {
+		case it.Cancel && it.RelPath == "c.apk":
+			// Android committed it before the withdrawal.
+			return &appInstallAppAttempt{State: appStateInstalled, Package: "org.example.c"}
+		case it.Cancel:
+			return &appInstallAppAttempt{State: appStateCancelled, Reason: "the session was abandoned"}
+		}
+		return &appInstallAppAttempt{State: appStateConfirmation, Package: "org.example." + strings.TrimSuffix(it.RelPath, ".apk")}
+	})
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	rb, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
+	if ra.Phase != ops.AppJobWaitingForAndroid || rb.Phase != ops.AppJobWaitingForAndroid {
+		t.Fatalf("A = %+v, B = %+v", ra, rb)
+	}
+	if got := cancelApp(t, f.a, ra.JobID); got.Phase != ops.AppJobCancelled || got.JobID != ra.JobID {
+		t.Fatalf("cancel A = %+v", got)
+	}
+	if st := appStatus(t, f.a, ops.AppInstallStatusArgs{ID: rb.JobID}); st.Job.Phase != ops.AppJobWaitingForAndroid {
+		t.Fatalf("B after cancelling A = %+v", st.Job)
+	}
+	// A cancelled job does not come back to life; cancelling it again
+	// changes nothing.
+	if got := cancelApp(t, f.a, ra.JobID); got.Phase != ops.AppJobCancelled {
+		t.Fatalf("cancel A again = %+v", got)
+	}
+	// Late success: the commit won the race.
+	rc, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "c.apk", ops.AppInstallIntentInstall))
+	if got := cancelApp(t, f.a, rc.JobID); got.Phase != ops.AppJobInstalled {
+		t.Fatalf("cancel C = %+v", got)
+	}
+	// A queued job that never reached the app ends at once.
+	q := newAppFixture(t)
+	q.apk(t, "q.apk", []byte("q"))
+	writeAppStatus(t, q.a, appInstallAppState{Ready: true})
+	q.a.wait = 10 * time.Millisecond
+	rq, _ := callAppInstall(t, q.a, ops.AppInstallArgsFor("", "q.apk", ops.AppInstallIntentInstall))
+	if got := cancelApp(t, q.a, rq.JobID); got.Phase != ops.AppJobCancelled || got.ReasonCode != ops.AppReasonCancelled {
+		t.Fatalf("cancel queued = %+v", got)
+	}
+	if _, err := q.a.handleCancel(context.Background(), appRequest(ops.OpAppInstallCancel, ops.AppInstallCancelArgs{ID: "nope"})); err == nil {
+		t.Fatal("an unknown job was cancelled")
+	} else if ae, ok := AsAPIError(err); !ok || ae.Code != proto.CodeNotFound {
+		t.Fatalf("unknown job: %v", err)
+	}
+}
+
+// AND-06: an unanswered confirmation expires at its deadline; an install
+// Android committed after the expiry is a late success.
+func TestAppInstallConfirmationExpires(t *testing.T) {
+	f := newAppFixture(t)
+	f.a.confirm = 100 * time.Millisecond
+	f.a.wait = 10 * time.Millisecond
+	f.apk(t, "a.apk", []byte("a"))
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	f.a.tick(context.Background())
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: ra.JobID, Generation: 1, State: appStateConfirmation}}})
+	f.a.tick(context.Background())
+	if j, _, _ := f.st.AppJob(context.Background(), ra.JobID); j.Phase != ops.AppJobWaitingForAndroid || j.Deadline.IsZero() {
+		t.Fatalf("waiting = %+v", j)
+	}
+	time.Sleep(150 * time.Millisecond)
+	f.a.tick(context.Background())
+	j, _, _ := f.st.AppJob(context.Background(), ra.JobID)
+	if j.Phase != ops.AppJobExpired || j.ReasonCode != ops.AppReasonConfirmExpired {
+		t.Fatalf("expired = %+v", j)
+	}
+	if h, _ := f.a.readHandoff(); len(h.Jobs) != 0 {
+		t.Fatalf("an expired job stays in the hand-off: %+v", h.Jobs)
+	}
+	// The app reports the commit after the expiry.
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: ra.JobID, Generation: 1, State: appStateInstalled, Package: "org.example.app"}}})
+	f.a.tick(context.Background())
+	if j, _, _ = f.st.AppJob(context.Background(), ra.JobID); j.Phase != ops.AppJobInstalled || j.ReasonCode != ops.AppReasonLateSuccess {
+		t.Fatalf("late success = %+v", j)
+	}
+}
+
+// AND-06: jobs survive a Worker restart (the store and the staged copies):
+// a queued job is dispatched by the new process, a finished one is still
+// reported by its id, and a stale report of an older generation is not
+// applied to the new hand-off.
+func TestAppInstallJobsSurviveARestart(t *testing.T) {
+	f := newAppFixture(t)
+	f.apk(t, "a.apk", []byte("a"))
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	f.a.wait = 10 * time.Millisecond
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	if ra.Phase != ops.AppJobQueued {
+		t.Fatalf("A = %+v", ra)
+	}
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: ra.JobID, Generation: 0, State: appStateFailed}}})
+	f.a = f.installer() // the restart
+	f.a.tick(context.Background())
+	if j, _, _ := f.st.AppJob(context.Background(), ra.JobID); j.Phase != ops.AppJobQueued || j.Generation != 1 {
+		t.Fatalf("a stale report was applied: %+v", j)
+	}
+	f.run(t)
+	startFakeApp(t, f.a, answer(appStateInstalled, ""))
+	j := waitJob(t, f, ra.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() })
+	if j.Phase != ops.AppJobInstalled || j.Generation != 1 {
+		t.Fatalf("A after the restart = %+v", j)
+	}
+	g := f.installer()
+	if st := appStatus(t, g, ops.AppInstallStatusArgs{ID: ra.JobID}); st.Job == nil || st.Job.Phase != ops.AppJobInstalled {
+		t.Fatalf("status after a second restart = %+v", st.Job)
+	}
+	if _, err := g.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{ID: "missing"})); err == nil {
+		t.Fatal("an unknown id was found")
+	} else if ae, ok := AsAPIError(err); !ok || ae.Code != proto.CodeNotFound {
+		t.Fatalf("unknown id: %v", err)
+	}
+}
+
+// AND-06: a job whose staged copy is gone ends with that reason instead of
+// reaching the app; a job the app stops reporting is interrupted.
+func TestAppInstallMissingBytesAndLostJobs(t *testing.T) {
+	f := newAppFixture(t)
+	f.apk(t, "a.apk", []byte("a"))
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	f.a.wait = 10 * time.Millisecond
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	if err := os.Remove(f.a.stagePath(ra.JobID)); err != nil {
+		t.Fatal(err)
+	}
+	f.a.tick(context.Background())
+	if j, _, _ := f.st.AppJob(context.Background(), ra.JobID); j.Phase != ops.AppJobInterrupted || j.ReasonCode != ops.AppReasonStagedMissing {
+		t.Fatalf("missing bytes = %+v", j)
+	}
+	// Taken, then no longer reported by the app.
+	f.a.handoff = 50 * time.Millisecond
+	f.apk(t, "b.apk", []byte("b"))
+	rb, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
+	f.a.tick(context.Background())
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: rb.JobID, Generation: 1, State: appStateInstalling}}})
+	f.a.tick(context.Background())
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	time.Sleep(80 * time.Millisecond)
+	f.a.tick(context.Background())
+	if j, _, _ := f.st.AppJob(context.Background(), rb.JobID); j.Phase != ops.AppJobInterrupted {
+		t.Fatalf("lost job = %+v", j)
+	}
+}
+
+// AND-06: a full queue refuses as busy (bounded storage).
+func TestAppInstallBusy(t *testing.T) {
+	f := newAppFixture(t)
+	f.apk(t, "x.apk", []byte("x"))
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	f.a.wait = time.Millisecond
+	for i := range ops.AppInstallMaxActiveJobs {
+		if r, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall)); err != nil || r.Phase != ops.AppJobQueued {
+			t.Fatalf("job %d = %+v, %v", i, r, err)
+		}
+	}
+	r, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall))
+	if err != nil || r.Outcome != ops.AppInstallRefused || r.ReasonCode != ops.AppReasonBusy || r.JobID != "" {
+		t.Fatalf("busy = %+v, %v", r, err)
+	}
+}
+
+// AND-06: the v1 handover is imported once: the app's history becomes
+// finished jobs, a v1 request that still waited is queued again when its
+// file has the same bytes, else interrupted; the v1 files go.
+func TestAppInstallImportsTheV1HandoverOnce(t *testing.T) {
+	f := newAppFixture(t)
+	body := []byte("waiting apk")
+	f.apk(t, "w.apk", body)
+	sum := sha256.Sum256(body)
+	if err := os.MkdirAll(f.a.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(appInstallRequest{Schema: 1, ID: "v1waiting", Path: filepath.Join(f.files, "w.apk"), RelPath: "w.apk",
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)), AllowNew: true, CreatedAt: time.Now().Add(-time.Minute)})
+	if err := os.WriteFile(filepath.Join(f.a.dir, appInstallRequestFile), req, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hist := `{"at":"2026-01-02T03:04:05Z","id":"v1done","package":"org.example.old","version_code":3,"state":"installed","reason":""}` + "\n" +
+		`{"at":"2026-01-02T03:05:05Z","id":"v1refused","package":"org.example.bad","state":"refused","reason":"signed with another key"}` + "\n"
+	if err := os.WriteFile(filepath.Join(f.a.dir, appInstallHistoryFile), []byte(hist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeAppStatus(t, f.a, appInstallAppState{Schema: 1, Ready: true, Attempt: &appInstallAppAttempt{ID: "v1waiting", State: appStateConfirmation}})
+	st := appStatus(t, f.a, ops.AppInstallStatusArgs{ID: "v1waiting"})
+	if st.Job == nil || st.Job.Phase != ops.AppJobQueued || st.Job.Intent != ops.AppInstallIntentReinstall || st.Job.ReasonCode != ops.AppReasonImported {
+		t.Fatalf("v1 request = %+v", st.Job)
+	}
+	for id, phase := range map[string]string{"v1done": ops.AppJobInstalled, "v1refused": ops.AppJobBlocked} {
+		j, ok, _ := f.st.AppJob(context.Background(), id)
+		if !ok || j.Phase != phase || j.Finished.IsZero() {
+			t.Fatalf("%s = %+v", id, j)
+		}
+	}
+	for _, n := range []string{appInstallRequestFile, appInstallHistoryFile} {
+		if _, err := os.Stat(filepath.Join(f.a.dir, n)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s is still there: %v", n, err)
+		}
+	}
+	// Once: a v1 file written again later is not imported by a restart.
+	if err := os.WriteFile(filepath.Join(f.a.dir, appInstallRequestFile), req, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a = f.installer()
+	f.a.tick(context.Background())
+	if _, err := os.Stat(filepath.Join(f.a.dir, appInstallRequestFile)); err != nil {
+		t.Fatal("the v1 file was imported a second time")
+	}
+	// A v1 request whose file changed is interrupted with its reason.
+	g := newAppFixture(t)
+	g.apk(t, "w.apk", []byte("other bytes"))
+	_ = os.MkdirAll(g.a.dir, 0o700)
+	_ = os.WriteFile(filepath.Join(g.a.dir, appInstallRequestFile), req, 0o600)
+	if st := appStatus(t, g.a, ops.AppInstallStatusArgs{ID: "v1waiting"}); st.Job == nil || st.Job.Phase != ops.AppJobInterrupted ||
+		st.Job.ReasonCode != ops.AppReasonStagedMissing {
+		t.Fatalf("changed v1 file = %+v", st.Job)
 	}
 }
 
 func TestAppInstallFeatureOnlyWhenAttached(t *testing.T) {
 	e := &Executor{handlers: map[string]Handler{}}
 	for _, f := range e.Features() {
-		if f == proto.FeatureAppInstallV1 {
-			t.Fatal("app.install.v1 announced without the Android app")
+		if f == proto.FeatureAppInstallV1 || f == proto.FeatureAppInstallJobsV1 {
+			t.Fatal("app install announced without the Android app")
 		}
 	}
-	e.AttachAppInstall(t.TempDir(), t.TempDir(), nil)
-	found := false
+	e.AttachAppInstall(t.TempDir(), t.TempDir(), nil, nil, "")
+	var v1, jobs bool
 	for _, f := range e.Features() {
-		found = found || f == proto.FeatureAppInstallV1
+		v1, jobs = v1 || f == proto.FeatureAppInstallV1, jobs || f == proto.FeatureAppInstallJobsV1
 	}
-	if !found {
-		t.Fatal("app.install.v1 not announced")
+	if !v1 || !jobs {
+		t.Fatal("app.install.v1 and app.install.jobs.v1 not announced")
 	}
 }
 
@@ -367,21 +882,19 @@ func TestAppInstallIntentReachesTheApp(t *testing.T) {
 		{ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall), ops.AppInstallIntentInstall, true},
 		{ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentUpdateOnly), ops.AppInstallIntentUpdateOnly, false},
 	} {
-		a, _, files := testAppInstaller(t)
-		writeAppStatus(t, a, appInstallAppState{Ready: true})
-		if err := os.WriteFile(filepath.Join(files, "x.apk"), []byte("apk"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		seen := fakeInstallApp(t, a, appStateAlreadyInstalled, "same version")
-		res, err := callAppInstall(t, a, tc.args)
+		f := newAppFixture(t)
+		f.run(t)
+		f.apk(t, "x.apk", []byte("apk"))
+		fa := startFakeApp(t, f.a, answer(appStateAlreadyInstalled, "same version"))
+		res, err := callAppInstall(t, f.a, tc.args)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Outcome != ops.AppInstallAlreadyInstalled {
+		if res.Outcome != ops.AppInstallAlreadyInstalled || res.Intent != tc.intent {
 			t.Fatalf("%+v: result = %+v", tc.args, res)
 		}
-		if r := <-seen; r.Intent != tc.intent || r.AllowNew != tc.allowNew {
-			t.Fatalf("%+v: request = %+v", tc.args, r)
+		if it, _ := fa.item(res.JobID); it.Intent != tc.intent || it.AllowNew != tc.allowNew {
+			t.Fatalf("%+v: hand-off = %+v", tc.args, it)
 		}
 	}
 }

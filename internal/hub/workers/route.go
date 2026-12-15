@@ -758,7 +758,7 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 	if req.Op == ops.OpFilePull || req.Op == ops.OpFilePush {
 		return rt.callFile(ctx, req, out)
 	}
-	if req.Op == ops.OpFileList || req.Op == ops.OpAppInstall || req.Op == ops.OpAppInstallStatus {
+	if req.Op == ops.OpFileList || ops.IsAppInstallOp(req.Op) {
 		// The master acceptances of the calling session count for its
 		// apps_install and file flags, as the direct grants it carries.
 		var err error
@@ -1160,7 +1160,7 @@ func (rt *Router) Redecide(ctx context.Context, p authz.Principal, req CallReque
 		return err
 	}
 	if req.Op == ops.OpFileList || req.Op == ops.OpFilePull || req.Op == ops.OpFilePush ||
-		req.Op == ops.OpAppInstall || req.Op == ops.OpAppInstallStatus {
+		ops.IsAppInstallOp(req.Op) {
 		// A file op (and an app install op) is decided on the file authority of the verified
 		// calling session, as at its dispatch.
 		req.Principal, req.admit = p, nil

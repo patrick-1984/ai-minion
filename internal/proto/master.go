@@ -111,7 +111,9 @@ func IsMasterOperation(name string) bool {
 		"file_list", "file_pull", "file_push",
 		// v0.25.0: decided on the apps_install flag of the verified grants
 		// and acceptances.
-		"app_install", "app_install_status":
+		"app_install", "app_install_status",
+		// AND-19: one install job cancelled by its id, on the same flag.
+		"app_install_cancel":
 		return true
 	default:
 		return false

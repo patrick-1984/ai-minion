@@ -30,7 +30,10 @@ import (
 //   - file_list, file_pull, file_push: proto.FeatureFilesV1. A Worker without
 //     it does not announce the ops either; the check also refuses a newer CLI
 //     against an older local daemon.
-//   - app_install, app_install_status: proto.FeatureAppInstallV1 (Android).
+//   - app_install, app_install_status: proto.FeatureAppInstallV1 (Android);
+//     app_install_status that names a job, a folder or a page, and
+//     app_install_cancel, also proto.FeatureAppInstallJobsV1 (an older Worker
+//     would ignore the id and answer with another job).
 //
 // Other ops, reads included, need nothing. An argument that cannot be read
 // requires every feature of the op, so a malformed request never weakens a
@@ -41,7 +44,19 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		return []string{proto.FeatureAnswerReviewed}
 	case OpFileList, OpFilePull, OpFilePush:
 		return []string{proto.FeatureFilesV1}
-	case OpAppInstall, OpAppInstallStatus:
+	case OpAppInstall:
+		return []string{proto.FeatureAppInstallV1}
+	case OpAppInstallCancel:
+		return []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}
+	case OpAppInstallStatus:
+		var a struct {
+			ID     string `json:"id"`
+			Dir    string `json:"dir"`
+			Cursor string `json:"cursor"`
+		}
+		if len(args) != 0 && json.Unmarshal(args, &a) != nil || a.ID != "" || a.Dir != "" || a.Cursor != "" {
+			return []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}
+		}
 		return []string{proto.FeatureAppInstallV1}
 	case OpSendText:
 		var a struct {
@@ -83,7 +98,7 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 // app_install_status that names a Worker needs only
 // proto.FeatureAppInstallForward: the local daemon sends it to the Hub.
 func LocalRequiredFeatures(op string, args json.RawMessage) []string {
-	if op == OpAppInstall || op == OpAppInstallStatus {
+	if IsAppInstallOp(op) {
 		// An app op that names a Worker is sent on by the local daemon (the
 		// Android Worker serves it only through the Hub): it needs the
 		// forwarding daemon, not app.install.v1 of the local one.
@@ -91,6 +106,9 @@ func LocalRequiredFeatures(op string, args json.RawMessage) []string {
 			WorkerID string `json:"worker_id"`
 		}
 		if json.Unmarshal(args, &a) == nil && a.WorkerID != "" {
+			if op == OpAppInstallCancel {
+				return []string{proto.FeatureAppInstallCancelForward}
+			}
 			return []string{proto.FeatureAppInstallForward}
 		}
 	}

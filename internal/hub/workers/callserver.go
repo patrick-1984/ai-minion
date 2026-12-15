@@ -847,7 +847,7 @@ var directGrantOps = map[string]bool{
 	ops.OpSessionKeepSet: true,
 	// v0.26.0: the file and app flags of a grant reach an ordinary session.
 	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true,
-	ops.OpAppInstall: true, ops.OpAppInstallStatus: true,
+	ops.OpAppInstall: true, ops.OpAppInstallStatus: true, ops.OpAppInstallCancel: true,
 	// Epic E5: target_resolve resolves a target as the operations above do,
 	// among the Workers the direct grants reach, when the call it resolves
 	// for is one of them (resolvedFor).

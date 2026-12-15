@@ -91,7 +91,7 @@ func RegisterSessionControlCalls(cs *CallServer, rt SessionControlRouter) error 
 // reaches on call streams (v0.26.0): decided by the same rule as on the
 // master lane, a direct grant or an applicable master acceptance that covers
 // this caller, this target and this action.
-var FileAppCallOps = []string{ops.OpFileList, ops.OpFilePull, ops.OpFilePush, ops.OpAppInstall, ops.OpAppInstallStatus}
+var FileAppCallOps = []string{ops.OpFileList, ops.OpFilePull, ops.OpFilePush, ops.OpAppInstall, ops.OpAppInstallStatus, ops.OpAppInstallCancel}
 
 // registerFileAppCalls makes the [FileAppCallOps] available on call streams
 // for a calling session with a grant, routed through rt. A transfer that

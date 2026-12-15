@@ -87,7 +87,7 @@ func (e *Executor) Features() []string {
 		out = append(out, proto.FeatureFilesV1)
 	}
 	if e.appInstall.Load() != nil {
-		out = append(out, proto.FeatureAppInstallV1)
+		out = append(out, proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1)
 	}
 	return proto.NormaliseFeatures(out)
 }

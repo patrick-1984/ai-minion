@@ -27,10 +27,17 @@ const (
 	// OpAppInstallStatus reports whether the app can install apps, the last
 	// install attempt and the APK files at the top of the Minion files folder.
 	OpAppInstallStatus = "app_install_status"
+	// OpAppInstallCancel cancels one install job by its id (AND-06/AND-19).
+	OpAppInstallCancel = "app_install_cancel"
 )
 
 // AppInstallOpNames lists the app install ops, in catalog order.
-var AppInstallOpNames = []string{OpAppInstall, OpAppInstallStatus}
+var AppInstallOpNames = []string{OpAppInstall, OpAppInstallStatus, OpAppInstallCancel}
+
+// IsAppInstallOp reports whether op is one of [AppInstallOpNames].
+func IsAppInstallOp(op string) bool {
+	return op == OpAppInstall || op == OpAppInstallStatus || op == OpAppInstallCancel
+}
 
 // Limits of app_install.
 const (
@@ -38,8 +45,95 @@ const (
 	AppInstallMaxBytes = 512 << 20
 	// AppInstallMaxPath bounds the path argument in bytes.
 	AppInstallMaxPath = 4096
-	// AppInstallMaxListed bounds the APK files app_install_status lists.
+	// AppInstallMaxListed bounds the APK files (and folders) one page of
+	// app_install_status lists.
 	AppInstallMaxListed = 200
+	// AppInstallMaxActiveJobs bounds the install jobs that are not finished
+	// (queued or running): a further install is refused as busy.
+	AppInstallMaxActiveJobs = 16
+	// AppInstallMaxListedJobs bounds the jobs app_install_status lists (every
+	// unfinished one, then the newest finished ones).
+	AppInstallMaxListedJobs = 20
+	// AppInstallMaxIDLen bounds a job id and a submission id.
+	AppInstallMaxIDLen = 64
+	// AppInstallMaxCursor bounds the cursor of a page of files.
+	AppInstallMaxCursor = 4096
+)
+
+// Phases of an install job (contract C4). Finished phases are terminal; an
+// installed result after cancelled or expired is a late success that won the
+// commit race and is reported as installed.
+const (
+	AppJobQueued            = "queued"
+	AppJobChecking          = "checking"
+	AppJobInstalling        = "installing"
+	AppJobWaitingForAndroid = "waiting_for_android"
+	AppJobRetryScheduled    = "retry_scheduled"
+	AppJobInstalled         = "installed"
+	AppJobAlreadyInstalled  = "already_installed"
+	AppJobFailed            = "failed"
+	AppJobCancelled         = "cancelled"
+	AppJobExpired           = "expired"
+	AppJobInterrupted       = "interrupted"
+	AppJobBlocked           = "blocked"
+)
+
+// AppJobFinal reports whether phase is terminal.
+func AppJobFinal(phase string) bool {
+	switch phase {
+	case AppJobInstalled, AppJobAlreadyInstalled, AppJobFailed, AppJobCancelled, AppJobExpired, AppJobInterrupted, AppJobBlocked:
+		return true
+	}
+	return false
+}
+
+// AppJobOutcome is the v1 outcome of a phase (the meaning a caller without
+// the job contract reads): running phases are installing, a confirmation on
+// the device is needs_confirmation_on_device, blocked is refused, and
+// cancelled, expired and interrupted are failed.
+func AppJobOutcome(phase string) string {
+	switch phase {
+	case AppJobInstalled:
+		return AppInstallInstalled
+	case AppJobAlreadyInstalled:
+		return AppInstallAlreadyInstalled
+	case AppJobWaitingForAndroid:
+		return AppInstallNeedsConfirmation
+	case AppJobBlocked:
+		return AppInstallRefused
+	case AppJobFailed, AppJobCancelled, AppJobExpired, AppJobInterrupted:
+		return AppInstallFailed
+	}
+	return AppInstallInstalling
+}
+
+// Sources of an install job.
+const (
+	AppJobSourceHub   = "hub"
+	AppJobSourceLocal = "local"
+)
+
+// Reason codes of an install job (snake_case, contract C4). The reason text
+// says the same in words.
+const (
+	AppReasonBusy              = "busy"
+	AppReasonDiskSpace         = "disk_space"
+	AppReasonAppNotReady       = "app_not_ready"
+	AppReasonRefusedByCheck    = "refused_by_check"
+	AppReasonAlreadyInstalled  = "already_installed"
+	AppReasonDeclinedOnDevice  = "declined_on_device"
+	AppReasonAndroidFailure    = "android_failure"
+	AppReasonHandoffTimeout    = "handoff_timeout"
+	AppReasonConfirmExpired    = "confirmation_expired"
+	AppReasonCancelled         = "cancelled_by_caller"
+	AppReasonAppRestarted      = "app_restarted"
+	AppReasonStagedMissing     = "staged_bytes_missing"
+	AppReasonNoResult          = "no_android_result"
+	AppReasonLateSuccess       = "installed_after_cancel"
+	AppReasonImported          = "imported"
+	AppReasonWaitingForPrompt  = "waiting_for_prompt"
+	AppReasonConfirmOnDevice   = "confirm_on_device"
+	AppReasonWaitingForPackage = "waiting_for_package"
 )
 
 // Outcomes of app_install.
@@ -55,7 +149,8 @@ const (
 	AppInstallInstalling = "installing"
 	// AppInstallRefused: a check refused the APK (reason says which).
 	AppInstallRefused = "refused"
-	// AppInstallFailed: Android or the handover failed (reason says why).
+	// AppInstallFailed: Android or the handover failed, or the job was
+	// cancelled, expired or interrupted (reason and phase say which).
 	AppInstallFailed = "failed"
 	// AppInstallAlreadyInstalled: the explicit install intent found the same
 	// version from the same signer installed already; nothing was installed
@@ -96,6 +191,10 @@ type AppInstallArgs struct {
 	// Intent is one of the AppInstallIntent* values; empty: legacy, see
 	// AllowNew.
 	Intent string `json:"intent,omitempty"`
+	// SubmissionID names this submission for the caller: a repeat with the
+	// same submission id and the same file digest (a transport retry) answers
+	// with the job of the first one instead of a second job.
+	SubmissionID string `json:"submission_id,omitempty"`
 }
 
 // EffectiveIntent is the intent the Worker applies: Intent, or for a legacy
@@ -123,6 +222,9 @@ func (a AppInstallArgs) Validate() error {
 	if a.WorkerID != "" && !ValidUUIDv7(a.WorkerID) {
 		return invalid("worker_id", "must be a UUIDv7")
 	}
+	if err := validJobID("submission_id", a.SubmissionID); err != nil {
+		return err
+	}
 	switch a.Intent {
 	case "", AppInstallIntentInstall, AppInstallIntentReinstall:
 	case AppInstallIntentUpdateOnly:
@@ -133,6 +235,42 @@ func (a AppInstallArgs) Validate() error {
 		return invalid("intent", "must be install, update_only or reinstall")
 	}
 	return ValidAppInstallPath(a.Path)
+}
+
+// validJobID checks an optional job or submission id: at most
+// AppInstallMaxIDLen bytes of letters, digits, "-" and "_".
+func validJobID(field, id string) error {
+	if len(id) > AppInstallMaxIDLen {
+		return invalid(field, "is longer than %d bytes", AppInstallMaxIDLen)
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return invalid(field, "may hold only letters, digits, \"-\" and \"_\"")
+		}
+	}
+	return nil
+}
+
+// ValidAppInstallDir checks a folder relative to the Minion files folder
+// ("" is its top): the rules of ValidAppInstallPath without the .apk name.
+func ValidAppInstallDir(p string) error {
+	if p == "" {
+		return nil
+	}
+	switch {
+	case len(p) > AppInstallMaxPath:
+		return invalid("dir", "is longer than %d bytes", AppInstallMaxPath)
+	case strings.HasPrefix(p, "/"):
+		return invalid("dir", "must be relative to the Minion files folder")
+	case strings.ContainsAny(p, "\x00\\"):
+		return invalid("dir", "must not contain NUL or a backslash")
+	}
+	for _, el := range strings.Split(p, "/") {
+		if el == "" || el == "." || el == ".." {
+			return invalid("dir", "must not contain empty, \".\" or \"..\" elements")
+		}
+	}
+	return nil
 }
 
 // ValidAppInstallPath checks a path relative to the Minion files folder:
@@ -161,14 +299,40 @@ func ValidAppInstallPath(p string) error {
 }
 
 // AppInstallResult is the result of app_install, and the last attempt of
-// app_install_status. It never holds file contents.
+// app_install_status. It never holds file contents. With the job contract
+// (proto.FeatureAppInstallJobsV1) it is one job: JobID (equal to RequestID),
+// Phase, ReasonCode, Source, NextAction and the times.
 type AppInstallResult struct {
-	// RequestID names the attempt.
+	// RequestID names the attempt (the job id with the job contract).
 	RequestID string `json:"request_id,omitempty"`
-	// Outcome is one of the AppInstall* outcomes.
+	// JobID is the stable id of the install job.
+	JobID string `json:"job_id,omitempty"`
+	// Outcome is one of the AppInstall* outcomes (the v1 meaning of Phase).
 	Outcome string `json:"outcome"`
+	// Phase is one of the AppJob* phases.
+	Phase string `json:"phase,omitempty"`
 	// Reason explains a refusal, a failure or what to do on the device.
 	Reason string `json:"reason,omitempty"`
+	// ReasonCode is one of the AppReason* codes (or an Android status name).
+	ReasonCode string `json:"reason_code,omitempty"`
+	// NextAction says what to do next, in words; empty when nothing is to do.
+	NextAction string `json:"next_action,omitempty"`
+	// Source is hub or local.
+	Source string `json:"source,omitempty"`
+	// Intent is the effective install intent of the job.
+	Intent string `json:"intent,omitempty"`
+	// Position is the place of a queued job in the queue (1: next).
+	Position int `json:"position,omitempty"`
+	// CancelRequested says a cancellation was asked for and Android has not
+	// answered it yet.
+	CancelRequested bool `json:"cancel_requested,omitempty"`
+	// CreatedAt, UpdatedAt and FinishedAt are RFC 3339 times with
+	// milliseconds (FinishedAt empty while the job runs); Deadline is when a
+	// waiting job expires.
+	CreatedAt  string `json:"created_at,omitempty"`
+	UpdatedAt  string `json:"updated_at,omitempty"`
+	FinishedAt string `json:"finished_at,omitempty"`
+	Deadline   string `json:"deadline,omitempty"`
 	// Path is the APK relative to the Minion files folder.
 	Path string `json:"path,omitempty"`
 	// SHA256 and Size are those of the APK the Worker handed over.
@@ -217,6 +381,9 @@ func AppInstallAuditDetail(r AppInstallResult) string {
 	}
 	rest := " version_code=" + strconv.FormatInt(r.VersionCode, 10) + " signer=" + word(r.SignerSHA256, 64) +
 		" new_install=" + strconv.FormatBool(r.NewInstall)
+	if r.JobID != "" && len(r.JobID) <= AppInstallMaxIDLen {
+		rest = " job=" + word(r.JobID, AppInstallMaxIDLen) + rest
+	}
 	room := appInstallAuditBudget - utf8.RuneCountInString(rest) - len("package=")
 	d := "package=" + word(r.Package, max(8, min(room-1, 100))) + rest
 	if r.Reason != "" && r.Outcome != AppInstallInstalled {
@@ -230,20 +397,59 @@ func AppInstallAuditDetail(r AppInstallResult) string {
 // AppInstallStatusArgs are the arguments of app_install_status.
 type AppInstallStatusArgs struct {
 	WorkerID string `json:"worker_id,omitempty"`
+	// ID looks one install job up (proto.FeatureAppInstallJobsV1); the result
+	// then has Job.
+	ID string `json:"id,omitempty"`
+	// Dir is the folder of the Minion files folder to list ("" its top), and
+	// Cursor the NextCursor of the page before (AND-36).
+	Dir    string `json:"dir,omitempty"`
+	Cursor string `json:"cursor,omitempty"`
 }
 
-// Validate checks the Worker id.
+// Validate checks the Worker id, the job id, the folder and the cursor.
 func (a AppInstallStatusArgs) Validate() error {
 	if a.WorkerID != "" && !ValidUUIDv7(a.WorkerID) {
 		return invalid("worker_id", "must be a UUIDv7")
 	}
-	return nil
+	if err := validJobID("id", a.ID); err != nil {
+		return err
+	}
+	if len(a.Cursor) > AppInstallMaxCursor {
+		return invalid("cursor", "is longer than %d bytes", AppInstallMaxCursor)
+	}
+	return ValidAppInstallDir(a.Dir)
 }
 
-// AppInstallFile is one APK file at the top of the Minion files folder.
+// AppInstallFile is one APK file of the listed folder of the Minion files
+// folder; Path is relative to the Minion files folder.
 type AppInstallFile struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+}
+
+// States of the file list of app_install_status (AND-36).
+const (
+	// AppFilesOK: the folder was read; Files and Dirs hold what it has.
+	AppFilesOK = "ok"
+	// AppFilesEmpty: the folder was read and holds no APK and no folder.
+	AppFilesEmpty = "empty"
+	// AppFilesUnavailable: the folder cannot be read (FilesReason says why);
+	// an empty list then says nothing about the folder.
+	AppFilesUnavailable = "unavailable"
+)
+
+// AppInstallLimits are the effective limits of an install, advertised before
+// an upload (AND-36). MaxUploadBytes is the largest APK that can still be
+// pushed and then installed with the free space now (the upload, the job's
+// staged copy and the app's copy); MaxInstallBytes that of an APK already in
+// the folder.
+type AppInstallLimits struct {
+	MaxAPKBytes     int64 `json:"max_apk_bytes"`
+	MaxPathBytes    int   `json:"max_path_bytes"`
+	FreeBytes       int64 `json:"free_bytes,omitempty"`
+	MaxUploadBytes  int64 `json:"max_upload_bytes,omitempty"`
+	MaxInstallBytes int64 `json:"max_install_bytes,omitempty"`
+	MaxActiveJobs   int   `json:"max_active_jobs"`
 }
 
 // AppInstallStatus is the result of app_install_status.
@@ -253,9 +459,44 @@ type AppInstallStatus struct {
 	BlockReason string `json:"block_reason,omitempty"`
 	// Last is the last attempt the app reported, nil without one.
 	Last *AppInstallResult `json:"last,omitempty"`
-	// Files are the .apk files at the top of the Minion files folder (at most
-	// AppInstallMaxListed, by name).
+	// Files are the .apk files of the listed folder (at most
+	// AppInstallMaxListed per page, by name).
 	Files []AppInstallFile `json:"files"`
+	// FilesState is one of the AppFiles* states and FilesReason the reason
+	// of unavailable.
+	FilesState  string `json:"files_state,omitempty"`
+	FilesReason string `json:"files_reason,omitempty"`
+	// Dir is the listed folder, Dirs its subfolders (relative to the Minion
+	// files folder) and NextCursor the cursor of the next page, empty on the
+	// last one.
+	Dir        string   `json:"dir,omitempty"`
+	Dirs       []string `json:"dirs,omitempty"`
+	NextCursor string   `json:"next_cursor,omitempty"`
+	// Limits are the effective limits of an install.
+	Limits *AppInstallLimits `json:"limits,omitempty"`
+	// Jobs are the unfinished install jobs in queue order, then the newest
+	// finished ones (at most AppInstallMaxListedJobs).
+	Jobs []AppInstallResult `json:"jobs,omitempty"`
+	// Job is the job the arguments named by id.
+	Job *AppInstallResult `json:"job,omitempty"`
+}
+
+// AppInstallCancelArgs are the arguments of app_install_cancel.
+type AppInstallCancelArgs struct {
+	WorkerID string `json:"worker_id,omitempty"`
+	// ID is the install job to cancel.
+	ID string `json:"id"`
+}
+
+// Validate checks the Worker id and the job id.
+func (a AppInstallCancelArgs) Validate() error {
+	if a.WorkerID != "" && !ValidUUIDv7(a.WorkerID) {
+		return invalid("worker_id", "must be a UUIDv7")
+	}
+	if a.ID == "" {
+		return invalid("id", "is required (the job id app_install answered)")
+	}
+	return validJobID("id", a.ID)
 }
 
 func init() {
@@ -269,8 +510,14 @@ func init() {
 	})
 	Register(Op{
 		Name:    OpAppInstallStatus,
-		Summary: "Show whether an Android Worker can install apps, its last app install and the APK files in its Minion files folder.",
+		Summary: "Show whether an Android Worker can install apps, its install jobs (one by id), the effective limits and the APK files of a folder of its Minion files folder.",
 		Scope:   ScopeWorker, Actions: install,
 		Args: reflect.TypeFor[AppInstallStatusArgs](), Result: reflect.TypeFor[AppInstallStatus](),
+	})
+	Register(Op{
+		Name:    OpAppInstallCancel,
+		Summary: "Cancel one app install job of an Android Worker by its id; a job Android finished meanwhile reports its real outcome.",
+		Scope:   ScopeWorker, Actions: install, Mutates: true,
+		Args: reflect.TypeFor[AppInstallCancelArgs](), Result: reflect.TypeFor[AppInstallResult](),
 	})
 }

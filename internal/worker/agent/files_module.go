@@ -14,6 +14,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/filexfer"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // Module name and start order of the file transfer end (files.v1). It starts
@@ -92,9 +93,26 @@ func startFiles(ctx context.Context, env *Env) (StopFunc, error) {
 	}
 	f := NewFiles(ex, cfg)
 	ex.AttachFiles(f)
+	var stop StopFunc
 	if runtime.GOOS == "android" && cfg.Confine != "" && s.StateDir != "" {
-		// The app of this build reads the app install requests (v0.25.0).
-		ex.AttachAppInstall(s.StateDir, cfg.Confine, cfg.Floor)
+		// The app of this build reads the app install jobs (v0.25.0; the
+		// durable queue of AND-06 lives in the Worker store).
+		if st, err := Require[*store.Store](env); err == nil {
+			a := ex.AttachAppInstall(s.StateDir, cfg.Confine, cfg.Floor, st, cfg.Unavailable)
+			dctx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { defer close(done); a.Run(dctx) }()
+			stop = func(sctx context.Context) error {
+				cancel()
+				select {
+				case <-done:
+				case <-sctx.Done():
+				}
+				return nil
+			}
+		} else {
+			log.Warn("app installs are off: the Worker store is not available", "error", err.Error())
+		}
 	}
 	if st := f.Status(); st != "" {
 		log.Info("file transfer is not available on this Worker", "reason", st)
@@ -107,7 +125,7 @@ func startFiles(ctx context.Context, env *Env) (StopFunc, error) {
 			log.Info("removed stale staged files", "files", n)
 		}
 	}
-	return nil, nil
+	return stop, nil
 }
 
 // AndroidConfine returns the "Minion files" folder of the Android app Worker

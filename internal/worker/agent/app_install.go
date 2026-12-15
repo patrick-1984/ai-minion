@@ -4,31 +4,51 @@ package agent
 // Worker side. The Worker never installs anything itself: it checks the APK
 // that file transfer put into the Minion files folder (the confinement of
 // internal/filexfer: a relative path, no symbolic link on the way, a regular
-// file, at most ops.AppInstallMaxBytes), computes its SHA-256 and hands a
-// request to the app (AppInstaller.kt), which checks the archive (package,
-// version, signer, not Minion itself), streams it into a PackageInstaller
-// session while hashing it against the digest of the request, and reports the
-// outcome.
+// file, at most ops.AppInstallMaxBytes), copies it while hashing it into an
+// immutable staged copy of its own, and hands the job to the app
+// (AppInstaller.kt), which checks the archive (package, version, signer, not
+// Minion itself), streams it into a PackageInstaller session while hashing it
+// against the digest of the job, and reports the outcome.
+//
+// Every install is a durable job (AND-06, contract C4): a row of the Worker
+// store (store.AppJob) with a stable id, written together with the staged
+// copy before app_install answers. One dispatcher (appInstaller.tick) hands
+// the jobs to the app in submission order, one at a time; a job that waits
+// for a confirmation on the device does not hold the queue, so a following
+// job that Android installs silently still runs. The dispatcher enforces the
+// hand-off deadline (the app must take a job) and the 30-minute confirmation
+// deadline on every tick, also right after a restart, cancels only the job
+// it names and deletes a staged copy only after the job's terminal result is
+// stored. The admission lock is held only to check and write the store,
+// never while a job waits.
 //
 // Handover (files in <state>/update, the app's private storage; every write is
 // a write of a temporary file and a rename), next to the self-update files:
 //
-//	app-install-pending.json   Worker -> app: "install this", see appInstallRequest.
-//	                           The Worker removes it to withdraw the request.
-//	app-install-status.json    app -> Worker: readiness and the attempt of the
-//	                           request it took, see appInstallAppState.
+//	app-install-jobs.json      Worker -> app: the dispatched unfinished jobs
+//	                           (schema 2, appJobsHandoff), with a cancel flag.
+//	                           A job missing from it is withdrawn.
+//	app-install-status.json    app -> Worker: readiness and the state of every
+//	                           job it holds (schema 2, appInstallAppState).
+//	app-jobs/<id>.apk          the staged copy of a job.
+//
+// The v1 handover (app-install-pending.json, one request; the app's
+// app-install-history.jsonl) is imported once into the store
+// (importLegacy).
 //
 // Every process of the app's user can rewrite those files: the app does not
-// trust the request's facts about the archive, it reads them from the archive
-// itself, requires the streamed bytes to have the request's digest, and the
-// Hub decides who may ask at all.
+// trust the job's facts about the archive, it reads them from the archive
+// itself, requires the streamed bytes to have the job's digest, and the Hub
+// decides who may ask at all.
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -42,39 +62,90 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/filexfer"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // Names of the app install handover files in <state>/update.
 const (
-	appInstallRequestFile = "app-install-pending.json"
+	appInstallJobsFile    = "app-install-jobs.json"
 	appInstallAppFile     = "app-install-status.json"
+	appInstallStageDir    = "app-jobs"
+	appInstallImported    = ".app-install-imported"
+	appInstallRequestFile = "app-install-pending.json"  // v1, imported once
+	appInstallHistoryFile = "app-install-history.jsonl" // v1 app history, imported once
 )
 
-// Timings of the app install handover.
+// Timings of the app install jobs.
 const (
-	// appInstallPoll is how often the Worker reads the app's answer.
+	// appInstallPoll is how often the dispatcher reads the app's answer.
 	appInstallPoll = 500 * time.Millisecond
-	// appInstallTTL is how long the app may take to take a request (it reads
-	// it on the Worker service tick).
-	appInstallTTL = 60 * time.Second
+	// appInstallHandoff is how long the app may take to take a dispatched job
+	// (it reads the jobs on the Worker service tick).
+	appInstallHandoff = 2 * time.Minute
+	// appInstallConfirm is how long a job may wait for a confirmation on the
+	// device before it expires.
+	appInstallConfirm = 30 * time.Minute
 	// appInstallWait bounds how long app_install waits for an outcome before
-	// it answers installing (the Hub waits two minutes for an answer).
+	// it answers with the running job (the Hub waits two minutes).
 	appInstallWait = 75 * time.Second
+	// appInstallKeepFinished is how many finished jobs the store keeps.
+	appInstallKeepFinished = 50
+	// appInstallReserve is the free space an install leaves on the file
+	// system of the Minion files folder.
+	appInstallReserve int64 = 64 << 20
 )
 
-// appInstallRequest is app-install-pending.json.
-type appInstallRequest struct {
-	Schema int    `json:"schema"`
-	ID     string `json:"id"`
-	// Path is the absolute path of the APK in the Minion files folder, RelPath
-	// the path relative to it (the argument).
+// AppJobStore is the Worker store as the install queue uses it;
+// *store.Store implements it.
+type AppJobStore interface {
+	AddAppJob(ctx context.Context, j store.AppJob) (store.AppJob, error)
+	SaveAppJob(ctx context.Context, j store.AppJob) error
+	AppJob(ctx context.Context, id string) (store.AppJob, bool, error)
+	AppJobBySubmission(ctx context.Context, submissionID, sha256 string) (store.AppJob, bool, error)
+	ActiveAppJobs(ctx context.Context) ([]store.AppJob, error)
+	RecentAppJobs(ctx context.Context, n int) ([]store.AppJob, error)
+	StagedAppJobs(ctx context.Context) ([]store.AppJob, error)
+	PruneAppJobs(ctx context.Context, keep int) (int64, error)
+}
+
+var _ AppJobStore = (*store.Store)(nil)
+
+// appJobsHandoff is app-install-jobs.json.
+type appJobsHandoff struct {
+	Schema    int              `json:"schema"`
+	UpdatedAt time.Time        `json:"updated_at"`
+	Jobs      []appHandoffItem `json:"jobs"`
+}
+
+// appHandoffItem is one dispatched job of app-install-jobs.json.
+type appHandoffItem struct {
+	ID         string `json:"id"`
+	Generation int    `json:"generation"`
+	// Path is the absolute path of the job's staged copy, RelPath the file
+	// in the Minion files folder it was copied from.
 	Path     string `json:"path"`
 	RelPath  string `json:"rel_path"`
 	SHA256   string `json:"sha256"`
 	Size     int64  `json:"size"`
+	Intent   string `json:"intent"`
 	AllowNew bool   `json:"allow_new"`
-	// Intent is the effective install intent (ops.AppInstallIntent*);
-	// AllowNew stays for the reader of the legacy request.
+	Source   string `json:"source"`
+	// ConfirmDeadlineMS is how long a confirmation on the device may take
+	// from when Android asks; Cancel withdraws the job.
+	ConfirmDeadlineMS int64     `json:"confirm_deadline_ms"`
+	Cancel            bool      `json:"cancel,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+// appInstallRequest is the v1 app-install-pending.json (imported once).
+type appInstallRequest struct {
+	Schema    int       `json:"schema"`
+	ID        string    `json:"id"`
+	Path      string    `json:"path"`
+	RelPath   string    `json:"rel_path"`
+	SHA256    string    `json:"sha256"`
+	Size      int64     `json:"size"`
+	AllowNew  bool      `json:"allow_new"`
 	Intent    string    `json:"intent"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
@@ -82,17 +153,25 @@ type appInstallRequest struct {
 
 // appInstallAppState is app-install-status.json, written by the app.
 type appInstallAppState struct {
-	Schema      int                   `json:"schema"`
-	Ready       bool                  `json:"ready"`
-	BlockReason string                `json:"block_reason,omitempty"`
-	Attempt     *appInstallAppAttempt `json:"attempt,omitempty"`
+	Schema      int    `json:"schema"`
+	Ready       bool   `json:"ready"`
+	BlockReason string `json:"block_reason,omitempty"`
+	// Jobs is every job the app holds (schema 2).
+	Jobs []appInstallAppAttempt `json:"jobs,omitempty"`
+	// Attempt is the v1 single attempt (an app of v0.35 and older).
+	Attempt *appInstallAppAttempt `json:"attempt,omitempty"`
+	// Error is a persistence or dispatch error of the app (AND-41).
+	Error string `json:"error,omitempty"`
 }
 
-// appInstallAppAttempt is the attempt object of app-install-status.json.
+// appInstallAppAttempt is one job (or the v1 attempt) of
+// app-install-status.json.
 type appInstallAppAttempt struct {
 	ID                   string `json:"id"`
+	Generation           int    `json:"generation,omitempty"`
 	State                string `json:"state"`
 	Reason               string `json:"reason,omitempty"`
+	ReasonCode           string `json:"reason_code,omitempty"`
 	Package              string `json:"package,omitempty"`
 	VersionCode          int64  `json:"version_code,omitempty"`
 	VersionName          string `json:"version_name,omitempty"`
@@ -102,42 +181,90 @@ type appInstallAppAttempt struct {
 	NewInstall           bool   `json:"new_install,omitempty"`
 }
 
-// Attempt states of app-install-status.json (AppInstaller.kt).
+// Job states the app reports (AppInstaller.kt).
 const (
-	appStateChecking     = "checking"
-	appStateInstalling   = "installing"
-	appStateConfirmation = "needs_confirmation_on_device"
-	appStateInstalled    = "installed"
-	appStateRefused      = "refused"
-	appStateFailed       = "failed"
-	appStateDeclined     = "declined"
-	// appStateAlreadyInstalled: the install intent found the same version
-	// from the same signer installed (AND-15).
+	appStateQueued           = "queued"
+	appStateChecking         = "checking"
+	appStateInstalling       = "installing"
+	appStateConfirmation     = "needs_confirmation_on_device"
+	appStateWaiting          = "waiting_for_android"
+	appStateInstalled        = "installed"
+	appStateRefused          = "refused"
+	appStateFailed           = "failed"
+	appStateDeclined         = "declined"
 	appStateAlreadyInstalled = "already_installed"
+	appStateCancelled        = "cancelled"
+	appStateExpired          = "expired"
+	appStateInterrupted      = "interrupted"
 )
 
-// appInstaller is the Worker side of app_install and app_install_status.
+// appInstaller is the Worker side of app_install, app_install_status and
+// app_install_cancel.
 type appInstaller struct {
 	// dir is <state>/update, confine the Minion files folder.
 	dir, confine string
+	// unavailable is why file transfer (and so the folder) is unavailable;
+	// "" when it is available.
+	unavailable string
 	// floor is the identity floor of the file transfer roots (nil: none, tests).
 	floor func() *filexfer.Floor
+	st    AppJobStore
 	now   func() time.Time
-	// poll, ttl and wait override the timings (tests).
-	poll, ttl, wait time.Duration
-	// mu serializes the requests: one install at a time.
-	mu sync.Mutex
+	// free overrides the free space of the folder's file system (tests).
+	free func() (avail int64, ok bool)
+	// poll, handoff, confirm and wait override the timings (tests).
+	poll, handoff, confirm, wait time.Duration
+	// mu serializes the dispatcher and the admission: it is held only to
+	// read and write the store and the handover files, never while a job
+	// waits for the app or the person.
+	mu   sync.Mutex
+	wake chan struct{}
+	// imported says importLegacy ran (under mu).
+	imported bool
 }
 
-// AttachAppInstall registers app_install and app_install_status with the
-// executor and announces proto.FeatureAppInstallV1. The Android app build
-// calls it (its app reads the requests); stateDir is the Worker's state
-// folder and confine the Minion files folder.
-func (e *Executor) AttachAppInstall(stateDir, confine string, floor func() *filexfer.Floor) {
-	a := &appInstaller{dir: filepath.Join(stateDir, apkUpdateDir), confine: confine, floor: floor}
+// AttachAppInstall registers app_install, app_install_status and
+// app_install_cancel with the executor and announces
+// proto.FeatureAppInstallV1 and proto.FeatureAppInstallJobsV1. The Android
+// app build calls it (its app reads the jobs); stateDir is the Worker's
+// state folder, confine the Minion files folder and st the Worker store of
+// the job queue. unavailable is why file transfer is unavailable ("" when it
+// is). The caller runs the returned installer's Run until the Worker stops.
+func (e *Executor) AttachAppInstall(stateDir, confine string, floor func() *filexfer.Floor, st AppJobStore, unavailable string) *appInstaller {
+	a := &appInstaller{dir: filepath.Join(stateDir, apkUpdateDir), confine: confine, floor: floor, st: st,
+		unavailable: unavailable, wake: make(chan struct{}, 1)}
 	e.appInstall.Store(a)
 	e.Handle(ops.OpAppInstall, a.handleInstall)
 	e.Handle(ops.OpAppInstallStatus, a.handleStatus)
+	e.Handle(ops.OpAppInstallCancel, a.handleCancel)
+	return a
+}
+
+// Run is the dispatcher loop: a tick on every poll and on every kick, until
+// ctx ends.
+func (a *appInstaller) Run(ctx context.Context) {
+	t := time.NewTicker(a.timing(a.poll, appInstallPoll))
+	defer t.Stop()
+	for {
+		a.tick(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-a.wake:
+		}
+	}
+}
+
+// kick asks the dispatcher for a tick now.
+func (a *appInstaller) kick() {
+	if a.wake == nil {
+		return
+	}
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (a *appInstaller) timing(d, def time.Duration) time.Duration {
@@ -169,7 +296,7 @@ func (a *appInstaller) openRoot() (*filexfer.Root, error) {
 // written it.
 func (a *appInstaller) appState() (appInstallAppState, bool) {
 	b, err := os.ReadFile(filepath.Join(a.dir, appInstallAppFile))
-	if err != nil || len(b) > 64<<10 {
+	if err != nil || len(b) > 1<<20 {
 		return appInstallAppState{}, false
 	}
 	var st appInstallAppState
@@ -179,41 +306,48 @@ func (a *appInstaller) appState() (appInstallAppState, bool) {
 	return st, true
 }
 
-func (a *appInstaller) readRequest() (appInstallRequest, bool) {
-	b, err := os.ReadFile(filepath.Join(a.dir, appInstallRequestFile))
-	if err != nil || len(b) > 64<<10 {
-		return appInstallRequest{}, false
+// readHandoff reads app-install-jobs.json.
+func (a *appInstaller) readHandoff() (appJobsHandoff, bool) {
+	b, err := os.ReadFile(filepath.Join(a.dir, appInstallJobsFile))
+	if err != nil {
+		return appJobsHandoff{}, false
 	}
-	var r appInstallRequest
-	return r, json.Unmarshal(b, &r) == nil
+	var h appJobsHandoff
+	return h, json.Unmarshal(b, &h) == nil
 }
 
-func (a *appInstaller) writeRequest(r appInstallRequest) error {
+func (a *appInstaller) writeFile(name string, v any) error {
 	if err := os.MkdirAll(a.dir, 0o700); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(r, "", "  ")
+	b, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(a.dir, "."+appInstallRequestFile+".tmp")
+	tmp := filepath.Join(a.dir, "."+name+".tmp")
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(a.dir, appInstallRequestFile))
+	return os.Rename(tmp, filepath.Join(a.dir, name))
 }
 
-// withdraw removes the request id (and only that one).
-func (a *appInstaller) withdraw(id string) {
-	if r, ok := a.readRequest(); ok && r.ID == id {
-		_ = os.Remove(filepath.Join(a.dir, appInstallRequestFile))
-	}
+// stagePath is the staged copy of job id.
+func (a *appInstaller) stagePath(id string) string {
+	return filepath.Join(a.dir, appInstallStageDir, id+".apk")
 }
 
-// inspect opens rel inside the Minion files folder and returns its size and
-// SHA-256: a regular file reached without a symbolic link, at most
-// ops.AppInstallMaxBytes.
-func (a *appInstaller) inspect(ctx context.Context, rel string) (size int64, digest string, err error) {
+// jobRefusal is a refusal at admission that still becomes a job (with its
+// id), blocked with a reason code.
+type jobRefusal struct{ code, reason, next string }
+
+func (r *jobRefusal) Error() string { return r.reason }
+
+// stage opens rel inside the Minion files folder (a regular file reached
+// without a symbolic link, at most ops.AppInstallMaxBytes), checks the free
+// space for the job's copies and copies it into the staged copy of job id
+// while hashing it. It returns the size and SHA-256 of exactly the bytes it
+// copied. Too little free space is a *jobRefusal.
+func (a *appInstaller) stage(ctx context.Context, rel, id string) (size int64, digest string, err error) {
 	root, err := a.openRoot()
 	if err != nil {
 		return 0, "", fileErr(err, "the Minion files folder cannot be opened")
@@ -240,15 +374,68 @@ func (a *appInstaller) inspect(ctx context.Context, rel string) (size int64, dig
 	if fi.Size() > ops.AppInstallMaxBytes {
 		return 0, "", apiErr(proto.CodeTransferTooLarge, "", "the APK is larger than 512 MiB")
 	}
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(ctxReader{ctx, f}, ops.AppInstallMaxBytes+1))
+	if lim := a.limits(root); lim.FreeBytes > 0 && fi.Size() > lim.MaxInstallBytes {
+		return 0, "", &jobRefusal{code: ops.AppReasonDiskSpace,
+			reason: fmt.Sprintf("not enough free space: the install needs about %d MiB (two copies of the APK), %d MiB are free",
+				(2*fi.Size()+appInstallReserve)>>20, lim.FreeBytes>>20),
+			next: "free space on the device, then install again"}
+	}
+	dst := a.stagePath(id)
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return 0, "", internalErr("staging folder", err)
+	}
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return 0, "", fileErr(err, "the file cannot be read")
+		return 0, "", internalErr("staged copy", err)
+	}
+	done := false
+	defer func() {
+		if !done {
+			_ = out.Close()
+			_ = os.Remove(dst)
+		}
+	}()
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(ctxReader{ctx, f}, ops.AppInstallMaxBytes+1))
+	if err != nil {
+		return 0, "", fileErr(err, "the file cannot be copied")
 	}
 	if n != fi.Size() {
 		return 0, "", apiErr(proto.CodeConflict, "", "the file changed while it was read")
 	}
+	if err := out.Sync(); err != nil {
+		return 0, "", internalErr("staged copy", err)
+	}
+	if err := out.Close(); err != nil {
+		return 0, "", internalErr("staged copy", err)
+	}
+	done = true
 	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// limits are the effective limits of an install on the folder's file system.
+func (a *appInstaller) limits(root *filexfer.Root) ops.AppInstallLimits {
+	lim := ops.AppInstallLimits{MaxAPKBytes: ops.AppInstallMaxBytes, MaxPathBytes: ops.AppInstallMaxPath,
+		MaxActiveJobs: ops.AppInstallMaxActiveJobs}
+	var avail int64
+	var ok bool
+	switch {
+	case a.free != nil:
+		avail, ok = a.free()
+	case root != nil:
+		v, _, err := freeSpace(root.Fd())
+		avail, ok = v, err == nil
+	}
+	if !ok {
+		return lim
+	}
+	lim.FreeBytes = max(avail, 1)
+	room := max(avail-appInstallReserve, 0)
+	// An upload is the file itself, the job's staged copy and the app's copy;
+	// a file already in the folder needs the two copies.
+	lim.MaxUploadBytes = min(room/3, ops.AppInstallMaxBytes)
+	lim.MaxInstallBytes = min(room/2, ops.AppInstallMaxBytes)
+	return lim
 }
 
 // fileErr maps a confinement refusal to its proto error, any other error to
@@ -286,7 +473,13 @@ func appFromHub(rq Request, workerID string) error {
 	return nil
 }
 
-// handleInstall is app_install.
+func noJobStore() error {
+	return apiErr(proto.CodeInternal, "", "the install queue of this Worker is not available")
+}
+
+// handleInstall is app_install: it stages the APK, stores the job and
+// answers once the job is durable, with its outcome when the app reports one
+// within the wait.
 func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, error) {
 	_, args, err := prepare[ops.AppInstallArgs](rq)
 	if err != nil {
@@ -295,144 +488,212 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	if err := appFromHub(rq, args.WorkerID); err != nil {
 		return nil, err
 	}
-	if !a.mu.TryLock() {
-		return ops.AppInstallResult{Outcome: ops.AppInstallRefused, Path: args.Path, Reason: "another app install is running on this Worker"}, nil
+	if a.st == nil {
+		return nil, noJobStore()
 	}
-	defer a.mu.Unlock()
+	a.importOnce(ctx)
 	res := ops.AppInstallResult{Path: args.Path}
-	st, ok := a.appState()
-	switch {
-	case !ok:
-		res.Outcome, res.Reason = ops.AppInstallRefused, "the Minion app has not reported that it can install apps yet; open the app once"
-		return res, nil
-	case !st.Ready:
-		res.Outcome, res.Reason = ops.AppInstallRefused, "the Minion app cannot install apps: "+proto.SafeText(orText(st.BlockReason, "not ready"), 300)
-		return res, nil
-	}
-	if r, ok := a.readRequest(); ok && a.clock().Before(r.ExpiresAt) {
-		if s, ok := a.appState(); !ok || s.Attempt == nil || s.Attempt.ID != r.ID || !appFinal(s.Attempt.State) {
-			res.Outcome, res.Reason = ops.AppInstallRefused, "another app install is waiting for the app"
-			return res, nil
-		}
-	}
-	size, digest, err := a.inspect(ctx, args.Path)
+	active, err := a.st.ActiveAppJobs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, internalErr("install queue", err)
 	}
-	res.Size, res.SHA256 = size, digest
+	if len(active) >= ops.AppInstallMaxActiveJobs {
+		res.Outcome, res.ReasonCode = ops.AppInstallRefused, ops.AppReasonBusy
+		res.Reason = fmt.Sprintf("this Worker has %d installs that are not finished, as many as it queues", len(active))
+		res.NextAction = "wait for one of them to finish (minion apps status), or cancel one (minion apps cancel)"
+		return res, nil
+	}
 	id, err := newAPKRequestID()
 	if err != nil {
-		return nil, internalErr("request id", err)
+		return nil, internalErr("job id", err)
 	}
-	res.RequestID = id
-	created := a.clock()
-	req := appInstallRequest{Schema: 1, ID: id, Path: filepath.Join(a.confine, filepath.FromSlash(args.Path)), RelPath: args.Path,
-		SHA256: digest, Size: size, AllowNew: args.EffectiveIntent() != ops.AppInstallIntentUpdateOnly,
-		Intent: args.EffectiveIntent(), CreatedAt: created.UTC(),
-		ExpiresAt: created.Add(a.timing(a.ttl, appInstallTTL)).UTC()}
-	// The access map may have changed while the APK was inspected (epic E4,
-	// A18): an install it no longer allows is not handed to the app.
+	now := a.clock()
+	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.Path, Intent: args.EffectiveIntent(),
+		Source: ops.AppJobSourceHub, Phase: ops.AppJobQueued, Created: now, Updated: now}
+	size, digest, err := a.stage(ctx, args.Path, id)
+	var refusal *jobRefusal
+	switch {
+	case errors.As(err, &refusal):
+		a.finish(&job, now, ops.AppJobBlocked, refusal.code, refusal.reason, refusal.next)
+	case err != nil:
+		return nil, err
+	default:
+		job.Size, job.SHA256, job.Staged = size, digest, a.stagePath(id)
+	}
+	// The access map may have changed while the APK was copied (epic E4,
+	// A18): an install it no longer allows is not queued.
 	if err := decideWriteAgain(ctx); err != nil {
+		a.removeStaged(job.Staged)
 		return nil, err
 	}
-	if err := a.writeRequest(req); err != nil {
-		return nil, internalErr("hand the APK to the app", err)
+	a.mu.Lock()
+	if args.SubmissionID != "" && digest != "" {
+		// A transport retry of one submission (same submission id, same
+		// bytes) answers with the job of the first.
+		if prev, ok, err := a.st.AppJobBySubmission(ctx, args.SubmissionID, digest); err == nil && ok {
+			a.mu.Unlock()
+			a.removeStaged(job.Staged)
+			return a.await(ctx, prev.ID, res), nil
+		}
 	}
-	return a.await(ctx, req, res), nil
+	if job.Finished.IsZero() {
+		if st, ok := a.appState(); !ok || !st.Ready {
+			// The app cannot install now: the job is recorded with its id and
+			// the reason, and its bytes are dropped.
+			if !ok {
+				a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonAppNotReady,
+					"the Minion app has not reported that it can install apps yet; open the app once",
+					"open the Minion app on the device once, then install again")
+			} else {
+				a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonAppNotReady,
+					"the Minion app cannot install apps: "+proto.SafeText(orText(st.BlockReason, "not ready"), 300),
+					"fix what the reason names on the device, then install again")
+			}
+		}
+	}
+	if !job.Finished.IsZero() {
+		a.removeStaged(job.Staged)
+		job.Staged = ""
+	}
+	stored, err := a.st.AddAppJob(ctx, job)
+	a.mu.Unlock()
+	if err != nil {
+		a.removeStaged(job.Staged)
+		return nil, internalErr("store the install job", err)
+	}
+	a.kick()
+	if stored.Finished.IsZero() {
+		return a.await(ctx, stored.ID, res), nil
+	}
+	return a.result(stored, 0, res), nil
 }
 
-// await waits for the outcome of req: a final state, a confirmation on the
-// device, or installing when the wait ends first.
-func (a *appInstaller) await(ctx context.Context, req appInstallRequest, res ops.AppInstallResult) ops.AppInstallResult {
-	poll := a.timing(a.poll, appInstallPoll)
+func (a *appInstaller) removeStaged(p string) {
+	if p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+// await waits for job id to finish or to wait for the device, at most the
+// wait, and answers with its state then. It holds no lock while it waits.
+func (a *appInstaller) await(ctx context.Context, id string, base ops.AppInstallResult) ops.AppInstallResult {
 	until := a.clock().Add(a.timing(a.wait, appInstallWait))
-	taken := false
-	t := time.NewTicker(poll)
+	t := time.NewTicker(a.timing(a.poll, appInstallPoll))
 	defer t.Stop()
+	var last store.AppJob
 	for {
-		if st, ok := a.appState(); ok && st.Attempt != nil && st.Attempt.ID == req.ID {
-			taken = true
-			out := attemptResult(*st.Attempt, res)
-			switch {
-			case appFinal(st.Attempt.State):
-				a.withdraw(req.ID)
-				return out
-			case st.Attempt.State == appStateConfirmation:
-				// The request stays until the person decides on the device.
-				return out
+		j, ok, err := a.st.AppJob(context.WithoutCancel(ctx), id)
+		over := a.clock().After(until) || ctx.Err() != nil
+		if err == nil && ok {
+			last = j
+			if !j.Finished.IsZero() || j.Phase == ops.AppJobWaitingForAndroid || over {
+				return a.result(j, a.position(ctx, j), base)
 			}
-			res = out
-		}
-		if !taken && a.clock().After(req.ExpiresAt) {
-			a.withdraw(req.ID)
-			res.Outcome, res.Reason = ops.AppInstallFailed, "the Minion app did not take the request in time; is the app running?"
-			return res
-		}
-		if a.clock().After(until) {
-			res.Outcome, res.Reason = ops.AppInstallInstalling, "the app is still installing; see app_install_status (minion apps status)"
-			return res
+		} else if over {
+			return a.result(last, 0, base)
 		}
 		select {
 		case <-ctx.Done():
-			if !taken {
-				a.withdraw(req.ID)
-				res.Outcome, res.Reason = ops.AppInstallFailed, "the request was cancelled"
-				return res
-			}
-			res.Outcome, res.Reason = ops.AppInstallInstalling, "the app is still installing; see app_install_status (minion apps status)"
-			return res
 		case <-t.C:
 		}
 	}
 }
 
-func appFinal(state string) bool {
-	switch state {
-	case appStateInstalled, appStateRefused, appStateFailed, appStateDeclined, appStateAlreadyInstalled:
-		return true
+// position is the place of a queued job in the queue (1: next), 0 when it
+// runs or finished.
+func (a *appInstaller) position(ctx context.Context, j store.AppJob) int {
+	if !j.Finished.IsZero() || !j.Dispatched.IsZero() {
+		return 0
 	}
-	return false
+	active, err := a.st.ActiveAppJobs(context.WithoutCancel(ctx))
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, o := range active {
+		if o.Dispatched.IsZero() {
+			n++
+		}
+		if o.ID == j.ID {
+			return n
+		}
+	}
+	return 0
 }
 
-// attemptResult maps the app's attempt onto the result (keeping the Worker's
-// own path, digest and size).
-func attemptResult(at appInstallAppAttempt, base ops.AppInstallResult) ops.AppInstallResult {
+func rfc3339(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+}
+
+// result maps a job onto the result (keeping base's path when the job has
+// none).
+func (a *appInstaller) result(j store.AppJob, pos int, base ops.AppInstallResult) ops.AppInstallResult {
 	out := base
-	out.RequestID = at.ID
-	out.Package = proto.SafeText(at.Package, 255)
-	out.VersionCode, out.InstalledVersionCode, out.NewInstall = at.VersionCode, at.InstalledVersionCode, at.NewInstall
-	out.VersionName = proto.SafeText(at.VersionName, 100)
-	out.Label = proto.SafeText(at.Label, 100)
-	out.SignerSHA256 = strings.ToLower(proto.SafeText(at.SignerSHA256, 64))
-	out.Reason = proto.SafeText(at.Reason, 300)
-	switch at.State {
-	case appStateInstalled:
-		out.Outcome = ops.AppInstallInstalled
-	case appStateAlreadyInstalled:
-		out.Outcome = ops.AppInstallAlreadyInstalled
-	case appStateConfirmation:
-		out.Outcome = ops.AppInstallNeedsConfirmation
-		if out.Reason == "" {
-			out.Reason = "confirm the install on the device: open Minion and choose Install"
-		}
-	case appStateRefused:
-		out.Outcome = ops.AppInstallRefused
-	case appStateDeclined:
-		out.Outcome = ops.AppInstallRefused
-		if out.Reason == "" {
-			out.Reason = "the install was cancelled on the device"
-		}
-	case appStateFailed:
-		out.Outcome = ops.AppInstallFailed
-	default:
-		out.Outcome = ops.AppInstallInstalling
+	if j.ID == "" {
+		out.Outcome, out.Reason = ops.AppInstallFailed, "the install job cannot be read"
+		return out
+	}
+	out.RequestID, out.JobID, out.Phase = j.ID, j.ID, j.Phase
+	out.Outcome = jobOutcome(j)
+	if j.RelPath != "" {
+		out.Path = j.RelPath
+	}
+	out.SHA256, out.Size = j.SHA256, j.Size
+	out.Package = proto.SafeText(j.Package, 255)
+	out.VersionCode, out.InstalledVersionCode, out.NewInstall = j.VersionCode, j.InstalledCode, j.NewInstall
+	out.VersionName = proto.SafeText(j.VersionName, 100)
+	out.Label = proto.SafeText(j.Label, 100)
+	out.SignerSHA256 = strings.ToLower(proto.SafeText(j.Signer, 300))
+	out.Reason = proto.SafeText(j.Reason, 300)
+	out.ReasonCode = proto.SafeText(j.ReasonCode, 64)
+	out.NextAction = proto.SafeText(j.NextAction, 300)
+	out.Source, out.Intent, out.Position = j.Source, j.Intent, pos
+	out.CancelRequested = j.CancelRequested && j.Finished.IsZero()
+	out.CreatedAt, out.UpdatedAt, out.FinishedAt = rfc3339(j.Created), rfc3339(j.Updated), rfc3339(j.Finished)
+	if j.Phase == ops.AppJobWaitingForAndroid {
+		out.Deadline = rfc3339(j.Deadline)
+	}
+	switch {
+	case out.Reason == "" && j.Phase == ops.AppJobQueued && pos > 1:
+		out.Reason = fmt.Sprintf("waits for %d earlier install(s) on this Worker", pos-1)
+	case out.Reason == "" && j.Phase == ops.AppJobWaitingForAndroid:
+		out.Reason = "Android asks for a confirmation on the device"
+	}
+	if out.NextAction == "" {
+		out.NextAction = nextAction(j)
 	}
 	return out
 }
 
+// jobOutcome is the v1 outcome of a job: a declined confirmation stays
+// refused, as v1 reported it.
+func jobOutcome(j store.AppJob) string {
+	if j.ReasonCode == ops.AppReasonDeclinedOnDevice {
+		return ops.AppInstallRefused
+	}
+	return ops.AppJobOutcome(j.Phase)
+}
+
+// nextAction is the default next action of a phase.
+func nextAction(j store.AppJob) string {
+	switch j.Phase {
+	case ops.AppJobQueued, ops.AppJobChecking, ops.AppJobInstalling, ops.AppJobRetryScheduled:
+		return "nothing: the Worker reports the outcome by its id (minion apps status --id " + j.ID + ")"
+	case ops.AppJobWaitingForAndroid:
+		return "confirm the install on the device before it expires, or cancel it (minion apps cancel " + j.ID + ")"
+	case ops.AppJobFailed, ops.AppJobExpired, ops.AppJobInterrupted:
+		return "install it again"
+	}
+	return ""
+}
+
 // handleStatus is app_install_status.
-func (a *appInstaller) handleStatus(_ context.Context, rq Request) (any, error) {
-	if _, _, err := prepare[ops.AppInstallStatusArgs](rq); err != nil {
+func (a *appInstaller) handleStatus(ctx context.Context, rq Request) (any, error) {
+	_, args, err := prepare[ops.AppInstallStatusArgs](rq)
+	if err != nil {
 		return nil, err
 	}
 	out := ops.AppInstallStatus{Files: []ops.AppInstallFile{}}
@@ -445,47 +706,587 @@ func (a *appInstaller) handleStatus(_ context.Context, rq Request) (any, error) 
 	default:
 		out.Ready = true
 	}
-	if ok && st.Attempt != nil {
-		base := ops.AppInstallResult{}
-		if r, ok := a.readRequest(); ok && r.ID == st.Attempt.ID {
-			base.Path, base.SHA256, base.Size = r.RelPath, r.SHA256, r.Size
+	if a.st != nil {
+		a.importOnce(ctx)
+		if args.ID != "" {
+			j, ok, err := a.st.AppJob(ctx, args.ID)
+			if err != nil {
+				return nil, internalErr("install queue", err)
+			}
+			if !ok {
+				return nil, apiErr(proto.CodeNotFound, "", "no install job "+proto.SafeText(args.ID, 64)+" on this Worker")
+			}
+			r := a.result(j, a.position(ctx, j), ops.AppInstallResult{})
+			out.Job = &r
 		}
-		last := attemptResult(*st.Attempt, base)
-		out.Last = &last
+		jobs, newest, err := a.jobList(ctx)
+		if err != nil {
+			return nil, internalErr("install queue", err)
+		}
+		out.Jobs, out.Last = jobs, newest
 	}
-	out.Files = a.listAPKs()
+	a.listFiles(&out, args.Dir, args.Cursor)
 	return out, nil
 }
 
-// listAPKs lists the regular .apk files at the top of the Minion files folder.
-func (a *appInstaller) listAPKs() []ops.AppInstallFile {
-	out := []ops.AppInstallFile{}
+// jobList is every unfinished job in queue order, then the newest finished
+// ones, at most ops.AppInstallMaxListedJobs, and the newest job of all (the
+// v1 meaning of Last: the last attempt).
+func (a *appInstaller) jobList(ctx context.Context) ([]ops.AppInstallResult, *ops.AppInstallResult, error) {
+	active, err := a.st.ActiveAppJobs(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	out := []ops.AppInstallResult{}
+	var newest store.AppJob
+	pos := 0
+	for _, j := range active {
+		p := 0
+		if j.Dispatched.IsZero() {
+			pos++
+			p = pos
+		}
+		out = append(out, a.result(j, p, ops.AppInstallResult{}))
+		if j.Seq > newest.Seq {
+			newest = j
+		}
+	}
+	done, err := a.st.RecentAppJobs(ctx, max(ops.AppInstallMaxListedJobs-len(out), 1))
+	if err != nil {
+		return nil, nil, err
+	}
+	for i, j := range done {
+		if len(out) < ops.AppInstallMaxListedJobs || i == 0 && len(active) == 0 {
+			out = append(out, a.result(j, 0, ops.AppInstallResult{}))
+		}
+		if j.Seq > newest.Seq {
+			newest = j
+		}
+	}
+	if len(out) > ops.AppInstallMaxListedJobs {
+		out = out[:ops.AppInstallMaxListedJobs]
+	}
+	if newest.ID == "" {
+		return out, nil, nil
+	}
+	r := a.result(newest, a.position(ctx, newest), ops.AppInstallResult{})
+	return out, &r, nil
+}
+
+// handleCancel is app_install_cancel: a job that was not handed to the app
+// ends at once; a handed one is withdrawn from the app, which abandons only
+// that job's session and reports cancelled (or installed, when Android
+// committed it first).
+func (a *appInstaller) handleCancel(ctx context.Context, rq Request) (any, error) {
+	_, args, err := prepare[ops.AppInstallCancelArgs](rq)
+	if err != nil {
+		return nil, err
+	}
+	if err := appFromHub(rq, args.WorkerID); err != nil {
+		return nil, err
+	}
+	if a.st == nil {
+		return nil, noJobStore()
+	}
+	a.mu.Lock()
+	j, ok, err := a.st.AppJob(ctx, args.ID)
+	if err != nil {
+		a.mu.Unlock()
+		return nil, internalErr("install queue", err)
+	}
+	if !ok {
+		a.mu.Unlock()
+		return nil, apiErr(proto.CodeNotFound, "", "no install job "+proto.SafeText(args.ID, 64)+" on this Worker")
+	}
+	now := a.clock()
+	switch {
+	case !j.Finished.IsZero():
+		// Nothing to cancel: its outcome stands.
+	case j.Dispatched.IsZero():
+		a.finish(&j, now, ops.AppJobCancelled, ops.AppReasonCancelled, "cancelled before it started", "")
+		err = a.st.SaveAppJob(ctx, j)
+	default:
+		j.CancelRequested, j.Updated = true, now
+		err = a.st.SaveAppJob(ctx, j)
+		if err == nil {
+			err = a.writeHandoffLocked(ctx)
+		}
+	}
+	a.mu.Unlock()
+	if err != nil {
+		return nil, internalErr("cancel the install job", err)
+	}
+	a.kick()
+	if j.Finished.IsZero() {
+		// Android answers the withdrawal within moments; a short wait gives
+		// the caller the outcome in most cases.
+		return a.awaitFinal(ctx, j.ID, min(a.timing(a.wait, appInstallWait), 10*time.Second)), nil
+	}
+	return a.result(j, 0, ops.AppInstallResult{}), nil
+}
+
+// awaitFinal waits (at most wait) for job id to finish.
+func (a *appInstaller) awaitFinal(ctx context.Context, id string, wait time.Duration) ops.AppInstallResult {
+	until := a.clock().Add(wait)
+	t := time.NewTicker(a.timing(a.poll, appInstallPoll))
+	defer t.Stop()
+	for {
+		j, ok, err := a.st.AppJob(context.WithoutCancel(ctx), id)
+		if err != nil || !ok {
+			return ops.AppInstallResult{JobID: id, RequestID: id, Outcome: ops.AppInstallFailed, Reason: "the install job cannot be read"}
+		}
+		if !j.Finished.IsZero() || a.clock().After(until) || ctx.Err() != nil {
+			return a.result(j, 0, ops.AppInstallResult{})
+		}
+		select {
+		case <-ctx.Done():
+		case <-t.C:
+		}
+	}
+}
+
+// finish sets the terminal phase of j (the caller saves it). The staged
+// copy is removed by the next tick, after the result is stored.
+func (a *appInstaller) finish(j *store.AppJob, now time.Time, phase, code, reason, next string) {
+	j.Phase, j.ReasonCode, j.Reason, j.NextAction = phase, code, reason, next
+	j.Updated, j.Finished, j.CancelRequested = now, now, false
+}
+
+// tick is one round of the dispatcher: the app's reports, the deadlines,
+// the dispatch of the next job, the hand-off file and the cleanup.
+func (a *appInstaller) tick(ctx context.Context) {
+	if a.st == nil {
+		return
+	}
+	a.importOnce(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	now := a.clock()
+	app, appOK := a.appState()
+	reports := map[string]appInstallAppAttempt{}
+	if appOK {
+		for _, r := range app.Jobs {
+			if r.ID != "" {
+				reports[r.ID] = r
+			}
+		}
+		if app.Attempt != nil && app.Attempt.ID != "" {
+			if _, ok := reports[app.Attempt.ID]; !ok {
+				reports[app.Attempt.ID] = *app.Attempt
+			}
+		}
+	}
+	// Late results of finished jobs: an install Android committed before
+	// the cancellation or the expiry reached it is reported as installed.
+	for id, r := range reports {
+		if r.State != appStateInstalled {
+			continue
+		}
+		if j, ok, err := a.st.AppJob(ctx, id); err == nil && ok && !j.Finished.IsZero() &&
+			(j.Phase == ops.AppJobCancelled || j.Phase == ops.AppJobExpired || j.Phase == ops.AppJobInterrupted) {
+			applyFacts(&j, r)
+			a.finish(&j, now, ops.AppJobInstalled, ops.AppReasonLateSuccess,
+				"Android installed it before the "+j.Phase+" job could be withdrawn", "")
+			_ = a.st.SaveAppJob(ctx, j)
+		}
+	}
+	active, err := a.st.ActiveAppJobs(ctx)
+	if err != nil {
+		return
+	}
+	handoff := a.timing(a.handoff, appInstallHandoff)
+	confirm := a.timing(a.confirm, appInstallConfirm)
+	for i := range active {
+		j := &active[i]
+		if j.Dispatched.IsZero() {
+			continue
+		}
+		changed := false
+		if r, ok := reports[j.ID]; ok && r.Generation >= j.Generation {
+			changed = a.apply(j, r, now, confirm)
+		}
+		if j.Finished.IsZero() {
+			changed = a.deadlines(j, now, handoff, appOK, reports) || changed
+		}
+		if changed {
+			_ = a.st.SaveAppJob(ctx, *j)
+		}
+	}
+	// Dispatch: the next queued job when none is being handed over, checked
+	// or installed. A job that waits for the device does not hold the queue.
+	busy := false
+	for _, j := range active {
+		if j.Finished.IsZero() && !j.Dispatched.IsZero() && j.Phase != ops.AppJobWaitingForAndroid {
+			busy = true
+		}
+	}
+	switch {
+	case !busy && appOK && app.Ready:
+		for i := range active {
+			j := &active[i]
+			if !j.Finished.IsZero() || !j.Dispatched.IsZero() {
+				continue
+			}
+			if j.Staged == "" || !regularFile(j.Staged) {
+				a.finish(j, now, ops.AppJobInterrupted, ops.AppReasonStagedMissing, "the staged copy of the APK is gone", "install it again")
+			} else {
+				j.Dispatched, j.Updated, j.Generation = now, now, j.Generation+1
+				j.ReasonCode, j.Reason, j.NextAction = "", "", ""
+			}
+			_ = a.st.SaveAppJob(ctx, *j)
+			break
+		}
+	case appOK && !app.Ready:
+		for i := range active {
+			j := &active[i]
+			if j.Finished.IsZero() && j.Dispatched.IsZero() && j.ReasonCode != ops.AppReasonAppNotReady {
+				j.ReasonCode, j.Updated = ops.AppReasonAppNotReady, now
+				j.Reason = "waits: the Minion app cannot install apps now: " + proto.SafeText(orText(app.BlockReason, "not ready"), 200)
+				j.NextAction = "fix what the reason names on the device; the job starts then"
+				_ = a.st.SaveAppJob(ctx, *j)
+			}
+		}
+	}
+	_ = a.writeHandoffLocked(ctx)
+	a.cleanup(ctx)
+}
+
+// apply takes the app's report r of j; it reports whether j changed.
+func (a *appInstaller) apply(j *store.AppJob, r appInstallAppAttempt, now time.Time, confirm time.Duration) bool {
+	before := *j
+	j.Taken = true
+	applyFacts(j, r)
+	reason := proto.SafeText(r.Reason, 300)
+	code := proto.SafeText(r.ReasonCode, 64)
+	switch r.State {
+	case appStateQueued:
+		j.Phase, j.Reason, j.ReasonCode = ops.AppJobQueued, reason, orText(code, ops.AppReasonWaitingForPackage)
+	case appStateChecking:
+		j.Phase, j.Reason, j.ReasonCode = ops.AppJobChecking, reason, code
+	case appStateInstalling:
+		j.Phase, j.Reason, j.ReasonCode = ops.AppJobInstalling, reason, code
+	case appStateConfirmation, appStateWaiting:
+		if j.Phase != ops.AppJobWaitingForAndroid || j.Waiting.IsZero() {
+			j.Waiting, j.Deadline = now, now.Add(confirm)
+		}
+		j.Phase, j.Reason, j.ReasonCode = ops.AppJobWaitingForAndroid, reason, orText(code, ops.AppReasonConfirmOnDevice)
+	case appStateInstalled:
+		a.finish(j, now, ops.AppJobInstalled, code, "", "")
+	case appStateAlreadyInstalled:
+		a.finish(j, now, ops.AppJobAlreadyInstalled, ops.AppReasonAlreadyInstalled, orText(reason, "the same version is installed already"), "")
+	case appStateRefused:
+		a.finish(j, now, ops.AppJobBlocked, orText(code, ops.AppReasonRefusedByCheck), reason, "")
+	case appStateDeclined:
+		a.finish(j, now, ops.AppJobCancelled, ops.AppReasonDeclinedOnDevice, orText(reason, "the install was cancelled on the device"),
+			"install it again to ask once more")
+	case appStateCancelled:
+		a.finish(j, now, ops.AppJobCancelled, orText(code, ops.AppReasonCancelled), orText(reason, "cancelled"), "")
+	case appStateExpired:
+		a.finish(j, now, ops.AppJobExpired, orText(code, ops.AppReasonConfirmExpired), reason, "install it again")
+	case appStateInterrupted:
+		a.finish(j, now, ops.AppJobInterrupted, orText(code, ops.AppReasonAppRestarted), reason, "install it again")
+	case appStateFailed:
+		a.finish(j, now, ops.AppJobFailed, orText(code, ops.AppReasonAndroidFailure), reason, "")
+	}
+	if *j != before {
+		j.Updated = now
+		return true
+	}
+	return false
+}
+
+// applyFacts copies the archive facts of a report.
+func applyFacts(j *store.AppJob, r appInstallAppAttempt) {
+	if r.Package != "" {
+		j.Package, j.VersionCode, j.VersionName, j.Label = r.Package, r.VersionCode, r.VersionName, r.Label
+		j.Signer, j.InstalledCode, j.NewInstall = r.SignerSHA256, r.InstalledVersionCode, r.NewInstall
+	}
+}
+
+// deadlines enforces the hand-off and confirmation deadlines of a
+// dispatched, unfinished job; it reports whether j changed.
+func (a *appInstaller) deadlines(j *store.AppJob, now time.Time, handoff time.Duration, appOK bool, reports map[string]appInstallAppAttempt) bool {
+	_, reported := reports[j.ID]
+	switch {
+	case !j.Taken && now.Sub(j.Dispatched) > handoff:
+		if j.CancelRequested {
+			a.finish(j, now, ops.AppJobCancelled, ops.AppReasonCancelled, "cancelled before the app took it", "")
+		} else {
+			a.finish(j, now, ops.AppJobExpired, ops.AppReasonHandoffTimeout,
+				"the Minion app did not take the job in time; is the app running?", "check that the Minion app runs, then install again")
+		}
+		return true
+	case j.Phase == ops.AppJobWaitingForAndroid && !j.Deadline.IsZero() && now.After(j.Deadline):
+		// Withdrawn from the hand-off: the app abandons that one session; an
+		// install Android committed meanwhile comes back as a late success.
+		a.finish(j, now, ops.AppJobExpired, ops.AppReasonConfirmExpired,
+			"nobody confirmed the install on the device within 30 minutes", "install it again")
+		return true
+	case j.Taken && appOK && !reported && now.Sub(j.Updated) > handoff:
+		a.finish(j, now, ops.AppJobInterrupted, ops.AppReasonAppRestarted,
+			"the Minion app no longer reports this job", "install it again")
+		return true
+	}
+	return false
+}
+
+// writeHandoffLocked writes app-install-jobs.json: every dispatched,
+// unfinished job. The caller holds mu.
+func (a *appInstaller) writeHandoffLocked(ctx context.Context) error {
+	active, err := a.st.ActiveAppJobs(ctx)
+	if err != nil {
+		return err
+	}
+	h := appJobsHandoff{Schema: 2, UpdatedAt: a.clock().UTC(), Jobs: []appHandoffItem{}}
+	for _, j := range active {
+		if j.Dispatched.IsZero() || !j.Finished.IsZero() {
+			continue
+		}
+		h.Jobs = append(h.Jobs, appHandoffItem{ID: j.ID, Generation: j.Generation, Path: j.Staged, RelPath: j.RelPath,
+			SHA256: j.SHA256, Size: j.Size, Intent: j.Intent, AllowNew: j.Intent != ops.AppInstallIntentUpdateOnly,
+			Source: j.Source, ConfirmDeadlineMS: a.timing(a.confirm, appInstallConfirm).Milliseconds(),
+			Cancel: j.CancelRequested, CreatedAt: j.Created.UTC()})
+	}
+	if old, ok := a.readHandoff(); ok && sameHandoff(old, h) {
+		return nil
+	}
+	return a.writeFile(appInstallJobsFile, h)
+}
+
+func sameHandoff(a, b appJobsHandoff) bool {
+	if a.Schema != b.Schema || len(a.Jobs) != len(b.Jobs) {
+		return false
+	}
+	for i := range a.Jobs {
+		x, y := a.Jobs[i], b.Jobs[i]
+		if !x.CreatedAt.Equal(y.CreatedAt) {
+			return false
+		}
+		x.CreatedAt, y.CreatedAt = time.Time{}, time.Time{}
+		if x != y {
+			return false
+		}
+	}
+	return true
+}
+
+// cleanup deletes the staged copies of finished jobs (their result is
+// stored) and prunes old finished jobs.
+func (a *appInstaller) cleanup(ctx context.Context) {
+	done, err := a.st.StagedAppJobs(ctx)
+	if err != nil {
+		return
+	}
+	for _, j := range done {
+		if err := os.Remove(j.Staged); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		j.Staged = ""
+		_ = a.st.SaveAppJob(ctx, j)
+	}
+	_, _ = a.st.PruneAppJobs(ctx, appInstallKeepFinished)
+}
+
+func regularFile(p string) bool {
+	fi, err := os.Lstat(p)
+	return err == nil && fi.Mode().IsRegular()
+}
+
+// importOnce imports the v1 handover once.
+func (a *appInstaller) importOnce(ctx context.Context) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.imported {
+		return
+	}
+	a.imported = true
+	marker := filepath.Join(a.dir, appInstallImported)
+	if _, err := os.Stat(marker); err == nil {
+		return
+	}
+	a.importLegacy(ctx)
+	if os.MkdirAll(a.dir, 0o700) == nil {
+		_ = os.WriteFile(marker, []byte("1\n"), 0o600)
+	}
+}
+
+// importLegacy moves the v1 handover into the store (AND-06): the app's
+// history becomes finished jobs, the app's last attempt its job, and a v1
+// request that never finished a queued job when the file still has its
+// bytes (staged again from the Minion files folder), else an interrupted
+// one. The v1 files are removed afterwards. The caller holds mu.
+func (a *appInstaller) importLegacy(ctx context.Context) {
+	now := a.clock()
+	add := func(j store.AppJob) {
+		if _, ok, err := a.st.AppJob(ctx, j.ID); err == nil && !ok {
+			_, _ = a.st.AddAppJob(ctx, j)
+		}
+	}
+	finished := func(r appInstallAppAttempt, at time.Time) store.AppJob {
+		j := store.AppJob{ID: r.ID, Source: ops.AppJobSourceHub, Phase: ops.AppJobQueued, Created: at, Updated: at,
+			Dispatched: at, Generation: 1, Taken: true}
+		a.apply(&j, r, at, 0)
+		if j.Finished.IsZero() {
+			// A v1 attempt that still ran when the app was replaced.
+			a.finish(&j, at, ops.AppJobInterrupted, ops.AppReasonAppRestarted,
+				"Minion restarted while this install ran", "install it again")
+		}
+		j.Updated, j.Finished = at, at
+		if j.ReasonCode == "" {
+			j.ReasonCode = ops.AppReasonImported
+		}
+		return j
+	}
+	validID := func(id string) bool { return id != "" && len(id) <= ops.AppInstallMaxIDLen }
+	if f, err := os.Open(filepath.Join(a.dir, appInstallHistoryFile)); err == nil {
+		sc := bufio.NewScanner(io.LimitReader(f, 1<<20))
+		for sc.Scan() {
+			var h struct {
+				At time.Time `json:"at"`
+				appInstallAppAttempt
+			}
+			if json.Unmarshal(sc.Bytes(), &h) != nil || !validID(h.ID) {
+				continue
+			}
+			at := h.At
+			if at.IsZero() {
+				at = now
+			}
+			add(finished(h.appInstallAppAttempt, at))
+		}
+		_ = f.Close()
+	}
+	app, appOK := a.appState()
+	b, err := os.ReadFile(filepath.Join(a.dir, appInstallRequestFile))
+	var req appInstallRequest
+	switch {
+	case err == nil && len(b) <= 64<<10 && json.Unmarshal(b, &req) == nil && validID(req.ID):
+		intent := ops.AppInstallArgs{AllowNew: req.AllowNew, Intent: req.Intent}.EffectiveIntent()
+		at := req.CreatedAt
+		if at.IsZero() {
+			at = now
+		}
+		if appOK && app.Attempt != nil && app.Attempt.ID == req.ID && appFinal(app.Attempt.State) {
+			j := finished(*app.Attempt, at)
+			j.RelPath, j.SHA256, j.Size, j.Intent = req.RelPath, req.SHA256, req.Size, intent
+			add(j)
+			break
+		}
+		// Unfinished: queued again, once, when the file still has the bytes
+		// the request was for.
+		j := store.AppJob{ID: req.ID, RelPath: req.RelPath, Intent: intent, Source: ops.AppJobSourceHub,
+			Phase: ops.AppJobQueued, Created: at, Updated: now, ReasonCode: ops.AppReasonImported,
+			Reason: "carried over from the install that waited when Minion was updated"}
+		if ops.ValidAppInstallPath(req.RelPath) == nil {
+			if size, digest, err := a.stage(ctx, req.RelPath, req.ID); err == nil {
+				if digest == strings.ToLower(req.SHA256) && size == req.Size {
+					j.SHA256, j.Size, j.Staged = digest, size, a.stagePath(req.ID)
+				} else {
+					a.removeStaged(a.stagePath(req.ID))
+				}
+			}
+		}
+		if j.Staged == "" {
+			a.finish(&j, now, ops.AppJobInterrupted, ops.AppReasonStagedMissing,
+				"Minion was updated while this install waited, and the APK is no longer the same file", "install it again")
+		}
+		add(j)
+	case appOK && app.Attempt != nil && validID(app.Attempt.ID):
+		add(finished(*app.Attempt, now))
+	}
+	_ = os.Remove(filepath.Join(a.dir, appInstallRequestFile))
+	_ = os.Remove(filepath.Join(a.dir, appInstallHistoryFile))
+}
+
+// appFinal reports whether a v1 attempt state is final.
+func appFinal(state string) bool {
+	switch state {
+	case appStateInstalled, appStateRefused, appStateFailed, appStateDeclined, appStateAlreadyInstalled:
+		return true
+	}
+	return false
+}
+
+// listFiles fills the file part of the status: the .apk files and the
+// folders of dir, one page from cursor (AND-36). A folder that cannot be
+// read is unavailable with its reason, never an empty list.
+func (a *appInstaller) listFiles(out *ops.AppInstallStatus, dir, cursor string) {
+	out.Dir = dir
+	if a.unavailable != "" {
+		out.FilesState, out.FilesReason = ops.AppFilesUnavailable, proto.SafeText(a.unavailable, 300)
+		lim := a.limits(nil)
+		out.Limits = &lim
+		return
+	}
 	root, err := a.openRoot()
 	if err != nil {
-		return out
+		out.FilesState, out.FilesReason = ops.AppFilesUnavailable, "the Minion files folder cannot be opened: "+proto.SafeText(errText(err), 200)
+		lim := a.limits(nil)
+		out.Limits = &lim
+		return
 	}
 	defer func() { _ = root.Close() }()
-	d, err := root.OpenDir("")
+	lim := a.limits(root)
+	out.Limits = &lim
+	d, err := root.OpenDir(dir)
 	if err != nil {
-		return out
+		out.FilesState = ops.AppFilesUnavailable
+		if errors.Is(err, fs.ErrNotExist) {
+			out.FilesReason = "no such folder in the Minion files folder: " + proto.SafeText(dir, 200)
+		} else {
+			out.FilesReason = "the folder cannot be opened: " + proto.SafeText(errText(err), 200)
+		}
+		return
 	}
 	defer func() { _ = d.Close() }()
 	entries, err := d.ReadDir(-1)
 	if err != nil {
-		return out
+		out.FilesState, out.FilesReason = ops.AppFilesUnavailable, "the folder cannot be read: "+proto.SafeText(errText(err), 200)
+		return
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	rel := func(name string) string {
+		if dir == "" {
+			return name
+		}
+		return dir + "/" + name
+	}
+	seen := false
+	lastName := ""
 	for _, e := range entries {
 		name := e.Name()
-		if !e.Type().IsRegular() || strings.HasPrefix(name, ".") || !strings.EqualFold(path.Ext(name), ".apk") {
+		if strings.HasPrefix(name, ".minion") {
+			// Staged parts and manifests of file transfers.
 			continue
 		}
-		if ops.ValidAppInstallPath(name) != nil {
+		switch {
+		case e.IsDir():
+			if ops.ValidAppInstallDir(rel(name)) != nil {
+				continue
+			}
+		case e.Type().IsRegular():
+			if !strings.EqualFold(path.Ext(name), ".apk") || ops.ValidAppInstallPath(rel(name)) != nil {
+				continue
+			}
+		default:
+			continue
+		}
+		seen = true
+		if cursor != "" && name <= cursor {
+			continue
+		}
+		if len(out.Files)+len(out.Dirs) >= ops.AppInstallMaxListed {
+			out.NextCursor = lastName
+			break
+		}
+		if e.IsDir() {
+			out.Dirs = append(out.Dirs, rel(name))
+			lastName = name
 			continue
 		}
 		// The size from the entry opened inside the root (Info would stat
 		// by a path).
-		f, err := root.OpenFile(name)
+		f, err := root.OpenFile(rel(name))
 		if err != nil {
 			continue
 		}
@@ -494,10 +1295,26 @@ func (a *appInstaller) listAPKs() []ops.AppInstallFile {
 		if err != nil || !fi.Mode().IsRegular() {
 			continue
 		}
-		out = append(out, ops.AppInstallFile{Path: name, Size: fi.Size()})
-		if len(out) >= ops.AppInstallMaxListed {
-			break
-		}
+		out.Files = append(out.Files, ops.AppInstallFile{Path: rel(name), Size: fi.Size()})
+		lastName = name
 	}
-	return out
+	out.FilesState = ops.AppFilesOK
+	if !seen {
+		out.FilesState = ops.AppFilesEmpty
+	}
+}
+
+func errText(err error) string {
+	var r *filexfer.Refusal
+	if errors.As(err, &r) {
+		return r.Msg
+	}
+	if ae, ok := AsAPIError(err); ok {
+		return ae.Message
+	}
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err.Error()
+	}
+	return "error"
 }

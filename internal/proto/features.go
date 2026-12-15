@@ -43,6 +43,10 @@ const (
 	// running it itself. Like FeatureSessionForward it is a property of the
 	// local control socket only and is not announced to the Hub.
 	FeatureAppInstallForward = "app.install.forward"
+	// FeatureAppInstallCancelForward: the local Worker daemon also sends an
+	// app_install_cancel that names another Worker to its Hub (AND-19). A
+	// property of the local control socket only.
+	FeatureAppInstallCancelForward = "app.install.cancel.forward"
 	// FeatureSelfUpdate: the Worker serves worker_update and can replace its
 	// own binary with a signed release and restart (v0.9.0). It is announced
 	// only when the install method allows it (not a package, not a container,
@@ -101,6 +105,14 @@ const (
 	// only by the Android app build, whose app supports it; the Hub routes the
 	// ops only to a Worker that announced it (ops.RequiredFeatures).
 	FeatureAppInstallV1 = "app.install.v1"
+
+	// FeatureAppInstallJobsV1: the Android Worker keeps every app install as
+	// a durable job with a stable id (AND-06): app_install answers with the
+	// job's id and phase, app_install_status looks a job up by id and lists
+	// the Minion files folder by folder and page, and app_install_cancel
+	// cancels one job. Announced together with FeatureAppInstallV1 by a
+	// Worker that has the job queue.
+	FeatureAppInstallJobsV1 = "app.install.jobs.v1"
 
 	// FeatureEnrollCode: the Worker enrols with an invitation code in the
 	// handshake mode enroll_code (epic E1). It keeps the code in memory only,
