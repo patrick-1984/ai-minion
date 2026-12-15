@@ -23,7 +23,7 @@ English.
 | `make build` | Builds `bin/minion` with `CGO_ENABLED=0`. Version, commit and build date are injected with `-ldflags` (`VERSION`, `COMMIT`, `DATE` can be overridden; the default version is `dev`). |
 | `make cross` | Builds linux amd64/arm64/armv7 (`GOARM=7`), darwin amd64/arm64 and windows amd64/arm64 into `bin/cross/`, all with `CGO_ENABLED=0`. |
 | `make tray` | Builds `bin/minion-tray`, the optional desktop tray (a separate binary; macOS needs `CGO_ENABLED=1`). See [Desktop tray](docs/guides/tray.md). |
-| `make check-headless` | Fails if a package other than `cmd/minion-tray` imports a GUI library, if the armv7 tray build links one, or if goreleaser, `make cross` or the tray workflow would build the tray for the headless targets or for armv7. |
+| `make check-headless` | Fails if a package other than `cmd/minion-tray` imports a GUI library, if the armv7 tray build links one, or if a Worker release script, `make cross` or the tray workflow would build the tray for the headless targets or for armv7. |
 | `make test` | `go test ./...` (`TAGS=tmux` adds the tmux-tagged tests). |
 | `make test-race` | `go test -race ./...` (needs CGO; `TAGS=tmux` adds the tmux-tagged tests, which CI always runs). |
 | `make lint` | `go vet`, golangci-lint with the import rules (run for every release `GOOS`/`GOARCH` and with the `tmux` and `e2e` build tags, so platform-, architecture- and tag-specific files are covered), the tmux check, the English check, the private-name check, the documentation-link check, the skeleton check and the headless check. |
@@ -36,7 +36,7 @@ English.
 | `make check-english` | Fails on non-English letters in every line of the `internal/` Go files (including multi-line raw strings) and in `docs/`; exemptions go into `scripts/check-english.allow`. |
 | `make vuln` | `govulncheck` (golang.org/x/vuln v1.9.0). |
 | `make e2e` | End-to-end tests (build tag `e2e`, `test/e2e`), run with `-race`. The container checks of Story 9.6 (the Hub image and a native Worker, direct and behind a reverse proxy) run through `test/e2e/docker/run.sh`, which needs docker and ko; CI runs both in `e2e.yml`. |
-| `make snapshot` | goreleaser snapshot build. It does nothing until Story 9.1 adds `.goreleaser.yaml`. |
+| `make snapshot` | Builds the native Worker release artifacts (`worker-linux`, `worker-macos`, `worker-windows`, `worker-packages`) into `dist/` as version `v0.0.0-rc.1` with the release scripts. Nothing is published. Needs syft and nFPM v2.48.0 on `PATH`. |
 | `make clean` | Removes `bin/` and `dist/`. |
 | `make openapi` | Writes `docs/api/openapi.json`, the OpenAPI 3.1 description that `ops.OpenAPI` generates from the operation catalog (the document the Hub serves at `GET /api/v1/ops`). Run it after `go test ./internal/ops -run OpenAPI -update` when an operation or one of its types changed. |
 
@@ -146,47 +146,69 @@ X.Y.Z between the newest full release and the next one, and never tag a full
 
 ## Releases
 
-For `vX.Y.Z`, `scripts/release-plan.sh` selects the highest lower `vX.Y.Z` tag
-reachable from the release commit and compares the two trees. The first
-release and `vX.Y.Z-rc.N` candidates build every component. Preview a plan
-before tagging with `scripts/release-plan.sh vX.Y.Z HEAD` from a full checkout.
-Only committed paths are considered. A commit trailer such as
-`Release-Rebuild: hub, tray` or `Release-Rebuild: all` adds builds to the plan.
-A `Release-Only: android` trailer (several add up) keeps only the named
-components of what the paths selected, for a change whose effect is limited to
-them although its paths are shared, for example Go code that runs only in the
-Android build (v0.35.1: the app install fix in `internal/filexfer` and
-`internal/worker/agent`, reachable only when `runtime.GOOS == "android"`). It is
-a release-wide decision, so only the released commit counts: put it in the
-body of the merge commit of the release pull request, after checking the whole
-range with `scripts/release-plan.sh vX.Y.Z HEAD`. It is applied before
-`Release-Rebuild`. State the reason in the pull request.
+A release builds only the artifacts it names. Every other payload is carried
+byte for byte from the previous published stable release. Nothing builds
+everything by default: a full build is asked for with `all`.
 
-| Paths | Components rebuilt |
-| --- | --- |
-| `internal/hub/**`, `.ko.yaml`, the GoReleaser `kos` recipe | Hub image |
-| `internal/worker/**` and Worker-only runtime packages | Worker archives, packages and SBOMs, plus the Android APK that embeds the Worker. Local API changes also rebuild the tray. |
-| `deploy/nfpm/**`, `deploy/systemd/**`, GoReleaser archives, packages and SBOM recipes | Worker |
-| `android/**`, `scripts/android/**`, APK and Android native build workflows | Android |
-| `cmd/minion-tray/**`, `internal/tray/**`, `scripts/tray-package.sh`, `tray.yml` | Tray archives |
-| `go.mod`, `go.sum`, shared Go packages and `cmd/minion/**` | Hub, Worker and Android. The tray also rebuilds for shared code it links and dependency changes. |
-| Docs, tests, research, release orchestration, signing and publish checks | No component. The release always generates fresh signed metadata and deploy script bundles. |
+### Artifacts
 
-The planner lists the exact shared package dependencies. Unrecognized paths
-rebuild all components. GoReleaser settings shared by the image and the native
-build rebuild both. Build tool pin changes rebuild the components that use
-them. A change to draft assembly alone leaves the component builds reusable.
+Each artifact has one script, `scripts/release/build-<artifact>.sh VERSION
+OUTDIR`, which builds exactly that artifact into `OUTDIR`.
 
-Unchanged payloads come from the previous published stable release after
-verification against its signed `checksums.txt`. The new download filenames
-carry the new release tag so installed updaters and installers can still find
-them. The contents, embedded version, package version and SBOM bytes carry
-forward. The signed `components` object of `release-manifest.json` records
-each original build tag across successive releases. The previous Hub image is
-reused by digest when unchanged and signed for the new tag. Release CI tests
-the tagged commit, and the publication gate smoke-tests the exact draft assets
-using their recorded component versions.
+| Artifact | Files | Build it when the release changes |
+| --- | --- | --- |
+| `hub-image` | Image `ghcr.io/patrick-1984/minion:vX.Y.Z` (linux amd64, arm64, arm/v7) | Hub code (`internal/hub/**`, Hub web UI), `.ko.yaml`, or shared Go code the Hub runs. A native Hub runs from the Worker archive or package: it gets a Hub fix only with `worker-linux` and `worker-packages`. |
+| `worker-linux` | `minion_<v>_linux_{amd64,arm64,armv7}.tar.gz` and their SBOMs | Worker or CLI code that runs on Linux (`cmd/minion`, `internal/worker/**`, `internal/cli/**`, shared packages). `bootstrap.sh`, `install.sh` and native Hubs install these. |
+| `worker-macos` | `minion_<v>_darwin_{amd64,arm64}.tar.gz` and their SBOMs | Worker or CLI code that runs on macOS |
+| `worker-windows` | `minion_<v>_windows_{amd64,arm64}_preview.zip` and their SBOMs | Worker or CLI code that runs on Windows (including `*_windows.go`) |
+| `worker-packages` | `.deb` and `.rpm` for amd64, arm64 and armv7 | Linux Worker code, `deploy/nfpm/**`, `deploy/systemd/**` |
+| `android-apk` | `minion-android-<v>.apk`, signed in CI | `android/**`, `scripts/android/**`, or Go code that runs in the Android Worker |
+| `tray-linux`, `tray-windows`, `tray-macos` | `minion-tray-<v>-*` | `cmd/minion-tray/**`, `internal/tray/**`, or the Worker local API the tray uses |
 
-A native Hub runs from the Worker archive and receives Hub-only fixes on the
-next Worker rebuild. The Hub image's embedded Worker and Android versions
-describe the release that built that image.
+Shared code reaches every binary that links it: `go.mod`, `go.sum`, a Go
+toolchain update and packages such as `internal/proto`, `internal/client` or
+`internal/version` need every artifact that embeds them. Docs, tests,
+research, installer scripts and the release scripts need no artifact: the
+installer scripts, `checksums.txt` and `release-manifest.json` are made fresh
+and signed in every release.
+
+### Choosing the artifacts
+
+Write `release/ARTIFACTS` in the release pull request:
+
+```
+version=v0.35.2
+artifacts=hub-image,android-apk
+```
+
+`artifacts` is a comma-separated list of the names above, or `all`. Use `all`
+only when the change really reaches every artifact (the first release, a
+dependency or Go toolchain update, a shared protocol change). The release
+workflow reads the file from the tagged commit and refuses a file whose
+`version` is not the tag, an unknown name and an empty list, so a file left
+over from the previous release cannot build or carry the wrong set.
+
+To rebuild a draft with another selection, run the workflow on the tag:
+`gh workflow run release.yml --ref vX.Y.Z -f artifacts=worker-linux,worker-packages`.
+The input replaces the file. A dispatched run leaves a draft; publish it with
+`gh workflow run publish.yml -f tag=vX.Y.Z`, which runs the smoke tests first.
+
+Build an artifact locally the same way CI does, for example
+`scripts/release/build-worker-linux.sh v0.0.0-rc.1 /tmp/out`
+(`hub-image` pushes and signs, so it runs only in the release workflow).
+
+### Carried artifacts
+
+The previous release is the highest published stable `vX.Y.Z` release below
+the new version; planning fails at once when something must be carried and
+there is none. `scripts/release/carry.sh` downloads the carried payloads,
+verifies them against that release's signed `checksums.txt` and
+`release-manifest.json`, and copies them under the new version's file names so
+installers and updaters still find them. Their contents, embedded version,
+package version and SBOM bytes stay as they were built.
+`scripts/release/carry-hub-image.sh` tags the previous Hub image digest for
+the new version and signs it. `scripts/release/checksums.sh` refuses an
+incomplete or unexpected payload set and writes `checksums.txt` over all
+payloads, built and carried. The signed `components` object of
+`release-manifest.json` records the release that built each artifact (keys
+are the artifact names; v0.35.1 used `hub`, `worker`, `android` and `tray`).
