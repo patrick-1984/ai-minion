@@ -136,6 +136,10 @@ type Executor struct {
 	// createHold, when set, refuses session_create with its reason: a Worker
 	// about to restart for an update must not start sessions the restart ends.
 	createHold atomic.Pointer[string]
+	// usageRestricted, when set, is the reason code of a connected
+	// restricted state (AND-29): the Hub's requests other than diagnosis and
+	// signed updates are refused with its text.
+	usageRestricted atomic.Pointer[string]
 	// createMu: session_create holds it shared for its whole run; setting
 	// the hold takes it exclusively, so it waits for creations in flight.
 	createMu sync.RWMutex
@@ -283,6 +287,9 @@ func (e *Executor) Execute(ctx context.Context, rq Request) (json.RawMessage, er
 	e.mu.RUnlock()
 	if h == nil {
 		return nil, apiErr(proto.CodeUnsupportedOp, "", "the Worker does not implement this operation")
+	}
+	if r := e.usageRestricted.Load(); r != nil && rq.Origin != nil && !servedWhileRestricted(rq.Op) {
+		return nil, apiErr(proto.CodeForbidden, "", RestrictedText(*r))
 	}
 	res, err := h(ctx, rq)
 	if err != nil {
@@ -503,4 +510,24 @@ func hostErr(what string, err error) error {
 		return err
 	}
 	return internalErr(what, err)
+}
+
+// SetUsageRestricted applies (a reason code) or lifts ("") the connected
+// restricted state of AND-29.
+func (e *Executor) SetUsageRestricted(reason string) {
+	if reason == "" {
+		e.usageRestricted.Store(nil)
+		return
+	}
+	e.usageRestricted.Store(&reason)
+}
+
+// servedWhileRestricted names the Hub's requests a restricted Worker still
+// serves: authorized diagnosis and signed remediation updates.
+func servedWhileRestricted(op string) bool {
+	switch op {
+	case ops.OpWorkerLogs, ops.OpWorkerUpdate, ops.OpWorkerUpdateStatus:
+		return true
+	}
+	return false
 }

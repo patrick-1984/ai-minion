@@ -1,0 +1,207 @@
+package agent
+
+// Diagnostics of the Hub connection and the device (Android hands-off plan,
+// AND-08, AND-10 and contract C2).
+//
+// linkDiag is the [ConnDiag] of the connector: every connection attempt gets
+// a generation (an id, the boot, the process start, the record sequence and
+// the time) that the signed hello carries; the journal records the welcome,
+// the planned closes, the ends with their observed transport cause, failed
+// attempts and probes, and network changes. On a Hub whose welcome sets
+// diag_report_v1 it sends a bounded close notice before a planned close, the
+// journal tail of the previous connection once after a reconnect, and every
+// change of the Android device status.
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/diag"
+)
+
+// Timing of the diagnostics reports.
+const (
+	// diagReportTimeout bounds one report other than a close notice.
+	diagReportTimeout = 10 * time.Second
+	// closingStopWithin is the window of a close notice sent right before
+	// the close; closingUpdateWithin the window of an update the app
+	// installs, which ends the process later.
+	closingStopWithin   = 30 * time.Second
+	closingUpdateWithin = 10 * time.Minute
+)
+
+// linkDiag implements [ConnDiag].
+type linkDiag struct {
+	j      *diag.Journal
+	status *diag.Watcher
+	log    *slog.Logger
+
+	mu  sync.Mutex
+	cur *Link
+	// kick wakes the status sender.
+	kick chan struct{}
+}
+
+// newLinkDiag returns the diagnostics of a Worker. j may be nil (no journal:
+// only the generations and close notices); status is nil off Android.
+func newLinkDiag(j *diag.Journal, status *diag.Watcher, log *slog.Logger) *linkDiag {
+	d := &linkDiag{j: j, status: status, log: log, kick: make(chan struct{}, 1)}
+	if status != nil {
+		status.OnChange(func(json.RawMessage) {
+			d.note("device_status", "", "")
+			select {
+			case d.kick <- struct{}{}:
+			default:
+			}
+		})
+	}
+	if j != nil {
+		j.Append("process_start", "", "")
+	}
+	return d
+}
+
+func (d *linkDiag) note(kind, reason, detail string) {
+	if d.j != nil {
+		d.j.Append(kind, reason, detail)
+	}
+}
+
+// Note implements [ConnDiag].
+func (d *linkDiag) Note(kind, reason, detail string) { d.note(kind, reason, detail) }
+
+// Attempt implements [ConnDiag].
+func (d *linkDiag) Attempt() *proto.ConnGeneration {
+	id := ops.NewUUIDv7()
+	if d.j == nil {
+		g := proto.ConnGeneration{ID: id, BootID: diag.BootID(), ProcStart: diag.ProcStart(), At: diag.Stamp(time.Now())}
+		return &g
+	}
+	g := d.j.Generation(id)
+	return &g
+}
+
+// Welcomed implements [ConnDiag].
+func (d *linkDiag) Welcomed(l *Link) {
+	if l.Conn == nil {
+		return
+	}
+	d.mu.Lock()
+	d.cur = l
+	d.mu.Unlock()
+	var prev string
+	var tail []proto.DiagRecord
+	if d.j != nil {
+		d.j.SetConn(l.Conn.ID)
+		prev, tail = d.j.Replay(*l.Conn)
+		d.j.Append("connected", l.Restricted, "")
+		// The tail is sent once: whatever happens to the report, the next
+		// connection replays what follows this one.
+		d.j.Connected(*l.Conn)
+	}
+	if !l.Welcome.DiagReportV1 {
+		return
+	}
+	args := proto.DiagReportArgs{Conn: l.Conn.ID}
+	if len(tail) > 0 {
+		args.ReplayConn, args.Replay = prev, tail
+	}
+	if st := d.currentStatus(); st != nil {
+		args.AndroidStatus = &st
+	}
+	go func() {
+		if args.ReplayConn != "" || args.AndroidStatus != nil {
+			ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
+			d.send(ctx, l, args)
+			cancel()
+		}
+		d.serveStatus(l)
+	}()
+}
+
+// currentStatus is the device status to report, nil without one.
+func (d *linkDiag) currentStatus() json.RawMessage {
+	if d.status == nil {
+		return nil
+	}
+	return d.status.Current()
+}
+
+// serveStatus sends every change of the device status on l until l ends.
+func (d *linkDiag) serveStatus(l *Link) {
+	if d.status == nil {
+		return
+	}
+	for {
+		select {
+		case <-l.Context().Done():
+			return
+		case <-d.kick:
+			st := d.currentStatus()
+			if st == nil {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
+			d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, AndroidStatus: &st})
+			cancel()
+		}
+	}
+}
+
+// send makes one report on l. It speaks as the Worker identity of the
+// connection; a failure is logged at debug level only.
+func (d *linkDiag) send(ctx context.Context, l *Link, args proto.DiagReportArgs) {
+	cc := NewCallClient(CallConfig{Timeout: diagReportTimeout})
+	cc.cur = l
+	if err := cc.Do(withoutCallKey(ctx), proto.OpDiagReportV1, args, nil); err != nil && d.log != nil {
+		d.log.Debug("cannot send diagnostics to the Hub", "error", err.Error())
+	}
+}
+
+// Closing implements [ConnDiag]: the planned close is journaled first, then
+// the notice goes out within ctx.
+func (d *linkDiag) Closing(ctx context.Context, l *Link, reason string) {
+	d.note("planned_close", reason, "")
+	if l.Conn == nil || !l.Welcome.DiagReportV1 {
+		return
+	}
+	d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, Closing: &proto.DiagClosing{Reason: reason, WithinSeconds: int(closingStopWithin / time.Second)}})
+}
+
+// Planned announces a close that follows later (an update the app installs,
+// a restart): it is journaled and the Hub is told on the current link.
+func (d *linkDiag) Planned(reason string, within time.Duration) {
+	d.note("planned_close", reason, "")
+	d.mu.Lock()
+	l := d.cur
+	d.mu.Unlock()
+	if l == nil || l.Conn == nil || !l.Welcome.DiagReportV1 || l.Context().Err() != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(l.Context(), closeNoticeTimeout)
+	defer cancel()
+	d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, Closing: &proto.DiagClosing{Reason: reason, WithinSeconds: int(within / time.Second)}})
+}
+
+// Ended implements [ConnDiag].
+func (d *linkDiag) Ended(l *Link, observed, planned string) {
+	d.mu.Lock()
+	if d.cur == l {
+		d.cur = nil
+	}
+	d.mu.Unlock()
+	if d.j == nil {
+		return
+	}
+	reason := planned
+	if reason == "" {
+		reason = "transport"
+	}
+	d.j.Append("disconnected", reason, observed)
+	d.j.SetConn("")
+}

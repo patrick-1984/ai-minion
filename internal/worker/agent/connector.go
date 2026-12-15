@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hubdial"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -91,6 +92,15 @@ type HubWelcome struct {
 	// connection the Worker signs every call that can reach a Worker
 	// (call.go). False from a Hub of E4 or older.
 	CallSignV1 bool `json:"call_sign_v1,omitempty"`
+	// DiagReportV1 says that the Hub takes diag_report_v1 (close notices,
+	// the replayed journal tail and the device status) on this connection;
+	// false from an older Hub.
+	DiagReportV1 bool `json:"diag_report_v1,omitempty"`
+	// UsageRestrictedV1 says that the Hub keeps this Worker connected in a
+	// restricted state while its usage registration is unresolved (AND-29):
+	// the Worker then serves only diagnosis and signed updates instead of
+	// closing the link. False from an older Hub.
+	UsageRestrictedV1 bool `json:"usage_restricted_v1,omitempty"`
 	proto.Range
 }
 
@@ -236,6 +246,12 @@ type Link struct {
 	// its signed calls that are open.
 	key  *identity.Key
 	open openCalls
+	// Conn is the connection generation of this link (AND-08); nil without
+	// a diagnostics journal.
+	Conn *proto.ConnGeneration
+	// Restricted is the reason code of a connected restricted state (AND-29);
+	// empty for a link that serves normally.
+	Restricted string
 }
 
 // Context ends when the connection is lost or the Worker stops. For a lost
@@ -292,6 +308,33 @@ type Status struct {
 	// connection (TLSPath*); empty before the first one.
 	TLSPath string
 	TLSLine string
+	// UsageRestricted is the reason code of a connected restricted state
+	// (AND-29): the usage registration of this enrollment is unresolved.
+	UsageRestricted string
+	// LastVerified is when a welcomed connection of this process last
+	// started (AND-32); zero before the first.
+	LastVerified time.Time
+}
+
+// Reason codes of a connected restricted state (AND-29).
+const (
+	// RestrictedUsagePending: the local usage registration of this
+	// enrollment is not accepted yet.
+	RestrictedUsagePending = "usage_registration_pending"
+	// RestrictedUsagePolicy: the Hub asks for a newer usage registration
+	// policy than this Worker knows.
+	RestrictedUsagePolicy = "usage_policy_newer"
+)
+
+// RestrictedText is the person's text of a restricted state.
+func RestrictedText(code string) string {
+	switch code {
+	case RestrictedUsagePending:
+		return "Usage registration pending: run minion worker config usage on this Worker to review the Hub's monitoring policy and accept this enrollment. Until then the Worker stays connected for diagnosis and signed updates only."
+	case RestrictedUsagePolicy:
+		return "The Hub requires a newer usage registration policy: update this Worker. Until then it stays connected for diagnosis and signed updates only."
+	}
+	return ""
 }
 
 // Hub link states of [Connector.HubLink].
@@ -316,7 +359,7 @@ func (c *Connector) HubLink() string {
 		return HubLinkNone
 	}
 	st := c.Status()
-	if st.State == ConnConnected && st.Welcome.Pending {
+	if st.State == ConnConnected && (st.Welcome.Pending || st.UsageRestricted != "") {
 		return HubLinkRegistrationPending
 	}
 	if st.State == ConnConnected {
@@ -372,6 +415,20 @@ type ConnectorConfig struct {
 	// a Claude app stops then, so that it starts again and asks to be
 	// admitted.
 	OnRevoked func()
+	// Diag records the connection generations, planned closes and failures
+	// in the diagnostics journal and reports them to the Hub (AND-08); nil
+	// records nothing.
+	Diag ConnDiag
+	// UsageRestrict, when set, applies (reason code) or lifts ("") the
+	// connected restricted state of AND-29 in the op server.
+	UsageRestrict func(reason string)
+	// UsagePoll is how often a restricted link checks whether the usage
+	// registration was accepted meanwhile; zero means DefaultUsagePoll.
+	UsagePoll time.Duration
+	// OnNetworkChange, when set, is called when a reconnect is asked for
+	// because the device's network changed (a reason "network-..."): the Hub
+	// address override then tries normal name resolution (AND-31).
+	OnNetworkChange func()
 	// HubURL is the configured Hub URL; empty means the Worker runs alone and
 	// the connector stays idle.
 	HubURL string
@@ -471,6 +528,61 @@ type Connector struct {
 	lastTLSPath string
 	// mapLog is what the log of the access maps compares a new map with.
 	mapLog mapLogBase
+	// closeReason is the planned close reason of the next close
+	// (SetCloseReason); "" means a stop.
+	closeReason atomic.Value
+}
+
+// ConnDiag is the diagnostics port of the connector (AND-08).
+type ConnDiag interface {
+	// Attempt returns the connection generation of a new attempt.
+	Attempt() *proto.ConnGeneration
+	// Welcomed is called when the link l is served.
+	Welcomed(l *Link)
+	// Closing is called before a planned close of l for reason; it may send
+	// a bounded close notice on l.
+	Closing(ctx context.Context, l *Link, reason string)
+	// Ended is called when l ended: observed is the transport cause,
+	// planned the planned reason ("" for an unplanned end).
+	Ended(l *Link, observed, planned string)
+	// Note records one event (a failed attempt, a failed probe, a network
+	// change).
+	Note(kind, reason, detail string)
+}
+
+// DefaultUsagePoll is how often a restricted link looks at the usage
+// registration again.
+const DefaultUsagePoll = 5 * time.Second
+
+// closeNoticeTimeout bounds the close notice of a planned close.
+const closeNoticeTimeout = time.Second
+
+// SetCloseReason names the planned reason of the next close of the
+// connection (proto.Closing*): the Worker stops for a restart or an update.
+func (c *Connector) SetCloseReason(reason string) {
+	if proto.ValidClosingReason(reason) {
+		c.closeReason.Store(reason)
+	}
+}
+
+// plannedReason is the reason of a close that ctx's end caused.
+func (c *Connector) plannedReason(ctx context.Context) string {
+	switch cause := context.Cause(ctx); {
+	case errors.Is(cause, errPaused):
+		return proto.ClosingPause
+	case errors.Is(cause, errEnrollmentChanged):
+		return proto.ClosingEnrollmentChanged
+	}
+	if r, _ := c.closeReason.Load().(string); r != "" {
+		return r
+	}
+	return proto.ClosingStop
+}
+
+func (c *Connector) note(kind, reason, detail string) {
+	if c.cfg.Diag != nil {
+		c.cfg.Diag.Note(kind, reason, detail)
+	}
 }
 
 type namedHandler struct {
@@ -556,6 +668,16 @@ func NewConnector(cfg ConnectorConfig) (*Connector, error) {
 	return c, nil
 }
 
+// SeedLastVerified sets the last verified connection of an earlier process
+// (the diagnostics journal) until this process connects.
+func (c *Connector) SeedLastVerified(t time.Time) {
+	c.mu.Lock()
+	if c.status.LastVerified.IsZero() {
+		c.status.LastVerified = t
+	}
+	c.mu.Unlock()
+}
+
 // Status returns a snapshot of the connector.
 func (c *Connector) Status() Status {
 	c.mu.Lock()
@@ -593,6 +715,12 @@ func (c *Connector) Reconnect(reason string) string {
 	case c.nudge <- reason:
 	default: // one pending nudge is enough
 	}
+	if strings.HasPrefix(reason, "network") {
+		c.note("network_change", "", reason)
+		if c.cfg.OnNetworkChange != nil {
+			c.cfg.OnNetworkChange()
+		}
+	}
 	switch st.State {
 	case ConnConnected:
 		return ReconnectProbing
@@ -617,7 +745,7 @@ func (c *Connector) OnLink(name string, h LinkHandler) {
 // startHandler runs h for r. The caller holds c.mu, which is what keeps
 // wg.Add before the wg.Wait of the end of the link.
 func (c *Connector) startHandler(r *running, nh namedHandler) {
-	if r.link.Welcome.Pending && !servesWhilePending(nh.name) {
+	if (r.link.Welcome.Pending || r.link.Restricted != "") && !servesWhilePending(nh.name) {
 		return
 	}
 	r.wg.Add(1)
@@ -861,6 +989,7 @@ func (c *Connector) setState(s ConnState) {
 	if s != ConnConnected {
 		c.status.ConnectedSince = time.Time{}
 		c.status.Welcome = HubWelcome{}
+		c.status.UsageRestricted = ""
 	}
 	c.mu.Unlock()
 }
@@ -881,6 +1010,7 @@ func (c *Connector) failMsg(msg string) {
 		c.log.Debug("hub connection failed again", "error", msg)
 		return
 	}
+	c.note("connect_failed", "", msg)
 	c.log.Warn("cannot connect to the hub; retrying with backoff", "error", msg)
 }
 
@@ -901,13 +1031,19 @@ func (c *Connector) attempt(ctx context.Context, gen uint64, enr Enrollment, key
 	c.log.Debug("hub connector dialing", "hub", hubLabel(c.cfg.HubURL), "attempt", n,
 		"enrolled", true, "worker_id", enr.WorkerID, "enrollment_generation", gen, "pin_chain_position", enr.Pin.Seq)
 
+	var cg *proto.ConnGeneration
+	if c.cfg.Diag != nil {
+		cg = c.cfg.Diag.Attempt()
+	}
+	facts := c.factsFor(enr)
+	facts.Conn = cg
 	att, err := c.cfg.Dialer.Connect(ctx, ConnectParams{
 		HubURL:    c.cfg.HubURL,
 		Key:       key,
 		Name:      c.cfg.Name,
 		Ops:       c.ops(),
 		Features:  c.features(),
-		Facts:     c.factsFor(enr),
+		Facts:     facts,
 		Protocols: c.cfg.Protocols,
 		Pin:       enr.Pin,
 		Ratchet:   enr.Ratchet,
@@ -981,7 +1117,7 @@ func (c *Connector) attempt(ctx context.Context, gen uint64, enr Enrollment, key
 			c.fail("connect", errors.New("welcome without a session"))
 			return true
 		}
-		return c.serve(ctx, gen, att, key)
+		return c.serve(ctx, gen, att, key, cg)
 	case proto.TypeNotEnrolled:
 		// Non-destructive (AD-9): the Hub does not know this key, for example
 		// after it restored an older backup. Keep everything and retry.
@@ -999,6 +1135,9 @@ func (c *Connector) attempt(ctx context.Context, gen uint64, enr Enrollment, key
 // accept: alarm state, one Error log line and box M5 once per streak. The pin
 // is kept and the connector keeps retrying; nothing is changed.
 func (c *Connector) identityChanged(enr Enrollment, hk *transport.HubKeyError, err error) {
+	// A Hub address fallback in use did not reach the pinned Hub: it ends.
+	// An identity mismatch never starts one (AND-31).
+	hubdial.IdentityMismatch()
 	c.mu.Lock()
 	c.status.Alarm = AlarmHubIdentityChanged
 	first := !c.alarmShown
@@ -1175,7 +1314,7 @@ func (c *Connector) applyRevoke(ctx context.Context, gen uint64, opPub ed25519.P
 // backoff wait always follows a connection, so that a Hub that accepts and
 // drops at once is not hammered. key is the identity key the connection was
 // authenticated with.
-func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *identity.Key) (backoff bool) {
+func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *identity.Key, cg *proto.ConnGeneration) (backoff bool) {
 	w := att.Reply.Welcome
 	if w.WorkerID == "" {
 		_ = att.Session.Close()
@@ -1216,13 +1355,15 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 			return true
 		}
 	}
+	restricted := ""
 	if w.UsagePolicy > 0 && c.cfg.UsageConnectionAllowed != nil {
 		allowed, checkErr := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID)
 		if checkErr != nil || !allowed || w.UsagePolicy != ops.UsageVersion {
-			_ = att.Session.Close()
 			msg := "Usage registration pending. Run minion worker config usage on this Worker to review the Hub's monitoring policy and accept this enrollment."
+			restricted = RestrictedUsagePending
 			if w.UsagePolicy != ops.UsageVersion {
 				msg = "The Hub requires a newer usage registration policy; update this Worker."
+				restricted = RestrictedUsagePolicy
 			}
 			c.regGen.Store(gen)
 			c.regPending.Store(true)
@@ -1230,12 +1371,26 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 				lines := strings.SplitAfter(ops.UsageDisclosure, ". ")
 				writeConsoleBox(c.cfg.Out, "MINION WORKER REGISTRATION", append(lines, msg)...)
 			}
-			c.failMsg(msg)
-			return true
+			if !w.UsageRestrictedV1 || c.cfg.UsageRestrict == nil {
+				// An older Hub: the link is closed, as before.
+				_ = att.Session.Close()
+				c.failMsg(msg)
+				return true
+			}
+			// AND-29: the link stays up in the restricted state. Usage is
+			// neither collected nor exported (no accepted registration);
+			// only diagnosis and signed updates are served.
+			c.log.Warn("connected in a restricted state: "+msg, "reason", restricted)
+		} else {
+			c.usageShown.Store(false)
 		}
-		c.usageShown.Store(false)
 	}
-	c.regPending.Store(false)
+	if restricted == "" {
+		c.regPending.Store(false)
+	}
+	if c.cfg.UsageRestrict != nil {
+		c.cfg.UsageRestrict(restricted)
+	}
 	c.bo.Reset()
 
 	// The link context does not inherit ctx's cancellation, so that its cause
@@ -1253,6 +1408,7 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 	r := &running{link: &Link{
 		Welcome: w, Version: att.Version, Session: sess, ctx: linkCtx,
 		pin: att.Pin, transcript: att.TranscriptHash, gen: gen, opPub: att.OpPub, certSerial: att.CertSerial, key: key,
+		Conn: cg, Restricted: restricted,
 	}, cancel: cancel}
 	if mapEnforced {
 		r.link.maps = &linkMap{}
@@ -1280,6 +1436,8 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 	c.status.LastError, c.status.LastErrorAt = "", time.Time{}
 	c.status.Alarm, c.alarmShown = "", false
 	c.status.TLSPath, c.status.TLSLine = tlsState, tlsLine
+	c.status.UsageRestricted = restricted
+	c.status.LastVerified = c.status.ConnectedSince
 	prevTLS := c.lastTLSPath
 	c.lastTLSPath = tlsState
 	c.lastLog = ""
@@ -1288,6 +1446,9 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 		c.startHandler(r, nh)
 	}
 	c.mu.Unlock()
+	if c.cfg.Diag != nil {
+		c.cfg.Diag.Welcomed(r.link)
+	}
 	// A61: the Hub key words stand in the box, not only in a log line: they
 	// are compared by eye with the key in the Hub's top bar.
 	hubKey := func() []string {
@@ -1334,6 +1495,18 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 		"protocol", att.Version.String(), "hub_proto_min", w.Min.String(), "hub_proto_max", w.Max.String())
 	connectedAt := c.clk.Now()
 
+	// A restricted link looks at the usage registration again: once it is
+	// accepted the link is ended, and the reconnect serves normally.
+	var usageCheck <-chan time.Time
+	if restricted != "" && restricted == RestrictedUsagePending {
+		poll := c.cfg.UsagePoll
+		if poll <= 0 {
+			poll = DefaultUsagePoll
+		}
+		t := time.NewTicker(poll)
+		defer t.Stop()
+		usageCheck = t.C
+	}
 	var probing atomic.Bool
 wait:
 	for {
@@ -1342,6 +1515,13 @@ wait:
 			break wait
 		case <-ctx.Done():
 			break wait
+		case <-usageCheck:
+			if ok, err := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID); err == nil && ok {
+				c.log.Info("the usage registration was accepted; reconnecting to leave the restricted state")
+				c.note("usage_accepted", "", "")
+				_ = att.Session.Close()
+				break wait
+			}
 		case why := <-c.nudge:
 			select {
 			case <-att.Session.Done():
@@ -1361,6 +1541,7 @@ wait:
 			go func() {
 				defer probing.Store(false)
 				if err := r.live.Probe(ctx, 0); err != nil && ctx.Err() == nil {
+					c.note("probe_failed", "", why+": "+errString(err))
 					c.log.Warn("the hub link did not answer a check; reconnecting now", "reason", why)
 					// No backoff wait for this redial: the link was dead, not refused.
 					select {
@@ -1373,6 +1554,21 @@ wait:
 	}
 	// The link context ends first: a request that checks it (a write at its
 	// second policy check) sees the connection gone at once.
+	planned := ""
+	if ctx.Err() != nil {
+		planned = c.plannedReason(ctx)
+		if c.cfg.Diag != nil {
+			select {
+			case <-att.Session.Done():
+			default:
+				// The link is still up: a bounded, best-effort close notice
+				// tells the Hub the cause before the close.
+				nctx, ncancel := context.WithTimeout(context.WithoutCancel(ctx), closeNoticeTimeout)
+				c.cfg.Diag.Closing(nctx, r.link, planned)
+				ncancel()
+			}
+		}
+	}
 	cause := ErrLinkLost
 	if ctx.Err() != nil && !errors.Is(context.Cause(ctx), errEnrollmentChanged) {
 		cause = context.Cause(ctx)
@@ -1383,6 +1579,12 @@ wait:
 	c.mu.Lock()
 	c.cur = nil
 	c.mu.Unlock()
+	if c.cfg.UsageRestrict != nil && restricted != "" {
+		c.cfg.UsageRestrict("")
+	}
+	if c.cfg.Diag != nil {
+		c.cfg.Diag.Ended(r.link, causeText(att.Session.Err()), planned)
+	}
 	_ = att.Session.Close()
 
 	switch {

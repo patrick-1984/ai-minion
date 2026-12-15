@@ -106,6 +106,9 @@ type selfUpdate struct {
 	// apk is set on the Android app: the update installs a new APK through
 	// the app instead of replacing the binary (selfupdate_apk.go).
 	apk *apkUpdater
+	// planned, when set, journals a planned close for an update and tells
+	// the Hub on the current link (AND-08).
+	planned func(reason string, within time.Duration)
 
 	busy atomic.Bool
 	mu   sync.Mutex
@@ -355,6 +358,9 @@ func (u *selfUpdate) run(ctx context.Context, tag string, hub *version.ProtoRang
 		}
 	} else {
 		time.Sleep(restartDelay)
+	}
+	if u.planned != nil {
+		u.planned(proto.ClosingUpdate, closingStopWithin)
 	}
 	u.restart()
 }

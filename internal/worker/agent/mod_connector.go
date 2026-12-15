@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/hubdial"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/diag"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -221,7 +223,48 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		return f
 	}
 	dbg := setupDebugRemote(log, s, ex)
+	// The diagnostics journal and the device status of the Android app
+	// (AND-08, AND-10, C2): read-only diagnostics for the owner and the
+	// administrators, independent of remote debug.
+	var journal *diag.Journal
+	var devStatus *diag.Watcher
+	if s.Managed.Android && s.StateDir != "" {
+		if j, err := diag.Open(s.StateDir); err != nil {
+			log.Warn("no diagnostics journal", "error", err.Error())
+		} else {
+			journal = j
+			dbg.journal = j
+		}
+		devStatus = diag.NewWatcher(s.StateDir, 0)
+	}
+	ldiag := newLinkDiag(journal, devStatus, log)
+	if su != nil {
+		su.planned = ldiag.Planned
+	}
+	{
+		baseFeatures := features
+		features = func() []string {
+			out := append(append([]string(nil), baseFeatures()...), proto.FeatureDiagReportV1, proto.FeatureUsageRestrictedV1)
+			if journal != nil {
+				out = append(out, proto.FeatureDiagReadV1)
+			}
+			if devStatus != nil {
+				out = append(out, proto.FeatureAndroidStatusV1)
+			}
+			return proto.NormaliseFeatures(out)
+		}
+	}
 	facts = withDebugFact(facts, dbg)
+	if devStatus != nil {
+		baseFacts := facts
+		facts = func() transport.WorkerFacts {
+			f := baseFacts()
+			if st := devStatus.Current(); st != nil {
+				f.AndroidStatus = &st
+			}
+			return f
+		}
+	}
 	// The saved pause applies from the first cycle.
 	pause := NewPauseService(s.StateDir, log)
 	c, err := NewConnector(ConnectorConfig{
@@ -242,6 +285,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		},
 		OnHubPinChanged: rcv.Clear,
 		OnRevoked:       claudeRevoked(s, log, env.RequestStop),
+		Diag:            ldiag,
+		UsageRestrict:   ex.SetUsageRestricted,
+		OnNetworkChange: hubdial.NetworkChanged,
 		Policy:          policy,
 		Dialer:          d.dialer,
 		Clock:           d.clock,
@@ -255,6 +301,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	}
 	if master != nil {
 		c.OnLink("master", master.serve)
+	}
+	if journal != nil {
+		c.SeedLastVerified(journal.LastConnected())
 	}
 	if err := Provide(env, enr); err != nil {
 		return nil, err
@@ -314,6 +363,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		defer close(done)
 		c.Run(loopCtx)
 	}()
+	if devStatus != nil {
+		go devStatus.Run(loopCtx)
+	}
 	// Old identities that `minion worker up --new-key` replaced are revoked
 	// at their Hub from here, with the same dialer (Story 4.7).
 	ret, err := NewRetirer(RetirerConfig{

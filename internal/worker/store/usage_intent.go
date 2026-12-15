@@ -60,7 +60,9 @@ func (s *Store) PrepareUsageIntent(ctx context.Context, server, expected string)
 // ConsumeUsageIntent runs after an authenticated welcome is saved and before
 // the link starts serving. Legacy and unknown policies consume the one-shot
 // without granting telemetry. An expired, retargeted or reassigned intent also
-// cannot grant consent.
+// cannot grant consent. An intent bound to the pending registration it was
+// disclosed for (migration 0018) does not expire while that registration
+// waits: a delayed approval still finds the choice (AND-29).
 func (s *Store) ConsumeUsageIntent(ctx context.Context, server, workerID, owner string, pub ed25519.PublicKey, policy int) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -70,9 +72,9 @@ func (s *Store) ConsumeUsageIntent(ctx context.Context, server, workerID, owner 
 	if _, err := tx.ExecContext(ctx, `UPDATE hub_enrollment SET usage_hub_policy=? WHERE id=1 AND worker_id=? AND hub_pub=? AND usage_hub_policy<>?`, policy, workerID, []byte(pub), policy); err != nil {
 		return err
 	}
-	var target, pin, boundWorker, boundOwner string
+	var target, pin, boundWorker, boundOwner, registration string
 	var deadline int64
-	err = tx.QueryRowContext(ctx, `SELECT server,expected_pin,worker_id,owner,expires_at FROM usage_registration_intent WHERE id=1`).Scan(&target, &pin, &boundWorker, &boundOwner, &deadline)
+	err = tx.QueryRowContext(ctx, `SELECT server,expected_pin,worker_id,owner,expires_at,registration_id FROM usage_registration_intent WHERE id=1`).Scan(&target, &pin, &boundWorker, &boundOwner, &deadline, &registration)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tx.Commit()
 	}
@@ -90,7 +92,8 @@ func (s *Store) ConsumeUsageIntent(ctx context.Context, server, workerID, owner 
 	if err != nil {
 		return err
 	}
-	matches := policy == ops.UsageVersion && deadline > s.clock.now().UnixMilli() && target == actual && (pin == "" || pin == fp.String()) && (boundWorker == "" || boundWorker == workerID) && (boundOwner == "" || boundOwner == owner)
+	fresh := deadline > s.clock.now().UnixMilli() || registration != ""
+	matches := policy == ops.UsageVersion && fresh && target == actual && (pin == "" || pin == fp.String()) && (boundWorker == "" || boundWorker == workerID) && (boundOwner == "" || boundOwner == owner)
 	if matches {
 		result, err := tx.ExecContext(ctx, `UPDATE hub_enrollment SET usage_policy=1 WHERE id=1 AND worker_id=? AND owner=? AND hub_pub=? AND worker_id<>'' AND owner<>''`, workerID, owner, []byte(pub))
 		if err != nil {

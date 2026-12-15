@@ -26,3 +26,32 @@ func init() {
 		}
 	}
 }
+
+// NetworkChanged tells the active override that the device's network
+// changed: the next dial tries normal name resolution first (AND-31).
+func NetworkChanged() {
+	if o, err := active(); err == nil && o != nil {
+		o.NetworkChanged()
+	}
+}
+
+// IdentityMismatch tells the active override that the Hub reached did not
+// prove the pinned identity: a fallback in use ends.
+func IdentityMismatch() {
+	if o, err := active(); err == nil && o != nil {
+		o.IdentityMismatch()
+	}
+}
+
+// CurrentStatus is the state of the active override; nil without one.
+func CurrentStatus() *Status {
+	o, err := active()
+	if err != nil {
+		return &Status{Active: true, LastResolutionError: err.Error()}
+	}
+	if o == nil {
+		return nil
+	}
+	st := o.Status()
+	return &st
+}

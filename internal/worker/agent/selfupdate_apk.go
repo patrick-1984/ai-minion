@@ -432,6 +432,10 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *vers
 				}
 				u.setDetail(ops.UpdateStateNeedsConfirmation, "confirm the update on the device (open the Minion app)")
 			case state == apkAppInstalling || state == apkAppInstalled:
+				if !taken && u.planned != nil {
+					// The app replaces this process: a planned close (AND-08).
+					u.planned(proto.ClosingUpdate, closingUpdateWithin)
+				}
 				taken = true
 				u.setDetail(ops.UpdateStateInstalling, "the app is installing "+staged.Asset)
 			case state != "":

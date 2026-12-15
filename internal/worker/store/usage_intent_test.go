@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
 )
@@ -92,5 +93,95 @@ func TestUsageIntentTVPairingExpiryAndOwnerBinding(t *testing.T) {
 	}
 	if ok, _ := s.UsageRegistration(ctx, en.WorkerID); ok {
 		t.Fatal("expired intent enabled monitoring")
+	}
+}
+
+// AND-29: the usage choice made at join stays bound to the pending
+// registration it was disclosed for, through a delayed approval, and is
+// consumed once by the enrollment the approval commits.
+func TestUsageIntentBoundToPendingRegistrationSurvivesDelayedApproval(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	clk := func() time.Time { return now }
+	s := openStore(t, t.TempDir(), WithClock(clk))
+	server := "https://hub.example"
+	if err := s.PrepareUsageIntent(ctx, server, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveRegisterResume(ctx, registerResumeOf(3, RegisterBasisTLS, RegisterAwaitingApproval)); err != nil {
+		t.Fatal(err)
+	}
+	// The approval comes two days later, long after the 30 minutes.
+	now = now.Add(48 * time.Hour)
+	en := Enrollment{HubPub: pubKey(3), WorkerID: "work", Owner: "alice"}
+	if err := s.SaveEnrollment(ctx, en); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConsumeUsageIntent(ctx, server, en.WorkerID, en.Owner, en.HubPub, 1); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.UsageRegistration(ctx, en.WorkerID); !ok {
+		t.Fatal("the delayed approval lost the disclosed usage choice")
+	}
+	// Consumed once: a later reassignment does not reuse it.
+	en.Owner = "bob"
+	if err := s.SaveEnrollment(ctx, en); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConsumeUsageIntent(ctx, server, en.WorkerID, en.Owner, en.HubPub, 1); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.UsageRegistration(ctx, en.WorkerID); ok {
+		t.Fatal("consent moved to another owner")
+	}
+}
+
+func TestUsageIntentNotCarriedToAnotherRegistration(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	s := openStore(t, t.TempDir(), WithClock(func() time.Time { return now }))
+	server := "https://hub.example"
+	if err := s.PrepareUsageIntent(ctx, server, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveRegisterResume(ctx, registerResumeOf(3, RegisterBasisTLS, RegisterAwaitingApproval)); err != nil {
+		t.Fatal(err)
+	}
+	// The registration was ended and a new request filed: the choice does
+	// not move to it.
+	if err := s.SaveRegisterResume(ctx, registerResumeOf(4, RegisterBasisTLS, RegisterAwaitingApproval)); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	en := Enrollment{HubPub: pubKey(4), WorkerID: "work", Owner: "alice"}
+	if err := s.SaveEnrollment(ctx, en); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConsumeUsageIntent(ctx, server, en.WorkerID, en.Owner, en.HubPub, 1); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.UsageRegistration(ctx, en.WorkerID); ok {
+		t.Fatal("the choice of one request was carried to another")
+	}
+}
+
+func TestUsageIntentUnboundStillExpires(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	s := openStore(t, t.TempDir(), WithClock(func() time.Time { return now }))
+	server := "https://hub.example"
+	if err := s.PrepareUsageIntent(ctx, server, ""); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(31 * time.Minute)
+	en := Enrollment{HubPub: pubKey(5), WorkerID: "work", Owner: "alice"}
+	if err := s.SaveEnrollment(ctx, en); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConsumeUsageIntent(ctx, server, en.WorkerID, en.Owner, en.HubPub, 1); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.UsageRegistration(ctx, en.WorkerID); ok {
+		t.Fatal("an expired intent without a registration granted consent")
 	}
 }
