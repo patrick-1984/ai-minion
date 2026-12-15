@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.35.1
+
+**Android only; other assets are the v0.35.0 builds.** This is the first component release: only the Android APK is rebuilt. Every other asset (Worker archives and packages for Linux, macOS and Windows, SBOMs, the tray, the deploy scripts) is the v0.35.0 build copied unchanged, and the Hub image is the v0.35.0 image under the new tag; checksums.txt and release-manifest.json are new and signed for v0.35.1. Workers and Hubs of v0.35.0 have nothing to update. Update the Android app to get both fixes.
+
+### Changed
+
+- **Android: scanning and joining need no tick.** **Scan QR code** opens the camera and the first valid invitation joins at once; the box "I accept usage monitoring for this enrollment" that had to be ticked before the camera read anything is gone, and so is the share box. Joining (scan, invitation code or sign-in) accepts usage monitoring and shares the device's sessions with the Hub by default; one line on the screen says so, **What is shared?** shows the full disclosure, and sharing can be changed later on the main screen. The safeguard stays on the Hub: you approve the new device there after comparing its six key words.
+
+### Fixed
+
+- **Android: installing an app from the Minion files folder.** On devices where the app's data path goes through a symbolic link (`/data/user/0` -> `/data/data`), `minion apps install` was refused every time with `files_root_unknown` ("the path of the folder of the session contains a symbolic link") and `minion apps status` listed no files, although `minion files_push` had put the APK into the same folder. App install now finds the folder exactly the way the file copy does.
+
 ## v0.35.0
 
 **Android app: update it to scan.** The changes are in the Hub and the Android app. Nothing changed in the Worker's behaviour, the protocol, the access map, signed calls, the thin clients, the tray or the CLI (`workers_list` gains one optional field); Workers of v0.31 and later keep working with this Hub. **Scan QR code** needs the Android app of this release: once the Hub runs this release, Android Workers whose app updates are set to automatic install it by themselves (an app restart); a phone that joins for the first time installs this release's APK.
