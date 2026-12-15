@@ -72,7 +72,7 @@ class MainActivity : Activity() {
     private lateinit var allowInstalls: Button
     private lateinit var updatePolicy: Button
     private lateinit var share: CheckBox
-    private lateinit var fileTransfer: CheckBox
+    private lateinit var fileTransfer: Button
     private lateinit var filesFolder: TextView
     private lateinit var done: Button
     private lateinit var scan: Button
@@ -284,16 +284,13 @@ class MainActivity : Activity() {
             minHeight = dp(48)
             setOnCheckedChangeListener { _, value -> if (!drawing) worker?.share(value) }
         }
-        fileTransfer = CheckBox(this).apply {
-            text = "Allow file transfer (Minion files folder)"
-            textSize = if (television) 18f else 16f
-            minHeight = dp(48)
-            setOnCheckedChangeListener { _, value -> if (!drawing) worker?.fileTransfer(value) }
-        }
+        // AND-22: the actual Send and Receive state and the layer that restricts it, not a tick; the setting
+        // itself is a secondary control that keeps a directional choice.
         filesFolder = label("", 15f, ink)
+        fileTransfer = button("Change file transfer") { chooseFileTransfer() }
         page.addView(share, row(12))
-        page.addView(fileTransfer, row(2))
         page.addView(filesFolder, row(2))
+        page.addView(fileTransfer, row(2))
         reviewUsage = button("Review usage monitoring") { model.usage?.let(::showUsage) }
         page.addView(reviewUsage, row(6))
         forget = button("Forget this Hub") {
@@ -401,8 +398,6 @@ class MainActivity : Activity() {
             controls.firstOrNull { it.isEnabled && it.visibility == View.VISIBLE }?.requestFocus()
         }
         share.isChecked = value.share
-        // Default on: unknown ("") shows the Worker's default.
-        fileTransfer.isChecked = value.fileTransfer != NativeWorker.FILE_TRANSFER_OFF
         drawing = false
         // A phone or tablet opens the sign-in in the browser once; back from it, this screen shows the waiting state.
         if (signInPage.isNotEmpty() && !isFinishing && !isDestroyed && worker?.takeHandOff(signInPage) == true) {
@@ -578,17 +573,24 @@ class MainActivity : Activity() {
         return lines.joinToString("\n")
     }
 
-    // The folder line under the file transfer setting: the folder, a one-way
-    // value saved with the CLI, and why this device cannot transfer files.
+    // Change file transfer: the four saved values of this device's setting, the current one selected.
+    private fun chooseFileTransfer() {
+        val choices = FileTransferStatus.CHOICES
+        AlertDialog.Builder(this)
+            .setTitle("File transfer on this device")
+            .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), FileTransferStatus.choiceIndex(model.fileTransfer)) { dialog, which ->
+                worker?.fileTransfer(choices[which].mode)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // The file transfer lines: Send and Receive, the layer that restricts a
+    // direction (AND-22), and the folder files move in and out of.
     private fun filesLine(value: WorkerView): String {
-        val lines = mutableListOf<String>()
-        if (value.filesUnavailable.isNotBlank()) {
-            lines.add("Not supported on this device (${value.filesUnavailable})")
-        }
-        when (value.fileTransfer) {
-            NativeWorker.FILE_TRANSFER_SEND_ONLY -> lines.add("Send only: files may leave this device, none arrive.")
-            NativeWorker.FILE_TRANSFER_RECEIVE_ONLY -> lines.add("Receive only: files may arrive on this device, none leave.")
-        }
+        val lines = mutableListOf("File transfer")
+        lines.addAll(FileTransferStatus.lines(value.fileTransfer, value.filesUnavailable))
         if (value.filesFolder.isNotBlank()) {
             lines.add("Files move only in and out of this folder (~/Minion files in a terminal session):\n${value.filesFolder}")
         }

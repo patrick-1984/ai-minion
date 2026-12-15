@@ -4,6 +4,7 @@
 
 - **Unattended preset for an Android Worker.** An administrator makes an approved Android Worker unattended with one button on its Worker page (**Unattended**, `worker_unattended_set`); the Hub stores who did it and when, tells the Worker, and the app reads it. Assigning it allows hidden sessions on that Worker where it has no own choice (so a fresh owner can open a session at once); a refusal that stays in force (Hub setting, the Worker's own Refuse) is shown with the result.
 - **Push an APK to an Android Worker without a session.** `minion files push --target WORKER ./app.apk` and `minion files ls --target WORKER` (the Worker id alone) use the Worker's Minion files folder, the folder `minion apps install` reads: it works on a new Worker, with sharing off and when a pane sits in a subfolder. It is decided on the Worker for its owner, an administrator or an API key that names the file actions, separately from session grants. `WORKER:SESSION` is unchanged. Needs a Worker that announces `files.worker_scope.v1`.
+- **Android: file transfer shows Send and Receive.** The main screen shows whether files may leave and arrive and which setting restricts a direction, instead of one tick that turned a send-only or receive-only choice into on or off. **Change file transfer** keeps the four choices; an unreadable settings file is named as the cause.
 
 ## v0.35.1
 
