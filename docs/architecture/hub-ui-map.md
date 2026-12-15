@@ -170,7 +170,7 @@ POST routes behind `gate` (36). "Result" = what answers the htmx call. U = any s
 | `/invitations/{id}/reveal` | `handleInvitationReveal` (`page_invitation_codes.go`) | U | `invitation_reveal` (with the password of a local session) | fragment `code_revealed` or error |
 | `/invitations/keys/{id}/revoke` | `handleKeyRevoke` (`page_invitation_codes.go`) | U | none: the key service | result |
 | `/invitations/{id}/devices/{worker}/approve` | `handleInviteApprove` (`page_invite_qr.go`) | U | `worker_approve` (with the `fingerprint` the panel showed) | status line, `HX-Trigger: invite-poll-now`; no reload |
-| `/invitations/{id}/devices/{worker}/reject` | `handleInviteReject` (`page_invite_qr.go`) | U | `worker_remove`, only while the Worker is still pending (read again first) | status line, `HX-Trigger: invite-poll-now`; no reload |
+| `/invitations/{id}/devices/{worker}/reject` | `handleInviteReject` (`page_invite_qr.go`) | U | `worker_remove` with `only_pending` (the removal keeps a Worker approved meanwhile: conflict) | status line, `HX-Trigger: invite-poll-now`; no reload |
 | `/s/{worker}/{session}/text` | `handleSendText` (`page_session.go:847`) | S | `send_text` | `result` fragment + HX-Trigger events |
 | `/s/{worker}/{session}/keys` | `handleSendKey` (`:878`) | S | `send_keys` | same |
 | `/s/{worker}/{session}/task` | `handleSetTask` (`:896`) | S | `set_task` | same (adds `minion-task-saved`) |
