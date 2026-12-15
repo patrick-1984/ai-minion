@@ -11,6 +11,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- Screen-off reachability (AND-07): one partial wake lock held by the Worker service, and the direct
+         battery exemption request of the one battery settings action (only while not exempt, never asked again). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Asked only when the scan screen opens; the frames stay on the device and are not kept. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Self-update: the user allows "Install unknown apps" for Minion once;
@@ -51,6 +55,16 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+
+        <!-- AND-28: notes that the device booted and waits for its first unlock (only the time, in device storage). -->
+        <receiver android:name=".LockedBootReceiver" android:exported="false" android:directBootAware="true">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- AND-28: the bounded retry of a start Android refused; reached only by the app's own inexact alarm. -->
+        <receiver android:name=".StartRetryReceiver" android:exported="false" />
 
         <receiver android:name=".PackageReplacedReceiver" android:exported="false">
             <intent-filter>

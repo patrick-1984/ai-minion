@@ -152,6 +152,10 @@ type OpServerConfig struct {
 	// Maps applies the Hub's signed access map (epic E4), the first frame of
 	// an op stream that is not an op.request. Nil refuses it.
 	Maps PolicyMapReceiver
+	// WorkPaused reports whether work is paused (AND-09): the link stays and
+	// requests that are new work are refused (workPauseAdmits). Nil never
+	// pauses.
+	WorkPaused func() bool
 	// Logger receives operational messages: never terminal content, message
 	// bodies or secrets (AD-20). Nil discards them.
 	Logger *slog.Logger
@@ -466,6 +470,13 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	// and nothing was started.
 	if s.expired(linkCtx) {
 		st.Reset()
+		return
+	}
+	// Pause work (AND-09): the link and its heartbeats stay, status reads,
+	// diagnostics, cancellations and Resume work are answered, new work is
+	// refused before it starts.
+	if s.cfg.WorkPaused != nil && s.cfg.WorkPaused() && !workPauseAdmits(rq.Op) {
+		out.fail(s.errorOf(rq, held, workPausedRefusal()))
 		return
 	}
 

@@ -13,6 +13,7 @@ internal object WorkerStatusLine {
     const val STARTING = "Starting..."
     const val WAITING_FOR_NETWORK = "Waiting for the network..."
     const val CONNECTED = "Connected"
+    const val WORK_PAUSED = "Connected · work paused"
     const val RECONNECTING = "Reconnecting..."
     const val CONNECTING = "Connecting to the Hub"
 
@@ -27,6 +28,8 @@ internal object WorkerStatusLine {
         val busy: Boolean = false,
         val wanted: Boolean = false,
         val paused: Boolean = false,
+        /** Work is paused (AND-09): connected, no new work. */
+        val workPaused: Boolean = false,
         val identityAlarm: Boolean = false,
         /** The status line of the registration the running Worker reports (Registration.status); "" for none. */
         val registration: String = "",
@@ -56,6 +59,7 @@ internal object WorkerStatusLine {
         i.state == "connected" -> when {
             !linkFresh(i) -> RECONNECTING
             i.approvalPending -> "Awaiting Hub approval"
+            i.workPaused -> WORK_PAUSED
             else -> CONNECTED
         }
         i.networkUp == false -> WAITING_FOR_NETWORK

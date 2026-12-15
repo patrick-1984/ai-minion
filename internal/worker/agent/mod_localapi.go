@@ -329,6 +329,10 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		raw, err := l.setPause(ctx, rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
+	if rq.Op == OpLocalPauseWork {
+		raw, err := l.setPauseWork(rq.Args)
+		return raw, l.protoError(rq.Op, err)
+	}
 	if rq.Op == OpLocalReconnect {
 		raw, err := l.reconnect(rq.Args)
 		return raw, l.protoError(rq.Op, err)
@@ -555,4 +559,23 @@ func (l localExecutor) setPause(ctx context.Context, args json.RawMessage) (json
 		return nil, apiErr(proto.CodeInternal, "", err.Error())
 	}
 	return json.Marshal(map[string]bool{"paused": *a.Paused})
+}
+
+// setPauseWork serves OpLocalPauseWork: {"paused": true|false}. It is
+// idempotent and answers the authoritative state with its revision.
+func (l localExecutor) setPauseWork(args json.RawMessage) (json.RawMessage, error) {
+	if l.pause == nil || l.pause.Work() == nil {
+		return nil, apiErr(proto.CodeUnsupportedOp, "", "this Worker cannot pause work")
+	}
+	var a struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.Paused == nil {
+		return nil, apiErr(proto.CodeInvalidArgument, "", `the work pause op takes {"paused": true|false}`)
+	}
+	st, err := l.pause.SetWork(*a.Paused, WorkPauseSourceLocal)
+	if err != nil {
+		return nil, apiErr(proto.CodeInternal, "", err.Error())
+	}
+	return json.Marshal(st)
 }

@@ -84,6 +84,8 @@ type LiveStatusReply struct {
 	LogSinks []ops.LogSinkStatus `json:"log_sinks,omitempty"`
 	// Paused is the pause the Worker applies; an older Worker omits it.
 	Paused *bool `json:"paused,omitempty"`
+	// WorkPause is the connected pause (AND-09); an older Worker omits it.
+	WorkPause *ops.WorkPauseState `json:"work_pause,omitempty"`
 	// AllowNewSessions is on or off as this Worker enforces it now; an older
 	// Worker omits it.
 	AllowNewSessions string `json:"allow_new_sessions,omitempty"`
@@ -149,6 +151,7 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 	if live.PauseKnown {
 		r.Paused = &live.Paused
 	}
+	r.WorkPause = live.WorkPause
 	r.AllowNewSessions = live.NewSessions
 	if !c.LastErrorAt.IsZero() {
 		r.LastErrorAt = c.LastErrorAt.UTC().Format(time.RFC3339Nano)
@@ -229,6 +232,7 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		LogSinks:         r.LogSinks,
 		Paused:           r.Paused != nil && *r.Paused,
 		PauseKnown:       r.Paused != nil,
+		WorkPause:        r.WorkPause,
 		NewSessions:      r.AllowNewSessions,
 	}, nil
 }

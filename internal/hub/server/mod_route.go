@@ -122,7 +122,8 @@ func initRoute(ctx context.Context, env *Env) error {
 	// Central Worker update (v0.9.0): admin-only ops routed like the others
 	// (the dispatcher decides the action manage on the named Worker). Remote
 	// debug (v0.10.0): the owner or an admin (operate or manage), audited; the
-	// Worker itself refuses unless it allows it.
+	// Worker itself refuses unless it allows it. Connected pause (AND-09): the
+	// owner or an admin reads the work pause and resumes work.
 	// Device control (on-device adb) of an Android Worker: the Hub reads the
 	// status and can disable, never enable. The shell-power ops stay local to
 	// the Worker, which refuses them from the Hub.
@@ -131,7 +132,8 @@ func initRoute(ctx context.Context, env *Env) error {
 			return fmt.Errorf("route: %w", err)
 		}
 	}
-	for _, name := range []string{ops.OpWorkerUpdate, ops.OpWorkerUpdateStatus, ops.OpWorkerDebug, ops.OpWorkerLogs} {
+	for _, name := range []string{ops.OpWorkerUpdate, ops.OpWorkerUpdateStatus, ops.OpWorkerDebug, ops.OpWorkerLogs,
+		ops.OpWorkerPauseState, ops.OpWorkerResumeWork} {
 		if err := api.RegisterWorkerOp(handlers, name, rt); err != nil {
 			return fmt.Errorf("route: %w", err)
 		}

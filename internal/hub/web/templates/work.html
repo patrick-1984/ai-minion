@@ -1,0 +1,10 @@
+{{/* The Work panel of the Worker detail page (AND-09): shown only while work is paused on the device. The worker stays connected and
+takes no new work; one action resumes it. */}}
+{{define "work_panel"}}{{if .Show}}<section class="panel" aria-labelledby="work-h" id="work-section" data-work-paused="{{.State.Paused}}">
+  <h2 id="work-h">Work</h2>
+  {{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p></div>
+  {{end}}{{if .State.Paused}}<p class="notice notice-info" role="status">Work is paused on this worker{{if .Since}} since {{.Since}}{{end}}{{if eq .State.Source "hub"}} (from the Hub){{else if eq .State.Source "local"}} (on the device){{end}}. It stays connected and answers status and diagnostics, but takes no new work.{{if .State.Error}} The saved pause could not be read ({{.State.Error}}); Resume work repairs it.{{end}}</p>
+  <form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#work-section" hx-swap="outerHTML" hx-disabled-elt="find button" class="row-actions">
+    <button type="submit" class="btn" data-control="work-resume">Resume work</button>
+  </form>{{end}}
+</section>{{else}}<div id="work-section" hidden></div>{{end}}{{end}}

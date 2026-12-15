@@ -130,6 +130,8 @@ the `source_proof` when the request names its calling session.
 | target_resolve | K3 K4 K5 K6 | - | workers | none | - | yes | no | no | 64 KiB | hub |
 | worker_debug | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_logs | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| worker_pause_state | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| worker_resume_work | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_retire | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
 | worker_update | K1 K2 | - | worker | worker_id | - | no | no | no | 1024 KiB | op_server |
 | worker_update_status | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
