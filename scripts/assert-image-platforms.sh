@@ -2,9 +2,6 @@
 # assert-image-platforms.sh: asserts that the release image is a full OCI image
 # index with every required platform (Story 9.1, AD-24, A-12).
 #
-# The assertion inspects a FULL OCI index. It never looks at the goreleaser
-# snapshot, because a snapshot loads one host image into the Docker daemon.
-#
 # Usage:
 #   scripts/assert-image-platforms.sh [--layout DIR] [--platforms LIST]
 #

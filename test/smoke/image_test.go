@@ -52,7 +52,8 @@ func TestImageSmokeUsesTheSignedComponentVersionAndDigest(t *testing.T) {
 		env  string
 		want string
 	}{
-		{"component release", componentTestManifest, "STUB_VERSION=v0.0.9", ""},
+		{"artifact release", artifactTestManifest, "STUB_VERSION=v0.0.9", ""},
+		{"legacy components", componentTestManifest, "STUB_VERSION=v0.0.9", ""},
 		{"legacy release", strings.Replace(componentTestManifest, `"components":{"hub":"v0.0.9","worker":"v0.1.0","android":"v0.1.1","tray":"v0.1.0"},`, "", 1), "STUB_VERSION=v0.1.1", ""},
 		{"wrong component version", componentTestManifest, "STUB_VERSION=v0.1.0", "expected 'version: v0.0.9'"},
 		{"wrong digest", strings.ReplaceAll(componentTestManifest, stubDigest, "sha256:"+strings.Repeat("b", 64)), "STUB_VERSION=v0.0.9", "does not name exactly the image"},

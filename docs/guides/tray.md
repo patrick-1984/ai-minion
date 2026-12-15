@@ -37,6 +37,6 @@ A failed command shows its message in a dialog and the tray refreshes anyway. Th
 
 ## Build it yourself
 
-`make tray` builds `bin/minion-tray`. Linux and Windows are pure Go. macOS needs cgo (Xcode command line tools): `CGO_ENABLED=1 make tray`. Releases build it in the `tray` workflow, not with goreleaser, and `make lint` fails when a headless package imports a GUI library.
+`make tray` builds `bin/minion-tray`. Linux and Windows are pure Go. macOS needs cgo (Xcode command line tools): `CGO_ENABLED=1 make tray`. Releases build it with `scripts/release/build-tray-<os>.sh` (`tray-linux`, `tray-windows`, `tray-macos`), and `make lint` fails when a headless package imports a GUI library.
 
 Back to the [README](../../README.md).

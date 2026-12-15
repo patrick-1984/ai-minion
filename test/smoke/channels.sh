@@ -16,7 +16,7 @@
 #                       digest of the tag; empty for a release candidate
 #
 # A release candidate is a public prerelease that moves no channel tag and no
-# image tag other than its own vX.Y.Z-rc.N (the one goreleaser already pushed),
+# image tag other than its own vX.Y.Z-rc.N (the one release.yml already pushed),
 # so image_tags is empty. A final release moves X.Y, X and latest, but a
 # channel never moves backwards: X.Y moves only when no newer final release of
 # that minor line is public, X only when no newer final release of that major

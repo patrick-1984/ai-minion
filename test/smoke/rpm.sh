@@ -19,7 +19,7 @@ assets=$(cd "$1" && pwd)
 tag=$2
 smoke_require_tag "$tag"
 
-worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker-packages)
 rpm=$(smoke_one_file "$assets" "minion*.x86_64.rpm")
 smoke_log "rpm smoke test: $(basename "$rpm") on fedora"
 

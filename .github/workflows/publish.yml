@@ -3,14 +3,15 @@
 #
 # release.yml builds a DRAFT release and pushes the image tagged with the exact
 # version, and never publishes. This workflow starts when release.yml has
-# succeeded for a tag, runs the install smoke tests of the exact artifacts
+# succeeded for a pushed tag, runs the install smoke tests of the exact artifacts
 # (smoke.yml, called as a reusable workflow so that "needs" is the gate) and
-# only when every smoke job passed:
+# promotes the draft only when every required smoke job passed. After a manual
+# release build, dispatch this workflow with the same tag to run the gate.
 #
 #   vX.Y.Z-rc.N  publishes the draft as a public GitHub PRERELEASE (assets
 #                installable and downloadable by "minion update --version").
 #                It moves no channel tag and no image tag: the only image tag
-#                of a candidate is the vX.Y.Z-rc.N that goreleaser pushed.
+#                of a candidate is its vX.Y.Z-rc.N tag.
 #   vX.Y.Z       publishes the draft and moves the image tags X.Y, X and
 #                latest (test/smoke/channels.sh decides which: a channel never
 #                moves backwards) to the digest of vX.Y.Z. The image is
@@ -23,18 +24,18 @@
 # for each file: archives, packages, SBOMs, checksums.txt, release-manifest.json,
 # bootstrap.sh, install.sh, install.ps1 and every cosign bundle; checksums.txt alone lists only part of
 # them). The smoke jobs pin checksums.txt and release-manifest.json to the
-# recorded set and the image job outputs the digest it tested. Right before
-# the draft is published, test/smoke/pin.sh
-# checks that the draft has exactly the recorded assets, that their signatures
-# verify and that the image tag still resolves to the tested digest; the channel
-# tags then move to the tested digest, not to one that is looked up again.
+# recorded set. The smoke gate outputs the tested digest of a rebuilt image
+# or the carried image digest from the signed manifest. Before publication,
+# test/smoke/pin.sh checks that the draft has exactly the recorded assets, that
+# their signatures verify and that the image tag still resolves to that exact
+# digest. The channel tags then move to that same digest.
 #
 # Locks (two, always taken in this order):
 #   1. The whole run holds the concurrency group "release-refs/tags/<tag>",
 #      which is the group release.yml uses for a tag push. A rebuild of that tag
-#      therefore cannot run (draft check, goreleaser upload, extras upload,
-#      image push) while this workflow resolves, smoke-tests, pins or
-#      publishes it, and this workflow cannot start while a rebuild runs.
+#      therefore cannot run (draft check, asset upload, image push) while
+#      this workflow resolves, smoke-tests, pins or publishes it. Promotion
+#      waits for any running rebuild to finish.
 #   2. The publish job holds the global group "publish-channels": the plan,
 #      the publication, the GitHub "latest" designation and every image channel
 #      move of all versions are serialized, and the plan is read from the live
@@ -138,17 +139,17 @@ jobs:
           printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{64}$' || smoke_die "could not hash the checksums.txt of $tag"
           manifest_pin=$(smoke_sha256 "$RUNNER_TEMP/pin/release-manifest.json")
           printf '%s\n' "$manifest_pin" | grep -Eq '^[0-9a-f]{64}$' || smoke_die "could not hash the release-manifest.json of $tag"
-          echo "tag=$tag" >>"$GITHUB_OUTPUT"
-          echo "checksums_sha256=$pin" >>"$GITHUB_OUTPUT"
-          echo "release_manifest_sha256=$manifest_pin" >>"$GITHUB_OUTPUT"
           {
+            echo "tag=$tag"
+            echo "checksums_sha256=$pin"
+            echo "release_manifest_sha256=$manifest_pin"
             echo "assets_manifest<<ASSETS_MANIFEST_END"
             cat "$RUNNER_TEMP/assets.manifest"
             echo "ASSETS_MANIFEST_END"
           } >>"$GITHUB_OUTPUT"
           echo "release $tag is a $state; $(wc -l <"$RUNNER_TEMP/assets.manifest" | tr -d ' ') assets recorded; checksums.txt sha256 $pin"
 
-  # Every smoke job must pass; the called workflow fails otherwise.
+  # Every required smoke job must pass; the called workflow fails otherwise.
   smoke:
     name: install smoke tests
     needs: resolve
@@ -176,7 +177,7 @@ jobs:
     env:
       TAG: ${{ needs.resolve.outputs.tag }}
       ASSETS_MANIFEST: ${{ needs.resolve.outputs.assets_manifest }}
-      TESTED_DIGEST: ${{ needs.smoke.outputs.image_digest }}
+      IMAGE_DIGEST: ${{ needs.smoke.outputs.image_digest }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       SMOKE_IMAGE: ghcr.io/patrick-1984/minion
     steps:
@@ -186,17 +187,17 @@ jobs:
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: The draft (every asset) and the image are still exactly the tested ones
+      - name: Verify the recorded draft assets and image digest
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           printf '%s\n' "$ASSETS_MANIFEST" >"$RUNNER_TEMP/assets.manifest"
-          test/smoke/pin.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$TESTED_DIGEST"
+          test/smoke/pin.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$IMAGE_DIGEST"
       # Plan from the live releases, preflight, publication, public check and
       # channel moves, with a rollback of what it changed (see the script).
       - name: Publish and move the channels (a candidate publishes a prerelease and moves nothing)
         run: |
           set -euo pipefail
-          test/smoke/promote.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$TESTED_DIGEST"
+          test/smoke/promote.sh "$TAG" "$RUNNER_TEMP/assets.manifest" "$IMAGE_DIGEST"

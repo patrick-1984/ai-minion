@@ -1,12 +1,5 @@
-# The desktop tray (cmd/minion-tray) is an opt-in, separate artifact. It is not
-# part of the goreleaser release of `minion`, so the headless binary, its deb
-# and rpm, the container image and the armv7 build never see a GUI dependency.
-#
-# Pull requests that touch the tray build and smoke-test it. On a vX.Y.Z tag
-# release.yml calls this workflow (workflow_call) before goreleaser: the
-# archives are downloaded into tray-dist/, covered by the signed checksums.txt
-# and uploaded with the other assets of the draft. This workflow never touches
-# a release itself, so the signed asset set is never changed afterwards.
+# Pull requests that touch the opt-in desktop tray (cmd/minion-tray) build and
+# smoke-test it. The release workflow has separate artifact build jobs.
 #
 #   linux amd64/arm64, windows amd64/arm64: pure Go, built on Linux
 #   darwin universal (amd64 + arm64): cgo, built on a macOS runner (lipo)
@@ -17,12 +10,13 @@
 name: tray
 
 on:
-  workflow_call: # release.yml, before goreleaser signs checksums.txt
   pull_request:
     paths:
       - cmd/minion-tray/**
       - internal/tray/**
       - scripts/check-headless.sh
+      - scripts/release/build-tray-*.sh
+      - scripts/release/lib.sh
       - scripts/tray-package.sh
       - .github/workflows/tray.yml
       - go.mod
@@ -65,16 +59,15 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build the archive
-        run: |
-          v=dev; [ "$GITHUB_REF_TYPE" = tag ] && v="$GITHUB_REF_NAME"
-          scripts/tray-package.sh "${{ matrix.goos }}" "${{ matrix.goarch }}" "$v"
+        run: scripts/tray-package.sh "${{ matrix.goos }}" "${{ matrix.goarch }}" dev
       - name: Smoke test, linux amd64 (extract into an empty directory, run --version)
         if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
         run: |
           set -euo pipefail
           d="$(mktemp -d)"
           tar -xzf dist/tray/minion-tray-*-linux-amd64.tar.gz -C "$d"
-          out="$("$d"/minion-tray-*/minion-tray --version)"
+          bins=("$d"/minion-tray-*/minion-tray)
+          out="$("${bins[0]}" --version)"
           echo "$out"
           echo "$out" | grep -E '^minion-tray '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -114,9 +107,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Build the universal archive
-        run: |
-          v=dev; [ "$GITHUB_REF_TYPE" = tag ] && v="$GITHUB_REF_NAME"
-          scripts/tray-package.sh darwin universal "$v"
+        run: scripts/tray-package.sh darwin universal dev
       - name: Smoke test (extract into an empty directory, run --version, check both architectures)
         run: |
           set -euo pipefail

@@ -1,269 +1,231 @@
 package releasecheck
 
 import (
-	"fmt"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
 
+const fakeReleaseList = `#!/usr/bin/env bash
+set -euo pipefail
+case "$1" in
+api)
+  [ "$#" -eq 5 ]
+  [ "$1 $2 $3 $4" = "api repos/patrick-1984/ai-minion/releases --paginate --jq" ]
+  jq -r "$5" "$RELEASE_LIST" ;;
+release)
+  [ "$3" = v1.10.0 ]
+  case "$2" in
+  view) printf '%s\n' '{"tagName":"v1.10.0","isDraft":false,"isPrerelease":false}' ;;
+  download)
+    [ "$6" = --dir ]
+    [ "${*:8}" = '--pattern release-manifest.json --pattern release-manifest.json.sigstore.json' ]
+    cp "$FIXTURE_DIR"/release-manifest.json "$FIXTURE_DIR"/release-manifest.json.sigstore.json "$7" ;;
+  *) exit 42 ;;
+  esac ;;
+*) exit 42 ;;
+esac
+`
+
+const fakePlanSignature = `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == verify-blob && "$2" == --bundle ]]
+[[ "$*" == *'--certificate-identity https://github.com/patrick-1984/ai-minion/.github/workflows/release.yml@refs/tags/v1.10.0 '* ]]
+[[ "$*" == *'--certificate-oidc-issuer https://token.actions.githubusercontent.com '* ]]
+[ "$(cat "$3")" = valid ]
+`
+
+const fakeReleaseConfig = `#!/usr/bin/env bash
+set -euo pipefail
+[ "$1" = -C ]
+shift 2
+case "$*" in
+  "show HEAD:release/ARTIFACTS") cat "$RELEASE_CONFIG" ;;
+  "tag --list") cat "$FIXTURE_DIR/tags" ;;
+  *) exit 42 ;;
+esac
+`
+
 type planFixture struct {
-	t      *testing.T
-	dir    string
-	script string
-	head   string
+	t             *testing.T
+	dir           string
+	config, pages string
+	env           []string
 }
 
-func newPlanFixture(t *testing.T) *planFixture {
+func newPlanFixture(t *testing.T) planFixture {
 	t.Helper()
-	needTools(t, "bash", "git", "awk")
-	f := &planFixture{t: t, dir: t.TempDir(), script: filepath.Join(repoRoot(t), "scripts", "release-plan.sh")}
-	f.git("init", "-q", "-b", "main")
-	return f
+	needTools(t, "bash", "jq")
+	dir := t.TempDir()
+	writeReleaseFixture(t, dir, "gh", fakeReleaseList)
+	writeReleaseFixture(t, dir, "git", fakeReleaseConfig)
+	writeReleaseFixture(t, dir, "cosign", fakePlanSignature)
+	p := planFixture{t: t, dir: dir, config: filepath.Join(dir, "ARTIFACTS"), pages: filepath.Join(dir, "releases.json")}
+	p.env = []string{
+		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"RELEASE_CONFIG=" + p.config, "RELEASE_LIST=" + p.pages, "FIXTURE_DIR=" + dir,
+	}
+	p.write("release-manifest.json", `{"schema":1,"version":"v1.10.0"}`)
+	p.write("release-manifest.json.sigstore.json", "valid\n")
+	p.write("tags", "v1.9.9\nv1.10.3\nv1.10.2-rc.12\n")
+	p.write("releases.json", `[
+		{"tag_name":"v1.10.3","draft":false,"prerelease":false},
+		{"tag_name":"v1.10.4","draft":true,"prerelease":false},
+		{"tag_name":"v1.10.5","draft":false,"prerelease":true},
+		{"tag_name":"v1.10.2-rc.12","draft":false,"prerelease":false},
+		{"tag_name":"android-v1.10.2","draft":false,"prerelease":false},
+		{"tag_name":"v1.9.9","draft":false,"prerelease":false}
+	]
+	[
+		{"tag_name":"v1.09.9","draft":false,"prerelease":false},
+		{"tag_name":"v1.10.0","draft":false,"prerelease":false},
+		{"tag_name":"v1.8.9","draft":false,"prerelease":false}
+	]`)
+	return p
 }
 
-func (f *planFixture) git(args ...string) string {
-	f.t.Helper()
-	res := run(f.t, f.dir, nil, "git", args...)
+func (p planFixture) write(name, contents string) {
+	p.t.Helper()
+	writeReleaseFixture(p.t, p.dir, name, contents)
+}
+
+func (p planFixture) plan(args ...string) result {
+	p.t.Helper()
+	return run(p.t, p.dir, p.env, "bash", append([]string{scriptPath(p.t, "scripts/release/select.sh")}, args...)...)
+}
+
+func assertPlan(t *testing.T, res result, previous string, built, carried, linux []string, linuxFlag, macosFlag, androidFlag, hubFlag string) {
+	t.Helper()
 	if res.code != 0 {
-		f.t.Fatalf("git %v exited %d\n%s", args, res.code, res.combined())
+		t.Fatalf("plan exited %d: %s", res.code, res.combined())
 	}
-	return strings.TrimSpace(res.stdout)
-}
-
-func (f *planFixture) write(name, contents string) {
-	f.t.Helper()
-	path := filepath.Join(f.dir, filepath.FromSlash(name))
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		f.t.Fatal(err)
+	got := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimSpace(res.stdout), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			t.Fatalf("unexpected output line %q", line)
+		}
+		if _, exists := got[key]; exists {
+			t.Fatalf("duplicate output %q", key)
+		}
+		got[key] = value
 	}
-	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
-		f.t.Fatal(err)
+	if len(got) != 8 {
+		t.Errorf("unexpected outputs: %v", got)
 	}
-}
-
-func (f *planFixture) commit(message string) {
-	f.t.Helper()
-	f.git("add", "--all")
-	object := "tree " + f.git("write-tree") + "\n"
-	if f.head != "" {
-		object += "parent " + f.head + "\n"
-	}
-	// Give fixtures a stable identity without reading or changing the user's Git configuration.
-	const identity = "John Doe <john.doe@example.com> 1760000000 +0000\n"
-	object += "author " + identity + "committer " + identity + "\n" + message + "\n"
-	f.write(".git/fixture-commit", object)
-	f.head = f.git("hash-object", "-w", "-t", "commit", ".git/fixture-commit")
-	f.git("update-ref", "HEAD", f.head)
-}
-
-func (f *planFixture) plan(args ...string) result {
-	f.t.Helper()
-	return run(f.t, f.dir, nil, "bash", append([]string{f.script}, args...)...)
-}
-
-func assertPlan(t *testing.T, res result, baseline string, hub, worker, android, tray bool) {
-	t.Helper()
-	want := fmt.Sprintf("previous=%s\nhub=%t\nworker=%t\nandroid=%t\ntray=%t\n", baseline, hub, worker, android, tray)
-	if res.code != 0 || res.stdout != want {
-		t.Fatalf("plan exited %d\n%s\nwant:\n%s", res.code, res.combined(), want)
-	}
-}
-
-func TestReleasePlanFindsHighestLowerReachableStableTag(t *testing.T) {
-	f := newPlanFixture(t)
-	f.write("docs/release.md", "release instructions\n")
-	f.commit("Initial release")
-	f.git("tag", "v1.10.0")
-	assertPlan(t, f.plan("v1.10.0"), "", true, true, true, true)
-	f.git("checkout", "-q", "-b", "other-release")
-	f.commit("Unrelated stable release")
-	f.git("tag", "v1.10.2")
-	f.git("checkout", "-q", "main")
-	f.head = f.git("rev-parse", "HEAD")
-	f.write("internal/hub/web/templates/example.html", "Hub UI\n")
-	f.commit("Update Hub UI")
-	for _, tag := range []string{"v1.9.9", "v1.10.2-rc.1", "v2.0.0", "android-v1.10.2", "thin-v1.10.2"} {
-		f.git("tag", tag)
-	}
-	f.git("tag", "v1.10.3")
-	assertPlan(t, f.plan("v1.10.3"), "v1.10.0", true, false, false, false)
-	assertPlan(t, f.plan("v1.10.2-rc.1"), "", true, true, true, true)
-
-	f.write("internal/tray/extra.go", "package tray\n")
-	assertPlan(t, f.plan("v1.10.3", "HEAD"), "v1.10.0", true, false, false, false)
-	for _, invalid := range []string{"v01.0.0", "android-v1.10.3", "v1.10.3-beta.1", "v1.10.4"} {
-		if res := f.plan(invalid); res.code == 0 || res.stdout != "" {
-			t.Errorf("unexpected result for %q: %+v", invalid, res)
+	for key, want := range map[string]string{
+		"previous": previous, "build_linux": linuxFlag, "build_tray_macos": macosFlag,
+		"build_android": androidFlag, "build_hub": hubFlag,
+	} {
+		if value, ok := got[key]; !ok || value != want {
+			t.Errorf("%s = %q, want %q", key, value, want)
 		}
 	}
-	if res := f.plan("v1.10.3-rc.0", "HEAD"); res.code == 0 || !strings.Contains(res.stderr, "invalid release tag") {
-		t.Errorf("unexpected result for rc.0: %+v", res)
+	for key, want := range map[string][]string{"built": built, "carried": carried, "linux": linux} {
+		var values []string
+		if err := json.Unmarshal([]byte(got[key]), &values); err != nil || !reflect.DeepEqual(values, want) {
+			t.Errorf("%s = %q, want %v", key, got[key], want)
+		}
 	}
 }
 
-func TestReleasePlanComponentPaths(t *testing.T) {
-	cases := []struct {
-		name, path                 string
-		hub, worker, android, tray bool
-	}{
-		{name: "hub", path: "internal/hub/web/static/layout.css", hub: true},
-		{name: "hub image", path: ".ko.yaml", hub: true},
-		{name: "worker packages", path: "deploy/nfpm/postinstall.sh", worker: true},
-		{name: "worker and the native APK", path: "internal/worker/agent/agent.go", worker: true, android: true},
-		{name: "local API used by tray", path: "internal/worker/localapi/server.go", worker: true, android: true, tray: true},
-		{name: "android", path: "android/app/src/main/AndroidManifest.xml", android: true},
-		{name: "android build", path: ".github/workflows/android-apk.yml", android: true},
-		{name: "tray", path: "cmd/minion-tray/gui.go", tray: true},
-		{name: "tray build", path: "scripts/tray-package.sh", tray: true},
-		{name: "shared protocol", path: "internal/proto/types.go", hub: true, worker: true, android: true, tray: true},
-		{name: "shared dependencies", path: "go.sum", hub: true, worker: true, android: true, tray: true},
-		{name: "shared CLI", path: "internal/cli/root.go", hub: true, worker: true, android: true},
-		{name: "unknown input", path: "new-build-input", hub: true, worker: true, android: true, tray: true},
-		{name: "docs", path: "docs/guides/pairing.md"},
-		{name: "readme", path: "README.md"},
-		{name: "component docs", path: "internal/worker/service/README.md"},
-		{name: "embedded guide", path: "internal/llmguide/guide.md", hub: true, worker: true, android: true},
-		{name: "test", path: "internal/worker/agent/agent_test.go"},
-		{name: "test data", path: "internal/hub/web/testdata/fixture.html"},
-		{name: "release workflow", path: ".github/workflows/release.yml"},
-		{name: "release assembly", path: "scripts/release-assets.sh"},
-		{name: "release planner", path: "scripts/release-plan.sh"},
-		{name: "manifest", path: "scripts/release-manifest.sh"},
-		{name: "image promotion", path: "scripts/retag-release-image.sh"},
-		{name: "installer", path: "deploy/install.sh"},
+func TestReleaseSelectUsesExplicitArtifactList(t *testing.T) {
+	p := newPlanFixture(t)
+	p.write("ARTIFACTS", "version=v0.1.0\nartifacts=all\n")
+	assertPlan(t, p.plan("v1.10.3-rc.7", "tray-macos,worker-windows,hub-image"), "v1.10.0",
+		[]string{"hub-image", "worker-windows", "tray-macos"},
+		[]string{"worker-linux", "worker-macos", "worker-packages", "android-apk", "tray-linux", "tray-windows"},
+		[]string{"worker-windows"}, "true", "true", "false", "true")
+}
+
+func TestReleaseSelectUsesOnlyConfigForTheRequestedTag(t *testing.T) {
+	p := newPlanFixture(t)
+	p.write("ARTIFACTS", "version=v1.10.3\nartifacts=android-apk\n")
+	assertPlan(t, p.plan("v1.10.3"), "v1.10.0", []string{"android-apk"},
+		[]string{"hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages", "tray-linux", "tray-windows", "tray-macos"},
+		[]string{}, "false", "false", "true", "false")
+}
+
+func TestReleaseSelectAllAllowsFirstRelease(t *testing.T) {
+	p := newPlanFixture(t)
+	p.write("releases.json", `[]`)
+	p.write("tags", "")
+	p.write("ARTIFACTS", "version=v1.10.3\nartifacts=all\n")
+	assertPlan(t, p.plan("v1.10.3"), "", artifactGroups, []string{},
+		[]string{"worker-linux", "worker-macos", "worker-windows", "worker-packages", "tray-linux", "tray-windows"},
+		"true", "true", "true", "true")
+	if res := p.plan("v1.10.3", "hub-image"); res.code == 0 || res.stdout != "" {
+		t.Errorf("partial release without a prior stable release passed: %+v", res)
 	}
-	for _, tc := range cases {
+}
+
+func TestReleaseSelectChecksTheCarryBaselineBeforeEmittingAPlan(t *testing.T) {
+	for _, tc := range []struct{ name, manifest, bundle, message string }{
+		{"bad signature", `{"schema":1,"version":"v1.10.0"}`, "invalid", "cosign bundle"},
+		{"wrong version", `{"schema":1,"version":"v1.9.9"}`, "valid", "invalid release manifest"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newPlanFixture(t)
-			f.commit("Baseline")
-			f.git("tag", "v0.35.0")
-			f.write(tc.path, "updated\n")
-			f.commit("Change one path")
-			assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", tc.hub, tc.worker, tc.android, tc.tray)
+			p := newPlanFixture(t)
+			p.write("release-manifest.json", tc.manifest)
+			p.write("release-manifest.json.sigstore.json", tc.bundle)
+			res := p.plan("v1.10.3", "hub-image")
+			if res.code == 0 || res.stdout != "" || !strings.Contains(res.stderr, tc.message) {
+				t.Errorf("unverified baseline did not fail before plan outputs: %+v", res)
+			}
 		})
 	}
 }
 
-func TestReleasePlanHandlesMovesAndAdditiveOverrides(t *testing.T) {
-	f := newPlanFixture(t)
-	f.write("internal/hub/web/old view.html", "Shared contents\n")
-	f.commit("Baseline")
-	f.git("tag", "v0.35.0")
-	f.write("android/old view.html", "Shared contents\n")
-	if err := os.Remove(filepath.Join(f.dir, "internal", "hub", "web", "old view.html")); err != nil {
-		t.Fatal(err)
-	}
-	f.commit("Move a file across components\n\nRelease-Rebuild: tray")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, false, true, true)
-	f.commit("Rebuild extra components\n\nRelease-Rebuild: worker,\n hub\nRelease-Rebuild: android")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, true, true, true)
-	f.git("tag", "v0.35.1")
-	f.commit("Rebuild everything\n\nRelease-Rebuild: all")
-	assertPlan(t, f.plan("v0.35.2", "HEAD"), "v0.35.1", true, true, true, true)
-
-	base := f.head
-	for _, invalid := range []string{"none", "worker,", "", "typo"} {
-		f.head = base
-		f.commit("Invalid override\n\nRelease-Rebuild: " + invalid)
-		res := f.plan("v0.35.2", "HEAD")
-		if res.code == 0 || res.stdout != "" || !strings.Contains(res.stderr, "Release-Rebuild") {
-			t.Errorf("unexpected result for %q: %+v", invalid, res)
-		}
+func TestReleaseSelectRejectsAnUnpublishedPredecessor(t *testing.T) {
+	for _, tc := range []struct{ name, releases, gitTags string }{
+		{"git tag only", `[{"tag_name":"v1.10.0","draft":false,"prerelease":false}]`, "v1.9.9\nv1.10.2\nv1.10.3\n"},
+		{"draft only", `[{"tag_name":"v1.10.0","draft":false,"prerelease":false},{"tag_name":"v1.10.2","draft":true,"prerelease":false}]`, ""},
+		{"prerelease with stable tag", `[{"tag_name":"v1.10.0","draft":false,"prerelease":false},{"tag_name":"v1.10.2","draft":false,"prerelease":true}]`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPlanFixture(t)
+			p.write("releases.json", tc.releases)
+			p.write("tags", tc.gitTags)
+			res := p.plan("v1.10.3", "android-apk")
+			if res.code != 1 || res.stdout != "" || !strings.Contains(res.stderr, "v1.10.2 is not published yet: publish or delete it first") {
+				t.Errorf("unpublished predecessor was not rejected: %+v", res)
+			}
+		})
 	}
 }
 
-func TestReleasePlanGoReleaserSections(t *testing.T) {
-	const baseline = `version: 2
-builds:
-  - id: minion
-    main: ./cmd/minion
-archives:
-  - id: minion
-kos:
-  - id: minion
-checksum:
-  name_template: checksums.txt
-release:
-  draft: true
-`
-	f := newPlanFixture(t)
-	f.write(".goreleaser.yaml", baseline)
-	f.commit("Baseline")
-	f.git("tag", "v0.35.0")
-	config := strings.Replace(baseline, "    main:", `    skip: '{{ eq (index .Env "MINION_BUILD_WORKER") "false" }}'`+"\n    main:", 1)
-	config = strings.Replace(config, "  draft: true", "  draft: true\n  extra_files:\n    - glob: worker-dist/minion*", 1)
-	config = strings.Replace(config, "  name_template: checksums.txt", "  name_template: checksums.txt\n  extra_files:\n    - glob: worker-dist/minion*", 1)
-	f.write(".goreleaser.yaml", config)
-	f.commit("Change release orchestration")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", false, false, false, false)
-
-	config = strings.Replace(config, "kos:\n  - id: minion", "kos:\n  - id: minion\n    ldflags: [-s]", 1)
-	f.write(".goreleaser.yaml", config)
-	f.write("android/app/src/main/Scan.kt", "Android source\n")
-	f.write("internal/hub/web/templates/addworker.html", "Hub UI\n")
-	f.commit("Update Hub and Android")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, false, true, false)
-	f.git("tag", "v0.35.1")
-
-	config = strings.Replace(config, "archives:\n  - id: minion", "archives:\n  - id: new-archive", 1)
-	f.write(".goreleaser.yaml", config)
-	f.commit("Change Worker archives")
-	assertPlan(t, f.plan("v0.35.2", "HEAD"), "v0.35.1", false, true, false, false)
-	f.git("tag", "v0.35.2")
-
-	f.write(".goreleaser.yaml", strings.Replace(config, "main: ./cmd/minion", "main: ./cmd/new-minion", 1))
-	f.commit("Change shared build settings")
-	assertPlan(t, f.plan("v0.35.3", "HEAD"), "v0.35.2", true, true, false, false)
-}
-
-func TestReleasePlanBuildToolPins(t *testing.T) {
-	const workflow = ".github/workflows/release.yml"
-	f := newPlanFixture(t)
-	f.write(workflow, "env:\n  GORELEASER_VERSION: v2.20.0\n  SYFT_VERSION: v1.20.0\n")
-	f.commit("Baseline")
-	f.git("tag", "v0.35.0")
-	f.write(workflow, "env:\n  GORELEASER_VERSION: v2.20.0\n  SYFT_VERSION: v1.21.0\n")
-	f.commit("Upgrade Syft")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", false, true, false, false)
-	f.write(workflow, "env:\n  GORELEASER_VERSION: v2.21.0\n  SYFT_VERSION: v1.21.0\n")
-	f.commit("Upgrade GoReleaser")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, true, false, false)
-}
-
-// TestReleasePlanReleaseOnlyNarrows: a Release-Only trailer keeps only the
-// named components of what the paths selected (shared Go code whose effect is
-// limited to the Android build), Release-Rebuild can still add, and a bad
-// list stops the plan.
-func TestReleasePlanReleaseOnlyNarrows(t *testing.T) {
-	f := newPlanFixture(t)
-	f.commit("Baseline")
-	f.git("tag", "v0.35.0")
-	f.write("internal/filexfer/root_unix.go", "updated\n")
-	f.write("android/app/src/main/kotlin/Scan.kt", "updated\n")
-	f.commit("Android fixes")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, true, true, false)
-	base := f.head
-	f.commit("Release notes\n\nRelease-Only: android")
-	res := f.plan("v0.35.1", "HEAD")
-	assertPlan(t, res, "v0.35.0", false, false, true, false)
-	if !strings.Contains(res.stderr, "narrowed by Release-Only") {
-		t.Errorf("the narrowing is not reported: %q", res.stderr)
-	}
-	// Only the released commit narrows: a trailer of an earlier commit does
-	// not hide a later change.
-	f.write("internal/hub/web/page.go", "a later Hub fix\n")
-	f.commit("Hub fix")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, true, true, false)
-	f.commit("Merge the release\n\nRelease-Only: android, hub\nRelease-Only: tray\nRelease-Rebuild: tray")
-	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, false, true, true)
-	for _, invalid := range []string{"worker,", "typo", "android, nothing"} {
-		f.head = base
-		f.commit("Invalid narrowing\n\nRelease-Only: " + invalid)
-		res := f.plan("v0.35.1", "HEAD")
-		if res.code == 0 || res.stdout != "" || !strings.Contains(res.stderr, "Release-Only") {
-			t.Errorf("unexpected result for %q: %+v", invalid, res)
-		}
+func TestReleaseSelectRejectsInvalidOrMissingInstructions(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		args         []string
+	}{
+		{"missing config", "", []string{"v1.10.3"}},
+		{"empty selection", "version=v1.10.3\nartifacts=\n", []string{"v1.10.3"}},
+		{"missing version", "artifacts=all\n", []string{"v1.10.3"}},
+		{"stale version", "version=v1.10.2\nartifacts=all\n", []string{"v1.10.3"}},
+		{"duplicate config field", "version=v1.10.3\nartifacts=all\nartifacts=worker-windows\n", []string{"v1.10.3"}},
+		{"shell in config", "version=v1.10.3\nartifacts=$(touch should-not-exist)\n", []string{"v1.10.3"}},
+		{"empty explicit override", "version=v1.10.3\nartifacts=all\n", []string{"v1.10.3", ""}},
+		{"unknown artifact", "", []string{"v1.10.3", "worker"}},
+		{"empty element", "", []string{"v1.10.3", "worker-linux,,tray-linux"}},
+		{"trailing empty element", "", []string{"v1.10.3", "worker-linux,"}},
+		{"all mixed with artifact", "", []string{"v1.10.3", "all,worker-linux"}},
+		{"invalid tag", "", []string{"v1.10.3-rc.0", "all"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newPlanFixture(t)
+			if tc.config != "" {
+				p.write("ARTIFACTS", tc.config)
+			}
+			if res := p.plan(tc.args...); res.code == 0 || res.stdout != "" {
+				t.Errorf("invalid input accepted: %+v", res)
+			}
+			if _, err := os.Stat(filepath.Join(p.dir, "should-not-exist")); !os.IsNotExist(err) {
+				t.Errorf("configuration ran as shell code: %v", err)
+			}
+		})
 	}
 }

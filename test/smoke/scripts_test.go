@@ -41,6 +41,82 @@ func sh(t *testing.T, env []string, snippet string) result {
 	return run(t, repoRoot(t), env, "", "bash", "-c", "set -euo pipefail; . "+src+"; "+snippet)
 }
 
+func TestSmokeComponentVersionFallback(t *testing.T) {
+	needTools(t, "python3")
+	for _, c := range []struct {
+		name       string
+		components string
+		want       string
+	}{
+		{"new key takes priority", `,"components":{"worker-linux":"v0.0.8","worker":"v0.0.9"}`, "v0.0.8"},
+		{"missing key falls back", `,"components":{"worker":"v0.0.9"}`, "v0.0.9"},
+		{"missing components falls back to release", "", componentTestTag},
+		{"null key fails", `,"components":{"worker-linux":null,"worker":"v0.0.9"}`, ""},
+		{"invalid key fails", `,"components":{"worker-linux":"next","worker":"v0.0.9"}`, ""},
+		{"present empty components fails", `,"components":{}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			manifest := filepath.Join(t.TempDir(), "release-manifest.json")
+			writeFile(t, manifest, `{"schema":1,"version":"`+componentTestTag+`"`+c.components+`}`, 0o644)
+			res := sh(t, nil, "smoke_component_version "+shQuote(manifest)+" "+componentTestTag+" worker-linux")
+			if c.want == "" {
+				if res.code == 0 || !strings.Contains(res.stderr, "invalid worker-linux version") {
+					t.Fatalf("invalid version accepted: exit %d %s", res.code, res.all())
+				}
+			} else if res.code != 0 || strings.TrimSpace(res.stdout) != c.want {
+				t.Fatalf("version = %q, want %q (exit %d %s)", res.stdout, c.want, res.code, res.all())
+			}
+		})
+	}
+}
+
+func TestSmokeReleasePlan(t *testing.T) {
+	needTools(t, "python3")
+	all := "hub-image worker-linux worker-macos worker-windows worker-packages android-apk tray-linux tray-windows tray-macos"
+	legacyComponents := regexp.MustCompile(`"components":\{[^}]*\},`)
+	for _, tc := range []struct {
+		name     string
+		manifest string
+		rebuilt  string
+		wantErr  string
+	}{
+		{"artifact release", artifactTestManifest, "worker-windows android-apk tray-linux", ""},
+		{"legacy components", componentTestManifest, all, ""},
+		{"legacy without components", legacyComponents.ReplaceAllString(componentTestManifest, ""), all, ""},
+		{"incomplete artifact release", strings.Replace(artifactTestManifest, `"worker-macos":"v0.1.0",`, "", 1), "", "must name all artifact build tags"},
+		{"malformed components", legacyComponents.ReplaceAllString(componentTestManifest, `"components":null,`), "", "components must be an object"},
+		{"future origin", strings.Replace(artifactTestManifest, `"hub-image":"v0.0.9"`, `"hub-image":"v0.2.0"`, 1), "", "invalid hub-image build tag"},
+		{"invalid origin", strings.Replace(artifactTestManifest, `"hub-image":"v0.0.9"`, `"hub-image":null`, 1), "", "invalid hub-image build tag"},
+		{"wrong release", strings.Replace(artifactTestManifest, `"version":"v0.1.1"`, `"version":"v0.1.0"`, 1), "", "does not describe schema 1 release"},
+		{"wrong image repository", strings.Replace(artifactTestManifest, "ghcr.io/patrick-1984/minion", "ghcr.io/example/minion", 1), "", "does not name image repository"},
+		{"invalid digest", strings.Replace(artifactTestManifest, stubDigest, stubDigest+`\nx=1`, 1), "", "invalid image digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := filepath.Join(t.TempDir(), "release-manifest.json")
+			writeFile(t, manifest, tc.manifest, 0o644)
+			r := sh(t, nil, "smoke_release_plan "+shQuote(manifest)+" "+componentTestTag)
+			if tc.wantErr != "" {
+				if r.code == 0 || !strings.Contains(r.stderr, tc.wantErr) || r.stdout != "" {
+					t.Fatalf("invalid manifest: exit %d %s", r.code, r.all())
+				}
+				return
+			}
+			var want []string
+			for _, artifact := range strings.Fields(all) {
+				flag := "false"
+				if strings.Contains(" "+tc.rebuilt+" ", " "+artifact+" ") {
+					flag = "true"
+				}
+				want = append(want, artifact+"="+flag)
+			}
+			want = append(want, "image_digest="+stubDigest, "")
+			if r.code != 0 || r.stdout != strings.Join(want, "\n") {
+				t.Fatalf("selection: exit %d %s; want %v", r.code, r.all(), want)
+			}
+		})
+	}
+}
+
 func TestTagValidation(t *testing.T) {
 	good := []string{"v0.1.0", "v1.4.2", "v10.20.30", "v0.1.0-rc.1", "v2.0.0-rc.12"}
 	bad := []string{"", "0.1.0", "v1.2", "v1.2.3.4", "v01.2.3", "v1.2.3-rc.0", "v1.2.3-rc", "v1.2.3-beta.1", "v1.2.3-rc.1-x", "latest", "v1.2.3; rm -rf /"}
@@ -362,6 +438,61 @@ func TestFetchPinsTheSignedReleaseManifest(t *testing.T) {
 	}
 }
 
+func TestFetchManifestOnlyPinsAndVerifies(t *testing.T) {
+	env, logPath := stubBin(t, map[string]string{"cosign": cosignStub, "gh": ghStub})
+	fixture := fixtureAssets(t, fullReleaseFiles())
+	env = append(env, "FIXTURE="+fixture)
+	for _, tc := range []struct {
+		name string
+		pin  string
+		rc   string
+		err  string
+	}{
+		{"pinned", fullReleaseFiles()["release-manifest.json"], "0", ""},
+		{"unpinned", "", "0", ""},
+		{"different pin", "another manifest", "0", "the draft changed after it was resolved"},
+		{"bad signature", "", "1", "does not verify"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pin := tc.pin
+			if pin != "" {
+				pin = sha(pin)
+			}
+			e := append(append([]string{}, env...), "SMOKE_RELEASE_MANIFEST_SHA256="+pin, "COSIGN_RC="+tc.rc)
+			out := t.TempDir()
+			r := script(t, e, "", "fetch.sh", testTag, out, "--manifest-only")
+			if tc.err != "" {
+				if r.code == 0 || !strings.Contains(r.stderr, tc.err) {
+					t.Fatalf("exit %d %s, expected %q", r.code, r.all(), tc.err)
+				}
+				return
+			}
+			if r.code != 0 {
+				t.Fatalf("manifest-only fetch: exit %d %s", r.code, r.all())
+			}
+			for _, name := range []string{"release-manifest.json", "release-manifest.json.sigstore.json"} {
+				if !fileExists(filepath.Join(out, name)) {
+					t.Errorf("manifest-only fetch did not download %s", name)
+				}
+			}
+			entries, err := os.ReadDir(out)
+			if err != nil || len(entries) != 2 {
+				t.Errorf("manifest-only fetch downloaded %v: %v", entries, err)
+			}
+		})
+	}
+	calls := readLog(t, logPath)
+	mustContain(t, "manifest verification", calls,
+		"cosign verify-blob --bundle", "/release-manifest.json.sigstore.json",
+		"--certificate-identity https://github.com/patrick-1984/ai-minion/.github/workflows/release.yml@refs/tags/"+testTag,
+	)
+	mustNotContain(t, "manifest fetch", calls, "--pattern checksums.txt")
+	rmFile(t, filepath.Join(fixture, "release-manifest.json.sigstore.json"))
+	if r := script(t, env, "", "fetch.sh", testTag, t.TempDir(), "--manifest-only"); r.code == 0 || !strings.Contains(r.stderr, "missing the cosign bundle") {
+		t.Fatalf("missing manifest bundle: exit %d %s", r.code, r.all())
+	}
+}
+
 // --- pin.sh: right before the publish -------------------------------------------
 
 // dockerPin answers "docker buildx imagetools inspect" with STUB_DIGEST.
@@ -481,6 +612,7 @@ func TestPinChecksTheCompleteAssetSetAndTheImage(t *testing.T) {
 }
 
 func TestRequireSignedAssets(t *testing.T) {
+	needTools(t, "python3")
 	ok := fixtureAssets(t, fullReleaseFiles())
 	if r := sh(t, nil, "smoke_require_signed_assets "+shQuote(ok)); r.code != 0 {
 		t.Fatalf("a complete release was refused: %s", r.all())
@@ -501,6 +633,40 @@ func TestRequireSignedAssets(t *testing.T) {
 		if r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir)); r.code == 0 {
 			t.Errorf("a release without %s was accepted", name)
 		}
+	}
+}
+
+func TestRequireSignedAssetsChecksManifestInstallerDigestsByName(t *testing.T) {
+	needTools(t, "python3")
+	const installer = "android.sh"
+	const content = "#!/bin/sh\necho android\n"
+	for _, c := range []struct {
+		name, want string
+		change     func(string)
+	}{
+		{name: "present and matching"},
+		{"missing installer and bundle", "the release has no android.sh,", func(dir string) {
+			rmFile(t, filepath.Join(dir, installer))
+			rmFile(t, filepath.Join(dir, installer+".sigstore.json"))
+			writeFile(t, filepath.Join(dir, "replacement.sh"), content, 0o644)
+		}},
+		{"different installer bytes", "android.sh does not match the sha256", func(dir string) {
+			writeFile(t, filepath.Join(dir, installer), "different installer", 0o644)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := fullReleaseFiles()
+			files[installer] = content
+			files["release-manifest.json"] = `{"artifacts":[{"name":"` + installer + `","sha256":"` + sha(content) + `"}]}`
+			dir := fixtureAssets(t, files)
+			if c.change != nil {
+				c.change(dir)
+			}
+			r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir))
+			if (c.want == "" && r.code != 0) || (c.want != "" && (r.code == 0 || !strings.Contains(r.stderr, c.want))) {
+				t.Errorf("exit %d, want %q: %s", r.code, c.want, r.all())
+			}
+		})
 	}
 }
 
@@ -555,29 +721,70 @@ func TestPinAndFetchVerifyDeviceInstallerAssets(t *testing.T) {
 
 // --- the publish gate, simulated -----------------------------------------------
 
-// The all-green job of smoke.yml is the gate that publish.yml needs. Run its
-// real script with the results of failing, cancelled and skipped jobs: a
-// failure anywhere must fail it, so "needs: smoke" leaves the draft unpublished.
-func TestSmokeGateFailsWhenAnyJobFails(t *testing.T) {
+// Run the actual workflow gate, including digest output, with simulated job
+// results. A job may be skipped only when the verified plan says it was carried.
+func TestSmokeGateOnlyAllowsThePlannedResults(t *testing.T) {
 	needTools(t, "bash")
 	doc := jobBlock(t, readRepoFile(t, ".github/workflows/smoke.yml"), "smoke-passed")
-	m := regexp.MustCompile(`(?m)^        run: \|\n((?:          .*\n?)+)`).FindStringSubmatch(doc)
-	if m == nil {
+	_, steps, ok := strings.Cut(doc, "        run: |\n")
+	if !ok {
 		t.Fatal("smoke-passed has no run script")
 	}
-	body := regexp.MustCompile(`(?m)^          `).ReplaceAllString(m[1], "")
-	gate := func(results string) int {
-		return run(t, repoRoot(t), []string{"RESULTS=" + results}, "", "bash", "-c", "set -e\n"+body).code
+	body := regexp.MustCompile(`(?m)^          `).ReplaceAllString(steps, "")
+	full := []string{
+		"PLAN_RESULT=success", "BOOTSTRAP_RESULT=success", "PACKAGES_REBUILT=true",
+		"DEB_RESULT=success", "RPM_RESULT=success", "IMAGE_REBUILT=true", "IMAGE_RESULT=success",
+		"MACOS_REBUILT=true", "MACOS_RESULT=success", "WINDOWS_REBUILT=true", "WINDOWS_RESULT=success",
+		"MANIFEST_DIGEST=" + stubDigest, "TESTED_DIGEST=" + stubDigest,
 	}
-	if code := gate("success success success success success success success"); code != 0 {
-		t.Errorf("all jobs green: the gate exited %d", code)
+	carried := []string{
+		"PACKAGES_REBUILT=false", "DEB_RESULT=skipped", "RPM_RESULT=skipped",
+		"IMAGE_REBUILT=false", "IMAGE_RESULT=skipped", "TESTED_DIGEST=",
+		"MACOS_REBUILT=false", "MACOS_RESULT=skipped", "WINDOWS_REBUILT=false", "WINDOWS_RESULT=skipped",
 	}
-	for _, results := range []string{
-		"success failure success", "failure", "success cancelled", "skipped success", "success success success success success success failure",
+	for _, tc := range []struct {
+		name      string
+		overrides []string
+		success   bool
+	}{
+		{"full rebuild", nil, true},
+		{"Android-only release", carried, true},
+		{"only packages rebuilt", append(append([]string{}, carried...), "PACKAGES_REBUILT=true", "DEB_RESULT=success", "RPM_RESULT=success"), true},
+		{"mixed worker and image rebuild", []string{"WINDOWS_REBUILT=false", "WINDOWS_RESULT=skipped", "MACOS_REBUILT=false", "MACOS_RESULT=skipped"}, true},
+		{"plan failed", []string{"PLAN_RESULT=failure"}, false},
+		{"bootstrap skipped", []string{"BOOTSTRAP_RESULT=skipped"}, false},
+		{"package failure", []string{"DEB_RESULT=failure"}, false},
+		{"package cancelled", []string{"RPM_RESULT=cancelled"}, false},
+		{"Windows skipped", []string{"WINDOWS_RESULT=skipped"}, false},
+		{"macOS result missing", []string{"MACOS_RESULT="}, false},
+		{"image skipped", []string{"IMAGE_RESULT=skipped"}, false},
+		{"unplanned job", []string{"WINDOWS_REBUILT=false"}, false},
+		{"empty selection", []string{"IMAGE_REBUILT=", "IMAGE_RESULT=skipped"}, false},
+		{"missing image test digest", []string{"TESTED_DIGEST="}, false},
+		{"different image test digest", []string{"TESTED_DIGEST=sha256:" + strings.Repeat("b", 64)}, false},
+		{"invalid carried image digest", append(append([]string{}, carried...), "MANIFEST_DIGEST=latest"), false},
 	} {
-		if gate(results) == 0 {
-			t.Errorf("the gate passed with the results %q", results)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			output := filepath.Join(t.TempDir(), "output")
+			writeFile(t, output, "", 0o644)
+			env := append(append([]string{}, full...), "GITHUB_OUTPUT="+output)
+			env = append(env, tc.overrides...)
+			r := run(t, repoRoot(t), env, "", "bash", "-c", body)
+			if (r.code == 0) != tc.success {
+				t.Fatalf("exit %d %s, expected success %v", r.code, r.all(), tc.success)
+			}
+			got, err := os.ReadFile(output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if tc.success {
+				want = "digest=" + stubDigest + "\n"
+			}
+			if string(got) != want {
+				t.Errorf("gate output = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
