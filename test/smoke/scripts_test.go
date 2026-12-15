@@ -344,6 +344,24 @@ func TestFetchRefusesAChecksumsTxtThatIsNotPinned(t *testing.T) {
 	}
 }
 
+func TestFetchPinsTheSignedReleaseManifest(t *testing.T) {
+	env, logPath := stubBin(t, map[string]string{"cosign": cosignStub, "gh": ghStub})
+	fixture := fixtureAssets(t, map[string]string{"release-manifest.json": componentTestManifest})
+	pin, err := os.ReadFile(filepath.Join(fixture, "checksums.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env = append(env, "FIXTURE="+fixture, "SMOKE_CHECKSUMS_SHA256="+sha(string(pin)), "SMOKE_RELEASE_MANIFEST_SHA256="+sha(componentTestManifest))
+	if r := script(t, env, "", "fetch.sh", componentTestTag, t.TempDir(), "checksums.txt"); r.code != 0 {
+		t.Fatalf("the pinned manifest was refused: exit %d %s", r.code, r.all())
+	}
+	mustContain(t, "fetch cosign call", readLog(t, logPath), "--bundle ", "/release-manifest.json.sigstore.json")
+	writeFile(t, filepath.Join(fixture, "release-manifest.json"), strings.Replace(componentTestManifest, `"worker":"v0.1.0"`, `"worker":"v0.1.1"`, 1), 0o644)
+	if r := script(t, env, "", "fetch.sh", componentTestTag, t.TempDir(), "checksums.txt"); r.code == 0 || !strings.Contains(r.stderr, "release-manifest.json has sha256") {
+		t.Fatalf("the replacement manifest with unchanged checksums passed: exit %d %s", r.code, r.all())
+	}
+}
+
 // --- pin.sh: right before the publish -------------------------------------------
 
 // dockerPin answers "docker buildx imagetools inspect" with STUB_DIGEST.

@@ -16,9 +16,10 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 [ $# -eq 2 ] || smoke_die "usage: rpm.sh ASSETS_DIR TAG"
 assets=$(cd "$1" && pwd)
-SMOKE_TAG=$2
-smoke_require_tag "$SMOKE_TAG"
+tag=$2
+smoke_require_tag "$tag"
 
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
 rpm=$(smoke_one_file "$assets" "minion*.x86_64.rpm")
 smoke_log "rpm smoke test: $(basename "$rpm") on fedora"
 
@@ -27,5 +28,5 @@ trap sd_cleanup EXIT
 sd_start fedora:latest linux/amd64 "" "$assets"
 sd_sh "grep -Fx 'ID=fedora' /etc/os-release" >/dev/null || smoke_die "the container is not Fedora"
 sd_sh "dnf install -y /assets/$(basename "$rpm")" >/dev/null
-sd_check_worker smokeuser
+sd_check_worker smokeuser "$worker_version"
 smoke_log "rpm smoke test passed"

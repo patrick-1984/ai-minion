@@ -1,6 +1,7 @@
 .loki/
 /dist/
 /bin/
+/worker-dist/
 *.db
 *.db-wal
 *.db-shm

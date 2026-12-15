@@ -34,6 +34,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 assets=$(cd "$1" && pwd)
 tag=$2
 smoke_require_tag "$tag"
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
 
 os=${SMOKE_OS:-$(uname -s | tr '[:upper:]' '[:lower:]')}
 case "${SMOKE_ARCH:-$(uname -m)}" in
@@ -147,7 +148,7 @@ chmod 755 "$work/bin/minion"
 minion="$work/bin/minion"
 
 out=$("$minion" version)
-smoke_expect_version "$out" "$tag"
+smoke_expect_version "$out" "$worker_version"
 smoke_log "$archive: $(printf '%s\n' "$out" | head -n 1)"
 
 export MINION_STATE_DIR="$work/state"
@@ -191,7 +192,7 @@ wait_for_worker() {
 }
 wait_for_worker
 status=$("$minion" worker status --tmux-socket "$sock") || smoke_die "minion worker status failed (exit $?) after it had reached the Worker"
-grep -Eq "^Version: +$tag\$" <<<"$status" || smoke_die "worker status shows another version: $(printf '%s\n' "$status" | excerpt 30 400)"
+[ "$(smoke_worker_status_version "$status")" = "$worker_version" ] || smoke_die "worker status shows another version: $(printf '%s\n' "$status" | excerpt 30 400)"
 grep -Eq '^Sessions: +1$' <<<"$status" || smoke_die "worker status does not count the private tmux session: $(printf '%s\n' "$status" | excerpt 30 400)"
 # The status prints the cleaned socket path: on macOS TMPDIR ends with "/" (so the
 # raw path may hold "//") and /var is a symlink to /private/var; accept the

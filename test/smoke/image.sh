@@ -13,6 +13,10 @@
 # 4. Unprepared root-owned data dir: the Hub exits non-zero and its message
 #    names the exact fix ("run: chown 65532:65532 <host dir>").
 #
+# SMOKE_RELEASE_MANIFEST (optional) is release-manifest.json already verified
+# by fetch.sh. Its image must match the resolved digest and the container must
+# report its Hub component version.
+#
 # SMOKE_DIGEST_OUTPUT (optional) is a file (the step's $GITHUB_OUTPUT): when
 # every check passed, "digest=sha256:..." is appended to it, the digest that was
 # verified and tested, so that the publish gate moves the channel tags to
@@ -36,22 +40,15 @@ EXPECTED_FIX="data dir /data is not writable by uid 65532; run: chown 65532:6553
 UID_HUB=65532
 HELPER_IMAGE=${SMOKE_HELPER_IMAGE:-alpine:3.22}
 
-work=$(mktemp -d)
-containers=()
-cleanup() {
-	local c
-	for c in ${containers[@]+"${containers[@]}"}; do docker rm -f "$c" >/dev/null 2>&1 || true; done
-	# The data dirs belong to 65532 or root: remove them through a container.
-	docker run --rm -v "$work:/w" "$HELPER_IMAGE" sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
-	rm -rf "$work" 2>/dev/null || true
-}
-trap cleanup EXIT
-
 # --- 1. verify and pin the digest -------------------------------------------
 digest=$(docker buildx imagetools inspect "$SMOKE_IMAGE:$tag" --format '{{.Manifest.Digest}}')
 printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' || smoke_die "could not resolve the digest of $SMOKE_IMAGE:$tag (got '$digest')"
 ref="$SMOKE_IMAGE@$digest"
 smoke_log "image smoke test: $SMOKE_IMAGE:$tag is $digest"
+if [ -n "${SMOKE_RELEASE_MANIFEST:-}" ]; then
+	smoke_check_manifest_image "$SMOKE_RELEASE_MANIFEST" "$digest"
+	hub_version=$(smoke_component_version "$SMOKE_RELEASE_MANIFEST" "$tag" hub)
+fi
 
 if command -v cosign >/dev/null 2>&1; then
 	cosign verify "$ref" \
@@ -62,6 +59,21 @@ else
 	smoke_die "cosign is not installed"
 fi
 docker pull "$ref" >/dev/null
+if [ -n "${SMOKE_RELEASE_MANIFEST:-}" ]; then
+	out=$(docker run --rm -u "$UID_HUB:$UID_HUB" "$ref" version)
+	smoke_expect_version "$out" "$hub_version"
+fi
+
+work=$(mktemp -d)
+containers=()
+cleanup() {
+	local c
+	for c in ${containers[@]+"${containers[@]}"}; do docker rm -f "$c" >/dev/null 2>&1 || true; done
+	# The data dirs belong to 65532 or root: remove them through a container.
+	docker run --rm -v "$work:/w" "$HELPER_IMAGE" sh -c 'rm -rf /w/* /w/.[!.]*' >/dev/null 2>&1 || true
+	rm -rf "$work" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 # The Hub's admin password: a random throw-away value in a file.
 smoke_make_secret_file "$work/admin.pw"

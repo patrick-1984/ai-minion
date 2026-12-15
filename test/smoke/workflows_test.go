@@ -345,7 +345,11 @@ func TestSmokeWorkflowTokenIsOnlyInTheFetchSteps(t *testing.T) {
 			}
 			switch {
 			case strings.Contains(step, "test/smoke/fetch.sh"):
-				mustContain(t, "fetch step of "+name, step, "GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}")
+				mustContain(t, "fetch step of "+name, step,
+					"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+					"SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}",
+					"SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}",
+				)
 			case strings.Contains(step, "docker login") && strings.Contains(step, "REGISTRY_TOKEN") && name == "image":
 				// The registry credential of the image job (packages: read); the
 				// image runs in containers that do not see the docker config.
@@ -355,9 +359,11 @@ func TestSmokeWorkflowTokenIsOnlyInTheFetchSteps(t *testing.T) {
 			}
 		}
 	}
-	// No step that runs test/smoke/fetch.sh lacks the pin.
-	if n, m := strings.Count(doc, `test/smoke/fetch.sh "$TAG"`), strings.Count(doc, "SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}"); n != m {
-		t.Errorf("%d fetch.sh steps but %d carry the pinned checksums hash", n, m)
+	// No step that runs test/smoke/fetch.sh lacks either pin.
+	for _, pin := range []string{"SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}", "SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}"} {
+		if n, m := strings.Count(doc, `test/smoke/fetch.sh "$TAG"`), strings.Count(doc, pin); n != m {
+			t.Errorf("%d fetch.sh steps but %d carry %q", n, m, pin)
+		}
 	}
 }
 
@@ -367,14 +373,16 @@ func TestPublishPinsTheTestedArtifacts(t *testing.T) {
 	smoke := readRepoFile(t, ".github/workflows/smoke.yml")
 	mustContain(t, "smoke.yml", smoke,
 		"checksums_sha256:",
+		"release_manifest_sha256:",
 		"image_digest:",
 		"value: ${{ jobs.image.outputs.digest }}",
 		"digest: ${{ steps.image.outputs.digest }}",
 		"id: image",
+		"SMOKE_RELEASE_MANIFEST: assets/release-manifest.json",
 		`SMOKE_DIGEST_OUTPUT="$GITHUB_OUTPUT" test/smoke/image.sh "$TAG"`,
 	)
 	call := smoke[strings.Index(smoke, "  workflow_call:"):strings.Index(smoke, "  workflow_dispatch:")]
-	mustContain(t, "workflow_call", call, "checksums_sha256:", "required: true", "outputs:")
+	mustContain(t, "workflow_call", call, "checksums_sha256:", "release_manifest_sha256:", "required: true", "outputs:")
 
 	doc := readRepoFile(t, ".github/workflows/publish.yml")
 	resolve := jobBlock(t, doc, "resolve")
@@ -382,16 +390,22 @@ func TestPublishPinsTheTestedArtifacts(t *testing.T) {
 	// --pattern), and the manifest holds the hash of every file.
 	mustContain(t, "resolve", resolve,
 		"checksums_sha256: ${{ steps.resolve.outputs.checksums_sha256 }}",
+		"release_manifest_sha256: ${{ steps.resolve.outputs.release_manifest_sha256 }}",
 		"assets_manifest: ${{ steps.resolve.outputs.assets_manifest }}",
 		`gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/pin"`,
 		`smoke_require_signed_assets "$RUNNER_TEMP/pin"`,
 		`smoke_asset_manifest "$RUNNER_TEMP/pin" >"$RUNNER_TEMP/assets.manifest"`,
 		`pin=$(smoke_sha256 "$RUNNER_TEMP/pin/checksums.txt")`,
 		`echo "checksums_sha256=$pin" >>"$GITHUB_OUTPUT"`,
+		`manifest_pin=$(smoke_sha256 "$RUNNER_TEMP/pin/release-manifest.json")`,
+		`echo "release_manifest_sha256=$manifest_pin" >>"$GITHUB_OUTPUT"`,
 		`echo "assets_manifest<<ASSETS_MANIFEST_END"`,
 	)
 	mustNotContain(t, "resolve", resolve, "--pattern")
-	mustContain(t, "smoke call", jobBlock(t, doc, "smoke"), "checksums_sha256: ${{ needs.resolve.outputs.checksums_sha256 }}")
+	mustContain(t, "smoke call", jobBlock(t, doc, "smoke"),
+		"checksums_sha256: ${{ needs.resolve.outputs.checksums_sha256 }}",
+		"release_manifest_sha256: ${{ needs.resolve.outputs.release_manifest_sha256 }}",
+	)
 
 	publish := jobBlock(t, doc, "publish")
 	mustContain(t, "publish", publish,
@@ -406,6 +420,6 @@ func TestPublishPinsTheTestedArtifacts(t *testing.T) {
 	}
 	// The pin checks every asset against the record, the signatures, the image.
 	pinSh := readRepoFile(t, "test/smoke/pin.sh")
-	mustContain(t, "pin.sh", pinSh, "smoke_check_asset_manifest", "smoke_verify_all_assets", "imagetools inspect")
-	mustNotContain(t, "pin.sh", pinSh, "--pattern", "smoke_check_pinned_checksums")
+	mustContain(t, "pin.sh", pinSh, "smoke_check_asset_manifest", "smoke_verify_all_assets", "smoke_check_manifest_image", "imagetools inspect")
+	mustNotContain(t, "pin.sh", pinSh, "--pattern", "smoke_check_pinned_asset")
 }

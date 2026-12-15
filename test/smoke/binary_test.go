@@ -29,10 +29,11 @@ func TestBootstrapSmoke(t *testing.T) {
 	needTools(t, "python3", "curl")
 	env, logPath := stubBin(t, map[string]string{"docker": dockerBootstrap})
 	assets := fixtureAssets(t, map[string]string{
-		"minion_0.1.0_linux_amd64.tar.gz": "archive-bytes",
+		"minion_0.1.1_linux_amd64.tar.gz": "archive-bytes",
 		"bootstrap.sh":                    "#!/bin/sh\n",
+		"release-manifest.json":           componentTestManifest,
 	})
-	r := script(t, env, "", "bootstrap.sh", assets, testTag)
+	r := script(t, env, "", "bootstrap.sh", assets, componentTestTag)
 	if r.code != 0 {
 		t.Fatalf("bootstrap.sh: exit %d %s", r.code, r.all())
 	}
@@ -45,11 +46,13 @@ func TestBootstrapSmoke(t *testing.T) {
 	for _, want := range []string{
 		"--network host",
 		"-v " + assets + "/bootstrap.sh:/bootstrap.sh:ro",
-		"-e TAG=v0.1.0",
+		"-e TAG=v0.1.1",
+		"-e WORKER_VERSION=v0.1.0",
 		"-e SUM=" + sha("archive-bytes"),
 		"-e MINION_RELEASE_BASE=http://127.0.0.1:",
 		// The inner script covers the cosign path, the pinned checksum, a wrong
 		// checksum and an offline start.
+		`want="version: $WORKER_VERSION"`,
 		"MINION_SHA256=$SUM",
 		"checksum mismatch",
 		"MINION_RELEASE_BASE=http://127.0.0.1:1",
@@ -137,6 +140,13 @@ func TestMacosSmokeRunsTheBinaryOnAPrivateTmuxSocket(t *testing.T) {
 	r = script(t, env, "", "macos.sh", assets, "v0.1.1")
 	if r.code == 0 || !strings.Contains(r.all(), "expected 'version: v0.1.1'") {
 		t.Errorf("a wrong version passed: exit %d %s", r.code, r.all())
+	}
+
+	// A signed component release can legitimately carry the older Worker.
+	needTools(t, "python3")
+	writeFile(t, filepath.Join(assets, "release-manifest.json"), componentTestManifest, 0o644)
+	if r := script(t, env, "", "macos.sh", assets, componentTestTag); r.code != 0 {
+		t.Errorf("a copied Worker was refused: exit %d %s", r.code, r.all())
 	}
 
 	// An archive that is not in the signed checksums must fail.

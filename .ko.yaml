@@ -26,3 +26,5 @@ builds:
       - -X github.com/patrick-1984/ai-minion/internal/version.Version={{ .Env.MINION_VERSION }}
       - -X github.com/patrick-1984/ai-minion/internal/version.Commit={{ .Env.MINION_COMMIT }}
       - -X github.com/patrick-1984/ai-minion/internal/version.Date={{ .Env.MINION_DATE }}
+      - -X github.com/patrick-1984/ai-minion/internal/hub/updates.workerRelease={{ index .Env "MINION_WORKER_RELEASE" }}
+      - -X github.com/patrick-1984/ai-minion/internal/hub/updates.androidRelease={{ index .Env "MINION_ANDROID_RELEASE" }}

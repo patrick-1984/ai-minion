@@ -34,6 +34,47 @@ smoke_require_tag() {
 # smoke_version TAG: the version without the leading v.
 smoke_version() { printf '%s\n' "${1#v}"; }
 
+# smoke_component_version MANIFEST TAG COMPONENT: print the runtime version
+# from a manifest already verified by fetch.sh. Legacy releases and local
+# fixture directories without a manifest use the release tag.
+smoke_component_version() {
+	local manifest=$1 tag=$2 component=$3
+	if [ ! -f "$manifest" ]; then
+		printf '%s\n' "$tag"
+		return
+	fi
+	python3 -I - "$manifest" "$tag" "$component" <<'PY' ||
+import json
+import re
+import sys
+
+path, tag, component = sys.argv[1:]
+with open(path, encoding="utf-8") as file:
+    manifest = json.load(file)
+if not isinstance(manifest, dict) or manifest.get("schema") != 1 or manifest.get("version") != tag:
+    sys.exit("release-manifest.json does not describe schema 1 release " + tag)
+version = tag
+if "components" in manifest:
+    components = manifest["components"]
+    version = components.get(component) if isinstance(components, dict) else None
+if not isinstance(version, str) or not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?", version):
+    sys.exit("release-manifest.json has an invalid " + component + " version")
+print(version)
+PY
+		smoke_die "could not read the $component version of $tag"
+}
+
+# smoke_check_manifest_image MANIFEST DIGEST: the signed release manifest
+# names exactly the tested image repository and digest.
+smoke_check_manifest_image() {
+	local manifest=$1 digest=$2
+	python3 -I -c 'import json, sys
+i = json.load(open(sys.argv[1])).get("image") or {}
+sys.exit(0 if (i.get("repository"), i.get("digest")) == (sys.argv[2], sys.argv[3]) else 1)' \
+		"$manifest" "$SMOKE_IMAGE" "$digest" ||
+		smoke_die "release-manifest.json does not name exactly the image '$SMOKE_IMAGE@$digest' that the smoke tests tested"
+}
+
 # smoke_sha256 FILE: the sha256 of a file (Linux and macOS).
 smoke_sha256() {
 	if command -v sha256sum >/dev/null 2>&1; then
@@ -114,18 +155,18 @@ smoke_verify_release_assets() {
 	smoke_log "verified checksums.txt, its cosign bundle and $# asset(s) of $tag"
 }
 
-# smoke_check_pinned_checksums FILE PIN: FILE (a downloaded checksums.txt) must
-# have exactly the sha256 PIN that publish.yml recorded when it resolved the
-# draft. A release that was rebuilt in between (release.yml may rerun while the
-# release is still a draft) is not the release that was tested (AD-24).
-smoke_check_pinned_checksums() {
-	local file=$1 pin=$2 got
+# smoke_check_pinned_asset FILE PIN: FILE must have exactly the sha256 PIN
+# that publish.yml recorded when it resolved the draft. The pin detects a
+# release that was rebuilt in between (AD-24).
+smoke_check_pinned_asset() {
+	local file=$1 pin=$2 got name
+	name=$(basename "$file")
 	printf '%s\n' "$pin" | grep -Eq '^[0-9a-f]{64}$' ||
-		smoke_die "the pinned checksums.txt sha256 is not 64 lowercase hex digits"
+		smoke_die "the pinned $name sha256 is not 64 lowercase hex digits"
 	[ -f "$file" ] || smoke_die "missing $file"
 	got=$(smoke_sha256 "$file")
 	[ "$got" = "$pin" ] ||
-		smoke_die "checksums.txt has sha256 $got, expected the pinned $pin: the draft changed after it was resolved"
+		smoke_die "$name has sha256 $got, expected the pinned $pin: the draft changed after it was resolved"
 }
 
 # smoke_asset_manifest DIR: one "<sha256>  <name>" line for every file in DIR,
@@ -206,6 +247,11 @@ smoke_verify_downloaded_assets() {
 smoke_expect_version() {
 	printf '%s\n' "$1" | grep -Fxq "version: $2" ||
 		smoke_die "minion version printed '$(printf '%s\n' "$1" | head -n 1)', expected 'version: $2'"
+}
+
+# smoke_worker_status_version STATUS: print the version reported by the Worker.
+smoke_worker_status_version() {
+	awk '/^Version:[[:blank:]]/ && NF == 2 { print $2 }' <<<"$1"
 }
 
 # smoke_wait_for TIMEOUT_SECONDS DESCRIPTION COMMAND...: polls COMMAND once a

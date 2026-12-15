@@ -14,6 +14,8 @@
 #   --output FILE     default: release-manifest.json (use - for stdout)
 #   --image REPO@sha256:DIGEST  the release's container image, pinned by digest
 #                     (v0.9.0; the Hub's Docker self-update pulls exactly this)
+#   --components JSON  the Hub, Worker, Android and tray build tags. Defaults
+#                     to the release tag for every component.
 #
 # Output (keys in this order, artifacts sorted by name, so the output is
 # deterministic):
@@ -43,12 +45,12 @@ set -euo pipefail
 die() { echo "release-manifest: $*" >&2; exit 2; }
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//' >&2; }
 
-version="" pmin="" pmax="" checksums="" output="release-manifest.json" image=""
+version="" pmin="" pmax="" checksums="" output="release-manifest.json" image="" components=""
 extras=()
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-h | --help) usage; exit 0 ;;
-	--version | --protocol-min | --protocol-max | --checksums | --extra | --output | --image)
+	--version | --protocol-min | --protocol-max | --checksums | --extra | --output | --image | --components)
 		[ $# -ge 2 ] || die "$1 needs a value"
 		;;
 	*) usage; die "unknown argument: $1" ;;
@@ -61,6 +63,7 @@ while [ $# -gt 0 ]; do
 	--extra) extras+=("$2") ;;
 	--output) output="$2" ;;
 	--image) image="$2" ;;
+	--components) components="$2" ;;
 	esac
 	shift 2
 done
@@ -80,7 +83,7 @@ for f in "${extras[@]+"${extras[@]}"}"; do
 	extra_lines+="$sum  $(basename "$f")"$'\n'
 done
 
-IMAGE="$image" EXTRA_LINES="$extra_lines" python3 -I - "$version" "$pmin" "$pmax" "$checksums" "$output" <<'PY'
+IMAGE="$image" COMPONENTS="$components" EXTRA_LINES="$extra_lines" python3 -I - "$version" "$pmin" "$pmax" "$checksums" "$output" <<'PY'
 import json
 import os
 import re
@@ -94,8 +97,25 @@ def die(msg):
     sys.exit(2)
 
 
-if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?", version):
+tag_re = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?")
+release = tag_re.fullmatch(version)
+if not release:
     die("version must be vX.Y.Z or vX.Y.Z-rc.N, got " + repr(version))
+
+component_names = ("hub", "worker", "android", "tray")
+raw_components = os.environ.get("COMPONENTS")
+try:
+    components = json.loads(raw_components) if raw_components else dict.fromkeys(component_names, version)
+except ValueError as exc:
+    die("invalid --components JSON: " + str(exc))
+if not isinstance(components, dict) or set(components) != set(component_names):
+    die("--components must include hub, worker, android and tray")
+for component, tag in components.items():
+    if tag == version:
+        continue
+    origin = tag_re.fullmatch(tag) if isinstance(tag, str) else None
+    if not origin or origin[4] or release[4] or tuple(map(int, origin.groups()[:3])) >= tuple(map(int, release.groups()[:3])):
+        die("invalid build tag for " + component + ": " + repr(tag))
 
 
 def proto(label, value):
@@ -143,6 +163,7 @@ doc = {
     "schema": 1,
     "version": version,
     "protocol_range": {"min": pmin, "max": pmax},
+    "components": {name: components[name] for name in component_names},
     "artifacts": [{"name": n, "sha256": artifacts[n]} for n in sorted(artifacts)],
 }
 image = os.environ.get("IMAGE", "")

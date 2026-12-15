@@ -26,6 +26,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 assets=$(cd "$1" && pwd)
 tag=$2
 smoke_require_tag "$tag"
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
 [ -f "$assets/bootstrap.sh" ] || smoke_die "the release has no bootstrap.sh asset"
 archive=$(smoke_archive_name "$tag" linux amd64)
 [ -f "$assets/$archive" ] || smoke_die "missing $archive"
@@ -57,7 +58,7 @@ install_curl() {
 	else apt-get update -qq >/dev/null && apt-get install -y --no-install-recommends curl ca-certificates >/dev/null; fi
 }
 install_curl
-want="version: $TAG"
+want="version: $WORKER_VERSION"
 
 # 1. Exact version, cosign path.
 out=$(MINION_VERSION=$TAG MINION_CACHE_DIR=/cache sh /bootstrap.sh version)
@@ -84,7 +85,7 @@ for image in alpine:3.22 debian:13; do
 	smoke_log "bootstrap smoke test in $image ($tag)"
 	out=$(docker run --rm --network host \
 		-v "$assets/bootstrap.sh:/bootstrap.sh:ro" \
-		-e "TAG=$tag" -e "SUM=$sum" \
+		-e "TAG=$tag" -e "WORKER_VERSION=$worker_version" -e "SUM=$sum" \
 		-e "MINION_RELEASE_BASE=http://127.0.0.1:$port" \
 		"$image" sh -c "$inner") || smoke_die "bootstrap.sh failed in $image: $out"
 	printf '%s\n' "$out" | tail -n 1 | grep -Fx ok >/dev/null || smoke_die "bootstrap.sh smoke script did not finish in $image: $out"

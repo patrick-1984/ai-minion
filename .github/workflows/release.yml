@@ -2,9 +2,9 @@
 # comment gives the tag).
 #
 # A vX.Y.Z or vX.Y.Z-rc.N tag runs the full CI test suite on that exact commit
-# ("tests-*" jobs below, the same commands as ci.yml) and only then goreleaser
-# v2.20.0, which builds, packages, signs and creates a DRAFT release plus the
-# ghcr.io/patrick-1984/minion image tagged with the exact version. The draft is
+# ("tests-*" jobs below, the same commands as ci.yml). GoReleaser rebuilds the
+# planned Worker and Hub deliverables and signs the combined new and carried
+# assets in a DRAFT release. The image is tagged with the exact version. The draft is
 # published, and the channel tags (X.Y, X, latest) move, only by Story 9.7
 # after the install smoke tests. This workflow never publishes and never moves
 # a channel tag.
@@ -26,7 +26,11 @@ on:
       - .github/workflows/release.yml
       - deploy/**
       - scripts/assert-image-platforms.sh
+      - scripts/assert-native-packages.sh
       - scripts/release-manifest.sh
+      - scripts/release-plan.sh
+      - scripts/release-assets.sh
+      - scripts/retag-release-image.sh
       - scripts/releasecheck/**
       - Makefile
 
@@ -69,14 +73,17 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Install syft (SBOM per archive)
+        if: github.event_name == 'pull_request'
         uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
           syft-version: ${{ env.SYFT_VERSION }}
       - name: Install ko ${{ env.KO_VERSION }}
+        if: github.event_name == 'pull_request'
         uses: ko-build/setup-ko@61b4d1d396f5b2e7d6bb6fefdce3dc38d1a13445 # v0.10
         with:
           version: ${{ env.KO_VERSION }}
       - name: Install rpm (to list the rpm packages)
+        if: github.event_name == 'pull_request'
         run: sudo apt-get update && sudo apt-get install -y rpm
       # goreleaser must be on PATH before the tests: TestGoreleaserCheck, the one
       # test that executes goreleaser, skips itself when it is missing.
@@ -91,40 +98,45 @@ jobs:
       - name: goreleaser check
         run: goreleaser check
       - name: Snapshot build (make snapshot, nothing is published)
+        if: github.event_name == 'pull_request'
         run: make snapshot
       - name: Native snapshot smoke tests (host binary, deb and rpm file lists)
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
           bin=$(ls dist/minion_linux_amd64_*/minion)
           out="$("$bin" version)"
           echo "$out"
           echo "$out" | grep -E '^version: v.+'
-          unit=/usr/lib/systemd/system/minion-worker@.service
-          for deb in dist/*_amd64.deb dist/*_arm64.deb dist/*_armhf.deb; do
-            echo "== $deb"
-            list="$(dpkg-deb -c "$deb")"
-            echo "$list" | grep -F ' ./usr/bin/minion'
-            echo "$list" | grep -F ' ./usr/bin/mn -> minion'
-            echo "$list" | grep -F " .$unit"
-            dpkg-deb -f "$deb" Depends | grep -w tmux
-            # The packaged unit is exactly the file under deploy/systemd.
-            dpkg-deb --fsys-tarfile "$deb" | tar -xO ".$unit" | diff - deploy/systemd/minion-worker@.service
-            dpkg-deb -e "$deb" "$RUNNER_TEMP/ctl-$(basename "$deb")"
-            test -x "$RUNNER_TEMP/ctl-$(basename "$deb")/postinst"
-            test -x "$RUNNER_TEMP/ctl-$(basename "$deb")/prerm"
-          done
-          for rpm in dist/*.x86_64.rpm dist/*.aarch64.rpm dist/*.armv7hl.rpm; do
-            echo "== $rpm"
-            list="$(rpm -qlp "$rpm")"
-            echo "$list" | grep -Fx /usr/bin/minion
-            echo "$list" | grep -Fx /usr/bin/mn
-            echo "$list" | grep -Fx "$unit"
-            rpm -qp --requires "$rpm" | grep -w tmux
-          done
+          scripts/assert-native-packages.sh dist
       - name: Assert the image platforms on a full OCI index (not the snapshot image)
+        if: github.event_name == 'pull_request'
         run: scripts/assert-image-platforms.sh
 
   # ------------------------------------------------------------------ tag only
+  plan:
+    name: determine changed release components
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    outputs:
+      previous: ${{ steps.plan.outputs.previous }}
+      hub: ${{ steps.plan.outputs.hub }}
+      worker: ${{ steps.plan.outputs.worker }}
+      android: ${{ steps.plan.outputs.android }}
+      tray: ${{ steps.plan.outputs.tray }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Plan the release from reachable stable tags
+        id: plan
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          scripts/release-plan.sh "$TAG" | tee -a "$GITHUB_OUTPUT"
+
   # The same checks as ci.yml, run on the exact tagged commit (ci.yml does not
   # run for tags). Keep the commands in step with ci.yml;
   # scripts/releasecheck verifies that.
@@ -345,12 +357,14 @@ jobs:
   # signed with everything else through checksums.txt (see tray-dist below).
   tray:
     name: desktop tray archives
-    if: github.ref_type == 'tag'
+    needs: plan
+    if: github.ref_type == 'tag' && needs.plan.outputs.tray == 'true'
     uses: ./.github/workflows/tray.yml
 
   android-apk:
     name: signed Android Worker APK
-    if: github.ref_type == 'tag'
+    needs: plan
+    if: github.ref_type == 'tag' && needs.plan.outputs.android == 'true'
     uses: ./.github/workflows/android-apk.yml
     with:
       version: ${{ github.ref_name }}
@@ -361,8 +375,26 @@ jobs:
   # goreleaser runs only when every test job passed on this exact commit.
   release:
     name: goreleaser (draft release)
-    if: github.ref_type == 'tag'
+    # Check every result explicitly because GitHub otherwise skips a job with
+    # any skipped dependency. Only components omitted by the plan may skip.
+    if: >-
+      !cancelled() && github.ref_type == 'tag' &&
+      needs.plan.result == 'success' &&
+      needs.snapshot.result == 'success' &&
+      needs.tests-lint.result == 'success' &&
+      needs.tests-distro-tmux.result == 'success' &&
+      needs.tests-tmux-3-8.result == 'success' &&
+      needs.tests-tmux-3-0.result == 'success' &&
+      needs.tests-vuln.result == 'success' &&
+      needs.tests-cross.result == 'success' &&
+      needs.tests-e2e.result == 'success' &&
+      needs.e2e-docker.result == 'success' &&
+      ((needs.plan.outputs.tray == 'true' && needs.tray.result == 'success') ||
+       (needs.plan.outputs.tray == 'false' && needs.tray.result == 'skipped')) &&
+      ((needs.plan.outputs.android == 'true' && needs.android-apk.result == 'success') ||
+       (needs.plan.outputs.android == 'false' && needs.android-apk.result == 'skipped'))
     needs:
+      - plan
       - snapshot
       - tests-lint
       - tests-distro-tmux
@@ -381,6 +413,11 @@ jobs:
       id-token: write # keyless cosign signatures (GitHub OIDC)
     env:
       TAG: ${{ github.ref_name }}
+      PREVIOUS: ${{ needs.plan.outputs.previous }}
+      BUILD_HUB: ${{ needs.plan.outputs.hub }}
+      MINION_BUILD_WORKER: ${{ needs.plan.outputs.worker }}
+      BUILD_ANDROID: ${{ needs.plan.outputs.android }}
+      BUILD_TRAY: ${{ needs.plan.outputs.tray }}
       SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
       OIDC_ISSUER: https://token.actions.githubusercontent.com
     steps:
@@ -398,12 +435,14 @@ jobs:
       # globs) go into the checksums.txt that goreleaser signs and are uploaded
       # with the other assets (.goreleaser.yaml, checksum and release extra_files).
       - name: Desktop tray archives (covered by the signed checksums.txt)
+        if: needs.plan.outputs.tray == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: tray-*
           path: tray-dist
           merge-multiple: true
       - name: Android APK (covered by the signed checksums.txt)
+        if: needs.plan.outputs.android == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: android-apk-signed
@@ -413,6 +452,7 @@ jobs:
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
       - name: Install syft (SBOM per archive)
+        if: needs.plan.outputs.worker == 'true'
         uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
           syft-version: ${{ env.SYFT_VERSION }}
@@ -435,33 +475,57 @@ jobs:
             echo "release ${TAG} is already published; refusing to rebuild it" >&2
             exit 1
           fi
-      - name: goreleaser release (draft)
+      - name: Stage verified copies and resolve component build tags
+        id: components
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          scripts/release-assets.sh "$RUNNER_TEMP/previous-assets" | tee -a "$GITHUB_OUTPUT"
+      - name: Install goreleaser ${{ env.GORELEASER_VERSION }}
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: ${{ env.GORELEASER_VERSION }}
-          args: release --clean
+          install-only: true
+      - name: goreleaser release (draft)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MINION_WORKER_RELEASE: ${{ steps.components.outputs.worker }}
+          MINION_ANDROID_RELEASE: ${{ steps.components.outputs.android }}
           # Bind goreleaser to the triggering tag. Without it goreleaser picks
           # the newest tag on the commit by version sort, and vX.Y.Z-rc.N sorts
           # after vX.Y.Z when both point at the same commit.
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          skip=()
+          if [ "$MINION_BUILD_WORKER" = false ]; then skip+=(--skip=archive,nfpm,sbom); fi
+          if [ "$BUILD_HUB" = false ]; then skip+=(--skip=ko); fi
+          goreleaser release --clean "${skip[@]}"
       # The digest comes from what THIS run pushed (goreleaser's
       # dist/artifacts.json), never from the tag alone: a registry lookup could
       # return an earlier index of a rebuilt draft. The tag is looked up once,
       # only to cross-check that digest. Everything after this step uses
       # IMAGE_REF and never names the image by tag.
-      - name: Resolve the pushed image digest (from this run's goreleaser output)
+      - name: Resolve the pushed image digest
         id: image
+        env:
+          BASE_DIGEST: ${{ steps.components.outputs.base_digest }}
         run: |
           set -euo pipefail
-          digest=$(jq -r '[.[] | select((.type // "") | test("Docker|Image"; "i"))
-                           | (.extra.digest // .extra.Digest // ((.name // "") + " " + (.path // "") | capture("@(?<d>sha256:[0-9a-f]{64})").d? // empty))]
-                          | unique | if length == 1 then .[0] else empty end' dist/artifacts.json)
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no single image digest in dist/artifacts.json: '$digest'" >&2; exit 1; }
+          if [ "$BUILD_HUB" = true ]; then
+            digest=$(jq -r '[.[] | select((.type // "") | test("Docker|Image"; "i"))
+                             | (.extra.digest // .extra.Digest // ((.name // "") + " " + (.path // "") | capture("@(?<d>sha256:[0-9a-f]{64})").d? // empty))]
+                            | unique | if length == 1 then .[0] else empty end' dist/artifacts.json)
+          else
+            digest=$BASE_DIGEST
+            scripts/retag-release-image.sh "$TAG" "$PREVIOUS" "$digest"
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no single image digest for $TAG: '$digest'" >&2; exit 1; }
           registry=$(docker buildx imagetools inspect "ghcr.io/patrick-1984/minion:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)
           [ "$registry" = "$digest" ] || { echo "registry has ${registry} for ${TAG}, this run pushed ${digest}" >&2; exit 1; }
+          if [ "$BUILD_HUB" = false ]; then cosign sign --yes "ghcr.io/patrick-1984/minion@${digest}"; fi
           echo "ref=ghcr.io/patrick-1984/minion@${digest}" >> "$GITHUB_OUTPUT"
       - name: Verify the signatures just made (checksums and image)
         env:
@@ -484,14 +548,22 @@ jobs:
           docker buildx imagetools inspect "$IMAGE_REF" --raw |
             jq -e '[.manifests[].platform | select(.os == "linux") | .architecture + (if .architecture == "arm" then "/" + .variant else "" end)]
                    | contains(["amd64", "arm64", "arm/v7"])'
+      - name: Check the assembled Debian and RPM packages on every architecture
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y rpm
+          packages=dist
+          if [ "$MINION_BUILD_WORKER" = false ]; then packages=worker-dist; fi
+          scripts/assert-native-packages.sh "$packages"
       - name: release-manifest.json, bootstrap.sh and the install scripts, signed and attached to the draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_REF: ${{ steps.image.outputs.ref }}
+          COMPONENTS: ${{ steps.components.outputs.components }}
         run: |
           set -euo pipefail
-          # The scripts of deploy/ that are release assets of their own: not in
-          # checksums.txt, listed in release-manifest.json and signed one by one.
+          # The deploy scripts are covered by checksums.txt and also signed
+          # one by one for the standalone installers.
           extras=()
           scripts=()
           for s in bootstrap.sh install.sh install.ps1 android.sh esp32.sh; do
@@ -507,6 +579,7 @@ jobs:
           scripts/release-manifest.sh --version "$TAG" \
             --protocol-min "$MINION_PROTOCOL_MIN" --protocol-max "$MINION_PROTOCOL_MAX" \
             --checksums dist/checksums.txt "${extras[@]}" --image "$IMAGE_REF" \
+            --components "$COMPONENTS" \
             --output dist/release-manifest.json
           assets=(dist/release-manifest.json)
           for f in dist/release-manifest.json "${scripts[@]}"; do

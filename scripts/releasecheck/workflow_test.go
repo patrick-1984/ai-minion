@@ -38,16 +38,17 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 	mustNotContain(t, "on", on, "branches:", "workflow_dispatch")
 
 	release := jobBlock(t, doc, "release")
-	mustContain(t, "release job", release, "if: github.ref_type == 'tag'")
+	mustContain(t, "release job", release, "!cancelled() && github.ref_type == 'tag'")
 	needs := regexp.MustCompile(`needs:\n((?:      - .*\n)+)`).FindStringSubmatch(release)
 	if needs == nil {
 		t.Fatal("the release job has no needs list")
 	}
-	for _, j := range []string{"snapshot", "tests-lint", "tests-distro-tmux", "tests-tmux-3-8", "tests-vuln", "tests-cross"} {
+	for _, j := range []string{"plan", "snapshot", "tests-lint", "tests-distro-tmux", "tests-tmux-3-8", "tests-tmux-3-0", "tests-vuln", "tests-cross", "tests-e2e", "e2e-docker"} {
 		if !strings.Contains(needs[1], "- "+j+"\n") {
 			t.Errorf("the release job must need %s", j)
 		}
 		jobBlock(t, doc, j) // the job exists
+		mustContain(t, "release gate", release, "needs."+j+".result == 'success'")
 	}
 	for _, j := range []string{"tests-lint", "tests-distro-tmux", "tests-tmux-3-8", "tests-vuln", "tests-cross"} {
 		mustContain(t, j, jobBlock(t, doc, j), "if: github.ref_type == 'tag'")
@@ -57,11 +58,21 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 		"GORELEASER_VERSION: v2.20.0", "KO_VERSION: v0.19.1", "COSIGN_VERSION: v3.1.4")
 	mustContain(t, "release job", release,
 		"version: ${{ env.GORELEASER_VERSION }}",
-		"args: release --clean",
+		`goreleaser release --clean "${skip[@]}"`,
+		`if [ "$MINION_BUILD_WORKER" = false ]; then skip+=(--skip=archive,nfpm,sbom); fi`,
+		`if [ "$BUILD_HUB" = false ]; then skip+=(--skip=ko); fi`,
 		"cosign-release: ${{ env.COSIGN_VERSION }}",
 		"id-token: write", "packages: write", "contents: write",
 	)
-	mustNotContain(t, "release job", release, "--skip", "--snapshot")
+	mustNotContain(t, "release job", release, "--skip=validate", "--skip=publish", "--skip=sign", "--snapshot")
+	for job, component := range map[string]string{"tray": "tray", "android-apk": "android"} {
+		mustContain(t, job, jobBlock(t, doc, job), "needs: plan", "needs.plan.outputs."+component+" == 'true'")
+		mustContain(t, "release gate", release,
+			"needs.plan.outputs."+component+" == 'true' && needs."+job+".result == 'success'",
+			"needs.plan.outputs."+component+" == 'false' && needs."+job+".result == 'skipped'")
+	}
+	mustContain(t, "build config", section(t, readRepoFile(t, ".goreleaser.yaml"), "builds"),
+		`skip: '{{ eq (index .Env "MINION_BUILD_WORKER") "false" }}'`)
 	// goreleaser must come after the tests only through needs, and signatures
 	// are checked after it.
 	if i, j := strings.Index(release, "goreleaser release (draft)"), strings.Index(release, "Verify the signatures"); i < 0 || j < i {
@@ -81,9 +92,15 @@ func TestReleaseIncludesSameRunSignedAndroidAPK(t *testing.T) {
 	if strings.Index(release, "name: android-apk-signed") > strings.Index(release, "goreleaser release (draft)") {
 		t.Error("APK must enter the asset set before checksums are signed")
 	}
+	if i, j := strings.Index(release, "scripts/release-assets.sh"), strings.Index(release, "goreleaser release (draft)"); i < 0 || j < i {
+		t.Error("verified copies must be staged before GoReleaser signs and uploads the draft")
+	}
 	config := readRepoFile(t, ".goreleaser.yaml")
 	if strings.Count(config, "glob: android-dist/minion-android-*.apk") != 2 {
 		t.Error("APK must be both checksummed and published")
+	}
+	if strings.Count(config, "glob: worker-dist/minion*") != 2 {
+		t.Error("copied Worker assets must be both checksummed and uploaded")
 	}
 }
 
@@ -247,6 +264,7 @@ func TestReleaseWorkflowAttachesManifestAndBootstrap(t *testing.T) {
 		"if [ -f \"deploy/$s\" ]",
 		"for f in dist/release-manifest.json \"${scripts[@]}\"; do",
 		"scripts/release-manifest.sh --version \"$TAG\"",
+		`--components "$COMPONENTS"`,
 		"--protocol-min \"$MINION_PROTOCOL_MIN\"",
 		"--checksums dist/checksums.txt",
 		"cosign sign-blob --yes --bundle \"$f.sigstore.json\" \"$f\"",
@@ -312,10 +330,18 @@ func TestSnapshotJob(t *testing.T) {
 		"version: ${{ env.KO_VERSION }}",
 		"run: scripts/assert-image-platforms.sh",
 		`grep -E '^version: v.+'`,
+		"scripts/assert-native-packages.sh dist",
+		"name: Snapshot build (make snapshot, nothing is published)\n        if: github.event_name == 'pull_request'",
+	)
+	packageChecks := readRepoFile(t, "scripts/assert-native-packages.sh")
+	mustContain(t, "native package checks", packageChecks,
 		"/usr/lib/systemd/system/minion-worker@.service",
 		"dpkg-deb -c", "rpm -qlp", "grep -w tmux",
-		"diff - deploy/systemd/minion-worker@.service",
+		`diff - "$root/deploy/systemd/minion-worker@.service"`,
 	)
+	if release := jobBlock(t, doc, "release"); !strings.Contains(release, `scripts/assert-native-packages.sh "$packages"`) {
+		t.Error("the tagged release must check the actual packages")
+	}
 	// The native smoke test and the image assertion are separate steps.
 	smoke := strings.Index(s, "Native snapshot smoke tests")
 	assertImg := strings.Index(s, "Assert the image platforms")

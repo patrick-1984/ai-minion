@@ -42,14 +42,7 @@ gh release download "$tag" --repo "$SMOKE_REPO" --dir "$dir" --clobber
 smoke_check_asset_manifest "$dir" "$manifest"
 smoke_verify_all_assets "$dir" "$tag"
 
-# The signed manifest must attest exactly the tested image.
-want_repo=$SMOKE_IMAGE
-# Compared in python on exact values: no whitespace or newline is tolerated.
-python3 -I -c 'import json, sys
-i = json.load(open(sys.argv[1])).get("image") or {}
-sys.exit(0 if (i.get("repository"), i.get("digest")) == (sys.argv[2], sys.argv[3]) else 1)' \
-	"$dir/release-manifest.json" "$want_repo" "$tested" ||
-	smoke_die "release-manifest.json does not name exactly the image '$want_repo@$tested' that the smoke tests tested"
+smoke_check_manifest_image "$dir/release-manifest.json" "$tested"
 
 now=$(docker buildx imagetools inspect "$SMOKE_IMAGE:$tag" --format '{{.Manifest.Digest}}')
 [ "$now" = "$tested" ] ||
