@@ -148,7 +148,7 @@ func TestWebInvitationCodeCreateShowsTheCodeAndTheCommandOnce(t *testing.T) {
 	}
 	mustHave(t, body, `data-invite-qr="`+codeUnused+`"`, `data-qr-open="qr-dialog-`+codeUnused+`"`,
 		`<dialog class="qr-dialog" id="qr-dialog-`+codeUnused+`"`, `data-invite-wait="`+codeUnused+`"`,
-		`data-poll hx-get="/invitations/`+codeUnused+`/devices" hx-trigger="invite-poll" hx-target="this" hx-swap="outerHTML"`,
+		`data-poll hx-get="/invitations/`+codeUnused+`/devices" hx-trigger="invite-poll queue:none" hx-target="this" hx-swap="outerHTML"`,
 		`id="invite-result-`+codeUnused+`"`, "Waiting for a device to use this code")
 	mustNotHave(t, body, "<script", "style=")
 	// Nothing of the answer is inside the create form: no form is nested.

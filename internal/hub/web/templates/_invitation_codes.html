@@ -212,7 +212,7 @@ nothing here is inside another form. */}}
 </div>{{end}}
 {{/* The wait panel: polled by onboarding.js (event invite-poll) while it has data-poll; the answer replaces it whole,
 or is 204 when nothing changed. data-devices lists the ids of its devices, so that the script notices a new one. */}}
-{{define "invite_devices"}}<div class="invite-wait" id="invite-wait-{{.ID}}" data-invite-wait="{{.ID}}" data-devices="{{.DeviceIDs}}"{{if .AtOnce}} data-at-once{{end}}{{if .Ended}} data-ended{{end}}{{if .URL}} data-poll hx-get="{{.URL}}" hx-trigger="invite-poll" hx-target="this" hx-swap="outerHTML" hx-request='{"timeout":10000}'{{end}}>{{template "invite_devices_body" .}}</div>{{end}}
+{{define "invite_devices"}}<div class="invite-wait" id="invite-wait-{{.ID}}" data-invite-wait="{{.ID}}" data-devices="{{.DeviceIDs}}"{{if .AtOnce}} data-at-once{{end}}{{if .Ended}} data-ended{{end}}{{if .URL}} data-poll hx-get="{{.URL}}" hx-trigger="invite-poll queue:none" hx-target="this" hx-swap="outerHTML" hx-request='{"timeout":10000}'{{end}}>{{template "invite_devices_body" .}}</div>{{end}}
 {{define "invite_devices_body"}}{{if .Devices}}<h3 class="invite-wait-head" tabindex="-1">{{if .Pending}}Approve {{if eq .Pending 1}}this device{{else}}these devices{{end}}{{else}}Devices that used this code{{end}}</h3>
 {{if .Pending}}<p class="muted">Compare all six words with the ones the Minion app shows under <strong>Worker key words</strong>. Approve only a device you recognise; reject one you do not.</p>
 {{end}}<ul class="invite-devices">{{range .Devices}}<li class="invite-device" data-invite-device="{{.ID}}"{{if .Pending}} data-pending{{end}}>

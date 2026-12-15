@@ -76,6 +76,10 @@ class ScanActivity : Activity() {
     // until its onClosed. next: the camera to open once none is busy (index, tries left, small sizes).
     private var active = false
     private var cameraBusy = false
+    // The open attempt that set cameraBusy: only its onClosed (or its failed open) releases it; a late callback of
+    // an earlier attempt only closes its own camera.
+    private var attempts = 0
+    private var busyOwner = 0
     private var next: Triple<Int, Int, Boolean>? = null
     @Volatile private var reading = false
     @Volatile private var lastDecode = 0L
@@ -267,7 +271,15 @@ class ScanActivity : Activity() {
         val frames = ImageReader.newInstance(analysis.width, analysis.height, ImageFormat.YUV_420_888, 2)
         frames.setOnImageAvailableListener({ onFrame(it, gen) }, scanHandler)
         reader = frames
+        val attempt = ++attempts
+        busyOwner = attempt
         cameraBusy = true
+        val release = {
+            if (busyOwner == attempt) {
+                cameraBusy = false
+                openNext()
+            }
+        }
         try {
             manager.openCamera(camera.id, object : CameraDevice.StateCallback() {
                 override fun onOpened(opened: CameraDevice) {
@@ -281,8 +293,7 @@ class ScanActivity : Activity() {
 
                 override fun onClosed(closed: CameraDevice) {
                     if (device === closed) device = null
-                    cameraBusy = false
-                    openNext()
+                    release()
                 }
 
                 // The camera is closed in any case (its onClosed releases it), and while it is the current one
@@ -300,13 +311,13 @@ class ScanActivity : Activity() {
                 }
             }, main)
         } catch (_: CameraAccessException) {
-            cameraBusy = false
+            if (busyOwner == attempt) cameraBusy = false
             failed(index, tries)
         } catch (_: SecurityException) {
-            cameraBusy = false
+            if (busyOwner == attempt) cameraBusy = false
             failed(index, tries)
         } catch (_: IllegalArgumentException) {
-            cameraBusy = false
+            if (busyOwner == attempt) cameraBusy = false
             failed(index, tries)
         }
     }

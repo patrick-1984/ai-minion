@@ -177,6 +177,10 @@ fire('htmx:timeout', { target: last });
 const atTimeout = polls.length;
 tick();
 if (polls.length !== atTimeout) fail('no back-off after a timed-out poll');
+// A session that ended closes the large QR code, so that its notice can be used.
+dialog.open = true;
+fire('htmx:responseError', { target: last, detail: { xhr: { status: 401 } } });
+if (dialog.open) fail('an ended session left the large QR code open');
 // An ended code: the dialog closes and the QR code is marked.
 fire('click', { target: thumb });
 const ended = panel(['B', 'C'], { 'data-ended': '' });

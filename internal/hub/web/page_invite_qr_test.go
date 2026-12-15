@@ -67,7 +67,7 @@ func TestInvitationDevicesPanel(t *testing.T) {
 			t.Fatalf("GET = %d %s", rec.Code, body)
 		}
 		mustHave(t, body, `data-invite-wait="`+codeUnused+`" data-devices=""`, "data-poll", `hx-get="/invitations/`+codeUnused+`/devices?v=`,
-			`hx-trigger="invite-poll" hx-target="this" hx-swap="outerHTML"`, "Waiting for a device to use this code")
+			`hx-trigger="invite-poll queue:none" hx-target="this" hx-swap="outerHTML"`, "Waiting for a device to use this code")
 		mustNotHave(t, body, "data-ended", "data-at-once", "Approve")
 	})
 	t.Run("pending, approved, approved at once, in the order they enrolled", func(t *testing.T) {

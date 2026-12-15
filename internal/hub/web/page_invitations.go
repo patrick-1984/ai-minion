@@ -357,6 +357,10 @@ const onboardingScript = `(function () {
   function failed(ev) {
     var el = ev.target;
     if (!el || !el.matches || !el.matches('[data-invite-wait]')) { return; }
+    // A session that ended (401) shows its notice outside the large QR code,
+    // which a modal dialog would keep out of reach: close it.
+    var xhr = ev.detail && ev.detail.xhr;
+    if (xhr && xhr.status === 401) { closeDialogs(el.closest('[data-invite-qr]')); }
     var id = el.getAttribute('data-invite-wait');
     var b = backoff[id] || { fails: 0 };
     b.fails++;
