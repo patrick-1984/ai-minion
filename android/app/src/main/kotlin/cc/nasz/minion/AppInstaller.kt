@@ -178,16 +178,18 @@ internal class AppInstaller private constructor(context: Context) {
             return
         }
         val facts = archiveFacts(staged)
-        val installed = facts?.packageName?.takeIf { it.isNotBlank() }?.let(::installedApp)
+        val lookup = facts?.packageName?.takeIf { it.isNotBlank() }?.let(::installedApp) ?: InstalledLookup.Absent
+        val installed = (lookup as? InstalledLookup.Visible)?.app
         a = a.copy(
             packageName = facts?.packageName.orEmpty(), versionCode = facts?.versionCode ?: 0,
             versionName = facts?.versionName.orEmpty(), label = facts?.label.orEmpty(),
             signer = facts?.let { AppInstallChecks.signerText(it.signers) }.orEmpty(),
-            installedCode = installed?.versionCode ?: 0, newInstall = installed == null,
+            installedCode = installed?.versionCode ?: 0, newInstall = lookup == InstalledLookup.Absent,
         )
         setAttempt(a)
-        when (val d = AppInstallChecks.decide(facts, app.packageName, installed, p.intent)) {
+        when (val d = AppInstallChecks.decide(facts, app.packageName, lookup, p.intent)) {
             is AppInstallChecks.Decision.Refuse -> finish(a, REFUSED, d.reason)
+            is AppInstallChecks.Decision.Fail -> finish(a, FAILED, d.reason)
             AppInstallChecks.Decision.AlreadyInstalled ->
                 finish(a, ALREADY_INSTALLED, "version code ${a.versionCode} from the same signer is installed already")
             AppInstallChecks.Decision.Install -> install(p, a)
@@ -289,7 +291,10 @@ internal class AppInstaller private constructor(context: Context) {
                     setAttempt(a.copy(state = NEEDS_CONFIRMATION, reason = "confirm the install on this device"))
                 }
             }
-            PackageInstaller.STATUS_SUCCESS -> finish(a, INSTALLED, "")
+            PackageInstaller.STATUS_SUCCESS -> {
+                rememberInstalled(a.packageName)
+                finish(a, INSTALLED, "")
+            }
             PackageInstaller.STATUS_FAILURE_ABORTED -> finish(a, DECLINED, "the install was cancelled on this device")
             else -> finish(a, FAILED, "${statusName(code)}${if (message.isBlank()) "" else ": $message"}")
         }
@@ -468,19 +473,46 @@ internal class AppInstaller private constructor(context: Context) {
             }
         }.getOrNull().orEmpty().take(100)
         AppArchiveFacts(info.packageName, info.longVersionCode, info.versionName.orEmpty().take(100),
-            label.ifBlank { info.packageName.orEmpty() }, signers(info))
+            label.ifBlank { info.packageName.orEmpty() }, signers(info), lineage(info))
     }.getOrNull()
 
+    /**
+     * The installed package (AND-16): visible with its version and signers,
+     * absent, unknown (Android may hide it from Minion) or a failed lookup;
+     * never every error collapsed to absent.
+     */
     @Suppress("DEPRECATION")
-    private fun installedApp(packageName: String): InstalledApp? = runCatching {
+    private fun installedApp(packageName: String): InstalledLookup = try {
         val info = if (Build.VERSION.SDK_INT >= 33) {
             app.packageManager.getPackageInfo(packageName,
                 PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
         } else {
             app.packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
         }
-        InstalledApp(info.longVersionCode, signers(info))
-    }.getOrNull()
+        InstalledLookup.Visible(InstalledApp(info.longVersionCode, signers(info)))
+    } catch (_: PackageManager.NameNotFoundException) {
+        InstalledLookup.notFound(Build.VERSION.SDK_INT, installedByMinion(packageName))
+    } catch (e: Exception) {
+        InstalledLookup.Failed(e.message ?: e.javaClass.simpleName)
+    }
+
+    /** Packages this installer installed (they stay visible to it on API 30+). */
+    private fun installedByMinion(packageName: String): Boolean =
+        preferences.getStringSet(INSTALLED_PACKAGES, emptySet())?.contains(packageName) == true
+
+    private fun rememberInstalled(packageName: String) {
+        if (packageName.isBlank() || installedByMinion(packageName)) return
+        val set = preferences.getStringSet(INSTALLED_PACKAGES, emptySet()).orEmpty().toMutableSet()
+        set += packageName
+        // Bounded: the most recent names are what matters.
+        preferences.edit().putStringSet(INSTALLED_PACKAGES, set.toList().takeLast(500).toSet()).commit()
+    }
+
+    private fun lineage(info: PackageInfo?): List<String> {
+        val signing = info?.signingInfo ?: return emptyList()
+        if (signing.hasMultipleSigners()) return emptyList()
+        return signing.signingCertificateHistory.orEmpty().map { UpdateChecks.sha256(it.toByteArray()) }
+    }
 
     private fun signers(info: PackageInfo?): List<String> {
         val signing = info?.signingInfo ?: return emptyList()
@@ -547,6 +579,7 @@ internal class AppInstaller private constructor(context: Context) {
         const val REQUEST_FILE = "app-install-pending.json"
         const val STATUS_FILE = "app-install-status.json"
         const val HISTORY_FILE = "app-install-history.jsonl"
+        private const val INSTALLED_PACKAGES = "installed_packages"
         private const val CHANNEL = "app_installs"
         private const val NOTIFICATION = 3
         private const val RESULT_TIMEOUT = 10 * 60_000L

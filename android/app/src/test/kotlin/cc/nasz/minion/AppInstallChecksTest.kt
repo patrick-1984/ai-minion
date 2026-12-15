@@ -179,4 +179,44 @@ class AppInstallChecksTest {
         }
         assertFalse(staged.exists())
     }
+
+    // AND-16: a package Android may hide (API 30+, not installed by Minion) is unknown, not absent.
+    @Test fun notFoundIsAbsentOnlyWhereItIsConfirmed() {
+        assertEquals(InstalledLookup.Absent, InstalledLookup.notFound(29, installedByMinion = false))
+        assertEquals(InstalledLookup.Absent, InstalledLookup.notFound(34, installedByMinion = true))
+        assertEquals(InstalledLookup.Unknown, InstalledLookup.notFound(30, installedByMinion = false))
+    }
+
+    // AND-16: a hidden package keeps update-only semantics; the install intent lets Android decide.
+    @Test fun hiddenPackageKeepsUpdateOnly() {
+        assertTrue(AppInstallChecks.decide(facts(), own, InstalledLookup.Unknown, UPDATE_ONLY) is AppInstallChecks.Decision.Refuse)
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(), own, InstalledLookup.Unknown, INSTALL))
+    }
+
+    // AND-16: a failed lookup is a failure with its reason, never "not installed".
+    @Test fun failedLookupIsAFailure() {
+        val d = AppInstallChecks.decide(facts(), own, InstalledLookup.Failed("binder died"), INSTALL)
+        assertTrue(d is AppInstallChecks.Decision.Fail && d.reason.contains("binder died"))
+    }
+
+    // AND-16: an app installed by another installer is checked like any visible app.
+    @Test fun anotherInstallersAppIsChecked() {
+        val visible = InstalledLookup.Visible(InstalledApp(5, listOf(key)))
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(code = 6), own, visible, UPDATE_ONLY))
+        assertTrue(AppInstallChecks.decide(facts(code = 4), own, visible, INSTALL) is AppInstallChecks.Decision.Refuse)
+    }
+
+    // AND-16: platform-verified key rotation (lineage) is an update; a wrong signer is not.
+    @Test fun signingLineageIsRecognized() {
+        val installed = InstalledLookup.Visible(InstalledApp(5, listOf(otherKey)))
+        val rotated = AppArchiveFacts("com.example.app", 6, "2", "Example", listOf(key), lineage = listOf(otherKey, key))
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(rotated, own, installed, UPDATE_ONLY))
+        val stranger = AppArchiveFacts("com.example.app", 6, "2", "Example", listOf(key), lineage = listOf("3".repeat(64), key))
+        assertTrue(AppInstallChecks.decide(stranger, own, installed, UPDATE_ONLY) is AppInstallChecks.Decision.Refuse)
+        val noLineage = AppArchiveFacts("com.example.app", 6, "2", "Example", listOf(key))
+        assertTrue(AppInstallChecks.decide(noLineage, own, installed, INSTALL) is AppInstallChecks.Decision.Refuse)
+        // A rotated downgrade is still a downgrade.
+        val old = AppArchiveFacts("com.example.app", 4, "1", "Example", listOf(key), lineage = listOf(otherKey, key))
+        assertTrue(AppInstallChecks.decide(old, own, installed, INSTALL) is AppInstallChecks.Decision.Refuse)
+    }
 }

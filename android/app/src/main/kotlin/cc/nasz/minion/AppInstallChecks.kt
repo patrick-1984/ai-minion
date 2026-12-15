@@ -36,6 +36,12 @@ internal data class AppArchiveFacts(
     val label: String,
     /** SHA-256 (hex) of the DER encoding of each current signer. */
     val signers: List<String>,
+    /**
+     * SHA-256 of each certificate of the APK's signing lineage (APK
+     * signature scheme v3 key rotation, oldest first, the current one
+     * included); empty without rotation or with several signers.
+     */
+    val lineage: List<String> = emptyList(),
 )
 
 /** The installed package of the same name, or null when it is not installed. */
@@ -43,6 +49,31 @@ internal data class InstalledApp(
     val versionCode: Long,
     val signers: List<String>,
 )
+
+/**
+ * What Package Manager said about the installed package (AND-16): a lookup
+ * that finds nothing is confirmed absence only where Android shows Minion
+ * every package (before API 30) or where Minion installed the package itself
+ * (its installs stay visible to it); on API 30 and newer package visibility
+ * can hide an installed app, which is unknown, not absent.
+ */
+internal sealed class InstalledLookup {
+    object Absent : InstalledLookup()
+    data class Visible(val app: InstalledApp) : InstalledLookup()
+    /** Not found, and Android may hide it from Minion (package visibility). */
+    object Unknown : InstalledLookup()
+    /** The lookup itself failed. */
+    data class Failed(val reason: String) : InstalledLookup()
+
+    companion object {
+        /**
+         * The lookup of a package Package Manager did not find: absent before
+         * API 30 or for a package Minion installed, else unknown.
+         */
+        fun notFound(sdkInt: Int, installedByMinion: Boolean): InstalledLookup =
+            if (sdkInt < 30 || installedByMinion) Absent else Unknown
+    }
+}
 
 internal object AppInstallChecks {
     /** Upper bound of an APK the app streams into an install session. */
@@ -110,6 +141,8 @@ internal object AppInstallChecks {
         /** The same version from the same signer is installed: report it, install nothing. */
         object AlreadyInstalled : Decision()
         data class Refuse(val reason: String) : Decision()
+        /** The checks could not run (a failed lookup): a failure, not a refusal of the APK. */
+        data class Fail(val reason: String) : Decision()
     }
 
     /**
@@ -117,15 +150,27 @@ internal object AppInstallChecks {
      * this app's package; [installed] the installed app of the same package,
      * or null when it is not installed.
      */
-    fun decide(facts: AppArchiveFacts?, own: String, installed: InstalledApp?, intent: String): Decision {
+    fun decide(facts: AppArchiveFacts?, own: String, installed: InstalledApp?, intent: String): Decision =
+        decide(facts, own, installed?.let { InstalledLookup.Visible(it) } ?: InstalledLookup.Absent, intent)
+
+    /** [decide] on what the lookup of the installed package found (AND-16). */
+    fun decide(facts: AppArchiveFacts?, own: String, lookup: InstalledLookup, intent: String): Decision {
         if (facts == null || facts.packageName.isNullOrBlank()) return Decision.Refuse("Android cannot read the APK")
         if (facts.packageName == own) return Decision.Refuse("Minion updates itself with its own update path")
         if (facts.signers.isEmpty()) return Decision.Refuse("the APK has no signer")
-        if (installed == null) {
-            return if (intent != INTENT_UPDATE_ONLY) Decision.Install
-            else Decision.Refuse("${facts.packageName} is not installed on this device; this request accepts only an update")
+        val installed = when (lookup) {
+            is InstalledLookup.Failed -> return Decision.Fail("could not look up the installed ${facts.packageName}: ${lookup.reason}")
+            InstalledLookup.Absent -> return if (intent != INTENT_UPDATE_ONLY) Decision.Install
+                else Decision.Refuse("${facts.packageName} is not installed on this device; this request accepts only an update")
+            // Android checks the signer and the version of a hidden
+            // installed app itself; an update-only request cannot be
+            // confirmed as an update and is not turned into a new install.
+            InstalledLookup.Unknown -> return if (intent != INTENT_UPDATE_ONLY) Decision.Install
+                else Decision.Refuse("Android does not show Minion whether ${facts.packageName} is installed; " +
+                    "this request accepts only an update, so nothing was installed")
+            is InstalledLookup.Visible -> lookup.app
         }
-        if (normalized(facts.signers) != normalized(installed.signers)) {
+        if (!sameSigner(facts, installed)) {
             return Decision.Refuse("the APK is signed with another key than the installed app")
         }
         if (facts.versionCode < installed.versionCode) {
@@ -196,6 +241,20 @@ internal object AppInstallChecks {
     const val CHANGED = "the APK changed after the Worker checked it"
     const val CHANGED_WHILE_READ = "the APK changed while it was read"
     const val DIGEST_MISMATCH = "the APK does not match the SHA-256 the Worker computed"
+
+    /**
+     * Whether the APK's signer may update [installed]: the same signer set,
+     * or one signer whose platform-verified lineage (key rotation) contains
+     * the installed app's single signer. Android verifies the rotation again
+     * at install. Minion's own release pin is separate (UpdateChecks).
+     */
+    fun sameSigner(facts: AppArchiveFacts, installed: InstalledApp): Boolean {
+        if (normalized(facts.signers) == normalized(installed.signers)) return true
+        if (facts.signers.size != 1 || installed.signers.size != 1 || facts.lineage.isEmpty()) return false
+        val old = UpdateChecks.normalizeDigest(installed.signers[0])
+        val lineage = normalized(facts.lineage)
+        return old in lineage && UpdateChecks.normalizeDigest(facts.signers[0]) in lineage
+    }
 
     /** The signer digests joined, as the status file reports them. */
     fun signerText(signers: List<String>): String = normalized(signers).joinToString(",")
