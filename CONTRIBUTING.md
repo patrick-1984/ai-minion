@@ -152,6 +152,12 @@ release and `vX.Y.Z-rc.N` candidates build every component. Preview a plan
 before tagging with `scripts/release-plan.sh vX.Y.Z HEAD` from a full checkout.
 Only committed paths are considered. A commit trailer such as
 `Release-Rebuild: hub, tray` or `Release-Rebuild: all` adds builds to the plan.
+A `Release-Only: android` trailer (several add up) keeps only the named
+components of what the paths selected, for a change whose effect is limited to
+them although its paths are shared, for example Go code that runs only in the
+Android build (v0.35.1: the app install fix in `internal/filexfer` and
+`internal/worker/agent`, reachable only when `runtime.GOOS == "android"`). It is
+applied before `Release-Rebuild`. State the reason in the pull request.
 
 | Paths | Components rebuilt |
 | --- | --- |

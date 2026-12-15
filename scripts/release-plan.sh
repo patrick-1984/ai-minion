@@ -170,6 +170,34 @@ else
   # them. NUL separation preserves names with tabs, spaces and newlines.
   flags=$(git diff --no-renames --name-only -z "$base" "$commit" -- | changed_components)
   read -r hub worker android tray <<< "$flags"
+  # Release-Only narrows the plan to the named components (a change whose
+  # effect is limited to them although its paths are shared, for example Go
+  # code that runs only in the Android build). Several trailers add up. It is
+  # applied before Release-Rebuild, so a rebuild can still be added.
+  only=$(git log --no-show-signature --format='%(trailers:key=Release-Only,valueonly,unfold)' "$base..$commit")
+  if [[ -n ${only//[[:space:]]/} ]]; then
+    keep_hub=false keep_worker=false keep_android=false keep_tray=false
+    while IFS= read -r value; do
+      [[ -n ${value//[[:space:]]/} ]] || continue
+      [[ $value =~ ^[[:blank:]]*[a-z]+[[:blank:]]*(,[[:blank:]]*[a-z]+[[:blank:]]*)*$ ]] ||
+        die "expected a comma-separated Release-Only component list: $value"
+      IFS=, read -r -a listed <<< "${value//[[:blank:]]/}"
+      for component in "${listed[@]}"; do
+        case $component in
+          hub) keep_hub=true ;;
+          worker) keep_worker=true ;;
+          android) keep_android=true ;;
+          tray) keep_tray=true ;;
+          *) die "unknown Release-Only component: $component" ;;
+        esac
+      done
+    done <<< "$only"
+    [[ $keep_hub == true ]] || hub=false
+    [[ $keep_worker == true ]] || worker=false
+    [[ $keep_android == true ]] || android=false
+    [[ $keep_tray == true ]] || tray=false
+    echo "release-plan: narrowed by Release-Only to hub=$hub worker=$worker android=$android tray=$tray" >&2
+  fi
   trailers=$(git log --no-show-signature --format='%(trailers:key=Release-Rebuild,unfold)' "$base..$commit")
   while IFS= read -r trailer; do
     [[ -n $trailer ]] || continue

@@ -231,3 +231,36 @@ func TestReleasePlanBuildToolPins(t *testing.T) {
 	f.commit("Upgrade GoReleaser")
 	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, true, false, false)
 }
+
+// TestReleasePlanReleaseOnlyNarrows: a Release-Only trailer keeps only the
+// named components of what the paths selected (shared Go code whose effect is
+// limited to the Android build), Release-Rebuild can still add, and a bad
+// list stops the plan.
+func TestReleasePlanReleaseOnlyNarrows(t *testing.T) {
+	f := newPlanFixture(t)
+	f.commit("Baseline")
+	f.git("tag", "v0.35.0")
+	f.write("internal/filexfer/root_unix.go", "updated\n")
+	f.write("android/app/src/main/kotlin/Scan.kt", "updated\n")
+	f.commit("Android fixes")
+	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, true, true, false)
+	base := f.head
+	f.commit("Release notes\n\nRelease-Only: android")
+	res := f.plan("v0.35.1", "HEAD")
+	assertPlan(t, res, "v0.35.0", false, false, true, false)
+	if !strings.Contains(res.stderr, "narrowed by Release-Only") {
+		t.Errorf("the narrowing is not reported: %q", res.stderr)
+	}
+	f.commit("Add the tray\n\nRelease-Rebuild: tray")
+	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", false, false, true, true)
+	f.commit("Keep the Hub as well\n\nRelease-Only: hub")
+	assertPlan(t, f.plan("v0.35.1", "HEAD"), "v0.35.0", true, false, true, true)
+	for _, invalid := range []string{"worker,", "typo", "android, nothing"} {
+		f.head = base
+		f.commit("Invalid narrowing\n\nRelease-Only: " + invalid)
+		res := f.plan("v0.35.1", "HEAD")
+		if res.code == 0 || res.stdout != "" || !strings.Contains(res.stderr, "Release-Only") {
+			t.Errorf("unexpected result for %q: %+v", invalid, res)
+		}
+	}
+}
