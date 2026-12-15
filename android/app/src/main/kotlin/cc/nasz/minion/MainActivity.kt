@@ -823,10 +823,13 @@ class MainActivity : Activity() {
     }
 }
 
-internal fun Activity.showUsageDisclosure() {
+// "What is shared?" of the join screens: usage monitoring and session sharing, the two defaults of a join. onDismiss
+// runs when the dialog closes (the scan screen holds scanning while it is open).
+internal fun Activity.showUsageDisclosure(onDismiss: (() -> Unit)? = null) {
     AlertDialog.Builder(this)
-        .setTitle("Usage monitoring")
-        .setMessage(R.string.usage_enrollment_disclosure)
+        .setTitle("What is shared")
+        .setMessage(getString(R.string.usage_enrollment_disclosure) + "\n\n" + JoinDefaults.SHARING)
         .setPositiveButton("OK", null)
+        .setOnDismissListener { onDismiss?.invoke() }
         .show()
 }

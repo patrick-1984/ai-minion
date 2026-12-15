@@ -366,6 +366,12 @@ func TestOpenConfineRootThroughASymlinkedParent(t *testing.T) {
 			if r.id != want.id {
 				t.Fatalf("root identity %v, want the canonical folder %v", r.id, want.id)
 			}
+			// The folder itself must be the directory, not a symlink to one
+			// (the pane roots confined to it refuse it the same way).
+			mustSymlink(t, files, filepath.Join(base, "real", "leaf"))
+			if _, err := OpenConfineRoot(RootOptions{Mode: mode, Confine: filepath.Join(base, "user0", "leaf")}); codeOf(err) != proto.CodeFilesRootUnknown {
+				t.Fatalf("a symlink as the Confine folder itself: %v", err)
+			}
 			if _, err := OpenConfineRoot(RootOptions{Mode: mode}); codeOf(err) != proto.CodeFilesRootUnknown {
 				t.Fatalf("no Confine: %v", err)
 			}

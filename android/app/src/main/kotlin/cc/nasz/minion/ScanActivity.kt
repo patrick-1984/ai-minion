@@ -77,6 +77,8 @@ class ScanActivity : Activity() {
     private var attempts = 0
     private var busyOwner = 0
     private var next: Triple<Int, Int, Boolean>? = null
+    // holding: "What is shared?" is open; no frame is read and no scan joins until it closes.
+    @Volatile private var holding = false
     @Volatile private var lastDecode = 0L
     private var lastBad = ""
 
@@ -424,7 +426,7 @@ class ScanActivity : Activity() {
         } ?: return
         try {
             val now = SystemClock.elapsedRealtime()
-            if (!gate.current(gen) || now - lastDecode < DECODE_INTERVAL_MS) return
+            if (holding || !gate.current(gen) || now - lastDecode < DECODE_INTERVAL_MS) return
             lastDecode = now
             val plane = image.planes[0]
             val luminance = ScanCameras.luminance(plane.buffer, image.width, image.height, plane.rowStride, plane.pixelStride)
@@ -440,7 +442,7 @@ class ScanActivity : Activity() {
     // -- a scan (main thread) ---------------------------------------------------------------------------------------
 
     private fun onScanned(text: String, gen: Int) {
-        if (isFinishing || !resumed || !gate.current(gen)) return
+        if (holding || isFinishing || !resumed || !gate.current(gen)) return
         val invitation = JoinQr.parse(text)
         if (invitation == null) {
             if (text != lastBad) {
@@ -492,7 +494,13 @@ class ScanActivity : Activity() {
         page.addView(label("On the Hub: Add worker, Create the code. Scan only an invitation of your own Hub: it can approve " +
             "this device at once.", 15f, ink), row(6))
         page.addView(label(JoinDefaults.NOTICE, 15f, ink), row(8))
-        val details = button("What is shared?") { showUsageDisclosure() }
+        val details = button("What is shared?") {
+            holding = true
+            showUsageDisclosure {
+                holding = false
+                lastDecode = 0L
+            }
+        }
         page.addView(details, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
 
         val frame = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }

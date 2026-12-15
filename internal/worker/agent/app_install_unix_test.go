@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,6 +151,17 @@ func TestAppInstallFindsTheFilesFolderThroughASymlink(t *testing.T) {
 	}
 	if r := <-seen; r.RelPath != "notepad.apk" || r.Path != filepath.Join(a.confine, "notepad.apk") {
 		t.Fatalf("request = %+v", r)
+	}
+	// The Minion files folder itself must be the directory: a symlink put in
+	// its place (by a shell of the app user) is refused, not followed.
+	leaf := filepath.Join(filepath.Dir(files), "leaf")
+	if err := os.Symlink(files, leaf); err != nil {
+		t.Fatal(err)
+	}
+	a.confine = filepath.Join(alias, "leaf")
+	var refusal *APIError
+	if _, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "notepad.apk", AllowNew: true}); !errors.As(err, &refusal) || refusal.Code != proto.CodeFilesRootUnknown {
+		t.Fatalf("install through a symlinked Minion files folder: %v", err)
 	}
 }
 

@@ -458,14 +458,24 @@ func confineIdentity(p string, mode ResolveMode) Identity {
 
 // openConfine opens the Confine folder. Its path comes from the app's own
 // configuration (Android: noBackupFilesDir, whose system part may be a
-// symlink such as /data/user/0 -> /data/data), so it is made canonical first;
-// the canonical path is then opened without following any symlink.
+// symlink such as /data/user/0 -> /data/data), so its parent is made
+// canonical first; the folder itself must be a real directory, never a
+// symlink (a shell of the app user could put one there: NativeWorker leaves
+// such a name for the Worker to refuse). The canonical path is then opened
+// without following any symlink.
 func openConfine(p string, mode ResolveMode) (int, error) {
-	canon, err := filepath.EvalSymlinks(p)
+	if err := checkAbs(p); err != nil {
+		return -1, err
+	}
+	name := filepath.Base(p)
+	if name == string(filepath.Separator) {
+		return -1, rootUnknown("the confined folder cannot be the file system root", nil)
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(p))
 	if err != nil {
 		return -1, rootUnknown("the confined folder cannot be found", err)
 	}
-	return openAbsNoSymlinks(canon, mode)
+	return openAbsNoSymlinks(filepath.Join(parent, name), mode)
 }
 
 // applyConfine keeps the pane root fd when it is the Confine folder or below
@@ -510,11 +520,11 @@ func OpenDirRoot(path string, opts RootOptions) (*Root, error) {
 }
 
 // OpenConfineRoot opens the Confine folder itself as a root, exactly the way a
-// pane root is confined to it (applyConfine, openConfine): the path comes from
-// the app's own configuration and is made canonical first (Android: the
-// system part of noBackupFilesDir may be a symlink such as /data/user/0 ->
-// /data/data), then the canonical path is opened without following any
-// symlink. It is the root of the Android app install (app_install,
+// pane root is confined to it (applyConfine, openConfine): the parent of the
+// configured path is made canonical first (Android: the system part of
+// noBackupFilesDir may be a symlink such as /data/user/0 -> /data/data), the
+// folder itself must not be a symlink, and the canonical path is opened
+// without following any symlink. It is the root of the Android app install (app_install,
 // app_install_status), which must find the Minion files folder where a file
 // copy put it.
 func OpenConfineRoot(opts RootOptions) (*Root, error) {

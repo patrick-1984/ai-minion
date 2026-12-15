@@ -6,11 +6,11 @@
 
 ### Changed
 
-- **Android: scanning and joining need no tick.** **Scan QR code** opens the camera and the first valid invitation joins at once; the box "I accept usage monitoring for this enrollment" that had to be ticked before the camera read anything is gone, and so is the share box. Joining (scan, invitation code or sign-in) accepts usage monitoring and shares the device's sessions with the Hub by default; one line on the screen says so, **What is shared?** shows the full disclosure, and sharing can be changed later on the main screen. The safeguard stays on the Hub: you approve the new device there after comparing its six key words.
+- **Android: scanning and joining need no tick.** **Scan QR code** opens the camera and the first valid invitation joins at once; the box "I accept usage monitoring for this enrollment" that had to be ticked before the camera read anything is gone, and so is the share box. Joining (scan, invitation code or sign-in) accepts usage monitoring and shares the device's sessions with the Hub by default; one line on the screen says so, **What is shared?** shows the full disclosure, and sharing can be changed later on the main screen. The safeguard stays on the Hub: a device that joins with a code waits there for approval (compare its six key words) unless the code was made to approve at once, and a sign-in registration is confirmed on the Hub. **What is shared?** now also explains session sharing, and scanning holds while it is open.
 
 ### Fixed
 
-- **Android: installing an app from the Minion files folder.** On devices where the app's data path goes through a symbolic link (`/data/user/0` -> `/data/data`), `minion apps install` was refused every time with `files_root_unknown` ("the path of the folder of the session contains a symbolic link") and `minion apps status` listed no files, although `minion files_push` had put the APK into the same folder. App install now finds the folder exactly the way the file copy does.
+- **Android: installing an app from the Minion files folder.** On devices where the app's data path goes through a symbolic link (`/data/user/0` -> `/data/data`), `minion apps install` was refused every time with `files_root_unknown` ("the path of the folder of the session contains a symbolic link") and `minion apps status` listed no files, although `minion files push` had put the APK into the same folder. App install now finds the folder exactly the way the file copy does; the folder itself must be a real directory, never a symbolic link, for both.
 
 ## v0.35.0
 

@@ -39,7 +39,9 @@ Joining (scan, invitation code or sign-in) turns usage monitoring on and
 shares the device's terminal sessions with the Hub, without a box to tick;
 the join screen says so in one line, **What is shared?** shows the details,
 and sharing can be changed later on the main screen. Security comes from the
-Hub side: you approve the device there after comparing its six key words.
+Hub side: a device that joins with a code waits there for approval (compare
+its six key words) unless the code was made to approve at once, and a
+sign-in registration is confirmed on the Hub with its code.
 On Hubs that support it, the Hub administrator
 and Worker owner can see usage for every session, including unshared
 sessions. That includes session names, folders, models, timing, token counts
