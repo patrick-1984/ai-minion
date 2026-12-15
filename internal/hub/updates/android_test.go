@@ -78,7 +78,7 @@ func TestAndroidCatalogResolves(t *testing.T) {
 	h.add("v0.35.1", "v0.35.1", false, "3.0")
 	h.add("v0.35.2", "v0.35.1", false, "3.0") // carried
 	h.add("android-v0.35.3", "v0.35.3", false, "3.0")
-	h.add("v0.35.4", "v0.35.4", true, "3.0") // draft
+	h.add("v0.35.4", "v0.35.4", true, "3.0")  // draft
 	h.add("v0.35.5", "v0.35.5", false, "3.0") // malformed
 	h.add("v0.36.0", "v0.36.0", false, "3.0") // other minor
 	h.rels = append(h.rels, version.Release{Tag: "v0.35.9-rc.1", Prerelease: true,
