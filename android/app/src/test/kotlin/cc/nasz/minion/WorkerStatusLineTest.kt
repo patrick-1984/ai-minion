@@ -52,6 +52,13 @@ class WorkerStatusLineTest {
         assertEquals("Setting up", WorkerStatusLine.of(Input(busy = true)))
     }
 
+    // AND-09: Pause work keeps the link; the status says connected with work paused.
+    @Test
+    fun workPausedStaysConnected() {
+        assertEquals(WorkerStatusLine.WORK_PAUSED, WorkerStatusLine.of(running.copy(state = "connected", verified = true, workPaused = true)))
+        assertEquals(WorkerStatusLine.RECONNECTING, WorkerStatusLine.of(running.copy(state = "connected", verified = false, workPaused = true)))
+    }
+
     @Test
     fun reconnectRequestsAreRateLimited() {
         val n = ReconnectNudge(5_000)

@@ -81,8 +81,19 @@ class MainActivity : Activity() {
     private lateinit var chooseProvider: Button
     private lateinit var openSignIn: Button
     private lateinit var start: Button
-    private lateinit var pause: Button
+    // The connection controls (AND-09, AND-27): a stable section of their own at the end of the screen, away from
+    // Install and Update and from the first D-pad focus. Each runs one separate idempotent command.
+    private lateinit var connectionTitle: TextView
+    private lateinit var pauseNote: TextView
+    private lateinit var pauseWork: Button
+    private lateinit var resumeWork: Button
+    private lateinit var disconnect: Button
+    private lateinit var resumeConnection: Button
     private lateinit var stop: Button
+    // Power (AND-07): the facts, the one battery settings action while not exempt, and the HyperOS guide.
+    private lateinit var power: TextView
+    private lateinit var battery: Button
+    private lateinit var hyperOs: Button
     private lateinit var enable: Button
     private lateinit var disable: Button
     private lateinit var forget: Button
@@ -142,6 +153,8 @@ class MainActivity : Activity() {
         // Back from the Install unknown apps page: read the switch again.
         updater.refresh()
         AppInstaller.get(this).launcher = ::confirmUpdate
+        // Back from the battery or app settings: read the power facts again.
+        worker?.refreshPower()
     }
 
     override fun onPause() {
@@ -246,6 +259,8 @@ class MainActivity : Activity() {
         details.addView(usageStatus, row(8))
         updateStatus = label("", 16f, ink)
         details.addView(updateStatus, row(8))
+        power = label("", 15f, ink)
+        details.addView(power, row(8))
 
         done = button("OK, keep running in the background") { keepRunningInBackground() }
         // v0.35.0: the camera reads the QR code of an invitation on the Hub's Add worker page and joins at once.
@@ -257,7 +272,10 @@ class MainActivity : Activity() {
         chooseProvider = button("Choose an identity provider") { chooseProvider() }
         openSignIn = button("Open the sign-in page") { if (signInPage.isNotEmpty()) openSignIn(signInPage) }
         start = button("Start Worker") { worker?.start() }
-        pause = button("Pause") { worker?.pause(model.status == "Paused") }
+        pauseWork = button("Pause work (stay connected)") { worker?.pauseWork() }
+        resumeWork = button("Resume work") { worker?.resumeWork() }
+        disconnect = button("Disconnect from the Hub (privacy)") { worker?.disconnect() }
+        resumeConnection = button("Resume connection") { worker?.resumeConnection() }
         stop = button("Stop Worker") {
             if (model.sessions.toIntOrNull()?.let { it > 0 } == true) {
                 AlertDialog.Builder(this)
@@ -275,8 +293,9 @@ class MainActivity : Activity() {
         installUpdate = button("Install update") { installUpdateNow() }
         // An app install from Minion files waits for the system confirmation (D-pad: no touch on TV).
         installApp = button("Install app") { worker?.confirmAppInstall() }
-        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, pause, stop, enable,
-            disable)) page.addView(action, row(10))
+        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, enable)) {
+            page.addView(action, row(10))
+        }
 
         share = CheckBox(this).apply {
             text = "Share terminal sessions with the Hub"
@@ -304,10 +323,11 @@ class MainActivity : Activity() {
                 .setPositiveButton("Forget") { _, _ -> worker?.forget() }.show()
         }
         page.addView(forget, row(6))
-        clearOverride = button("Clear Hub address override") {
+        clearOverride = button("Clear Hub address override and reconnect") {
             AlertDialog.Builder(this)
                 .setTitle("Clear the Hub address override?")
-                .setMessage("The Worker looks up the Hub's name with this network's DNS again from its next start.")
+                .setMessage("The Worker reconnects at once and looks up the Hub's name with this network's DNS. " +
+                    "Terminal sessions and the enrollment stay.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear") { _, _ -> worker?.clearDialOverride() }.show()
         }
@@ -316,11 +336,21 @@ class MainActivity : Activity() {
         page.addView(allowInstalls, row(6))
         updatePolicy = button("Updates: Automatic") { choosePolicy() }
         page.addView(updatePolicy, row(6))
+        battery = button("Battery: allow Minion to run unrestricted") { openBatterySettings() }
+        page.addView(battery, row(6))
+        hyperOs = button("HyperOS: keep Minion running") { showHyperOsGuide() }
+        page.addView(hyperOs, row(6))
         if (DeviceControl.available) {
             deviceControl = button("Device control") {
                 startActivity(Intent().setClassName(this, "cc.nasz.minion.devicecontrol.DeviceControlActivity"))
             }.also { page.addView(it, row(6)) }
         }
+        connectionTitle = label("Connection", 17f, Color.WHITE, true)
+        page.addView(connectionTitle, row(22))
+        pauseNote = label("", 15f, ink)
+        page.addView(pauseNote, row(6))
+        // Fixed order; each pair shares one slot (only one of the two shows), so nothing moves when a row appears.
+        for (action in listOf(resumeWork, pauseWork, resumeConnection, disconnect, stop, disable)) page.addView(action, row(10))
         return scroll
     }
 
@@ -334,7 +364,8 @@ class MainActivity : Activity() {
         notice.show(value.message)
         hub.show(if (value.hub.isBlank()) "No Hub configured" else "Hub\n${value.hub}")
         dialOverride.show(if (value.dialOverride.isBlank()) "" else
-            "Hub address override\n${HubDialOverride.describe(value.dialOverride)} (TLS still checks the name)")
+            "Hub address override\n${HubDialOverride.describe(value.dialOverride)} (TLS still checks the name)" +
+                if (value.dialOverrideError.isBlank()) "" else "\nLast connection error: ${value.dialOverrideError}")
         val registration = value.registration?.screen(television, ZoneId.systemDefault())
         registrationText.show(registration?.text.orEmpty())
         registrationCode.show(registration?.code.orEmpty())
@@ -363,13 +394,21 @@ class MainActivity : Activity() {
         chooseProvider.visible(registration?.choose == true && !value.busy)
         openSignIn.visible(signInPage.isNotEmpty() && !value.busy)
         start.visible(configured && !value.wanted && !value.busy)
-        pause.visible(value.wanted && !value.busy)
-        pause.text = if (value.status == "Paused") "Resume" else "Pause"
-        stop.visible(running)
+        val connection = PauseControls.buttons(value.pauseMode, value.wanted, value.busy, value.pauseBusy, value.unattended)
+        pauseWork.visible(connection.pauseWork)
+        resumeWork.visible(connection.resumeWork || (value.pauseError.isNotEmpty() && value.pauseMode == PauseControls.WORK))
+        disconnect.visible(connection.disconnect)
+        resumeConnection.visible(connection.resumeConnection)
+        pauseNote.show(PauseControls.explanation(value.pauseMode, value.pauseError, value.unattended))
+        stop.visible(connection.stop)
         stop.text = Autostart.stopLabel(value.boot)
         enable.visible(configured && !value.boot && !value.busy)
         enable.text = Autostart.enableLabel(running)
         disable.visible(configured && value.boot && !value.busy)
+        connectionTitle.visible(connection.stop || disable.visibility == View.VISIBLE)
+        power.show(if (configured) powerText(value) else "")
+        battery.visible(configured && !value.busy && BatteryExemption.offer(value.power.exempt))
+        hyperOs.visible(configured && !value.busy && xiaomi)
         share.visible(configured && !value.busy)
         // A local setting: it can be switched off before the first pairing.
         fileTransfer.visible(!value.busy)
@@ -377,7 +416,7 @@ class MainActivity : Activity() {
         reviewUsage.visible(value.usage?.accepted == false && !value.busy)
         // A saved registration without a saved Hub (a first setup that stopped in between) can be dropped here.
         forget.visible((configured || value.registrationSaved) && !value.wanted && !value.busy)
-        clearOverride.visible(value.dialOverride.isNotBlank() && !value.wanted && !value.busy)
+        clearOverride.visible(value.dialOverride.isNotBlank() && !value.busy)
         val update = value.update
         updateStatus.show(if (configured) updateText(update) else "")
         installUpdate.visible(update.offer && !value.busy)
@@ -393,10 +432,13 @@ class MainActivity : Activity() {
             it.text = value.deviceControl.ifEmpty { "Device control: off" }
         }
         val controls = listOfNotNull(
-            chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, pause, stop, enable, disable, share, fileTransfer,
-            reviewUsage, forget, clearOverride, allowInstalls, updatePolicy, deviceControl,
+            chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, enable, share, fileTransfer,
+            reviewUsage, forget, clearOverride, allowInstalls, updatePolicy, battery, hyperOs, deviceControl,
         )
         for (control in controls) control.isEnabled = worker != null
+        val connectionControls = listOf(pauseWork, resumeWork, disconnect, resumeConnection, stop, disable)
+        for (control in connectionControls) control.isEnabled = worker != null && connection.enabled
+        // The first D-pad focus never lands on a connection control.
         if (television && currentFocus == null) {
             controls.firstOrNull { it.isEnabled && it.visibility == View.VISIBLE }?.requestFocus()
         }
@@ -534,6 +576,74 @@ class MainActivity : Activity() {
         } catch (_: SecurityException) {
             Toast.makeText(this, "Android could not show the install confirmation.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    // AND-07: one settings action, never a prerequisite or a reminder. The direct exemption request only for
+    // Minion's own distribution; a Google Play copy opens the standard battery optimization settings.
+    @Suppress("DEPRECATION", "BatteryLife")
+    private fun openBatterySettings() {
+        val installer = runCatching {
+            if (Build.VERSION.SDK_INT >= 30) packageManager.getInstallSourceInfo(packageName).installingPackageName
+            else packageManager.getInstallerPackageName(packageName)
+        }.getOrNull()
+        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        val list = buildList {
+            if (BatteryExemption.directRequest(installer)) {
+                add(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }
+            add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            add(details)
+        }
+        for (intent in list) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: ActivityNotFoundException) {
+            } catch (_: SecurityException) {
+            }
+        }
+        Toast.makeText(this, "Android has no battery settings page for this.", Toast.LENGTH_LONG).show()
+    }
+
+    // AND-07: the short HyperOS guide; Android does not report these vendor settings, so the screen shows them unknown.
+    private fun showHyperOsGuide() {
+        AlertDialog.Builder(this)
+            .setTitle("Keep Minion running on HyperOS")
+            .setMessage(
+                "1. Autostart: in Minion's app settings turn on Autostart.\n" +
+                    "2. Battery saver: choose No restrictions for Minion.\n" +
+                    "3. Recents: open Recents, long-press Minion and lock it, so that clearing Recents does not close it.\n\n" +
+                    "Android does not tell apps these settings, so Minion shows them as unknown."
+            )
+            .setNegativeButton("Close", null)
+            .setPositiveButton("Open app settings") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } catch (_: ActivityNotFoundException) {
+                } catch (_: SecurityException) {
+                }
+            }
+            .show()
+    }
+
+    // AND-07: the real power facts; vendor settings are unknown.
+    private fun powerText(value: WorkerView): String {
+        val p = value.power
+        fun yesNo(v: Boolean?) = when (v) { true -> "yes"; false -> "no"; null -> "unknown" }
+        val battery = when (p.exempt) { true -> "unrestricted"; false -> "optimized"; null -> "unknown" }
+        val lines = mutableListOf(
+            "Power  battery use: $battery · charging: ${yesNo(p.charging)} · device idle: ${yesNo(p.idle)} · " +
+                "background restricted: ${yesNo(p.backgroundRestricted)} · keep-awake: ${if (p.wakeLockHeld) "held" else "not held"}",
+        )
+        val times = mutableListOf<String>()
+        if (p.lastNetworkTransition.isNotBlank()) times.add("last network change: ${p.lastNetworkTransition}")
+        if (p.lastHeartbeat.isNotBlank()) times.add("last Hub heartbeat: ${p.lastHeartbeat}")
+        if (times.isNotEmpty()) lines.add(times.joinToString(" · "))
+        if (xiaomi) lines.add("HyperOS autostart and Recents lock: unknown (Android does not report them)")
+        if (value.startupRejected.isNotBlank()) {
+            lines.add("Android refused a start in the background (${value.startupRejected}); Minion retries and starts when opened.")
+        }
+        return lines.joinToString("\n")
     }
 
     private fun choosePolicy() {
@@ -812,6 +922,8 @@ class MainActivity : Activity() {
     private val ink = Color.parseColor("#CFD8DA")
 
     private val hasCamera by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
+
+    private val xiaomi by lazy { Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco") }
 
     private companion object {
         // The request code of the scan screen.

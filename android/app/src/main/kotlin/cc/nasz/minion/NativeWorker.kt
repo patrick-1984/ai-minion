@@ -43,9 +43,20 @@ internal class NativeWorker(private val context: Context) {
     private val cancellation = AtomicLong()
     private var prepared = false
 
+    // The last stderr bytes of the long-lived children (tmux, worker run), in memory only, for the exit evidence
+    // of AND-08. Removed when the service reads them.
+    private val tails = java.util.concurrent.ConcurrentHashMap<java.lang.Process, StderrTail>()
+
     fun startTmux(): java.lang.Process {
         prepare()
-        return start("libtmux.so", listOf("-S", tmuxSocket.path, "-f", tmuxConfig.path, "-D"))
+        return start("libtmux.so", listOf("-S", tmuxSocket.path, "-f", tmuxConfig.path, "-D"), keepStderr = true)
+    }
+
+    /** The redacted summary of a child's last stderr lines ("" for none); forgets the child. */
+    fun stderrSummary(process: java.lang.Process?): String {
+        if (process == null) return ""
+        val tail = tails.remove(process) ?: return ""
+        return ExitEvidence.stderrSummary(tail.text())
     }
 
     fun tmuxReady(): Boolean = tmuxSocket.exists() &&
@@ -62,7 +73,7 @@ internal class NativeWorker(private val context: Context) {
         val control = if (DeviceControl.available) DeviceControl.get(context) else null
         val token = control?.startBridge(bridgeSocket)
         val extra = if (token != null) mapOf(BRIDGE_ENVIRONMENT to bridgeSocket.path) else emptyMap()
-        val process = try { start("libminion.so", listOf("worker", "run"), extra = extra) } catch (e: Exception) {
+        val process = try { start("libminion.so", listOf("worker", "run"), extra = extra, keepStderr = true) } catch (e: Exception) {
             control?.stopBridge()
             throw e
         }
@@ -104,6 +115,16 @@ internal class NativeWorker(private val context: Context) {
 
     fun workerCommand(vararg args: String): Boolean =
         run("libminion.so", listOf("worker") + args, timeout = 8).success
+
+    // A Worker command that may wait longer than the default (the hard pause waits for the Hub link to close).
+    fun workerCommandWithin(timeoutSeconds: Long, vararg args: String): Boolean =
+        run("libminion.so", listOf("worker") + args, timeout = timeoutSeconds).success
+
+    // A Worker command that prints one JSON object (--json); null when it failed.
+    fun workerJson(vararg args: String): JSONObject? {
+        val result = run("libminion.so", listOf("worker") + args, timeout = 8, capture = true)
+        return if (result.success && result.output.isNotBlank()) runCatching { JSONObject(result.output) }.getOrNull() else null
+    }
 
     fun report(): JSONObject? {
         val result = run("libminion.so", listOf("worker", "status", "--json"), timeout = 4, capture = true)
@@ -230,6 +251,7 @@ internal class NativeWorker(private val context: Context) {
 
     private fun start(
         binary: String, args: List<String>, stdout: File? = null, extra: Map<String, String> = emptyMap(),
+        keepStderr: Boolean = false,
     ): java.lang.Process {
         prepare()
         val executable = File(nativeDir, binary)
@@ -238,7 +260,7 @@ internal class NativeWorker(private val context: Context) {
         val builder = ProcessBuilder(listOf(launcher.path, Process.myPid().toString(), executable.path) + args)
             .directory(home)
             .redirectOutput(stdout ?: nullFile)
-            .redirectError(nullFile)
+        if (keepStderr) builder.redirectError(ProcessBuilder.Redirect.PIPE) else builder.redirectError(nullFile)
         builder.environment().apply {
             keys.removeAll { it.startsWith("MINION_") || it.startsWith("XDG_") || it.startsWith("LC_") }
             remove("TMUX")
@@ -264,7 +286,27 @@ internal class NativeWorker(private val context: Context) {
             // Read on every start, so it survives Worker, app and device restarts.
             HubDialOverride.saved(context).takeIf { it.isNotBlank() }?.let { put(HubDialOverride.ENVIRONMENT, it) }
         }
-        return builder.start()
+        val process = builder.start()
+        if (keepStderr) drainStderr(process, binary)
+        return process
+    }
+
+    // Reads a child's stderr until it ends, keeping only the last bytes in memory (a full pipe would block it).
+    private fun drainStderr(process: java.lang.Process, name: String) {
+        val tail = StderrTail()
+        tails[process] = tail
+        Thread({
+            runCatching {
+                process.errorStream.use { input ->
+                    val buffer = ByteArray(4096)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        tail.append(buffer, n)
+                    }
+                }
+            }
+        }, "stderr-$name").apply { isDaemon = true }.start()
     }
 
     private data class Result(val success: Boolean, val output: String = "")
