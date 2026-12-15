@@ -140,8 +140,9 @@ and cache the binaries. They run the race tests of packages selected by
 `scripts/check-race-packages.sh tmux`.
 
 An Android app fix can ship alone: the tag `android-vX.Y.Z` runs
-`.github/workflows/android-release.yml`, which tests the commit, builds and
-signs the APK through `android-apk.yml` and publishes a release with only
+`.github/workflows/android-release.yml`, which tests the commit while
+`android-apk.yml` builds the APK, signs it (`android-sign.yml`) only after
+both passed and publishes a release with only
 `minion-android-X.Y.Z.apk`, `checksums.txt` and `checksums.txt.sigstore.json`
 (never marked latest; `release.yml` and `publish.yml` do not run). Pick an
 X.Y.Z between the newest full release and the next one, and never tag a full
@@ -195,6 +196,29 @@ To rebuild a draft with another selection, run the workflow on the tag:
 `gh workflow run release.yml --ref vX.Y.Z -f artifacts=worker-linux,worker-packages`.
 The input replaces the file. A dispatched run leaves a draft; publish it with
 `gh workflow run publish.yml -f tag=vX.Y.Z`, which runs the smoke tests first.
+
+### What a release runs
+
+1. Plan (about a minute): `scripts/release/select.sh` resolves the artifacts
+   and the previous release and verifies its signed manifest;
+   `scripts/release/ci-evidence.sh` looks for a successful `ci.yml` and
+   `e2e.yml` run of the same tree: the tagged commit itself, or the release
+   pull request whose tested merge commit has the tag's tree. It waits for
+   such a run that is still in progress (up to 45 minutes) and fails the
+   release on a failed one. Without a matching run the release runs that
+   workflow itself.
+2. Build: one job per selected artifact, in parallel with any test workflow
+   the release has to run itself.
+3. Draft: carry, Hub image (built or carried), `checksums.txt`,
+   `release-manifest.json`, signatures, draft upload.
+4. Publish (`publish.yml`): the install smoke tests run for the rebuilt
+   artifacts only (deb and rpm for `worker-packages`, the image for
+   `hub-image`, macOS for `worker-macos`, Windows for `worker-windows`;
+   `bootstrap.sh` always). Carried artifacts were smoke-tested in the release
+   that built them.
+
+So merge the release pull request after its CI is green, then push the tag:
+the tag run then reuses those results instead of running them again.
 
 Build an artifact locally the same way CI does, for example
 `scripts/release/build-worker-linux.sh v0.0.0-rc.1 /tmp/out`
