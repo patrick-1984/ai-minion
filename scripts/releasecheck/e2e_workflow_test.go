@@ -9,8 +9,8 @@ import (
 
 // Story 9.6: the container end-to-end job is a gate. e2e.yml runs on the right
 // pull requests and on every tag; release.yml repeats its jobs on the tagged
-// commit and its release job needs them, so goreleaser cannot run (and no
-// draft, image push or signature happens) when an end-to-end job failed. These
+// commit. The release job requires success from both jobs before it can create
+// a draft, push an image or sign an artifact. These
 // tests read the workflow files as text, like the other tests of this package,
 // and check what the jobs run and what gates what, not how it is spelled.
 
@@ -20,7 +20,7 @@ func TestE2EWorkflowTriggers(t *testing.T) {
 	mustContain(t, "on", on, "pull_request:", "push:", "tags:", `- "**"`) // every tag
 	mustNotContain(t, "on", on, "branches:")
 	for _, p := range []string{"internal/hub/**", "internal/worker/**", "internal/transport/**", "cmd/**", "test/e2e/**",
-		"Makefile", ".goreleaser.yaml", ".ko.yaml", "deploy/**", "go.mod", ".github/workflows/e2e.yml",
+		"Makefile", "scripts/release/**", ".ko.yaml", "deploy/**", "go.mod", ".github/workflows/e2e.yml",
 		".github/workflows/release.yml", "scripts/releasecheck/**"} {
 		mustContain(t, "pull_request paths", on, "- "+p+"\n")
 	}
@@ -118,7 +118,7 @@ func TestE2EWorkflowIsPinnedAndHasNoSecretsOrWrites(t *testing.T) {
 
 // Every command e2e.yml runs is run, verbatim, by the tag-only copies in
 // release.yml, and the release job needs those copies.
-func TestReleaseWorkflowGatesGoreleaserOnTheE2EJobs(t *testing.T) {
+func TestReleaseWorkflowGatesDraftAssemblyOnTheE2EJobs(t *testing.T) {
 	e2e := readRepoFile(t, ".github/workflows/e2e.yml")
 	rel := readRepoFile(t, ".github/workflows/release.yml")
 

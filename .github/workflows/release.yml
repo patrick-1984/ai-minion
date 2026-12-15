@@ -1,17 +1,10 @@
 # Release pipeline (Story 9.1, AD-24). Actions are pinned to commit SHAs (the
 # comment gives the tag).
 #
-# A vX.Y.Z or vX.Y.Z-rc.N tag runs the full CI test suite on that exact commit
-# ("tests-*" jobs below, the same commands as ci.yml). GoReleaser rebuilds the
-# planned Worker and Hub deliverables and signs the combined new and carried
-# assets in a DRAFT release. The image is tagged with the exact version. The draft is
-# published, and the channel tags (X.Y, X, latest) move, only by Story 9.7
-# after the install smoke tests. This workflow never publishes and never moves
-# a channel tag.
-#
-# On pull requests that touch release files only the "snapshot" job runs: it
-# checks the goreleaser configuration, builds a snapshot without publishing,
-# runs the native snapshot smoke tests and asserts the image platforms.
+# A vX.Y.Z or vX.Y.Z-rc.N tag tests the tagged commit and builds the selected
+# artifacts in parallel. The release job assembles and signs the new and
+# verified carried assets in a draft. publish.yml runs the exact-asset install
+# smoke tests before promotion and any image channel moves.
 name: release
 
 on:
@@ -21,18 +14,27 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"
   pull_request:
     paths:
-      - .goreleaser.yaml
       - .ko.yaml
       - .github/workflows/release.yml
+      - .github/workflows/android-apk.yml
       - deploy/**
+      - release/ARTIFACTS
+      - scripts/android/**
       - scripts/assert-image-platforms.sh
       - scripts/assert-native-packages.sh
+      - scripts/check-headless.sh
       - scripts/release-manifest.sh
-      - scripts/release-plan.sh
-      - scripts/release-assets.sh
-      - scripts/retag-release-image.sh
+      - scripts/release/**
       - scripts/releasecheck/**
+      - scripts/tray-package.sh
+      - test/smoke/**
       - Makefile
+  workflow_dispatch:
+    inputs:
+      artifacts:
+        description: Comma-separated artifact names or all. Select a release tag as the ref.
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -42,7 +44,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GORELEASER_VERSION: v2.20.0
   KO_VERSION: v0.19.1
   COSIGN_VERSION: v3.1.4
   SYFT_VERSION: v1.20.0
@@ -60,11 +61,15 @@ env:
   MINION_PROTOCOL_MAX: "3.0"
 
 jobs:
-  # ---------------------------------------------------------------- PR and tag
   snapshot:
     name: snapshot build and smoke tests
     runs-on: ubuntu-latest
     steps:
+      - name: A manual build requires a release tag
+        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
+        run: |
+          echo "Select a vX.Y.Z or vX.Y.Z-rc.N tag for a manual release build." >&2
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -72,70 +77,90 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
+      - name: Release scripts and configuration tests
+        run: go test -race -count=1 ./scripts/releasecheck/...
       - name: Install syft (SBOM per archive)
-        if: github.event_name == 'pull_request'
+        if: github.ref_type != 'tag'
         uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
         with:
           syft-version: ${{ env.SYFT_VERSION }}
+      - name: Install nfpm v2.48.0
+        if: github.ref_type != 'tag'
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
       - name: Install ko ${{ env.KO_VERSION }}
-        if: github.event_name == 'pull_request'
+        if: github.ref_type != 'tag'
         uses: ko-build/setup-ko@61b4d1d396f5b2e7d6bb6fefdce3dc38d1a13445 # v0.10
         with:
           version: ${{ env.KO_VERSION }}
-      - name: Install rpm (to list the rpm packages)
-        if: github.event_name == 'pull_request'
-        run: sudo apt-get update && sudo apt-get install -y rpm
-      # goreleaser must be on PATH before the tests: TestGoreleaserCheck, the one
-      # test that executes goreleaser, skips itself when it is missing.
-      - name: Install goreleaser ${{ env.GORELEASER_VERSION }}
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: ${{ env.GORELEASER_VERSION }}
-          install-only: true
-      - name: Release scripts and configuration tests
-        run: go test -race -count=1 ./scripts/releasecheck/...
-      - name: goreleaser check
-        run: goreleaser check
-      - name: Snapshot build (make snapshot, nothing is published)
-        if: github.event_name == 'pull_request'
+      - name: Snapshot build
+        if: github.ref_type != 'tag'
         run: make snapshot
-      - name: Native snapshot smoke tests (host binary, deb and rpm file lists)
-        if: github.event_name == 'pull_request'
+      - name: Assert the version and architecture of every archived Worker
+        if: github.ref_type != 'tag'
         run: |
           set -euo pipefail
-          bin=$(ls dist/minion_linux_amd64_*/minion)
-          out="$("$bin" version)"
-          echo "$out"
-          echo "$out" | grep -E '^version: v.+'
-          scripts/assert-native-packages.sh dist
-      - name: Assert the image platforms on a full OCI index (not the snapshot image)
-        if: github.event_name == 'pull_request'
+          v=0.0.0-rc.1
+          work="$RUNNER_TEMP/snapshot-smoke"
+          for target in linux/amd64 linux/arm64 linux/armv7 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*}
+            arch=${target#*/}
+            dir="$work/$os-$arch"
+            mkdir -p "$dir"
+            if [ "$os" = windows ]; then
+              unzip -q "dist/minion_${v}_${os}_${arch}_preview.zip" -d "$dir"
+              binary=$(find "$dir" -type f -name minion.exe)
+            else
+              tar -xzf "dist/minion_${v}_${os}_${arch}.tar.gz" -C "$dir"
+              binary=$(find "$dir" -type f -name minion)
+            fi
+            info=$(go version -m "$binary")
+            grep -Fxq $'	build	GOOS='"$os" <<<"$info"
+            grep -Fxq $'	build	GOARCH='"${arch%v7}" <<<"$info"
+            if [ "$arch" = armv7 ]; then grep -Eq $'^	build	GOARM=7(,hardfloat)?$' <<<"$info"; fi
+            if [ "$target" = linux/amd64 ]; then
+              "$binary" version | grep -Fx "version: v$v"
+            fi
+          done
+      - name: Install rpm to inspect the assembled package files
+        if: github.ref_type != 'tag'
+        run: sudo apt-get update && sudo apt-get install -y rpm
+      - name: Check the assembled Debian and RPM packages on every architecture
+        if: github.ref_type != 'tag'
+        run: scripts/assert-native-packages.sh dist
+      - name: Assert the Hub image platforms in an OCI layout
+        if: github.ref_type != 'tag'
         run: scripts/assert-image-platforms.sh
 
-  # ------------------------------------------------------------------ tag only
   plan:
-    name: determine changed release components
+    name: select release artifacts
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     outputs:
       previous: ${{ steps.plan.outputs.previous }}
-      hub: ${{ steps.plan.outputs.hub }}
-      worker: ${{ steps.plan.outputs.worker }}
-      android: ${{ steps.plan.outputs.android }}
-      tray: ${{ steps.plan.outputs.tray }}
+      built: ${{ steps.plan.outputs.built }}
+      carried: ${{ steps.plan.outputs.carried }}
+      linux: ${{ steps.plan.outputs.linux }}
+      build_linux: ${{ steps.plan.outputs.build_linux }}
+      build_tray_macos: ${{ steps.plan.outputs.build_tray_macos }}
+      build_android: ${{ steps.plan.outputs.build_android }}
+      build_hub: ${{ steps.plan.outputs.build_hub }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Plan the release from reachable stable tags
+      - name: Select artifacts for the exact tag
         id: plan
         env:
           TAG: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          ARTIFACTS: ${{ inputs.artifacts }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          scripts/release-plan.sh "$TAG" | tee -a "$GITHUB_OUTPUT"
+          args=("$TAG")
+          if [ "$EVENT_NAME" = workflow_dispatch ]; then args+=("$ARTIFACTS"); fi
+          scripts/release/select.sh "${args[@]}" | tee -a "$GITHUB_OUTPUT"
 
   # The same checks as ci.yml, run on the exact tagged commit (ci.yml does not
   # run for tags). Keep the commands in step with ci.yml;
@@ -353,18 +378,98 @@ jobs:
       - name: Hub image and native Worker, direct and behind a reverse proxy
         run: test/e2e/docker/run.sh all
 
-  # The optional desktop tray (tray.yml): built and smoke-tested here, then
-  # signed with everything else through checksums.txt (see tray-dist below).
-  tray:
-    name: desktop tray archives
+  build-linux:
+    name: build ${{ matrix.artifact }}
     needs: plan
-    if: github.ref_type == 'tag' && needs.plan.outputs.tray == 'true'
-    uses: ./.github/workflows/tray.yml
+    if: github.ref_type == 'tag' && needs.plan.outputs.build_linux == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        artifact: ${{ fromJSON(needs.plan.outputs.linux) }}
+    env:
+      TAG: ${{ github.ref_name }}
+      ARTIFACT: ${{ matrix.artifact }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Install syft (SBOM per archive)
+        if: matrix.artifact == 'worker-linux' || matrix.artifact == 'worker-macos' || matrix.artifact == 'worker-windows'
+        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          syft-version: ${{ env.SYFT_VERSION }}
+      - name: Install nfpm v2.48.0
+        if: matrix.artifact == 'worker-packages'
+        run: go install github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.48.0
+      - name: Build the selected artifact
+        run: scripts/release/build-"$ARTIFACT".sh "$TAG" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-${{ matrix.artifact }}
+          path: out/*
+          if-no-files-found: error
+
+  build-tray-macos:
+    name: build tray-macos
+    needs: plan
+    if: github.ref_type == 'tag' && needs.plan.outputs.build_tray_macos == 'true'
+    runs-on: macos-latest
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Build the universal tray archive
+        run: scripts/release/build-tray-macos.sh "$TAG" out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-tray-macos
+          path: out/*
+          if-no-files-found: error
+
+  smoke-tray-windows:
+    name: smoke test the Windows amd64 tray archive
+    needs: [plan, build-linux]
+    if: >-
+      github.ref_type == 'tag' &&
+      needs.plan.result == 'success' &&
+      needs.build-linux.result == 'success' &&
+      contains(fromJSON(needs.plan.outputs.built), 'tray-windows')
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-tray-windows
+          path: pkg
+      - name: Extract the amd64 archive and start the tray with --version
+        env:
+          TAG: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          $version = $env:TAG.Substring(1)
+          $name = "minion-tray-$version-windows-amd64"
+          $archive = Join-Path "pkg" "$name.zip"
+          $d = Join-Path $env:RUNNER_TEMP "tray-smoke"
+          New-Item -ItemType Directory -Path $d | Out-Null
+          Expand-Archive -LiteralPath $archive -DestinationPath $d
+          $exe = Join-Path $d "$name/minion-tray.exe"
+          # A GUI-subsystem exe has no console: wait for it and check the exit code.
+          $p = Start-Process -FilePath $exe -ArgumentList "--version" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "minion-tray --version exited with $($p.ExitCode)" }
 
   android-apk:
     name: signed Android Worker APK
     needs: plan
-    if: github.ref_type == 'tag' && needs.plan.outputs.android == 'true'
+    if: github.ref_type == 'tag' && needs.plan.outputs.build_android == 'true'
     uses: ./.github/workflows/android-apk.yml
     with:
       version: ${{ github.ref_name }}
@@ -372,11 +477,10 @@ jobs:
       MINION_ANDROID_KEYSTORE_BASE64: ${{ secrets.MINION_ANDROID_KEYSTORE_BASE64 }}
       MINION_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MINION_ANDROID_KEYSTORE_PASSWORD }}
 
-  # goreleaser runs only when every test job passed on this exact commit.
   release:
-    name: goreleaser (draft release)
-    # Check every result explicitly because GitHub otherwise skips a job with
-    # any skipped dependency. Only components omitted by the plan may skip.
+    name: assemble and sign the draft release
+    # GitHub otherwise skips a job with any skipped dependency. Require the exact
+    # expected result for selected and unselected artifact jobs.
     if: >-
       !cancelled() && github.ref_type == 'tag' &&
       needs.plan.result == 'success' &&
@@ -389,10 +493,14 @@ jobs:
       needs.tests-cross.result == 'success' &&
       needs.tests-e2e.result == 'success' &&
       needs.e2e-docker.result == 'success' &&
-      ((needs.plan.outputs.tray == 'true' && needs.tray.result == 'success') ||
-       (needs.plan.outputs.tray == 'false' && needs.tray.result == 'skipped')) &&
-      ((needs.plan.outputs.android == 'true' && needs.android-apk.result == 'success') ||
-       (needs.plan.outputs.android == 'false' && needs.android-apk.result == 'skipped'))
+      ((needs.plan.outputs.build_linux == 'true' && needs.build-linux.result == 'success') ||
+       (needs.plan.outputs.build_linux == 'false' && needs.build-linux.result == 'skipped')) &&
+      ((needs.plan.outputs.build_tray_macos == 'true' && needs.build-tray-macos.result == 'success') ||
+       (needs.plan.outputs.build_tray_macos == 'false' && needs.build-tray-macos.result == 'skipped')) &&
+      ((contains(fromJSON(needs.plan.outputs.built), 'tray-windows') && needs.smoke-tray-windows.result == 'success') ||
+       (!contains(fromJSON(needs.plan.outputs.built), 'tray-windows') && needs.smoke-tray-windows.result == 'skipped')) &&
+      ((needs.plan.outputs.build_android == 'true' && needs.android-apk.result == 'success') ||
+       (needs.plan.outputs.build_android == 'false' && needs.android-apk.result == 'skipped'))
     needs:
       - plan
       - snapshot
@@ -404,7 +512,9 @@ jobs:
       - tests-cross
       - tests-e2e
       - e2e-docker
-      - tray
+      - build-linux
+      - build-tray-macos
+      - smoke-tray-windows
       - android-apk
     runs-on: ubuntu-latest
     permissions:
@@ -414,10 +524,6 @@ jobs:
     env:
       TAG: ${{ github.ref_name }}
       PREVIOUS: ${{ needs.plan.outputs.previous }}
-      BUILD_HUB: ${{ needs.plan.outputs.hub }}
-      MINION_BUILD_WORKER: ${{ needs.plan.outputs.worker }}
-      BUILD_ANDROID: ${{ needs.plan.outputs.android }}
-      BUILD_TRAY: ${{ needs.plan.outputs.tray }}
       SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
       OIDC_ISSUER: https://token.actions.githubusercontent.com
     steps:
@@ -425,133 +531,86 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: The tag must be vX.Y.Z or vX.Y.Z-rc.N
-        run: |
-          echo "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$'
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: go.mod
-      # The tray archives (named minion-tray-*, never matching the minion_*
-      # globs) go into the checksums.txt that goreleaser signs and are uploaded
-      # with the other assets (.goreleaser.yaml, checksum and release extra_files).
-      - name: Desktop tray archives (covered by the signed checksums.txt)
-        if: needs.plan.outputs.tray == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: tray-*
-          path: tray-dist
-          merge-multiple: true
-      - name: Android APK (covered by the signed checksums.txt)
-        if: needs.plan.outputs.android == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: android-apk-signed
-          path: android-dist
-      - name: Install cosign ${{ env.COSIGN_VERSION }}
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
-        with:
-          cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Install syft (SBOM per archive)
-        if: needs.plan.outputs.worker == 'true'
-        uses: anchore/sbom-action/download-syft@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
-        with:
-          syft-version: ${{ env.SYFT_VERSION }}
-      - name: Log in to ghcr.io (the token goes through stdin, not argv)
-        env:
-          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-      # goreleaser pushes the image before it uploads the release assets, and
-      # "draft: true" does not reject an existing public release. A rerun after
-      # promotion (Story 9.7) must therefore fail here, before anything is
-      # pushed. A failed lookup also fails the step (fail closed).
       - name: The release must be absent or still a draft (before anything is pushed)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
-            --jq ".[] | select(.tag_name == \"${TAG}\") | .draft" > "$RUNNER_TEMP/release-draft-state"
-          if grep -qFxv true "$RUNNER_TEMP/release-draft-state"; then
-            echo "release ${TAG} is already published; refusing to rebuild it" >&2
-            exit 1
-          fi
-      - name: Stage verified copies and resolve component build tags
+          . scripts/release/lib.sh
+          release_require_tag "$TAG"
+          release_draft_state "$TAG"
+      - name: Worker and tray payloads
+        if: needs.plan.outputs.build_linux == 'true' || needs.plan.outputs.build_tray_macos == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+      - name: Android APK
+        if: needs.plan.outputs.build_android == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-apk-signed
+          path: dist
+      - name: Install cosign ${{ env.COSIGN_VERSION }}
+        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Stage verified copies and resolve artifact build tags
         id: components
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILT: ${{ needs.plan.outputs.built }}
+          CARRIED: ${{ needs.plan.outputs.carried }}
         run: |
           set -euo pipefail
-          scripts/release-assets.sh "$RUNNER_TEMP/previous-assets" | tee -a "$GITHUB_OUTPUT"
-      - name: Install goreleaser ${{ env.GORELEASER_VERSION }}
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+          mkdir -p dist
+          names=$(jq -r '.[]' <<<"$CARRIED")
+          origins='{}'
+          if [ -n "$names" ]; then
+            mapfile -t carried <<<"$names"
+            origins=$(scripts/release/carry.sh "$PREVIOUS" "$TAG" dist "${carried[@]}")
+          fi
+          components=$(jq -cn --arg tag "$TAG" --argjson built "$BUILT" --argjson carried "$origins" \
+            '$carried + (reduce $built[] as $name ({}; .[$name] = $tag))')
+          worker=$(jq -er '."worker-linux"' <<<"$components")
+          android=$(jq -er '."android-apk"' <<<"$components")
+          printf 'components=%s\nworker=%s\nandroid=%s\n' "$components" "$worker" "$android" >>"$GITHUB_OUTPUT"
+      - name: Check that the release payloads are complete and generate their checksums
+        run: scripts/release/checksums.sh "$TAG" dist
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: needs.plan.outputs.build_hub == 'true'
         with:
-          distribution: goreleaser
-          version: ${{ env.GORELEASER_VERSION }}
-          install-only: true
-      - name: goreleaser release (draft)
+          go-version-file: go.mod
+      - name: Install ko ${{ env.KO_VERSION }}
+        if: needs.plan.outputs.build_hub == 'true'
+        uses: ko-build/setup-ko@61b4d1d396f5b2e7d6bb6fefdce3dc38d1a13445 # v0.10
+        with:
+          version: ${{ env.KO_VERSION }}
+      - name: Log in to ghcr.io
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MINION_WORKER_RELEASE: ${{ steps.components.outputs.worker }}
-          MINION_ANDROID_RELEASE: ${{ steps.components.outputs.android }}
-          # Bind goreleaser to the triggering tag. Without it goreleaser picks
-          # the newest tag on the commit by version sort, and vX.Y.Z-rc.N sorts
-          # after vX.Y.Z when both point at the same commit.
-          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          skip=()
-          if [ "$MINION_BUILD_WORKER" = false ]; then skip+=(--skip=archive,nfpm,sbom); fi
-          if [ "$BUILD_HUB" = false ]; then skip+=(--skip=ko); fi
-          goreleaser release --clean "${skip[@]}"
-      # Every component has its payload in the signed checksums.txt, rebuilt
-      # or carried: a component release whose only rebuilt asset went missing
-      # must stop here.
-      - name: Every component has its payloads in checksums.txt
-        run: |
-          set -euo pipefail
-          v=${TAG#v}
-          for name in "minion-android-${v}.apk" "minion_${v}_linux_amd64.tar.gz" "minion_${v}_windows_amd64_preview.zip" \
-            "minion_${v}_darwin_arm64.tar.gz" "minion-tray-${v}-linux-amd64.tar.gz"; do
-            awk -v n="$name" '$2 == n || $2 == "*" n { found = 1 } END { exit !found }' dist/checksums.txt ||
-              { echo "dist/checksums.txt lists no $name" >&2; exit 1; }
-          done
-      # The digest comes from what THIS run pushed (goreleaser's
-      # dist/artifacts.json), never from the tag alone: a registry lookup could
-      # return an earlier index of a rebuilt draft. The tag is looked up once,
-      # only to cross-check that digest. Everything after this step uses
-      # IMAGE_REF and never names the image by tag.
-      - name: Resolve the pushed image digest
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build or carry the Hub image
         id: image
         env:
-          BASE_DIGEST: ${{ steps.components.outputs.base_digest }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_HUB: ${{ needs.plan.outputs.build_hub }}
+          WORKER_RELEASE: ${{ steps.components.outputs.worker }}
+          ANDROID_RELEASE: ${{ steps.components.outputs.android }}
         run: |
           set -euo pipefail
+          out="$RUNNER_TEMP/release-image"
           if [ "$BUILD_HUB" = true ]; then
-            digest=$(jq -r '[.[] | select((.type // "") | test("Docker|Image"; "i"))
-                             | (.extra.digest // .extra.Digest // ((.name // "") + " " + (.path // "") | capture("@(?<d>sha256:[0-9a-f]{64})").d? // empty))]
-                            | unique | if length == 1 then .[0] else empty end' dist/artifacts.json)
+            scripts/release/build-hub-image.sh "$TAG" "$out" "$WORKER_RELEASE" "$ANDROID_RELEASE"
           else
-            digest=$BASE_DIGEST
-            scripts/retag-release-image.sh "$TAG" "$PREVIOUS" "$digest"
+            scripts/release/carry-hub-image.sh "$TAG" "$PREVIOUS" "$out"
           fi
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "no single image digest for $TAG: '$digest'" >&2; exit 1; }
+          ref=$(cat "$out/hub-image.ref")
+          [[ "$ref" =~ ^ghcr\.io/patrick-1984/minion@sha256:[0-9a-f]{64}$ ]]
           registry=$(docker buildx imagetools inspect "ghcr.io/patrick-1984/minion:${TAG}" --format '{{json .Manifest}}' | jq -r .digest)
-          [ "$registry" = "$digest" ] || { echo "registry has ${registry} for ${TAG}, this run pushed ${digest}" >&2; exit 1; }
-          if [ "$BUILD_HUB" = false ]; then cosign sign --yes "ghcr.io/patrick-1984/minion@${digest}"; fi
-          echo "ref=ghcr.io/patrick-1984/minion@${digest}" >> "$GITHUB_OUTPUT"
-      - name: Verify the signatures just made (checksums and image)
-        env:
-          IMAGE_REF: ${{ steps.image.outputs.ref }}
-        run: |
-          set -euo pipefail
-          cosign verify-blob \
-            --bundle dist/checksums.txt.sigstore.json \
-            --certificate-identity "$SIGNER_IDENTITY" \
-            --certificate-oidc-issuer "$OIDC_ISSUER" \
-            dist/checksums.txt
-          cosign verify "$IMAGE_REF" \
-            --certificate-identity "$SIGNER_IDENTITY" \
-            --certificate-oidc-issuer "$OIDC_ISSUER" >/dev/null
+          [ "$registry" = "${ref##*@}" ] || { echo "registry has ${registry} for ${TAG}, this run pushed ${ref}" >&2; exit 1; }
+          echo "ref=$ref" >>"$GITHUB_OUTPUT"
       - name: The pushed image is a full index with linux/arm/v7
         env:
           IMAGE_REF: ${{ steps.image.outputs.ref }}
@@ -560,50 +619,49 @@ jobs:
           docker buildx imagetools inspect "$IMAGE_REF" --raw |
             jq -e '[.manifests[].platform | select(.os == "linux") | .architecture + (if .architecture == "arm" then "/" + .variant else "" end)]
                    | contains(["amd64", "arm64", "arm/v7"])'
-      - name: Check the assembled Debian and RPM packages on every architecture
-        run: |
-          set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y rpm
-          packages=dist
-          if [ "$MINION_BUILD_WORKER" = false ]; then packages=worker-dist; fi
-          scripts/assert-native-packages.sh "$packages"
-      - name: release-manifest.json, bootstrap.sh and the install scripts, signed and attached to the draft
+      - name: Generate the release manifest and sign the metadata and installers
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IMAGE_REF: ${{ steps.image.outputs.ref }}
           COMPONENTS: ${{ steps.components.outputs.components }}
         run: |
           set -euo pipefail
-          # The deploy scripts are covered by checksums.txt and also signed
-          # one by one for the standalone installers.
           extras=()
-          scripts=()
-          for s in bootstrap.sh install.sh install.ps1 android.sh esp32.sh; do
-            if [ -f "deploy/$s" ]; then
-              cp "deploy/$s" "dist/$s"
-              extras+=(--extra "dist/$s")
-              scripts+=("dist/$s")
-            fi
+          installers=()
+          for name in bootstrap.sh install.sh install.ps1 android.sh esp32.sh; do
+            cp "deploy/$name" "dist/$name"
+            extras+=(--extra "dist/$name")
+            installers+=("dist/$name")
           done
-          # The image of this release, pinned by the index digest resolved once
-          # above, goes into the signed manifest: a Hub's Docker self-update
-          # pulls exactly this.
           scripts/release-manifest.sh --version "$TAG" \
             --protocol-min "$MINION_PROTOCOL_MIN" --protocol-max "$MINION_PROTOCOL_MAX" \
             --checksums dist/checksums.txt "${extras[@]}" --image "$IMAGE_REF" \
-            --components "$COMPONENTS" \
-            --output dist/release-manifest.json
-          assets=(dist/release-manifest.json)
-          for f in dist/release-manifest.json "${scripts[@]}"; do
-            cosign sign-blob --yes --bundle "$f.sigstore.json" "$f"
-            assets+=("$f.sigstore.json")
+            --components "$COMPONENTS" --output dist/release-manifest.json
+          scripts/release/sign.sh dist/checksums.txt dist/release-manifest.json "${installers[@]}"
+      - name: Verify the signatures just made (checksums, manifest, installers and image)
+        env:
+          IMAGE_REF: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          for name in checksums.txt release-manifest.json bootstrap.sh install.sh install.ps1 android.sh esp32.sh; do
+            cosign verify-blob --bundle "dist/$name.sigstore.json" \
+              --certificate-identity "$SIGNER_IDENTITY" --certificate-oidc-issuer "$OIDC_ISSUER" "dist/$name"
           done
-          assets+=("${scripts[@]}")
-          gh release upload "$TAG" "${assets[@]}" --clobber
+          cosign verify "$IMAGE_REF" \
+            --certificate-identity "$SIGNER_IDENTITY" \
+            --certificate-oidc-issuer "$OIDC_ISSUER" >/dev/null
+      - name: Check the assembled Debian and RPM packages on every architecture
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y rpm
+          scripts/assert-native-packages.sh dist
+      - name: Create or replace the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/release/publish-draft.sh "$TAG" "$PREVIOUS" dist
       - name: The release must still be a draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          gh api "repos/${GITHUB_REPOSITORY}/releases" --paginate \
-            --jq ".[] | select(.tag_name == \"${TAG}\") | .draft" | grep -Fx true
+          . scripts/release/lib.sh
+          [ "$(release_draft_state "$TAG")" = draft ]

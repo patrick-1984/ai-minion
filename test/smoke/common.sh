@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # common.sh: helpers shared by the install smoke tests (Story 9.7, AD-24).
-# Source it; it does not run anything. Needs bash, sha256sum or shasum, awk and
-# (for verify_release_assets) cosign.
+# Source it; it does not run anything. Needs bash, sha256sum or shasum, awk,
+# Python 3 to read manifests and cosign to verify signatures.
 #
 # The smoke tests never use a secret in argv or in their output: the GitHub
 # token stays in the environment (GH_TOKEN), the throw-away Hub admin password
@@ -35,8 +35,9 @@ smoke_require_tag() {
 smoke_version() { printf '%s\n' "${1#v}"; }
 
 # smoke_component_version MANIFEST TAG COMPONENT: print the runtime version
-# from a manifest already verified by fetch.sh. Legacy releases and local
-# fixture directories without a manifest use the release tag.
+# from a manifest already verified by fetch.sh. Look up the older component
+# name when the artifact group is absent. Use the release tag if the manifest
+# or its components object is absent.
 smoke_component_version() {
 	local manifest=$1 tag=$2 component=$3
 	if [ ! -f "$manifest" ]; then
@@ -56,7 +57,8 @@ if not isinstance(manifest, dict) or manifest.get("schema") != 1 or manifest.get
 version = tag
 if "components" in manifest:
     components = manifest["components"]
-    version = components.get(component) if isinstance(components, dict) else None
+    legacy = component.split("-", 1)[0]
+    version = components.get(component, components.get(legacy)) if isinstance(components, dict) else None
 if not isinstance(version, str) or not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?", version):
     sys.exit("release-manifest.json has an invalid " + component + " version")
 print(version)
@@ -98,8 +100,8 @@ smoke_one_file() {
 	printf '%s\n' "$found"
 }
 
-# smoke_archive_name TAG OS ARCH: the release archive name, as goreleaser names
-# it (arm is "armv7"; Windows is a preview zip).
+# smoke_archive_name TAG OS ARCH: the Worker release archive name (arm is
+# "armv7"; Windows is a preview zip).
 smoke_archive_name() {
 	local ver os=$2 arch=$3
 	ver=$(smoke_version "$1")
@@ -183,9 +185,10 @@ smoke_asset_manifest() {
 
 # smoke_require_signed_assets DIR: the files that carry the trust of a release
 # are all there: checksums.txt and release-manifest.json with their cosign
-# bundles, and each installer script that exists with its matching bundle.
+# bundles. Each installer script that exists or is declared in the manifest
+# has a matching bundle, and each declared installer matches its digest.
 smoke_require_signed_assets() {
-	local dir=$1 f name
+	local dir=$1 f name installers
 	for f in checksums.txt release-manifest.json; do
 		[ -f "$dir/$f" ] || smoke_die "the release has no $f"
 		[ -f "$dir/$f.sigstore.json" ] || smoke_die "the release has no cosign bundle $f.sigstore.json"
@@ -207,6 +210,30 @@ smoke_require_signed_assets() {
 			[ -f "$dir/$f.sigstore.json" ] || smoke_die "the release has no cosign bundle $f.sigstore.json"
 		fi
 	done
+	installers=$(python3 -I - "$dir/release-manifest.json" "${smoke_signed_scripts[@]}" <<'PY'
+import json
+import re
+import sys
+
+path, *installers = sys.argv[1:]
+with open(path, encoding="utf-8") as file:
+    manifest = json.load(file)
+for artifact in manifest.get("artifacts", []):
+    name = artifact["name"]
+    if name in installers:
+        digest = artifact["sha256"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            sys.exit("release-manifest.json has an invalid sha256 for " + name)
+        print(name, digest)
+PY
+	) || smoke_die "could not read installer checksums in release-manifest.json"
+	while read -r f want; do
+		[ -n "$f" ] || continue
+		[ -f "$dir/$f" ] || smoke_die "the release has no $f, which its release-manifest.json lists"
+		[ -f "$dir/$f.sigstore.json" ] || smoke_die "the release has no cosign bundle $f.sigstore.json"
+		[ "$(smoke_sha256 "$dir/$f")" = "$want" ] ||
+			smoke_die "$f does not match the sha256 in release-manifest.json"
+	done <<<"$installers"
 }
 
 # smoke_check_asset_manifest DIR MANIFEST_FILE: the files in DIR are exactly the

@@ -34,7 +34,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 assets=$(cd "$1" && pwd)
 tag=$2
 smoke_require_tag "$tag"
-worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker-macos)
 
 os=${SMOKE_OS:-$(uname -s | tr '[:upper:]' '[:lower:]')}
 case "${SMOKE_ARCH:-$(uname -m)}" in

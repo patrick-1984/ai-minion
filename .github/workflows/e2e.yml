@@ -15,9 +15,8 @@
 #
 # It runs on pull requests that touch transport, Hub, Worker or release files,
 # and on every tag. release.yml repeats both jobs on the tagged commit and its
-# release job needs them, so a tag cannot reach goreleaser with a failing
-# end-to-end job (scripts/releasecheck verifies that the two files run the
-# same commands).
+# release job requires both to assemble a draft (scripts/releasecheck verifies
+# that the two files run the same commands).
 name: e2e
 
 on:
@@ -40,7 +39,6 @@ on:
       - go.mod
       - go.sum
       - Makefile
-      - .goreleaser.yaml
       - .ko.yaml
       - deploy/**
       - .github/workflows/e2e.yml
@@ -48,13 +46,17 @@ on:
       # that workflow runs the end-to-end jobs on tags only: a change to the
       # release pipeline must run them here, before it can be tagged.
       - .github/workflows/release.yml
+      - .github/workflows/android-apk.yml
+      - release/ARTIFACTS
+      - scripts/android/**
       - scripts/assert-image-platforms.sh
       - scripts/assert-native-packages.sh
+      - scripts/check-headless.sh
       - scripts/release-manifest.sh
-      - scripts/release-plan.sh
-      - scripts/release-assets.sh
-      - scripts/retag-release-image.sh
+      - scripts/release/**
       - scripts/releasecheck/**
+      - scripts/tray-package.sh
+      - test/smoke/**
   push:
     tags:
       - "**"

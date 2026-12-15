@@ -1,14 +1,7 @@
 # ko configuration (Story 9.1, AD-24). ko v0.19.1.
 #
-# The release itself runs ko through goreleaser (.goreleaser.yaml, section
-# "kos"), which does not read this file. This file serves the standalone ko
-# calls: scripts/assert-image-platforms.sh builds the full multi-platform
-# image index into a disposable OCI layout with exactly these settings, so the
-# assertion checks the same image that is released.
-#
-# Keep the base image, the platforms and the build settings in sync with
-# .goreleaser.yaml (checked by scripts/releasecheck (TestKoConfigMatchesGoreleaser,
-# TestGoreleaserImage)).
+# scripts/release/build-hub-image.sh and scripts/assert-image-platforms.sh
+# both use these settings. The assertion builds a disposable OCI layout.
 defaultBaseImage: gcr.io/distroless/static-debian12:nonroot
 defaultPlatforms:
   - linux/amd64

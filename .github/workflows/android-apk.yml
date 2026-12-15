@@ -8,6 +8,8 @@ on:
     paths:
       - 'android/**'
       - 'scripts/android/**'
+      - 'scripts/release/build-android-apk.sh'
+      - 'scripts/release/lib.sh'
       - 'internal/**'
       - 'go.mod'
       - 'go.sum'
@@ -62,9 +64,7 @@ jobs:
             # vX.Y.Z from release.yml, or android-vX.Y.Z from android-release.yml.
             test "$VERSION" = "$GITHUB_REF_NAME" || test "android-$VERSION" = "$GITHUB_REF_NAME"
           fi
-          scripts/android/build-native.sh --fetch-ndk --out "$RUNNER_TEMP/android-native" --version "$VERSION"
-          scripts/android/build-apk.sh "$VERSION" "$RUNNER_TEMP/android-native" \
-            "$RUNNER_TEMP/unsigned/minion-android-${VERSION#v}-unsigned.apk"
+          scripts/release/build-android-apk.sh "$VERSION" "$RUNNER_TEMP/unsigned"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-apk-unsigned

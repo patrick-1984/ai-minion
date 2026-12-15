@@ -5,7 +5,6 @@
 MODULE        := github.com/patrick-1984/ai-minion
 GOLANGCI_LINT ?= golangci-lint
 GOVULNCHECK   ?= go run golang.org/x/vuln/cmd/govulncheck@v1.9.0
-GORELEASER    ?= goreleaser
 
 VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo dev)
@@ -101,13 +100,10 @@ vuln: ## Run govulncheck (golang.org/x/vuln v1.9.0)
 e2e: ## Run the end-to-end tests (build tag e2e)
 	go test -race -tags e2e -count=1 ./test/e2e/...
 
-snapshot: ## goreleaser snapshot build (the pipeline is added by Story 9.1)
-	@if [ -f .goreleaser.yaml ]; then \
-		tag=$$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true); \
-		GORELEASER_CURRENT_TAG=$${GORELEASER_CURRENT_TAG:-$$tag} $(GORELEASER) release --snapshot --clean; \
-	else \
-		echo "snapshot: .goreleaser.yaml does not exist yet (added by Story 9.1); nothing to do"; \
-	fi
+snapshot: ## Build the native Worker snapshot archives, SBOMs and packages
+	@set -e; for artifact in worker-linux worker-macos worker-windows worker-packages; do \
+		scripts/release/build-$$artifact.sh v0.0.0-rc.1 dist; \
+	done
 
 clean: ## Remove build output
 	rm -rf bin dist

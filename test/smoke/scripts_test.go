@@ -41,6 +41,35 @@ func sh(t *testing.T, env []string, snippet string) result {
 	return run(t, repoRoot(t), env, "", "bash", "-c", "set -euo pipefail; . "+src+"; "+snippet)
 }
 
+func TestSmokeComponentVersionFallback(t *testing.T) {
+	needTools(t, "python3")
+	for _, c := range []struct {
+		name       string
+		components string
+		want       string
+	}{
+		{"new key takes priority", `,"components":{"worker-linux":"v0.0.8","worker":"v0.0.9"}`, "v0.0.8"},
+		{"missing key falls back", `,"components":{"worker":"v0.0.9"}`, "v0.0.9"},
+		{"missing components falls back to release", "", componentTestTag},
+		{"null key fails", `,"components":{"worker-linux":null,"worker":"v0.0.9"}`, ""},
+		{"invalid key fails", `,"components":{"worker-linux":"next","worker":"v0.0.9"}`, ""},
+		{"present empty components fails", `,"components":{}`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			manifest := filepath.Join(t.TempDir(), "release-manifest.json")
+			writeFile(t, manifest, `{"schema":1,"version":"`+componentTestTag+`"`+c.components+`}`, 0o644)
+			res := sh(t, nil, "smoke_component_version "+shQuote(manifest)+" "+componentTestTag+" worker-linux")
+			if c.want == "" {
+				if res.code == 0 || !strings.Contains(res.stderr, "invalid worker-linux version") {
+					t.Fatalf("invalid version accepted: exit %d %s", res.code, res.all())
+				}
+			} else if res.code != 0 || strings.TrimSpace(res.stdout) != c.want {
+				t.Fatalf("version = %q, want %q (exit %d %s)", res.stdout, c.want, res.code, res.all())
+			}
+		})
+	}
+}
+
 func TestTagValidation(t *testing.T) {
 	good := []string{"v0.1.0", "v1.4.2", "v10.20.30", "v0.1.0-rc.1", "v2.0.0-rc.12"}
 	bad := []string{"", "0.1.0", "v1.2", "v1.2.3.4", "v01.2.3", "v1.2.3-rc.0", "v1.2.3-rc", "v1.2.3-beta.1", "v1.2.3-rc.1-x", "latest", "v1.2.3; rm -rf /"}
@@ -481,6 +510,7 @@ func TestPinChecksTheCompleteAssetSetAndTheImage(t *testing.T) {
 }
 
 func TestRequireSignedAssets(t *testing.T) {
+	needTools(t, "python3")
 	ok := fixtureAssets(t, fullReleaseFiles())
 	if r := sh(t, nil, "smoke_require_signed_assets "+shQuote(ok)); r.code != 0 {
 		t.Fatalf("a complete release was refused: %s", r.all())
@@ -501,6 +531,40 @@ func TestRequireSignedAssets(t *testing.T) {
 		if r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir)); r.code == 0 {
 			t.Errorf("a release without %s was accepted", name)
 		}
+	}
+}
+
+func TestRequireSignedAssetsChecksManifestInstallerDigestsByName(t *testing.T) {
+	needTools(t, "python3")
+	const installer = "android.sh"
+	const content = "#!/bin/sh\necho android\n"
+	for _, c := range []struct {
+		name, want string
+		change     func(string)
+	}{
+		{name: "present and matching"},
+		{"missing installer and bundle", "the release has no android.sh,", func(dir string) {
+			rmFile(t, filepath.Join(dir, installer))
+			rmFile(t, filepath.Join(dir, installer+".sigstore.json"))
+			writeFile(t, filepath.Join(dir, "replacement.sh"), content, 0o644)
+		}},
+		{"different installer bytes", "android.sh does not match the sha256", func(dir string) {
+			writeFile(t, filepath.Join(dir, installer), "different installer", 0o644)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			files := fullReleaseFiles()
+			files[installer] = content
+			files["release-manifest.json"] = `{"artifacts":[{"name":"` + installer + `","sha256":"` + sha(content) + `"}]}`
+			dir := fixtureAssets(t, files)
+			if c.change != nil {
+				c.change(dir)
+			}
+			r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir))
+			if (c.want == "" && r.code != 0) || (c.want != "" && (r.code == 0 || !strings.Contains(r.stderr, c.want))) {
+				t.Errorf("exit %d, want %q: %s", r.code, c.want, r.all())
+			}
+		})
 	}
 }
 

@@ -3,14 +3,15 @@
 #
 # release.yml builds a DRAFT release and pushes the image tagged with the exact
 # version, and never publishes. This workflow starts when release.yml has
-# succeeded for a tag, runs the install smoke tests of the exact artifacts
+# succeeded for a pushed tag, runs the install smoke tests of the exact artifacts
 # (smoke.yml, called as a reusable workflow so that "needs" is the gate) and
-# only when every smoke job passed:
+# promotes the draft only when every smoke job passed. After a manual release
+# build, dispatch this workflow with the same tag to run the promotion gate.
 #
 #   vX.Y.Z-rc.N  publishes the draft as a public GitHub PRERELEASE (assets
 #                installable and downloadable by "minion update --version").
 #                It moves no channel tag and no image tag: the only image tag
-#                of a candidate is the vX.Y.Z-rc.N that goreleaser pushed.
+#                of a candidate is its vX.Y.Z-rc.N tag.
 #   vX.Y.Z       publishes the draft and moves the image tags X.Y, X and
 #                latest (test/smoke/channels.sh decides which: a channel never
 #                moves backwards) to the digest of vX.Y.Z. The image is
@@ -32,9 +33,9 @@
 # Locks (two, always taken in this order):
 #   1. The whole run holds the concurrency group "release-refs/tags/<tag>",
 #      which is the group release.yml uses for a tag push. A rebuild of that tag
-#      therefore cannot run (draft check, goreleaser upload, extras upload,
-#      image push) while this workflow resolves, smoke-tests, pins or
-#      publishes it, and this workflow cannot start while a rebuild runs.
+#      therefore cannot run (draft check, asset upload, image push) while
+#      this workflow resolves, smoke-tests, pins or publishes it. Promotion
+#      waits for any running rebuild to finish.
 #   2. The publish job holds the global group "publish-channels": the plan,
 #      the publication, the GitHub "latest" designation and every image channel
 #      move of all versions are serialized, and the plan is read from the live
