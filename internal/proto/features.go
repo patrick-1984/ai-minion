@@ -95,6 +95,12 @@ const (
 	// all (Windows in v1 answers every file op with files_root_unknown).
 	FeatureFilesV1 = "files.v1"
 
+	// FeatureFilesWorkerScopeV1: the Android Worker serves file_list and
+	// file_push with area minion_files (ops.FileAreaMinionFiles): the Minion
+	// files folder, without a session (AND-17). Announced only by a Worker
+	// with that folder (the Android app build) that announces FeatureFilesV1.
+	FeatureFilesWorkerScopeV1 = "files.worker_scope.v1"
+
 	// FeatureAppInstallV1: the Android Worker serves app_install and
 	// app_install_status: it installs another app from an APK in its Minion
 	// files folder through the app's PackageInstaller (v0.25.0). Announced

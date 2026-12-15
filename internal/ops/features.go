@@ -40,6 +40,9 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 	case OpAnswer:
 		return []string{proto.FeatureAnswerReviewed}
 	case OpFileList, OpFilePull, OpFilePush:
+		if IsWorkerScopedFileOp(op, args) {
+			return []string{proto.FeatureFilesV1, proto.FeatureFilesWorkerScopeV1}
+		}
 		return []string{proto.FeatureFilesV1}
 	case OpAppInstall, OpAppInstallStatus:
 		return []string{proto.FeatureAppInstallV1}

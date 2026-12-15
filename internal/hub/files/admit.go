@@ -27,6 +27,9 @@ type request struct {
 	path      string // the path on the target (pull: Path, push: As)
 	kind      string // declared by a push
 	size      int64
+	// area is ops.FileAreaMinionFiles for a push into the Worker-scoped
+	// Minion files folder (AND-17), "" for a session's folder.
+	area string
 }
 
 func decodeRequest(op string, args any) (request, error) {
@@ -62,7 +65,7 @@ func decodeRequest(op string, args any) (request, error) {
 		default:
 			return r, proto.NewError(proto.CodeInternal, "file_push was routed with arguments of another type")
 		}
-		r.leg, r.path, r.kind, r.size = r.push.FileLegArgs, r.push.As, r.push.Kind, r.push.Size
+		r.leg, r.path, r.kind, r.size, r.area = r.push.FileLegArgs, r.push.As, r.push.Kind, r.push.Size, r.push.Area
 		if r.path == "" {
 			return r, proto.NewError(proto.CodeInvalidArgument, "file_push needs the destination (as) on the target")
 		}
@@ -104,8 +107,15 @@ func (s *Service) AdmitFile(ctx context.Context, c workers.FileCall) (workers.Fi
 	if err != nil {
 		return workers.FileDispatch{}, err
 	}
-	if c.WorkerID == "" || c.Session == "" {
+	switch {
+	case c.WorkerID == "":
+		return workers.FileDispatch{}, proto.NewError(proto.CodeInvalidArgument, "a transfer needs a target Worker")
+	case req.area == ops.FileAreaMinionFiles && c.Session != "":
+		return workers.FileDispatch{}, proto.NewError(proto.CodeInvalidArgument, "the Minion files folder belongs to the Worker; name no session")
+	case req.area == "" && c.Session == "":
 		return workers.FileDispatch{}, proto.NewError(proto.CodeInvalidArgument, "a transfer needs a target session")
+	case req.area != "" && req.area != ops.FileAreaMinionFiles:
+		return workers.FileDispatch{}, proto.NewError(proto.CodeInvalidArgument, "unknown file area")
 	}
 	t := &transfer{
 		id: ops.NewUUIDv7(), direction: req.direction, kind: req.kind, path: req.path,

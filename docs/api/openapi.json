@@ -1736,6 +1736,9 @@
       },
       "FileListArgs": {
         "properties": {
+          "area": {
+            "type": "string"
+          },
           "cursor": {
             "type": "string"
           },
@@ -1814,6 +1817,9 @@
       },
       "FilePushArgs": {
         "properties": {
+          "area": {
+            "type": "string"
+          },
           "as": {
             "type": "string"
           },
@@ -9967,6 +9973,14 @@
       "get": {
         "operationId": "file_list_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "area",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "cursor",

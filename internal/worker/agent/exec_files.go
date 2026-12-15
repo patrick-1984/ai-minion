@@ -179,6 +179,37 @@ func (e *Executor) filesAnnounced() bool {
 // platform is not Windows (v1 has no Windows transfer end).
 func (f *Files) Announce() bool { return f.unavailable() == "" }
 
+// WorkerScope reports whether this end serves the Worker-scoped Minion
+// files folder (ops.FileAreaMinionFiles, AND-17): only with a confine folder
+// (the Android app build).
+func (f *Files) WorkerScope() bool { return f.cfg.Confine != "" && f.unavailable() == "" }
+
+// openArea opens the root of a file op: the Minion files folder for
+// ops.FileAreaMinionFiles (resolved like an app install, without a session
+// or its share), else the folder of the target session.
+func (f *Files) openArea(ctx context.Context, t ops.Target, area string) (*filexfer.Root, string, error) {
+	if area == "" {
+		return f.openRoot(ctx, t)
+	}
+	if !f.WorkerScope() {
+		return nil, "", apiErr(proto.CodeUnsupportedOp, "", "this Worker has no Minion files folder")
+	}
+	root, err := filexfer.OpenConfineRoot(f.rootOptions())
+	if err != nil {
+		return nil, "", fxErr(err)
+	}
+	return root, f.cfg.Confine, nil
+}
+
+// areaSession is the session whose share a file op depends on: none for the
+// Worker scope.
+func areaSession(t ops.Target, area string) string {
+	if area != "" {
+		return ""
+	}
+	return t.SessionName
+}
+
 // Status is the reason files.v1 is not announced, "" when it is.
 func (f *Files) Status() string { return f.unavailable() }
 
@@ -335,8 +366,8 @@ func (f *Files) fileList(ctx context.Context, rq Request) (any, error) {
 	if args.Path != "" && filexfer.SensitivePath(strings.Split(args.Path, "/")) {
 		return nil, apiErr(proto.CodePathSensitive, "", "the folder is sensitive and is not listed")
 	}
-	return readStable(f.ex, ctx, args.Target.SessionName, func(store.ShareState) (ops.FileListResult, error) {
-		root, _, err := f.openRoot(ctx, args.Target)
+	return readStable(f.ex, ctx, areaSession(args.Target, args.Area), func(store.ShareState) (ops.FileListResult, error) {
+		root, _, err := f.openArea(ctx, args.Target, args.Area)
 		if err != nil {
 			return ops.FileListResult{}, err
 		}
@@ -658,8 +689,8 @@ func (f *Files) filePush(ctx context.Context, rq Request) (any, error) {
 	if args.Size > lim.MaxBytes || args.Entries > lim.MaxEntries {
 		return nil, apiErr(proto.CodeTransferTooLarge, "", "the declared size or entry count is above the transfer limit")
 	}
-	return f.admitStable(ctx, args.Target.SessionName, func() (*fxTransfer, error) {
-		root, rootPath, err := f.openRoot(ctx, args.Target)
+	return f.admitStable(ctx, areaSession(args.Target, args.Area), func() (*fxTransfer, error) {
+		root, rootPath, err := f.openArea(ctx, args.Target, args.Area)
 		if err != nil {
 			return nil, err
 		}

@@ -527,3 +527,36 @@ func TestPolicyMapEvaluateInventory(t *testing.T) {
 		}
 	}
 }
+
+// AND-17: a file_list or file_push of the Worker's Minion files folder is
+// decided on the Worker by the caller's own standing (a user, an API key);
+// session rules never count, also a direct grant with both file flags.
+func TestPolicyMapEvaluateWorkerScope(t *testing.T) {
+	m := sampleMap()
+	write := []ops.Action{ops.ActionFileWrite}
+	d, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: userOrigin("u-alice"), Actions: write, WorkerScope: true})
+	if err != nil || len(d.Actions) != 1 || d.Actions[0] != ops.ActionFileWrite {
+		t.Fatalf("owner push = %+v, %v", d, err)
+	}
+	if _, err := Evaluate(&m, Request{Op: ops.OpFileList, Origin: userOrigin("u-alice"), Actions: []ops.Action{ops.ActionFileRead}, WorkerScope: true}); err != nil {
+		t.Fatalf("owner list: %v", err)
+	}
+	// Without the area the session op still needs a session.
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: userOrigin("u-alice"), Actions: write}); err == nil {
+		t.Fatal("a session push without a session was allowed")
+	}
+	// The direct grant of s1 (both file flags, control) does not reach it.
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: workerOrigin(peerA, "s1", claimed), Actions: write, WorkerScope: true}); err == nil {
+		t.Fatal("a session grant reached the Minion files folder")
+	}
+	// A user without the action, a session named with it, another op.
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: userOrigin("u-bob"), Actions: write, WorkerScope: true}); err == nil {
+		t.Fatal("a user without file_write pushed")
+	}
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: userOrigin("u-alice"), Session: "t1", Actions: write, WorkerScope: true}); err == nil {
+		t.Fatal("a Worker-scoped request with a session was allowed")
+	}
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePull, Origin: userOrigin("u-alice"), Actions: []ops.Action{ops.ActionFileRead}, WorkerScope: true}); err == nil {
+		t.Fatal("a Worker-scoped pull was allowed")
+	}
+}

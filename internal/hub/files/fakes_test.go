@@ -160,10 +160,12 @@ type switchDecider struct {
 	allowed atomic.Bool
 	calls   atomic.Int64
 	owner   string
+	last    atomic.Value // authz.Resource of the latest decision
 }
 
-func (d *switchDecider) DecideFile(_ context.Context, p authz.Principal, _ string, _ authz.SessionResource) (string, authz.FileBasis, error) {
+func (d *switchDecider) DecideFile(_ context.Context, p authz.Principal, _ string, res authz.Resource) (string, authz.FileBasis, error) {
 	d.calls.Add(1)
+	d.last.Store(res)
 	if !d.allowed.Load() {
 		return "", authz.FileBasis{}, proto.NewError(proto.CodeForbidden, "not allowed")
 	}

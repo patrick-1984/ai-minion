@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -77,14 +78,42 @@ func addFilesCommands(root *cobra.Command, deps opsDeps) {
 }
 
 func filesCommonFlags(cmd *cobra.Command) {
-	cmd.Flags().String("target", "", "the session as worker:session (required; the Worker id or name and the session name)")
+	targetHelp := "the session as worker:session (required; the Worker id or name and the session name)"
+	if u := strings.Fields(cmd.Use); len(u) > 0 && (u[0] == "ls" || u[0] == "push" || u[0] == ops.OpFileList || u[0] == ops.OpFilePush) {
+		targetHelp = "the session as worker:session, or the Worker id alone for its Minion files folder (Android; no session needed)"
+	}
+	cmd.Flags().String("target", "", targetHelp)
 	cmd.Flags().Bool(flagJSON, false, "print the result as JSON (one line)")
 	addHubFlags(cmd.Flags())
 }
 
 // filesTarget reads --target: required and naming a Worker.
 func filesTarget(cmd *cobra.Command) (ops.Target, error) {
+	t, area, err := filesTargetArea(cmd, false)
+	if err == nil && area != "" {
+		err = usagef("--target must name a session (worker:session)")
+	}
+	return t, err
+}
+
+// errWorkerScopeLocal: the Minion files folder of a Worker is decided on
+// the caller's own standing at the Hub (owner, administrator, an API key that
+// names the Worker), not on the grants of a session.
+var errWorkerScopeLocal = errors.New("the Minion files folder of a Worker is reached with a Hub client (set MINION_HUB_URL and MINION_API_KEY_FILE); the grants of this session do not cover it")
+
+// filesTargetArea reads --target of files ls and push: worker:session for a
+// session's folder, or the Worker id alone for the Worker's Minion files
+// folder (Android, ops.FileAreaMinionFiles, AND-17), which needs no session.
+func filesTargetArea(cmd *cobra.Command, workerScope bool) (ops.Target, string, error) {
 	v, _ := cmd.Flags().GetString("target")
+	if workerScope && !strings.Contains(v, ":") && ops.ValidUUIDv7(v) {
+		return ops.Target{WorkerID: v}, ops.FileAreaMinionFiles, nil
+	}
+	t, err := filesSessionTarget(v)
+	return t, "", err
+}
+
+func filesSessionTarget(v string) (ops.Target, error) {
 	if v == "" {
 		return ops.Target{}, usagef("--target worker:session is required")
 	}
@@ -128,7 +157,7 @@ func newFilesLs(deps opsDeps, use string, hidden bool) *cobra.Command {
 		Use: use + " [path]", Short: aliasShort(use, "List one folder of a session's folder (paginated)"), Hidden: hidden,
 		Args: cobra.MaximumNArgs(1), SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t, err := filesTarget(cmd)
+			t, area, err := filesTargetArea(cmd, true)
 			if err != nil {
 				return err
 			}
@@ -138,14 +167,17 @@ func newFilesLs(deps opsDeps, use string, hidden bool) *cobra.Command {
 			}
 			cursor, _ := cmd.Flags().GetString("cursor")
 			limit, _ := cmd.Flags().GetInt("limit")
-			a := ops.FileListArgs{Target: t, Path: p, Cursor: cursor, Limit: limit}
+			a := ops.FileListArgs{Target: t, Area: area, Path: p, Cursor: cursor, Limit: limit}
 			if err := a.Validate(); err != nil {
 				return usagef("%v", err)
 			}
 			op, _ := ops.Lookup(ops.OpFileList)
-			backend, _, err := pickBackend(cmd, deps, op)
+			backend, local, err := pickBackend(cmd, deps, op)
 			if err != nil {
 				return err
+			}
+			if local && area != "" {
+				return errWorkerScopeLocal
 			}
 			raw, err := backend.Call(filesCtx(cmd), ops.OpFileList, a)
 			if err != nil {
@@ -230,7 +262,7 @@ func newFilesPush(deps opsDeps, use string, hidden bool) *cobra.Command {
 		Use: use + " <path>", Short: aliasShort(use, "Copy a file or folder from this folder into a session's folder"), Hidden: hidden,
 		Args: cobra.MaximumNArgs(1), SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			t, err := filesTarget(cmd)
+			t, area, err := filesTargetArea(cmd, true)
 			if err != nil {
 				return err
 			}
@@ -240,7 +272,7 @@ func newFilesPush(deps opsDeps, use string, hidden bool) *cobra.Command {
 			}
 			as, _ := cmd.Flags().GetString("as")
 			ow, _ := cmd.Flags().GetBool("overwrite")
-			a := ops.FilePushArgs{Target: t, Path: p, As: as, Overwrite: ow}
+			a := ops.FilePushArgs{Target: t, Area: area, Path: p, As: as, Overwrite: ow}
 			return runTransfer(cmd, deps, ops.OpFilePush, a, func(ctx context.Context, c agent.FileCaller) (ops.FileTransferResult, error) {
 				return agent.CallerPush(ctx, c, a)
 			}, nil)
@@ -277,6 +309,9 @@ func runTransfer(cmd *cobra.Command, deps opsDeps, opName string, args any,
 	backend, local, err := pickBackend(cmd, deps, op)
 	if err != nil {
 		return err
+	}
+	if pa, ok := args.(ops.FilePushArgs); ok && local && pa.Area != "" {
+		return errWorkerScopeLocal
 	}
 	progress := progressPrinter(cmd)
 	var res ops.FileTransferResult

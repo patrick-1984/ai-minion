@@ -295,10 +295,20 @@ func FileActionFor(direction string) (ops.Action, bool) {
 // (not_found when p holds nothing on res, forbidden otherwise; an unknown
 // direction is invalid_argument). Policies (Hub-wide, per Worker, local
 // switches) are not part of it: see [CheckFileEnds].
-func (a *Authorizer) DecideFile(ctx context.Context, p Principal, direction string, res SessionResource) (owner string, basis FileBasis, err error) {
+//
+// res is the target session, or the Worker for its Worker-scoped Minion
+// files folder (AND-17): there only the caller's own standing counts (an
+// administrator, the owner, an API key that names the action), never a
+// session grant.
+func (a *Authorizer) DecideFile(ctx context.Context, p Principal, direction string, res Resource) (owner string, basis FileBasis, err error) {
 	act, ok := FileActionFor(direction)
 	if !ok {
 		return "", FileBasis{}, proto.NewError(proto.CodeInvalidArgument, "unknown transfer direction")
+	}
+	switch res.(type) {
+	case SessionResource, WorkerResource:
+	default:
+		return "", FileBasis{}, proto.NewError(proto.CodeInvalidArgument, "a transfer targets a session or a Worker")
 	}
 	pt := a.ports()
 	sub, ok, err := a.subject(ctx, p, pt)

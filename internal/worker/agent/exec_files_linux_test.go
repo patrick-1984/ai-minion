@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -991,5 +992,123 @@ func TestAndroidSymlinkedParentPushListStatusInstall(t *testing.T) {
 				t.Error("a linked root leaf was opened")
 			}
 		})
+	}
+}
+
+// AND-17: the Worker-scoped Minion files folder (area minion_files) is
+// listed and pushed into without any session: with no session at all, with
+// sharing off, and while the only pane sits in a subfolder (the push still
+// lands in the Minion files folder itself). A request for another Worker is
+// refused, and the legacy WORKER:SESSION form keeps using the pane's folder.
+// A Worker without a Minions files folder refuses the area.
+func TestFilesWorkerScopedMinionFiles(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	confine := filepath.Join(base, "home", ConfineLabelAndroid)
+	sub := filepath.Join(confine, "nested", "deeper")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The pane runs in a subfolder of Minion files.
+	filexfer.SetDefaultResolveMode(filexfer.ResolveOpenat2)
+	fx := newFxFixtureIn(t, sub, func(c *FilesConfig) { c.Confine, c.ConfineLabel = confine, ConfineLabelAndroid })
+	if !fx.files.WorkerScope() {
+		t.Fatal("a Worker with a Minion files folder does not serve the Worker scope")
+	}
+	worker := ops.Target{WorkerID: ops.NewUUIDv7()}
+	pushArea := func(name string, body []byte) (ops.FileReceipt, error) {
+		t.Helper()
+		leg, _ := legArgs(t)
+		raw, err := fx.exec(ops.OpFilePush, fileWrite, ops.FilePushArgs{Target: worker, Area: ops.FileAreaMinionFiles,
+			Path: "local/" + name, As: name, Kind: ops.FileKindFile, Size: int64(len(body)), Entries: 1, FileLegArgs: leg})
+		if err != nil {
+			return ops.FileReceipt{}, err
+		}
+		var res ops.FileTransferResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		_, rc := fx.put(fx.legServer(fx.link), leg, name, body, nil, false)
+		return rc, nil
+	}
+	listArea := func() []string {
+		t.Helper()
+		raw, err := fx.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: worker, Area: ops.FileAreaMinionFiles})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		var lr ops.FileListResult
+		if err := json.Unmarshal(raw, &lr); err != nil {
+			t.Fatal(err)
+		}
+		if lr.Root != ConfineLabelAndroid {
+			t.Fatalf("root = %q", lr.Root)
+		}
+		var names []string
+		for _, e := range lr.Entries {
+			names = append(names, e.Name)
+		}
+		return names
+	}
+
+	// Sharing off and no session at all.
+	if err := fx.st.SaveShare(store.ShareSelection{Mode: store.ShareNone}); err != nil {
+		t.Fatal(err)
+	}
+	fx.host.removeSession("work")
+	body := []byte("PK\x03\x04 notepad")
+	if rc, err := pushArea("notepad.apk", body); err != nil || rc.Outcome != ops.OutcomeDelivered {
+		t.Fatalf("push into Minion files: %+v %v", rc, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(confine, "notepad.apk")); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("not in the Minion files folder itself: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "notepad.apk")); err == nil {
+		t.Fatal("the Worker scope wrote into the pane's subfolder")
+	}
+	if names := listArea(); !slices.Contains(names, "notepad.apk") || !slices.Contains(names, "nested") {
+		t.Fatalf("list = %v", names)
+	}
+	fx.files.DropConn(fx.link)
+
+	// Another Worker named in the target is refused.
+	self, other := worker.WorkerID, ops.NewUUIDv7()
+	fx.policy.SetWorkerID(self)
+	hubReq := func(target string) Request {
+		return Request{Op: ops.OpFileList, Actions: fileRead, Origin: &proto.Origin{Kind: proto.OriginUser, UserID: "owner"},
+			Args: mustJSON(t, ops.FileListArgs{Target: ops.Target{WorkerID: target}, Area: ops.FileAreaMinionFiles})}
+	}
+	if _, err := fx.ex.Execute(fx.ctx, hubReq(other)); err == nil {
+		t.Fatal("a list for another Worker was served")
+	}
+	if _, err := fx.ex.Execute(fx.ctx, hubReq(self)); err != nil {
+		t.Fatalf("a list for this Worker by its id: %v", err)
+	}
+
+	// The legacy session form still uses the pane's folder.
+	fx.host.addSession("work", "bash")
+	if err := fx.st.SaveShare(store.ShareSelection{Mode: store.ShareAll}); err != nil {
+		t.Fatal(err)
+	}
+	if _, leg, err := fx.push("legacy.txt", ops.FileKindFile, 3, false); err != nil {
+		t.Fatalf("legacy push: %v", err)
+	} else if _, rc := fx.put(fx.legServer(fx.link), leg, "legacy.txt", []byte("abc"), nil, false); rc.Outcome != ops.OutcomeDelivered {
+		t.Fatalf("legacy push leg: %+v", rc)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "legacy.txt")); err != nil {
+		t.Fatalf("the legacy push did not land in the pane's folder: %v", err)
+	}
+
+	// A Worker without a Minion files folder refuses the area.
+	plain := newFxFixture(t)
+	if plain.files.WorkerScope() {
+		t.Fatal("a desktop Worker claims the Worker scope")
+	}
+	if _, err := plain.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: worker, Area: ops.FileAreaMinionFiles}); err == nil {
+		t.Fatal("a desktop Worker served the Minion files area")
+	} else if code, _ := codeOf(t, err); code != proto.CodeUnsupportedOp {
+		t.Fatalf("desktop refusal = %s", code)
 	}
 }

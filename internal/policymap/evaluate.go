@@ -25,6 +25,11 @@ type Request struct {
 	// (design D3): the Hub accepts message or operate for it and adds operate
 	// for the executor, whose agent-only guard keeps it a prompt.
 	PromptOnly bool
+	// WorkerScope is set for a file_list or file_push of the Worker's Minion
+	// files folder (ops.FileAreaMinionFiles, AND-17): its resource is the
+	// Worker, and only a user and an API key count (the owner, an
+	// administrator, a key that names the Worker); session rules never do.
+	WorkerScope bool
 }
 
 // Decision is what the map allows for one request.
@@ -74,7 +79,17 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 		return Decision{}, refuse()
 	}
 	session := ""
-	switch row.Resource {
+	resource := row.Resource
+	if rq.WorkerScope {
+		if rq.Op != ops.OpFileList && rq.Op != ops.OpFilePush || rq.Session != "" {
+			return Decision{}, refuse()
+		}
+		resource = ops.CallResourceWorker
+		row.Classes = slices.DeleteFunc(slices.Clone(row.Classes), func(c ops.CallerClass) bool {
+			return c != ops.CallerUser && c != ops.CallerAPIKey
+		})
+	}
+	switch resource {
 	case ops.CallResourceSession:
 		if !ops.ValidSessionName(rq.Session) {
 			return Decision{}, proto.NewError(proto.CodeInvalidArgument, "the request names no target session")
