@@ -29,7 +29,7 @@ type Result struct {
 	// Latest is the newest release in the channel ("v0.9.2"); empty before
 	// the first successful check.
 	Latest string
-	// Newer is true when Latest is newer than the running Hub.
+	// Newer is true when Latest contains a newer build of the running Hub.
 	Newer     bool
 	URL       string
 	Channel   string
@@ -364,6 +364,10 @@ func (c *Checker) check(ctx context.Context, channel string) (Result, error) {
 	}
 	c.mu.Lock()
 	c.tags, c.listedAt = tags, time.Now()
+	if m := c.last.components; m != nil && !tags[m.Version] {
+		c.last.components = nil
+	}
+	last := c.last
 	c.mu.Unlock()
 	rel, v, err := sel.Resolve(rels)
 	if err != nil {
@@ -372,20 +376,50 @@ func (c *Checker) check(ctx context.Context, channel string) (Result, error) {
 	result := Result{Latest: rel.Tag, URL: ReleasesURL + rel.Tag, Channel: channel,
 		Newer: curErr == nil && v.Compare(cur) > 0}
 	if curErr == nil && c.VerifiedManifest != nil {
-		selected, err := c.VerifiedManifest(ctx, rel)
-		if err != nil {
-			c.Log.Debug("release manifest unavailable", "release", rel.Tag, "error", err)
-			selected = version.Manifest{}
-		} else if build, err := selected.ComponentBuild("hub-image"); err == nil {
-			result.Newer = build.Compare(cur) > 0
+		component := hubComponent()
+		warned := false
+		verify := func(r version.Release) *version.Manifest {
+			var manifest version.Manifest
+			err := ctx.Err()
+			if err == nil {
+				manifest, err = c.VerifiedManifest(ctx, r)
+			}
+			if err == nil {
+				return &manifest
+			}
+			if !warned {
+				c.Log.Warn("release manifest verification failed", "release", r.Tag, "error", err)
+				warned = true
+			}
+			if m := last.components; m != nil && m.Version == r.Tag {
+				return m
+			}
+			return nil
 		}
-		result.components = c.newestForHub(ctx, rels, cur, rel.Tag, selected)
+		selected := verify(rel)
+		if selected != nil {
+			build, err := selected.ComponentBuild(component)
+			result.Newer = err == nil && build.Compare(cur) > 0
+		} else if last.Channel == channel && last.Latest == rel.Tag && !last.CheckedAt.IsZero() {
+			// Keep the verified answer for the same release through a
+			// transient failure.
+			result.Newer = last.Newer
+		}
+		// Otherwise Newer stays the tag comparison: without verified
+		// metadata (for example a firewall that allows only the release
+		// list) an update is still announced rather than hidden.
+		result.components = newestForHub(rels, cur, component, func(candidate version.Release) *version.Manifest {
+			if candidate.Tag == rel.Tag {
+				return selected
+			}
+			return verify(candidate)
+		})
 	}
 	result.CheckedAt = time.Now()
 	return result, nil
 }
 
-func (c *Checker) newestForHub(ctx context.Context, releases []version.Release, current version.SemVer, selectedTag string, selected version.Manifest) *version.Manifest {
+func newestForHub(releases []version.Release, current version.SemVer, component string, verify func(version.Release) *version.Manifest) *version.Manifest {
 	type candidate struct {
 		release version.Release
 		tag     version.SemVer
@@ -405,20 +439,12 @@ func (c *Checker) newestForHub(ctx context.Context, releases []version.Release, 
 	}
 	slices.SortFunc(candidates, func(a, b candidate) int { return b.tag.Compare(a.tag) })
 	for _, cand := range candidates {
-		if ctx.Err() != nil {
-			break
+		manifest := verify(cand.release)
+		if manifest == nil {
+			continue
 		}
-		manifest := selected
-		if cand.release.Tag != selectedTag {
-			var err error
-			manifest, err = c.VerifiedManifest(ctx, cand.release)
-			if err != nil {
-				c.Log.Debug("release manifest unavailable", "release", cand.release.Tag, "error", err)
-				continue
-			}
-		}
-		if build, err := manifest.ComponentBuild("hub-image"); err == nil && build.Compare(current) == 0 {
-			return &manifest
+		if build, err := manifest.ComponentBuild(component); err == nil && build.Compare(current) == 0 {
+			return manifest
 		}
 	}
 	return nil

@@ -1,10 +1,12 @@
 package updates
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -123,8 +125,91 @@ func TestCheckCarriedHub(t *testing.T) {
 	}
 }
 
+func TestCheckWorkerOnlyRelease(t *testing.T) {
+	const current, next = "v0.35.0", "v0.35.1"
+	for _, tc := range []struct {
+		name, bakedWorker string
+		newer             bool
+		carrying          string
+	}{
+		{"native Hub", "", true, current},
+		{"image Hub", current, false, next},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker, android := workerRelease, androidRelease
+			t.Cleanup(func() { workerRelease, androidRelease = worker, android })
+			workerRelease, androidRelease = tc.bakedWorker, ""
+			c := newChecker(&fakeSource{rels: rels(current, next)}, current, nil)
+			c.VerifiedManifest = func(_ context.Context, r version.Release) (version.Manifest, error) {
+				return version.Manifest{Version: r.Tag, Components: map[string]string{
+					"hub-image": current, version.WorkerComponent(runtime.GOOS): r.Tag,
+				}}, nil
+			}
+			c.CheckOnce(t.Context())
+			got := c.Latest()
+			if got.Latest != next || got.Newer != tc.newer {
+				t.Errorf("release = %s, newer = %v; want %s, %v", got.Latest, got.Newer, next, tc.newer)
+			}
+			if got.components == nil || got.components.Version != tc.carrying {
+				t.Errorf("carrying manifest = %+v; want %s", got.components, tc.carrying)
+			}
+		})
+	}
+}
+
+func TestCheckKeepsVerifiedTargetsWhenVerificationFails(t *testing.T) {
+	const current, selected, carrying = "v0.35.0", "v0.35.1", "v0.36.0"
+	src := &fakeSource{rels: rels(current, selected, carrying)}
+	c := newChecker(src, current, nil)
+	var log bytes.Buffer
+	c.Log = slog.New(slog.NewTextHandler(&log, nil))
+	var unavailable map[string]bool
+	c.VerifiedManifest = func(_ context.Context, r version.Release) (version.Manifest, error) {
+		if unavailable[r.Tag] {
+			return version.Manifest{}, errors.New("manifest verification temporarily unavailable")
+		}
+		return version.Manifest{Version: r.Tag, Components: map[string]string{
+			"hub-image": current, "worker": current, "android-apk": r.Tag,
+		}}, nil
+	}
+	c.CheckOnce(t.Context())
+	if got, ok := c.WorkerTarget("android"); !ok || got != carrying {
+		t.Fatalf("initial Android target = %s, %v; want %s", got, ok, carrying)
+	}
+	for _, tc := range []struct {
+		name        string
+		releases    []version.Release
+		unavailable map[string]bool
+		wantTarget  string
+		wantNewer   bool
+	}{
+		{"selected and carrying manifests fail", src.rels, map[string]bool{selected: true, carrying: true, current: true}, carrying, false},
+		{"an older carrying manifest verifies", src.rels, map[string]bool{carrying: true}, carrying, false},
+		// The same release was verified earlier: keep that answer.
+		{"carrying release becomes a draft", []version.Release{{Tag: selected}, {Tag: carrying, Draft: true}}, map[string]bool{selected: true}, current, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src.rels, unavailable = tc.releases, tc.unavailable
+			log.Reset()
+			c.CheckOnce(t.Context())
+			if got := c.Latest(); got.Newer != tc.wantNewer {
+				t.Errorf("newer = %v, want %v: %+v", got.Newer, tc.wantNewer, got)
+			}
+			if got, ok := c.WorkerTarget("android"); !ok || got != tc.wantTarget {
+				t.Errorf("Android target = %s, %v; want %s", got, ok, tc.wantTarget)
+			}
+			if got := log.String(); strings.Count(got, "level=WARN") != 1 || !strings.Contains(got, "manifest verification temporarily unavailable") {
+				t.Errorf("want one manifest verification warning, got %q", got)
+			}
+		})
+	}
+}
+
 func TestWorkerTargetsUseNewestVerifiedReleaseCarryingThisHub(t *testing.T) {
 	const current = "v0.35.0"
+	worker, android := workerRelease, androidRelease
+	t.Cleanup(func() { workerRelease, androidRelease = worker, android })
+	workerRelease, androidRelease = current, current
 	src := &fakeSource{rels: []version.Release{
 		{Tag: "v0.35.1"}, {Tag: "v0.36.2"}, {Tag: "v0.36.0"}, {Tag: "v0.36.1"},
 		{Tag: "v0.37.0", Draft: true}, {Tag: "v0.37.1", Prerelease: true},
@@ -507,5 +592,18 @@ func TestCheckerPublishedFreshRechecksAnUnpublishedAnswer(t *testing.T) {
 	c.runMu.Unlock()
 	if _, known := c.PublishedFresh(context.Background(), "v9.9.9"); known {
 		t.Error("an unconfirmed absence still blocks")
+	}
+}
+
+// Without any verified metadata (a firewall that allows only the release
+// list) a newer release is still announced by its tag.
+func TestCheckAnnouncesUnverifiedReleaseByTag(t *testing.T) {
+	c := newChecker(&fakeSource{rels: rels("v0.35.0", "v0.35.1")}, "v0.35.0", nil)
+	c.VerifiedManifest = func(context.Context, version.Release) (version.Manifest, error) {
+		return version.Manifest{}, errors.New("blocked")
+	}
+	c.CheckOnce(t.Context())
+	if got := c.Latest(); got.Latest != "v0.35.1" || !got.Newer {
+		t.Errorf("got %+v; want v0.35.1 announced as newer", got)
 	}
 }

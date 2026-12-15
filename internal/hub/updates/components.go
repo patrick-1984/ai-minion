@@ -1,10 +1,21 @@
 package updates
 
-import "github.com/patrick-1984/ai-minion/internal/version"
+import (
+	"runtime"
 
-// workerRelease and androidRelease are the component build tags set by the
-// Hub image build. Empty values use the running Hub version.
+	"github.com/patrick-1984/ai-minion/internal/version"
+)
+
+// Only the Hub image build sets these component build tags. Empty values use
+// the running Hub version.
 var workerRelease, androidRelease string
+
+func hubComponent() string {
+	if workerRelease != "" || androidRelease != "" {
+		return "hub-image"
+	}
+	return version.WorkerComponent(runtime.GOOS)
+}
 
 // WorkerRelease returns the Worker build tag shipped with this Hub image.
 func WorkerRelease(hub string) string {
