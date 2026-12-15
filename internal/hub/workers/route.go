@@ -292,6 +292,9 @@ type RouterConfig struct {
 	// list shows it, and worker_update is refused for a Worker set to off.
 	// Nil: every Worker is manual.
 	WorkerAppUpdate WorkerAppUpdateSource
+	// WorkerUnattended lists the Workers with the Unattended preset
+	// (contract C1) for workers_list; nil lists none.
+	WorkerUnattended WorkerUnattendedLister
 	// Monitor records the calls routed to Workers for compliance monitoring;
 	// nil: none.
 	Monitor *compliance.Monitor
@@ -322,6 +325,7 @@ type Router struct {
 	workerHidden WorkerHiddenSessionsSource
 	// appUpdate reads the Workers' update policies (worker_app_update_set).
 	appUpdate  WorkerAppUpdateSource
+	unattended WorkerUnattendedLister
 	mon        *compliance.Monitor
 	contentMgd func(ctx context.Context, workerID string) (bool, error)
 	// converted tells whether the Hub runs on the one access model.
@@ -357,7 +361,7 @@ func NewRouter(c RouterConfig) (*Router, error) {
 		converted: c.AccessConverted,
 		backend:   c.Backend, dir: c.Directory, az: c.Authz, catalog: c.Catalog,
 		ownerName: c.OwnerName, timeout: c.ResultTimeout, log: c.Logger,
-		codes: c.Codes, appUpdate: c.WorkerAppUpdate,
+		codes: c.Codes, appUpdate: c.WorkerAppUpdate, unattended: c.WorkerUnattended,
 	}
 	if rt.catalog == nil {
 		rt.catalog = ops.Default
@@ -441,6 +445,10 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 		}
 	}
 	// The Hub's update policies, read once; a failed read shows none.
+	var unattended map[string]bool
+	if rt.unattended != nil {
+		unattended, _ = rt.unattended.UnattendedWorkers(ctx)
+	}
 	var appUpdates map[string]string
 	if rt.appUpdate != nil {
 		appUpdates, _ = rt.appUpdate.WorkerAppUpdatePolicies(ctx)
@@ -465,6 +473,7 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.AllowHiddenSessions = &v
 		}
 		info.AppUpdate = appUpdates[w.ID]
+		info.Unattended = unattended[w.ID]
 		if on, ok := rt.backend.Get(w.ID); ok {
 			at := ops.Timestamp(on.ConnectedAt)
 			info.Online, info.ProtoVersion, info.ConnectedAt, info.Ops = true, on.Version.String(), &at, on.Ops

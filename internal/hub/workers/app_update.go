@@ -32,3 +32,9 @@ func (rt *Router) checkAppUpdate(ctx context.Context, op, workerID string) error
 	}
 	return nil
 }
+
+// WorkerUnattendedLister lists the Workers with the Unattended preset
+// (contract C1); *store.Store implements it.
+type WorkerUnattendedLister interface {
+	UnattendedWorkers(ctx context.Context) (map[string]bool, error)
+}

@@ -69,6 +69,10 @@
   <p class="help" id="unasked-worker-status" role="status" aria-live="polite"></p>
   <p class="help">Text, keys and the task go out at once, without the "Send anyway" confirmation for a shell, an open dialog or a busy agent (text to a busy agent is then submitted at once; without it, the text is typed, not submitted). A dialog answer is still checked. Kept in this browser. Each session page has the same switch for that session.</p>
 </section>
+{{end}}{{if .Data.UnattendedURL}}<section class="panel" aria-labelledby="unattended-h" id="unattended-section">
+  <h2 id="unattended-h">Unattended</h2>
+  <div id="unattended-panel" hx-get="{{.Data.UnattendedURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the Unattended preset...</p></div>
+</section>
 {{end}}{{if .Data.HiddenURL}}<section class="panel" aria-labelledby="hidden-h" id="hidden-section">
   <h2 id="hidden-h">Hidden sessions</h2>
   <div id="hidden-panel" hx-get="{{.Data.HiddenURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the hidden-sessions choice...</p></div>

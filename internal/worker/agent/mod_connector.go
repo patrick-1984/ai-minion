@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/patrick-1984/ai-minion/internal/version"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 
@@ -239,6 +240,12 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		PolicyLog: st,
 		OnWelcomeStored: func(w HubWelcome, hubPub ed25519.PublicKey) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)
+			// The app of this build reads the Unattended preset (C1).
+			if runtime.GOOS == "android" && !w.Pending && s.StateDir != "" {
+				if _, err := WriteHubPolicyFile(s.StateDir, w.Policy.Unattended, time.Now()); err != nil {
+					log.Warn("cannot keep the Hub policy for the app", "error", err.Error())
+				}
+			}
 		},
 		OnHubPinChanged: rcv.Clear,
 		OnRevoked:       claudeRevoked(s, log, env.RequestStop),

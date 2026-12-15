@@ -40,6 +40,10 @@ const (
 // Story 6.6 fills it from the Worker row.
 type Policy struct {
 	PreviewOnly bool `json:"preview_only"`
+	// Unattended is the Unattended preset an administrator assigned to this
+	// Android Worker (contract C1). The Worker keeps the last value for the
+	// app; an older Worker ignores the member.
+	Unattended bool `json:"unattended,omitempty"`
 }
 
 // Welcome is the frame the Hub sends to an admitted Worker. proto_min and

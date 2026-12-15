@@ -91,6 +91,9 @@ type WorkerInfo struct {
 	// AppUpdate is how the Hub updates this Worker (v0.24.0,
 	// worker_app_update_set): auto or off; absent for manual (the default).
 	AppUpdate string `json:"app_update,omitempty"`
+	// Unattended is true when an administrator assigned the Unattended
+	// preset to this Android Worker (worker_unattended_set).
+	Unattended bool `json:"unattended,omitempty"`
 	// SessionsSynced is true once the connected Worker sent its first session
 	// list on this connection: before that an empty list means "not known
 	// yet", not "no sessions".

@@ -9,6 +9,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
@@ -348,5 +349,83 @@ func TestAndroidManagedWorkerFollowsTheHiddenSessionPolicy(t *testing.T) {
 		if msg != "" && (!strings.Contains(msg, "Minion Android app") || strings.Contains(msg, "minion worker up --foreground")) {
 			t.Errorf("hub=%s: message %q", c.hub, msg)
 		}
+	}
+}
+
+// AND-24: assigning the Unattended preset to an Android Worker of a fresh
+// owner, with no account change, lets session_create through at once (the
+// Worker's own hidden-sessions choice becomes allow, on a real store), and
+// the Worker list carries no refusal. An explicit Refuse of the Worker and a
+// disabled Hub stay in force.
+func TestUnattendedAllowsHiddenSessionsForAFreshOwner(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t, t.TempDir())
+	if err := st.InsertWorker(ctx, nil, store.WorkerRow{ID: wAlicePi1.ID, Pub: newKey(t).Public(), Name: wAlicePi1.Name,
+		OwnerID: idAlice, Kind: store.WorkerKindPrivate, CreatedAt: 1}); err != nil {
+		t.Fatal(err)
+	}
+	android := CleanFacts(transport.WorkerFacts{OS: "android", SessionHost: "tmux", SessionsHidden: true,
+		SessionHostReasonCode: transport.HostReasonAndroidManaged})
+	fresh := HiddenSessionsPolicy{Hub: config.HiddenSessionsUserControlled} // the owner never opted in
+	rig := func() *rig {
+		r := newRig(t, func(c *RouterConfig) {
+			c.HiddenSessions = func(context.Context, authz.Principal) (HiddenSessionsPolicy, error) { return fresh, nil }
+			c.WorkerHiddenSessions = st
+		})
+		r.be.online[wAlicePi1.ID] = Online{Facts: android}
+		return r
+	}
+	// Before: refused with the Android text.
+	if _, err := rig().rt.Call(ctx, createReq()); code(err) != proto.CodeForbidden {
+		t.Fatalf("before Unattended: err = %v, want forbidden", err)
+	}
+	changed, hidden, err := st.SetWorkerUnattended(ctx, wAlicePi1.ID, true, true, "admin-1")
+	if err != nil || !changed || hidden != store.UnattendedHiddenAllowed {
+		t.Fatalf("assign = %v, %v, %v", changed, hidden, err)
+	}
+	r := rig()
+	r.script(newFakeStream(resultFrame(t, ops.WriteResult{Outcome: ops.OutcomeDelivered})))
+	if _, err := r.rt.Call(ctx, createReq()); err != nil {
+		t.Fatalf("session_create on an unattended Worker: %v", err)
+	}
+	list, err := r.rt.ListWorkers(ctx, routeAlice(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range list {
+		if w.ID == wAlicePi1.ID && w.NewSessionRefused != "" {
+			t.Errorf("list still refuses: %q", w.NewSessionRefused)
+		}
+	}
+	if ok, err := st.IsWorkerUnattended(ctx, wAlicePi1.ID); err != nil || !ok {
+		t.Errorf("IsWorkerUnattended = %v, %v", ok, err)
+	}
+	// Assigning again changes nothing and keeps the allow.
+	if changed, hidden, err := st.SetWorkerUnattended(ctx, wAlicePi1.ID, true, true, "admin-1"); err != nil || changed || hidden != store.UnattendedHiddenKeptAllow {
+		t.Errorf("assign again = %v, %v, %v", changed, hidden, err)
+	}
+	// An explicit Refuse is kept and reported; removal leaves the choice.
+	refuse := false
+	if err := st.SetWorkerHiddenSessions(ctx, wAlicePi1.ID, &refuse, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, hidden, err := st.SetWorkerUnattended(ctx, wAlicePi1.ID, true, true, "admin-1"); err != nil || hidden != store.UnattendedHiddenKeptRefuse {
+		t.Errorf("assign over Refuse = %v, %v", hidden, err)
+	}
+	if changed, _, err := st.SetWorkerUnattended(ctx, wAlicePi1.ID, false, true, "admin-1"); err != nil || !changed {
+		t.Errorf("remove = %v, %v", changed, err)
+	}
+	if v, _ := st.WorkerHiddenSessions(ctx, wAlicePi1.ID); v == nil || *v {
+		t.Errorf("hidden choice after removal = %v, want the kept Refuse", v)
+	}
+	// Not user-controlled (Hub disabled or allowed): no choice is written.
+	if err := st.SetWorkerHiddenSessions(ctx, wAlicePi1.ID, nil, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if _, hidden, err := st.SetWorkerUnattended(ctx, wAlicePi1.ID, true, false, "admin-1"); err != nil || hidden != store.UnattendedHiddenUnchanged {
+		t.Errorf("assign under a disabled Hub = %v, %v", hidden, err)
+	}
+	if v, _ := st.WorkerHiddenSessions(ctx, wAlicePi1.ID); v != nil {
+		t.Errorf("hidden choice under a disabled Hub = %v, want none", *v)
 	}
 }

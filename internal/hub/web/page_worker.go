@@ -112,6 +112,10 @@ type WorkerPage struct {
 	// AppUpdateURL is the App updates panel (v0.24.0): set for an
 	// administrator on the page of an Android Worker.
 	AppUpdateURL string
+	// UnattendedURL is the Unattended panel (contract C1): set for a person
+	// who may operate an Android Worker, or one that is unattended while
+	// offline; only an administrator can change it.
+	UnattendedURL string
 	// DeviceURL is the Device control panel (on-device adb); the panel
 	// renders nothing for a Worker that is not Android. Empty when this person
 	// may not operate the Worker.
@@ -358,6 +362,9 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 		}
 		if v.Worker.Android && isAdminRequest(r) {
 			p.AppUpdateURL = WorkerAppUpdatePath(id)
+		}
+		if operate && !v.Worker.Pending && (v.Worker.Android || v.Worker.Unattended) {
+			p.UnattendedURL = WorkerUnattendedPath(id)
 		}
 		if all {
 			p.Scope = scopeAll

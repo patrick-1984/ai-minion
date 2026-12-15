@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Unattended preset for an Android Worker.** An administrator makes an approved Android Worker unattended with one button on its Worker page (**Unattended**, `worker_unattended_set`); the Hub stores who did it and when, tells the Worker, and the app reads it. Assigning it allows hidden sessions on that Worker where it has no own choice (so a fresh owner can open a session at once); a refusal that stays in force (Hub setting, the Worker's own Refuse) is shown with the result.
+
 ## v0.35.1
 
 **Android only; other assets are the v0.35.0 builds.** This is the first component release: only the Android APK is rebuilt. Every other asset (Worker archives and packages for Linux, macOS and Windows, their SBOMs and the tray) is the v0.35.0 build, verified against the signed v0.35.0 checksums and copied byte for byte under the v0.35.1 file names, and the Hub image is the v0.35.0 image, tagged and signed for v0.35.1. checksums.txt (which now also lists the deploy scripts) and release-manifest.json (with a new `components` object that names the build of each component: `hub`, `worker` and `tray` v0.35.0, `android` v0.35.1) are new and signed for v0.35.1. Workers and Hubs of v0.35.0 have nothing to update. Update the Android app to get both fixes.
