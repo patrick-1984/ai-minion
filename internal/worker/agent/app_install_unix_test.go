@@ -352,3 +352,36 @@ func TestAppInstallFeatureOnlyWhenAttached(t *testing.T) {
 		t.Fatal("app.install.v1 not announced")
 	}
 }
+
+// AND-15 legacy contract: a request without intent keeps the v1 meaning of
+// allow_new (absent: update only), the explicit install intent reaches the
+// app as install, and the app's already_installed is its own outcome.
+func TestAppInstallIntentReachesTheApp(t *testing.T) {
+	for _, tc := range []struct {
+		args     ops.AppInstallArgs
+		intent   string
+		allowNew bool
+	}{
+		{ops.AppInstallArgs{Path: "x.apk"}, ops.AppInstallIntentUpdateOnly, false},
+		{ops.AppInstallArgs{Path: "x.apk", AllowNew: true}, ops.AppInstallIntentReinstall, true},
+		{ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall), ops.AppInstallIntentInstall, true},
+		{ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentUpdateOnly), ops.AppInstallIntentUpdateOnly, false},
+	} {
+		a, _, files := testAppInstaller(t)
+		writeAppStatus(t, a, appInstallAppState{Ready: true})
+		if err := os.WriteFile(filepath.Join(files, "x.apk"), []byte("apk"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		seen := fakeInstallApp(t, a, appStateAlreadyInstalled, "same version")
+		res, err := callAppInstall(t, a, tc.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Outcome != ops.AppInstallAlreadyInstalled {
+			t.Fatalf("%+v: result = %+v", tc.args, res)
+		}
+		if r := <-seen; r.Intent != tc.intent || r.AllowNew != tc.allowNew {
+			t.Fatalf("%+v: request = %+v", tc.args, r)
+		}
+	}
+}

@@ -18,6 +18,9 @@ class AppInstallChecksTest {
     private val otherKey = "2".repeat(64)
     private val digest = "a".repeat(64)
     private val own = "cc.nasz.minion"
+    private val INSTALL = AppInstallChecks.INTENT_INSTALL
+    private val UPDATE_ONLY = AppInstallChecks.INTENT_UPDATE_ONLY
+    private val REINSTALL = AppInstallChecks.INTENT_REINSTALL
 
     private fun folder(): File = temp.newFolder("Minion files")
 
@@ -82,42 +85,57 @@ class AppInstallChecksTest {
 
     @Test fun minionItselfIsRefused() {
         assertEquals("Minion updates itself with its own update path",
-            AppInstallChecks.problem(facts(pkg = own), own, null, allowNew = true))
+            AppInstallChecks.problem(facts(pkg = own), own, null, INSTALL))
     }
 
     @Test fun unreadableArchiveIsRefused() {
-        assertEquals("Android cannot read the APK", AppInstallChecks.problem(null, own, null, true))
-        assertEquals("the APK has no signer", AppInstallChecks.problem(facts(signers = emptyList()), own, null, true))
+        assertEquals("Android cannot read the APK", AppInstallChecks.problem(null, own, null, INSTALL))
+        assertEquals("the APK has no signer", AppInstallChecks.problem(facts(signers = emptyList()), own, null, INSTALL))
     }
 
-    @Test fun newInstallNeedsAllowNew() {
-        assertTrue(AppInstallChecks.problem(facts(), own, null, allowNew = false)!!.contains("--allow-new"))
-        assertNull(AppInstallChecks.problem(facts(), own, null, allowNew = true))
+    // AND-15: the explicit install intent installs a new app; only update_only refuses it.
+    @Test fun newInstallFollowsTheIntent() {
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(), own, null, INSTALL))
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(), own, null, REINSTALL))
+        assertTrue(AppInstallChecks.problem(facts(), own, null, UPDATE_ONLY)!!.contains("accepts only an update"))
+    }
+
+    // The v1 wire meaning stays: no intent and allow_new false is update only, allow_new true also a new app.
+    @Test fun legacyRequestKeepsItsMeaning() {
+        assertEquals(UPDATE_ONLY, AppInstallChecks.intentOf("", false))
+        assertEquals(REINSTALL, AppInstallChecks.intentOf("", true))
+        assertEquals(UPDATE_ONLY, AppInstallChecks.intentOf("bogus", false))
+        assertEquals(INSTALL, AppInstallChecks.intentOf(INSTALL, false))
+        assertEquals(UPDATE_ONLY, PendingAppInstall("r", "/p", "p", digest, 1, allowNew = false).intent)
     }
 
     @Test fun signerMustMatchTheInstalledApp() {
         val installed = InstalledApp(4, listOf(otherKey))
         assertEquals("the APK is signed with another key than the installed app",
-            AppInstallChecks.problem(facts(), own, installed, allowNew = true))
+            AppInstallChecks.problem(facts(), own, installed, INSTALL))
         // Order and case do not matter.
         val two = InstalledApp(4, listOf(otherKey, key.uppercase()))
-        assertNull(AppInstallChecks.problem(facts(signers = listOf(key, otherKey)), own, two, false))
+        assertNull(AppInstallChecks.problem(facts(signers = listOf(key, otherKey)), own, two, UPDATE_ONLY))
     }
 
     @Test fun downgradeIsRefused() {
         val installed = InstalledApp(6, listOf(key))
-        assertTrue(AppInstallChecks.problem(facts(code = 5), own, installed, allowNew = true)!!.contains("downgrade"))
+        assertTrue(AppInstallChecks.problem(facts(code = 5), own, installed, INSTALL)!!.contains("downgrade"))
     }
 
-    @Test fun sameVersionNeedsAllowNew() {
+    // AND-15: a repeated Install of the installed version reports already installed; only a deliberate
+    // reinstall installs it again; update_only refuses it.
+    @Test fun sameVersionFollowsTheIntent() {
         val installed = InstalledApp(5, listOf(key))
-        assertEquals("already installed at this version; pass --allow-new to reinstall",
-            AppInstallChecks.problem(facts(code = 5), own, installed, allowNew = false))
-        assertNull(AppInstallChecks.problem(facts(code = 5), own, installed, allowNew = true))
+        assertEquals(AppInstallChecks.Decision.AlreadyInstalled, AppInstallChecks.decide(facts(code = 5), own, installed, INSTALL))
+        assertNull(AppInstallChecks.problem(facts(code = 5), own, installed, INSTALL))
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(code = 5), own, installed, REINSTALL))
+        assertEquals("already installed at this version; this request accepts only an update",
+            AppInstallChecks.problem(facts(code = 5), own, installed, UPDATE_ONLY))
     }
 
     @Test fun updateWithTheSameSignerIsAccepted() {
-        assertNull(AppInstallChecks.problem(facts(code = 7), own, InstalledApp(5, listOf(key)), allowNew = false))
+        assertNull(AppInstallChecks.problem(facts(code = 7), own, InstalledApp(5, listOf(key)), UPDATE_ONLY))
     }
 
     @Test fun signerTextIsSortedAndLowercase() {

@@ -125,6 +125,7 @@ internal class AppInstaller private constructor(context: Context) {
                 sha256 = UpdateChecks.normalizeDigest(json.optString("sha256")),
                 size = json.optLong("size", 0),
                 allowNew = json.optBoolean("allow_new", false),
+                intent = AppInstallChecks.intentOf(json.optString("intent"), json.optBoolean("allow_new", false)),
                 // Unreadable: treated as already expired.
                 expiresAt = if (expires.isBlank()) 0 else
                     runCatching { OffsetDateTime.parse(expires).toInstant().toEpochMilli() }.getOrDefault(1),
@@ -185,11 +186,12 @@ internal class AppInstaller private constructor(context: Context) {
             installedCode = installed?.versionCode ?: 0, newInstall = installed == null,
         )
         setAttempt(a)
-        AppInstallChecks.problem(facts, app.packageName, installed, p.allowNew)?.let {
-            finish(a, REFUSED, it)
-            return
+        when (val d = AppInstallChecks.decide(facts, app.packageName, installed, p.intent)) {
+            is AppInstallChecks.Decision.Refuse -> finish(a, REFUSED, d.reason)
+            AppInstallChecks.Decision.AlreadyInstalled ->
+                finish(a, ALREADY_INSTALLED, "version code ${a.versionCode} from the same signer is installed already")
+            AppInstallChecks.Decision.Install -> install(p, a)
         }
-        install(p, a)
     }
 
     private fun install(p: PendingAppInstall, start: Attempt) {
@@ -557,7 +559,8 @@ internal class AppInstaller private constructor(context: Context) {
         const val REFUSED = "refused"
         const val FAILED = "failed"
         const val DECLINED = "declined"
-        private val FINAL = setOf(INSTALLED, REFUSED, FAILED, DECLINED)
+        const val ALREADY_INSTALLED = "already_installed"
+        private val FINAL = setOf(INSTALLED, REFUSED, FAILED, DECLINED, ALREADY_INSTALLED)
 
         @SuppressLint("StaticFieldLeak") // the application context only
         @Volatile private var instance: AppInstaller? = null

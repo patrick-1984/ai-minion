@@ -24,6 +24,8 @@ internal data class PendingAppInstall(
     val size: Long,
     val allowNew: Boolean,
     val expiresAt: Long = 0,
+    /** The install intent (AND-15): install, update_only or reinstall; see [AppInstallChecks.intentOf]. */
+    val intent: String = AppInstallChecks.intentOf("", allowNew),
 )
 
 /** What getPackageArchiveInfo says about the APK to install. */
@@ -87,28 +89,61 @@ internal object AppInstallChecks {
         return null
     }
 
+    const val INTENT_INSTALL = "install"
+    const val INTENT_UPDATE_ONLY = "update_only"
+    const val INTENT_REINSTALL = "reinstall"
+
     /**
-     * Whether the APK may be installed, or why not. [own] is this app's
-     * package; [installed] the installed app of the same package, or null.
+     * The effective intent of a request: [intent] when it names one, else
+     * the legacy meaning of allow_new (true: reinstall, which also installs a
+     * new app; false: update only).
      */
-    fun problem(facts: AppArchiveFacts?, own: String, installed: InstalledApp?, allowNew: Boolean): String? {
-        if (facts == null || facts.packageName.isNullOrBlank()) return "Android cannot read the APK"
-        if (facts.packageName == own) return "Minion updates itself with its own update path"
-        if (facts.signers.isEmpty()) return "the APK has no signer"
+    fun intentOf(intent: String, allowNew: Boolean): String = when (intent) {
+        INTENT_INSTALL, INTENT_UPDATE_ONLY, INTENT_REINSTALL -> intent
+        else -> if (allowNew) INTENT_REINSTALL else INTENT_UPDATE_ONLY
+    }
+
+    /** What to do with a checked APK. */
+    sealed class Decision {
+        /** Hand it to Android. */
+        object Install : Decision()
+        /** The same version from the same signer is installed: report it, install nothing. */
+        object AlreadyInstalled : Decision()
+        data class Refuse(val reason: String) : Decision()
+    }
+
+    /**
+     * Whether the APK may be installed under [intent], or why not. [own] is
+     * this app's package; [installed] the installed app of the same package,
+     * or null when it is not installed.
+     */
+    fun decide(facts: AppArchiveFacts?, own: String, installed: InstalledApp?, intent: String): Decision {
+        if (facts == null || facts.packageName.isNullOrBlank()) return Decision.Refuse("Android cannot read the APK")
+        if (facts.packageName == own) return Decision.Refuse("Minion updates itself with its own update path")
+        if (facts.signers.isEmpty()) return Decision.Refuse("the APK has no signer")
         if (installed == null) {
-            return if (allowNew) null else "${facts.packageName} is not installed on this device; pass --allow-new to install a new app"
+            return if (intent != INTENT_UPDATE_ONLY) Decision.Install
+            else Decision.Refuse("${facts.packageName} is not installed on this device; this request accepts only an update")
         }
         if (normalized(facts.signers) != normalized(installed.signers)) {
-            return "the APK is signed with another key than the installed app"
+            return Decision.Refuse("the APK is signed with another key than the installed app")
         }
         if (facts.versionCode < installed.versionCode) {
-            return "refusing a downgrade from version code ${installed.versionCode} to ${facts.versionCode}"
+            return Decision.Refuse("refusing a downgrade from version code ${installed.versionCode} to ${facts.versionCode}")
         }
-        if (facts.versionCode == installed.versionCode && !allowNew) {
-            return "already installed at this version; pass --allow-new to reinstall"
+        if (facts.versionCode == installed.versionCode) {
+            return when (intent) {
+                INTENT_REINSTALL -> Decision.Install
+                INTENT_INSTALL -> Decision.AlreadyInstalled
+                else -> Decision.Refuse("already installed at this version; this request accepts only an update")
+            }
         }
-        return null
+        return Decision.Install
     }
+
+    /** [decide] as the reason of a refusal, null otherwise (an already installed version included). */
+    fun problem(facts: AppArchiveFacts?, own: String, installed: InstalledApp?, intent: String): String? =
+        (decide(facts, own, installed, intent) as? Decision.Refuse)?.reason
 
     /**
      * Copies the APK [source] into [staged], the app's private copy, from one

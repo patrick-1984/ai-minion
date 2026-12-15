@@ -68,11 +68,14 @@ type appInstallRequest struct {
 	ID     string `json:"id"`
 	// Path is the absolute path of the APK in the Minion files folder, RelPath
 	// the path relative to it (the argument).
-	Path      string    `json:"path"`
-	RelPath   string    `json:"rel_path"`
-	SHA256    string    `json:"sha256"`
-	Size      int64     `json:"size"`
-	AllowNew  bool      `json:"allow_new"`
+	Path     string `json:"path"`
+	RelPath  string `json:"rel_path"`
+	SHA256   string `json:"sha256"`
+	Size     int64  `json:"size"`
+	AllowNew bool   `json:"allow_new"`
+	// Intent is the effective install intent (ops.AppInstallIntent*);
+	// AllowNew stays for the reader of the legacy request.
+	Intent    string    `json:"intent"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
@@ -108,6 +111,9 @@ const (
 	appStateRefused      = "refused"
 	appStateFailed       = "failed"
 	appStateDeclined     = "declined"
+	// appStateAlreadyInstalled: the install intent found the same version
+	// from the same signer installed (AND-15).
+	appStateAlreadyInstalled = "already_installed"
 )
 
 // appInstaller is the Worker side of app_install and app_install_status.
@@ -321,7 +327,8 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	res.RequestID = id
 	created := a.clock()
 	req := appInstallRequest{Schema: 1, ID: id, Path: filepath.Join(a.confine, filepath.FromSlash(args.Path)), RelPath: args.Path,
-		SHA256: digest, Size: size, AllowNew: args.AllowNew, CreatedAt: created.UTC(),
+		SHA256: digest, Size: size, AllowNew: args.EffectiveIntent() != ops.AppInstallIntentUpdateOnly,
+		Intent: args.EffectiveIntent(), CreatedAt: created.UTC(),
 		ExpiresAt: created.Add(a.timing(a.ttl, appInstallTTL)).UTC()}
 	// The access map may have changed while the APK was inspected (epic E4,
 	// A18): an install it no longer allows is not handed to the app.
@@ -381,7 +388,7 @@ func (a *appInstaller) await(ctx context.Context, req appInstallRequest, res ops
 
 func appFinal(state string) bool {
 	switch state {
-	case appStateInstalled, appStateRefused, appStateFailed, appStateDeclined:
+	case appStateInstalled, appStateRefused, appStateFailed, appStateDeclined, appStateAlreadyInstalled:
 		return true
 	}
 	return false
@@ -401,6 +408,8 @@ func attemptResult(at appInstallAppAttempt, base ops.AppInstallResult) ops.AppIn
 	switch at.State {
 	case appStateInstalled:
 		out.Outcome = ops.AppInstallInstalled
+	case appStateAlreadyInstalled:
+		out.Outcome = ops.AppInstallAlreadyInstalled
 	case appStateConfirmation:
 		out.Outcome = ops.AppInstallNeedsConfirmation
 		if out.Reason == "" {

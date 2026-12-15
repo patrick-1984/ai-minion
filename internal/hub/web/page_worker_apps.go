@@ -90,6 +90,8 @@ func appOutcome(r ops.AppInstallResult) AppOutcomeView {
 	switch r.Outcome {
 	case ops.AppInstallInstalled:
 		v.Text = name + " is installed."
+	case ops.AppInstallAlreadyInstalled:
+		v.Text = name + " is already installed at this version."
 	case ops.AppInstallNeedsConfirmation:
 		v.Kind = "warning"
 		v.Text = "Android asks for a confirmation on the device: press Install " + name + " on the Minion screen of the device."
@@ -153,7 +155,9 @@ func handleWorkerAppsInstall(w http.ResponseWriter, r *http.Request, t target) {
 	case ops.ValidAppInstallPath(path) != nil:
 		ar.Kind, ar.Summary = "danger", "Choose an .apk file of the Minion files folder."
 	default:
-		args := ops.AppInstallArgs{WorkerID: t.worker.ID, Path: path, AllowNew: r.PostFormValue("allow_new") == "1"}
+		// One explicit Install means install (AND-15): a new app or an update,
+		// no tick and no second question.
+		args := ops.AppInstallArgsFor(t.worker.ID, path, ops.AppInstallIntentInstall)
 		var res ops.AppInstallResult
 		if err := t.c.CallOp(r, ops.OpAppInstall, args, &res); err != nil {
 			ar.Kind, ar.Summary = "danger", failureText(err)

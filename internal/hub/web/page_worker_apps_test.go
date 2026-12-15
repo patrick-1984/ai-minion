@@ -35,23 +35,29 @@ func TestWorkerAppsPanel(t *testing.T) {
 
 	body := get(t, s, "/w/w1/apps", "X-Test-Session", "alice:user").Body.String()
 	mustHave(t, body, `id="apps-section"`, "Install an app from Minion files", "player.apk", "1234 bytes", `name="path" value="player.apk"`,
-		`name="allow_new" id="apps-allow-new" value="1"`, "Player is installed.", "org.example.player", "2.1", "(code 21)", signer,
+		"Player is installed.", "org.example.player", "2.1", "(code 21)", signer,
 		`hx-post="/w/w1/apps"`)
 	if len(f.called(ops.OpAppInstall)) != 0 {
 		t.Fatal("a GET installed an app")
 	}
+	// AND-15: no tick gates Install.
+	if strings.Contains(body, `type="checkbox"`) || strings.Contains(body, "allow_new") {
+		t.Fatal("the panel still has the allow_new checkbox")
+	}
 
-	rec := post(t, s, "/w/w1/apps", "alice:user", url.Values{"path": {"player.apk"}, "allow_new": {"1"}})
+	// One Install sends the explicit install intent (and allow_new for an
+	// older Worker), whatever the form carries.
+	rec := post(t, s, "/w/w1/apps", "alice:user", url.Values{"path": {"player.apk"}})
 	mustHave(t, rec.Body.String(), "press Install Player on the Minion screen of the device")
 	calls := f.called(ops.OpAppInstall)
-	if len(calls) != 1 || calls[0].Args["worker_id"] != w.ID || calls[0].Args["path"] != "player.apk" || calls[0].Args["allow_new"] != true {
+	if len(calls) != 1 || calls[0].Args["worker_id"] != w.ID || calls[0].Args["path"] != "player.apk" ||
+		calls[0].Args["intent"] != ops.AppInstallIntentInstall || calls[0].Args["allow_new"] != true {
 		t.Fatalf("calls = %+v", calls)
 	}
-	// Without the box allow_new is not sent.
-	install = ops.AppInstallResult{Outcome: ops.AppInstallRefused, Reason: "not installed on this device; pass --allow-new to install a new app"}
-	rec = post(t, s, "/w/w1/apps", "alice:user", url.Values{"path": {"player.apk"}})
-	mustHave(t, rec.Body.String(), "Refused: not installed on this device")
-	if calls := f.called(ops.OpAppInstall); len(calls) != 2 || calls[1].Args["allow_new"] != nil {
+	install = ops.AppInstallResult{Outcome: ops.AppInstallAlreadyInstalled, Label: "Player"}
+	rec = post(t, s, "/w/w1/apps", "alice:user", url.Values{"path": {"player.apk"}, "allow_new": {"0"}})
+	mustHave(t, rec.Body.String(), "Player is already installed at this version.")
+	if calls := f.called(ops.OpAppInstall); len(calls) != 2 || calls[1].Args["intent"] != ops.AppInstallIntentInstall {
 		t.Fatalf("calls = %+v", calls)
 	}
 	// A path that is not an APK of the folder is not sent.

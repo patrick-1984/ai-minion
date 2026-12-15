@@ -14,7 +14,6 @@ top of the Android Worker's Minion files folder, each with an Install button, an
     {{end}}{{if .Path}}<dt>File</dt><dd><code>{{.Path}}</code></dd>
     {{end}}</dl>
   {{end}}{{if .Status.Files}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#apps-section" hx-swap="outerHTML" hx-disabled-elt="find button" aria-label="Install an app on {{.Worker}}">
-    <label class="check" for="apps-allow-new"><input type="checkbox" name="allow_new" id="apps-allow-new" value="1"> Allow a new app (not installed yet), or a reinstall of the same version</label>
     <div class="table-wrap"><table class="table">
       <thead><tr><th scope="col">APK file</th><th scope="col">Size</th><th scope="col"><span class="sr-only">Install</span></th></tr></thead>
       <tbody>{{range .Status.Files}}<tr><td><code>{{.Path}}</code></td><td>{{.Size}} bytes</td><td><button type="submit" class="btn" name="path" value="{{.Path}}" data-control="app-install">Install</button></td></tr>
@@ -22,6 +21,6 @@ top of the Android Worker's Minion files folder, each with an Install button, an
     </table></div>
   </form>
   {{else}}<p class="muted">No .apk file at the top of the Minion files folder. Copy one there first: <code>minion files push --target {{.Worker}}:&lt;session&gt; ./app.apk</code>.</p>
-  {{end}}<p class="help">Android asks once on the device for an app Minion did not install: press Install &lt;app&gt; on the Minion screen. Updates of apps Minion installed are silent on Android 12 and newer. An update needs the same signer and a version that is not lower.</p>
+  {{end}}<p class="help">Install installs a new app or updates an installed one; the same version shows as already installed. An update needs the same signer and a version that is not lower. Android may still ask on the device for an app Minion did not install.</p>
   {{end}}
 </section>{{end}}{{end}}

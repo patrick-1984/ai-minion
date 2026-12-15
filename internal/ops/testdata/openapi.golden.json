@@ -1262,6 +1262,9 @@
           "allow_new": {
             "type": "boolean"
           },
+          "intent": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },
@@ -9302,7 +9305,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Install an app on an Android Worker from an APK in its Minion files folder (owner or admin, or a session with the apps_install flag); a first install needs one confirmation on the device.",
+        "summary": "Install an app on an Android Worker from an APK in its Minion files folder (owner or admin, or a session with the apps_install flag); intent install (new app or update), update_only or reinstall; without intent allow_new keeps its old meaning.",
         "x-minion-actions": [
           "app_install"
         ],

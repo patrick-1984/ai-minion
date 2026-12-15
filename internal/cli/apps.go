@@ -35,7 +35,7 @@ func addAppsCommands(root *cobra.Command, deps opsDeps) {
 		Use:   "apps",
 		Short: "Install apps on an Android Worker from its Minion files folder",
 		Long: "Install another app on an Android Worker from an APK that was copied into its Minion files folder " +
-			"(minion files push), and show the outcome. A first install needs one confirmation on the device.\n\n" +
+			"(minion files push), and show the outcome. Install means install: a new app or an update, no extra question from Minion.\n\n" +
 			"Exit status of install: 0 installed, needs_confirmation_on_device or installing; 3 refused; 1 failed or error; 2 usage.",
 		Args:          noArgs,
 		SilenceUsage:  true,
@@ -94,9 +94,9 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 		Use:   "install <path in Minion files>",
 		Short: "Install an app on an Android Worker from an APK in its Minion files folder",
 		Long: "Install an app on an Android Worker from an APK in its Minion files folder. The path is relative to that folder.\n\n" +
-			"Without --allow-new only an update of an installed app is accepted: the same signer and a higher version. " +
-			"--allow-new also installs an app that is not installed yet, and reinstalls the installed version. " +
-			"A first install needs one press of Install <app> on the device (the Minion screen or its notification).\n\n" +
+			"Install installs a new app or updates an installed one (the same signer, a version that is not lower); " +
+			"the same version already installed reports already_installed. --update-only accepts only an update of an installed app, " +
+			"--reinstall installs the installed version again. --allow-new is the older name of the default install.\n\n" +
 			"Exit status: 0 installed, needs_confirmation_on_device or installing; 3 refused; 1 failed or error; 2 usage.",
 		Args: cobra.MaximumNArgs(1), SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -110,7 +110,10 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 			if v, _ := cmd.Flags().GetString("target"); strings.TrimSpace(v) == "" {
 				return usagef("--target <android-worker> is required")
 			}
-			allowNew, _ := cmd.Flags().GetBool("allow-new")
+			intent, err := appsIntent(cmd)
+			if err != nil {
+				return err
+			}
 			op, _ := ops.Lookup(ops.OpAppInstall)
 			// Without a Hub API key the local Worker daemon sends the request to
 			// its Hub: on the master lane for a verified session (the
@@ -124,7 +127,7 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			a := ops.AppInstallArgs{WorkerID: id, Path: p, AllowNew: allowNew}
+			a := ops.AppInstallArgsFor(id, p, intent)
 			raw, _ := json.Marshal(a)
 			res, err := backend.Call(filesCtx(cmd), ops.OpAppInstall, json.RawMessage(raw))
 			if err != nil {
@@ -135,14 +138,33 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 	}
 	appsCommonFlags(cmd)
 	cmd.Flags().String("path", "", "the APK, relative to the Minion files folder")
-	cmd.Flags().Bool("allow-new", false, "also install an app that is not installed yet (and reinstall the installed version)")
+	cmd.Flags().Bool("allow-new", false, "the older name of the default install (kept for scripts)")
+	cmd.Flags().Bool("update-only", false, "accept only an update of an app that is installed already")
+	cmd.Flags().Bool("reinstall", false, "install the installed version again")
 	return cmd
+}
+
+// appsIntent is the install intent of the flags: install unless
+// --update-only or --reinstall (--allow-new is the default install).
+func appsIntent(cmd *cobra.Command) (string, error) {
+	updateOnly, _ := cmd.Flags().GetBool("update-only")
+	reinstall, _ := cmd.Flags().GetBool("reinstall")
+	allowNew, _ := cmd.Flags().GetBool("allow-new")
+	switch {
+	case updateOnly && (reinstall || allowNew):
+		return "", usagef("--update-only cannot be combined with --reinstall or --allow-new")
+	case updateOnly:
+		return ops.AppInstallIntentUpdateOnly, nil
+	case reinstall:
+		return ops.AppInstallIntentReinstall, nil
+	}
+	return ops.AppInstallIntentInstall, nil
 }
 
 // appInstallExitCode is the exit status of an install outcome.
 func appInstallExitCode(outcome string) int {
 	switch outcome {
-	case ops.AppInstallInstalled, ops.AppInstallNeedsConfirmation, ops.AppInstallInstalling:
+	case ops.AppInstallInstalled, ops.AppInstallAlreadyInstalled, ops.AppInstallNeedsConfirmation, ops.AppInstallInstalling:
 		return ExitOK
 	case ops.AppInstallRefused:
 		return ExitFailedNotSent

@@ -57,6 +57,27 @@ const (
 	AppInstallRefused = "refused"
 	// AppInstallFailed: Android or the handover failed (reason says why).
 	AppInstallFailed = "failed"
+	// AppInstallAlreadyInstalled: the explicit install intent found the same
+	// version from the same signer installed already; nothing was installed
+	// (AND-15). Only a caller that sends an intent gets it.
+	AppInstallAlreadyInstalled = "already_installed"
+)
+
+// Install intents of app_install (AND-15). The intent says what the caller
+// asked for; an absent intent keeps the legacy wire meaning of allow_new
+// (false: update only; true: also a new app and a reinstall of the installed
+// version).
+const (
+	// AppInstallIntentInstall is the explicit Install of the Hub and the CLI:
+	// install a new app or update an installed one; the same version from the
+	// same signer reports already_installed.
+	AppInstallIntentInstall = "install"
+	// AppInstallIntentUpdateOnly accepts only an update of an installed app
+	// (same signer, higher version): for restricted callers.
+	AppInstallIntentUpdateOnly = "update_only"
+	// AppInstallIntentReinstall is a deliberate reinstall: as install, and the
+	// installed version is installed again.
+	AppInstallIntentReinstall = "reinstall"
 )
 
 // AppInstallArgs are the arguments of app_install.
@@ -65,17 +86,51 @@ type AppInstallArgs struct {
 	WorkerID string `json:"worker_id,omitempty"`
 	// Path is the APK, relative to the Minion files folder.
 	Path string `json:"path"`
-	// AllowNew allows an app that is not installed yet (and the reinstall of
-	// the installed version). Without it only an update of an installed app
-	// with the same signer and a higher version is installed.
+	// AllowNew is the legacy form of the intent: it allows an app that is not
+	// installed yet (and the reinstall of the installed version). Without it,
+	// and without Intent, only an update of an installed app with the same
+	// signer and a higher version is installed (the v1 wire meaning). A caller
+	// that sends Intent also sends AllowNew (true unless update_only), so an
+	// older Worker that ignores Intent still does what was asked.
 	AllowNew bool `json:"allow_new,omitempty"`
+	// Intent is one of the AppInstallIntent* values; empty: legacy, see
+	// AllowNew.
+	Intent string `json:"intent,omitempty"`
 }
 
-// Validate checks the Worker id and the shape of the path; the Worker applies
-// the confinement of the Minion files folder.
+// EffectiveIntent is the intent the Worker applies: Intent, or for a legacy
+// caller update_only without allow_new and reinstall with it (which also
+// installs a new app, as allow_new did).
+func (a AppInstallArgs) EffectiveIntent() string {
+	switch {
+	case a.Intent != "":
+		return a.Intent
+	case a.AllowNew:
+		return AppInstallIntentReinstall
+	}
+	return AppInstallIntentUpdateOnly
+}
+
+// AppInstallArgsFor returns the arguments of an explicit install with intent:
+// AllowNew is set as an older Worker needs it.
+func AppInstallArgsFor(workerID, path, intent string) AppInstallArgs {
+	return AppInstallArgs{WorkerID: workerID, Path: path, Intent: intent, AllowNew: intent != AppInstallIntentUpdateOnly}
+}
+
+// Validate checks the Worker id, the intent and the shape of the path; the
+// Worker applies the confinement of the Minion files folder.
 func (a AppInstallArgs) Validate() error {
 	if a.WorkerID != "" && !ValidUUIDv7(a.WorkerID) {
 		return invalid("worker_id", "must be a UUIDv7")
+	}
+	switch a.Intent {
+	case "", AppInstallIntentInstall, AppInstallIntentReinstall:
+	case AppInstallIntentUpdateOnly:
+		if a.AllowNew {
+			return invalid("allow_new", "contradicts intent update_only")
+		}
+	default:
+		return invalid("intent", "must be install, update_only or reinstall")
 	}
 	return ValidAppInstallPath(a.Path)
 }
@@ -208,7 +263,7 @@ func init() {
 	Register(Op{
 		Name: OpAppInstall,
 		Summary: "Install an app on an Android Worker from an APK in its Minion files folder (owner or admin, or a session with the apps_install flag); " +
-			"a first install needs one confirmation on the device.",
+			"intent install (new app or update), update_only or reinstall; without intent allow_new keeps its old meaning.",
 		Scope: ScopeWorker, Actions: install, Mutates: true,
 		Args: reflect.TypeFor[AppInstallArgs](), Result: reflect.TypeFor[AppInstallResult](),
 	})

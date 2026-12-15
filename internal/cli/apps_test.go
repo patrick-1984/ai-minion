@@ -76,7 +76,7 @@ func TestAppsInstallResolvesAWorkerName(t *testing.T) {
 		t.Fatal(err)
 	}
 	var a ops.AppInstallArgs
-	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.WorkerID != id || a.AllowNew {
+	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.WorkerID != id || a.Intent != ops.AppInstallIntentInstall || !a.AllowNew {
 		t.Fatalf("args = %s", c.Args)
 	}
 	if _, err := runApps(t, appsDeps(b), "apps", "install", "--target", "missing", "x.apk"); err == nil {
@@ -84,9 +84,46 @@ func TestAppsInstallResolvesAWorkerName(t *testing.T) {
 	}
 }
 
+// AND-15: no flag is the explicit install intent; --allow-new is its older
+// name; --update-only and --reinstall send their own intent; the older Worker
+// reads allow_new (false only for update_only).
+func TestAppsInstallIntents(t *testing.T) {
+	b := &fakeOpsBackend{call: func(string, json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(ops.AppInstallResult{Outcome: ops.AppInstallInstalled})
+	}}
+	id := ops.NewUUIDv7()
+	for _, tc := range []struct {
+		flags    []string
+		intent   string
+		allowNew bool
+	}{
+		{nil, ops.AppInstallIntentInstall, true},
+		{[]string{"--allow-new"}, ops.AppInstallIntentInstall, true},
+		{[]string{"--update-only"}, ops.AppInstallIntentUpdateOnly, false},
+		{[]string{"--reinstall"}, ops.AppInstallIntentReinstall, true},
+	} {
+		args := append([]string{"apps", "install", "--target", id, "x.apk"}, tc.flags...)
+		if _, err := runApps(t, appsDeps(b), args...); err != nil {
+			t.Fatalf("%v: %v", tc.flags, err)
+		}
+		var a ops.AppInstallArgs
+		if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.Intent != tc.intent || a.AllowNew != tc.allowNew {
+			t.Errorf("%v: args = %s", tc.flags, c.Args)
+		}
+	}
+	for _, bad := range [][]string{{"--update-only", "--reinstall"}, {"--update-only", "--allow-new"}} {
+		_, err := runApps(t, appsDeps(b), append([]string{"apps", "install", "--target", id, "x.apk"}, bad...)...)
+		var ue *usageError
+		if !errors.As(err, &ue) {
+			t.Errorf("%v: %v, want a usage error", bad, err)
+		}
+	}
+}
+
 func TestAppsInstallExitCodes(t *testing.T) {
 	for outcome, want := range map[string]int{
 		ops.AppInstallInstalled: ExitOK, ops.AppInstallNeedsConfirmation: ExitOK, ops.AppInstallInstalling: ExitOK,
+		ops.AppInstallAlreadyInstalled: ExitOK,
 		ops.AppInstallRefused: ExitFailedNotSent, ops.AppInstallFailed: ExitError,
 	} {
 		b := &fakeOpsBackend{call: func(string, json.RawMessage) (json.RawMessage, error) {
