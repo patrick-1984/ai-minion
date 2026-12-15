@@ -192,11 +192,14 @@ smoke_require_signed_assets() {
 	done
 	# A complete download has every payload that checksums.txt lists: a
 	# release whose only rebuilt asset (a component release) went missing
-	# must not pass.
-	while read -r _ name; do
-		name=${name#\*}
-		[ -n "$name" ] || continue
-		[ -f "$dir/$name" ] || smoke_die "the release has no $name, which its checksums.txt lists"
+	# must not pass. Matched by hash, never by name (GitHub may rename an
+	# asset: "~" becomes ".").
+	local have want
+	have=$(smoke_asset_manifest "$dir" | awk '{print $1}' | LC_ALL=C sort -u)
+	while read -r want name; do
+		[ -n "$want" ] || continue
+		printf '%s\n' "$have" | grep -qFx -- "$want" ||
+			smoke_die "the release has no asset with the sha256 of ${name#\*}, which its checksums.txt lists"
 	done <"$dir/checksums.txt"
 	for f in "${smoke_signed_scripts[@]}"; do
 		if [ -f "$dir/$f" ] || [ -f "$dir/$f.sigstore.json" ]; then

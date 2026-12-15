@@ -577,3 +577,24 @@ func TestSmokeGateFailsWhenAnyJobFails(t *testing.T) {
 		}
 	}
 }
+
+// A complete download must hold every payload that checksums.txt lists, by
+// hash: a component release without its only rebuilt asset (the APK) is
+// refused, while a package that GitHub renamed ("~" becomes ".") still counts.
+func TestRequireSignedAssetsNeedsEveryChecksummedPayload(t *testing.T) {
+	files := fullReleaseFiles()
+	files["minion-android-0.1.0.apk"] = "apk-bytes"
+	files["minion_0.1.0~rc.1_arm64.deb"] = "rc-deb-bytes"
+	dir := fixtureAssets(t, files)
+	if err := os.Rename(filepath.Join(dir, "minion_0.1.0~rc.1_arm64.deb"), filepath.Join(dir, "minion_0.1.0.rc.1_arm64.deb")); err != nil {
+		t.Fatal(err)
+	}
+	if r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir)); r.code != 0 {
+		t.Fatalf("a complete release with a renamed package was refused: %s", r.all())
+	}
+	rmFile(t, filepath.Join(dir, "minion-android-0.1.0.apk"))
+	r := sh(t, nil, "smoke_require_signed_assets "+shQuote(dir))
+	if r.code == 0 || !strings.Contains(r.all(), "minion-android-0.1.0.apk") {
+		t.Fatalf("a release without its APK was accepted: %s", r.all())
+	}
+}
