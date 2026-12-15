@@ -18,7 +18,8 @@
 {{end}}<p class="sr-only" id="list-announce" role="status" aria-live="polite"></p>
 <div id="list-result" aria-live="polite"></div>
 <div id="results" class="stack" data-live-list sse-connect="{{.Data.LiveURL}}" sse-swap="dashboard" hx-swap="innerHTML">{{template "worker_results" .Data.WorkerView}}</div>
-{{if .Data.RenameURL}}<section class="panel" aria-labelledby="rename-h" id="rename-section" data-worker-rename>
+{{if .Data.WorkURL}}<div id="work-section" hx-get="{{.Data.WorkURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
+{{end}}{{if .Data.RenameURL}}<section class="panel" aria-labelledby="rename-h" id="rename-section" data-worker-rename>
   <h2 id="rename-h">Name</h2>
   <form method="post" action="{{.Data.RenameURL}}" hx-post="{{.Data.RenameURL}}" hx-target="#rename-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
     <div class="field">

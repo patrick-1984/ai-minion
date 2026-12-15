@@ -26,7 +26,8 @@ func init() {
 	Register(func(root *cobra.Command) {
 		w := workerCommand(root)
 		d := defaultWorkerPauseDeps()
-		w.AddCommand(newWorkerPauseCmd(d, true), newWorkerPauseCmd(d, false))
+		w.AddCommand(newWorkerPauseCmd(d, true), newWorkerPauseCmd(d, false),
+			newWorkerPauseWorkCmd(d, true), newWorkerPauseWorkCmd(d, false))
 	})
 }
 
@@ -126,4 +127,62 @@ func (d workerPauseDeps) liveFor(ctx context.Context, stateDir string, explicit 
 		return false, nil
 	}
 	return true, nil
+}
+
+// newWorkerPauseWorkCmd is "minion worker pause-work" or "resume-work"
+// (AND-09): the connected pause. The Worker keeps its Hub link and its
+// heartbeats and takes no new work; status, diagnostics, cancellations and
+// Resume work by the owner or an administrator still reach it. Both
+// commands are idempotent and print the authoritative state with its
+// revision.
+func newWorkerPauseWorkCmd(d workerPauseDeps, pause bool) *cobra.Command {
+	use, short := "resume-work", "Let a Worker whose work is paused take new work again"
+	long := "Resume work: the Worker takes new work from its Hub again. It is idempotent; with --json it prints\n" +
+		"the state in force and its revision. The Hub can resume work as well (Resume work on the Worker's page)."
+	if pause {
+		use, short = "pause-work", "Stay connected to the Hub but take no new work until resumed"
+		long = "Pause work: the Worker stays connected to its Hub and keeps its heartbeats, refuses new work, and still\n" +
+			"answers status, diagnostics, cancellations and Resume work. The choice is saved across restarts. It is\n" +
+			"idempotent; with --json it prints the state in force and its revision. Undo it with: minion worker resume-work"
+	}
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use: use, Short: short, Long: long, Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error { return runWorkerPauseWork(cmd, d, pause, asJSON) },
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the state as JSON")
+	return cmd
+}
+
+func runWorkerPauseWork(cmd *cobra.Command, d workerPauseDeps, pause, asJSON bool) error {
+	ctx := cmd.Context()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	raw, err := d.call(cctx, agent.OpLocalPauseWork, map[string]bool{"paused": pause})
+	var pe *proto.Error
+	switch {
+	case err == nil:
+	case errors.Is(err, client.ErrWorkerNotRunning):
+		return errors.New("no Worker is running for this user; start it with: minion worker start, then run this command again")
+	case errors.As(err, &pe) && pe.Code == proto.CodeUnsupportedOp:
+		return errors.New("the running Worker is older than this command and cannot pause work; update it and restart it")
+	default:
+		return fmt.Errorf("the Worker did not confirm: %w", err)
+	}
+	out := cmd.OutOrStdout()
+	if asJSON {
+		return writef(out, "%s\n", raw)
+	}
+	var st struct {
+		Paused   bool  `json:"paused"`
+		Revision int64 `json:"revision"`
+	}
+	_ = json.Unmarshal(raw, &st)
+	if st.Paused {
+		return writef(out, "Work is paused (revision %d): the Worker stays connected and takes no new work. Resume with: minion worker resume-work\n", st.Revision)
+	}
+	return writef(out, "Work is resumed (revision %d): the Worker takes new work again.\n", st.Revision)
 }

@@ -224,6 +224,18 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	facts = withDebugFact(facts, dbg)
 	// The saved pause applies from the first cycle.
 	pause := NewPauseService(s.StateDir, log)
+	// The Hub reads the work pause and resumes work (AND-09); registered
+	// before the connector so that the first hello announces both ops.
+	if pw := pause.Work(); pw != nil {
+		wr := &workPauseRemote{wp: pw}
+		if p := ex.Policy(); p != nil {
+			wr.workerID = p.WorkerID
+		}
+		wr.onChange = func(st ops.WorkPauseState) {
+			log.Info("work resumed through the Hub", "revision", st.Revision)
+		}
+		wr.register(ex)
+	}
 	c, err := NewConnector(ConnectorConfig{
 		Pause:                  pause.Gate(),
 		HubURL:                 hub.Server,
