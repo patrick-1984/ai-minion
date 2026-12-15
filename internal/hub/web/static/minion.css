@@ -1601,3 +1601,80 @@ main:has(> .access-wide) { max-width: none; }
 
 /* App install panel (v0.25.0): a signer digest is always shown in full. */
 #apps-section .apps-digest { white-space: normal; overflow-wrap: anywhere; word-break: break-all; }
+
+/* Scan to join (v0.35.0): the QR code of an invitation code, its large view and the wait panel
+   (page_invite_qr.go). The QR code is black on white in every theme, with its quiet zone. */
+.nowrap { white-space: nowrap; }
+.invite-qr { display: grid; gap: 12px; margin-block: 12px; }
+.invite-qr-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px 20px; align-items: start; }
+.invite-qr-text { display: grid; gap: 8px; min-width: 0; }
+.invite-qr-text p, .invite-qr-text .field { margin: 0; }
+.qr-thumb { display: block; width: 216px; min-height: 0; padding: 8px; background: #fff; border: 1px solid var(--border);
+  border-radius: var(--r-md); cursor: zoom-in; }
+.qr-thumb:hover { background: #fff; border-color: var(--input-border); }
+.qr-thumb svg, .qr-dialog-code svg { display: block; width: 100%; height: auto; }
+.invite-qr-ended .qr-thumb { opacity: 0.3; cursor: not-allowed; }
+dialog.qr-dialog { width: auto; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 16px; background: #fff;
+  color: #111; border: 0; border-radius: var(--r-lg); overflow: auto;
+  /* Light colours in every theme: the dialog is a white card. */
+  --text: #111; --muted: #4b5763; --secret: #111; --secret-subtle: #fff; --surface: #fff; --hover: #e6edf1;
+  --border: #c4cdd5; --focus: #50616c; color-scheme: light; }
+dialog.qr-dialog::backdrop { background: rgba(0, 0, 0, 0.85); }
+.qr-dialog-body { display: grid; justify-items: center; gap: 8px; cursor: zoom-out; }
+.qr-dialog-code { width: min(calc(100vw - 48px), calc(100dvh - 12rem), 720px); min-width: 180px; }
+.qr-dialog-title, .qr-dialog-text, .qr-dialog-warning { margin: 0; text-align: center; color: #111; }
+.qr-dialog-text code { background: transparent; color: #111; font-size: 1.15em; letter-spacing: 0.04em; }
+.qr-dialog-warning { color: #8a4b00; font-weight: 650; }
+.qr-dialog .btn-secondary { background: #fff; color: #111; border-color: #6b7785; }
+.qr-dialog .btn-secondary:hover { background: #e6edf1; color: #111; }
+.invite-wait { border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); padding: 12px 16px; }
+.invite-wait-head { margin: 0 0 4px; font-size: 1.05rem; }
+.invite-wait-head:focus { outline: none; }
+.invite-wait-head:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.invite-wait > p { margin: 0; }
+.invite-wait > p + p, .invite-devices + p { margin-top: 8px; }
+.invite-devices { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 10px; }
+.invite-device { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px 12px; background: var(--surface-subtle); }
+.invite-device[data-pending] { border-inline-start: 3px solid var(--warning); }
+.invite-device p { margin: 0; }
+.invite-device-head { overflow-wrap: anywhere; }
+.invite-device .invite-words-label { margin-top: 8px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.invite-device .invite-words { font-size: 1.2rem; line-height: 1.4; margin-bottom: 10px; }
+.invite-words .fp-words { font-size: 1em; }
+.invite-device .row-actions .btn { white-space: nowrap; }
+.invite-joined { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.invite-joined .icon { color: var(--positive); }
+.invite-waiting { display: flex; align-items: center; gap: 10px; color: var(--muted); }
+.invite-spinner { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--border);
+  border-top-color: var(--accent); animation: invite-spin 1s linear infinite; }
+@keyframes invite-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .invite-spinner { animation: none; } }
+.invite-ended { color: var(--muted); }
+.invite-result:empty { display: none; }
+.invite-result .notice, .invite-result .form-error { margin: 0; }
+.code-revealed:empty { display: none; }
+/* Scrolled to by the page script: below the sticky header (taller on a phone). */
+.code-revealed, .code-revealed > *, .invite-wait { scroll-margin-top: calc(var(--head-h) + 16px); }
+@media (max-width: 719px) { .code-revealed, .code-revealed > *, .invite-wait { scroll-margin-top: 152px; } }
+.code-revealed { margin-block-end: 16px; }
+.code-revealed [data-code-revealed]:focus { outline: none; }
+@media (max-width: 599px) {
+  .invite-qr-row { grid-template-columns: minmax(0, 1fr); }
+  .qr-thumb { width: min(216px, 100%); }
+}
+/* Invitations: the code, its name and the uses stay on one line; Show code and Revoke sit side by side. */
+.invite-name code { white-space: nowrap; }
+.invite-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.invite-actions form { margin: 0; }
+.invite-actions .btn, .invite-actions button { white-space: nowrap; }
+.invite-reveal { flex-wrap: nowrap; }
+.invite-reveal label { margin: 0; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.invite-reveal input[type="password"] { width: 11rem; min-width: 0; flex: 0 1 11rem; }
+/* The rail column keeps the rail's colour to the end of a long page (the rail itself is sticky,
+   one screen tall): also a full-page capture shows it full height. */
+@media (min-width: 960px) {
+  .shell { background: linear-gradient(to right, var(--nav) var(--rail-w), transparent var(--rail-w)); }
+}
+/* The answer page of a new sign-in that shows a code (internal/hub/auth/oidc reauth.go) with its QR code: wider than a
+   sign-in card, so that the QR code and the wait panel sit side by side on a wide screen. */
+.auth-card.reveal-card { max-width: 46rem; margin-inline: auto; }

@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -15,6 +17,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/hub/web"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -244,7 +247,40 @@ func registerInvitationCodes(env *Env, handlers *api.Registry, inv *workers.Invi
 		return fmt.Errorf("register the API handlers: %w", err)
 	}
 	oidcSvc.SetInvitationRevealer(invitationRevealer{inv: inv, users: st})
+	// The answer page of a reveal shows the code's QR code and the panel that
+	// waits for its devices, as the Hub's own pages do (v0.35.0), with the
+	// warning of a code that approves at once from the start. Without the
+	// approval mode it shows no QR code.
+	rv := invitationRevealer{inv: inv, users: st}
+	oidcSvc.SetRevealPanel(func(r *http.Request, userID, invitationID, code string) template.HTML {
+		atOnce, ok := rv.approvesAtOnce(r.Context(), userID, invitationID)
+		if !ok {
+			return ""
+		}
+		return web.RevealPanel(r, invitationID, code, atOnce)
+	})
 	return nil
+}
+
+// approvesAtOnce reports whether the invitation invitationID approves its
+// Worker at once, read as userID (the creator, or an active admin, as for the
+// reveal); ok is false when it cannot be read.
+func (r invitationRevealer) approvesAtOnce(ctx context.Context, userID, invitationID string) (atOnce, ok bool) {
+	u, err := r.users.UserByID(ctx, userID)
+	if err != nil || !u.Active {
+		return false, false
+	}
+	admin := u.Role == string(authz.RoleAdmin)
+	codes, err := r.inv.ListCodes(ctx, workers.InvitationCaller{UserID: userID, Actor: userID, Admin: admin}, admin)
+	if err != nil {
+		return false, false
+	}
+	for _, c := range codes {
+		if c.ID == invitationID {
+			return c.ApproveAtOnce, true
+		}
+	}
+	return false, false
 }
 
 // invitationRevealer shows the code of an invitation at the end of an OIDC

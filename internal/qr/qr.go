@@ -3,6 +3,7 @@ package qr
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	rscqr "rsc.io/qr"
@@ -97,3 +98,36 @@ func (c *Code) Terminal() string {
 	}
 	return b.String()
 }
+
+// SVG draws the code with its quiet zone as an SVG image: a white square with
+// one black path of the dark modules, one unit per module, in a viewBox of
+// the code with its quiet zone. It has no size of its own: the page sizes it.
+// The colours are fixed, black on white, so that the code reads in a light and
+// in a dark theme. label is the accessible name of the image (role="img");
+// it is escaped. The image has no script, style or link.
+func (c *Code) SVG(label string) string {
+	n := len(c.modules) + 2*QuietZone
+	size := strconv.Itoa(n)
+	var b strings.Builder
+	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ` + size + ` ` + size + `" role="img" aria-label="`)
+	b.WriteString(svgEscaper.Replace(label))
+	b.WriteString(`" shape-rendering="crispEdges"><rect width="` + size + `" height="` + size + `" fill="#fff"/><path fill="#000" d="`)
+	for y, row := range c.modules {
+		for x := 0; x < len(row); x++ {
+			if !row[x] {
+				continue
+			}
+			// One run of dark modules on this row is one rectangle.
+			end := x
+			for end < len(row) && row[end] {
+				end++
+			}
+			b.WriteString("M" + strconv.Itoa(x+QuietZone) + " " + strconv.Itoa(y+QuietZone) + "h" + strconv.Itoa(end-x) + "v1h-" + strconv.Itoa(end-x) + "z")
+			x = end
+		}
+	}
+	b.WriteString(`"/></svg>`)
+	return b.String()
+}
+
+var svgEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;")

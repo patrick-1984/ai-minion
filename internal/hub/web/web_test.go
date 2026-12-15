@@ -847,6 +847,12 @@ func TestPollRoute(t *testing.T) {
 		{http.MethodGet, "/s/w1/a%2Fscreen/screen", nil, true},
 		{http.MethodGet, "/s/w1/main/x/screen", nil, false},
 		{http.MethodGet, "/s//main/screen", nil, false},
+		// The wait panel of the page that shows an invitation code (v0.35.0).
+		{http.MethodGet, "/invitations/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b/devices", nil, true},
+		{http.MethodGet, "/invitations/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b/devices?v=1", nil, true},
+		{http.MethodPost, "/invitations/0190a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b/devices/w/approve", nil, false},
+		{http.MethodGet, "/invitations", nil, false},
+		{http.MethodGet, "/invitations//devices", nil, false},
 	} {
 		r := httptest.NewRequest(tc.method, tc.path, nil)
 		for i := 0; i+1 < len(tc.hdr); i += 2 {

@@ -197,7 +197,7 @@ func TestAddWorkerFoldsLongCommandsAndKeepsCopyVisible(t *testing.T) {
 	if short := foldBlock("x", "y", "a\nb\nc\n"); short.Folded {
 		t.Error("a three-line block is folded")
 	}
-	mustHave(t, body, `id="code-value">`+codeShort+`</code>`)
+	mustHave(t, body, `id="code-value-`, `">`+codeShort+`</code>`)
 }
 
 // The verified one-liner really runs: it verifies the download, passes the

@@ -816,10 +816,10 @@ func TestOnboardingFlowOverTheRESTPipeline(t *testing.T) {
 
 	// Invitation: create, see it in the list, never the code, revoke.
 	rec := do("POST", pathAddWorkerCode, url.Values{"validity": {"8h"}, "name": {"lab"}})
-	mustHave(t, rec.Body.String(), `Invitation code for "lab" created.`, `id="code-value">`+codeShort+`</code>`,
+	mustHave(t, rec.Body.String(), `Invitation code for "lab" created.`, `id="code-value-`, `">`+codeShort+`</code>`,
 		"minion worker up --server "+codeHub+" --code "+codeShort)
 	rec = do("GET", pathInvitations, nil)
-	mustHave(t, rec.Body.String(), `<code>H7Q4</code> lab`, "2026-11-09 16:30 UTC", "active")
+	mustHave(t, rec.Body.String(), `<code class="nowrap">H7Q4</code> <span class="nowrap">lab</span>`, "2026-11-09 16:30 UTC", "active")
 	mustNotHave(t, rec.Body.String(), codeShort, "9XTB")
 	rec = do("POST", pathAddWorkerCode, url.Values{"validity": {"3x"}})
 	mustHave(t, rec.Body.String(), "validity must be")

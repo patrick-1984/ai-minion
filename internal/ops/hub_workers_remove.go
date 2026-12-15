@@ -26,6 +26,11 @@ type WorkerRemoveArgs struct {
 	WriteArgs
 	// WorkerID is the Hub's id of the Worker (UUIDv7).
 	WorkerID string `json:"worker_id"`
+	// OnlyPending removes the Worker only while it still waits for approval,
+	// checked in the removal transaction: a Worker approved meanwhile is kept
+	// and the call answers conflict (v0.35.0, Reject on the Hub page that
+	// shows an invitation code).
+	OnlyPending bool `json:"only_pending,omitempty"`
 }
 
 // Validate checks the request id and the Worker id.

@@ -97,10 +97,28 @@ func TestCompatE1(t *testing.T) {
 	})
 
 	t.Run("a Worker of this release enrolls with an invitation code", func(t *testing.T) {
-		code := h.code(t)
-		res, err := newCodeWorker(t, h.url()).Enroll(ctx, code)
+		created, err := h.inv.CreateCode(ctx, workers.InvitationCaller{UserID: "alice", Actor: "alice"}, workers.CodeCreateArgs{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := newCodeWorker(t, h.url()).Enroll(ctx, created.Code)
 		if err != nil || !res.Pending || res.Enrollment.Owner != "alice" {
 			t.Fatalf("enrollment with a code: %+v %v", res, err)
+		}
+		// The Workers list names the code the Worker enrolled with: the Hub
+		// page that shows the code lists it as a device that used it (v0.35.0).
+		recs, err := workers.StoreDirectory{Store: h.st}.AllWorkers(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, r := range recs {
+			if r.ID == res.Enrollment.WorkerID {
+				found = r.InvitationID == created.ID && r.Pending
+			}
+		}
+		if !found {
+			t.Errorf("the enrolled Worker %s does not name invitation %s: %+v", res.Enrollment.WorkerID, created.ID, recs)
 		}
 	})
 

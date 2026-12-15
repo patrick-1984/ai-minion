@@ -85,6 +85,8 @@ android {
 }
 
 dependencies {
+    // The QR decoder of the scan screen (pure Java, no Google Play services).
+    implementation("com.google.zxing:core:3.5.3")
     testImplementation("junit:junit:4.13.2")
 }
 

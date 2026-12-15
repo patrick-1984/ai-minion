@@ -151,13 +151,15 @@ func usableHubURL(r *http.Request) string {
 const noHubAddressText = "The Hub does not know the address Workers use to reach it, so nothing was created. " +
 	"Set MINION_PUBLIC_URL on the Hub (for example https://hub.example.com:8443) and try again."
 
-// codeCreated is what the code_created fragment renders: the code, once.
+// codeCreated is what the code_created fragment renders: the code, once,
+// with its QR code and the wait panel (nil QR: no QR code, see newInviteQR).
 type codeCreated struct {
 	Name, Code, Command, Expires, Kind string
 	MaxUses                            int
 	ApproveAtOnce                      bool
 	UsageDisclosure                    string
 	Hosted                             hostedCode
+	QR                                 *InviteQR
 }
 
 func handleAddWorkerCode(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
@@ -195,6 +197,7 @@ func handleAddWorkerCode(w http.ResponseWriter, r *http.Request, c OpCaller, _ p
 		Name: name, Code: res.Code, Command: res.Command, Expires: formatTime(res.ExpiresAt, "never (unlimited)"),
 		Kind: res.Kind, MaxUses: res.MaxUses, ApproveAtOnce: res.ApproveAtOnce, UsageDisclosure: ops.UsageDisclosure,
 		Hosted: hostedCodeCommands(server, res.Code, name),
+		QR:     newInviteQR(server, res.ID, res.PairingID, res.Code, res.ApproveAtOnce),
 	})
 }
 
@@ -235,11 +238,12 @@ func handleAddWorkerKey(w http.ResponseWriter, r *http.Request, _ OpCaller, _ pa
 }
 
 // CodeRow is one invitation code as the Invitations page lists it. It has no
-// secret.
+// secret. Creator is the creator's user id and CreatorName their name (the
+// id when the name is not known).
 type CodeRow struct {
-	ID, PairingID, Label, WorkerName, Creator string
-	State, Kind, Uses, Expires, ExpiresAt     string
-	ApproveAtOnce                             bool
+	ID, PairingID, Label, WorkerName, Creator, CreatorName string
+	State, Kind, Uses, Expires, ExpiresAt                  string
+	ApproveAtOnce                                          bool
 	// CanRevoke is true for a code that can still enroll Workers; Reveal for
 	// an unused one, whose code can be shown again (not while an admin acts
 	// as another user: only a session acting as itself may).
@@ -251,8 +255,9 @@ type CodeRow struct {
 
 func codeRow(i ops.InvitationCodeInfo, reveal revealWay) CodeRow {
 	row := CodeRow{
-		ID: i.ID, PairingID: i.PairingID, Label: i.Label, WorkerName: i.WorkerName, Creator: i.Creator, State: i.State,
-		Kind: i.Kind, Uses: strconv.Itoa(i.Uses) + " of " + strconv.Itoa(i.MaxUses),
+		ID: i.ID, PairingID: i.PairingID, Label: i.Label, WorkerName: i.WorkerName, Creator: i.Creator, CreatorName: i.Creator,
+		State: i.State,
+		Kind:  i.Kind, Uses: strconv.Itoa(i.Uses) + " of " + strconv.Itoa(i.MaxUses),
 		Expires: formatTime(i.ExpiresAt, "unlimited"), ExpiresAt: isoTime(i.ExpiresAt), ApproveAtOnce: i.ApproveAtOnce,
 		CanRevoke: i.State == ops.InvitationActive,
 	}
@@ -296,8 +301,24 @@ func codesPage(r *http.Request, c OpCaller, u pageUser, page *InvitationsPage) e
 		return err
 	}
 	way := revealWayOf(r)
+	page.RevealOIDC = way == revealOIDC
+	// An admin sees every user's codes and keys with their creator: the
+	// creator's name, read once (the id when it cannot be read).
+	names := map[string]string{}
+	if u.Admin {
+		var users ops.UsersListResult
+		if err := c.CallOp(r, ops.OpUsersList, ops.UsersListArgs{}, &users); err == nil {
+			for _, x := range users.Users {
+				names[x.ID] = x.Username
+			}
+		}
+	}
 	for _, i := range res.Invitations {
-		page.CodeRows = append(page.CodeRows, codeRow(i, way))
+		row := codeRow(i, way)
+		if n := names[i.Creator]; n != "" {
+			row.CreatorName = n
+		}
+		page.CodeRows = append(page.CodeRows, row)
 	}
 	b := oneTimeKeys.Load()
 	caller, ok := keyCaller(r)
@@ -312,6 +333,9 @@ func codesPage(r *http.Request, c OpCaller, u pageUser, page *InvitationsPage) e
 	}
 	for _, i := range keys.Invitations {
 		row := invitationRow(i)
+		if n := names[row.CreatorID]; n != "" {
+			row.CreatorName = n
+		}
 		page.Invitations = append(page.Invitations, row)
 		if row.Notice != "" && i.Status == ops.InvitationActive {
 			page.Notices = append(page.Notices, InvitationNotice{Name: row.Name, Text: row.Notice})
@@ -320,10 +344,12 @@ func codesPage(r *http.Request, c OpCaller, u pageUser, page *InvitationsPage) e
 	return nil
 }
 
-// codeRevealed is what the code_revealed fragment renders: the code and the
-// one line with it, shown again after the credential check.
+// codeRevealed is what the code_revealed fragment renders: the code, its QR
+// code with the wait panel, and the one line with it, shown again after the
+// credential check.
 type codeRevealed struct {
-	ID, Code, Command string
+	ID, PairingID, Code, Command string
+	QR                           *InviteQR
 }
 
 func handleInvitationReveal(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
@@ -340,11 +366,33 @@ func handleInvitationReveal(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		writeResultError(w, "The Hub answered with a code that cannot be read.")
 		return
 	}
-	out := codeRevealed{ID: args.ID, Code: code.String()}
+	out := codeRevealed{ID: args.ID, PairingID: code.PairingID(), Code: code.String()}
 	if server := usableHubURL(r); server != "" {
 		out.Command = api.WorkerUpCommand(server, code)
+		// The QR code comes with the warning of a code that approves at once
+		// from the start: the mode is read as the same user, and without it
+		// the answer shows no QR code.
+		if atOnce, ok := codeApprovesAtOnce(r, c, args.ID); ok {
+			out.QR = newInviteQR(server, args.ID, code.PairingID(), code.String(), atOnce)
+		}
 	}
 	writeFragmentTemplate(w, invitationFragments(), "code_revealed", out)
+}
+
+// codeApprovesAtOnce reports whether the invitation code id approves its
+// Worker at once, read with invitation_list as the signed-in user; ok is
+// false when it cannot be read.
+func codeApprovesAtOnce(r *http.Request, c OpCaller, id string) (atOnce, ok bool) {
+	var res ops.InvitationCodeListResult
+	if err := c.CallOp(r, ops.OpInvitationList, ops.InvitationCodeListArgs{}, &res); err != nil {
+		return false, false
+	}
+	for _, i := range res.Invitations {
+		if i.ID == id {
+			return i.ApproveAtOnce, true
+		}
+	}
+	return false, false
 }
 
 func handleKeyRevoke(w http.ResponseWriter, r *http.Request, _ OpCaller, _ pageUser) {

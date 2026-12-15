@@ -38,6 +38,9 @@ type RemoveStore interface {
 	// TombstoneWorkerByTx replaces the Worker row by a tombstone inside tx;
 	// the line it adds to the withdrawal list carries rm.
 	TombstoneWorkerByTx(ctx context.Context, tx *sql.Tx, id string, removedAt int64, rm store.WorkerRemoval) error
+	// WorkerPendingTx reports inside tx whether the Worker still waits for
+	// approval ([Remover.RemovePending]).
+	WorkerPendingTx(ctx context.Context, tx *sql.Tx, id string) (bool, error)
 }
 
 var _ RemoveStore = (*store.Store)(nil)
@@ -169,6 +172,26 @@ type RemoveResult struct {
 // outcome "failed".
 func (r *Remover) Remove(ctx context.Context, actor RemoveActor, workerID string) (RemoveResult, error) {
 	return r.remove(ctx, actor, workerID, nil)
+}
+
+// RemovePending is [Remover.Remove] for a Worker that must still wait for
+// approval, as the person who rejects it saw it: the removal transaction,
+// which holds the write lock (AD-16), checks that the Worker is still
+// pending. A Worker approved meanwhile is kept, nothing is removed or
+// audited, and the answer is conflict (v0.35.0: Reject on the page that
+// shows an invitation code).
+func (r *Remover) RemovePending(ctx context.Context, actor RemoveActor, workerID string) (RemoveResult, error) {
+	res, err := r.remove(ctx, actor, workerID, func(txCtx context.Context, tx *sql.Tx) (bool, error) {
+		pending, err := r.cfg.Store.WorkerPendingTx(txCtx, tx, workerID)
+		if err != nil {
+			return false, err
+		}
+		return !pending, nil
+	})
+	if errors.Is(err, errKept) {
+		return RemoveResult{}, proto.NewError(proto.CodeConflict, "the Worker was approved meanwhile, so it was not removed")
+	}
+	return res, err
 }
 
 // errKept ends the removal transaction of a Worker that the check of

@@ -133,6 +133,11 @@ type WorkerInfo struct {
 	// handshake with the Hub; only such a Worker is eligible for
 	// worker_enrollment_reissue.
 	NeverConnected bool `json:"never_connected,omitempty"`
+	// InvitationID is the id of the invitation code the Worker enrolled with
+	// (the id of invitation_list, never the code); absent for a Worker that
+	// joined another way. The Hub's page that shows a code lists the devices
+	// that used it by this.
+	InvitationID string `json:"invitation_id,omitempty"`
 }
 
 // WorkersListResult is the result of workers_list, ordered by Worker name,

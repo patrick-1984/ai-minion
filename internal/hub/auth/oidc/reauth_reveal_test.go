@@ -3,6 +3,7 @@ package oidc
 import (
 	"context"
 	"encoding/json"
+	"html/template"
 	"io"
 	"net/http"
 	"strings"
@@ -298,5 +299,42 @@ func TestInvitationOpsRevealNeedsTheSessionThatStartedIt(t *testing.T) {
 	}
 	if !audited {
 		t.Error("the refusal was not audited")
+	}
+}
+
+// With the Hub's panel (v0.35.0) the answer shows the code's QR code and the
+// panel that waits for its devices: it loads the Hub's scripts and sends the
+// CSRF header of the session that started the reveal. Without it the answer
+// is the code alone, as before.
+func TestInvitationOpsRevealShowsThePanelOfTheHub(t *testing.T) {
+	h, _ := newRevealHub(t)
+	var gotID, gotCode string
+	var gotUser string
+	h.svc.SetRevealPanel(func(_ *http.Request, userID, invitationID, code string) template.HTML {
+		gotUser, gotID, gotCode = userID, invitationID, code
+		return `<div data-invite-qr="panel"></div>`
+	})
+	idpURL, _, _ := h.startPath(t, RevealStartPath(revealA))
+	h.setAuthTime(time.Now().Unix())
+	status, body, _ := h.callback(t, h.walk(t, idpURL))
+	if status != http.StatusOK || gotUser != h.sess.UserID || gotID != revealA || gotCode != codeA {
+		t.Fatalf("callback = %d, panel for %q %q\n%s", status, gotID, gotCode, body)
+	}
+	csrf := session.CSRFToken(h.token)
+	for _, want := range []string{`<div data-invite-qr="panel"></div>`, `<meta name="csrf-token" content="` + csrf + `">`,
+		`hx-headers='{"X-Minion-CSRF":"` + csrf + `"}'`, `<script src="/static/htmx.min.js" defer>`,
+		`<script src="/onboarding.js" defer>`, "Scan the QR code with the Minion app", "reveal-card",
+		`<div id="flash-area" aria-live="polite"></div>`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the answer lacks %s:\n%s", want, body)
+		}
+	}
+	// Without a panel, no script and no token.
+	h.svc.SetRevealPanel(func(*http.Request, string, string, string) template.HTML { return "" })
+	idpURL, _, _ = h.startPath(t, RevealStartPath(revealB))
+	h.setAuthTime(time.Now().Unix())
+	_, body, _ = h.callback(t, h.walk(t, idpURL))
+	if !strings.Contains(body, codeB) || strings.Contains(body, "<script") || strings.Contains(body, csrf) {
+		t.Errorf("the answer without a panel:\n%s", body)
 	}
 }

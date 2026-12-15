@@ -31,8 +31,8 @@
       <span id="code-uses-help" class="field-hint">At most 100. A code for more than one machine is longer: MN-XXXX-XXXX-XXXX.</span>
     </div>
     <button type="submit"><svg class="icon" aria-hidden="true" focusable="false"><use href="#i-plus"/></svg><span>Create the code</span></button>
-    <div id="code-result"></div>
   </form>
+  <div id="code-result"></div>
   <noscript><p class="muted">Creating a code needs JavaScript in this browser.</p></noscript>
   <script src="/onboarding.js" defer></script>
 </section>

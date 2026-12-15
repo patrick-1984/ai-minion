@@ -192,6 +192,9 @@ type WorkerRecord struct {
 	// ApprovedAtOnce is true for a Worker that the invitation code it enrolled
 	// with approved at once (option "approve at once", epic E1).
 	ApprovedAtOnce bool
+	// InvitationID is the id of the invitation code the Worker enrolled with
+	// ("" for any other way in).
+	InvitationID string
 }
 
 // Directory lists the enrolled Workers that the Hub may route to: the
@@ -246,6 +249,7 @@ func (d StoreDirectory) AllWorkers(ctx context.Context) ([]WorkerRecord, error) 
 			NeverConnected: w.FirstConnectedAt == 0,
 			HubCheck:       w.HubCheck,
 			ApprovedAtOnce: strings.HasPrefix(w.ApprovedBy, store.ApprovedByInvitation),
+			InvitationID:   w.InvitationCodeID,
 		}
 	}
 	return out, nil
@@ -451,7 +455,8 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 		}
 		info := ops.WorkerInfo{ID: w.ID, Number: numbers[w.ID], Name: w.Name, OwnerID: w.OwnerID, Owner: owner, Kind: w.Kind,
 			Pending: w.Pending, Fingerprint: w.Fingerprint, FingerprintWords: identity.Fingerprint(w.Fingerprint).Words(),
-			EnrollAddr: w.EnrollAddr, NeverConnected: w.NeverConnected, HubCheck: w.HubCheck, ApprovedAtOnce: w.ApprovedAtOnce}
+			EnrollAddr: w.EnrollAddr, NeverConnected: w.NeverConnected, HubCheck: w.HubCheck, ApprovedAtOnce: w.ApprovedAtOnce,
+			InvitationID: w.InvitationID}
 		if !w.CreatedAt.IsZero() {
 			at := ops.Timestamp(w.CreatedAt)
 			info.EnrolledAt = &at

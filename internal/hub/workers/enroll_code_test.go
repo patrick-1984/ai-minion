@@ -337,9 +337,10 @@ func TestEnrollCodeHandlerApprovesAtOnceForAnAdminsInvitation(t *testing.T) {
 	if err != nil || len(page.Events) != 1 || page.Events[0].Outcome != auditApproved || page.Events[0].Detail != "invitation="+c.ID {
 		t.Fatalf("audit = %+v, %v", page.Events, err)
 	}
-	// The Workers list says that the invitation approved it (W8).
+	// The Workers list says that the invitation approved it (W8), and which
+	// invitation it enrolled with (the page that shows the code lists it).
 	recs, err := StoreDirectory{Store: h.st}.AllWorkers(context.Background())
-	if err != nil || len(recs) != 1 || !recs[0].ApprovedAtOnce {
+	if err != nil || len(recs) != 1 || !recs[0].ApprovedAtOnce || recs[0].InvitationID != c.ID {
 		t.Fatalf("directory = %+v, %v", recs, err)
 	}
 }

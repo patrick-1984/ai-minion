@@ -11,6 +11,9 @@ import (
 // WorkerRemover removes a Worker (Story 4.10). *workers.Remover implements it.
 type WorkerRemover interface {
 	Remove(ctx context.Context, actor workers.RemoveActor, workerID string) (workers.RemoveResult, error)
+	// RemovePending removes the Worker only while it still waits for
+	// approval (only_pending), else conflict.
+	RemovePending(ctx context.Context, actor workers.RemoveActor, workerID string) (workers.RemoveResult, error)
 }
 
 var _ WorkerRemover = (*workers.Remover)(nil)
@@ -30,7 +33,12 @@ func (h *WorkerRemoveHandler) Remove(ctx context.Context, c *Call, args ops.Work
 	if h.Remover == nil {
 		return ops.WriteResult{}, errors.New("api: worker_remove has no remover")
 	}
-	res, err := h.Remover.Remove(ctx, workers.RemoveActor{ID: c.Identity.Actor, ActingAs: c.Identity.ActingAs}, args.WorkerID)
+	actor := workers.RemoveActor{ID: c.Identity.Actor, ActingAs: c.Identity.ActingAs}
+	remove := h.Remover.Remove
+	if args.OnlyPending {
+		remove = h.Remover.RemovePending
+	}
+	res, err := remove(ctx, actor, args.WorkerID)
 	if err != nil {
 		return ops.WriteResult{}, err
 	}

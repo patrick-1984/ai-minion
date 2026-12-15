@@ -37,8 +37,8 @@ A code or a key is in an answer to the post that made it, or to a credential che
       <span id="code-approve-help" class="field-hint">A Worker that uses the code is approved without waiting for you, while you are an admin. Leave it off unless you trust every machine that may get the code.</span>
     </div>
     {{end}}<button type="submit">{{template "icon" "i-plus"}}<span>Create the code</span></button>
-    <div id="code-result"></div>
   </form>
+  <div id="code-result"></div>
   <noscript><p class="muted">Creating a code needs JavaScript in this browser.</p></noscript>
   <script src="/onboarding.js" defer></script>
 </section>
@@ -73,11 +73,11 @@ A code or a key is in an answer to the post that made it, or to a credential che
   <p class="sr-only" role="status">The invitation code was created. It is shown below.</p>
   <p class="notice notice-info" data-code-saved><strong>The invitation is saved.</strong> It is listed on the <a href="/invitations">Invitations</a> page until it expires, is used up or you revoke it. While it is unused, you can show the code there again after you sign in again.</p>
   <p><strong>Invitation code{{if .Name}} for "{{.Name}}"{{end}} created.</strong> It is for {{.MaxUses}} {{if eq .MaxUses 1}}machine{{else}}machines{{end}}, kind {{.Kind}}, and valid until: {{.Expires}}.</p>
-  <p>{{if .ApproveAtOnce}}A Worker that uses it is approved at once.{{else}}The new Worker starts as <strong>pending</strong>: approve it on the Workers page.{{end}}</p>
-  <div class="field">
+  <p>{{if .ApproveAtOnce}}A Worker that uses it is approved at once.{{else}}The new Worker starts as <strong>pending</strong>: {{if .QR}}approve it right here when it appears below{{else}}approve it on the Workers page{{end}}.{{end}}</p>
+  {{with .QR}}{{template "invite_qr" .}}{{else}}<div class="field">
     <label for="code-value">Invitation code</label>
     <div><div class="copy-field"><code class="copy-value" id="code-value">{{.Code}}</code><button type="button" class="copy-btn" data-copy="#code-value" data-copy-target="#code-value" aria-label="Copy the code" title="Copy">{{template "copy-icons"}}</button></div></div>
-  </div>
+  </div>{{end}}
   <h3>Start the Worker</h3>
   <p class="muted">On a machine with minion installed (Linux, macOS, or PowerShell on Windows). The code is then in the shell history of that machine; without <code>--code</code> and the code, the command asks for it.</p>
   <div><div class="copy-field"><pre class="copy-value" id="code-command">{{.Command}}</pre><button type="button" class="copy-btn" data-copy="#code-command" data-copy-target="#code-command" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
@@ -122,29 +122,28 @@ A code or a key is in an answer to the post that made it, or to a credential che
 </div>{{end}}
 {{define "invitation_codes"}}<section aria-labelledby="code-list" data-code-list>
   <h2 id="code-list">{{if .Admin}}Invitation codes of every user{{else}}Your invitation codes{{end}}</h2>
-  <p class="muted">A code is never listed. While a code is unused, Show code shows it again after you sign in again, every time.</p>
+  <p class="muted">A code is never listed. While a code is unused, Show code shows it again, with its QR code, after you sign in again, every time.{{if .RevealOIDC}} You sign in again with your identity provider; its answer page shows the code.{{end}}</p>
+  <div id="code-revealed" class="code-revealed" aria-live="polite"></div>
   <div class="table-wrap"><table data-sortable>
     <thead><tr><th scope="col" data-sort="text">Invitation</th><th scope="col" data-sort="text">State</th><th scope="col" data-sort="text">Kind</th><th scope="col">Uses</th><th scope="col" data-sort="text">Valid until</th><th scope="col" data-sort="text">Approve at once</th>{{if .Admin}}<th scope="col" data-sort="text">Created by</th>{{end}}<th scope="col"><span class="muted">Actions</span></th></tr></thead>
     <tbody>
     {{range .CodeRows}}<tr data-code-row="{{.ID}}">
-      <th scope="row"><code>{{.PairingID}}</code>{{if .Label}} {{if gt (len .Label) 32}}<span class="cell-clamp" title="{{.Label}}" tabindex="0">{{.Label}}</span>{{else}}{{.Label}}{{end}}{{end}}{{if and .WorkerName (ne .WorkerName .Label)}}<span class="muted"> (Worker: {{.WorkerName}})</span>{{end}}</th>
+      <th scope="row" class="invite-name"><code class="nowrap">{{.PairingID}}</code>{{if .Label}} {{if gt (len .Label) 32}}<span class="cell-clamp" title="{{.Label}}" tabindex="0">{{.Label}}</span>{{else}}<span class="nowrap">{{.Label}}</span>{{end}}{{end}}{{if and .WorkerName (ne .WorkerName .Label)}}<span class="muted"> (Worker: {{.WorkerName}})</span>{{end}}</th>
       <td>{{.State}}</td>
       <td>{{.Kind}}</td>
-      <td>{{.Uses}}</td>
+      <td class="nowrap">{{.Uses}}</td>
       <td>{{if .ExpiresAt}}<time datetime="{{.ExpiresAt}}">{{.Expires}}</time>{{else}}{{.Expires}}{{end}}</td>
       <td>{{if .ApproveAtOnce}}yes{{else}}no{{end}}</td>
-      {{if $.Admin}}<td class="cell-clamp" title="{{.Creator}}" tabindex="0">{{.Creator}}</td>{{end}}
-      <td>{{if .Reveal}}{{if .RevealStart}}<div class="row-actions" data-reveal-oidc>
+      {{if $.Admin}}<td class="cell-clamp" title="{{.Creator}}" tabindex="0">{{.CreatorName}}</td>{{end}}
+      <td>{{if or .Reveal .CanRevoke}}<div class="invite-actions">{{if .Reveal}}{{if .RevealStart}}<div class="row-actions" data-reveal-oidc>
           <button type="button" class="btn btn-secondary" data-reveal-start="{{.RevealStart}}" data-reveal-result="reveal-{{.ID}}">Show code</button>
-          <span class="muted">You sign in again with your identity provider; its answer page shows the code.</span>
-        </div>{{else}}<form method="post" hx-post="/invitations/{{.ID}}/reveal" hx-target="#reveal-{{.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions" data-reveal-password>
-          <label for="reveal-password-{{.ID}}">Your password</label>
+        </div>{{else}}<form method="post" hx-post="/invitations/{{.ID}}/reveal" hx-target="#code-revealed" hx-swap="innerHTML" hx-disabled-elt="find button" hx-sync="#code-revealed:replace" class="row-actions invite-reveal" data-reveal-password>
+          <label for="reveal-password-{{.ID}}">Password<span class="sr-only">, to show the code of {{.PairingID}}</span></label>
           <input type="password" id="reveal-password-{{.ID}}" name="password" autocomplete="current-password" required>
           <button type="submit" class="btn btn-secondary">Show code</button>
-        </form>{{end}}<div id="reveal-{{.ID}}" aria-live="polite"></div>{{end}}{{if .CanRevoke}}<form method="post" hx-post="/invitations/{{.ID}}/revoke" hx-target="#revoke-{{.ID}}" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button">
+        </form>{{end}}{{end}}{{if .CanRevoke}}<form method="post" hx-post="/invitations/{{.ID}}/revoke" hx-target="#revoke-{{.ID}}" hx-swap="innerHTML" hx-confirm="Revoke this invitation? No further Worker can enroll with its code." hx-disabled-elt="find button" class="row-actions">
           <button type="submit" class="btn-danger">{{template "icon" "i-trash"}}<span>Revoke {{.PairingID}}</span></button>
-          <span id="revoke-{{.ID}}" aria-live="polite"></span>
-        </form>{{end}}{{if not (or .Reveal .CanRevoke)}}<span class="muted">none</span>{{end}}</td>
+        </form>{{end}}</div>{{if .Reveal}}<div id="reveal-{{.ID}}" aria-live="polite"></div>{{end}}{{if .CanRevoke}}<span id="revoke-{{.ID}}" aria-live="polite"></span>{{end}}{{else}}<span class="muted">none</span>{{end}}</td>
     </tr>
     {{else}}<tr><td colspan="{{if .Admin}}8{{else}}7{{end}}" class="muted">There are no invitation codes yet. <a href="/workers/add">Invite a Worker with a code</a>.</td></tr>
     {{end}}
@@ -162,10 +161,10 @@ A code or a key is in an answer to the post that made it, or to a credential che
       <th scope="row">{{if gt (len .Name) 32}}<span class="cell-clamp" title="{{.Name}}" tabindex="0">{{.Name}}</span>{{else}}{{.Name}}{{end}}{{if .WorkerName}}<span class="muted"> (Worker: {{.WorkerName}})</span>{{end}}</th>
       <td>{{.Mode}}</td>
       <td>{{.Kind}}</td>
-      <td>{{.Uses}}</td>
+      <td class="nowrap">{{.Uses}}</td>
       <td>{{if .ExpiresAt}}<time datetime="{{.ExpiresAt}}">{{.Expires}}</time>{{else}}{{.Expires}}{{end}}</td>
       <td>{{if eq .Status "exhausted"}}used{{else}}{{.Status}}{{end}}</td>
-      {{if $.Admin}}<td class="cell-clamp" title="{{.CreatorID}}" tabindex="0">{{.CreatorID}}</td>{{end}}
+      {{if $.Admin}}<td class="cell-clamp" title="{{.CreatorID}}" tabindex="0">{{.CreatorName}}</td>{{end}}
       <td>{{if .CanRevoke}}<form method="post" hx-post="/invitations/keys/{{.ID}}/revoke" hx-target="#revoke-key-{{.ID}}" hx-swap="innerHTML" hx-confirm="Revoke this invitation key? No further device can enroll with it." hx-disabled-elt="find button">
           <button type="submit" class="btn-danger">{{template "icon" "i-trash"}}<span>Revoke{{if .Name}} {{.Name}}{{end}}</span></button>
           <span id="revoke-key-{{.ID}}" aria-live="polite"></span>
@@ -176,9 +175,60 @@ A code or a key is in an answer to the post that made it, or to a credential che
     </tbody>
   </table></div>{{end}}
 </section>{{end}}
-{{define "code_revealed"}}<div class="secret" data-code-revealed>
+{{define "code_revealed"}}<div class="secret" data-code-revealed tabindex="-1">
   <p class="sr-only" role="status">The invitation code is shown below.</p>
-  <div><div class="copy-field"><code class="copy-value" id="revealed-code-{{.ID}}">{{.Code}}</code><button type="button" class="copy-btn" data-copy="#revealed-code-{{.ID}}" data-copy-target="#revealed-code-{{.ID}}" aria-label="Copy the code" title="Copy">{{template "copy-icons"}}</button></div></div>
-  {{if .Command}}<div><div class="copy-field"><pre class="copy-value" id="revealed-command-{{.ID}}">{{.Command}}</pre><button type="button" class="copy-btn" data-copy="#revealed-command-{{.ID}}" data-copy-target="#revealed-command-{{.ID}}" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
+  <h3>Invitation {{.PairingID}}</h3>
+  {{with .QR}}{{template "invite_qr" .}}{{else}}<div><div class="copy-field"><code class="copy-value" id="revealed-code-{{.ID}}">{{.Code}}</code><button type="button" class="copy-btn" data-copy="#revealed-code-{{.ID}}" data-copy-target="#revealed-code-{{.ID}}" aria-label="Copy the code" title="Copy">{{template "copy-icons"}}</button></div></div>
+  {{end}}{{if .Command}}<div><div class="copy-field"><pre class="copy-value" id="revealed-command-{{.ID}}">{{.Command}}</pre><button type="button" class="copy-btn" data-copy="#revealed-command-{{.ID}}" data-copy-target="#revealed-command-{{.ID}}" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
   {{end}}<p class="muted">It is shown again only after you sign in again for it.</p>
 </div>{{end}}
+{{/* Scan to join (page_invite_qr.go): the code as a QR code, its large view, and the wait panel of the devices that
+use it. Rendered only in an answer that shows the code. Every control is a button of type button or a form of its own;
+nothing here is inside another form. */}}
+{{define "invite_qr"}}<div class="invite-qr" data-invite-qr="{{.ID}}">
+  <div class="invite-qr-row">
+    <button type="button" class="qr-thumb" data-qr-open="qr-dialog-{{.ID}}" aria-haspopup="dialog" aria-label="Show the QR code large">{{.SVG}}</button>
+    <div class="invite-qr-text">
+      <p><strong>Scan it with the Minion app</strong> on the phone or tablet (<strong>Scan QR code</strong>). Click the QR code to show it large.</p>
+      <div class="field">
+        <label for="code-value-{{.ID}}">Or type the invitation code</label>
+        <div><div class="copy-field"><code class="copy-value" id="code-value-{{.ID}}">{{.Code}}</code><button type="button" class="copy-btn" data-copy="#code-value-{{.ID}}" data-copy-target="#code-value-{{.ID}}" aria-label="Copy the code" title="Copy">{{template "copy-icons"}}</button></div></div>
+      </div>
+      <p class="notice notice-warning" data-qr-at-once{{if not .AtOnce}} hidden{{end}}><strong>Anyone who scans this QR code joins at once, approved.</strong> Show it only to the device you mean.</p>
+    </div>
+  </div>
+  <dialog class="qr-dialog" id="qr-dialog-{{.ID}}" aria-labelledby="qr-dialog-title-{{.ID}}">
+    <div class="qr-dialog-body">
+      <div class="qr-dialog-code">{{.SVG}}</div>
+      <p class="qr-dialog-title" id="qr-dialog-title-{{.ID}}">Scan with the Minion app: <strong>Scan QR code</strong></p>
+      <p class="qr-dialog-text"><code>{{.Code}}</code></p>
+      <p class="qr-dialog-warning" data-qr-at-once{{if not .AtOnce}} hidden{{end}}>Anyone who scans this QR code joins at once, approved.</p>
+      <button type="button" class="btn btn-secondary" data-qr-close>{{template "icon" "i-close"}}<span>Close</span></button>
+    </div>
+  </dialog>
+  {{template "invite_devices" .Wait}}
+  <div id="invite-result-{{.ID}}" class="invite-result" aria-live="polite"></div>
+  <p class="sr-only" aria-live="polite" data-invite-announce></p>
+</div>{{end}}
+{{/* The wait panel: polled by onboarding.js (event invite-poll) while it has data-poll; the answer replaces it whole,
+or is 204 when nothing changed. data-devices lists the ids of its devices, so that the script notices a new one. */}}
+{{define "invite_devices"}}<div class="invite-wait" id="invite-wait-{{.ID}}" data-invite-wait="{{.ID}}" data-devices="{{.DeviceIDs}}"{{if .AtOnce}} data-at-once{{end}}{{if .Ended}} data-ended{{end}}{{if .URL}} data-poll hx-get="{{.URL}}" hx-trigger="invite-poll queue:none" hx-target="this" hx-swap="outerHTML" hx-request='{"timeout":10000}'{{end}}>{{template "invite_devices_body" .}}</div>{{end}}
+{{define "invite_devices_body"}}{{if .Devices}}<h3 class="invite-wait-head" tabindex="-1">{{if .Pending}}Approve {{if eq .Pending 1}}this device{{else}}these devices{{end}}{{else}}Devices that used this code{{end}}</h3>
+{{if .Pending}}<p class="muted">Compare all six words with the ones the Minion app shows under <strong>Worker key words</strong>. Approve only a device you recognise; reject one you do not.</p>
+{{end}}<ul class="invite-devices">{{range .Devices}}<li class="invite-device" data-invite-device="{{.ID}}"{{if .Pending}} data-pending{{end}}>
+  <p class="invite-device-head"><strong>{{.Name}}</strong>{{if .Platform}}<span class="muted"> · {{.Platform}}</span>{{end}}{{if .From}}<span class="muted"> · from <code>{{.From}}</code></span>{{end}}</p>
+  {{if .Pending}}<p class="invite-words-label">Worker key words</p>
+  <p class="invite-words" title="{{.Fingerprint}}"><span class="fp-words">{{.Words}}</span></p>
+  <div class="row-actions">
+    <form method="post" action="{{.ApproveURL}}" hx-post="{{.ApproveURL}}" hx-target="#invite-result-{{$.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button">
+      <input type="hidden" name="fingerprint" value="{{.Fingerprint}}">
+      <button type="submit" class="btn" data-control="approve">{{template "icon" "i-check"}}<span>Approve</span><span class="sr-only"> {{.Name}}</span></button>
+    </form>
+    <form method="post" action="{{.RejectURL}}" hx-post="{{.RejectURL}}" hx-target="#invite-result-{{$.ID}}" hx-swap="innerHTML" hx-disabled-elt="find button" hx-confirm="Reject {{.Name}}? It is removed and cannot connect again with its key.">
+      <button type="submit" class="btn btn-danger" data-control="reject">{{template "icon" "i-trash"}}<span>Reject</span><span class="sr-only"> {{.Name}}</span></button>
+    </form>
+  </div>{{else}}<p class="invite-joined">{{template "icon" "i-check"}}<span>{{if .AtOnce}}Joined, approved at once by this invitation.{{else}}Approved. It receives operations within moments.{{end}}</span> <a href="{{.WorkerURL}}">Open {{.Name}}</a></p>{{end}}
+</li>{{end}}</ul>
+{{end}}{{if .Waiting}}<p class="invite-waiting"><span class="invite-spinner" aria-hidden="true"></span><span>Waiting for {{if .Devices}}another{{else}}a{{end}} device to use this code…{{if gt .MaxUses 1}} {{.Left}} of {{.MaxUses}} uses left.{{end}}</span></p>
+{{else if .Ended}}<p class="invite-ended">{{.Ended}} <a href="/workers/add">Create a new code</a> to add another device.</p>
+{{end}}{{end}}
