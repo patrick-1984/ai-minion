@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +59,12 @@ type fxFixture struct {
 func newFxFixture(t *testing.T, mut ...func(*FilesConfig)) *fxFixture {
 	t.Helper()
 	filexfer.SetDefaultResolveMode(filexfer.ResolveOpenat2)
-	dir := t.TempDir()
+	return newFxFixtureIn(t, t.TempDir(), mut...)
+}
+
+// newFxFixtureIn is newFxFixture with the pane folder dir.
+func newFxFixtureIn(t *testing.T, dir string, mut ...func(*FilesConfig)) *fxFixture {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -851,5 +857,139 @@ func TestParseByteRange(t *testing.T) {
 		if ok != c.ok || unsat != c.unsat || (ok && (s != c.s || e != c.e)) {
 			t.Errorf("%s: %d-%d ok=%v unsat=%v", c.v, s, e, ok, unsat)
 		}
+	}
+}
+
+// AND-01: the confined APK root keeps working when the app's data path goes
+// through a symbolic link in a system ancestor (/data/user/0 -> /data/data).
+// One fixture combines the real push data leg, file_list, app_install_status
+// and the install handoff to the app, under both resolvers (walk and
+// openat2), and compares the exact bytes and hash at every step. A linked
+// root leaf, an inner link, traversal and a replaced file are refused.
+func TestAndroidSymlinkedParentPushListStatusInstall(t *testing.T) {
+	for _, mode := range []filexfer.ResolveMode{filexfer.ResolveWalk, filexfer.ResolveOpenat2} {
+		t.Run(mode.String(), func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// base/data/<app>/home/Minion files is the real folder;
+			// base/user0 -> base/data is the system link.
+			real := filepath.Join(base, "data", "app", "home", ConfineLabelAndroid)
+			if err := os.MkdirAll(real, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(base, "data"), filepath.Join(base, "user0")); err != nil {
+				t.Fatal(err)
+			}
+			confine := filepath.Join(base, "user0", "app", "home", ConfineLabelAndroid)
+			fx := newFxFixtureIn(t, real, func(c *FilesConfig) { c.Confine, c.ConfineLabel = confine, ConfineLabelAndroid })
+			filexfer.SetDefaultResolveMode(mode)
+
+			// 1. The real push data leg.
+			body := []byte("PK\x03\x04 notepad apk bytes")
+			sum := sha256.Sum256(body)
+			want := hex.EncodeToString(sum[:])
+			srv := fx.legServer(fx.link)
+			if _, leg, err := fx.push("notepad.apk", ops.FileKindFile, int64(len(body)), false); err != nil {
+				t.Fatalf("push: %v", err)
+			} else if resp, rc := fx.put(srv, leg, "notepad.apk", body, nil, false); resp.StatusCode != http.StatusCreated || rc.Outcome != ops.OutcomeDelivered {
+				t.Fatalf("push leg: %d %+v", resp.StatusCode, rc)
+			}
+			if got, err := os.ReadFile(filepath.Join(real, "notepad.apk")); err != nil || sha256.Sum256(got) != sum {
+				t.Fatalf("pushed bytes differ: %v", err)
+			}
+
+			// 2. file_list shows it under the Minion files label.
+			raw, err := fx.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: fxTarget})
+			if err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			var lr ops.FileListResult
+			if err := json.Unmarshal(raw, &lr); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, e := range lr.Entries {
+				found = found || (e.Name == "notepad.apk" && e.Size == int64(len(body)))
+			}
+			if !found || lr.Root != ConfineLabelAndroid {
+				t.Fatalf("list = %+v", lr)
+			}
+
+			// 3. app_install_status lists it; 4. the install handoff gets the
+			// same bytes and the app's callback is reported.
+			a := &appInstaller{dir: filepath.Join(base, "state", apkUpdateDir), confine: confine,
+				poll: 5e6, ttl: 3e8, wait: 2e9}
+			writeAppStatus(t, a, appInstallAppState{Ready: true})
+			res, err := a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st := res.(ops.AppInstallStatus); len(st.Files) != 1 || st.Files[0].Path != "notepad.apk" {
+				t.Fatalf("status files = %+v", st.Files)
+			}
+			seen := fakeInstallApp(t, a, appStateInstalled, "")
+			got, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "notepad.apk", AllowNew: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Outcome != ops.AppInstallInstalled || got.SHA256 != want || got.Size != int64(len(body)) {
+				t.Fatalf("install = %+v", got)
+			}
+			r := <-seen
+			if r.SHA256 != want || r.RelPath != "notepad.apk" {
+				t.Fatalf("handoff = %+v", r)
+			}
+			handed, err := os.ReadFile(r.Path)
+			if err != nil || sha256.Sum256(handed) != sum {
+				t.Fatalf("handed bytes differ: %v", err)
+			}
+
+			refused := func(what string, err error) {
+				t.Helper()
+				var ae *APIError
+				if !errors.As(err, &ae) {
+					t.Errorf("%s: %v, want a refusal", what, err)
+				}
+			}
+			// Traversal.
+			_, err = callAppInstall(t, a, ops.AppInstallArgs{Path: "../notepad.apk", AllowNew: true})
+			refused("traversal install", err)
+			_, err = fx.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: fxTarget, Path: "../"})
+			refused("traversal list", err)
+			// An inner link to a file outside.
+			outside := filepath.Join(base, "outside.apk")
+			if err := os.WriteFile(outside, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(real, "inner.apk")); err != nil {
+				t.Fatal(err)
+			}
+			_, err = callAppInstall(t, a, ops.AppInstallArgs{Path: "inner.apk", AllowNew: true})
+			refused("inner link", err)
+			// The APK replaced by a link after it was listed.
+			if err := os.Remove(filepath.Join(real, "notepad.apk")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(real, "notepad.apk")); err != nil {
+				t.Fatal(err)
+			}
+			_, err = callAppInstall(t, a, ops.AppInstallArgs{Path: "notepad.apk", AllowNew: true})
+			refused("replaced by a link", err)
+			// A linked root leaf: the Minion files folder itself is a link.
+			leaf := filepath.Join(base, "data", "app", "home", "leaf")
+			if err := os.Symlink(real, leaf); err != nil {
+				t.Fatal(err)
+			}
+			a.confine = filepath.Join(base, "user0", "app", "home", "leaf")
+			var ae *APIError
+			if _, err := callAppInstall(t, a, ops.AppInstallArgs{Path: "outside.apk", AllowNew: true}); !errors.As(err, &ae) || ae.Code != proto.CodeFilesRootUnknown {
+				t.Errorf("linked root leaf: %v", err)
+			}
+			if _, err := filexfer.OpenConfineRoot(filexfer.RootOptions{Confine: a.confine, ConfineLabel: ConfineLabelAndroid}); err == nil {
+				t.Error("a linked root leaf was opened")
+			}
+		})
 	}
 }

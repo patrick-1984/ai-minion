@@ -64,6 +64,10 @@ internal object AppInstallChecks {
         if (path.split('/').drop(1).any { it.isEmpty() || it == "." || it == ".." }) return "the APK path is not plain"
         val file = File(path)
         if (!file.name.lowercase().endsWith(".apk") || file.name.startsWith(".")) return "the file is not an .apk file"
+        // The folder itself must be the directory, never a link put in its
+        // place (the Go Worker refuses a linked root leaf the same way); a
+        // link in a system ancestor such as /data/user/0 is resolved.
+        if (Files.isSymbolicLink(filesDir.toPath())) return "the Minion files folder is a link"
         val dir = runCatching { filesDir.canonicalFile }.getOrNull() ?: return "the Minion files folder cannot be resolved"
         // The path as written must already be inside the folder (the folder's
         // own path may contain a system link such as /data/user/0).
