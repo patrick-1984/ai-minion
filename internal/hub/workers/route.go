@@ -836,8 +836,20 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 			return nil, err
 		}
 	}
-	if aj := rt.appJobs.Load(); aj != nil && req.Op == ops.OpAppInstall {
-		return rt.callAppInstall(ctx, aj, req, out)
+	if aj := rt.appJobs.Load(); aj != nil && (req.Op == ops.OpAppInstall || req.Op == ops.OpAppInstallStatus) {
+		var result any
+		var err error
+		if req.Op == ops.OpAppInstall {
+			result, err = rt.callAppInstall(ctx, aj, req, out)
+		} else {
+			result, err = rt.callRouted(ctx, req, out)
+		}
+		if err != nil {
+			return result, err
+		}
+		// A managed job is reported installed only with the controller's
+		// verified result (gate B finding 6).
+		return aj.proveAppResult(ctx, req.Op, req.WorkerID, result), nil
 	}
 	if req.Op == ops.OpDevicePackages {
 		aj := rt.appJobs.Load()

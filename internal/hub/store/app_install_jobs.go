@@ -36,6 +36,38 @@ type AppInstallJobRow struct {
 	OutcomeRev int
 	Outcome    string
 	Phase      string
+	// Controller is the job's controller proof state (migration 0063): ""
+	// for an ordinary job, else one of the AppInstallController* values.
+	Controller string
+}
+
+// Controller proof states of a managed app install job (gate B finding 6).
+const (
+	AppInstallControllerAuthorized = "authorized"
+	AppInstallControllerVerified   = "verified"
+	AppInstallControllerUnverified = "unverified"
+)
+
+// MarkAppInstallManaged records that the Hub signed a managed authorization
+// for the job: from now on its completion needs the controller's proof.
+func (s *Store) MarkAppInstallManaged(ctx context.Context, workerID, jobID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE app_install_jobs SET controller = ? WHERE worker_id = ? AND job_id = ? AND controller = ''`,
+		AppInstallControllerAuthorized, workerID, jobID)
+	if err != nil {
+		return fmt.Errorf("store: mark a managed app install job: %w", err)
+	}
+	return nil
+}
+
+// SetAppInstallProof records the controller proof (verified or unverified)
+// of a managed job's delivered result; an ordinary job is left alone.
+func (s *Store) SetAppInstallProof(ctx context.Context, workerID, jobID, proof string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE app_install_jobs SET controller = ? WHERE worker_id = ? AND job_id = ? AND controller != ''`,
+		proof, workerID, jobID)
+	if err != nil {
+		return fmt.Errorf("store: record a controller proof: %w", err)
+	}
+	return nil
 }
 
 // appInstallJobsKeepDays is how long a job row is kept.
@@ -72,10 +104,10 @@ func (s *Store) AppInstallJob(ctx context.Context, workerID, jobID string) (AppI
 	var grants string
 	var created int64
 	err := s.db.QueryRowContext(ctx, `SELECT worker_id, job_id, owner_id, actor, acting_as, source, principal_kind, user_id,
-		actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, outcome_rev, outcome, phase
+		actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, outcome_rev, outcome, phase, controller
 		FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`, workerID, jobID).Scan(&r.WorkerID, &r.JobID, &r.OwnerID,
 		&r.Actor, &r.ActingAs, &r.Source, &r.PrincipalKind, &r.UserID, &r.ActorID, &r.KeyID, &grants, &r.SHA256,
-		&r.SubmissionID, &r.Intent, &created, &r.OutcomeRev, &r.Outcome, &r.Phase)
+		&r.SubmissionID, &r.Intent, &created, &r.OutcomeRev, &r.Outcome, &r.Phase, &r.Controller)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AppInstallJobRow{}, false, nil
 	}

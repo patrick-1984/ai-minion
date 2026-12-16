@@ -20,7 +20,9 @@ package workers
 import (
 	"context"
 	"crypto/ed25519"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -170,27 +172,33 @@ func (a *AppJobs) managedAuthorize(ctx context.Context, w store.WorkerRow, args 
 	if err != nil {
 		return refuse(proto.ControllerNoSigner, "the Hub cannot sign this authorization")
 	}
+	// From now on the job's completion needs the controller's signed result
+	// (gate B finding 6); without the record nothing is authorized.
+	if err := a.st.MarkAppInstallManaged(ctx, w.ID, args.JobID); err != nil {
+		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
+	}
 	return proto.AppJobAnswer{Allowed: true, Authorization: auth}, nil
 }
 
 // controllerDetail verifies the controller result of a delivered outcome:
-// "" for a Worker without an enrolled controller and a result without one,
-// controller=verified when the enrolled key signed a matching result,
-// controller=unverified otherwise.
-func (a *AppJobs) controllerDetail(ctx context.Context, w store.WorkerRow, args proto.AppJobArgs, res ops.AppInstallResult) string {
+// "" for an ordinary job without a controller result, controller=verified
+// when the enrolled key signed a matching result, controller=unverified
+// otherwise; a managed job (row.Controller set) without a result is
+// unverified (gate B finding 6).
+func (a *AppJobs) controllerDetail(ctx context.Context, w store.WorkerRow, row store.AppInstallJobRow, args proto.AppJobArgs, res ops.AppInstallResult) string {
 	c := a.ctl.Load()
 	if c == nil {
 		return ""
 	}
-	ctl, ok, err := c.st.AndroidController(ctx, w.ID)
-	if err != nil || !ok {
-		if args.Controller != nil {
+	if args.Controller == nil {
+		if row.Controller != "" {
 			return proto.ControllerUnverifiedDetail
 		}
 		return ""
 	}
-	if args.Controller == nil {
-		return ""
+	ctl, ok, err := c.st.AndroidController(ctx, w.ID)
+	if err != nil || !ok {
+		return proto.ControllerUnverifiedDetail
 	}
 	p, err := controllerauth.DecodeResult(ctl.KeySPKI, args.Controller)
 	if err != nil || p.Op != proto.ControllerOpInstall || p.ID != args.JobID ||
@@ -198,6 +206,111 @@ func (a *AppJobs) controllerDetail(ctx context.Context, w store.WorkerRow, args 
 		return proto.ControllerUnverifiedDetail
 	}
 	return proto.ControllerVerifiedDetail
+}
+
+// Reason codes of a managed job whose completion is not proven (gate B
+// finding 6).
+const (
+	// AppReasonControllerPending: Android reported the install, the Hub
+	// has not received the controller's signed result yet.
+	AppReasonControllerPending = "controller_result_pending"
+	// AppReasonControllerUnverified: the result came without a matching
+	// signed controller result.
+	AppReasonControllerUnverified = "controller_result_unverified"
+)
+
+// proveInstallResult rewrites a result that reports a managed job installed
+// without the controller's verified proof: running while the proof is
+// awaited, failed when it did not verify. It reports whether r changed.
+func (a *AppJobs) proveInstallResult(ctx context.Context, workerID string, r *ops.AppInstallResult) bool {
+	if a == nil || a.st == nil || r == nil || r.JobID == "" ||
+		(r.Phase != ops.AppJobInstalled && r.Phase != ops.AppJobAlreadyInstalled &&
+			r.Outcome != ops.AppInstallInstalled && r.Outcome != ops.AppInstallAlreadyInstalled) {
+		return false
+	}
+	row, ok, err := a.st.AppInstallJob(ctx, workerID, r.JobID)
+	if err != nil {
+		// Unknown proof state: never claimed as installed.
+		row, ok = store.AppInstallJobRow{Controller: store.AppInstallControllerAuthorized}, true
+	}
+	if !ok {
+		return false
+	}
+	switch row.Controller {
+	case store.AppInstallControllerAuthorized:
+		r.Phase, r.Outcome, r.ReasonCode = ops.AppJobInstalling, ops.AppInstallInstalling, AppReasonControllerPending
+		r.Reason = "Android reported the install; the Hub waits for the controller's signed result before it reports it installed"
+		r.NextAction = "nothing: the status reports the outcome once the controller's result is verified"
+		r.FinishedAt = ""
+	case store.AppInstallControllerUnverified:
+		r.Phase, r.Outcome, r.ReasonCode = ops.AppJobFailed, ops.AppInstallFailed, AppReasonControllerUnverified
+		r.Reason = "the managed install's result came without the enrolled controller's matching signed result; the install is not confirmed"
+		r.NextAction = "check the device (minion device packages list) and install it again"
+	default:
+		return false
+	}
+	return true
+}
+
+// proveAppResult applies proveInstallResult to the result of an
+// app_install or app_install_status routed to workerID.
+func (a *AppJobs) proveAppResult(ctx context.Context, op, workerID string, result any) any {
+	switch op {
+	case ops.OpAppInstall:
+		switch v := result.(type) {
+		case ops.AppInstallResult:
+			a.proveInstallResult(ctx, workerID, &v)
+			return v
+		case *ops.AppInstallResult:
+			if v != nil {
+				c := *v
+				a.proveInstallResult(ctx, workerID, &c)
+				return &c
+			}
+		case json.RawMessage:
+			var r ops.AppInstallResult
+			if json.Unmarshal(v, &r) == nil && a.proveInstallResult(ctx, workerID, &r) {
+				return r
+			}
+		}
+	case ops.OpAppInstallStatus:
+		prove := func(st *ops.AppInstallStatus) bool {
+			changed := false
+			if st.Last != nil {
+				l := *st.Last
+				if a.proveInstallResult(ctx, workerID, &l) {
+					st.Last, changed = &l, true
+				}
+			}
+			if len(st.Jobs) > 0 {
+				jobs := slices.Clone(st.Jobs)
+				for i := range jobs {
+					if a.proveInstallResult(ctx, workerID, &jobs[i]) {
+						changed = true
+					}
+				}
+				st.Jobs = jobs
+			}
+			return changed
+		}
+		switch v := result.(type) {
+		case ops.AppInstallStatus:
+			prove(&v)
+			return v
+		case *ops.AppInstallStatus:
+			if v != nil {
+				c := *v
+				prove(&c)
+				return &c
+			}
+		case json.RawMessage:
+			var st ops.AppInstallStatus
+			if json.Unmarshal(v, &st) == nil && prove(&st) {
+				return st
+			}
+		}
+	}
+	return result
 }
 
 // controllerOutcomePhase maps a controller install outcome to the job phase

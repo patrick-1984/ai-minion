@@ -209,6 +209,20 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	}
 	revoked = ""
 
+	// Gate B finding 6: once authorized, the job is managed. Until its
+	// controller result is verified, an installed report is never passed
+	// on as installed (status and --wait see it running).
+	installed := ops.AppInstallResult{JobID: "j1", Outcome: ops.AppInstallInstalled, Phase: ops.AppJobInstalled, FinishedAt: "x"}
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, installed).(ops.AppInstallResult); r.Phase != ops.AppJobInstalling ||
+		r.Outcome != ops.AppInstallInstalling || r.ReasonCode != AppReasonControllerPending || r.FinishedAt != "" {
+		t.Fatalf("awaiting proof = %+v", r)
+	}
+	raw, _ := json.Marshal(ops.AppInstallStatus{Jobs: []ops.AppInstallResult{installed}, Last: &installed})
+	if st := aj.proveAppResult(ctx, ops.OpAppInstallStatus, worker, json.RawMessage(raw)).(ops.AppInstallStatus); st.Jobs[0].Phase != ops.AppJobInstalling ||
+		st.Last.Phase != ops.AppJobInstalling {
+		t.Fatalf("status awaiting proof = %+v", st)
+	}
+
 	// Results: a verified controller result is recorded as verified; an
 	// outcome without one, or with a forged one, as unverified.
 	result := func(rev int, phase string, ctl *proto.ControllerSigned) proto.AppJobArgs {
@@ -223,6 +237,9 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerVerifiedDetail) {
 		t.Fatalf("detail = %q", d)
 	}
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, installed).(ops.AppInstallResult); r.Phase != ops.AppJobInstalled {
+		t.Fatalf("verified = %+v", r)
+	}
 	forged := signed(t, k2, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpInstall,
 		ID: "j1", KeyID: controllerauth.KeyID(spki2), Outcome: proto.ControllerInstalled, AtMS: 1})
 	if ans := ask(result(2, ops.AppJobInstalled, forged)); ans.Acked != 2 {
@@ -231,9 +248,26 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
 		t.Fatalf("detail = %q", d)
 	}
-	// A result that claims another outcome than the signed one.
-	if ans := ask(result(3, ops.AppJobFailed, good)); ans.Acked != 3 {
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, installed).(ops.AppInstallResult); r.Phase != ops.AppJobFailed ||
+		r.Outcome != ops.AppInstallFailed || r.ReasonCode != AppReasonControllerUnverified {
+		t.Fatalf("unverified = %+v", r)
+	}
+	// A managed result without any controller result is unverified too.
+	if ans := ask(result(3, ops.AppJobInstalled, nil)); ans.Acked != 3 {
 		t.Fatalf("result 3: %+v", ans)
+	}
+	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
+		t.Fatalf("missing statement detail = %q", d)
+	}
+	// An ordinary job is passed on as it is.
+	plain := ops.AppInstallResult{JobID: "j-plain", Outcome: ops.AppInstallInstalled, Phase: ops.AppJobInstalled}
+	aj.Record(ctx, worker, authz.NewSessionPrincipal("u-alice"), "", authz.FileBasis{}, "sub-p", plain)
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, plain).(ops.AppInstallResult); r.Phase != ops.AppJobInstalled {
+		t.Fatalf("ordinary = %+v", r)
+	}
+	// A result that claims another outcome than the signed one.
+	if ans := ask(result(4, ops.AppJobFailed, good)); ans.Acked != 4 {
+		t.Fatalf("result 4: %+v", ans)
 	}
 	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
 		t.Fatalf("detail = %q", d)

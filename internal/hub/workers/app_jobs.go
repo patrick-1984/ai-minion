@@ -60,6 +60,8 @@ type AppJobStore interface {
 	BindAppInstallJob(ctx context.Context, workerID, submissionID, jobID, sha256 string) (bool, error)
 	PutPendingAppInstallJob(ctx context.Context, r store.AppInstallJobRow) error
 	RetireAppInstallPending(ctx context.Context, workerID, submissionID string) error
+	MarkAppInstallManaged(ctx context.Context, workerID, jobID string) error
+	SetAppInstallProof(ctx context.Context, workerID, jobID, proof string) error
 }
 
 var _ AppJobStore = (*store.Store)(nil)
@@ -309,8 +311,19 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		outcome = ops.AppJobOutcome(res.Phase)
 	}
 	detail := proto.AppendDetail("phase="+res.Phase, ops.AppInstallAuditDetail(res))
-	if cd := a.controllerDetail(ctx, w, args, res); cd != "" {
+	if cd := a.controllerDetail(ctx, w, row, args, res); cd != "" {
 		detail = proto.AppendDetail(detail, cd)
+		if row.Controller != "" {
+			// A managed job: callers are told installed only with the
+			// controller's matching signed result (gate B finding 6).
+			proof := store.AppInstallControllerUnverified
+			if cd == proto.ControllerVerifiedDetail {
+				proof = store.AppInstallControllerVerified
+			}
+			if err := a.st.SetAppInstallProof(ctx, w.ID, args.JobID, proof); err != nil {
+				return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "the outcome could not be recorded; send it again")
+			}
+		}
 	}
 	if row.OwnerID != w.OwnerID {
 		detail = proto.AppendDetail(detail, "enrollment=former")

@@ -101,6 +101,26 @@ func (f *fakeAppJobStore) BindAppInstallJob(_ context.Context, w, sub, j, sha st
 	return false, nil
 }
 
+func (f *fakeAppJobStore) MarkAppInstallManaged(_ context.Context, w, j string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.rows[w+"/"+j]; ok && r.Controller == "" {
+		r.Controller = store.AppInstallControllerAuthorized
+		f.rows[w+"/"+j] = r
+	}
+	return nil
+}
+
+func (f *fakeAppJobStore) SetAppInstallProof(_ context.Context, w, j, proof string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.rows[w+"/"+j]; ok && r.Controller != "" {
+		r.Controller = proof
+		f.rows[w+"/"+j] = r
+	}
+	return nil
+}
+
 func (f *fakeAppJobStore) WorkerByID(_ context.Context, id string) (store.WorkerRow, error) {
 	return f.workers[id], nil
 }
