@@ -196,11 +196,11 @@ EOF
 	else
 		printf '%s\n' "$code" | docker compose run --build --rm -T minion-worker worker up --configure-only --server "$server" --code - --share-existing "$share" "$@"
 	fi ||
-		die "enrollment failed. Inspect the output above and use a new invitation. To discard this project and its data, run docker compose down -v in $project_dir"
-	docker compose up -d || die "the Worker is enrolled. To retry starting it, run docker compose up -d in $project_dir"
+		die "enrollment failed. Inspect the output above and use a new invitation. To discard this project and its data, run docker compose -p $project_name down -v in $project_dir"
+	docker compose up -d || die "the Worker is enrolled. To retry starting it, run docker compose -p $project_name up -d in $project_dir"
 	docker compose exec -T minion-worker sh /bootstrap.sh worker status --wait ||
-		die "the project started. Check Worker startup with docker compose logs minion-worker in $project_dir"
-	printf 'Compose project: %s\n  docker compose logs minion-worker\n  docker compose stop minion-worker\n  docker compose start minion-worker\n' "$project_dir"
+		die "the project started. Check Worker startup with docker compose -p $project_name logs minion-worker in $project_dir"
+	printf 'Compose project: %s\n  docker compose -p %s logs minion-worker\n  docker compose -p %s stop minion-worker\n  docker compose -p %s start minion-worker\n' "$project_dir" "$project_name" "$project_name" "$project_name"
 )
 
 # sudo never receives the code in its arguments or environment. Preflight

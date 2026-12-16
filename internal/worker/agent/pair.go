@@ -255,10 +255,11 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 		return nil, err
 	}
 	// The identity is wiped and the retirement staged: the record of the old
-	// key's admission is no longer needed.
-	if err := clearAdmission(e.stateDir); err != nil {
-		return nil, err
-	}
+	// key's admission is no longer needed. The wipe has committed, so a failed
+	// removal must not stop the renewal halfway (no enrollment and no new
+	// key). A record left behind is harmless: the next enrollment commit or
+	// reset removes it, and at most it retires the new, unused key at that Hub.
+	_ = clearAdmission(e.stateDir)
 	if staged != "" {
 		// The old identity is no longer in use: the old key file goes and the
 		// revocation becomes pending.

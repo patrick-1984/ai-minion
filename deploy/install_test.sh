@@ -561,6 +561,7 @@ if grep -Fq 'inherited COMPOSE_PROJECT_NAME' "$WORK/docker.log"; then
 else
 	ok "Compose ignores an inherited COMPOSE_PROJECT_NAME"
 fi
+assert_contains "Compose prints commands that name the project" "$compose_out" "docker compose -p minion-worker-inherit logs minion-worker"
 
 if command -v shellcheck >/dev/null 2>&1; then
 	if SC=$(shellcheck -s sh "$SCRIPT" "$0" 2>&1); then ok "shellcheck"; else bad "shellcheck" "$SC"; fi
