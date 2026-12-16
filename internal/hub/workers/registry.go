@@ -291,6 +291,39 @@ func (r *Registry) Get(workerID string) (Online, bool) {
 	return clone(e.info), true
 }
 
+// AndroidRemoteOffBlock is the update block an Android Worker reports while
+// the app's Updates setting is Off (remote_update=off).
+const AndroidRemoteOffBlock = "remote updates are turned off on this Worker (remote_update=off)"
+
+// SetAndroidUpdatesOff applies the app's Updates setting that the connected
+// Android Worker reported in its live device status (Gate A #11, AND-38) to
+// its online record: Off blocks self-update (the block and no self.update
+// feature), turning it on again lifts exactly that block. Other blocks the
+// hello reported stay. It reports whether the record changed.
+func (r *Registry) SetAndroidUpdatesOff(workerID string, transcript []byte, off bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.online[workerID]
+	if e == nil || e.info.Facts.OS != "android" || !bytes.Equal(e.info.TranscriptHash, transcript) {
+		return false
+	}
+	f := &e.info.Facts
+	switch {
+	case off && f.UpdateBlock == "":
+		f.UpdateBlock = AndroidRemoteOffBlock
+		e.info.Features = slices.DeleteFunc(slices.Clone(e.info.Features), func(s string) bool { return s == proto.FeatureSelfUpdate })
+	case !off && f.UpdateBlock == AndroidRemoteOffBlock:
+		f.UpdateBlock = ""
+		if !proto.HasFeature(e.info.Features, proto.FeatureSelfUpdate) {
+			e.info.Features = append(slices.Clone(e.info.Features), proto.FeatureSelfUpdate)
+			slices.Sort(e.info.Features)
+		}
+	default:
+		return false
+	}
+	return true
+}
+
 // hasLiveLink compares the exact authenticated link and checks whether the
 // endpoint has closed even before registry cleanup runs.
 func (r *Registry) hasLiveLink(workerID string, transcript []byte) bool {

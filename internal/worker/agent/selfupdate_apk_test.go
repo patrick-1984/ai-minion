@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/version"
 )
@@ -551,5 +552,36 @@ func TestAPKLegacyAskIsNotAnAndroidConfirmation(t *testing.T) {
 	st := f.waitState(t, ops.UpdateStateWaitingApproval)
 	if strings.Contains(st.Detail, "Android") || !strings.Contains(st.Detail, "Ask") {
 		t.Errorf("legacy Ask = %+v", st)
+	}
+}
+
+// Gate A #11: the Worker reads remote_update from its config file again on
+// every use: both transitions apply without a restart.
+func TestFreshResolveReadsTheConfigFileAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cf, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf.Set(config.KeyRemoteUpdate, "off")
+	if err := cf.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := config.LoadFile(path)
+	res := &config.Resolver{Role: config.ScopeWorker, File: loaded, LookupEnv: func(string) (string, bool) { return "", false }}
+	if got := freshResolve(res, config.KeyRemoteUpdate, "on"); got != "off" {
+		t.Fatalf("start = %q", got)
+	}
+	// Another process (the app) switches updates on, then off again.
+	other, _ := config.LoadFile(path)
+	other.Set(config.KeyRemoteUpdate, "on")
+	_ = other.Save()
+	if got := freshResolve(res, config.KeyRemoteUpdate, "on"); got != "on" {
+		t.Fatalf("after on = %q", got)
+	}
+	other.Set(config.KeyRemoteUpdate, "off")
+	_ = other.Save()
+	if got := freshResolve(res, config.KeyRemoteUpdate, "on"); got != "off" {
+		t.Fatalf("after off = %q", got)
 	}
 }

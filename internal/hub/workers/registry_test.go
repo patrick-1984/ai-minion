@@ -408,3 +408,37 @@ func TestAckedMapOfAClosedConnection(t *testing.T) {
 		t.Fatalf("a closed connection supplies the acknowledged map %d", serial)
 	}
 }
+
+// Gate A #11: the app's Updates setting in a live device status changes the
+// online record without a reconnect: Off blocks self-update, on lifts exactly
+// that block; another block of the hello stays; another link changes nothing.
+func TestRegistryAndroidUpdatesOffLive(t *testing.T) {
+	r := NewRegistry()
+	w := info("w1", "send_text")
+	w.Facts.OS, w.Features, w.TranscriptHash = "android", []string{proto.FeatureSelfUpdate}, []byte{1}
+	r.Add(w, newFakeSession())
+	if !r.SetAndroidUpdatesOff("w1", []byte{1}, true) {
+		t.Fatal("off not applied")
+	}
+	got, _ := r.Get("w1")
+	if got.Facts.UpdateBlock != AndroidRemoteOffBlock || got.HasFeature(proto.FeatureSelfUpdate) {
+		t.Fatalf("off = %+v", got)
+	}
+	if r.SetAndroidUpdatesOff("w1", []byte{2}, false) {
+		t.Fatal("another link changed the record")
+	}
+	if !r.SetAndroidUpdatesOff("w1", []byte{1}, false) {
+		t.Fatal("on not applied")
+	}
+	got, _ = r.Get("w1")
+	if got.Facts.UpdateBlock != "" || !got.HasFeature(proto.FeatureSelfUpdate) {
+		t.Fatalf("on = %+v", got)
+	}
+	// A block of another cause (a development build) is not lifted.
+	dev := info("w2", "send_text")
+	dev.Facts.OS, dev.Facts.UpdateBlock, dev.TranscriptHash = "android", "a development build: install the APK by hand", []byte{3}
+	r.Add(dev, newFakeSession())
+	if r.SetAndroidUpdatesOff("w2", []byte{3}, false) || r.SetAndroidUpdatesOff("w2", []byte{3}, true) {
+		t.Fatal("a development build's block was changed")
+	}
+}

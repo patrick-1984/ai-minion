@@ -59,7 +59,7 @@ func setupSelfUpdate(log *slog.Logger, s Settings, ex *Executor, host term.Sessi
 			if !s.Managed.Android {
 				return block
 			}
-			return androidUpdateBlock(resolve(config.KeyRemoteUpdate, "on"), s.StateDir)
+			return androidUpdateBlock(freshResolve(s.Resolver, config.KeyRemoteUpdate, "on"), s.StateDir)
 		},
 		restart:      func() { restartProcess(log, exe) },
 		workerID:     ex.Policy().WorkerID,
@@ -158,4 +158,25 @@ func connectorHubRange(c *Connector) *version.ProtoRange {
 		return nil
 	}
 	return &version.ProtoRange{Min: lo, Max: hi}
+}
+
+// freshResolve resolves key like the Worker's resolver, but with its config
+// file read again (Gate A #11): the app changes remote_update through another
+// process while this Worker runs. A file that cannot be read or validated now
+// keeps the value read at start.
+func freshResolve(r *config.Resolver, key, def string) string {
+	if r == nil {
+		return def
+	}
+	cur := *r
+	if cf, ok := r.File.(*config.ConfigFile); ok && cf != nil && cf.Path() != "" {
+		if fresh, err := config.LoadFile(cf.Path()); err == nil {
+			cur.File = fresh
+		}
+	}
+	res, err := cur.Resolve(key)
+	if err != nil || res.Value == "" {
+		return def
+	}
+	return res.Value
 }
