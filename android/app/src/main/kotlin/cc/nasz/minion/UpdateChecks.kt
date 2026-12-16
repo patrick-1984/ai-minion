@@ -63,14 +63,19 @@ internal enum class Step { OFF, BLOCKED, WAIT_APPROVAL, WAIT_IDLE, WAIT_THROTTLE
  * Journaled with every update step and used to tell an install Android held
  * back in the background from one aborted for an unknown cause.
  */
-internal data class DeviceMoment(val screenOn: Boolean?, val locked: Boolean?, val idle: Boolean?, val foreground: Boolean?) {
+internal data class DeviceMoment(
+    val screenOn: Boolean?, val locked: Boolean?, val idle: Boolean?, val foreground: Boolean?, val deviceLocked: Boolean? = null,
+) {
     /** Screen off, locked or Minion not in front: no OS install prompt can reach a person now. */
     val background: Boolean get() = screenOn == false || locked == true || foreground == false
 
     /** The screen is on and the keyguard is gone. */
     val unlocked: Boolean get() = screenOn != false && locked != true
 
-    fun detail(): String = "screen_on=$screenOn locked=$locked idle=$idle foreground=$foreground"
+    val positivelyLocked: Boolean get() = locked == true || deviceLocked == true
+    val positivelyUnlocked: Boolean get() = screenOn == true && locked == false && deviceLocked == false
+
+    fun detail(): String = "screen_on=$screenOn locked=$locked idle=$idle foreground=$foreground device_locked=$deviceLocked"
 }
 
 internal object UpdateChecks {
@@ -364,7 +369,16 @@ internal object SelfUpdateRules {
     const val OS_PERMISSION_DENIED = "os_permission_denied"
 
     /** What an abort naming "Permission denied" leads to. */
-    enum class Denied { NONE, RETRY_WITH_USER_ACTION, HOLD_UNTIL_UNLOCK, MANAGED_RECOVERY, FINAL }
+    enum class Denied { NONE, RETRY_WITH_USER_ACTION, HOLD_UNTIL_UNLOCK, WAIT_FOR_SILENT_RETRY, MANAGED_RECOVERY, FINAL }
+
+    /** One automatic silent retry of this exact update request. */
+    enum class SilentRetry { NONE, QUEUED, SPENT }
+
+    fun silentRetryRequiresNoPrompt(retry: SilentRetry, userRequested: Boolean): Boolean =
+        retry == SilentRetry.SPENT && !userRequested
+
+    fun silentRetryInterrupted(retry: SilentRetry, userRequested: Boolean, sessionCommitted: Boolean?): Boolean =
+        silentRetryRequiresNoPrompt(retry, userRequested) && sessionCommitted == false
 
     /**
      * A denied silent session can use managed recovery or run once with confirmation if Android did
@@ -373,11 +387,14 @@ internal object SelfUpdateRules {
      */
     fun onDenied(
         status: Int?, message: String, cancelRequested: Boolean, askedSilent: Boolean, background: Boolean,
-        uiRequested: Boolean, forceUserAction: Boolean, controllerReady: () -> Boolean = { false },
+        uiRequested: Boolean, forceUserAction: Boolean, lockedAtCommit: Boolean = false,
+        silentRetry: SilentRetry = SilentRetry.NONE, userRequested: Boolean = false, controllerReady: () -> Boolean = { false },
     ): Denied = when {
         cancelRequested || !permissionDenied(status, message) -> Denied.NONE
         uiRequested || forceUserAction -> Denied.FINAL
         askedSilent && controllerReady() -> Denied.MANAGED_RECOVERY
+        askedSilent && silentRetryRequiresNoPrompt(silentRetry, userRequested) -> Denied.FINAL
+        askedSilent && lockedAtCommit && silentRetry == SilentRetry.NONE && !userRequested -> Denied.WAIT_FOR_SILENT_RETRY
         askedSilent -> Denied.RETRY_WITH_USER_ACTION
         background -> Denied.HOLD_UNTIL_UNLOCK
         else -> Denied.FINAL

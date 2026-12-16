@@ -31,6 +31,16 @@
 
     <queries>
         <package android:name="cc.nasz.minion.controller" />
+        <!-- Check the installed version and signer of the requested APK on
+             phones, tablets and TVs. No enumeration of installed apps. -->
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+        </intent>
     </queries>
 
     <application

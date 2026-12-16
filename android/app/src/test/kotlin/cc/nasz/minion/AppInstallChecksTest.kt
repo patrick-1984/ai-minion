@@ -244,14 +244,23 @@ class AppInstallChecksTest {
         assertFalse(staged.exists())
     }
 
-    // AND-16: a package Android may hide (API 30+, not installed by Minion) is unknown, not absent.
+    // AND-16: a package Android may hide (API 30+) is unknown, not absent.
     @Test fun notFoundIsAbsentOnlyWhereItIsConfirmed() {
-        assertEquals(InstalledLookup.Absent, InstalledLookup.notFound(29, installedByMinion = false))
-        assertEquals(InstalledLookup.Absent, InstalledLookup.notFound(34, installedByMinion = true))
-        assertEquals(InstalledLookup.Unknown, InstalledLookup.notFound(30, installedByMinion = false))
+        assertEquals(InstalledLookup.Absent, InstalledLookup.notFound(29))
+        assertEquals(InstalledLookup.Unknown, InstalledLookup.notFound(36))
+        assertEquals(InstalledLookup.Unknown, InstalledLookup.notFound(30))
     }
 
     // AND-16: a hidden package keeps update-only semantics; the install intent lets Android decide.
+    @Test fun launcherUpdateUsesTheCurrentVersionAndSigner() {
+        val installed = InstalledLookup.Visible(InstalledApp(121, listOf(key)))
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(code = 122), own, installed, UPDATE_ONLY))
+        assertTrue(AppInstallChecks.decide(facts(code = 122, signers = listOf("other")), own, installed, UPDATE_ONLY) is AppInstallChecks.Decision.Refuse)
+        assertTrue(AppInstallChecks.decide(facts(code = 121), own, installed, UPDATE_ONLY) is AppInstallChecks.Decision.Refuse)
+        val hidden = AppInstallChecks.decide(facts(code = 122), own, InstalledLookup.notFound(36), UPDATE_ONLY)
+        assertTrue(hidden is AppInstallChecks.Decision.Refuse && hidden.reason.contains("does not show"))
+    }
+
     @Test fun hiddenPackageKeepsUpdateOnly() {
         assertTrue(AppInstallChecks.decide(facts(), own, InstalledLookup.Unknown, UPDATE_ONLY) is AppInstallChecks.Decision.Refuse)
         assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(), own, InstalledLookup.Unknown, INSTALL))

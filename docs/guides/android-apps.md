@@ -135,7 +135,9 @@ The app:
 2. reads the copy with Android's package manager: package name, version code, version name, label and signing
    certificate;
 3. refuses the Minion app itself (Minion updates itself with its own [update path](android-updates.md));
-4. looks up the installed app; an app that Android hides from Minion is not treated as absent, and a failed lookup
+4. looks up the specific package named by the APK. Minion declares visibility for phone and TV launcher apps to
+   check the installed version and signer. It does not collect a list of installed apps. A previous successful install
+   alone does not establish visibility. An update-only request stops if Android hides the package; a failed lookup
    is reported as such;
 5. for an installed app: requires the same signing certificate (or a rotation the APK's signature lineage proves)
    and a version code at least as high; the same version is installed again only with `--reinstall`;

@@ -54,13 +54,7 @@ internal data class InstalledApp(
     val apkSha256: String? = null,
 )
 
-/**
- * What Package Manager said about the installed package (AND-16): a lookup
- * that finds nothing is confirmed absence only where Android shows Minion
- * every package (before API 30) or where Minion installed the package itself
- * (its installs stay visible to it); on API 30 and newer package visibility
- * can hide an installed app, which is unknown, not absent.
- */
+/** On Android 11+ a missing package can also be hidden from this caller. */
 internal sealed class InstalledLookup {
     object Absent : InstalledLookup()
     data class Visible(val app: InstalledApp) : InstalledLookup()
@@ -70,12 +64,8 @@ internal sealed class InstalledLookup {
     data class Failed(val reason: String) : InstalledLookup()
 
     companion object {
-        /**
-         * The lookup of a package Package Manager did not find: absent before
-         * API 30 or for a package Minion installed, else unknown.
-         */
-        fun notFound(sdkInt: Int, installedByMinion: Boolean): InstalledLookup =
-            if (sdkInt < 30 || installedByMinion) Absent else Unknown
+        // A prior successful installation is not proof of present visibility.
+        fun notFound(sdkInt: Int): InstalledLookup = if (sdkInt < 30) Absent else Unknown
     }
 }
 

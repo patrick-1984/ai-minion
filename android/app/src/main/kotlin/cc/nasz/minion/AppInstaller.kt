@@ -312,7 +312,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             AppInstallChecks.Decision.AlreadyInstalled ->
                 finish(job, AppJobState.ALREADY_INSTALLED, "version code ${job.versionCode} from the same signer is installed already",
                     "already_installed")
-            AppInstallChecks.Decision.Install -> install(job, h, staged, facts?.targetSdk)
+            AppInstallChecks.Decision.Install -> install(job, h, staged, requireNotNull(facts))
         }
     }
 
@@ -398,7 +398,6 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         val final = ManagedRoute.finalState(state)
         when {
             final != null -> {
-                if (final == AppJobState.INSTALLED) rememberInstalled(j.packageName)
                 finish(j.copy(committed = j.committed || state == "installed"), final, reason, code, abandonSession = false)
             }
             state == "committing" -> set(j.copy(state = AppJobState.INSTALLING, committed = true,
@@ -413,7 +412,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         runCatching { JSONObject(String(java.util.Base64.getDecoder().decode(it), UTF_8)) }.getOrNull()
     }
 
-    private fun install(start: AppJob, h: HandoffJob, staged: File, targetSdk: Int?) {
+    private fun install(start: AppJob, h: HandoffJob, staged: File, archive: AppArchiveFacts) {
         var job = set(start.copy(state = AppJobState.INSTALLING))
         publish()
         val installer = app.packageManager.packageInstaller
@@ -425,7 +424,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                 val silent = AppInstallChecks.canUpdateSilently(
                     Build.VERSION.SDK_INT, app.packageName, source?.installingPackageName,
                     if (Build.VERSION.SDK_INT >= 34) source?.updateOwnerPackageName else null,
-                    job.installedCode, job.versionCode, targetSdk, canInstall,
+                    job.installedCode, job.versionCode, archive.targetSdk, canInstall,
                     app.checkSelfPermission("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION") == PackageManager.PERMISSION_GRANTED,
                 )
                 setRequireUserAction(if (silent) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
@@ -467,6 +466,21 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                         session.abandon()
                         finish(job.copy(sessionId = -1), AppJobState.REFUSED, AppInstallChecks.DIGEST_MISMATCH, "digest_mismatch")
                         return
+                    }
+                    // The installed app may have changed while Android copied a large APK.
+                    if (h.intent == AppInstallChecks.INTENT_UPDATE_ONLY) {
+                        val latest = installedApp(job.packageName)
+                        val decision = AppInstallChecks.decide(archive, app.packageName, latest, h.intent, h.sha256)
+                        if (decision != AppInstallChecks.Decision.Install) {
+                            session.abandon()
+                            val reason = when (decision) {
+                                is AppInstallChecks.Decision.Refuse -> decision.reason
+                                is AppInstallChecks.Decision.Fail -> decision.reason
+                                else -> "the installed package changed during staging"
+                            }
+                            finish(job.copy(sessionId = -1), AppJobState.REFUSED, reason, "refused_by_check")
+                            return
+                        }
                     }
                     // Right before the commit: the Worker may have withdrawn
                     // or cancelled it.
@@ -528,7 +542,6 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             AppJobRules.Callback.LostConfirmation -> recoverOne(job!!.copy(state = AppJobState.WAITING),
                 inHandoff = readHandoff()?.any { it.id == job.id && !it.cancel && it.generation == job.generation } == true)
             is AppJobRules.Callback.To -> {
-                if (c.state == AppJobState.INSTALLED) rememberInstalled(job!!.packageName)
                 finish(job!!, c.state, c.reason, c.reasonCode, abandonSession = false)
             }
         }
@@ -546,7 +559,6 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
     private fun noResult(job: AppJob) {
         val installed = job.packageName.isNotBlank() && installedMatches(job)
         if (installed) {
-            rememberInstalled(job.packageName)
             finish(job, AppJobState.INSTALLED, "", "", abandonSession = false)
         } else if (job.sessionId < 0 || sessionInfo(job.sessionId) == null) {
             finish(job, AppJobState.FAILED, "Android sent no install result", "no_android_result", abandonSession = false)
@@ -600,7 +612,6 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             AppJobRules.Recovery.Keep -> if (job.state == AppJobState.CHECKING) set(job.copy(state = AppJobState.QUEUED))
             AppJobRules.Recovery.Wait -> set(job.copy(committedAt = System.currentTimeMillis()))
             AppJobRules.Recovery.Installed -> {
-                rememberInstalled(job.packageName)
                 finish(job, AppJobState.INSTALLED, "", "", abandonSession = false)
             }
             is AppJobRules.Recovery.Recreate -> {
@@ -910,21 +921,9 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         }
         InstalledLookup.Visible(InstalledApp(info.longVersionCode, signers(info)))
     } catch (_: PackageManager.NameNotFoundException) {
-        InstalledLookup.notFound(Build.VERSION.SDK_INT, installedByMinion(packageName))
+        InstalledLookup.notFound(Build.VERSION.SDK_INT)
     } catch (e: Exception) {
         InstalledLookup.Failed(e.message ?: e.javaClass.simpleName)
-    }
-
-    /** Packages this installer installed (they stay visible to it on API 30+). */
-    private fun installedByMinion(packageName: String): Boolean =
-        preferences.getStringSet(INSTALLED_PACKAGES, emptySet())?.contains(packageName) == true
-
-    private fun rememberInstalled(packageName: String) {
-        if (packageName.isBlank() || installedByMinion(packageName)) return
-        val set = preferences.getStringSet(INSTALLED_PACKAGES, emptySet()).orEmpty().toMutableSet()
-        set += packageName
-        // Bounded: the most recent names are what matters.
-        preferences.edit().putStringSet(INSTALLED_PACKAGES, set.toList().takeLast(500).toSet()).commit()
     }
 
     private fun signers(info: PackageInfo?): List<String> {
@@ -953,7 +952,6 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         const val HANDOFF_FILE = "app-install-jobs.json"
         const val STATUS_FILE = "app-install-status.json"
         const val WORKER_STAGE_DIR = "app-jobs"
-        private const val INSTALLED_PACKAGES = "installed_packages"
         private const val RESULT_TIMEOUT = 10 * 60_000L
         private const val DEFAULT_CONFIRM = 30 * 60_000L
         private const val KEEP_FINISHED = 10 * 60_000L

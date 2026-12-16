@@ -361,8 +361,22 @@ class UpdateChecksTest {
     }
 
     @Test fun deviceMomentDetailNamesEveryFact() {
-        assertEquals("screen_on=false locked=true idle=true foreground=null",
+        assertEquals("screen_on=false locked=true idle=true foreground=null device_locked=null",
             DeviceMoment(false, true, true, null).detail())
+    }
+
+    @Test fun silentRetryNeedsProvenUnlockEvenAfterScreenOn() {
+        val unlocked = DeviceMoment(screenOn = true, locked = false, idle = false, foreground = false, deviceLocked = false)
+        assertTrue(unlocked.positivelyUnlocked)
+        assertFalse(unlocked.copy(screenOn = false).positivelyUnlocked)
+        assertFalse(unlocked.copy(screenOn = null).positivelyUnlocked)
+        assertFalse(unlocked.copy(locked = true).positivelyUnlocked)
+        assertFalse(unlocked.copy(locked = null).positivelyUnlocked)
+        assertFalse(unlocked.copy(deviceLocked = true).positivelyUnlocked)
+        assertFalse(unlocked.copy(deviceLocked = null).positivelyUnlocked)
+        assertTrue(unlocked.copy(locked = true).positivelyLocked)
+        assertTrue(unlocked.copy(deviceLocked = true).positivelyLocked)
+        assertFalse(unlocked.copy(screenOn = false).positivelyLocked)
     }
 
     // Gate: unlock, Android's gap, relock, a locked commit: the next unlock still runs it once.
@@ -428,7 +442,7 @@ class UpdateChecksTest {
         val capable = { probes++; true }
         fun result(message: String = denied, cancel: Boolean = false, prompted: Boolean = false,
             silent: Boolean = true, fallback: Boolean = false) =
-            SelfUpdateRules.onDenied(abort, message, cancel, silent, false, prompted, fallback, capable)
+            SelfUpdateRules.onDenied(abort, message, cancel, silent, false, prompted, fallback, controllerReady = capable)
 
         assertEquals(SelfUpdateRules.Denied.MANAGED_RECOVERY, result())
         assertEquals(SelfUpdateRules.Denied.NONE, result(cancel = true))
@@ -436,6 +450,40 @@ class UpdateChecksTest {
         assertEquals(SelfUpdateRules.Denied.FINAL, result(prompted = true))
         assertEquals(SelfUpdateRules.Denied.FINAL, result(silent = false, fallback = true))
         assertEquals(1, probes)
+    }
+
+    @Test fun silentRetryRequiresAnExactLockedDenialAndRunsOnce() {
+        val abort = InstallOutcome.FAILURE_ABORTED
+        val message = "INSTALL_FAILED_ABORTED: Permission denied"
+        val rules = SelfUpdateRules
+        val queued = SelfUpdateRules.SilentRetry.QUEUED
+        val spent = SelfUpdateRules.SilentRetry.SPENT
+        fun denied(status: Int? = abort, text: String = message, cancel: Boolean = false, silent: Boolean = true,
+            prompted: Boolean = false, locked: Boolean = true, retry: SelfUpdateRules.SilentRetry = SelfUpdateRules.SilentRetry.NONE,
+            user: Boolean = false, controller: Boolean = false) =
+            rules.onDenied(status, text, cancel, silent, background = true, uiRequested = prompted, forceUserAction = false,
+                lockedAtCommit = locked, silentRetry = retry, userRequested = user, controllerReady = { controller })
+
+        assertEquals(SelfUpdateRules.Denied.WAIT_FOR_SILENT_RETRY, denied())
+        assertEquals(SelfUpdateRules.Denied.MANAGED_RECOVERY, denied(controller = true))
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, denied(locked = false))
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, denied(user = true))
+        assertEquals(SelfUpdateRules.Denied.HOLD_UNTIL_UNLOCK, denied(silent = false))
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(cancel = true))
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(text = "User rejected permissions"))
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(status = InstallOutcome.FAILURE_BLOCKED))
+        assertEquals(SelfUpdateRules.Denied.FINAL, denied(prompted = true))
+        assertEquals(SelfUpdateRules.Denied.FINAL, denied(retry = spent))
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, denied(retry = spent, user = true))
+
+        // A pending result from a spent automatic attempt is never presented as a prompt.
+        assertTrue(rules.silentRetryRequiresNoPrompt(spent, userRequested = false))
+        assertFalse(rules.silentRetryRequiresNoPrompt(spent, userRequested = true))
+        assertFalse(rules.silentRetryRequiresNoPrompt(queued, userRequested = false))
+        assertTrue(rules.silentRetryInterrupted(spent, userRequested = false, sessionCommitted = false))
+        assertFalse(rules.silentRetryInterrupted(spent, userRequested = false, sessionCommitted = true))
+        assertFalse(rules.silentRetryInterrupted(spent, userRequested = false, sessionCommitted = null))
+        assertEquals(SelfUpdateRules.Recovery.Keep, recover(ApkUpdater.WAITING_SILENT_UNLOCK, committed = false))
     }
 
     // Gate: the confirmation retry after a refused silent session does not wait for the silent-update gap.
