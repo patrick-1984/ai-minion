@@ -36,6 +36,8 @@ internal data class PendingApk(
     val packageName: String = "cc.nasz.minion",
     val size: Long = 0,
     val expiresAt: Long = 0,
+    /** The Worker's commit go-ahead (AND-38): idle again and new sessions held, or Update now. */
+    val commitOk: Boolean = false,
 ) {
     /** One install attempt belongs to exactly one staged file. */
     val key: String get() = "$id|$versionCode|$sha256"
@@ -64,6 +66,13 @@ internal object UpdateChecks {
     const val MAX_TRIES = 3
 
     private val SHA256 = Regex("[0-9a-f]{64}")
+
+    /** The restart impact of installing an update, shown inline (AND-38). */
+    fun restartImpact(sessions: Int): String = when {
+        sessions > 0 -> "Installing restarts Minion: the programs running in $sessions terminal " +
+            (if (sessions == 1) "session end" else "sessions end") + "; kept sessions come back with their windows and folders."
+        else -> "Installing restarts Minion; kept sessions come back with their windows and folders."
+    }
 
     fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
@@ -159,15 +168,21 @@ internal object UpdateChecks {
 
     /**
      * The lowest targetSdk of the incoming APK that Android accepts for an
-     * update without user action (setRequireUserAction javadoc and AOSP:
-     * 29 on Android 12, 30 on 13, 31 on 14, 33 from 15). 0: never silent.
+     * update without user action (AND-20; setRequireUserAction javadoc and
+     * AOSP): 29 on Android 12/12L (API 31/32), 30 on 13 (33), 31 on 14 (34),
+     * 33 on 15 (35), 34 on 16 (36) and 35 on API 37. 0: never silent (before
+     * API 31); null: a later Android release this build has not verified
+     * (unknown, never guessed).
      */
-    fun silentTargetSdk(sdkInt: Int): Int = when {
+    fun silentTargetSdk(sdkInt: Int): Int? = when {
         sdkInt < 31 -> 0
         sdkInt <= 32 -> 29
         sdkInt == 33 -> 30
         sdkInt == 34 -> 31
-        else -> 33
+        sdkInt == 35 -> 33
+        sdkInt == 36 -> 34
+        sdkInt == 37 -> 35
+        else -> null
     }
 
     /**
@@ -183,10 +198,15 @@ internal object UpdateChecks {
      * What to do with a staged, valid APK. [liveSessions] is the Worker's
      * session count (-1 unknown). [userRequested]: the owner pressed Install
      * update on this screen, which is the approval for everything but Off.
+     *
+     * The install-source permission is no prerequisite (AND-18): without it
+     * Android shows its own source setting and confirmation for the attempt,
+     * and on Android 10/11 (API 29/30) the attempt goes straight to the OS
+     * confirmation, without a Minion approval step first. The silent-update
+     * throttle applies only where Android can update silently (API 31+).
      */
     fun decide(
         policy: UpdatePolicy,
-        canInstall: Boolean,
         selfSigned: Boolean,
         sdkInt: Int,
         liveSessions: Int,
@@ -196,20 +216,64 @@ internal object UpdateChecks {
     ): Pair<Step, String> = when {
         policy == UpdatePolicy.OFF -> Step.OFF to "updates are turned off on this device"
         !selfSigned -> Step.BLOCKED to "this copy of the app is not signed with the Minion release key"
-        !canInstall -> Step.BLOCKED to "Allow Minion to install updates (Install unknown apps) on this device"
         userRequested -> Step.INSTALL to ""
         policy == UpdatePolicy.ASK -> Step.WAIT_APPROVAL to "waiting for Install update on this device"
-        sdkInt < 31 -> Step.WAIT_APPROVAL to "Android ${androidName(sdkInt)} needs a confirmation on this device"
         liveSessions != 0 && !approved ->
             Step.WAIT_IDLE to if (liveSessions < 0) "waiting for the Worker's session list" else
                 "waiting until no terminal session runs ($liveSessions running), or approve the restart"
-        throttleWait > 0 -> Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
+        sdkInt >= 31 && throttleWait > 0 -> Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
         else -> Step.INSTALL to ""
     }
+}
 
-    private fun androidName(sdkInt: Int) = when (sdkInt) {
-        29 -> "10"
-        30 -> "11"
-        else -> "API $sdkInt"
+/**
+ * Recovery of the self-update attempt (AND-03) after a process start or a
+ * package replacement, when the confirmation intent of the old process is
+ * gone: first the installed version, then the session Android still holds.
+ * Never a time-based guess, never a second prompt after one was shown.
+ */
+internal object SelfUpdateRules {
+    sealed class Recovery {
+        object Installed : Recovery()
+        /** Android still owns the session (committed, or its confirmation was shown and may still be open): wait. */
+        object Wait : Recovery()
+        /** No Android decision was possible yet (not committed, or no prompt was ever shown): abandon and run again. */
+        object Retry : Recovery()
+        data class Final(val state: String, val code: String, val reason: String, val abandon: Boolean) : Recovery()
+        object Keep : Recovery()
     }
+
+    fun recover(
+        state: String, committed: Boolean, sessionLive: Boolean, installed: Boolean, uiAppeared: Boolean, recreated: Boolean,
+    ): Recovery {
+        if (installed && (state == ApkUpdater.INSTALLING || state == ApkUpdater.NEEDS_CONFIRMATION || state == ApkUpdater.UNKNOWN || committed)) {
+            return Recovery.Installed
+        }
+        return when (state) {
+            ApkUpdater.INSTALLING, ApkUpdater.UNKNOWN -> when {
+                !committed -> Recovery.Retry
+                sessionLive -> Recovery.Wait
+                else -> Recovery.Final(ApkUpdater.INTERRUPTED, "session_lost",
+                    "Android ended the install session without a result Minion received", abandon = false)
+            }
+            ApkUpdater.NEEDS_CONFIRMATION -> when {
+                // Android's own confirmation outlives Minion's process: an answer still reaches the receiver.
+                uiAppeared && sessionLive -> Recovery.Wait
+                uiAppeared -> Recovery.Final(ApkUpdater.ABORTED, "aborted_after_prompt",
+                    "the install ended after Android's confirmation was shown; the cause is unknown", abandon = false)
+                !recreated -> Recovery.Retry
+                else -> Recovery.Final(ApkUpdater.INTERRUPTED, "confirmation_lost",
+                    "Android's confirmation was lost twice when Minion restarted", abandon = sessionLive)
+            }
+            else -> Recovery.Keep
+        }
+    }
+
+    /**
+     * A committed session that Android no longer lists and that left no
+     * result: lost only when two checks apart agree (a result may be on its
+     * way between them) and the update is not installed.
+     */
+    fun lost(committed: Boolean, sessionLive: Boolean, goneBefore: Boolean, installed: Boolean): Boolean =
+        committed && !sessionLive && goneBefore && !installed
 }

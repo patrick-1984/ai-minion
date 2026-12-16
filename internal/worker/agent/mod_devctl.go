@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -33,9 +34,6 @@ func init() { RegisterModule(ModuleDeviceControl, OrderDeviceControl, startDevic
 // Android.
 var deviceControlGOOS = runtime.GOOS
 
-// deviceControlStdin is where the app writes the bridge token line.
-var deviceControlStdin = func() *os.File { return os.Stdin }
-
 // startDeviceControl attaches device control to the executor on Android only.
 // Elsewhere the adb_* ops are not served (unsupported_op) and the status has
 // no device_control block. The bridge socket is the app's
@@ -55,9 +53,11 @@ func startDeviceControl(ctx context.Context, env *Env) (StopFunc, error) {
 	tok := &devctl.Token{}
 	if err == nil {
 		bridge = devctl.NewClient(path, tok.Get)
-		if in := deviceControlStdin(); in != nil {
-			go tok.ReadLine(in)
-		}
+		// The token line comes through the one reader of the app's stdin lines
+		// (app_stdin.go), which also carries the app's local key.
+		go func() {
+			tok.ReadLine(strings.NewReader(devctl.TokenEnvPrefix + appStdinLine(devctl.TokenEnvPrefix) + "\n"))
+		}()
 	} else {
 		log.Warn("device control has no bridge socket path", "error", err)
 	}

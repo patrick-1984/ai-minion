@@ -41,6 +41,7 @@ const (
 // implements it.
 type PolicyDeliveryStore interface {
 	IsWorkerUnattended(ctx context.Context, workerID string) (bool, error)
+	WorkerAskMigrated(ctx context.Context, workerID string) (bool, error)
 	WorkerPolicyDelivery(ctx context.Context, workerID string) (store.PolicyDelivery, bool, error)
 	MarkWorkerPolicyApplied(ctx context.Context, workerID string, revision uint64) error
 }
@@ -138,8 +139,12 @@ func (d *PolicyDelivery) once(ctx context.Context, workerID string) (done bool, 
 	if err != nil {
 		return false, err
 	}
+	migrate, err := d.st.WorkerAskMigrated(ctx, workerID)
+	if err != nil {
+		return false, err
+	}
 	ack, err := d.reg.SendHubPolicy(ctx, on, proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: workerID,
-		Revision: del.Revision, Unattended: unattended})
+		Revision: del.Revision, Unattended: unattended, MigrateAsk: migrate})
 	if err != nil {
 		return false, err
 	}

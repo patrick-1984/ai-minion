@@ -347,6 +347,14 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		raw, err := l.registerChoose(rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
+	if rq.Op == OpLocalAppInstall {
+		raw, err := l.localAppInstall(ctx, rq.Args)
+		return raw, l.protoError(rq.Op, err)
+	}
+	if rq.Op == OpLocalAppFiles {
+		raw, err := l.localAppFiles(rq.Args)
+		return raw, l.protoError(rq.Op, err)
+	}
 	if rq.Op == OpLocalStatus && l.live != nil {
 		raw, err := statusOp(ctx, l.stateDir, l.instance, l.live)
 		if err != nil {

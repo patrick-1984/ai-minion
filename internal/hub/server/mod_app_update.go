@@ -75,7 +75,8 @@ func initAppUpdate(_ context.Context, env *Env) error {
 	}
 	log := cfg.logger()
 	a := &appAutoUpdater{
-		policies:  st.ListWorkerAppUpdates,
+		// AND-37: the effective policy (an Unattended Android Worker is Automatic unless Off, Manual or its legacy Ask applies).
+		policies:  st.EffectiveWorkerAppUpdates,
 		online:    svc.Registry().List,
 		call:      rt.Call,
 		published: chk.Published,

@@ -533,22 +533,23 @@ func TestAppInstallDiskSpace(t *testing.T) {
 	}
 }
 
-func TestAppInstallNeedsAReadyApp(t *testing.T) {
+// AND-18: an app that has not reported yet is no refusal and no "open the
+// app" demand: the job waits with its bytes and runs once the app reports.
+func TestAppInstallWaitsForTheApp(t *testing.T) {
 	f := newAppFixture(t)
 	f.apk(t, "x.apk", []byte("apk"))
-	res, err := callAppInstall(t, f.a, ops.AppInstallArgs{Path: "x.apk"})
-	if err != nil || res.Outcome != ops.AppInstallRefused || res.Phase != ops.AppJobBlocked || res.ReasonCode != ops.AppReasonAppNotReady ||
-		res.JobID == "" || !strings.Contains(res.Reason, "open the app") {
+	f.a.wait = 50 * time.Millisecond
+	res, err := callAppInstall(t, f.a, ops.AppInstallArgs{Path: "x.apk", Intent: ops.AppInstallIntentInstall})
+	if err != nil || res.Phase != ops.AppJobQueued || res.ReasonCode != ops.AppReasonAppNotReady || res.JobID == "" ||
+		strings.Contains(res.Reason, "open the app") || !strings.Contains(res.Reason, "waits") {
 		t.Fatalf("no app status: %+v, %v", res, err)
 	}
-	writeAppStatus(t, f.a, appInstallAppState{Ready: false, BlockReason: "Install unknown apps is not allowed for Minion"})
-	res, err = callAppInstall(t, f.a, ops.AppInstallArgs{Path: "x.apk"})
-	if err != nil || res.Outcome != ops.AppInstallRefused || !strings.Contains(res.Reason, "Install unknown apps") {
-		t.Fatalf("blocked app: %+v, %v", res, err)
+	if entries, _ := os.ReadDir(filepath.Join(f.a.dir, appInstallStageDir)); len(entries) != 1 {
+		t.Fatalf("the waiting job lost its staged copy: %v", entries)
 	}
-	if entries, _ := os.ReadDir(filepath.Join(f.a.dir, appInstallStageDir)); len(entries) != 0 {
-		t.Fatalf("a blocked job kept its staged copy: %v", entries)
-	}
+	f.run(t)
+	startFakeApp(t, f.a, answer(appStateInstalled, ""))
+	waitJob(t, f, res.JobID, func(j store.AppJob) bool { return j.Phase == ops.AppJobInstalled })
 }
 
 func TestAppInstallRefusesLocalCallersAndOtherWorkers(t *testing.T) {

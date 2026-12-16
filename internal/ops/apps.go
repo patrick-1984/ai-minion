@@ -489,6 +489,10 @@ type AppInstallStatus struct {
 	Job *AppInstallResult `json:"job,omitempty"`
 	// AppError is a storage or dispatch error the app reported (AND-41).
 	AppError string `json:"app_error,omitempty"`
+	// Installer is the Android installer of record of the Minion app (API
+	// 30+) and UpdateOwner its update owner (API 34+); absent when unknown.
+	Installer   *string `json:"installer,omitempty"`
+	UpdateOwner *string `json:"update_owner,omitempty"`
 }
 
 // AppInstallCancelArgs are the arguments of app_install_cancel.

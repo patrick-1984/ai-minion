@@ -54,6 +54,13 @@ func setupSelfUpdate(log *slog.Logger, s Settings, ex *Executor, host term.Sessi
 		"os", runtime.GOOS, "running", version.Version)
 
 	u := &selfUpdate{log: log, stateDir: s.StateDir, exe: exe, block: block, now: time.Now,
+		// AND-38: a change of remote_update (the app's Off) applies at once on Android, not at the next start.
+		liveBlock: func() string {
+			if !s.Managed.Android {
+				return block
+			}
+			return androidUpdateBlock(resolve(config.KeyRemoteUpdate, "on"), s.StateDir)
+		},
 		restart:      func() { restartProcess(log, exe) },
 		workerID:     ex.Policy().WorkerID,
 		holdSessions: ex.SetSessionCreateHold,

@@ -13,6 +13,14 @@ class HubPolicyTest {
         assertFalse(HubPolicy.parseUnattended("""{"schema":1,"unattended":false,"updated_at":"2026-12-15T10:00:00.000Z"}"""))
     }
 
+    // AND-38: the Hub's legacy Ask migration as the Worker writes it (Go HubPolicyDoc.MigrateAsk).
+    @Test
+    fun readsTheAskMigration() {
+        assertTrue(HubPolicy.parseMigrateAsk("""{"schema":1,"unattended":true,"migrate_ask":true,"updated_at":"x"}"""))
+        assertFalse(HubPolicy.parseMigrateAsk("""{"schema":1,"unattended":true,"updated_at":"x"}"""))
+        assertFalse(HubPolicy.parseMigrateAsk("""{"schema":2,"migrate_ask":true}"""))
+    }
+
     @Test
     fun unknownOrBrokenMeansNotUnattended() {
         assertFalse(HubPolicy.parseUnattended(""))

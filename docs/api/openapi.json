@@ -1230,6 +1230,63 @@
         ],
         "type": "object"
       },
+      "AndroidUpdateAttempt": {
+        "properties": {
+          "blocking_package": {
+            "type": "string"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "committed_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "final": {
+            "type": "boolean"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed_version_code": {
+            "type": "integer"
+          },
+          "os_message": {
+            "type": "string"
+          },
+          "os_status": {
+            "type": "integer"
+          },
+          "prompted_at": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "ui_appeared": {
+            "type": "boolean"
+          },
+          "ui_requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
       "AnswerArgs": {
         "properties": {
           "choice": {
@@ -1449,6 +1506,9 @@
           "files_state": {
             "type": "string"
           },
+          "installer": {
+            "type": "string"
+          },
           "job": {
             "$ref": "#/components/schemas/AppInstallResult"
           },
@@ -1469,6 +1529,9 @@
           },
           "ready": {
             "type": "boolean"
+          },
+          "update_owner": {
+            "type": "string"
           }
         },
         "required": [
@@ -7239,6 +7302,25 @@
           "app_update": {
             "type": "string"
           },
+          "app_update_ask_acked": {
+            "type": "boolean"
+          },
+          "app_update_ask_migrated": {
+            "type": "boolean"
+          },
+          "app_update_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "app_update_by": {
+            "type": "string"
+          },
+          "app_update_by_name": {
+            "type": "string"
+          },
+          "app_update_source": {
+            "type": "string"
+          },
           "approved_at_once": {
             "type": "boolean"
           },
@@ -7730,6 +7812,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "attempt": {
+            "$ref": "#/components/schemas/AndroidUpdateAttempt"
+          },
           "detail": {
             "type": "string"
           },
@@ -7739,6 +7824,15 @@
           "from": {
             "type": "string"
           },
+          "installer": {
+            "type": "string"
+          },
+          "next_action": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
           "running": {
             "type": "string"
           },
@@ -7746,6 +7840,9 @@
             "type": "string"
           },
           "to": {
+            "type": "string"
+          },
+          "update_owner": {
             "type": "string"
           }
         },

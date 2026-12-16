@@ -44,6 +44,9 @@ type Policy struct {
 	// Android Worker (contract C1). The Worker keeps the last value for the
 	// app; an older Worker ignores the member.
 	Unattended bool `json:"unattended,omitempty"`
+	// MigrateAsk: the Hub mapped the device's legacy Ask to Hub Manual
+	// (AND-38); the app switches its own setting to Automatic once.
+	MigrateAsk bool `json:"migrate_ask,omitempty"`
 }
 
 // Welcome is the frame the Hub sends to an admitted Worker. proto_min and

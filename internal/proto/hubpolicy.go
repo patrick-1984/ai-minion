@@ -17,6 +17,9 @@ type HubPolicyApply struct {
 	Revision uint64 `json:"revision"`
 	// Unattended is the Unattended preset now.
 	Unattended bool `json:"unattended"`
+	// MigrateAsk: the Hub mapped the device's legacy Ask to Hub Manual
+	// (AND-38); the app switches its own setting to Automatic once.
+	MigrateAsk bool `json:"migrate_ask,omitempty"`
 }
 
 // Check validates the frame without the connection.

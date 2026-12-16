@@ -171,10 +171,6 @@ func initRoute(ctx context.Context, env *Env) error {
 	if err := api.RegisterWorkerHiddenSessions(handlers, st, az, hubPolicy); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}
-	// How the Hub updates a Worker (v0.24.0): administrators only.
-	if err := api.RegisterWorkerAppUpdate(handlers, st); err != nil {
-		return fmt.Errorf("route: %w", err)
-	}
 	// The Unattended preset of an Android Worker (contract C1, D10):
 	// administrators only. A change is sent live on the Worker's
 	// authenticated connection (hub.policy) and acknowledged after the
@@ -189,6 +185,11 @@ func initRoute(ctx context.Context, env *Env) error {
 	deliveryCtx, stopDelivery := context.WithCancel(context.Background())
 	env.OnStop(func(context.Context) error { stopDelivery(); return nil })
 	delivery := workers.NewPolicyDelivery(deliveryCtx, st, reg, cfg.logger())
+	// How the Hub updates a Worker (v0.24.0, AND-37/38): administrators only;
+	// a legacy Ask migrated by the assignment is delivered live (hub.policy).
+	if err := api.RegisterWorkerAppUpdate(handlers, st, delivery.Deliver); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
 	if err := api.RegisterWorkerUnattended(handlers, st, api.WorkerUnattendedDeps{
 		HubHidden: hubPolicy,
 		Platform: func(ctx context.Context, workerID string) (string, error) {

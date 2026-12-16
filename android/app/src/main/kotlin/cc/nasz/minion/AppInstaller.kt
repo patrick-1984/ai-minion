@@ -1,9 +1,6 @@
 package cc.nasz.minion
 
 import android.annotation.SuppressLint
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -29,8 +26,8 @@ internal data class AppInstallView(
     val state: String = "",
     val label: String = "",
     val reason: String = "",
-    /** The Install <label> button: Android waits for a confirmation on this device. */
-    val offer: Boolean = false,
+    /** Android waits for a confirmation on this device (the shared handler shows it; no Minion button). */
+    val waiting: Boolean = false,
 )
 
 /**
@@ -58,7 +55,11 @@ internal data class AppInstallView(
  * (AND-41); recovery at process start applies stored callbacks, then checks
  * the installed package and the live session of every unfinished job and
  * recreates a lost session once (AppJobRules.recover). The confirmation
- * intent Android hands over is kept in memory only, never persisted.
+ * intent Android hands over is kept in memory only, never persisted, and
+ * goes to the shared pending-action handler (PendingActions, AND-05): Android's
+ * own confirmation, launched once on the resumed screen or opened from one
+ * notification per job, without a Minion Install step. The install-source
+ * permission is no veto (AND-18): Android shows its own source setting.
  *
  * Every process of the app's user can rewrite the Worker's files, so the app
  * checks again itself: the path is confined to the Worker's staging folder,
@@ -68,7 +69,7 @@ internal data class AppInstallView(
  * signers (or a verified rotation) and no downgrade, and the intent decides
  * about a new app and the same version (AppInstallChecks.decide).
  */
-internal class AppInstaller private constructor(context: Context) {
+internal class AppInstaller private constructor(context: Context) : PendingActions.Owner {
     private val app = context.applicationContext
     private val work = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -85,9 +86,6 @@ internal class AppInstaller private constructor(context: Context) {
     @Volatile var view = AppInstallView()
         private set
 
-    /** Set by the visible Minion screen: launches a confirmation at once. */
-    @Volatile var launcher: ((Intent) -> Unit)? = null
-
     /** Called (any thread) when [view] changed. */
     @Volatile var onChange: (() -> Unit)? = null
 
@@ -99,7 +97,6 @@ internal class AppInstaller private constructor(context: Context) {
     private val closeAttempts = HashMap<String, Int>()
     private var canInstall = true
     private var lastStatus = ""
-    private var notified = ""
     private var lastError = ""
     private var ticking = false
 
@@ -112,11 +109,21 @@ internal class AppInstaller private constructor(context: Context) {
     /** From the Worker service tick. */
     fun poll() = work.execute { safely { evaluate() } }
 
-    /** The Install <label> button: the one confirmation the device shows. */
-    fun confirm() = work.execute {
+    // PendingActions.Owner: the shared handler launched a job's confirmation, or could not.
+    override fun launched(key: String) = work.execute {
         safely {
-            val job = AppJobRules.promptJob(jobs.values, confirmations.keys) ?: return@safely
-            confirmations[job.id]?.let(::launch)
+            val job = jobs.values.firstOrNull { actionKey(it) == key } ?: return@safely
+            if (job.state == AppJobState.WAITING) set(job.copy(reason = "Android's confirmation is open on this device"))
+            publish()
+        }
+    }
+
+    override fun unavailable(key: String, problem: String) = work.execute {
+        safely {
+            val job = jobs.values.firstOrNull { actionKey(it) == key } ?: return@safely
+            finish(job, AppJobState.INTERRUPTED, problem, "confirmation_unavailable")
+            persist()
+            publish()
         }
     }
 
@@ -131,6 +138,7 @@ internal class AppInstaller private constructor(context: Context) {
             apply(record, confirm)
             persist()
             inbox.remove(stored)
+            stored?.let { delivering.remove(it.name) }
             evaluate()
         }
     }
@@ -162,7 +170,8 @@ internal class AppInstaller private constructor(context: Context) {
 
     private fun evaluate() {
         canInstall = app.packageManager.canRequestPackageInstalls()
-        for ((file, record) in inbox.pending()) {
+        // Stored callbacks no live delivery applies right now (a process that died first left them).
+        for ((file, record) in synchronized(delivering) { inbox.pending().filter { it.first.name !in delivering } }) {
             apply(record, null)
             persist()
             inbox.remove(file)
@@ -231,10 +240,7 @@ internal class AppInstaller private constructor(context: Context) {
     private fun start(queued: AppJob, h: HandoffJob) {
         var job = set(queued.copy(state = AppJobState.CHECKING, reason = "", reasonCode = ""))
         publish()
-        if (!canInstall) {
-            finish(job, AppJobState.REFUSED, BLOCK_INSTALLS, "app_not_ready")
-            return
-        }
+        // No veto for a missing install-source permission (AND-18): Android asks for it in its own flow.
         val request = PendingAppInstall(h.id, h.path, h.relPath, h.sha256, h.size,
             allowNew = h.intent != AppInstallChecks.INTENT_UPDATE_ONLY, intent = h.intent)
         AppInstallChecks.requestProblem(request, jobsDir)?.let {
@@ -368,12 +374,15 @@ internal class AppInstaller private constructor(context: Context) {
     /** Applies one callback (live or stored). */
     private fun apply(r: CallbackRecord, confirm: Intent?) {
         val job = jobs.values.firstOrNull { it.sessionId == r.session && (r.jobId.isEmpty() || it.id == r.jobId) }
-        when (val c = AppJobRules.callback(job, r, confirm != null, ::statusName)) {
+        when (val c = AppJobRules.callback(job, r, confirm != null)) {
             AppJobRules.Callback.Ignore -> Unit
             AppJobRules.Callback.Waiting -> {
                 confirmations[job!!.id] = confirm!!
-                set(job.copy(state = AppJobState.WAITING, reason = "confirm the install on this device",
+                val waiting = set(job.copy(state = AppJobState.WAITING, reason = waitingReason(),
                     reasonCode = "confirm_on_device", waitingSince = job.waitingSince.takeIf { it > 0 } ?: System.currentTimeMillis()))
+                // AND-05: Android's own confirmation, once, through the shared handler.
+                PendingActions.offer(app, actionKey(waiting), "Confirm the install of ${waiting.label.ifBlank { waiting.packageName }}",
+                    confirm, this)
             }
             AppJobRules.Callback.LostConfirmation -> recoverOne(job!!.copy(state = AppJobState.WAITING),
                 inHandoff = readHandoff()?.any { it.id == job.id && !it.cancel && it.generation == job.generation } == true)
@@ -408,7 +417,7 @@ internal class AppInstaller private constructor(context: Context) {
         load()
         importLegacy()
         canInstall = app.packageManager.canRequestPackageInstalls()
-        for ((file, record) in inbox.pending()) {
+        for ((file, record) in synchronized(delivering) { inbox.pending().filter { it.first.name !in delivering } }) {
             apply(record, null)
             persist()
             inbox.remove(file)
@@ -449,6 +458,7 @@ internal class AppInstaller private constructor(context: Context) {
                 // the Hub renewed the authority and the digest was verified.
                 // The confirmation deadline (waitingSince) is kept.
                 confirmations.remove(job.id)
+                PendingActions.clear(app, actionKey(job))
                 closeForRecreation(job.copy(state = AppJobState.CLOSING), decision.abandon)
             }
             is AppJobRules.Recovery.Interrupt -> {
@@ -516,16 +526,22 @@ internal class AppInstaller private constructor(context: Context) {
         if (sessionId >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(sessionId) }
     }
 
-    private fun launch(confirm: Intent) {
-        val target = launcher ?: return
-        main.post { runCatching { target(confirm) } }
-    }
+    /**
+     * What a waiting job says before the person acts (AND-05): Android asks on
+     * the device; an Unattended device says plainly that this needs a person.
+     */
+    private fun waitingReason(): String =
+        if (HubPolicy.unattended(app)) "Android requires a person to confirm this install on the device (this ordinary device has no controller)"
+        else "Android asks to confirm the install on this device"
+
+    private fun actionKey(job: AppJob) = "app:${job.id}:${job.sessionId}"
 
     private fun finish(job: AppJob, state: String, reason: String, code: String, abandonSession: Boolean = true) {
         // A session waiting for a confirmation is still abandoned; one that
         // Android is installing is not (its result comes as it comes).
         if (abandonSession && job.sessionId >= 0 && (!job.committed || job.state == AppJobState.WAITING)) abandon(job.sessionId)
         confirmations.remove(job.id)
+        PendingActions.clear(app, actionKey(job))
         stagedCopy(job.id).delete()
         set(job.copy(state = state, reason = reason, reasonCode = code))
     }
@@ -594,23 +610,35 @@ internal class AppInstaller private constructor(context: Context) {
         val prompt = AppJobRules.promptJob(jobs.values, confirmations.keys)
         val shown = prompt ?: jobs.values.lastOrNull()
         val v = AppInstallView(
-            shown?.state.orEmpty(), shown?.let { it.label.ifBlank { it.packageName } }.orEmpty(), shown?.reason.orEmpty(),
+            shown?.state.orEmpty(), shown?.let { it.label.ifBlank { it.packageName } }.orEmpty(), shown?.let(::reasonLine).orEmpty(),
             prompt != null,
         )
         writeStatus()
-        notifyOwner(v, prompt?.id)
         if (v != view) {
             view = v
             onChange?.invoke()
         }
     }
 
+    /** A waiting job's reason with where its confirmation is (AND-21: a notification that cannot reach anyone). */
+    private fun reasonLine(job: AppJob): String {
+        if (job.state != AppJobState.WAITING) return job.reason
+        val info = PendingActions.info(actionKey(job)) ?: return job.reason
+        return when {
+            info.launched -> job.reason
+            info.problem.isNotEmpty() -> "${job.reason}; ${info.problem}"
+            info.notified -> "${job.reason} (notification posted)"
+            else -> job.reason
+        }
+    }
+
     private fun writeStatus() {
-        val block = if (canInstall) "" else BLOCK_INSTALLS
+        // AND-18: the install-source permission is a fact, never a block; Android asks for it itself.
+        val block = ""
         val list = JSONArray()
         for (j in jobs.values) {
             list.put(JSONObject()
-                .put("id", j.id).put("generation", j.generation).put("state", j.state).put("reason", j.reason)
+                .put("id", j.id).put("generation", j.generation).put("state", j.state).put("reason", reasonLine(j))
                 .put("reason_code", j.reasonCode).put("package", j.packageName).put("version_code", j.versionCode)
                 .put("version_name", j.versionName).put("label", j.label).put("signer_sha256", j.signer)
                 .put("installed_version_code", j.installedCode).put("new_install", j.newInstall))
@@ -620,8 +648,11 @@ internal class AppInstaller private constructor(context: Context) {
             .put("ready", block.isEmpty())
             .put("block_reason", block)
             .put("sdk_int", Build.VERSION.SDK_INT)
+            .put("can_request_installs", canInstall)
             .put("error", lastError)
             .put("jobs", list)
+        // Minion's own installer of record (API 30+) and update owner (API 34+), absent when unknown (AND-03).
+        json.put("package", InstallFactsReader.packageJson(InstallFactsReader.read(app, UpdatePolicy.AUTOMATIC, true, canInstall, null)))
         val text = json.toString()
         if (text == lastStatus) return
         try {
@@ -654,36 +685,6 @@ internal class AppInstaller private constructor(context: Context) {
             check(temp.renameTo(target))
         } finally {
             temp.delete()
-        }
-    }
-
-    private fun notifyOwner(v: AppInstallView, jobId: String?) {
-        val key = if (v.offer) "$jobId|${v.state}" else ""
-        if (key == notified) return
-        notified = key
-        val manager = app.getSystemService(NotificationManager::class.java) ?: return
-        runCatching {
-            if (!v.offer) {
-                manager.cancel(NOTIFICATION)
-                return@runCatching
-            }
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Minion app installs", NotificationManager.IMPORTANCE_DEFAULT)
-            )
-            // Opens the Minion screen only; its Install button starts the
-            // confirmation (a background activity start would be blocked).
-            val open = PendingIntent.getActivity(
-                app, 3, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            manager.notify(NOTIFICATION, Notification.Builder(app, CHANNEL)
-                .setSmallIcon(R.drawable.notification_icon)
-                .setContentTitle("Install ${v.label}?")
-                .setContentText("Open Minion and choose Install ${v.label}.")
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .build())
         }
     }
 
@@ -751,15 +752,6 @@ internal class AppInstaller private constructor(context: Context) {
         return signing.signingCertificateHistory.orEmpty().map { UpdateChecks.sha256(it.toByteArray()) }
     }
 
-    private fun statusName(code: Int) = when (code) {
-        PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked by Android or a device policy"
-        PackageInstaller.STATUS_FAILURE_CONFLICT -> "conflicts with the installed app (signer or version)"
-        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "incompatible with this device"
-        PackageInstaller.STATUS_FAILURE_INVALID -> "the APK is invalid"
-        PackageInstaller.STATUS_FAILURE_STORAGE -> "not enough storage"
-        else -> "install failed (status $code)"
-    }
-
     private fun safely(action: () -> Unit) {
         try {
             action()
@@ -776,20 +768,20 @@ internal class AppInstaller private constructor(context: Context) {
         const val STATUS_FILE = "app-install-status.json"
         const val WORKER_STAGE_DIR = "app-jobs"
         private const val INSTALLED_PACKAGES = "installed_packages"
-        private const val CHANNEL = "app_installs"
-        private const val NOTIFICATION = 3
         private const val RESULT_TIMEOUT = 10 * 60_000L
         private const val DEFAULT_CONFIRM = 30 * 60_000L
         private const val KEEP_FINISHED = 10 * 60_000L
         private const val TICK = 1_000L
         private val RECREATING = setOf(AppJobState.CLOSING, AppJobState.RECREATE)
-        private const val BLOCK_INSTALLS = "Install unknown apps is not allowed for Minion; allow it once on the device"
 
         @SuppressLint("StaticFieldLeak") // the application context only
         @Volatile private var instance: AppInstaller? = null
 
         fun get(context: Context): AppInstaller =
             instance ?: synchronized(this) { instance ?: AppInstaller(context).also { instance = it } }
+
+        /** Callbacks the receiver stored that a live delivery applies right now (in this process). */
+        internal val delivering: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         /** The receiver's inbox of [context]'s app (AND-41). */
         fun inbox(context: Context) = CallbackInbox(File(context.applicationContext.noBackupFilesDir, "app-install/callbacks"))
@@ -816,8 +808,12 @@ class AppInstallStatusReceiver : BroadcastReceiver() {
                 status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
                 message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty(),
                 at = System.currentTimeMillis(),
+                other = intent.getStringExtra(PackageInstaller.EXTRA_OTHER_PACKAGE_NAME).orEmpty(),
             )
-            val stored = runCatching { AppInstaller.inbox(context).persist(record) }
+            // Stored and marked as delivered live under one lock: a drain of the inbox never applies it a second time.
+            val stored = synchronized(AppInstaller.delivering) {
+                runCatching { AppInstaller.inbox(context).persist(record) }.also { r -> r.getOrNull()?.let { AppInstaller.delivering.add(it.name) } }
+            }
             AppInstaller.get(context).onCallback(record, confirmIntent(intent), stored.getOrNull(), stored.exceptionOrNull())
         } catch (_: Exception) {
             // Nothing more can be done here; recovery applies what was stored.

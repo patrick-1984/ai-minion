@@ -126,6 +126,11 @@ func (s *Store) SetWorkerUnattended(ctx context.Context, workerID string, on, hi
 				return err
 			}
 		}
+		// AND-38: the assignment maps the device's legacy Ask once (Hub
+		// Manual, app Automatic); the precedence keeps Manual over the preset.
+		if _, err := s.migrateAskTx(ctx, tx, workerID, by, now); err != nil {
+			return err
+		}
 		if !hiddenUserControlled {
 			return nil
 		}

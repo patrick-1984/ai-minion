@@ -234,6 +234,8 @@ class WorkerService : Service() {
     // The C2 device status last written (AND-07/08/09/27/31) and when the slowly changing facts were.
     private var statusWritten = ""
     private var statusWrittenAt = 0L
+    // When the install facts may be read again (writeInstallFacts); 0: now.
+    @Volatile private var nextInstallFacts = 0L
 
     // The Android main thread owns the private Binder observer.
     private val binder = LocalBinder()
@@ -361,7 +363,8 @@ class WorkerService : Service() {
 
         fun installUpdate() = updater.installNow()
 
-        fun confirmAppInstall() = appInstaller.confirm()
+        // AND-18/AND-21: back from a settings page (install source, notifications): read the facts again at once.
+        fun refreshInstallFacts() = queue.execute { nextInstallFacts = 0; publish() }
 
         // AND-31: clears the override and redials with the Hub's name at once. A running Worker restarts only
         // its connection process (the terminal sessions and the enrollment stay); a stopped one uses DNS from its
@@ -416,6 +419,11 @@ class WorkerService : Service() {
         updater.onChange = { queue.execute { publish() } }
         appInstaller = AppInstaller.get(this)
         appInstaller.onChange = { queue.execute { publish() } }
+        // The shared pending-action handler (AND-05): both owners report where their confirmation is.
+        PendingActions.onChange = {
+            updater.refresh()
+            appInstaller.poll()
+        }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Minion Worker", NotificationManager.IMPORTANCE_LOW)
         )
@@ -1000,6 +1008,7 @@ class WorkerService : Service() {
             startupRejected = preferences.getString(Autostart.STARTUP_REJECTED_REASON, null).orEmpty(),
         )
         writeDeviceStatus(v)
+        writeInstallFacts()
         main.post {
             if (v != view) {
                 val changed = view.status != v.status || view.deviceControl != v.deviceControl || view.unattended != v.unattended
@@ -1064,6 +1073,34 @@ class WorkerService : Service() {
         if (DeviceStatus.update(this, mapOf("power" to power, "service" to service, "pause" to pause, "dial_override" to dial))) {
             statusWritten = key
             statusWrittenAt = now
+        }
+    }
+
+    // AND-18, AND-20, AND-21: the effective install capabilities, Minion's package facts and the notification
+    // state in the C2 device status, on service start and whenever they change (read at most every 4 s, and at once
+    // after a settings page).
+    private fun writeInstallFacts() {
+        val now = SystemClock.elapsedRealtime()
+        if (now < nextInstallFacts) return
+        nextInstallFacts = now + 4_000
+        runCatching {
+            val u = updater.view
+            reconcileRemoteUpdate(u.policy)
+            val facts = InstallFactsReader.read(this, u.policy, u.selfSigned, packageManager.canRequestPackageInstalls(), updater.incomingTarget)
+            val code = runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode }.getOrDefault(0L)
+            InstallFactsReader.publish(this, facts, PendingActions.notificationFacts(this), code, PendingActions.snapshot(),
+                updater.askMigrated())
+        }
+    }
+
+    // AND-38: one effective policy: the Worker's remote_update follows the app's setting (Off is off, anything else
+    // on); a mismatch (an older build, a hand edit, a failed save) is corrected, and the Worker applies it at once.
+    private fun reconcileRemoteUpdate(policy: UpdatePolicy) {
+        val want = if (policy == UpdatePolicy.OFF) "off" else "on"
+        val saved = native.remoteUpdate() ?: return
+        if ((saved == "off") == (want == "off")) return
+        if (runCatching { native.workerCommand("config", "set", "remote_update", want) }.getOrDefault(false)) {
+            AppEvents.record(this, AppEvents.RECOVERY, "remote_update_reconciled", want)
         }
     }
 
@@ -1149,6 +1186,7 @@ class WorkerService : Service() {
         listener = null
         updater.onChange = null
         appInstaller.onChange = null
+        PendingActions.onChange = null
         stopping.set(true)
         native.cancelCommand()
         queue.execute {

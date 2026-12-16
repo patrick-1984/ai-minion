@@ -174,6 +174,9 @@ type appInstallAppState struct {
 	Attempt *appInstallAppAttempt `json:"attempt,omitempty"`
 	// Error is a persistence or dispatch error of the app (AND-41).
 	Error string `json:"error,omitempty"`
+	// Package is the Minion app's installer of record (API 30+) and update
+	// owner (API 34+), each absent when unknown (AND-03).
+	Package *apkPackageFacts `json:"package,omitempty"`
 }
 
 // appInstallAppAttempt is one job (or the v1 attempt) of
@@ -621,6 +624,27 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	if err := appFromHub(rq, args.WorkerID); err != nil {
 		return nil, err
 	}
+	return a.admit(ctx, args, ops.AppJobSourceHub, rq.Origin)
+}
+
+// LocalInstall is the install of a local gesture in the Minion app's files
+// browser (AND-02): the same intake, queue, checks and job contract as a Hub
+// request, recorded with the local source; never a forged Hub request.
+func (a *appInstaller) LocalInstall(ctx context.Context, args ops.AppInstallArgs) (ops.AppInstallResult, error) {
+	if err := args.Validate(); err != nil {
+		return ops.AppInstallResult{}, apiErr(proto.CodeInvalidArgument, "", err.Error())
+	}
+	res, err := a.admit(ctx, args, ops.AppJobSourceLocal, nil)
+	if err != nil {
+		return ops.AppInstallResult{}, err
+	}
+	return res.(ops.AppInstallResult), nil
+}
+
+// admit stages the APK of args, stores its job with source and answers
+// once the job is durable (with its outcome when the app reports one within
+// the wait).
+func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, source string, origin *proto.Origin) (any, error) {
 	if a.st == nil {
 		return nil, noJobStore()
 	}
@@ -642,9 +666,9 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	}
 	now := a.clock()
 	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.Path, Intent: args.EffectiveIntent(),
-		Source: ops.AppJobSourceHub, Phase: ops.AppJobQueued, Created: now, Updated: now}
-	if rq.Origin != nil {
-		if b, err := json.Marshal(rq.Origin); err == nil {
+		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now}
+	if origin != nil {
+		if b, err := json.Marshal(origin); err == nil {
 			job.Origin = string(b)
 		}
 	}
@@ -676,16 +700,14 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	}
 	if job.Finished.IsZero() {
 		if st, ok := a.appState(); !ok || !st.Ready {
-			// The app cannot install now: the job is recorded with its id and
-			// the reason, and its bytes are dropped.
+			// AND-18: the app's readiness is no reason to refuse or to ask
+			// someone to open the app; the job is queued with its bytes and
+			// starts when the app (started with the Worker service) reports.
+			job.ReasonCode = ops.AppReasonAppNotReady
 			if !ok {
-				a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonAppNotReady,
-					"the Minion app has not reported that it can install apps yet; open the app once",
-					"open the Minion app on the device once, then install again")
+				job.Reason = "waits until the Minion app reports that it can install apps"
 			} else {
-				a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonAppNotReady,
-					"the Minion app cannot install apps: "+proto.SafeText(orText(st.BlockReason, "not ready"), 300),
-					"fix what the reason names on the device, then install again")
+				job.Reason = "waits: the Minion app cannot install apps now: " + proto.SafeText(orText(st.BlockReason, "not ready"), 200)
 			}
 		}
 	}
@@ -857,6 +879,7 @@ func (a *appInstaller) handleStatus(ctx context.Context, rq Request) (any, error
 	}
 	if ok {
 		out.AppError = proto.SafeText(st.Error, 300)
+		out.Installer, out.UpdateOwner = apkAppState{Package: st.Package}.packageFacts()
 	}
 	if a.st != nil {
 		a.importOnce(ctx)
@@ -1515,6 +1538,18 @@ func (a *appInstaller) askAuthority(j store.AppJob, purpose string, now time.Tim
 	if a.authorizing[j.ID] || now.Before(a.authAfter[j.ID]) {
 		return false
 	}
+	if j.Source == ops.AppJobSourceLocal {
+		// A local gesture in the Minion app (AND-02) is its own authority:
+		// no Hub decided it, so none re-decides it; the staged bytes are
+		// still verified again.
+		a.authorizing[j.ID] = true
+		ctx := a.runCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		go a.authorize(ctx, nil, j, purpose)
+		return false
+	}
 	hub := a.hubForJobs()
 	if hub == nil {
 		if purpose == proto.AppJobForRecreate {
@@ -1559,7 +1594,10 @@ func (a *appInstaller) authorize(ctx context.Context, hub AppHub, j store.AppJob
 	}
 	var ans proto.AppJobAnswer
 	var callErr error
-	if digestOK {
+	switch {
+	case digestOK && hub == nil:
+		ans.Allowed = true
+	case digestOK:
 		cctx, cancel := context.WithTimeout(withoutCallKey(ctx), appInstallReportTimeout)
 		callErr = hub.Do(cctx, proto.OpAppJobV1, proto.AppJobArgs{Kind: proto.AppJobAuthorize, JobID: j.ID, SHA256: j.SHA256,
 			SubmissionID: j.SubmissionID, Purpose: purpose}, &ans)
@@ -1635,6 +1673,17 @@ func (a *appInstaller) deliver(ctx context.Context) {
 		return
 	}
 	for _, j := range jobs {
+		if j.Source == ops.AppJobSourceLocal {
+			// A local install (AND-02) was never a Hub request: the Hub has no
+			// record to audit it against, and it must not hold up the others.
+			a.mu.Lock()
+			if cur, ok, err := a.st.AppJob(context.WithoutCancel(ctx), j.ID); err == nil && ok && cur.ReportedRev < cur.ResultRev {
+				cur.ReportedRev = cur.ResultRev
+				_ = a.st.SaveAppJob(context.WithoutCancel(ctx), cur)
+			}
+			a.mu.Unlock()
+			continue
+		}
 		res := a.result(j, 0, ops.AppInstallResult{})
 		raw, err := json.Marshal(res)
 		if err != nil {

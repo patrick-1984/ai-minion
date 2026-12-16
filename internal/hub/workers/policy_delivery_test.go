@@ -16,6 +16,7 @@ import (
 type memPolicyStore struct {
 	mu         sync.Mutex
 	unattended bool
+	migrateAsk bool
 	del        store.PolicyDelivery
 	has        bool
 	applied    chan uint64
@@ -25,6 +26,12 @@ func (m *memPolicyStore) IsWorkerUnattended(context.Context, string) (bool, erro
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.unattended, nil
+}
+
+func (m *memPolicyStore) WorkerAskMigrated(context.Context, string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.migrateAsk, nil
 }
 
 func (m *memPolicyStore) WorkerPolicyDelivery(context.Context, string) (store.PolicyDelivery, bool, error) {

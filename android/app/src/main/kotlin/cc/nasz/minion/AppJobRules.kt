@@ -83,17 +83,20 @@ internal data class CallbackRecord(
     val status: Int,
     val message: String,
     val at: Long,
+    /** EXTRA_OTHER_PACKAGE_NAME: the package Android names as blocking or conflicting ("" none). */
+    val other: String = "",
 ) {
-    /** One line per field; the message on one line, bounded. */
+    /** One line per field; the message on one line, bounded; the other package as an optional ninth line. */
     fun encode(): String = listOf("v1", session, ourSession, jobId.replace('\n', ' '), generation, status, at,
-        message.replace('\n', ' ').replace('\r', ' ').take(500)).joinToString("\n")
+        message.replace('\n', ' ').replace('\r', ' ').take(500), other.replace('\n', ' ').replace('\r', ' ').take(200))
+        .joinToString("\n")
 
     companion object {
         fun decode(text: String): CallbackRecord? {
             val f = text.split('\n')
             if (f.size < 8 || f[0] != "v1") return null
             return runCatching {
-                CallbackRecord(f[1].toInt(), f[2].toInt(), f[3], f[4].toInt(), f[5].toInt(), f[7], f[6].toLong())
+                CallbackRecord(f[1].toInt(), f[2].toInt(), f[3], f[4].toInt(), f[5].toInt(), f[7], f[6].toLong(), f.getOrElse(8) { "" })
             }.getOrNull()
         }
     }
@@ -160,7 +163,7 @@ internal object AppJobRules {
      * success (an install Android committed before the cancellation or the
      * expiry reached it); a repeated callback is ignored.
      */
-    fun callback(job: AppJob?, r: CallbackRecord, hasConfirmIntent: Boolean, statusName: (Int) -> String): Callback {
+    fun callback(job: AppJob?, r: CallbackRecord, hasConfirmIntent: Boolean): Callback {
         if (job == null || r.ourSession < 0 || r.ourSession != r.session || r.session != job.sessionId) return Callback.Ignore
         if (r.jobId.isNotEmpty() && r.jobId != job.id) return Callback.Ignore
         if (job.final) {
@@ -174,10 +177,17 @@ internal object AppJobRules {
                 hasConfirmIntent -> Callback.Waiting
                 else -> Callback.LostConfirmation
             }
-            STATUS_SUCCESS -> Callback.To(AppJobState.INSTALLED)
-            STATUS_FAILURE_ABORTED -> Callback.To(AppJobState.DECLINED, "the install was cancelled on this device", "declined_on_device")
-            else -> Callback.To(AppJobState.FAILED,
-                statusName(r.status) + if (r.message.isBlank()) "" else ": ${r.message.take(200)}", "android_status_${r.status}")
+            // The shared OS-result mapping (AND-03, AND-05): a bare abort is never a human refusal.
+            else -> {
+                val o = InstallOutcome.of(r.status, r.message, r.other, cancelRequested = false)
+                when (o.kind) {
+                    InstallOutcome.INSTALLED -> Callback.To(AppJobState.INSTALLED)
+                    InstallOutcome.DECLINED -> Callback.To(AppJobState.DECLINED, o.reason, o.code)
+                    InstallOutcome.CANCELLED -> Callback.To(AppJobState.CANCELLED, o.reason, o.code)
+                    InstallOutcome.OS_BLOCKED -> Callback.To(AppJobState.REFUSED, o.reason, o.code)
+                    else -> Callback.To(AppJobState.FAILED, o.reason, o.code)
+                }
+            }
         }
     }
 

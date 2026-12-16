@@ -89,8 +89,21 @@ type WorkerInfo struct {
 	// hidden_sessions (allowed, disabled) still overrides it.
 	AllowHiddenSessions *bool `json:"allow_hidden_sessions,omitempty"`
 	// AppUpdate is how the Hub updates this Worker (v0.24.0,
-	// worker_app_update_set): auto or off; absent for manual (the default).
+	// worker_app_update_set), the effective policy of AND-37: auto, manual or
+	// off; absent for legacy manual (no choice assigned).
 	AppUpdate string `json:"app_update,omitempty"`
+	// AppUpdateSource is what decides it (AND-37): hub_off, hub_manual,
+	// legacy_ask (the device's own Ask setting, not migrated yet), unattended
+	// (the preset), hub_auto or legacy_manual; AppUpdateBy the administrator
+	// whose choice it is (user id) and AppUpdateAt when.
+	AppUpdateSource string     `json:"app_update_source,omitempty"`
+	AppUpdateBy     string     `json:"app_update_by,omitempty"`
+	AppUpdateByName string     `json:"app_update_by_name,omitempty"`
+	AppUpdateAt     *Timestamp `json:"app_update_at,omitempty"`
+	// AppUpdateAskMigrated: the Hub mapped the device's legacy Ask to Hub
+	// Manual (AND-38); AppUpdateAskAcked: the app reported it applied it.
+	AppUpdateAskMigrated bool `json:"app_update_ask_migrated,omitempty"`
+	AppUpdateAskAcked    bool `json:"app_update_ask_acked,omitempty"`
 	// Unattended is true when an administrator assigned the Unattended
 	// preset to this Android Worker (worker_unattended_set).
 	Unattended bool `json:"unattended,omitempty"`

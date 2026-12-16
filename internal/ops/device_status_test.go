@@ -79,3 +79,26 @@ func TestDiagOpsNeedOwnerOrAdmin(t *testing.T) {
 		}
 	}
 }
+
+// AND-18: the capability states the Android app publishes: silent and
+// conditional are no block; Android asking on the device and blocked carry
+// their layer, reason, time and next action.
+func TestDeviceRowsAndroidCapabilityStates(t *testing.T) {
+	doc := `{"schema":1,"install":{"source_permission":true,"capabilities":{
+	  "new_app":{"state":"needs_user_action","reason":"first_install_needs_confirmation","layer":"android","at":"2026-12-16T10:00:00Z","next_action":"confirm the install on the device"},
+	  "existing_app":{"state":"conditional","reason":"silent_for_apps_minion_installed","layer":"android","at":"2026-12-16T10:00:00Z"},
+	  "self_update":{"state":"blocked","reason":"updates_off","layer":"device_setting","at":"2026-12-16T10:00:00Z","next_action":"turn Updates on"}}}}`
+	by := map[string]DeviceStateRow{}
+	for _, r := range DeviceRows(json.RawMessage(doc)) {
+		by[r.Name] = r
+	}
+	if r := by["Install new apps"]; !r.Blocked || r.Layer != "android" || r.NextAction == "" || r.Since == "" {
+		t.Errorf("new app = %+v", r)
+	}
+	if r := by["Update installed apps"]; r.Blocked || r.State != "conditional" {
+		t.Errorf("existing app = %+v", r)
+	}
+	if r := by["Update Minion"]; !r.Blocked || r.Reason != "updates_off" || r.Layer != "device_setting" {
+		t.Errorf("self update = %+v", r)
+	}
+}

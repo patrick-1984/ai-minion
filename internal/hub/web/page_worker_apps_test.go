@@ -50,7 +50,7 @@ func TestWorkerAppsPanel(t *testing.T) {
 	// One Install sends the explicit install intent (and allow_new for an
 	// older Worker), whatever the form carries.
 	rec := post(t, s, "/w/w1/apps", "alice:user", url.Values{"path": {"player.apk"}})
-	mustHave(t, rec.Body.String(), "press Install Player on the Minion screen of the device")
+	mustHave(t, rec.Body.String(), "Android asks to confirm the install of Player on the device")
 	calls := f.called(ops.OpAppInstall)
 	if len(calls) != 1 || calls[0].Args["worker_id"] != w.ID || calls[0].Args["path"] != "player.apk" ||
 		calls[0].Args["intent"] != ops.AppInstallIntentInstall || calls[0].Args["allow_new"] != true {
@@ -97,7 +97,7 @@ func TestAppOutcomeTexts(t *testing.T) {
 		{ops.AppInstallResult{Outcome: ops.AppInstallInstalled, Package: "org.example"}, "org.example is installed."},
 		{ops.AppInstallResult{Outcome: ops.AppInstallInstalling, Path: "a.apk"}, "a.apk is being installed"},
 		{ops.AppInstallResult{Outcome: ops.AppInstallFailed, Reason: "not enough storage"}, "Failed: not enough storage"},
-		{ops.AppInstallResult{Outcome: ops.AppInstallNeedsConfirmation, Label: "TV"}, "press Install TV"},
+		{ops.AppInstallResult{Outcome: ops.AppInstallNeedsConfirmation, Label: "TV"}, "confirm the install of TV"},
 	} {
 		if got := appOutcome(tc.r).Text; !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.r.Outcome, got, tc.want)

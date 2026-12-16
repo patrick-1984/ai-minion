@@ -1,9 +1,6 @@
 package cc.nasz.minion
 
 import android.annotation.SuppressLint
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,8 +9,6 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.Os
@@ -29,16 +24,21 @@ import java.util.concurrent.Executors
 /** What the Minion screen shows about updates. */
 internal data class UpdateView(
     val policy: UpdatePolicy = UpdatePolicy.AUTOMATIC,
+    /** Install unknown apps is allowed for Minion (a fact, never a gate: AND-18). */
     val canInstall: Boolean = true,
     val selfSigned: Boolean = true,
     /** The attempt state, "" without a staged update (see [ApkUpdater] for the list). */
     val state: String = "",
     val version: String = "",
     val reason: String = "",
-    /** The Install update button: a confirmation waits, or the owner may start the install. */
+    /** The Install update button: the owner may start a staged install the policy holds (Ask, a busy session). */
     val offer: Boolean = false,
     val sessions: Int = -1,
     val lastResult: String = "",
+    /** The signed candidate the Worker staged ("" none): its attempt key, bound by actions on it (D14). */
+    val requestKey: String = "",
+    /** The Worker still holds the request (the candidate is staged now). */
+    val requestPresent: Boolean = false,
 )
 
 /**
@@ -52,13 +52,27 @@ internal data class UpdateView(
  *   meanwhile and removes it to withdraw. The app must take it (report any
  *   attempt state for its id) before `expires_at`.
  * - Out: `apk-status.json`, rewritten when it changes: `ready` and
- *   `block_reason` (the update block the Hub shows), `app_version_code`, and
- *   `attempt` {`id`, `state`, `reason`, ...}. The Worker ends the update on
- *   `failed`, `refused`, `declined`, `interrupted`, `unknown`, `blocked` or
- *   `off`, allows sessions again on `needs_confirmation_on_device` (also used
- *   while the app waits for the owner: Ask, Android 10/11), and keeps waiting
- *   on `installing`, `installed` and the other waiting states. Outcomes also
- *   go to `apk-history.jsonl` (last 50).
+ *   `block_reason` (the update block the Hub shows), `app_version_code`,
+ *   `package` (installer of record from API 30 and update owner from API 34,
+ *   absent when unknown), `eligibility` (whether Android can update Minion
+ *   silently, apart from any outcome, AND-20) and `attempt` {`id`, `state`,
+ *   `final`, `reason`, `reason_code`, the OS status and message, the blocking
+ *   package, whether Android's UI was requested and appeared, an explicit
+ *   cancellation, the timestamps and the installed version}. The Worker ends
+ *   the update when `final` is true. Outcomes also go to `apk-history.jsonl`
+ *   (last 50).
+ *
+ * AND-03: the session id is stored before anything is written to the session
+ * and the commit is recorded before it happens; a result is stored by the
+ * receiver before it is applied (self-update/callbacks) and applied again at
+ * the next start when the process died first. At start the attempt is
+ * reconciled (installed version, live session, stored results) before any
+ * session is abandoned. Outcomes stay apart (InstallOutcome): installed,
+ * declined in Android's confirmation, cancelled, interrupted, blocked by
+ * Android, aborted without a named cause, incompatible. Only an attempt that
+ * Android could not have decided yet (never committed, or whose confirmation
+ * was never shown) runs again by itself; every other ambiguous end stays
+ * visible for a remote Retry and never brings the prompt back.
  *
  * Every process of the app's user can rewrite those files, so the request's
  * digest is not trusted alone: `worker apk-verify` (a fresh process of the
@@ -66,20 +80,17 @@ internal data class UpdateView(
  * bytes streamed into the session must hash to that digest, and the APK must
  * carry the pinned release certificate and a strictly higher version code.
  */
-internal class ApkUpdater private constructor(context: Context) {
+internal class ApkUpdater private constructor(context: Context) : PendingActions.Owner {
     private val app = context.applicationContext
     private val work = Executors.newSingleThreadExecutor()
-    private val main = Handler(Looper.getMainLooper())
     private val preferences = app.getSharedPreferences("updater", Context.MODE_PRIVATE)
     private val updateDir = File(app.noBackupFilesDir, "state/update")
     private val stageDir = File(updateDir, "apk")
     private val native = NativeWorker(app)
+    private val inbox = inbox(app)
 
     @Volatile var view = UpdateView()
         private set
-
-    /** Set by the visible Minion screen: launches a confirmation at once. */
-    @Volatile var launcher: ((Intent) -> Unit)? = null
 
     /** Called (any thread) when [view] changed. */
     @Volatile var onChange: (() -> Unit)? = null
@@ -91,11 +102,13 @@ internal class ApkUpdater private constructor(context: Context) {
     private var canInstall = true
     private var selfSigned = true
     private var installedCode = 0L
-    private var confirmation: Intent? = null
     private var lastStatus = ""
-    private var notified = ""
-    private var committedAt = 0L
     private var requestPresent = false
+    /** The committed session was missing at the last check (AND-03: lost only when two checks agree). */
+    private var sessionGone = false
+    /** targetSdk of the staged incoming APK, once read (AND-20). */
+    @Volatile var incomingTarget: Int? = null
+        private set
 
     init {
         work.execute { safely { reconcile() } }
@@ -125,20 +138,51 @@ internal class ApkUpdater private constructor(context: Context) {
         }
     }
 
-    /** The Install update button. */
-    fun installNow() = work.execute {
+    /** The Install update button: starts a staged install the policy holds. */
+    fun installNow(key: String? = null) = work.execute {
         safely {
-            val waiting = confirmation
-            if (waiting != null && attempt?.state == NEEDS_CONFIRMATION) {
-                launch(waiting)
-            } else {
-                evaluate(userRequested = true)
-            }
+            // An action bound to one signed candidate never starts another one (D14).
+            if (key != null && attempt?.key != key) return@safely
+            evaluate(userRequested = true)
         }
     }
 
-    /** The commit result from [InstallStatusReceiver]. */
-    fun onStatus(intent: Intent) = work.execute { safely { status(intent) } }
+    /** The commit result from [InstallStatusReceiver], already stored in [stored] (null when storing failed). */
+    fun onStatus(intent: Intent, stored: File?) = work.execute {
+        safely {
+            status(
+                intent.getIntExtra(InstallStatusReceiver.EXTRA_OUR_SESSION, -1),
+                intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -2),
+                if (intent.hasExtra(PackageInstaller.EXTRA_STATUS)) intent.getIntExtra(PackageInstaller.EXTRA_STATUS, InstallOutcome.FAILURE) else null,
+                intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty(),
+                intent.getStringExtra(PackageInstaller.EXTRA_OTHER_PACKAGE_NAME).orEmpty(),
+                confirmIntent(intent),
+            )
+            inbox.remove(stored)
+            stored?.let { delivering.remove(it.name) }
+            publish()
+        }
+    }
+
+    // PendingActions.Owner: the shared handler launched the confirmation, or could not.
+    override fun launched(key: String) = work.execute {
+        safely {
+            val a = attempt ?: return@safely
+            if (key != actionKey(a)) return@safely
+            setAttempt(a.copy(uiAppeared = true, uiAt = System.currentTimeMillis()))
+            publish()
+        }
+    }
+
+    override fun unavailable(key: String, problem: String) = work.execute {
+        safely {
+            val a = attempt ?: return@safely
+            if (key != actionKey(a)) return@safely
+            if (a.sessionId >= 0) runCatching { app.packageManager.packageInstaller.abandonSession(a.sessionId) }
+            finish(a, INTERRUPTED, "confirmation_unavailable", problem)
+            publish()
+        }
+    }
 
     // ---- state --------------------------------------------------------------
 
@@ -152,7 +196,7 @@ internal class ApkUpdater private constructor(context: Context) {
         if (UpdateChecks.expired(candidate.expiresAt, System.currentTimeMillis(), taken)) return null
         val problem = UpdateChecks.pendingProblem(candidate, stageDir, app.packageName) ?: return candidate
         val refused = Attempt.of(candidate).copy(state = REFUSED, reason = problem)
-        if (attempt?.key != refused.key || attempt?.state != REFUSED) finish(refused, REFUSED, problem)
+        if (attempt?.key != refused.key || attempt?.state != REFUSED) finish(refused, REFUSED, "refused_by_check", problem)
         return null
     }
 
@@ -181,6 +225,7 @@ internal class ApkUpdater private constructor(context: Context) {
             // Unreadable: treated as already expired unless taken.
             expiresAt = if (expires.isBlank()) 0 else
                 runCatching { OffsetDateTime.parse(expires).toInstant().toEpochMilli() }.getOrDefault(1),
+            commitOk = json.optBoolean("commit_ok", false),
         )
     }
 
@@ -191,40 +236,73 @@ internal class ApkUpdater private constructor(context: Context) {
         selfSigned = UpdateChecks.selfSigned(signers(own), BuildConfig.SIGNING_CERT_SHA256)
     }
 
+    /** Stored results that no live delivery is applying right now (a process that died first left them). */
+    private fun drainInbox() {
+        val stored = synchronized(delivering) { inbox.pending().filter { it.first.name !in delivering } }
+        for ((file, r) in stored) {
+            status(r.ourSession, r.session, r.status, r.message, r.other, null)
+            inbox.remove(file)
+        }
+    }
+
     private fun evaluate(userRequested: Boolean) {
+        migrateAsk()
         readiness()
+        drainInbox()
         val p = pending()
         requestPresent = p != null
         var a = attempt
         if (p == null) {
-            // The Worker withdrew the update (or never staged one): drop a
-            // waiting attempt, keep a final outcome for the status screen.
-            if (a != null && a.state in WAITING) setAttempt(null)
+            // The candidate went (withdrawn or never staged): its facts go with it.
+            incomingTarget = null
+            if (a != null && a.state == NEEDS_CONFIRMATION && a.sessionId >= 0) {
+                // The Worker withdrew the update while Android asks: an explicit cancellation of that one session.
+                setAttempt(a.copy(cancelRequested = true))
+                runCatching { app.packageManager.packageInstaller.abandonSession(a.sessionId) }
+                finish(a.copy(cancelRequested = true), CANCELLED, "withdrawn", "the Worker withdrew the update request")
+            } else if (a != null && a.state in WAITING) {
+                // The Worker withdrew the update (or never staged one): drop a
+                // waiting attempt, keep a final outcome for the status screen.
+                setAttempt(null)
+            }
             publish()
             return
         }
         if (a == null || a.key != p.key) {
-            a = Attempt.of(p)
+            a = Attempt.of(p).copy(createdAt = System.currentTimeMillis())
             setAttempt(a)
+            incomingTarget = null
         }
         if (p.versionCode <= installedCode) {
-            if (a.state != INSTALLED) finish(a, INSTALLED, "")
+            if (a.state != INSTALLED) finish(a, INSTALLED, "installed", "")
             publish()
             return
         }
-        if (a.state == INSTALLING && committedAt > 0 && SystemClock.uptimeMillis() - committedAt > RESULT_TIMEOUT) {
-            // The result is lost: no session survives this, try again.
-            abandonOwnSessions(app.packageManager.packageInstaller)
-            a = a.copy(state = INTERRUPTED, reason = "Android sent no install result", sessionId = -1)
-            setAttempt(a)
-            committedAt = 0
+        if (a.committed && (a.state == INSTALLING || a.state == UNKNOWN || a.state == NEEDS_CONFIRMATION)) {
+            // AND-03: no time limit infers a loss or a refusal; the session Android lists decides.
+            val live = a.sessionId >= 0 && sessionLive(a.sessionId)
+            if (SelfUpdateRules.lost(a.committed, live, sessionGone, installed = false)) {
+                sessionGone = false
+                if (a.state == NEEDS_CONFIRMATION && a.uiAppeared) {
+                    finish(a, ABORTED, "aborted_after_prompt", "the install ended after Android's confirmation was shown; the cause is unknown")
+                } else {
+                    finish(a, INTERRUPTED, "session_lost", "Android ended the install session without a result Minion received")
+                }
+                publish()
+                return
+            }
+            sessionGone = !live
         }
-        if (a.state == INSTALLING || a.state == NEEDS_CONFIRMATION && confirmation != null) {
+        if (a.state == INSTALLING || a.state == NEEDS_CONFIRMATION || a.state == UNKNOWN) {
             publish()
             return
         }
-        val final = a.state in FINAL || a.state == INTERRUPTED && a.tries >= UpdateChecks.MAX_TRIES
-        if (final && !userRequested) {
+        val retryable = a.state in WAITING && a.tries < UpdateChecks.MAX_TRIES
+        if (!retryable && !userRequested) {
+            publish()
+            return
+        }
+        if (a.state in FINAL && !userRequested) {
             publish()
             return
         }
@@ -237,13 +315,36 @@ internal class ApkUpdater private constructor(context: Context) {
         val wait = UpdateChecks.throttleWait(
             preferences.getLong(LAST_SILENT, 0), preferences.getInt(LAST_BOOT, -1), SystemClock.uptimeMillis(), bootCount(),
         )
+        // A press of Install update (legacy Ask) stays with the attempt while it waits for the go-ahead.
+        val requested = userRequested || a.state == READY && a.userRequested
         val (step, reason) = UpdateChecks.decide(
-            policy(), canInstall, selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, userRequested, wait,
+            policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, requested, wait,
         )
-        if (step == Step.INSTALL) install(p, a, userRequested)
-        else setAttempt(a.copy(state = stateOf(step), reason = reason))
+        when {
+            step != Step.INSTALL -> setAttempt(a.copy(state = stateOf(step), reason = reason, reasonCode = step.name.lowercase()))
+            // AND-38: the commit happens only with the Worker's go-ahead (idle again, new sessions held, or Update now).
+            !p.commitOk -> setAttempt(a.copy(state = READY, reason = "waits for the Worker's go-ahead (no busy session; new sessions held)",
+                reasonCode = "waiting_commit_go_ahead", userRequested = requested))
+            else -> install(p, a, requested)
+        }
         publish()
     }
+
+    /**
+     * AND-38: the Hub migrated this device's legacy Ask (an administrator
+     * assigned a Hub policy; the Hub stores Manual): the app's policy becomes
+     * Automatic once and the migration is acknowledged in the device status.
+     * A deliberate Off is never touched.
+     */
+    private fun migrateAsk() {
+        if (preferences.getBoolean(ASK_MIGRATED, false) || !HubPolicy.migrateAsk(app)) return
+        val edit = preferences.edit().putBoolean(ASK_MIGRATED, true)
+        if (policy() == UpdatePolicy.ASK) edit.putString(POLICY, UpdatePolicy.AUTOMATIC.key)
+        edit.commit()
+    }
+
+    /** Whether the Hub's Ask migration was applied here (the acknowledgement). */
+    fun askMigrated(): Boolean = preferences.getBoolean(ASK_MIGRATED, false)
 
     private fun stateOf(step: Step) = when (step) {
         Step.OFF -> OFF
@@ -258,15 +359,18 @@ internal class ApkUpdater private constructor(context: Context) {
 
     private fun install(p: PendingApk, start: Attempt, userRequested: Boolean) {
         // Reported as installing at once, before the slower checks.
-        var a = start.copy(state = INSTALLING, reason = "", tries = start.tries + 1, userRequested = userRequested, sessionId = -1)
+        var a = start.copy(state = INSTALLING, reason = "", reasonCode = "", tries = start.tries + 1, userRequested = userRequested,
+            sessionId = -1, committed = false, committedAt = 0, uiRequested = false, uiAppeared = false, osStatus = null,
+            osMessage = "", blockingPackage = "", cancelRequested = false)
         setAttempt(a)
         publish()
         val installer = app.packageManager.packageInstaller
-        abandonOwnSessions(installer)
+        // Only sessions of this app that no attempt owns any more (a committed one is never swept).
+        abandonOwnSessions(installer, keep = -1)
         val file = File(p.path)
         val verified = native.verifyStagedApk(p.tag)
         if (verified == null) {
-            finish(a, REFUSED, "the staged APK did not pass the signature check of release ${p.tag}")
+            finish(a, REFUSED, "signature_check_failed", "the staged APK did not pass the signature check of release ${p.tag}")
             return
         }
         val sameFile = runCatching {
@@ -276,13 +380,16 @@ internal class ApkUpdater private constructor(context: Context) {
         val authenticated = UpdateChecks.normalizeDigest(verified.optString("sha256"))
         val facts = archiveFacts(file)
         UpdateChecks.archiveProblem(facts, p, app.packageName, installedCode, BuildConfig.SIGNING_CERT_SHA256)?.let {
-            finish(a, REFUSED, it)
+            finish(a, REFUSED, "refused_by_check", it)
             return
         }
+        // AND-20: the candidate's own target, known only once the signed candidate passed its checks.
+        incomingTarget = facts?.targetSdk?.takeIf { it > 0 }
         val silent = Build.VERSION.SDK_INT >= 31
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
             setInstallReason(PackageManager.INSTALL_REASON_USER)
+            // Never setRequestUpdateOwnership on an update (AND-03: initial installs only, and it needs a permission).
             if (silent) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
         }
         var sessionId = -1
@@ -291,18 +398,19 @@ internal class ApkUpdater private constructor(context: Context) {
                 // The size and every byte come from this one open file.
                 val length = input.channel.size()
                 if (length <= 0 || length > UpdateChecks.MAX_APK_BYTES) {
-                    finish(a, REFUSED, "the staged APK has an invalid size ($length bytes)")
+                    finish(a, REFUSED, "refused_by_check", "the staged APK has an invalid size ($length bytes)")
                     return
                 }
                 UpdateChecks.verifiedProblem(
                     p, verified.optString("tag"), verified.optLong("version_code", -1), authenticated,
                     verified.optLong("size", -1), sameFile, length,
                 )?.let {
-                    finish(a, REFUSED, it)
+                    finish(a, REFUSED, "refused_by_check", it)
                     return
                 }
                 params.setSize(length)
                 sessionId = installer.createSession(params)
+                // The session id is durable before anything is written to it (AND-03).
                 a = a.copy(sessionId = sessionId)
                 setAttempt(a)
                 installer.openSession(sessionId).use { session ->
@@ -322,7 +430,7 @@ internal class ApkUpdater private constructor(context: Context) {
                     }
                     if (UpdateChecks.hex(digest.digest()) != authenticated) {
                         session.abandon()
-                        finish(a, REFUSED, "the APK does not match its signed checksum")
+                        finish(a.copy(sessionId = -1), REFUSED, "digest_mismatch", "the APK does not match its signed checksum")
                         return
                     }
                     // Recheck right before the commit: the record, the setting,
@@ -334,30 +442,41 @@ internal class ApkUpdater private constructor(context: Context) {
                         SystemClock.uptimeMillis(), bootCount(),
                     )
                     val (step, reason) = UpdateChecks.decide(
-                        policy(), canInstall, selfSigned, Build.VERSION.SDK_INT, liveSessions,
+                        policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions,
                         again?.approved == true, userRequested, wait,
                     )
+                    if (again?.key == p.key && step == Step.INSTALL && again.commitOk != true) {
+                        // The Worker took its go-ahead back (a session became busy, or the app waited again).
+                        session.abandon()
+                        setAttempt(a.copy(state = READY, reason = "waits for the Worker's go-ahead (no busy session; new sessions held)",
+                            reasonCode = "waiting_commit_go_ahead", sessionId = -1, tries = a.tries - 1))
+                        return
+                    }
                     if (again?.key != p.key || step != Step.INSTALL) {
                         session.abandon()
                         val withdrawn = again?.key != p.key
-                        setAttempt(a.copy(
-                            state = if (withdrawn) INTERRUPTED else stateOf(step),
-                            reason = if (withdrawn) "the Worker withdrew the update request" else reason,
-                            sessionId = -1, tries = a.tries - 1,
-                        ))
+                        if (withdrawn) {
+                            finish(a.copy(sessionId = -1, cancelRequested = true), CANCELLED, "withdrawn", "the Worker withdrew the update request")
+                        } else {
+                            setAttempt(a.copy(state = stateOf(step), reason = reason, reasonCode = step.name.lowercase(),
+                                sessionId = -1, tries = a.tries - 1))
+                        }
                         return
                     }
                     if (silent) {
                         // Android records its throttle before the install ends.
                         preferences.edit().putLong(LAST_SILENT, SystemClock.uptimeMillis()).putInt(LAST_BOOT, bootCount()).commit()
                     }
+                    // The commit is durable before it happens: a death after it is reconciled, never retried blindly.
+                    a = a.copy(committed = true, committedAt = System.currentTimeMillis())
+                    setAttempt(a)
+                    sessionGone = false
                     session.commit(statusSender(sessionId).intentSender)
-                    committedAt = SystemClock.uptimeMillis()
                 }
             }
         } catch (e: Exception) {
-            if (sessionId >= 0) runCatching { installer.abandonSession(sessionId) }
-            finish(a, FAILED, "could not hand the APK to Android: ${e.message ?: e.javaClass.simpleName}")
+            if (sessionId >= 0 && !a.committed) runCatching { installer.abandonSession(sessionId) }
+            finish(a, FAILED, "session_failed", "could not hand the APK to Android: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -372,78 +491,101 @@ internal class ApkUpdater private constructor(context: Context) {
         return PendingIntent.getBroadcast(app, sessionId, intent, PendingIntent.FLAG_UPDATE_CURRENT or mutable)
     }
 
-    private fun status(intent: Intent) {
+    /** Applies one result (live, with its confirmation intent, or stored, without). */
+    private fun status(ours: Int, session: Int, code: Int?, message: String, other: String, confirm: Intent?) {
         val a = attempt ?: return
-        val ours = intent.getIntExtra(InstallStatusReceiver.EXTRA_OUR_SESSION, -1)
-        val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -2)
         if (ours < 0 || ours != session || session != a.sessionId) return
-        val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
-        if (!intent.hasExtra(PackageInstaller.EXTRA_STATUS)) {
-            setAttempt(a.copy(state = UNKNOWN, reason = "Android sent no install status"))
-            publish()
+        if (a.state in FINAL) return
+        val now = System.currentTimeMillis()
+        if (code == null) {
+            setAttempt(a.copy(state = UNKNOWN, reason = "Android sent no install status", reasonCode = "no_status"))
             return
         }
-        when (val code = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
-            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
-                val confirm = confirmIntent(intent)
-                if (confirm == null) {
-                    runCatching { app.packageManager.packageInstaller.abandonSession(session) }
-                    setAttempt(a.copy(state = INTERRUPTED, reason = "Android asked for a confirmation without a screen to show"))
-                } else {
-                    confirmation = confirm
-                    setAttempt(a.copy(state = NEEDS_CONFIRMATION, reason = "confirm the update on this device"))
-                    if (a.userRequested) launch(confirm)
+        if (code == InstallOutcome.PENDING_USER_ACTION) {
+            when {
+                confirm != null -> {
+                    setAttempt(a.copy(state = NEEDS_CONFIRMATION, reason = "Android asks to confirm the update on this device",
+                        reasonCode = "confirm_on_device", uiRequested = true, promptedAt = now, osStatus = code))
+                    // AND-05: the shared handler launches it once (resumed and unlocked) or notifies.
+                    PendingActions.offer(app, actionKey(attempt!!), "Confirm the Minion update ${a.version.ifBlank { a.versionCode.toString() }}",
+                        confirm, this)
                 }
+                // A replayed result of a request already offered: nothing new.
+                a.state == NEEDS_CONFIRMATION -> Unit
+                // Android asked, but its intent died with the process that received it.
+                else -> recoverAttempt(a.copy(state = NEEDS_CONFIRMATION, uiRequested = true, promptedAt = now))
             }
-            PackageInstaller.STATUS_SUCCESS -> finish(a, INSTALLED, "")
-            PackageInstaller.STATUS_FAILURE_ABORTED -> finish(a, DECLINED, "the update was cancelled on this device")
-            else -> finish(a, FAILED, "${statusName(code)}${if (message.isBlank()) "" else ": $message"}")
+            return
         }
-        publish()
+        val o = InstallOutcome.of(code, message, other, a.cancelRequested)
+        val state = when (o.kind) {
+            InstallOutcome.INSTALLED -> INSTALLED
+            InstallOutcome.DECLINED -> DECLINED
+            InstallOutcome.CANCELLED -> CANCELLED
+            InstallOutcome.ABORTED -> ABORTED
+            InstallOutcome.OS_BLOCKED -> OS_BLOCKED
+            InstallOutcome.INCOMPATIBLE -> INCOMPATIBLE
+            else -> FAILED
+        }
+        finish(a.copy(osStatus = code, osMessage = message.take(200), blockingPackage = other.take(200)), state, o.code, o.reason)
     }
 
     @Suppress("DEPRECATION")
     private fun confirmIntent(intent: Intent): Intent? =
-        if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+        if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 1) != PackageInstaller.STATUS_PENDING_USER_ACTION) null
+        else if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
         else intent.getParcelableExtra(Intent.EXTRA_INTENT)
 
-    private fun launch(confirm: Intent) {
-        val target = launcher ?: return
-        main.post { runCatching { target(confirm) } }
-    }
-
-    /** At process start (also after the update replaced the app). */
+    /** At process start (also after the update replaced the app): reconcile first, clean up after. */
     private fun reconcile() {
         attempt = Attempt.load(preferences)
         readiness()
-        val a = attempt
-        if (a != null) {
-            when {
-                a.versionCode <= installedCode && a.state != INSTALLED -> finish(a, INSTALLED, "")
-                a.state == INSTALLING || a.state == UNKNOWN ->
-                    setAttempt(a.copy(state = INTERRUPTED, reason = "the app restarted during the install", sessionId = -1))
-                // The confirmation intent lived in the old process.
-                a.state == NEEDS_CONFIRMATION ->
-                    setAttempt(a.copy(state = WAITING_APPROVAL, reason = "confirm the update on this device", sessionId = -1))
-            }
-        }
-        abandonOwnSessions(app.packageManager.packageInstaller)
+        // Results a process that died first stored (AND-41), before any decision.
+        drainInbox()
+        attempt?.let(::recoverAttempt)
+        // Only now: sessions of this app that no live attempt owns.
+        abandonOwnSessions(app.packageManager.packageInstaller, keep = attempt?.takeIf { it.state !in FINAL }?.sessionId ?: -1)
         publish()
     }
 
-    private fun abandonOwnSessions(installer: PackageInstaller) {
+    private fun recoverAttempt(a: Attempt) {
+        val live = a.sessionId >= 0 && sessionLive(a.sessionId)
+        val installed = a.versionCode in 1..installedCode
+        when (val r = SelfUpdateRules.recover(a.state, a.committed, live, installed, a.uiAppeared, a.recreated)) {
+            SelfUpdateRules.Recovery.Installed -> finish(a, INSTALLED, "installed", "")
+            SelfUpdateRules.Recovery.Wait -> setAttempt(a.copy(
+                reason = if (a.state == NEEDS_CONFIRMATION) "waiting for Android's confirmation shown on this device" else a.reason))
+            SelfUpdateRules.Recovery.Retry -> {
+                if (live) runCatching { app.packageManager.packageInstaller.abandonSession(a.sessionId) }
+                // Back to waiting: the next evaluation installs it again (a new session).
+                setAttempt(a.copy(state = "new", reason = "running again after Minion restarted", reasonCode = "recreated",
+                    sessionId = -1, committed = false, recreated = true))
+            }
+            is SelfUpdateRules.Recovery.Final -> {
+                if (r.abandon && live) runCatching { app.packageManager.packageInstaller.abandonSession(a.sessionId) }
+                finish(a, r.state, r.code, r.reason)
+            }
+            SelfUpdateRules.Recovery.Keep -> Unit
+        }
+    }
+
+    private fun sessionLive(id: Int): Boolean =
+        runCatching { app.packageManager.packageInstaller.getSessionInfo(id) }.getOrNull() != null
+
+    private fun abandonOwnSessions(installer: PackageInstaller, keep: Int) {
         for (info in runCatching { installer.mySessions }.getOrDefault(emptyList())) {
             // Sessions for other apps belong to AppInstaller.
             val pkg = info.appPackageName
+            if (info.sessionId == keep) continue
             if (pkg == null || pkg == app.packageName) runCatching { installer.abandonSession(info.sessionId) }
         }
-        confirmation = null
     }
 
-    private fun finish(a: Attempt, state: String, reason: String) {
-        val done = a.copy(state = state, reason = reason, sessionId = -1)
+    private fun finish(a: Attempt, state: String, code: String, reason: String) {
+        val done = a.copy(state = state, reason = reason, reasonCode = code, sessionId = -1,
+            finishedAt = System.currentTimeMillis(), installedAt = installedCode)
         setAttempt(done)
-        confirmation = null
+        PendingActions.clear(app, actionKey(a))
         val result = when (state) {
             INSTALLED -> "Updated to ${a.version.ifBlank { a.versionCode.toString() }}"
             else -> "Update ${a.version.ifBlank { a.versionCode.toString() }} $state${if (reason.isBlank()) "" else ": $reason"}"
@@ -457,23 +599,38 @@ internal class ApkUpdater private constructor(context: Context) {
         if (value == null) Attempt.clear(preferences) else value.save(preferences)
     }
 
+    private fun actionKey(a: Attempt) = "update:${a.id}:${a.sessionId}"
+
     // ---- reporting ----------------------------------------------------------
+
+    private fun facts(): InstallFacts = InstallFactsReader.read(app, policy(), selfSigned, canInstall, incomingTarget)
 
     private fun publish() {
         val a = attempt
         val policy = policy()
-        // The button needs a request the Worker still holds.
-        val offer = requestPresent && a != null && a.state in OFFERED && policy != UpdatePolicy.OFF && canInstall && selfSigned ||
-            a?.state == NEEDS_CONFIRMATION && confirmation != null
+        // The button starts a staged install the policy holds; a confirmation is Android's own, launched by the shared handler.
+        val offer = requestPresent && a != null && a.state in OFFERED && policy != UpdatePolicy.OFF && selfSigned
         val v = UpdateView(
-            policy, canInstall, selfSigned, a?.state.orEmpty(), a?.version.orEmpty(), a?.reason.orEmpty(), offer,
-            liveSessions, preferences.getString(LAST_RESULT, null).orEmpty(),
+            policy, canInstall, selfSigned, a?.state.orEmpty(), a?.version.orEmpty(),
+            a?.let { reasonLine(it) }.orEmpty(), offer, liveSessions, preferences.getString(LAST_RESULT, null).orEmpty(),
+            a?.key.orEmpty(), requestPresent,
         )
         writeStatus(v, a)
-        notifyOwner(a)
         if (v != view) {
             view = v
             onChange?.invoke()
+        }
+    }
+
+    /** The reason, with where the confirmation is when Android asks (AND-21: a notification that cannot reach anyone). */
+    private fun reasonLine(a: Attempt): String {
+        if (a.state != NEEDS_CONFIRMATION) return a.reason
+        val info = PendingActions.info(actionKey(a)) ?: return a.reason
+        return when {
+            info.launched -> "Android's confirmation is open on this device"
+            info.problem.isNotEmpty() -> "${a.reason}; ${info.problem}"
+            info.notified -> "${a.reason} (notification posted)"
+            else -> a.reason
         }
     }
 
@@ -481,9 +638,10 @@ internal class ApkUpdater private constructor(context: Context) {
         val block = when {
             v.policy == UpdatePolicy.OFF -> "updates are turned off on this device"
             !v.selfSigned -> "this copy of the app is not signed with the Minion release key; install the release APK by hand"
-            !v.canInstall -> "Install unknown apps is not allowed for Minion; allow it once on the device"
             else -> ""
         }
+        val f = facts()
+        val e = InstallCapabilities.eligibility(f)
         val json = JSONObject()
             .put("schema", 1)
             .put("ready", block.isEmpty())
@@ -491,17 +649,32 @@ internal class ApkUpdater private constructor(context: Context) {
             .put("app_version_code", installedCode)
             .put("app_version", runCatching { packageInfo()?.versionName }.getOrNull().orEmpty())
             .put("sdk_int", Build.VERSION.SDK_INT)
-            .put("silent", Build.VERSION.SDK_INT >= 31)
-            .put("silent_target_sdk", UpdateChecks.silentTargetSdk(Build.VERSION.SDK_INT))
+            .put("silent", e.silent == true)
             .put("policy", v.policy.key)
             .put("can_request_installs", v.canInstall)
             .put("self_signed", v.selfSigned)
             .put("last_result", v.lastResult)
+            .put("package", InstallFactsReader.packageJson(f))
+            .put("eligibility", InstallFactsReader.eligibilityJson(e))
+        UpdateChecks.silentTargetSdk(Build.VERSION.SDK_INT)?.let { json.put("silent_target_sdk", it) }
         if (a != null) {
-            json.put("attempt", JSONObject()
-                .put("id", a.id).put("state", workerState(a)).put("reason", a.reason).put("app_state", a.state)
+            val att = JSONObject()
+                .put("id", a.id).put("state", workerState(a)).put("final", a.state in WORKER_FINAL).put("reason", reasonLine(a))
+                .put("reason_code", a.reasonCode).put("app_state", a.state)
                 .put("version_code", a.versionCode).put("version", a.version).put("tag", a.tag)
-                .put("sha256", a.sha256).put("tries", a.tries))
+                .put("sha256", a.sha256).put("tries", a.tries)
+                .put("session_id", a.sessionId).put("committed", a.committed)
+                .put("ui_requested", a.uiRequested).put("ui_appeared", a.uiAppeared)
+                .put("cancel_requested", a.cancelRequested).put("user_requested", a.userRequested)
+            a.osStatus?.let { att.put("os_status", it) }
+            if (a.osMessage.isNotEmpty()) att.put("os_message", a.osMessage)
+            if (a.blockingPackage.isNotEmpty()) att.put("blocking_package", a.blockingPackage)
+            for ((k, t) in listOf("created_at" to a.createdAt, "committed_at" to a.committedAt, "prompted_at" to a.promptedAt,
+                "ui_at" to a.uiAt, "finished_at" to a.finishedAt)) {
+                if (t > 0) att.put(k, Instant.ofEpochMilli(t).toString())
+            }
+            if (a.installedAt > 0) att.put("installed_version_code", a.installedAt)
+            json.put("attempt", att)
         }
         val text = json.toString()
         if (text == lastStatus) return
@@ -514,11 +687,11 @@ internal class ApkUpdater private constructor(context: Context) {
     }
 
     /**
-     * The attempt state the Worker follows: waiting for the owner on this
-     * device is needs_confirmation_on_device, so the Worker allows sessions
-     * again meanwhile; the other states are reported as they are.
+     * The attempt state the Worker follows: the legacy Ask waiting for the
+     * owner's press is waiting_local_approval (AND-38: never reported as an
+     * Android confirmation); the other states are reported as they are.
      */
-    private fun workerState(a: Attempt): String = if (a.state == WAITING_APPROVAL) NEEDS_CONFIRMATION else a.state
+    private fun workerState(a: Attempt): String = if (a.state == WAITING_APPROVAL) WAITING_LOCAL_APPROVAL else a.state
 
     private fun history(a: Attempt) = runCatching {
         ensureDir()
@@ -526,7 +699,8 @@ internal class ApkUpdater private constructor(context: Context) {
         val line = JSONObject()
             .put("at", Instant.now().toString()).put("id", a.id).put("version_code", a.versionCode)
             .put("version", a.version).put("tag", a.tag).put("sha256", a.sha256)
-            .put("state", a.state).put("reason", a.reason).put("app_version_code", installedCode).toString()
+            .put("state", a.state).put("reason_code", a.reasonCode).put("reason", a.reason)
+            .put("ui_appeared", a.uiAppeared).put("app_version_code", installedCode).toString()
         val lines = (if (file.isFile && file.length() < 256 * 1024) file.readLines(UTF_8) else emptyList()) + line
         atomicWrite(file, lines.takeLast(50).joinToString("\n", postfix = "\n"))
     }
@@ -546,39 +720,6 @@ internal class ApkUpdater private constructor(context: Context) {
             check(temp.renameTo(target))
         } finally {
             temp.delete()
-        }
-    }
-
-    private fun notifyOwner(a: Attempt?) {
-        val waiting = a != null && (a.state == NEEDS_CONFIRMATION || a.state == WAITING_APPROVAL && active &&
-            canInstall && selfSigned && policy() != UpdatePolicy.OFF)
-        val key = if (waiting) "${a!!.key}|${a.state}" else ""
-        if (key == notified) return
-        notified = key
-        val manager = app.getSystemService(NotificationManager::class.java) ?: return
-        runCatching {
-            if (!waiting) {
-                manager.cancel(NOTIFICATION)
-                return@runCatching
-            }
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Minion updates", NotificationManager.IMPORTANCE_DEFAULT)
-            )
-            // Opens the Minion screen only; the Install update button there
-            // starts the confirmation (a background start would be blocked).
-            val open = PendingIntent.getActivity(
-                app, 2, Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-            )
-            val version = a!!.version.ifBlank { a.versionCode.toString() }
-            manager.notify(NOTIFICATION, Notification.Builder(app, CHANNEL)
-                .setSmallIcon(R.drawable.notification_icon)
-                .setContentTitle("Minion update $version is ready")
-                .setContentText("Open Minion and choose Install update.")
-                .setContentIntent(open)
-                .setAutoCancel(true)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .build())
         }
     }
 
@@ -619,15 +760,6 @@ internal class ApkUpdater private constructor(context: Context) {
         Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
     }.getOrDefault(-1)
 
-    private fun statusName(code: Int) = when (code) {
-        PackageInstaller.STATUS_FAILURE_BLOCKED -> "blocked by Android or a device policy"
-        PackageInstaller.STATUS_FAILURE_CONFLICT -> "conflicts with the installed app (signer or version)"
-        PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "incompatible with this device"
-        PackageInstaller.STATUS_FAILURE_INVALID -> "the APK is invalid"
-        PackageInstaller.STATUS_FAILURE_STORAGE -> "not enough storage"
-        else -> "install failed (status $code)"
-    }
-
     private fun safely(action: () -> Unit) {
         try {
             action()
@@ -649,6 +781,27 @@ internal class ApkUpdater private constructor(context: Context) {
         val tries: Int = 0,
         val sessionId: Int = -1,
         val userRequested: Boolean = false,
+        val reasonCode: String = "",
+        /** The session was committed (Android owns the outcome). */
+        val committed: Boolean = false,
+        /** Android asked for user action, and its confirmation was launched on the screen. */
+        val uiRequested: Boolean = false,
+        val uiAppeared: Boolean = false,
+        /** Minion itself cancelled (a withdrawal or an explicit cancellation). */
+        val cancelRequested: Boolean = false,
+        /** The attempt was run again once after a restart. */
+        val recreated: Boolean = false,
+        val osStatus: Int? = null,
+        val osMessage: String = "",
+        val blockingPackage: String = "",
+        /** Wall-clock ms; 0 not yet. */
+        val createdAt: Long = 0,
+        val committedAt: Long = 0,
+        val promptedAt: Long = 0,
+        val uiAt: Long = 0,
+        val finishedAt: Long = 0,
+        /** The installed version code when the attempt ended. */
+        val installedAt: Long = 0,
     ) {
         val key: String get() = "$id|$versionCode|$sha256"
 
@@ -656,27 +809,45 @@ internal class ApkUpdater private constructor(context: Context) {
             p.edit().putString("a_id", id).putLong("a_code", versionCode).putString("a_sha", sha256)
                 .putString("a_version", version).putString("a_tag", tag).putString("a_state", state)
                 .putString("a_reason", reason).putInt("a_tries", tries).putInt("a_session", sessionId)
-                .putBoolean("a_user", userRequested).commit()
+                .putBoolean("a_user", userRequested).putString("a_code_reason", reasonCode).putBoolean("a_committed", committed)
+                .putBoolean("a_ui_req", uiRequested).putBoolean("a_ui", uiAppeared).putBoolean("a_cancel", cancelRequested)
+                .putBoolean("a_recreated", recreated).putInt("a_os", osStatus ?: Int.MIN_VALUE).putString("a_os_msg", osMessage)
+                .putString("a_other", blockingPackage).putLong("a_created", createdAt).putLong("a_committed_at", committedAt)
+                .putLong("a_prompted", promptedAt).putLong("a_ui_at", uiAt).putLong("a_finished", finishedAt)
+                .putLong("a_installed", installedAt).commit()
         }
 
         companion object {
+            private val KEYS = listOf("a_id", "a_code", "a_sha", "a_version", "a_tag", "a_state", "a_reason", "a_tries", "a_session",
+                "a_user", "a_code_reason", "a_committed", "a_ui_req", "a_ui", "a_cancel", "a_recreated", "a_os", "a_os_msg", "a_other",
+                "a_created", "a_committed_at", "a_prompted", "a_ui_at", "a_finished", "a_installed")
+
             fun of(p: PendingApk) = Attempt(p.id, p.versionCode, p.sha256, p.version, p.tag, "new")
 
             fun load(p: android.content.SharedPreferences): Attempt? {
                 val id = p.getString("a_id", null) ?: return null
+                val state = p.getString("a_state", "").orEmpty()
+                val session = p.getInt("a_session", -1)
                 return Attempt(
                     id, p.getLong("a_code", 0), p.getString("a_sha", "").orEmpty(), p.getString("a_version", "").orEmpty(),
-                    p.getString("a_tag", "").orEmpty(), p.getString("a_state", "").orEmpty(),
-                    p.getString("a_reason", "").orEmpty(), p.getInt("a_tries", 0), p.getInt("a_session", -1),
-                    p.getBoolean("a_user", false),
+                    p.getString("a_tag", "").orEmpty(), state,
+                    p.getString("a_reason", "").orEmpty(), p.getInt("a_tries", 0), session,
+                    p.getBoolean("a_user", false), p.getString("a_code_reason", "").orEmpty(),
+                    // An attempt of an older build that was installing had committed (it stored no flag).
+                    committed = if (p.contains("a_committed")) p.getBoolean("a_committed", false) else state == INSTALLING && session >= 0,
+                    uiRequested = p.getBoolean("a_ui_req", false), uiAppeared = p.getBoolean("a_ui", false),
+                    cancelRequested = p.getBoolean("a_cancel", false), recreated = p.getBoolean("a_recreated", false),
+                    osStatus = p.getInt("a_os", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+                    osMessage = p.getString("a_os_msg", "").orEmpty(), blockingPackage = p.getString("a_other", "").orEmpty(),
+                    createdAt = p.getLong("a_created", 0), committedAt = p.getLong("a_committed_at", 0),
+                    promptedAt = p.getLong("a_prompted", 0), uiAt = p.getLong("a_ui_at", 0), finishedAt = p.getLong("a_finished", 0),
+                    installedAt = p.getLong("a_installed", 0),
                 )
             }
 
             fun clear(p: android.content.SharedPreferences) {
                 val edit = p.edit()
-                for (k in listOf("a_id", "a_code", "a_sha", "a_version", "a_tag", "a_state", "a_reason", "a_tries", "a_session", "a_user")) {
-                    edit.remove(k)
-                }
+                for (k in KEYS) edit.remove(k)
                 edit.commit()
             }
         }
@@ -690,9 +861,6 @@ internal class ApkUpdater private constructor(context: Context) {
         const val REQUEST_FILE = "apk-pending.json"
         const val APP_FILE = "apk-status.json"
         const val HISTORY_FILE = "apk-history.jsonl"
-        private const val CHANNEL = "updates"
-        private const val NOTIFICATION = 2
-        private const val RESULT_TIMEOUT = 10 * 60_000L
 
         const val WAITING_APPROVAL = "waiting_approval"
         const val WAITING_IDLE = "waiting_idle"
@@ -703,14 +871,37 @@ internal class ApkUpdater private constructor(context: Context) {
         const val NEEDS_CONFIRMATION = "needs_confirmation_on_device"
         const val INSTALLED = "installed"
         const val DECLINED = "declined"
+        const val CANCELLED = "cancelled"
         const val REFUSED = "refused"
         const val FAILED = "failed"
         const val UNKNOWN = "unknown"
         const val INTERRUPTED = "interrupted"
+        const val OS_BLOCKED = "os_blocked"
+        const val ABORTED = "aborted_unknown"
+        const val INCOMPATIBLE = "incompatible"
+        /** Checked and decided: waits for the Worker's commit go-ahead (AND-38). */
+        const val READY = "ready_to_commit"
+        /** What the Worker sees while the legacy Ask waits for the owner's press. */
+        const val WAITING_LOCAL_APPROVAL = "waiting_local_approval"
+        /** Set once the Hub's Ask migration was applied (AND-38); reported in the device status. */
+        const val ASK_MIGRATED = "ask_migrated"
 
-        private val WAITING = setOf("new", WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, BLOCKED, OFF, INTERRUPTED)
-        private val FINAL = setOf(INSTALLED, DECLINED, REFUSED, FAILED)
-        private val OFFERED = setOf(WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, DECLINED, FAILED, INTERRUPTED, UNKNOWN)
+        /** Not started yet (or held): the attempt runs when the policy and the Worker allow it. */
+        private val WAITING = setOf("new", WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, BLOCKED, OFF, READY)
+        /** Ended: nothing more happens to it without a new request (a remote Retry) or the Install update button. */
+        private val FINAL = setOf(INSTALLED, DECLINED, CANCELLED, REFUSED, FAILED, INTERRUPTED, OS_BLOCKED, ABORTED, INCOMPATIBLE)
+        /** What ends the Worker's update (it reports the outcome and cleans up). */
+        private val WORKER_FINAL = FINAL + setOf(BLOCKED, OFF)
+        /**
+         * The local Install update button: only the legacy Ask's own approval (D16). Waits for idle or the
+         * throttle are the Worker's and Android's schedule; ended attempts need a fresh Hub Retry.
+         */
+        private val OFFERED = setOf(WAITING_APPROVAL)
+
+        /** Results stored by the receiver that a live delivery applies right now (in this process). */
+        internal val delivering: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+        fun inbox(context: Context) = CallbackInbox(File(context.applicationContext.noBackupFilesDir, "self-update/callbacks"))
 
         @SuppressLint("StaticFieldLeak") // the application context only
         @Volatile private var instance: ApkUpdater? = null
@@ -732,16 +923,19 @@ class InstallStatusReceiver : BroadcastReceiver() {
         if (intent.action != ACTION) return
         val pending = goAsync()
         try {
-            runCatching {
-                CallbackInbox(File(context.applicationContext.noBackupFilesDir, "self-update/callbacks")).persist(CallbackRecord(
-                    session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -2),
-                    ourSession = intent.getIntExtra(EXTRA_OUR_SESSION, -1), jobId = "", generation = 0,
-                    status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
-                    message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty(),
-                    at = System.currentTimeMillis(),
-                ))
+            val record = CallbackRecord(
+                session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -2),
+                ourSession = intent.getIntExtra(EXTRA_OUR_SESSION, -1), jobId = "", generation = 0,
+                status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
+                message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty(),
+                at = System.currentTimeMillis(),
+                other = intent.getStringExtra(PackageInstaller.EXTRA_OTHER_PACKAGE_NAME).orEmpty(),
+            )
+            // Stored and marked as delivered live under one lock: a drain of the inbox never applies it a second time.
+            val stored = synchronized(ApkUpdater.delivering) {
+                runCatching { ApkUpdater.inbox(context).persist(record) }.getOrNull()?.also { ApkUpdater.delivering.add(it.name) }
             }
-            ApkUpdater.get(context).onStatus(intent)
+            ApkUpdater.get(context).onStatus(intent, stored)
         } catch (_: Exception) {
             // Nothing more can be done on the broadcast path.
         } finally {
