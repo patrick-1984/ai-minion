@@ -306,8 +306,33 @@
           "type": "string"
         },
         "shell": {
-          "description": "Optional. Set true for an intentional send to the shell in the target pane: only the shell guard is lifted (no force needed there); an open dialog or a busy agent keeps its guard, and a busy pane gets the text typed, not submitted. Needs a Worker with the send_text.shell feature.",
+          "description": "Optional. Set true for an intentional send to the shell in the target pane: only the shell guard is lifted (no force needed there); an open dialog or a busy agent keeps its guard, and a busy pane gets the text typed, not submitted. Needs shell_pane and a Worker with the send_text.shell feature.",
           "type": "boolean"
+        },
+        "shell_pane": {
+          "additionalProperties": false,
+          "description": "Required with shell: the shell pane you saw, copied from the pane object of session_snapshot (pane_id, pid, command, session_created). The text reaches only that pane; if it changed, nothing is sent (pane_changed).",
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "pid": {
+              "type": "integer"
+            },
+            "session_created": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "pane_id",
+            "pid",
+            "command",
+            "session_created"
+          ],
+          "type": "object"
         },
         "submit": {
           "description": "Optional. Set true to press Enter after the text in the same request, on the same pane. If the text went out and the Enter did not, the outcome is partial or unknown, never failed_not_sent. Default false. Into an agent busy with a turn (without force), Claude Code included: the text is typed and NOT submitted, so an Enter cannot answer a permission prompt that opens meanwhile (outcome partial, reason busy, warning session_busy, a note says how to submit; do not send it again). A multi-line text is typed into a busy pane only for Claude Code and Codex; for any other busy program nothing is typed (failed_not_sent, reason busy, forceable).",

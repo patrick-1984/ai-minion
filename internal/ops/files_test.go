@@ -399,3 +399,24 @@ func TestFilePushDigestValidation(t *testing.T) {
 		}
 	}
 }
+
+// Gate finding 9: shell and shell_pane go together, and the pane names its
+// id, process and session instance.
+func TestSendTextShellNeedsTheDisplayedPane(t *testing.T) {
+	base := SendTextArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, Target: Target{SessionName: "s"}, Text: "ls"}
+	pane := &ShellPane{PaneID: "%1", PID: 7, Command: "sh", SessionCreated: 1}
+	ok := base
+	ok.Shell, ok.ShellPane = true, pane
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]SendTextArgs{
+		"shell alone": func() SendTextArgs { a := base; a.Shell = true; return a }(),
+		"pane alone":  func() SendTextArgs { a := base; a.ShellPane = pane; return a }(),
+		"no pid":      func() SendTextArgs { a := ok; a.ShellPane = &ShellPane{PaneID: "%1", SessionCreated: 1}; return a }(),
+	} {
+		if err := a.Validate(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}

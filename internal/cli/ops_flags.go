@@ -222,7 +222,8 @@ var flagHelp = map[string]string{
 	"argv":          "program and arguments to run without a shell; repeat the flag for each element",
 	"choice":        "the option to choose: a decimal number is the 1-based position in the reviewed dialog (always the position, even if an option has a numeric label); otherwise an option label or key such as yes or no",
 	"submit":        "press Enter after the text in the same request, on the same pane (default: no Enter); if the text went out and the Enter did not, the outcome is partial or unknown",
-	"shell":         "an intentional send to the shell in the target pane: lifts only the shell guard (no --force needed there); an open dialog or a busy agent still refuses or gets the text typed, not submitted",
+	"shell":         "an intentional send to the shell in the target pane: lifts only the shell guard (no --force needed there); an open dialog or a busy agent still refuses or gets the text typed, not submitted; needs --shell-pane",
+	"shell_pane":    "the shell pane you saw, as a `JSON` document {\"pane_id\",\"pid\",\"command\",\"session_created\"} copied from the pane object of session_snapshot (--json); the text reaches only that pane, any other gets pane_changed",
 	"expect":        "the reviewed dialog as a `JSON` document {\"pane_id\",\"pid\",\"command\",\"session_created\",\"dialog_digest\"} copied from the pane object of session_snapshot or session_capture (--json); \"-\" reads it from standard input. The answer reaches only that dialog: if it changed, nothing is sent (pane_changed or dialog_changed) and --force does not override that",
 }
 

@@ -4505,6 +4505,9 @@
           "shell": {
             "type": "boolean"
           },
+          "shell_pane": {
+            "$ref": "#/components/schemas/ShellPane"
+          },
           "submit": {
             "type": "boolean"
           },
@@ -4944,6 +4947,29 @@
         "required": [
           "mode",
           "worker_id"
+        ],
+        "type": "object"
+      },
+      "ShellPane": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "session_created": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command",
+          "pane_id",
+          "pid",
+          "session_created"
         ],
         "type": "object"
       },

@@ -490,6 +490,14 @@ func hubShellOK(rq Request) bool {
 	return rq.Origin != nil && rq.Origin.ShellOK && rq.Origin.Grant
 }
 
+// shellPaneIs reports whether p, resolved under its lock, is still the shell
+// pane the caller displayed: the same pane id, process, foreground command
+// and session instance, and a shell.
+func shellPaneIs(p *pane, want ops.ShellPane) bool {
+	return p.class.Kind == ops.PaneKindShell && p.info.ID == want.PaneID && p.info.PID == want.PID &&
+		p.info.Command == want.Command && p.info.SessionCreated == want.SessionCreated
+}
+
 // skipShellGuard returns guards without the shell_pane guard, and only that
 // one: a changed pane, an open dialog, a busy agent, sharing and the message
 // versus operate check stay as they are.
@@ -526,11 +534,24 @@ func (e *Executor) sendText(ctx context.Context, rq Request) (any, error) {
 		return nil, err
 	}
 	guards := inputGuards
-	if hubShellOK(rq) || args.Shell && !args.AgentOnly {
+	if hubShellOK(rq) {
 		// A command shell of the calling master: typing there is a normal
-		// write, not a forced one (A116). An intentional send to the shell
-		// the caller displayed (AND-26) lifts the same guard and no other.
+		// write, not a forced one (A116).
 		guards = skipShellGuard(guards)
+	}
+	bound := args.Shell && args.ShellPane != nil && !args.AgentOnly
+	if bound {
+		// An intentional send to the shell the caller displayed (AND-26)
+		// lifts the shell guard and no other, and only on exactly that
+		// pane (gate finding 9); another pane is answered pane_changed by
+		// the send step below, never with a forceable refusal.
+		base := guards
+		guards = func(p *pane) []proto.Code {
+			if !shellPaneIs(p, *args.ShellPane) {
+				return nil
+			}
+			return skipShellGuard(base)(p)
+		}
 	}
 	if args.AgentOnly {
 		args.Force = false
@@ -556,6 +577,9 @@ func (e *Executor) sendText(ctx context.Context, rq Request) (any, error) {
 			func(ctx context.Context, p *pane) (ops.Outcome, proto.Code, error) {
 				if args.AgentOnly && !isAgentKind(p.class.Kind) {
 					return ops.OutcomeFailedNotSent, proto.CodeForbidden, nil
+				}
+				if bound && !shellPaneIs(p, *args.ShellPane) {
+					return ops.OutcomeFailedNotSent, proto.CodePaneChanged, nil
 				}
 				if args.Force || !paneBusy(p) {
 					return e.pasteAndSubmit(ctx, p, args.Text, args.Submit)
