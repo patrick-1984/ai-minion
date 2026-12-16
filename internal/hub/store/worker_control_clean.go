@@ -26,9 +26,6 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		`DELETE FROM worker_hidden_sessions WHERE worker_id = ?1`,
 		// So was the Hub's update policy of it (v0.24.0).
 		`DELETE FROM worker_app_update WHERE worker_id = ?1`,
-		// And the Android update attempt sent with an administrator's rights
-		// under that policy (AND-04).
-		`DELETE FROM android_update_attempt WHERE worker_id = ?1`,
 	} {
 		res, err := ex.ExecContext(ctx, q, workerID)
 		if err != nil {
@@ -48,12 +45,14 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 	}
 	// And the Unattended preset an administrator assigned (C1) with its
-	// delivery state (D10). The tables are newer than archives a restore
-	// applies withdrawals to, so each delete runs only where its table exists.
+	// delivery state (D10), and the Android update attempt sent with an
+	// administrator's rights (AND-04). The tables are newer than archives a
+	// restore applies withdrawals to, so each delete runs only where its
+	// table exists.
 	q, canQuery := ex.(interface {
 		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	})
-	for _, table := range []string{"worker_unattended", "worker_policy_delivery"} {
+	for _, table := range []string{"worker_unattended", "worker_policy_delivery", "android_update_attempt"} {
 		if canQuery {
 			var n int
 			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil {
