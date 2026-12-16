@@ -43,6 +43,15 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
     private var connectWatcher: NsdWatcher? = null
     private var pairingWatcher: NsdWatcher? = null
     private val listeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+    // AND-34: failed port hints rest for a while; discovery restarts with a growing pause; the port that verified
+    // last identifies this device's endpoint among several records.
+    private val hints = HintRetirement()
+    private val discoveryBackoff = DiscoveryBackoff()
+    @Volatile private var lastVerifiedPort: Int? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    /** AND-35: why the bridge socket could not start for this Worker start ("" when it started). */
+    @Volatile var bridgeStartError: String = ""
+        private set
 
     /** Share mode of the Worker as last reported (true = "none"), null while unknown. Set by WorkerService. */
     @Volatile var unshared: Boolean? = null
@@ -94,6 +103,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         prefs.edit().putBoolean(ENABLED, true).apply()
         audit("enable", "ok")
         startDiscovery()
+        watchNetwork()
         // Also unpaired: legacy adb on 127.0.0.1:5555 needs no pairing; a first connection shows the TV dialog now.
         background.execute { runCatching { ensureConnection() } }
         changed()
@@ -106,6 +116,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         prefs.edit().putBoolean(ENABLED, false).apply()
         closeConnection()
         stopDiscovery()
+        unwatchNetwork()
         stopPairing()
         if (was) audit("disable", "ok")
         changed()
@@ -178,11 +189,19 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         val token = BridgeToken.generate()
         return runCatching {
             BridgeServer(socketFile, token, this).also { it.start(); server = it }
+            bridgeStartError = ""
             if (enabled) {
                 startDiscovery()
+                watchNetwork()
                 if (conn?.closed != false) background.execute { runCatching { ensureConnection() } }
             }
             token
+        }.onFailure {
+            // AND-35: a bridge that could not start is its own state, not "no device control".
+            bridgeStartError = BRIDGE_START_FAILED
+            lastCode = BRIDGE_START_FAILED
+            lastError = "the device control bridge could not start: ${it.message ?: it.javaClass.simpleName}"
+            changed()
         }.getOrNull()
     }
 
@@ -291,8 +310,11 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
 
     // --- Connection ----------------------------------------------------------------------------------------------
 
-    private fun choice(): EndpointChoice =
-        EndpointChooser.choose(manualPort, connectWatcher?.services.orEmpty(), EndpointChooser.ownAddresses())
+    private fun choice(): EndpointChoice {
+        val now = SystemClock.elapsedRealtime()
+        return EndpointChooser.choose(manualPort, connectWatcher?.services.orEmpty(), EndpointChooser.ownAddresses(),
+            retired = { hints.retired(it, now) }, lastVerified = lastVerifiedPort)
+    }
 
     /**
      * The single verified connection: legacy adb on 127.0.0.1:5555 first (no pairing, the TV asks once), then the
@@ -300,15 +322,27 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
      */
     private fun ensureConnection(): AdbConnection {
         conn?.takeIf { !it.closed }?.let { return it }
-        if (pendingAuth != null) throw BridgeException(LegacyConnector.NEEDS_AUTH, LegacyConnector.CONFIRM)
+        // AND-34: a pending TV dialog does not stop the paired TLS connection.
+        if (pendingAuth != null && !paired) throw BridgeException(LegacyConnector.NEEDS_AUTH, LegacyConnector.CONFIRM)
         return synchronized(connectLock) { connectLocked() }
     }
 
     private fun connectLocked(): AdbConnection {
         conn?.takeIf { !it.closed }?.let { return it }
-        if (pendingAuth != null) throw BridgeException(LegacyConnector.NEEDS_AUTH, LegacyConnector.CONFIRM)
         if (!enabled) throw BridgeException("disabled", "device control is disabled")
         val bridge = AdbBridge(loadKey())
+        // AND-34: with a pairing and a usable endpoint the verified TLS connection comes first.
+        val tls = if (paired) choice() as? EndpointChoice.Port else null
+        var tlsError: BridgeException? = null
+        if (ConnectOrder.tlsFirst(paired, tls != null)) {
+            try {
+                return connectTls(bridge, tls!!)
+            } catch (e: BridgeException) {
+                if (e.code == "not_paired") fail(e.code, e.message ?: e.code)
+                tlsError = e
+            }
+        }
+        if (pendingAuth != null) throw BridgeException(LegacyConnector.NEEDS_AUTH, LegacyConnector.CONFIRM)
         var legacyError: BridgeException? = null
         val legacyStarted = SystemClock.elapsedRealtime()
         try {
@@ -328,6 +362,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
             legacyError = e
         }
         // Wireless debugging (TLS). A failed legacy endpoint is the more important news when TLS is not there.
+        tlsError?.let { fail(it.code, it.message ?: it.code) }
         if (!paired) {
             legacyError?.let { fail(it.code, it.message ?: it.code) }
             fail("not_paired", "No adb on 127.0.0.1:${LegacyConnector.PORT} and Wireless debugging is not paired: pair in the Minion app.")
@@ -340,17 +375,34 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
             }
             is EndpointChoice.Ambiguous -> fail("ambiguous", "several adb endpoints on this device: enter the connection port in the Minion app")
         }
-        val started = SystemClock.elapsedRealtime()
         try {
-            val c = bridge.connect(port)
-            return adopt(c, port, source, TRANSPORT_TLS, started)
+            return connectTls(bridge, EndpointChoice.Port(port, source))
         } catch (e: BridgeException) {
-            when (e.code) {
-                "not_paired" -> { prefs.edit().putBoolean(PAIRED, false).apply(); audit("revoked", "denied:not_paired", started) }
-                "endpoint_unverified" -> audit("provenance", "denied:provenance", started)
-            }
             if (e.code == "needs_wifi" && legacyError != null) fail(legacyError.code, legacyError.message ?: legacyError.code)
             fail(e.code, e.message ?: e.code)
+        }
+    }
+
+    /**
+     * One Wireless debugging connection to [ch]. AND-35: only a confirmed revocation forgets the pairing; a broken
+     * transport keeps it, retires the hint for a while and restarts discovery (AND-34).
+     */
+    private fun connectTls(bridge: AdbBridge, ch: EndpointChoice.Port): AdbConnection {
+        val started = SystemClock.elapsedRealtime()
+        try {
+            val c = bridge.connect(ch.port)
+            hints.succeeded(ch.port)
+            lastVerifiedPort = ch.port
+            discoveryBackoff.reset()
+            return adopt(c, ch.port, ch.source, TRANSPORT_TLS, started)
+        } catch (e: BridgeException) {
+            when (e.code) {
+                HandshakeErrors.NOT_PAIRED -> { prefs.edit().putBoolean(PAIRED, false).apply(); audit("revoked", "denied:not_paired", started) }
+                HandshakeErrors.UNVERIFIED -> { audit("provenance", "denied:provenance", started); hints.failed(ch.port, SystemClock.elapsedRealtime()) }
+                HandshakeErrors.TRANSPORT -> { hints.failed(ch.port, SystemClock.elapsedRealtime()); restartDiscovery() }
+            }
+            lastCode = e.code; lastError = e.message ?: e.code
+            throw e
         }
     }
 
@@ -411,8 +463,37 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
 
     private fun startDiscovery() {
         synchronized(this) {
+            // AND-34: a watcher whose discovery failed to start is not kept.
+            connectWatcher?.takeIf { !it.active }?.let { it.stop(); connectWatcher = null }
             if (connectWatcher != null) return
             connectWatcher = NsdWatcher(app, NsdWatcher.CONNECT) { onEndpointsChanged() }.also { it.start() }
+        }
+    }
+
+    /** AND-34: discovery again after a network change or a failed attempt, with a growing pause. */
+    private fun restartDiscovery() {
+        if (!enabled || !discoveryBackoff.take(SystemClock.elapsedRealtime())) return
+        stopDiscovery()
+        startDiscovery()
+    }
+
+    private fun watchNetwork() {
+        synchronized(this) {
+            if (networkCallback != null) return
+            val cm = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { discoveryBackoff.reset(); restartDiscovery() }
+                override fun onLost(network: android.net.Network) { restartDiscovery() }
+            }
+            if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) networkCallback = cb
+        }
+    }
+
+    private fun unwatchNetwork() {
+        synchronized(this) {
+            val cb = networkCallback ?: return
+            runCatching { app.getSystemService(android.net.ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+            networkCallback = null
         }
     }
 
@@ -455,6 +536,8 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         private const val MANUAL_PORT = "manual_port"
         const val TRANSPORT_LEGACY = "legacy-loopback"
         const val TRANSPORT_TLS = "tls-loopback"
+        /** AND-35: the bridge socket could not start for this Worker start. */
+        const val BRIDGE_START_FAILED = "bridge_start_failed"
         /** How long the TV dialog may wait for the owner. */
         const val AUTH_WAIT_MS = 120_000L
 

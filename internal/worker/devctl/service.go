@@ -36,6 +36,9 @@ type Config struct {
 	Panes func(ctx context.Context) (map[int]string, error)
 	// PPID reads a parent pid; nil is [ProcPPID].
 	PPID func(int) (int, error)
+	// StartError is the error code the app reported when its bridge could
+	// not start for this Worker start (MINION_ADB_BRIDGE_ERROR), "" none.
+	StartError string
 	// Audit receives one entry per operation; nil keeps nothing.
 	Audit *AuditLog
 	Now   func() time.Time
@@ -120,11 +123,17 @@ func (s *Service) Report(ctx context.Context) Report {
 	}
 	if s.c.Bridge == nil {
 		r.Reason = Reason(ErrBridgeDown)
+		if s.c.StartError == ErrBridgeStart {
+			r.Reason, r.LastError = Reason(ErrBridgeStart), ErrBridgeStart
+		}
 		return r
 	}
 	st, err := s.c.Bridge.Status(ctx)
 	if err != nil {
 		r.Reason = err.Error()
+		if s.c.StartError == ErrBridgeStart {
+			r.Reason, r.LastError = Reason(ErrBridgeStart), ErrBridgeStart
+		}
 		return r
 	}
 	r.Available = st.FeatureEnabled

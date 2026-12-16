@@ -389,3 +389,25 @@ func TestMapSession(t *testing.T) {
 		t.Fatal(s)
 	}
 }
+
+// AND-35: a bridge that could not start is its own reason, not "no bridge"
+// and not "not available in this build"; transport errors have their own
+// honest text that keeps the pairing.
+func TestBridgeStartFailureIsReportedApart(t *testing.T) {
+	svc := devctl.New(devctl.Config{GOOS: "android", StartError: devctl.ErrBridgeStart,
+		ShareMode: func(context.Context) (string, error) { return devctl.ShareNone, nil }})
+	r := svc.Report(context.Background())
+	if r.LastError != devctl.ErrBridgeStart || !strings.Contains(r.Reason, "could not start") {
+		t.Fatalf("report = %+v", r)
+	}
+	plain := devctl.New(devctl.Config{GOOS: "android", ShareMode: func(context.Context) (string, error) { return devctl.ShareNone, nil }})
+	if r := plain.Report(context.Background()); r.LastError == devctl.ErrBridgeStart || strings.Contains(r.Reason, "could not start") {
+		t.Fatalf("plain = %+v", r)
+	}
+	if !strings.Contains(devctl.Reason(devctl.ErrTransport), "pairing is kept") {
+		t.Fatal(devctl.Reason(devctl.ErrTransport))
+	}
+	if devctl.Reason(devctl.ErrTransport) == devctl.Reason(devctl.ErrNotPaired) {
+		t.Fatal("a transport error reads like a revocation")
+	}
+}

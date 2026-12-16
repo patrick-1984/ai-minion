@@ -72,7 +72,12 @@ internal class NativeWorker(private val context: Context) {
         prepareMinionFiles()
         val control = if (DeviceControl.available) DeviceControl.get(context) else null
         val token = control?.startBridge(bridgeSocket)
-        val extra = if (token != null) mapOf(BRIDGE_ENVIRONMENT to bridgeSocket.path) else emptyMap()
+        // AND-35: a bridge that could not start is reported as such, not as a build without device control.
+        val extra = when {
+            token != null -> mapOf(BRIDGE_ENVIRONMENT to bridgeSocket.path)
+            control != null && control.bridgeStartError.isNotEmpty() -> mapOf(BRIDGE_ERROR_ENVIRONMENT to control.bridgeStartError)
+            else -> emptyMap()
+        }
         val process = try { start("libminion.so", listOf("worker", "run"), extra = extra, keepStderr = true) } catch (e: Exception) {
             control?.stopBridge()
             throw e
@@ -387,6 +392,7 @@ internal class NativeWorker(private val context: Context) {
         /** The local key of the Worker this process started last ("" none): memory only, never on disk. */
         @Volatile private var appLocalKey = ""
         const val BRIDGE_ENVIRONMENT = "MINION_ADB_BRIDGE_SOCKET"
+        const val BRIDGE_ERROR_ENVIRONMENT = "MINION_ADB_BRIDGE_ERROR"
         const val MINION_FILES = "Minion files"
         const val FILE_TRANSFER_KEY = "file_transfer"
         const val FILE_TRANSFER_ON = "on"

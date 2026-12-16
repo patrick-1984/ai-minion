@@ -106,12 +106,13 @@ class AdbBridge(private val key: AdbKey, private val provenance: ProvenanceRegis
             val cnxn = try {
                 tls.startHandshake()
                 AdbMessage.read(tls.inputStream)
-            } catch (_: SocketTimeoutException) {
-                throw BridgeException("endpoint_unverified", "The endpoint on port $port did not finish the adb handshake.")
-            } catch (_: SSLException) {
-                throw BridgeException("not_paired", NOT_PAIRED)
-            } catch (_: IOException) {
-                throw BridgeException("not_paired", NOT_PAIRED)
+            } catch (e: IOException) {
+                // AND-35: only a refusal of this device's certificate ends the pairing; a broken transport keeps it.
+                throw when (HandshakeErrors.classify(e)) {
+                    HandshakeErrors.NOT_PAIRED -> BridgeException("not_paired", NOT_PAIRED)
+                    HandshakeErrors.UNVERIFIED -> BridgeException("endpoint_unverified", "The endpoint on port $port did not finish the adb handshake.")
+                    else -> BridgeException(HandshakeErrors.TRANSPORT, "The adb connection on port $port broke during the handshake; Minion tries again (the pairing is kept).")
+                }
             }
             if (cnxn.command != AdbMessage.A_CNXN) throw BridgeException("endpoint_unverified", "Unexpected adb handshake on port $port.")
             tls.soTimeout = 0
