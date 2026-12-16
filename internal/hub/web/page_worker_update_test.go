@@ -880,7 +880,21 @@ func TestUpdateAllDrainDoesNotReleaseASendInFlight(t *testing.T) {
 		defer close(done)
 		_ = post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
 	}()
-	time.Sleep(80 * time.Millisecond) // several drain passes while the send is on its way
+	// Wait until the page reserved w0, then let several drain passes run
+	// while the send is on its way.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		updateQueue.mu.Lock()
+		_, reserved := updateQueue.running["w0"]
+		updateQueue.mu.Unlock()
+		if reserved {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the page never reserved w0")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(80 * time.Millisecond)
 	updateQueue.mu.Lock()
 	_, held := updateQueue.running["w0"]
 	updateQueue.mu.Unlock()
