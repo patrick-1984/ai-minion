@@ -234,6 +234,11 @@ type WorkerFacts struct {
 	// user still holds the login block of v0.20.5 or earlier, which prints
 	// shell job lines (v0.20.6); "minion worker up" on the host replaces it.
 	LoginStartupOutdated bool `json:"login_startup_outdated,omitempty"`
+	// LocalPreviewOnly and NewSessionsOff are this Worker's own restrictions
+	// (preview_only and allow_new_sessions=off in its local settings), so
+	// the Hub can say which side owns a refusal (AND-25). Display only.
+	LocalPreviewOnly bool `json:"local_preview_only,omitempty"`
+	NewSessionsOff   bool `json:"new_sessions_off,omitempty"`
 }
 
 // HubHello is the Hub's reply. Chain is present in connect mode only.

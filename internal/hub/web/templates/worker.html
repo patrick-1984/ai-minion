@@ -53,6 +53,8 @@
     <p class="help">A new API key for this Worker only, with view, file list and pull, file push and app install, each named separately (no typing into sessions). It is shown once and expires like other keys; revoke it on the API keys page.</p>
   </form>
   <div id="automation-key-result" aria-live="polite"></div>{{end}}{{end}}
+  {{if .Can}}<h3 id="who-can-h">What callers can do here</h3>
+  <ul class="access-rows" aria-labelledby="who-can-h" data-worker-can>{{range .Can}}<li class="access-row"><span>{{.}}</span></li>{{end}}</ul>{{end}}
   <p>This Worker itself: {{.Self}}{{if .PreviewOnly}} <span class="badge plain">preview only</span>{{end}}</p>
   <h3 id="who-workers-h">Workers</h3>
   {{if .Peers}}<ul class="access-rows" aria-labelledby="who-workers-h">

@@ -222,6 +222,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		hostInfo.applyTo(&f)
 		applyListHealth(&f, health)
 		f.LoginStartupOutdated = s.LoginStartupOutdated
+		// The Worker's own restrictions, so the Hub names the side of a
+		// refusal (AND-25).
+		f.LocalPreviewOnly, f.NewSessionsOff = policy.LocalPreviewOnly(), !policy.NewSessionsAllowed()
 		return f
 	}
 	dbg := setupDebugRemote(log, s, ex)

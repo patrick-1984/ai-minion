@@ -138,6 +138,9 @@ type WorkerRow struct {
 	// Unattended is true when an administrator assigned the Unattended
 	// preset (contract C1).
 	Unattended bool
+	// LocalPreviewOnly and NewSessionsOff are the connected Worker's own
+	// restrictions (AND-25: the side that owns a refusal).
+	LocalPreviewOnly, NewSessionsOff bool
 	// InstallsApps is true for an Android Worker that announced
 	// app.install.v1 and serves app_install (v0.25.0).
 	InstallsApps bool
@@ -1291,8 +1294,9 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			NewSessionRefused: w.NewSessionRefused,
 			SessionsSynced:    w.SessionsSynced, SessionsListError: w.SessionsListError,
 			LoginStartupOutdated: w.LoginStartupOutdated,
-			SelfUpdate:           proto.HasFeature(w.Features, proto.FeatureSelfUpdate),
-			Android:              w.OS == "android", AppUpdate: w.AppUpdate, Unattended: w.Unattended,
+			LocalPreviewOnly:     w.LocalPreviewOnly, NewSessionsOff: w.NewSessionsOff,
+			SelfUpdate: proto.HasFeature(w.Features, proto.FeatureSelfUpdate),
+			Android:    w.OS == "android", AppUpdate: w.AppUpdate, Unattended: w.Unattended,
 			InstallsApps: workerInstallsApps(w),
 		})
 		if row := &d.Workers[len(d.Workers)-1]; d.Admin && w.Online && !w.Pending && (row.SelfUpdate || row.Android) {

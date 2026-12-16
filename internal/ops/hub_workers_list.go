@@ -109,6 +109,11 @@ type WorkerInfo struct {
 	// or earlier (it prints "Done" job lines in new shells); "minion worker
 	// up" on that host replaces it.
 	LoginStartupOutdated bool `json:"login_startup_outdated,omitempty"`
+	// LocalPreviewOnly and NewSessionsOff are the connected Worker's own
+	// restrictions as it reported them (preview_only, allow_new_sessions
+	// off in its local settings), so a refusal names the side that owns it.
+	LocalPreviewOnly bool `json:"local_preview_only,omitempty"`
+	NewSessionsOff   bool `json:"new_sessions_off,omitempty"`
 	// Pending is true while the Worker waits for approval by its owner or an
 	// admin (F-02): it may be connected, but the Hub routes no operation to it.
 	Pending bool `json:"pending,omitempty"`

@@ -152,6 +152,10 @@ type WorkerMapView struct {
 	// You are the effective rights of the person looking, on this Worker
 	// (AND-23): one line per kind of action, separately.
 	You []string
+	// Can is what callers can do on this Worker now: create, view, type,
+	// upload and install, each with the side (Hub or device) that owns a
+	// refusal (AND-25).
+	Can []string
 	// KeyWorker is the Worker an automation key would reach (one Hub
 	// delegation action, AND-23): a new API key for this Worker with read,
 	// file and app install actions, shown once.
@@ -195,6 +199,51 @@ func workerAccessMap(r *http.Request, id, name string) *WorkerMapView {
 		}
 	}
 	return v
+}
+
+// workerCapabilities says what callers can do on the Worker w now, one line
+// each for create, view, type, upload and install, and which side owns a
+// refusal (AND-25): the Hub (its preview-only restriction, its hidden-sessions
+// policy) or the device (its own preview_only and allow_new_sessions). A
+// device restriction is as the Worker reported it when it connected.
+func workerCapabilities(w WorkerRow, hubPreview bool) []string {
+	preview := ""
+	switch {
+	case hubPreview:
+		preview = "refused: the Hub made this Worker preview only (Access, preview only)"
+	case w.LocalPreviewOnly:
+		preview = "refused: this device is set to preview only (its own setting preview_only)"
+	}
+	create := "allowed"
+	switch {
+	case preview != "":
+		create = preview
+	case w.NewSessionsOff:
+		create = "refused by this device (allow_new_sessions is off); existing sessions keep working"
+	case w.NewSessionRefused != "":
+		create = "refused by the Hub's hidden-sessions policy (see Hidden sessions)"
+	}
+	typing, upload := "allowed in shared sessions", "allowed (within the file transfer settings of the device and the Hub)"
+	if preview != "" {
+		typing, upload = preview, preview
+	}
+	out := []string{
+		"Create sessions: " + create,
+		"View sessions: the sessions this device shares (change them under Sharing)",
+		"Type in sessions: " + typing,
+		"Upload files: " + upload,
+	}
+	if w.Android {
+		install := "allowed"
+		switch {
+		case preview != "":
+			install = preview
+		case !w.InstallsApps && w.Online:
+			install = "not offered by this device's Minion app (update it)"
+		}
+		out = append(out, "Install apps: "+install)
+	}
+	return out
 }
 
 // yourRights is what the person uid may do on the Worker of the map, one
@@ -403,6 +452,9 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 		}
 		if operate {
 			p.AccessMap = workerAccessMap(r, id, v.Worker.Name)
+			if p.AccessMap.Error == "" && !p.AccessMap.NoMap {
+				p.AccessMap.Can = workerCapabilities(v.Worker, p.AccessMap.PreviewOnly)
+			}
 		}
 		if v.Worker.Android && isAdminRequest(r) {
 			p.AppUpdateURL = WorkerAppUpdatePath(id)

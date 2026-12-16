@@ -126,3 +126,38 @@ func TestWorkerPageShowsYourRightsAndOneAutomationKeyAction(t *testing.T) {
 		t.Errorf("no rights = %v", got)
 	}
 }
+
+// AND-25: create, view, type, upload and install are shown separately, and
+// a refusal names its side: the Hub's preview only, the device's own
+// preview_only or allow_new_sessions, the Hub's hidden-sessions policy.
+func TestWorkerCapabilitiesNameTheSide(t *testing.T) {
+	tablet := WorkerRow{Android: true, InstallsApps: true, Online: true}
+	got := strings.Join(workerCapabilities(tablet, false), "\n")
+	for _, want := range []string{"Create sessions: allowed", "View sessions:", "Type in sessions: allowed", "Upload files: allowed", "Install apps: allowed"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("plain tablet lacks %q:\n%s", want, got)
+		}
+	}
+	if got := strings.Join(workerCapabilities(tablet, true), "\n"); strings.Count(got, "the Hub made this Worker preview only") != 4 {
+		t.Errorf("Hub preview only:\n%s", got)
+	}
+	local := tablet
+	local.LocalPreviewOnly = true
+	if got := strings.Join(workerCapabilities(local, false), "\n"); !strings.Contains(got, "this device is set to preview only") || strings.Contains(got, "the Hub made") {
+		t.Errorf("device preview only:\n%s", got)
+	}
+	off := tablet
+	off.NewSessionsOff = true
+	got = strings.Join(workerCapabilities(off, false), "\n")
+	if !strings.Contains(got, "Create sessions: refused by this device (allow_new_sessions is off); existing sessions keep working") || !strings.Contains(got, "Type in sessions: allowed") {
+		t.Errorf("new sessions off:\n%s", got)
+	}
+	hidden := tablet
+	hidden.NewSessionRefused = "New sessions on tv would be hidden"
+	if got := strings.Join(workerCapabilities(hidden, false), "\n"); !strings.Contains(got, "hidden-sessions policy") {
+		t.Errorf("hidden refusal:\n%s", got)
+	}
+	if got := workerCapabilities(WorkerRow{}, false); len(got) != 4 {
+		t.Errorf("desktop Worker shows install: %v", got)
+	}
+}
