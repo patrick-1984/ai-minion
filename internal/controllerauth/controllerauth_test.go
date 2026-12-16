@@ -103,14 +103,16 @@ func TestSignAndVerifyOp(t *testing.T) {
 func TestCheckOpRefusesBadShapes(t *testing.T) {
 	f := newFixed(t)
 	for name, mut := range map[string]func(*proto.ControllerOpPayload){
-		"no nonce":     func(p *proto.ControllerOpPayload) { p.Nonce = nil },
-		"bad package":  func(p *proto.ControllerOpPayload) { p.Package = "notepad" },
-		"bad digest":   func(p *proto.ControllerOpPayload) { p.SHA256 = "ABC" },
-		"no signers":   func(p *proto.ControllerOpPayload) { p.Signers = nil },
-		"long ttl":     func(p *proto.ControllerOpPayload) { p.TTLMS = time.Hour.Milliseconds() },
-		"unknown op":   func(p *proto.ControllerOpPayload) { p.Op = "shell" },
-		"bad action":   func(p *proto.ControllerOpPayload) { p.Op, p.Action = proto.ControllerOpPackages, "uninstall" },
-		"hide nothing": func(p *proto.ControllerOpPayload) { p.Op, p.Action, p.Package = proto.ControllerOpPackages, PackagesHide, "" },
+		"no nonce":    func(p *proto.ControllerOpPayload) { p.Nonce = nil },
+		"bad package": func(p *proto.ControllerOpPayload) { p.Package = "notepad" },
+		"bad digest":  func(p *proto.ControllerOpPayload) { p.SHA256 = "ABC" },
+		"no signers":  func(p *proto.ControllerOpPayload) { p.Signers = nil },
+		"long ttl":    func(p *proto.ControllerOpPayload) { p.TTLMS = time.Hour.Milliseconds() },
+		"unknown op":  func(p *proto.ControllerOpPayload) { p.Op = "shell" },
+		"bad action":  func(p *proto.ControllerOpPayload) { p.Op, p.Action = proto.ControllerOpPackages, "uninstall" },
+		"hide nothing": func(p *proto.ControllerOpPayload) {
+			p.Op, p.Action, p.Package = proto.ControllerOpPackages, PackagesHide, ""
+		},
 	} {
 		p := installPayload()
 		mut(&p)

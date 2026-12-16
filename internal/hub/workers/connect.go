@@ -271,13 +271,13 @@ type Handler struct {
 	// controllerV1 says that app_job_v1 serves the Android controller kinds
 	// (Service.SetControllerV1).
 	controllerV1 atomic.Bool
-	cfg       Config
-	telemetry telemetryBox
-	log       *slog.Logger
-	mu        sync.RWMutex
-	modes     map[transport.Mode]ModeHandler
-	codes     *Enroller      // claims the invitation codes of enroll_code (epic E1)
-	regs      *Registrations // the limits of the register mode before key work (epic E2)
+	cfg          Config
+	telemetry    telemetryBox
+	log          *slog.Logger
+	mu           sync.RWMutex
+	modes        map[transport.Mode]ModeHandler
+	codes        *Enroller      // claims the invitation codes of enroll_code (epic E1)
+	regs         *Registrations // the limits of the register mode before key work (epic E2)
 	// policy delivers the access maps (epic E4); nil without AccessMaps.
 	policy *policyPush
 	done   chan struct{}

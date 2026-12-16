@@ -232,3 +232,23 @@ or is 204 when nothing changed. data-devices lists the ids of its devices, so th
 {{end}}{{if .Waiting}}<p class="invite-waiting"><span class="invite-spinner" aria-hidden="true"></span><span>Waiting for {{if .Devices}}another{{else}}a{{end}} device to use this code…{{if gt .MaxUses 1}} {{.Left}} of {{.MaxUses}} uses left.{{end}}</span></p>
 {{else if .Ended}}<p class="invite-ended">{{.Ended}} <a href="/workers/add">Create a new code</a> to add another device.</p>
 {{end}}{{end}}
+
+{{/* Dedicated Android device (fully managed; page_dedicated_android.go): one action makes the provisioning QR code. */}}
+{{define "dedicated_android_panel"}}<section class="panel" aria-labelledby="dedicated-android" data-dedicated-android>
+  <h2 id="dedicated-android">Dedicated Android device (fully managed)</h2>
+  <p class="muted">For a new or reset Android 12+ device that only runs Minion: on its first setup screen, tap six times and scan this code. The device installs the Minion controller and the Minion app from this Hub's release, joins approved, and then installs and updates apps from the Hub with nobody at the device. The code works once, for 24 hours. Never reset a device whose data you need.</p>
+  <form method="post" hx-post="/workers/add/dedicated-android" hx-target="#dedicated-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
+    <button type="submit">{{template "icon" "i-plus"}}<span>Make the provisioning QR code</span></button>
+  </form>
+  <div id="dedicated-result"></div>
+</section>{{end}}
+{{define "dedicated_created"}}<div class="secret" data-dedicated-created>
+  <p class="sr-only" role="status">The provisioning QR code was made. It is shown below.</p>
+  <p><strong>Scan this code in the device's setup wizard.</strong> It installs release {{.Tag}} and works once, until {{.Expires}}. The Worker joins approved (invitation {{.PairingID}}).</p>
+  <div class="dedicated-qr">{{.SVG}}</div>
+  <details><summary>What the code holds</summary>
+    <p class="muted">The controller's download address and SHA-256 <code>{{.ControllerSHA256}}</code>, the Minion app's SHA-256 <code>{{.WorkerSHA256}}</code> (both from the release's signed checksums), the release signer, this Hub's address and key, a single-use invitation code and a single-use enrollment secret.</p>
+    <div class="copy-field"><pre class="copy-value" id="dedicated-text">{{.Text}}</pre><button type="button" class="copy-btn" data-copy="#dedicated-text" data-copy-target="#dedicated-text" aria-label="Copy the provisioning text" title="Copy">{{template "copy-icons"}}</button></div>
+  </details>
+  <p><a class="btn" href="/workers/add" data-dedicated-done>Done</a></p>
+</div>{{end}}

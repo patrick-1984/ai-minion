@@ -31,11 +31,11 @@ type AppInstallJobRow struct {
 	SubmissionID  string
 	// Intent is the effective install intent the caller asked for (install,
 	// update_only, reinstall; migration 0060), "" for a job routed before.
-	Intent    string
-	CreatedAt time.Time
-	OutcomeRev    int
-	Outcome       string
-	Phase         string
+	Intent     string
+	CreatedAt  time.Time
+	OutcomeRev int
+	Outcome    string
+	Phase      string
 }
 
 // appInstallJobsKeepDays is how long a job row is kept.

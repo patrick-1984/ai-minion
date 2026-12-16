@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
+	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/web"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
@@ -140,10 +142,46 @@ func initWeb(_ context.Context, env *Env, wr *web.Registry) error {
 	// revokes the keys, with the key service itself (absent in a Hub
 	// assembled without the invitations module).
 	releaseKeys := func() {}
+	releaseProvisioner := func() {}
 	if inv, err := Require[*workers.Invitations](env); err == nil {
 		releaseKeys = web.SetOneTimeKeys(inv)
+		// The dedicated-device provisioning QR code (Android controller):
+		// the verified sources of the release the Hub serves to Android, a
+		// single-use code and binding.
+		if st, err := Require[*store.Store](env); err == nil {
+			if id, err := Require[*hubid.Service](env); err == nil {
+				releaseProvisioner = web.SetControllerProvisioner(&workers.ControllerProvisioner{
+					Codes: inv, Store: st,
+					Root: func() (ed25519.PublicKey, error) {
+						snap, err := id.Current()
+						if err != nil {
+							return nil, err
+						}
+						return snap.RootPub, nil
+					},
+					Sources: func(ctx context.Context) (version.AndroidSources, error) {
+						if v, err := updateSetting.Resolve(config.KeyUpdateCheck); err != nil || v.Value == "off" {
+							return version.AndroidSources{}, errors.New("the update check is off, so the Hub cannot verify the release's APKs")
+						}
+						tag := web.AndroidReleaseTag()
+						if tag == "" {
+							return version.AndroidSources{}, errors.New("this Hub build serves no release")
+						}
+						src, err := version.NewGitHubSource(releasesAPI, "minion-hub/"+version.Version)
+						if err != nil {
+							return version.AndroidSources{}, err
+						}
+						up := &version.Updater{Source: src,
+							Verifier: version.SigstoreVerifierFactory(version.TUFTrustedRoot{Dir: updateCache}),
+							Cache:    version.Cache{Dir: updateCache}}
+						return up.VerifiedAndroidSources(ctx, tag)
+					},
+				})
+			}
+		}
 	}
 	env.OnStop(func(context.Context) error {
+		releaseProvisioner()
 		releaseKeys()
 		releaseMon()
 		releaseInstaller()
