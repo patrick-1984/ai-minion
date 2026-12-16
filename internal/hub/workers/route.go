@@ -459,8 +459,15 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 		deliveries, _ = rt.unattended.ListPolicyDeliveries(ctx)
 	}
 	var appUpdates map[string]string
+	var effective map[string]store.WorkerAppUpdate
 	if rt.appUpdate != nil {
-		appUpdates, _ = rt.appUpdate.WorkerAppUpdatePolicies(ctx)
+		if eff, ok := rt.appUpdate.(interface {
+			EffectiveWorkerAppUpdates(ctx context.Context) (map[string]store.WorkerAppUpdate, error)
+		}); ok {
+			effective, _ = eff.EffectiveWorkerAppUpdates(ctx)
+		} else {
+			appUpdates, _ = rt.appUpdate.WorkerAppUpdatePolicies(ctx)
+		}
 	}
 	out := make([]ops.WorkerInfo, 0, len(recs))
 	numbers := rt.codes.WorkerNumbers(ctx)
@@ -482,6 +489,23 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.AllowHiddenSessions = &v
 		}
 		info.AppUpdate = appUpdates[w.ID]
+		if e, ok := effective[w.ID]; ok && e.Source != store.AppUpdateSourceLegacyManual {
+			// AND-37: the effective policy, what decides it and whose choice it is.
+			info.AppUpdate, info.AppUpdateSource, info.AppUpdateBy = e.Policy, e.Source, e.UpdatedBy
+			if e.UpdatedBy != "" {
+				name, ok := owners[e.UpdatedBy]
+				if !ok {
+					name = rt.ownerLabel(ctx, e.UpdatedBy)
+					owners[e.UpdatedBy] = name
+				}
+				info.AppUpdateByName = name
+			}
+			if !e.UpdatedAt.IsZero() {
+				at := ops.Timestamp(e.UpdatedAt)
+				info.AppUpdateAt = &at
+			}
+			info.AppUpdateAskMigrated, info.AppUpdateAskAcked = e.MigratedAsk, e.AskAcked
+		}
 		info.Unattended = unattended[w.ID]
 		{
 			on, online := rt.backend.Get(w.ID)

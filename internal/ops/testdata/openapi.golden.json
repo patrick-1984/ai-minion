@@ -7302,6 +7302,25 @@
           "app_update": {
             "type": "string"
           },
+          "app_update_ask_acked": {
+            "type": "boolean"
+          },
+          "app_update_ask_migrated": {
+            "type": "boolean"
+          },
+          "app_update_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "app_update_by": {
+            "type": "string"
+          },
+          "app_update_by_name": {
+            "type": "string"
+          },
+          "app_update_source": {
+            "type": "string"
+          },
           "approved_at_once": {
             "type": "boolean"
           },

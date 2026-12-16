@@ -222,8 +222,8 @@ const (
 	// apkAppLocalApproval: an unmigrated legacy Ask waits for a person to
 	// press Install update in the app; no Android prompt exists yet.
 	apkAppLocalApproval = "waiting_local_approval"
-	apkAppFailed            = "failed"
-	apkAppInstalled         = "installed"
+	apkAppFailed        = "failed"
+	apkAppInstalled     = "installed"
 )
 
 // apkAppFinal is every attempt state that ends an attempt without an install,

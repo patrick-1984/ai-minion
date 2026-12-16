@@ -27,9 +27,17 @@ const HubPolicyFileName = "hub-policy.json"
 
 // HubPolicyDoc is the content of hub-policy.json, schema 1.
 type HubPolicyDoc struct {
-	Schema     int    `json:"schema"`
-	Unattended bool   `json:"unattended"`
+	Schema     int  `json:"schema"`
+	Unattended bool `json:"unattended"`
+	// MigrateAsk: the Hub mapped the device's legacy Ask to Hub Manual
+	// (AND-38); the app switches its own setting to Automatic once.
+	MigrateAsk bool   `json:"migrate_ask,omitempty"`
 	UpdatedAt  string `json:"updated_at"`
+}
+
+// HubPolicyValues is what the Hub states for the app.
+type HubPolicyValues struct {
+	Unattended, MigrateAsk bool
 }
 
 // HubPolicyPath is <stateDir>/device/hub-policy.json.
@@ -54,18 +62,19 @@ func ReadHubPolicyFile(stateDir string) (HubPolicyDoc, bool) {
 // WriteHubPolicyFile stores the Hub's Unattended value for the app. It
 // writes nothing when the file already holds the same value; written reports
 // whether it replaced the file.
-func WriteHubPolicyFile(stateDir string, unattended bool, now time.Time) (written bool, err error) {
+func WriteHubPolicyFile(stateDir string, v HubPolicyValues, now time.Time) (written bool, err error) {
 	if stateDir == "" {
 		return false, errors.New("agent: no state directory for the hub policy file")
 	}
-	if cur, ok := ReadHubPolicyFile(stateDir); ok && cur.Unattended == unattended {
+	if cur, ok := ReadHubPolicyFile(stateDir); ok && cur.Unattended == v.Unattended && cur.MigrateAsk == v.MigrateAsk {
 		return false, nil
 	}
 	dir := filepath.Dir(HubPolicyPath(stateDir))
 	if err := os.MkdirAll(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return false, fmt.Errorf("agent: create the device folder: %w", err)
 	}
-	b, err := json.Marshal(HubPolicyDoc{Schema: 1, Unattended: unattended, UpdatedAt: now.UTC().Format("2006-01-02T15:04:05.000Z07:00")})
+	b, err := json.Marshal(HubPolicyDoc{Schema: 1, Unattended: v.Unattended, MigrateAsk: v.MigrateAsk,
+		UpdatedAt: now.UTC().Format("2006-01-02T15:04:05.000Z07:00")})
 	if err != nil {
 		return false, err
 	}
@@ -117,7 +126,7 @@ func (r *HubPolicyReceiver) ApplyHubPolicy(f proto.HubPolicyApply) (proto.HubPol
 			return proto.HubPolicyAck{}, proto.NewError(proto.CodeForbidden, "the hub.policy frame is for another Worker")
 		}
 	}
-	if _, err := WriteHubPolicyFile(r.stateDir, f.Unattended, r.now()); err != nil {
+	if _, err := WriteHubPolicyFile(r.stateDir, HubPolicyValues{Unattended: f.Unattended, MigrateAsk: f.MigrateAsk}, r.now()); err != nil {
 		return proto.HubPolicyAck{}, proto.NewError(proto.CodeInternal, "the Worker could not store the Hub policy")
 	}
 	return proto.HubPolicyAck{Revision: f.Revision}, nil

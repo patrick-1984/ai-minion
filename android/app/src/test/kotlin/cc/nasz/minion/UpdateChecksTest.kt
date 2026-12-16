@@ -153,6 +153,13 @@ class UpdateChecksTest {
         assertNull(UpdateChecks.silentTargetSdk(38))
     }
 
+    // AND-38: the restart impact is shown inline instead of a confirmation.
+    @Test fun restartImpact() {
+        assertTrue(UpdateChecks.restartImpact(2).contains("2 terminal sessions end"))
+        assertTrue(UpdateChecks.restartImpact(1).contains("1 terminal session end"))
+        assertTrue(UpdateChecks.restartImpact(0).startsWith("Installing restarts Minion;"))
+    }
+
     @Test fun throttle() {
         assertEquals(0, UpdateChecks.throttleWait(0, -1, 100_000, 7))
         assertEquals(40_000, UpdateChecks.throttleWait(100_000, 7, 120_000, 7))

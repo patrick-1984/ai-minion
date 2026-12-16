@@ -61,6 +61,15 @@ class MinionFilesRulesTest {
         assertEquals("Download/Minion/notepad.apk", MinionFilesRules.exportLocation("notepad.apk", null))
     }
 
+    // D14: the signed candidate and its state, or truthful passive guidance; never the copied file.
+    @Test fun signedCandidate() {
+        assertTrue(MinionFilesRules.signedCandidateLine(false, "", "", "", false).startsWith("No signed Minion update is staged"))
+        assertEquals("Signed Minion v0.36.0: staged, waits until no session is busy.",
+            MinionFilesRules.signedCandidateLine(true, "v0.36.0", ApkUpdater.READY, "", false))
+        assertTrue(MinionFilesRules.signedCandidateLine(true, "v0.36.0", ApkUpdater.WAITING_APPROVAL, "", true).contains("Install update"))
+        assertTrue(MinionFilesRules.signedCandidateLine(true, "v0.36.0", ApkUpdater.WAITING_THROTTLE, "", false).contains("60 s"))
+    }
+
     @Test fun lines() {
         assertEquals("n.apk: Android asks to confirm it on this device (job j1)",
             MinionFilesRules.installLine("n.apk", "waiting_for_android", "Android asks", "j1"))

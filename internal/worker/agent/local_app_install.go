@@ -75,7 +75,7 @@ func (l localExecutor) localAppFiles(args json.RawMessage) (json.RawMessage, err
 		return nil, apiErr(proto.CodeForbidden, "", "only the Minion app's files browser lists the folder this way; use minion apps status")
 	}
 	in.ID, in.WorkerID = "", ""
-	if err := in.AppInstallStatusArgs.Validate(); err != nil {
+	if err := in.Validate(); err != nil {
 		return nil, apiErr(proto.CodeInvalidArgument, "", err.Error())
 	}
 	out := ops.AppInstallStatus{Files: []ops.AppInstallFile{}}

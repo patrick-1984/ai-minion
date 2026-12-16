@@ -18,7 +18,9 @@ class InstallCapabilitiesTest {
         val caps = InstallCapabilities.all(facts())
         assertEquals(InstallCapabilities.USER_ACTION, caps["new_app"]!!.state)
         assertEquals(InstallCapabilities.CONDITIONAL, caps["existing_app"]!!.state)
-        assertEquals(InstallCapabilities.SILENT, caps["self_update"]!!.state)
+        // D15: unknown until the verified candidate supplies its own target.
+        assertEquals(InstallCapabilities.UNKNOWN, caps["self_update"]!!.state)
+        assertEquals(InstallCapabilities.SILENT, InstallCapabilities.all(facts(incoming = 35))["self_update"]!!.state)
         assertFalse(InstallCapabilities.offerSourceAction(facts()))
     }
 
@@ -57,6 +59,7 @@ class InstallCapabilitiesTest {
 
     // Cold boot: facts not read yet are unknown, never guessed silent.
     @Test fun coldBootUnknownFacts() {
+        // Nothing read yet is unknown, never guessed silent.
         val caps = InstallCapabilities.all(facts(source = null, update = null, target = null))
         assertEquals(InstallCapabilities.UNKNOWN, caps["self_update"]!!.state)
         assertNull(InstallCapabilities.eligibility(facts(source = null, update = null, target = null)).silent)
@@ -93,10 +96,16 @@ class InstallCapabilitiesTest {
         assertEquals(true, e.permission)
         assertEquals(35, e.incomingTarget)
         // A manually installed build (another installer of record) still qualifies: an app updating itself.
-        assertEquals(true, InstallCapabilities.eligibility(facts(installer = "com.google.android.packageinstaller")).silent)
-        // Without the incoming APK the current build's target stands in.
-        assertEquals(35, InstallCapabilities.eligibility(facts(target = 35, incoming = null)).incomingTarget)
+        assertEquals(true, InstallCapabilities.eligibility(facts(installer = "com.google.android.packageinstaller", incoming = 35)).silent)
+        // D15: the installed target never stands in for the incoming one; both are reported apart.
+        val unknown = InstallCapabilities.eligibility(facts(api = 36, target = 35, incoming = null))
+        assertNull(unknown.silent)
+        assertNull(unknown.incomingTarget)
+        assertEquals(35, unknown.installedTarget)
+        assertEquals("incoming_target_unknown", unknown.reason)
         assertEquals(false, InstallCapabilities.eligibility(facts(update = false)).silent)
+        // The source-permission restriction stays on silent eligibility.
+        assertEquals(false, InstallCapabilities.eligibility(facts(source = false, incoming = 35)).silent)
     }
 
     // AND-21: denial, a muted channel, a regrant and a TV.

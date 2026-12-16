@@ -38,6 +38,8 @@ type HubPolicy struct {
 	// C1); false from an older Hub. The Worker keeps it for the app in
 	// <state>/device/hub-policy.json (hub_policy_file.go).
 	Unattended bool `json:"unattended,omitempty"`
+	// MigrateAsk: the Hub mapped the device's legacy Ask (AND-38).
+	MigrateAsk bool `json:"migrate_ask,omitempty"`
 }
 
 // Enrollment is the Worker's pairing with its Hub: the pinned Hub key and what

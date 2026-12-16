@@ -20,9 +20,11 @@ func TestAndroidWorkerUpdateWarnsAboutSessions(t *testing.T) {
 	admin := Dashboard{Admin: true, Workers: []WorkerRow{tv, off}}
 	s, _ := listServer(t, Dashboard{}, admin)
 	body := get(t, s, "/workers?scope=all", "X-Test-Session", adminHeader).Body.String()
-	mustHave(t, body, `action="/workers/w1/update"`, `data-control="update-now"`, `sessions will restart; kept sessions come back`,
+	mustHave(t, body, `action="/workers/w1/update"`, `data-control="update-now"`, `sessions end; kept sessions come back`, `data-restart-impact`,
 		`(updates from the Hub are off for this worker)`)
 	mustNotHave(t, body, `action="/workers/w2/update"`)
+	// AND-38: the restart impact is inline; neither Update nor Update now asks a second time.
+	mustNotHave(t, body, `hx-confirm="Update the Minion app`)
 }
 
 // Update now sends now=true.
@@ -62,5 +64,36 @@ func TestUpdateStatusTextAndroidStates(t *testing.T) {
 	}
 	if got := updateStatusText(ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.23.5"}, to); got != "" {
 		t.Errorf("other target: %q", got)
+	}
+}
+
+// AND-37/38: the App updates panel shows the effective policy, what decides
+// it and whose choice it is, to the owner too (with who can change it), and
+// the legacy Ask migration with its acknowledgement.
+func TestWorkerAppUpdatePanelShowsTheEffectivePolicy(t *testing.T) {
+	render := func(v WorkerAppUpdateView) string {
+		t.Helper()
+		var b strings.Builder
+		if err := workerAppUpdateTemplates().ExecuteTemplate(&b, "worker_app_update_panel", v); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	owner := render(WorkerAppUpdateView{WorkerID: "w1", Worker: "tablet", URL: "/w/w1/app-update", Policy: "auto", Source: "unattended", By: "alice"})
+	for _, want := range []string{"<strong>automatic</strong>", "from the Unattended preset", "by alice", "Only an administrator can change this"} {
+		if !strings.Contains(owner, want) {
+			t.Errorf("owner view lacks %q: %s", want, owner)
+		}
+	}
+	if strings.Contains(owner, "<form") {
+		t.Error("the owner gets the form")
+	}
+	ask := render(WorkerAppUpdateView{WorkerID: "w1", Worker: "tablet", URL: "/w/w1/app-update", Policy: "manual", Source: "legacy_ask", Admin: true})
+	if !strings.Contains(ask, "Ask setting keeps it manual") || !strings.Contains(ask, "<form") || strings.Contains(ask, "Only an administrator") {
+		t.Errorf("legacy ask view: %s", ask)
+	}
+	migrated := render(WorkerAppUpdateView{WorkerID: "w1", Policy: "manual", Source: "hub_manual", By: "bob", AskMigrated: true, AskAcked: true, Admin: true})
+	if !strings.Contains(migrated, "moved to Hub Manual and the app confirmed it") || !strings.Contains(migrated, `value="manual" checked`) {
+		t.Errorf("migrated view: %s", migrated)
 	}
 }

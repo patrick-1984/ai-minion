@@ -81,6 +81,13 @@ func (r *Restrictions) Policy(ctx context.Context, w store.WorkerRow) (Policy, e
 		if pol.Unattended, err = r.unatt.IsWorkerUnattended(ctx, w.ID); err != nil {
 			return Policy{}, fmt.Errorf("workers: read the unattended preset: %w", err)
 		}
+		if m, ok := r.unatt.(interface {
+			WorkerAskMigrated(ctx context.Context, workerID string) (bool, error)
+		}); ok {
+			if pol.MigrateAsk, err = m.WorkerAskMigrated(ctx, w.ID); err != nil {
+				return Policy{}, fmt.Errorf("workers: read the Ask migration: %w", err)
+			}
+		}
 	}
 	return pol, nil
 }

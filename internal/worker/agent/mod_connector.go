@@ -318,7 +318,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)
 			// The app of this build reads the Unattended preset (C1).
 			if hubPol != nil && !w.Pending {
-				if _, err := WriteHubPolicyFile(s.StateDir, w.Policy.Unattended, time.Now()); err != nil {
+				if _, err := WriteHubPolicyFile(s.StateDir, HubPolicyValues{Unattended: w.Policy.Unattended, MigrateAsk: w.Policy.MigrateAsk}, time.Now()); err != nil {
 					log.Warn("cannot keep the Hub policy for the app", "error", err.Error())
 				}
 			}

@@ -40,6 +40,17 @@ class PendingActionRulesTest {
         assertFalse(PendingActionRules.shouldNotify(a.copy(launched = true), deliverable = true))
     }
 
+    // D11: a notification tap launches only its own action; a stale or consumed token launches nothing (never
+    // another job's confirmation); an ordinary resume launches the oldest.
+    @Test fun resumeWithAndWithoutAToken() {
+        assertEquals(b, PendingActionRules.toLaunch(listOf(a, b), "b".repeat(32), unlocked = true))
+        assertNull(PendingActionRules.toLaunch(listOf(a, b), "c".repeat(32), unlocked = true))
+        assertNull(PendingActionRules.toLaunch(listOf(a, b.copy(launched = true)), "b".repeat(32), unlocked = true))
+        assertEquals(a, PendingActionRules.toLaunch(listOf(b, a), null, unlocked = true))
+        assertEquals(a, PendingActionRules.toLaunch(listOf(b, a), "", unlocked = true))
+        assertNull(PendingActionRules.toLaunch(listOf(a, b), "b".repeat(32), unlocked = false))
+    }
+
     // One notification per job: distinct ids, never the Worker's own.
     @Test fun notificationIdsPerAction() {
         assertNotEquals(PendingActionRules.notificationId(a.key), PendingActionRules.notificationId(b.key))

@@ -4,8 +4,11 @@ package web
 // administrator chooses how the Hub updates an Android Worker (the Minion
 // app): Automatic (the Hub sends its release by itself; the app installs it
 // when no client is attached and no agent is busy), Manual (the Update button
-// only, the default) or Off (the Hub refuses to update it). The owner's
-// Updates setting in the app still wins. Every change is audited by the Hub
+// only, the default) or Off (the Hub refuses to update it). The panel shows
+// the effective policy of AND-37 (explicit Off, then explicit Manual or the
+// device's legacy Ask, then the Unattended preset, then legacy Manual), what
+// decides it and whose choice it is, to the owner too, with who can change
+// it. The app's own Off still wins. Every change is audited by the Hub
 // (worker_app_update_set).
 
 import (
@@ -30,8 +33,12 @@ type WorkerAppUpdateView struct {
 	WorkerID string
 	Worker   string
 	URL      string
-	// Policy is auto, manual or off.
+	// Policy is the effective policy: auto, manual or off (AND-37).
 	Policy string
+	// Source says what decides it (store.AppUpdateSource*), By whose choice
+	// it is (a name), AskMigrated and AskAcked the legacy Ask migration.
+	Source, By            string
+	AskMigrated, AskAcked bool
 	// Admin is whether this person may change it.
 	Admin   bool
 	Results []ActionResult
@@ -51,7 +58,11 @@ func workerAppUpdatePolicy(w ops.WorkerInfo) string {
 
 func workerAppUpdateView(r *http.Request, t target) WorkerAppUpdateView {
 	v := WorkerAppUpdateView{WorkerID: t.worker.ID, Worker: t.worker.Name, URL: WorkerAppUpdatePath(t.worker.ID),
-		Policy: workerAppUpdatePolicy(t.worker), Admin: isAdminRequest(r)}
+		Policy: workerAppUpdatePolicy(t.worker), Admin: isAdminRequest(r), Source: t.worker.AppUpdateSource,
+		By: t.worker.AppUpdateByName, AskMigrated: t.worker.AppUpdateAskMigrated, AskAcked: t.worker.AppUpdateAskAcked}
+	if v.By == "" {
+		v.By = t.worker.AppUpdateBy
+	}
 	if v.Worker == "" {
 		v.Worker = t.worker.ID
 	}
