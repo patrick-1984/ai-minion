@@ -76,11 +76,13 @@ func TestAppsInstallUnattended(t *testing.T) {
 	b := &fakeOpsBackend{call: func(string, json.RawMessage) (json.RawMessage, error) {
 		return json.Marshal(ops.AppInstallResult{Outcome: ops.AppInstallInstalling})
 	}}
-	if out, err := runDevice(t, appsDeps(b), "apps", "install", "--target", id, "n.apk", "--unattended"); err != nil {
+	sum := strings.Repeat("ab", 32)
+	if out, err := runDevice(t, appsDeps(b), "apps", "install", "--target", id, "n.apk", "--unattended", "--sha256", sum); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	var a ops.AppInstallArgs
-	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.Intent != ops.AppInstallUnattendedPrefix+ops.AppInstallIntentInstall || !a.IsUnattended() {
+	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.Intent != ops.AppInstallUnattendedPrefix+ops.AppInstallIntentInstall || !a.IsUnattended() ||
+		a.Path != "" || a.AllowNew || a.UnattendedPath != "n.apk" || a.SHA256 != sum || a.Validate() != nil {
 		t.Fatalf("args = %s", c.Args)
 	}
 }

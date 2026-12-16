@@ -49,6 +49,23 @@ class HintRetirement(private val baseMs: Long = 5_000, private val maxMs: Long =
     @Synchronized fun retired(port: Int, now: Long): Boolean = (until[port] ?: 0L) > now
 }
 
+/**
+ * AND-34 (Gate B #19): which failure of a selected endpoint retires its hint. A refused connection (nothing listens on
+ * the port: needs_wifi) retires it too, so a rotated port gives way to the discovered replacement.
+ */
+object HintFailure {
+    fun retires(code: String): Boolean = code == HandshakeErrors.UNVERIFIED || code == HandshakeErrors.TRANSPORT || code == "needs_wifi"
+}
+
+/** Gate B #20: a bounded number of automatic retries of a failed discovery start, until [reset]. */
+class BoundedRetry(private val max: Int = 6) {
+    private var used = 0
+
+    @Synchronized fun take(): Boolean = if (used < max) { used++; true } else false
+
+    @Synchronized fun reset() { used = 0 }
+}
+
 /** AND-34: discovery restarts after a network change or a failed start, with a growing pause. */
 class DiscoveryBackoff(private val baseMs: Long = 2_000, private val maxMs: Long = 300_000) {
     private var next = 0L

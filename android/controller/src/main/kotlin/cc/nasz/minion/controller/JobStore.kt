@@ -30,6 +30,10 @@ data class ControllerJob(
     val updatedAt: Long = 0,
     /** The version code installed before the commit (0: none), read just before it. */
     val installedBefore: Long = 0,
+    /** SHA-256 of the installed base.apk before the commit ("" none or unknown). */
+    val shaBefore: String = "",
+    /** Wall-clock ms when session.commit() returned; 0 while only prepared (Gate B #4). */
+    val committedAt: Long = 0,
 ) {
     val final: Boolean get() = state in FINAL
 
@@ -76,7 +80,8 @@ class JobStore(private val file: File) {
                 if (id.isEmpty()) return@forEach
                 jobs[id] = ControllerJob(id, j.long("generation").toInt(), j.str("state"), j.str("nonce"), j.str("facts"),
                     j.str("facts_sig"), j.str("staged"), j.long("session").toInt(), j.str("code"), j.str("reason"),
-                    j.str("result"), j.str("result_sig"), j.long("staged_at_elapsed"), j.long("updated_at"), j.long("installed_before"))
+                    j.str("result"), j.str("result_sig"), j.long("staged_at_elapsed"), j.long("updated_at"), j.long("installed_before"),
+                    j.str("sha_before"), j.long("committed_at"))
             }
             o.obj("used_ops")?.forEach { (k, v) -> usedOps[k] = (v as? Long) ?: 0L }
         }
@@ -87,7 +92,8 @@ class JobStore(private val file: File) {
             linkedMapOf<String, Any?>("id" to it.id, "generation" to it.generation, "state" to it.state, "nonce" to it.nonce,
                 "facts" to it.facts, "facts_sig" to it.factsSig, "staged" to it.staged, "session" to it.sessionId,
                 "code" to it.code, "reason" to it.reason, "result" to it.result, "result_sig" to it.resultSig,
-                "staged_at_elapsed" to it.stagedAtElapsed, "updated_at" to it.updatedAt, "installed_before" to it.installedBefore)
+                "staged_at_elapsed" to it.stagedAtElapsed, "updated_at" to it.updatedAt, "installed_before" to it.installedBefore,
+                "sha_before" to it.shaBefore, "committed_at" to it.committedAt)
         }
         val text = MiniJson.write(linkedMapOf("schema" to 1, "jobs" to list, "used_ops" to LinkedHashMap<String, Any?>(usedOps)))
         file.parentFile?.mkdirs()
@@ -135,6 +141,32 @@ class CallbackInbox(private val dir: File) {
  * other case is interrupted (unknown outcome), never claimed as installed.
  */
 object Recovery {
-    fun outcome(installedBefore: Long, installedNow: Long?, wanted: Long): String =
-        if (installedNow != null && installedNow == wanted && installedBefore != wanted) "installed" else "interrupted"
+    /**
+     * Gate B #4/#5: a vanished session proves the install when the version was not there before and is now, or when
+     * the installed bytes are now the authorized ones and were not before (a same-version reinstall).
+     */
+    fun outcome(installedBefore: Long, installedNow: Long?, wanted: Long, shaBefore: String = "", shaNow: String? = null,
+                wantedSha: String = ""): String = when {
+        installedNow == null || installedNow != wanted -> "interrupted"
+        installedBefore != wanted -> "installed"
+        shaNow != null && wantedSha.isNotEmpty() && shaNow == wantedSha && shaBefore.isNotEmpty() && shaBefore != wantedSha -> "installed"
+        else -> "interrupted"
+    }
+
+    enum class Step { WAIT, ABANDON_PREPARED, INFER, TIMED_OUT }
+
+    /** How long a committed session may stay without a result before the job is settled as unknown. */
+    const val RESULT_TIMEOUT_MS = 15 * 60_000L
+
+    /**
+     * Gate B #4: a job in COMMITTING. Prepared but never committed (the process died between the two writes):
+     * abandon that session; committed and the session gone: infer from the package; committed and still live past
+     * [RESULT_TIMEOUT_MS]: settle as unknown; otherwise wait. Checked on every poll, not only at start.
+     */
+    fun committing(committedAtMs: Long, sessionLive: Boolean, nowMs: Long): Step = when {
+        committedAtMs <= 0 -> Step.ABANDON_PREPARED
+        !sessionLive -> Step.INFER
+        nowMs - committedAtMs > RESULT_TIMEOUT_MS -> Step.TIMED_OUT
+        else -> Step.WAIT
+    }
 }

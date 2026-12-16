@@ -63,6 +63,7 @@ class ControllerJobs private constructor(context: Context) {
     // ---- status -------------------------------------------------------------------------------------------
 
     fun status(): String {
+        synchronized(this) { reconcile() }
         val setup = Setup.state(app)
         if (!setup.done && setup.extras.isNotEmpty()) Setup.runAsync(app)
         val owner = Owner.isDeviceOwner(app)
@@ -138,10 +139,11 @@ class ControllerJobs private constructor(context: Context) {
                 file.delete()
                 return finishNow(ControllerJob(jobId, generation, "refused"), "refused", ControllerContract.CODE_REFUSED, "Android cannot read the APK", sha256)
             }
-            when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), intent, BuildConfig.SIGNING_CERT_SHA256)) {
+            when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), intent, BuildConfig.SIGNING_CERT_SHA256, sha256)) {
                 is InstallDecision.Refuse -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "refused"), "refused", ControllerContract.CODE_REFUSED, d.reason, sha256, archive) }
                 is InstallDecision.Fail -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "failed"), "failed", "lookup_failed", d.reason, sha256, archive) }
                 InstallDecision.AlreadyInstalled -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "already_installed"), "already_installed", "already_installed", "", sha256, archive) }
+                is InstallDecision.Conflict -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "refused"), "refused", d.code, d.reason, sha256, archive) }
                 InstallDecision.Install -> Unit
             }
             val nonce = ByteArray(16).also(random::nextBytes)
@@ -179,17 +181,22 @@ class ControllerJobs private constructor(context: Context) {
         }
         val archive = archive(File(job.staged))
             ?: return finishNow(job, "failed", ControllerContract.CODE_STAGING, "the private copy is gone", facts.sha256)
-        when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), p.intent, BuildConfig.SIGNING_CERT_SHA256)) {
+        when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), p.intent, BuildConfig.SIGNING_CERT_SHA256, facts.sha256)) {
             is InstallDecision.Refuse -> return finishNow(job, "refused", ControllerContract.CODE_REFUSED, d.reason, facts.sha256, archive)
             is InstallDecision.Fail -> return finishNow(job, "failed", "lookup_failed", d.reason, facts.sha256, archive)
             InstallDecision.AlreadyInstalled -> return finishNow(job, "already_installed", "already_installed", "", facts.sha256, archive)
+            is InstallDecision.Conflict -> return finishNow(job, "refused", d.code, d.reason, facts.sha256, archive)
             InstallDecision.Install -> Unit
         }
         return try {
             val before = installedVersion(facts.packageName) ?: 0
+            val shaBefore = installedApkSha(facts.packageName).orEmpty()
             Installer.commit(app, File(job.staged), facts.packageName, facts.sha256, job.id, job.generation) { session ->
-                store.put(job.copy(state = ControllerJob.COMMITTING, sessionId = session, installedBefore = before), now())
+                // Prepared: persisted before the commit, committedAt still 0 (Gate B #4).
+                store.put(job.copy(state = ControllerJob.COMMITTING, sessionId = session, installedBefore = before, shaBefore = shaBefore), now())
             }
+            // Committed: the result receiver waits on this lock, so this write comes before any result.
+            store.get(jobId)?.takeIf { it.state == ControllerJob.COMMITTING }?.let { store.put(it.copy(committedAt = now()), now()) }
             jobJson(store.get(jobId)!!)
         } catch (_: Installer.DigestMismatch) {
             finishNow(job, "refused", ControllerContract.CODE_DIGEST, "the bytes streamed into the session do not have the authorized digest", facts.sha256)
@@ -198,8 +205,11 @@ class ControllerJobs private constructor(context: Context) {
         }
     }
 
-    @Synchronized fun job(jobId: String): String = store.get(jobId)?.let(::jobJson)
-        ?: error(ControllerContract.CODE_UNKNOWN_JOB, "the controller has no such job")
+    @Synchronized fun job(jobId: String): String {
+        // Gate B #4: every poll settles a lost result, not only the start of the process.
+        reconcile()
+        return store.get(jobId)?.let(::jobJson) ?: error(ControllerContract.CODE_UNKNOWN_JOB, "the controller has no such job")
+    }
 
     @Synchronized fun cancel(jobId: String): String {
         val job = store.get(jobId) ?: return error(ControllerContract.CODE_UNKNOWN_JOB, "the controller has no such job")
@@ -226,17 +236,34 @@ class ControllerJobs private constructor(context: Context) {
         }
     }
 
-    /** At start: committed jobs whose result was lost are settled from the session and the installed package. */
+    /**
+     * At start and on every poll (Gate B #4): jobs in COMMITTING are settled. A session that was only prepared is
+     * abandoned (only that one); a committed session that is gone, or still there past the result timeout, is settled
+     * from the installed package and its bytes, never claimed without proof.
+     */
     @Synchronized private fun reconcile() {
         for (job in store.all()) {
-            if (job.state != ControllerJob.COMMITTING || Installer.sessionLive(app, job.sessionId)) continue
+            if (job.state != ControllerJob.COMMITTING) continue
+            val live = Installer.sessionLive(app, job.sessionId)
             val facts = factsOf(job)
-            val installed = facts?.let { installedVersion(it.packageName) }
-            when {
-                facts != null && Recovery.outcome(job.installedBefore, installed, facts.versionCode) == "installed" ->
-                    finishNow(job, "installed", "", "", facts.sha256)
-                else -> finishNow(job, "interrupted", "no_android_result",
-                    "Android sent no install result; the outcome is unknown", facts?.sha256.orEmpty())
+            when (Recovery.committing(job.committedAt, live, now())) {
+                Recovery.Step.WAIT -> continue
+                Recovery.Step.ABANDON_PREPARED -> {
+                    if (live) runCatching { app.packageManager.packageInstaller.abandonSession(job.sessionId) }
+                    finishNow(job, "interrupted", "not_committed", "the install was prepared but never committed; install it again",
+                        facts?.sha256.orEmpty())
+                }
+                Recovery.Step.INFER, Recovery.Step.TIMED_OUT -> {
+                    val installed = facts?.let { installedVersion(it.packageName) }
+                    val shaNow = facts?.let { installedApkSha(it.packageName) }
+                    if (facts != null && Recovery.outcome(job.installedBefore, installed, facts.versionCode, job.shaBefore, shaNow,
+                            facts.sha256) == "installed") {
+                        finishNow(job, "installed", "", "", facts.sha256)
+                    } else {
+                        finishNow(job, "interrupted", "no_android_result", "Android sent no install result; the outcome is unknown",
+                            facts?.sha256.orEmpty())
+                    }
+                }
             }
         }
     }
@@ -298,7 +325,8 @@ class ControllerJobs private constructor(context: Context) {
             "list" -> packagesResult(opId, action, pkg, "ok", "", "", list = inventory())
             "power" -> packagesResult(opId, action, pkg, "ok", "", "", power = power())
             else -> {
-                val info = packageInfo(pkg) ?: return packagesResult(opId, action, pkg, "refused", ControllerContract.CODE_NOT_INSTALLED, "$pkg is not installed")
+                val info = packageInfo(pkg)?.takeIf { PackageState.present(stateOf(it)) }
+                    ?: return packagesResult(opId, action, pkg, "refused", ControllerContract.CODE_NOT_INSTALLED, "$pkg is not installed")
                 val system = (info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_SYSTEM != 0
                 if (PackageRules.protected(pkg)) {
                     return packagesResult(opId, action, pkg, "refused", ControllerContract.CODE_PROTECTED, "$pkg is protected", effective = describe(info))
@@ -339,14 +367,20 @@ class ControllerJobs private constructor(context: Context) {
         effective?.let { m["effective"] = it }
         list?.let { m["packages"] = it.first; if (it.second) m["truncated"] = true }
         power?.let { m["power"] = it }
-        m["verified"] = false
+        // Gate B #7: the complete result as the controller observed it, canonical bytes, and their digest in the signed
+        // statement; the Hub believes only what these bytes say (CanonicalResult).
+        val canonical = CanonicalResult.bytes(m)
+        val out = LinkedHashMap<String, Any?>(m)
+        out["verified"] = false
+        out["canonical"] = b64(canonical)
         if (opId.isNotEmpty() && ControllerKey.exists()) {
             runCatching {
                 ControllerKey.sign(Statements.PURPOSE_RESULT, Statements.result(ResultStatement(op = Authorization.OP_PACKAGES, id = opId,
-                    keyId = ControllerKey.keyId(), outcome = outcome, code = code, packageName = pkg, atMs = now())))
-            }.getOrNull()?.let { m["controller"] = it.toMap() }
+                    keyId = ControllerKey.keyId(), outcome = outcome, code = code, packageName = pkg, atMs = now(),
+                    resultSha256 = CanonicalResult.digest(canonical))))
+            }.getOrNull()?.let { out["controller"] = it.toMap() }
         }
-        return MiniJson.write(m)
+        return MiniJson.write(out)
     }
 
     @SuppressLint("QueryPermissionsNeeded")
@@ -356,6 +390,7 @@ class ControllerJobs private constructor(context: Context) {
             app.packageManager.getInstalledPackages(PackageManager.PackageInfoFlags.of(PackageManager.MATCH_UNINSTALLED_PACKAGES.toLong()))
         } else app.packageManager.getInstalledPackages(PackageManager.MATCH_UNINSTALLED_PACKAGES)
         val sorted = all.sortedBy { it.packageName }
+        // Gate B #15: uninstalled packages with retained data are listed as such, never as installed.
         return sorted.take(MAX_LISTED).map(::describe) to (sorted.size > MAX_LISTED)
     }
 
@@ -365,6 +400,7 @@ class ControllerJobs private constructor(context: Context) {
         val m = linkedMapOf<String, Any?>("package" to info.packageName, "version_code" to info.longVersionCode)
         info.versionName?.takeIf { it.isNotEmpty() }?.let { m["version_name"] = it.take(100) }
         hidden?.let { m["hidden"] = it }
+        m["state"] = stateOf(info)
         info.applicationInfo?.let { a ->
             m["enabled"] = a.enabled
             if (a.flags and ApplicationInfo.FLAG_SYSTEM != 0) m["system"] = true
@@ -403,11 +439,34 @@ class ControllerJobs private constructor(context: Context) {
     }.getOrNull()
 
     private fun lookup(pkg: String): Lookup = try {
-        val info = packageInfo(pkg, signing = true)
-        if (info == null) Lookup.Absent else Lookup.Visible(Installed(info.longVersionCode, signers(info)))
+        val info = packageInfo(pkg, signing = true)?.takeIf { PackageState.present(stateOf(it)) }
+        if (info == null) Lookup.Absent else Lookup.Visible(Installed(info.longVersionCode, signers(info), installedApkSha(pkg)))
     } catch (e: Exception) {
         Lookup.Failed(e.message ?: e.javaClass.simpleName)
     }
+
+    /** Installed, hidden by the device owner, or uninstalled with retained data (Gate B #15). */
+    private fun stateOf(info: PackageInfo): String {
+        val installed = (info.applicationInfo?.flags ?: 0) and ApplicationInfo.FLAG_INSTALLED != 0
+        val hidden = runCatching { Owner.dpm(app)?.isApplicationHidden(Owner.admin(app), info.packageName) }.getOrNull()
+        return PackageState.of(installed, hidden)
+    }
+
+    /** SHA-256 of an installed single-APK package's base.apk; null for split APKs or an unreadable file (Gate B #5). */
+    private fun installedApkSha(pkg: String): String? = runCatching {
+        val info = packageInfo(pkg)?.takeIf { PackageState.present(stateOf(it)) }?.applicationInfo ?: return null
+        if (!info.splitSourceDirs.isNullOrEmpty()) return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(File(info.sourceDir)).use { input ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        hex(digest.digest())
+    }.getOrNull()
 
     @Suppress("DEPRECATION")
     private fun packageInfo(pkg: String, signing: Boolean = false): PackageInfo? {
@@ -420,7 +479,7 @@ class ControllerJobs private constructor(context: Context) {
         }
     }
 
-    private fun installedVersion(pkg: String): Long? = packageInfo(pkg)?.longVersionCode
+    private fun installedVersion(pkg: String): Long? = packageInfo(pkg)?.takeIf { PackageState.present(stateOf(it)) }?.longVersionCode
 
     private fun signers(info: PackageInfo): List<String> =
         info.signingInfo?.apkContentsSigners.orEmpty().map { hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) }

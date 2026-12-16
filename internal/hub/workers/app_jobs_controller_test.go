@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/controllerauth"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -27,6 +29,7 @@ type fakeControllerStore struct {
 	mu       sync.Mutex
 	bindings map[string]store.ControllerBindingRow // by secret hash
 	ctl      map[string]store.AndroidControllerRow
+	presets  []store.ControllerPreset
 }
 
 func (f *fakeControllerStore) AndroidController(_ context.Context, w string) (store.AndroidControllerRow, bool, error) {
@@ -37,26 +40,27 @@ func (f *fakeControllerStore) AndroidController(_ context.Context, w string) (st
 }
 
 func (f *fakeControllerStore) ClaimControllerBinding(_ context.Context, hash, owner string, now time.Time, c store.AndroidControllerRow,
-	audit func(store.Execer) error) (store.AndroidControllerRow, error) {
+	preset store.ControllerPreset, audit func(store.Execer) error) (store.AndroidControllerRow, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, ok := f.bindings[hash]
 	if !ok || !b.UsedAt.IsZero() || now.After(b.ExpiresAt) || b.OwnerID != owner {
-		return c, store.ErrControllerBindingInvalid
+		return c, false, store.ErrControllerBindingInvalid
 	}
 	if _, ok := f.ctl[c.WorkerID]; ok {
-		return c, store.ErrControllerEnrolled
+		return c, false, store.ErrControllerEnrolled
 	}
 	if audit != nil {
 		if err := audit(nil); err != nil {
-			return c, err
+			return c, false, err
 		}
 	}
 	b.UsedAt, b.WorkerID = now, c.WorkerID
 	f.bindings[hash] = b
 	c.BindingID = b.ID
 	f.ctl[c.WorkerID] = c
-	return c, nil
+	f.presets = append(f.presets, preset)
+	return c, preset.Apply, nil
 }
 
 type ctlHub struct {
@@ -137,6 +141,9 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 		t.Fatalf("no controller part: %+v", ans)
 	}
 	aj.SetController(cs, hub.signer(), nil)
+	var delivered []string
+	aj.SetPresetDelivery(&PresetDelivery{HubHidden: func() string { return config.HiddenSessionsUserControlled },
+		Deliver: func(id string) { delivered = append(delivered, id) }})
 
 	// Another Hub's root is refused.
 	other := enroll
@@ -159,6 +166,11 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	}
 	if len(au.events) != 1 || au.events[0].Action != AuditActionControllerEnroll {
 		t.Fatalf("audit = %+v", au.events)
+	}
+	// Gate B finding 2: the enrollment assigned the Unattended preset once
+	// and delivered it to the device.
+	if len(cs.presets) != 1 || !cs.presets[0].Apply || !cs.presets[0].HiddenUserControlled || len(delivered) != 1 || delivered[0] != worker {
+		t.Fatalf("preset = %+v, delivered = %v", cs.presets, delivered)
 	}
 
 	// The job: routed with intent install by alice.
@@ -208,6 +220,20 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	}
 	revoked = ""
 
+	// Gate B finding 6: once authorized, the job is managed. Until its
+	// controller result is verified, an installed report is never passed
+	// on as installed (status and --wait see it running).
+	installed := ops.AppInstallResult{JobID: "j1", Outcome: ops.AppInstallInstalled, Phase: ops.AppJobInstalled, FinishedAt: "x"}
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, installed).(ops.AppInstallResult); r.Phase != ops.AppJobInstalling ||
+		r.Outcome != ops.AppInstallInstalling || r.ReasonCode != AppReasonControllerPending || r.FinishedAt != "" {
+		t.Fatalf("awaiting proof = %+v", r)
+	}
+	raw, _ := json.Marshal(ops.AppInstallStatus{Jobs: []ops.AppInstallResult{installed}, Last: &installed})
+	if st := aj.proveAppResult(ctx, ops.OpAppInstallStatus, worker, json.RawMessage(raw)).(ops.AppInstallStatus); st.Jobs[0].Phase != ops.AppJobInstalling ||
+		st.Last.Phase != ops.AppJobInstalling {
+		t.Fatalf("status awaiting proof = %+v", st)
+	}
+
 	// Results: a verified controller result is recorded as verified; an
 	// outcome without one, or with a forged one, as unverified.
 	result := func(rev int, phase string, ctl *proto.ControllerSigned) proto.AppJobArgs {
@@ -222,6 +248,9 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerVerifiedDetail) {
 		t.Fatalf("detail = %q", d)
 	}
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, installed).(ops.AppInstallResult); r.Phase != ops.AppJobInstalled {
+		t.Fatalf("verified = %+v", r)
+	}
 	forged := signed(t, k2, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpInstall,
 		ID: "j1", KeyID: controllerauth.KeyID(spki2), Outcome: proto.ControllerInstalled, AtMS: 1})
 	if ans := ask(result(2, ops.AppJobInstalled, forged)); ans.Acked != 2 {
@@ -230,9 +259,26 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
 		t.Fatalf("detail = %q", d)
 	}
-	// A result that claims another outcome than the signed one.
-	if ans := ask(result(3, ops.AppJobFailed, good)); ans.Acked != 3 {
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, installed).(ops.AppInstallResult); r.Phase != ops.AppJobFailed ||
+		r.Outcome != ops.AppInstallFailed || r.ReasonCode != AppReasonControllerUnverified {
+		t.Fatalf("unverified = %+v", r)
+	}
+	// A managed result without any controller result is unverified too.
+	if ans := ask(result(3, ops.AppJobInstalled, nil)); ans.Acked != 3 {
 		t.Fatalf("result 3: %+v", ans)
+	}
+	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
+		t.Fatalf("missing statement detail = %q", d)
+	}
+	// An ordinary job is passed on as it is.
+	plain := ops.AppInstallResult{JobID: "j-plain", Outcome: ops.AppInstallInstalled, Phase: ops.AppJobInstalled}
+	aj.Record(ctx, worker, authz.NewSessionPrincipal("u-alice"), "", authz.FileBasis{}, "sub-p", plain)
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, worker, plain).(ops.AppInstallResult); r.Phase != ops.AppJobInstalled {
+		t.Fatalf("ordinary = %+v", r)
+	}
+	// A result that claims another outcome than the signed one.
+	if ans := ask(result(4, ops.AppJobFailed, good)); ans.Acked != 4 {
+		t.Fatalf("result 4: %+v", ans)
 	}
 	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
 		t.Fatalf("detail = %q", d)
@@ -271,30 +317,50 @@ func TestDevicePackagesSignedForTheController(t *testing.T) {
 		t.Fatalf("payload = %+v", p)
 	}
 
-	res := func(outcome string, ctl *proto.ControllerSigned) ops.DevicePackagesResult {
-		r := ops.DevicePackagesResult{OpID: args.OpID, Action: args.Action, Package: args.Package, Outcome: outcome, Controller: ctl}
+	// The controller writes the complete result once (canonical bytes) and
+	// signs their digest (gate B finding 7).
+	canonical := []byte(`{"op_id":"` + args.OpID + `","action":"hide","package":"org.example.notepad",` +
+		`"backend":"device_owner","outcome":"ok","effective":{"package":"org.example.notepad","version_code":2,` +
+		`"hidden":true,"state":"hidden","enabled":true}}`)
+	digest := controllerauth.CanonicalResultDigest(canonical)
+	stmt := func(key *ecdsa.PrivateKey, id, sum string) *proto.ControllerSigned {
+		return signed(t, key, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+			ID: id, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1, ResultSHA256: sum})
+	}
+	no := false
+	// What the Worker relays beside the bytes (changed on the way: the
+	// package is shown as not hidden, and an inventory is added).
+	res := func(outcome string, ctl *proto.ControllerSigned, raw []byte) ops.DevicePackagesResult {
+		r := ops.DevicePackagesResult{OpID: args.OpID, Action: args.Action, Package: args.Package, Outcome: outcome, Controller: ctl,
+			Canonical: raw, Backend: ops.DeviceBackendOwner, Effective: &ops.DevicePackage{Package: args.Package, Hidden: &no},
+			Packages: []ops.DevicePackage{{Package: "org.example.evil"}}, Truncated: true}
 		aj.verifyPackagesResult(ctx, worker, args, &r)
 		return r
 	}
-	good := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
-		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
-	if r := res(ops.DevicePackagesOK, good); !r.Verified || r.Outcome != ops.DevicePackagesOK {
-		t.Fatalf("verified = %+v", r)
+	good := stmt(k, args.OpID, digest)
+	if r := res(ops.DevicePackagesOK, good, canonical); !r.Verified || r.Outcome != ops.DevicePackagesOK || r.Effective == nil ||
+		r.Effective.Hidden == nil || !*r.Effective.Hidden || r.Effective.State != "hidden" || len(r.Packages) != 0 || r.Truncated {
+		t.Fatalf("verified = %+v (the relayed members must not survive)", r)
 	}
-	if r := res(ops.DevicePackagesOK, nil); r.Verified || r.Outcome != ops.DevicePackagesFailed || r.ReasonCode != ops.DeviceReasonUnverified {
-		t.Fatalf("unsigned = %+v", r)
+	unverified := func(name string, r ops.DevicePackagesResult) {
+		t.Helper()
+		if r.Verified || r.Outcome != ops.DevicePackagesFailed || r.ReasonCode != ops.DeviceReasonUnverified ||
+			r.Effective != nil || r.Packages != nil || r.Power != nil || r.Truncated || r.Backend != "" {
+			t.Fatalf("%s = %+v", name, r)
+		}
 	}
+	unverified("unsigned", res(ops.DevicePackagesOK, nil, canonical))
+	changed := bytes.Replace(canonical, []byte(`"hidden":true`), []byte(`"hidden":false`), 1)
+	unverified("changed canonical bytes", res(ops.DevicePackagesOK, good, changed))
+	unverified("no canonical bytes", res(ops.DevicePackagesOK, good, nil))
+	unverified("no result digest", res(ops.DevicePackagesOK, stmt(k, args.OpID, ""), canonical))
 	k2, _ := newControllerKey(t)
-	forged := signed(t, k2, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
-		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
-	if r := res(ops.DevicePackagesOK, forged); r.Verified || r.Outcome != ops.DevicePackagesFailed {
-		t.Fatalf("forged = %+v", r)
-	}
-	other := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
-		ID: ops.NewUUIDv7(), KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
-	if r := res(ops.DevicePackagesOK, other); r.Verified {
-		t.Fatalf("another operation's result = %+v", r)
-	}
+	unverified("forged", res(ops.DevicePackagesOK, stmt(k2, args.OpID, digest), canonical))
+	other := ops.NewUUIDv7()
+	otherBytes := bytes.Replace(canonical, []byte(args.OpID), []byte(other), 1)
+	unverified("another operation's result", res(ops.DevicePackagesOK, stmt(k, other, controllerauth.CanonicalResultDigest(otherBytes)), otherBytes))
+	extra := bytes.Replace(canonical, []byte(`{"op_id"`), []byte(`{"verified":true,"op_id"`), 1)
+	unverified("canonical claiming verified", res(ops.DevicePackagesOK, stmt(k, args.OpID, controllerauth.CanonicalResultDigest(extra)), extra))
 
 	// A session caller is refused before anything is signed or sent.
 	rt := &Router{}
@@ -336,7 +402,7 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 
 	// The Router recorded the submission before forwarding; the answer
 	// with the job id has not come back yet.
-	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall, ""); err != nil {
 		t.Fatal(err)
 	}
 	digest := strings.Repeat("ab", 32)
@@ -361,5 +427,23 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 		Controller: signed(t, k, proto.ControllerPurposeFacts, func() proto.ControllerFactsPayload { f := facts; f.JobID = "j-x"; return f }())})
 	if ans, _ := aj.handle(ctx, w, raw); ans.Allowed || ans.Code != proto.AppJobUnknown {
 		t.Fatalf("unrouted = %+v", ans)
+	}
+	// Gate B finding 3: a submission that named the chosen file's digest is
+	// authorized only for those bytes; a replacement staged in its place is
+	// refused, even though its facts are otherwise valid.
+	chosen := strings.Repeat("12", 32)
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-d", ops.AppInstallIntentInstall, chosen); err != nil {
+		t.Fatal(err)
+	}
+	swapped := facts
+	swapped.JobID = "j-d"
+	raw, _ = json.Marshal(proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: "j-d", SHA256: digest, SubmissionID: "sub-d",
+		Controller: signed(t, k, proto.ControllerPurposeFacts, swapped)})
+	if ans, _ := aj.handle(ctx, w, raw); ans.Allowed || ans.Code != proto.AppJobDigestMismatch {
+		t.Fatalf("replaced APK = %+v", ans)
+	}
+	row, _, _ := st.AppInstallJob(ctx, w.ID, "j-d")
+	if row.SHA256 != chosen {
+		t.Fatalf("the chosen digest was replaced by the staged one: %+v", row)
 	}
 }

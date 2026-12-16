@@ -1325,16 +1325,19 @@
           "path": {
             "type": "string"
           },
+          "sha256": {
+            "type": "string"
+          },
           "submission_id": {
+            "type": "string"
+          },
+          "unattended_path": {
             "type": "string"
           },
           "worker_id": {
             "type": "string"
           }
         },
-        "required": [
-          "path"
-        ],
         "type": "object"
       },
       "AppInstallCancelArgs": {
@@ -1354,6 +1357,9 @@
       "AppInstallFile": {
         "properties": {
           "path": {
+            "type": "string"
+          },
+          "sha256": {
             "type": "string"
           },
           "size": {
@@ -1841,6 +1847,9 @@
           "package": {
             "type": "string"
           },
+          "state": {
+            "type": "string"
+          },
           "system": {
             "type": "boolean"
           },
@@ -1885,6 +1894,10 @@
             "type": "string"
           },
           "backend": {
+            "type": "string"
+          },
+          "canonical": {
+            "contentEncoding": "base64",
             "type": "string"
           },
           "controller": {

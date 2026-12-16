@@ -37,7 +37,11 @@ object ControllerContract {
     const val TX_PACKAGES = 6
     // The optional paired adb path (device control, moved into the controller, D18): the raw legacy channel for a
     // dedicated Worker. The adb key and the connection stay in the controller's UID.
-    /** -> {token} for this Worker start (the app passes it to the Worker's stdin) or {code, reason}. */
+    /**
+     * launch token (64 hex, the app's, Gate B #21; "" lets the controller make one) -> {token} for this Worker start
+     * (the app passes it to the Worker's stdin) or {code, reason}. Sent again with the same token after the controller
+     * restarted, so the Worker's bridge comes back without a Worker restart.
+     */
     const val TX_BRIDGE_START = 7
     /** -> the answer string, then a socket-pair end (ParcelFileDescriptor) carrying one bridge connection. */
     const val TX_BRIDGE_CONNECT = 8

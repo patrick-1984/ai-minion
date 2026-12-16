@@ -35,7 +35,8 @@ func TestManagedInstallRelaysFactsAuthorizationAndResult(t *testing.T) {
 			SignerSHA256: "ab", ControllerResult: result}
 	})
 	args := ops.AppInstallArgsFor("", "n.apk", ops.AppInstallIntentInstall)
-	args.Intent, args.SubmissionID = ops.AppInstallUnattendedPrefix+args.Intent, "sub-n"
+	args = args.Unattended()
+	args.SubmissionID = "sub-n"
 	res, err := callAppInstall(t, f.a, args)
 	if err != nil {
 		t.Fatal(err)
@@ -207,5 +208,95 @@ func TestDevicePackagesRelay(t *testing.T) {
 	}
 	if r := out.(ops.DevicePackagesResult); r.Outcome != ops.DevicePackagesFailed || r.ReasonCode != ops.DeviceReasonUnreachable {
 		t.Fatalf("unanswered = %+v", r)
+	}
+}
+
+// Gate B finding 11: a restaged copy reports new facts (a fresh nonce) under
+// the same generation. The authorization of the former facts is dropped at
+// once and never handed over for the new facts, and a delayed answer for the
+// former facts is not kept.
+func TestRestagedFactsInvalidateTheAuthorization(t *testing.T) {
+	f := newAppFixture(t)
+	a := f.a
+	ctx := context.Background()
+	now := time.Now()
+	j := store.AppJob{ID: "job-restage", SubmissionID: "sub-r", RelPath: "n.apk", Intent: ops.AppInstallIntentInstall,
+		Source: ops.AppJobSourceHub, Phase: ops.AppJobChecking, Created: now, Updated: now, Dispatched: now, Generation: 1}
+	j, err := f.st.AddAppJob(ctx, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factsA := &proto.ControllerSigned{Payload: []byte(`{"nonce":"A"}`), Sig: []byte("s")}
+	factsB := &proto.ControllerSigned{Payload: []byte(`{"nonce":"B"}`), Sig: []byte("s")}
+	keyA := payloadDigest(factsA.Payload)
+	authA := &proto.ControllerAuthorization{Payload: []byte("auth-A")}
+
+	a.mu.Lock()
+	a.maps()
+	a.ctlFacts[j.ID] = keyA
+	a.ctlAuth[j.ID] = ctlAuthEntry{facts: keyA, gen: 1, auth: authA}
+	if got := a.controllerAuthorization(j); got != authA {
+		a.mu.Unlock()
+		t.Fatalf("authorization of the reported facts = %v", got)
+	}
+	// The Hub does not serve the controller kinds here: nothing is asked,
+	// only the facts change.
+	a.controllerTick(ctx, []store.AppJob{j}, map[string]appInstallAppAttempt{
+		j.ID: {ID: j.ID, Generation: 1, State: appStateChecking, ControllerFacts: factsB}}, now)
+	got := a.controllerAuthorization(j)
+	_, kept := a.ctlAuth[j.ID]
+	a.mu.Unlock()
+	if got != nil || kept {
+		t.Fatalf("the former facts' authorization survived new facts: %v kept=%v", got, kept)
+	}
+
+	// A delayed answer for the former facts arrives now.
+	f.hub.set(func(h *fakeAppHub) { h.controller = true })
+	a.managedAuthorize(ctx, f.hub, j, factsA, keyA)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.ctlAuth[j.ID]; ok || a.controllerAuthorization(j) != nil {
+		t.Fatal("a delayed authorization of the former facts was kept")
+	}
+}
+
+// Gate B finding 3: the file list carries each APK's digest; an install that
+// names it installs only those bytes. A file replaced between the choice
+// and the staging is blocked (file_changed), never installed.
+func TestInstallBindsTheChosenDigest(t *testing.T) {
+	f := newAppFixture(t)
+	f.run(t)
+	f.apk(t, "n.apk", []byte("PK\x03\x04 chosen"))
+	var st ops.AppInstallStatus
+	f.a.listFiles(&st, "", "")
+	if len(st.Files) != 1 || st.Files[0].SHA256 != payloadDigest([]byte("PK\x03\x04 chosen")) {
+		t.Fatalf("files = %+v", st.Files)
+	}
+	chosen := st.Files[0].SHA256
+	// Replaced before the install is staged.
+	f.apk(t, "n.apk", []byte("PK\x03\x04 swapped in"))
+	args := ops.AppInstallArgsFor("", "n.apk", ops.AppInstallIntentInstall)
+	args.SHA256 = chosen
+	res, err := callAppInstall(t, f.a, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := waitJob(t, f, res.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() })
+	if j.Phase != ops.AppJobBlocked || j.ReasonCode != ops.AppReasonFileChanged || j.Staged != "" {
+		t.Fatalf("replaced file = %+v", j)
+	}
+	// The listing hashes the new bytes (size changed), and the chosen bytes
+	// are accepted.
+	st = ops.AppInstallStatus{}
+	f.a.listFiles(&st, "", "")
+	if st.Files[0].SHA256 != payloadDigest([]byte("PK\x03\x04 swapped in")) {
+		t.Fatalf("relisted = %+v", st.Files)
+	}
+	args.SHA256 = st.Files[0].SHA256
+	if res, err = callAppInstall(t, f.a, args); err != nil {
+		t.Fatal(err)
+	}
+	if j, _, _ := f.st.AppJob(context.Background(), res.JobID); j.ReasonCode == ops.AppReasonFileChanged || j.SHA256 != args.SHA256 {
+		t.Fatalf("chosen file = %+v", j)
 	}
 }

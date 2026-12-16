@@ -34,8 +34,9 @@ class RulesTest {
         assertTrue(InstallRules.decide("org.example.app", 2, listOf(b), emptyList(), v1, "install") is InstallDecision.Refuse)
         // A verified rotation from the installed signer.
         assertEquals(InstallDecision.Install, InstallRules.decide("org.example.app", 2, listOf(b), listOf(a, b), v1, "install"))
-        val v2 = Lookup.Visible(Installed(2, listOf(a)))
-        assertEquals(InstallDecision.AlreadyInstalled, InstallRules.decide("org.example.app", 2, listOf(a), emptyList(), v2, "install"))
+        val v2 = Lookup.Visible(Installed(2, listOf(a), apkSha256 = b))
+        // Gate B #5: only the very bytes installed are "already installed" (GateBTest covers the conflicts).
+        assertEquals(InstallDecision.AlreadyInstalled, InstallRules.decide("org.example.app", 2, listOf(a), emptyList(), v2, "install", apkSha256 = b))
         assertEquals(InstallDecision.Install, InstallRules.decide("org.example.app", 2, listOf(a), emptyList(), v2, "reinstall"))
         assertTrue(InstallRules.decide("org.example.app", 1, listOf(a), emptyList(), v2, "install") is InstallDecision.Refuse)
         assertTrue(InstallRules.decide("org.example.app", 2, listOf(a), emptyList(), Lookup.Failed("x"), "install") is InstallDecision.Fail)

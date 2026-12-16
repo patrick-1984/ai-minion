@@ -830,6 +830,12 @@ func outcomeOf(result any) string {
 		if r != nil {
 			return updateOutcome(*r)
 		}
+	case ops.DevicePackagesResult:
+		return ops.DevicePackagesAuditOutcome(r, AuditOutcomeSuccess)
+	case *ops.DevicePackagesResult:
+		if r != nil {
+			return ops.DevicePackagesAuditOutcome(*r, AuditOutcomeSuccess)
+		}
 	}
 	return AuditOutcomeSuccess
 }
@@ -852,6 +858,12 @@ func resultDetail(result any) string {
 	case *ops.AppInstallResult:
 		if v != nil {
 			return ops.AppInstallAuditDetail(*v)
+		}
+	case ops.DevicePackagesResult:
+		return ops.DevicePackagesAuditDetail(v)
+	case *ops.DevicePackagesResult:
+		if v != nil {
+			return ops.DevicePackagesAuditDetail(*v)
 		}
 	}
 	return ""

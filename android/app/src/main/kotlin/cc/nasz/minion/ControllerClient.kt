@@ -117,8 +117,8 @@ internal class ControllerClient private constructor(context: Context) {
     fun packages(request: String): String? = call(ControllerContract.TX_PACKAGES) { writeString(request) }
 
     /** The device control bridge token of this Worker start, or the error code ("" without device control). */
-    fun bridgeStart(): Pair<String?, String> {
-        val answer = call(ControllerContract.TX_BRIDGE_START) ?: return null to ""
+    fun bridgeStart(launchToken: String): Pair<String?, String> {
+        val answer = call(ControllerContract.TX_BRIDGE_START) { writeString(launchToken) } ?: return null to ""
         val o = runCatching { cc.nasz.minion.shared.MiniJson.obj(answer) }.getOrNull() ?: return null to ""
         val token = o["token"] as? String
         if (token != null) return token to ""

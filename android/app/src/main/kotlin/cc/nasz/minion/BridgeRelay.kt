@@ -20,6 +20,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  * controller's; this relay holds no secret and decides nothing.
  */
 internal class BridgeRelay(private val socketFile: File, private val connect: () -> ParcelFileDescriptor?) {
+    companion object {
+        /**
+         * One connection (Gate B #21): when the controller has no bridge (it restarted or was replaced), start it again
+         * with the launch token once, then connect.
+         */
+        fun <T> connectOrRestart(connect: () -> T?, restart: () -> Boolean): T? = connect() ?: if (restart()) connect() else null
+    }
+
     private val stopped = AtomicBoolean()
     private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<java.io.Closeable>()
     private var bound: LocalSocket? = null

@@ -281,7 +281,11 @@ type appInstaller struct {
 	// be asked about again (under mu); whether the Hub announced the
 	// controller kinds at its last welcome; the enrollment in flight and
 	// when it may be sent again (unix ms).
-	ctlAuth        map[string]ctlAuthEntry
+	ctlAuth map[string]ctlAuthEntry
+	// ctlFacts is the digest of the facts the app last reported per job:
+	// an authorization is handed over only for those facts (gate B
+	// finding 11).
+	ctlFacts       map[string]string
 	ctlAsking      map[string]bool
 	ctlAfter       map[string]time.Time
 	ctlHub         atomic.Bool
@@ -289,6 +293,9 @@ type appInstaller struct {
 	ctlEnrollAfter atomic.Int64
 	// runCtx is the context of the dispatcher (background work ends with it).
 	runCtx context.Context
+	// listSums caches the digests of listed files (listDigest).
+	listMu   sync.Mutex
+	listSums map[string]listDigestEntry
 }
 
 // SetHub gives the queue its Hub connection, looked up on every use.
@@ -329,6 +336,7 @@ func (a *appInstaller) maps() {
 	}
 	if a.ctlAuth == nil {
 		a.ctlAuth, a.ctlAsking, a.ctlAfter = map[string]ctlAuthEntry{}, map[string]bool{}, map[string]time.Time{}
+		a.ctlFacts = map[string]string{}
 	}
 }
 
@@ -701,7 +709,7 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, noJobStore()
 	}
 	a.importOnce(ctx)
-	res := ops.AppInstallResult{Path: args.Path}
+	res := ops.AppInstallResult{Path: args.APKPath()}
 	active, err := a.st.ActiveAppJobs(ctx)
 	if err != nil {
 		return nil, internalErr("install queue", err)
@@ -717,20 +725,28 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, internalErr("job id", err)
 	}
 	now := a.clock()
-	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.Path, Intent: args.EffectiveIntent(),
+	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.APKPath(), Intent: args.EffectiveIntent(),
 		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now, Unattended: args.IsUnattended()}
 	if origin != nil {
 		if b, err := json.Marshal(origin); err == nil {
 			job.Origin = string(b)
 		}
 	}
-	size, digest, err := a.stage(ctx, args.Path, id)
+	size, digest, err := a.stage(ctx, args.APKPath(), id)
 	var refusal *jobRefusal
 	switch {
 	case errors.As(err, &refusal):
 		a.finish(&job, now, ops.AppJobBlocked, refusal.code, refusal.reason, refusal.next)
 	case err != nil:
 		return nil, err
+	case args.SHA256 != "" && digest != args.SHA256:
+		// Another file than the one the caller chose (gate B finding 3).
+		a.removeStaged(a.stagePath(id))
+		job.Size, job.SHA256 = size, digest
+		a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonFileChanged,
+			"the file at this path changed after it was chosen (its SHA-256 is not the chosen file's)",
+			"choose the file again, then install it")
+		digest = ""
 	default:
 		job.Size, job.SHA256, job.Staged = size, digest, a.stagePath(id)
 	}
@@ -1690,6 +1706,7 @@ func (a *appInstaller) listFiles(out *ops.AppInstallStatus, dir, cursor string) 
 	}
 	seen := false
 	lastName := ""
+	budget := int64(appListHashBudget)
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, ".minion") {
@@ -1728,17 +1745,60 @@ func (a *appInstaller) listFiles(out *ops.AppInstallStatus, dir, cursor string) 
 			continue
 		}
 		fi, err := f.Stat()
-		_ = f.Close()
 		if err != nil || !fi.Mode().IsRegular() {
+			_ = f.Close()
 			continue
 		}
-		out.Files = append(out.Files, ops.AppInstallFile{Path: rel(name), Size: fi.Size()})
+		sum := a.listDigest(f, rel(name), fi, &budget)
+		_ = f.Close()
+		out.Files = append(out.Files, ops.AppInstallFile{Path: rel(name), Size: fi.Size(), SHA256: sum})
 		lastName = name
 	}
 	out.FilesState = ops.AppFilesOK
 	if !seen {
 		out.FilesState = ops.AppFilesEmpty
 	}
+}
+
+// appListHashBudget bounds the bytes one file listing hashes that are not
+// in the digest cache; a file beyond it is listed without its digest.
+const appListHashBudget = 256 << 20
+
+// listDigestEntry is a cached digest of a listed file.
+type listDigestEntry struct {
+	size int64
+	mod  time.Time
+	sum  string
+}
+
+// listDigest is the SHA-256 of the open file f (path rel, info fi) for the
+// file list (gate B finding 3), from the cache while its size and time are
+// unchanged; "" when hashing it would exceed *budget. A stale cache entry can
+// only make the Worker refuse the install later (it compares the staged
+// bytes with the digest the caller sends), never install other bytes.
+func (a *appInstaller) listDigest(f io.Reader, rel string, fi fs.FileInfo, budget *int64) string {
+	a.listMu.Lock()
+	if e, ok := a.listSums[rel]; ok && e.size == fi.Size() && e.mod.Equal(fi.ModTime()) {
+		a.listMu.Unlock()
+		return e.sum
+	}
+	a.listMu.Unlock()
+	if fi.Size() > *budget || fi.Size() > ops.AppInstallMaxBytes {
+		return ""
+	}
+	*budget -= fi.Size()
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(f, fi.Size()+1)); err != nil || n != fi.Size() {
+		return ""
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	a.listMu.Lock()
+	if a.listSums == nil || len(a.listSums) >= 4*ops.AppInstallMaxListed {
+		a.listSums = map[string]listDigestEntry{}
+	}
+	a.listSums[rel] = listDigestEntry{size: fi.Size(), mod: fi.ModTime(), sum: sum}
+	a.listMu.Unlock()
+	return sum
 }
 
 func errText(err error) string {

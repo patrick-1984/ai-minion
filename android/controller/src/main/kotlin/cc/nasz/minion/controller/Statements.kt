@@ -40,6 +40,8 @@ data class ResultStatement(
     val sha256: String = "",
     val installedVersionCode: Long = 0,
     val atMs: Long,
+    /** SHA-256 (hex) of the canonical bytes of the complete package result (Gate B #7), "" for installs. */
+    val resultSha256: String = "",
 )
 
 /** A payload with the controller's signature over it (proto.ControllerSigned, base64 members). */
@@ -76,6 +78,7 @@ object Statements {
         if (r.sha256.isNotEmpty()) m["sha256"] = r.sha256
         if (r.installedVersionCode != 0L) m["installed_version_code"] = r.installedVersionCode
         m["at_ms"] = r.atMs
+        if (r.resultSha256.isNotEmpty()) m["result_sha256"] = r.resultSha256
         return MiniJson.write(m).toByteArray(Charsets.UTF_8)
     }
 
@@ -93,3 +96,20 @@ object Statements {
 internal fun b64(b: ByteArray): String = Base64.getEncoder().encodeToString(b)
 
 internal fun hex(b: ByteArray): String = b.joinToString("") { "%02x".format(it) }
+
+/**
+ * Gate B #7: the canonical form of a package operation result. The controller writes the complete result object (all
+ * members it observed: op_id, action, package, backend, outcome, reason_code, reason, effective, packages, truncated,
+ * power; never verified, canonical or controller) once with [MiniJson.write] and relays those exact bytes, base64, as
+ * `canonical`; the signed result statement carries their SHA-256 as `result_sha256`. The Hub hashes the relayed bytes,
+ * compares the digest, decodes the bytes and believes only them: no re-encoding on either side, so there is nothing
+ * to canonicalize twice. Golden bytes: CanonicalResultTest (Kotlin) and internal/controllerauth (Go).
+ */
+object CanonicalResult {
+    private val EXCLUDED = setOf("verified", "canonical", "controller")
+
+    fun bytes(result: Map<String, Any?>): ByteArray =
+        MiniJson.write(LinkedHashMap(result.filterKeys { it !in EXCLUDED })).toByteArray(Charsets.UTF_8)
+
+    fun digest(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+}

@@ -152,6 +152,9 @@ type WorkerRow struct {
 	// InstallsApps is true for an Android Worker that announced
 	// app.install.v1 and serves app_install (v0.25.0).
 	InstallsApps bool
+	// ManagesPackages is true for an Android Worker that relays to the
+	// controller (android.controller.v1) and serves device_packages.
+	ManagesPackages bool
 	// Version is the protocol version of the current connection; empty while
 	// the Worker is offline.
 	Version string
@@ -1312,7 +1315,7 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			SelfUpdate:          proto.HasFeature(w.Features, proto.FeatureSelfUpdate),
 			SelfUpdateComponent: componentWorker(w.Features),
 			Android:             w.OS == "android", AppUpdate: w.AppUpdate, Unattended: w.Unattended,
-			InstallsApps: workerInstallsApps(w),
+			InstallsApps: workerInstallsApps(w), ManagesPackages: workerManagesPackages(w),
 		})
 		if row := &d.Workers[len(d.Workers)-1]; d.Admin && w.Online && !w.Pending && (row.SelfUpdate || row.Android) {
 			if t, ok := resolveUpdateTarget(w.OS, w.Build, componentWorker(w.Features)); ok && workerOutdated(w.Build, t.Build) {

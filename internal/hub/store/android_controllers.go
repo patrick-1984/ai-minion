@@ -76,17 +76,24 @@ func (s *Store) CreateControllerBinding(ctx context.Context, r ControllerBinding
 //
 // audit, when set, writes the audit row inside the same transaction: the
 // binding is used and the key stored only together with it.
+//
+// With preset.Apply the Worker gets the Unattended preset in the same
+// transaction, under the authority of the administrator who made the
+// binding (its created_by), as worker_unattended_set would (gate B finding
+// 2): explicit choices (a Hidden sessions row, a Manual update mode) are
+// kept. presetChanged reports whether the preset was newly assigned, so
+// the caller delivers it to the device.
 func (s *Store) ClaimControllerBinding(ctx context.Context, secretHash, ownerID string, now time.Time, c AndroidControllerRow,
-	audit func(Execer) error) (AndroidControllerRow, error) {
+	preset ControllerPreset, audit func(Execer) error) (_ AndroidControllerRow, presetChanged bool, _ error) {
 	if c.WorkerID == "" || len(c.KeySPKI) == 0 || c.KeyID == "" || len(c.HubRoot) == 0 {
-		return c, errors.New("store: a controller needs a Worker, a key and a Hub root")
+		return c, false, errors.New("store: a controller needs a Worker, a key and a Hub root")
 	}
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		var id, owner string
+		var id, owner, createdBy string
 		var expires int64
 		var used sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT id, owner_id, expires_at, used_at FROM controller_bindings WHERE secret_hash = ?`,
-			secretHash).Scan(&id, &owner, &expires, &used)
+		err := tx.QueryRowContext(ctx, `SELECT id, owner_id, created_by, expires_at, used_at FROM controller_bindings WHERE secret_hash = ?`,
+			secretHash).Scan(&id, &owner, &createdBy, &expires, &used)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrControllerBindingInvalid
 		}
@@ -115,12 +122,25 @@ func (s *Store) ClaimControllerBinding(ctx context.Context, secretHash, ownerID 
 			VALUES (?, ?, ?, ?, ?, ?, ?)`, c.WorkerID, c.BindingID, c.KeySPKI, c.KeyID, c.VersionCode, c.HubRoot, c.EnrolledAt.UnixMilli()); err != nil {
 			return err
 		}
+		if preset.Apply {
+			if presetChanged, _, err = s.setWorkerUnattendedTx(ctx, tx, c.WorkerID, true, preset.HiddenUserControlled, createdBy); err != nil {
+				return err
+			}
+		}
 		if audit != nil {
 			return audit(tx)
 		}
 		return nil
 	})
-	return c, err
+	return c, presetChanged, err
+}
+
+// ControllerPreset says whether ClaimControllerBinding assigns the
+// Unattended preset, and whether the Hub's hidden_sessions setting is
+// user_controlled (as worker_unattended_set passes it).
+type ControllerPreset struct {
+	Apply                bool
+	HiddenUserControlled bool
 }
 
 // AndroidController returns the controller of workerID; ok is false without

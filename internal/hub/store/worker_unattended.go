@@ -92,6 +92,16 @@ func (s *Store) ListWorkerUnattended(ctx context.Context) (map[string]WorkerUnat
 // [ErrWorkerPending] for one that waits for approval.
 func (s *Store) SetWorkerUnattended(ctx context.Context, workerID string, on, hiddenUserControlled bool, by string) (changed bool, hidden UnattendedHidden, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		changed, hidden, err = s.setWorkerUnattendedTx(ctx, tx, workerID, on, hiddenUserControlled, by)
+		return err
+	})
+	return changed, hidden, err
+}
+
+// setWorkerUnattendedTx is SetWorkerUnattended inside tx.
+func (s *Store) setWorkerUnattendedTx(ctx context.Context, tx *sql.Tx, workerID string, on, hiddenUserControlled bool, by string) (changed bool, hidden UnattendedHidden, err error) {
+	err = func() error {
 		changed, hidden = false, UnattendedHiddenUnchanged
 		pending, err := s.WorkerPendingTx(ctx, tx, workerID)
 		if err != nil {
@@ -152,7 +162,7 @@ func (s *Store) SetWorkerUnattended(ctx context.Context, workerID string, on, hi
 			hidden = UnattendedHiddenKeptRefuse
 		}
 		return nil
-	})
+	}()
 	return changed, hidden, err
 }
 

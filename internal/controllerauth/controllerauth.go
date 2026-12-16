@@ -351,3 +351,13 @@ func Describe(err error) string {
 	}
 	return fmt.Sprintf("a malformed controller statement (%v)", err)
 }
+
+// CanonicalResultDigest is the SHA-256 (lower-case hex) of the canonical
+// bytes of a package operation result (ops.DevicePackagesResult.Canonical,
+// Gate B #7). The controller writes the bytes once and signs their digest
+// (proto.ControllerResultPayload.ResultSHA256); the Hub hashes the relayed
+// bytes, compares and decodes them, so neither side re-encodes anything.
+func CanonicalResultDigest(canonical []byte) string {
+	d := sha256.Sum256(canonical)
+	return hex.EncodeToString(d[:])
+}

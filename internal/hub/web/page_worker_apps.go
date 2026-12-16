@@ -272,17 +272,26 @@ func handleWorkerAppsInstall(w http.ResponseWriter, r *http.Request, t target) {
 	ar := ActionResult{Label: "Install", Kind: "info"}
 	followJob := ""
 	path := strings.TrimSpace(r.PostFormValue("path"))
+	// A listed file with its digest: the install binds those bytes (gate B
+	// finding 3).
+	digest := ""
+	if pick := r.PostFormValue("pick"); pick != "" {
+		if sum, p, ok := strings.Cut(pick, ":"); ok {
+			digest, path = sum, strings.TrimSpace(p)
+		}
+	}
 	switch {
 	case !t.operate:
 		ar.Kind, ar.Summary = "danger", "Only the owner of this worker, or an administrator, can install apps on it."
 	case !workerInstallsApps(t.worker):
 		ar.Kind, ar.Summary = "danger", "This worker does not offer app installs."
-	case ops.ValidAppInstallPath(path) != nil:
+	case ops.ValidAppInstallPath(path) != nil || (ops.AppInstallArgs{Path: path, SHA256: digest}).Validate() != nil:
 		ar.Kind, ar.Summary = "danger", "Choose an .apk file of the Minion files folder."
 	default:
 		// One explicit Install means install (AND-15): a new app or an update,
 		// no tick and no second question.
 		args := ops.AppInstallArgsFor(t.worker.ID, path, ops.AppInstallIntentInstall)
+		args.SHA256 = digest
 		// The form's submission id: a repeated POST of the same form (a
 		// double click, a retry) answers with the same job (AND-06).
 		if sub := r.PostFormValue("submission"); validSubmission(sub) {
