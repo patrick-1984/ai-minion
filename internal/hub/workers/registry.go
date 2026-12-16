@@ -296,6 +296,16 @@ func (r *Registry) Get(workerID string) (Online, bool) {
 // the app's Updates setting is Off (remote_update=off).
 const AndroidRemoteOffBlock = "remote updates are turned off on this Worker (remote_update=off)"
 
+// AndroidAppOffBlock is the update block an Android Worker reports when the
+// app's own status says its Updates setting is Off (selfupdate_apk.go block).
+const AndroidAppOffBlock = "the Minion app cannot install updates: updates are turned off on this device"
+
+// androidOffBlock reports whether block is one of the two ways a hello states
+// the app's Off (the Worker's remote_update=off, or the app's own status).
+func androidOffBlock(block string) bool {
+	return block == AndroidRemoteOffBlock || block == AndroidAppOffBlock
+}
+
 // SetAndroidUpdatesOff applies the app's Updates setting that the connected
 // Android Worker reported in its live device status (Gate A #11, AND-38) to
 // its online record: Off blocks self-update (the block and no self.update
@@ -313,7 +323,7 @@ func (r *Registry) SetAndroidUpdatesOff(workerID string, transcript []byte, off 
 	case off && f.UpdateBlock == "":
 		f.UpdateBlock = AndroidRemoteOffBlock
 		e.info.Features = slices.DeleteFunc(slices.Clone(e.info.Features), func(s string) bool { return s == proto.FeatureSelfUpdate })
-	case !off && f.UpdateBlock == AndroidRemoteOffBlock:
+	case !off && androidOffBlock(f.UpdateBlock):
 		f.UpdateBlock = ""
 		if !proto.HasFeature(e.info.Features, proto.FeatureSelfUpdate) {
 			e.info.Features = append(slices.Clone(e.info.Features), proto.FeatureSelfUpdate)

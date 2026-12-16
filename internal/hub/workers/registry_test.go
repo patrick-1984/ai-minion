@@ -434,6 +434,16 @@ func TestRegistryAndroidUpdatesOffLive(t *testing.T) {
 	if got.Facts.UpdateBlock != "" || !got.HasFeature(proto.FeatureSelfUpdate) {
 		t.Fatalf("on = %+v", got)
 	}
+	// Recheck A 11: the app-reported Off of a hello is lifted too when the app switches to Automatic.
+	app := info("w3", "send_text")
+	app.Facts.OS, app.Facts.UpdateBlock, app.TranscriptHash = "android", AndroidAppOffBlock, []byte{4}
+	r.Add(app, newFakeSession())
+	if !r.SetAndroidUpdatesOff("w3", []byte{4}, false) {
+		t.Fatal("the app-reported Off block stayed")
+	}
+	if got, _ := r.Get("w3"); got.Facts.UpdateBlock != "" || !got.HasFeature(proto.FeatureSelfUpdate) {
+		t.Fatalf("app off lifted = %+v", got)
+	}
 	// A block of another cause (a development build) is not lifted.
 	dev := info("w2", "send_text")
 	dev.Facts.OS, dev.Facts.UpdateBlock, dev.TranscriptHash = "android", "a development build: install the APK by hand", []byte{3}

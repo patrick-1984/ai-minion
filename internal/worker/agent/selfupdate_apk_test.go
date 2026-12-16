@@ -646,3 +646,35 @@ func TestAPKStartUpTakesASavedGoAheadBack(t *testing.T) {
 	f.idle.Store("")
 	f.waitCommitOK(t, true)
 }
+
+// Recheck A 07: a go-ahead that cannot be taken back on disk is not dropped
+// from memory: the Worker keeps trying until the disk says no go-ahead.
+func TestAPKRevokeCommitRetriesAFailedWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newAPKFixture(t)
+	a := f.u.apk
+	at := time.Now()
+	req := apkRequest{Schema: 1, ID: "r7", Tag: "v0.24.0", CommitOK: true, CommitAt: &at}
+	if err := a.writeRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	ok := f.u.revokeCommit(&req)
+	_ = os.Chmod(a.dir, 0o700)
+	if ok || !req.CommitOK {
+		t.Fatalf("a failed revocation forgot the go-ahead: ok=%v req=%+v", ok, req)
+	}
+	if r, _ := a.readRequest(); !r.CommitOK {
+		t.Fatal("test setup: the write did not fail")
+	}
+	if !f.u.revokeCommit(&req) || req.CommitOK {
+		t.Fatalf("retry = %+v", req)
+	}
+	if r, _ := a.readRequest(); r.CommitOK {
+		t.Fatal("the go-ahead stayed on disk")
+	}
+}
