@@ -41,6 +41,10 @@ internal data class HandoffJob(
     val intent: String,
     val cancel: Boolean,
     val confirmDeadlineMs: Long,
+    /** Only the Minion controller may install it (an explicitly unattended job, D11). */
+    val unattended: Boolean = false,
+    /** The Hub's authorization of the controller's facts for this generation (JSON), "" none yet. */
+    val authorization: String = "",
 )
 
 /**
@@ -70,6 +74,12 @@ internal data class AppJob(
     val updatedAt: Long = 0,
     /** A lost session was recreated once already. */
     val recreated: Boolean = false,
+    /** Installed by the Minion controller (device owner) instead of the app (AND-05 managed path). */
+    val managed: Boolean = false,
+    /** The controller's signed facts (JSON {payload, sig}) waiting for the Hub's authorization. */
+    val facts: String = "",
+    /** The controller's signed result (JSON {payload, sig}). */
+    val result: String = "",
 ) {
     val final get() = AppJobState.final(state)
 }
@@ -261,4 +271,40 @@ internal object AppJobRules {
             it.id != self && !it.final && it.packageName == packageName &&
                 it.state in setOf(AppJobState.INSTALLING, AppJobState.WAITING)
         }
+}
+
+/**
+ * The managed path (AND-05, D11): which installer takes a job, and what a controller's job state means for
+ * the app's job. Pure Kotlin.
+ */
+internal object ManagedRoute {
+    enum class Route { ORDINARY, MANAGED, REFUSE }
+
+    /**
+     * An eligible controller (device owner, enrolled, set up and confirmed by the Hub) installs every job the
+     * Hub can authorize ([hubController]); an explicitly unattended job without one is refused before Android
+     * shows anything; every other job takes the ordinary installer.
+     */
+    fun route(unattended: Boolean, hubController: Boolean, controllerReady: Boolean): Route = when {
+        controllerReady && hubController -> Route.MANAGED
+        unattended -> Route.REFUSE
+        else -> Route.ORDINARY
+    }
+
+    /** The app's final state of a controller job state, null while it is not final. */
+    fun finalState(controllerState: String): String? = when (controllerState) {
+        "installed" -> AppJobState.INSTALLED
+        "already_installed" -> AppJobState.ALREADY_INSTALLED
+        "refused" -> AppJobState.REFUSED
+        "cancelled" -> AppJobState.CANCELLED
+        "failed" -> AppJobState.FAILED
+        else -> null
+    }
+
+    /** A refusal code of the controller that asks for a fresh copy (and so a fresh authorization). */
+    fun restage(code: String, reason: String): Boolean = code == "authorization_refused" && reason.contains("too old")
+
+    const val REQUIRED_REASON = "an unattended install needs this device's Minion controller (a fully managed device enrolled " +
+        "with the Hub's provisioning QR code); nothing was shown on the device"
+    const val REQUIRED_CODE = "controller_required"
 }

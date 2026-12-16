@@ -880,6 +880,10 @@ class WorkerService : Service() {
                 }
                 updater.poll(report, wanted && !busy && !stopping.get() && worker?.isAlive == true)
                 appInstaller.poll()
+                // The Minion controller: package operations and its state (AND-11, AND-12); the join it handed over
+                // during setup, once the Worker can enroll.
+                ControllerRelay.get(this).poll()
+                ControllerLink.join(this, binder)
                 if (report?.optBoolean("paired") != true) {
                     usage = null
                     nextUsageReport = 0

@@ -161,6 +161,19 @@ func DeviceRows(raw json.RawMessage) []DeviceStateRow {
 		}
 	}
 
+	// The optional Minion controller (AND-11): reported only where a controller is installed or expected.
+	if ctl, ok := obj(doc, "controller"); ok {
+		switch st := str(ctl, "state"); st {
+		case "", "absent":
+			add(DeviceStateRow{Name: "Device controller", State: "not installed (only fully managed devices have one)"})
+		case "ready":
+			add(DeviceStateRow{Name: "Device controller", State: "ready (device owner)"})
+		default:
+			add(DeviceStateRow{Name: "Device controller", State: strings.ReplaceAll(st, "_", " "), Blocked: true, Layer: "Minion controller",
+				Reason: str(ctl, "reason"), NextAction: str(ctl, "next_action")})
+		}
+	}
+
 	// Package and OS facts.
 	if pkg, ok := obj(doc, "package"); ok {
 		var facts []string
