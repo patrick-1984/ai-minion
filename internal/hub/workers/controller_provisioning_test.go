@@ -83,7 +83,9 @@ func TestProvisioningQRCode(t *testing.T) {
 		t.Fatalf("the QR text is %d bytes", len(got.QRText))
 	}
 	// Without verified sources nothing is made.
-	p.Sources = func(context.Context) (version.AndroidSources, error) { return version.AndroidSources{}, errors.New("no controller APK") }
+	p.Sources = func(context.Context) (version.AndroidSources, error) {
+		return version.AndroidSources{}, errors.New("no controller APK")
+	}
 	if _, err := p.Provision(context.Background(), admin, "https://hub.example.com"); err == nil || len(codes.made) != 1 || len(bindings.rows) != 1 {
 		t.Fatalf("without sources: %v, %d codes, %d bindings", err, len(codes.made), len(bindings.rows))
 	}
