@@ -139,6 +139,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             // Gate A #3: the stored callback goes only once the job's new state is stored.
             if (persist()) inbox.remove(stored)
             stored?.let { delivering.remove(it.name) }
+            inFlightSessions.remove(record.session)
             evaluate()
         }
     }
@@ -267,7 +268,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             packageName = facts?.packageName.orEmpty(), versionCode = facts?.versionCode ?: 0,
             versionName = facts?.versionName.orEmpty(), label = facts?.label.orEmpty(),
             signer = facts?.let { AppInstallChecks.signerText(it.signers) }.orEmpty(),
-            installedCode = installed?.versionCode ?: 0, newInstall = lookup == InstalledLookup.Absent,
+            installedCode = installed?.versionCode ?: 0, newInstall = lookup == InstalledLookup.Absent, sha256 = h.sha256,
         ))
         if (AppJobRules.packageBusy(jobs.values, job.id, job.packageName)) {
             // Another job of the same package is with Android: this one waits.
@@ -434,7 +435,9 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         val handoff = readHandoff().orEmpty().filter { !it.cancel }.associateBy { it.id }
         // Gate A #2: a callback a cold receiver is delivering right now is applied by that delivery first; its job
         // is not reconciled before (its session may be gone because Android finished it).
-        val inFlight = synchronized(delivering) { inbox.pending().filter { it.first.name in delivering }.map { it.second.session }.toSet() }
+        val inFlight = synchronized(delivering) {
+            inbox.pending().filter { it.first.name in delivering }.map { it.second.session }.toSet() + inFlightSessions
+        }
         for (job in jobs.values.toList()) {
             if (!job.final && !SelfUpdateRules.deliveringFor(job.sessionId, inFlight)) {
                 recoverOne(job, inHandoff = handoff[job.id]?.generation == job.generation)
@@ -530,10 +533,9 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         if (found.app.versionCode != job.versionCode || job.signer.isBlank() || AppInstallChecks.signerText(found.app.signers) != job.signer) {
             return false
         }
-        // Gate A #10: where the installed APK and the job's digest are both known, they must be the same bytes.
-        val want = readHandoff()?.firstOrNull { it.id == job.id }?.sha256?.takeIf { it.isNotBlank() } ?: return true
-        val have = installedApkSha(job.packageName) ?: return true
-        return UpdateChecks.normalizeDigest(have) == UpdateChecks.normalizeDigest(want)
+        // Gate A #10, Recheck A 10: the installed APK must provably be the job's bytes; an unavailable digest is no match.
+        val want = job.sha256.ifBlank { readHandoff()?.firstOrNull { it.id == job.id }?.sha256.orEmpty() }
+        return AppJobRules.installedIdentical(want, installedApkSha(job.packageName))
     }
 
     /** SHA-256 of an installed single-APK package's base.apk; null for split APKs or an unreadable file. */
@@ -612,6 +614,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                     installedCode = o.optLong("installed_code"), newInstall = o.optBoolean("new_install"),
                     sessionId = o.optInt("session", -1), committed = o.optBoolean("committed"), committedAt = o.optLong("committed_at"),
                     waitingSince = o.optLong("waiting_since"), updatedAt = o.optLong("updated_at"), recreated = o.optBoolean("recreated"),
+                    sha256 = o.optString("sha256"),
                 )
             }
         }.onFailure { noteError("the stored install jobs cannot be read: ${it.message ?: it.javaClass.simpleName}") }
@@ -626,7 +629,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                 .put("version_name", j.versionName).put("label", j.label).put("signer", j.signer)
                 .put("installed_code", j.installedCode).put("new_install", j.newInstall).put("session", j.sessionId)
                 .put("committed", j.committed).put("committed_at", j.committedAt).put("waiting_since", j.waitingSince)
-                .put("updated_at", j.updatedAt).put("recreated", j.recreated))
+                .put("updated_at", j.updatedAt).put("recreated", j.recreated).put("sha256", j.sha256))
         }
         try {
             ensureStageDir()
@@ -821,6 +824,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
 
         /** Callbacks the receiver stored that a live delivery applies right now (in this process). */
         internal val delivering: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+        /** Sessions whose callback a receiver is delivering live, also when storing it failed (Recheck A 02). */
+        internal val inFlightSessions: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
         /** The receiver's inbox of [context]'s app (AND-41). */
         fun inbox(context: Context) = CallbackInbox(File(context.applicationContext.noBackupFilesDir, "app-install/callbacks"))
@@ -849,6 +854,8 @@ class AppInstallStatusReceiver : BroadcastReceiver() {
                 at = System.currentTimeMillis(),
                 other = intent.getStringExtra(PackageInstaller.EXTRA_OTHER_PACKAGE_NAME).orEmpty(),
             )
+            // Recheck A 02: in flight before anything else, also when storing it fails: recovery leaves its job alone.
+            AppInstaller.inFlightSessions.add(record.session)
             // Stored and marked as delivered live under one lock: a drain of the inbox never applies it a second time.
             val stored = synchronized(AppInstaller.delivering) {
                 runCatching { AppInstaller.inbox(context).persist(record) }.also { r -> r.getOrNull()?.let { AppInstaller.delivering.add(it.name) } }

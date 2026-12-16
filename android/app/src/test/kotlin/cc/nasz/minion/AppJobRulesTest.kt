@@ -149,4 +149,15 @@ class AppJobRulesTest {
         val replaced = job(AppJobState.WAITING, committed = true, recreated = true)
         assertTrue(AppJobRules.recover(replaced, false, true, true, true) is AppJobRules.Recovery.Interrupt)
     }
+
+    // Recheck A 10: recovery claims an install only for provably identical bytes; an unavailable digest (split
+    // APKs, unreadable) is no match.
+    @Test fun installedIdenticalNeedsBothDigests() {
+        val d = "a".repeat(64)
+        assertTrue(AppJobRules.installedIdentical(d, d.uppercase()))
+        assertFalse(AppJobRules.installedIdentical(d, "b".repeat(64)))
+        assertFalse(AppJobRules.installedIdentical(d, null))
+        assertFalse(AppJobRules.installedIdentical("", d))
+        assertFalse(AppJobRules.installedIdentical(null, null))
+    }
 }

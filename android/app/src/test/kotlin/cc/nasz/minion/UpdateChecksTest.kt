@@ -243,6 +243,65 @@ class UpdateChecksTest {
         assertFalse(SelfUpdateRules.commitGranted(commitOk = false, commitAt = 2_000, readyAt = 1_000))
     }
 
+    // Recheck A 07: the go-ahead is a lease; one the Worker could not take back expires.
+    @Test fun goAheadLease() {
+        assertTrue(SelfUpdateRules.commitGranted(true, 2_000, 1_000, now = 2_000 + SelfUpdateRules.COMMIT_LEASE_MS))
+        assertFalse(SelfUpdateRules.commitGranted(true, 2_000, 1_000, now = 2_001 + SelfUpdateRules.COMMIT_LEASE_MS))
+    }
+
+    // Recheck A #3: the retry limit stops only another preparation; a prepared session completes.
+    @Test fun preparedSessionCompletesAfterTheRetryLimit() {
+        val max = UpdateChecks.MAX_TRIES
+        assertEquals(SelfUpdateRules.Next.COMMIT, SelfUpdateRules.next(prepared = true, granted = true, tries = max, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.WAIT_GO_AHEAD, SelfUpdateRules.next(prepared = true, granted = false, tries = max, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.EXHAUSTED, SelfUpdateRules.next(prepared = false, granted = true, tries = max, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.PREPARE, SelfUpdateRules.next(prepared = false, granted = false, tries = max - 1, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.PREPARE, SelfUpdateRules.next(prepared = false, granted = false, tries = max, userRequested = true))
+    }
+
+    // Recheck A 19: a press bound to candidate A never approves a replacement B.
+    @Test fun approvalIsBoundToItsCandidate() {
+        assertTrue(SelfUpdateRules.approves(true, "a|1|x", "a|1|x"))
+        assertFalse(SelfUpdateRules.approves(true, "a|1|x", "b|2|y"))
+        assertTrue(SelfUpdateRules.approves(true, null, "b|2|y"))
+        assertFalse(SelfUpdateRules.approves(false, "a|1|x", "a|1|x"))
+    }
+
+    // Recheck A #4, #12: the setting, the Ask migration and the commit run one at a time; Off is never overwritten
+    // and never lands between the final read and the commit.
+    @Test fun policyGateSerializesChanges() {
+        var stored: String? = UpdatePolicy.ASK.key
+        val gate = PolicyGate({ stored }, { stored = it; true })
+        val inCommit = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var seenAtCommit: UpdatePolicy? = null
+        val committer = Thread {
+            gate.withPolicy { p ->
+                seenAtCommit = p
+                inCommit.countDown()
+                release.await()
+            }
+        }
+        committer.start()
+        inCommit.await()
+        val setter = Thread { gate.set(UpdatePolicy.OFF) }
+        setter.start()
+        Thread.sleep(50)
+        // Off waits until the commit that read Ask returned.
+        assertEquals(UpdatePolicy.ASK.key, stored)
+        release.countDown()
+        committer.join()
+        setter.join()
+        assertEquals(UpdatePolicy.ASK, seenAtCommit)
+        assertEquals(UpdatePolicy.OFF.key, stored)
+        // The migration after a deliberate Off keeps Off; Ask becomes Automatic.
+        gate.migrate { stored = it; true }
+        assertEquals(UpdatePolicy.OFF.key, stored)
+        stored = UpdatePolicy.ASK.key
+        gate.migrate { stored = it; true }
+        assertEquals(UpdatePolicy.AUTOMATIC.key, stored)
+    }
+
     // Gate A #2: a result a cold receiver is delivering holds its attempt or job back from recovery.
     @Test fun inFlightDeliveryHoldsRecoveryBack() {
         assertTrue(SelfUpdateRules.deliveringFor(7, setOf(7, 9)))

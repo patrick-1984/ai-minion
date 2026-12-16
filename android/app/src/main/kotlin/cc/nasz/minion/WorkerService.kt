@@ -361,7 +361,7 @@ class WorkerService : Service() {
             }
         }
 
-        fun installUpdate() = updater.installNow()
+        fun installUpdate() = updater.installNow(updater.view.requestKey.ifEmpty { null })
 
         // AND-18/AND-21: back from a settings page (install source, notifications): read the facts again at once.
         fun refreshInstallFacts() = queue.execute { nextInstallFacts = 0; publish() }
