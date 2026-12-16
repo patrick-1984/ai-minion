@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -185,8 +186,9 @@ const (
 type AppInstallArgs struct {
 	// WorkerID names the Android Worker; required through the Hub.
 	WorkerID string `json:"worker_id,omitempty"`
-	// Path is the APK, relative to the Minion files folder.
-	Path string `json:"path"`
+	// Path is the APK, relative to the Minion files folder; required except
+	// in an unattended install (UnattendedPath).
+	Path string `json:"path,omitempty"`
 	// AllowNew is the legacy form of the intent: it allows an app that is not
 	// installed yet (and the reinstall of the installed version). Without it,
 	// and without Intent, only an update of an installed app with the same
@@ -196,12 +198,41 @@ type AppInstallArgs struct {
 	AllowNew bool `json:"allow_new,omitempty"`
 	// Intent is one of the AppInstallIntent* values; empty: legacy, see
 	// AllowNew. With the prefix AppInstallUnattendedPrefix it asks for an
-	// install nobody confirms on the device (see IsUnattended).
+	// install nobody confirms on the device (see IsUnattended and Unattended).
 	Intent string `json:"intent,omitempty"`
 	// SubmissionID names this submission for the caller: a repeat with the
 	// same submission id and the same file digest (a transport retry) answers
 	// with the job of the first one instead of a second job.
 	SubmissionID string `json:"submission_id,omitempty"`
+	// UnattendedPath is the APK of an explicitly unattended install, which
+	// leaves Path empty and AllowNew false (gate B finding 1): every
+	// decoder of v0.35.2, which knows neither Intent nor this field, then
+	// refuses the request as it has no path, and v0.35.3 refuses the
+	// unattended intent; neither can forward it as an interactive install.
+	// Use APKPath to read the APK of any request.
+	UnattendedPath string `json:"unattended_path,omitempty"`
+}
+
+// APKPath is the APK of the request: UnattendedPath for an unattended
+// install, Path otherwise.
+func (a AppInstallArgs) APKPath() string {
+	if a.IsUnattended() {
+		return a.UnattendedPath
+	}
+	return a.Path
+}
+
+// Unattended returns a with the unattended intent in its wire form: the
+// intent prefixed, the APK in UnattendedPath, no Path and no AllowNew.
+func (a AppInstallArgs) Unattended() AppInstallArgs {
+	if !a.IsUnattended() {
+		a.Intent = AppInstallUnattendedPrefix + a.EffectiveIntent()
+	}
+	if a.UnattendedPath == "" {
+		a.UnattendedPath = a.Path
+	}
+	a.Path, a.AllowNew = "", false
+	return a
 }
 
 // EffectiveIntent is the intent the Worker applies: Intent, or for a legacy
@@ -256,6 +287,17 @@ func (a AppInstallArgs) Validate() error {
 	if err := validJobID("submission_id", a.SubmissionID); err != nil {
 		return err
 	}
+	if a.IsUnattended() {
+		// The wire form older intermediaries refuse (gate B finding 1).
+		switch {
+		case a.Path != "":
+			return invalid("path", "is empty in an unattended install (its APK is in unattended_path)")
+		case a.AllowNew:
+			return invalid("allow_new", "is not sent with an unattended install")
+		}
+	} else if a.UnattendedPath != "" {
+		return invalid("unattended_path", "is only taken by an unattended intent")
+	}
 	switch strings.TrimPrefix(a.Intent, AppInstallUnattendedPrefix) {
 	case "":
 		if a.IsUnattended() {
@@ -268,6 +310,16 @@ func (a AppInstallArgs) Validate() error {
 		}
 	default:
 		return invalid("intent", "must be install, update_only or reinstall")
+	}
+	if a.IsUnattended() {
+		if err := ValidAppInstallPath(a.UnattendedPath); err != nil {
+			var ae *ArgumentError
+			if errors.As(err, &ae) {
+				return invalid("unattended_path", "%s", ae.Reason)
+			}
+			return err
+		}
+		return nil
 	}
 	return ValidAppInstallPath(a.Path)
 }

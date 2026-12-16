@@ -136,8 +136,9 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 			}
 			a := ops.AppInstallArgsFor(id, p, intent)
 			if unattended, _ := cmd.Flags().GetBool("unattended"); unattended {
-				// In the intent, which an older Hub or daemon refuses instead of ignoring.
-				a.Intent = ops.AppInstallUnattendedPrefix + a.Intent
+				// The wire form an older Hub or daemon refuses instead of
+				// forwarding as an interactive install (gate B finding 1).
+				a = a.Unattended()
 			}
 			// One submission id per command: a transport retry of this
 			// request answers with the same job (AND-06).

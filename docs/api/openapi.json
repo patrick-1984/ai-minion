@@ -1328,13 +1328,13 @@
           "submission_id": {
             "type": "string"
           },
+          "unattended_path": {
+            "type": "string"
+          },
           "worker_id": {
             "type": "string"
           }
         },
-        "required": [
-          "path"
-        ],
         "type": "object"
       },
       "AppInstallCancelArgs": {

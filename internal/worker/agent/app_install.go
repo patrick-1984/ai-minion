@@ -706,7 +706,7 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, noJobStore()
 	}
 	a.importOnce(ctx)
-	res := ops.AppInstallResult{Path: args.Path}
+	res := ops.AppInstallResult{Path: args.APKPath()}
 	active, err := a.st.ActiveAppJobs(ctx)
 	if err != nil {
 		return nil, internalErr("install queue", err)
@@ -722,14 +722,14 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, internalErr("job id", err)
 	}
 	now := a.clock()
-	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.Path, Intent: args.EffectiveIntent(),
+	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.APKPath(), Intent: args.EffectiveIntent(),
 		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now, Unattended: args.IsUnattended()}
 	if origin != nil {
 		if b, err := json.Marshal(origin); err == nil {
 			job.Origin = string(b)
 		}
 	}
-	size, digest, err := a.stage(ctx, args.Path, id)
+	size, digest, err := a.stage(ctx, args.APKPath(), id)
 	var refusal *jobRefusal
 	switch {
 	case errors.As(err, &refusal):

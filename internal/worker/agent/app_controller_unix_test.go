@@ -35,7 +35,8 @@ func TestManagedInstallRelaysFactsAuthorizationAndResult(t *testing.T) {
 			SignerSHA256: "ab", ControllerResult: result}
 	})
 	args := ops.AppInstallArgsFor("", "n.apk", ops.AppInstallIntentInstall)
-	args.Intent, args.SubmissionID = ops.AppInstallUnattendedPrefix+args.Intent, "sub-n"
+	args = args.Unattended()
+	args.SubmissionID = "sub-n"
 	res, err := callAppInstall(t, f.a, args)
 	if err != nil {
 		t.Fatal(err)

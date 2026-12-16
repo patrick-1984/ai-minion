@@ -80,7 +80,8 @@ func TestAppsInstallUnattended(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	var a ops.AppInstallArgs
-	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.Intent != ops.AppInstallUnattendedPrefix+ops.AppInstallIntentInstall || !a.IsUnattended() {
+	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.Intent != ops.AppInstallUnattendedPrefix+ops.AppInstallIntentInstall || !a.IsUnattended() ||
+		a.Path != "" || a.AllowNew || a.UnattendedPath != "n.apk" || a.Validate() != nil {
 		t.Fatalf("args = %s", c.Args)
 	}
 }
