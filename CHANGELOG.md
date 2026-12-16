@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.12
+
+- An approved Worker stays connected to Hubs with the supported usage policy, including v0.34.1. A separate local review step is no longer needed. Update the existing Worker in place to recover a pending registration.
+- Baseline usage reporting starts on approval for shared and unshared sessions. The Worker reports available metadata and subscription limits. Existing access grants still control terminal contents and actions. The local usage command distinguishes default reporting from explicit acceptance. New native profile edits still require explicit permission.
+- The Android Worker includes the personal-device setup changes from android-v0.35.11. The controller and Hub image are unchanged.
+
 ## android-v0.35.11
 
 - Personal Android devices can use Minion without the managed setup checklist or a pairing prompt. The managed option stays in Device settings. A Hub request can offer a quiet notification. Leaving setup clears the reminder.
