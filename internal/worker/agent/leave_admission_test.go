@@ -128,3 +128,61 @@ func TestWorkerLeaveResetCoversALegacyPairingWhoseWelcomeWasLost(t *testing.T) {
 		t.Fatalf("pending = %+v", p)
 	}
 }
+
+// A key renewal that fails after the point where it used to remove the record
+// of the Hub of a lost-welcome admission keeps that record: it unstages the
+// retirement, so the record is the only one of the Hub that may know the key,
+// and a later reset still tells that Hub.
+func TestFailedRenewalKeepsTheRecordOfTheAdmittingHub(t *testing.T) {
+	r := newResetRig(t)
+	hub, _ := identity.GenerateKey()
+	d := &lostWelcomeDialer{pin: identity.Pin{Pub: hub.Public()}, rt: transport.Ratchet{Root: hub.Public(), MaxSerial: 4, CertSHA256: make([]byte, 32)}}
+	if err := inviteOnce(t, r, d); err == nil {
+		t.Fatal("the enrollment succeeded without a welcome")
+	}
+	key, err := r.enr.LoadKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A damaged pending update record makes the wipe fail.
+	pending := filepath.Join(r.dir, pendingFile)
+	if err := os.WriteFile(pending, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RenewWorkerIdentity(context.Background(), r.enr); err == nil {
+		t.Fatal("the renewal succeeded with a failing wipe")
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, EnrollmentAdmissionFile)); err != nil {
+		t.Fatalf("the record of the admitting Hub is gone after a failed renewal: %v", err)
+	}
+	if err := os.Remove(pending); err != nil {
+		t.Fatal(err)
+	}
+	rep := r.resetLeaving()
+	if !slices.Equal(rep.Leaving, []string{string(key.Fingerprint())}) {
+		t.Fatalf("report = %+v", rep)
+	}
+	p, _ := NewRetiredStore(r.dir).List()
+	if len(p) != 1 || p[0].HubURL != "https://hub.example:8443" || !p[0].EnrollPending {
+		t.Fatalf("pending = %+v", p)
+	}
+}
+
+// A renewal that commits ends the record with the old key.
+func TestRenewalEndsTheRecordOfTheAdmittingHub(t *testing.T) {
+	r := newResetRig(t)
+	hub, _ := identity.GenerateKey()
+	d := &lostWelcomeDialer{pin: identity.Pin{Pub: hub.Public()}, rt: transport.Ratchet{Root: hub.Public(), MaxSerial: 4, CertSHA256: make([]byte, 32)}}
+	if err := inviteOnce(t, r, d); err == nil {
+		t.Fatal("the enrollment succeeded without a welcome")
+	}
+	if _, err := RenewWorkerIdentity(context.Background(), r.enr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(r.dir, EnrollmentAdmissionFile)); !os.IsNotExist(err) {
+		t.Fatalf("the record of the Hub stayed after the renewal: %v", err)
+	}
+	if p, _ := NewRetiredStore(r.dir).List(); len(p) != 1 || p[0].HubURL != "https://hub.example:8443" {
+		t.Fatalf("pending = %+v", p)
+	}
+}
