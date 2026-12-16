@@ -91,6 +91,9 @@ const (
 	appInstallWait = 75 * time.Second
 	// appInstallKeepFinished is how many finished jobs the store keeps.
 	appInstallKeepFinished = 50
+	// appInstallImmediate is how soon after its admission a job must be
+	// handed over to stand on the decision of its own request.
+	appInstallImmediate = 2 * time.Second
 	// appInstallRetryAuth is how long the dispatcher waits before it asks
 	// the Hub again after a re-decision could not be made (offline, error).
 	appInstallRetryAuth = 10 * time.Second
@@ -235,8 +238,8 @@ type appInstaller struct {
 	// space check and the reservation of a staging one step.
 	staging atomic.Int64
 	spaceMu sync.Mutex
-	// poll, handoff, confirm and wait override the timings (tests).
-	poll, handoff, confirm, wait time.Duration
+	// poll, handoff, confirm, wait and immediate override the timings (tests).
+	poll, handoff, confirm, wait, immediate time.Duration
 	// mu serializes the dispatcher and the admission: it is held only to
 	// read and write the store and the handover files, never while a job
 	// waits for the app or the person.
@@ -265,6 +268,19 @@ type appInstaller struct {
 
 // SetHub gives the queue its Hub connection, looked up on every use.
 func (a *appInstaller) SetHub(hub func() AppHub) { a.hub = hub }
+
+// hubConnected reports whether a Hub connection is up (whatever it takes).
+func (a *appInstaller) hubConnected() bool {
+	if a.hub == nil {
+		return false
+	}
+	h := a.hub()
+	if h == nil {
+		return false
+	}
+	_, up := h.Welcome()
+	return up
+}
 
 // hubForJobs returns the Hub connection when it takes app_job_v1.
 func (a *appInstaller) hubForJobs() AppHub {
@@ -728,6 +744,15 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, internalErr("store the install job", err)
 	}
 	a.kick()
+	if stored.Finished.IsZero() && stored.ReasonCode == ops.AppReasonAppNotReady {
+		// The app cannot take a job now: nothing happens within this call,
+		// so it answers at once with the queued job and its reason instead
+		// of holding the caller (and its call stream) for the whole wait.
+		a.mu.Lock()
+		delete(a.inCall, stored.ID)
+		a.mu.Unlock()
+		return a.result(stored, a.position(ctx, stored), res), nil
+	}
 	if stored.Finished.IsZero() {
 		defer func() {
 			a.mu.Lock()
@@ -1091,10 +1116,12 @@ func (a *appInstaller) tick(ctx context.Context) {
 		}
 	}
 	// Dispatch: the next queued job when none is being handed over, checked
-	// or installed. A job that waits for the device does not hold the queue.
+	// or installed. A job that waits for the device does not hold the queue,
+	// nor does one the app holds back until another install of its package
+	// ends (gate A finding 23): independent jobs go on meanwhile.
 	busy := false
 	for _, j := range active {
-		if j.Finished.IsZero() && !j.Dispatched.IsZero() && j.Phase != ops.AppJobWaitingForAndroid {
+		if j.Finished.IsZero() && !j.Dispatched.IsZero() && j.Phase != ops.AppJobWaitingForAndroid && !waitsForPackage(j) {
 			busy = true
 		}
 	}
@@ -1111,9 +1138,12 @@ func (a *appInstaller) tick(ctx context.Context) {
 				break
 			}
 			a.maps()
-			if !a.inCall[j.ID] && j.AuthorizedGen <= j.Generation {
-				// The job waited after its request was answered: the Hub
-				// re-decides its original authority first (D3).
+			// Only a job handed over right after its admission stands on the
+			// decision of its own request; one that waited (behind another
+			// job, for the app), even while its request is still answered,
+			// is re-decided by the Hub first (D3, gate A finding 5).
+			immediate := a.inCall[j.ID] && now.Sub(j.Created) <= a.timing(a.immediate, appInstallImmediate)
+			if !immediate && j.AuthorizedGen <= j.Generation {
 				if a.askAuthority(*j, proto.AppJobForDispatch, now) {
 					_ = a.st.SaveAppJob(ctx, *j)
 				}
@@ -1145,6 +1175,12 @@ func (a *appInstaller) tick(ctx context.Context) {
 	_ = a.writeHandoffLocked(ctx)
 	a.cleanup(ctx)
 	a.deliverAsync()
+}
+
+// waitsForPackage reports whether the app holds dispatched job j back until
+// another install of its package ends.
+func waitsForPackage(j store.AppJob) bool {
+	return !j.Dispatched.IsZero() && j.Taken && j.Phase == ops.AppJobQueued && j.ReasonCode == ops.AppReasonWaitingForPackage
 }
 
 // apply takes the app's report r of j; it reports whether j changed.
@@ -1314,7 +1350,13 @@ func (a *appInstaller) importOnce(ctx context.Context) {
 	if _, err := os.Stat(marker); err == nil {
 		return
 	}
-	a.importLegacy(ctx)
+	// The migration completes only when every record is in the store; a
+	// failure leaves the v1 files and no marker, so the next call resumes
+	// it (every step is idempotent; gate A finding 15).
+	if err := a.importLegacy(ctx); err != nil {
+		a.imported = false
+		return
+	}
 	if os.MkdirAll(a.dir, 0o700) == nil {
 		_ = os.WriteFile(marker, []byte("1\n"), 0o600)
 	}
@@ -1324,12 +1366,29 @@ func (a *appInstaller) importOnce(ctx context.Context) {
 // history becomes finished jobs, the app's last attempt its job, and a v1
 // request that never finished a queued job when the file still has its
 // bytes (staged again from the Minion files folder), else an interrupted
-// one. The v1 files are removed afterwards. The caller holds mu.
-func (a *appInstaller) importLegacy(ctx context.Context) {
+// one. The v1 files are removed only after every imported job was read back
+// from the store; any failure returns before that. The caller holds mu.
+func (a *appInstaller) importLegacy(ctx context.Context) error {
 	now := a.clock()
+	var failed error
+	var ids []string
+	exists := func(id string) bool {
+		_, ok, err := a.st.AppJob(ctx, id)
+		if err != nil && failed == nil {
+			failed = err
+		}
+		return ok
+	}
 	add := func(j store.AppJob) {
-		if _, ok, err := a.st.AppJob(ctx, j.ID); err == nil && !ok {
-			_, _ = a.st.AddAppJob(ctx, j)
+		if failed != nil {
+			return
+		}
+		ids = append(ids, j.ID)
+		if exists(j.ID) || failed != nil {
+			return
+		}
+		if _, err := a.st.AddAppJob(ctx, j); err != nil && !errors.Is(err, store.ErrAppJobExists) {
+			failed = err
 		}
 	}
 	finished := func(r appInstallAppAttempt, at time.Time) store.AppJob {
@@ -1348,7 +1407,11 @@ func (a *appInstaller) importLegacy(ctx context.Context) {
 		return j
 	}
 	validID := func(id string) bool { return id != "" && len(id) <= ops.AppInstallMaxIDLen }
-	if f, err := os.Open(filepath.Join(a.dir, appInstallHistoryFile)); err == nil {
+	f, err := os.Open(filepath.Join(a.dir, appInstallHistoryFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err == nil {
 		sc := bufio.NewScanner(io.LimitReader(f, 1<<20))
 		for sc.Scan() {
 			var h struct {
@@ -1364,10 +1427,16 @@ func (a *appInstaller) importLegacy(ctx context.Context) {
 			}
 			add(finished(h.appInstallAppAttempt, at))
 		}
+		if err := sc.Err(); err != nil && failed == nil {
+			failed = err
+		}
 		_ = f.Close()
 	}
 	app, appOK := a.appState()
 	b, err := os.ReadFile(filepath.Join(a.dir, appInstallRequestFile))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	var req appInstallRequest
 	switch {
 	case err == nil && len(b) <= 64<<10 && json.Unmarshal(b, &req) == nil && validID(req.ID):
@@ -1383,11 +1452,17 @@ func (a *appInstaller) importLegacy(ctx context.Context) {
 			break
 		}
 		// Unfinished: queued again, once, when the file still has the bytes
-		// the request was for.
+		// the request was for (an earlier, interrupted run may have stored
+		// it already).
+		if exists(req.ID) {
+			ids = append(ids, req.ID)
+			break
+		}
 		j := store.AppJob{ID: req.ID, RelPath: req.RelPath, Intent: intent, Source: ops.AppJobSourceHub,
 			Phase: ops.AppJobQueued, Created: at, Updated: now, ReasonCode: ops.AppReasonImported,
 			Reason: "carried over from the install that waited when Minion was updated"}
 		if ops.ValidAppInstallPath(req.RelPath) == nil {
+			a.removeStaged(a.stagePath(req.ID)) // a copy of an interrupted run
 			if size, digest, err := a.stage(ctx, req.RelPath, req.ID); err == nil {
 				if digest == strings.ToLower(req.SHA256) && size == req.Size {
 					j.SHA256, j.Size, j.Staged = digest, size, a.stagePath(req.ID)
@@ -1401,11 +1476,33 @@ func (a *appInstaller) importLegacy(ctx context.Context) {
 				"Minion was updated while this install waited, and the APK is no longer the same file", "install it again")
 		}
 		add(j)
+		if failed != nil {
+			a.removeStaged(j.Staged)
+		}
 	case appOK && app.Attempt != nil && validID(app.Attempt.ID):
 		add(finished(*app.Attempt, now))
 	}
-	_ = os.Remove(filepath.Join(a.dir, appInstallRequestFile))
-	_ = os.Remove(filepath.Join(a.dir, appInstallHistoryFile))
+	if failed != nil {
+		return failed
+	}
+	// Every imported job must be durable before its source goes.
+	for _, id := range ids {
+		if !exists(id) {
+			if failed == nil {
+				failed = fmt.Errorf("the imported install job %s is not in the store", id)
+			}
+			return failed
+		}
+	}
+	if failed != nil {
+		return failed
+	}
+	for _, n := range []string{appInstallRequestFile, appInstallHistoryFile} {
+		if err := os.Remove(filepath.Join(a.dir, n)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // appFinal reports whether a v1 attempt state is final.
@@ -1552,15 +1649,18 @@ func (a *appInstaller) askAuthority(j store.AppJob, purpose string, now time.Tim
 	}
 	hub := a.hubForJobs()
 	if hub == nil {
-		if purpose == proto.AppJobForRecreate {
-			// Without a Hub that re-decides, a lost session is not recreated.
+		if purpose == proto.AppJobForRecreate && a.hubConnected() {
+			// A connected Hub that cannot re-decide (an older Hub): a lost
+			// session is not recreated. While no Hub is connected (startup,
+			// an outage) the recreation stays pending until the original
+			// deadline (gate A finding 6).
 			delete(a.recreate, j.ID)
 			a.finish(&j, now, ops.AppJobInterrupted, ops.AppReasonAuthorityUnconfirmed,
 				"the Hub cannot confirm the install's authority, so the lost Android session is not recreated", "install it again")
 			_ = a.st.SaveAppJob(context.Background(), j)
 			return false
 		}
-		if j.ReasonCode == ops.AppReasonAuthorityUnconfirmed {
+		if purpose == proto.AppJobForRecreate || j.ReasonCode == ops.AppReasonAuthorityUnconfirmed {
 			return false
 		}
 		j.ReasonCode, j.Updated = ops.AppReasonAuthorityUnconfirmed, now

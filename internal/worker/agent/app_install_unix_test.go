@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,6 +38,7 @@ type appFixture struct {
 type fakeAppHub struct {
 	mu        sync.Mutex
 	up        bool
+	older     bool // a Hub without app_job_v1
 	decide    func(proto.AppJobArgs) proto.AppJobAnswer
 	fail      bool
 	authorize []proto.AppJobArgs
@@ -46,7 +48,7 @@ type fakeAppHub struct {
 func (h *fakeAppHub) Welcome() (HubWelcome, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return HubWelcome{AppJobV1: true}, h.up
+	return HubWelcome{AppJobV1: !h.older}, h.up
 }
 
 func (h *fakeAppHub) Do(_ context.Context, op string, args, out any) error {
@@ -78,6 +80,15 @@ func (h *fakeAppHub) set(fn func(h *fakeAppHub)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	fn(h)
+}
+
+func (h *fakeAppHub) lastAuthorize() proto.AppJobArgs {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.authorize) == 0 {
+		return proto.AppJobArgs{}
+	}
+	return h.authorize[len(h.authorize)-1]
 }
 
 func (h *fakeAppHub) counts() (authorize, results int) {
@@ -1026,8 +1037,8 @@ func TestAppInstallRecheckAuthorityBeforeDispatch(t *testing.T) {
 	if h, _ := g.a.readHandoff(); len(h.Jobs) != 0 {
 		t.Fatalf("a refused job reached the app: %+v", h.Jobs)
 	}
-	if n, _ := g.hub.counts(); n != 1 || g.hub.authorize[0].SHA256 != r.SHA256 || g.hub.authorize[0].SubmissionID != "sub-late" ||
-		g.hub.authorize[0].Purpose != proto.AppJobForDispatch {
+	if n, _ := g.hub.counts(); n != 1 || g.hub.lastAuthorize().SHA256 != r.SHA256 || g.hub.lastAuthorize().SubmissionID != "sub-late" ||
+		g.hub.lastAuthorize().Purpose != proto.AppJobForDispatch {
 		t.Fatalf("authorize calls = %+v", g.hub.authorize)
 	}
 }
@@ -1082,10 +1093,13 @@ func TestAppInstallRecreateNeedsAuthority(t *testing.T) {
 	if !j.Replaced || j.AuthorizedGen != 2 || j.Taken || !j.Deadline.Equal(before.Deadline) || j.ReasonCode != ops.AppReasonRecreated {
 		t.Fatalf("recreated = %+v (deadline before %v)", j, before.Deadline)
 	}
+	// The replacement generation is stored by the background re-decision;
+	// the hand-off file is written by the next tick.
+	f.a.tick(context.Background())
 	if h, _ := f.a.readHandoff(); len(h.Jobs) != 1 || h.Jobs[0].Generation != 2 {
 		t.Fatalf("hand-off = %+v", h.Jobs)
 	}
-	if f.hub.authorize[len(f.hub.authorize)-1].Purpose != proto.AppJobForRecreate {
+	if f.hub.lastAuthorize().Purpose != proto.AppJobForRecreate {
 		t.Fatalf("authorize = %+v", f.hub.authorize)
 	}
 	// The new generation waits for the device again, with the old deadline.
@@ -1210,5 +1224,202 @@ func waitTicks(t *testing.T, f *appFixture, id string, ok func(store.AppJob) boo
 			t.Fatalf("job %s = %+v", id, j)
 		}
 		time.Sleep(3 * time.Millisecond)
+	}
+}
+
+// Gate A finding 5: a job that waits behind another one while its own
+// request is still answered is re-decided by the Hub before its hand-off;
+// a job handed over right after its admission is not.
+func TestAppInstallQueuedJobIsReDecidedDuringItsRequest(t *testing.T) {
+	f := newAppFixture(t)
+	f.a.immediate = 50 * time.Millisecond
+	f.run(t)
+	f.hub.set(func(h *fakeAppHub) {
+		h.decide = func(proto.AppJobArgs) proto.AppJobAnswer {
+			return proto.AppJobAnswer{Code: proto.AppJobRevoked, Reason: "the grant was revoked"}
+		}
+	})
+	var release atomic.Bool
+	startFakeApp(t, f.a, func(it appHandoffItem, _ *appInstallAppAttempt) *appInstallAppAttempt {
+		if it.RelPath == "a.apk" && !release.Load() {
+			return &appInstallAppAttempt{State: appStateInstalling, Package: "org.example.a"}
+		}
+		return &appInstallAppAttempt{State: appStateInstalled, Package: "org.example." + strings.TrimSuffix(it.RelPath, ".apk")}
+	})
+	f.apk(t, "a.apk", []byte("a"))
+	f.apk(t, "b.apk", []byte("b"))
+	f.a.wait = 50 * time.Millisecond
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	if ra.Phase != ops.AppJobInstalling {
+		t.Fatalf("A = %+v", ra)
+	}
+	// B's request stays open while A holds the writer.
+	f.a.wait = 3 * time.Second
+	go func() { time.Sleep(300 * time.Millisecond); release.Store(true) }()
+	rb, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
+	if err != nil || rb.Phase != ops.AppJobBlocked || rb.ReasonCode != proto.AppJobRevoked {
+		t.Fatalf("B behind A = %+v, %v", rb, err)
+	}
+	if n, _ := f.hub.counts(); n != 1 {
+		t.Fatalf("authorize calls = %d, want 1 (B only)", n)
+	}
+	if j := waitJob(t, f, ra.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() }); j.Phase != ops.AppJobInstalled {
+		t.Fatalf("A = %+v", j)
+	}
+}
+
+// Gate A finding 23: A waits for a confirmation, the app holds B (A's
+// package) back; an independent C still reaches Android and installs.
+func TestAppInstallPackageWaitDoesNotBlockOthers(t *testing.T) {
+	f := newAppFixture(t)
+	f.run(t)
+	startFakeApp(t, f.a, func(it appHandoffItem, _ *appInstallAppAttempt) *appInstallAppAttempt {
+		switch it.RelPath {
+		case "a.apk":
+			return &appInstallAppAttempt{State: appStateConfirmation, Package: "org.example.shared"}
+		case "b.apk":
+			return &appInstallAppAttempt{State: appStateQueued, ReasonCode: ops.AppReasonWaitingForPackage, Package: "org.example.shared"}
+		}
+		return &appInstallAppAttempt{State: appStateInstalled, Package: "org.example.c"}
+	})
+	for _, n := range []string{"a.apk", "b.apk", "c.apk"} {
+		f.apk(t, n, []byte(n))
+	}
+	f.a.wait = 300 * time.Millisecond
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	rb, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
+	if ra.Phase != ops.AppJobWaitingForAndroid || rb.Phase != ops.AppJobQueued {
+		t.Fatalf("A = %+v, B = %+v", ra, rb)
+	}
+	waitJob(t, f, rb.JobID, func(j store.AppJob) bool { return waitsForPackage(j) })
+	f.a.wait = 3 * time.Second
+	rc, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "c.apk", ops.AppInstallIntentInstall))
+	if err != nil || rc.Phase != ops.AppJobInstalled {
+		t.Fatalf("C = %+v, %v", rc, err)
+	}
+}
+
+// Gate A finding 6: a recreation requested while no Hub is connected (the
+// Worker starting after a package replacement, an outage) stays pending and
+// goes on once the Hub confirms; a connected Hub that cannot re-decide ends
+// it; the original deadline still ends a pending one.
+func TestAppInstallRecreationWaitsForTheHub(t *testing.T) {
+	setup := func(t *testing.T) (*appFixture, ops.AppInstallResult) {
+		f := newAppFixture(t)
+		f.a.confirm = time.Hour
+		r := queuedJob(t, f, "a.apk")
+		dispatched(t, f, r.JobID)
+		writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateConfirmation}}})
+		f.a.tick(context.Background())
+		return f, r
+	}
+	f, r := setup(t)
+	f.hub.set(func(h *fakeAppHub) { h.up = false })
+	f.a = f.installer() // the restart after the package replacement
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	for range 3 {
+		f.a.tick(context.Background())
+	}
+	j, _, _ := f.st.AppJob(context.Background(), r.JobID)
+	if !j.Finished.IsZero() || j.Generation != 1 || j.Staged == "" {
+		t.Fatalf("pending recreation without a Hub = %+v", j)
+	}
+	f.hub.set(func(h *fakeAppHub) { h.up = true })
+	if j = waitTicks(t, f, r.JobID, func(j store.AppJob) bool { return j.Generation == 2 }); !j.Replaced {
+		t.Fatalf("recreated = %+v", j)
+	}
+
+	g, r := setup(t)
+	g.hub.set(func(h *fakeAppHub) { h.older = true })
+	writeAppStatus(t, g.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	g.a.tick(context.Background())
+	if j, _, _ := g.st.AppJob(context.Background(), r.JobID); j.Phase != ops.AppJobInterrupted || j.ReasonCode != ops.AppReasonAuthorityUnconfirmed {
+		t.Fatalf("older Hub = %+v", j)
+	}
+
+	h, r := setup(t)
+	h.hub.set(func(x *fakeAppHub) { x.up = false })
+	h.a.confirm = 0
+	cur, _, _ := h.st.AppJob(context.Background(), r.JobID)
+	cur.Deadline = time.Now().Add(-time.Second)
+	_ = h.st.SaveAppJob(context.Background(), cur)
+	writeAppStatus(t, h.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	h.a.tick(context.Background())
+	if j, _, _ := h.st.AppJob(context.Background(), r.JobID); j.Phase != ops.AppJobExpired {
+		t.Fatalf("pending past the deadline = %+v", j)
+	}
+}
+
+// failingJobStore fails AddAppJob from its n-th call on.
+type failingJobStore struct {
+	AppJobStore
+	mu    sync.Mutex
+	calls int
+	n     int
+}
+
+func (f *failingJobStore) AddAppJob(ctx context.Context, j store.AppJob) (store.AppJob, error) {
+	f.mu.Lock()
+	f.calls++
+	fail := f.calls >= f.n
+	f.mu.Unlock()
+	if fail {
+		return store.AppJob{}, errors.New("disk I/O error")
+	}
+	return f.AppJobStore.AddAppJob(ctx, j)
+}
+
+// Gate A finding 15: a store failure in the middle of the v1 import keeps
+// the v1 files and writes no completion marker; the next call resumes and
+// completes it without duplicates, and only then removes the sources.
+func TestAppInstallImportResumesAfterAFailure(t *testing.T) {
+	f := newAppFixture(t)
+	body := []byte("waiting apk")
+	f.apk(t, "w.apk", body)
+	sum := sha256.Sum256(body)
+	if err := os.MkdirAll(f.a.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(appInstallRequest{Schema: 1, ID: "v1waiting", Path: filepath.Join(f.files, "w.apk"), RelPath: "w.apk",
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)), AllowNew: true})
+	hist := `{"at":"2026-01-02T03:04:05Z","id":"v1done","package":"org.example.old","state":"installed"}` + "\n" +
+		`{"at":"2026-01-02T03:05:05Z","id":"v1refused","package":"org.example.bad","state":"refused","reason":"signer"}` + "\n"
+	for n, b := range map[string][]byte{appInstallRequestFile: req, appInstallHistoryFile: []byte(hist)} {
+		if err := os.WriteFile(filepath.Join(f.a.dir, n), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := &failingJobStore{AppJobStore: f.st, n: 2}
+	f.a.st = broken
+	appStatus(t, f.a, ops.AppInstallStatusArgs{})
+	for _, n := range []string{appInstallRequestFile, appInstallHistoryFile} {
+		if _, err := os.Stat(filepath.Join(f.a.dir, n)); err != nil {
+			t.Fatalf("%s was removed although the import failed: %v", n, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.a.dir, appInstallImported)); err == nil {
+		t.Fatal("the import was marked complete although it failed")
+	}
+	if _, ok, _ := f.st.AppJob(context.Background(), "v1done"); !ok {
+		t.Fatal("the first record before the failure is missing")
+	}
+	// The store works again: the next call resumes.
+	f.a.st = f.st
+	st := appStatus(t, f.a, ops.AppInstallStatusArgs{ID: "v1waiting"})
+	if st.Job == nil || st.Job.Phase != ops.AppJobQueued {
+		t.Fatalf("v1 request after the resume = %+v", st.Job)
+	}
+	for _, id := range []string{"v1done", "v1refused"} {
+		if _, ok, _ := f.st.AppJob(context.Background(), id); !ok {
+			t.Fatalf("%s missing after the resume", id)
+		}
+	}
+	for _, n := range []string{appInstallRequestFile, appInstallHistoryFile} {
+		if _, err := os.Stat(filepath.Join(f.a.dir, n)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s is still there after a complete import: %v", n, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.a.dir, appInstallImported)); err != nil {
+		t.Fatal("the complete import has no marker")
 	}
 }

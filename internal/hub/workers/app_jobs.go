@@ -53,8 +53,10 @@ const (
 type AppJobStore interface {
 	PutAppInstallJob(ctx context.Context, r store.AppInstallJobRow) error
 	AppInstallJob(ctx context.Context, workerID, jobID string) (store.AppInstallJobRow, bool, error)
-	SetAppInstallJobOutcome(ctx context.Context, workerID, jobID string, rev int, outcome, phase string) error
+	RecordAppInstallOutcome(ctx context.Context, workerID, jobID string, rev int, outcome, phase string,
+		record func(tx store.Execer) error) (int, error)
 	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
+	BindAppInstallJob(ctx context.Context, workerID, submissionID, jobID, sha256 string) (bool, error)
 }
 
 var _ AppJobStore = (*store.Store)(nil)
@@ -63,10 +65,16 @@ var _ AppJobStore = (*store.Store)(nil)
 // may install apps on the Worker, else a short reason.
 type AppAuthority func(ctx context.Context, r store.AppInstallJobRow) string
 
+// appJobAuditor writes an audit row inside the caller's transaction;
+// *audit.Log implements it.
+type appJobAuditor interface {
+	RecordTx(ctx context.Context, tx store.Execer, ev audit.Event) error
+}
+
 // AppJobs is the app install job service.
 type AppJobs struct {
 	st        AppJobStore
-	auditor   localAuditRecorder
+	auditor   appJobAuditor
 	authority AppAuthority
 	log       *slog.Logger
 	// mu serializes the result deliveries: one audit row per revision.
@@ -75,7 +83,7 @@ type AppJobs struct {
 
 // NewAppJobs returns the service. authority nil refuses every authorize
 // (fail closed).
-func NewAppJobs(st AppJobStore, auditor localAuditRecorder, authority AppAuthority, log *slog.Logger) *AppJobs {
+func NewAppJobs(st AppJobStore, auditor appJobAuditor, authority AppAuthority, log *slog.Logger) *AppJobs {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -104,6 +112,46 @@ func principalActor(p authz.Principal) (actor, acting string) {
 		return "user:" + p.ActorID, "user:" + p.UserID
 	}
 	return "user:" + p.UserID, ""
+}
+
+// RecordPending keeps the original authority of a submission before the Hub
+// forwards its app_install (gate A finding 4): its row waits under the
+// submission id until the Worker's answer or its first report of the job
+// binds it. A submission without an id (an older caller) is recorded only
+// from the answer.
+func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Principal, source string, basis authz.FileBasis, submission string) {
+	if a == nil || submission == "" {
+		return
+	}
+	a.Record(ctx, workerID, p, source, basis, submission, ops.AppInstallResult{JobID: store.AppInstallPendingPrefix + submission})
+}
+
+// BindJob binds a recorded submission to the job the Worker answered with.
+func (a *AppJobs) BindJob(ctx context.Context, workerID, submission string, res ops.AppInstallResult) bool {
+	if a == nil || res.JobID == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appJobWriteTimeout)
+	defer cancel()
+	ok, err := a.st.BindAppInstallJob(ctx, workerID, submission, res.JobID, res.SHA256)
+	if err != nil {
+		a.log.Error("workers: cannot bind an app install job", "worker_id", workerID, "error", err.Error())
+	}
+	return ok
+}
+
+// lookup returns the row of a job a Worker reports, binding the submission
+// recorded before the forward when the answer that named the job was lost
+// or has not arrived yet.
+func (a *AppJobs) lookup(ctx context.Context, workerID string, args proto.AppJobArgs) (store.AppInstallJobRow, bool, error) {
+	row, ok, err := a.st.AppInstallJob(ctx, workerID, args.JobID)
+	if err != nil || ok || args.SubmissionID == "" {
+		return row, ok, err
+	}
+	if _, err := a.st.BindAppInstallJob(ctx, workerID, args.SubmissionID, args.JobID, args.SHA256); err != nil {
+		return row, false, err
+	}
+	return a.st.AppInstallJob(ctx, workerID, args.JobID)
 }
 
 // Record keeps the original authority of a job the Worker accepted: the
@@ -168,7 +216,7 @@ func refuse(code, reason string) (proto.AppJobAnswer, *proto.Error) {
 
 // authorize re-decides the original authority of the job.
 func (a *AppJobs) authorize(ctx context.Context, w store.WorkerRow, args proto.AppJobArgs) (proto.AppJobAnswer, *proto.Error) {
-	row, ok, err := a.st.AppInstallJob(ctx, w.ID, args.JobID)
+	row, ok, err := a.lookup(ctx, w.ID, args)
 	switch {
 	case err != nil:
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
@@ -198,7 +246,7 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	row, ok, err := a.st.AppInstallJob(ctx, w.ID, args.JobID)
+	row, ok, err := a.lookup(ctx, w.ID, args)
 	if err != nil {
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
 	}
@@ -229,14 +277,14 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		Outcome: outcome, Source: row.Source, Detail: detail, GrantID: strings.Join(row.GrantIDs, ",")}
 	actx, cancel := context.WithTimeout(audit.WithRequestID(context.WithoutCancel(ctx), args.JobID), appJobWriteTimeout)
 	defer cancel()
-	if err := a.auditor.Record(actx, ev); err != nil {
+	// The audit row and the revision commit together: a failure of either
+	// leaves neither, and the Worker sends the outcome again (gate A
+	// finding 17).
+	acked, err := a.st.RecordAppInstallOutcome(actx, w.ID, args.JobID, args.Revision, outcome, res.Phase,
+		func(tx store.Execer) error { return a.auditor.RecordTx(actx, tx, ev) })
+	if err != nil {
 		a.log.Error("workers: audit write failed", "action", AuditActionAppInstallResult, "error", err.Error())
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "the outcome could not be audited; send it again")
 	}
-	if err := a.st.SetAppInstallJobOutcome(actx, w.ID, args.JobID, args.Revision, outcome, res.Phase); err != nil {
-		// The row is written: a repeat would add a second row, which is
-		// better than none; the Worker is told to send it again.
-		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
-	}
-	return proto.AppJobAnswer{Acked: args.Revision}, nil
+	return proto.AppJobAnswer{Acked: acked}, nil
 }

@@ -833,10 +833,25 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 // callAppInstall routes an app_install and records the job the Worker
 // accepted with the authority that decided it (AND-06).
 func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
+	submission := ""
+	switch a := req.Args.(type) {
+	case ops.AppInstallArgs:
+		submission = a.SubmissionID
+	case *ops.AppInstallArgs:
+		submission = a.SubmissionID
+	}
+	source := ""
+	if req.source.session != "" {
+		source = req.Principal.WorkerID + ":" + req.source.session
+	}
 	var basis authz.FileBasis
 	inner := req.appBasis
 	req.appBasis = func(b authz.FileBasis) {
 		basis = b
+		// The submission's authority is durable before anything is sent
+		// (gate A finding 4): an outcome that arrives before the answer,
+		// a lost answer and a Hub restart still find it.
+		aj.RecordPending(ctx, req.WorkerID, req.Principal, source, b, submission)
 		if inner != nil {
 			inner(b)
 		}
@@ -851,18 +866,8 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 			ok = true
 		}
 	}
-	if ok && res.JobID != "" {
-		submission := ""
-		switch a := req.Args.(type) {
-		case ops.AppInstallArgs:
-			submission = a.SubmissionID
-		case *ops.AppInstallArgs:
-			submission = a.SubmissionID
-		}
-		source := ""
-		if req.source.session != "" {
-			source = req.Principal.WorkerID + ":" + req.source.session
-		}
+	if ok && res.JobID != "" && !aj.BindJob(ctx, req.WorkerID, submission, res) {
+		// No submission id (an older caller): recorded from the answer.
 		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, submission, res)
 	}
 	return result, err
