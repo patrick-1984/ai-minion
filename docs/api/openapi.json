@@ -2039,6 +2039,9 @@
           "path": {
             "type": "string"
           },
+          "sha256": {
+            "type": "string"
+          },
           "size": {
             "type": "integer"
           },
@@ -2116,6 +2119,9 @@
         "properties": {
           "path": {
             "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
           },
           "sha256": {
             "type": "string"

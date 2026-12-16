@@ -57,7 +57,16 @@ type StageOptions struct {
 	// disables the check.
 	MinFreeBytes    int64
 	MinFreePermille int64
+	// Dedupe is for a single file whose caller declared its digest, without
+	// Overwrite (D5, AND-36): an identical existing file at the destination
+	// is reused (nothing is replaced), and changed bytes are published under
+	// the first free name "name-N.ext", taken atomically (a rename that never
+	// replaces), so concurrent pushes never take the same name.
+	Dedupe bool
 }
+
+// maxUniqueNames bounds the names Dedupe tries.
+const maxUniqueNames = 1000
 
 // stagedEntry is one received entry.
 type stagedEntry struct {
@@ -465,6 +474,16 @@ func (s *Stager) PublishGated(gate func() error) (PublishResult, error) {
 			res.Published = append(res.Published, ops.FileTransferEntry{Path: full})
 			continue
 		}
+		if s.opts.Dedupe {
+			at, reused, err := s.publishUnique(dirs, e, full)
+			if err != nil {
+				return res, err
+			}
+			res.Files++
+			res.Bytes += e.entry.Size
+			res.Published = append(res.Published, ops.FileTransferEntry{Path: at, Size: e.entry.Size, SHA256: e.entry.SHA256, Reused: reused})
+			continue
+		}
 		if err := s.publishFile(dirs, e, full); err != nil {
 			return res, err
 		}
@@ -510,6 +529,9 @@ func (s *Stager) taken(typ string, si statInfo) error {
 			return conflict("a destination folder exists and is not a folder")
 		}
 		return nil
+	}
+	if s.opts.Dedupe {
+		return nil // reused or published under a free name
 	}
 	if !s.opts.Overwrite {
 		return conflict("a destination file exists")
@@ -592,6 +614,73 @@ func (s *Stager) publishFile(dirs *dirCache, e *stagedEntry, full string) error 
 		return typeRefused("the destination is on another file system")
 	}
 	return internal("a file cannot be published")
+}
+
+// publishUnique publishes e for Dedupe: at the first of full, "name-1.ext",
+// "name-2.ext", ... that is free, unless one of them on the way already holds
+// the identical bytes, which is then reused (the staged copy is removed by the
+// abort that ends the publish). It returns the path the file is at.
+func (s *Stager) publishUnique(dirs *dirCache, e *stagedEntry, full string) (string, bool, error) {
+	parent, name := splitParent(full)
+	dir, err := dirs.open(parent)
+	if err != nil {
+		return "", false, openErr(err, true)
+	}
+	for n := 0; n < maxUniqueNames; n++ {
+		cand := UniqueName(name, n)
+		if beforeRenameHook != nil {
+			beforeRenameHook(dir, cand)
+		}
+		err := withFd(s.stageDir, func(from int) error {
+			return withFd(dir, func(to int) error { return sysRenameNoReplace(from, e.tmp, to, cand) })
+		})
+		switch {
+		case err == nil:
+			e.done = true
+			return JoinPath(parent, cand), false, nil
+		case errors.Is(err, errExists):
+			if s.identical(JoinPath(parent, cand), e.entry) {
+				return JoinPath(parent, cand), true, nil
+			}
+			continue
+		case isXDev(err):
+			return "", false, typeRefused("the destination is on another file system")
+		}
+		return "", false, internal("a file cannot be published")
+	}
+	return "", false, conflict("no free destination name is left")
+}
+
+// identical reports whether the regular file at rel holds exactly the bytes
+// of the entry (size and SHA-256).
+func (s *Stager) identical(rel string, entry proto.ManifestEntry) bool {
+	f, err := s.root.OpenFile(rel)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != entry.Size {
+		return false
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return hex.EncodeToString(h.Sum(nil)) == entry.SHA256
+}
+
+// UniqueName is the n-th candidate name of Dedupe: name itself for 0, else
+// "base-n.ext" ("notepad-2.apk", "README-1").
+func UniqueName(name string, n int) string {
+	if n == 0 {
+		return name
+	}
+	base, ext := name, ""
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		base, ext = name[:i], name[i:]
+	}
+	return base + "-" + strconv.Itoa(n) + ext
 }
 
 // Abort removes every staged file that was not published and ends the

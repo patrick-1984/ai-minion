@@ -131,3 +131,14 @@ func TestOpServerHubPolicyFrame(t *testing.T) {
 		}
 	}
 }
+
+// D5: the caller falls back to a push without the digest only when an older
+// Hub refuses the member it does not know.
+func TestUnknownMemberRefusal(t *testing.T) {
+	if !unknownMember(proto.NewError(proto.CodeInvalidArgument, "is not an argument of this operation, which refuses members it does not declare")) {
+		t.Fatal("the strict refusal was not recognised")
+	}
+	if unknownMember(proto.NewError(proto.CodeInvalidArgument, "file_push needs the destination")) || unknownMember(proto.NewError(proto.CodeForbidden, "is not an argument of this operation")) {
+		t.Fatal("another refusal was taken for an unknown member")
+	}
+}

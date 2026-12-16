@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Pushing the same APK twice no longer fails.** `minion files push` sends the file's SHA-256 (`sha256` of `file_push`); a current Worker checks the bytes against it, reuses an identical file already at the destination, and puts changed bytes under the first free name (`app-1.apk`, taken atomically so concurrent pushes never collide) unless `--overwrite` is given; the result names the actual destination and says when a file was reused. An older Hub or Worker keeps the previous behaviour.
+
 - **The Unattended preset reaches the device live and is confirmed.** A change is sent on the Worker's existing connection (control frame `hub.policy`, Worker feature `hub.policy.v1`) without reconnecting, so running transfers and sessions continue; the Worker stores it for the app and acknowledges it, failed deliveries are retried and a reconnect reconciles. The Worker page shows whether the device applied it, has it pending, gets it when it connects, or runs an app too old to take it. The preset is assigned only to a Worker the Hub has seen connect as Android; removal is always allowed. A reset or another Hub forgets the stored policy on the device.
 
 - **Your rights on a Worker are the Hub's real decisions.** `worker_rights_get` (and the Worker page's "Your rights here") decides each action for you on that Worker or session with the Hub's own authorization, including People and API keys off and a key limited to sessions, says why one is refused, and shows your key's expiry and the grants your session carries there with their expiry.

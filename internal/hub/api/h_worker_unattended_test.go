@@ -42,10 +42,10 @@ func TestWorkerUnattendedSet(t *testing.T) {
 	args := ops.WorkerUnattendedSetArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, WorkerID: wid, Unattended: true}
 	newH := func(st *fakeUnattendedStore, hub, os string, delivered *[]string) workerUnattendedHandlers {
 		return workerUnattendedHandlers{st: st, deps: WorkerUnattendedDeps{
-			HubHidden:   func() string { return hub },
-			Platform: func(context.Context, string) (string, error) { return os, nil },
-			Deliver:  func(id string) { *delivered = append(*delivered, id) },
-			State:    func(context.Context, string) string { return "pending" },
+			HubHidden: func() string { return hub },
+			Platform:  func(context.Context, string) (string, error) { return os, nil },
+			Deliver:   func(id string) { *delivered = append(*delivered, id) },
+			State:     func(context.Context, string) string { return "pending" },
 		}}
 	}
 	var sent []string

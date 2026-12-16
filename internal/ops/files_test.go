@@ -380,3 +380,22 @@ func TestFileAreaMinionFiles(t *testing.T) {
 		t.Error("a pull counts as Worker-scoped")
 	}
 }
+
+// D5: the declared digest of a push is 64 lowercase hex digits and only for a
+// single file.
+func TestFilePushDigestValidation(t *testing.T) {
+	w := NewUUIDv7()
+	ok := FilePushArgs{Target: Target{WorkerID: w, SessionName: "s"}, Path: "a", Kind: FileKindFile, SHA256: strings.Repeat("ab", 32)}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []FilePushArgs{
+		{Target: ok.Target, Kind: FileKindFile, SHA256: strings.Repeat("AB", 32)},
+		{Target: ok.Target, Kind: FileKindFile, SHA256: "abc"},
+		{Target: ok.Target, Kind: FileKindDir, SHA256: strings.Repeat("ab", 32)},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}

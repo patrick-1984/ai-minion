@@ -121,6 +121,10 @@ type fxTransfer struct {
 	src      *filexfer.SourceFile // pull of a single file
 	limits   ops.FileTransferLimits
 	overwrit bool
+	// sha256 is the digest a push declared (hex), dedupe whether the push
+	// reuses an identical file or takes a free name (D5).
+	sha256 string
+	dedupe bool
 	// basis is what the access map decided the op that prepared the
 	// transfer on (epic E4); nil in the legacy model. Its leg is decided
 	// again by the map in force (files_http.go, watchLeg).
@@ -698,6 +702,7 @@ func (f *Files) filePush(ctx context.Context, rq Request) (any, error) {
 			id: args.TransferID, token: args.LegToken, direction: ops.FileDirectionPush, conn: conn,
 			root: root, rootPath: rootPath, path: dest, kind: args.Kind, size: args.Size, entries: args.Entries,
 			srcName: filexfer.BaseName(args.Path), limits: lim, overwrit: args.Overwrite, basis: mapCallOf(ctx),
+			sha256: args.SHA256, dedupe: args.SHA256 != "" && args.Kind == ops.FileKindFile && !args.Overwrite,
 		}
 		if t.srcName == "" || filexfer.CheckPath(args.Path, false) != nil {
 			t.srcName = filexfer.BaseName(dest)
@@ -730,6 +735,8 @@ func (f *Files) inspectDest(t *fxTransfer) error {
 			switch {
 			case t.kind == ops.FileKindDir && !st.isDir():
 				return apiErr(proto.CodeConflict, "", "the destination exists and is not a folder")
+			case t.kind == ops.FileKindFile && t.dedupe:
+				// Reused when identical, else published under a free name.
 			case t.kind == ops.FileKindFile && (!t.overwrit || !st.isReg() || st.nlink != 1):
 				return apiErr(proto.CodeConflict, "", "the destination exists")
 			}
