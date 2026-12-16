@@ -12,6 +12,13 @@ func manifestJSON(version, min, max string, artifacts string) []byte {
 	return []byte(`{"schema":1,"version":"` + version + `","protocol_range":{"min":"` + min + `","max":"` + max + `"},"artifacts":[` + artifacts + `]}`)
 }
 
+func withComponents(manifest []byte, components string) []byte {
+	if components == "" {
+		return manifest
+	}
+	return append(manifest[:len(manifest)-1], `,"components":`+components+"}"...)
+}
+
 func TestParseManifest(t *testing.T) {
 	data := manifestJSON("v1.2.3", "1.0", "1.1",
 		`{"name":"minion_1.2.3_linux_amd64.tar.gz","sha256":"`+sha1x+`"},{"name":"bootstrap.sh","sha256":"`+sha2x+`"}`)
@@ -58,6 +65,36 @@ func TestParseManifestIgnoresUnknownFields(t *testing.T) {
 	data := []byte(`{"schema":1,"future":true,"version":"v1.2.3","protocol_range":{"min":"1.0","max":"1.0","note":"x"},"artifacts":[]}`)
 	if _, err := ParseManifest(data, "v1.2.3"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestManifestComponentBuild(t *testing.T) {
+	const tag = "v0.35.3"
+	for _, tt := range []struct{ components, artifact, want string }{
+		{"", "hub-image", tag},
+		{`{"hub":"v0.35.0"}`, "hub-image", "v0.35.0"},
+		{`{"android":"v0.35.1"}`, "android-apk", "v0.35.1"},
+		{`{"tray":"v0.35.1","tray-windows":"v0.35.2"}`, "tray-linux", "v0.35.1"},
+		{`{"tray":"v0.35.1","tray-windows":"v0.35.2"}`, "tray-windows", "v0.35.2"},
+		{`{"worker":"v0.35.0","worker-linux":"v0.35.2"}`, WorkerComponent("linux"), "v0.35.2"},
+		{`{"worker":"v0.35.0","worker-linux":"v0.35.2"}`, WorkerComponent(""), "v0.35.0"},
+		{`{"worker-macos":"v0.35.2"}`, WorkerComponent("darwin"), "v0.35.2"},
+		{`{"worker-windows":"v0.35.2"}`, WorkerComponent("windows"), "v0.35.2"},
+		{`{"worker":"v0.35.0"}`, "worker-packages", "v0.35.0"},
+	} {
+		m, err := ParseManifest(withComponents(manifestJSON(tag, "1.0", "1.1", ""), tt.components), tag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := m.ComponentBuild(tt.artifact); err != nil || got.String() != tt.want {
+			t.Errorf("%s in %s = %s, %v; want %s", tt.artifact, tt.components, got, err, tt.want)
+		}
+	}
+	for _, bad := range []string{"", "0.35.0", "latest", "../v0.35.0", "v0.35.4"} {
+		data := withComponents(manifestJSON(tag, "1.0", "1.1", ""), `{"worker-linux":"`+bad+`"}`)
+		if _, err := ParseManifest(data, tag); err == nil {
+			t.Errorf("accepted build tag %q", bad)
+		}
 	}
 }
 

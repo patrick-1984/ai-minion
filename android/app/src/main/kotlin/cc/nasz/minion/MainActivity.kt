@@ -1,5 +1,6 @@
 package cc.nasz.minion
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.UiModeManager
@@ -29,7 +30,6 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -73,8 +73,9 @@ class MainActivity : Activity() {
     private lateinit var allowInstalls: Button
     private lateinit var allowNotifications: Button
     private lateinit var updatePolicy: Button
-    private lateinit var share: CheckBox
-    private lateinit var fileTransfer: CheckBox
+    private lateinit var share: Button
+    private lateinit var shareStatus: TextView
+    private lateinit var fileTransfer: Button
     private lateinit var filesFolder: TextView
     private lateinit var done: Button
     private lateinit var scan: Button
@@ -130,6 +131,18 @@ class MainActivity : Activity() {
         pendingToken = PendingActions.tokenOf(intent)
         setContentView(screen())
         render(model)
+    }
+
+    // Allow notifications: when Android shows no question any more (denied for good), its settings page opens.
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != NOTIFICATION_REQUEST || Build.VERSION.SDK_INT < 33) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+            openNotificationSettings()
+        }
+        worker?.refreshInstallFacts()
+        PendingActions.postNotifications()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -299,25 +312,21 @@ class MainActivity : Activity() {
             page.addView(action, row(10))
         }
 
-        share = CheckBox(this).apply {
-            text = "Share terminal sessions with the Hub"
-            textSize = if (television) 18f else 16f
-            minHeight = dp(48)
-            setOnCheckedChangeListener { _, value -> if (!drawing) worker?.share(value) }
-        }
-        fileTransfer = CheckBox(this).apply {
-            text = "Allow file transfer (Minion files folder)"
-            textSize = if (television) 18f else 16f
-            minHeight = dp(48)
-            setOnCheckedChangeListener { _, value -> if (!drawing) worker?.fileTransfer(value) }
-        }
+        // AND-25: the local override is a secondary control; the main screen says what is shared. The Hub's Sharing
+        // panel changes the same rule from the Worker page.
+        shareStatus = label("", 15f, ink)
+        share = button("Change sharing") { chooseSharing() }
+        // AND-22: the actual Send and Receive state and the layer that restricts it, not a tick; the setting
+        // itself is a secondary control that keeps a directional choice.
         filesFolder = label("", 15f, ink)
+        fileTransfer = button("Change file transfer") { chooseFileTransfer() }
         appInstallStatus = label("", 15f, ink)
         // AND-02: the private Minion files folder, browsed in the app (Install, Export to Downloads).
         minionFiles = button("Minion files") { startActivity(Intent(this, MinionFilesActivity::class.java)) }
-        page.addView(share, row(12))
-        page.addView(fileTransfer, row(2))
+        page.addView(shareStatus, row(12))
+        page.addView(share, row(2))
         page.addView(filesFolder, row(2))
+        page.addView(fileTransfer, row(2))
         page.addView(minionFiles, row(6))
         page.addView(appInstallStatus, row(6))
         reviewUsage = button("Review usage monitoring") { model.usage?.let(::showUsage) }
@@ -343,8 +352,16 @@ class MainActivity : Activity() {
         // update policy and the signing.
         allowInstalls = button("Allow Minion to install apps") { openInstallSettings() }
         page.addView(allowInstalls, row(6))
-        // AND-21: the optional notification setup lives here, in the recovery settings, never in a join flow.
-        allowNotifications = button("Notifications: allow install confirmations") { openNotificationSettings() }
+        // Optional notification setup lives here, in the recovery settings, never in a join (Interaction acceptance,
+        // AND-21): Android's permission question once on API 33+, else the notification settings (denied before, or
+        // the install confirmation channel muted).
+        allowNotifications = button("Allow notifications") {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATION_REQUEST)
+            } else {
+                openNotificationSettings()
+            }
+        }
         page.addView(allowNotifications, row(6))
         updatePolicy = button("Updates: Automatic") { choosePolicy() }
         page.addView(updatePolicy, row(6))
@@ -398,7 +415,8 @@ class MainActivity : Activity() {
         // A saved Hub without an enrollment or a registration, saved or running (a pairing that never finished
         // before the pairing code was retired, epic E6): the stopped Worker enrolls again.
         // A saved registration that waits is never replaced by a new enrollment.
-        val enroll = value.canEnroll(registration != null)
+        // AND-30: only a request that still waits hides joining; a rejected, expired or stopped one offers it again.
+        val enroll = value.canEnroll(value.registration?.waiting == true)
         // Only with a camera: an Android TV without one does not offer it.
         scan.visible(enroll && hasCamera)
         token.visible(enroll)
@@ -422,6 +440,10 @@ class MainActivity : Activity() {
         battery.visible(configured && !value.busy && BatteryExemption.offer(value.power.exempt))
         hyperOs.visible(configured && !value.busy && xiaomi)
         share.visible(configured && !value.busy)
+        shareStatus.show(if (configured && !value.busy) {
+            if (value.share) "Sharing: terminal sessions are shared with your Hub (also changeable on the Worker page in the Hub)."
+            else "Sharing: no terminal session is shared with your Hub."
+        } else "")
         // A local setting: it can be switched off before the first pairing.
         fileTransfer.visible(!value.busy)
         filesFolder.show(if (value.busy) "" else filesLine(value))
@@ -454,9 +476,6 @@ class MainActivity : Activity() {
         if (television && currentFocus == null) {
             controls.firstOrNull { it.isEnabled && it.visibility == View.VISIBLE }?.requestFocus()
         }
-        share.isChecked = value.share
-        // Default on: unknown ("") shows the Worker's default.
-        fileTransfer.isChecked = value.fileTransfer != NativeWorker.FILE_TRANSFER_OFF
         drawing = false
         // A phone or tablet opens the sign-in in the browser once; back from it, this screen shows the waiting state.
         if (signInPage.isNotEmpty() && !isFinishing && !isDestroyed && worker?.takeHandOff(signInPage) == true) {
@@ -688,17 +707,36 @@ class MainActivity : Activity() {
         return lines.joinToString("\n")
     }
 
-    // The folder line under the file transfer setting: the folder, a one-way
-    // value saved with the CLI, and why this device cannot transfer files.
+    // Change sharing: all sessions or none, the current one selected.
+    private fun chooseSharing() {
+        AlertDialog.Builder(this)
+            .setTitle("Share terminal sessions with the Hub")
+            .setSingleChoiceItems(arrayOf("Share all sessions", "Share no session"), if (model.share) 0 else 1) { dialog, which ->
+                worker?.share(which == 0)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // Change file transfer: the four saved values of this device's setting, the current one selected.
+    private fun chooseFileTransfer() {
+        val choices = FileTransferStatus.CHOICES
+        AlertDialog.Builder(this)
+            .setTitle("File transfer on this device")
+            .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), FileTransferStatus.choiceIndex(model.fileTransfer)) { dialog, which ->
+                worker?.fileTransfer(choices[which].mode)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // The file transfer lines: Send and Receive, the layer that restricts a
+    // direction (AND-22), and the folder files move in and out of.
     private fun filesLine(value: WorkerView): String {
-        val lines = mutableListOf<String>()
-        if (value.filesUnavailable.isNotBlank()) {
-            lines.add("Not supported on this device (${value.filesUnavailable})")
-        }
-        when (value.fileTransfer) {
-            NativeWorker.FILE_TRANSFER_SEND_ONLY -> lines.add("Send only: files may leave this device, none arrive.")
-            NativeWorker.FILE_TRANSFER_RECEIVE_ONLY -> lines.add("Receive only: files may arrive on this device, none leave.")
-        }
+        val lines = mutableListOf("File transfer")
+        lines.addAll(FileTransferStatus.lines(value.fileTransfer, value.filesUnavailable))
         if (value.filesFolder.isNotBlank()) {
             lines.add("Files move only in and out of this folder (~/Minion files in a terminal session):\n${value.filesFolder}")
         }
@@ -828,8 +866,9 @@ class MainActivity : Activity() {
                 }
                 input.text.clear()
                 codeInput.text.clear()
+                // No permission question on submission (Interaction acceptance): notifications are optional and
+                // set up from "Allow notifications" on the main screen.
                 dialog.dismiss()
-                // AND-21: no permission question on submission; notifications are set up in the recovery settings.
             }
             val done = TextView.OnEditorActionListener { _, action, _ ->
                 if (action != EditorInfo.IME_ACTION_DONE) false else {
@@ -927,6 +966,8 @@ class MainActivity : Activity() {
         const val OLD_BOOT_QUESTION = "boot_question_pending"
         // The removed "Allow Minion to install updates" question's answered flag (AND-18), dropped on start.
         const val OLD_INSTALL_SETUP_ASKED = "install_setup_asked"
+        // The request code of Allow notifications.
+        const val NOTIFICATION_REQUEST = 22
     }
 }
 

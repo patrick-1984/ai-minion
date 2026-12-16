@@ -17,12 +17,13 @@ import (
 
 // apkRelease is one release of the fake APK host.
 type apkRelease struct {
-	tag      string
-	apk      string // APK content; empty: no APK
-	protoMin string // full releases: manifest range (default 1.0 - 1.1)
-	protoMax string
-	signAs   string // sign checksums.txt for this tag's identity (default tag)
-	draft    bool
+	tag        string
+	apk        string // APK content; empty: no APK
+	protoMin   string // full releases: manifest range (default 1.0 - 1.1)
+	protoMax   string
+	signAs     string // sign checksums.txt for this tag's identity (default tag)
+	draft      bool
+	components string
 }
 
 type apkHost struct {
@@ -72,6 +73,7 @@ func (h *apkHost) build(r apkRelease) map[string][]byte {
 			lo, hi = "1.0", "1.1"
 		}
 		m := manifestJSON(r.tag, lo, hi, `{"name":"other.tar.gz","sha256":"`+strings.Repeat("ab", 32)+`"}`)
+		m = withComponents(m, r.components)
 		out[ManifestAsset] = m
 		out[BundleName(ManifestAsset)] = h.sig.sign(h.t, m, spec)
 	}
@@ -172,6 +174,46 @@ func TestParseReleaseTagAndVersionCode(t *testing.T) {
 	}
 	if got := APKAssetName(SemVer{Major: 0, Minor: 24, Pre: "rc.1"}); got != "minion-android-0.24.0-rc.1.apk" {
 		t.Errorf("asset = %s", got)
+	}
+}
+
+func TestStageCarriedAPK(t *testing.T) {
+	h := newAPKHost(t, apkRelease{tag: "v0.35.2", apk: "apk 0.35.1", components: `{"android-apk":"v0.35.1"}`},
+		apkRelease{tag: "v0.35.3", apk: "apk 0.35.1", components: `{"android":"v0.35.1"}`})
+	res, err := stage(t, h, APKOptions{Tag: "v0.35.2", Current: "v0.35.0"})
+	if err != nil || res.Tag != "v0.35.2" || res.Asset != "minion-android-0.35.2.apk" ||
+		res.Version.String() != "v0.35.1" || res.VersionCode != 3_501_999 {
+		t.Fatalf("carried APK staged for the wrong build: %+v, %v", res, err)
+	}
+	got, err := VerifyStagedAPK(context.Background(), h.verifiers(t), filepath.Dir(res.Path), res.Tag)
+	if err != nil || got.Version != "v0.35.1" || got.VersionCode != res.VersionCode || got.Path != res.Path {
+		t.Fatalf("carried APK could not be verified offline: %+v, %v", got, err)
+	}
+	res, err = stage(t, h, APKOptions{Tag: "v0.35.3", Current: "v0.35.0"})
+	if err != nil || res.Version.String() != "v0.35.1" || res.VersionCode != 3_501_999 {
+		t.Fatalf("legacy carried APK: %+v, %v", res, err)
+	}
+	dir := filepath.Dir(res.Path)
+	if err := os.Chmod(filepath.Join(dir, ManifestAsset), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, ManifestAsset), strings.Replace(string(h.assets[res.Tag][ManifestAsset]), `"android":"v0.35.1"`, `"android":"v0.35.2"`, 1), 0o400)
+	if _, err := VerifyStagedAPK(context.Background(), h.verifiers(t), dir, res.Tag); !errors.Is(err, ErrVerification) {
+		t.Fatalf("accepted modified component build: %v", err)
+	}
+	for _, tt := range []struct {
+		current string
+		code    int64
+		want    error
+	}{
+		{"v0.35.1", 0, ErrUpToDate},
+		{"v0.35.0", 3_501_999, ErrUpToDate},
+		{"v0.35.2", 0, ErrDowngrade},
+		{"v0.35.0", 3_502_999, ErrDowngrade},
+	} {
+		if _, err := stage(t, h, APKOptions{Tag: "v0.35.2", Current: tt.current, CurrentCode: tt.code}); !errors.Is(err, tt.want) {
+			t.Errorf("current %s (code %d): got %v, want %v", tt.current, tt.code, err, tt.want)
+		}
 	}
 }
 

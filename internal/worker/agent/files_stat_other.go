@@ -31,3 +31,5 @@ var errNoFiles = errors.New("file transfer is not available on this platform")
 func lstatAt(*os.File, string) (fxStat, error) { return fxStat{}, errNoFiles }
 
 func freeSpace(int) (int64, int64, error) { return 0, 0, errNoFiles }
+
+func fsSpace(string) (int64, int64, uint64, error) { return 0, 0, 0, errNoFiles }

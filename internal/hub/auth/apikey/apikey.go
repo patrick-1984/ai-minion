@@ -549,3 +549,32 @@ func IssuerVersionFrom(ctx context.Context) (int64, bool) {
 	v, ok := ctx.Value(issuerKey{}).(int64)
 	return v, ok && v > 0
 }
+
+// KeyPrincipal returns the principal of the stored key id as it would
+// authenticate now (AND-06: the Hub re-decides the authority of an app
+// install job that waited): a revoked or expired key, an unknown one and one
+// whose owner is inactive or holds no grant are [ErrInvalidKey].
+func (s *Service) KeyPrincipal(ctx context.Context, id string) (authz.Principal, error) {
+	row, err := s.repo.APIKeyByID(ctx, id)
+	if errors.Is(err, store.ErrAPIKeyNotFound) {
+		return authz.Principal{}, ErrInvalidKey
+	}
+	if err != nil {
+		return authz.Principal{}, fmt.Errorf("apikey: look up the key: %w", err)
+	}
+	if row.RevokedAt != 0 || (row.ExpiresAt != 0 && !s.now().Before(store.FromUnixMS(row.ExpiresAt))) {
+		return authz.Principal{}, ErrInvalidKey
+	}
+	owner, err := s.users.User(ctx, row.OwnerID)
+	if errors.Is(err, authz.ErrNotFound) {
+		return authz.Principal{}, ErrInvalidKey
+	}
+	if err != nil {
+		return authz.Principal{}, fmt.Errorf("apikey: look up the owner: %w", err)
+	}
+	if !owner.Active || (owner.Role != authz.RoleUser && owner.Role != authz.RoleAdmin) {
+		return authz.Principal{}, ErrInvalidKey
+	}
+	scope := NewScope(grantsOf(row.Scopes), actionsOf(row.Actions))
+	return authz.NewAPIKeyPrincipal(row.OwnerID, scope, row.BoundWorkerID).WithKeyID(row.ID), nil
+}

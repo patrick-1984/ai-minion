@@ -47,7 +47,7 @@ ref="$SMOKE_IMAGE@$digest"
 smoke_log "image smoke test: $SMOKE_IMAGE:$tag is $digest"
 if [ -n "${SMOKE_RELEASE_MANIFEST:-}" ]; then
 	smoke_check_manifest_image "$SMOKE_RELEASE_MANIFEST" "$digest"
-	hub_version=$(smoke_component_version "$SMOKE_RELEASE_MANIFEST" "$tag" hub)
+	hub_version=$(smoke_component_version "$SMOKE_RELEASE_MANIFEST" "$tag" hub-image)
 fi
 
 if command -v cosign >/dev/null 2>&1; then

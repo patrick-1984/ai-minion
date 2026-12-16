@@ -43,6 +43,9 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 	case OpAnswer:
 		return []string{proto.FeatureAnswerReviewed}
 	case OpFileList, OpFilePull, OpFilePush:
+		if IsWorkerScopedFileOp(op, args) {
+			return []string{proto.FeatureFilesV1, proto.FeatureFilesWorkerScopeV1}
+		}
 		return []string{proto.FeatureFilesV1}
 	case OpAppInstall:
 		return []string{proto.FeatureAppInstallV1}
@@ -62,13 +65,17 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		var a struct {
 			Text   string `json:"text"`
 			Submit bool   `json:"submit"`
+			Shell  bool   `json:"shell"`
 		}
 		if json.Unmarshal(args, &a) != nil {
-			return []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim}
+			return []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell}
 		}
 		var need []string
 		if a.Submit {
 			need = append(need, proto.FeatureSendTextSubmit)
+		}
+		if a.Shell {
+			need = append(need, proto.FeatureSendTextShell)
 		}
 		if !PlainText(a.Text) {
 			need = append(need, proto.FeatureTextVerbatim)

@@ -301,10 +301,9 @@ class WorkerService : Service() {
         // Saved in the Worker config file, which the Worker reads again at every
         // file request and before every publish: it applies at once, also to a
         // transfer in progress that has not published yet.
-        fun fileTransfer(allow: Boolean) = runCommand(
-            "config", "set", NativeWorker.FILE_TRANSFER_KEY,
-            if (allow) NativeWorker.FILE_TRANSFER_ON else NativeWorker.FILE_TRANSFER_OFF,
-        )
+        // [mode] is one of the four saved values (AND-22: a directional mode is
+        // kept, never collapsed to on or off).
+        fun fileTransfer(mode: String) = runCommand("config", "set", NativeWorker.FILE_TRANSFER_KEY, mode)
         // Enable / Disable: whether the Worker starts after restarts. Enable also
         // starts a stopped Worker now; Disable leaves a running one running.
         fun autostart(enabled: Boolean) {

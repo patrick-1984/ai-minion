@@ -142,7 +142,8 @@ class ScanActivity : Activity() {
         super.onDestroy()
     }
 
-    // Only the camera (AND-21: the notification setup lives in the recovery settings of the main screen).
+    // Only the camera (Interaction acceptance: Scan asks for nothing else; notifications are optional and set up
+    // later from the recovery settings, never as part of a join).
     private fun askPermissions() {
         permissionAsked = true
         requestPermissions(arrayOf(Manifest.permission.CAMERA), PERMISSIONS)

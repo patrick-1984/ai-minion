@@ -31,6 +31,7 @@ type fakeRelease struct {
 	protoMin   string // default "1.0"
 	protoMax   string // default "1.1"
 	binary     string // content of the minion binary, default "minion <tag>"
+	components string // JSON object, signed along with the release manifest
 }
 
 // fakeHost is a local release server speaking the GitHub releases API, with
@@ -78,6 +79,7 @@ func (h *fakeHost) assets(r fakeRelease) map[string][]byte {
 	checksums := []byte(archiveSum + "  " + archive + "\n" + strings.Repeat("ab", 32) + "  " + other + "\n")
 	manifest := manifestJSON(r.tag, r.protoMin, r.protoMax,
 		`{"name":"`+archive+`","sha256":"`+archiveSum+`"},{"name":"`+other+`","sha256":"`+strings.Repeat("ab", 32)+`"}`)
+	manifest = withComponents(manifest, r.components)
 	spec := releaseSpec(r.tag, time.Now())
 	return map[string][]byte{
 		archive:                    archiveData,
@@ -201,6 +203,30 @@ func standardHost(t *testing.T) *fakeHost {
 		fakeRelease{tag: "v1.3.1", draft: true},
 		fakeRelease{tag: "v0.9.0"},
 	)
+}
+
+func TestUpdateSkipsCarriedWorker(t *testing.T) {
+	h := newFakeHost(t, fakeRelease{
+		tag: "v0.35.1", binary: "installed binary",
+		components: `{"worker":"v0.35.1","worker-linux":"v0.35.0"}`,
+	})
+	e := newEnv(t, h)
+	res, err := e.run(e.opts("latest", "v0.35.0"))
+	if err != nil || !res.UpToDate || res.Build != "v0.35.0" || res.Tag != "v0.35.1" || h.archiveRequests() != 0 {
+		t.Fatalf("carried Worker: %+v, %v, %d archive downloads, output %q", res, err, h.archiveRequests(), e.out)
+	}
+	if _, err := e.run(e.opts("latest", "v0.35.1")); !errors.Is(err, ErrDowngrade) || h.archiveRequests() != 0 {
+		t.Fatalf("carried downgrade: %v, %d archive downloads", err, h.archiveRequests())
+	}
+	if res, err := e.run(e.opts("latest", "v0.34.0")); err != nil || res.UpToDate || res.Build != "v0.35.0" || h.archiveRequests() != 1 {
+		t.Fatalf("new build in carried release: %+v, %v, %d archive downloads", res, err, h.archiveRequests())
+	}
+	o := e.opts("latest", "v0.35.0")
+	o.Offline = true
+	goOffline(e)
+	if res, err := e.run(o); err != nil || !res.FromCache || !res.UpToDate || res.Build != "v0.35.0" {
+		t.Fatalf("carried build offline: %+v, %v", res, err)
+	}
 }
 
 func TestUpdateInstallsExactVersion(t *testing.T) {

@@ -56,6 +56,10 @@ const (
 	FeatureMasterSessionV1 = "master.session.v1"
 	// FeatureSendTextAgentOnly protects the resolved pane under the local lock.
 	FeatureSendTextAgentOnly = "send_text.agent_only"
+	// FeatureSendTextShell: send_text honours the argument shell (AND-26):
+	// an intentional send to a shell pane lifts only the shell guard; an
+	// open dialog, a busy agent and a pane that is no shell keep theirs.
+	FeatureSendTextShell = "send_text.shell"
 	// FeatureUsageReadbackV1: the Worker serves the Hub's private read-back
 	// control frame (TypeReadbackApply, see ReadbackApply): it publishes the
 	// verified nominated usage document in its local presence directory and
@@ -98,6 +102,12 @@ const (
 	// it only when its host proved a root source, or with no transfer end at
 	// all (Windows in v1 answers every file op with files_root_unknown).
 	FeatureFilesV1 = "files.v1"
+
+	// FeatureFilesWorkerScopeV1: the Android Worker serves file_list and
+	// file_push with area minion_files (ops.FileAreaMinionFiles): the Minion
+	// files folder, without a session (AND-17). Announced only by a Worker
+	// with that folder (the Android app build) that announces FeatureFilesV1.
+	FeatureFilesWorkerScopeV1 = "files.worker_scope.v1"
 
 	// FeatureAppInstallV1: the Android Worker serves app_install and
 	// app_install_status: it installs another app from an APK in its Minion

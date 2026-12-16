@@ -248,6 +248,11 @@ type WorkerFacts struct {
 	// so the Worker collects and exports no usage and serves only diagnosis
 	// and signed updates. Empty when not restricted.
 	UsageRestricted string `json:"usage_restricted,omitempty"`
+	// LocalPreviewOnly and NewSessionsOff are this Worker's own restrictions
+	// (preview_only and allow_new_sessions=off in its local settings), so
+	// the Hub can say which side owns a refusal (AND-25). Display only.
+	LocalPreviewOnly bool `json:"local_preview_only,omitempty"`
+	NewSessionsOff   bool `json:"new_sessions_off,omitempty"`
 }
 
 // HubHello is the Hub's reply. Chain is present in connect mode only.

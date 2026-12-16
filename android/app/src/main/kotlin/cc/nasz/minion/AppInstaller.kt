@@ -93,6 +93,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
     private val jobs = LinkedHashMap<String, AppJob>()
     /** Confirmation intents by job id: in memory only. */
     private val confirmations = HashMap<String, Intent>()
+    /** Attempts to close a lost session before a recreation, by job id. */
+    private val closeAttempts = HashMap<String, Int>()
     private var canInstall = true
     private var lastStatus = ""
     private var lastError = ""
@@ -182,6 +184,12 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             if (job.final) continue
             val h = byId[job.id]
             when {
+                // A recreation in progress: the old session is closed again
+                // until Android confirms it inactive; the Worker's
+                // replacement generation is taken below.
+                job.state == AppJobState.CLOSING && h != null && h.generation == job.generation && !h.cancel ->
+                    closeForRecreation(job, job.sessionId)
+                job.state in RECREATING && h != null && h.generation > job.generation -> Unit
                 handoff != null && (h == null || h.generation > job.generation) -> withdraw(job, AppJobState.CANCELLED,
                     "the Worker withdrew the job", "withdrawn")
                 h != null && h.cancel -> withdraw(job, AppJobState.CANCELLED, "cancelled", "cancelled_by_caller")
@@ -196,8 +204,12 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             val known = jobs[h.id]
             if (known != null && known.generation >= h.generation) continue
             if (known != null && !known.final && known.sessionId >= 0) abandon(known.sessionId)
+            // The one replacement of a recreated job keeps its confirmation
+            // deadline and is marked as recreated.
+            val replacing = known != null && known.state in RECREATING
             set(AppJob(h.id, h.generation, if (h.cancel) AppJobState.CANCELLED else AppJobState.QUEUED,
-                reason = if (h.cancel) "cancelled before it started" else "", updatedAt = now))
+                reason = if (h.cancel) "cancelled before it started" else "", updatedAt = now,
+                waitingSince = if (replacing) known!!.waitingSince else 0, recreated = replacing))
         }
         // One writer: start the queued jobs in hand-off order, one at a time.
         for (h in handoff.orEmpty()) {
@@ -441,15 +453,45 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                 finish(job, AppJobState.INSTALLED, "", "", abandonSession = false)
             }
             is AppJobRules.Recovery.Recreate -> {
-                if (decision.abandon >= 0) abandon(decision.abandon)
+                // D3: the old session must be confirmed inactive first; the
+                // replacement generation comes from the Worker only after
+                // the Hub renewed the authority and the digest was verified.
+                // The confirmation deadline (waitingSince) is kept.
                 confirmations.remove(job.id)
                 PendingActions.clear(app, actionKey(job))
-                set(job.copy(state = AppJobState.QUEUED, sessionId = -1, committed = false, committedAt = 0, waitingSince = 0,
-                    recreated = true, reason = "recreated after Minion restarted", reasonCode = "recreated"))
+                closeForRecreation(job.copy(state = AppJobState.CLOSING), decision.abandon)
             }
             is AppJobRules.Recovery.Interrupt -> {
                 if (decision.abandon >= 0) abandon(decision.abandon)
                 finish(job.copy(sessionId = -1), AppJobState.INTERRUPTED, decision.reason, "app_restarted", abandonSession = false)
+            }
+        }
+    }
+
+    /**
+     * Abandons the job's old session (this one only) and asks the Worker for
+     * a replacement generation once Android confirms the session inactive;
+     * while it is not, the job stays closing and is tried again, a few times
+     * (AppJobRules.closeStep).
+     */
+    private fun closeForRecreation(job: AppJob, session: Int) {
+        val id = if (session >= 0) session else job.sessionId
+        if (id >= 0) abandon(id)
+        val live = id >= 0 && sessionInfo(id) != null
+        val attempts = (closeAttempts[job.id] ?: 0) + 1
+        closeAttempts[job.id] = attempts
+        when (AppJobRules.closeStep(live, attempts)) {
+            AppJobRules.Close.Inactive -> {
+                closeAttempts.remove(job.id)
+                set(job.copy(state = AppJobState.RECREATE, sessionId = -1, committed = false, committedAt = 0,
+                    reason = "the lost session is closed; waiting for the Worker to recreate the install", reasonCode = "recreate_requested"))
+            }
+            AppJobRules.Close.Retry -> set(job.copy(state = AppJobState.CLOSING, sessionId = id,
+                reason = "closing the lost Android session", reasonCode = "closing_session"))
+            AppJobRules.Close.GiveUp -> {
+                closeAttempts.remove(job.id)
+                finish(job.copy(sessionId = -1), AppJobState.INTERRUPTED, "the lost Android session could not be closed", "session_not_closed",
+                    abandonSession = false)
             }
         }
     }
@@ -730,6 +772,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         private const val DEFAULT_CONFIRM = 30 * 60_000L
         private const val KEEP_FINISHED = 10 * 60_000L
         private const val TICK = 1_000L
+        private val RECREATING = setOf(AppJobState.CLOSING, AppJobState.RECREATE)
 
         @SuppressLint("StaticFieldLeak") // the application context only
         @Volatile private var instance: AppInstaller? = null

@@ -219,10 +219,14 @@ class RegistrationTest {
     fun anEndedRegistrationSaysWhy() {
         val rejected = Registration(state = Registration.REJECTED, error = "the registration request was rejected")
         assertEquals("Registration rejected", rejected.status)
-        assertEquals("The registration ended (rejected on the Hub).\nthe registration request was rejected", rejected.screen(false, utc).text)
+        assertEquals("The registration ended (rejected on the Hub).\nthe registration request was rejected\n" + Registration.RECOVERY,
+            rejected.screen(false, utc).text)
         assertFalse(rejected.waiting)
         assertEquals("Registration expired", Registration(state = Registration.EXPIRED).status)
-        assertEquals("The registration ended (expired on the Hub).", Registration(state = Registration.EXPIRED).screen(true, utc).text)
+        assertEquals("The registration ended (expired on the Hub).\n" + Registration.RECOVERY, Registration(state = Registration.EXPIRED).screen(true, utc).text)
+        // AND-30: the recovery names the typed code, which needs no camera.
+        assertTrue(Registration.RECOVERY.contains("invitation code (no camera needed)"))
+        assertTrue(Registration(state = Registration.STOPPED).screen(false, utc).text.endsWith(Registration.RECOVERY))
         assertEquals("Registration stopped", Registration(state = Registration.STOPPED).status)
     }
 }

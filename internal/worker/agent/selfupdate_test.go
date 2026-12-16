@@ -30,6 +30,11 @@ func (f *fakeInstaller) Run(_ context.Context, o version.Options) (version.Resul
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.opts = append(f.opts, o)
+	if f.res.Build != "" && !f.res.UpToDate {
+		if err := o.BeforeReplace(f.res.Build); err != nil {
+			return f.res, err
+		}
+	}
 	return f.res, f.err
 }
 
@@ -126,13 +131,13 @@ func TestWorkerUpdateRefusals(t *testing.T) {
 
 func TestWorkerUpdateInstallsVerifiesAndRestarts(t *testing.T) {
 	withVersion(t, "v0.9.0")
-	inst := &fakeInstaller{res: version.Result{Tag: "v0.9.1"}}
+	inst := &fakeInstaller{res: version.Result{Tag: "v0.9.2", Build: "v0.9.1"}}
 	u, restarted := newTestUpdate(t, inst)
-	res, err := callUpdate(t, u, ops.WorkerUpdateArgs{Version: "v0.9.1"})
+	res, err := callUpdate(t, u, ops.WorkerUpdateArgs{Version: "v0.9.2"})
 	if err != nil || !res.Accepted {
 		t.Fatalf("%+v, %v", res, err)
 	}
-	if again, _ := callUpdate(t, u, ops.WorkerUpdateArgs{Version: "v0.9.1"}); again.Accepted {
+	if again, _ := callUpdate(t, u, ops.WorkerUpdateArgs{Version: "v0.9.2"}); again.Accepted {
 		t.Error("a second update was accepted while one runs")
 	}
 	select {
@@ -297,7 +302,7 @@ func TestWorkerUpdateHoldsSessionCreation(t *testing.T) {
 	withVersion(t, "v0.9.0")
 	var mu sync.Mutex
 	var holds []string
-	inst := &fakeInstaller{err: errors.New("network down")}
+	inst := &fakeInstaller{res: version.Result{Tag: "v0.9.1", Build: "v0.9.1"}, err: errors.New("cannot replace the binary")}
 	u, _ := newTestUpdate(t, inst)
 	u.holdSessions = func(r string) { mu.Lock(); holds = append(holds, r); mu.Unlock() }
 	u.sessionsLost = func(context.Context) int { return 1 }
@@ -821,7 +826,7 @@ func TestRecoverUpdateKeepsAStopDuringTheRollback(t *testing.T) {
 // cleanStop never writes a stale copy over the guard of the new install.
 func TestWorkerUpdateFailureKeepsTheRunningTrial(t *testing.T) {
 	withVersion(t, "v0.9.1")
-	inst := &fakeInstaller{err: errors.New("network down")}
+	inst := &fakeInstaller{res: version.Result{Tag: "v0.9.2", Build: "v0.9.2"}, err: errors.New("cannot replace the binary")}
 	u, _ := newTestUpdate(t, inst)
 	trial := pendingRecord{From: "v0.9.0", To: "v0.9.1", At: time.Now().Add(-time.Minute), Starts: []int64{42}}
 	if err := writePending(u.stateDir, trial); err != nil {
@@ -873,7 +878,7 @@ func TestWorkerUpdateLateFailureStaysInTheStatus(t *testing.T) {
 // the handler replies as soon as the install succeeded, the restart follows.
 func TestWorkerUpdateAnswersBeforeTheRestartOfAFastInstall(t *testing.T) {
 	withVersion(t, "v0.9.0")
-	inst := &fakeInstaller{res: version.Result{Tag: "v0.9.1"}}
+	inst := &fakeInstaller{res: version.Result{Tag: "v0.9.1", Build: "v0.9.1"}}
 	u, restarted := newTestUpdate(t, inst)
 	u.earlyWait = 5 * time.Second // the production wait, longer than the restart delay
 	start := time.Now()

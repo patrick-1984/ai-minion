@@ -46,7 +46,12 @@ CREATE TABLE IF NOT EXISTS app_install_jobs (
     dispatched_at   INTEGER NOT NULL DEFAULT 0,
     waiting_at      INTEGER NOT NULL DEFAULT 0,
     deadline_at     INTEGER NOT NULL DEFAULT 0,
-    finished_at     INTEGER NOT NULL DEFAULT 0
+    finished_at     INTEGER NOT NULL DEFAULT 0,
+    origin          TEXT    NOT NULL DEFAULT '',
+    authorized_gen  INTEGER NOT NULL DEFAULT 0,
+    replaced        INTEGER NOT NULL DEFAULT 0,
+    result_rev      INTEGER NOT NULL DEFAULT 0,
+    reported_rev    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS app_install_jobs_submission ON app_install_jobs (submission_id);`
 
@@ -90,6 +95,28 @@ type AppJob struct {
 	Finished   time.Time
 	// Final says the job finished (Finished is set); read only.
 	Final bool
+	// Origin is the JSON of the request's origin (the original actor as
+	// the Hub named it), kept for the authority re-decision.
+	Origin string
+	// AuthorizedGen is the generation the Hub's re-decision allowed last
+	// (a dispatch or recreation of generation AuthorizedGen may go on).
+	AuthorizedGen int
+	// Replaced says a lost Android session was recreated once.
+	Replaced bool
+	// ResultRev counts the final outcomes of the job (a late success is the
+	// second); ReportedRev is the highest the Hub acknowledged.
+	ResultRev   int
+	ReportedRev int
+}
+
+// appJobColumnsAdded are the columns added after the table first shipped,
+// added to an older table (each statement fails harmlessly when present).
+var appJobColumnsAdded = []string{
+	`ALTER TABLE app_install_jobs ADD COLUMN origin TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE app_install_jobs ADD COLUMN authorized_gen INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE app_install_jobs ADD COLUMN replaced INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE app_install_jobs ADD COLUMN result_rev INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE app_install_jobs ADD COLUMN reported_rev INTEGER NOT NULL DEFAULT 0`,
 }
 
 // ErrAppJobExists is returned by [Store.AddAppJob] for an id in use.
@@ -108,6 +135,9 @@ func ensureAppInstallJobs(ctx context.Context, db *sql.DB) error {
 	}
 	if _, err := db.ExecContext(ctx, appInstallJobsSchema); err != nil {
 		return fmt.Errorf("store: app install jobs: %w", err)
+	}
+	for _, q := range appJobColumnsAdded {
+		_, _ = db.ExecContext(ctx, q)
 	}
 	return nil
 }
@@ -135,20 +165,21 @@ func b2i(b bool) int {
 
 const appJobColumns = `seq, id, submission_id, sha256, size, rel_path, staged, intent, source, phase, reason_code, reason,
  next_action, generation, package, version_code, version_name, label, signer, installed_code, new_install,
- cancel_requested, taken, created_at, updated_at, dispatched_at, waiting_at, deadline_at, finished_at`
+ cancel_requested, taken, created_at, updated_at, dispatched_at, waiting_at, deadline_at, finished_at,
+ origin, authorized_gen, replaced, result_rev, reported_rev`
 
 func scanAppJob(sc interface{ Scan(...any) error }) (AppJob, error) {
 	var j AppJob
 	var created, updated, dispatched, waiting, deadline, finished int64
-	var newInstall, cancel, taken int
+	var newInstall, cancel, taken, replaced int
 	err := sc.Scan(&j.Seq, &j.ID, &j.SubmissionID, &j.SHA256, &j.Size, &j.RelPath, &j.Staged, &j.Intent, &j.Source,
 		&j.Phase, &j.ReasonCode, &j.Reason, &j.NextAction, &j.Generation, &j.Package, &j.VersionCode, &j.VersionName,
 		&j.Label, &j.Signer, &j.InstalledCode, &newInstall, &cancel, &taken, &created, &updated, &dispatched, &waiting,
-		&deadline, &finished)
+		&deadline, &finished, &j.Origin, &j.AuthorizedGen, &replaced, &j.ResultRev, &j.ReportedRev)
 	if err != nil {
 		return AppJob{}, err
 	}
-	j.NewInstall, j.CancelRequested, j.Taken = newInstall != 0, cancel != 0, taken != 0
+	j.NewInstall, j.CancelRequested, j.Taken, j.Replaced = newInstall != 0, cancel != 0, taken != 0, replaced != 0
 	j.Created, j.Updated, j.Dispatched = fromMS(created), fromMS(updated), fromMS(dispatched)
 	j.Waiting, j.Deadline, j.Finished = fromMS(waiting), fromMS(deadline), fromMS(finished)
 	j.Final = finished != 0
@@ -171,12 +202,13 @@ func (s *Store) AddAppJob(ctx context.Context, j AppJob) (AppJob, error) {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO app_install_jobs (id, submission_id, sha256, size, rel_path, staged,
 		intent, source, phase, reason_code, reason, next_action, generation, package, version_code, version_name, label,
 		signer, installed_code, new_install, cancel_requested, taken, created_at, updated_at, dispatched_at, waiting_at,
-		deadline_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		deadline_at, finished_at, origin, authorized_gen, replaced, result_rev, reported_rev)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING`,
 		j.ID, j.SubmissionID, j.SHA256, j.Size, j.RelPath, j.Staged, j.Intent, j.Source, j.Phase, j.ReasonCode, j.Reason,
 		j.NextAction, j.Generation, j.Package, j.VersionCode, j.VersionName, j.Label, j.Signer, j.InstalledCode,
 		b2i(j.NewInstall), b2i(j.CancelRequested), b2i(j.Taken), ms(j.Created), ms(j.Updated), ms(j.Dispatched),
-		ms(j.Waiting), ms(j.Deadline), ms(j.Finished))
+		ms(j.Waiting), ms(j.Deadline), ms(j.Finished), j.Origin, j.AuthorizedGen, b2i(j.Replaced), j.ResultRev, j.ReportedRev)
 	if err != nil {
 		return AppJob{}, err
 	}
@@ -199,11 +231,11 @@ func (s *Store) SaveAppJob(ctx context.Context, j AppJob) error {
 		staged = ?, intent = ?, source = ?, phase = ?, reason_code = ?, reason = ?, next_action = ?, generation = ?,
 		package = ?, version_code = ?, version_name = ?, label = ?, signer = ?, installed_code = ?, new_install = ?,
 		cancel_requested = ?, taken = ?, updated_at = ?, dispatched_at = ?, waiting_at = ?, deadline_at = ?,
-		finished_at = ? WHERE id = ?`,
+		finished_at = ?, origin = ?, authorized_gen = ?, replaced = ?, result_rev = ?, reported_rev = ? WHERE id = ?`,
 		j.SubmissionID, j.SHA256, j.Size, j.RelPath, j.Staged, j.Intent, j.Source, j.Phase, j.ReasonCode, j.Reason,
 		j.NextAction, j.Generation, j.Package, j.VersionCode, j.VersionName, j.Label, j.Signer, j.InstalledCode,
 		b2i(j.NewInstall), b2i(j.CancelRequested), b2i(j.Taken), ms(j.Updated), ms(j.Dispatched), ms(j.Waiting),
-		ms(j.Deadline), ms(j.Finished), j.ID)
+		ms(j.Deadline), ms(j.Finished), j.Origin, j.AuthorizedGen, b2i(j.Replaced), j.ResultRev, j.ReportedRev, j.ID)
 	if err != nil {
 		return err
 	}
@@ -268,11 +300,21 @@ func (s *Store) appJobs(ctx context.Context, q string, args ...any) ([]AppJob, e
 	return out, rows.Err()
 }
 
+// UnreportedAppJobs returns the finished jobs whose newest outcome the Hub
+// has not acknowledged, oldest first, at most n.
+func (s *Store) UnreportedAppJobs(ctx context.Context, n int) ([]AppJob, error) {
+	return s.appJobs(ctx, `SELECT `+appJobColumns+` FROM app_install_jobs WHERE finished_at != 0 AND result_rev > reported_rev
+		ORDER BY seq LIMIT ?`, n)
+}
+
 // PruneAppJobs deletes finished jobs beyond the newest keep whose staged copy
-// is gone; it returns how many it deleted.
+// is gone and whose outcome the Hub acknowledged; beyond four times keep it
+// deletes unacknowledged ones too (a Hub that never takes the outcomes must
+// not make the table grow without bound). It returns how many it deleted.
 func (s *Store) PruneAppJobs(ctx context.Context, keep int) (int64, error) {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM app_install_jobs WHERE finished_at != 0 AND staged = ''
-		AND seq NOT IN (SELECT seq FROM app_install_jobs WHERE finished_at != 0 ORDER BY seq DESC LIMIT ?)`, keep)
+		AND (reported_rev >= result_rev OR seq NOT IN (SELECT seq FROM app_install_jobs WHERE finished_at != 0 ORDER BY seq DESC LIMIT ?))
+		AND seq NOT IN (SELECT seq FROM app_install_jobs WHERE finished_at != 0 ORDER BY seq DESC LIMIT ?)`, 4*keep, keep)
 	if err != nil {
 		return 0, err
 	}

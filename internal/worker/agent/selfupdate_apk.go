@@ -76,8 +76,8 @@ type apkRequest struct {
 	Schema int `json:"schema"`
 	// ID names this attempt; the app echoes it in apk-app.json.
 	ID string `json:"id"`
-	// Tag is the release, Version its version and VersionCode the
-	// versionCode the APK must carry.
+	// Tag is the signed release. Version and VersionCode are those of the APK
+	// build, which may have been carried forward.
 	Tag         string `json:"tag"`
 	Version     string `json:"version"`
 	VersionCode int64  `json:"version_code"`
@@ -305,7 +305,11 @@ func (a *apkUpdater) startUp(u *selfUpdate) {
 		a.withdraw()
 		return
 	}
-	if req.Tag != "" && apkTagVersion(req.Tag) == version.Version {
+	installed := req.Version
+	if installed == "" {
+		installed = apkTagVersion(req.Tag)
+	}
+	if req.Tag != "" && installed == version.Version {
 		u.log.Info("the Minion app was updated", "from", req.From, "to", version.Version)
 		a.withdraw()
 		version.RemoveStagedAPK(a.stageDir())

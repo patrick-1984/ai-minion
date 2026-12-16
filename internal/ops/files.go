@@ -66,6 +66,43 @@ func IsFileOp(op string) bool {
 	return false
 }
 
+// FileAreaMinionFiles is the Worker-scoped destination of file_list and
+// file_push (AND-17): the Minion files folder of an Android Worker, the
+// folder its app installs APKs from. It needs no session: a new Worker, one
+// whose sessions are not shared and one whose panes sit in a subfolder all
+// have it. The Worker announces proto.FeatureFilesWorkerScopeV1 for it.
+const FileAreaMinionFiles = "minion_files"
+
+// validateFileArea checks the target of a file op with area: a session
+// target without one, the Worker alone with FileAreaMinionFiles.
+func validateFileArea(t Target, area string) error {
+	switch area {
+	case "":
+		return t.Validate()
+	case FileAreaMinionFiles:
+		if t.WorkerID == "" || !ValidUUIDv7(t.WorkerID) {
+			return invalid("worker_id", "the Minion files folder needs the Worker's id (a UUIDv7)")
+		}
+		if t.SessionName != "" || t.Pane != "" {
+			return invalid("area", "the Minion files folder belongs to the Worker; name no session")
+		}
+		return nil
+	}
+	return invalid("area", "must be empty or %s", FileAreaMinionFiles)
+}
+
+// IsWorkerScopedFileOp reports whether args (of file_list or file_push)
+// name the Minion files folder of the Worker.
+func IsWorkerScopedFileOp(op string, args json.RawMessage) bool {
+	if op != OpFileList && op != OpFilePush {
+		return false
+	}
+	var a struct {
+		Area string `json:"area"`
+	}
+	return json.Unmarshal(args, &a) == nil && a.Area != ""
+}
+
 // Directions of a transfer, named from the initiating caller.
 const (
 	FileDirectionPull = "pull" // the target sends, the caller receives
@@ -267,6 +304,11 @@ func validCursor(c string) bool {
 // FileListArgs are the arguments of file_list.
 type FileListArgs struct {
 	Target Target `json:"target"`
+	// Area, when FileAreaMinionFiles, lists the Android Worker's Minion
+	// files folder instead of a session's folder: Target then names the
+	// Worker only (no session), and the Worker scope is decided on the
+	// Worker, separately from session grants (AND-17).
+	Area string `json:"area,omitempty"`
 	// Path is the directory to list, relative to the root of the session's
 	// folder; empty lists the root.
 	Path string `json:"path,omitempty"`
@@ -281,7 +323,7 @@ type FileListArgs struct {
 // checked by the Worker with CheckFilePath, so that a hostile path is refused
 // with path_outside_root on every surface.
 func (a FileListArgs) Validate() error {
-	if err := a.Target.Validate(); err != nil {
+	if err := validateFileArea(a.Target, a.Area); err != nil {
 		return err
 	}
 	if !validCursor(a.Cursor) {
@@ -398,6 +440,9 @@ func (a FilePullArgs) Validate() error {
 // folder into the target session's folder.
 type FilePushArgs struct {
 	Target Target `json:"target"`
+	// Area, when FileAreaMinionFiles, pushes into the Android Worker's
+	// Minion files folder instead of a session's folder (see FileListArgs).
+	Area string `json:"area,omitempty"`
 	// Path is the local file or folder to push, relative to the caller's
 	// root (caller side only).
 	Path string `json:"path"`
@@ -419,7 +464,7 @@ type FilePushArgs struct {
 // Validate checks the target, the declared kind and sizes and the Hub
 // members.
 func (a FilePushArgs) Validate() error {
-	if err := a.Target.Validate(); err != nil {
+	if err := validateFileArea(a.Target, a.Area); err != nil {
 		return err
 	}
 	if a.Kind != "" && a.Kind != FileKindFile && a.Kind != FileKindDir {

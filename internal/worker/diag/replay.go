@@ -44,7 +44,16 @@ func (j *Journal) Replay(cur proto.ConnGeneration) (prev string, recs []proto.Di
 	if err != nil {
 		return st.Conn.ID, nil
 	}
-	return st.Conn.ID, res.Records
+	// The window starts at the attempt's millisecond: a record of that same
+	// millisecond belongs to the old connection only when it names it (a
+	// process start just before the attempt does not).
+	out := res.Records[:0]
+	for _, r := range res.Records {
+		if t, ok := parseStamp(r.TS); r.Conn == st.Conn.ID || ok && t.After(since) {
+			out = append(out, r)
+		}
+	}
+	return st.Conn.ID, out
 }
 
 // Connected records cur as the latest welcomed connection: the next

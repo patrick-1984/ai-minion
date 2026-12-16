@@ -26,7 +26,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 assets=$(cd "$1" && pwd)
 tag=$2
 smoke_require_tag "$tag"
-worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker-linux)
 [ -f "$assets/bootstrap.sh" ] || smoke_die "the release has no bootstrap.sh asset"
 archive=$(smoke_archive_name "$tag" linux amd64)
 [ -f "$assets/$archive" ] || smoke_die "missing $archive"

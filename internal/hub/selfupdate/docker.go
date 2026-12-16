@@ -177,6 +177,16 @@ func (d *Docker) ImageID(ctx context.Context, ref string) (string, error) {
 	return im.ID, err
 }
 
+// RunsImage compares a verified digest reference with the running container.
+// Docker's container Image field is a local image ID, not the registry digest.
+func (d *Docker) RunsImage(ctx context.Context, c Container, ref string) bool {
+	if c.ConfigString("Image") == ref {
+		return true
+	}
+	id, err := d.ImageID(ctx, ref)
+	return err == nil && id != "" && id == c.Image
+}
+
 // Tag tags image id as repo:tag.
 func (d *Docker) Tag(ctx context.Context, image, repo, tag string) error {
 	return d.do(ctx, http.MethodPost, "/images/"+url.PathEscape(image)+"/tag", url.Values{"repo": {repo}, "tag": {tag}}, nil, nil)

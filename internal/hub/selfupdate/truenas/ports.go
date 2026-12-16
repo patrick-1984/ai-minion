@@ -112,6 +112,7 @@ type Prober interface {
 // Release is a verified release (signed manifest).
 type Release struct {
 	Tag        string
+	Build      string
 	Prerelease bool
 	Repo       string
 	Digest     string
@@ -120,6 +121,13 @@ type Release struct {
 
 // Ref is "repository@digest".
 func (r Release) Ref() string { return r.Repo + "@" + r.Digest }
+
+func (r Release) buildTag() string {
+	if r.Build != "" {
+		return r.Build
+	}
+	return r.Tag
+}
 
 // ReleaseSource resolves a selector ("latest", "X", "X.Y" or "vX.Y.Z") to a
 // release whose signatures are verified.

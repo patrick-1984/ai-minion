@@ -279,12 +279,12 @@ func TestSelectPanicsOnUnknown(t *testing.T) {
 
 func TestJSONFieldsFollowsEmbedding(t *testing.T) {
 	fields := jsonFields(reflect.TypeFor[SendTextArgs]())
-	for _, want := range []string{"request_id", "force", "target", "text", "submit", "agent_only"} {
+	for _, want := range []string{"request_id", "force", "target", "text", "submit", "agent_only", "shell"} {
 		if _, ok := fields[want]; !ok {
 			t.Errorf("field %s missing from %v", want, fields)
 		}
 	}
-	if len(fields) != 6 {
+	if len(fields) != 7 {
 		t.Errorf("fields = %v", fields)
 	}
 	if !HiddenMember(OpSendText, "agent_only") {

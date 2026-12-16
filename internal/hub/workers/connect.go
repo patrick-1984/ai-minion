@@ -40,6 +40,10 @@ const (
 // Story 6.6 fills it from the Worker row.
 type Policy struct {
 	PreviewOnly bool `json:"preview_only"`
+	// Unattended is the Unattended preset an administrator assigned to this
+	// Android Worker (contract C1). The Worker keeps the last value for the
+	// app; an older Worker ignores the member.
+	Unattended bool `json:"unattended,omitempty"`
 }
 
 // Welcome is the frame the Hub sends to an admitted Worker. proto_min and
@@ -98,6 +102,10 @@ type Welcome struct {
 	// that this Hub takes its diagnostics reports (proto.OpDiagReportV1):
 	// close notices, the replayed journal tail and the device status.
 	DiagReportV1 bool `json:"diag_report_v1,omitempty"`
+	// AppJobV1 tells an Android Worker with install jobs that this Hub takes
+	// app_job_v1: it re-decides a job's authority before a dispatch or a
+	// recreation and records its final outcomes (AND-06).
+	AppJobV1 bool `json:"app_job_v1,omitempty"`
 	// UsageRestrictedV1 tells a Worker that announced
 	// proto.FeatureUsageRestrictedV1 that it may stay connected in the
 	// restricted state while its usage registration is unresolved (AND-29).
@@ -964,6 +972,8 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		DiagReportV1: slices.Contains(c.res.Worker.Features, proto.FeatureDiagReportV1) &&
 			h.callOp(proto.OpDiagReportV1) != nil,
 		UsageRestrictedV1: slices.Contains(c.res.Worker.Features, proto.FeatureUsageRestrictedV1),
+		AppJobV1: !w.Pending && slices.Contains(c.res.Worker.Features, proto.FeatureAppInstallJobsV1) &&
+			h.callOp(proto.OpAppJobV1) != nil,
 	}); err != nil {
 		return fmt.Errorf("send welcome: %w", err)
 	}

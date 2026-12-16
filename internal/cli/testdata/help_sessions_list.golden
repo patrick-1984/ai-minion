@@ -3,6 +3,11 @@ List the sessions the Worker shares.
 This is a Worker operation. It lists the sessions of the local Worker. To list the sessions of another Worker use --hub-worker ID (MINION_HUB_WORKER) with that Worker's id (see workers_list); there is no --target for it.
 Accepted actions: read.
 
+Who can refuse it:
+  - the Hub: it authorizes every call by the caller's standing (owner, administrator, an API key whose actions name read) or a grant, and refuses with forbidden or not_found;
+  - the Worker: its own settings (preview only, sharing, allow_new_sessions, file transfer) and the safeguards it announces; such a refusal names the setting;
+  - an MCP client: minion mcp offers this tool also when read-only (unless it is not released yet). The CLI and the Hub's web pages do not depend on it.
+
 Usage:
   minion sessions_list [flags]
 

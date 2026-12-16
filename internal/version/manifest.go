@@ -22,6 +22,8 @@ type Manifest struct {
 	Version       string             `json:"version"`
 	ProtocolRange manifestRange      `json:"protocol_range"`
 	Artifacts     []ManifestArtifact `json:"artifacts"`
+	// Components records the original build tag of each carried artifact.
+	Components map[string]string `json:"components,omitempty"`
 	// Image is the container image of the release, pinned by digest (v0.9.0;
 	// absent in older manifests). Because the manifest is signed by the
 	// release workflow, a Hub can pull exactly this image without verifying
@@ -71,6 +73,11 @@ func ParseManifest(data []byte, wantTag string) (Manifest, error) {
 	if m.Version != wantTag {
 		return Manifest{}, fmt.Errorf("release manifest describes %q, not the release %q", m.Version, wantTag)
 	}
+	for component, tag := range m.Components {
+		if _, err := m.parseBuild(component, tag); err != nil {
+			return Manifest{}, err
+		}
+	}
 	if _, err := m.Range(); err != nil {
 		return Manifest{}, fmt.Errorf("release manifest: %w", err)
 	}
@@ -83,6 +90,49 @@ func ParseManifest(data []byte, wantTag string) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("release manifest: invalid image %q@%q", m.Image.Repository, m.Image.Digest)
 	}
 	return m, nil
+}
+
+// ComponentBuild returns the build of artifact, falling back to the legacy
+// component key. Before component releases every artifact used the release tag.
+func (m Manifest) ComponentBuild(artifact string) (SemVer, error) {
+	tag, ok := m.Components[artifact]
+	if !ok {
+		legacy, _, _ := strings.Cut(artifact, "-")
+		tag, ok = m.Components[legacy]
+	}
+	if m.Components == nil {
+		tag, ok = m.Version, true
+	}
+	if !ok {
+		return SemVer{}, fmt.Errorf("release %s lists no build for %s", m.Version, artifact)
+	}
+	return m.parseBuild(artifact, tag)
+}
+
+func (m Manifest) parseBuild(artifact, tag string) (SemVer, error) {
+	build, err := ParseVersion(tag)
+	release, releaseErr := ParseVersion(m.Version)
+	if err != nil || releaseErr != nil || build.String() != tag || build.Compare(release) > 0 {
+		return SemVer{}, fmt.Errorf("release %s has an invalid build tag %q for %s", m.Version, tag, artifact)
+	}
+	return build, nil
+}
+
+// WorkerComponent is the artifact key of a native Worker archive.
+func WorkerComponent(goos string) string {
+	switch goos {
+	case "linux", "windows":
+		return "worker-" + goos
+	case "darwin":
+		return "worker-macos"
+	default:
+		return "worker"
+	}
+}
+
+// CarriedUpToDate describes a release that carries the running build.
+func CarriedUpToDate(build, release string) string {
+	return fmt.Sprintf("already up to date (build %s, carried into %s)", build, release)
 }
 
 // Range returns the protocol range the release supports.

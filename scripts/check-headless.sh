@@ -2,9 +2,8 @@
 # check-headless.sh: the headless `minion` has no GUI dependency.
 #  1. No package outside cmd/minion-tray imports a GUI library (go list -deps),
 #     for every release target of minion.
-#  2. The tray never builds for armv7 (Raspberry Pi): the linux/arm build of
-#     cmd/minion-tray links no GUI library, and neither the minion goreleaser
-#     config nor the tray workflow builds the tray for arm.
+#  2. The linux/arm build of cmd/minion-tray links no GUI library, and the
+#     tray workflow and release scripts omit 32-bit ARM.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 gui='fyne.io/systray|ncruces/zenity|godbus/dbus|github.com/getlantern/systray|fyne.io/fyne'
@@ -22,11 +21,19 @@ done
 bad=$(GOOS=linux GOARCH=arm GOARM=7 go list -deps ./cmd/minion-tray | grep -E "$gui" || true)
 if [ -n "$bad" ]; then echo "the linux/arm tray build links a GUI library:"; echo "$bad"; fail=1; fi
 
-# The tray is built by the tray workflow only, never for 32-bit ARM, and never
-# by the headless release (goreleaser) or `make cross`.
-if grep -q 'cmd/minion-tray' .goreleaser.yaml; then echo ".goreleaser.yaml must not build minion-tray"; fail=1; fi
-if grep -q 'minion-tray' <(sed -n '/^cross:/,/^$/p' Makefile); then echo "make cross must not build minion-tray"; fail=1; fi
-if grep -Eq 'goarch: *arm$|GOARCH: *arm$|goarm|GOARM' .github/workflows/tray.yml; then echo "tray.yml must not build for 32-bit ARM"; fail=1; fi
+# The headless release scripts and `make cross` build cmd/minion.
+headless=(.ko.yaml scripts/release/build-worker-*.sh scripts/release/{worker-lib,lib,build-hub-image,build-android-apk}.sh scripts/android/build-native.sh)
+if grep -nH 'cmd/minion-tray' "${headless[@]}"; then
+  echo "headless release inputs must not build minion-tray"
+  fail=1
+fi
+cross_builds=$(make --no-print-directory -n cross)
+if grep -Fq 'cmd/minion-tray' <<< "$cross_builds"; then echo "make cross must not build minion-tray"; fail=1; fi
+if grep -nwH -e arm -e armv7 -e GOARM -e goarm .github/workflows/tray.yml scripts/release/build-tray-*.sh |
+  grep -vE '^[^:]+:[0-9]+:[[:space:]]*#'; then
+  echo "tray jobs must not build for 32-bit ARM"
+  fail=1
+fi
 
 # Positive control: the tray build does link the GUI libraries (the check above
 # would otherwise pass vacuously).

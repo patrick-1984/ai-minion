@@ -91,6 +91,9 @@ type WorkerInfo struct {
 	// AppUpdate is how the Hub updates this Worker (v0.24.0,
 	// worker_app_update_set): auto or off; absent for manual (the default).
 	AppUpdate string `json:"app_update,omitempty"`
+	// Unattended is true when an administrator assigned the Unattended
+	// preset to this Android Worker (worker_unattended_set).
+	Unattended bool `json:"unattended,omitempty"`
 	// SessionsSynced is true once the connected Worker sent its first session
 	// list on this connection: before that an empty list means "not known
 	// yet", not "no sessions".
@@ -106,6 +109,11 @@ type WorkerInfo struct {
 	// or earlier (it prints "Done" job lines in new shells); "minion worker
 	// up" on that host replaces it.
 	LoginStartupOutdated bool `json:"login_startup_outdated,omitempty"`
+	// LocalPreviewOnly and NewSessionsOff are the connected Worker's own
+	// restrictions as it reported them (preview_only, allow_new_sessions
+	// off in its local settings), so a refusal names the side that owns it.
+	LocalPreviewOnly bool `json:"local_preview_only,omitempty"`
+	NewSessionsOff   bool `json:"new_sessions_off,omitempty"`
 	// Pending is true while the Worker waits for approval by its owner or an
 	// admin (F-02): it may be connected, but the Hub routes no operation to it.
 	Pending bool `json:"pending,omitempty"`

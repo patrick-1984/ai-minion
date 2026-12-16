@@ -19,6 +19,33 @@ func tick(t *testing.T, e *Executor) TickResult {
 	return res
 }
 
+func TestCarriedHubIsAlreadyUpToDate(t *testing.T) {
+	w := newWorld()
+	candidate := w.releases["v0.16.0"]
+	candidate.Tag = "v0.17.0"
+	w.releases["latest"] = candidate
+	e := newExec(t, w)
+	got := tick(t, e)
+	if got.Tick != TickUpToDate || got.Detail != "already up to date (build v0.16.0, carried into v0.17.0)" || w.effects() != "" {
+		t.Fatalf("carried Hub: %+v, effects %q", got, w.effects())
+	}
+	w.runImg = candID
+	if got := tick(t, e); got.Tick != TickRefused || got.Detail != "running_image_mismatch" {
+		t.Fatalf("wrong running image treated as carried: %+v", got)
+	}
+}
+
+func TestCarriedTagCannotSupplyTheTrialFence(t *testing.T) {
+	w := newWorld()
+	candidate := w.releases["latest"]
+	candidate.Build = "v0.16.0"
+	w.releases["latest"] = candidate
+	got := tick(t, newExec(t, w))
+	if got.Tick != TickRefused || got.Detail != "candidate_has_no_trial_fence" || w.effects() != "" {
+		t.Fatalf("trial fence checked against the carried tag: %+v, effects %q", got, w.effects())
+	}
+}
+
 func noViolations(t *testing.T, w *world) {
 	t.Helper()
 	if len(w.violations) > 0 {

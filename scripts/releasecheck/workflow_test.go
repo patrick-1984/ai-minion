@@ -24,84 +24,127 @@ func jobBlock(t *testing.T, doc, name string) string {
 	return rest[:next[0]+1]
 }
 
-// AC "a vX.Y.Z or vX.Y.Z-rc.N tag ... the release workflow first runs the full
-// CI test suite on that exact commit and only then runs goreleaser v2.20.0".
+// Draft assembly requires source evidence or success from the corresponding
+// reusable workflow as well as success from every selected builder.
 func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 	doc := readRepoFile(t, ".github/workflows/release.yml")
 	on := section(t, doc, "on")
 	mustContain(t, "on", on,
 		`"v[0-9]+.[0-9]+.[0-9]+"`,
 		`"v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+"`,
-		"pull_request:", ".goreleaser.yaml", ".ko.yaml", "deploy/**",
-		"scripts/assert-image-platforms.sh", "scripts/release-manifest.sh",
+		"pull_request:", "workflow_dispatch:", "artifacts:", "scripts/release/**", "release/ARTIFACTS",
 	)
-	mustNotContain(t, "on", on, "branches:", "workflow_dispatch")
-
+	mustNotContain(t, "on", on, "branches:")
+	plan := jobBlock(t, doc, "plan")
+	mustContain(t, "plan job", plan, "inputs.artifacts", "scripts/release/select.sh", "GITHUB_OUTPUT",
+		"GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}", "actions: read", "contents: write", "fetch-depth: 0",
+		`ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}`,
+		`e2e_trusted: ${{ steps.evidence.outputs.e2e_trusted }}`,
+		`scripts/release/ci-evidence.sh "$TAG"`, "sigstore/cosign-installer@")
+	if strings.Index(plan, "scripts/release/select.sh") > strings.Index(plan, "scripts/release/ci-evidence.sh") {
+		t.Error("the plan must verify the carry baseline before waiting for source evidence")
+	}
+	mustNotContain(t, "plan script", strings.Join(runSteps(plan), "\n"), "${{ inputs.artifacts }}")
 	release := jobBlock(t, doc, "release")
-	mustContain(t, "release job", release, "!cancelled() && github.ref_type == 'tag'")
+	mustContain(t, "release job", release, "!cancelled() && github.ref_type == 'tag'",
+		"id-token: write", "packages: write", "contents: write")
 	needs := regexp.MustCompile(`needs:\n((?:      - .*\n)+)`).FindStringSubmatch(release)
 	if needs == nil {
 		t.Fatal("the release job has no needs list")
 	}
-	for _, j := range []string{"plan", "snapshot", "tests-lint", "tests-distro-tmux", "tests-tmux-3-8", "tests-tmux-3-0", "tests-vuln", "tests-cross", "tests-e2e", "e2e-docker"} {
+	for _, j := range []string{"plan", "snapshot", "ci", "e2e"} {
 		if !strings.Contains(needs[1], "- "+j+"\n") {
 			t.Errorf("the release job must need %s", j)
 		}
-		jobBlock(t, doc, j) // the job exists
-		mustContain(t, "release gate", release, "needs."+j+".result == 'success'")
-	}
-	for _, j := range []string{"tests-lint", "tests-distro-tmux", "tests-tmux-3-8", "tests-vuln", "tests-cross"} {
-		mustContain(t, j, jobBlock(t, doc, j), "if: github.ref_type == 'tag'")
+		jobBlock(t, doc, j)
+		if j == "plan" || j == "snapshot" {
+			mustContain(t, "release gate", release, "needs."+j+".result == 'success'")
+			continue
+		}
+		mustContain(t, "release gate", release, "(needs.plan.outputs."+j+"_trusted == 'true' && needs."+j+".result == 'skipped') ||\n       needs."+j+".result == 'success'")
 	}
 
-	mustContain(t, "workflow env", section(t, doc, "env"),
-		"GORELEASER_VERSION: v2.20.0", "KO_VERSION: v0.19.1", "COSIGN_VERSION: v3.1.4")
-	mustContain(t, "release job", release,
-		"version: ${{ env.GORELEASER_VERSION }}",
-		`goreleaser release --clean "${skip[@]}"`,
-		`if [ "$MINION_BUILD_WORKER" = false ]; then skip+=(--skip=archive,nfpm,sbom); fi`,
-		`if [ "$BUILD_HUB" = false ]; then skip+=(--skip=ko); fi`,
-		"cosign-release: ${{ env.COSIGN_VERSION }}",
-		"id-token: write", "packages: write", "contents: write",
-	)
-	mustNotContain(t, "release job", release, "--skip=validate", "--skip=publish", "--skip=sign", "--snapshot")
-	for job, component := range map[string]string{"tray": "tray", "android-apk": "android"} {
-		mustContain(t, job, jobBlock(t, doc, job), "needs: plan", "needs.plan.outputs."+component+" == 'true'")
+	mustContain(t, "workflow env", section(t, doc, "env"), "KO_VERSION: v0.19.1", "COSIGN_VERSION: v3.1.4")
+	for job, enabled := range map[string]string{
+		"build-linux": "build_linux", "build-tray-macos": "build_tray_macos", "android-apk": "build_android",
+	} {
+		if !strings.Contains(needs[1], "- "+job+"\n") {
+			t.Errorf("the release job must need %s", job)
+		}
+		mustContain(t, job, jobBlock(t, doc, job), "needs: plan", "needs.plan.outputs."+enabled+" == 'true'")
 		mustContain(t, "release gate", release,
-			"needs.plan.outputs."+component+" == 'true' && needs."+job+".result == 'success'",
-			"needs.plan.outputs."+component+" == 'false' && needs."+job+".result == 'skipped'")
+			"needs.plan.outputs."+enabled+" == 'true' && needs."+job+".result == 'success'",
+			"needs.plan.outputs."+enabled+" == 'false' && needs."+job+".result == 'skipped'")
 	}
-	mustContain(t, "build config", section(t, readRepoFile(t, ".goreleaser.yaml"), "builds"),
-		`skip: '{{ eq (index .Env "MINION_BUILD_WORKER") "false" }}'`)
-	// goreleaser must come after the tests only through needs, and signatures
-	// are checked after it.
-	if i, j := strings.Index(release, "goreleaser release (draft)"), strings.Index(release, "Verify the signatures"); i < 0 || j < i {
-		t.Error("the signature verification must follow the goreleaser step")
+	const selectedWindowsTray = "contains(fromJSON(needs.plan.outputs.built), 'tray-windows')"
+	if !strings.Contains(needs[1], "- smoke-tray-windows\n") {
+		t.Error("the release job must need the Windows tray smoke test")
+	}
+	mustContain(t, "release gate", release,
+		selectedWindowsTray+" && needs.smoke-tray-windows.result == 'success'",
+		"!"+selectedWindowsTray+" && needs.smoke-tray-windows.result == 'skipped'")
+	windowsTray := jobBlock(t, doc, "smoke-tray-windows")
+	mustContain(t, "exact Windows tray smoke job", windowsTray, "needs: [plan, build-linux]",
+		selectedWindowsTray, "runs-on: windows-latest", "name: release-tray-windows",
+		`$name = "minion-tray-$version-windows-amd64"`, `Join-Path "pkg" "$name.zip"`,
+		"Expand-Archive", "Start-Process", "--version")
+	mustNotContain(t, "exact Windows tray smoke job", windowsTray, "run-id:", "github-token:", "secrets.")
+}
+
+func TestReleaseWorkflowRequiresNativeWindowsEvidence(t *testing.T) {
+	doc := readRepoFile(t, ".github/workflows/release.yml")
+	const windowsArtifacts = "contains(fromJSON(needs.plan.outputs.built), 'worker-windows') || contains(fromJSON(needs.plan.outputs.built), 'tray-windows')"
+	const selectedWindows = "(" + windowsArtifacts + ")"
+	mustContain(t, "plan job", jobBlock(t, doc, "plan"), `windows_trusted: ${{ steps.evidence.outputs.windows_trusted }}`,
+		"WINDOWS_NEEDED: ${{ "+strings.ReplaceAll(windowsArtifacts, "needs.plan", "steps.plan")+" }}")
+	mustContain(t, "Windows trigger", section(t, readRepoFile(t, ".github/workflows/windows.yml"), "on"), "workflow_call:")
+	mustContain(t, "Windows fallback", jobBlock(t, doc, "windows"), "needs: plan",
+		"if: github.ref_type == 'tag' &&\n      "+selectedWindows+" &&\n      needs.plan.outputs.windows_trusted != 'true'",
+		"uses: ./.github/workflows/windows.yml")
+	mustContain(t, "release gate", jobBlock(t, doc, "release"),
+		"      - windows\n",
+		"(((!"+selectedWindows+" ||\n         needs.plan.outputs.windows_trusted == 'true') && needs.windows.result == 'skipped') ||\n       needs.windows.result == 'success')")
+}
+
+func TestReleaseAssemblesSameRunArtifactsBeforeSigning(t *testing.T) {
+	doc := readRepoFile(t, ".github/workflows/release.yml")
+	android := jobBlock(t, doc, "android-apk")
+	mustContain(t, "Android release job", android, "github.ref_type == 'tag'", "uses: ./.github/workflows/android-apk.yml",
+		"version: ${{ github.ref_name }}", "MINION_ANDROID_KEYSTORE_BASE64", "MINION_ANDROID_KEYSTORE_PASSWORD")
+	release := jobBlock(t, doc, "release")
+	mustContain(t, "release job", release, "name: android-apk-signed",
+		"pattern: release-*", "merge-multiple: true", "path: dist")
+	mustNotContain(t, "same-run downloads", release, "run-id:", "github-token:")
+	previous := -1
+	for _, step := range []string{"name: android-apk-signed", "scripts/release/carry.sh",
+		"scripts/release/checksums.sh", "Verify the signatures just made", "Create or replace the draft release"} {
+		index := strings.Index(release, step)
+		if index <= previous {
+			t.Fatalf("release step %q is missing or out of order", step)
+		}
+		previous = index
 	}
 }
 
-func TestReleaseIncludesSameRunSignedAndroidAPK(t *testing.T) {
-	doc := readRepoFile(t, ".github/workflows/release.yml")
-	android := jobBlock(t, doc, "android-apk")
-	mustContain(t, "Android release job", android, "if: github.ref_type == 'tag'", "uses: ./.github/workflows/android-apk.yml", "version: ${{ github.ref_name }}", "MINION_ANDROID_KEYSTORE_BASE64", "MINION_ANDROID_KEYSTORE_PASSWORD")
-	release := jobBlock(t, doc, "release")
-	mustContain(t, "release job", release, "- android-apk", "name: android-apk-signed", "path: android-dist")
-	if strings.Contains(release, "run-id:") || strings.Contains(release, "github-token:") {
-		t.Error("release assets must come from this run, not a different workflow run")
-	}
-	if strings.Index(release, "name: android-apk-signed") > strings.Index(release, "goreleaser release (draft)") {
-		t.Error("APK must enter the asset set before checksums are signed")
-	}
-	if i, j := strings.Index(release, "scripts/release-assets.sh"), strings.Index(release, "goreleaser release (draft)"); i < 0 || j < i {
-		t.Error("verified copies must be staged before GoReleaser signs and uploads the draft")
-	}
-	config := readRepoFile(t, ".goreleaser.yaml")
-	if strings.Count(config, "glob: android-dist/minion-android-*.apk") != 2 {
-		t.Error("APK must be both checksummed and published")
-	}
-	if strings.Count(config, "glob: worker-dist/minion*") != 2 {
-		t.Error("copied Worker assets must be both checksummed and uploaded")
-	}
+func TestAndroidReleaseWaitsForTheUnsignedBuildAndTestsBeforeSigning(t *testing.T) {
+	doc := readRepoFile(t, ".github/workflows/android-release.yml")
+	build := jobBlock(t, doc, "android-apk")
+	mustContain(t, "unsigned Android build", build, "uses: ./.github/workflows/android-apk.yml", "build_only: true")
+	mustNotContain(t, "unsigned Android build", build, "needs:", "secrets:", "KEYSTORE")
+	sign := jobBlock(t, doc, "sign")
+	mustContain(t, "Android signing gate", sign, "needs: [tests, android-apk]", "uses: ./.github/workflows/android-sign.yml",
+		"MINION_ANDROID_KEYSTORE_BASE64", "MINION_ANDROID_KEYSTORE_PASSWORD")
+	mustNotContain(t, "Android signing gate", sign, "always()", "!cancelled()")
+	publish := jobBlock(t, doc, "release")
+	mustContain(t, "Android publication gate", publish, "needs: sign", "name: android-apk-signed")
+	mustNotContain(t, "Android publication gate", publish, "always()", "!cancelled()")
+
+	apk := readRepoFile(t, ".github/workflows/android-apk.yml")
+	mustContain(t, "native Android cache", jobBlock(t, apk, "build"), "actions/cache/restore@", "actions/cache/save@",
+		"android/native/versions.lock", "android/native/patches/**", "scripts/android/build-native.sh",
+		"github.ref_name == github.event.repository.default_branch", "name: android-apk-unsigned")
+	mustContain(t, "full release signing", jobBlock(t, apk, "sign"), "needs: build", "!inputs.build_only",
+		"uses: ./.github/workflows/android-sign.yml")
 }
 
 // runSteps returns every "run:" step of a workflow as its command text: the
@@ -151,59 +194,18 @@ func runSteps(doc string) []string {
 	return steps
 }
 
-// topEnv returns the entries ("KEY: value") of the top-level env: block.
-func topEnv(t *testing.T, doc string) []string {
-	t.Helper()
-	var entries []string
-	for _, l := range strings.Split(section(t, doc, "env"), "\n")[1:] {
-		l = strings.TrimSpace(l)
-		if l != "" && !strings.HasPrefix(l, "#") {
-			entries = append(entries, l)
-		}
-	}
-	return entries
-}
-
-// The tag test jobs run the same steps as ci.yml: every "run:" step and every
-// top-level env entry of ci.yml appears verbatim in release.yml (and as often
-// as in ci.yml), so a step added to ci.yml later fails this test until
-// release.yml repeats it.
+// The fallback calls the entire source workflow at the release tag.
 func TestReleaseWorkflowRunsTheCISuite(t *testing.T) {
 	rel := readRepoFile(t, ".github/workflows/release.yml")
-	ci := readRepoFile(t, ".github/workflows/ci.yml")
-
-	ciSteps := runSteps(ci)
-	if len(ciSteps) < 10 {
-		t.Fatalf("parsed only %d run steps from ci.yml, the parser is broken", len(ciSteps))
-	}
-	relCount := map[string]int{}
-	for _, s := range runSteps(rel) {
-		relCount[s]++
-	}
-	ciCount := map[string]int{}
-	for _, s := range ciSteps {
-		ciCount[s]++
-	}
-	for step, n := range ciCount {
-		if relCount[step] < n {
-			t.Errorf("release.yml runs this ci.yml step %d time(s), want at least %d:\n%s", relCount[step], n, step)
-		}
-	}
-
-	ciEnv := topEnv(t, ci)
-	if len(ciEnv) == 0 {
-		t.Fatal("ci.yml has no top-level env entries, the parser is broken")
-	}
-	relEnv := strings.Join(topEnv(t, rel), "\n")
-	for _, e := range ciEnv {
-		if !strings.Contains("\n"+relEnv+"\n", "\n"+e+"\n") {
-			t.Errorf("release.yml lacks the ci.yml env entry %q", e)
-		}
-	}
+	fallback := jobBlock(t, rel, "ci")
+	mustContain(t, "CI fallback", fallback, "needs: plan", "uses: ./.github/workflows/ci.yml",
+		"if: github.ref_type == 'tag' && needs.plan.outputs.ci_trusted != 'true'")
+	mustNotContain(t, "CI fallback", fallback, "steps:", "secrets:", "write")
+	mustNotContain(t, "release workflow", rel, "  tests-lint:", "  tests-distro-tmux:",
+		"  tests-tmux-3-8:", "  tests-tmux-3-0:", "  tests-vuln:", "  tests-cross:")
 }
 
-// The parser behind TestReleaseWorkflowRunsTheCISuite sees single-line and
-// block steps and the entries of the top-level env.
+// The parser sees both single-line and block steps.
 func TestRunStepsParser(t *testing.T) {
 	doc := "env:\n  A: b\n  # c\n  D: \"e\"\njobs:\n  j:\n    steps:\n      - name: x\n        run: one\n" +
 		"      - name: y\n        run: |\n          set -e\n\n          two\n            indented\n      - name: z\n        run: three\n"
@@ -212,176 +214,93 @@ func TestRunStepsParser(t *testing.T) {
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("runSteps = %q, want %q", got, want)
 	}
-	if env := topEnv(t, doc); strings.Join(env, "|") != `A: b|D: "e"` {
-		t.Errorf("topEnv = %q", env)
-	}
 }
 
-// Supply chain: every action is pinned to a commit SHA, and the workflow does
-// not publish the draft or move channel tags (Story 9.7 does).
+// Every action is pinned to a commit SHA. Only the publisher can make the
+// draft public or move a channel tag.
 func TestReleaseWorkflowIsPinnedAndNeverPublishes(t *testing.T) {
-	doc := readRepoFile(t, ".github/workflows/release.yml")
 	pinned := regexp.MustCompile(`^[\w./-]+@[0-9a-f]{40}( #.*)?$`)
-	// A workflow of this repository, called at the same commit, is the one
-	// local exception (the desktop tray, tray.yml).
 	local := regexp.MustCompile(`^\./\.github/workflows/[\w.-]+\.yml$`)
-	for _, m := range regexp.MustCompile(`(?m)^\s*(?:- )?uses: (.*)$`).FindAllStringSubmatch(doc, -1) {
-		if u := strings.TrimSpace(m[1]); !pinned.MatchString(u) && !local.MatchString(u) {
-			t.Errorf("action %q is not pinned to a commit SHA", m[1])
+	for _, path := range []string{".github/workflows/release.yml", ".github/workflows/android-apk.yml", ".github/workflows/android-sign.yml", ".github/workflows/tray.yml"} {
+		doc := readRepoFile(t, path)
+		for _, m := range regexp.MustCompile(`(?m)^\s*(?:- )?uses: (.*)$`).FindAllStringSubmatch(doc, -1) {
+			if u := strings.TrimSpace(m[1]); !pinned.MatchString(u) && !local.MatchString(u) {
+				t.Errorf("%s action %q is not pinned to a commit SHA", path, m[1])
+			}
+		}
+		mustNotContain(t, path, doc, "gh release edit", "--draft=false", "--prerelease", "--latest",
+			"imagetools create", "docker tag ", "docker push", "password ${{", "--password ", "-p ${{")
+		if strings.Contains(doc, "docker login") && !strings.Contains(doc, "--password-stdin") {
+			t.Errorf("%s docker login must read the token from stdin", path)
 		}
 	}
-	// The called tray workflow follows the same rules and never touches a release:
-	// the signed asset set is final once goreleaser has run.
-	tray := readRepoFile(t, ".github/workflows/tray.yml")
-	for _, m := range regexp.MustCompile(`(?m)^\s*(?:- )?uses: (.*)$`).FindAllStringSubmatch(tray, -1) {
-		if !pinned.MatchString(strings.TrimSpace(m[1])) {
-			t.Errorf("tray.yml: action %q is not pinned to a commit SHA", m[1])
-		}
-	}
-	mustNotContain(t, "tray.yml", tray, "gh release", "contents: write", "gh api")
-	// The tray archives are in the signed checksums.txt and in the draft.
-	gr := readRepoFile(t, ".goreleaser.yaml")
-	mustContain(t, ".goreleaser.yaml", gr, "extra_files:", "glob: tray-dist/minion-tray-*")
-	mustContain(t, "release.yml", doc, "uses: ./.github/workflows/tray.yml", "path: tray-dist")
-	mustNotContain(t, "release.yml", doc,
-		"--draft=false", "--prerelease", "--latest", "imagetools create", "docker tag ", "docker push",
-		"password ${{", "--password ", "-p ${{",
-	)
-	// Secrets reach commands through env or stdin only.
-	if strings.Contains(doc, "docker login") && !strings.Contains(doc, "--password-stdin") {
-		t.Error("docker login must read the token from stdin")
-	}
-	mustContain(t, "release.yml", doc, "gh api", "select(.tag_name", "grep -Fx true") // still a draft
+	mustNotContain(t, "tray.yml", readRepoFile(t, ".github/workflows/tray.yml"), "gh release", "contents: write", "gh api")
 }
 
-// AC "bootstrap.sh (from Story 9.3 once merged) and release-manifest.json are
-// attached" and the verification of the signatures. install.sh and install.ps1
-// are attached and signed the same way.
+// The workflow binds the signed manifest and image to the new tag, verifies
+// every signature, and uploads a draft only after verification.
 func TestReleaseWorkflowAttachesManifestAndBootstrap(t *testing.T) {
 	release := jobBlock(t, readRepoFile(t, ".github/workflows/release.yml"), "release")
 	mustContain(t, "release job", release,
-		"for s in bootstrap.sh install.sh install.ps1 android.sh esp32.sh; do",
-		"if [ -f \"deploy/$s\" ]",
-		"for f in dist/release-manifest.json \"${scripts[@]}\"; do",
-		"scripts/release-manifest.sh --version \"$TAG\"",
+		"bootstrap.sh install.sh install.ps1 android.sh esp32.sh",
+		"scripts/release-manifest.sh --version",
 		`--components "$COMPONENTS"`,
-		"--protocol-min \"$MINION_PROTOCOL_MIN\"",
+		`--protocol-min "$MINION_PROTOCOL_MIN"`,
 		"--checksums dist/checksums.txt",
-		"cosign sign-blob --yes --bundle \"$f.sigstore.json\" \"$f\"",
-		"gh release upload \"$TAG\"",
+		"scripts/release/sign.sh dist/checksums.txt dist/release-manifest.json",
 		"cosign verify-blob",
-		"--bundle dist/checksums.txt.sigstore.json",
-		"--certificate-identity \"$SIGNER_IDENTITY\"",
+		"--certificate-identity",
 		"https://token.actions.githubusercontent.com",
-		"cosign verify \"$IMAGE_REF\"",
+		"cosign verify",
 		"docker buildx imagetools inspect",
 		`"arm/v7"`,
-	)
-	// The image tag is looked up once (the cross-check in the resolving step),
-	// by no other command, and IMAGE_REF is never reassigned.
-	for _, cmd := range []string{"imagetools inspect", "crane digest", "docker manifest inspect", "docker pull", "skopeo"} {
-		want := 0
-		if cmd == "imagetools inspect" {
-			want = 2 // the tag cross-check and the digest-pinned platform check
-		}
-		if n := strings.Count(release, cmd); n != want {
-			t.Errorf("%q must appear %d times in the release job, found %d", cmd, want, n)
-		}
-	}
-	if n := strings.Count(release, "imagetools inspect \"ghcr.io/patrick-1984/minion:"); n != 1 {
-		t.Errorf("the image tag must be looked up exactly once, found %d", n)
-	}
-	if n := regexp.MustCompile(`(?m)^\s*IMAGE_REF=`).FindAllString(release, -1); len(n) != 0 {
-		t.Error("IMAGE_REF must not be assigned in a script")
-	}
-	if n := strings.Count(release, "IMAGE_REF: ${{ steps.image.outputs.ref }}"); n != 3 {
-		t.Errorf("IMAGE_REF must be set from the step output in 3 steps, found %d", n)
-	}
-	mustContain(t, "release job", release, "dist/artifacts.json", `[ "$registry" = "$digest" ]`)
-	mustContain(t, "release job", release,
 		"id: image",
-		`echo "ref=ghcr.io/patrick-1984/minion@${digest}" >> "$GITHUB_OUTPUT"`,
-		"IMAGE_REF: ${{ steps.image.outputs.ref }}",
 		`--image "$IMAGE_REF"`,
-		`imagetools inspect "$IMAGE_REF" --raw`,
-	)
-	resolve := strings.Index(release, "Resolve the pushed image digest")
-	verify := strings.Index(release, "Verify the signatures")
-	if resolve < 0 || verify < resolve {
-		t.Error("the digest must be resolved before the signatures are verified")
-	}
-	// Nothing after the resolving step may name the image by tag.
-	if after := release[verify:]; strings.Contains(after, "minion:${TAG}") || strings.Contains(after, "minion:$TAG") {
-		t.Error("steps after the digest resolution must not use the image tag")
-	}
-	mustContain(t, "release job", release,
 		"SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}")
+	sign := readRepoFile(t, "scripts/release/sign.sh")
+	mustContain(t, "metadata signer", sign, `cosign sign-blob --yes --bundle "$file.sigstore.json"`)
+	mustNotContain(t, "metadata signer", sign, "--key", "COSIGN_PASSWORD")
+	mustNotContain(t, "release job", release, "crane digest", "docker manifest inspect", "docker pull", "skopeo")
+	resolve := strings.Index(release, "Build or carry the Hub image")
+	verify := strings.Index(release, "Verify the signatures just made")
+	if resolve < 0 || verify < resolve {
+		t.Fatal("the image must be resolved before signature verification")
+	}
+	if after := release[verify:]; strings.Contains(after, "minion:${TAG}") || strings.Contains(after, "minion:$TAG") {
+		t.Error("steps after digest resolution must use the pinned image reference")
+	}
 }
 
-// AC "make snapshot ... native snapshot smoke tests ... stay separate from the
-// multi-platform image assertion".
 func TestSnapshotJob(t *testing.T) {
 	doc := readRepoFile(t, ".github/workflows/release.yml")
 	s := jobBlock(t, doc, "snapshot")
-	mustNotContain(t, "snapshot job", s, "if: github.ref_type", "packages: write", "id-token: write", "contents: write")
-	mustContain(t, "snapshot job", s,
-		"run: goreleaser check",
-		"run: make snapshot",
-		"version: ${{ env.KO_VERSION }}",
-		"run: scripts/assert-image-platforms.sh",
-		`grep -E '^version: v.+'`,
-		"scripts/assert-native-packages.sh dist",
-		"name: Snapshot build (make snapshot, nothing is published)\n        if: github.event_name == 'pull_request'",
-	)
+	mustNotContain(t, "snapshot job", s, "packages: write", "id-token: write", "contents: write")
+	mustContain(t, "snapshot job", s, "make snapshot", "scripts/assert-image-platforms.sh",
+		"version: ${{ env.KO_VERSION }}", "go test -race -count=1 ./scripts/releasecheck/...",
+		"go version -m", "GOARM=7", "version: v$v", "scripts/assert-native-packages.sh dist")
+	if smoke, image := strings.Index(s, "Assert the version and architecture"), strings.Index(s, "Assert the Hub image platforms"); smoke < 0 || image <= smoke {
+		t.Error("the native smoke checks and image platform assertion must be separate steps")
+	}
+	mk := readRepoFile(t, "Makefile")
+	mustContain(t, "Makefile snapshot", mk, "snapshot:")
 	packageChecks := readRepoFile(t, "scripts/assert-native-packages.sh")
 	mustContain(t, "native package checks", packageChecks,
-		"/usr/lib/systemd/system/minion-worker@.service",
-		"dpkg-deb -c", "rpm -qlp", "grep -w tmux",
-		`diff - "$root/deploy/systemd/minion-worker@.service"`,
-	)
-	if release := jobBlock(t, doc, "release"); !strings.Contains(release, `scripts/assert-native-packages.sh "$packages"`) {
-		t.Error("the tagged release must check the actual packages")
-	}
-	// The native smoke test and the image assertion are separate steps.
-	smoke := strings.Index(s, "Native snapshot smoke tests")
-	assertImg := strings.Index(s, "Assert the image platforms")
-	if smoke < 0 || assertImg < smoke {
-		t.Error("the image assertion must be its own step after the native smoke tests")
-	}
-	nativeStep := s[smoke:assertImg]
-	if strings.Contains(nativeStep, "assert-image-platforms") || strings.Contains(nativeStep, "docker ") {
-		t.Error("the native smoke step must not do the image assertion")
-	}
-	// The Makefile target runs the same goreleaser configuration.
-	mk := readRepoFile(t, "Makefile")
-	mustContain(t, "Makefile", mk, "release --snapshot --clean", ".goreleaser.yaml")
+		"/usr/lib/systemd/system/minion-worker@.service", "dpkg-deb -c", "rpm -qlp", "grep -w tmux",
+		`diff - "$root/deploy/systemd/minion-worker@.service"`)
 }
 
-// goreleaser installs before the configuration tests: TestGoreleaserCheck, the
-// only test that executes goreleaser, skips itself when it is missing.
-func TestSnapshotInstallsGoreleaserBeforeTheTests(t *testing.T) {
-	s := jobBlock(t, readRepoFile(t, ".github/workflows/release.yml"), "snapshot")
-	install := strings.Index(s, "Install goreleaser ${{ env.GORELEASER_VERSION }}")
-	tests := strings.Index(s, "run: go test -race -count=1 ./scripts/releasecheck/...")
-	if install < 0 || tests < 0 || install > tests {
-		t.Errorf("goreleaser must be installed (at %d) before the release tests run (at %d)", install, tests)
-	}
-}
-
-// The release job builds exactly the tag that triggered it, and refuses to
-// rebuild a release that is already public before anything is pushed.
 func TestReleaseJobBindsTheTagAndRejectsPublishedReleases(t *testing.T) {
 	release := jobBlock(t, readRepoFile(t, ".github/workflows/release.yml"), "release")
-	run := strings.Index(release, "goreleaser release (draft)")
 	check := strings.Index(release, "The release must be absent or still a draft (before anything is pushed)")
-	if check < 0 || run < 0 || check > run {
-		t.Fatalf("the published-release check (at %d) must come before goreleaser (at %d)", check, run)
+	image := strings.Index(release, "Build or carry the Hub image")
+	draft := strings.Index(release, "Create or replace the draft release")
+	if check < 0 || image < check || draft < image {
+		t.Fatalf("published-release protection, image build and draft creation are missing or out of order")
 	}
-	pre := release[check:run]
-	mustContain(t, "published-release check", pre,
-		"set -euo pipefail", `select(.tag_name == \"${TAG}\") | .draft`, "grep -qFxv true", "exit 1")
-	// The goreleaser step is bound to the triggering tag: with -rc.N and the
-	// final tag on one commit goreleaser would otherwise pick the -rc.N tag.
-	step := release[run : run+strings.Index(release[run:], "Verify the signatures")]
-	mustContain(t, "goreleaser step", step, "GORELEASER_CURRENT_TAG: ${{ github.ref_name }}")
+	mustContain(t, "published-release check", release[check:image], "set -euo pipefail", `release_draft_state "$TAG"`)
+	mustContain(t, "draft creation", release[draft:], `scripts/release/publish-draft.sh "$TAG" "$PREVIOUS" dist`,
+		"The release must still be a draft", `[ "$(release_draft_state "$TAG")" = draft ]`)
+	helper := readRepoFile(t, "scripts/release/publish-draft.sh")
+	mustContain(t, "draft helper", helper, `state=$(release_draft_state "$tag")`, "gh release create", "--draft", "--verify-tag")
+	mustContain(t, "release tag", release, "TAG: ${{ github.ref_name }}")
 }

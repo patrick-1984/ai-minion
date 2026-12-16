@@ -5,6 +5,11 @@ Accepted actions: read.
 
 This operation streams: every element is printed as it arrives, until it ends or you press Ctrl-C.
 
+Who can refuse it:
+  - the Hub: it authorizes every call by the caller's standing (owner, administrator, an API key whose actions name read) or a grant, and refuses with forbidden or not_found;
+  - the Worker: its own settings (preview only, sharing, allow_new_sessions, file transfer) and the safeguards it announces; such a refusal names the setting;
+  - an MCP client: minion mcp offers this tool also when read-only (unless it is not released yet). The CLI and the Hub's web pages do not depend on it.
+
 Usage:
   minion pipe_wait [flags]
 

@@ -7,6 +7,11 @@ This is a write. The result reports the outcome, the reason, whether the refusal
 Exit status: 0 delivered, 3 failed_not_sent, 4 partial or unknown, 1 error, 2 usage.
 A FORCE refusal is repeated with --force only when you pass it.
 
+Who can refuse it:
+  - the Hub: it authorizes every call by the caller's standing (owner, administrator, an API key whose actions name operate) or a grant, and refuses with forbidden or not_found;
+  - the Worker: its own settings (preview only, sharing, allow_new_sessions, file transfer) and the safeguards it announces; such a refusal names the setting;
+  - an MCP client: minion mcp offers this write tool only with --allow-writes or a standing allow rule (minion claude allow), and refuses a target outside those rules before the Hub sees it. The CLI and the Hub's web pages do not depend on it.
+
 Usage:
   minion send_keys [flags]
 

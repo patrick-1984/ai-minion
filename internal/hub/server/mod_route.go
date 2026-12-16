@@ -102,7 +102,9 @@ func initRoute(ctx context.Context, env *Env) error {
 		WorkerHiddenSessions: st,
 		// How the Hub updates each Worker (v0.24.0): off refuses worker_update.
 		WorkerAppUpdate: st,
-		Codes:           &workers.SessionCodes{Store: st, Log: cfg.logger()},
+		// The Unattended preset (contract C1), listed for the Worker page.
+		WorkerUnattended: st,
+		Codes:            &workers.SessionCodes{Store: st, Log: cfg.logger()},
 	})
 	if err != nil {
 		return fmt.Errorf("route: %w", err)
@@ -171,6 +173,20 @@ func initRoute(ctx context.Context, env *Env) error {
 	}
 	// How the Hub updates a Worker (v0.24.0): administrators only.
 	if err := api.RegisterWorkerAppUpdate(handlers, st); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
+	// The Unattended preset of an Android Worker (contract C1):
+	// administrators only. A change reaches a connected Worker through its
+	// reconnect, whose welcome carries the stored value.
+	reg := svc.Registry()
+	if err := api.RegisterWorkerUnattended(handlers, st, api.WorkerUnattendedDeps{
+		HubHidden: hubPolicy,
+		ConnectedOS: func(workerID string) (string, bool) {
+			on, ok := reg.Get(workerID)
+			return on.Facts.OS, ok
+		},
+		Deliver: reg.Disconnect,
+	}); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}
 	// The same router resolves the human form of a target (pi-1:minion-3)

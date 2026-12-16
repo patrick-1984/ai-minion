@@ -118,6 +118,10 @@ type WorkerPage struct {
 	// AppUpdateURL is the App updates panel (v0.24.0): set for an
 	// administrator on the page of an Android Worker.
 	AppUpdateURL string
+	// UnattendedURL is the Unattended panel (contract C1): set for a person
+	// who may operate an Android Worker, or one that is unattended while
+	// offline; only an administrator can change it.
+	UnattendedURL string
 	// DeviceURL is the Device control panel (on-device adb); the panel
 	// renders nothing for a Worker that is not Android. Empty when this person
 	// may not operate the Worker.
@@ -151,6 +155,17 @@ type WorkerMapView struct {
 	Peers       []WorkerMapPeer
 	Users       []WorkerMapUser
 	Keys        []WorkerMapKey
+	// You are the effective rights of the person looking, on this Worker
+	// (AND-23): one line per kind of action, separately.
+	You []string
+	// Can is what callers can do on this Worker now: create, view, type,
+	// upload and install, each with the side (Hub or device) that owns a
+	// refusal (AND-25).
+	Can []string
+	// KeyWorker is the Worker an automation key would reach (one Hub
+	// delegation action, AND-23): a new API key for this Worker with read,
+	// file and app install actions, shown once.
+	KeyWorker, KeyName, KeysURL string
 }
 
 // WorkerMapPeer is a Worker of the map with its rules, one line each.
@@ -168,7 +183,7 @@ type WorkerMapKey struct{ Name, ID, User, Actions, HeldBy string }
 
 // workerAccessMap reads the section "Who can access this Worker". A failure
 // is shown in the section; the rest of the page does not depend on it.
-func workerAccessMap(r *http.Request, id string) *WorkerMapView {
+func workerAccessMap(r *http.Request, id, name string) *WorkerMapView {
 	c, err := sessionCaller()
 	if err != nil {
 		return &WorkerMapView{Error: "This page is not connected to the Hub yet."}
@@ -177,7 +192,89 @@ func workerAccessMap(r *http.Request, id string) *WorkerMapView {
 	if err := c.CallOp(r, ops.OpWorkerAccessGet, ops.WorkerAccessGetArgs{WorkerID: id}, &res); err != nil {
 		return &WorkerMapView{Error: "Could not read who can access this Worker: " + failureText(err)}
 	}
-	return newWorkerMapView(res)
+	v := newWorkerMapView(res)
+	if uid, _, ok := requestUser(r); ok && res.Map != nil {
+		v.You = yourRights(res.Map.Users, uid)
+		v.KeyWorker, v.KeysURL = id, pathAPIKeys
+		v.KeyName = "automation"
+		if name != "" {
+			v.KeyName = name + " automation"
+		}
+		if len(v.KeyName) > ops.MaxAPIKeyNameLen {
+			v.KeyName = v.KeyName[:ops.MaxAPIKeyNameLen]
+		}
+	}
+	return v
+}
+
+// workerCapabilities says what callers can do on the Worker w now, one line
+// each for create, view, type, upload and install, and which side owns a
+// refusal (AND-25): the Hub (its preview-only restriction, its hidden-sessions
+// policy) or the device (its own preview_only and allow_new_sessions). A
+// device restriction is as the Worker reported it when it connected.
+func workerCapabilities(w WorkerRow, hubPreview bool) []string {
+	preview := ""
+	switch {
+	case hubPreview:
+		preview = "refused: the Hub made this Worker preview only (Access, preview only)"
+	case w.LocalPreviewOnly:
+		preview = "refused: this device is set to preview only (its own setting preview_only)"
+	}
+	create := "allowed"
+	switch {
+	case preview != "":
+		create = preview
+	case w.NewSessionsOff:
+		create = "refused by this device (allow_new_sessions is off); existing sessions keep working"
+	case w.NewSessionRefused != "":
+		create = "refused by the Hub's hidden-sessions policy (see Hidden sessions)"
+	}
+	typing, upload := "allowed in shared sessions", "allowed (within the file transfer settings of the device and the Hub)"
+	if preview != "" {
+		typing, upload = preview, preview
+	}
+	out := []string{
+		"Create sessions: " + create,
+		"View sessions: the sessions this device shares (change them under Sharing)",
+		"Type in sessions: " + typing,
+		"Upload files: " + upload,
+	}
+	if w.Android {
+		install := "allowed"
+		switch {
+		case preview != "":
+			install = preview
+		case !w.InstallsApps && w.Online:
+			install = "not offered by this device's Minion app (update it)"
+		}
+		out = append(out, "Install apps: "+install)
+	}
+	return out
+}
+
+// yourRights is what the person uid may do on the Worker of the map, one
+// line per kind of action (AND-23: read, write and install stay separate).
+func yourRights(users []ops.WorkerAccessUser, uid string) []string {
+	var held []ops.Action
+	for _, u := range users {
+		if u.UserID == uid {
+			held = u.Actions
+		}
+	}
+	has := func(a ops.Action) string {
+		if slices.Contains(held, a) {
+			return "yes"
+		}
+		return "no"
+	}
+	if len(held) == 0 {
+		return []string{"You hold no right on this Worker (not its owner or an administrator, or People and API keys is off for it)."}
+	}
+	return []string{
+		"Sessions: view " + has(ops.ActionRead) + ", type " + has(ops.ActionOperate),
+		"Files: list and pull " + has(ops.ActionFileRead) + ", push " + has(ops.ActionFileWrite),
+		"Apps: install " + has(ops.ActionAppInstall),
+	}
 }
 
 // newWorkerMapView lays out the result of worker_access_get, in the order of
@@ -362,10 +459,16 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			}
 		}
 		if operate {
-			p.AccessMap = workerAccessMap(r, id)
+			p.AccessMap = workerAccessMap(r, id, v.Worker.Name)
+			if p.AccessMap.Error == "" && !p.AccessMap.NoMap {
+				p.AccessMap.Can = workerCapabilities(v.Worker, p.AccessMap.PreviewOnly)
+			}
 		}
 		if v.Worker.Android && isAdminRequest(r) {
 			p.AppUpdateURL = WorkerAppUpdatePath(id)
+		}
+		if operate && !v.Worker.Pending && (v.Worker.Android || v.Worker.Unattended) {
+			p.UnattendedURL = WorkerUnattendedPath(id)
 		}
 		if all {
 			p.Scope = scopeAll

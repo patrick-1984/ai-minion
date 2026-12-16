@@ -2,13 +2,14 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 )
 
 // DeleteSessionControlOfWorker deletes the control rows of the Worker on ex:
 // its People and API keys switch, its v0.8 session-control rows, its hidden
-// sessions and its app update policy. It runs in the open transaction of a
+// sessions, its app update policy and its Unattended preset. It runs in the open transaction of a
 // reassignment or a removal, next to [Store.DeleteTrustOfWorker], so no
 // setting decided for the old owner survives (its grants end with their own
 // triggers). It returns the number of rows deleted.
@@ -42,5 +43,27 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		!strings.Contains(err.Error(), "no such table: worker_diag") {
 		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 	}
-	return total, nil
+	// And the Unattended preset an administrator assigned (C1). The table is
+	// newer than archives a restore applies withdrawals to, so the delete
+	// runs only where it exists.
+	if q, ok := ex.(interface {
+		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	}); ok {
+		var n int
+		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'worker_unattended'`).Scan(&n); err != nil {
+			return total, fmt.Errorf("store: delete minion control of worker: %w", err)
+		}
+		if n == 0 {
+			return total, nil
+		}
+	}
+	res, err := ex.ExecContext(ctx, `DELETE FROM worker_unattended WHERE worker_id = ?1`, workerID)
+	if err != nil {
+		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
+	}
+	return total + n, nil
 }

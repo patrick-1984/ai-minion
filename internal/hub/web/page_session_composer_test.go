@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 func TestSendTextSubmitFlagFollowsTheClickedButtonExactly(t *testing.T) {
@@ -24,7 +25,11 @@ func TestSendTextSubmitFlagFollowsTheClickedButtonExactly(t *testing.T) {
 	} {
 		s, f := sessionOps(t)
 		rec := post(t, s, "/s/pi-1/minion-1/text", sessUser, tc.form)
-		mustHave(t, rec.Body.String(), "<strong>Text:</strong> Delivered.")
+		want := "<strong>Text:</strong> Typed: the text is in the input line; Enter was not pressed."
+		if tc.submit {
+			want = "<strong>Text:</strong> Submitted: the text was typed and Enter was pressed."
+		}
+		mustHave(t, rec.Body.String(), want)
 		if n := len(f.called(ops.OpSendText)); n != 1 {
 			t.Fatalf("%s: %d send_text calls, want exactly one (the text and its Enter are one call)", tc.name, n)
 		}
@@ -82,5 +87,25 @@ func TestWhitespaceOnlyEnterSendIsRefusedBeforeAnyNativeCall(t *testing.T) {
 	post(t, s, "/s/pi-1/minion-1/text", sessUser, url.Values{"text": {" ls "}, "enter": {"1"}})
 	if a := argsOf(f, ops.OpSendText, 0); a["submit"] != true || a["text"] != " ls " {
 		t.Errorf("non-blank text must be sent untrimmed with submit=true: %+v", a)
+	}
+}
+
+// AND-26: on an Android Worker that announces send_text.shell, the Send of
+// the session page is the direct send to the displayed shell (shell=true,
+// never force); elsewhere it is not.
+func TestSendTextShellOnlyOnAnAndroidWorkerThatSupportsIt(t *testing.T) {
+	if shellSend(ops.WorkerInfo{OS: "linux", Features: []string{proto.FeatureSendTextShell}}) {
+		t.Error("a desktop Worker gets the shell send")
+	}
+	if shellSend(ops.WorkerInfo{OS: "android"}) {
+		t.Error("an Android Worker without the feature gets the shell send")
+	}
+	if !shellSend(ops.WorkerInfo{OS: "android", Features: []string{proto.FeatureSendTextShell}}) {
+		t.Error("an Android Worker with the feature lacks the shell send")
+	}
+	s, f := sessionOps(t)
+	post(t, s, "/s/pi-1/minion-1/text", sessUser, url.Values{"text": {"ls"}, "enter": {"1"}})
+	if a := argsOf(f, ops.OpSendText, 0); a["shell"] != nil && a["shell"] != false || a["force"] != false {
+		t.Errorf("desktop args = %+v", a)
 	}
 }

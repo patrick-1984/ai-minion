@@ -34,6 +34,10 @@ var ErrNoWorkerKey = errors.New("agent: the Worker has no identity key yet")
 // combines it with its local policy, and local restrictions always win.
 type HubPolicy struct {
 	PreviewOnly bool `json:"preview_only"`
+	// Unattended is the Unattended preset of this Android Worker (contract
+	// C1); false from an older Hub. The Worker keeps it for the app in
+	// <state>/device/hub-policy.json (hub_policy_file.go).
+	Unattended bool `json:"unattended,omitempty"`
 }
 
 // Enrollment is the Worker's pairing with its Hub: the pinned Hub key and what

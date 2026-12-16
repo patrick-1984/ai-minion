@@ -45,8 +45,27 @@ with the user, including its expected benefit. A suggestion stays a proposal unt
 
 ## Component releases
 
-Use the [release planner](CONTRIBUTING.md#releases) on every `vX.Y.Z` release.
-Rebuild the affected components and carry forward other payloads byte for byte
-under the new download names after verifying their signed checksums. Sign the
-new release metadata, deploy scripts and image for the new tag, and keep the
-draft gated on install smoke tests of the exact assets.
+Every `vX.Y.Z` release names the artifacts it builds in `release/ARTIFACTS`
+(`version=vX.Y.Z`, `artifacts=<comma-separated list>`; see
+[Releases](CONTRIBUTING.md#releases) for the artifact names and which changes
+need which artifact). Build only the artifacts the change reaches; every other
+payload is carried byte for byte from the previous published release after its
+signed checksums verify. Use `artifacts=all` only when the change really
+reaches every artifact. The new release metadata, installer scripts and image
+tag are signed for the new tag, and the draft stays gated on the install smoke
+tests of the rebuilt artifacts.
+
+## Suggestion: faster agent reviews before a release (proposal, not in force)
+
+The independent release-speed review (2026-12) found that sequential agent
+review rounds take more time before the release pull request than CI takes
+after it. Proposed rule, for the owner to adopt or reject:
+
+- Classify a change once. For a known, low-risk fix, skip the separate design
+  review and run one short independent review in parallel with local
+  validation and unsigned candidate builds.
+- Run research verification in parallel with independent preparation.
+- A second review round only for verified blocking fixes.
+- Give the release one deadline and start independent work before waiting on
+  a review. A review that times out or is incomplete sends the change down the
+  slower path; it never passes by default.

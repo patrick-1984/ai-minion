@@ -75,7 +75,7 @@ func initWorkerKinds(_ context.Context, env *Env) error {
 		return fmt.Errorf("build the reassignment service: %w", err)
 	}
 	restrictions, err := workers.NewRestrictions(workers.RestrictionsConfig{
-		Store: st, Connections: svc.Registry(), Auditor: auditLog, Logger: cfg.logger(),
+		Store: st, Unattended: st, Connections: svc.Registry(), Auditor: auditLog, Logger: cfg.logger(),
 	})
 	if err != nil {
 		return fmt.Errorf("build the restriction service: %w", err)

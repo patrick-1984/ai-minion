@@ -10,6 +10,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // AND-02: a local Install gesture in the Minion app's files browser uses the
@@ -52,6 +53,16 @@ func TestLocalAppInstallFromTheAppsFilesBrowser(t *testing.T) {
 	if st.Job == nil || st.Job.Source != ops.AppJobSourceLocal {
 		t.Fatalf("status = %+v", st)
 	}
+	// A local job is never sent to the Hub for an authority re-decision or an
+	// outcome audit (the Hub has no record of it), and it holds no one up.
+	waitJob(t, f, res.JobID, func(j store.AppJob) bool { return j.ReportedRev >= j.ResultRev && j.ResultRev > 0 })
+	f.hub.mu.Lock()
+	for _, a := range append(append([]proto.AppJobArgs{}, f.hub.authorize...), f.hub.results...) {
+		if a.JobID == res.JobID {
+			t.Errorf("local job sent to the Hub: %+v", a)
+		}
+	}
+	f.hub.mu.Unlock()
 	// The same confinement: a path out of the folder is refused.
 	bad, _ := json.Marshal(ops.AppInstallArgs{Path: "../outside.apk"})
 	if _, err := l.localAppInstall(context.Background(), bad, 4242); err == nil {

@@ -46,7 +46,7 @@ func TestCallerInventoryCallOps(t *testing.T) {
 	}
 	// The ops the call loop and the Hub modules serve themselves
 	// (Handler.HandleCallOp): for the Worker identity of the connection.
-	for _, op := range []string{ops.OpWorkerRetire, proto.OpLocalAuditV1, proto.OpDiagReportV1, ops.OpFileReceipt} {
+	for _, op := range []string{ops.OpWorkerRetire, proto.OpLocalAuditV1, proto.OpDiagReportV1, ops.OpFileReceipt, proto.OpAppJobV1} {
 		served[op] = true
 		if r, ok := ops.LookupCallers(op); !ok || !has(r, ops.CallerWorkerSelf) || !r.HubAnswers {
 			t.Errorf("%s: the inventory must list it for the calling Worker (K3), answered by the Hub", op)

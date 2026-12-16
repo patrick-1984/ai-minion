@@ -134,6 +134,12 @@ const (
 	AppReasonWaitingForPrompt  = "waiting_for_prompt"
 	AppReasonConfirmOnDevice   = "confirm_on_device"
 	AppReasonWaitingForPackage = "waiting_for_package"
+	// AppReasonAuthorityUnconfirmed: no Hub connection re-decided the job's
+	// authority (offline, or an older Hub); AppReasonRecreating and
+	// AppReasonRecreated: a lost Android session is being recreated (D3).
+	AppReasonAuthorityUnconfirmed = "authority_unconfirmed"
+	AppReasonRecreating           = "recreate_requested"
+	AppReasonRecreated            = "recreated"
 )
 
 // Outcomes of app_install.

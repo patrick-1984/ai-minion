@@ -345,3 +345,38 @@ func TestFileOpsInOpenAPI(t *testing.T) {
 		t.Error("a released op is marked unreleased")
 	}
 }
+
+// AND-17: the Worker-scoped Minion files area names the Worker alone, and a
+// request with it needs the Worker scope feature on top of files.v1.
+func TestFileAreaMinionFiles(t *testing.T) {
+	w := NewUUIDv7()
+	ok := FileListArgs{Target: Target{WorkerID: w}, Area: FileAreaMinionFiles}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("worker-scoped list: %v", err)
+	}
+	for name, a := range map[string]FileListArgs{
+		"no worker":    {Area: FileAreaMinionFiles},
+		"with session": {Target: Target{WorkerID: w, SessionName: "s"}, Area: FileAreaMinionFiles},
+		"unknown area": {Target: Target{WorkerID: w}, Area: "elsewhere"},
+		"no session":   {Target: Target{WorkerID: w}},
+	} {
+		if err := a.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	push := FilePushArgs{Target: Target{WorkerID: w}, Area: FileAreaMinionFiles, Path: "a.apk", As: "a.apk", Kind: FileKindFile}
+	if err := push.Validate(); err != nil {
+		t.Fatalf("worker-scoped push: %v", err)
+	}
+	raw, _ := json.Marshal(push)
+	if got := RequiredFeatures(OpFilePush, raw); len(got) != 2 || got[1] != proto.FeatureFilesWorkerScopeV1 {
+		t.Errorf("features = %v", got)
+	}
+	raw, _ = json.Marshal(FilePushArgs{Target: Target{WorkerID: w, SessionName: "s"}})
+	if got := RequiredFeatures(OpFilePush, raw); len(got) != 1 || got[0] != proto.FeatureFilesV1 {
+		t.Errorf("session push features = %v", got)
+	}
+	if IsWorkerScopedFileOp(OpFilePull, []byte(`{"area":"minion_files"}`)) {
+		t.Error("a pull counts as Worker-scoped")
+	}
+}

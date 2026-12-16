@@ -292,6 +292,9 @@ type RouterConfig struct {
 	// list shows it, and worker_update is refused for a Worker set to off.
 	// Nil: every Worker is manual.
 	WorkerAppUpdate WorkerAppUpdateSource
+	// WorkerUnattended lists the Workers with the Unattended preset
+	// (contract C1) for workers_list; nil lists none.
+	WorkerUnattended WorkerUnattendedLister
 	// Monitor records the calls routed to Workers for compliance monitoring;
 	// nil: none.
 	Monitor *compliance.Monitor
@@ -322,6 +325,7 @@ type Router struct {
 	workerHidden WorkerHiddenSessionsSource
 	// appUpdate reads the Workers' update policies (worker_app_update_set).
 	appUpdate  WorkerAppUpdateSource
+	unattended WorkerUnattendedLister
 	mon        *compliance.Monitor
 	contentMgd func(ctx context.Context, workerID string) (bool, error)
 	// converted tells whether the Hub runs on the one access model.
@@ -334,7 +338,14 @@ type Router struct {
 	// files admits file_pull and file_push (SetFileAdmitter); nil refuses
 	// them.
 	files atomic.Pointer[FileAdmitter]
+	// appJobs records the authority of the app install jobs it routes
+	// (SetAppJobs); nil records nothing.
+	appJobs atomic.Pointer[AppJobs]
 }
+
+// SetAppJobs installs the app install job service (AND-06): every
+// app_install the Worker accepts as a job is recorded with its authority.
+func (rt *Router) SetAppJobs(a *AppJobs) { rt.appJobs.Store(a) }
 
 // SetSessionsSynced sets the source of [ops.WorkerInfo.SessionsSynced]: the
 // event hub, which a module builds after the Router.
@@ -357,7 +368,7 @@ func NewRouter(c RouterConfig) (*Router, error) {
 		converted: c.AccessConverted,
 		backend:   c.Backend, dir: c.Directory, az: c.Authz, catalog: c.Catalog,
 		ownerName: c.OwnerName, timeout: c.ResultTimeout, log: c.Logger,
-		codes: c.Codes, appUpdate: c.WorkerAppUpdate,
+		codes: c.Codes, appUpdate: c.WorkerAppUpdate, unattended: c.WorkerUnattended,
 	}
 	if rt.catalog == nil {
 		rt.catalog = ops.Default
@@ -441,6 +452,10 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 		}
 	}
 	// The Hub's update policies, read once; a failed read shows none.
+	var unattended map[string]bool
+	if rt.unattended != nil {
+		unattended, _ = rt.unattended.UnattendedWorkers(ctx)
+	}
 	var appUpdates map[string]string
 	if rt.appUpdate != nil {
 		appUpdates, _ = rt.appUpdate.WorkerAppUpdatePolicies(ctx)
@@ -465,6 +480,7 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.AllowHiddenSessions = &v
 		}
 		info.AppUpdate = appUpdates[w.ID]
+		info.Unattended = unattended[w.ID]
 		if on, ok := rt.backend.Get(w.ID); ok {
 			at := ops.Timestamp(on.ConnectedAt)
 			info.Online, info.ProtoVersion, info.ConnectedAt, info.Ops = true, on.Version.String(), &at, on.Ops
@@ -489,6 +505,7 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			}
 			info.DebugRemote = on.Facts.DebugRemote
 			info.LoginStartupOutdated = on.Facts.LoginStartupOutdated
+			info.LocalPreviewOnly, info.NewSessionsOff = on.Facts.LocalPreviewOnly, on.Facts.NewSessionsOff
 			info.HubCheck = on.Facts.HubCheck
 			if w.Pending {
 				// Nothing is routed to a pending Worker; do not offer what it announced.
@@ -766,7 +783,48 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 			return nil, err
 		}
 	}
+	if aj := rt.appJobs.Load(); aj != nil && req.Op == ops.OpAppInstall {
+		return rt.callAppInstall(ctx, aj, req, out)
+	}
 	return rt.callRouted(ctx, req, out)
+}
+
+// callAppInstall routes an app_install and records the job the Worker
+// accepted with the authority that decided it (AND-06).
+func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
+	var basis authz.FileBasis
+	inner := req.appBasis
+	req.appBasis = func(b authz.FileBasis) {
+		basis = b
+		if inner != nil {
+			inner(b)
+		}
+	}
+	result, err := rt.callRouted(ctx, req, out)
+	if err != nil {
+		return result, err
+	}
+	res, ok := appInstallResultOf(result)
+	if !ok {
+		if raw, isRaw := result.(json.RawMessage); isRaw && json.Unmarshal(raw, &res) == nil {
+			ok = true
+		}
+	}
+	if ok && res.JobID != "" {
+		submission := ""
+		switch a := req.Args.(type) {
+		case ops.AppInstallArgs:
+			submission = a.SubmissionID
+		case *ops.AppInstallArgs:
+			submission = a.SubmissionID
+		}
+		source := ""
+		if req.source.session != "" {
+			source = req.Principal.WorkerID + ":" + req.source.session
+		}
+		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, submission, res)
+	}
+	return result, err
 }
 
 // callerSession is the calling session of req as its admission path

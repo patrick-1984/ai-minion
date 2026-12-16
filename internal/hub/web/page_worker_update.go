@@ -32,42 +32,26 @@ const WorkersUpdateAllPath = "/workers/update-all"
 // maxUpdatesPerClick bounds the Workers one "Update all outdated" starts.
 const maxUpdatesPerClick = 8
 
-// updateTarget is the release a Worker is updated to: the Worker build (for
-// an Android Worker, the Android app build) that the Hub's own release ships.
-// In a component release that is the release whose build was carried forward
-// (CONTRIBUTING.md, "Releases"), so a Worker on that build is not outdated and
-// is not sent the same binary again. A development build of the Hub has none.
+// updateTarget is the build of the Worker or Android app that the Hub offers.
 func updateTarget(goos string) (string, bool) {
-	v, err := version.ParseVersion(version.Version)
-	if err != nil {
-		return "", false
+	if f := workerUpdateTarget.Load(); f != nil {
+		return (*f)(goos)
 	}
-	hub := v.String()
-	t := workerRelease(hub)
-	if goos == "android" {
-		t = androidRelease(hub)
-	}
-	tv, err := version.ParseVersion(t)
-	if err != nil {
-		return hub, true
-	}
-	return tv.String(), true
+	return updates.BakedWorkerTarget(version.Version, goos)
 }
 
-// workerRelease and androidRelease are the component build tags of the
-// Hub's release (variables so that tests can set them).
-var (
-	workerRelease  = updates.WorkerRelease
-	androidRelease = updates.AndroidRelease
-)
+type workerTargetFunc func(goos string) (tag string, ok bool)
 
-// osOfRow is the GOOS updateTarget needs for a row that knows only whether
-// the Worker is Android.
-func osOfRow(android bool) string {
-	if android {
-		return "android"
+var workerUpdateTarget atomic.Pointer[workerTargetFunc]
+
+// SetWorkerUpdateTarget connects the Hub's cached component targets (nil removes it).
+func SetWorkerUpdateTarget(f func(string) (string, bool)) {
+	if f == nil {
+		workerUpdateTarget.Store(nil)
+		return
 	}
-	return ""
+	target := workerTargetFunc(f)
+	workerUpdateTarget.Store(&target)
 }
 
 // workerOutdated reports whether a Worker that reported build b runs an older
@@ -305,27 +289,36 @@ func updateOne(r *http.Request, c OpCaller, id, target string, force, now bool) 
 
 func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pageUser) {
 	now := r.PostFormValue("now") == "1"
-	// The Android row posts android=1 (its button names the app update); it
-	// only picks which build of the Hub's release is asked for, and the
-	// Worker verifies that signed release itself.
+	id := r.PathValue("worker")
+	// Older rows may only say that this is an Android app. Prefer the
+	// platform reported by the Worker when the Hub knows it.
 	goos := ""
 	if r.PostFormValue("android") == "1" {
 		goos = "android"
+	}
+	var list ops.WorkersListResult
+	if err := c.CallOp(r, ops.OpWorkersList, ops.WorkersListArgs{All: true}, &list); err == nil {
+		for _, worker := range list.Workers {
+			if worker.ID == id && worker.OS != "" {
+				goos = worker.OS
+				break
+			}
+		}
 	}
 	target, ok := updateTarget(goos)
 	if !ok {
 		writeResultError(w, "This Hub is a development build: there is no release to update Workers to.")
 		return
 	}
-	res, err := updateOne(r, c, r.PathValue("worker"), target, r.PostFormValue("force") == "1", now)
+	res, err := updateOne(r, c, id, target, r.PostFormValue("force") == "1", now)
 	switch {
 	case err != nil:
 		writeResultError(w, failureText(err))
 	case !res.Accepted:
 		writeResultError(w, "The Worker did not start the update: "+res.Reason+".")
-	case r.PostFormValue("android") == "1" && now:
+	case goos == "android" && now:
 		done(w, r, fmt.Sprintf("Updating the Minion app from %s to %s now: it installs the new version and restarts; every session restarts, kept sessions come back. The Version column shows the new version when it reconnects.", res.From, res.To), ops.WriteResult{})
-	case r.PostFormValue("android") == "1":
+	case goos == "android":
 		done(w, r, fmt.Sprintf("Updating the Minion app from %s to %s: it downloads and verifies the release now and installs it when no client is attached and no agent is busy. The Version column shows each step.", res.From, res.To), ops.WriteResult{})
 	default:
 		done(w, r, fmt.Sprintf("Updating the Worker from %s to %s. It restarts by itself and shows the new version when it reconnects.", res.From, res.To), ops.WriteResult{})

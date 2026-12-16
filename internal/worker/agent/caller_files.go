@@ -459,7 +459,7 @@ func CallerPush(ctx context.Context, c FileCaller, args ops.FilePushArgs) (ops.F
 	if src.src != nil {
 		defer func() { _ = src.src.Close() }()
 	}
-	wire := ops.FilePushArgs{Target: args.Target, Path: filexfer.BaseName(args.Path), As: as, Overwrite: args.Overwrite,
+	wire := ops.FilePushArgs{Target: args.Target, Area: args.Area, Path: filexfer.BaseName(args.Path), As: as, Overwrite: args.Overwrite,
 		Kind: src.kind, Size: src.size, Entries: src.entries}
 	adm, err := c.Admit(ctx, ops.OpFilePush, wire)
 	if err != nil {

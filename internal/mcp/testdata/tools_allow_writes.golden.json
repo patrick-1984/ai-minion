@@ -305,6 +305,10 @@
           "description": "Optional. A UUIDv7 that makes a retry of this write safe; the server generates one when it is omitted. The id that was used is returned as request_id in the result and in every error of a write. After an unknown outcome, retry with that same request_id, never with a new one.",
           "type": "string"
         },
+        "shell": {
+          "description": "Optional. Set true for an intentional send to the shell in the target pane: only the shell guard is lifted (no force needed there); an open dialog or a busy agent keeps its guard, and a busy pane gets the text typed, not submitted. Needs a Worker with the send_text.shell feature.",
+          "type": "boolean"
+        },
         "submit": {
           "description": "Optional. Set true to press Enter after the text in the same request, on the same pane. If the text went out and the Enter did not, the outcome is partial or unknown, never failed_not_sent. Default false. Into an agent busy with a turn (without force), Claude Code included: the text is typed and NOT submitted, so an Enter cannot answer a permission prompt that opens meanwhile (outcome partial, reason busy, warning session_busy, a note says how to submit; do not send it again). A multi-line text is typed into a busy pane only for Claude Code and Codex; for any other busy program nothing is typed (failed_not_sent, reason busy, forceable).",
           "type": "boolean"
