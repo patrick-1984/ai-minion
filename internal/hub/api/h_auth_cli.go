@@ -5,8 +5,10 @@ package api
 // endpoints:
 //
 //   - POST /api/v1/auth/cli/start {device_label, provider_id}: with several
-//     identity providers and no provider_id it answers with their names, and
-//     the command line asks which. Otherwise it opens a pending sign-in in
+//     identity providers and no provider_id it answers with their names and
+//     hub_page (the Hub page as a further choice, for a person with a local
+//     Hub account), and the command line asks which; hub_page in the start
+//     opens the Hub page at once. Otherwise it opens a pending sign-in in
 //     memory (15 minutes per sign-in method) and returns its id, a poll
 //     secret and the sign-in to show: the device sign-in that the Hub runs at
 //     the provider (address and sign-in code), or, when device login is not
@@ -128,6 +130,10 @@ type CLISignInStartArgs struct {
 	// providers of a choose_provider answer; empty when the Hub has one or
 	// none.
 	ProviderID string `json:"provider_id,omitempty"`
+	// HubPage chooses the Hub page instead of a provider, as a
+	// choose_provider answer with hub_page offers it: a person with a local
+	// Hub account confirms there. Not together with ProviderID.
+	HubPage bool `json:"hub_page,omitempty"`
 }
 
 // CLISignInProvider is an identity provider a person may sign in with.
@@ -169,6 +175,9 @@ type CLISignInStartResult struct {
 	State string `json:"state"`
 	// Providers are the providers to choose from (choose_provider).
 	Providers []CLISignInProvider `json:"providers,omitempty"`
+	// HubPage offers the Hub page as a further choice beside the providers
+	// (choose_provider). A command line that does not know it ignores it.
+	HubPage bool `json:"hub_page,omitempty"`
 	// ID and Secret name the pending sign-in in a poll. The secret is a
 	// credential of the command line until the sign-in ends.
 	ID     string `json:"id,omitempty"`
@@ -412,6 +421,10 @@ func (c *CLISignIns) handleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	provider := ""
 	switch {
+	case args.HubPage && args.ProviderID != "":
+		WriteError(w, invalidArg("hub_page", "choose either the Hub page or a provider"))
+		return
+	case args.HubPage:
 	case args.ProviderID != "":
 		for _, p := range provs {
 			if p.ID == args.ProviderID {
@@ -425,7 +438,7 @@ func (c *CLISignIns) handleStart(w http.ResponseWriter, r *http.Request) {
 	case len(provs) == 1:
 		provider = provs[0].ID
 	case len(provs) > 1:
-		_ = WriteJSON(w, http.StatusOK, CLISignInStartResult{State: CLISignInChooseProvider, Providers: provs})
+		_ = WriteJSON(w, http.StatusOK, CLISignInStartResult{State: CLISignInChooseProvider, Providers: provs, HubPage: true})
 		return
 	}
 	ip := c.cfg.ClientIP(r)
