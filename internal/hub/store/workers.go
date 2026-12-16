@@ -320,6 +320,52 @@ func (s *Store) TombstoneWorker(ctx context.Context, id, removedBy string, remov
 	})
 }
 
+// RetiredUnknownKeyBy is the removed_by of the tombstone of a key that the
+// Hub did not know when its Worker retired it ([Store.WithdrawUnknownKey]).
+const RetiredUnknownKeyBy = "worker:retired-unknown-key"
+
+// WithdrawUnknownKey records the retirement of a Worker key that this
+// database does not know (A2-10): a database restored from a backup made
+// before the key's enrollment. The key gets a tombstone, so that it is
+// answered with the signed revoke and never enrolled again, and a line of
+// the withdrawal list, so that a later restore that holds the enrollment
+// removes the Worker again ([Store.ApplyWithdrawals]). The tombstone has no
+// Worker id; label (the key's fingerprint) stands in for it. A key that has a
+// tombstone already returns it; a key that is enrolled (meanwhile) is
+// [ErrWorkerExists] and changes nothing.
+func (s *Store) WithdrawUnknownKey(ctx context.Context, pub []byte, label string, at int64) (TombstoneRow, error) {
+	var t TombstoneRow
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		err := tx.QueryRowContext(ctx,
+			`SELECT worker_id, worker_pub, name, owner_id, kind, created_at, removed_at, removed_by
+			   FROM worker_tombstones WHERE worker_pub = ?`, pub).
+			Scan(&t.WorkerID, &t.Pub, &t.Name, &t.OwnerID, &t.Kind, &t.CreatedAt, &t.RemovedAt, &t.RemovedBy)
+		switch {
+		case err == nil:
+			return nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("store: read tombstone: %w", err)
+		}
+		var one int
+		switch err := tx.QueryRowContext(ctx, `SELECT 1 FROM workers WHERE worker_pub = ?`, pub).Scan(&one); {
+		case err == nil:
+			return ErrWorkerExists
+		case !errors.Is(err, sql.ErrNoRows):
+			return fmt.Errorf("store: read worker: %w", err)
+		}
+		t = TombstoneRow{WorkerID: label, Pub: pub, Kind: WorkerKindPrivate, CreatedAt: at, RemovedAt: at, RemovedBy: RetiredUnknownKeyBy}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO worker_tombstones (worker_pub, worker_id, name, owner_id, kind, created_at, removed_at, removed_by)
+			 VALUES (?, ?, '', '', ?, ?, ?, ?)`,
+			t.Pub, t.WorkerID, t.Kind, t.CreatedAt, t.RemovedAt, t.RemovedBy); err != nil {
+			return fmt.Errorf("store: insert tombstone: %w", err)
+		}
+		return s.appendWithdrawals(Withdrawal{Kind: WithdrawalWorkerRemoved, ID: label, WorkerPub: pub,
+			Removal: &WorkerRemoval{By: RetiredUnknownKeyBy}, At: withdrawalAt(at)})
+	})
+	return t, err
+}
+
 func rowErr(what string, err error) error {
 	switch {
 	case err == nil:

@@ -159,6 +159,7 @@ A Worker that was removed never comes back, whatever backup is restored, and the
 The backup archive does not hold the list and `minion hub restore` never replaces it. At the end of every restore, and at every start of the Hub before it serves anything, the Hub applies the list to the database:
 
 - a removed Worker gets its tombstone again, also when the restored database never knew it (a Worker that was enrolled and removed after the backup), so its key cannot enroll again; when it connects, it gets the signed revoke and leaves the Hub, as after any removal;
+- a Worker key that was retired (`minion worker reset`, `--replace` or `--new-key`) while the Hub ran on a database that did not know it, for example one restored from a backup made before its enrollment, is in the list as removed: the Hub records it and answers with the signed revoke, so a later restore of a backup that holds that enrollment removes the Worker again (Workers and Hubs from this release on; an older Hub answers that it does not know the key);
 - an API key, a grant or an invitation that was revoked after the backup is revoked again; a revoked infrastructure key file (`MINION_INFRA_INVITE_KEY_FILE`) is named in the list by a hash of its secret, so it stays revoked also when the restored database had not loaded it yet;
 - an invitation code or a one-time key that was used after the backup has no more uses left than before the restore.
 
