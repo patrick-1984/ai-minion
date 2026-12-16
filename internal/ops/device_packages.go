@@ -184,3 +184,58 @@ func init() {
 		Args: reflect.TypeFor[DevicePackagesArgs](), Result: reflect.TypeFor[DevicePackagesResult](),
 	})
 }
+
+// DevicePackagesAuditDetail is the detail of the Hub's audit row of a
+// device_packages call (gate B finding 16): the action, the package, the
+// backend, the reason code of an outcome other than ok and whether the
+// controller's result was verified. Every value is one word of the audit
+// grammar and the whole stays within appInstallAuditBudget.
+func DevicePackagesAuditDetail(r DevicePackagesResult) string {
+	word := func(s string, n int) string {
+		out := make([]rune, 0, n)
+		for _, c := range s {
+			if len(out) == n {
+				break
+			}
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '_', c == '.', c == '-':
+				out = append(out, c)
+			default:
+				out = append(out, '_')
+			}
+		}
+		if len(out) == 0 {
+			return "none"
+		}
+		return string(out)
+	}
+	d := "action=" + word(r.Action, 16)
+	if r.Package != "" {
+		d += " package=" + word(r.Package, 100)
+	}
+	if r.Backend != "" {
+		d += " backend=" + word(r.Backend, 16)
+	}
+	if r.Outcome != DevicePackagesOK && r.ReasonCode != "" {
+		d += " reason_code=" + word(r.ReasonCode, 32)
+	}
+	if r.Verified {
+		return d + " verified=true"
+	}
+	return d + " verified=false"
+}
+
+// DevicePackagesAuditOutcome is the audit outcome of a device_packages
+// result: success for a verified ok, else refused, unsupported or failed (an
+// unverified ok, or no outcome, is failed).
+func DevicePackagesAuditOutcome(r DevicePackagesResult, success string) string {
+	switch r.Outcome {
+	case DevicePackagesOK:
+		if r.Verified {
+			return success
+		}
+	case DevicePackagesRefused, DevicePackagesUnsupported:
+		return r.Outcome
+	}
+	return DevicePackagesFailed
+}
