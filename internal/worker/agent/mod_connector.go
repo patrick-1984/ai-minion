@@ -97,6 +97,10 @@ func (e *Executor) Features() []string {
 	return proto.NormaliseFeatures(out)
 }
 
+// hubPolicyFile is true for the build that keeps the device's Hub policy for
+// an app (the Android app, D10); tests set it.
+var hubPolicyFile = runtime.GOOS == "android"
+
 // connectorDeps are the seams of the connector module that tests replace.
 type connectorDeps struct {
 	dialer Dialer
@@ -203,10 +207,22 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		// The Worker of a Claude app has no presence record to publish to.
 		rcv.SetUnavailable()
 	}
+	// D10: the Android app build keeps the Hub policy of its device and
+	// takes it live (hub.policy control frame).
+	var hubPol *HubPolicyReceiver
+	if hubPolicyFile && s.StateDir != "" {
+		hubPol = NewHubPolicyReceiver(s.StateDir, policy.WorkerID)
+		if err := Provide(env, hubPol); err != nil {
+			return nil, err
+		}
+	}
 	{
 		baseFeatures := features
 		features = func() []string {
 			out := baseFeatures()
+			if hubPol != nil {
+				out = append(append([]string(nil), out...), proto.FeatureHubPolicyV1)
+			}
 			if rcv.Ready() {
 				out = append(append([]string(nil), out...), proto.FeatureUsageReadbackV1)
 			}
@@ -301,13 +317,19 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		OnWelcomeStored: func(w HubWelcome, hubPub ed25519.PublicKey) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)
 			// The app of this build reads the Unattended preset (C1).
-			if runtime.GOOS == "android" && !w.Pending && s.StateDir != "" {
+			if hubPol != nil && !w.Pending {
 				if _, err := WriteHubPolicyFile(s.StateDir, w.Policy.Unattended, time.Now()); err != nil {
 					log.Warn("cannot keep the Hub policy for the app", "error", err.Error())
 				}
 			}
 		},
-		OnHubPinChanged: rcv.Clear,
+		OnHubPinChanged: func() {
+			rcv.Clear()
+			// Another Hub: what the previous one said about this device is void.
+			if hubPol != nil {
+				ForgetHubPolicy(s.StateDir)
+			}
+		},
 		OnRevoked:       claudeRevoked(s, log, env.RequestStop),
 		Diag:            ldiag,
 		UsageRestrict:   ex.SetUsageRestricted,

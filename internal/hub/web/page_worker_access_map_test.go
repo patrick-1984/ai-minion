@@ -104,11 +104,16 @@ func TestWorkerPageShowsYourRightsAndOneAutomationKeyAction(t *testing.T) {
 			ops.ActionFileRead, ops.ActionFileWrite}}}}}
 	f := newFakeOps().
 		reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{wAliceInfo, wBobInfo}}).
-		reply(ops.OpWorkerAccessGet, res)
+		reply(ops.OpWorkerAccessGet, res).
+		reply(ops.OpWorkerRightsGet, ops.WorkerRightsGetResult{Rights: []ops.WorkerRight{
+			{Action: ops.ActionRead, Allowed: true}, {Action: ops.ActionOperate, Reason: "People and API keys is off for this Worker"},
+			{Action: ops.ActionFileRead, Allowed: true}, {Action: ops.ActionFileWrite, Allowed: true}, {Action: ops.ActionAppInstall}}})
 	connect(t, f)
 	s, _ := listServer(t, snapMine, snapAll)
 	body := get(t, s, "/workers/w1", "X-Test-Session", "alice:user").Body.String()
-	mustHave(t, body, "Your rights here", "Sessions: view yes, type yes", "Files: list and pull yes, push yes", "Apps: install no",
+	// D9: the Hub's decision per action, not the map entry (which says operate).
+	mustHave(t, body, "Your rights here", "Sessions: view yes; type no (People and API keys is off for this Worker)",
+		"Files: list and pull yes; push yes", "Apps: install no",
 		`data-control="automation-key"`, `name="resource" value="worker:w1"`, `name="action" value="app_install"`)
 	mustNotHave(t, body, `name="action" value="operate"`)
 
@@ -122,8 +127,14 @@ func TestWorkerPageShowsYourRightsAndOneAutomationKeyAction(t *testing.T) {
 		len(args.Actions) != 4 || args.Never || args.ExpiresAt == nil {
 		t.Fatalf("key args = %+v", args)
 	}
-	if got := yourRights(nil, "carol"); len(got) != 1 || !strings.Contains(got[0], "no right") {
-		t.Errorf("no rights = %v", got)
+	if calls := f.called(ops.OpWorkerRightsGet); len(calls) != 1 || calls[0].Args["worker_id"] != "w1" || calls[0].User != "alice" {
+		t.Errorf("worker_rights_get calls = %+v", calls)
+	}
+	exp := ops.Timestamp(time.Date(2027, 1, 2, 3, 4, 0, 0, time.UTC))
+	got := strings.Join(yourRights(ops.WorkerRightsGetResult{KeyExpiresAt: &exp,
+		Grants: []ops.WorkerRightsGrant{{ID: "g1", Level: "control", TargetSession: "work", ExpiresAt: &exp}}}), "\n")
+	if !strings.Contains(got, "Your API key expires 2027-01-02 03:04 UTC") || !strings.Contains(got, "Grant g1: control on session work, expires 2027-01-02 03:04 UTC") {
+		t.Errorf("expiry lines = %s", got)
 	}
 }
 

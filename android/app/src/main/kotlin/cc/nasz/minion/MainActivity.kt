@@ -416,7 +416,7 @@ class MainActivity : Activity() {
         // before the pairing code was retired, epic E6): the stopped Worker enrolls again.
         // A saved registration that waits is never replaced by a new enrollment.
         // AND-30: only a request that still waits hides joining; a rejected, expired or stopped one offers it again.
-        val enroll = value.canEnroll(value.registration?.waiting == true)
+        val enroll = value.canEnroll()
         // Only with a camera: an Android TV without one does not offer it.
         scan.visible(enroll && hasCamera)
         token.visible(enroll)

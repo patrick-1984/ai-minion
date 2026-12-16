@@ -41,15 +41,15 @@ func TestWorkerUnattendedPanel(t *testing.T) {
 	mustHave(t, body, `data-control="unattended-assign"`, `name="unattended" value="true"`)
 	mustNotHave(t, body, `type="checkbox"`)
 	body = post(t, s, "/w/w1/unattended", "root:admin", url.Values{"unattended": {"true"}}).Body.String()
-	mustHave(t, body, "result-warning", "This worker is unattended", "hidden sessions are disabled on this Hub")
+	mustHave(t, body, "result-warning", "Saved: this worker is unattended on the Hub.", "hidden sessions are disabled on this Hub")
 	calls := f.called(ops.OpWorkerUnattendedSet)
 	if len(calls) != 1 || calls[0].Args["worker_id"] != w.ID || calls[0].Args["unattended"] != true || calls[0].User != "root" {
 		t.Fatalf("calls = %+v", calls)
 	}
 
-	// An unattended Worker offers Remove.
-	w.Unattended = true
+	// An unattended Worker offers Remove, and the delivery state is shown (D10).
+	w.Unattended, w.UnattendedState = true, "pending"
 	f.reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w, wBobInfo}})
 	body = get(t, s, "/w/w1/unattended", "X-Test-Session", "root:admin").Body.String()
-	mustHave(t, body, `data-unattended="true"`, `data-control="unattended-remove"`, `name="unattended" value="false"`)
+	mustHave(t, body, `data-unattended="true"`, `data-unattended-state="pending"`, `data-control="unattended-remove"`, `name="unattended" value="false"`)
 }

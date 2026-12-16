@@ -282,7 +282,7 @@ func newFilesPush(deps opsDeps, use string, hidden bool) *cobra.Command {
 	filesCommonFlags(cmd)
 	cmd.Flags().String("path", "", "the file or folder to push, relative to this folder")
 	cmd.Flags().String("as", "", "the destination, relative to the session's folder (default: the last element of the path)")
-	cmd.Flags().Bool("overwrite", false, "replace an existing regular file (without it an existing name is a conflict)")
+	cmd.Flags().Bool("overwrite", false, "replace an existing regular file (without it, a current Worker reuses an identical file and gives changed bytes a free name such as app-1.apk, and the result names the destination; an older Worker refuses an existing name)")
 	return cmd
 }
 
@@ -454,6 +454,9 @@ func printTransfer(cmd *cobra.Command, res ops.FileTransferResult) error {
 			line := "  " + safeText(e.Path)
 			if e.SkippedReason != "" {
 				line += "  (skipped: " + e.SkippedReason + ")"
+			}
+			if e.Reused {
+				line += "  (already there with the same bytes; reused)"
 			}
 			_, _ = fmt.Fprintln(w, line)
 		}

@@ -156,6 +156,9 @@ func TestPreRegistrationCodeFilesTheRequest(t *testing.T) {
 		r.OS != "linux" || r.Arch != "amd64" || r.SourceAddr == "" || r.ExpiresAt != moved+3*24*time.Hour.Milliseconds() {
 		t.Fatalf("request after the code = %+v", r)
 	}
+	if p.RequestExpiresAt != requestDeadline(time.UnixMilli(r.ExpiresAt)) {
+		t.Errorf("pre-registration deadline = %q", p.RequestExpiresAt)
+	}
 	if got := h.codes.row(c.ID); got.UsedAt != moved || !bytes.Equal(got.UsedByWorkerPub, key.Public()) {
 		t.Fatalf("code after the use = %+v", got)
 	}

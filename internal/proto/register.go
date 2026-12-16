@@ -3,6 +3,7 @@ package proto
 import (
 	"encoding/base64"
 	"net/url"
+	"time"
 )
 
 // The frames of a Worker registration (epic E2, flows 4.2 and 4.3). The Hub
@@ -77,6 +78,14 @@ type RegisterPending struct {
 	// may approve their own request with the confirmation code
 	// (awaiting_approval).
 	ApproveURL string `json:"approve_url,omitempty"`
+	// ProviderName is the identity provider the person signs in or signed in
+	// with ("" for a local Hub account or when not chosen yet), and
+	// RequestExpiresAt (RFC 3339) when the request ends if nobody approves it
+	// (D7, AND-30). Both are optional: an older Hub omits them and an older
+	// Worker ignores them. RequestExpiresAt is the request's deadline, not the
+	// lifetime of a device sign-in code (SignIn.ExpiresIn).
+	ProviderName     string `json:"provider_name,omitempty"`
+	RequestExpiresAt string `json:"request_expires_at,omitempty"`
 }
 
 // RegisterProvider is one identity provider a person may sign in with.
@@ -118,6 +127,14 @@ func (f RegisterPending) Check() *Error {
 	if n, err := base64.RawURLEncoding.DecodeString(f.RequestNonce); err != nil || len(n) != registerNonceSize ||
 		base64.RawURLEncoding.EncodeToString(n) != f.RequestNonce {
 		return badRegister("the request nonce of register.pending is not 32 bytes in base64url")
+	}
+	if f.RequestExpiresAt != "" {
+		if _, err := time.Parse(time.RFC3339, f.RequestExpiresAt); err != nil {
+			return badRegister("the request deadline of register.pending is not an RFC 3339 time")
+		}
+	}
+	if len(f.ProviderName) > 200 {
+		return badRegister("the provider name of register.pending is too long")
 	}
 	switch f.State {
 	case RegisterAwaitingLogin:

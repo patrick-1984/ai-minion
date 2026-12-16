@@ -451,7 +451,7 @@ class ScanActivity : Activity() {
             return
         }
         val state = target.snapshot()
-        if (!state.canEnroll(state.registration != null)) {
+        if (!state.canEnroll()) {
             status.text = "This device is already joined to a Hub, or the Worker is busy. Go back to the main screen."
             return
         }

@@ -43,27 +43,31 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		!strings.Contains(err.Error(), "no such table: worker_diag") {
 		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 	}
-	// And the Unattended preset an administrator assigned (C1). The table is
-	// newer than archives a restore applies withdrawals to, so the delete
-	// runs only where it exists.
-	if q, ok := ex.(interface {
+	// And the Unattended preset an administrator assigned (C1) with its
+	// delivery state (D10). The tables are newer than archives a restore
+	// applies withdrawals to, so each delete runs only where its table exists.
+	q, canQuery := ex.(interface {
 		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
-	}); ok {
-		var n int
-		if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'worker_unattended'`).Scan(&n); err != nil {
+	})
+	for _, table := range []string{"worker_unattended", "worker_policy_delivery"} {
+		if canQuery {
+			var n int
+			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil {
+				return total, fmt.Errorf("store: delete minion control of worker: %w", err)
+			}
+			if n == 0 {
+				continue
+			}
+		}
+		res, err := ex.ExecContext(ctx, `DELETE FROM `+table+` WHERE worker_id = ?1`, workerID)
+		if err != nil {
 			return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 		}
-		if n == 0 {
-			return total, nil
+		n, err := res.RowsAffected()
+		if err != nil {
+			return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 		}
+		total += n
 	}
-	res, err := ex.ExecContext(ctx, `DELETE FROM worker_unattended WHERE worker_id = ?1`, workerID)
-	if err != nil {
-		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
-	}
-	return total + n, nil
+	return total, nil
 }

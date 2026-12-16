@@ -803,3 +803,60 @@ func TestPublishGatedRefusalChangesNothing(t *testing.T) {
 	}
 	noParts(t, dst)
 }
+
+// D5: with Dedupe, a creator that takes the destination between the check
+// and the rename never loses its file: the push takes the next free name
+// atomically; two concurrent pushes of different bytes end under two names.
+func TestDedupePublishTakesAFreeNameAtomically(t *testing.T) {
+	opts := stageOpts()
+	opts.Dedupe = true
+	dst := t.TempDir()
+	st := stageSingle(t, dst, "app.apk", []byte("ours"), opts)
+	beforeRenameHook = func(_ *os.File, name string) {
+		if name == "app.apk" {
+			write(t, filepath.Join(dst, name), []byte("theirs"))
+		}
+	}
+	res, err := st.Publish()
+	beforeRenameHook = nil
+	if err != nil || len(res.Published) != 1 || res.Published[0].Path != "app-1.apk" || res.Published[0].Reused {
+		t.Fatalf("publish = %+v, %v", res, err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "app.apk")); string(b) != "theirs" {
+		t.Fatalf("the concurrent file was replaced: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "app-1.apk")); string(b) != "ours" {
+		t.Fatalf("ours = %q", b)
+	}
+	noParts(t, dst)
+	// Concurrent pushes of different bytes to one name.
+	dst = t.TempDir()
+	a := stageSingle(t, dst, "x.apk", []byte("aaa"), opts)
+	b := stageSingle(t, dst, "x.apk", []byte("bbb"), opts)
+	var wg sync.WaitGroup
+	paths := make([]string, 2)
+	for i, s := range []*Stager{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if r, err := s.Publish(); err == nil && len(r.Published) == 1 {
+				paths[i] = r.Published[0].Path
+			}
+		}()
+	}
+	wg.Wait()
+	if paths[0] == "" || paths[1] == "" || paths[0] == paths[1] {
+		t.Fatalf("paths = %v", paths)
+	}
+	noParts(t, dst)
+}
+
+func TestUniqueName(t *testing.T) {
+	for in, want := range map[[2]any]string{
+		{"app.apk", 0}: "app.apk", {"app.apk", 2}: "app-2.apk", {"README", 1}: "README-1", {".env", 1}: ".env-1", {"a.tar.gz", 3}: "a.tar-3.gz",
+	} {
+		if got := UniqueName(in[0].(string), in[1].(int)); got != want {
+			t.Errorf("UniqueName(%v) = %q, want %q", in, got, want)
+		}
+	}
+}

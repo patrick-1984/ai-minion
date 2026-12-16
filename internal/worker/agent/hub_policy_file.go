@@ -18,6 +18,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // HubPolicyFileName is the file name under <state>/device.
@@ -87,4 +89,44 @@ func WriteHubPolicyFile(stateDir string, unattended bool, now time.Time) (writte
 		return false, fmt.Errorf("agent: write the hub policy file: %w", err)
 	}
 	return true, nil
+}
+
+// HubPolicyReceiver persists the Hub's private hub.policy control frame (D10)
+// for the app and acknowledges it only after the value was stored. It is set
+// up by the Android app build, which announces proto.FeatureHubPolicyV1.
+type HubPolicyReceiver struct {
+	stateDir string
+	workerID func() string
+	now      func() time.Time
+}
+
+// NewHubPolicyReceiver returns a receiver that keeps the policy in stateDir.
+// workerID is the id the Hub gave this Worker ("" before the first welcome).
+func NewHubPolicyReceiver(stateDir string, workerID func() string) *HubPolicyReceiver {
+	return &HubPolicyReceiver{stateDir: stateDir, workerID: workerID, now: time.Now}
+}
+
+// ApplyHubPolicy stores f for the app. A frame for another Worker, or one that
+// cannot be stored, is refused and nothing is acknowledged.
+func (r *HubPolicyReceiver) ApplyHubPolicy(f proto.HubPolicyApply) (proto.HubPolicyAck, *proto.Error) {
+	if perr := f.Check(); perr != nil {
+		return proto.HubPolicyAck{}, perr
+	}
+	if r.workerID != nil {
+		if id := r.workerID(); id == "" || id != f.WorkerID {
+			return proto.HubPolicyAck{}, proto.NewError(proto.CodeForbidden, "the hub.policy frame is for another Worker")
+		}
+	}
+	if _, err := WriteHubPolicyFile(r.stateDir, f.Unattended, r.now()); err != nil {
+		return proto.HubPolicyAck{}, proto.NewError(proto.CodeInternal, "the Worker could not store the Hub policy")
+	}
+	return proto.HubPolicyAck{Revision: f.Revision}, nil
+}
+
+// ForgetHubPolicy removes the stored policy (a reset, another Hub): the app
+// then treats the device as not unattended until a Hub says otherwise.
+func ForgetHubPolicy(stateDir string) {
+	if stateDir != "" {
+		_ = os.Remove(HubPolicyPath(stateDir))
+	}
 }

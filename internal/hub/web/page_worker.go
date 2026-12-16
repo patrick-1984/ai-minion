@@ -193,8 +193,16 @@ func workerAccessMap(r *http.Request, id, name string) *WorkerMapView {
 		return &WorkerMapView{Error: "Could not read who can access this Worker: " + failureText(err)}
 	}
 	v := newWorkerMapView(res)
-	if uid, _, ok := requestUser(r); ok && res.Map != nil {
-		v.You = yourRights(res.Map.Users, uid)
+	if _, _, ok := requestUser(r); ok && res.Map != nil {
+		// D9: the Hub's own decision per action for this person on this
+		// Worker (the People and API keys switch included), not the map's
+		// maximum.
+		var rights ops.WorkerRightsGetResult
+		if err := c.CallOp(r, ops.OpWorkerRightsGet, ops.WorkerRightsGetArgs{WorkerID: id}, &rights); err != nil {
+			v.You = []string{"Could not read your rights here: " + failureText(err)}
+		} else {
+			v.You = yourRights(rights)
+		}
 		v.KeyWorker, v.KeysURL = id, pathAPIKeys
 		v.KeyName = "automation"
 		if name != "" {
@@ -254,27 +262,40 @@ func workerCapabilities(w WorkerRow, hubPreview bool) []string {
 
 // yourRights is what the person uid may do on the Worker of the map, one
 // line per kind of action (AND-23: read, write and install stay separate).
-func yourRights(users []ops.WorkerAccessUser, uid string) []string {
-	var held []ops.Action
-	for _, u := range users {
-		if u.UserID == uid {
-			held = u.Actions
+func yourRights(res ops.WorkerRightsGetResult) []string {
+	right := map[ops.Action]ops.WorkerRight{}
+	for _, r := range res.Rights {
+		right[r.Action] = r
+	}
+	say := func(label string, act ops.Action) string {
+		r := right[act]
+		if r.Allowed {
+			return label + " yes"
 		}
-	}
-	has := func(a ops.Action) string {
-		if slices.Contains(held, a) {
-			return "yes"
+		if r.Reason == "" {
+			return label + " no"
 		}
-		return "no"
+		return label + " no (" + r.Reason + ")"
 	}
-	if len(held) == 0 {
-		return []string{"You hold no right on this Worker (not its owner or an administrator, or People and API keys is off for it)."}
+	out := []string{
+		"Sessions: " + say("view", ops.ActionRead) + "; " + say("type", ops.ActionOperate),
+		"Files: " + say("list and pull", ops.ActionFileRead) + "; " + say("push", ops.ActionFileWrite),
+		"Apps: " + say("install", ops.ActionAppInstall),
 	}
-	return []string{
-		"Sessions: view " + has(ops.ActionRead) + ", type " + has(ops.ActionOperate),
-		"Files: list and pull " + has(ops.ActionFileRead) + ", push " + has(ops.ActionFileWrite),
-		"Apps: install " + has(ops.ActionAppInstall),
+	if res.KeyExpiresAt != nil {
+		out = append(out, "Your API key expires "+time.Time(*res.KeyExpiresAt).UTC().Format("2006-01-02 15:04")+" UTC")
 	}
+	for _, g := range res.Grants {
+		line := "Grant " + g.ID + ": " + g.Level
+		if g.TargetSession != "" {
+			line += " on session " + g.TargetSession
+		}
+		if g.ExpiresAt != nil {
+			line += ", expires " + time.Time(*g.ExpiresAt).UTC().Format("2006-01-02 15:04") + " UTC"
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 // newWorkerMapView lays out the result of worker_access_get, in the order of

@@ -109,6 +109,12 @@ const (
 	// with that folder (the Android app build) that announces FeatureFilesV1.
 	FeatureFilesWorkerScopeV1 = "files.worker_scope.v1"
 
+	// FeatureHubPolicyV1: the Worker accepts the Hub's private control frame
+	// HubPolicyApply (TypeHubPolicyApply) on its authenticated link, persists
+	// the device's Hub policy for its app and acknowledges it (D10). Announced
+	// only by the Android app build, which keeps the policy for the app.
+	FeatureHubPolicyV1 = "hub.policy.v1"
+
 	// FeatureAppInstallV1: the Android Worker serves app_install and
 	// app_install_status: it installs another app from an APK in its Minion
 	// files folder through the app's PackageInstaller (v0.25.0). Announced
