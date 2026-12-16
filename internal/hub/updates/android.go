@@ -59,7 +59,7 @@ type AndroidCandidate struct {
 	// install, can install it; CarriedReason says why another cannot.
 	Carried       bool
 	CarriedReason string
-	CheckedAt  time.Time
+	CheckedAt     time.Time
 }
 
 // AndroidTarget is the answer of [AndroidCatalog.Target] for one Worker.
