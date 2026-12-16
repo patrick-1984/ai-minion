@@ -93,3 +93,112 @@ func TestAccessViewWorkerPage(t *testing.T) {
 		t.Fatal("worker_access_get was called for a person who may not operate the Worker")
 	}
 }
+
+// AND-23: the Worker page shows the person looking their own rights on the
+// Worker, read, write and install separately, and offers one action that
+// creates an API key for this Worker only with those actions; the form's
+// values build exactly that key (never operate, never another Worker).
+func TestWorkerPageShowsYourRightsAndOneAutomationKeyAction(t *testing.T) {
+	res := ops.WorkerAccessGetResult{Map: &ops.WorkerAccessMap{Serial: 1, WorkerID: "w1", IssuedAt: ops.Timestamp(time.Now()),
+		Users: []ops.WorkerAccessUser{{UserID: "u-alice", Name: "alice", Actions: []ops.Action{ops.ActionRead, ops.ActionOperate,
+			ops.ActionFileRead, ops.ActionFileWrite}}}}}
+	f := newFakeOps().
+		reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{wAliceInfo, wBobInfo}}).
+		reply(ops.OpWorkerAccessGet, res).
+		reply(ops.OpWorkerRightsGet, ops.WorkerRightsGetResult{Rights: []ops.WorkerRight{
+			{Action: ops.ActionRead, Allowed: true}, {Action: ops.ActionOperate, Reason: "People and API keys is off for this Worker"},
+			{Action: ops.ActionFileRead, Allowed: true}, {Action: ops.ActionFileWrite, Allowed: true}, {Action: ops.ActionAppInstall}}})
+	connect(t, f)
+	s, _ := listServer(t, snapMine, snapAll)
+	body := get(t, s, "/workers/w1", "X-Test-Session", "alice:user").Body.String()
+	// D9: the Hub's decision per action, not the map entry (which says operate).
+	mustHave(t, body, "Your rights here", "Sessions: view yes; type no (People and API keys is off for this Worker)",
+		"Files: list and pull yes; push yes", "Apps: install no",
+		`data-control="automation-key"`, `name="resource" value="worker:w1"`, `name="action" value="app_install"`)
+	mustNotHave(t, body, `name="action" value="operate"`)
+
+	form := map[string][]string{"name": {"laptop automation"}, "resource": {"worker:w1"},
+		"action": {"read", "file_read", "file_write", "app_install"}}
+	args, err := buildAPIKeyArgs(form, pageUser{ID: "alice"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args.Resources) != 1 || args.Resources[0].Kind != ops.KeyResourceWorker || args.Resources[0].WorkerID != "w1" ||
+		len(args.Actions) != 4 || args.Never || args.ExpiresAt == nil {
+		t.Fatalf("key args = %+v", args)
+	}
+	if calls := f.called(ops.OpWorkerRightsGet); len(calls) != 1 || calls[0].Args["worker_id"] != "w1" || calls[0].User != "alice" {
+		t.Errorf("worker_rights_get calls = %+v", calls)
+	}
+	exp := ops.Timestamp(time.Date(2027, 1, 2, 3, 4, 0, 0, time.UTC))
+	got := strings.Join(yourRights(ops.WorkerRightsGetResult{KeyExpiresAt: &exp,
+		Grants: []ops.WorkerRightsGrant{{ID: "g1", Level: "control", TargetSession: "work", ExpiresAt: &exp}}}), "\n")
+	if !strings.Contains(got, "Your API key expires 2027-01-02 03:04 UTC") || !strings.Contains(got, "Grant g1: control on session work, expires 2027-01-02 03:04 UTC") {
+		t.Errorf("expiry lines = %s", got)
+	}
+}
+
+// AND-25: create, view, type, upload and install are shown separately, and
+// a refusal names its side: the Hub's preview only, the device's own
+// preview_only or allow_new_sessions, the Hub's hidden-sessions policy.
+func TestWorkerCapabilitiesNameTheSide(t *testing.T) {
+	tablet := WorkerRow{Android: true, InstallsApps: true, Online: true}
+	got := strings.Join(workerCapabilities(tablet, false), "\n")
+	for _, want := range []string{"Create sessions: allowed", "View sessions:", "Type in sessions: allowed", "Upload files: allowed", "Install apps: allowed"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("plain tablet lacks %q:\n%s", want, got)
+		}
+	}
+	if got := strings.Join(workerCapabilities(tablet, true), "\n"); strings.Count(got, "the Hub made this Worker preview only") != 4 {
+		t.Errorf("Hub preview only:\n%s", got)
+	}
+	local := tablet
+	local.LocalPreviewOnly = true
+	if got := strings.Join(workerCapabilities(local, false), "\n"); !strings.Contains(got, "this device is set to preview only") || strings.Contains(got, "the Hub made") {
+		t.Errorf("device preview only:\n%s", got)
+	}
+	off := tablet
+	off.NewSessionsOff = true
+	got = strings.Join(workerCapabilities(off, false), "\n")
+	if !strings.Contains(got, "Create sessions: refused by this device (allow_new_sessions is off); existing sessions keep working") || !strings.Contains(got, "Type in sessions: allowed") {
+		t.Errorf("new sessions off:\n%s", got)
+	}
+	hidden := tablet
+	hidden.NewSessionRefused = "New sessions on tv would be hidden"
+	if got := strings.Join(workerCapabilities(hidden, false), "\n"); !strings.Contains(got, "hidden-sessions policy") {
+		t.Errorf("hidden refusal:\n%s", got)
+	}
+	if got := workerCapabilities(WorkerRow{}, false); len(got) != 5 {
+		t.Errorf("desktop Worker shows install: %v", got)
+	}
+}
+
+// Gate finding 24: upload and download show the effective intersection of
+// the Hub-wide file_transfer_policy, the Hub's setting for the Worker and the
+// device's own switch, naming the layer that refuses.
+func TestWorkerFileLinesShowTheEffectiveLayer(t *testing.T) {
+	row := func(policy, local string) WorkerRow {
+		r := ops.HubFileRuleOf(policy, "")
+		return WorkerRow{Android: true, Online: true, LocalFileTransfer: local, HubFiles: &r}
+	}
+	for _, c := range []struct {
+		name, policy, local, upload, download string
+	}{
+		{"all on", ops.FileModeOn, ops.FileModeOn, "Upload files: allowed", "Download files: allowed"},
+		{"Hub off", ops.FileModeOff, ops.FileModeOn, "Upload files: refused by the Hub's file transfer policy", "Download files: refused by the Hub's file transfer policy"},
+		{"push only", ops.FilePolicyPushOnly, ops.FileModeOn, "Upload files: allowed", "Download files: refused by the Hub's file transfer policy"},
+		{"pull only", ops.FilePolicyPullOnly, ops.FileModeOn, "Upload files: refused by the Hub's file transfer policy", "Download files: allowed"},
+		{"admins only", ops.FilePolicyAdminsOnly, ops.FileModeOn, "Upload files: administrators only", "Download files: administrators only"},
+		{"device send only", ops.FileModeOn, ops.FileModeSendOnly, "Upload files: refused by this device (its file_transfer setting is send_only)", "Download files: allowed"},
+		{"Hub before device", ops.FileModeOff, ops.FileModeSendOnly, "Upload files: refused by the Hub's", "Download files: refused by the Hub's"},
+	} {
+		got := strings.Join(workerCapabilities(row(c.policy, c.local), false), "\n")
+		if !strings.Contains(got, c.upload) || !strings.Contains(got, c.download) {
+			t.Errorf("%s:\n%s", c.name, got)
+		}
+	}
+	w := ops.HubFileRuleOf(ops.FileModeOn, ops.FileModeReceiveOnly)
+	if got := strings.Join(workerCapabilities(WorkerRow{HubFiles: &w, LocalFileTransfer: ops.FileModeOn}, false), "\n"); !strings.Contains(got, "Download files: refused by the Hub's file transfer setting for this Worker") {
+		t.Errorf("per-Worker override:\n%s", got)
+	}
+}

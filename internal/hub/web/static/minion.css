@@ -1678,3 +1678,38 @@ dialog.qr-dialog::backdrop { background: rgba(0, 0, 0, 0.85); }
 /* The answer page of a new sign-in that shows a code (internal/hub/auth/oidc reauth.go) with its QR code: wider than a
    sign-in card, so that the QR code and the wait panel sit side by side on a wide screen. */
 .auth-card.reveal-card { max-width: 46rem; margin-inline: auto; }
+/* The Android panels of the Worker page (Who can access, App updates, Install an app, Diagnostics). Facts read as label
+   and value pairs, one pair per line (stacked on a phone); ids, times, phases, sizes and buttons stay whole and the
+   table scrolls inside its frame instead of breaking them into letters; text columns keep a readable width. */
+#who-section .access-rows + :is(form, p) { margin-block-start: 12px; }
+#app-update-panel fieldset label { display: block; margin-block: 4px; }
+:is(#diag-panel, #apps-section) > h3 { margin-block: 20px 8px; }
+#diag-panel > h3:first-child { margin-block-start: 0; }
+:is(#diag-panel, #apps-section) > :is(.row-actions, form, .table-wrap, details) { margin-block: 12px; }
+:is(#diag-panel, #apps-section) dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px;
+  margin-block: 0 12px; color: var(--text); }
+:is(#diag-panel, #apps-section) dl.facts dt { color: var(--muted); }
+@media (max-width: 560px) {
+  :is(#diag-panel, #apps-section) dl.facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  :is(#diag-panel, #apps-section) dl.facts dd + dt { margin-block-start: 8px; }
+}
+[data-apps-jobs] td:nth-child(3), #apps-section form td:nth-child(3),
+#diag-panel :is([data-diag-records], details .table) td:nth-child(2) { white-space: nowrap; }
+#apps-section [data-apps-jobs] .apps-digest, #diag-panel :is([data-diag-records], details .table) td:nth-child(1),
+#diag-panel [data-diag-records] td:nth-child(6) code, #apps-section form td:nth-child(2) { white-space: normal; overflow-wrap: normal; word-break: normal; }
+[data-apps-jobs] td:nth-child(2) { min-width: 20ch; }
+#apps-section form td:first-child { min-width: 12ch; }
+[data-apps-jobs] td:nth-child(4), #diag-panel :is([data-diag-records], details .table) td:nth-child(5),
+#diag-panel [aria-labelledby="diag-device-h"] td:nth-child(4) { min-width: 20ch; }
+#diag-panel :is([data-diag-records], details .table) td:is(:nth-child(3), :nth-child(4)),
+#diag-panel [aria-labelledby="diag-device-h"] td:is(:nth-child(1), :nth-child(2), :nth-child(3)) { min-width: 12ch; overflow-wrap: break-word; }
+/* The Version cell of an outdated Worker (AND-38): Update and Update now side by side, the restart impact and the
+   progress each on their own line in small text, and a column wide enough to read them; the hidden words of the
+   row stay inside the table's scroll box instead of widening the page. */
+.worker-table td[data-label="Version"]:has(> [data-restart-impact], > [data-update-progress]) { min-width: 24ch; }
+.worker-table td[data-label="Version"] > form.row-actions { display: inline-flex; vertical-align: middle; margin: 4px 4px 0 0; }
+.worker-table td[data-label="Version"] .btn { white-space: nowrap; }
+.worker-table td[data-label="Version"] > :is([data-restart-impact], [data-update-progress]) { display: block; margin-top: 6px;
+  font-size: 12px; line-height: 1.45; }
+.worker-table .worker-sessions > summary { overflow-wrap: normal; }
+.table-wrap:has(> .worker-table) { position: relative; }

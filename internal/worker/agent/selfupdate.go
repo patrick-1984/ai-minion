@@ -85,6 +85,8 @@ type selfUpdate struct {
 	exe      string
 	// block is why the Worker cannot update itself; empty when it can.
 	block string
+	// liveBlock re-reads it on every use (nil: block as read at start).
+	liveBlock func() string
 	// installer builds the verified updater for one run.
 	installer func() (releaseInstaller, error)
 	// hubRange is the protocol range of the connected Hub (nil: unknown).
@@ -106,10 +108,19 @@ type selfUpdate struct {
 	// apk is set on the Android app: the update installs a new APK through
 	// the app instead of replacing the binary (selfupdate_apk.go).
 	apk *apkUpdater
+	// planned, when set, journals a planned close for an update and tells
+	// the Hub on the current link (AND-08).
+	planned func(reason string, within time.Duration)
 
 	busy atomic.Bool
 	mu   sync.Mutex
 	st   ops.WorkerUpdateStatus
+	// apkNow: Update now was asked for the running Android update (AND-38/39:
+	// it advances the waiting job, the commit needs no idle moment).
+	apkNow atomic.Bool
+	// apkRequest is the id of the last Android update request, whose
+	// attempt the status reports (under mu).
+	apkRequest string
 }
 
 // register adds worker_update and worker_update_status to the executor.
@@ -128,12 +139,23 @@ func (u *selfUpdate) setState(state, from, to, msg string) {
 
 func (u *selfUpdate) status() ops.WorkerUpdateStatus {
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	st := u.st
+	id := u.apkRequest
+	u.mu.Unlock()
 	if st.State == "" {
 		st.State = ops.UpdateStateIdle
 	}
 	st.Running = version.Version
+	if u.apk != nil {
+		// AND-03: the installer of record and update owner of the app, and
+		// the app's own record of the attempt, in the status operation.
+		if app, ok := u.apk.appState(); ok {
+			st.Installer, st.UpdateOwner = app.packageFacts()
+			if at, ok := app.attempt(id); ok && id != "" {
+				st.Attempt = at.ops()
+			}
+		}
+	}
 	return st
 }
 
@@ -253,8 +275,12 @@ func (u *selfUpdate) handleUpdate(ctx context.Context, rq Request) (any, error) 
 // blockReason is why the Worker cannot update itself now, "" when it can: the
 // fixed reason of the install, then (Android) the app's readiness.
 func (u *selfUpdate) blockReason() string {
-	if u.block != "" {
-		return u.block
+	block := u.block
+	if u.liveBlock != nil {
+		block = u.liveBlock()
+	}
+	if block != "" {
+		return block
 	}
 	if u.apk != nil {
 		return u.apk.block()
@@ -360,6 +386,9 @@ func (u *selfUpdate) run(ctx context.Context, tag string, hub *version.ProtoRang
 		}
 	} else {
 		time.Sleep(restartDelay)
+	}
+	if u.planned != nil {
+		u.planned(proto.ClosingUpdate, closingStopWithin)
 	}
 	u.restart()
 }

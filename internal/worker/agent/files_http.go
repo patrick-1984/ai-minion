@@ -393,7 +393,7 @@ func (f *Files) receive(r *http.Request, t *fxTransfer) (ops.FileReceipt, int) {
 	}
 	defer func() { _ = dec.Close() }()
 	st, err := filexfer.NewStager(t.root, t.id, t.path, t.kind, filexfer.StageOptions{
-		Limits: lim, Overwrite: t.overwrit, Check: filexfer.PushCheck(t.root, nil),
+		Limits: lim, Overwrite: t.overwrit, Dedupe: t.dedupe, Check: filexfer.PushCheck(t.root, nil),
 		MinFreeBytes: f.cfg.MinFreeBytes, MinFreePermille: f.cfg.MinFreePermille,
 	})
 	if err != nil {
@@ -421,6 +421,10 @@ func (f *Files) receive(r *http.Request, t *fxTransfer) (ops.FileReceipt, int) {
 		}
 		if sum, err = filexfer.ReceiveFile(dec, st, t.size, mtime); err != nil {
 			return failedReceipt(err)
+		}
+		// D5: the bytes are the ones the caller declared.
+		if t.sha256 != "" && filexfer.DigestHex(sum) != t.sha256 {
+			return failedReceipt(apiErr(proto.CodeIntegrityFailed, "", "the file does not have the declared SHA-256"))
 		}
 		m = filexfer.SingleFileManifest(t.srcName, t.size, sum)
 	} else if m, err = filexfer.Unpack(dec, st); err != nil {

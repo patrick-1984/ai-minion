@@ -223,6 +223,28 @@ type SendTextArgs struct {
 	Submit bool `json:"submit,omitempty"`
 	// AgentOnly is the Hub master adapter's non-forceable destination guard.
 	AgentOnly bool `json:"agent_only,omitempty"`
+	// Shell is a direct, intentional send to the shell the caller displayed
+	// (AND-26, the Send of the session page on an Android Worker): it lifts
+	// only the shell guard, never the guard of an open dialog or a busy
+	// agent, and none on a pane that is no shell. It needs
+	// proto.FeatureSendTextShell.
+	Shell bool `json:"shell,omitempty"`
+	// ShellPane is the pane the caller displayed when it chose Shell (gate
+	// finding 9): the Worker lifts the shell guard only while the target
+	// pane is still exactly that one (id, process, foreground command and
+	// session instance), checked under the pane lock; any other pane gets
+	// failed_not_sent with pane_changed, never a confirmation. Required with
+	// Shell.
+	ShellPane *ShellPane `json:"shell_pane,omitempty"`
+}
+
+// ShellPane is the identity of the pane a shell send is bound to, as
+// session_snapshot reports it.
+type ShellPane struct {
+	PaneID         string `json:"pane_id"`
+	PID            int    `json:"pid"`
+	Command        string `json:"command"`
+	SessionCreated int64  `json:"session_created"`
 }
 
 // Validate checks the request id, the target and the text.
@@ -232,6 +254,12 @@ func (a SendTextArgs) Validate() error {
 	}
 	if err := a.Target.Validate(); err != nil {
 		return err
+	}
+	if a.Shell != (a.ShellPane != nil) {
+		return invalid("shell_pane", "shell and shell_pane go together: the pane the caller displayed")
+	}
+	if a.ShellPane != nil && (a.ShellPane.PaneID == "" || a.ShellPane.PID <= 0 || a.ShellPane.SessionCreated <= 0) {
+		return invalid("shell_pane", "needs the pane id, its process id and the session instance")
 	}
 	return validPasteText("text", a.Text)
 }

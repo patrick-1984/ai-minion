@@ -13,6 +13,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/diag"
 )
 
 // enableDebugRemoteHelp is the part of every refusal that says how to allow
@@ -29,10 +30,16 @@ const maxLogsBytes = 700 << 10
 // Worker or an administrator switches debug logging on for a while and reads
 // the recent log, through the Hub, and only when this Worker allows it
 // (allow_debug_remote, off by default).
+//
+// A Worker with a diagnostics journal (the Android app, AND-10) also serves
+// worker_logs read-only with debug off: the journal's records of the last
+// hour, redacted; the in-memory log lines still need allow_debug_remote, and
+// worker_debug (the mutation) stays refused without it.
 type debugRemote struct {
 	log      *slog.Logger
 	allowed  bool
 	live     *logx.Live
+	journal  *diag.Journal
 	workerID func() string
 	now      func() time.Time
 	// afterFunc runs f after d; the returned function cancels it (tests
@@ -84,6 +91,26 @@ func (d *debugRemote) register(e *Executor) {
 
 // Allowed reports whether this Worker serves remote debug (the hello fact).
 func (d *debugRemote) Allowed() bool { return d.allowed && d.live != nil }
+
+// DiagRead reports whether this Worker serves its diagnostics journal
+// (diag.read.v1).
+func (d *debugRemote) DiagRead() bool { return d.journal != nil }
+
+// checkRead admits a worker_logs request: one the Hub routed to this Worker,
+// served from the journal with debug off, or from the in-memory log when
+// remote debug is allowed.
+func (d *debugRemote) checkRead(rq Request, workerID string) error {
+	if d.journal == nil {
+		return d.check(rq, workerID)
+	}
+	if rq.Origin == nil {
+		return apiErr(proto.CodeForbidden, "", "diagnostics are read through the Hub; on this machine read the files under the state directory's diag folder")
+	}
+	if d.workerID == nil || workerID == "" || workerID != d.workerID() {
+		return apiErr(proto.CodeForbidden, "", "worker_id names another Worker")
+	}
+	return nil
+}
 
 // check admits only a request the Hub routed to this Worker, and only when the
 // Worker allows remote debug.
@@ -161,6 +188,11 @@ func (d *debugRemote) stopLocked() {
 // reassignment, removal): the recent log of the former ownership must not
 // reach the new owner, and a debug period the former owner started ends.
 func (d *debugRemote) identityChanged() {
+	if d.journal != nil {
+		// The journal of the former enrollment or owner must not reach the
+		// new owner either.
+		d.journal.Purge()
+	}
 	if d.live == nil {
 		return
 	}
@@ -213,7 +245,7 @@ func (d *debugRemote) handleLogs(_ context.Context, rq Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := d.check(rq, args.WorkerID); err != nil {
+	if err := d.checkRead(rq, args.WorkerID); err != nil {
 		return nil, err
 	}
 	n := args.Lines
@@ -223,19 +255,55 @@ func (d *debugRemote) handleLogs(_ context.Context, rq Request) (any, error) {
 	case n < 0 || n > ops.MaxLogLines:
 		return nil, apiErr(proto.CodeInvalidArgument, "lines", "lines must be 1 to 2000")
 	}
+	if args.Records < 0 || args.Records > ops.MaxDiagRecords {
+		return nil, apiErr(proto.CodeInvalidArgument, "records", "records must be 1 to 1000")
+	}
+	res := ops.WorkerLogsResult{Lines: []string{}}
+	budget := maxLogsBytes
+	if d.journal != nil {
+		limit := args.Records
+		if limit == 0 {
+			limit = ops.DefaultDiagRecords
+		}
+		max := budget
+		if d.Allowed() {
+			max = budget / 2
+		}
+		jr, err := d.journal.Read(diag.Query{Before: args.Before, Limit: limit, MaxBytes: max})
+		if err != nil {
+			return nil, apiErr(proto.CodeInvalidArgument, "before", "before is not a cursor of an earlier answer")
+		}
+		res.Diag = &ops.WorkerDiagJournal{Records: jr.Records, Since: ops.Timestamp(jr.Since), NextBefore: jr.NextBefore,
+			Truncated: jr.Truncated, Partial: jr.Partial, BootID: d.journal.BootID(), ProcStart: d.journal.Proc()}
+		if res.Diag.Records == nil {
+			res.Diag.Records = []proto.DiagRecord{}
+		}
+		for _, r := range jr.Records {
+			b, _ := json.Marshal(r)
+			budget -= len(b) + 1
+		}
+	}
+	if !d.Allowed() {
+		res.LinesWithheld = "the in-memory log needs remote debug (allow_debug_remote), which is off; the diagnostics journal is shown"
+		if d.live != nil {
+			res.WorkerDebugState = d.state()
+		}
+		return res, nil
+	}
 	lines := d.live.Ring.Tail(n)
 	// Keep the newest lines that fit into one answer.
 	size, from := 0, len(lines)
 	for from > 0 {
 		b, _ := json.Marshal(lines[from-1])
-		if size+len(b)+1 > maxLogsBytes {
+		if size+len(b)+1 > budget {
 			break
 		}
 		size += len(b) + 1
 		from--
 	}
 	kept, _, dropped := d.live.Ring.Stats()
-	return ops.WorkerLogsResult{WorkerDebugState: d.state(), Lines: append([]string{}, lines[from:]...), Kept: kept, Dropped: dropped}, nil
+	res.WorkerDebugState, res.Lines, res.Kept, res.Dropped = d.state(), append([]string{}, lines[from:]...), kept, dropped
+	return res, nil
 }
 
 // errString is err's text for a log attribute, the remote log or the update

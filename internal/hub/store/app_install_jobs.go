@@ -1,0 +1,201 @@
+package store
+
+// The app install jobs the Hub routed to an Android Worker (AND-06), table
+// app_install_jobs (migration 0057): the original authority of a job, which
+// the Worker has re-decided before it dispatches or recreates the job, and
+// the outcome revision the Hub audited.
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// AppInstallJobRow is one routed app install job.
+type AppInstallJobRow struct {
+	WorkerID      string
+	JobID         string
+	OwnerID       string
+	Actor         string
+	ActingAs      string
+	Source        string
+	PrincipalKind string
+	UserID        string
+	ActorID       string
+	KeyID         string
+	GrantIDs      []string
+	SHA256        string
+	SubmissionID  string
+	CreatedAt     time.Time
+	OutcomeRev    int
+	Outcome       string
+	Phase         string
+}
+
+// appInstallJobsKeepDays is how long a job row is kept.
+const appInstallJobsKeepDays = 90
+
+// PutAppInstallJob records a job the Hub routed. A row for the same Worker
+// and job id is kept as it is (the first submission is the original one).
+// Rows older than 90 days are removed with it.
+func (s *Store) PutAppInstallJob(ctx context.Context, r AppInstallJobRow) error {
+	if r.WorkerID == "" || r.JobID == "" || r.Actor == "" || r.PrincipalKind == "" {
+		return errors.New("store: an app install job needs a Worker, a job, an actor and a principal kind")
+	}
+	now := time.Now()
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = now
+	}
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO app_install_jobs (worker_id, job_id, owner_id, actor, acting_as, source,
+			principal_kind, user_id, actor_id, key_id, grant_ids, sha256, submission_id, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (worker_id, job_id) DO NOTHING`,
+			r.WorkerID, r.JobID, r.OwnerID, r.Actor, r.ActingAs, r.Source, r.PrincipalKind, r.UserID, r.ActorID, r.KeyID,
+			strings.Join(r.GrantIDs, ","), strings.ToLower(r.SHA256), r.SubmissionID, r.CreatedAt.UnixMilli(), now.UnixMilli()); err != nil {
+			return fmt.Errorf("store: record an app install job: %w", err)
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM app_install_jobs WHERE created_at < ?`,
+			now.Add(-appInstallJobsKeepDays*24*time.Hour).UnixMilli())
+		return err
+	})
+}
+
+// AppInstallJob returns the job jobID of workerID; ok is false without one.
+func (s *Store) AppInstallJob(ctx context.Context, workerID, jobID string) (AppInstallJobRow, bool, error) {
+	var r AppInstallJobRow
+	var grants string
+	var created int64
+	err := s.db.QueryRowContext(ctx, `SELECT worker_id, job_id, owner_id, actor, acting_as, source, principal_kind, user_id,
+		actor_id, key_id, grant_ids, sha256, submission_id, created_at, outcome_rev, outcome, phase
+		FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`, workerID, jobID).Scan(&r.WorkerID, &r.JobID, &r.OwnerID,
+		&r.Actor, &r.ActingAs, &r.Source, &r.PrincipalKind, &r.UserID, &r.ActorID, &r.KeyID, &grants, &r.SHA256,
+		&r.SubmissionID, &created, &r.OutcomeRev, &r.Outcome, &r.Phase)
+	if errors.Is(err, sql.ErrNoRows) {
+		return AppInstallJobRow{}, false, nil
+	}
+	if err != nil {
+		return AppInstallJobRow{}, false, fmt.Errorf("store: read an app install job: %w", err)
+	}
+	if grants != "" {
+		r.GrantIDs = strings.Split(grants, ",")
+	}
+	r.CreatedAt = time.UnixMilli(created)
+	return r, true, nil
+}
+
+// RecordAppInstallOutcome records outcome revision rev of a job together with
+// its audit row in one transaction (gate A finding 17): record writes the row
+// into tx; when it or the revision update fails, neither commits. A revision
+// that is not above the stored one writes nothing. It returns the revision
+// stored afterwards; a job without a row is an error.
+func (s *Store) RecordAppInstallOutcome(ctx context.Context, workerID, jobID string, rev int, outcome, phase string,
+	record func(tx Execer) error) (int, error) {
+	stored := 0
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT outcome_rev FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`,
+			workerID, jobID).Scan(&stored); err != nil {
+			return fmt.Errorf("store: read an app install job: %w", err)
+		}
+		if rev <= stored {
+			return nil
+		}
+		if err := record(tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET outcome_rev = ?, outcome = ?, phase = ?, updated_at = ?
+			WHERE worker_id = ? AND job_id = ?`, rev, outcome, phase, time.Now().UnixMilli(), workerID, jobID); err != nil {
+			return fmt.Errorf("store: record an app install outcome: %w", err)
+		}
+		stored = rev
+		return nil
+	})
+	return stored, err
+}
+
+// AppInstallPendingPrefix starts the job id of a submission the Hub recorded
+// before it forwarded the app_install (gate A finding 4): the row is bound to
+// the Worker's job id when the answer, or the Worker's first report of the
+// job, names it.
+const AppInstallPendingPrefix = "pending:"
+
+// BindAppInstallJob binds the submission recorded before the forward to the
+// job the Worker created for it: the pending row of the submission takes the
+// job id and, when it has none, the digest. A job that has its row already
+// keeps it (its digest is filled in when it had none). It reports whether a
+// row for the job exists afterwards.
+func (s *Store) BindAppInstallJob(ctx context.Context, workerID, submissionID, jobID, sha256 string) (bool, error) {
+	if jobID == "" {
+		return false, nil
+	}
+	found := false
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`,
+			workerID, jobID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 && submissionID != "" {
+			res, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET job_id = ?, updated_at = ?
+				WHERE worker_id = ? AND job_id = ?`, jobID, time.Now().UnixMilli(), workerID, AppInstallPendingPrefix+submissionID)
+			if err != nil {
+				return err
+			}
+			if k, _ := res.RowsAffected(); k > 0 {
+				n = 1
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		found = true
+		if sha256 != "" {
+			_, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET sha256 = ? WHERE worker_id = ? AND job_id = ? AND sha256 = ''`,
+				strings.ToLower(sha256), workerID, jobID)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: bind an app install job: %w", err)
+	}
+	return found, nil
+}
+
+// PutPendingAppInstallJob records the authority of a submission the Hub is
+// about to forward (job id AppInstallPendingPrefix+submission): a pending row
+// of the same submission is replaced, so a retry stands on its own current
+// authority, never on that of an attempt that was not forwarded. A row that
+// was bound to a job already is kept.
+func (s *Store) PutPendingAppInstallJob(ctx context.Context, r AppInstallJobRow) error {
+	if r.WorkerID == "" || r.SubmissionID == "" || r.Actor == "" || r.PrincipalKind == "" {
+		return errors.New("store: a pending app install job needs a Worker, a submission, an actor and a principal kind")
+	}
+	now := time.Now()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO app_install_jobs (worker_id, job_id, owner_id, actor, acting_as, source,
+		principal_kind, user_id, actor_id, key_id, grant_ids, sha256, submission_id, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?)
+		ON CONFLICT (worker_id, job_id) DO UPDATE SET owner_id = excluded.owner_id, actor = excluded.actor,
+		acting_as = excluded.acting_as, source = excluded.source, principal_kind = excluded.principal_kind,
+		user_id = excluded.user_id, actor_id = excluded.actor_id, key_id = excluded.key_id, grant_ids = excluded.grant_ids,
+		updated_at = excluded.updated_at`,
+		r.WorkerID, AppInstallPendingPrefix+r.SubmissionID, r.OwnerID, r.Actor, r.ActingAs, r.Source, r.PrincipalKind, r.UserID,
+		r.ActorID, r.KeyID, strings.Join(r.GrantIDs, ","), r.SubmissionID, now.UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: record a pending app install job: %w", err)
+	}
+	return nil
+}
+
+// RetireAppInstallPending removes the pending row of a submission that was
+// definitively not forwarded. A bound row is not touched.
+func (s *Store) RetireAppInstallPending(ctx context.Context, workerID, submissionID string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`,
+		workerID, AppInstallPendingPrefix+submissionID)
+	if err != nil {
+		return fmt.Errorf("store: retire a pending app install job: %w", err)
+	}
+	return nil
+}

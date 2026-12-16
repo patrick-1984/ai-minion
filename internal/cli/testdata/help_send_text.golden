@@ -9,6 +9,11 @@ Exit status: 0 delivered, 3 failed_not_sent, 4 partial or unknown, 1 error, 2 us
 A FORCE refusal is repeated with --force only when you pass it.
 A Worker that is older than this command and lacks the safeguard this request relies on refuses it before anything is sent (exit 1, not an outcome); update and restart the Worker.
 
+Who can refuse it:
+  - the Hub: it authorizes every call by the caller's standing (owner, administrator, an API key whose actions name operate) or a grant, and refuses with forbidden or not_found;
+  - the Worker: its own settings (preview only, sharing, allow_new_sessions, file transfer) and the safeguards it announces; such a refusal names the setting;
+  - an MCP client: minion mcp offers this write tool only with --allow-writes or a standing allow rule (minion claude allow), and refuses a target outside those rules before the Hub sees it. The CLI and the Hub's web pages do not depend on it.
+
 Usage:
   minion send_text [flags]
 
@@ -22,6 +27,8 @@ Flags:
       --hub-worker string                          id (UUIDv7) of the Worker that runs operations whose arguments name none (sessions_list, session_create) (env MINION_HUB_WORKER)
       --json                                       print the result as JSON (one line; one line per element for a stream)
       --request-id string                          request id, a UUIDv7 (default: a new one); a repeat of the same id within 10 minutes is answered from the Worker's cache and never delivers twice
+      --shell                                      an intentional send to the shell in the target pane: lifts only the shell guard (no --force needed there); an open dialog or a busy agent still refuses or gets the text typed, not submitted; needs --shell-pane
+      --shell-pane JSON                            the shell pane you saw, as a JSON document {"pane_id","pid","command","session_created"} copied from the pane object of session_snapshot (--json); the text reaches only that pane, any other gets pane_changed
       --submit                                     press Enter after the text in the same request, on the same pane (default: no Enter); if the text went out and the Enter did not, the outcome is partial or unknown
       --target [worker-id:]session[:window.pane]   target session as [worker-id:]session[:window.pane] (default: the current tmux session)
       --text string                                The text to type, pasted verbatim. Tab and line feed are allowed; other control characters are refused (use send_keys for keys). No Enter is added unless submit is true. "-" reads it from standard input.

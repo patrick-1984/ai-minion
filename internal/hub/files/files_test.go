@@ -436,3 +436,38 @@ func TestPushRefusedReceiptKeepsItsReason(t *testing.T) {
 		t.Fatalf("reason %q, want forbidden (%+v)", r.Reason, r)
 	}
 }
+
+// AND-17: a push into the Worker-scoped Minion files folder needs no target
+// session; it is decided on the Worker and recorded without a session. A
+// session with the area, and neither, are refused.
+func TestPushIntoMinionFilesIsDecidedOnTheWorker(t *testing.T) {
+	hs := newHarness(t, http.NotFoundHandler(), nil)
+	area := ops.FilePushArgs{Target: ops.Target{WorkerID: targetWorker}, Area: ops.FileAreaMinionFiles,
+		Path: "notepad.apk", As: "notepad.apk", Kind: ops.FileKindFile, Size: 11}
+	d, err := hs.svc.AdmitFile(context.Background(), workers.FileCall{Principal: hs.who, Op: ops.OpFilePush, WorkerID: targetWorker, Args: area})
+	if err != nil {
+		t.Fatalf("admission: %v", err)
+	}
+	if res, ok := hs.az.last.Load().(authz.WorkerResource); !ok || res.ID != targetWorker {
+		t.Fatalf("decided on %#v, want the Worker", hs.az.last.Load())
+	}
+	sent, ok := d.Args.(ops.FilePushArgs)
+	if !ok || sent.Area != ops.FileAreaMinionFiles || sent.TransferID == "" {
+		t.Fatalf("sent args = %#v", d.Args)
+	}
+	var rec store.FileTransferRow
+	for _, r := range hs.st.rows {
+		rec = r
+	}
+	if rec.TargetWorkerID != targetWorker || rec.TargetSession != "" {
+		t.Fatalf("record = %+v", rec)
+	}
+	if _, err := hs.svc.AdmitFile(context.Background(), workers.FileCall{Principal: hs.who, Op: ops.OpFilePush, WorkerID: targetWorker, Session: "build", Args: area}); proto.CodeOf(err) != proto.CodeInvalidArgument {
+		t.Errorf("area with a session: %v", err)
+	}
+	plain := area
+	plain.Area = ""
+	if _, err := hs.svc.AdmitFile(context.Background(), workers.FileCall{Principal: hs.who, Op: ops.OpFilePush, WorkerID: targetWorker, Args: plain}); proto.CodeOf(err) != proto.CodeInvalidArgument {
+		t.Errorf("no session and no area: %v", err)
+	}
+}

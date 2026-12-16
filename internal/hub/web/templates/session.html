@@ -1,6 +1,7 @@
 {{define "panel"}}<div id="screen-panel">
   <p class="screen-meta" id="pane-status"><span class="badge" data-state="{{.State}}">{{.StateLabel}}</span> {{if .Kind}}Kind: {{.Kind}}. {{end}}{{if .State}}State: {{.State}}. {{end}}{{if .Width}}Size: {{.Width}}x{{.Height}}.{{end}}{{if .Captured}} Captured <time datetime="{{.CapturedAt}}">{{.Captured}}</time>.{{end}}</p>
   {{template "screen" .Screen}}
+  {{if .ShellBinding}}<div hidden data-shell-binding>{{range .ShellBinding}}<input type="hidden" form="send-text-form" name="{{.Name}}" value="{{.Value}}">{{end}}</div>{{end}}
   {{with .Answer}}<section class="answer" aria-labelledby="answer-h">
     <h3 id="answer-h">The pane shows a dialog</h3>
     <p class="help">Select an option or type another answer, then choose Send answer. The page cannot read the option labels: compare with the screen above. A change of the dialog cancels your choice.</p>
@@ -105,7 +106,7 @@
                Enter" is the separate, clearly labelled secondary action that sends the text with no Enter. The two buttons are
                the ONLY source of the enter field (no checkbox, no hidden field, so no duplicate value). hx-sync="this:drop": while a
                request of this form is on its way another is dropped, never queued (htmx would otherwise queue it and send it later). */}}
-          <form method="post" action="{{.Data.TextURL}}" hx-post="{{.Data.TextURL}}" hx-target="#session-result" hx-swap="innerHTML" hx-disabled-elt="find button" hx-sync="this:drop" aria-label="Send text" data-write>
+          <form method="post" action="{{.Data.TextURL}}" hx-post="{{.Data.TextURL}}" hx-target="#session-result" hx-swap="innerHTML" hx-disabled-elt="find button" hx-sync="this:drop" aria-label="Send text" id="send-text-form" data-write>
             <div class="field">
               <label for="send-text">Text to send</label>
               <textarea id="send-text" name="text" rows="3" autocomplete="off" spellcheck="false" data-draft aria-describedby="send-help send-note"></textarea>

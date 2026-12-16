@@ -168,8 +168,29 @@ func TestFilesOverwriteIsRefusedUnlessAsked(t *testing.T) {
 	writeFile(t, w.dirs["src"], "same.txt", []byte("target's own"))
 	writeFile(t, c.dir, "same.txt", []byte("caller's own"))
 
-	if _, err := agent.CallerPush(ctx, c.FileCaller, ops.FilePushArgs{Target: tgt, Path: "same.txt"}); codeOf(err) != proto.CodeConflict {
-		t.Fatalf("push over an existing file: %v", err)
+	// D5 (AND-36): the caller declares the file's digest. Changed bytes are
+	// published under the first free name; the existing file stays.
+	res, err := agent.CallerPush(ctx, c.FileCaller, ops.FilePushArgs{Target: tgt, Path: "same.txt"})
+	if err != nil || res.Outcome != ops.OutcomeDelivered || len(res.Entries) != 1 || res.Entries[0].Path != "same-1.txt" || res.Entries[0].Reused {
+		t.Fatalf("push of changed bytes over an existing file: %+v %v", res, err)
+	}
+	if string(readFile(t, w.dirs["src"], "same.txt")) != "target's own" || string(readFile(t, w.dirs["src"], "same-1.txt")) != "caller's own" {
+		t.Fatal("the existing file was replaced, or the changed bytes are not under the free name")
+	}
+	// The same bytes again: reused at that name, nothing new is written.
+	res, err = agent.CallerPush(ctx, c.FileCaller, ops.FilePushArgs{Target: tgt, Path: "same.txt"})
+	if err != nil || res.Outcome != ops.OutcomeDelivered || len(res.Entries) != 1 || res.Entries[0].Path != "same-1.txt" || !res.Entries[0].Reused {
+		t.Fatalf("push of identical bytes: %+v %v", res, err)
+	}
+	if exists(w.dirs["src"], "same-2.txt") {
+		t.Fatal("identical bytes were published again")
+	}
+	// A push without a digest (an older caller) is still refused on the
+	// existing name, before any byte moves.
+	var adm ops.FileTransferResult
+	if err := e.call(bearer, ops.OpFilePush, ops.FilePushArgs{Target: tgt, Path: "same.txt", As: "same.txt", Kind: ops.FileKindFile,
+		Size: int64(len("caller's own")), Entries: 1}, &adm); codeOf(err) != proto.CodeConflict {
+		t.Fatalf("push without a digest over an existing file: %+v %v", adm, err)
 	}
 	if string(readFile(t, w.dirs["src"], "same.txt")) != "target's own" {
 		t.Fatal("the existing file was replaced")
@@ -183,7 +204,7 @@ func TestFilesOverwriteIsRefusedUnlessAsked(t *testing.T) {
 	if string(readFile(t, c.dir, "same.txt")) != "caller's own" {
 		t.Fatal("the caller's file was replaced")
 	}
-	res, err := agent.CallerPush(ctx, c.FileCaller, ops.FilePushArgs{Target: tgt, Path: "same.txt", Overwrite: true})
+	res, err = agent.CallerPush(ctx, c.FileCaller, ops.FilePushArgs{Target: tgt, Path: "same.txt", Overwrite: true})
 	if err != nil || res.Outcome != ops.OutcomeDelivered || string(readFile(t, w.dirs["src"], "same.txt")) != "caller's own" {
 		t.Fatalf("push with overwrite: %+v %v", res, err)
 	}

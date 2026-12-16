@@ -1,27 +1,49 @@
-{{/* The "Install an app from Minion files" panel of the Worker detail page (app_install, v0.25.0): the .apk files at the
-top of the Android Worker's Minion files folder, each with an Install button, and the outcome of the last install. */}}
-{{define "worker_apps_panel"}}{{if .Show}}<section class="panel" aria-labelledby="apps-h" id="apps-section"{{if .Status.Ready}} data-apps-ready="true"{{end}}>
+{{/* The "Install an app from Minion files" panel of the Worker detail page (app_install, v0.25.0): the .apk files and folders
+of the Android Worker's Minion files folder, each APK with an Install button, and the install jobs with their id, phase, cause and
+next action (AND-19). While a job runs the panel has data-apps-poll and static/apps-poll.js asks again by that job's id. */}}
+{{define "worker_apps_panel"}}{{if .Show}}<section class="panel" aria-labelledby="apps-h" id="apps-section"{{if .Status.Ready}} data-apps-ready="true"{{end}}{{if .PollURL}} data-apps-poll hx-get="{{.PollURL}}" hx-trigger="apps-poll queue:none" hx-target="this" hx-swap="outerHTML" hx-request='{"timeout":10000}'{{end}}>
   <h2 id="apps-h">Install an app from Minion files</h2>
   {{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p></div>
   {{end}}{{if .Error}}<p class="notice notice-info" role="status">{{.Error}}</p>
   {{else}}{{if not .Status.Ready}}<p class="notice notice-warning" role="status">The app cannot install apps now{{if .Status.BlockReason}}: {{.Status.BlockReason}}{{end}}.</p>
-  {{end}}{{with .Last}}<h3>Last install</h3>
-  <dl class="facts" data-apps-last="{{.Outcome}}">
-    <dt>Outcome</dt><dd>{{.Text}}</dd>
-    {{if or .Label .Package}}<dt>App</dt><dd>{{if .Label}}{{.Label}} {{end}}{{if .Package}}<code>{{.Package}}</code>{{end}}</dd>
-    {{end}}{{if or .VersionName .VersionCode}}<dt>Version</dt><dd>{{if .VersionName}}{{.VersionName}} {{end}}{{if .VersionCode}}(code {{.VersionCode}}){{end}}</dd>
-    {{end}}{{if .SignerSHA256}}<dt>Signer SHA-256</dt><dd><code class="apps-digest">{{.SignerSHA256}}</code></dd>
-    {{end}}{{if .Path}}<dt>File</dt><dd><code>{{.Path}}</code></dd>
-    {{end}}</dl>
-  {{end}}{{if .Status.Files}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#apps-section" hx-swap="outerHTML" hx-disabled-elt="find button" aria-label="Install an app on {{.Worker}}">
-    <label class="check" for="apps-allow-new"><input type="checkbox" name="allow_new" id="apps-allow-new" value="1"> Allow a new app (not installed yet), or a reinstall of the same version</label>
+  {{end}}{{if .Status.AppError}}<p class="notice notice-warning" role="status">The app reported an error: {{.Status.AppError}}</p>
+  {{end}}{{with .Job}}<h3>Install job</h3>
+  {{template "app_job_facts" .}}
+  {{else}}{{if and .Last (not .Jobs)}}<h3>Last install</h3>
+  {{template "app_job_facts" .Last}}
+  {{end}}{{end}}{{if .Jobs}}<h3>Install jobs</h3>
+  <div class="table-wrap"><table class="table" data-apps-jobs>
+    <thead><tr><th scope="col">Job</th><th scope="col">App</th><th scope="col">Phase</th><th scope="col">Cause and next action</th></tr></thead>
+    <tbody>{{range .Jobs}}<tr data-apps-job="{{.JobID}}" data-apps-phase="{{.Phase}}"><td><code class="apps-digest">{{.JobID}}</code></td><td>{{if .Label}}{{.Label}}{{else if .Package}}<code>{{.Package}}</code>{{else}}<code>{{.Path}}</code>{{end}}</td><td>{{.Phase}}{{if .Position}} (place {{.Position}}){{end}}</td><td>{{.Text}}{{if .Reason}}<br><span class="muted">{{.Reason}}{{if .ReasonCode}} ({{.ReasonCode}}){{end}}</span>{{end}}{{if .NextAction}}<br>Next: {{.NextAction}}{{end}}</td></tr>
+    {{end}}</tbody>
+  </table></div>
+  {{end}}{{if eq .Status.FilesState "unavailable"}}<p class="notice notice-warning" role="status">The Minion files folder cannot be listed: {{.Status.FilesReason}}</p>
+  {{else}}{{if .Status.Dir}}<p><code>Minion files/{{.Status.Dir}}</code> &middot; <a href="{{.UpURL}}" hx-get="{{.UpURL}}" hx-target="#apps-section" hx-swap="outerHTML">Up one folder</a></p>
+  {{end}}{{if or .Status.Files .DirURLs}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#apps-section" hx-swap="outerHTML" hx-disabled-elt="find button" aria-label="Install an app on {{.Worker}}">
+    <input type="hidden" name="submission" value="{{.Submission}}"><input type="hidden" name="dir" value="{{.Status.Dir}}">
     <div class="table-wrap"><table class="table">
       <thead><tr><th scope="col">APK file</th><th scope="col">Size</th><th scope="col"><span class="sr-only">Install</span></th></tr></thead>
-      <tbody>{{range .Status.Files}}<tr><td><code>{{.Path}}</code></td><td>{{.Size}} bytes</td><td><button type="submit" class="btn" name="path" value="{{.Path}}" data-control="app-install">Install</button></td></tr>
+      <tbody>{{range .DirURLs}}<tr><td><a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#apps-section" hx-swap="outerHTML"><code>{{.Path}}/</code></a></td><td>folder</td><td></td></tr>
+      {{end}}{{range .Status.Files}}<tr><td><code>{{.Path}}</code></td><td>{{.Size}} bytes</td><td><button type="submit" class="btn" name="path" value="{{.Path}}" data-control="app-install">Install</button></td></tr>
       {{end}}</tbody>
     </table></div>
   </form>
-  {{else}}<p class="muted">No .apk file at the top of the Minion files folder. Copy one there first: <code>minion files push --target {{.Worker}}:&lt;session&gt; ./app.apk</code>.</p>
-  {{end}}<p class="help">Android asks once on the device for an app Minion did not install: press Install &lt;app&gt; on the Minion screen. Updates of apps Minion installed are silent on Android 12 and newer. An update needs the same signer and a version that is not lower.</p>
+  {{if .MoreURL}}<p><a href="{{.MoreURL}}" hx-get="{{.MoreURL}}" hx-target="#apps-section" hx-swap="outerHTML">More files</a></p>
+  {{end}}{{else}}<p class="muted">No .apk file in this folder of Minion files. Copy one there first: <code>minion files push --target {{.WorkerID}} ./app.apk</code> (no session needed).</p>
+  {{end}}{{end}}{{if .LimitText}}<p class="help">{{.LimitText}}</p>
+  {{end}}<p class="help">Install installs a new app or updates an installed one; the same version shows as already installed. An update needs the same signer and a version that is not lower. Android may still ask on the device for an app Minion did not install.</p>
   {{end}}
 </section>{{end}}{{end}}
+
+{{define "app_job_facts"}}<dl class="facts" data-apps-last="{{.Outcome}}">
+    {{if .JobID}}<dt>Job</dt><dd><code class="apps-digest">{{.JobID}}</code></dd>
+    {{end}}<dt>Outcome</dt><dd>{{.Text}}</dd>
+    {{if .Phase}}<dt>Phase</dt><dd>{{.Phase}}{{if .Position}} (place {{.Position}} in the queue){{end}}</dd>
+    {{end}}{{if .Reason}}<dt>Cause</dt><dd>{{.Reason}}{{if .ReasonCode}} ({{.ReasonCode}}){{end}}</dd>
+    {{end}}{{if .NextAction}}<dt>Next</dt><dd>{{.NextAction}}</dd>
+    {{end}}{{if .Deadline}}<dt>Expires</dt><dd>{{.Deadline}}</dd>
+    {{end}}{{if or .Label .Package}}<dt>App</dt><dd>{{if .Label}}{{.Label}} {{end}}{{if .Package}}<code>{{.Package}}</code>{{end}}</dd>
+    {{end}}{{if or .VersionName .VersionCode}}<dt>Version</dt><dd>{{if .VersionName}}{{.VersionName}} {{end}}{{if .VersionCode}}(code {{.VersionCode}}){{end}}</dd>
+    {{end}}{{if .SignerSHA256}}<dt>Signer SHA-256</dt><dd><code class="apps-digest">{{.SignerSHA256}}</code></dd>
+    {{end}}{{if .Path}}<dt>File</dt><dd><code>{{.Path}}</code></dd>
+    {{end}}</dl>{{end}}

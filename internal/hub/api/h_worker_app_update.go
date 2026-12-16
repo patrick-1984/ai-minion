@@ -14,7 +14,7 @@ import (
 // WorkerAppUpdateStore is the port of worker_app_update_set; *store.Store
 // implements it.
 type WorkerAppUpdateStore interface {
-	SetWorkerAppUpdate(ctx context.Context, workerID, policy, by string) error
+	SetWorkerAppUpdateMigrating(ctx context.Context, workerID, policy, by string) (bool, error)
 }
 
 var _ WorkerAppUpdateStore = (*store.Store)(nil)
@@ -26,18 +26,25 @@ var _ WorkerAppUpdateStore = (*store.Store)(nil)
 // the user id of the administrator: an automatic update is sent later with
 // that person's rights as they are then, so a former administrator's choice
 // sends nothing. An act-as session and a Worker identity are refused.
-func RegisterWorkerAppUpdate(r *Registry, st WorkerAppUpdateStore) error {
+//
+// The device's legacy Ask is migrated in the same assignment (AND-38): the Hub
+// keeps the administrator's choice and deliver tells the connected device to
+// switch its own setting to Automatic (nil: on its next connection).
+func RegisterWorkerAppUpdate(r *Registry, st WorkerAppUpdateStore, deliver func(workerID string)) error {
 	if st == nil {
 		return errors.New("api: worker_app_update_set needs a store")
 	}
-	h := workerAppUpdateHandlers{st: st}
+	h := workerAppUpdateHandlers{st: st, deliver: deliver}
 	if err := HandleTyped(r, ops.OpWorkerAppUpdateSet, h.set); err != nil {
 		return fmt.Errorf("api: register worker app update: %w", err)
 	}
 	return nil
 }
 
-type workerAppUpdateHandlers struct{ st WorkerAppUpdateStore }
+type workerAppUpdateHandlers struct {
+	st      WorkerAppUpdateStore
+	deliver func(workerID string)
+}
 
 var errWorkerAppUpdateNotAllowed = NewError(proto.CodeForbidden,
 	"only an administrator, acting as themselves, can change how the Hub updates this Worker")
@@ -48,11 +55,18 @@ func (h workerAppUpdateHandlers) set(ctx context.Context, c *Call, a ops.WorkerA
 		return ops.WriteResult{}, errWorkerAppUpdateNotAllowed
 	}
 	c.AuditDetail = "app_update=" + a.Policy
-	if err := h.st.SetWorkerAppUpdate(ctx, a.WorkerID, a.Policy, p.UserID); err != nil {
+	migrated, err := h.st.SetWorkerAppUpdateMigrating(ctx, a.WorkerID, a.Policy, p.UserID)
+	if err != nil {
 		if errors.Is(err, store.ErrWorkerNotFound) {
 			return ops.WriteResult{}, NewError(proto.CodeNotFound, "the Worker does not exist")
 		}
 		return ops.WriteResult{}, err
+	}
+	if migrated {
+		c.AuditDetail += " migrated_ask=true"
+		if h.deliver != nil {
+			h.deliver(a.WorkerID)
+		}
 	}
 	return delivered(), nil
 }

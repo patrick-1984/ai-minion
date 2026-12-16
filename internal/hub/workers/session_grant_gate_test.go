@@ -140,9 +140,10 @@ func TestDirectGrantsDoNotReachPipeOps(t *testing.T) {
 			t.Errorf("%s: principal %+v, grant key %q, %v; want the session principal", op, pr, key, err)
 		}
 	}
-	if len(directGrantOps) != 15 {
+	if len(directGrantOps) != 16 {
 		t.Errorf("%d operations take direct grants: D3 lists 8, session_keep_set (v0.24.0) is the ninth, the "+
-			"five file and app ops (v0.26.0) follow and target_resolve (epic E5) resolves among their targets", len(directGrantOps))
+			"five file and app ops (v0.26.0) follow, app_install_cancel (AND-19) joins them and target_resolve "+
+			"(epic E5) resolves among their targets", len(directGrantOps))
 	}
 }
 

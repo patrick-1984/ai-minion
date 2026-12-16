@@ -1025,3 +1025,23 @@ func TestAKeyOfAnOwnerWithoutGrantsIsInertUntilAGrantReturns(t *testing.T) {
 		t.Fatalf("key after the grant returned: %v", err)
 	}
 }
+
+// AND-06 (D3): KeyPrincipal gives the stored key's principal as it would
+// authenticate now; a revoked or unknown key is ErrInvalidKey.
+func TestKeyPrincipalFollowsRevocation(t *testing.T) {
+	h := newHarness(t)
+	res := mustCreate(t, h, session(h.alice), args([]ops.KeyResource{workerRef(h.wAlice)}, ops.ActionRead))
+	p, err := h.svc.KeyPrincipal(context.Background(), res.Info.ID)
+	if err != nil || p.Kind != authz.KindAPIKey || p.KeyID != res.Info.ID {
+		t.Fatalf("principal = %+v, %v", p, err)
+	}
+	if err := h.svc.Revoke(context.Background(), session(h.alice), res.Info.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.svc.KeyPrincipal(context.Background(), res.Info.ID); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("after revoke: %v", err)
+	}
+	if _, err := h.svc.KeyPrincipal(context.Background(), store.NewID()); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("unknown key: %v", err)
+	}
+}

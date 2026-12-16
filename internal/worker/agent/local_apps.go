@@ -22,7 +22,7 @@ import (
 // forwardsApp reports whether a local app_install or app_install_status
 // names another Worker than self.
 func forwardsApp(op string, raw json.RawMessage, self string) bool {
-	if op != ops.OpAppInstall && op != ops.OpAppInstallStatus {
+	if !ops.IsAppInstallOp(op) {
 		return false
 	}
 	var a struct {
@@ -37,6 +37,16 @@ func decodeAppArgs(op string, raw json.RawMessage) (any, error) {
 	bad := apiErr(proto.CodeInvalidArgument, "", "the arguments of "+op+" cannot be read")
 	if op == ops.OpAppInstall {
 		var a ops.AppInstallArgs
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return nil, bad
+		}
+		if err := a.Validate(); err != nil {
+			return nil, apiErr(proto.CodeInvalidArgument, "", err.Error())
+		}
+		return a, nil
+	}
+	if op == ops.OpAppInstallCancel {
+		var a ops.AppInstallCancelArgs
 		if err := json.Unmarshal(raw, &a); err != nil {
 			return nil, bad
 		}

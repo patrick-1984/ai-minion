@@ -135,6 +135,16 @@ type WorkerRow struct {
 	// off, or empty for manual (worker_app_update_set).
 	Android   bool
 	AppUpdate string
+	// Unattended is true when an administrator assigned the Unattended
+	// preset (contract C1).
+	Unattended bool
+	// LocalPreviewOnly and NewSessionsOff are the connected Worker's own
+	// restrictions (AND-25: the side that owns a refusal).
+	LocalPreviewOnly, NewSessionsOff bool
+	// LocalFileTransfer and HubFiles are the device's and the Hub's sides of
+	// file transfer (gate finding 24).
+	LocalFileTransfer string
+	HubFiles          *ops.HubFileRule
 	// InstallsApps is true for an Android Worker that announced
 	// app.install.v1 and serves app_install (v0.25.0).
 	InstallsApps bool
@@ -1292,8 +1302,10 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			NewSessionRefused: w.NewSessionRefused,
 			SessionsSynced:    w.SessionsSynced, SessionsListError: w.SessionsListError,
 			LoginStartupOutdated: w.LoginStartupOutdated,
-			SelfUpdate:           proto.HasFeature(w.Features, proto.FeatureSelfUpdate),
-			Android:              w.OS == "android", AppUpdate: w.AppUpdate,
+			LocalPreviewOnly:     w.LocalPreviewOnly, NewSessionsOff: w.NewSessionsOff,
+			LocalFileTransfer: w.LocalFileTransfer, HubFiles: w.HubFiles,
+			SelfUpdate: proto.HasFeature(w.Features, proto.FeatureSelfUpdate),
+			Android:    w.OS == "android", AppUpdate: w.AppUpdate, Unattended: w.Unattended,
 			InstallsApps: workerInstallsApps(w),
 		})
 		if row := &d.Workers[len(d.Workers)-1]; d.Admin && w.Online && !w.Pending && (row.SelfUpdate || row.Android) {

@@ -91,7 +91,7 @@ func RegisterSessionControlCalls(cs *CallServer, rt SessionControlRouter) error 
 // reaches on call streams (v0.26.0): decided by the same rule as on the
 // master lane, a direct grant or an applicable master acceptance that covers
 // this caller, this target and this action.
-var FileAppCallOps = []string{ops.OpFileList, ops.OpFilePull, ops.OpFilePush, ops.OpAppInstall, ops.OpAppInstallStatus}
+var FileAppCallOps = []string{ops.OpFileList, ops.OpFilePull, ops.OpFilePush, ops.OpAppInstall, ops.OpAppInstallStatus, ops.OpAppInstallCancel}
 
 // registerFileAppCalls makes the [FileAppCallOps] available on call streams
 // for a calling session with a grant, routed through rt. A transfer that
@@ -109,6 +109,11 @@ func registerFileAppCalls(cs *CallServer, rt SessionControlRouter) error {
 				req.WorkerID = a.WorkerID
 				// The audit names the apps_install grant or acceptance row the
 				// final admission decided on.
+				req.appBasis = func(b authz.FileBasis) { c.grantIDs = appAuditIDs(b) }
+			case *ops.AppInstallCancelArgs:
+				// A cancellation is routed by its Worker and audited on the
+				// apps_install basis, as the install it cancels.
+				req.WorkerID = a.WorkerID
 				req.appBasis = func(b authz.FileBasis) { c.grantIDs = appAuditIDs(b) }
 			case *ops.AppInstallStatusArgs:
 				req.WorkerID = a.WorkerID

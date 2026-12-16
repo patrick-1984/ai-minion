@@ -102,7 +102,10 @@ func initRoute(ctx context.Context, env *Env) error {
 		WorkerHiddenSessions: st,
 		// How the Hub updates each Worker (v0.24.0): off refuses worker_update.
 		WorkerAppUpdate: st,
-		Codes:           &workers.SessionCodes{Store: st, Log: cfg.logger()},
+		// The Unattended preset (contract C1), listed for the Worker page.
+		WorkerUnattended: st,
+		HubFiles:         hubFileRule(settings, st),
+		Codes:            &workers.SessionCodes{Store: st, Log: cfg.logger()},
 	})
 	if err != nil {
 		return fmt.Errorf("route: %w", err)
@@ -122,7 +125,8 @@ func initRoute(ctx context.Context, env *Env) error {
 	// Central Worker update (v0.9.0): admin-only ops routed like the others
 	// (the dispatcher decides the action manage on the named Worker). Remote
 	// debug (v0.10.0): the owner or an admin (operate or manage), audited; the
-	// Worker itself refuses unless it allows it.
+	// Worker itself refuses unless it allows it. Connected pause (AND-09): the
+	// owner or an admin reads the work pause and resumes work.
 	// Device control (on-device adb) of an Android Worker: the Hub reads the
 	// status and can disable, never enable. The shell-power ops stay local to
 	// the Worker, which refuses them from the Hub.
@@ -131,7 +135,8 @@ func initRoute(ctx context.Context, env *Env) error {
 			return fmt.Errorf("route: %w", err)
 		}
 	}
-	for _, name := range []string{ops.OpWorkerUpdate, ops.OpWorkerUpdateStatus, ops.OpWorkerDebug, ops.OpWorkerLogs} {
+	for _, name := range []string{ops.OpWorkerUpdate, ops.OpWorkerUpdateStatus, ops.OpWorkerDebug, ops.OpWorkerLogs,
+		ops.OpWorkerPauseState, ops.OpWorkerResumeWork} {
 		if err := api.RegisterWorkerOp(handlers, name, rt); err != nil {
 			return fmt.Errorf("route: %w", err)
 		}
@@ -167,8 +172,60 @@ func initRoute(ctx context.Context, env *Env) error {
 	if err := api.RegisterWorkerHiddenSessions(handlers, st, az, hubPolicy); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}
-	// How the Hub updates a Worker (v0.24.0): administrators only.
-	if err := api.RegisterWorkerAppUpdate(handlers, st); err != nil {
+	// The Unattended preset of an Android Worker (contract C1, D10):
+	// administrators only. A change is sent live on the Worker's
+	// authenticated connection (hub.policy) and acknowledged after the
+	// device stored it; the welcome carries it for the initial state.
+	reg := svc.Registry()
+	reg.OnAdd(func(info workers.Online, _ workers.OpSession) {
+		// The platform of the signed hello, for the check of an offline Worker.
+		if err := st.SetWorkerPlatform(context.Background(), info.WorkerID, info.Facts.OS); err != nil {
+			cfg.logger().Warn("cannot record the Worker platform", "worker_id", info.WorkerID, "error", err.Error())
+		}
+	})
+	deliveryCtx, stopDelivery := context.WithCancel(context.Background())
+	env.OnStop(func(context.Context) error { stopDelivery(); return nil })
+	delivery := workers.NewPolicyDelivery(deliveryCtx, st, reg, cfg.logger())
+	// Gate finding 24: the Hub's side of file transfer reaches the app too,
+	// and a change of the Hub-wide policy is offered to every Android Worker.
+	delivery.UseFiles(hubFileRule(settings, st))
+	settings.OnChange([]string{config.KeyFileTransferPolicy}, nil, func(ctx context.Context, _ *config.Resolver) error {
+		if err := st.BumpAndroidPolicyRevisions(ctx); err != nil {
+			return err
+		}
+		delivery.DeliverAll()
+		return nil
+	})
+	// How the Hub updates a Worker (v0.24.0, AND-37/38): administrators only;
+	// a legacy Ask migrated by the assignment is delivered live (hub.policy).
+	if err := api.RegisterWorkerAppUpdate(handlers, st, delivery.Deliver); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
+	if err := api.RegisterWorkerUnattended(handlers, st, api.WorkerUnattendedDeps{
+		HubHidden: hubPolicy,
+		Platform: func(ctx context.Context, workerID string) (string, error) {
+			if on, ok := reg.Get(workerID); ok && on.Facts.OS != "" {
+				return on.Facts.OS, nil
+			}
+			return st.WorkerPlatform(ctx, workerID)
+		},
+		Deliver: delivery.Deliver,
+		State: func(ctx context.Context, workerID string) string {
+			del, ok, err := st.WorkerPolicyDelivery(ctx, workerID)
+			if err != nil {
+				return ""
+			}
+			on, online := reg.Get(workerID)
+			return workers.PolicyState(del, ok, on, online)
+		},
+	}); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
+	// What the caller may do on a Worker now (AND-23, D9): the same
+	// authorization and user-managed switch as the Router, per action.
+	if err := api.RegisterWorkerRights(handlers, api.WorkerRightsDeps{
+		Decider: az, UserManaged: userManaged(st), APIKey: st.APIKeyByID,
+	}); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}
 	// The same router resolves the human form of a target (pi-1:minion-3)
@@ -221,4 +278,23 @@ func complianceMonitor(env *Env) *compliance.Monitor {
 		return o.Compliance
 	}
 	return nil
+}
+
+// hubFileRule is the Hub's side of file transfer for one Worker (gate
+// finding 24): the Hub-wide file_transfer_policy, read live (a value that
+// does not resolve counts as off, as the transfer service reads it), with the
+// Hub's per-Worker mode.
+func hubFileRule(settings *SettingsService, st *store.Store) func(ctx context.Context, workerID string) (ops.HubFileRule, error) {
+	resolver := settings.Resolver()
+	return func(ctx context.Context, workerID string) (ops.HubFileRule, error) {
+		policy := ops.FileModeOff
+		if r, err := resolver.Resolve(config.KeyFileTransferPolicy); err == nil && r.Value != "" {
+			policy = r.Value
+		}
+		mode, err := st.WorkerFileMode(ctx, workerID)
+		if err != nil {
+			return ops.HubFileRule{}, err
+		}
+		return ops.HubFileRuleOf(policy, mode), nil
+	}
 }

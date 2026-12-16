@@ -1277,3 +1277,24 @@ func TestLongHelpExplainsHubOnlyOpsAndSessionsListTarget(t *testing.T) {
 		t.Errorf("sessions_list help: %s", h)
 	}
 }
+
+// AND-40: the help of every generated command names the layers that can
+// refuse it: the Hub, the Worker for a Worker op, and the MCP client; a Hub
+// operation is no MCP tool.
+func TestHelpNamesTheRefusingLayers(t *testing.T) {
+	send, _ := ops.Lookup(ops.OpSendText)
+	h := refusalLayers(send)
+	for _, want := range []string{"the Hub:", "the Worker:", "--allow-writes", "minion claude allow", "do not depend on it"} {
+		if !strings.Contains(h, want) {
+			t.Errorf("send_text lacks %q:\n%s", want, h)
+		}
+	}
+	snap, _ := ops.Lookup(ops.OpSessionSnapshot)
+	if h := refusalLayers(snap); !strings.Contains(h, "also when read-only") {
+		t.Errorf("session_snapshot:\n%s", h)
+	}
+	set, _ := ops.Lookup(ops.OpSettingsSet)
+	if h := refusalLayers(set); strings.Contains(h, "the Worker:") || !strings.Contains(h, "no tool of minion mcp") {
+		t.Errorf("settings_set:\n%s", h)
+	}
+}

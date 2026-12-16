@@ -349,6 +349,8 @@ func resetPairing(ctx context.Context, o ResetOptions, rep *ResetReport) error {
 		return fmt.Errorf("reset the Worker state: %w", err)
 	}
 	rep.WasEnrolled, rep.ShareCleared = pr.Enrollment, pr.Share
+	// The Hub policy of the device belonged to that pairing (D10).
+	ForgetHubPolicy(o.StateDir)
 	return nil
 }
 

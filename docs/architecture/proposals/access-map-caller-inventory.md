@@ -107,7 +107,10 @@ the `source_proof` when the request names its calling session.
 | adb_status | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | answer | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
 | app_install | K1 K2 K4 K5 K7 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| app_install_cancel | K1 K2 K4 K5 K7 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | app_install_status | K1 K2 K4 K5 K7 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| app_job_v1 | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
+| diag_report_v1 | K3 | - | caller | caller | - | yes | no | no | 1024 KiB | hub |
 | file_list | K1 K2 K4 K5 K7 | files_pull | session | target | - | no | no | no | 1024 KiB | file_end |
 | file_pull | K1 K2 K4 K5 K7 | files_pull | session | target | leg_token, max_bytes, max_entries, transfer_id | no | yes | no | 1024 KiB | file_end |
 | file_push | K1 K2 K4 K5 K7 | files_push | session | target | leg_token, max_bytes, max_entries, transfer_id | no | yes | no | 1024 KiB | file_end |
@@ -130,6 +133,8 @@ the `source_proof` when the request names its calling session.
 | target_resolve | K3 K4 K5 K6 | - | workers | none | - | yes | no | no | 64 KiB | hub |
 | worker_debug | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_logs | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| worker_pause_state | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
+| worker_resume_work | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_retire | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
 | worker_update | K1 K2 | - | worker | worker_id | - | no | no | no | 1024 KiB | op_server |
 | worker_update_status | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |

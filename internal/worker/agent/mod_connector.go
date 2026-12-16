@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/patrick-1984/ai-minion/internal/version"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/diag"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -72,7 +74,7 @@ func (e *Executor) Features() []string {
 		out = append(out, proto.FeaturePipeCausal)
 	}
 	if e.handles(ops.OpSendText) {
-		out = append(out, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly)
+		out = append(out, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextShell)
 	}
 	if term.IsVerbatim(e.host) {
 		out = append(out, proto.FeatureTextVerbatim)
@@ -85,12 +87,19 @@ func (e *Executor) Features() []string {
 	}
 	if e.filesAnnounced() {
 		out = append(out, proto.FeatureFilesV1)
+		if f := e.Files(); f != nil && f.WorkerScope() {
+			out = append(out, proto.FeatureFilesWorkerScopeV1)
+		}
 	}
 	if e.appInstall.Load() != nil {
-		out = append(out, proto.FeatureAppInstallV1)
+		out = append(out, proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1)
 	}
 	return proto.NormaliseFeatures(out)
 }
+
+// hubPolicyFile is true for the build that keeps the device's Hub policy for
+// an app (the Android app, D10); tests set it.
+var hubPolicyFile = runtime.GOOS == "android"
 
 // connectorDeps are the seams of the connector module that tests replace.
 type connectorDeps struct {
@@ -198,10 +207,22 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		// The Worker of a Claude app has no presence record to publish to.
 		rcv.SetUnavailable()
 	}
+	// D10: the Android app build keeps the Hub policy of its device and
+	// takes it live (hub.policy control frame).
+	var hubPol *HubPolicyReceiver
+	if hubPolicyFile && s.StateDir != "" {
+		hubPol = NewHubPolicyReceiver(s.StateDir, policy.WorkerID)
+		if err := Provide(env, hubPol); err != nil {
+			return nil, err
+		}
+	}
 	{
 		baseFeatures := features
 		features = func() []string {
 			out := baseFeatures()
+			if hubPol != nil {
+				out = append(append([]string(nil), out...), proto.FeatureHubPolicyV1)
+			}
 			if rcv.Ready() {
 				out = append(append([]string(nil), out...), proto.FeatureUsageReadbackV1)
 			}
@@ -218,12 +239,77 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		hostInfo.applyTo(&f)
 		applyListHealth(&f, health)
 		f.LoginStartupOutdated = s.LoginStartupOutdated
+		// The Worker's own restrictions, so the Hub names the side of a
+		// refusal (AND-25).
+		f.LocalPreviewOnly, f.NewSessionsOff = policy.LocalPreviewOnly(), !policy.NewSessionsAllowed()
+		if fs := ex.Files(); fs != nil && fs.Announce() {
+			f.FileTransfer = fs.Mode()
+		}
 		return f
 	}
 	dbg := setupDebugRemote(log, s, ex)
+	// The diagnostics journal and the device status of the Android app
+	// (AND-08, AND-10, C2): read-only diagnostics for the owner and the
+	// administrators, independent of remote debug.
+	var journal *diag.Journal
+	var devStatus *diag.Watcher
+	if s.Managed.Android && s.StateDir != "" {
+		if j, err := diag.Open(s.StateDir); err != nil {
+			log.Warn("no diagnostics journal", "error", err.Error())
+		} else {
+			journal = j
+			dbg.journal = j
+		}
+		devStatus = diag.NewWatcher(s.StateDir, 0)
+	}
+	ldiag := newLinkDiag(journal, devStatus, log)
+	ldiag.fileMode = func() string {
+		if fs := ex.Files(); fs != nil && fs.Announce() {
+			return fs.Mode()
+		}
+		return ""
+	}
+	if su != nil {
+		su.planned = ldiag.Planned
+	}
+	{
+		baseFeatures := features
+		features = func() []string {
+			out := append(append([]string(nil), baseFeatures()...), proto.FeatureDiagReportV1, proto.FeatureUsageRestrictedV1)
+			if journal != nil {
+				out = append(out, proto.FeatureDiagReadV1)
+			}
+			if devStatus != nil {
+				out = append(out, proto.FeatureAndroidStatusV1)
+			}
+			return proto.NormaliseFeatures(out)
+		}
+	}
 	facts = withDebugFact(facts, dbg)
+	if devStatus != nil {
+		baseFacts := facts
+		facts = func() transport.WorkerFacts {
+			f := baseFacts()
+			if st := devStatus.Current(); st != nil {
+				f.AndroidStatus = &st
+			}
+			return f
+		}
+	}
 	// The saved pause applies from the first cycle.
 	pause := NewPauseService(s.StateDir, log)
+	// The Hub reads the work pause and resumes work (AND-09); registered
+	// before the connector so that the first hello announces both ops.
+	if pw := pause.Work(); pw != nil {
+		wr := &workPauseRemote{wp: pw}
+		if p := ex.Policy(); p != nil {
+			wr.workerID = p.WorkerID
+		}
+		wr.onChange = func(st ops.WorkPauseState) {
+			log.Info("work resumed through the Hub", "revision", st.Revision)
+		}
+		wr.register(ex)
+	}
 	c, err := NewConnector(ConnectorConfig{
 		Pause:                  pause.Gate(),
 		HubURL:                 hub.Server,
@@ -239,9 +325,25 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		PolicyLog: st,
 		OnWelcomeStored: func(w HubWelcome, hubPub ed25519.PublicKey) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)
+			// The app of this build reads the Unattended preset (C1).
+			if hubPol != nil && !w.Pending {
+				if _, err := WriteHubPolicyFile(s.StateDir, HubPolicyValues{Unattended: w.Policy.Unattended, MigrateAsk: w.Policy.MigrateAsk,
+					FilesSend: w.Policy.FilesSend, FilesReceive: w.Policy.FilesReceive}, time.Now()); err != nil {
+					log.Warn("cannot keep the Hub policy for the app", "error", err.Error())
+				}
+			}
 		},
-		OnHubPinChanged: rcv.Clear,
+		OnHubPinChanged: func() {
+			rcv.Clear()
+			// Another Hub: what the previous one said about this device is void.
+			if hubPol != nil {
+				ForgetHubPolicy(s.StateDir)
+			}
+		},
 		OnRevoked:       claudeRevoked(s, log, env.RequestStop),
+		Diag:            ldiag,
+		UsageRestrict:   ex.SetUsageRestricted,
+		OnNetworkChange: transport.HubDialNetworkChanged,
 		Policy:          policy,
 		Dialer:          d.dialer,
 		Clock:           d.clock,
@@ -255,6 +357,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 	}
 	if master != nil {
 		c.OnLink("master", master.serve)
+	}
+	if journal != nil {
+		c.SeedLastVerified(journal.LastConnected())
 	}
 	if err := Provide(env, enr); err != nil {
 		return nil, err
@@ -314,6 +419,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		defer close(done)
 		c.Run(loopCtx)
 	}()
+	if devStatus != nil {
+		go devStatus.Run(loopCtx)
+	}
 	// Old identities that `minion worker up --new-key` replaced are revoked
 	// at their Hub from here, with the same dialer (Story 4.7).
 	ret, err := NewRetirer(RetirerConfig{

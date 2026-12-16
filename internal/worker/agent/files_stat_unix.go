@@ -64,3 +64,25 @@ func freeSpace(fd int) (avail, total int64, err error) {
 	bs := int64(st.Bsize)                                    //nolint:gosec,unconvert // the block size fits
 	return int64(st.Bavail) * bs, int64(st.Blocks) * bs, nil //nolint:gosec // the counts fit
 }
+
+// fsSpace returns the available and total bytes and the device of the file
+// system of the directory dir.
+func fsSpace(dir string) (avail, total int64, dev uint64, err error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer func() { _ = f.Close() }()
+	avail, total, err = freeSpace(int(f.Fd())) //nolint:gosec // a descriptor fits in int
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+		dev = uint64(st.Dev) //nolint:gosec,unconvert // int32 on darwin
+	}
+	return avail, total, dev, nil
+}
