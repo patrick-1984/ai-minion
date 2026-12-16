@@ -821,7 +821,14 @@ func (r StatusReport) registrationRows() [][2]string {
 	if v.Refused != "" {
 		add("Sign-in refused", RegistrationRefusalText(v.Refused))
 	}
+	add("Identity provider", v.ProviderName)
 	add("Signed in as", v.Account)
+	if v.Account != "" {
+		// D7: the owner is decided at approval; an administrator may assign
+		// the Worker to another user than the account that signed in.
+		add("Owner", "decided by the Hub at approval (usually the Hub user of "+v.Account+")")
+	}
+	add("Request expires", v.RequestExpiresAt)
 	add("Confirmation code", v.ConfirmationCode)
 	add("Approve at", v.ApproveURL)
 	add("Registration error", v.Error)

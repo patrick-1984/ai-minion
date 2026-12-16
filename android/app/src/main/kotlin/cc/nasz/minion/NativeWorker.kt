@@ -403,6 +403,7 @@ internal class NativeWorker(private val context: Context) {
                 signInExpiresAt = json.optString("signin_expires_at"), qr = modules(json.optJSONArray("qr")),
                 account = json.optString("account"), confirmationCode = json.optString("confirmation_code"),
                 approveUrl = json.optString("approve_url"), refused = json.optString("refused"), error = json.optString("error"),
+                providerName = json.optString("provider_name"), requestExpiresAt = json.optString("request_expires_at"),
             )
         }
 

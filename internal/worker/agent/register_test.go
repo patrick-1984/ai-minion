@@ -224,7 +224,8 @@ func pageFrame(hub, requestID string) proto.RegisterPending {
 
 func approvalFrame(hub, requestID string) proto.RegisterPending {
 	return proto.RegisterPending{RequestID: requestID, RequestNonce: regNonceText, State: proto.RegisterAwaitingApproval,
-		Identity: "alice@example.com", ApproveURL: hub + "/register/" + requestID}
+		Identity: "alice@example.com", ApproveURL: hub + "/register/" + requestID,
+		ProviderName: "Example ID", RequestExpiresAt: "2026-12-22T10:00:00.000Z"}
 }
 
 func (w *codeWorker) registerer(t *testing.T, hubURL string, opts ...func(*RegisterConfig)) *Registerer {
@@ -371,6 +372,10 @@ func TestWorkerRegisterDeviceSignIn(t *testing.T) {
 	want, _ := identity.ConfirmCode(root, key.Public(), regNonce)
 	if v.Account != "alice@example.com" || v.ConfirmationCode != want || v.ApproveURL != h.url()+"/register/req-1" || v.SignInCode != "" {
 		t.Fatalf("approval view %+v (code %s)", v, want)
+	}
+	// D7: the provider and the request deadline pass through.
+	if v.ProviderName != "Example ID" || v.RequestExpiresAt != "2026-12-22T10:00:00.000Z" {
+		t.Fatalf("approval metadata %+v", v)
 	}
 	if rec, _ := w.registerRecord(t); rec.State != store.RegisterAwaitingApproval {
 		t.Fatalf("record %+v", rec)
