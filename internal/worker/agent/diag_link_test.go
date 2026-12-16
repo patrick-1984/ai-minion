@@ -137,7 +137,7 @@ func TestExecutorUsageRestricted(t *testing.T) {
 	}
 	_, err := ex.Execute(context.Background(), Request{Op: ops.OpSessionsList, Args: json.RawMessage(`{}`), Origin: hub})
 	var ae *APIError
-	if !errors.As(err, &ae) || !strings.Contains(ae.Message, "Usage registration pending") {
+	if !errors.As(err, &ae) || !strings.Contains(ae.Message, "could not read its usage monitoring state") {
 		t.Fatalf("err = %v", err)
 	}
 	// The local caller on the device is not restricted.

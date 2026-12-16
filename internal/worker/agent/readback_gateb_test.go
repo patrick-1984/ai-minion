@@ -71,7 +71,7 @@ func TestConnectorReportsTheWelcomeBeforeServing(t *testing.T) {
 	}
 	var got atomic.Pointer[seen]
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageEnabled
+		c.UsageEnabled = f.st.UsageEnabled
 		c.OnWelcomeStored = func(w HubWelcome, _ ed25519.PublicKey) { got.Store(&seen{owner: w.OwnerID, pending: w.Pending}) }
 		c.Out = &logBuf{}
 	})
@@ -460,7 +460,7 @@ func TestPinChangeClearsUsageEvenWhenTheHubAnswersNotEnrolled(t *testing.T) {
 func TestHubLinkForgetsRegistrationPendingAfterAnEnrollmentWipe(t *testing.T) {
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageEnabled
+		c.UsageEnabled = f.st.UsageEnabled
 		c.Out = &logBuf{}
 	})
 	w := okWelcome()

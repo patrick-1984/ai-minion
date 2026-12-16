@@ -19,7 +19,7 @@ func TestUsageEnrollmentReportsAllSessionsAfterApprovalWithoutRecordingAcceptanc
 	e := newEnv(t)
 	e.ex.registerUsage(f.st)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageEnabled
+		c.UsageEnabled = f.st.UsageEnabled
 		c.UsageRestrict = e.ex.SetUsageRestricted
 		c.Out = notices
 	})
@@ -81,7 +81,7 @@ func TestUsageEnrollmentReportsAllSessionsAfterApprovalWithoutRecordingAcceptanc
 func TestUsageEnrollmentKeepsLegacyHubLinkWithoutOptIn(t *testing.T) {
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageEnabled
+		c.UsageEnabled = f.st.UsageEnabled
 	})
 	var links atomic.Int32
 	f.conn.OnLink("legacy-verification", func(*Link) { links.Add(1) })
@@ -101,7 +101,7 @@ func TestUsageEnrollmentKeepsLegacyHubLinkWithoutOptIn(t *testing.T) {
 func TestUsageEnrollmentRejectsUnknownNewerPolicy(t *testing.T) {
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = func(context.Context, string) (bool, error) { return true, nil }
+		c.UsageEnabled = func(context.Context, string) (bool, error) { return true, nil }
 	})
 	w := okWelcome()
 	w.UsagePolicy = ops.UsageVersion + 1

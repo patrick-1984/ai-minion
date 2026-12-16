@@ -51,7 +51,7 @@ func TestProductionHubRejectsStaleMasterLease(t *testing.T) {
 		HubURL: hub.url, Name: source.name, Enrollment: enrollment, Key: enrollment.LoadKey, Dialer: agent.NewHubDialer(),
 		Features:           func() []string { return []string{proto.FeatureMasterSessionV1} },
 		Backoff:            &transport.Backoff{Initial: 10 * time.Millisecond, Max: 80 * time.Millisecond},
-		ConsumeUsageIntent: st.ConsumeUsageIntent, UsageConsent: st.UsageConsent, UsageConnectionAllowed: st.UsageConnectionAllowed,
+		ConsumeUsageIntent: st.ConsumeUsageIntent, UsageConsent: st.UsageConsent, UsageEnabled: st.UsageEnabled,
 	})
 	must(t, err)
 	links := make(chan *agent.Link, 4)

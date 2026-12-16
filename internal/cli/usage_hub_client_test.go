@@ -57,9 +57,9 @@ func TestUsageCLILocalReviewAndAcceptance(t *testing.T) {
 	}
 	checkGrant := func(want bool) {
 		t.Helper()
-		allowed, err := st.UsageConnectionAllowed(ctx, enrollment.WorkerID)
+		allowed, err := st.UsageEnabled(ctx, enrollment.WorkerID)
 		if err != nil || allowed != want {
-			t.Fatalf("connection admission = %t, %v, want %t", allowed, err, want)
+			t.Fatalf("usage reporting = %t, %v, want %t", allowed, err, want)
 		}
 		granted, err := st.UsageRegistration(ctx, enrollment.WorkerID)
 		if err != nil || granted != want {

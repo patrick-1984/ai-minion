@@ -63,7 +63,7 @@ func TestUsageBaselineMigrationWaitsForAuthenticatedWelcome(t *testing.T) {
 	}
 }
 
-func TestUsageMigrationGrandfathersExistingEnrollmentAndFencesChanges(t *testing.T) {
+func TestUsageMigrationPreservesEnrollmentAndFencesExplicitAcceptance(t *testing.T) {
 	legacy := fstest.MapFS{}
 	entries, err := fs.ReadDir(workerMigrations, migrationsDir)
 	if err != nil {
@@ -102,12 +102,8 @@ func TestUsageMigrationGrandfathersExistingEnrollmentAndFencesChanges(t *testing
 				t.Fatal(err)
 			}
 			s := openStore(t, dir)
-			check := func(worker string, allowed, consented bool) {
+			check := func(worker string, consented bool) {
 				t.Helper()
-				gotAllowed, err := s.UsageConnectionAllowed(ctx, worker)
-				if err != nil || gotAllowed != allowed {
-					t.Fatalf("link admission for %s = %t, %v, want %t", worker, gotAllowed, err, allowed)
-				}
 				gotConsent, err := s.UsageRegistration(ctx, worker)
 				if err != nil || gotConsent != consented {
 					t.Fatalf("telemetry consent for %s = %t, %v, want %t", worker, gotConsent, err, consented)
@@ -120,7 +116,7 @@ func TestUsageMigrationGrandfathersExistingEnrollmentAndFencesChanges(t *testing
 			if err := s.UpdateWelcome(ctx, welcome); err != nil {
 				t.Fatal(err)
 			}
-			check(welcome.WorkerID, prior.WorkerID != "", false)
+			check(welcome.WorkerID, false)
 			accept := func(owner string) {
 				t.Helper()
 				en, err := s.LoadEnrollment(ctx)
@@ -130,7 +126,7 @@ func TestUsageMigrationGrandfathersExistingEnrollmentAndFencesChanges(t *testing
 				if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, owner); err != nil {
 					t.Fatal(err)
 				}
-				check(en.WorkerID, true, true)
+				check(en.WorkerID, true)
 			}
 			accept(welcome.Owner)
 
@@ -139,7 +135,7 @@ func TestUsageMigrationGrandfathersExistingEnrollmentAndFencesChanges(t *testing
 			if err := s.UpdateWelcome(ctx, welcome); err != nil {
 				t.Fatal(err)
 			}
-			check(welcome.WorkerID, false, false)
+			check(welcome.WorkerID, false)
 			if err := s.AcceptUsageRegistration(ctx, prior.HubPub, welcome.WorkerID, former); !errors.Is(err, ErrNotEnrolled) {
 				t.Fatalf("old owner accepted current policy: %v", err)
 			}
@@ -148,7 +144,7 @@ func TestUsageMigrationGrandfathersExistingEnrollmentAndFencesChanges(t *testing
 			if err := s.UpdatePin(ctx, pubKey(2), 1); err != nil {
 				t.Fatal(err)
 			}
-			check(welcome.WorkerID, false, false)
+			check(welcome.WorkerID, false)
 			if err := s.AcceptUsageRegistration(ctx, prior.HubPub, welcome.WorkerID, welcome.Owner); !errors.Is(err, ErrNotEnrolled) {
 				t.Fatalf("old Hub identity accepted current policy: %v", err)
 			}

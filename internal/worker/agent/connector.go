@@ -327,8 +327,7 @@ type Status struct {
 
 // Reason codes of a connected restricted state (AND-29).
 const (
-	// RestrictedUsagePending: the local usage registration of this
-	// enrollment is not accepted yet.
+	// RestrictedUsagePending: the Worker's local usage state could not be read.
 	RestrictedUsagePending = "usage_registration_pending"
 	// RestrictedUsagePolicy: the Hub asks for a newer usage registration
 	// policy than this Worker knows.
@@ -339,7 +338,7 @@ const (
 func RestrictedText(code string) string {
 	switch code {
 	case RestrictedUsagePending:
-		return "Usage registration pending: run minion worker config usage on this Worker to review the Hub's monitoring policy and accept this enrollment. Until then the Worker stays connected for diagnosis and signed updates only."
+		return "The Worker could not read its usage monitoring state. It stays connected for diagnosis and signed updates while it checks again."
 	case RestrictedUsagePolicy:
 		return "The Hub requires a newer usage registration policy: update this Worker. Until then it stays connected for diagnosis and signed updates only."
 	}
@@ -409,8 +408,8 @@ const AlarmHubIdentityChanged = "hub_identity_changed"
 type ConnectorConfig struct {
 	ConsumeUsageIntent func(context.Context, string, string, string, ed25519.PublicKey, int) error
 	UsageConsent       func(context.Context, string) string
-	// UsageConnectionAllowed verifies that the authenticated welcome activated baseline monitoring.
-	UsageConnectionAllowed func(context.Context, string) (bool, error)
+	// UsageEnabled verifies that the authenticated welcome activated baseline monitoring.
+	UsageEnabled func(context.Context, string) (bool, error)
 	// OnWelcomeStored, when set, is called after an authenticated welcome was
 	// stored and before the usage registration decides whether the link is
 	// served: the read-back receiver drops a document of another owner there.
@@ -508,8 +507,7 @@ type ConnectorConfig struct {
 type Connector struct {
 	cfg        ConnectorConfig
 	usageShown atomic.Bool
-	// regPending is true while the latest welcomed connection was closed by
-	// the usage registration gate (A72).
+	// regPending is true while the latest welcomed connection could not apply the Hub's usage policy.
 	regPending atomic.Bool
 	// regGen is the enrollment generation regPending was set for.
 	regGen atomic.Uint64
@@ -1371,8 +1369,8 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 		case w.UsagePolicy != ops.UsageVersion:
 			restricted = RestrictedUsagePolicy
 			usageNotice = "The Hub requires a newer usage registration policy; update this Worker."
-		case !w.Pending && c.cfg.UsageConnectionAllowed != nil:
-			allowed, err := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID)
+		case !w.Pending && c.cfg.UsageEnabled != nil:
+			allowed, err := c.cfg.UsageEnabled(ctx, w.WorkerID)
 			if err != nil {
 				restricted = RestrictedUsagePending
 				usageNotice = "The local usage registration could not be read. The Worker will check again."
@@ -1529,7 +1527,7 @@ wait:
 		case <-ctx.Done():
 			break wait
 		case <-usageCheck:
-			if _, err := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID); err == nil {
+			if _, err := c.cfg.UsageEnabled(ctx, w.WorkerID); err == nil {
 				c.log.Info("the local usage registration is readable again; reconnecting")
 				_ = att.Session.Close()
 				break wait

@@ -106,7 +106,7 @@ func TestUsageRestrictedKeepsTheLinkConnected(t *testing.T) {
 	unreadable.Store(true)
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = func(context.Context, string) (bool, error) {
+		c.UsageEnabled = func(context.Context, string) (bool, error) {
 			if unreadable.Load() {
 				return false, errors.New("test store unavailable")
 			}
@@ -166,7 +166,7 @@ func TestUsageRestrictedKeepsTheLinkConnected(t *testing.T) {
 func TestUsageRestrictedUnknownPolicyWithoutNegotiationCloses(t *testing.T) {
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageConnectionAllowed
+		c.UsageEnabled = f.st.UsageEnabled
 		c.UsageRestrict = func(string) {}
 	})
 	w := okWelcome()
@@ -186,7 +186,7 @@ func TestUsageRestrictedNewerPolicy(t *testing.T) {
 	var restricted atomic.Value
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = func(context.Context, string) (bool, error) { return true, nil }
+		c.UsageEnabled = func(context.Context, string) (bool, error) { return true, nil }
 		c.UsageRestrict = func(r string) { restricted.Store(r) }
 	})
 	w := okWelcome()

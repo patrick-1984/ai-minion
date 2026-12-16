@@ -61,18 +61,6 @@ func (s *Store) UsageGrantID(ctx context.Context, workerID string) (string, erro
 	return token, err
 }
 
-// UsageConnectionAllowed applies only when the authenticated Hub asks for
-// the metadata registration policy. Previously enrolled Workers retain their
-// original contract while coverage is explicitly marked pending.
-func (s *Store) UsageConnectionAllowed(ctx context.Context, workerID string) (bool, error) {
-	var allowed bool
-	err := s.db.QueryRowContext(ctx, `SELECT usage_required=0 OR usage_policy=1 FROM hub_enrollment WHERE id=1 AND worker_id=? AND worker_id<>''`, workerID).Scan(&allowed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return allowed, err
-}
-
 func (s *Store) UsageConsent(ctx context.Context, workerID string) string {
 	source, _ := s.UsageSource(ctx, workerID)
 	return source
