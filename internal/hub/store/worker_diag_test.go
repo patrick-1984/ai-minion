@@ -33,6 +33,12 @@ func TestWorkerDiagOwnerBound(t *testing.T) {
 	if string(row.DeviceStatus) != `{"schema":1}` || !row.DeviceStatusAt.Equal(at) || string(row.LastDisconnect) != `{"observed":"eof"}` {
 		t.Fatalf("row = %+v", row)
 	}
+	if err := s.SaveWorkerEarlierDisconnects(ctx, w.ID, w.OwnerID, []byte(`[{"conn":"c0"}]`)); err != nil {
+		t.Fatal(err)
+	}
+	if row, _ := s.WorkerDiag(ctx, w.ID, w.OwnerID); string(row.EarlierDisconnects) != `[{"conn":"c0"}]` || string(row.LastDisconnect) != `{"observed":"eof"}` {
+		t.Fatalf("earlier ends = %+v", row)
+	}
 	// A save under another owner is dropped; a read for another owner is empty.
 	if err := s.SaveWorkerDisconnect(ctx, w.ID, "someone-else", []byte(`{"observed":"closed"}`)); err != nil {
 		t.Fatal(err)
