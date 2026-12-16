@@ -828,6 +828,11 @@ func (h *Handler) serveConnect(ctx context.Context, c *Conn) error {
 	return c.Welcome(ctx, w)
 }
 
+// retireUnknownTarget is the target of every retirement of an unknown key in
+// the rate limiter: one shared bucket for the whole Hub, beside the bucket of
+// the client address (an empty target would skip the shared one).
+const retireUnknownTarget = "hub"
+
 // unknownKeyWithdrawer records the retirement of a key the Hub does not
 // know; *store.Store implements it.
 type unknownKeyWithdrawer interface {
@@ -850,7 +855,7 @@ func (h *Handler) retireUnknown(ctx context.Context, c *Conn) error {
 		return c.NotEnrolled()
 	}
 	if h.cfg.Limiter != nil {
-		if ok, _ := h.cfg.Limiter.Allow(ratelimit.PolicyRetireUnknown, c.ip, ""); !ok {
+		if ok, _ := h.cfg.Limiter.Allow(ratelimit.PolicyRetireUnknown, c.ip, retireUnknownTarget); !ok {
 			return c.Reject(proto.NewError(proto.CodeRateLimited, "too many retirements of unknown Worker keys; retry later"))
 		}
 	}

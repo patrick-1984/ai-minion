@@ -143,3 +143,41 @@ func TestRetirementOfAnUnknownKeyIsRateLimited(t *testing.T) {
 		t.Errorf("tombstone after a refused retirement: %v", err)
 	}
 }
+
+// rotatingLimiter is the real limiter seen from a new client address on
+// every call.
+type rotatingLimiter struct {
+	l *ratelimit.Limiter
+	n byte
+}
+
+func (r *rotatingLimiter) Allow(p ratelimit.Policy, _ netip.Addr, target string) (bool, time.Duration) {
+	r.n++
+	return r.l.Allow(p, netip.AddrFrom4([4]byte{198, 51, 100, r.n}), target)
+}
+
+type fixedClock struct{ t time.Time }
+
+func (c fixedClock) Now() time.Time { return c.t }
+
+// The retirements of unknown keys share one Hub-wide budget: from different
+// client addresses, the real limiter refuses the one past the budget.
+func TestRetirementOfAnUnknownKeyHasAHubWideLimit(t *testing.T) {
+	l, err := ratelimit.New(ratelimit.Config{Clock: fixedClock{time.Unix(1_700_000_000, 0)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newTestHub(t, func(o *ServiceOptions) { o.Limiter = &rotatingLimiter{l: l} })
+	budget := ratelimit.DefaultPolicies()[ratelimit.PolicyRetireUnknown].Target.Burst
+	for i := range budget + 1 {
+		key := newKey(t)
+		got := frameType(t, h.retireDial(t, key, proto.FeatureWorkerRetireV1))
+		want := proto.TypeRevoke
+		if i == budget {
+			want = proto.TypeError
+		}
+		if got != want {
+			t.Fatalf("retirement %d: frame type = %q, want %q", i+1, got, want)
+		}
+	}
+}
