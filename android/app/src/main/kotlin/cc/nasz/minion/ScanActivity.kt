@@ -142,17 +142,10 @@ class ScanActivity : Activity() {
         super.onDestroy()
     }
 
-    // The camera, and once per install the notifications (asked after a typed join; here before the scan, so that
-    // nothing is asked on the phone after it).
+    // Only the camera (AND-21: the notification setup lives in the recovery settings of the main screen).
     private fun askPermissions() {
         permissionAsked = true
-        val wanted = mutableListOf(Manifest.permission.CAMERA)
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-            !workerPreferences(this).getBoolean(NOTIFICATION_ASKED, false)) {
-            workerPreferences(this).edit().putBoolean(NOTIFICATION_ASKED, true).apply()
-            wanted.add(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        requestPermissions(wanted.toTypedArray(), PERMISSIONS)
+        requestPermissions(arrayOf(Manifest.permission.CAMERA), PERMISSIONS)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -609,8 +602,6 @@ class ScanActivity : Activity() {
     companion object {
         // The result that asks the main screen for the typed dialog.
         const val RESULT_TYPE_CODE = RESULT_FIRST_USER + 1
-        // Set once the notification permission was asked (the typed dialog asks it after a join).
-        internal const val NOTIFICATION_ASKED = "notification_asked"
         private const val PERMISSIONS = 7
         // At most about eight decodes a second.
         private const val DECODE_INTERVAL_MS = 120L

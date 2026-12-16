@@ -13,8 +13,6 @@ import java.io.File
 class AppJobRulesTest {
     @get:Rule val temp = TemporaryFolder()
 
-    private val name: (Int) -> String = { "status $it" }
-
     private fun job(state: String, session: Int = 7, committed: Boolean = false, recreated: Boolean = false, id: String = "j1") =
         AppJob(id, 1, state, packageName = "org.example", versionCode = 2, signer = "ab", sessionId = session,
             committed = committed, recreated = recreated)
@@ -22,9 +20,12 @@ class AppJobRulesTest {
     private fun cb(status: Int, session: Int = 7, job: String = "j1") = CallbackRecord(session, session, job, 1, status, "msg", 1000)
 
     @Test fun callbackRecordRoundTrips() {
-        val r = CallbackRecord(12, 12, "job-1", 3, -1, "line one\nline two", 42)
+        val r = CallbackRecord(12, 12, "job-1", 3, -1, "line one\nline two", 42, other = "com.example.verifier")
         val back = CallbackRecord.decode(r.encode())!!
         assertEquals(r.copy(message = "line one line two"), back)
+        // A record of the earlier eight-line format still reads (no other package).
+        val old = r.copy(other = "").encode().substringBeforeLast('\n')
+        assertEquals("", CallbackRecord.decode(old)!!.other)
         assertNull(CallbackRecord.decode("garbage"))
     }
 
@@ -49,30 +50,43 @@ class AppJobRulesTest {
 
     @Test fun callbacksMapToStates() {
         val installing = job(AppJobState.INSTALLING, committed = true)
-        assertEquals(AppJobRules.Callback.To(AppJobState.INSTALLED), AppJobRules.callback(installing, cb(0), false, name))
-        assertEquals(AppJobRules.Callback.Waiting, AppJobRules.callback(installing, cb(-1), true, name))
-        assertEquals(AppJobRules.Callback.LostConfirmation, AppJobRules.callback(installing, cb(-1), false, name))
-        val declined = AppJobRules.callback(installing, cb(3), false, name) as AppJobRules.Callback.To
+        assertEquals(AppJobRules.Callback.To(AppJobState.INSTALLED), AppJobRules.callback(installing, cb(0), false))
+        assertEquals(AppJobRules.Callback.Waiting, AppJobRules.callback(installing, cb(-1), true))
+        assertEquals(AppJobRules.Callback.LostConfirmation, AppJobRules.callback(installing, cb(-1), false))
+        // AND-03/AND-05: a bare abort is an abort with an unknown cause, never a human refusal.
+        val aborted = AppJobRules.callback(installing, cb(3), false) as AppJobRules.Callback.To
+        assertEquals(AppJobState.FAILED, aborted.state)
+        assertEquals("aborted_unknown", aborted.reasonCode)
+        // Android's own decline in its confirmation is a decline.
+        val declined = AppJobRules.callback(installing, cb(3).copy(message = "User rejected permissions"), false) as AppJobRules.Callback.To
         assertEquals(AppJobState.DECLINED, declined.state)
-        val failed = AppJobRules.callback(installing, cb(6), false, name) as AppJobRules.Callback.To
-        assertTrue(failed.state == AppJobState.FAILED && failed.reason.contains("status 6") && failed.reason.contains("msg"))
+        assertEquals("declined_on_device", declined.reasonCode)
+        // A block by Android or a verifier names the blocking package.
+        val blocked = AppJobRules.callback(installing, cb(2).copy(other = "com.android.vending"), false) as AppJobRules.Callback.To
+        assertEquals(AppJobState.REFUSED, blocked.state)
+        assertEquals("os_blocked", blocked.reasonCode)
+        assertTrue(blocked.reason.contains("com.android.vending"))
+        val incompatible = AppJobRules.callback(installing, cb(7), false) as AppJobRules.Callback.To
+        assertEquals("incompatible", incompatible.reasonCode)
+        val failed = AppJobRules.callback(installing, cb(6), false) as AppJobRules.Callback.To
+        assertTrue(failed.state == AppJobState.FAILED && failed.reason.contains("storage") && failed.reason.contains("msg"))
     }
 
     // Another session, another job or a repeated callback changes nothing.
     @Test fun foreignAndRepeatedCallbacksAreIgnored() {
         val installing = job(AppJobState.INSTALLING, committed = true)
-        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(installing, cb(0, session = 9), false, name))
-        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(installing, cb(0, job = "other"), false, name))
-        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(null, cb(0), false, name))
-        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(job(AppJobState.INSTALLED), cb(0), false, name))
-        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(job(AppJobState.FAILED), cb(3), false, name))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(installing, cb(0, session = 9), false))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(installing, cb(0, job = "other"), false))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(null, cb(0), false))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(job(AppJobState.INSTALLED), cb(0), false))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(job(AppJobState.FAILED), cb(3), false))
         // The replayed pending-action of a job that already waits keeps its in-memory confirmation.
-        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(job(AppJobState.WAITING, committed = true), cb(-1), false, name))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(job(AppJobState.WAITING, committed = true), cb(-1), false))
     }
 
     // A commit that won the race against a cancellation is a late success, reported accurately.
     @Test fun lateSuccessAfterCancel() {
-        val c = AppJobRules.callback(job(AppJobState.CANCELLED), cb(0), false, name) as AppJobRules.Callback.To
+        val c = AppJobRules.callback(job(AppJobState.CANCELLED), cb(0), false) as AppJobRules.Callback.To
         assertEquals(AppJobState.INSTALLED, c.state)
         assertEquals("installed_after_cancel", c.reasonCode)
     }

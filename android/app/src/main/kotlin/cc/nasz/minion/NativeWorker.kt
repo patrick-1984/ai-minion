@@ -175,9 +175,28 @@ internal class NativeWorker(private val context: Context) {
         frame.optString("type") == "op.result"
     }.getOrDefault(false)
 
-    private fun localCall(request: JSONObject): JSONObject =
+    // AND-02: one folder of the Minion files folder, with the Worker's confined listing and relative paths
+    // (worker_app_files_local). Throws with the Worker's message when it refuses.
+    fun appFiles(dir: String, cursor: String): JSONObject =
+        localResult(JSONObject().put("type", "op.request").put("op", "worker_app_files_local")
+            .put("args", JSONObject().put("dir", dir).put("cursor", cursor)), 5_000)
+
+    // AND-02: the local Install gesture of the files browser: the ordinary install intake with the local source
+    // (worker_app_install_local); the answer is the job (id, phase, reason). The Worker stages the APK before it
+    // answers, so this waits longer.
+    fun installLocal(path: String): JSONObject =
+        localResult(JSONObject().put("type", "op.request").put("op", "worker_app_install_local")
+            .put("args", JSONObject().put("path", path).put("intent", "install")), 120_000)
+
+    private fun localResult(request: JSONObject, timeoutMs: Int): JSONObject {
+        val frame = localCall(request, timeoutMs)
+        if (frame.optString("type") == "op.result") return frame.optJSONObject("result") ?: JSONObject()
+        throw IllegalStateException(frame.optString("message").ifBlank { "the Worker refused (${frame.optString("code")})" })
+    }
+
+    private fun localCall(request: JSONObject, timeoutMs: Int = 750): JSONObject =
         LocalSocket().use { socket ->
-            socket.soTimeout = 750
+            socket.soTimeout = timeoutMs
             socket.connect(LocalSocketAddress(controlSocket.path, LocalSocketAddress.Namespace.FILESYSTEM))
             check(socket.peerCredentials.uid == Process.myUid())
             val bytes = request.toString().toByteArray(UTF_8)

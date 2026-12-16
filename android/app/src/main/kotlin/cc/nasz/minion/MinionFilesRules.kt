@@ -1,0 +1,88 @@
+package cc.nasz.minion
+
+import java.io.File
+import java.util.Locale
+
+// The pure rules of the in-app Minion files browser (AND-02), free of Android
+// types so the JVM unit tests cover them.
+
+/** One row of a listed folder: a subfolder or an APK file, by its path relative to the Minion files folder. */
+internal data class FileRow(val path: String, val size: Long, val folder: Boolean) {
+    val name: String get() = path.substringAfterLast('/')
+}
+
+/** What a row of an APK offers. */
+internal enum class RowAction {
+    /** Another app: Install (the ordinary intake, local source) and Export to Downloads. */
+    INSTALL,
+    /** Minion itself: only the signed Update installs it; Export stays available. */
+    SIGNED_UPDATE,
+}
+
+internal object MinionFilesRules {
+    /** Where an export lands, relative to the shared storage root (MediaStore RELATIVE_PATH). */
+    const val EXPORT_DIR = "Download/Minion"
+    const val APK_MIME = "application/vnd.android.package-archive"
+
+    /**
+     * A path relative to the Minion files folder as the Worker's listing gives
+     * it: no leading slash, no backslash, no empty, "." or ".." part, bounded.
+     * The browser opens nothing else.
+     */
+    fun validRel(path: String, folder: Boolean = false): Boolean {
+        if (path.isEmpty()) return folder
+        if (path.length > 1024 || path.startsWith("/") || path.contains('\\') || path.contains('\u0000')) return false
+        return path.split('/').none { it.isEmpty() || it == "." || it == ".." }
+    }
+
+    /** The folder above [dir] ("" is the top). */
+    fun parent(dir: String): String = if (!dir.contains('/')) "" else dir.substringBeforeLast('/')
+
+    /**
+     * The file of [rel] inside [root], only when it stays inside once links
+     * are resolved; null otherwise.
+     */
+    fun confined(root: File, rel: String): File? {
+        if (!validRel(rel)) return null
+        val base = runCatching { root.canonicalFile }.getOrNull() ?: return null
+        val file = runCatching { File(base, rel).canonicalFile }.getOrNull() ?: return null
+        return if (file.path.startsWith(base.path + File.separator)) file else null
+    }
+
+    /** Minion's own APK goes to the signed Update, never to the ordinary installer. */
+    fun action(packageName: String?, own: String): RowAction = if (packageName == own) RowAction.SIGNED_UPDATE else RowAction.INSTALL
+
+    /** The display name of an export: the file's own name, without separators or control characters. */
+    fun exportName(rel: String): String {
+        val base = rel.substringAfterLast('/').filter { it >= ' ' && it != '/' && it != '\\' }.trim()
+        return base.ifEmpty { "minion-file.apk" }
+    }
+
+    /** The resulting location line shown after an export ("Download/Minion/name.apk"). */
+    fun exportLocation(displayName: String, relativePath: String?): String {
+        val dir = (relativePath ?: "$EXPORT_DIR/").trimEnd('/')
+        return "$dir/$displayName"
+    }
+
+    /** One line about the result of a local Install (the job the Worker answered with). */
+    fun installLine(label: String, phase: String, reason: String, id: String): String {
+        val state = when (phase) {
+            "queued" -> "queued"
+            "checking", "installing" -> "installing"
+            "waiting_for_android" -> "Android asks to confirm it on this device"
+            "installed" -> "installed"
+            "already_installed" -> "already installed"
+            "" -> "started"
+            else -> phase.replace('_', ' ')
+        }
+        val detail = if (reason.isBlank() || phase == "waiting_for_android") "" else ": $reason"
+        return "$label: $state$detail" + if (id.isBlank()) "" else " (job $id)"
+    }
+
+    /** A size for people. */
+    fun size(bytes: Long): String = when {
+        bytes >= 1L shl 20 -> String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0)
+        bytes >= 1L shl 10 -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
+        else -> "$bytes bytes"
+    }
+}

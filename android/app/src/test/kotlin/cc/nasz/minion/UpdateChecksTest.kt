@@ -1,6 +1,7 @@
 package cc.nasz.minion
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -137,6 +138,8 @@ class UpdateChecksTest {
         assertTrue(!UpdateChecks.selfSigned(listOf(""), ""))
     }
 
+    // AND-20: API 31/32, 33, 34, 35, 36 and 37 take incoming target floors 29, 30, 31, 33, 34 and 35; later
+    // releases are unknown, never guessed.
     @Test fun silentTargetSdkFollowsAndroid() {
         assertEquals(0, UpdateChecks.silentTargetSdk(29))
         assertEquals(0, UpdateChecks.silentTargetSdk(30))
@@ -145,7 +148,9 @@ class UpdateChecksTest {
         assertEquals(30, UpdateChecks.silentTargetSdk(33))
         assertEquals(31, UpdateChecks.silentTargetSdk(34))
         assertEquals(33, UpdateChecks.silentTargetSdk(35))
-        assertEquals(33, UpdateChecks.silentTargetSdk(36))
+        assertEquals(34, UpdateChecks.silentTargetSdk(36))
+        assertEquals(35, UpdateChecks.silentTargetSdk(37))
+        assertNull(UpdateChecks.silentTargetSdk(38))
     }
 
     @Test fun throttle() {
@@ -159,26 +164,68 @@ class UpdateChecksTest {
     }
 
     private fun decide(
-        policy: UpdatePolicy = UpdatePolicy.AUTOMATIC, canInstall: Boolean = true, selfSigned: Boolean = true, sdk: Int = 34,
+        policy: UpdatePolicy = UpdatePolicy.AUTOMATIC, selfSigned: Boolean = true, sdk: Int = 34,
         sessions: Int = 0, approved: Boolean = false, user: Boolean = false, wait: Long = 0,
-    ) = UpdateChecks.decide(policy, canInstall, selfSigned, sdk, sessions, approved, user, wait).first
+    ) = UpdateChecks.decide(policy, selfSigned, sdk, sessions, approved, user, wait).first
 
     @Test fun decisions() {
         assertEquals(Step.INSTALL, decide())
         // Off is the local veto, also over the button.
         assertEquals(Step.OFF, decide(policy = UpdatePolicy.OFF, user = true))
         assertEquals(Step.BLOCKED, decide(selfSigned = false, user = true))
-        assertEquals(Step.BLOCKED, decide(canInstall = false, user = true))
         assertEquals(Step.WAIT_APPROVAL, decide(policy = UpdatePolicy.ASK))
         assertEquals(Step.INSTALL, decide(policy = UpdatePolicy.ASK, user = true))
-        assertEquals(Step.WAIT_APPROVAL, decide(sdk = 30))
-        assertEquals(Step.WAIT_APPROVAL, decide(sdk = 29))
-        assertEquals(Step.INSTALL, decide(sdk = 30, user = true))
+        // AND-18: Android 10/11 go straight to the OS confirmation, no Minion approval step first.
+        assertEquals(Step.INSTALL, decide(sdk = 30))
+        assertEquals(Step.INSTALL, decide(sdk = 29))
+        // The silent-update throttle only where Android updates silently.
+        assertEquals(Step.INSTALL, decide(sdk = 30, wait = 5_000))
         assertEquals(Step.WAIT_IDLE, decide(sessions = 2))
         assertEquals(Step.WAIT_IDLE, decide(sessions = -1))
         assertEquals(Step.INSTALL, decide(sessions = 2, approved = true))
         assertEquals(Step.INSTALL, decide(sessions = 2, user = true))
         assertEquals(Step.WAIT_THROTTLE, decide(wait = 5_000))
         assertEquals(Step.INSTALL, decide(wait = 5_000, user = true))
+    }
+
+    private fun recover(state: String, committed: Boolean = true, live: Boolean = false, installed: Boolean = false,
+        ui: Boolean = false, recreated: Boolean = false) = SelfUpdateRules.recover(state, committed, live, installed, ui, recreated)
+
+    // AND-03: process replacement, lost callbacks and pending prompts: reconcile, never guess, never prompt twice.
+    @Test fun selfUpdateRecovery() {
+        // The update replaced the app: installed, whatever the state.
+        assertEquals(SelfUpdateRules.Recovery.Installed, recover(ApkUpdater.INSTALLING, installed = true))
+        assertEquals(SelfUpdateRules.Recovery.Installed, recover(ApkUpdater.NEEDS_CONFIRMATION, installed = true, ui = true))
+        // A committed session Android still holds: wait for its result.
+        assertEquals(SelfUpdateRules.Recovery.Wait, recover(ApkUpdater.INSTALLING, live = true))
+        // Died while streaming, never committed: no Android decision was possible, so it runs again.
+        assertEquals(SelfUpdateRules.Recovery.Retry, recover(ApkUpdater.INSTALLING, committed = false, live = true))
+        // Committed, gone, not installed, no stored result: interrupted (remote Retry), not a refusal.
+        val lost = recover(ApkUpdater.INSTALLING, live = false) as SelfUpdateRules.Recovery.Final
+        assertEquals(ApkUpdater.INTERRUPTED, lost.state)
+        assertEquals("session_lost", lost.code)
+        // Android's confirmation was shown and its session lives: it may still be open; wait, never relaunch.
+        assertEquals(SelfUpdateRules.Recovery.Wait, recover(ApkUpdater.NEEDS_CONFIRMATION, live = true, ui = true))
+        // Shown, then the session went without a result: an ambiguous abort, final, never looped.
+        val abandoned = recover(ApkUpdater.NEEDS_CONFIRMATION, live = false, ui = true) as SelfUpdateRules.Recovery.Final
+        assertEquals(ApkUpdater.ABORTED, abandoned.state)
+        assertFalse(abandoned.abandon)
+        // Never shown (the intent died with the process): one more attempt, then interrupted.
+        assertEquals(SelfUpdateRules.Recovery.Retry, recover(ApkUpdater.NEEDS_CONFIRMATION, live = true))
+        val twice = recover(ApkUpdater.NEEDS_CONFIRMATION, live = true, recreated = true) as SelfUpdateRules.Recovery.Final
+        assertEquals(ApkUpdater.INTERRUPTED, twice.state)
+        assertTrue(twice.abandon)
+        // Waiting and final states are kept as they are.
+        assertEquals(SelfUpdateRules.Recovery.Keep, recover(ApkUpdater.WAITING_IDLE, committed = false))
+        assertEquals(SelfUpdateRules.Recovery.Keep, recover(ApkUpdater.DECLINED, committed = false))
+    }
+
+    // AND-03: a committed session is lost only when two checks agree and nothing was installed (no time limit).
+    @Test fun lostNeedsTwoChecks() {
+        assertFalse(SelfUpdateRules.lost(committed = true, sessionLive = false, goneBefore = false, installed = false))
+        assertTrue(SelfUpdateRules.lost(committed = true, sessionLive = false, goneBefore = true, installed = false))
+        assertFalse(SelfUpdateRules.lost(committed = true, sessionLive = true, goneBefore = true, installed = false))
+        assertFalse(SelfUpdateRules.lost(committed = true, sessionLive = false, goneBefore = true, installed = true))
+        assertFalse(SelfUpdateRules.lost(committed = false, sessionLive = false, goneBefore = true, installed = false))
     }
 }

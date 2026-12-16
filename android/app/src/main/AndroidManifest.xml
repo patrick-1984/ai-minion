@@ -41,6 +41,9 @@
         <!-- The scan screen: reached only from the main screen; no intent filter, so no link or other app opens it. -->
         <activity android:name=".ScanActivity" android:exported="false" />
 
+        <!-- AND-02: the in-app Minion files browser; reached only from the main screen. -->
+        <activity android:name=".MinionFilesActivity" android:exported="false" />
+
         <service
             android:name=".WorkerService"
             android:exported="false"

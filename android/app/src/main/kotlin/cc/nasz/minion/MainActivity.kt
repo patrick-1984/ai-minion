@@ -1,6 +1,5 @@
 package cc.nasz.minion
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.UiModeManager
@@ -48,7 +47,8 @@ class MainActivity : Activity() {
     private var model = WorkerView()
     private var drawing = false
     private var television = false
-    private var installQuestion: AlertDialog? = null
+    // The token of the install-confirmation notification that opened this screen (AND-05); never an intent.
+    private var pendingToken: String? = null
     // The QR code on the screen, and the sign-in address the browser opens (phone or tablet); epic E2.
     private var qrShown: List<List<Boolean>>? = null
     private var signInPage = ""
@@ -68,8 +68,10 @@ class MainActivity : Activity() {
     private lateinit var usageStatus: TextView
     private lateinit var updateStatus: TextView
     private lateinit var installUpdate: Button
-    private lateinit var installApp: Button
+    private lateinit var appInstallStatus: TextView
+    private lateinit var minionFiles: Button
     private lateinit var allowInstalls: Button
+    private lateinit var allowNotifications: Button
     private lateinit var updatePolicy: Button
     private lateinit var share: CheckBox
     private lateinit var fileTransfer: CheckBox
@@ -122,9 +124,17 @@ class MainActivity : Activity() {
         television = getSystemService(UiModeManager::class.java).currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
         // The one-time start-on-boot question (A112) is gone: Enabled is the
         // default and the Enable / Disable buttons replace it.
-        workerPreferences(this).edit().remove(OLD_BOOT_QUESTION).apply()
+        // The remembered "Allow Minion to install updates" question is gone with the question (AND-18).
+        workerPreferences(this).edit().remove(OLD_BOOT_QUESTION).remove(OLD_INSTALL_SETUP_ASKED).apply()
+        // Only the token of this app's own notification is read, never a confirmation or another intent (AND-05).
+        pendingToken = PendingActions.tokenOf(intent)
         setContentView(screen())
         render(model)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        PendingActions.tokenOf(intent)?.let { pendingToken = it }
     }
 
     override fun onStart() {
@@ -147,19 +157,20 @@ class MainActivity : Activity() {
             typeCodeNext = false
             showJoin(Join.CODE)
         }
-        // Only the visible screen may start the system confirmation.
-        val updater = ApkUpdater.get(this)
-        updater.launcher = ::confirmUpdate
         // Back from the Install unknown apps page: read the switch again.
-        updater.refresh()
-        AppInstaller.get(this).launcher = ::confirmUpdate
+        ApkUpdater.get(this).refresh()
+        AppInstaller.get(this)
+        // AND-05: only the resumed screen starts Android's confirmation, once per action (a notification's own
+        // action first); the others stay notified. Re-posts what notifications could not deliver before (AND-21).
+        PendingActions.resumed(this, ::launchSystem, pendingToken)
+        pendingToken = null
         // Back from the battery or app settings: read the power facts again.
         worker?.refreshPower()
+        worker?.refreshInstallFacts()
     }
 
     override fun onPause() {
-        ApkUpdater.get(this).launcher = null
-        AppInstaller.get(this).launcher = null
+        PendingActions.paused()
         super.onPause()
     }
 
@@ -169,13 +180,6 @@ class MainActivity : Activity() {
         bound = false
         worker = null
         super.onStop()
-    }
-
-    override fun onDestroy() {
-        // A question still open is asked again by the next screen.
-        installQuestion?.dismiss()
-        installQuestion = null
-        super.onDestroy()
     }
 
     // Back (and Escape, which Android maps to Back) never stops a running
@@ -290,10 +294,8 @@ class MainActivity : Activity() {
         }
         enable = button(Autostart.enableLabel(running = false)) { worker?.autostart(true) }
         disable = button(Autostart.DISABLE_LABEL) { worker?.autostart(false) }
-        installUpdate = button("Install update") { installUpdateNow() }
-        // An app install from Minion files waits for the system confirmation (D-pad: no touch on TV).
-        installApp = button("Install app") { worker?.confirmAppInstall() }
-        for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, enable)) {
+        installUpdate = button("Install update") { worker?.installUpdate() }
+        for (action in listOf(chooseProvider, openSignIn, installUpdate, done, scan, token, signIn, start, enable)) {
             page.addView(action, row(10))
         }
 
@@ -310,9 +312,14 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, value -> if (!drawing) worker?.fileTransfer(value) }
         }
         filesFolder = label("", 15f, ink)
+        appInstallStatus = label("", 15f, ink)
+        // AND-02: the private Minion files folder, browsed in the app (Install, Export to Downloads).
+        minionFiles = button("Minion files") { startActivity(Intent(this, MinionFilesActivity::class.java)) }
         page.addView(share, row(12))
         page.addView(fileTransfer, row(2))
         page.addView(filesFolder, row(2))
+        page.addView(minionFiles, row(6))
+        page.addView(appInstallStatus, row(6))
         reviewUsage = button("Review usage monitoring") { model.usage?.let(::showUsage) }
         page.addView(reviewUsage, row(6))
         forget = button("Forget this Hub") {
@@ -332,8 +339,13 @@ class MainActivity : Activity() {
                 .setPositiveButton("Clear") { _, _ -> worker?.clearDialOverride() }.show()
         }
         page.addView(clearOverride, row(6))
-        allowInstalls = button("Allow Minion to install updates") { openInstallSettings() }
+        // AND-18: the direct system settings action while the install-source permission is missing, whatever the
+        // update policy and the signing.
+        allowInstalls = button("Allow Minion to install apps") { openInstallSettings() }
         page.addView(allowInstalls, row(6))
+        // AND-21: the optional notification setup lives here, in the recovery settings, never in a join flow.
+        allowNotifications = button("Notifications: allow install confirmations") { openNotificationSettings() }
+        page.addView(allowNotifications, row(6))
         updatePolicy = button("Updates: Automatic") { choosePolicy() }
         page.addView(updatePolicy, row(6))
         battery = button("Battery: allow Minion to run unrestricted") { openBatterySettings() }
@@ -420,11 +432,11 @@ class MainActivity : Activity() {
         val update = value.update
         updateStatus.show(if (configured) updateText(update) else "")
         installUpdate.visible(update.offer && !value.busy)
-        installUpdate.text = if (update.state == ApkUpdater.NEEDS_CONFIRMATION) "Install update ${update.version} (confirm)"
-            else "Install update ${update.version}".trim()
-        installApp.visible(value.appInstall.offer)
-        installApp.text = "Install ${value.appInstall.label}".trim()
-        allowInstalls.visible(configured && !update.canInstall && update.selfSigned && update.policy != UpdatePolicy.OFF)
+        installUpdate.text = "Install update ${update.version}".trim()
+        appInstallStatus.show(appInstallText(value.appInstall))
+        minionFiles.visible(!value.busy && value.filesFolder.isNotBlank())
+        allowInstalls.visible(!value.busy && !update.canInstall)
+        allowNotifications.visible(!value.busy && !television && !PendingActions.notificationFacts(this).deliverable)
         updatePolicy.visible(configured && !value.busy)
         updatePolicy.text = "Updates: ${update.policy.label}"
         deviceControl?.let {
@@ -432,8 +444,8 @@ class MainActivity : Activity() {
             it.text = value.deviceControl.ifEmpty { "Device control: off" }
         }
         val controls = listOfNotNull(
-            chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, enable, share, fileTransfer,
-            reviewUsage, forget, clearOverride, allowInstalls, updatePolicy, battery, hyperOs, deviceControl,
+            chooseProvider, openSignIn, installUpdate, done, scan, token, signIn, start, enable, share, fileTransfer, minionFiles,
+            reviewUsage, forget, clearOverride, allowInstalls, allowNotifications, updatePolicy, battery, hyperOs, deviceControl,
         )
         for (control in controls) control.isEnabled = worker != null
         val connectionControls = listOf(pauseWork, resumeWork, disconnect, resumeConnection, stop, disable)
@@ -449,12 +461,6 @@ class MainActivity : Activity() {
         // A phone or tablet opens the sign-in in the browser once; back from it, this screen shows the waiting state.
         if (signInPage.isNotEmpty() && !isFinishing && !isDestroyed && worker?.takeHandOff(signInPage) == true) {
             openSignIn(signInPage)
-        }
-        // Only once the Hub knows this Worker.
-        if (configured && value.paired && !value.busy && worker != null && installQuestion == null &&
-            !update.canInstall && update.selfSigned && update.policy != UpdatePolicy.OFF && !isFinishing && !isDestroyed &&
-            !workerPreferences(this).getBoolean(INSTALL_SETUP_ASKED, false)) {
-            askInstallSetup()
         }
     }
 
@@ -500,35 +506,6 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // The one-time setup step of self-updates: Android asks the user once to
-    // allow Install unknown apps for Minion. Asked once; the button below
-    // the status stays while the switch is off.
-    private fun askInstallSetup() {
-        val answered = {
-            installQuestion = null
-            workerPreferences(this).edit().putBoolean(INSTALL_SETUP_ASKED, true).apply()
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Allow Minion to install updates")
-            .setMessage(
-                "Minion can update itself when the Hub offers a new version, so you never install an APK by hand again.\n\n" +
-                    "Android asks once: on the next page turn on \"Allow from this source\" for ${getString(R.string.app_name)}, " +
-                    "then press Back to return here.\n\n" +
-                    "You can change this later: Updates on the Minion screen, or the same Android setting."
-            )
-            .setNegativeButton("Not now") { _, _ -> answered() }
-            .setPositiveButton("Open settings") { _, _ ->
-                answered()
-                openInstallSettings()
-            }
-            .setOnCancelListener { answered() }
-            .create()
-        dialog.setCanceledOnTouchOutside(false)
-        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus() }
-        installQuestion = dialog
-        dialog.show()
-    }
-
     private fun openInstallSettings() {
         val page = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))
         for (intent in listOf(page, Intent(Settings.ACTION_SECURITY_SETTINGS), Intent(Settings.ACTION_SETTINGS))) {
@@ -548,34 +525,38 @@ class MainActivity : Activity() {
             Toast.LENGTH_LONG).show()
     }
 
-    private fun installUpdateNow() {
-        val update = model.update
-        val sessions = model.sessions.toIntOrNull() ?: 0
-        if (update.state == ApkUpdater.NEEDS_CONFIRMATION || sessions <= 0) {
-            worker?.installUpdate()
-            return
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Install update ${update.version}?")
-            .setMessage(
-                "The update restarts Minion. $sessions terminal ${if (sessions == 1) "session ends" else "sessions end"}, " +
-                    "with the programs running in them. Kept sessions come back with their windows and folders."
-            )
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Install") { _, _ -> worker?.installUpdate() }
-            .show()
-    }
-
-    // Launches the system's "Do you want to update this app?" (D-pad: Update).
-    private fun confirmUpdate(confirm: Intent) {
-        if (isFinishing || isDestroyed) return
-        try {
+    // AND-05: Android's own confirmation (D-pad: Update / Install), started only by the resumed screen.
+    private fun launchSystem(confirm: Intent): Boolean {
+        if (isFinishing || isDestroyed) return false
+        return try {
             startActivity(confirm)
+            true
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "Android could not show the install confirmation.", Toast.LENGTH_LONG).show()
+            false
         } catch (_: SecurityException) {
             Toast.makeText(this, "Android could not show the install confirmation.", Toast.LENGTH_LONG).show()
+            false
         }
+    }
+
+    // AND-21: the app's notification settings (the install confirmation channel when only it is muted).
+    private fun openNotificationSettings() {
+        val facts = PendingActions.notificationFacts(this)
+        val channel = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName).putExtra(Settings.EXTRA_CHANNEL_ID, PendingActions.CHANNEL)
+        val app = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+        val list = if (facts.permission == true && facts.channelEnabled == false) listOf(channel, app, details) else listOf(app, details)
+        for (intent in list) {
+            try {
+                startActivity(intent)
+                return
+            } catch (_: ActivityNotFoundException) {
+            } catch (_: SecurityException) {
+            }
+        }
+        Toast.makeText(this, "Android has no notification settings page for this.", Toast.LENGTH_LONG).show()
     }
 
     // AND-07: one settings action, never a prerequisite or a reminder. The direct exemption request only for
@@ -658,6 +639,21 @@ class MainActivity : Activity() {
             .show()
     }
 
+    // The latest app install from Minion files, and where Android's confirmation is when it asks (AND-05, AND-21).
+    private fun appInstallText(v: AppInstallView): String {
+        if (v.state.isEmpty()) return ""
+        val state = when (v.state) {
+            AppJobState.WAITING -> "waits for Android's confirmation"
+            AppJobState.QUEUED -> "queued"
+            AppJobState.CHECKING -> "checking"
+            AppJobState.INSTALLING -> "installing"
+            AppJobState.INSTALLED -> "installed"
+            AppJobState.ALREADY_INSTALLED -> "already installed"
+            else -> v.state.replace('_', ' ')
+        }
+        return "App install ${v.label}: $state" + if (v.reason.isBlank() || v.state == AppJobState.INSTALLING) "" else "\n${v.reason}"
+    }
+
     private fun updateText(update: UpdateView): String {
         val lines = mutableListOf("Updates  ${update.policy.label}")
         if (!update.selfSigned) lines.add("Self-update needs the release-signed app")
@@ -669,9 +665,13 @@ class MainActivity : Activity() {
             ApkUpdater.WAITING_IDLE -> "waits until the terminal sessions are idle"
             ApkUpdater.WAITING_THROTTLE -> "waits a moment"
             ApkUpdater.INSTALLING -> "installing"
-            ApkUpdater.NEEDS_CONFIRMATION -> "confirm it with Install update"
+            ApkUpdater.NEEDS_CONFIRMATION -> "waits for Android's confirmation"
             ApkUpdater.INSTALLED -> "installed"
-            ApkUpdater.DECLINED -> "cancelled"
+            ApkUpdater.DECLINED -> "declined in Android's confirmation"
+            ApkUpdater.CANCELLED -> "cancelled"
+            ApkUpdater.ABORTED -> "aborted by Android (cause unknown)"
+            ApkUpdater.OS_BLOCKED -> "blocked by Android"
+            ApkUpdater.INCOMPATIBLE -> "incompatible with this device"
             ApkUpdater.REFUSED -> "refused"
             ApkUpdater.FAILED -> "failed"
             ApkUpdater.BLOCKED -> "blocked"
@@ -829,12 +829,7 @@ class MainActivity : Activity() {
                 input.text.clear()
                 codeInput.text.clear()
                 dialog.dismiss()
-                if (!television && Build.VERSION.SDK_INT >= 33 &&
-                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                    !workerPreferences(this).getBoolean(ScanActivity.NOTIFICATION_ASKED, false)) {
-                    workerPreferences(this).edit().putBoolean(ScanActivity.NOTIFICATION_ASKED, true).apply()
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-                }
+                // AND-21: no permission question on submission; notifications are set up in the recovery settings.
             }
             val done = TextView.OnEditorActionListener { _, action, _ ->
                 if (action != EditorInfo.IME_ACTION_DONE) false else {
@@ -930,8 +925,8 @@ class MainActivity : Activity() {
         const val SCAN_REQUEST = 21
         // The removed start-on-boot question's pending flag (A112), dropped on start.
         const val OLD_BOOT_QUESTION = "boot_question_pending"
-        // Set when the one-time "Allow Minion to install updates" question was answered.
-        const val INSTALL_SETUP_ASKED = "install_setup_asked"
+        // The removed "Allow Minion to install updates" question's answered flag (AND-18), dropped on start.
+        const val OLD_INSTALL_SETUP_ASKED = "install_setup_asked"
     }
 }
 
