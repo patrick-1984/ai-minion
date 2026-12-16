@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -283,4 +284,38 @@ func TestLinkDiagReportsRestrictionAndAcksReplays(t *testing.T) {
 		t.Fatalf("replayed = %v", replayed)
 	}
 	eventually(t, func() bool { return len(j.Begin(*l3.Conn)) == 0 })
+}
+
+// Gate finding 24: a change of the Worker's own file switch on a live
+// connection is reported to the Hub (the hello stated the value it had then);
+// an unchanged switch sends nothing.
+func TestLinkDiagReportsTheFileSwitchLive(t *testing.T) {
+	d := newLinkDiag(nil, nil, nil)
+	var mode atomic.Value
+	mode.Store("on")
+	d.fileMode = func() string { return mode.Load().(string) }
+	d.fileEvery = 5 * time.Millisecond
+	reports := make(chan proto.DiagReportArgs, 8)
+	d.sendFn = func(_ context.Context, _ *Link, a proto.DiagReportArgs) error {
+		reports <- a
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l := &Link{Conn: d.Attempt(), ctx: ctx, Welcome: HubWelcome{DiagReportV1: true}}
+	d.Welcomed(l)
+	select {
+	case a := <-reports:
+		t.Fatalf("a report without a change: %+v", a)
+	case <-time.After(50 * time.Millisecond):
+	}
+	mode.Store("send_only")
+	select {
+	case a := <-reports:
+		if a.FileTransfer == nil || *a.FileTransfer != "send_only" || a.Conn != l.Conn.ID {
+			t.Fatalf("report = %+v", a)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the change was not reported")
+	}
 }

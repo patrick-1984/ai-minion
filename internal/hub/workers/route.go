@@ -330,6 +330,8 @@ type Router struct {
 	appUpdate  WorkerAppUpdateSource
 	unattended WorkerUnattendedLister
 	hubFiles   func(ctx context.Context, workerID string) (ops.HubFileRule, error)
+	// liveFiles is the Worker's own file switch as reported live (SetLiveFileTransfer).
+	liveFiles  atomic.Pointer[func(workerID string) (string, bool)]
 	mon        *compliance.Monitor
 	contentMgd func(ctx context.Context, workerID string) (bool, error)
 	// converted tells whether the Hub runs on the one access model.
@@ -547,6 +549,12 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.LoginStartupOutdated = on.Facts.LoginStartupOutdated
 			info.LocalPreviewOnly, info.NewSessionsOff = on.Facts.LocalPreviewOnly, on.Facts.NewSessionsOff
 			info.LocalFileTransfer = on.Facts.FileTransfer
+			if f := rt.liveFiles.Load(); f != nil {
+				// The switch as the Worker reported it last, live.
+				if m, ok := (*f)(w.ID); ok {
+					info.LocalFileTransfer = m
+				}
+			}
 			info.HubCheck = on.Facts.HubCheck
 			if w.Pending {
 				// Nothing is routed to a pending Worker; do not offer what it announced.
@@ -969,6 +977,17 @@ type FileAdmitter interface {
 // re-decisions of a file op.
 type FileAuthorizer interface {
 	FileAuthority(ctx context.Context, p authz.Principal, session string, bound bool) (authz.Principal, error)
+}
+
+// SetLiveFileTransfer makes workers_list show the Worker's own file switch
+// as it reported it last on its connection (Diag.LiveFileTransfer, gate
+// finding 24) instead of only the value of its hello.
+func (rt *Router) SetLiveFileTransfer(f func(workerID string) (string, bool)) {
+	if f == nil {
+		rt.liveFiles.Store(nil)
+		return
+	}
+	rt.liveFiles.Store(&f)
 }
 
 // SetFileAdmitter installs the transfer service. Without one the Router

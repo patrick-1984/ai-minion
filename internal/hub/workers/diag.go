@@ -88,6 +88,9 @@ type DiagConn struct {
 	closingAt time.Time
 	status    json.RawMessage
 	statusAt  time.Time
+	// fileTransfer is the Worker's own file switch as last reported on this
+	// connection (hello, then live reports); "" when unknown.
+	fileTransfer string
 }
 
 type diagStash struct {
@@ -121,6 +124,9 @@ func (d *Diag) Bind(service *Service) error {
 func (d *Diag) Connected(w store.WorkerRow, facts transport.WorkerFacts, features []string) *DiagConn {
 	c := &DiagConn{workerID: w.ID, owner: w.OwnerID, connectedAt: d.now(), restricted: facts.UsageRestricted,
 		diagRead: slices.Contains(features, proto.FeatureDiagReadV1)}
+	if validFileSwitch(facts.FileTransfer) {
+		c.fileTransfer = facts.FileTransfer
+	}
 	if facts.Conn != nil {
 		c.gen = cleanGeneration(*facts.Conn)
 	}
@@ -224,6 +230,9 @@ func (d *Diag) handle(ctx context.Context, w store.WorkerRow, raw json.RawMessag
 	if current && a.UsageRestricted != nil && (*a.UsageRestricted == "" || reasonCodeRE.MatchString(*a.UsageRestricted)) {
 		cur.restricted = *a.UsageRestricted
 	}
+	if current && a.FileTransfer != nil && validFileSwitch(*a.FileTransfer) {
+		cur.fileTransfer = *a.FileTransfer
+	}
 	var status json.RawMessage
 	if current && a.AndroidStatus != nil {
 		if st, ok := cleanStatus(*a.AndroidStatus); ok {
@@ -240,6 +249,27 @@ func (d *Diag) handle(ctx context.Context, w store.WorkerRow, raw json.RawMessag
 		d.replay(ctx, w, a.ReplayConn, cleanRecords(a.Replay))
 	}
 	return nil
+}
+
+// validFileSwitch reports whether s is a value of a Worker's file switch.
+func validFileSwitch(s string) bool {
+	switch s {
+	case ops.FileModeOn, ops.FileModeSendOnly, ops.FileModeReceiveOnly, ops.FileModeOff:
+		return true
+	}
+	return false
+}
+
+// LiveFileTransfer is the connected Worker's own file switch as it last
+// reported it on its current connection (gate finding 24); ok is false when
+// it is not connected or never said.
+func (d *Diag) LiveFileTransfer(workerID string) (string, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c := d.conns[workerID]; c != nil && c.fileTransfer != "" {
+		return c.fileTransfer, true
+	}
+	return "", false
 }
 
 // replay attaches the records of the ended connection conn to its stored

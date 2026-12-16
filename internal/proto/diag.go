@@ -128,6 +128,11 @@ type DiagReportArgs struct {
 	// after its hello (AND-29): a reason code, or "" when it serves
 	// normally. Absent says nothing.
 	UsageRestricted *string `json:"usage_restricted,omitempty"`
+	// FileTransfer is the Worker's own file_transfer switch (on,
+	// send_only, receive_only, off) when it changed on the connection Conn
+	// (gate finding 24): the hello states it once, this keeps it live.
+	// Absent says nothing.
+	FileTransfer *string `json:"file_transfer,omitempty"`
 }
 
 var diagCodeRE = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,47}$`)
