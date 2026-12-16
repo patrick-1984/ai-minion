@@ -41,12 +41,18 @@ type fakeAppHub struct {
 	fail      bool
 	authorize []proto.AppJobArgs
 	results   []proto.AppJobArgs
+	// controller: the welcome's controller_v1; managed and enrolls record
+	// those kinds, answered by decide (allowed with an authorization when
+	// nil).
+	controller bool
+	managed    []proto.AppJobArgs
+	enrolls    []proto.AppJobArgs
 }
 
 func (h *fakeAppHub) Welcome() (HubWelcome, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return HubWelcome{AppJobV1: true}, h.up
+	return HubWelcome{AppJobV1: true, ControllerV1: h.controller}, h.up
 }
 
 func (h *fakeAppHub) Do(_ context.Context, op string, args, out any) error {
@@ -61,6 +67,16 @@ func (h *fakeAppHub) Do(_ context.Context, op string, args, out any) error {
 	case proto.AppJobAuthorize:
 		h.authorize = append(h.authorize, a)
 		*ans = proto.AppJobAnswer{Allowed: true}
+		if h.decide != nil {
+			*ans = h.decide(a)
+		}
+	case proto.AppJobManagedAuthorize, proto.AppJobControllerEnroll:
+		if a.Kind == proto.AppJobManagedAuthorize {
+			h.managed = append(h.managed, a)
+		} else {
+			h.enrolls = append(h.enrolls, a)
+		}
+		*ans = proto.AppJobAnswer{Allowed: true, Authorization: &proto.ControllerAuthorization{Payload: []byte("auth-" + a.JobID)}}
 		if h.decide != nil {
 			*ans = h.decide(a)
 		}
@@ -940,12 +956,13 @@ func TestAppInstallFeatureOnlyWhenAttached(t *testing.T) {
 		}
 	}
 	e.AttachAppInstall(t.TempDir(), t.TempDir(), nil, nil, "")
-	var v1, jobs bool
+	var v1, jobs, ctl bool
 	for _, f := range e.Features() {
 		v1, jobs = v1 || f == proto.FeatureAppInstallV1, jobs || f == proto.FeatureAppInstallJobsV1
+		ctl = ctl || f == proto.FeatureAndroidControllerV1
 	}
-	if !v1 || !jobs {
-		t.Fatal("app.install.v1 and app.install.jobs.v1 not announced")
+	if !v1 || !jobs || !ctl {
+		t.Fatal("app.install.v1, app.install.jobs.v1 and android.controller.v1 not announced")
 	}
 }
 

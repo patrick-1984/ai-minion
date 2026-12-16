@@ -51,7 +51,9 @@ CREATE TABLE IF NOT EXISTS app_install_jobs (
     authorized_gen  INTEGER NOT NULL DEFAULT 0,
     replaced        INTEGER NOT NULL DEFAULT 0,
     result_rev      INTEGER NOT NULL DEFAULT 0,
-    reported_rev    INTEGER NOT NULL DEFAULT 0
+    reported_rev    INTEGER NOT NULL DEFAULT 0,
+    unattended      INTEGER NOT NULL DEFAULT 0,
+    controller_result TEXT  NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS app_install_jobs_submission ON app_install_jobs (submission_id);`
 
@@ -107,6 +109,13 @@ type AppJob struct {
 	// second); ReportedRev is the highest the Hub acknowledged.
 	ResultRev   int
 	ReportedRev int
+	// Unattended says the caller asked for an install nobody confirms on
+	// the device (ops.AppInstallArgs.Unattended): only the controller may
+	// install it.
+	Unattended bool
+	// ControllerResult is the controller's signed result of a managed
+	// install (proto.ControllerSigned as JSON), delivered with the outcome.
+	ControllerResult string
 }
 
 // appJobColumnsAdded are the columns added after the table first shipped,
@@ -117,6 +126,8 @@ var appJobColumnsAdded = []string{
 	`ALTER TABLE app_install_jobs ADD COLUMN replaced INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE app_install_jobs ADD COLUMN result_rev INTEGER NOT NULL DEFAULT 0`,
 	`ALTER TABLE app_install_jobs ADD COLUMN reported_rev INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE app_install_jobs ADD COLUMN unattended INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE app_install_jobs ADD COLUMN controller_result TEXT NOT NULL DEFAULT ''`,
 }
 
 // ErrAppJobExists is returned by [Store.AddAppJob] for an id in use.
@@ -166,20 +177,21 @@ func b2i(b bool) int {
 const appJobColumns = `seq, id, submission_id, sha256, size, rel_path, staged, intent, source, phase, reason_code, reason,
  next_action, generation, package, version_code, version_name, label, signer, installed_code, new_install,
  cancel_requested, taken, created_at, updated_at, dispatched_at, waiting_at, deadline_at, finished_at,
- origin, authorized_gen, replaced, result_rev, reported_rev`
+ origin, authorized_gen, replaced, result_rev, reported_rev, unattended, controller_result`
 
 func scanAppJob(sc interface{ Scan(...any) error }) (AppJob, error) {
 	var j AppJob
 	var created, updated, dispatched, waiting, deadline, finished int64
-	var newInstall, cancel, taken, replaced int
+	var newInstall, cancel, taken, replaced, unattended int
 	err := sc.Scan(&j.Seq, &j.ID, &j.SubmissionID, &j.SHA256, &j.Size, &j.RelPath, &j.Staged, &j.Intent, &j.Source,
 		&j.Phase, &j.ReasonCode, &j.Reason, &j.NextAction, &j.Generation, &j.Package, &j.VersionCode, &j.VersionName,
 		&j.Label, &j.Signer, &j.InstalledCode, &newInstall, &cancel, &taken, &created, &updated, &dispatched, &waiting,
-		&deadline, &finished, &j.Origin, &j.AuthorizedGen, &replaced, &j.ResultRev, &j.ReportedRev)
+		&deadline, &finished, &j.Origin, &j.AuthorizedGen, &replaced, &j.ResultRev, &j.ReportedRev, &unattended, &j.ControllerResult)
 	if err != nil {
 		return AppJob{}, err
 	}
 	j.NewInstall, j.CancelRequested, j.Taken, j.Replaced = newInstall != 0, cancel != 0, taken != 0, replaced != 0
+	j.Unattended = unattended != 0
 	j.Created, j.Updated, j.Dispatched = fromMS(created), fromMS(updated), fromMS(dispatched)
 	j.Waiting, j.Deadline, j.Finished = fromMS(waiting), fromMS(deadline), fromMS(finished)
 	j.Final = finished != 0
@@ -202,13 +214,14 @@ func (s *Store) AddAppJob(ctx context.Context, j AppJob) (AppJob, error) {
 	res, err := s.db.ExecContext(ctx, `INSERT INTO app_install_jobs (id, submission_id, sha256, size, rel_path, staged,
 		intent, source, phase, reason_code, reason, next_action, generation, package, version_code, version_name, label,
 		signer, installed_code, new_install, cancel_requested, taken, created_at, updated_at, dispatched_at, waiting_at,
-		deadline_at, finished_at, origin, authorized_gen, replaced, result_rev, reported_rev)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		deadline_at, finished_at, origin, authorized_gen, replaced, result_rev, reported_rev, unattended, controller_result)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING`,
 		j.ID, j.SubmissionID, j.SHA256, j.Size, j.RelPath, j.Staged, j.Intent, j.Source, j.Phase, j.ReasonCode, j.Reason,
 		j.NextAction, j.Generation, j.Package, j.VersionCode, j.VersionName, j.Label, j.Signer, j.InstalledCode,
 		b2i(j.NewInstall), b2i(j.CancelRequested), b2i(j.Taken), ms(j.Created), ms(j.Updated), ms(j.Dispatched),
-		ms(j.Waiting), ms(j.Deadline), ms(j.Finished), j.Origin, j.AuthorizedGen, b2i(j.Replaced), j.ResultRev, j.ReportedRev)
+		ms(j.Waiting), ms(j.Deadline), ms(j.Finished), j.Origin, j.AuthorizedGen, b2i(j.Replaced), j.ResultRev, j.ReportedRev,
+		b2i(j.Unattended), j.ControllerResult)
 	if err != nil {
 		return AppJob{}, err
 	}
@@ -231,11 +244,13 @@ func (s *Store) SaveAppJob(ctx context.Context, j AppJob) error {
 		staged = ?, intent = ?, source = ?, phase = ?, reason_code = ?, reason = ?, next_action = ?, generation = ?,
 		package = ?, version_code = ?, version_name = ?, label = ?, signer = ?, installed_code = ?, new_install = ?,
 		cancel_requested = ?, taken = ?, updated_at = ?, dispatched_at = ?, waiting_at = ?, deadline_at = ?,
-		finished_at = ?, origin = ?, authorized_gen = ?, replaced = ?, result_rev = ?, reported_rev = ? WHERE id = ?`,
+		finished_at = ?, origin = ?, authorized_gen = ?, replaced = ?, result_rev = ?, reported_rev = ?, unattended = ?,
+		controller_result = ? WHERE id = ?`,
 		j.SubmissionID, j.SHA256, j.Size, j.RelPath, j.Staged, j.Intent, j.Source, j.Phase, j.ReasonCode, j.Reason,
 		j.NextAction, j.Generation, j.Package, j.VersionCode, j.VersionName, j.Label, j.Signer, j.InstalledCode,
 		b2i(j.NewInstall), b2i(j.CancelRequested), b2i(j.Taken), ms(j.Updated), ms(j.Dispatched), ms(j.Waiting),
-		ms(j.Deadline), ms(j.Finished), j.Origin, j.AuthorizedGen, b2i(j.Replaced), j.ResultRev, j.ReportedRev, j.ID)
+		ms(j.Deadline), ms(j.Finished), j.Origin, j.AuthorizedGen, b2i(j.Replaced), j.ResultRev, j.ReportedRev,
+		b2i(j.Unattended), j.ControllerResult, j.ID)
 	if err != nil {
 		return err
 	}

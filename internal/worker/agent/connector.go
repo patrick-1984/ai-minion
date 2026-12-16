@@ -99,6 +99,10 @@ type HubWelcome struct {
 	// install job's authority and the delivery of its outcomes (AND-06);
 	// false from an older Hub.
 	AppJobV1 bool `json:"app_job_v1,omitempty"`
+	// ControllerV1 says that the Hub's app_job_v1 also enrolls the Android
+	// controller and authorizes managed installs, and that it routes
+	// device_packages (proto/controller.go); false from an older Hub.
+	ControllerV1 bool `json:"controller_v1,omitempty"`
 	// UsageRestrictedV1 says that the Hub keeps this Worker connected in a
 	// restricted state while its usage registration is unresolved (AND-29):
 	// the Worker then serves only diagnosis and signed updates instead of
