@@ -259,3 +259,44 @@ func TestRestagedFactsInvalidateTheAuthorization(t *testing.T) {
 		t.Fatal("a delayed authorization of the former facts was kept")
 	}
 }
+
+// Gate B finding 3: the file list carries each APK's digest; an install that
+// names it installs only those bytes. A file replaced between the choice
+// and the staging is blocked (file_changed), never installed.
+func TestInstallBindsTheChosenDigest(t *testing.T) {
+	f := newAppFixture(t)
+	f.run(t)
+	f.apk(t, "n.apk", []byte("PK\x03\x04 chosen"))
+	var st ops.AppInstallStatus
+	f.a.listFiles(&st, "", "")
+	if len(st.Files) != 1 || st.Files[0].SHA256 != payloadDigest([]byte("PK\x03\x04 chosen")) {
+		t.Fatalf("files = %+v", st.Files)
+	}
+	chosen := st.Files[0].SHA256
+	// Replaced before the install is staged.
+	f.apk(t, "n.apk", []byte("PK\x03\x04 swapped in"))
+	args := ops.AppInstallArgsFor("", "n.apk", ops.AppInstallIntentInstall)
+	args.SHA256 = chosen
+	res, err := callAppInstall(t, f.a, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := waitJob(t, f, res.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() })
+	if j.Phase != ops.AppJobBlocked || j.ReasonCode != ops.AppReasonFileChanged || j.Staged != "" {
+		t.Fatalf("replaced file = %+v", j)
+	}
+	// The listing hashes the new bytes (size changed), and the chosen bytes
+	// are accepted.
+	st = ops.AppInstallStatus{}
+	f.a.listFiles(&st, "", "")
+	if st.Files[0].SHA256 != payloadDigest([]byte("PK\x03\x04 swapped in")) {
+		t.Fatalf("relisted = %+v", st.Files)
+	}
+	args.SHA256 = st.Files[0].SHA256
+	if res, err = callAppInstall(t, f.a, args); err != nil {
+		t.Fatal(err)
+	}
+	if j, _, _ := f.st.AppJob(context.Background(), res.JobID); j.ReasonCode == ops.AppReasonFileChanged || j.SHA256 != args.SHA256 {
+		t.Fatalf("chosen file = %+v", j)
+	}
+}

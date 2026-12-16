@@ -75,9 +75,26 @@ func TestWorkerAppsPanel(t *testing.T) {
 		t.Fatalf("app_install calls = %d, want 3", n)
 	}
 
+	// Gate B finding 3: a listed file with its digest is installed bound to
+	// those bytes.
+	f.on(ops.OpAppInstall, func(map[string]any) (any, error) { return install, nil })
+	sum := strings.Repeat("cd", 32)
+	status.Files = []ops.AppInstallFile{{Path: "player.apk", Size: 1234, SHA256: sum}}
+	f.reply(ops.OpAppInstallStatus, status)
+	mustHave(t, get(t, s, "/w/w1/apps", "X-Test-Session", "alice:user").Body.String(), `name="pick" value="`+sum+`:player.apk"`)
+	post(t, s, "/w/w1/apps", "alice:user", url.Values{"pick": {sum + ":player.apk"}})
+	if calls := f.called(ops.OpAppInstall); len(calls) != 4 || calls[3].Args["path"] != "player.apk" || calls[3].Args["sha256"] != sum {
+		t.Fatalf("calls = %+v", calls)
+	}
+	// A malformed digest is not sent.
+	post(t, s, "/w/w1/apps", "alice:user", url.Values{"pick": {"xyz:player.apk"}})
+	if n := len(f.called(ops.OpAppInstall)); n != 4 {
+		t.Fatalf("a malformed digest was sent (%d calls)", n)
+	}
+
 	// Bob's Worker: alice may not install; nothing is called.
 	post(t, s, "/w/w2/apps", "alice:user", url.Values{"path": {"player.apk"}})
-	if n := len(f.called(ops.OpAppInstall)); n != 3 {
+	if n := len(f.called(ops.OpAppInstall)); n != 4 {
 		t.Fatal("app_install was called for a person who may not operate the worker")
 	}
 

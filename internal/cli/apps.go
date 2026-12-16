@@ -135,6 +135,9 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 				return err
 			}
 			a := ops.AppInstallArgsFor(id, p, intent)
+			// The digest of the chosen APK (minion apps status lists it, the
+			// files push receipt prints it): only those bytes are installed.
+			a.SHA256, _ = cmd.Flags().GetString("sha256")
 			if unattended, _ := cmd.Flags().GetBool("unattended"); unattended {
 				// The wire form an older Hub or daemon refuses instead of
 				// forwarding as an interactive install (gate B finding 1).
@@ -170,6 +173,8 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 	cmd.Flags().Bool("reinstall", false, "install the installed version again")
 	cmd.Flags().Bool("unattended", false, "install only through the device's enrolled controller, with nobody at the device; "+
 		"refused before anything shows on the device when it has no eligible controller")
+	cmd.Flags().String("sha256", "", "install only the APK with this SHA-256 (from minion apps status or the files push receipt); "+
+		"another file at the path is blocked as file_changed")
 	cmd.Flags().Bool("wait", false, "wait for the job's outcome: exit 0 only when the app is installed (or the same version already was)")
 	cmd.Flags().Duration("timeout", 35*time.Minute, "how long --wait waits; a job still running then exits 4 with its id")
 	return cmd
@@ -544,6 +549,10 @@ func printAppStatus(cmd *cobra.Command, raw json.RawMessage) error {
 		_, _ = fmt.Fprintf(w, "  %12s  %s/\n", "folder", safeText(d))
 	}
 	for _, f := range st.Files {
+		if f.SHA256 != "" {
+			_, _ = fmt.Fprintf(w, "  %12d  %s  sha256 %s\n", f.Size, safeText(f.Path), safeText(f.SHA256))
+			continue
+		}
 		_, _ = fmt.Fprintf(w, "  %12d  %s\n", f.Size, safeText(f.Path))
 	}
 	if st.NextCursor != "" {

@@ -200,7 +200,8 @@ func (s *Store) BindAppInstallJob(ctx context.Context, workerID, submissionID, j
 }
 
 // PutPendingAppInstallJob records the authority of a submission the Hub is
-// about to forward (job id AppInstallPendingPrefix+submission): a pending row
+// about to forward, with the digest of the APK the caller chose when it sent
+// one (gate B finding 3: Bind keeps it, and the job is authorized only for it) (job id AppInstallPendingPrefix+submission): a pending row
 // of the same submission is replaced, so a retry stands on its own current
 // authority, never on that of an attempt that was not forwarded. A row that
 // was bound to a job already is kept.
@@ -211,13 +212,13 @@ func (s *Store) PutPendingAppInstallJob(ctx context.Context, r AppInstallJobRow)
 	now := time.Now()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO app_install_jobs (worker_id, job_id, owner_id, actor, acting_as, source,
 		principal_kind, user_id, actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (worker_id, job_id) DO UPDATE SET owner_id = excluded.owner_id, actor = excluded.actor,
 		acting_as = excluded.acting_as, source = excluded.source, principal_kind = excluded.principal_kind,
 		user_id = excluded.user_id, actor_id = excluded.actor_id, key_id = excluded.key_id, grant_ids = excluded.grant_ids,
-		intent = excluded.intent, updated_at = excluded.updated_at`,
+		sha256 = excluded.sha256, intent = excluded.intent, updated_at = excluded.updated_at`,
 		r.WorkerID, AppInstallPendingPrefix+r.SubmissionID, r.OwnerID, r.Actor, r.ActingAs, r.Source, r.PrincipalKind, r.UserID,
-		r.ActorID, r.KeyID, strings.Join(r.GrantIDs, ","), r.SubmissionID, r.Intent, now.UnixMilli(), now.UnixMilli())
+		r.ActorID, r.KeyID, strings.Join(r.GrantIDs, ","), strings.ToLower(r.SHA256), r.SubmissionID, r.Intent, now.UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return fmt.Errorf("store: record a pending app install job: %w", err)
 	}

@@ -141,6 +141,9 @@ const (
 	AppReasonAuthorityUnconfirmed = "authority_unconfirmed"
 	AppReasonRecreating           = "recreate_requested"
 	AppReasonRecreated            = "recreated"
+	// AppReasonFileChanged: the file at the path is not the one the caller
+	// chose (its digest differs from the request's sha256).
+	AppReasonFileChanged = "file_changed"
 )
 
 // Outcomes of app_install.
@@ -211,6 +214,12 @@ type AppInstallArgs struct {
 	// unattended intent; neither can forward it as an interactive install.
 	// Use APKPath to read the APK of any request.
 	UnattendedPath string `json:"unattended_path,omitempty"`
+	// SHA256 is the digest (lower-case hex) of the APK the caller chose: the
+	// sha256 of its entry in app_install_status's file list or of the
+	// file_push receipt that put it there (gate B finding 3). The Worker
+	// installs only those bytes (another file at the path is blocked with
+	// file_changed) and the Hub authorizes the job only for that digest.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // APKPath is the APK of the request: UnattendedPath for an unattended
@@ -297,6 +306,9 @@ func (a AppInstallArgs) Validate() error {
 		}
 	} else if a.UnattendedPath != "" {
 		return invalid("unattended_path", "is only taken by an unattended intent")
+	}
+	if a.SHA256 != "" && !validSHA256Hex(a.SHA256) {
+		return invalid("sha256", "must be 64 lowercase hex digits")
 	}
 	switch strings.TrimPrefix(a.Intent, AppInstallUnattendedPrefix) {
 	case "":
@@ -514,6 +526,11 @@ func (a AppInstallStatusArgs) Validate() error {
 type AppInstallFile struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+	// SHA256 is the digest of the file's bytes when the Worker listed it
+	// (omitted when it did not hash it within the listing's budget); an
+	// install of this entry sends it, so the Worker installs only these
+	// bytes (gate B finding 3).
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // States of the file list of app_install_status (AND-36).

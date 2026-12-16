@@ -1325,6 +1325,9 @@
           "path": {
             "type": "string"
           },
+          "sha256": {
+            "type": "string"
+          },
           "submission_id": {
             "type": "string"
           },
@@ -1354,6 +1357,9 @@
       "AppInstallFile": {
         "properties": {
           "path": {
+            "type": "string"
+          },
+          "sha256": {
             "type": "string"
           },
           "size": {

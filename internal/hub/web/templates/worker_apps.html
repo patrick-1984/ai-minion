@@ -24,7 +24,7 @@ next action (AND-19). While a job runs the panel has data-apps-poll and static/a
     <div class="table-wrap"><table class="table">
       <thead><tr><th scope="col">APK file</th><th scope="col">Size</th><th scope="col"><span class="sr-only">Install</span></th></tr></thead>
       <tbody>{{range .DirURLs}}<tr><td><a href="{{.URL}}" hx-get="{{.URL}}" hx-target="#apps-section" hx-swap="outerHTML"><code>{{.Path}}/</code></a></td><td>folder</td><td></td></tr>
-      {{end}}{{range .Status.Files}}<tr><td><code>{{.Path}}</code></td><td>{{.Size}} bytes</td><td><button type="submit" class="btn" name="path" value="{{.Path}}" data-control="app-install">Install</button></td></tr>
+      {{end}}{{range .Status.Files}}<tr><td><code>{{.Path}}</code></td><td>{{.Size}} bytes</td><td>{{if .SHA256}}<button type="submit" class="btn" name="pick" value="{{.SHA256}}:{{.Path}}" data-control="app-install">Install</button>{{else}}<button type="submit" class="btn" name="path" value="{{.Path}}" data-control="app-install">Install</button>{{end}}</td></tr>
       {{end}}</tbody>
     </table></div>
   </form>

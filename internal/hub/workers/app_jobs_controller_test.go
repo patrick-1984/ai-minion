@@ -391,7 +391,7 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 
 	// The Router recorded the submission before forwarding; the answer
 	// with the job id has not come back yet.
-	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall, ""); err != nil {
 		t.Fatal(err)
 	}
 	digest := strings.Repeat("ab", 32)
@@ -416,5 +416,23 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 		Controller: signed(t, k, proto.ControllerPurposeFacts, func() proto.ControllerFactsPayload { f := facts; f.JobID = "j-x"; return f }())})
 	if ans, _ := aj.handle(ctx, w, raw); ans.Allowed || ans.Code != proto.AppJobUnknown {
 		t.Fatalf("unrouted = %+v", ans)
+	}
+	// Gate B finding 3: a submission that named the chosen file's digest is
+	// authorized only for those bytes; a replacement staged in its place is
+	// refused, even though its facts are otherwise valid.
+	chosen := strings.Repeat("12", 32)
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-d", ops.AppInstallIntentInstall, chosen); err != nil {
+		t.Fatal(err)
+	}
+	swapped := facts
+	swapped.JobID = "j-d"
+	raw, _ = json.Marshal(proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: "j-d", SHA256: digest, SubmissionID: "sub-d",
+		Controller: signed(t, k, proto.ControllerPurposeFacts, swapped)})
+	if ans, _ := aj.handle(ctx, w, raw); ans.Allowed || ans.Code != proto.AppJobDigestMismatch {
+		t.Fatalf("replaced APK = %+v", ans)
+	}
+	row, _, _ := st.AppInstallJob(ctx, w.ID, "j-d")
+	if row.SHA256 != chosen {
+		t.Fatalf("the chosen digest was replaced by the staged one: %+v", row)
 	}
 }

@@ -126,7 +126,7 @@ func principalActor(p authz.Principal) (actor, acting string) {
 // submission id until the Worker's answer or its first report of the job
 // binds it. A submission without an id (an older caller) is recorded only
 // from the answer.
-func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Principal, source string, basis authz.FileBasis, submission, intent string) error {
+func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Principal, source string, basis authz.FileBasis, submission, intent, sha256 string) error {
 	if a == nil || submission == "" {
 		return errors.New("workers: an app install without a correlation id")
 	}
@@ -139,7 +139,7 @@ func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Pr
 	actor, acting := principalActor(p)
 	row := store.AppInstallJobRow{WorkerID: workerID, OwnerID: w.OwnerID, Actor: actor, ActingAs: acting, Source: source,
 		PrincipalKind: string(p.Kind), UserID: p.UserID, ActorID: p.ActorID, KeyID: p.KeyID, GrantIDs: basis.GrantIDs,
-		SubmissionID: submission, Intent: intent}
+		SubmissionID: submission, Intent: intent, SHA256: strings.ToLower(sha256)}
 	if p.Kind == authz.KindWorker {
 		row.UserID = ""
 	}

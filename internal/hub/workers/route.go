@@ -864,12 +864,12 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 // callAppInstall routes an app_install and records the job the Worker
 // accepted with the authority that decided it (AND-06).
 func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
-	submission, intent := "", ""
+	submission, intent, digest := "", "", ""
 	switch a := req.Args.(type) {
 	case ops.AppInstallArgs:
-		submission, intent = a.SubmissionID, a.EffectiveIntent()
+		submission, intent, digest = a.SubmissionID, a.EffectiveIntent(), a.SHA256
 	case *ops.AppInstallArgs:
-		submission, intent = a.SubmissionID, a.EffectiveIntent()
+		submission, intent, digest = a.SubmissionID, a.EffectiveIntent(), a.SHA256
 	}
 	source := ""
 	if req.source.session != "" {
@@ -892,7 +892,7 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		if correlation == "" {
 			correlation = ops.AppInstallFrameCorrelation(frameID)
 		}
-		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation, intent); err != nil {
+		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation, intent, digest); err != nil {
 			aj.log.Error("workers: cannot record an app install before its forward", "worker_id", req.WorkerID, "error", err.Error())
 			return proto.NewError(proto.CodeInternal, "the install could not be recorded, so it was not sent")
 		}
