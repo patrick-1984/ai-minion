@@ -13,6 +13,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -88,11 +89,19 @@ type LiveStatus struct {
 	// Paused is the pause the running Worker applies; PauseKnown is false for
 	// an older Worker, which cannot pause.
 	Paused, PauseKnown bool
+	// WorkPause is the connected pause (AND-09); nil from an older Worker.
+	WorkPause *ops.WorkPauseState
 	// NewSessions is allow_new_sessions (on or off) as the running Worker
 	// enforces it; empty from an older Worker.
 	NewSessions string
 	// Daemon identifies the running daemon; nil from an older Worker.
 	Daemon *LiveDaemon
+	// Reconnect says whether the Worker reconnects by itself or a person
+	// must act (AND-32); nil without a Hub and from an older Worker.
+	Reconnect *ReconnectView
+	// HubDial is the Hub address override of the Android app and its
+	// name-resolution fallback (AND-31); nil without an override.
+	HubDial *transport.HubDialStatus
 }
 
 // LiveDaemon identifies the running daemon behind a [LiveStatus]. It is the
@@ -184,6 +193,10 @@ func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 	}
 	if s.Pause != nil {
 		out.Paused, out.PauseKnown = s.Pause.Paused(), true
+		if w := s.Pause.Work(); w != nil {
+			st := w.State()
+			out.WorkPause = &st
+		}
 	}
 	// The local status shows the details the hello leaves out (a socket
 	// path, a user name, the error itself): only this machine reads it.
@@ -198,7 +211,62 @@ func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 	if v, ok := s.Registration.Current(); ok {
 		out.Registration = &v
 	}
+	if s.Connector != nil && s.Connector.HubURL() != "" {
+		out.Reconnect = NewReconnectView(out.Connector)
+	}
+	out.HubDial = transport.HubDialCurrent()
 	return out, nil
+}
+
+// States of [ReconnectView].
+const (
+	// ReconnectConnected: the link is up.
+	ReconnectConnected = "connected"
+	// ReconnectReconnectable: the Worker reconnects by itself (backoff,
+	// network); nothing needs a person.
+	ReconnectReconnectable = "reconnectable"
+	// ReconnectLocalAction: a person on this device must act (Resume after
+	// a pause).
+	ReconnectLocalAction = "local_action_required"
+	// ReconnectEnrollmentAction: the enrollment needs a person: it is gone
+	// (removed in the Hub, reset), quarantined, or the Hub answers with
+	// another identity.
+	ReconnectEnrollmentAction = "enrollment_action_required"
+)
+
+// ReconnectView is whether the Worker reconnects by itself (AND-32), why
+// not, and when a connection was last verified.
+type ReconnectView struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	// LastVerifiedAt is when a welcomed connection last started (RFC 3339,
+	// UTC), also across restarts where the Worker keeps a journal.
+	LastVerifiedAt string `json:"last_verified_at,omitempty"`
+}
+
+// NewReconnectView classifies a connector status. A transient loss (EOF,
+// timeout, refused) is always reconnectable: only a pause, a missing or
+// quarantined enrollment and a changed Hub identity need a person.
+func NewReconnectView(st Status) *ReconnectView {
+	v := &ReconnectView{State: ReconnectReconnectable}
+	switch {
+	case st.State == ConnConnected:
+		v.State = ReconnectConnected
+	case st.State == ConnIdle && st.Reason == ReasonPaused:
+		v.State, v.Reason = ReconnectLocalAction, "paused on this device: Resume to reconnect"
+	case st.State == ConnIdle && st.Reason == ReasonNotEnrolled:
+		v.State, v.Reason = ReconnectEnrollmentAction, "not enrolled: join a Hub again (the Hub removed this Worker, or it was reset)"
+	case st.State == ConnIdle && st.Reason == ReasonQuarantined:
+		v.State, v.Reason = ReconnectEnrollmentAction, ReasonQuarantined
+	case st.Alarm == AlarmHubIdentityChanged:
+		v.State, v.Reason = ReconnectEnrollmentAction, "the Hub answers with another identity; see minion worker verify-hub"
+	case st.LastError != "":
+		v.Reason = st.LastError
+	}
+	if !st.LastVerified.IsZero() {
+		v.LastVerifiedAt = st.LastVerified.UTC().Format(time.RFC3339)
+	}
+	return v
 }
 
 // Ports of the status report. Each is satisfied by a type the Worker already
@@ -377,6 +445,15 @@ type StatusReport struct {
 	// Paused is the pause (minion worker pause): the running Worker's, else
 	// the saved choice, which a start applies.
 	Paused bool `json:"paused"`
+	// PauseMode is "hard" while Paused, else "work" while work is paused
+	// (the link stays, no new work, AND-09), else "none".
+	PauseMode string `json:"pause_mode"`
+	// WorkPause is the work pause with its revision: the running Worker's,
+	// else the saved one.
+	WorkPause *ops.WorkPauseState `json:"work_pause,omitempty"`
+	// PauseError says that a saved pause marker cannot be read, so the Worker
+	// stays paused: "corrupt" or "unreadable"; resume repairs it.
+	PauseError string `json:"pause_error,omitempty"`
 	// NewSessions is allow_new_sessions as the running Worker enforces it (on
 	// or off); "unknown" when a running Worker cannot confirm it; the saved
 	// value when no Worker runs.
@@ -491,11 +568,18 @@ func BuildStatus(ctx context.Context, in StatusInputs) StatusReport {
 		paused, err := ReadPause(in.StateDir)
 		if err != nil {
 			problem("%v", err)
+			r.PauseError = pauseMarkerError(err)
 		}
 		r.Paused = paused
+		wp, werr := ReadWorkPause(in.StateDir)
+		if werr != nil {
+			problem("%v", werr)
+		}
+		r.WorkPause = &wp
 	}
 	r.NewSessions = orDash(in.NewSessions, NewSessionsUnknown)
 	r.Connection = connectionOf(ctx, in, &r, problem)
+	r.PauseMode = pauseMode(r.Paused, r.WorkPause)
 	r.PreviewOnly = in.PreviewOnly || r.PreviewOnlyHub
 	if in.Usage != nil {
 		inst := ""
@@ -526,6 +610,10 @@ func connectionOf(ctx context.Context, in StatusInputs, r *StatusReport, problem
 		r.PreviewOnlyHub = live.HubPreviewOnly
 		if live.PauseKnown {
 			r.Paused = live.Paused
+		}
+		if live.WorkPause != nil {
+			wp := *live.WorkPause
+			r.WorkPause = &wp
 		}
 		r.NewSessions = orDash(live.NewSessions, NewSessionsUnknown)
 		r.RunMode = live.RunMode
@@ -733,7 +821,14 @@ func (r StatusReport) registrationRows() [][2]string {
 	if v.Refused != "" {
 		add("Sign-in refused", RegistrationRefusalText(v.Refused))
 	}
+	add("Identity provider", v.ProviderName)
 	add("Signed in as", v.Account)
+	if v.Account != "" {
+		// D7: the owner is decided at approval; an administrator may assign
+		// the Worker to another user than the account that signed in.
+		add("Owner", "decided by the Hub at approval (usually the Hub user of "+v.Account+")")
+	}
+	add("Request expires", v.RequestExpiresAt)
 	add("Confirmation code", v.ConfirmationCode)
 	add("Approve at", v.ApproveURL)
 	add("Registration error", v.Error)
@@ -975,6 +1070,9 @@ func (r StatusReport) pausedText() string {
 	if r.Paused {
 		return "yes (no Hub traffic; resume with: minion worker resume)"
 	}
+	if r.WorkPause != nil && r.WorkPause.Paused {
+		return "work paused (connected, takes no new work; resume with: minion worker resume-work)"
+	}
 	return "no"
 }
 
@@ -1042,4 +1140,26 @@ func deviceControlText(d ops.DeviceControlStatus) string {
 		return fmt.Sprintf("on (TLS loopback, port %d, key %s)", d.Port, orDash(d.KeyStorage, "unknown"))
 	}
 	return "on, " + d.State + ": " + orDash(d.Reason, "not ready")
+}
+
+// pauseMode is the StatusReport.PauseMode of a hard pause and a work pause.
+func pauseMode(hard bool, work *ops.WorkPauseState) string {
+	switch {
+	case hard:
+		return "hard"
+	case work != nil && work.Paused:
+		return "work"
+	}
+	return "none"
+}
+
+// pauseMarkerError is the StatusReport.PauseError of a ReadPause error.
+func pauseMarkerError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if strings.Contains(err.Error(), "cannot be read") {
+		return "unreadable"
+	}
+	return "corrupt"
 }

@@ -423,3 +423,35 @@ func TestEveryoneGrantAndBoundOnlyAcceptance(t *testing.T) {
 		t.Fatal("a nominated session without the acceptance row holds a file action")
 	}
 }
+
+// AND-17: the Worker-scoped Minion files folder is decided on the Worker by
+// the caller's own standing; a session's direct grants with both file flags
+// never reach it, and neither does a key that does not name the action.
+func TestDecideFileWorkerScope(t *testing.T) {
+	a := dgAuthz(grantStore())
+	ctx := context.Background()
+	w2 := authz.WorkerResource{ID: "W2"}
+	owner, basis, err := a.DecideFile(ctx, authz.NewSessionPrincipal("alice"), ops.FileDirectionPush, w2)
+	if err != nil || owner != "alice" || !basis.Standing {
+		t.Fatalf("owner push = %q %+v %v", owner, basis, err)
+	}
+	named := apikey.NewScope([]apikey.Grant{{Kind: ops.KeyResourceWorker, WorkerID: "W2"}}, []ops.Action{ops.ActionFileWrite})
+	if _, basis, err := a.DecideFile(ctx, authz.NewAPIKeyPrincipal("alice", named, ""), ops.FileDirectionPush, w2); err != nil || !basis.Standing {
+		t.Errorf("key naming file_write: %+v %v", basis, err)
+	}
+	if _, _, err := a.DecideFile(ctx, authz.NewAPIKeyPrincipal("alice", everything(ops.ActionRead), ""), ops.FileDirectionPush, w2); err == nil {
+		t.Error("a read-only key pushed into Minion files")
+	}
+	g := ownerGrant("g2", "W2", "", 3)
+	g.FilesPull, g.FilesPush = true, true
+	p := authz.NewWorkerSessionPrincipal("A1", "main", nil, []authz.DirectGrant{g}).WithFileAcceptances("main", true, nil)
+	if _, _, err := a.DecideFile(ctx, p, ops.FileDirectionPush, w2); err == nil {
+		t.Error("a session grant reached the Worker-scoped folder")
+	}
+	if _, _, err := a.DecideFile(ctx, authz.NewSessionPrincipal("bob"), ops.FileDirectionPush, w2); code(t, err) != proto.CodeNotFound {
+		t.Errorf("stranger: %v", err)
+	}
+	if _, _, err := a.DecideFile(ctx, authz.NewSessionPrincipal("alice"), ops.FileDirectionPush, authz.UserResource{ID: "alice"}); code(t, err) != proto.CodeInvalidArgument {
+		t.Errorf("user resource: %v", err)
+	}
+}

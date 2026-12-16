@@ -195,6 +195,13 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Instructions != "" {
 		instructions = cfg.Instructions
 	}
+	if !cfg.AllowWrites && cfg.Instructions == "" {
+		// AND-40: say which layer hides the write tools, so a missing tool is
+		// not mistaken for a refusal of the Hub.
+		instructions += " This MCP server is read-only: write tools (send_text, send_keys, answer, set_task, session_create, " +
+			"pipe_send) are not offered by this client (start it with --allow-writes, or ask the owner for a standing allow rule); " +
+			"the Hub would still decide each call."
+	}
 	if a, ok := cfg.Gate.(interface{ Active() bool }); ok && a.Active() {
 		instructions += " Write tools reach only the Workers and sessions of the owner's standing allow rules " +
 			"(minion claude status); a write to any other target is refused before it is sent: ask the owner instead."

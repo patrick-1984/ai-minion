@@ -101,6 +101,12 @@ type WorkerPage struct {
 	// DebugURL is the Debug panel of the Worker (v0.10.0); empty when this
 	// person may not operate the Worker.
 	DebugURL string
+	// WorkURL is the Work panel of the Worker (AND-09: Resume work while work
+	// is paused on the device); empty when this person may not operate it.
+	WorkURL string
+	// DiagURL is the Diagnostics panel (connection, device, read-only
+	// journal); empty when this person may not operate the Worker.
+	DiagURL string
 	// RenameURL is the post of the Rename form (worker_rename); empty when
 	// this person may not operate the Worker (the owner and admins may).
 	RenameURL string
@@ -112,6 +118,10 @@ type WorkerPage struct {
 	// AppUpdateURL is the App updates panel (v0.24.0): set for an
 	// administrator on the page of an Android Worker.
 	AppUpdateURL string
+	// UnattendedURL is the Unattended panel (contract C1): set for a person
+	// who may operate an Android Worker, or one that is unattended while
+	// offline; only an administrator can change it.
+	UnattendedURL string
 	// DeviceURL is the Device control panel (on-device adb); the panel
 	// renders nothing for a Worker that is not Android. Empty when this person
 	// may not operate the Worker.
@@ -145,6 +155,17 @@ type WorkerMapView struct {
 	Peers       []WorkerMapPeer
 	Users       []WorkerMapUser
 	Keys        []WorkerMapKey
+	// You are the effective rights of the person looking, on this Worker
+	// (AND-23): one line per kind of action, separately.
+	You []string
+	// Can is what callers can do on this Worker now: create, view, type,
+	// upload and install, each with the side (Hub or device) that owns a
+	// refusal (AND-25).
+	Can []string
+	// KeyWorker is the Worker an automation key would reach (one Hub
+	// delegation action, AND-23): a new API key for this Worker with read,
+	// file and app install actions, shown once.
+	KeyWorker, KeyName, KeysURL string
 }
 
 // WorkerMapPeer is a Worker of the map with its rules, one line each.
@@ -162,7 +183,7 @@ type WorkerMapKey struct{ Name, ID, User, Actions, HeldBy string }
 
 // workerAccessMap reads the section "Who can access this Worker". A failure
 // is shown in the section; the rest of the page does not depend on it.
-func workerAccessMap(r *http.Request, id string) *WorkerMapView {
+func workerAccessMap(r *http.Request, id, name string) *WorkerMapView {
 	c, err := sessionCaller()
 	if err != nil {
 		return &WorkerMapView{Error: "This page is not connected to the Hub yet."}
@@ -171,7 +192,144 @@ func workerAccessMap(r *http.Request, id string) *WorkerMapView {
 	if err := c.CallOp(r, ops.OpWorkerAccessGet, ops.WorkerAccessGetArgs{WorkerID: id}, &res); err != nil {
 		return &WorkerMapView{Error: "Could not read who can access this Worker: " + failureText(err)}
 	}
-	return newWorkerMapView(res)
+	v := newWorkerMapView(res)
+	if _, _, ok := requestUser(r); ok && res.Map != nil {
+		// D9: the Hub's own decision per action for this person on this
+		// Worker (the People and API keys switch included), not the map's
+		// maximum.
+		var rights ops.WorkerRightsGetResult
+		if err := c.CallOp(r, ops.OpWorkerRightsGet, ops.WorkerRightsGetArgs{WorkerID: id}, &rights); err != nil {
+			v.You = []string{"Could not read your rights here: " + failureText(err)}
+		} else {
+			v.You = yourRights(rights)
+		}
+		v.KeyWorker, v.KeysURL = id, pathAPIKeys
+		v.KeyName = "automation"
+		if name != "" {
+			v.KeyName = name + " automation"
+		}
+		if len(v.KeyName) > ops.MaxAPIKeyNameLen {
+			v.KeyName = v.KeyName[:ops.MaxAPIKeyNameLen]
+		}
+	}
+	return v
+}
+
+// workerCapabilities says what callers can do on the Worker w now, one line
+// each for create, view, type, upload and install, and which side owns a
+// refusal (AND-25): the Hub (its preview-only restriction, its hidden-sessions
+// policy) or the device (its own preview_only and allow_new_sessions). A
+// device restriction is as the Worker reported it when it connected.
+func workerCapabilities(w WorkerRow, hubPreview bool) []string {
+	preview := ""
+	switch {
+	case hubPreview:
+		preview = "refused: the Hub made this Worker preview only (Access, preview only)"
+	case w.LocalPreviewOnly:
+		preview = "refused: this device is set to preview only (its own setting preview_only)"
+	}
+	create := "allowed"
+	switch {
+	case preview != "":
+		create = preview
+	case w.NewSessionsOff:
+		create = "refused by this device (allow_new_sessions is off); existing sessions keep working"
+	case w.NewSessionRefused != "":
+		create = "refused by the Hub's hidden-sessions policy (see Hidden sessions)"
+	}
+	typing := "allowed in shared sessions"
+	upload, download := fileEffectLine(w, ops.FileEffectReceive), fileEffectLine(w, ops.FileEffectSend)
+	if preview != "" {
+		typing, upload = preview, preview
+	}
+	out := []string{
+		"Create sessions: " + create,
+		"View sessions: the sessions this device shares (change them under Sharing)",
+		"Type in sessions: " + typing,
+		"Upload files: " + upload,
+		"Download files: " + download,
+	}
+	if w.Android {
+		install := "allowed"
+		switch {
+		case preview != "":
+			install = preview
+		case !w.InstallsApps && w.Online:
+			install = "not offered by this device's Minion app (update it)"
+		}
+		out = append(out, "Install apps: "+install)
+	}
+	return out
+}
+
+// fileEffectLine is the effective state of one file effect on the Worker w
+// (receive: an upload to it, send: a download from it) and the layer that
+// refuses it (gate finding 24): the Hub-wide file_transfer_policy, the Hub's
+// setting for this Worker, then the device's own file_transfer switch.
+func fileEffectLine(w WorkerRow, effect string) string {
+	hub := ""
+	if w.HubFiles != nil {
+		hub = w.HubFiles.Receive
+		if effect == ops.FileEffectSend {
+			hub = w.HubFiles.Send
+		}
+	}
+	switch hub {
+	case ops.FileRuleHubOff:
+		return "refused by the Hub's file transfer policy (Settings, file_transfer_policy)"
+	case ops.FileRuleWorkerOff:
+		return "refused by the Hub's file transfer setting for this Worker"
+	}
+	if w.LocalFileTransfer != "" && !ops.WorkerFileModeAllows(w.LocalFileTransfer, effect) {
+		return "refused by this device (its file_transfer setting is " + w.LocalFileTransfer + ")"
+	}
+	switch {
+	case hub == ops.FileRuleAdminsOnly:
+		return "administrators only (the Hub's file transfer policy)"
+	case hub == ops.FileRuleAllowed && w.LocalFileTransfer != "":
+		return "allowed"
+	case hub == ops.FileRuleAllowed:
+		return "allowed by the Hub (the device's own setting is not known while it is offline)"
+	}
+	return "allowed unless the Hub's or the device's file transfer setting refuses it"
+}
+
+// yourRights is what the person uid may do on the Worker of the map, one
+// line per kind of action (AND-23: read, write and install stay separate).
+func yourRights(res ops.WorkerRightsGetResult) []string {
+	right := map[ops.Action]ops.WorkerRight{}
+	for _, r := range res.Rights {
+		right[r.Action] = r
+	}
+	say := func(label string, act ops.Action) string {
+		r := right[act]
+		if r.Allowed {
+			return label + " yes"
+		}
+		if r.Reason == "" {
+			return label + " no"
+		}
+		return label + " no (" + r.Reason + ")"
+	}
+	out := []string{
+		"Sessions: " + say("view", ops.ActionRead) + "; " + say("type", ops.ActionOperate),
+		"Files: " + say("list and pull", ops.ActionFileRead) + "; " + say("push", ops.ActionFileWrite),
+		"Apps: " + say("install", ops.ActionAppInstall),
+	}
+	if res.KeyExpiresAt != nil {
+		out = append(out, "Your API key expires "+time.Time(*res.KeyExpiresAt).UTC().Format("2006-01-02 15:04")+" UTC")
+	}
+	for _, g := range res.Grants {
+		line := "Grant " + g.ID + ": " + g.Level
+		if g.TargetSession != "" {
+			line += " on session " + g.TargetSession
+		}
+		if g.ExpiresAt != nil {
+			line += ", expires " + time.Time(*g.ExpiresAt).UTC().Format("2006-01-02 15:04") + " UTC"
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 // newWorkerMapView lays out the result of worker_access_get, in the order of
@@ -345,6 +503,8 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			p.ShareURL = SharePath(id)
 			p.AccessURL = WorkerAccessPath(id)
 			p.DebugURL = DebugPath(id)
+			p.WorkURL = WorkPath(id)
+			p.DiagURL = DiagPath(id)
 			p.RenameURL = WorkerRenamePath(id)
 			p.MaxName = ops.MaxWorkerNameLen
 			p.HiddenURL = WorkerHiddenPath(id)
@@ -354,10 +514,18 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			}
 		}
 		if operate {
-			p.AccessMap = workerAccessMap(r, id)
+			p.AccessMap = workerAccessMap(r, id, v.Worker.Name)
+			if p.AccessMap.Error == "" && !p.AccessMap.NoMap {
+				p.AccessMap.Can = workerCapabilities(v.Worker, p.AccessMap.PreviewOnly)
+			}
 		}
-		if v.Worker.Android && isAdminRequest(r) {
+		if v.Worker.Android && (operate || isAdminRequest(r)) {
+			// AND-37: the owner sees the effective policy too; only an
+			// administrator changes it.
 			p.AppUpdateURL = WorkerAppUpdatePath(id)
+		}
+		if operate && !v.Worker.Pending && (v.Worker.Android || v.Worker.Unattended) {
+			p.UnattendedURL = WorkerUnattendedPath(id)
 		}
 		if all {
 			p.Scope = scopeAll

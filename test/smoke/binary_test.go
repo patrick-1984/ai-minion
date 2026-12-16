@@ -31,7 +31,7 @@ func TestBootstrapSmoke(t *testing.T) {
 	assets := fixtureAssets(t, map[string]string{
 		"minion_0.1.1_linux_amd64.tar.gz": "archive-bytes",
 		"bootstrap.sh":                    "#!/bin/sh\n",
-		"release-manifest.json":           componentTestManifest,
+		"release-manifest.json":           artifactTestManifest,
 	})
 	r := script(t, env, "", "bootstrap.sh", assets, componentTestTag)
 	if r.code != 0 {
@@ -47,7 +47,7 @@ func TestBootstrapSmoke(t *testing.T) {
 		"--network host",
 		"-v " + assets + "/bootstrap.sh:/bootstrap.sh:ro",
 		"-e TAG=v0.1.1",
-		"-e WORKER_VERSION=v0.1.0",
+		"-e WORKER_VERSION=v0.0.7",
 		"-e SUM=" + sha("archive-bytes"),
 		"-e MINION_RELEASE_BASE=http://127.0.0.1:",
 		// The inner script covers the cosign path, the pinned checksum, a wrong
@@ -144,7 +144,7 @@ func TestMacosSmokeRunsTheBinaryOnAPrivateTmuxSocket(t *testing.T) {
 
 	// A signed component release can legitimately carry the older Worker.
 	needTools(t, "python3")
-	writeFile(t, filepath.Join(assets, "release-manifest.json"), componentTestManifest, 0o644)
+	writeFile(t, filepath.Join(assets, "release-manifest.json"), artifactTestManifest, 0o644)
 	if r := script(t, env, "", "macos.sh", assets, componentTestTag); r.code != 0 {
 		t.Errorf("a copied Worker was refused: exit %d %s", r.code, r.all())
 	}

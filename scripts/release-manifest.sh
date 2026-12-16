@@ -6,25 +6,21 @@
 # Usage:
 #   scripts/release-manifest.sh --version vX.Y.Z[-rc.N] \
 #       --protocol-min MAJOR.MINOR --protocol-max MAJOR.MINOR \
-#       --checksums dist/checksums.txt [--extra FILE]... [--output FILE]
+#       --checksums dist/checksums.txt [--extra FILE]... [--output FILE] \
+#       [--image REPO@sha256:DIGEST] [--components JSON]
 #
-#   --checksums FILE  the goreleaser checksums.txt ("<sha256>  <name>" lines)
+#   --checksums FILE  the release checksums.txt ("<sha256>  <name>" lines)
 #   --extra FILE      a file that is not in checksums.txt (for example
 #                     bootstrap.sh); its sha256 is computed here. Repeatable.
 #   --output FILE     default: release-manifest.json (use - for stdout)
 #   --image REPO@sha256:DIGEST  the release's container image, pinned by digest
 #                     (v0.9.0; the Hub's Docker self-update pulls exactly this)
-#   --components JSON  the Hub, Worker, Android and tray build tags. Defaults
-#                     to the release tag for every component.
+#   --components JSON  the build tag for each artifact group. Defaults to the
+#                     release tag for every artifact group.
 #
-# Output (keys in this order, artifacts sorted by name, so the output is
-# deterministic):
-#   {
-#     "schema": 1,
-#     "version": "v0.1.0",
-#     "protocol_range": {"min": "3.0", "max": "3.0"},
-#     "artifacts": [{"name": "minion_0.1.0_linux_amd64.tar.gz", "sha256": "..."}]
-#   }
+# The output keys are schema, version, protocol_range, components, artifacts
+# and image (when specified). Build tags follow artifact selection order, and
+# artifact digests are sorted by filename.
 #
 # The manifest's own digest cannot be inside itself: the workflow signs the
 # manifest with cosign keyless, next to the signed checksums.txt.
@@ -63,7 +59,10 @@ while [ $# -gt 0 ]; do
 	--extra) extras+=("$2") ;;
 	--output) output="$2" ;;
 	--image) image="$2" ;;
-	--components) components="$2" ;;
+	--components)
+		[ -n "$2" ] || die "--components must be a JSON object"
+		components="$2"
+		;;
 	esac
 	shift 2
 done
@@ -102,19 +101,23 @@ release = tag_re.fullmatch(version)
 if not release:
     die("version must be vX.Y.Z or vX.Y.Z-rc.N, got " + repr(version))
 
-component_names = ("hub", "worker", "android", "tray")
+component_names = (
+    "hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages",
+    "android-apk", "tray-linux", "tray-windows", "tray-macos",
+)
 raw_components = os.environ.get("COMPONENTS")
 try:
     components = json.loads(raw_components) if raw_components else dict.fromkeys(component_names, version)
 except ValueError as exc:
     die("invalid --components JSON: " + str(exc))
 if not isinstance(components, dict) or set(components) != set(component_names):
-    die("--components must include hub, worker, android and tray")
+    die("--components must include exactly " + ", ".join(component_names))
+release_number = tuple(map(int, release.groups()[:3]))
 for component, tag in components.items():
     if tag == version:
         continue
     origin = tag_re.fullmatch(tag) if isinstance(tag, str) else None
-    if not origin or origin[4] or release[4] or tuple(map(int, origin.groups()[:3])) >= tuple(map(int, release.groups()[:3])):
+    if not origin or origin[4] or tuple(map(int, origin.groups()[:3])) >= release_number:
         die("invalid build tag for " + component + ": " + repr(tag))
 
 

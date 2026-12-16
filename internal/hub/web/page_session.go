@@ -296,6 +296,11 @@ type PanelView struct {
 	// AnswerNote explains why an operator has no answer form while a dialog is
 	// open (the Worker does not report the identity of the dialog).
 	AnswerNote string
+	// ShellBinding is the displayed shell pane (gate finding 9): hidden
+	// fields of the text form (form attribute), so its Send is bound to the
+	// pane on screen; nil when the pane is no shell or the Worker does not
+	// take a direct shell send.
+	ShellBinding []FormField
 	// Captured is when the Hub read this screen ("15:04:05 UTC"); CapturedAt is
 	// the same instant for the time element.
 	Captured   string
@@ -320,6 +325,10 @@ const (
 	fieldExpectCommand   = "expect_command"
 	fieldExpectCreated   = "expect_session_created"
 	fieldExpectDigest    = "expect_dialog_digest"
+	fieldShellPaneID     = "shell_pane_id"
+	fieldShellPID        = "shell_pid"
+	fieldShellCommand    = "shell_command"
+	fieldShellCreated    = "shell_session_created"
 	answerUnboundMessage = "This Worker does not report the identity of the dialog, so the page cannot answer it safely. Update the Worker, or answer in the terminal."
 )
 
@@ -666,6 +675,12 @@ func panelFor(r *http.Request, t target) (PanelView, error) {
 	p := PanelView{Screen: NewScreenView(snap.Screen), Kind: snap.Pane.Kind, InputKind: snap.Pane.InputKind, State: snap.Pane.State, SessionCreated: snap.Pane.SessionCreated,
 		Width: snap.Screen.Width, Height: snap.Screen.Height,
 		Captured: now.Format("15:04:05") + " UTC", CapturedAt: now.Format(time.RFC3339), StateLabel: stateLabel(snap.Pane.State)}
+	if shellSend(t.worker) && snap.Pane.Kind == ops.PaneKindShell && snap.Pane.ID != "" && snap.Pane.PID > 0 && snap.Pane.SessionCreated > 0 {
+		p.ShellBinding = []FormField{
+			{fieldShellPaneID, snap.Pane.ID}, {fieldShellPID, strconv.Itoa(snap.Pane.PID)},
+			{fieldShellCommand, snap.Pane.Command}, {fieldShellCreated, strconv.FormatInt(snap.Pane.SessionCreated, 10)},
+		}
+	}
 	if snap.Pane.State == ops.PaneStateDialog {
 		p.Dialog = true
 		if t.operate {
@@ -960,7 +975,19 @@ func handleSendText(w http.ResponseWriter, r *http.Request, t target) {
 	// the Enter can never go to a pane the text did not reach.
 	ff := t.forceForm(t.path()+"/text", fields)
 	args := ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7(), Force: forced(r)}, Target: t.opTarget(), Text: text, Submit: enter}
+	if sp, ok := shellPaneFromForm(r); ok && shellSend(t.worker) {
+		// The direct Send to the displayed shell, bound to that pane.
+		args.Shell, args.ShellPane = true, &sp
+	}
 	ar, res, ok := callWrite(r, t, ops.OpSendText, args, "Text", ff)
+	if ok && res.Outcome == ops.OutcomeDelivered && !res.IsBusySend() && !res.Forced {
+		// AND-26: typed, submitted and failed read differently.
+		if enter {
+			ar.Summary = "Submitted: the text was typed and Enter was pressed."
+		} else {
+			ar.Summary = "Typed: the text is in the input line; Enter was not pressed."
+		}
+	}
 	// Text typed, not submitted, into a busy agent (A103) is partial like any
 	// other: the box and the copy below keep the draft, and the notice says
 	// to press Enter in the session (never to send it again).
@@ -969,6 +996,26 @@ func handleSendText(w http.ResponseWriter, r *http.Request, t target) {
 		ar.Submitted = truncateRunes(text, maxSubmittedRunes)
 	}
 	answerResultSignals(w, t, []ActionResult{ar}, resultEvents{sent: ok && res.Outcome == ops.OutcomeDelivered}.withOutcome(ok, res))
+}
+
+// shellSend reports whether the Send of the session page is the direct,
+// intentional send to the displayed shell (AND-26): on an Android Worker
+// that announces send_text.shell, its shell sessions take the text without a
+// "Send anyway"; a dialog and a busy agent keep their guard.
+// shellPaneFromForm reads the displayed shell pane the text form carries;
+// false when the form carries none (the pane was no shell, or no script).
+func shellPaneFromForm(r *http.Request) (ops.ShellPane, bool) {
+	pid, err1 := strconv.Atoi(r.PostFormValue(fieldShellPID))
+	created, err2 := strconv.ParseInt(r.PostFormValue(fieldShellCreated), 10, 64)
+	id := r.PostFormValue(fieldShellPaneID)
+	if err1 != nil || err2 != nil || id == "" || pid <= 0 || created <= 0 {
+		return ops.ShellPane{}, false
+	}
+	return ops.ShellPane{PaneID: id, PID: pid, Command: r.PostFormValue(fieldShellCommand), SessionCreated: created}, true
+}
+
+func shellSend(w ops.WorkerInfo) bool {
+	return w.OS == "android" && proto.HasFeature(w.Features, proto.FeatureSendTextShell)
 }
 
 func handleSendKey(w http.ResponseWriter, r *http.Request, t target) {

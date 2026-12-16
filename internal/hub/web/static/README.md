@@ -25,6 +25,9 @@ reports a write whose answer never arrived as unknown (never sending it again), 
 a constructed style sheet (the Content-Security-Policy forbids inline styles). It is tested against a
 DOM stub (`testdata/session_live_test.js`); the shell scripts are tested in `testdata/workbench_ui_test.js`.
 
+`apps-poll.js` polls the app install panel of a Worker page by the id of a running install job while the page is visible
+(the Hub answers 204 when nothing changed; a failed poll backs off).
+
 `session-files.js` and `files.css` are the Files view of the session page and the file transfer history (files.v1): the
 script admits a download or an upload through the page's routes, reads the data leg with the leg token in the
 `Minion-Leg-Token` header (never in a URL), resumes an interrupted file download with `Range` and `If-Range`, saves a

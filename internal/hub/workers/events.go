@@ -156,6 +156,10 @@ type Event struct {
 	HarnessName string `json:"harness_name,omitempty"`
 	// Keep is true on session_added and state_changed of a kept session.
 	Keep bool `json:"keep,omitempty"`
+	// Reason is the transport reason the Hub observed for a worker_offline
+	// (ops.Observed*: eof, keepalive_timeout, closed, ...): what it saw,
+	// never a cause (AND-08). Empty when not known.
+	Reason string `json:"reason,omitempty"`
 
 	// snapshot are the session names a worker_resynced event's snapshot
 	// listed (never published): consumers that act on the snapshot use them,
@@ -625,7 +629,11 @@ func (h *EventHub) ConnectOwner(workerID, name, ownerID string) *Link {
 
 // Disconnect records that the connection ended. The sessions stay, with the
 // Worker marked offline. A superseded Link changes nothing.
-func (l *Link) Disconnect() {
+func (l *Link) Disconnect() { l.DisconnectReason("") }
+
+// DisconnectReason is Disconnect with the observed transport reason, which
+// the worker_offline event carries.
+func (l *Link) DisconnectReason(reason string) {
 	h := l.h
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -635,7 +643,9 @@ func (l *Link) Disconnect() {
 	}
 	w.online = false
 	w.updated = h.now()
-	h.publishLocked(h.eventLocked(w, EventWorkerOffline, ""))
+	ev := h.eventLocked(w, EventWorkerOffline, "")
+	ev.Reason = reason
+	h.publishLocked(ev)
 }
 
 // Feed is the handle for one event stream. It enforces the stream protocol:
@@ -1365,6 +1375,9 @@ type ingestSession struct {
 	in   *Ingest
 	info Online
 	link *Link
+	// sess is the session; its cause gives the offline event its observed
+	// reason. Nil for a test double without one.
+	sess OpSession
 	// serve runs on the accept loop only; wg is waited for by Close.
 	wg sync.WaitGroup
 	// last is closed when the stream accepted before the next one has been
@@ -1410,7 +1423,7 @@ func (is *ingestSession) takeLane(lane string, end context.CancelFunc) (give fun
 const eventLane = "\x00events"
 
 func (in *Ingest) openSession(info Online, sess OpSession) *ingestSession {
-	is := &ingestSession{in: in, info: info, link: in.hub.ConnectOwner(info.WorkerID, info.Name, info.OwnerID)}
+	is := &ingestSession{in: in, info: info, sess: sess, link: in.hub.ConnectOwner(info.WorkerID, info.Name, info.OwnerID)}
 	if sess != nil {
 		// The probe goes over this very session: a Worker that reconnects is
 		// asked on its new connection, never on the old one.
@@ -1521,7 +1534,11 @@ func (is *ingestSession) serveStream(ctx context.Context, st *transport.Stream, 
 // Close implements [StreamHandler]: the session is over, ctx is done.
 func (is *ingestSession) Close() {
 	is.wg.Wait()
-	is.link.Disconnect()
+	reason := ""
+	if e, ok := is.sess.(interface{ Err() error }); ok {
+		reason, _ = observedReason(e.Err(), false)
+	}
+	is.link.DisconnectReason(reason)
 }
 
 // run is the accept loop of a session that no connect handler serves.

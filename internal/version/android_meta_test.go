@@ -35,8 +35,8 @@ func sha(s string) string {
 func TestVerifiedAndroid(t *testing.T) {
 	h := newAPKHost(t,
 		apkRelease{tag: "v0.35.0", apk: "apk-0.35.0"},
-		apkRelease{tag: "v0.35.1", apk: "apk-0.35.1", android: "v0.35.1", script: "#!/bin/sh\n"},
-		apkRelease{tag: "v0.35.2", apk: "apk-0.35.1", android: "v0.35.1"},
+		apkRelease{tag: "v0.35.1", apk: "apk-0.35.1", components: `{"android-apk":"v0.35.1"}`, script: "#!/bin/sh\n"},
+		apkRelease{tag: "v0.35.2", apk: "apk-0.35.1", components: `{"android-apk":"v0.35.1"}`},
 		apkRelease{tag: "android-v0.35.3", apk: "apk-0.35.3"},
 	)
 	m, err := androidMeta(t, h, "v0.35.0")
@@ -93,32 +93,12 @@ func TestVerifiedAndroidRefusals(t *testing.T) {
 	}
 }
 
-// A malformed component tag, or one newer than its release, is refused with
-// the manifest.
-func TestParseManifestComponents(t *testing.T) {
-	base := string(manifestJSON("v0.35.2", "1.0", "1.1", ""))
-	with := func(c string) []byte {
-		return []byte(strings.Replace(base, `"artifacts":`, `"components":`+c+`,"artifacts":`, 1))
-	}
-	m, err := ParseManifest(with(`{"android":"v0.35.1","hub":"v0.35.2"}`), "v0.35.2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if tag, err := m.ComponentTag(ComponentAndroid); err != nil || tag != "v0.35.1" {
-		t.Fatalf("android = %q, %v", tag, err)
-	}
-	// A partial component map does not fall back to the release version.
-	if tag, err := m.ComponentTag("tray"); err == nil {
-		t.Fatalf("missing tray component = %q", tag)
-	}
-	legacy, _ := ParseManifest([]byte(base), "v0.35.2")
-	if tag, err := legacy.ComponentTag(ComponentAndroid); err != nil || tag != "v0.35.2" {
-		t.Fatalf("legacy = %q, %v", tag, err)
-	}
-	for _, bad := range []string{`{"android":"0.35.1"}`, `{"android":"v0.35.3"}`, `{"android":"android-v0.35.1"}`} {
-		if _, err := ParseManifest(with(bad), "v0.35.2"); err == nil {
-			t.Errorf("%s: accepted", bad)
-		}
+// A component map without the APK's build does not fall back to the
+// release version: the release is refused.
+func TestVerifiedAndroidPartialComponents(t *testing.T) {
+	h := newAPKHost(t, apkRelease{tag: "v0.35.2", apk: "apk-0.35.1", components: `{"hub-image":"v0.35.2"}`})
+	if m, err := androidMeta(t, h, "v0.35.2"); err == nil || !strings.Contains(err.Error(), "lists no build") {
+		t.Fatalf("partial components: %+v, %v", m, err)
 	}
 }
 

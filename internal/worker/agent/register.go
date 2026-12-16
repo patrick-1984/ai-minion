@@ -164,6 +164,12 @@ type RegistrationView struct {
 	Account          string `json:"account,omitempty"`
 	ConfirmationCode string `json:"confirmation_code,omitempty"`
 	ApproveURL       string `json:"approve_url,omitempty"`
+	// ProviderName is the identity provider of the sign-in, and
+	// RequestExpiresAt (RFC 3339) when the request ends unless approved, as
+	// the Hub sent them (D7); empty from an older Hub. SignInExpiresAt is
+	// the device sign-in code's own, shorter lifetime.
+	ProviderName     string `json:"provider_name,omitempty"`
+	RequestExpiresAt string `json:"request_expires_at,omitempty"`
 	// Refused is the reason of the last refused sign-in while the request
 	// waits for another one (proto.SignInRefused*, or
 	// too_many_open_requests).
@@ -897,7 +903,7 @@ func (r *Registerer) pending(ctx context.Context, run *registerRun, c *registerC
 		}
 		run.rec, run.fromCode = &rec, false
 	}
-	v := &RegistrationView{State: f.State}
+	v := &RegistrationView{State: f.State, ProviderName: f.ProviderName, RequestExpiresAt: f.RequestExpiresAt}
 	switch {
 	case f.State == proto.RegisterAwaitingApproval:
 		run.refused = ""

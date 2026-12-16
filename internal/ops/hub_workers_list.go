@@ -89,8 +89,29 @@ type WorkerInfo struct {
 	// hidden_sessions (allowed, disabled) still overrides it.
 	AllowHiddenSessions *bool `json:"allow_hidden_sessions,omitempty"`
 	// AppUpdate is how the Hub updates this Worker (v0.24.0,
-	// worker_app_update_set): auto or off; absent for manual (the default).
+	// worker_app_update_set), the effective policy of AND-37: auto, manual or
+	// off; absent for legacy manual (no choice assigned).
 	AppUpdate string `json:"app_update,omitempty"`
+	// AppUpdateSource is what decides it (AND-37): hub_off, hub_manual,
+	// legacy_ask (the device's own Ask setting, not migrated yet), unattended
+	// (the preset), hub_auto or legacy_manual; AppUpdateBy the administrator
+	// whose choice it is (user id) and AppUpdateAt when.
+	AppUpdateSource string     `json:"app_update_source,omitempty"`
+	AppUpdateBy     string     `json:"app_update_by,omitempty"`
+	AppUpdateByName string     `json:"app_update_by_name,omitempty"`
+	AppUpdateAt     *Timestamp `json:"app_update_at,omitempty"`
+	// AppUpdateAskMigrated: the Hub mapped the device's legacy Ask to Hub
+	// Manual (AND-38); AppUpdateAskAcked: the app reported it applied it.
+	AppUpdateAskMigrated bool `json:"app_update_ask_migrated,omitempty"`
+	AppUpdateAskAcked    bool `json:"app_update_ask_acked,omitempty"`
+	// Unattended is true when an administrator assigned the Unattended
+	// preset to this Android Worker (worker_unattended_set).
+	Unattended bool `json:"unattended,omitempty"`
+	// UnattendedState is where the last change of the preset is (D10):
+	// applied (the device stored it), pending (sent, not confirmed yet),
+	// saved (offline: applied when it connects) or unsupported (its app
+	// does not take it live); absent when nothing was delivered.
+	UnattendedState string `json:"unattended_state,omitempty"`
 	// SessionsSynced is true once the connected Worker sent its first session
 	// list on this connection: before that an empty list means "not known
 	// yet", not "no sessions".
@@ -106,6 +127,16 @@ type WorkerInfo struct {
 	// or earlier (it prints "Done" job lines in new shells); "minion worker
 	// up" on that host replaces it.
 	LoginStartupOutdated bool `json:"login_startup_outdated,omitempty"`
+	// LocalPreviewOnly and NewSessionsOff are the connected Worker's own
+	// restrictions as it reported them (preview_only, allow_new_sessions
+	// off in its local settings), so a refusal names the side that owns it.
+	LocalPreviewOnly bool `json:"local_preview_only,omitempty"`
+	NewSessionsOff   bool `json:"new_sessions_off,omitempty"`
+	// LocalFileTransfer is the connected Worker's own file_transfer switch
+	// (on, send_only, receive_only, off) as it reported it; HubFiles is the
+	// Hub's side for this Worker (gate finding 24).
+	LocalFileTransfer string       `json:"local_file_transfer,omitempty"`
+	HubFiles          *HubFileRule `json:"hub_files,omitempty"`
 	// Pending is true while the Worker waits for approval by its owner or an
 	// admin (F-02): it may be connected, but the Hub routes no operation to it.
 	Pending bool `json:"pending,omitempty"`

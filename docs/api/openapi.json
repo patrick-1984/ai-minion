@@ -1230,6 +1230,63 @@
         ],
         "type": "object"
       },
+      "AndroidUpdateAttempt": {
+        "properties": {
+          "blocking_package": {
+            "type": "string"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "committed_at": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "final": {
+            "type": "boolean"
+          },
+          "finished_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "installed_version_code": {
+            "type": "integer"
+          },
+          "os_message": {
+            "type": "string"
+          },
+          "os_status": {
+            "type": "integer"
+          },
+          "prompted_at": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "ui_appeared": {
+            "type": "boolean"
+          },
+          "ui_requested": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "state"
+        ],
+        "type": "object"
+      },
       "AnswerArgs": {
         "properties": {
           "choice": {
@@ -1262,7 +1319,13 @@
           "allow_new": {
             "type": "boolean"
           },
+          "intent": {
+            "type": "string"
+          },
           "path": {
+            "type": "string"
+          },
+          "submission_id": {
             "type": "string"
           },
           "worker_id": {
@@ -1271,6 +1334,20 @@
         },
         "required": [
           "path"
+        ],
+        "type": "object"
+      },
+      "AppInstallCancelArgs": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -1289,16 +1366,65 @@
         ],
         "type": "object"
       },
+      "AppInstallLimits": {
+        "properties": {
+          "free_bytes": {
+            "type": "integer"
+          },
+          "max_active_jobs": {
+            "type": "integer"
+          },
+          "max_apk_bytes": {
+            "type": "integer"
+          },
+          "max_install_bytes": {
+            "type": "integer"
+          },
+          "max_path_bytes": {
+            "type": "integer"
+          },
+          "max_upload_bytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_active_jobs",
+          "max_apk_bytes",
+          "max_path_bytes"
+        ],
+        "type": "object"
+      },
       "AppInstallResult": {
         "properties": {
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "deadline": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string"
+          },
           "installed_version_code": {
             "type": "integer"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
           },
           "label": {
             "type": "string"
           },
           "new_install": {
             "type": "boolean"
+          },
+          "next_action": {
+            "type": "string"
           },
           "outcome": {
             "type": "string"
@@ -1309,7 +1435,16 @@
           "path": {
             "type": "string"
           },
+          "phase": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
           "reason": {
+            "type": "string"
+          },
+          "reason_code": {
             "type": "string"
           },
           "request_id": {
@@ -1323,6 +1458,12 @@
           },
           "size": {
             "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
           },
           "version_code": {
             "type": "integer"
@@ -1338,8 +1479,20 @@
       },
       "AppInstallStatus": {
         "properties": {
+          "app_error": {
+            "type": "string"
+          },
           "block_reason": {
             "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "dirs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "files": {
             "items": {
@@ -1347,11 +1500,38 @@
             },
             "type": "array"
           },
+          "files_reason": {
+            "type": "string"
+          },
+          "files_state": {
+            "type": "string"
+          },
+          "installer": {
+            "type": "string"
+          },
+          "job": {
+            "$ref": "#/components/schemas/AppInstallResult"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/AppInstallResult"
+            },
+            "type": "array"
+          },
           "last": {
             "$ref": "#/components/schemas/AppInstallResult"
           },
+          "limits": {
+            "$ref": "#/components/schemas/AppInstallLimits"
+          },
+          "next_cursor": {
+            "type": "string"
+          },
           "ready": {
             "type": "boolean"
+          },
+          "update_owner": {
+            "type": "string"
           }
         },
         "required": [
@@ -1362,6 +1542,15 @@
       },
       "AppInstallStatusArgs": {
         "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
           "worker_id": {
             "type": "string"
           }
@@ -1602,6 +1791,75 @@
         ],
         "type": "object"
       },
+      "DeviceStateRow": {
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_action": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DiagRecord": {
+        "properties": {
+          "boot_id": {
+            "type": "string"
+          },
+          "conn": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "proc": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "src": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "seq",
+          "src",
+          "ts"
+        ],
+        "type": "object"
+      },
       "Error": {
         "properties": {
           "code": {
@@ -1736,6 +1994,9 @@
       },
       "FileListArgs": {
         "properties": {
+          "area": {
+            "type": "string"
+          },
           "cursor": {
             "type": "string"
           },
@@ -1814,6 +2075,9 @@
       },
       "FilePushArgs": {
         "properties": {
+          "area": {
+            "type": "string"
+          },
           "as": {
             "type": "string"
           },
@@ -1836,6 +2100,9 @@
             "type": "boolean"
           },
           "path": {
+            "type": "string"
+          },
+          "sha256": {
             "type": "string"
           },
           "size": {
@@ -1915,6 +2182,9 @@
         "properties": {
           "path": {
             "type": "string"
+          },
+          "reused": {
+            "type": "boolean"
           },
           "sha256": {
             "type": "string"
@@ -2675,6 +2945,17 @@
           "workers_connected",
           "workers_pending"
         ],
+        "type": "object"
+      },
+      "HubFileRule": {
+        "properties": {
+          "files_receive": {
+            "type": "string"
+          },
+          "files_send": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "HubHostUpdaterStatus": {
@@ -4232,6 +4513,12 @@
           "request_id": {
             "type": "string"
           },
+          "shell": {
+            "type": "boolean"
+          },
+          "shell_pane": {
+            "$ref": "#/components/schemas/ShellPane"
+          },
           "submit": {
             "type": "boolean"
           },
@@ -4671,6 +4958,29 @@
         "required": [
           "mode",
           "worker_id"
+        ],
+        "type": "object"
+      },
+      "ShellPane": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "session_created": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command",
+          "pane_id",
+          "pid",
+          "session_created"
         ],
         "type": "object"
       },
@@ -6532,6 +6842,31 @@
         ],
         "type": "object"
       },
+      "WorkPauseState": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "paused",
+          "revision"
+        ],
+        "type": "object"
+      },
       "WorkerAccessGetArgs": {
         "properties": {
           "worker_id": {
@@ -6813,6 +7148,155 @@
         ],
         "type": "object"
       },
+      "WorkerDiagJournal": {
+        "properties": {
+          "boot_id": {
+            "type": "string"
+          },
+          "next_before": {
+            "type": "string"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "proc_start": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/DiagRecord"
+            },
+            "type": "array"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "records",
+          "since"
+        ],
+        "type": "object"
+      },
+      "WorkerDiagStatusArgs": {
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerDiagStatusResult": {
+        "properties": {
+          "current_conn": {
+            "type": "string"
+          },
+          "device": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceStateRow"
+            },
+            "type": "array"
+          },
+          "device_live": {
+            "type": "boolean"
+          },
+          "device_status": {},
+          "device_status_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "diag_read": {
+            "type": "boolean"
+          },
+          "last_disconnect": {
+            "$ref": "#/components/schemas/WorkerDisconnect"
+          },
+          "last_verified": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "reconnect": {
+            "type": "string"
+          },
+          "reconnect_reason": {
+            "type": "string"
+          },
+          "removal_deadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "usage_restricted": {
+            "type": "string"
+          },
+          "usage_restricted_text": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "online",
+          "reconnect",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerDisconnect": {
+        "properties": {
+          "boot_id": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "cause_source": {
+            "type": "string"
+          },
+          "conn": {
+            "type": "string"
+          },
+          "connected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/DiagRecord"
+            },
+            "type": "array"
+          },
+          "observed": {
+            "type": "string"
+          },
+          "observed_detail": {
+            "type": "string"
+          },
+          "proc_start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cause",
+          "ended_at",
+          "observed"
+        ],
+        "type": "object"
+      },
       "WorkerEnrollmentReissueArgs": {
         "properties": {
           "worker_id": {
@@ -6855,6 +7339,25 @@
           "app_update": {
             "type": "string"
           },
+          "app_update_ask_acked": {
+            "type": "boolean"
+          },
+          "app_update_ask_migrated": {
+            "type": "boolean"
+          },
+          "app_update_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "app_update_by": {
+            "type": "string"
+          },
+          "app_update_by_name": {
+            "type": "string"
+          },
+          "app_update_source": {
+            "type": "string"
+          },
           "approved_at_once": {
             "type": "boolean"
           },
@@ -6893,6 +7396,9 @@
           "hub_check": {
             "type": "string"
           },
+          "hub_files": {
+            "$ref": "#/components/schemas/HubFileRule"
+          },
           "id": {
             "type": "string"
           },
@@ -6901,6 +7407,12 @@
           },
           "kind": {
             "type": "string"
+          },
+          "local_file_transfer": {
+            "type": "string"
+          },
+          "local_preview_only": {
+            "type": "boolean"
           },
           "login_startup_outdated": {
             "type": "boolean"
@@ -6913,6 +7425,9 @@
           },
           "new_session_refused": {
             "type": "string"
+          },
+          "new_sessions_off": {
+            "type": "boolean"
           },
           "number": {
             "type": "integer"
@@ -6956,6 +7471,12 @@
           "sessions_synced": {
             "type": "boolean"
           },
+          "unattended": {
+            "type": "boolean"
+          },
+          "unattended_state": {
+            "type": "string"
+          },
           "update_block": {
             "type": "string"
           }
@@ -6972,7 +7493,13 @@
       },
       "WorkerLogsArgs": {
         "properties": {
+          "before": {
+            "type": "string"
+          },
           "lines": {
+            "type": "integer"
+          },
+          "records": {
             "type": "integer"
           },
           "worker_id": {
@@ -6989,6 +7516,9 @@
           "debug": {
             "type": "boolean"
           },
+          "diag": {
+            "$ref": "#/components/schemas/WorkerDiagJournal"
+          },
           "dropped": {
             "minimum": 0,
             "type": "integer"
@@ -7004,6 +7534,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "lines_withheld": {
+            "type": "string"
           },
           "remaining_seconds": {
             "type": "integer"
@@ -7023,6 +7556,17 @@
           "level",
           "lines",
           "remote"
+        ],
+        "type": "object"
+      },
+      "WorkerPauseStateArgs": {
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
         ],
         "type": "object"
       },
@@ -7117,6 +7661,17 @@
         ],
         "type": "object"
       },
+      "WorkerResumeWorkArgs": {
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
+        ],
+        "type": "object"
+      },
       "WorkerRetireArgs": {
         "properties": {
           "force": {
@@ -7132,6 +7687,122 @@
         "required": [
           "force",
           "request_id"
+        ],
+        "type": "object"
+      },
+      "WorkerRight": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "allowed"
+        ],
+        "type": "object"
+      },
+      "WorkerRightsGetArgs": {
+        "properties": {
+          "session": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerRightsGetResult": {
+        "properties": {
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerRightsGrant"
+            },
+            "type": "array"
+          },
+          "key_expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "key_sessions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rights": {
+            "items": {
+              "$ref": "#/components/schemas/WorkerRight"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rights"
+        ],
+        "type": "object"
+      },
+      "WorkerRightsGrant": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "flags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "level": {
+            "type": "string"
+          },
+          "suspended": {
+            "type": "boolean"
+          },
+          "target_session": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "level"
+        ],
+        "type": "object"
+      },
+      "WorkerUnattendedSetArgs": {
+        "properties": {
+          "force": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "unattended": {
+            "type": "boolean"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "force",
+          "request_id",
+          "unattended",
+          "worker_id"
         ],
         "type": "object"
       },
@@ -7187,6 +7858,9 @@
             "format": "date-time",
             "type": "string"
           },
+          "attempt": {
+            "$ref": "#/components/schemas/AndroidUpdateAttempt"
+          },
           "detail": {
             "type": "string"
           },
@@ -7196,6 +7870,15 @@
           "from": {
             "type": "string"
           },
+          "installer": {
+            "type": "string"
+          },
+          "next_action": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
           "running": {
             "type": "string"
           },
@@ -7203,6 +7886,9 @@
             "type": "string"
           },
           "to": {
+            "type": "string"
+          },
+          "update_owner": {
             "type": "string"
           }
         },
@@ -9305,7 +9991,86 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Install an app on an Android Worker from an APK in its Minion files folder (owner or admin, or a session with the apps_install flag); a first install needs one confirmation on the device.",
+        "summary": "Install an app on an Android Worker from an APK in its Minion files folder (owner or admin, or a session with the apps_install flag); intent install (new app or update), update_only or reinstall; without intent allow_new keeps its old meaning.",
+        "x-minion-actions": [
+          "app_install"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "worker",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/app_install_cancel": {
+      "post": {
+        "operationId": "app_install_cancel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppInstallCancelArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInstallResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Cancel one app install job of an Android Worker by its id; a job Android finished meanwhile reports its real outcome.",
         "x-minion-actions": [
           "app_install"
         ],
@@ -9321,6 +10086,30 @@
       "get": {
         "operationId": "app_install_status_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dir",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "worker_id",
@@ -9392,7 +10181,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Show whether an Android Worker can install apps, its last app install and the APK files in its Minion files folder.",
+        "summary": "Show whether an Android Worker can install apps, its install jobs (one by id), the effective limits and the APK files of a folder of its Minion files folder.",
         "x-minion-actions": [
           "app_install"
         ],
@@ -9469,7 +10258,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Show whether an Android Worker can install apps, its last app install and the APK files in its Minion files folder.",
+        "summary": "Show whether an Android Worker can install apps, its install jobs (one by id), the effective limits and the APK files of a folder of its Minion files folder.",
         "x-minion-actions": [
           "app_install"
         ],
@@ -9944,6 +10733,14 @@
       "get": {
         "operationId": "file_list_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "area",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "cursor",
@@ -18727,6 +19524,172 @@
         "x-minion-write": false
       }
     },
+    "/api/v1/ops/worker_diag_status": {
+      "get": {
+        "operationId": "worker_diag_status_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "worker_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerDiagStatusResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read what the Hub knows of a Worker's connection and device: the live or last-known device status with each blocked capability's layer and next action, the last disconnect (observed transport reason apart from the confirmed cause or unknown), the last verified connection, whether it reconnects by itself and any pending removal deadline. The owner or an administrator.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "worker_diag_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerDiagStatusArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerDiagStatusResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Read what the Hub knows of a Worker's connection and device: the live or last-known device status with each blocked capability's layer and next action, the last disconnect (observed transport reason apart from the confirmed cause or unknown), the last verified connection, whether it reconnects by itself and any pending removal deadline. The owner or an administrator.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
     "/api/v1/ops/worker_enrollment_reissue": {
       "post": {
         "operationId": "worker_enrollment_reissue",
@@ -18958,13 +19921,179 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Read the most recent lines of a Worker's log from its memory (default 500, at most 2000); the Worker must allow it (allow_debug_remote).",
+        "summary": "Read a Worker's diagnostics journal (the last hour of redacted connection and app records; read-only, independent of debug) and, when it allows remote debug (allow_debug_remote), the most recent lines of its log from its memory (default 500, at most 2000).",
         "x-minion-actions": [
           "manage",
           "operate"
         ],
         "x-minion-guards": [],
         "x-minion-mutates": true,
+        "x-minion-scope": "worker",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/worker_pause_state": {
+      "get": {
+        "operationId": "worker_pause_state_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "worker_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkPauseState"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read whether work is paused on a Worker (it stays connected but takes no new work), with the revision of that state.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "worker",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "worker_pause_state",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerPauseStateArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkPauseState"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Read whether work is paused on a Worker (it stays connected but takes no new work), with the revision of that state.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
         "x-minion-scope": "worker",
         "x-minion-session-only": false,
         "x-minion-stream": false,
@@ -19326,6 +20455,86 @@
         "x-minion-write": true
       }
     },
+    "/api/v1/ops/worker_resume_work": {
+      "post": {
+        "operationId": "worker_resume_work",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerResumeWorkArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkPauseState"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Resume work on a Worker whose work is paused; idempotent, answers the state in force with its revision.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "worker",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
     "/api/v1/ops/worker_retire": {
       "post": {
         "operationId": "worker_retire",
@@ -19402,6 +20611,271 @@
             "class": "KEEP",
             "name": "retire_self_only",
             "reads": "call.principal"
+          }
+        ],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": true
+      }
+    },
+    "/api/v1/ops/worker_rights_get": {
+      "get": {
+        "operationId": "worker_rights_get_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "worker_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerRightsGetResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Show what you may do on one Worker or session now: each action as the Hub decides it for you, why one is refused, your key's expiry and the grants your session carries there.",
+        "x-minion-actions": [
+          "app_install",
+          "file_read",
+          "file_write",
+          "operate",
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "worker_rights_get",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerRightsGetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerRightsGetResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Show what you may do on one Worker or session now: each action as the Hub decides it for you, why one is refused, your key's expiry and the grants your session carries there.",
+        "x-minion-actions": [
+          "app_install",
+          "file_read",
+          "file_write",
+          "operate",
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/worker_unattended_set": {
+      "post": {
+        "operationId": "worker_unattended_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerUnattendedSetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Assign or remove the Unattended preset of one approved Android Worker (one policy action for the whole device; hidden sessions are allowed where it has no own choice). Administrators only.",
+        "x-minion-actions": [
+          "manage"
+        ],
+        "x-minion-guards": [
+          {
+            "class": "KEEP",
+            "name": "worker_known",
+            "reads": "worker.id"
           }
         ],
         "x-minion-mutates": false,

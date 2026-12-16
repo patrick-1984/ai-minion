@@ -538,7 +538,7 @@ func TestSessionViewWithAnOlderWorkerFailsClosedBeforeAnyEffect(t *testing.T) {
 		"multi-line text": {"/text", url.Values{"text": {"line one\nline two"}}},
 	} {
 		code, body, _ := sp.browser("POST", view+tc.path, sp.adminTok, sp.adminCSRF, tc.form)
-		if code != 200 || !strings.Contains(body, "must be updated") || !strings.Contains(body, "nothing was sent") || strings.Contains(body, "Delivered.") {
+		if code != 200 || !strings.Contains(body, "must be updated") || !strings.Contains(body, "nothing was sent") || (strings.Contains(body, "Delivered.") || strings.Contains(body, "Typed:") || strings.Contains(body, "Submitted:")) {
 			t.Errorf("%s to an older Worker = %d\n%s", name, code, body)
 		}
 	}
@@ -546,7 +546,7 @@ func TestSessionViewWithAnOlderWorkerFailsClosedBeforeAnyEffect(t *testing.T) {
 		t.Fatalf("the older Worker received %d guarded requests", n)
 	}
 	// A plain one-line text is handled the same by every Worker and still goes.
-	if code, body, _ := sp.browser("POST", view+"/text", sp.adminTok, sp.adminCSRF, url.Values{"text": {"plain line"}}); code != 200 || !strings.Contains(body, "Delivered.") {
+	if code, body, _ := sp.browser("POST", view+"/text", sp.adminTok, sp.adminCSRF, url.Values{"text": {"plain line"}}); code != 200 || !strings.Contains(body, "Typed: the text is in the input line") {
 		t.Errorf("a plain text to an older Worker = %d\n%s", code, body)
 	}
 }

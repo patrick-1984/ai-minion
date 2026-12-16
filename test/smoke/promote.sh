@@ -14,16 +14,16 @@
 # Order, so that every check that can fail runs before anything is changed:
 #   1. Read the live state: the release is a draft or public, and the plan
 #      (test/smoke/channels.sh) comes from the releases that are public NOW.
-#   2. Preflight (nothing is changed yet): verify the signature of the tested
-#      image digest, and record what has to be restored: the GitHub "latest"
-#      release, the original prerelease flag and the digest of every image tag
-#      that would move.
+#   2. Preflight (nothing is changed yet): verify the image signature of the
+#      digest that passed pin.sh, and record what has to be restored: the GitHub
+#      "latest" release, the original prerelease flag and the digest of every
+#      image tag that would move.
 #   3. Publish the draft (a candidate as a prerelease, a final release as a
 #      normal release, "latest" only when the plan says so).
 #   4. Verify the public release: flags, the exact asset names, a download of
 #      every asset without a token compared with the recorded asset set, the
 #      cosign bundles.
-#   5. Final release only: move the image tags in the plan to the tested
+#   5. Final release only: move the image tags in the plan to the pinned
 #      digest and verify digest and signature of every moved tag. A candidate
 #      moves no tag.
 #
@@ -36,7 +36,7 @@
 #
 # Residual risk, by design: a registry cannot delete one tag. An image tag
 # that did not exist before this run (the first release of a line) cannot be
-# removed again; it is left pointing at the signed, tested digest and the
+# removed again; it is left pointing at the signed digest and the
 # rollback says so.
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -47,7 +47,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tag=$1 manifest=$2 digest=$3
 smoke_require_tag "$tag"
 printf '%s\n' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' ||
-	smoke_die "the tested image digest '$digest' is not sha256:<64 hex digits>"
+	smoke_die "the image digest '$digest' is not sha256:<64 hex digits>"
 [ -s "$manifest" ] || smoke_die "the recorded asset manifest '$manifest' is missing or empty"
 for c in gh docker cosign curl; do
 	command -v "$c" >/dev/null 2>&1 || smoke_die "$c is not installed"
@@ -102,7 +102,7 @@ restore_channels() {
 	for t in $image_tags; do
 		want=${prev_digest[$t]:-}
 		if [ -z "$want" ]; then
-			smoke_log "rollback: $SMOKE_IMAGE:$t did not exist before and a registry cannot delete one tag; it stays at the tested digest $digest"
+			smoke_log "rollback: $SMOKE_IMAGE:$t did not exist before and a registry cannot delete one tag; it stays at the signed digest $digest"
 			continue
 		fi
 		if docker buildx imagetools create --tag "$SMOKE_IMAGE:$t" "$SMOKE_IMAGE@$want" &&

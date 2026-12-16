@@ -11,7 +11,7 @@ import (
 )
 
 // NotAllowedMessage is the refusal of a write outside every standing rule.
-const NotAllowedMessage = "not in a standing Minion allow rule; ask the owner or use the CLI. Nothing was sent."
+const NotAllowedMessage = "not in a standing Minion allow rule: refused by this client (minion claude allow), not by the Hub; ask the owner or use the CLI. Nothing was sent."
 
 // ErrNotAllowed is the refusal of a write outside every standing rule. It
 // matches proto.CodeForbidden for the model; nothing was sent.

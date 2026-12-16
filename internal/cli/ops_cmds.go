@@ -207,8 +207,34 @@ func longHelp(op ops.Op) string {
 	case op.Stream:
 		b.WriteString("\nThis operation streams: every element is printed as it arrives, until it ends or you press Ctrl-C.\n")
 	}
+	b.WriteString("\n" + refusalLayers(op))
 	if op.Scope == ops.ScopeWorker && hasWorkerIDArg(op) {
 		b.WriteString("\n--worker-id names the Worker that runs the operation and is required. It is routed by the Hub (MINION_HUB_URL and MINION_API_KEY_FILE). Without a Hub the command is refused: it is never sent to the local Worker, and the local Worker would refuse an id that is not its own anyway. To change the sharing of the local Worker without a Hub use its own settings (minion worker config).\n")
+	}
+	return b.String()
+}
+
+// refusalLayers names the layers that can refuse op and where each is
+// changed (AND-40): the Hub's authorization, the Worker's own settings and
+// safeguards, and the exposure of an MCP client. A client switch never
+// decides for the Hub or the Worker page.
+func refusalLayers(op ops.Op) string {
+	var b strings.Builder
+	b.WriteString("Who can refuse it:\n")
+	fmt.Fprintf(&b, "  - the Hub: it authorizes every call by the caller's standing (owner, administrator, an API key whose actions name %s) or a grant, and refuses with forbidden or not_found;\n", op.Actions)
+	if op.Scope == ops.ScopeWorker {
+		b.WriteString("  - the Worker: its own settings (preview only, sharing, allow_new_sessions, file transfer) and the safeguards it announces; such a refusal names the setting;\n")
+	}
+	switch {
+	case op.Scope == ops.ScopeHub && op.Name != ops.OpWorkersList:
+		b.WriteString("  - an MCP client: this is no tool of minion mcp; use the CLI or the Hub's web pages.\n")
+	case op.Write:
+		b.WriteString("  - an MCP client: minion mcp offers this write tool only with --allow-writes or a standing allow rule (minion claude allow), and refuses a target outside those rules before the Hub sees it. The CLI and the Hub's web pages do not depend on it.\n")
+	default:
+		b.WriteString("  - an MCP client: minion mcp offers this tool also when read-only (unless it is not released yet). The CLI and the Hub's web pages do not depend on it.\n")
+	}
+	if op.Unreleased {
+		b.WriteString("This operation is not released yet: it is hidden from the help and is no MCP tool.\n")
 	}
 	return b.String()
 }

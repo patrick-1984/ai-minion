@@ -40,6 +40,10 @@ internal data class Registration(
     val refused: String = "",
     /** Why the registration stopped. */
     val error: String = "",
+    /** The identity provider of the sign-in, "" when the Hub did not say (D7). */
+    val providerName: String = "",
+    /** When the request ends unless approved (RFC 3339), "" when not known; distinct from [signInExpiresAt]. */
+    val requestExpiresAt: String = "",
     /** The Hub changed this request from the device sign-in to the Hub page (kept by [follow]). */
     val changedToPage: Boolean = false,
 ) {
@@ -117,7 +121,7 @@ internal data class Registration(
                     val valid = if (device) validUntil(zone) else ""
                     Screen(
                         status,
-                        refusal + change + "Sign in to register this Worker.\n" + how + (if (device) " and enter the code:" else ":") +
+                        refusal + change + "Sign in" + (if (providerName.isBlank()) "" else " with $providerName") + " to register this Worker.\n" + how + (if (device) " and enter the code:" else ":") +
                             "\n\n" + address,
                         code = if (device) signInCode else "",
                         after = if (valid.isEmpty()) "Waiting for sign-in..." else "Waiting for sign-in (the code is valid until $valid)...",
@@ -128,14 +132,31 @@ internal data class Registration(
             }
             AWAITING_APPROVAL -> Screen(
                 status,
-                (if (account.isBlank()) "" else "Signed in as $account.\n") + "Confirmation code:",
+                approvalLines(zone) + "Confirmation code:",
                 code = confirmationCode,
                 after = "Waiting for approval. A Hub admin approves it under \"Registration requests\"." +
-                    if (approveUrl.isBlank()) "" else "\nWith a Hub account of your own you can approve it at $approveUrl\n" +
-                        "(you will be asked for the confirmation code above).",
+                    (if (approveUrl.isBlank()) "" else "\nWith a Hub account of your own you can approve it at $approveUrl\n" +
+                        "(you will be asked for the confirmation code above).") +
+                    requestDeadline(zone).let { if (it.isEmpty()) "" else "\nThe request expires $it unless it is approved." },
             )
-            else -> Screen(status, "The registration ended (${stateText(state)})." + if (error.isBlank()) "" else "\n$error")
+            // AND-30: an ended request says how to recover; joining again is offered on the same screen.
+            else -> Screen(status, "The registration ended (${stateText(state)})." + (if (error.isBlank()) "" else "\n$error") +
+                "\n" + RECOVERY)
         }
+    }
+
+    // D7: who signed in, with which provider, and an honest owner line: the Hub decides the owner at approval, and an
+    // administrator may assign the device to another user than the account that signed in.
+    private fun approvalLines(zone: ZoneId): String {
+        if (account.isBlank()) return ""
+        val via = if (providerName.isBlank()) "" else " with $providerName"
+        return "Signed in$via as $account.\nOwner: decided by the Hub at approval (usually the Hub user of $account).\n"
+    }
+
+    /** When the request expires, as a date and time; "" when it is not known. */
+    private fun requestDeadline(zone: ZoneId): String {
+        val expires = runCatching { Instant.parse(requestExpiresAt) }.getOrNull() ?: return ""
+        return DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US).withZone(zone).format(expires)
     }
 
     /** Until when the sign-in code is valid, as a time of day; "" when it is not known. */
@@ -152,6 +173,7 @@ internal data class Registration(
         const val STOPPED = "stopped"
         const val DEVICE = "device"
         const val PAGE = "page"
+        const val RECOVERY = "Join again below: Sign in to a Hub, Use an invitation code (no camera needed) or Scan QR code."
 
         /** Only an http or https address goes to the browser. */
         fun browsable(address: String): Boolean =

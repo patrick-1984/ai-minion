@@ -3,6 +3,8 @@ package workers
 import (
 	"context"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -31,4 +33,12 @@ func (rt *Router) checkAppUpdate(ctx context.Context, op, workerID string) error
 		return proto.NewError(proto.CodeForbidden, "updates of this Worker are turned off on the Hub (Updates from the Hub: Off on its Worker page)")
 	}
 	return nil
+}
+
+// WorkerUnattendedLister lists the Workers with the Unattended preset
+// (contract C1); *store.Store implements it.
+type WorkerUnattendedLister interface {
+	UnattendedWorkers(ctx context.Context) (map[string]bool, error)
+	// ListPolicyDeliveries is the live delivery state of each Worker (D10).
+	ListPolicyDeliveries(ctx context.Context) (map[string]store.PolicyDelivery, error)
 }

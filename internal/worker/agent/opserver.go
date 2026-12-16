@@ -145,6 +145,9 @@ type OpServerConfig struct {
 	// Readback receives the Hub's private read-back control frame. Nil
 	// refuses it (a Worker that cannot publish a usage document).
 	Readback ReadbackSink
+	// HubPolicy receives the Hub's private hub.policy control frame (D10).
+	// Nil refuses it (a Worker that does not keep a device policy).
+	HubPolicy HubPolicySink
 	// Revoker handles the Hub's signed live revoke, the first frame of an op
 	// stream that is not an op.request. Nil refuses it (the next handshake
 	// still delivers the revoke).
@@ -152,6 +155,10 @@ type OpServerConfig struct {
 	// Maps applies the Hub's signed access map (epic E4), the first frame of
 	// an op stream that is not an op.request. Nil refuses it.
 	Maps PolicyMapReceiver
+	// WorkPaused reports whether work is paused (AND-09): the link stays and
+	// requests that are new work are refused (workPauseAdmits). Nil never
+	// pauses.
+	WorkPaused func() bool
 	// Logger receives operational messages: never terminal content, message
 	// bodies or secrets (AD-20). Nil discards them.
 	Logger *slog.Logger
@@ -443,6 +450,10 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		s.serveReadback(linkCtx, out, body)
 		return
 	}
+	if typ, _ := proto.FrameType(body); typ == proto.TypeHubPolicyApply {
+		s.serveHubPolicy(linkCtx, out, body)
+		return
+	}
 	if typ, _ := proto.FrameType(body); typ == proto.TypePolicyMap {
 		s.servePolicyMap(linkCtx, out, body)
 		return
@@ -466,6 +477,13 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	// and nothing was started.
 	if s.expired(linkCtx) {
 		st.Reset()
+		return
+	}
+	// Pause work (AND-09): the link and its heartbeats stay, status reads,
+	// diagnostics, cancellations and Resume work are answered, new work is
+	// refused before it starts.
+	if s.cfg.WorkPaused != nil && s.cfg.WorkPaused() && !workPauseAdmits(rq.Op) {
+		out.fail(s.errorOf(rq, held, workPausedRefusal()))
 		return
 	}
 
@@ -684,6 +702,42 @@ func (s *OpServer) serveReadback(linkCtx context.Context, out *opOutput, body js
 	out.result(raw)
 }
 
+// HubPolicySink stores the Hub's private hub.policy control frame (D10);
+// *HubPolicyReceiver implements it.
+type HubPolicySink interface {
+	ApplyHubPolicy(f proto.HubPolicyApply) (proto.HubPolicyAck, *proto.Error)
+}
+
+// serveHubPolicy handles the Hub's private hub.policy control frame: the
+// policy is stored first, then acknowledged. It is not an op: it needs no
+// action and passes no executor.
+func (s *OpServer) serveHubPolicy(linkCtx context.Context, out *opOutput, body json.RawMessage) {
+	if s.cfg.HubPolicy == nil || linkFrom(linkCtx) == nil {
+		out.fail(proto.NewError(proto.CodeUnsupportedOp, "the Worker does not keep a Hub policy"))
+		return
+	}
+	if s.expired(linkCtx) {
+		out.st.Reset()
+		return
+	}
+	var f proto.HubPolicyApply
+	if err := proto.DecodeFrame(body, &f); err != nil {
+		out.fail(errorAsProto(err))
+		return
+	}
+	ack, perr := s.cfg.HubPolicy.ApplyHubPolicy(f)
+	if perr != nil {
+		out.fail(perr)
+		return
+	}
+	raw, err := json.Marshal(ack)
+	if err != nil {
+		out.fail(proto.NewError(proto.CodeInternal, "the operation failed"))
+		return
+	}
+	out.result(raw)
+}
+
 // servePolicyMap hands the Hub's signed access map to the connector, which
 // verifies and applies it for this very connection and answers it. It is not
 // an op: it needs no action and passes no executor.
@@ -784,7 +838,7 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		// The map replaces origin.grant and origin.shell_ok: the Worker reads
 		// the rule from its map and not the Hub's flag.
 		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions,
-			PromptOnly: promptArgs(f.Op, args)}
+			PromptOnly: promptArgs(f.Op, args), WorkerScope: ops.IsWorkerScopedFileOp(f.Op, args)}
 		d, err := policymap.Evaluate(m, *mrq)
 		if err == nil && prompt != nil {
 			// The Hub admitted the send_text only as a submitted prompt (a
@@ -829,7 +883,8 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		// only the owner or an administrator, and the Worker its opt-in).
 		eff = held
 	}
-	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID, Map: decision}, held, mrq, nil
+	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID, Map: decision,
+		FrameRequestID: f.RequestID}, held, mrq, nil
 }
 
 // mapCall is one request of the Hub in flight on a connection in map

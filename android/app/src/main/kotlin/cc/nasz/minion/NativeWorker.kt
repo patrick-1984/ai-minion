@@ -43,9 +43,20 @@ internal class NativeWorker(private val context: Context) {
     private val cancellation = AtomicLong()
     private var prepared = false
 
+    // The last stderr bytes of the long-lived children (tmux, worker run), in memory only, for the exit evidence
+    // of AND-08. Removed when the service reads them.
+    private val tails = java.util.concurrent.ConcurrentHashMap<java.lang.Process, StderrTail>()
+
     fun startTmux(): java.lang.Process {
         prepare()
-        return start("libtmux.so", listOf("-S", tmuxSocket.path, "-f", tmuxConfig.path, "-D"))
+        return start("libtmux.so", listOf("-S", tmuxSocket.path, "-f", tmuxConfig.path, "-D"), keepStderr = true)
+    }
+
+    /** The redacted summary of a child's last stderr lines ("" for none); forgets the child. */
+    fun stderrSummary(process: java.lang.Process?): String {
+        if (process == null) return ""
+        val tail = tails.remove(process) ?: return ""
+        return ExitEvidence.stderrSummary(tail.text())
     }
 
     fun tmuxReady(): Boolean = tmuxSocket.exists() &&
@@ -62,12 +73,19 @@ internal class NativeWorker(private val context: Context) {
         val control = if (DeviceControl.available) DeviceControl.get(context) else null
         val token = control?.startBridge(bridgeSocket)
         val extra = if (token != null) mapOf(BRIDGE_ENVIRONMENT to bridgeSocket.path) else emptyMap()
-        val process = try { start("libminion.so", listOf("worker", "run"), extra = extra) } catch (e: Exception) {
+        val process = try { start("libminion.so", listOf("worker", "run"), extra = extra, keepStderr = true) } catch (e: Exception) {
             control?.stopBridge()
             throw e
         }
-        if (token != null) {
-            runCatching { process.outputStream.use { it.write(BridgeToken.stdinLine(token).toByteArray(UTF_8)) } }
+        // D13: a fresh local key per launch, only on stdin and in this process's memory; the Worker admits the
+        // local install and files ops of the files browser (AND-02) only with it. The bridge line comes first.
+        val key = ByteArray(32).also(java.security.SecureRandom()::nextBytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        appLocalKey = key
+        runCatching {
+            process.outputStream.use {
+                if (token != null) it.write(BridgeToken.stdinLine(token).toByteArray(UTF_8))
+                it.write("$APP_LOCAL_KEY_PREFIX$key\n".toByteArray(UTF_8))
+            }
         }
         return process
     }
@@ -78,8 +96,21 @@ internal class NativeWorker(private val context: Context) {
 
     // The local file transfer switch as the Worker reads it at every request
     // (config.ResolveFileTransfer): the value saved in the config file, on when
-    // none is saved, off when the file cannot be read or holds another value.
+    // none is saved. A file that cannot be read or holds another value is off
+    // for the Worker; the app shows it as FileTransferStatus.UNREADABLE so the
+    // screen names the cause (AND-22) instead of a plain Off.
     // The app removes every MINION_ variable, so no environment value applies.
+    // AND-38: the Worker's remote_update as saved in its config file ("on" when none is saved, null when the file
+    // cannot be read), to reconcile it with the app's update setting.
+    fun remoteUpdate(): String? = runCatching {
+        val file = File(state, CONFIG_FILE)
+        if (!file.exists()) return@runCatching "on"
+        check(file.length() <= 1 shl 20)
+        val text = file.readText(UTF_8)
+        if (text.isBlank()) return@runCatching "on"
+        (JSONObject(text).opt("remote_update") as? String) ?: "on"
+    }.getOrNull()
+
     fun fileTransferMode(): String = runCatching {
         val file = File(state, CONFIG_FILE)
         if (!file.exists()) return@runCatching FILE_TRANSFER_ON
@@ -88,10 +119,10 @@ internal class NativeWorker(private val context: Context) {
         if (text.isBlank()) return@runCatching FILE_TRANSFER_ON
         when (val value = JSONObject(text).opt(FILE_TRANSFER_KEY)) {
             null -> FILE_TRANSFER_ON
-            is String -> value.takeIf { it in FILE_TRANSFER_MODES } ?: FILE_TRANSFER_OFF
-            else -> FILE_TRANSFER_OFF
+            is String -> value.takeIf { it in FILE_TRANSFER_MODES } ?: FileTransferStatus.UNREADABLE
+            else -> FileTransferStatus.UNREADABLE
         }
-    }.getOrDefault(FILE_TRANSFER_OFF)
+    }.getOrDefault(FileTransferStatus.UNREADABLE)
 
     fun provision(
         server: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false, hubKey: String? = null,
@@ -104,6 +135,16 @@ internal class NativeWorker(private val context: Context) {
 
     fun workerCommand(vararg args: String): Boolean =
         run("libminion.so", listOf("worker") + args, timeout = 8).success
+
+    // A Worker command that may wait longer than the default (the hard pause waits for the Hub link to close).
+    fun workerCommandWithin(timeoutSeconds: Long, vararg args: String): Boolean =
+        run("libminion.so", listOf("worker") + args, timeout = timeoutSeconds).success
+
+    // A Worker command that prints one JSON object (--json); null when it failed.
+    fun workerJson(vararg args: String): JSONObject? {
+        val result = run("libminion.so", listOf("worker") + args, timeout = 8, capture = true)
+        return if (result.success && result.output.isNotBlank()) runCatching { JSONObject(result.output) }.getOrNull() else null
+    }
 
     fun report(): JSONObject? {
         val result = run("libminion.so", listOf("worker", "status", "--json"), timeout = 4, capture = true)
@@ -154,9 +195,28 @@ internal class NativeWorker(private val context: Context) {
         frame.optString("type") == "op.result"
     }.getOrDefault(false)
 
-    private fun localCall(request: JSONObject): JSONObject =
+    // AND-02: one folder of the Minion files folder, with the Worker's confined listing and relative paths
+    // (worker_app_files_local). Throws with the Worker's message when it refuses.
+    fun appFiles(dir: String, cursor: String): JSONObject =
+        localResult(JSONObject().put("type", "op.request").put("op", "worker_app_files_local")
+            .put("args", JSONObject().put("dir", dir).put("cursor", cursor).put("app_key", appLocalKey)), 5_000)
+
+    // AND-02: the local Install gesture of the files browser: the ordinary install intake with the local source
+    // (worker_app_install_local); the answer is the job (id, phase, reason). The Worker stages the APK before it
+    // answers, so this waits longer.
+    fun installLocal(path: String): JSONObject =
+        localResult(JSONObject().put("type", "op.request").put("op", "worker_app_install_local")
+            .put("args", JSONObject().put("path", path).put("intent", "install").put("app_key", appLocalKey)), 120_000)
+
+    private fun localResult(request: JSONObject, timeoutMs: Int): JSONObject {
+        val frame = localCall(request, timeoutMs)
+        if (frame.optString("type") == "op.result") return frame.optJSONObject("result") ?: JSONObject()
+        throw IllegalStateException(frame.optString("message").ifBlank { "the Worker refused (${frame.optString("code")})" })
+    }
+
+    private fun localCall(request: JSONObject, timeoutMs: Int = 750): JSONObject =
         LocalSocket().use { socket ->
-            socket.soTimeout = 750
+            socket.soTimeout = timeoutMs
             socket.connect(LocalSocketAddress(controlSocket.path, LocalSocketAddress.Namespace.FILESYSTEM))
             check(socket.peerCredentials.uid == Process.myUid())
             val bytes = request.toString().toByteArray(UTF_8)
@@ -230,6 +290,7 @@ internal class NativeWorker(private val context: Context) {
 
     private fun start(
         binary: String, args: List<String>, stdout: File? = null, extra: Map<String, String> = emptyMap(),
+        keepStderr: Boolean = false,
     ): java.lang.Process {
         prepare()
         val executable = File(nativeDir, binary)
@@ -238,7 +299,7 @@ internal class NativeWorker(private val context: Context) {
         val builder = ProcessBuilder(listOf(launcher.path, Process.myPid().toString(), executable.path) + args)
             .directory(home)
             .redirectOutput(stdout ?: nullFile)
-            .redirectError(nullFile)
+        if (keepStderr) builder.redirectError(ProcessBuilder.Redirect.PIPE) else builder.redirectError(nullFile)
         builder.environment().apply {
             keys.removeAll { it.startsWith("MINION_") || it.startsWith("XDG_") || it.startsWith("LC_") }
             remove("TMUX")
@@ -264,7 +325,27 @@ internal class NativeWorker(private val context: Context) {
             // Read on every start, so it survives Worker, app and device restarts.
             HubDialOverride.saved(context).takeIf { it.isNotBlank() }?.let { put(HubDialOverride.ENVIRONMENT, it) }
         }
-        return builder.start()
+        val process = builder.start()
+        if (keepStderr) drainStderr(process, binary)
+        return process
+    }
+
+    // Reads a child's stderr until it ends, keeping only the last bytes in memory (a full pipe would block it).
+    private fun drainStderr(process: java.lang.Process, name: String) {
+        val tail = StderrTail()
+        tails[process] = tail
+        Thread({
+            runCatching {
+                process.errorStream.use { input ->
+                    val buffer = ByteArray(4096)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        tail.append(buffer, n)
+                    }
+                }
+            }
+        }, "stderr-$name").apply { isDaemon = true }.start()
     }
 
     private data class Result(val success: Boolean, val output: String = "")
@@ -300,6 +381,11 @@ internal class NativeWorker(private val context: Context) {
     }
 
     companion object {
+        /** The stdin line prefix of the local key (agent.AppLocalKeyPrefix). */
+        private const val APP_LOCAL_KEY_PREFIX = "MINION_APP_LOCAL_KEY="
+
+        /** The local key of the Worker this process started last ("" none): memory only, never on disk. */
+        @Volatile private var appLocalKey = ""
         const val BRIDGE_ENVIRONMENT = "MINION_ADB_BRIDGE_SOCKET"
         const val MINION_FILES = "Minion files"
         const val FILE_TRANSFER_KEY = "file_transfer"
@@ -359,6 +445,7 @@ internal class NativeWorker(private val context: Context) {
                 signInExpiresAt = json.optString("signin_expires_at"), qr = modules(json.optJSONArray("qr")),
                 account = json.optString("account"), confirmationCode = json.optString("confirmation_code"),
                 approveUrl = json.optString("approve_url"), refused = json.optString("refused"), error = json.optString("error"),
+                providerName = json.optString("provider_name"), requestExpiresAt = json.optString("request_expires_at"),
             )
         }
 

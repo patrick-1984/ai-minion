@@ -43,6 +43,10 @@ const (
 	// running it itself. Like FeatureSessionForward it is a property of the
 	// local control socket only and is not announced to the Hub.
 	FeatureAppInstallForward = "app.install.forward"
+	// FeatureAppInstallCancelForward: the local Worker daemon also sends an
+	// app_install_cancel that names another Worker to its Hub (AND-19). A
+	// property of the local control socket only.
+	FeatureAppInstallCancelForward = "app.install.cancel.forward"
 	// FeatureSelfUpdate: the Worker serves worker_update and can replace its
 	// own binary with a signed release and restart (v0.9.0). It is announced
 	// only when the install method allows it (not a package, not a container,
@@ -59,6 +63,10 @@ const (
 	FeatureMasterSessionV1 = "master.session.v1"
 	// FeatureSendTextAgentOnly protects the resolved pane under the local lock.
 	FeatureSendTextAgentOnly = "send_text.agent_only"
+	// FeatureSendTextShell: send_text honours the argument shell (AND-26):
+	// an intentional send to a shell pane lifts only the shell guard; an
+	// open dialog, a busy agent and a pane that is no shell keep theirs.
+	FeatureSendTextShell = "send_text.shell"
 	// FeatureUsageReadbackV1: the Worker serves the Hub's private read-back
 	// control frame (TypeReadbackApply, see ReadbackApply): it publishes the
 	// verified nominated usage document in its local presence directory and
@@ -102,12 +110,32 @@ const (
 	// all (Windows in v1 answers every file op with files_root_unknown).
 	FeatureFilesV1 = "files.v1"
 
+	// FeatureFilesWorkerScopeV1: the Android Worker serves file_list and
+	// file_push with area minion_files (ops.FileAreaMinionFiles): the Minion
+	// files folder, without a session (AND-17). Announced only by a Worker
+	// with that folder (the Android app build) that announces FeatureFilesV1.
+	FeatureFilesWorkerScopeV1 = "files.worker_scope.v1"
+
+	// FeatureHubPolicyV1: the Worker accepts the Hub's private control frame
+	// HubPolicyApply (TypeHubPolicyApply) on its authenticated link, persists
+	// the device's Hub policy for its app and acknowledges it (D10). Announced
+	// only by the Android app build, which keeps the policy for the app.
+	FeatureHubPolicyV1 = "hub.policy.v1"
+
 	// FeatureAppInstallV1: the Android Worker serves app_install and
 	// app_install_status: it installs another app from an APK in its Minion
 	// files folder through the app's PackageInstaller (v0.25.0). Announced
 	// only by the Android app build, whose app supports it; the Hub routes the
 	// ops only to a Worker that announced it (ops.RequiredFeatures).
 	FeatureAppInstallV1 = "app.install.v1"
+
+	// FeatureAppInstallJobsV1: the Android Worker keeps every app install as
+	// a durable job with a stable id (AND-06): app_install answers with the
+	// job's id and phase, app_install_status looks a job up by id and lists
+	// the Minion files folder by folder and page, and app_install_cancel
+	// cancels one job. Announced together with FeatureAppInstallV1 by a
+	// Worker that has the job queue.
+	FeatureAppInstallJobsV1 = "app.install.jobs.v1"
 
 	// FeatureEnrollCode: the Worker enrols with an invitation code in the
 	// handshake mode enroll_code (epic E1). It keeps the code in memory only,

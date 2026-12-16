@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/version"
 )
@@ -109,6 +110,19 @@ func (f *apkFixture) waitState(t *testing.T, state string) ops.WorkerUpdateStatu
 	return ops.WorkerUpdateStatus{}
 }
 
+func (f *apkFixture) waitCommitOK(t *testing.T, want bool) apkRequest {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if r, ok := f.u.apk.readRequest(); ok && r.CommitOK == want {
+			return r
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("commit_ok never %v", want)
+	return apkRequest{}
+}
+
 func (f *apkFixture) request(t *testing.T) apkRequest {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -146,11 +160,20 @@ func TestAPKUpdateWaitsForIdleAndHandsOver(t *testing.T) {
 	if len(f.staged) != 1 || f.staged[0].CurrentCode != 2_300_999 || f.staged[0].HubRange == nil {
 		t.Errorf("stage options = %+v", f.staged)
 	}
-	if len(f.holds) == 0 || f.holds[len(f.holds)-1] == "" {
-		t.Errorf("sessions not held at the handover: %q", f.holds)
+	// AND-38: new sessions are held only around the commit, not while the app checks or waits.
+	if len(f.holds) != 0 {
+		t.Errorf("sessions held at the handover: %q", f.holds)
 	}
 	f.mu.Unlock()
 	f.waitState(t, ops.UpdateStateInstalling)
+	// The app asks for the go-ahead; the Worker is idle, holds sessions and grants it.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady}})
+	f.waitCommitOK(t, true)
+	f.mu.Lock()
+	if len(f.holds) == 0 || f.holds[len(f.holds)-1] == "" {
+		t.Errorf("sessions not held for the commit: %q", f.holds)
+	}
+	f.mu.Unlock()
 	// The app reports a failure: the Worker withdraws, cleans up and frees.
 	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppFailed, Reason: "INSTALL_FAILED_UPDATE_INCOMPATIBLE"}})
 	st = f.waitState(t, ops.UpdateStateFailed)
@@ -320,5 +343,338 @@ func TestUpdateIdleFromSessionState(t *testing.T) {
 	e.host.mu.Unlock()
 	if idle, why := e.ex.updateIdle(ctx); idle || !strings.Contains(why, `attached to session "shell"`) {
 		t.Errorf("attached: %v %s", idle, why)
+	}
+}
+
+func boolPtr(b bool) *bool { return &b }
+
+// AND-03: an interrupted attempt the app has not ended yet (it reconciles and
+// may run it again) keeps the request and the staged bytes; only the app's
+// final report ends the update, with its typed reason and a remote Retry.
+func TestAPKUpdateReconcilesBeforeCleanup(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "interrupted", Final: boolPtr(false),
+		Reason: "running again after Minion restarted"}})
+	time.Sleep(100 * time.Millisecond)
+	if st := f.u.status(); st.State == ops.UpdateStateFailed {
+		t.Fatalf("an attempt the app has not ended failed the update: %+v", st)
+	}
+	if _, err := os.Stat(req.APK); err != nil {
+		t.Fatalf("staged APK removed before the app reconciled: %v", err)
+	}
+	if _, ok := f.u.apk.readRequest(); !ok {
+		t.Fatal("request withdrawn before the app reconciled")
+	}
+	// A legacy report without final: interrupted is no longer an end by itself.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "interrupted"}})
+	time.Sleep(50 * time.Millisecond)
+	if st := f.u.status(); st.State == ops.UpdateStateFailed {
+		t.Fatalf("legacy interrupted failed the update: %+v", st)
+	}
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "aborted_unknown", Final: boolPtr(true),
+		ReasonCode: "aborted_after_prompt", Reason: "the install ended after Android's confirmation was shown", UIRequested: true, UIAppeared: true}})
+	st := f.waitState(t, ops.UpdateStateFailed)
+	if st.ReasonCode != "aborted_after_prompt" || !strings.Contains(st.NextAction, "retry") {
+		t.Errorf("failed = %+v", st)
+	}
+	if st.Attempt == nil || !st.Attempt.UIAppeared || !st.Attempt.Final || st.Attempt.ReasonCode != "aborted_after_prompt" {
+		t.Errorf("attempt = %+v", st.Attempt)
+	}
+	if _, err := os.Stat(req.APK); !os.IsNotExist(err) {
+		t.Errorf("staged APK kept after the end: %v", err)
+	}
+}
+
+// AND-03: each distinct outcome keeps its own reason code and next action.
+func TestAPKUpdateOutcomesStayApart(t *testing.T) {
+	for _, c := range []struct{ state, code, next string }{
+		{"cancelled", "withdrawn", "retry"},
+		{"interrupted", "session_lost", "retry"},
+		{"os_blocked", "os_blocked", "verifier"},
+		{"aborted_unknown", "aborted_unknown", "retry"},
+		{"incompatible", "incompatible", "another release"},
+		{"declined", "declined_on_device", "retry"},
+	} {
+		t.Run(c.state, func(t *testing.T) {
+			f := newAPKFixture(t)
+			if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true}); err != nil || !res.Accepted {
+				t.Fatalf("res = %+v, %v", res, err)
+			}
+			req := f.request(t)
+			f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: c.state, Final: boolPtr(true), ReasonCode: c.code}})
+			st := f.waitState(t, ops.UpdateStateFailed)
+			if st.ReasonCode != c.code || !strings.Contains(st.NextAction, c.next) || !strings.Contains(st.Error, c.state) {
+				t.Errorf("status = %+v", st)
+			}
+		})
+	}
+}
+
+// AND-03: a Worker restart while the app waits for Android's confirmation
+// keeps the request and the staged bytes and follows the attempt again; it
+// never withdraws it (which would abandon the prompt and invite a duplicate).
+func TestAPKStartUpFollowsATakenRequestAgain(t *testing.T) {
+	f := newAPKFixture(t)
+	a := f.u.apk
+	stage := a.stageDir()
+	_ = os.MkdirAll(stage, 0o700)
+	apk := filepath.Join(stage, "minion-android-0.24.0.apk")
+	_ = os.WriteFile(apk, []byte("x"), 0o400)
+	if err := a.writeRequest(apkRequest{Schema: 1, ID: "r2", Tag: "v0.24.0", From: "v0.23.0", APK: apk,
+		ExpiresAt: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: "r2", State: apkAppNeedsConfirmation, Final: boolPtr(false),
+		UIRequested: true, UIAppeared: true}})
+	a.startUp(f.u)
+	if _, ok := a.readRequest(); !ok {
+		t.Fatal("a request the app works on was withdrawn at start")
+	}
+	if _, err := os.Stat(apk); err != nil {
+		t.Fatalf("staged APK removed at start: %v", err)
+	}
+	st := f.waitState(t, ops.UpdateStateNeedsConfirmation)
+	if st.Attempt == nil || st.Attempt.ID != "r2" || !st.Attempt.UIAppeared {
+		t.Errorf("status = %+v", st)
+	}
+	// The past hand-off deadline does not apply to a taken request.
+	time.Sleep(50 * time.Millisecond)
+	if st := f.u.status(); st.State != ops.UpdateStateNeedsConfirmation {
+		t.Errorf("after the deadline: %+v", st)
+	}
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: "r2", State: "declined", Final: boolPtr(true), ReasonCode: "declined_on_device"}})
+	st = f.waitState(t, ops.UpdateStateFailed)
+	if st.ReasonCode != "declined_on_device" {
+		t.Errorf("declined = %+v", st)
+	}
+}
+
+// AND-03: a request the app never took is still withdrawn at start.
+func TestAPKStartUpWithdrawsAnUntakenRequest(t *testing.T) {
+	f := newAPKFixture(t)
+	a := f.u.apk
+	if err := a.writeRequest(apkRequest{Schema: 1, ID: "r3", Tag: "v0.24.0", From: "v0.23.0"}); err != nil {
+		t.Fatal(err)
+	}
+	a.startUp(f.u)
+	if _, ok := a.readRequest(); ok {
+		t.Error("untaken request kept")
+	}
+	if f.u.busy.Load() {
+		t.Error("busy after withdrawing")
+	}
+}
+
+// AND-03: the installer of record (API 30+) and the update owner (API 34+)
+// in worker_update_status, absent (null) when the app does not know them.
+func TestAPKStatusReportsInstallerAndOwner(t *testing.T) {
+	f := newAPKFixture(t)
+	if st := f.u.status(); st.Installer != nil || st.UpdateOwner != nil {
+		t.Errorf("unknown facts reported: %+v", st)
+	}
+	installer := "com.android.packageinstaller"
+	f.app.write(apkAppState{Ready: true, Package: &apkPackageFacts{Installer: &installer}})
+	st := f.u.status()
+	if st.Installer == nil || *st.Installer != installer || st.UpdateOwner != nil {
+		t.Errorf("status = %+v", st)
+	}
+	b, _ := json.Marshal(st)
+	if strings.Contains(string(b), "update_owner") || !strings.Contains(string(b), `"installer":"com.android.packageinstaller"`) {
+		t.Errorf("wire = %s", b)
+	}
+}
+
+// AND-38/39 scheduling: the commit go-ahead needs an idle Worker again (the
+// real blocker is shown), the hold is taken only for it and released when
+// the app waits again; Update now advances the waiting job without a new
+// download and grants the go-ahead while busy.
+func TestAPKCommitGoAheadAndUpdateNow(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0"}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	// Busy when the app is ready: no go-ahead, no hold, the blocker shown.
+	f.idle.Store(`a client is attached to session "a"`)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady}})
+	st := f.waitState(t, ops.UpdateStateWaitingIdle)
+	if !strings.Contains(st.Detail, "attached") {
+		t.Errorf("blocker = %+v", st)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if r, _ := f.u.apk.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead while busy")
+	}
+	f.mu.Lock()
+	for _, h := range f.holds {
+		if h != "" {
+			t.Errorf("held while busy: %q", f.holds)
+		}
+	}
+	f.mu.Unlock()
+	// Update now advances this job: no second download, the go-ahead while busy.
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true})
+	if err != nil || !res.Accepted {
+		t.Fatalf("update now = %+v, %v", res, err)
+	}
+	f.waitCommitOK(t, true)
+	f.mu.Lock()
+	if len(f.staged) != 1 {
+		t.Errorf("Update now downloaded again: %d", len(f.staged))
+	}
+	f.mu.Unlock()
+	// The app waits again (the silent throttle): hold released, go-ahead taken back.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "waiting_throttle", Reason: "waiting 30 s before the next silent update"}})
+	f.waitCommitOK(t, false)
+	f.mu.Lock()
+	if f.holds[len(f.holds)-1] != "" {
+		t.Errorf("hold kept while the app waits: %q", f.holds)
+	}
+	f.mu.Unlock()
+	if st := f.u.status(); !strings.Contains(st.Detail, "waiting 30 s") {
+		t.Errorf("throttle not visible: %+v", st)
+	}
+}
+
+// AND-38: an unmigrated legacy Ask is reported as a local approval in the
+// app, never as an Android confirmation.
+func TestAPKLegacyAskIsNotAnAndroidConfirmation(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppLocalApproval}})
+	st := f.waitState(t, ops.UpdateStateWaitingApproval)
+	if strings.Contains(st.Detail, "Android") || !strings.Contains(st.Detail, "Ask") {
+		t.Errorf("legacy Ask = %+v", st)
+	}
+}
+
+// Gate A #11: the Worker reads remote_update from its config file again on
+// every use: both transitions apply without a restart.
+func TestFreshResolveReadsTheConfigFileAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cf, err := config.LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cf.Set(config.KeyRemoteUpdate, "off")
+	if err := cf.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := config.LoadFile(path)
+	res := &config.Resolver{Role: config.ScopeWorker, File: loaded, LookupEnv: func(string) (string, bool) { return "", false }}
+	if got := freshResolve(res, config.KeyRemoteUpdate, "on"); got != "off" {
+		t.Fatalf("start = %q", got)
+	}
+	// Another process (the app) switches updates on, then off again.
+	other, _ := config.LoadFile(path)
+	other.Set(config.KeyRemoteUpdate, "on")
+	_ = other.Save()
+	if got := freshResolve(res, config.KeyRemoteUpdate, "on"); got != "on" {
+		t.Fatalf("after on = %q", got)
+	}
+	other.Set(config.KeyRemoteUpdate, "off")
+	_ = other.Save()
+	if got := freshResolve(res, config.KeyRemoteUpdate, "on"); got != "off" {
+		t.Fatalf("after off = %q", got)
+	}
+}
+
+// Gate A #7: a go-ahead answers the app's ready report after its
+// preparation. A session that became busy while the app verified and copied
+// gets no go-ahead; a saved go-ahead of an earlier Worker run is taken back at
+// start and given again only after a fresh idle check; one given before the
+// app's latest ready report is checked again.
+func TestAPKGoAheadOnlyAfterPreparation(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0"}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	// The app prepares (verification, copy): no go-ahead is asked for or given.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "preparing"}})
+	time.Sleep(30 * time.Millisecond)
+	if r, _ := f.u.apk.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead during the preparation")
+	}
+	// A client attached meanwhile: the ready report gets none.
+	f.idle.Store(`a client is attached to session "a"`)
+	ready := time.Now()
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady, ReadyAt: &ready}})
+	f.waitState(t, ops.UpdateStateWaitingIdle)
+	if r, _ := f.u.apk.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead while busy after the preparation")
+	}
+	f.idle.Store("")
+	first := f.waitCommitOK(t, true)
+	// The app restarted and reports ready again later: busy now, so the old go-ahead is taken back.
+	f.idle.Store(`an agent is working in session "a"`)
+	again := first.CommitAt.Add(time.Second)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady, ReadyAt: &again}})
+	f.waitCommitOK(t, false)
+}
+
+func TestAPKStartUpTakesASavedGoAheadBack(t *testing.T) {
+	f := newAPKFixture(t)
+	a := f.u.apk
+	stage := a.stageDir()
+	_ = os.MkdirAll(stage, 0o700)
+	apk := filepath.Join(stage, "minion-android-0.24.0.apk")
+	_ = os.WriteFile(apk, []byte("x"), 0o400)
+	at := time.Now().Add(-time.Minute)
+	if err := a.writeRequest(apkRequest{Schema: 1, ID: "r9", Tag: "v0.24.0", From: "v0.23.0", APK: apk, CommitOK: true, CommitAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle.Store(`a client is attached to session "a"`)
+	ready := time.Now()
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: "r9", State: apkAppReady, Final: boolPtr(false), ReadyAt: &ready}})
+	a.startUp(f.u)
+	if r, _ := a.readRequest(); r.CommitOK {
+		t.Fatal("the saved go-ahead survived the restart")
+	}
+	f.waitState(t, ops.UpdateStateWaitingIdle)
+	time.Sleep(30 * time.Millisecond)
+	if r, _ := a.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead after a failed idle check")
+	}
+	f.idle.Store("")
+	f.waitCommitOK(t, true)
+}
+
+// Recheck A 07: a go-ahead that cannot be taken back on disk is not dropped
+// from memory: the Worker keeps trying until the disk says no go-ahead.
+func TestAPKRevokeCommitRetriesAFailedWrite(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newAPKFixture(t)
+	a := f.u.apk
+	at := time.Now()
+	req := apkRequest{Schema: 1, ID: "r7", Tag: "v0.24.0", CommitOK: true, CommitAt: &at}
+	if err := a.writeRequest(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(a.dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	ok := f.u.revokeCommit(&req)
+	_ = os.Chmod(a.dir, 0o700)
+	if ok || !req.CommitOK {
+		t.Fatalf("a failed revocation forgot the go-ahead: ok=%v req=%+v", ok, req)
+	}
+	if r, _ := a.readRequest(); !r.CommitOK {
+		t.Fatal("test setup: the write did not fail")
+	}
+	if !f.u.revokeCommit(&req) || req.CommitOK {
+		t.Fatalf("retry = %+v", req)
+	}
+	if r, _ := a.readRequest(); r.CommitOK {
+		t.Fatal("the go-ahead stayed on disk")
 	}
 }

@@ -40,6 +40,9 @@ func addWorkerData(_ *http.Request, _ OpCaller, u pageUser) (any, error) {
 		// which can be newer than the Hub's own release.
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidCandidateLine(t.Candidate))
 	} else if tag := installerTag(); tag != "" {
+		if build, ok := componentTarget("android"); ok {
+			tag = build
+		}
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidInstallerLine(tag))
 	}
 	return p, nil

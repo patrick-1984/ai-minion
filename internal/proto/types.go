@@ -56,6 +56,9 @@ const (
 	// error frame. Sent only to a Worker that announced
 	// [FeatureUsageReadbackV1].
 	TypeReadbackApply = "readback.apply"
+	// TypeHubPolicyApply is the Hub's private control frame with the Hub
+	// policy of a device (HubPolicyApply, D10).
+	TypeHubPolicyApply = "hub.policy"
 )
 
 // StreamKind names the kind of a yamux stream. The wire form is a prefix of

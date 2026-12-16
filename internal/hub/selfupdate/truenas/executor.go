@@ -347,42 +347,56 @@ func (e *Executor) attempt(ctx context.Context, st State, adm admission) (TickRe
 		e.consume(&st, once)
 		return TickResult{Tick: TickUpToDate, Detail: baseTag}, nil
 	}
-	// Earlier signed releases do not implement the health-only trial boot.
-	// Merely setting their environment would still admit acknowledged writes.
-	trialSince, _ := version.ParseVersion("v0.17.0")
-	if candVer.Compare(trialSince) < 0 {
-		return refuse("candidate_has_no_trial_fence")
-	}
-	if slices.Contains(st.Quarantine, cand.Digest) {
-		return refuse("candidate_quarantined")
-	}
 	base, err := e.Releases.Verified(ctx, baseTag)
 	if err != nil || base.Tag != baseTag {
 		return refuse("baseline_unverified")
 	}
-	if !rangeContains(cand.Range, base.Range) {
-		return refuse("protocol_incompatible")
+	sameDigest := cand.Digest == base.Digest
+	if !sameDigest {
+		build, err := version.ParseVersion(cand.buildTag())
+		if err != nil || build.IsPrerelease() {
+			return refuse("candidate_not_stable")
+		}
+		baseBuild, err := version.ParseVersion(base.buildTag())
+		if err != nil {
+			return refuse("baseline_unverified")
+		}
+		if build.Compare(baseBuild) < 0 {
+			e.consume(&st, once)
+			return TickResult{Tick: TickUpToDate, Detail: baseBuild.String()}, nil
+		}
+		// The trial fence must be present in the image build itself.
+		trialSince, _ := version.ParseVersion("v0.17.0")
+		if build.Compare(trialSince) < 0 {
+			return refuse("candidate_has_no_trial_fence")
+		}
+		if slices.Contains(st.Quarantine, cand.Digest) {
+			return refuse("candidate_quarantined")
+		}
+		if !rangeContains(cand.Range, base.Range) {
+			return refuse("protocol_incompatible")
+		}
+		if err := e.pull(ctx, cand.Ref()); err != nil {
+			return refuse("pull_candidate_failed")
+		}
 	}
-
-	// Pre-pull both references and bind them to local image ids.
-	if err := e.pull(ctx, cand.Ref()); err != nil {
-		return refuse("pull_candidate_failed")
-	}
-	if _, err := e.Docker.ImageID(ctx, base.Ref()); err != nil {
+	// Bind the signed previous digest to the actual running container.
+	prevID, err := e.Docker.ImageID(ctx, base.Ref())
+	if err != nil && !sameDigest {
 		if err := e.pull(ctx, base.Ref()); err != nil {
 			return refuse("pull_previous_failed")
 		}
+		prevID, err = e.Docker.ImageID(ctx, base.Ref())
 	}
-	prevID, err := e.Docker.ImageID(ctx, base.Ref())
 	if err != nil {
 		return refuse("previous_image_missing")
 	}
-	candID, err := e.Docker.ImageID(ctx, cand.Ref())
-	if err != nil {
-		return refuse("candidate_image_missing")
-	}
-	if prevID == candID {
-		return refuse("candidate_equals_previous")
+	candID := prevID
+	if !sameDigest {
+		candID, err = e.Docker.ImageID(ctx, cand.Ref())
+		if err != nil {
+			return refuse("candidate_image_missing")
+		}
 	}
 	cs, err := e.containers(ctx)
 	if err != nil {
@@ -391,6 +405,10 @@ func (e *Executor) attempt(ctx context.Context, st State, adm admission) (TickRe
 	run := runningOf(cs, e.Cfg.Service)
 	if run == nil || run.ImageID != prevID {
 		return refuse("running_image_mismatch")
+	}
+	if prevID == candID {
+		e.consume(&st, once)
+		return TickResult{Tick: TickUpToDate, Detail: version.CarriedUpToDate(base.buildTag(), cand.Tag)}, nil
 	}
 	// Bind the checkpoint to where the running Hub really writes, not just
 	// another valid bind mount named by a stale updater configuration. Require

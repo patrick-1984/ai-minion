@@ -21,7 +21,7 @@ import (
 // Worker A's real Hub link as in files_master_unix_test.go; Worker B has the
 // app install end of the Android Worker without the app, so it answers
 // app_install_status (not ready, the APK files of its Minion files folder)
-// and refuses app_install.
+// and queues app_install with the reason app_not_ready.
 func TestAppInstallSessionCallerVerifiedSource(t *testing.T) {
 	e := startFilesE2E(t)
 	a := e.startWorker("source-box", fxWorkerOptions{master: true}, "boss")
@@ -78,7 +78,10 @@ func TestAppInstallSessionCallerVerifiedSource(t *testing.T) {
 	if err := m.call(ctx, ops.OpAppInstall, install, &res); err != nil {
 		t.Fatalf("install with apps_install: %v", err)
 	}
-	if res.Outcome != ops.AppInstallRefused || res.Path != "example.apk" {
+	// Worker B has no Minion app: the job is queued with its id and the
+	// reason, answered at once (AND-18 queues instead of refusing).
+	if res.Outcome != ops.AppInstallInstalling || res.Phase != ops.AppJobQueued || res.ReasonCode != ops.AppReasonAppNotReady ||
+		res.JobID == "" || res.Path != "example.apk" {
 		t.Fatalf("install = %+v", res)
 	}
 
@@ -95,7 +98,8 @@ func TestAppInstallSessionCallerVerifiedSource(t *testing.T) {
 		if ev.Source != a.id+":boss" || ev.Target != b.id || !strings.Contains(ev.Detail, "proof=bound") {
 			continue
 		}
-		refused = refused || ev.Outcome == ops.AppInstallRefused && strings.Contains(ev.Detail, "reason=") && ev.GrantID == g.ID
+		refused = refused || ev.Outcome == ops.AppInstallInstalling && strings.Contains(ev.Detail, "reason=") &&
+			strings.Contains(ev.Detail, "job="+res.JobID) && ev.GrantID == g.ID
 		denied = denied || ev.Outcome == "denied" && ev.GrantID == ""
 	}
 	if !refused || !denied {

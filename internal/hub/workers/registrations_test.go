@@ -345,6 +345,13 @@ func TestRegistrationServiceDeviceSignIn(t *testing.T) {
 		row.CreatedAt != store.UnixMS(h.clock.Now()) || row.ExpiresAt != row.CreatedAt+7*24*time.Hour.Milliseconds() {
 		t.Fatalf("stored request = %+v", row)
 	}
+	// D7: the provider and the request's own deadline (not the sign-in code's).
+	if a.ProviderName != "Example ID" || a.RequestExpiresAt != requestDeadline(time.UnixMilli(row.ExpiresAt)) {
+		t.Errorf("provider and deadline = %q %q", a.ProviderName, a.RequestExpiresAt)
+	}
+	if p.RequestExpiresAt == "" || p.RequestExpiresAt == a.RequestExpiresAt {
+		t.Errorf("sign-in frame deadline = %q (approval %q)", p.RequestExpiresAt, a.RequestExpiresAt)
+	}
 	if list, err := h.regs.Requests(ctx); err != nil || len(list) != 1 || list[0].ID != p.RequestID {
 		t.Errorf("listed after the sign-in: %+v, %v", list, err)
 	}

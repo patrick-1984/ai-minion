@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
 // OpLocalStatus is the op of the local control socket that returns the live
@@ -84,6 +85,8 @@ type LiveStatusReply struct {
 	LogSinks []ops.LogSinkStatus `json:"log_sinks,omitempty"`
 	// Paused is the pause the Worker applies; an older Worker omits it.
 	Paused *bool `json:"paused,omitempty"`
+	// WorkPause is the connected pause (AND-09); an older Worker omits it.
+	WorkPause *ops.WorkPauseState `json:"work_pause,omitempty"`
 	// AllowNewSessions is on or off as this Worker enforces it now; an older
 	// Worker omits it.
 	AllowNewSessions string `json:"allow_new_sessions,omitempty"`
@@ -92,6 +95,17 @@ type LiveStatusReply struct {
 	Daemon *DaemonInfo `json:"daemon,omitempty"`
 	// DeviceControl is on-device adb of an Android Worker; absent elsewhere.
 	DeviceControl *ops.DeviceControlStatus `json:"device_control,omitempty"`
+	// Reconnect is whether the Worker reconnects by itself or a person must
+	// act, and when a connection was last verified (AND-32); an older Worker
+	// omits it.
+	Reconnect *ReconnectView `json:"reconnect,omitempty"`
+	// UsageRestricted is the reason code of a connected restricted state
+	// (AND-29), UsageRestrictedText its text; absent when not restricted.
+	UsageRestricted     string `json:"usage_restricted,omitempty"`
+	UsageRestrictedText string `json:"usage_restricted_text,omitempty"`
+	// HubDial is the Hub address override and its name-resolution fallback
+	// (AND-31); absent without an override.
+	HubDial *transport.HubDialStatus `json:"hub_dial,omitempty"`
 }
 
 // DaemonInfo is the wire contract that identifies one running Worker daemon
@@ -138,7 +152,11 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 		HubCheckAware:     true,
 		LogSinks:          live.LogSinks,
 		DeviceControl:     live.DeviceControl,
+		Reconnect:         live.Reconnect,
+		UsageRestricted:   c.UsageRestricted,
+		HubDial:           live.HubDial,
 	}
+	r.UsageRestrictedText = RestrictedText(c.UsageRestricted)
 	if d := live.Daemon; d != nil {
 		w := DaemonInfo{Instance: d.Instance, Version: d.Version, PID: d.PID}
 		if !d.StartedAt.IsZero() {
@@ -149,6 +167,7 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 	if live.PauseKnown {
 		r.Paused = &live.Paused
 	}
+	r.WorkPause = live.WorkPause
 	r.AllowNewSessions = live.NewSessions
 	if !c.LastErrorAt.IsZero() {
 		r.LastErrorAt = c.LastErrorAt.UTC().Format(time.RFC3339Nano)
@@ -166,7 +185,8 @@ func NewLiveStatusReply(stateDir string, live LiveStatus) LiveStatusReply {
 
 // LiveStatus converts the reply back to a [LiveStatus].
 func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
-	c := Status{State: ConnState(r.State), Reason: r.Reason, LastError: r.LastError, Alarm: r.Alarm, TLSPath: r.TLSPath, TLSLine: r.TLSLine}
+	c := Status{State: ConnState(r.State), Reason: r.Reason, LastError: r.LastError, Alarm: r.Alarm, TLSPath: r.TLSPath, TLSLine: r.TLSLine,
+		UsageRestricted: r.UsageRestricted}
 	c.Welcome.Owner, c.Welcome.WorkerID = r.Owner, r.WorkerID
 	if r.Pending != nil {
 		c.Welcome.Pending = *r.Pending
@@ -229,7 +249,10 @@ func (r LiveStatusReply) LiveStatus() (LiveStatus, error) {
 		LogSinks:         r.LogSinks,
 		Paused:           r.Paused != nil && *r.Paused,
 		PauseKnown:       r.Paused != nil,
+		WorkPause:        r.WorkPause,
 		NewSessions:      r.AllowNewSessions,
+		Reconnect:        r.Reconnect,
+		HubDial:          r.HubDial,
 	}, nil
 }
 

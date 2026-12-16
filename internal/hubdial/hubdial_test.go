@@ -190,3 +190,117 @@ func TestDialWith(t *testing.T) {
 		t.Fatalf("dialled %q", got)
 	}
 }
+
+// recDialer records the addresses dialled and fails the ones in fail.
+type recDialer struct {
+	mu    sync.Mutex
+	addrs []string
+	fail  map[string]error
+}
+
+func (d *recDialer) dial(_ context.Context, _, addr string) (net.Conn, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.addrs = append(d.addrs, addr)
+	if err := d.fail[addr]; err != nil {
+		return nil, err
+	}
+	c1, c2 := net.Pipe()
+	_ = c2.Close()
+	return c1, nil
+}
+
+func (d *recDialer) last() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.addrs[len(d.addrs)-1]
+}
+
+// AND-31: a working override is kept; a stale address that fails twice makes
+// the next dial resolve the same hostname normally, which is then kept.
+func TestFallbackAfterRepeatedUnreachable(t *testing.T) {
+	o, _ := Parse("minion.example=192.0.2.10")
+	d := &recDialer{fail: map[string]error{}}
+	dial := o.Wrap(d.dial)
+	ctx := context.Background()
+	if _, err := dial(ctx, "tcp", "minion.example:443"); err != nil || d.last() != "192.0.2.10:443" {
+		t.Fatalf("working override: %v %s", err, d.last())
+	}
+	if _, err := dial(ctx, "tcp", "minion.example:443"); err != nil || d.last() != "192.0.2.10:443" {
+		t.Fatal("a working override changed")
+	}
+	d.fail["192.0.2.10:443"] = errors.New("connect: no route to host")
+	for i := 0; i < UnreachableFailures; i++ {
+		if _, err := dial(ctx, "tcp", "minion.example:443"); err == nil {
+			t.Fatal("the unreachable address answered")
+		}
+		if d.last() != "192.0.2.10:443" {
+			t.Fatalf("dial %d went to %s", i, d.last())
+		}
+	}
+	if _, err := dial(ctx, "tcp", "minion.example:443"); err != nil || d.last() != "minion.example:443" {
+		t.Fatalf("no name-resolution fallback: %v %s", err, d.last())
+	}
+	if st := o.Status(); !st.Active || !st.UsingDNS || st.LastResolutionError != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if _, err := dial(ctx, "tcp", "minion.example:443"); err != nil || d.last() != "minion.example:443" {
+		t.Fatal("a working fallback was not kept")
+	}
+	// Another host is never touched.
+	if _, err := dial(ctx, "tcp", "other.example:443"); err != nil || d.last() != "other.example:443" {
+		t.Fatal("another host was rewritten")
+	}
+}
+
+// AND-31: after a network change the hostname is resolved first; a failing
+// resolution is reported and the saved address is dialled in the same call.
+func TestFallbackOnNetworkChangeReportsResolutionError(t *testing.T) {
+	o, _ := Parse("minion.example=192.0.2.10")
+	d := &recDialer{fail: map[string]error{"minion.example:443": errors.New("lookup minion.example: no such host")}}
+	dial := o.Wrap(d.dial)
+	o.NetworkChanged()
+	if _, err := dial(context.Background(), "tcp", "minion.example:443"); err != nil {
+		t.Fatalf("the saved address was not tried after the failed resolution: %v", err)
+	}
+	if len(d.addrs) != 2 || d.addrs[0] != "minion.example:443" || d.addrs[1] != "192.0.2.10:443" {
+		t.Fatalf("dialled %v", d.addrs)
+	}
+	st := o.Status()
+	if st.UsingDNS || !strings.Contains(st.LastResolutionError, "no such host") || st.LastResolutionAt == "" {
+		t.Fatalf("status = %+v", st)
+	}
+	// The next dial goes straight to the saved address again.
+	if _, err := dial(context.Background(), "tcp", "minion.example:443"); err != nil || d.last() != "192.0.2.10:443" || len(d.addrs) != 3 {
+		t.Fatalf("dialled %v", d.addrs)
+	}
+}
+
+// AND-31: an identity mismatch never starts a fallback, and it ends one in
+// use: the saved address is dialled again.
+func TestIdentityMismatchNeverFallsBack(t *testing.T) {
+	o, _ := Parse("minion.example=192.0.2.10")
+	d := &recDialer{fail: map[string]error{}}
+	dial := o.Wrap(d.dial)
+	// A reachable address with the wrong identity: the dial succeeds, the
+	// handshake fails. Nothing switches.
+	for i := 0; i < 3; i++ {
+		_, _ = dial(context.Background(), "tcp", "minion.example:443")
+		o.IdentityMismatch()
+	}
+	for _, a := range d.addrs {
+		if a != "192.0.2.10:443" {
+			t.Fatalf("an identity mismatch led to %s", a)
+		}
+	}
+	o.NetworkChanged()
+	_, _ = dial(context.Background(), "tcp", "minion.example:443")
+	if d.last() != "minion.example:443" {
+		t.Fatal("no fallback after the network change")
+	}
+	o.IdentityMismatch()
+	_, _ = dial(context.Background(), "tcp", "minion.example:443")
+	if d.last() != "192.0.2.10:443" || o.Status().UsingDNS {
+		t.Fatalf("the fallback with the wrong identity was kept: %s", d.last())
+	}
+}

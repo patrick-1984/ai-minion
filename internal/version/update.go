@@ -91,6 +91,9 @@ type Options struct {
 	HubRange *ProtoRange
 	// ExecPath is the binary to replace; it defaults to the running one.
 	ExecPath string
+	// BeforeReplace records the verified build for a supervised restart. It
+	// runs under the install lock, immediately before replacement.
+	BeforeReplace func(build string) error
 	// GOOS and GOARCH select the archive; they default to the running
 	// platform.
 	GOOS, GOARCH string
@@ -118,9 +121,11 @@ type Result struct {
 	// Tag and Version are the resolved release.
 	Tag     string
 	Version SemVer
+	// Build is the verified version of the binary in that release.
+	Build string
 	// Previous is the version that was running.
 	Previous string
-	// UpToDate is true when the resolved version is the running one and
+	// UpToDate is true when the resolved build is the running one and
 	// nothing was replaced.
 	UpToDate bool
 	// FromCache is true when the version came from the offline cache.
@@ -172,13 +177,6 @@ func (u *Updater) Run(ctx context.Context, o Options) (Result, error) {
 		return Result{}, err
 	}
 	res := Result{Tag: rel.Tag, Version: v, Previous: o.Current, Path: o.ExecPath}
-	if upToDate, err := checkVersion(o, v); err != nil {
-		return res, err
-	} else if upToDate {
-		res.UpToDate = true
-		u.logf("minion %s is already installed", rel.Tag)
-		return res, nil
-	}
 	u.logf("resolved %s to %s", o.Selector, rel.Tag)
 
 	// The cache holds the Sigstore trust root and the verified release. Before
@@ -193,6 +191,14 @@ func (u *Updater) Run(ctx context.Context, o Options) (Result, error) {
 	}
 	meta, err := u.fetchMetadata(ctx, verifier, rel)
 	if err != nil {
+		return res, err
+	}
+	build, err := meta.manifest.ComponentBuild(WorkerComponent(o.GOOS))
+	if err != nil {
+		return res, err
+	}
+	res.Build = build.String()
+	if res.UpToDate, err = checkVersion(o, build); err != nil || res.UpToDate {
 		return res, err
 	}
 	if err := checkProtocol(meta.manifest, o.HubRange); err != nil {
@@ -250,10 +256,10 @@ func (u *Updater) Run(ctx context.Context, o Options) (Result, error) {
 		return res, err
 	}
 
-	u.logf("installing %s", rel.Tag)
+	u.logf("installing %s", res.Build)
 	// binSum is the digest of the bytes extracted from the verified archive.
 	// The copy that is installed is hashed again and must equal it.
-	if err := installLocked(o, v, func() error {
+	if err := installLocked(o, build, func() error {
 		return ReplaceBinary(o.ExecPath, filepath.Join(u.Cache.EntryDir(rel.Tag), BinaryName(o.GOOS)), o.GOOS, binSum)
 	}); err != nil {
 		return res, err
@@ -316,18 +322,19 @@ func (u *Updater) runOffline(ctx context.Context, o Options) (Result, error) {
 			continue
 		}
 		res := Result{Tag: tag, Version: v, Previous: o.Current, FromCache: true, Path: o.ExecPath}
-		if upToDate, err := checkVersion(o, v); err != nil {
+		build, err := manifest.ComponentBuild(WorkerComponent(o.GOOS))
+		if err != nil {
 			return res, err
-		} else if upToDate {
-			res.UpToDate = true
-			u.logf("minion %s is already installed", tag)
-			return res, nil
+		}
+		res.Build = build.String()
+		if res.UpToDate, err = checkVersion(o, build); err != nil || res.UpToDate {
+			return res, err
 		}
 		if err := checkProtocol(manifest, o.HubRange); err != nil {
 			return res, err
 		}
-		u.logf("installing cached %s", tag)
-		if err := installLocked(o, v, func() error { return ReplaceBinary(o.ExecPath, bin, o.GOOS, binSum) }); err != nil {
+		u.logf("installing cached %s", res.Build)
+		if err := installLocked(o, build, func() error { return ReplaceBinary(o.ExecPath, bin, o.GOOS, binSum) }); err != nil {
 			return res, err
 		}
 		return res, nil
@@ -424,18 +431,28 @@ func (u *Updater) VerifiedRelease(ctx context.Context, sel Selector) (Release, M
 	if err != nil {
 		return Release{}, Manifest{}, err
 	}
+	manifest, err := u.VerifiedManifest(ctx, rel)
+	return rel, manifest, err
+}
+
+// VerifiedManifest verifies an already resolved release, without listing
+// releases again. It uses the same signed metadata as an installation.
+func (u *Updater) VerifiedManifest(ctx context.Context, rel Release) (Manifest, error) {
+	if u.Verifier == nil || u.Source == nil {
+		return Manifest{}, errors.New("update: no source or verifier configured")
+	}
 	if err := u.Cache.Prepare(); err != nil {
-		return rel, Manifest{}, err
+		return Manifest{}, err
 	}
 	verifier, err := u.Verifier(ctx, false)
 	if err != nil {
-		return rel, Manifest{}, withOfflineHint(err)
+		return Manifest{}, withOfflineHint(err)
 	}
 	meta, err := u.fetchMetadata(ctx, verifier, rel)
 	if err != nil {
-		return rel, Manifest{}, err
+		return Manifest{}, err
 	}
-	return rel, meta.manifest, nil
+	return meta.manifest, nil
 }
 
 // fetchMetadata downloads checksums.txt and release-manifest.json with their

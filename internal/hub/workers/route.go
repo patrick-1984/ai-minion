@@ -292,6 +292,12 @@ type RouterConfig struct {
 	// list shows it, and worker_update is refused for a Worker set to off.
 	// Nil: every Worker is manual.
 	WorkerAppUpdate WorkerAppUpdateSource
+	// WorkerUnattended lists the Workers with the Unattended preset
+	// (contract C1) for workers_list; nil lists none.
+	WorkerUnattended WorkerUnattendedLister
+	// HubFiles is the Hub's side of file transfer for a Worker (gate
+	// finding 24), listed for the Worker page; nil lists none.
+	HubFiles func(ctx context.Context, workerID string) (ops.HubFileRule, error)
 	// Monitor records the calls routed to Workers for compliance monitoring;
 	// nil: none.
 	Monitor *compliance.Monitor
@@ -322,6 +328,10 @@ type Router struct {
 	workerHidden WorkerHiddenSessionsSource
 	// appUpdate reads the Workers' update policies (worker_app_update_set).
 	appUpdate  WorkerAppUpdateSource
+	unattended WorkerUnattendedLister
+	hubFiles   func(ctx context.Context, workerID string) (ops.HubFileRule, error)
+	// liveFiles is the Worker's own file switch as reported live (SetLiveFileTransfer).
+	liveFiles  atomic.Pointer[func(workerID string) (string, bool)]
 	mon        *compliance.Monitor
 	contentMgd func(ctx context.Context, workerID string) (bool, error)
 	// converted tells whether the Hub runs on the one access model.
@@ -334,7 +344,14 @@ type Router struct {
 	// files admits file_pull and file_push (SetFileAdmitter); nil refuses
 	// them.
 	files atomic.Pointer[FileAdmitter]
+	// appJobs records the authority of the app install jobs it routes
+	// (SetAppJobs); nil records nothing.
+	appJobs atomic.Pointer[AppJobs]
 }
+
+// SetAppJobs installs the app install job service (AND-06): every
+// app_install the Worker accepts as a job is recorded with its authority.
+func (rt *Router) SetAppJobs(a *AppJobs) { rt.appJobs.Store(a) }
 
 // SetSessionsSynced sets the source of [ops.WorkerInfo.SessionsSynced]: the
 // event hub, which a module builds after the Router.
@@ -357,7 +374,7 @@ func NewRouter(c RouterConfig) (*Router, error) {
 		converted: c.AccessConverted,
 		backend:   c.Backend, dir: c.Directory, az: c.Authz, catalog: c.Catalog,
 		ownerName: c.OwnerName, timeout: c.ResultTimeout, log: c.Logger,
-		codes: c.Codes, appUpdate: c.WorkerAppUpdate,
+		codes: c.Codes, appUpdate: c.WorkerAppUpdate, unattended: c.WorkerUnattended, hubFiles: c.HubFiles,
 	}
 	if rt.catalog == nil {
 		rt.catalog = ops.Default
@@ -441,9 +458,22 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 		}
 	}
 	// The Hub's update policies, read once; a failed read shows none.
+	var unattended map[string]bool
+	var deliveries map[string]store.PolicyDelivery
+	if rt.unattended != nil {
+		unattended, _ = rt.unattended.UnattendedWorkers(ctx)
+		deliveries, _ = rt.unattended.ListPolicyDeliveries(ctx)
+	}
 	var appUpdates map[string]string
+	var effective map[string]store.WorkerAppUpdate
 	if rt.appUpdate != nil {
-		appUpdates, _ = rt.appUpdate.WorkerAppUpdatePolicies(ctx)
+		if eff, ok := rt.appUpdate.(interface {
+			EffectiveWorkerAppUpdates(ctx context.Context) (map[string]store.WorkerAppUpdate, error)
+		}); ok {
+			effective, _ = eff.EffectiveWorkerAppUpdates(ctx)
+		} else {
+			appUpdates, _ = rt.appUpdate.WorkerAppUpdatePolicies(ctx)
+		}
 	}
 	out := make([]ops.WorkerInfo, 0, len(recs))
 	numbers := rt.codes.WorkerNumbers(ctx)
@@ -465,6 +495,34 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.AllowHiddenSessions = &v
 		}
 		info.AppUpdate = appUpdates[w.ID]
+		if e, ok := effective[w.ID]; ok && e.Source != store.AppUpdateSourceLegacyManual {
+			// AND-37: the effective policy, what decides it and whose choice it is.
+			info.AppUpdate, info.AppUpdateSource, info.AppUpdateBy = e.Policy, e.Source, e.UpdatedBy
+			if e.UpdatedBy != "" {
+				name, ok := owners[e.UpdatedBy]
+				if !ok {
+					name = rt.ownerLabel(ctx, e.UpdatedBy)
+					owners[e.UpdatedBy] = name
+				}
+				info.AppUpdateByName = name
+			}
+			if !e.UpdatedAt.IsZero() {
+				at := ops.Timestamp(e.UpdatedAt)
+				info.AppUpdateAt = &at
+			}
+			info.AppUpdateAskMigrated, info.AppUpdateAskAcked = e.MigratedAsk, e.AskAcked
+		}
+		info.Unattended = unattended[w.ID]
+		if rt.hubFiles != nil {
+			if rule, err := rt.hubFiles(ctx, w.ID); err == nil {
+				info.HubFiles = &rule
+			}
+		}
+		{
+			on, online := rt.backend.Get(w.ID)
+			del, ok := deliveries[w.ID]
+			info.UnattendedState = PolicyState(del, ok, on, online)
+		}
 		if on, ok := rt.backend.Get(w.ID); ok {
 			at := ops.Timestamp(on.ConnectedAt)
 			info.Online, info.ProtoVersion, info.ConnectedAt, info.Ops = true, on.Version.String(), &at, on.Ops
@@ -489,6 +547,14 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			}
 			info.DebugRemote = on.Facts.DebugRemote
 			info.LoginStartupOutdated = on.Facts.LoginStartupOutdated
+			info.LocalPreviewOnly, info.NewSessionsOff = on.Facts.LocalPreviewOnly, on.Facts.NewSessionsOff
+			info.LocalFileTransfer = on.Facts.FileTransfer
+			if f := rt.liveFiles.Load(); f != nil {
+				// The switch as the Worker reported it last, live.
+				if m, ok := (*f)(w.ID); ok {
+					info.LocalFileTransfer = m
+				}
+			}
 			info.HubCheck = on.Facts.HubCheck
 			if w.Pending {
 				// Nothing is routed to a pending Worker; do not offer what it announced.
@@ -683,6 +749,10 @@ type CallRequest struct {
 	// and at the final admission); for the audit of the caller. It decides
 	// nothing.
 	appBasis func(authz.FileBasis)
+	// beforeSend, when set, runs after the final admission and right
+	// before the frame is written, with the frame's request id; an error
+	// sends nothing (the app install's durable authority record).
+	beforeSend func(frameRequestID string) error
 	// source is the calling session as the admission path established it
 	// (a verified bound master lease, or a session named on a call stream);
 	// it only attributes the request in its origin.
@@ -758,7 +828,7 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 	if req.Op == ops.OpFilePull || req.Op == ops.OpFilePush {
 		return rt.callFile(ctx, req, out)
 	}
-	if req.Op == ops.OpFileList || req.Op == ops.OpAppInstall || req.Op == ops.OpAppInstallStatus {
+	if req.Op == ops.OpFileList || ops.IsAppInstallOp(req.Op) {
 		// The master acceptances of the calling session count for its
 		// apps_install and file flags, as the direct grants it carries.
 		var err error
@@ -766,7 +836,68 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 			return nil, err
 		}
 	}
+	if aj := rt.appJobs.Load(); aj != nil && req.Op == ops.OpAppInstall {
+		return rt.callAppInstall(ctx, aj, req, out)
+	}
 	return rt.callRouted(ctx, req, out)
+}
+
+// callAppInstall routes an app_install and records the job the Worker
+// accepted with the authority that decided it (AND-06).
+func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
+	submission := ""
+	switch a := req.Args.(type) {
+	case ops.AppInstallArgs:
+		submission = a.SubmissionID
+	case *ops.AppInstallArgs:
+		submission = a.SubmissionID
+	}
+	source := ""
+	if req.source.session != "" {
+		source = req.Principal.WorkerID + ":" + req.source.session
+	}
+	var basis authz.FileBasis
+	inner := req.appBasis
+	req.appBasis = func(b authz.FileBasis) {
+		basis = b // the latest decision: the final admission's
+		if inner != nil {
+			inner(b)
+		}
+	}
+	// The submission's authority (from the final admission) is durable
+	// before the frame is written, under the caller's submission id or the
+	// id of the request frame; a failure to record it sends nothing
+	// (Release A re-check: residual 04, finding 1).
+	correlation := submission
+	req.beforeSend = func(frameID string) error {
+		if correlation == "" {
+			correlation = ops.AppInstallFrameCorrelation(frameID)
+		}
+		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation); err != nil {
+			aj.log.Error("workers: cannot record an app install before its forward", "worker_id", req.WorkerID, "error", err.Error())
+			return proto.NewError(proto.CodeInternal, "the install could not be recorded, so it was not sent")
+		}
+		return nil
+	}
+	result, err := rt.callRouted(ctx, req, out)
+	if err != nil {
+		if correlation != "" && (*out == nil || !(*out).dispatched.Load()) {
+			// Definitively not forwarded: the record of this attempt goes,
+			// so a retry records its own current authority (finding 2).
+			aj.Retire(ctx, req.WorkerID, correlation)
+		}
+		return result, err
+	}
+	res, ok := appInstallResultOf(result)
+	if !ok {
+		if raw, isRaw := result.(json.RawMessage); isRaw && json.Unmarshal(raw, &res) == nil {
+			ok = true
+		}
+	}
+	if ok && res.JobID != "" && !aj.BindJob(ctx, req.WorkerID, correlation, res) {
+		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, correlation, res)
+	}
+	return result, err
 }
 
 // callerSession is the calling session of req as its admission path
@@ -865,6 +996,17 @@ type FileAdmitter interface {
 // re-decisions of a file op.
 type FileAuthorizer interface {
 	FileAuthority(ctx context.Context, p authz.Principal, session string, bound bool) (authz.Principal, error)
+}
+
+// SetLiveFileTransfer makes workers_list show the Worker's own file switch
+// as it reported it last on its connection (Diag.LiveFileTransfer, gate
+// finding 24) instead of only the value of its hello.
+func (rt *Router) SetLiveFileTransfer(f func(workerID string) (string, bool)) {
+	if f == nil {
+		rt.liveFiles.Store(nil)
+		return
+	}
+	rt.liveFiles.Store(&f)
 }
 
 // SetFileAdmitter installs the transfer service. Without one the Router
@@ -1065,6 +1207,8 @@ type call struct {
 	granted   func(ids []string)
 	// appBasis is CallRequest.appBasis.
 	appBasis func(authz.FileBasis)
+	// beforeSend is CallRequest.beforeSend.
+	beforeSend func(string) error
 	// shell is set for a request that may carry shell_ok (shellCandidate);
 	// the final admission decides it again. report is
 	// CallRequest.CommandShell.
@@ -1160,7 +1304,7 @@ func (rt *Router) Redecide(ctx context.Context, p authz.Principal, req CallReque
 		return err
 	}
 	if req.Op == ops.OpFileList || req.Op == ops.OpFilePull || req.Op == ops.OpFilePush ||
-		req.Op == ops.OpAppInstall || req.Op == ops.OpAppInstallStatus {
+		ops.IsAppInstallOp(req.Op) {
 		// A file op (and an app install op) is decided on the file authority of the verified
 		// calling session, as at its dispatch.
 		req.Principal, req.admit = p, nil
@@ -1275,19 +1419,20 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 		id = w.RequestID
 	}
 	return &call{
-		op:        op,
-		workerID:  req.WorkerID,
-		need:      requiredFeatures(op.Name, args),
-		check:     check,
-		admit:     req.admit,
-		principal: req.Principal,
-		accepted:  accepted,
-		res:       res,
-		granted:   req.granted,
-		appBasis:  req.appBasis,
-		shell:     shell,
-		report:    req.CommandShell,
-		caller:    req.caller,
+		op:         op,
+		workerID:   req.WorkerID,
+		need:       requiredFeatures(op.Name, args),
+		check:      check,
+		admit:      req.admit,
+		principal:  req.Principal,
+		accepted:   accepted,
+		res:        res,
+		granted:    req.granted,
+		appBasis:   req.appBasis,
+		beforeSend: req.beforeSend,
+		shell:      shell,
+		report:     req.CommandShell,
+		caller:     req.caller,
 		frame: OpRequest{
 			Type: proto.TypeOpRequest, Op: op.WireName(), RequestID: id,
 			Args: args, Actions: actions, Origin: origin, TargetWorkerID: routedTargetWorker(op.Name, args, req.WorkerID),
@@ -1567,6 +1712,12 @@ func (rt *Router) exchangeOnce(ctx context.Context, c *call, onElement func(json
 		// The connection that took the op verifies callers: it gets the
 		// proof of this attempt (epic E5).
 		if frame, err = c.caller.signed(c.frame); err != nil {
+			st.Reset()
+			return nil, err
+		}
+	}
+	if c.beforeSend != nil {
+		if err := c.beforeSend(c.frame.RequestID); err != nil {
 			st.Reset()
 			return nil, err
 		}

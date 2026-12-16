@@ -22,7 +22,7 @@ class JoinDefaultsTest {
     @Test
     fun detailsExplainSessionSharingAndWhereToTurnItOff() {
         assertTrue(JoinDefaults.SHARING.contains("terminal sessions"))
-        assertTrue(JoinDefaults.SHARING.contains("Share terminal sessions with the Hub"))
+        assertTrue(JoinDefaults.SHARING.contains("Change sharing"))
         assertTrue(JoinDefaults.SHARING.contains("main screen"))
     }
 }

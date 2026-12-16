@@ -68,7 +68,15 @@ func (d opServerDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 		rcv = NewReadbackReceiver(log, moved)
 		haveRcv = false
 	}
-	srv, err := NewOpServer(OpServerConfig{Executor: ex, Policy: policy, Readback: rcv, Revoker: c, Maps: c, Logger: log})
+	var workPaused func() bool
+	if ps, ok := lookupService[*PauseService](env.rt); ok && ps != nil && ps.Work() != nil {
+		workPaused = ps.Work().Paused
+	}
+	var hubPol HubPolicySink
+	if hp, ok := lookupService[*HubPolicyReceiver](env.rt); ok && hp != nil {
+		hubPol = hp
+	}
+	srv, err := NewOpServer(OpServerConfig{Executor: ex, Policy: policy, Readback: rcv, HubPolicy: hubPol, Revoker: c, Maps: c, WorkPaused: workPaused, Logger: log})
 	if err != nil {
 		return nil, err
 	}

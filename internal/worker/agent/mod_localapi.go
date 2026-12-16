@@ -265,7 +265,7 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 	if base, need := localapi.SplitOp(rq.Op); len(need) > 0 {
 		// The local socket also forwards session control (local_forward.go).
 		// So does it app installs on another Worker (local_apps.go).
-		have := proto.NormaliseFeatures(append(l.ex.Features(), proto.FeatureSessionForward, proto.FeatureAppInstallForward))
+		have := proto.NormaliseFeatures(append(l.ex.Features(), proto.FeatureSessionForward, proto.FeatureAppInstallForward, proto.FeatureAppInstallCancelForward))
 		if l.app != nil && forwardsToHub(base, rq.Args, l.ex.policy.WorkerID()) {
 			// The Worker of a Claude app serves no write itself: it sends a
 			// request that names another Worker on to the Hub unchanged, and
@@ -312,6 +312,9 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		// another instance took over this socket. Only stop the inspected one.
 		var args struct {
 			Instance string `json:"instance"`
+			// Reason is the planned close reason the Hub is told
+			// (proto.Closing*: stop, restart); empty means stop.
+			Reason string `json:"reason"`
 		}
 		if len(rq.Args) != 0 {
 			if err := json.Unmarshal(rq.Args, &args); err != nil {
@@ -321,6 +324,9 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 				return nil, l.protoError(rq.Op, apiErr(proto.CodeConflict, "", "the running Worker changed"))
 			}
 		}
+		if l.conn != nil && args.Reason != "" {
+			l.conn.SetCloseReason(args.Reason)
+		}
 		// Reply first: the stop closes this socket.
 		go func() { time.Sleep(200 * time.Millisecond); l.stop() }()
 		return json.RawMessage(`{"stopping":true}`), nil
@@ -329,12 +335,24 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		raw, err := l.setPause(ctx, rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
+	if rq.Op == OpLocalPauseWork {
+		raw, err := l.setPauseWork(rq.Args)
+		return raw, l.protoError(rq.Op, err)
+	}
 	if rq.Op == OpLocalReconnect {
 		raw, err := l.reconnect(rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
 	if rq.Op == OpLocalRegisterChoose {
 		raw, err := l.registerChoose(rq.Args)
+		return raw, l.protoError(rq.Op, err)
+	}
+	if rq.Op == OpLocalAppInstall {
+		raw, err := l.localAppInstall(ctx, rq.Args)
+		return raw, l.protoError(rq.Op, err)
+	}
+	if rq.Op == OpLocalAppFiles {
+		raw, err := l.localAppFiles(rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
 	if rq.Op == OpLocalStatus && l.live != nil {
@@ -555,4 +573,23 @@ func (l localExecutor) setPause(ctx context.Context, args json.RawMessage) (json
 		return nil, apiErr(proto.CodeInternal, "", err.Error())
 	}
 	return json.Marshal(map[string]bool{"paused": *a.Paused})
+}
+
+// setPauseWork serves OpLocalPauseWork: {"paused": true|false}. It is
+// idempotent and answers the authoritative state with its revision.
+func (l localExecutor) setPauseWork(args json.RawMessage) (json.RawMessage, error) {
+	if l.pause == nil || l.pause.Work() == nil {
+		return nil, apiErr(proto.CodeUnsupportedOp, "", "this Worker cannot pause work")
+	}
+	var a struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := json.Unmarshal(args, &a); err != nil || a.Paused == nil {
+		return nil, apiErr(proto.CodeInvalidArgument, "", `the work pause op takes {"paused": true|false}`)
+	}
+	st, err := l.pause.SetWork(*a.Paused, WorkPauseSourceLocal)
+	if err != nil {
+		return nil, apiErr(proto.CodeInternal, "", err.Error())
+	}
+	return json.Marshal(st)
 }

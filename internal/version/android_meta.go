@@ -14,6 +14,10 @@ import (
 	"fmt"
 )
 
+// AndroidAPKComponent is the artifact key of the APK in the signed
+// components of a release manifest.
+const AndroidAPKComponent = "android-apk"
+
 // AndroidInstallerAsset is the ADB install script of a full release, listed
 // with its digest in the signed release manifest.
 const AndroidInstallerAsset = "android.sh"
@@ -126,13 +130,12 @@ func (u *Updater) VerifiedAndroid(ctx context.Context, releases []Release, tag s
 		if md, listed := meta.manifest.Digest(res.Asset); listed && md != sums[res.Asset] {
 			return res, fmt.Errorf("%w: release manifest and checksums.txt disagree about %s", ErrChecksum, res.Asset)
 		}
-		tag, err := meta.manifest.ComponentTag(ComponentAndroid)
+		// The signed build of the APK (components "android-apk", legacy
+		// "android"; the release itself without components), as the Worker
+		// reads it when it stages the APK.
+		build, err := meta.manifest.ComponentBuild(AndroidAPKComponent)
 		if err != nil {
 			return res, err
-		}
-		build, err := ParseVersion(tag)
-		if err != nil {
-			return res, fmt.Errorf("release manifest: %w", err)
 		}
 		res.Build, res.Carried = build, build.Compare(v) != 0
 		if sum, ok := meta.manifest.Digest(AndroidInstallerAsset); ok {

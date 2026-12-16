@@ -107,8 +107,8 @@ type APKOptions struct {
 
 // StagedAPK is a verified, staged APK.
 type StagedAPK struct {
-	// Tag is the release; Version its version and VersionCode the Android
-	// versionCode the APK must carry.
+	// Tag identifies the signed release. Version and VersionCode identify the
+	// APK build, which the release may have carried forward.
 	Tag         string
 	Version     SemVer
 	VersionCode int64
@@ -146,14 +146,7 @@ func (u *Updater) StageAPK(ctx context.Context, o APKOptions) (StagedAPK, error)
 	if err != nil {
 		return res, err
 	}
-	code, err := APKVersionCode(v)
-	if err != nil {
-		return res, err
-	}
-	res = StagedAPK{Tag: o.Tag, Version: v, VersionCode: code, APKOnly: apkOnly, Asset: APKAssetName(v)}
-	if err := checkAPKNewer(o, v, code); err != nil {
-		return res, err
-	}
+	res = StagedAPK{Tag: o.Tag, Version: v, APKOnly: apkOnly, Asset: APKAssetName(v)}
 	if o.HubRange == nil {
 		return res, errors.New("not connected to a Hub: the protocol range of the new release cannot be checked")
 	}
@@ -177,6 +170,7 @@ func (u *Updater) StageAPK(ctx context.Context, o APKOptions) (StagedAPK, error)
 	}
 
 	var checksumsRaw, bundleRaw []byte
+	var meta verifiedMeta
 	var sums Checksums
 	if apkOnly {
 		base, ok := apkBase(releases, v)
@@ -210,7 +204,11 @@ func (u *Updater) StageAPK(ctx context.Context, o APKOptions) (StagedAPK, error)
 			return res, err
 		}
 	} else {
-		meta, err := u.fetchMetadata(ctx, verifier, rel)
+		meta, err = u.fetchMetadata(ctx, verifier, rel)
+		if err != nil {
+			return res, err
+		}
+		res.Version, err = meta.manifest.ComponentBuild(AndroidAPKComponent)
 		if err != nil {
 			return res, err
 		}
@@ -221,6 +219,13 @@ func (u *Updater) StageAPK(ctx context.Context, o APKOptions) (StagedAPK, error)
 		if md, listed := meta.manifest.Digest(res.Asset); listed && md != sums[res.Asset] {
 			return res, fmt.Errorf("%w: release manifest and checksums.txt disagree about %s", ErrChecksum, res.Asset)
 		}
+	}
+	res.VersionCode, err = APKVersionCode(res.Version)
+	if err != nil {
+		return res, err
+	}
+	if err := checkAPKNewer(o, res.Version, res.VersionCode); err != nil {
+		return res, err
 	}
 	want, ok := sums[res.Asset]
 	if !ok {
@@ -270,6 +275,14 @@ func (u *Updater) StageAPK(ctx context.Context, o APKOptions) (StagedAPK, error)
 	}
 	if err := writeFileAtomic(res.Bundle, bundleRaw, 0o400); err != nil {
 		return res, err
+	}
+	if !apkOnly {
+		if err := writeFileAtomic(filepath.Join(o.Dir, ManifestAsset), meta.manifestRaw, 0o400); err != nil {
+			return res, err
+		}
+		if err := writeFileAtomic(filepath.Join(o.Dir, BundleName(ManifestAsset)), meta.manifestBundle, 0o400); err != nil {
+			return res, err
+		}
 	}
 	removeOtherAPKs(o.Dir, res.Asset)
 	return res, nil
@@ -367,7 +380,7 @@ func removeOtherAPKs(dir, keep string) {
 // RemoveStagedAPK removes everything StageAPK put in dir.
 func RemoveStagedAPK(dir string) {
 	removeOtherAPKs(dir, "")
-	for _, n := range []string{stagedChecksums, stagedBundle} {
+	for _, n := range []string{stagedChecksums, stagedBundle, ManifestAsset, BundleName(ManifestAsset)} {
 		p := filepath.Join(dir, n)
 		_ = os.Chmod(p, 0o600)
 		_ = os.Remove(p)
@@ -388,17 +401,14 @@ type VerifiedAPK struct {
 // VerifyStagedAPK authenticates a staged APK again, offline: the staged
 // checksums.txt must carry a valid signature of the release workflow for tag
 // (Sigstore, with the cached trusted root), and the APK in dir must have the
-// digest it lists. The app runs this (as "minion worker apk-verify", a fresh
+// digest it lists. The signed manifest supplies the version of a carried APK.
+// The app runs this (as "minion worker apk-verify", a fresh
 // process from the read-only native library directory) to learn the digest it
 // must see while it streams the APK into the install session: the staged
 // files are writable by every process of the app's user, so neither a digest
 // written next to them nor the file checked once is enough on its own.
 func VerifyStagedAPK(ctx context.Context, verifiers VerifierFactory, dir, tag string) (VerifiedAPK, error) {
-	v, _, err := ParseReleaseTag(tag)
-	if err != nil {
-		return VerifiedAPK{}, err
-	}
-	code, err := APKVersionCode(v)
+	v, apkOnly, err := ParseReleaseTag(tag)
 	if err != nil {
 		return VerifiedAPK{}, err
 	}
@@ -432,6 +442,16 @@ func VerifyStagedAPK(ctx context.Context, verifiers VerifierFactory, dir, tag st
 	if !ok {
 		return VerifiedAPK{}, fmt.Errorf("the signed checksums of %s list no %s", tag, name)
 	}
+	if !apkOnly {
+		v, err = stagedAPKBuild(dir, tag, v, verifier, name, want)
+		if err != nil {
+			return VerifiedAPK{}, err
+		}
+	}
+	code, err := APKVersionCode(v)
+	if err != nil {
+		return VerifiedAPK{}, err
+	}
 	p := filepath.Join(dir, name)
 	f, err := openTrusted(p)
 	if err != nil {
@@ -447,4 +467,28 @@ func VerifyStagedAPK(ctx context.Context, verifiers VerifierFactory, dir, tag st
 		return VerifiedAPK{}, fmt.Errorf("%w: the staged %s has sha256 %s, the signed checksums say %s", ErrChecksum, name, got, want)
 	}
 	return VerifiedAPK{Tag: tag, Version: v.String(), VersionCode: code, Asset: name, SHA256: want, Size: n, Path: p}, nil
+}
+
+func stagedAPKBuild(dir, tag string, release SemVer, verifier BlobVerifier, asset, checksum string) (SemVer, error) {
+	raw, err := readTrustedFile(filepath.Join(dir, ManifestAsset), maxManifestSize)
+	bundle, bundleErr := readTrustedFile(filepath.Join(dir, BundleName(ManifestAsset)), maxManifestSize)
+	// Older Workers staged only the signed checksums. The release tag then
+	// remains the expected version, which the app checks against the APK.
+	if errors.Is(err, os.ErrNotExist) && errors.Is(bundleErr, os.ErrNotExist) {
+		return release, nil
+	}
+	if err := errors.Join(err, bundleErr); err != nil {
+		return SemVer{}, err
+	}
+	if err := verifier.VerifyBlob(raw, bundle, tag); err != nil {
+		return SemVer{}, fmt.Errorf("%s: %w", ManifestAsset, err)
+	}
+	m, err := ParseManifest(raw, tag)
+	if err != nil {
+		return SemVer{}, err
+	}
+	if digest, listed := m.Digest(asset); listed && digest != checksum {
+		return SemVer{}, fmt.Errorf("%w: release manifest and checksums.txt disagree about %s", ErrChecksum, asset)
+	}
+	return m.ComponentBuild(AndroidAPKComponent)
 }

@@ -21,6 +21,11 @@ const componentTestTag = "v0.1.1"
 const componentTestManifest = `{"schema":1,"version":"v0.1.1",
 	"components":{"hub":"v0.0.9","worker":"v0.1.0","android":"v0.1.1","tray":"v0.1.0"},
 	"image":{"repository":"ghcr.io/patrick-1984/minion","digest":"` + stubDigest + `"}}`
+const artifactTestManifest = `{"schema":1,"version":"v0.1.1",
+	"components":{"hub-image":"v0.0.9","worker-linux":"v0.0.7","worker-macos":"v0.1.0",
+		"worker-windows":"v0.1.1","worker-packages":"v0.0.8","android-apk":"v0.1.1",
+		"tray-linux":"v0.1.1","tray-windows":"v0.1.0","tray-macos":"v0.1.0"},
+	"image":{"repository":"ghcr.io/patrick-1984/minion","digest":"` + stubDigest + `"}}`
 
 func repoRoot(t *testing.T) string {
 	t.Helper()

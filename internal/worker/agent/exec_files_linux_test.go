@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -58,7 +60,12 @@ type fxFixture struct {
 func newFxFixture(t *testing.T, mut ...func(*FilesConfig)) *fxFixture {
 	t.Helper()
 	filexfer.SetDefaultResolveMode(filexfer.ResolveOpenat2)
-	dir := t.TempDir()
+	return newFxFixtureIn(t, t.TempDir(), mut...)
+}
+
+// newFxFixtureIn is newFxFixture with the pane folder dir.
+func newFxFixtureIn(t *testing.T, dir string, mut ...func(*FilesConfig)) *fxFixture {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -852,4 +859,332 @@ func TestParseByteRange(t *testing.T) {
 			t.Errorf("%s: %d-%d ok=%v unsat=%v", c.v, s, e, ok, unsat)
 		}
 	}
+}
+
+// AND-01: the confined APK root keeps working when the app's data path goes
+// through a symbolic link in a system ancestor (/data/user/0 -> /data/data).
+// One fixture combines the real push data leg, file_list, app_install_status
+// and the install handoff to the app, under both resolvers (walk and
+// openat2), and compares the exact bytes and hash at every step. A linked
+// root leaf, an inner link, traversal and a replaced file are refused.
+func TestAndroidSymlinkedParentPushListStatusInstall(t *testing.T) {
+	for _, mode := range []filexfer.ResolveMode{filexfer.ResolveWalk, filexfer.ResolveOpenat2} {
+		t.Run(mode.String(), func(t *testing.T) {
+			base, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			// base/data/<app>/home/Minion files is the real folder;
+			// base/user0 -> base/data is the system link.
+			real := filepath.Join(base, "data", "app", "home", ConfineLabelAndroid)
+			if err := os.MkdirAll(real, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(base, "data"), filepath.Join(base, "user0")); err != nil {
+				t.Fatal(err)
+			}
+			confine := filepath.Join(base, "user0", "app", "home", ConfineLabelAndroid)
+			fx := newFxFixtureIn(t, real, func(c *FilesConfig) { c.Confine, c.ConfineLabel = confine, ConfineLabelAndroid })
+			filexfer.SetDefaultResolveMode(mode)
+
+			// 1. The real push data leg.
+			body := []byte("PK\x03\x04 notepad apk bytes")
+			sum := sha256.Sum256(body)
+			want := hex.EncodeToString(sum[:])
+			srv := fx.legServer(fx.link)
+			if _, leg, err := fx.push("notepad.apk", ops.FileKindFile, int64(len(body)), false); err != nil {
+				t.Fatalf("push: %v", err)
+			} else if resp, rc := fx.put(srv, leg, "notepad.apk", body, nil, false); resp.StatusCode != http.StatusCreated || rc.Outcome != ops.OutcomeDelivered {
+				t.Fatalf("push leg: %d %+v", resp.StatusCode, rc)
+			}
+			if got, err := os.ReadFile(filepath.Join(real, "notepad.apk")); err != nil || sha256.Sum256(got) != sum {
+				t.Fatalf("pushed bytes differ: %v", err)
+			}
+
+			// 2. file_list shows it under the Minion files label.
+			raw, err := fx.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: fxTarget})
+			if err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			var lr ops.FileListResult
+			if err := json.Unmarshal(raw, &lr); err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, e := range lr.Entries {
+				found = found || (e.Name == "notepad.apk" && e.Size == int64(len(body)))
+			}
+			if !found || lr.Root != ConfineLabelAndroid {
+				t.Fatalf("list = %+v", lr)
+			}
+
+			// 3. app_install_status lists it; 4. the install handoff gets the
+			// same bytes and the app's callback is reported.
+			st, err := store.OpenContext(context.Background(), filepath.Join(base, "state"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = st.Close() }()
+			a := &appInstaller{dir: filepath.Join(base, "state", apkUpdateDir), confine: confine, st: st, wake: make(chan struct{}, 1),
+				poll: 5 * time.Millisecond, handoff: 2 * time.Second, confirm: 30 * time.Second, wait: 3 * time.Second}
+			runCtx, stopRun := context.WithCancel(context.Background())
+			runDone := make(chan struct{})
+			go func() { defer close(runDone); a.Run(runCtx) }()
+			defer func() { stopRun(); <-runDone }()
+			fa := startFakeApp(t, a, answer(appStateInstalled, ""))
+			res, err := a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st := res.(ops.AppInstallStatus); len(st.Files) != 1 || st.Files[0].Path != "notepad.apk" {
+				t.Fatalf("status files = %+v", st.Files)
+			}
+			got, err := callAppInstall(t, a, ops.AppInstallArgsFor("", "notepad.apk", ops.AppInstallIntentInstall))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Outcome != ops.AppInstallInstalled || got.SHA256 != want || got.Size != int64(len(body)) {
+				t.Fatalf("install = %+v", got)
+			}
+			// The handoff names the immutable staged copy of exactly these
+			// bytes (AND-06), taken from the path under the symlinked parent.
+			r, ok := fa.item(got.JobID)
+			if !ok || r.SHA256 != want || r.RelPath != "notepad.apk" || r.Size != int64(len(body)) {
+				t.Fatalf("handoff = %+v", r)
+			}
+
+			refused := func(what string, err error) {
+				t.Helper()
+				var ae *APIError
+				if !errors.As(err, &ae) {
+					t.Errorf("%s: %v, want a refusal", what, err)
+				}
+			}
+			// Traversal.
+			_, err = callAppInstall(t, a, ops.AppInstallArgsFor("", "../notepad.apk", ops.AppInstallIntentInstall))
+			refused("traversal install", err)
+			_, err = fx.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: fxTarget, Path: "../"})
+			refused("traversal list", err)
+			// An inner link to a file outside.
+			outside := filepath.Join(base, "outside.apk")
+			if err := os.WriteFile(outside, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(real, "inner.apk")); err != nil {
+				t.Fatal(err)
+			}
+			_, err = callAppInstall(t, a, ops.AppInstallArgsFor("", "inner.apk", ops.AppInstallIntentInstall))
+			refused("inner link", err)
+			// The APK replaced by a link after it was listed.
+			if err := os.Remove(filepath.Join(real, "notepad.apk")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(real, "notepad.apk")); err != nil {
+				t.Fatal(err)
+			}
+			_, err = callAppInstall(t, a, ops.AppInstallArgsFor("", "notepad.apk", ops.AppInstallIntentInstall))
+			refused("replaced by a link", err)
+			// A linked root leaf: the Minion files folder itself is a link.
+			leaf := filepath.Join(base, "data", "app", "home", "leaf")
+			if err := os.Symlink(real, leaf); err != nil {
+				t.Fatal(err)
+			}
+			a.confine = filepath.Join(base, "user0", "app", "home", "leaf")
+			var ae *APIError
+			if _, err := callAppInstall(t, a, ops.AppInstallArgsFor("", "outside.apk", ops.AppInstallIntentInstall)); !errors.As(err, &ae) || ae.Code != proto.CodeFilesRootUnknown {
+				t.Errorf("linked root leaf: %v", err)
+			}
+			if _, err := filexfer.OpenConfineRoot(filexfer.RootOptions{Confine: a.confine, ConfineLabel: ConfineLabelAndroid}); err == nil {
+				t.Error("a linked root leaf was opened")
+			}
+		})
+	}
+}
+
+// AND-17: the Worker-scoped Minion files folder (area minion_files) is
+// listed and pushed into without any session: with no session at all, with
+// sharing off, and while the only pane sits in a subfolder (the push still
+// lands in the Minion files folder itself). A request for another Worker is
+// refused, and the legacy WORKER:SESSION form keeps using the pane's folder.
+// A Worker without a Minions files folder refuses the area.
+func TestFilesWorkerScopedMinionFiles(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	confine := filepath.Join(base, "home", ConfineLabelAndroid)
+	sub := filepath.Join(confine, "nested", "deeper")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The pane runs in a subfolder of Minion files.
+	filexfer.SetDefaultResolveMode(filexfer.ResolveOpenat2)
+	fx := newFxFixtureIn(t, sub, func(c *FilesConfig) { c.Confine, c.ConfineLabel = confine, ConfineLabelAndroid })
+	if !fx.files.WorkerScope() {
+		t.Fatal("a Worker with a Minion files folder does not serve the Worker scope")
+	}
+	worker := ops.Target{WorkerID: ops.NewUUIDv7()}
+	pushArea := func(name string, body []byte) (ops.FileReceipt, error) {
+		t.Helper()
+		leg, _ := legArgs(t)
+		raw, err := fx.exec(ops.OpFilePush, fileWrite, ops.FilePushArgs{Target: worker, Area: ops.FileAreaMinionFiles,
+			Path: "local/" + name, As: name, Kind: ops.FileKindFile, Size: int64(len(body)), Entries: 1, FileLegArgs: leg})
+		if err != nil {
+			return ops.FileReceipt{}, err
+		}
+		var res ops.FileTransferResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			t.Fatal(err)
+		}
+		_, rc := fx.put(fx.legServer(fx.link), leg, name, body, nil, false)
+		return rc, nil
+	}
+	listArea := func() []string {
+		t.Helper()
+		raw, err := fx.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: worker, Area: ops.FileAreaMinionFiles})
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		var lr ops.FileListResult
+		if err := json.Unmarshal(raw, &lr); err != nil {
+			t.Fatal(err)
+		}
+		if lr.Root != ConfineLabelAndroid {
+			t.Fatalf("root = %q", lr.Root)
+		}
+		var names []string
+		for _, e := range lr.Entries {
+			names = append(names, e.Name)
+		}
+		return names
+	}
+
+	// Sharing off and no session at all.
+	if err := fx.st.SaveShare(store.ShareSelection{Mode: store.ShareNone}); err != nil {
+		t.Fatal(err)
+	}
+	fx.host.removeSession("work")
+	body := []byte("PK\x03\x04 notepad")
+	if rc, err := pushArea("notepad.apk", body); err != nil || rc.Outcome != ops.OutcomeDelivered {
+		t.Fatalf("push into Minion files: %+v %v", rc, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(confine, "notepad.apk")); err != nil || !bytes.Equal(got, body) {
+		t.Fatalf("not in the Minion files folder itself: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "notepad.apk")); err == nil {
+		t.Fatal("the Worker scope wrote into the pane's subfolder")
+	}
+	if names := listArea(); !slices.Contains(names, "notepad.apk") || !slices.Contains(names, "nested") {
+		t.Fatalf("list = %v", names)
+	}
+	fx.files.DropConn(fx.link)
+
+	// Another Worker named in the target is refused.
+	self, other := worker.WorkerID, ops.NewUUIDv7()
+	fx.policy.SetWorkerID(self)
+	hubReq := func(target string) Request {
+		return Request{Op: ops.OpFileList, Actions: fileRead, Origin: &proto.Origin{Kind: proto.OriginUser, UserID: "owner"},
+			Args: mustJSON(t, ops.FileListArgs{Target: ops.Target{WorkerID: target}, Area: ops.FileAreaMinionFiles})}
+	}
+	if _, err := fx.ex.Execute(fx.ctx, hubReq(other)); err == nil {
+		t.Fatal("a list for another Worker was served")
+	}
+	if _, err := fx.ex.Execute(fx.ctx, hubReq(self)); err != nil {
+		t.Fatalf("a list for this Worker by its id: %v", err)
+	}
+
+	// The legacy session form still uses the pane's folder.
+	fx.host.addSession("work", "bash")
+	if err := fx.st.SaveShare(store.ShareSelection{Mode: store.ShareAll}); err != nil {
+		t.Fatal(err)
+	}
+	if _, leg, err := fx.push("legacy.txt", ops.FileKindFile, 3, false); err != nil {
+		t.Fatalf("legacy push: %v", err)
+	} else if _, rc := fx.put(fx.legServer(fx.link), leg, "legacy.txt", []byte("abc"), nil, false); rc.Outcome != ops.OutcomeDelivered {
+		t.Fatalf("legacy push leg: %+v", rc)
+	}
+	if _, err := os.Stat(filepath.Join(sub, "legacy.txt")); err != nil {
+		t.Fatalf("the legacy push did not land in the pane's folder: %v", err)
+	}
+
+	// A Worker without a Minion files folder refuses the area.
+	plain := newFxFixture(t)
+	if plain.files.WorkerScope() {
+		t.Fatal("a desktop Worker claims the Worker scope")
+	}
+	if _, err := plain.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: worker, Area: ops.FileAreaMinionFiles}); err == nil {
+		t.Fatal("a desktop Worker served the Minion files area")
+	} else if code, _ := codeOf(t, err); code != proto.CodeUnsupportedOp {
+		t.Fatalf("desktop refusal = %s", code)
+	}
+}
+
+// D5 (AND-36 push side): a push that declares its SHA-256 reuses an identical
+// file already at the destination, publishes changed bytes under the first
+// free name, refuses bytes that do not match the declaration, and still
+// replaces with an explicit overwrite. The receipt names the destination.
+func TestFilesPushDigestReuseAndUniqueNames(t *testing.T) {
+	fx := newFxFixture(t)
+	srv := fx.legServer(fx.link)
+	pushSum := func(name string, body []byte, overwrite bool, declared string) ops.FileReceipt {
+		t.Helper()
+		leg, _ := legArgs(t)
+		_, err := fx.exec(ops.OpFilePush, fileWrite, ops.FilePushArgs{Target: fxTarget, Path: "local/" + name, As: name,
+			Kind: ops.FileKindFile, Size: int64(len(body)), Entries: 1, Overwrite: overwrite, SHA256: declared, FileLegArgs: leg})
+		if err != nil {
+			t.Fatalf("admission of %s: %v", name, err)
+		}
+		_, rc := fx.put(srv, leg, name, body, nil, false)
+		fx.files.DropConn(fx.link)
+		return rc
+	}
+	hexOf := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	v1, v2, v3 := []byte("apk version one"), []byte("apk version two"), []byte("apk version three")
+	fx.write("app.apk", string(v1))
+
+	// Identical bytes: reused, nothing replaced.
+	rc := pushSum("app.apk", v1, false, hexOf(v1))
+	if rc.Outcome != ops.OutcomeDelivered || len(rc.Entries) != 1 || rc.Entries[0].Path != "app.apk" || !rc.Entries[0].Reused {
+		t.Fatalf("identical = %+v", rc)
+	}
+	// Changed bytes: the first free name, then the next.
+	rc = pushSum("app.apk", v2, false, hexOf(v2))
+	if rc.Outcome != ops.OutcomeDelivered || rc.Entries[0].Path != "app-1.apk" || rc.Entries[0].Reused {
+		t.Fatalf("changed = %+v", rc)
+	}
+	rc = pushSum("app.apk", v3, false, hexOf(v3))
+	if rc.Entries[0].Path != "app-2.apk" {
+		t.Fatalf("changed again = %+v", rc)
+	}
+	// The same changed bytes again: reused at app-1.apk.
+	rc = pushSum("app.apk", v2, false, hexOf(v2))
+	if rc.Entries[0].Path != "app-1.apk" || !rc.Entries[0].Reused {
+		t.Fatalf("v2 again = %+v", rc)
+	}
+	for name, want := range map[string][]byte{"app.apk": v1, "app-1.apk": v2, "app-2.apk": v3} {
+		if got, err := os.ReadFile(filepath.Join(fx.dir, name)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s = %q, %v", name, got, err)
+		}
+	}
+	// A declaration that does not match the bytes publishes nothing.
+	rc = pushSum("new.apk", v1, false, hexOf(v2))
+	if rc.Outcome != ops.OutcomeFailedNotSent || rc.Reason != string(proto.CodeIntegrityFailed) {
+		t.Fatalf("wrong digest = %+v", rc)
+	}
+	if _, err := os.Stat(filepath.Join(fx.dir, "new.apk")); err == nil {
+		t.Fatal("a mismatching push was published")
+	}
+	// Explicit overwrite replaces.
+	rc = pushSum("app.apk", v3, true, hexOf(v3))
+	if rc.Outcome != ops.OutcomeDelivered || rc.Entries[0].Path != "app.apk" || rc.Entries[0].Reused {
+		t.Fatalf("overwrite = %+v", rc)
+	}
+	if got, _ := os.ReadFile(filepath.Join(fx.dir, "app.apk")); !bytes.Equal(got, v3) {
+		t.Fatalf("overwrite left %q", got)
+	}
+	// Without a digest (an older caller) an existing name is still a conflict.
+	if _, _, err := fx.push("app.apk", ops.FileKindFile, int64(len(v1)), false); err == nil {
+		t.Fatal("a push without a digest over an existing name was admitted")
+	}
+	fx.noParts()
 }

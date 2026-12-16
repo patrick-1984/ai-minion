@@ -32,6 +32,10 @@ const (
 	UpdateStateWaitingIdle       = "waiting_idle"
 	UpdateStateInstalling        = "installing"
 	UpdateStateNeedsConfirmation = "needs_confirmation"
+	// UpdateStateWaitingApproval: the device's legacy Ask setting waits for a
+	// person to press Install update in the app (AND-38); no Android prompt
+	// exists yet. Assigning a Hub policy migrates Ask to Hub Manual.
+	UpdateStateWaitingApproval = "waiting_approval"
 )
 
 // WorkerUpdateArgs are the arguments of worker_update.
@@ -85,6 +89,42 @@ type WorkerUpdateStatus struct {
 	// Detail explains a state that is not an error, for example why an
 	// Android update waits ("an agent is working in session x").
 	Detail string `json:"detail,omitempty"`
+	// ReasonCode is the stable cause of a failed Android update (AND-03:
+	// cancelled, interrupted, os_blocked, aborted_unknown, incompatible,
+	// declined_on_device, ...), and NextAction what to do next in words.
+	ReasonCode string `json:"reason_code,omitempty"`
+	NextAction string `json:"next_action,omitempty"`
+	// Installer is the Android installer of record of the Minion app (API
+	// 30+) and UpdateOwner its update owner (API 34+); absent when unknown
+	// (an older Android, an app that does not report them, another OS).
+	Installer   *string `json:"installer,omitempty"`
+	UpdateOwner *string `json:"update_owner,omitempty"`
+	// Attempt is what the Android app recorded of the last update attempt.
+	Attempt *AndroidUpdateAttempt `json:"attempt,omitempty"`
+}
+
+// AndroidUpdateAttempt is the Android app's record of one self-update
+// attempt (AND-03): the OS status and its sanitized message, the blocking
+// package Android named, whether Android's UI was requested and appeared, an
+// explicit cancellation, the timestamps (RFC 3339) and the installed version
+// code when it ended.
+type AndroidUpdateAttempt struct {
+	ID                   string `json:"id"`
+	State                string `json:"state"`
+	Final                bool   `json:"final,omitempty"`
+	ReasonCode           string `json:"reason_code,omitempty"`
+	Reason               string `json:"reason,omitempty"`
+	OSStatus             *int   `json:"os_status,omitempty"`
+	OSMessage            string `json:"os_message,omitempty"`
+	BlockingPackage      string `json:"blocking_package,omitempty"`
+	UIRequested          bool   `json:"ui_requested,omitempty"`
+	UIAppeared           bool   `json:"ui_appeared,omitempty"`
+	CancelRequested      bool   `json:"cancel_requested,omitempty"`
+	CreatedAt            string `json:"created_at,omitempty"`
+	CommittedAt          string `json:"committed_at,omitempty"`
+	PromptedAt           string `json:"prompted_at,omitempty"`
+	FinishedAt           string `json:"finished_at,omitempty"`
+	InstalledVersionCode int64  `json:"installed_version_code,omitempty"`
 }
 
 func init() {

@@ -28,6 +28,8 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -459,9 +461,22 @@ func CallerPush(ctx context.Context, c FileCaller, args ops.FilePushArgs) (ops.F
 	if src.src != nil {
 		defer func() { _ = src.src.Close() }()
 	}
-	wire := ops.FilePushArgs{Target: args.Target, Path: filexfer.BaseName(args.Path), As: as, Overwrite: args.Overwrite,
+	wire := ops.FilePushArgs{Target: args.Target, Area: args.Area, Path: filexfer.BaseName(args.Path), As: as, Overwrite: args.Overwrite,
 		Kind: src.kind, Size: src.size, Entries: src.entries}
+	// D5: a single file declares its digest, so the receiver reuses an
+	// identical file and gives changed bytes a free name.
+	if src.src != nil && src.kind == ops.FileKindFile {
+		h := sha256.New()
+		if _, err := io.Copy(h, io.NewSectionReader(src.src.File, 0, src.size)); err == nil {
+			wire.SHA256 = hex.EncodeToString(h.Sum(nil))
+		}
+	}
 	adm, err := c.Admit(ctx, ops.OpFilePush, wire)
+	if err != nil && wire.SHA256 != "" && unknownMember(err) {
+		// A Hub that predates the digest refuses the member: push as before.
+		wire.SHA256 = ""
+		adm, err = c.Admit(ctx, ops.OpFilePush, wire)
+	}
 	if err != nil {
 		return ops.FileTransferResult{}, err
 	}
@@ -608,4 +623,16 @@ func offered(list []string, enc string) bool {
 		}
 	}
 	return false
+}
+
+// unknownMember reports whether err is a Hub's refusal of an argument member
+// it does not declare (a strict operation of an older Hub).
+func unknownMember(err error) bool {
+	var pe *proto.Error
+	if !errors.As(err, &pe) {
+		if ae, ok := AsAPIError(err); ok {
+			pe = ae.ProtoError()
+		}
+	}
+	return pe != nil && pe.Code == proto.CodeInvalidArgument && strings.Contains(pe.Message, "is not an argument of this operation")
 }

@@ -34,10 +34,9 @@ const WorkersUpdateAllPath = "/workers/update-all"
 const maxUpdatesPerClick = 8
 
 // updateTarget is the release a Worker that runs build is updated to. A
-// Worker follows the Worker build that the Hub's own release ships; in a
-// component release that is the release whose build was carried forward
-// (CONTRIBUTING.md, "Releases"), so a Worker on that build is not outdated and
-// is not sent the same binary again. An Android Worker follows the Hub's
+// Worker follows the component build the Hub offers (componentTarget), so a
+// Worker on a carried build is not outdated and is not sent the same binary
+// again. An Android Worker follows the Hub's
 // shared Android catalog (AND-04): the newest verified, compatible build in
 // the Hub's channel above build, sent as its exact release tag; without a
 // catalog, the Android build of the Hub's release. A development build of the
@@ -64,20 +63,18 @@ func resolveUpdateTarget(goos, build string, component bool) (workerTarget, bool
 			return workerTarget{Tag: t.Tag, Build: t.Build, Carried: t.Carried}, t.Tag != ""
 		}
 	}
-	v, err := version.ParseVersion(version.Version)
-	if err != nil {
-		return workerTarget{}, false
+	t, ok := componentTarget(goos)
+	return workerTarget{Tag: t, Build: t}, ok
+}
+
+// componentTarget is the component build of the Worker (or, without the
+// Android catalog, of the Android app) that the Hub offers: the build the
+// newest verified release carrying this Hub ships, else the image's own.
+func componentTarget(goos string) (string, bool) {
+	if f := workerUpdateTarget.Load(); f != nil {
+		return (*f)(goos)
 	}
-	hub := v.String()
-	t := workerRelease(hub)
-	if goos == "android" {
-		t = androidRelease(hub)
-	}
-	tv, err := version.ParseVersion(t)
-	if err != nil {
-		return workerTarget{Tag: hub, Build: hub}, true
-	}
-	return workerTarget{Tag: tv.String(), Build: tv.String()}, true
+	return updates.BakedWorkerTarget(version.Version, goos)
 }
 
 // componentWorker reports whether a Worker announces self.update.component.v1.
@@ -85,20 +82,18 @@ func componentWorker(features []string) bool {
 	return proto.HasFeature(features, proto.FeatureSelfUpdateComponent)
 }
 
-// workerRelease and androidRelease are the component build tags of the
-// Hub's release (variables so that tests can set them).
-var (
-	workerRelease  = updates.WorkerRelease
-	androidRelease = updates.AndroidRelease
-)
+type workerTargetFunc func(goos string) (tag string, ok bool)
 
-// osOfRow is the GOOS updateTarget needs for a row that knows only whether
-// the Worker is Android.
-func osOfRow(android bool) string {
-	if android {
-		return "android"
+var workerUpdateTarget atomic.Pointer[workerTargetFunc]
+
+// SetWorkerUpdateTarget connects the Hub's cached component targets (nil removes it).
+func SetWorkerUpdateTarget(f func(string) (string, bool)) {
+	if f == nil {
+		workerUpdateTarget.Store(nil)
+		return
 	}
-	return ""
+	target := workerTargetFunc(f)
+	workerUpdateTarget.Store(&target)
 }
 
 // workerOutdated reports whether a Worker that reported build b runs an older
@@ -291,7 +286,11 @@ func updateStatusText(st ops.WorkerUpdateStatus, target string) string {
 	case st.To == target && st.State == ops.UpdateStateInstalling:
 		text = updateProgressPrefix + target + ": installing on the device; the app restarts" + detail
 	case st.To == target && st.State == ops.UpdateStateNeedsConfirmation:
-		text = updateProgressPrefix + target + ": needs confirmation on the device: open the Minion app and choose Install update"
+		text = updateProgressPrefix + target + ": Android asks to confirm the update on the device (its confirmation opens on the Minion screen or from the Minion notification)"
+	case st.To == target && st.State == ops.UpdateStateWaitingApproval:
+		// AND-38: the device's legacy Ask, not an Android confirmation.
+		text = updateProgressPrefix + target + ": waits for Install update in the Minion app (the device's legacy Ask setting); " +
+			"setting Updates from the Hub on this page moves it to Hub Manual"
 	case st.State == ops.UpdateStateFailed && st.To == target:
 		text = "Update to " + target + " failed: " + friendlyUpdateError(st.Error, target)
 	case st.State == ops.UpdateStateRolledBack && st.From == target:

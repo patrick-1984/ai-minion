@@ -50,6 +50,12 @@ if [ "$1" = api ]; then
     if [ -s "$WORLD/latest" ]; then cat "$WORLD/latest"; exit 0; fi
     echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   */releases)
+    if [[ "$*" == *'[.tag_name, .draft, .prerelease] | @tsv'* ]]; then
+      for release in "$WORLD"/rel/*; do
+        printf '%s\t%s\t%s\n' "${release##*/}" "$(cat "$release/draft")" "$(cat "$release/prerelease")"
+      done
+      exit 0
+    fi
     tag=$(printf '%s\n' "$*" | sed -n 's/.*tag_name == "\([^"]*\)".*/\1/p')
     [ -d "$(rel "$tag")" ] || exit 0
     if printf '%s' "$*" | grep -q 'assets\[\]'; then
@@ -76,7 +82,7 @@ if failing curl-tamper && [ "$name" = bootstrap.sh ]; then echo tampered >"$out"
 const worldCosign = `printf 'cosign %s\n' "$*" >>"$STUB_LOG"
 failing() { [ -f "$WORLD/fail" ] && grep -qxF "$1" "$WORLD/fail"; }
 case "$1:$2" in
-verify-blob:*) failing cosign-blob && exit 1 ;;
+verify-blob:*) if failing cosign-blob || [ "$(cat "$3")" = invalid ]; then exit 1; fi ;;
 verify:*@sha256:*) failing cosign-digest && exit 1 ;;
 verify:*) failing cosign-tag && exit 1 ;;
 esac
@@ -420,6 +426,60 @@ func TestOverlappingPromotionsNeverMoveChannelsBackwards(t *testing.T) {
 			// The older release was published without taking over "latest".
 			if order[1] == "v1.2.3" {
 				mustContain(t, "calls", w.calls(), "release edit v1.2.3 --repo patrick-1984/ai-minion --draft=false --prerelease=false --latest=false")
+			}
+		})
+	}
+}
+
+func TestPinChecksCarriedBuildsAgainstTheLatestPublishedRelease(t *testing.T) {
+	needTools(t, "jq")
+	const previous, tag = "v1.2.3", "v1.2.4"
+	const stale = previous + " was published after this draft was planned; rebuild the draft"
+	const draftBuilds = `"components":{"hub-image":"v1.2.2","worker-linux":"v1.2.4","worker-macos":"v1.2.1",
+		"worker-windows":"v1.2.4","worker-packages":"v1.2.4","android-apk":"v1.2.4",
+		"tray-linux":"v1.2.4","tray-windows":"v1.2.4","tray-macos":"v1.2.4"}`
+	for _, tc := range []struct {
+		name, hub, worker, digest, wantError string
+		badBundle, published, legacyDraft    bool
+	}{
+		{name: "both carried builds match legacy keys", hub: "v1.2.2", worker: "v1.2.1", digest: dOld},
+		{name: "new Hub build", hub: previous, worker: "v1.2.1", digest: d123, wantError: stale},
+		{name: "same Hub build with a new digest", hub: "v1.2.2", worker: "v1.2.1", digest: d123, wantError: stale},
+		{name: "new macOS Worker build", hub: "v1.2.2", worker: previous, digest: dOld, wantError: stale},
+		{name: "legacy draft with stale Worker build", hub: "v1.2.2", worker: previous, digest: dOld,
+			legacyDraft: true, wantError: stale},
+		{name: "invalid previous signature", hub: "v1.2.2", worker: "v1.2.1", digest: dOld, badBundle: true,
+			wantError: "the cosign bundle of release-manifest.json does not verify for " + previous},
+		{name: "already published", hub: previous, worker: previous, digest: d123, published: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			w.release("v1.2.2", false, false)
+			w.release(previous, false, false)
+			w.release("v1.2.4-rc.9", false, true)
+			w.release(tag, !tc.published, false)
+			w.release("v1.2.5", false, false)
+			w.put("tags/"+tag, dOld)
+			w.put("rel/"+previous+"/assets/release-manifest.json", `{"schema":1,"version":"v1.2.3",
+				"components":{"hub":"`+tc.hub+`","worker":"`+tc.worker+`","android":"v1.2.3","tray":"v1.2.3"},
+				"image":{"repository":"ghcr.io/patrick-1984/minion","digest":"`+tc.digest+`"}}`)
+			if tc.badBundle {
+				w.put("rel/"+previous+"/assets/release-manifest.json.sigstore.json", "invalid")
+			}
+			builds := draftBuilds
+			if tc.legacyDraft {
+				builds = `"components":{"hub":"v1.2.2","worker":"v1.2.1","android":"v1.2.4","tray":"v1.2.4"}`
+			}
+			w.put("rel/"+tag+"/assets/release-manifest.json", `{"schema":1,"version":"v1.2.4",`+builds+`,
+				"image":{"repository":"ghcr.io/patrick-1984/minion","digest":"`+dOld+`"}}`)
+			r := script(t, w.env, "", "pin.sh", tag, w.manifest(tag), dOld)
+			if (tc.wantError == "" && r.code != 0) || (tc.wantError != "" && (r.code != 1 || !strings.Contains(r.stderr, tc.wantError))) {
+				t.Fatalf("exit %d, want error %q: %s", r.code, tc.wantError, r.all())
+			}
+			if !tc.published {
+				mustContain(t, "verified predecessor", w.calls(),
+					"release download "+previous+" --repo patrick-1984/ai-minion",
+					".github/workflows/release.yml@refs/tags/"+previous)
 			}
 		})
 	}

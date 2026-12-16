@@ -92,7 +92,9 @@ func initAppUpdate(_ context.Context, env *Env) error {
 	}
 	log := cfg.logger()
 	a := &appAutoUpdater{
-		policies: autoUpdatePolicies(st.ListWorkerAppUpdates),
+		// AND-37: the effective policy (an Unattended Android Worker is Automatic
+		// unless Off, Manual or its legacy Ask applies).
+		policies: autoUpdatePolicies(st.EffectiveWorkerAppUpdates),
 		online:   svc.Registry().List,
 		call:     rt.Call,
 		resolve:  cat.TargetFor,
@@ -147,9 +149,11 @@ type autoPolicy struct {
 	Actor string
 }
 
-// autoUpdatePolicies reads the effective policy of every Worker. This is the
-// one place the per-Worker policy is read; AND-37 (the Unattended preset and
-// explicit Manual) replaces it with the effective precedence.
+// autoUpdatePolicies turns the effective policies (store.EffectiveAppUpdate:
+// explicit Off, then explicit Manual or legacy Ask, then the Unattended
+// preset, then Hub Automatic, else legacy Manual; AND-37) into the Workers
+// the Hub updates by itself, with the administrator whose rights it uses.
+// This is the one place the per-Worker policy is read.
 func autoUpdatePolicies(list func(ctx context.Context) (map[string]store.WorkerAppUpdate, error)) func(ctx context.Context) (map[string]autoPolicy, error) {
 	return func(ctx context.Context) (map[string]autoPolicy, error) {
 		all, err := list(ctx)
@@ -158,7 +162,7 @@ func autoUpdatePolicies(list func(ctx context.Context) (map[string]store.WorkerA
 		}
 		out := map[string]autoPolicy{}
 		for id, p := range all {
-			if p.Policy == store.WorkerAppUpdateAuto {
+			if p.Policy == store.WorkerAppUpdateAuto && p.UpdatedBy != "" {
 				out[id] = autoPolicy{Actor: p.UpdatedBy}
 			}
 		}

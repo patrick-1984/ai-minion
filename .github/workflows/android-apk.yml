@@ -1,10 +1,24 @@
 # Build without signing credentials. A release tag can call this workflow to
-# sign the exact unsigned artifact in a separate runner. The tag is vX.Y.Z or
-# vX.Y.Z-rc.N (release.yml) or android-vX.Y.Z (android-release.yml, APK only).
+# sign the exact unsigned artifact in a separate runner, or request the build
+# alone and gate signing on its own tests.
 name: android-apk
 
 on:
   pull_request:
+    paths:
+      - 'android/**'
+      - 'scripts/android/**'
+      - 'scripts/release/build-android-apk.sh'
+      - 'scripts/release/lib.sh'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/android-apk.yml'
+      - '.github/workflows/android-sign.yml'
+  # Cache entries from different tags cannot be shared. Warm the default
+  # branch on APK changes so tags can reuse it.
+  push:
+    branches: [main]
     paths:
       - 'android/**'
       - 'scripts/android/**'
@@ -15,14 +29,18 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Release tag, including v
+        description: Release tag, including v or android-v
         required: true
         type: string
+      build_only:
+        description: Upload the unsigned APK and let the caller gate signing
+        type: boolean
+        default: false
     secrets:
       MINION_ANDROID_KEYSTORE_BASE64:
-        required: true
+        required: false
       MINION_ANDROID_KEYSTORE_PASSWORD:
-        required: true
+        required: false
 
 permissions:
   contents: read
@@ -30,42 +48,64 @@ permissions:
 jobs:
   build:
     name: Build and verify the universal APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      VERSION: ${{ inputs.version || 'v0.0.0-rc.1' }}
+      APK_TAG: ${{ inputs.version || 'v0.0.0-rc.1' }}
+      MINION_ANDROID_NATIVE_CACHE: '1'
+      PRIME_NATIVE_CACHE: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     steps:
+      - name: Validate the release version
+        run: |
+          set -euo pipefail
+          version="${APK_TAG#android-}"
+          [[ "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc\.[1-9][0-9]*)?$ ]]
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$GITHUB_REF_NAME" in
+              android-*) test "$version" = "${version%-rc.*}" ;;
+            esac
+            test "$version" = "$GITHUB_REF_NAME" || test "android-$version" = "$GITHUB_REF_NAME"
+          fi
+          printf 'VERSION=%s\n' "$version" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore the pinned toolchain and native dependencies
+        id: native-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .android-native-work/reuse
+          key: android-apk-native-ubuntu-24.04-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('android/native/versions.lock', 'android/native/patches/**', 'scripts/android/build-native.sh', 'scripts/android/verify-elf.sh') }}
+          lookup-only: ${{ env.PRIME_NATIVE_CACHE == 'true' }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: env.PRIME_NATIVE_CACHE != 'true' || steps.native-cache.outputs.cache-hit != 'true'
         with:
           go-version-file: go.mod
+      - name: Build and verify native dependencies for the default branch cache
+        if: env.PRIME_NATIVE_CACHE == 'true' && steps.native-cache.outputs.cache-hit != 'true'
+        run: scripts/android/build-native.sh --fetch-ndk --out "$RUNNER_TEMP/native" --version "$VERSION"
+      - name: Save verified native dependencies on the default branch
+        if: env.PRIME_NATIVE_CACHE == 'true' && github.ref_name == github.event.repository.default_branch && steps.native-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .android-native-work/reuse
+          key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: env.PRIME_NATIVE_CACHE != 'true'
         with:
           distribution: temurin
           java-version: '17.0.19'
-      - name: Cache the pinned native archives
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .android-native-work/dl
-          key: android-native-${{ runner.os }}-${{ hashFiles('android/native/versions.lock') }}
       - name: Install the pinned Android SDK
+        if: env.PRIME_NATIVE_CACHE != 'true'
         run: |
           scripts/android/install-sdk.sh "$RUNNER_TEMP/android-sdk" 'platforms;android-35' 'build-tools;35.0.0'
           echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
       - name: Build native binaries and package them
-        run: |
-          set -euo pipefail
-          if [ "${GITHUB_REF_TYPE}" = tag ]; then
-            # vX.Y.Z from release.yml, or android-vX.Y.Z from android-release.yml.
-            test "$VERSION" = "$GITHUB_REF_NAME" || test "android-$VERSION" = "$GITHUB_REF_NAME"
-          fi
-          scripts/android/build-native.sh --fetch-ndk --out "$RUNNER_TEMP/android-native" --version "$VERSION"
-          scripts/android/build-apk.sh "$VERSION" "$RUNNER_TEMP/android-native" \
-            "$RUNNER_TEMP/unsigned/minion-android-${VERSION#v}-unsigned.apk"
+        if: env.PRIME_NATIVE_CACHE != 'true'
+        run: scripts/release/build-android-apk.sh "$VERSION" "$RUNNER_TEMP/unsigned"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PRIME_NATIVE_CACHE != 'true'
         with:
           name: android-apk-unsigned
           path: ${{ runner.temp }}/unsigned/*.apk
@@ -74,52 +114,11 @@ jobs:
 
   sign:
     name: Sign and verify the tagged APK
-    if: github.ref_type == 'tag' && (inputs.version == github.ref_name || format('android-{0}', inputs.version) == github.ref_name)
+    if: github.ref_type == 'tag' && !inputs.build_only && (inputs.version == github.ref_name || format('android-{0}', inputs.version) == github.ref_name)
     needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/android
-            android/signing-cert.sha256
-          sparse-checkout-cone-mode: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17.0.19'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: android-apk-unsigned
-          path: ${{ runner.temp }}/unsigned
-      - name: Install pinned SDK build tools
-        run: |
-          scripts/android/install-sdk.sh "$RUNNER_TEMP/android-sdk" 'build-tools;35.0.0'
-          echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
-      - name: Sign with the release certificate
-        env:
-          KEYSTORE_BASE64: ${{ secrets.MINION_ANDROID_KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.MINION_ANDROID_KEYSTORE_PASSWORD }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          umask 077
-          work="$(mktemp -d)"
-          trap 'rm -rf "${work:?}"' EXIT
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD"
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$work/release.p12"
-          printf '%s\n' "$KEYSTORE_PASSWORD" > "$work/password"
-          unset KEYSTORE_BASE64 KEYSTORE_PASSWORD
-          export MINION_ANDROID_KEYSTORE="$work/release.p12"
-          export MINION_ANDROID_PASSWORD_FILE="$work/password"
-          scripts/android/sign-apk.sh "$RUNNER_TEMP/unsigned/minion-android-${VERSION#v}-unsigned.apk" \
-            "$VERSION" "$RUNNER_TEMP/signed/minion-android-${VERSION#v}.apk"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: android-apk-signed
-          path: ${{ runner.temp }}/signed/*.apk
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/android-sign.yml
+    with:
+      version: ${{ inputs.version }}
+    secrets:
+      MINION_ANDROID_KEYSTORE_BASE64: ${{ secrets.MINION_ANDROID_KEYSTORE_BASE64 }}
+      MINION_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MINION_ANDROID_KEYSTORE_PASSWORD }}

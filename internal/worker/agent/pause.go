@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
@@ -183,6 +184,9 @@ type PauseService struct {
 	settled func() bool
 	// settle bounds the wait for it.
 	settle time.Duration
+	// work is the connected pause (pause_work.go, AND-09): the link stays,
+	// new Hub work is refused.
+	work *WorkPause
 
 	mu sync.Mutex
 }
@@ -201,7 +205,35 @@ func NewPauseService(dir string, log *slog.Logger) *PauseService {
 	if paused {
 		log.Info("the Worker starts paused: no Hub traffic until minion worker resume")
 	}
-	return &PauseService{dir: dir, log: log, gate: NewPauseGate(paused), settle: PauseSettleTimeout}
+	work, werr := newWorkPause(dir)
+	if werr != nil {
+		log.Warn("the saved work pause cannot be read; work stays paused until it is resumed", "error", werr.Error())
+	} else if work.Paused() {
+		log.Info("the Worker starts with work paused: it connects but takes no new work until work is resumed")
+	}
+	return &PauseService{dir: dir, log: log, gate: NewPauseGate(paused), settle: PauseSettleTimeout, work: work}
+}
+
+// Work returns the connected pause; nil for a service without one.
+func (p *PauseService) Work() *WorkPause {
+	if p == nil {
+		return nil
+	}
+	return p.work
+}
+
+// SetWork pauses or resumes work (idempotent) and returns the authoritative
+// state with its revision.
+func (p *PauseService) SetWork(paused bool, source string) (ops.WorkPauseState, error) {
+	if p == nil || p.work == nil {
+		return ops.WorkPauseState{}, errors.New("this Worker cannot pause work")
+	}
+	before := p.work.State()
+	st, err := p.work.Set(paused, source)
+	if err == nil && st.Revision != before.Revision {
+		p.log.Info("work pause changed", "paused", st.Paused, "revision", st.Revision, "source", source)
+	}
+	return st, err
 }
 
 // Gate returns the switch the connector reads.

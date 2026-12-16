@@ -345,3 +345,100 @@ func TestFileOpsInOpenAPI(t *testing.T) {
 		t.Error("a released op is marked unreleased")
 	}
 }
+
+// AND-17: the Worker-scoped Minion files area names the Worker alone, and a
+// request with it needs the Worker scope feature on top of files.v1.
+func TestFileAreaMinionFiles(t *testing.T) {
+	w := NewUUIDv7()
+	ok := FileListArgs{Target: Target{WorkerID: w}, Area: FileAreaMinionFiles}
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("worker-scoped list: %v", err)
+	}
+	for name, a := range map[string]FileListArgs{
+		"no worker":    {Area: FileAreaMinionFiles},
+		"with session": {Target: Target{WorkerID: w, SessionName: "s"}, Area: FileAreaMinionFiles},
+		"unknown area": {Target: Target{WorkerID: w}, Area: "elsewhere"},
+		"no session":   {Target: Target{WorkerID: w}},
+	} {
+		if err := a.Validate(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	push := FilePushArgs{Target: Target{WorkerID: w}, Area: FileAreaMinionFiles, Path: "a.apk", As: "a.apk", Kind: FileKindFile}
+	if err := push.Validate(); err != nil {
+		t.Fatalf("worker-scoped push: %v", err)
+	}
+	raw, _ := json.Marshal(push)
+	if got := RequiredFeatures(OpFilePush, raw); len(got) != 2 || got[1] != proto.FeatureFilesWorkerScopeV1 {
+		t.Errorf("features = %v", got)
+	}
+	raw, _ = json.Marshal(FilePushArgs{Target: Target{WorkerID: w, SessionName: "s"}})
+	if got := RequiredFeatures(OpFilePush, raw); len(got) != 1 || got[0] != proto.FeatureFilesV1 {
+		t.Errorf("session push features = %v", got)
+	}
+	if IsWorkerScopedFileOp(OpFilePull, []byte(`{"area":"minion_files"}`)) {
+		t.Error("a pull counts as Worker-scoped")
+	}
+}
+
+// D5: the declared digest of a push is 64 lowercase hex digits and only for a
+// single file.
+func TestFilePushDigestValidation(t *testing.T) {
+	w := NewUUIDv7()
+	ok := FilePushArgs{Target: Target{WorkerID: w, SessionName: "s"}, Path: "a", Kind: FileKindFile, SHA256: strings.Repeat("ab", 32)}
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []FilePushArgs{
+		{Target: ok.Target, Kind: FileKindFile, SHA256: strings.Repeat("AB", 32)},
+		{Target: ok.Target, Kind: FileKindFile, SHA256: "abc"},
+		{Target: ok.Target, Kind: FileKindDir, SHA256: strings.Repeat("ab", 32)},
+	} {
+		if err := bad.Validate(); err == nil {
+			t.Errorf("accepted %+v", bad)
+		}
+	}
+}
+
+// Gate finding 9: shell and shell_pane go together, and the pane names its
+// id, process and session instance.
+func TestSendTextShellNeedsTheDisplayedPane(t *testing.T) {
+	base := SendTextArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, Target: Target{SessionName: "s"}, Text: "ls"}
+	pane := &ShellPane{PaneID: "%1", PID: 7, Command: "sh", SessionCreated: 1}
+	ok := base
+	ok.Shell, ok.ShellPane = true, pane
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]SendTextArgs{
+		"shell alone": func() SendTextArgs { a := base; a.Shell = true; return a }(),
+		"pane alone":  func() SendTextArgs { a := base; a.ShellPane = pane; return a }(),
+		"no pid":      func() SendTextArgs { a := ok; a.ShellPane = &ShellPane{PaneID: "%1", SessionCreated: 1}; return a }(),
+	} {
+		if err := a.Validate(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+// Gate finding 24: the Hub's side of file transfer per effect of a Worker.
+func TestHubFileRuleOf(t *testing.T) {
+	for _, c := range []struct {
+		policy, mode  string
+		send, receive string
+	}{
+		{FileModeOn, "", FileRuleAllowed, FileRuleAllowed},
+		{FileModeOff, "", FileRuleHubOff, FileRuleHubOff},
+		{FilePolicyPushOnly, "", FileRuleHubOff, FileRuleAllowed},
+		{FilePolicyPullOnly, "", FileRuleAllowed, FileRuleHubOff},
+		{FilePolicyAdminsOnly, "", FileRuleAdminsOnly, FileRuleAdminsOnly},
+		{FileModeOn, FileModeSendOnly, FileRuleAllowed, FileRuleWorkerOff},
+		{FileModeOff, FileModeSendOnly, FileRuleHubOff, FileRuleHubOff},
+		{"", "", FileRuleAllowed, FileRuleAllowed},
+		{"bogus", "", FileRuleHubOff, FileRuleHubOff},
+	} {
+		if got := HubFileRuleOf(c.policy, c.mode); got.Send != c.send || got.Receive != c.receive {
+			t.Errorf("%q/%q = %+v", c.policy, c.mode, got)
+		}
+	}
+}

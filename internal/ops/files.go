@@ -66,6 +66,43 @@ func IsFileOp(op string) bool {
 	return false
 }
 
+// FileAreaMinionFiles is the Worker-scoped destination of file_list and
+// file_push (AND-17): the Minion files folder of an Android Worker, the
+// folder its app installs APKs from. It needs no session: a new Worker, one
+// whose sessions are not shared and one whose panes sit in a subfolder all
+// have it. The Worker announces proto.FeatureFilesWorkerScopeV1 for it.
+const FileAreaMinionFiles = "minion_files"
+
+// validateFileArea checks the target of a file op with area: a session
+// target without one, the Worker alone with FileAreaMinionFiles.
+func validateFileArea(t Target, area string) error {
+	switch area {
+	case "":
+		return t.Validate()
+	case FileAreaMinionFiles:
+		if t.WorkerID == "" || !ValidUUIDv7(t.WorkerID) {
+			return invalid("worker_id", "the Minion files folder needs the Worker's id (a UUIDv7)")
+		}
+		if t.SessionName != "" || t.Pane != "" {
+			return invalid("area", "the Minion files folder belongs to the Worker; name no session")
+		}
+		return nil
+	}
+	return invalid("area", "must be empty or %s", FileAreaMinionFiles)
+}
+
+// IsWorkerScopedFileOp reports whether args (of file_list or file_push)
+// name the Minion files folder of the Worker.
+func IsWorkerScopedFileOp(op string, args json.RawMessage) bool {
+	if op != OpFileList && op != OpFilePush {
+		return false
+	}
+	var a struct {
+		Area string `json:"area"`
+	}
+	return json.Unmarshal(args, &a) == nil && a.Area != ""
+}
+
 // Directions of a transfer, named from the initiating caller.
 const (
 	FileDirectionPull = "pull" // the target sends, the caller receives
@@ -267,6 +304,11 @@ func validCursor(c string) bool {
 // FileListArgs are the arguments of file_list.
 type FileListArgs struct {
 	Target Target `json:"target"`
+	// Area, when FileAreaMinionFiles, lists the Android Worker's Minion
+	// files folder instead of a session's folder: Target then names the
+	// Worker only (no session), and the Worker scope is decided on the
+	// Worker, separately from session grants (AND-17).
+	Area string `json:"area,omitempty"`
 	// Path is the directory to list, relative to the root of the session's
 	// folder; empty lists the root.
 	Path string `json:"path,omitempty"`
@@ -281,7 +323,7 @@ type FileListArgs struct {
 // checked by the Worker with CheckFilePath, so that a hostile path is refused
 // with path_outside_root on every surface.
 func (a FileListArgs) Validate() error {
-	if err := a.Target.Validate(); err != nil {
+	if err := validateFileArea(a.Target, a.Area); err != nil {
 		return err
 	}
 	if !validCursor(a.Cursor) {
@@ -398,6 +440,9 @@ func (a FilePullArgs) Validate() error {
 // folder into the target session's folder.
 type FilePushArgs struct {
 	Target Target `json:"target"`
+	// Area, when FileAreaMinionFiles, pushes into the Android Worker's
+	// Minion files folder instead of a session's folder (see FileListArgs).
+	Area string `json:"area,omitempty"`
 	// Path is the local file or folder to push, relative to the caller's
 	// root (caller side only).
 	Path string `json:"path"`
@@ -413,13 +458,20 @@ type FilePushArgs struct {
 	Kind    string `json:"kind,omitempty"`
 	Size    int64  `json:"size,omitempty"`
 	Entries int64  `json:"entries,omitempty"`
+	// SHA256 is the lowercase hex SHA-256 of a single file's bytes, set by
+	// the caller side (D5, AND-36). The receiver checks the received bytes
+	// against it, reuses an identical file already at the destination and,
+	// without Overwrite, publishes changed bytes under the first free name
+	// ("name-N.ext") instead of refusing; the receipt names the actual
+	// destination. A receiver that predates it ignores it.
+	SHA256 string `json:"sha256,omitempty"`
 	FileLegArgs
 }
 
 // Validate checks the target, the declared kind and sizes and the Hub
 // members.
 func (a FilePushArgs) Validate() error {
-	if err := a.Target.Validate(); err != nil {
+	if err := validateFileArea(a.Target, a.Area); err != nil {
 		return err
 	}
 	if a.Kind != "" && a.Kind != FileKindFile && a.Kind != FileKindDir {
@@ -427,6 +479,12 @@ func (a FilePushArgs) Validate() error {
 	}
 	if a.Size < 0 || a.Entries < 0 {
 		return invalid("size", "must not be negative")
+	}
+	if a.SHA256 != "" && !validSHA256Hex(a.SHA256) {
+		return invalid("sha256", "must be 64 lowercase hex digits")
+	}
+	if a.SHA256 != "" && a.Kind == FileKindDir {
+		return invalid("sha256", "is for a single file")
 	}
 	return a.FileLegArgs.Validate()
 }
@@ -473,6 +531,9 @@ type FileTransferEntry struct {
 	Size          int64  `json:"size"`
 	SHA256        string `json:"sha256,omitempty"`
 	SkippedReason string `json:"skipped_reason,omitempty"`
+	// Reused is set on a pushed file whose identical bytes were already at
+	// Path: nothing was replaced (D5).
+	Reused bool `json:"reused,omitempty"`
 }
 
 // FileTransferResult is the result of file_pull and file_push. At stage
@@ -711,4 +772,61 @@ func init() {
 	Register(Op{Name: OpFileTransfersList, Summary: "List the file transfers that touch your Workers or that you started (administrators: all).",
 		Scope: ScopeHub, Actions: read,
 		Args: reflect.TypeFor[FileTransfersListArgs](), Result: reflect.TypeFor[FileTransfersListResult]()})
+}
+
+// validSHA256Hex reports whether s is a SHA-256 in lowercase hex.
+func validSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// Values of HubFileRule.Send and Receive (gate finding 24): what the Hub's
+// side allows for one effect on a Worker.
+const (
+	// FileRuleAllowed: the Hub allows it.
+	FileRuleAllowed = "allowed"
+	// FileRuleAdminsOnly: only administrators (Hub policy admins_only).
+	FileRuleAdminsOnly = "admins_only"
+	// FileRuleHubOff: the Hub-wide policy file_transfer_policy refuses it.
+	FileRuleHubOff = "hub_off"
+	// FileRuleWorkerOff: the Hub's own setting for this Worker refuses it.
+	FileRuleWorkerOff = "worker_off"
+)
+
+// HubFileRule is what the Hub's side allows on one Worker: Send (files leave
+// the Worker: a pull from it) and Receive (files arrive: a push to it), each
+// a FileRule* value. The Worker's own switch is a separate, local layer.
+type HubFileRule struct {
+	Send    string `json:"files_send,omitempty"`
+	Receive string `json:"files_receive,omitempty"`
+}
+
+// HubFileRuleOf combines the Hub-wide policy and the Hub's per-Worker mode
+// ("" reads as on), as CheckFileEnds applies them, per effect of the Worker.
+func HubFileRuleOf(policy, workerMode string) HubFileRule {
+	if policy == "" {
+		policy = FileModeOn
+	}
+	if workerMode == "" {
+		workerMode = FileModeOn
+	}
+	rule := func(direction, effect string) string {
+		switch {
+		case !HubFilePolicyAllows(policy, direction, true):
+			return FileRuleHubOff
+		case !WorkerFileModeAllows(workerMode, effect):
+			return FileRuleWorkerOff
+		case policy == FilePolicyAdminsOnly:
+			return FileRuleAdminsOnly
+		}
+		return FileRuleAllowed
+	}
+	return HubFileRule{Send: rule(FileDirectionPull, FileEffectSend), Receive: rule(FileDirectionPush, FileEffectReceive)}
 }

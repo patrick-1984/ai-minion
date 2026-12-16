@@ -7,15 +7,15 @@ import (
 	"time"
 )
 
-// The Hub's update policy of a Worker: manual by default, auto and off
-// stored with the administrator, manual removes the row, an unknown Worker
-// and an unknown policy are refused.
+// The Hub's update policy of a Worker: legacy manual by default, auto, off
+// and an explicit manual stored with the administrator (AND-37), "" back to
+// legacy manual, an unknown Worker and an unknown policy are refused.
 func TestWorkerAppUpdate(t *testing.T) {
 	f := newKindFixture(t)
 	ctx := context.Background()
 	w := f.worker(t, 1, f.u1, "tv", WorkerKindPrivate)
 	other := f.worker(t, 2, f.u1, "phone", WorkerKindPrivate)
-	if p, err := f.s.WorkerAppUpdatePolicy(ctx, w.ID); err != nil || p != "" {
+	if p, err := f.s.WorkerAppUpdatePolicy(ctx, w.ID); err != nil || p != WorkerAppUpdateManual {
 		t.Fatalf("default = %q, %v", p, err)
 	}
 	if err := f.s.SetWorkerAppUpdate(ctx, w.ID, WorkerAppUpdateAuto, f.admin); err != nil {
@@ -34,8 +34,17 @@ func TestWorkerAppUpdate(t *testing.T) {
 	if err := f.s.SetWorkerAppUpdate(ctx, other.ID, "manual", f.admin); err != nil {
 		t.Fatal(err)
 	}
-	if pols, _ := f.s.WorkerAppUpdatePolicies(ctx); len(pols) != 1 || pols[w.ID] != "auto" {
+	if pols, _ := f.s.WorkerAppUpdatePolicies(ctx); len(pols) != 2 || pols[w.ID] != "auto" || pols[other.ID] != "manual" {
 		t.Fatalf("after manual = %v", pols)
+	}
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, other.ID); e.Source != AppUpdateSourceHubManual || e.UpdatedBy != f.admin {
+		t.Fatalf("explicit manual = %+v", e)
+	}
+	if err := f.s.SetWorkerAppUpdate(ctx, other.ID, "", f.admin); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, other.ID); e.Source != AppUpdateSourceLegacyManual || e.Policy != "manual" {
+		t.Fatalf("cleared = %+v", e)
 	}
 	if err := f.s.SetWorkerAppUpdate(ctx, NewID(), "auto", f.admin); !errors.Is(err, ErrWorkerNotFound) {
 		t.Fatalf("unknown Worker: %v", err)
@@ -95,5 +104,155 @@ func TestAndroidUpdateAttempt(t *testing.T) {
 	}
 	if all, _ := f.s.ListAndroidUpdateAttempts(ctx); len(all) != 0 {
 		t.Fatalf("after cleanup = %+v", all)
+	}
+}
+
+// AND-37: the precedence of the effective policy, as a table.
+func TestEffectiveAppUpdatePrecedence(t *testing.T) {
+	row := func(p string, migrated bool) WorkerAppUpdate {
+		return WorkerAppUpdate{Policy: p, UpdatedBy: "admin", MigratedAsk: migrated}
+	}
+	un := &WorkerUnattended{By: "boss", At: 5}
+	ask := appDeviceUpdate{legacyAsk: true}
+	for _, c := range []struct {
+		name       string
+		row        WorkerAppUpdate
+		ok         bool
+		unattended *WorkerUnattended
+		dev        appDeviceUpdate
+		policy     string
+		source     string
+	}{
+		{"legacy no row", WorkerAppUpdate{}, false, nil, appDeviceUpdate{}, "manual", AppUpdateSourceLegacyManual},
+		{"preset", WorkerAppUpdate{}, false, un, appDeviceUpdate{}, "auto", AppUpdateSourceUnattended},
+		{"explicit off wins", row("off", false), true, un, ask, "off", AppUpdateSourceHubOff},
+		{"explicit manual over preset", row("manual", false), true, un, appDeviceUpdate{}, "manual", AppUpdateSourceHubManual},
+		{"legacy ask over preset", WorkerAppUpdate{}, false, un, ask, "manual", AppUpdateSourceLegacyAsk},
+		{"legacy ask over explicit auto", row("auto", false), true, nil, ask, "manual", AppUpdateSourceLegacyAsk},
+		{"migrated ask keeps the admin's auto", row("auto", true), true, nil, ask, "auto", AppUpdateSourceHubAuto},
+		{"preset over explicit auto", row("auto", false), true, un, appDeviceUpdate{}, "auto", AppUpdateSourceUnattended},
+		{"explicit auto", row("auto", false), true, nil, appDeviceUpdate{}, "auto", AppUpdateSourceHubAuto},
+	} {
+		e := EffectiveAppUpdate("w", c.row, c.ok, c.unattended, c.dev)
+		if e.Policy != c.policy || e.Source != c.source {
+			t.Errorf("%s: %+v", c.name, e)
+		}
+	}
+	if e := EffectiveAppUpdate("w", WorkerAppUpdate{}, false, un, appDeviceUpdate{}); e.UpdatedBy != "boss" {
+		t.Errorf("preset actor = %+v", e)
+	}
+}
+
+// AND-37/38: assigning the Unattended preset makes an Android Worker
+// Automatic with the real actor; a device on the legacy Ask is mapped once
+// to an explicit Hub Manual (app Automatic, delivered to the device), which
+// the device acknowledges; explicit Off and Manual stay; another Worker (no
+// device status, no preset) is unchanged.
+func TestUnattendedAssignmentAppliesThePrecedence(t *testing.T) {
+	f := newKindFixture(t)
+	ctx := context.Background()
+	tab := f.worker(t, 1, f.u1, "tablet", WorkerKindPrivate)
+	askDev := f.worker(t, 2, f.u1, "old-tablet", WorkerKindPrivate)
+	offDev := f.worker(t, 3, f.u1, "off-tablet", WorkerKindPrivate)
+	linux := f.worker(t, 4, f.u1, "server", WorkerKindPrivate)
+	status := func(w WorkerRow, doc string) {
+		t.Helper()
+		if err := f.s.SaveWorkerDeviceStatus(ctx, w.ID, f.u1, []byte(doc), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	status(tab, `{"schema":1,"install":{"update_policy":"automatic"}}`)
+	status(askDev, `{"schema":1,"install":{"update_policy":"ask"}}`)
+	if err := f.s.SetWorkerAppUpdate(ctx, offDev.ID, WorkerAppUpdateOff, f.admin); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, askDev.ID); e.Policy != "manual" || e.Source != AppUpdateSourceLegacyAsk {
+		t.Fatalf("legacy ask before assignment = %+v", e)
+	}
+	for _, w := range []WorkerRow{tab, askDev, offDev} {
+		if _, _, err := f.s.SetWorkerUnattended(ctx, w.ID, true, false, f.admin); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, tab.ID); e.Policy != "auto" || e.Source != AppUpdateSourceUnattended || e.UpdatedBy != f.admin {
+		t.Errorf("unattended tablet = %+v", e)
+	}
+	e, _ := f.s.EffectiveWorkerAppUpdate(ctx, askDev.ID)
+	if e.Policy != "manual" || e.Source != AppUpdateSourceHubManual || !e.MigratedAsk || e.AskAcked || e.UpdatedBy != f.admin {
+		t.Errorf("migrated ask = %+v", e)
+	}
+	if m, _ := f.s.WorkerAskMigrated(ctx, askDev.ID); !m {
+		t.Error("the migration is not delivered to the device")
+	}
+	if del, ok, _ := f.s.WorkerPolicyDelivery(ctx, askDev.ID); !ok || !del.Pending() {
+		t.Errorf("no delivery waits: %+v %v", del, ok)
+	}
+	// The app applied it and says so: acknowledged on both sides; the Hub keeps Manual.
+	status(askDev, `{"schema":1,"install":{"update_policy":"automatic","ask_migrated":true}}`)
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, askDev.ID); e.Policy != "manual" || !e.AskAcked {
+		t.Errorf("acknowledged = %+v", e)
+	}
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, offDev.ID); e.Policy != "off" {
+		t.Errorf("explicit off = %+v", e)
+	}
+	// A later explicit choice replaces the stored Hub choice.
+	if err := f.s.SetWorkerAppUpdate(ctx, askDev.ID, WorkerAppUpdateAuto, f.admin); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, askDev.ID); e.Policy != "auto" {
+		t.Errorf("after the admin's auto = %+v", e)
+	}
+	if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, linux.ID); e.Policy != "manual" || e.Source != AppUpdateSourceLegacyManual {
+		t.Errorf("non-Android Worker changed: %+v", e)
+	}
+	if m, _ := f.s.WorkerAskMigrated(ctx, tab.ID); m {
+		t.Error("a device without Ask was migrated")
+	}
+}
+
+// Gate A #13: assigning the Unattended preset to a legacy-Ask device maps Ask
+// to an explicit Hub Manual by that administrator, also over an earlier
+// Automatic row; an explicit Off or Manual is kept; a deliberate Automatic
+// chosen afterwards stays Automatic.
+func TestPresetMigratesLegacyAskOverEveryStoredPolicy(t *testing.T) {
+	for _, c := range []struct {
+		before, want string
+	}{
+		{"", "manual"},
+		{WorkerAppUpdateAuto, "manual"},
+		{WorkerAppUpdateManual, "manual"},
+		{WorkerAppUpdateOff, "off"},
+	} {
+		t.Run("before="+c.before, func(t *testing.T) {
+			f := newKindFixture(t)
+			ctx := context.Background()
+			w := f.worker(t, 1, f.u1, "tablet", WorkerKindPrivate)
+			if c.before != "" {
+				// Stored before the device reported Ask, by an earlier administrator.
+				if err := f.s.SetWorkerAppUpdate(ctx, w.ID, c.before, f.u2); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.s.SaveWorkerDeviceStatus(ctx, w.ID, f.u1, []byte(`{"schema":1,"install":{"update_policy":"ask"}}`), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.s.SetWorkerUnattended(ctx, w.ID, true, false, f.admin); err != nil {
+				t.Fatal(err)
+			}
+			e, err := f.s.EffectiveWorkerAppUpdate(ctx, w.ID)
+			if err != nil || e.Policy != c.want || !e.MigratedAsk {
+				t.Fatalf("effective = %+v, %v", e, err)
+			}
+			if c.before == WorkerAppUpdateAuto && e.UpdatedBy != f.admin {
+				t.Errorf("the migration kept the old actor: %+v", e)
+			}
+			// The administrator deliberately chooses Automatic afterwards.
+			if err := f.s.SetWorkerAppUpdate(ctx, w.ID, WorkerAppUpdateAuto, f.admin); err != nil {
+				t.Fatal(err)
+			}
+			if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, w.ID); e.Policy != "auto" {
+				t.Errorf("deliberate auto = %+v", e)
+			}
+		})
 	}
 }

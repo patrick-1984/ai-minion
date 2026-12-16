@@ -50,10 +50,21 @@ func initUpdates(_ context.Context, env *Env) error {
 		return err
 	}
 	src.RestrictToHost("api.github.com")
+	// The API list is host-pinned. Asset downloads use the updater's HTTPS
+	// client, which can follow GitHub's release-asset redirects.
+	assets, err := version.NewGitHubSource(releasesAPI, "minion-hub/"+version.Version)
+	if err != nil {
+		return err
+	}
+	cache := filepath.Join(cfg.DataDir, "update-check-cache")
+	up := &version.Updater{Source: assets,
+		Verifier: version.SigstoreVerifierFactory(version.TUFTrustedRoot{Dir: cache}),
+		Cache:    version.Cache{Dir: cache}}
 	resolver := settings.Resolver()
 	chk := &updates.Checker{
 		Source: src, Current: version.Version, Log: cfg.logger(),
-		Interval: 24 * time.Hour, FirstDelay: 2 * time.Minute,
+		VerifiedManifest: up.VerifiedManifest,
+		Interval:         24 * time.Hour, FirstDelay: 2 * time.Minute,
 		Setting: func(key string) (string, error) {
 			res, err := resolver.Resolve(key)
 			return res.Value, err
@@ -81,6 +92,7 @@ func initUpdates(_ context.Context, env *Env) error {
 	})
 	web.SetPublishedSource(chk.Published)
 	web.SetPublishedRecheck(chk.PublishedFresh)
+	web.SetWorkerUpdateTarget(chk.WorkerTarget)
 	runCtx, cancel := context.WithCancel(context.Background())
 	chk.Life = runCtx
 	done := make(chan struct{}, 2)
@@ -103,6 +115,7 @@ func initUpdates(_ context.Context, env *Env) error {
 		web.SetPublishedSource(nil)
 		web.SetPublishedRecheck(nil)
 		web.SetAndroidCatalog(nil, nil)
+		web.SetWorkerUpdateTarget(nil)
 		if !started.Load() {
 			return nil
 		}
@@ -134,7 +147,7 @@ func androidCatalog(env *Env, cfg *Config, resolver *config.Resolver) (*updates.
 		wanted = func() bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			pols, err := autoUpdatePolicies(st.ListWorkerAppUpdates)(ctx)
+			pols, err := autoUpdatePolicies(st.EffectiveWorkerAppUpdates)(ctx)
 			return err == nil && len(pols) > 0
 		}
 	}

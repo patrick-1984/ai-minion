@@ -18,7 +18,8 @@
 {{end}}<p class="sr-only" id="list-announce" role="status" aria-live="polite"></p>
 <div id="list-result" aria-live="polite"></div>
 <div id="results" class="stack" data-live-list sse-connect="{{.Data.LiveURL}}" sse-swap="dashboard" hx-swap="innerHTML">{{template "worker_results" .Data.WorkerView}}</div>
-{{if .Data.RenameURL}}<section class="panel" aria-labelledby="rename-h" id="rename-section" data-worker-rename>
+{{if .Data.WorkURL}}<div id="work-section" hx-get="{{.Data.WorkURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
+{{end}}{{if .Data.RenameURL}}<section class="panel" aria-labelledby="rename-h" id="rename-section" data-worker-rename>
   <h2 id="rename-h">Name</h2>
   <form method="post" action="{{.Data.RenameURL}}" hx-post="{{.Data.RenameURL}}" hx-target="#rename-result" hx-swap="innerHTML" hx-disabled-elt="find button[type=submit]">
     <div class="field">
@@ -44,6 +45,17 @@
   {{if .Error}}<p class="muted" role="status">{{.Error}}</p>
   {{else if .NoMap}}<p class="muted">This Worker is not approved: it gets no access map, and nobody can reach it through the Hub.</p>
   {{else}}<p>{{if .Acked}}The Worker acknowledged the access map with serial <strong data-acked-serial>{{.Acked}}</strong>.{{else}}The Worker holds no acknowledged access map on a current connection.{{end}} <span class="muted">The lists below are the map the Hub would send it now; <code>minion worker status</code> on the Worker shows the map it holds.</span></p>
+  {{if .You}}<h3 id="who-you-h">Your rights here</h3>
+  <ul class="access-rows" aria-labelledby="who-you-h" data-your-rights>{{range .You}}<li class="access-row"><span>{{.}}</span></li>{{end}}</ul>
+  {{if .KeyWorker}}<form method="post" action="{{.KeysURL}}" hx-post="{{.KeysURL}}" hx-target="#automation-key-result" hx-swap="innerHTML" hx-disabled-elt="find button" aria-label="Create an automation key for this Worker">
+    <input type="hidden" name="name" value="{{.KeyName}}"><input type="hidden" name="resource" value="worker:{{.KeyWorker}}">
+    <input type="hidden" name="action" value="read"><input type="hidden" name="action" value="file_read"><input type="hidden" name="action" value="file_write"><input type="hidden" name="action" value="app_install">
+    <button type="submit" class="btn btn-secondary" data-control="automation-key">Create an automation key for this Worker</button>
+    <p class="help">A new API key for this Worker only, with view, file list and pull, file push and app install, each named separately (no typing into sessions). It is shown once and expires like other keys; revoke it on the API keys page.</p>
+  </form>
+  <div id="automation-key-result" aria-live="polite"></div>{{end}}{{end}}
+  {{if .Can}}<h3 id="who-can-h">What callers can do here</h3>
+  <ul class="access-rows" aria-labelledby="who-can-h" data-worker-can>{{range .Can}}<li class="access-row"><span>{{.}}</span></li>{{end}}</ul>{{end}}
   <p>This Worker itself: {{.Self}}{{if .PreviewOnly}} <span class="badge plain">preview only</span>{{end}}</p>
   <h3 id="who-workers-h">Workers</h3>
   {{if .Peers}}<ul class="access-rows" aria-labelledby="who-workers-h">
@@ -69,6 +81,10 @@
   <p class="help" id="unasked-worker-status" role="status" aria-live="polite"></p>
   <p class="help">Text, keys and the task go out at once, without the "Send anyway" confirmation for a shell, an open dialog or a busy agent (text to a busy agent is then submitted at once; without it, the text is typed, not submitted). A dialog answer is still checked. Kept in this browser. Each session page has the same switch for that session.</p>
 </section>
+{{end}}{{if .Data.UnattendedURL}}<section class="panel" aria-labelledby="unattended-h" id="unattended-section">
+  <h2 id="unattended-h">Unattended</h2>
+  <div id="unattended-panel" hx-get="{{.Data.UnattendedURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the Unattended preset...</p></div>
+</section>
 {{end}}{{if .Data.HiddenURL}}<section class="panel" aria-labelledby="hidden-h" id="hidden-section">
   <h2 id="hidden-h">Hidden sessions</h2>
   <div id="hidden-panel" hx-get="{{.Data.HiddenURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the hidden-sessions choice...</p></div>
@@ -79,6 +95,10 @@
 </section>
 {{end}}{{if .Data.AppsURL}}<div id="apps-section" hx-get="{{.Data.AppsURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
 {{end}}{{if .Data.DeviceURL}}<div id="device-section" hx-get="{{.Data.DeviceURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
+{{end}}{{if .Data.DiagURL}}<section class="panel" aria-labelledby="diag-h" id="diag-section">
+  <h2 id="diag-h">Diagnostics</h2>
+  <div id="diag-panel" hx-get="{{.Data.DiagURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the diagnostics...</p></div>
+</section>
 {{end}}{{if .Data.DebugURL}}<section class="panel" aria-labelledby="debug-h" id="debug-section">
   <h2 id="debug-h">Debug</h2>
   <div id="debug-panel" hx-get="{{.Data.DebugURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the debug state...</p></div>
@@ -90,4 +110,5 @@
 <script src="/static/inspector.js" defer></script>
 <script src="/static/share-bulk.js" defer></script>
 <script src="/static/send-unasked.js" defer></script>
+<script src="/static/apps-poll.js" defer></script>
 {{end}}

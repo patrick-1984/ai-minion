@@ -121,6 +121,10 @@ type fxTransfer struct {
 	src      *filexfer.SourceFile // pull of a single file
 	limits   ops.FileTransferLimits
 	overwrit bool
+	// sha256 is the digest a push declared (hex), dedupe whether the push
+	// reuses an identical file or takes a free name (D5).
+	sha256 string
+	dedupe bool
 	// basis is what the access map decided the op that prepared the
 	// transfer on (epic E4); nil in the legacy model. Its leg is decided
 	// again by the map in force (files_http.go, watchLeg).
@@ -178,6 +182,37 @@ func (e *Executor) filesAnnounced() bool {
 // probe found a safe resolution, the host reports pane folders and the
 // platform is not Windows (v1 has no Windows transfer end).
 func (f *Files) Announce() bool { return f.unavailable() == "" }
+
+// WorkerScope reports whether this end serves the Worker-scoped Minion
+// files folder (ops.FileAreaMinionFiles, AND-17): only with a confine folder
+// (the Android app build).
+func (f *Files) WorkerScope() bool { return f.cfg.Confine != "" && f.unavailable() == "" }
+
+// openArea opens the root of a file op: the Minion files folder for
+// ops.FileAreaMinionFiles (resolved like an app install, without a session
+// or its share), else the folder of the target session.
+func (f *Files) openArea(ctx context.Context, t ops.Target, area string) (*filexfer.Root, string, error) {
+	if area == "" {
+		return f.openRoot(ctx, t)
+	}
+	if !f.WorkerScope() {
+		return nil, "", apiErr(proto.CodeUnsupportedOp, "", "this Worker has no Minion files folder")
+	}
+	root, err := filexfer.OpenConfineRoot(f.rootOptions())
+	if err != nil {
+		return nil, "", fxErr(err)
+	}
+	return root, f.cfg.Confine, nil
+}
+
+// areaSession is the session whose share a file op depends on: none for the
+// Worker scope.
+func areaSession(t ops.Target, area string) string {
+	if area != "" {
+		return ""
+	}
+	return t.SessionName
+}
 
 // Status is the reason files.v1 is not announced, "" when it is.
 func (f *Files) Status() string { return f.unavailable() }
@@ -335,8 +370,8 @@ func (f *Files) fileList(ctx context.Context, rq Request) (any, error) {
 	if args.Path != "" && filexfer.SensitivePath(strings.Split(args.Path, "/")) {
 		return nil, apiErr(proto.CodePathSensitive, "", "the folder is sensitive and is not listed")
 	}
-	return readStable(f.ex, ctx, args.Target.SessionName, func(store.ShareState) (ops.FileListResult, error) {
-		root, _, err := f.openRoot(ctx, args.Target)
+	return readStable(f.ex, ctx, areaSession(args.Target, args.Area), func(store.ShareState) (ops.FileListResult, error) {
+		root, _, err := f.openArea(ctx, args.Target, args.Area)
 		if err != nil {
 			return ops.FileListResult{}, err
 		}
@@ -658,8 +693,8 @@ func (f *Files) filePush(ctx context.Context, rq Request) (any, error) {
 	if args.Size > lim.MaxBytes || args.Entries > lim.MaxEntries {
 		return nil, apiErr(proto.CodeTransferTooLarge, "", "the declared size or entry count is above the transfer limit")
 	}
-	return f.admitStable(ctx, args.Target.SessionName, func() (*fxTransfer, error) {
-		root, rootPath, err := f.openRoot(ctx, args.Target)
+	return f.admitStable(ctx, areaSession(args.Target, args.Area), func() (*fxTransfer, error) {
+		root, rootPath, err := f.openArea(ctx, args.Target, args.Area)
 		if err != nil {
 			return nil, err
 		}
@@ -667,6 +702,7 @@ func (f *Files) filePush(ctx context.Context, rq Request) (any, error) {
 			id: args.TransferID, token: args.LegToken, direction: ops.FileDirectionPush, conn: conn,
 			root: root, rootPath: rootPath, path: dest, kind: args.Kind, size: args.Size, entries: args.Entries,
 			srcName: filexfer.BaseName(args.Path), limits: lim, overwrit: args.Overwrite, basis: mapCallOf(ctx),
+			sha256: args.SHA256, dedupe: args.SHA256 != "" && args.Kind == ops.FileKindFile && !args.Overwrite,
 		}
 		if t.srcName == "" || filexfer.CheckPath(args.Path, false) != nil {
 			t.srcName = filexfer.BaseName(dest)
@@ -699,6 +735,8 @@ func (f *Files) inspectDest(t *fxTransfer) error {
 			switch {
 			case t.kind == ops.FileKindDir && !st.isDir():
 				return apiErr(proto.CodeConflict, "", "the destination exists and is not a folder")
+			case t.kind == ops.FileKindFile && t.dedupe:
+				// Reused when identical, else published under a free name.
 			case t.kind == ops.FileKindFile && (!t.overwrit || !st.isReg() || st.nlink != 1):
 				return apiErr(proto.CodeConflict, "", "the destination exists")
 			}

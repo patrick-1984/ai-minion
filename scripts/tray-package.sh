@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# tray-package.sh GOOS GOARCH VERSION: builds the desktop tray and writes
-# dist/tray/minion-tray-<version>_<goos>_<goarch>.{tar.gz,zip}.
+# tray-package.sh GOOS GOARCH [VERSION] [OUTDIR]: builds the desktop tray and
+# writes minion-tray-<version>-<goos>-<goarch>.{tar.gz,zip} under OUTDIR
+# (dist/tray in the repository by default).
 # GOARCH "universal" (darwin only) builds amd64 and arm64 with cgo and joins
 # them with lipo; it needs a macOS host. Everything else is a pure Go build.
 set -euo pipefail
 goos=$1 goarch=$2 v=${3:-dev}
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+out=${4:-"$root/dist/tray"}
+mkdir -p -- "$out"
+out=$(cd -- "$out" && pwd)
+cd "$root"
 mod=github.com/patrick-1984/ai-minion
 flags="-s -w -X $mod/internal/version.Version=$v"
 # Hyphens, not underscores: the asset globs of the headless release
 # (minion_*_linux_amd64.tar.gz) must never match a tray archive.
 name="minion-tray-${v#v}-${goos}-${goarch}"
-dir="dist/tray/$name"
-rm -rf "$dir"; mkdir -p "$dir"
+stage=$(mktemp -d "$out/.tray-XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+dir="$stage/$name"
+mkdir "$dir"
 if [ "$goos" = darwin ]; then
   # Without a target the cgo build takes the SDK of the runner (macOS 26).
   export MACOSX_DEPLOYMENT_TARGET=13.0
@@ -30,9 +37,10 @@ else
 fi
 cp LICENSE "$dir/"
 if [ "$goos" = windows ]; then
-  (cd dist/tray && zip -qr "$name.zip" "$name")
+  (cd "$stage" && zip -qr "$name.zip" "$name")
+  mv -f -- "$stage/$name.zip" "$out/"
 else
-  tar -C dist/tray -czf "dist/tray/$name.tar.gz" "$name"
+  tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
+  mv -f -- "$stage/$name.tar.gz" "$out/"
 fi
-rm -rf "$dir"
-ls -l dist/tray
+ls -l "$out"

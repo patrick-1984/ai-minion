@@ -2,16 +2,15 @@
 # A-14). Actions are pinned to commit SHAs (the comment gives the tag).
 #
 # The release workflow leaves a DRAFT release plus the image tagged with the
-# exact version. This workflow installs those exact artifacts on clean
-# environments: the deb (Debian 13 with systemd, amd64 and arm64 under QEMU),
-# the rpm (Fedora with systemd), bootstrap.sh (alpine and debian), the image by
-# digest (fresh, restored and unprepared data dirs, UID 65532), the macOS
-# binary and the Windows preview zip. Every job first downloads the assets of
-# the release and verifies checksums.txt and release-manifest.json against
-# their cosign bundles and the release workflow identity (test/smoke/fetch.sh).
-# It never publishes anything:
-# publish.yml calls it and publishes only when every job passed. It can also be
-# run by hand for a tag (workflow_dispatch), for example to repeat a failed job.
+# exact version. The signed release manifest selects which install tests run
+# on clean environments: Debian 13 with systemd (amd64 and arm64 under QEMU)
+# for the deb, Fedora with systemd for the rpm, Alpine and Debian for bootstrap,
+# and native runners for the macOS binary and Windows preview zip. The image
+# runs by digest as UID 65532 with fresh, restored and unprepared data dirs.
+# Bootstrap always runs, and the other jobs run for rebuilt artifacts. Each
+# install job verifies both manifests with their cosign bundles and the release
+# workflow identity (test/smoke/fetch.sh). publish.yml calls this workflow and
+# publishes when all required jobs pass. Manual dispatch also accepts a tag.
 #
 # The jobs read the draft release, which GitHub shows only to a token with
 # write access, so they get contents: write. That token (GH_TOKEN) is given to
@@ -21,8 +20,8 @@
 #
 # Exact artifacts: publish.yml records the hashes of checksums.txt and
 # release-manifest.json from the draft. The smoke jobs use the signed component
-# versions to check the running artifacts. The image job checks the manifest's
-# digest and outputs the tested digest so publish.yml can move the channels.
+# versions to check the running artifacts. For promotion, the gate outputs
+# the tested image digest or the signed digest of the carried image.
 name: smoke
 
 on:
@@ -42,8 +41,8 @@ on:
         required: true
     outputs:
       image_digest:
-        description: The image digest (sha256:...) that the image job verified and tested
-        value: ${{ jobs.image.outputs.digest }}
+        description: The tested image digest (sha256:...), or the signed digest of the carried image
+        value: ${{ jobs.smoke-passed.outputs.digest }}
   workflow_dispatch:
     inputs:
       tag:
@@ -66,8 +65,55 @@ env:
   COSIGN_VERSION: v3.1.4
 
 jobs:
+  plan:
+    name: verify the signed manifest and select the smoke tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # read the draft release
+    outputs:
+      hub-image: ${{ steps.plan.outputs.hub-image }}
+      worker-linux: ${{ steps.plan.outputs.worker-linux }}
+      worker-macos: ${{ steps.plan.outputs.worker-macos }}
+      worker-windows: ${{ steps.plan.outputs.worker-windows }}
+      worker-packages: ${{ steps.plan.outputs.worker-packages }}
+      android-apk: ${{ steps.plan.outputs.android-apk }}
+      tray-linux: ${{ steps.plan.outputs.tray-linux }}
+      tray-windows: ${{ steps.plan.outputs.tray-windows }}
+      tray-macos: ${{ steps.plan.outputs.tray-macos }}
+      image_digest: ${{ steps.plan.outputs.image_digest }}
+      manifest_sha256: ${{ steps.plan.outputs.manifest_sha256 }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      # Use the workflow's helpers so this job can plan legacy releases too.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        with:
+          cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Download and verify the signed release manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+        run: test/smoke/fetch.sh "$TAG" assets --manifest-only
+      - name: Select required tests from the verified manifest
+        id: plan
+        run: |
+          set -euo pipefail
+          . test/smoke/common.sh
+          manifest=assets/release-manifest.json
+          smoke_release_plan "$manifest" "$TAG" >>"$GITHUB_OUTPUT"
+          manifest_sha256=$(smoke_sha256 "$manifest")
+          [[ "$manifest_sha256" =~ ^[0-9a-f]{64}$ ]]
+          printf 'manifest_sha256=%s\n' "$manifest_sha256" >>"$GITHUB_OUTPUT"
+
   deb:
     name: deb on Debian 13 (${{ matrix.arch }})
+    needs: plan
+    if: needs.plan.outputs.worker-packages == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -95,13 +141,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
-          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ needs.plan.outputs.manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*_${{ matrix.arch }}.deb"
       - name: Install the deb and check version, Worker unit and status
         run: test/smoke/deb.sh assets "$TAG" "${{ matrix.arch }}"
 
   rpm:
     name: rpm on Fedora
+    needs: plan
+    if: needs.plan.outputs.worker-packages == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -120,13 +168,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
-          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ needs.plan.outputs.manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*.x86_64.rpm"
       - name: Install the rpm and check version, Worker unit and status
         run: test/smoke/rpm.sh assets "$TAG"
 
   bootstrap:
     name: bootstrap.sh in alpine and debian
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -145,13 +194,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
-          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ needs.plan.outputs.manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*_linux_amd64.tar.gz" "bootstrap.sh"
       - name: Run the release bootstrap.sh in alpine and debian
         run: test/smoke/bootstrap.sh assets "$TAG"
 
   image:
     name: image by digest (UID 65532, fresh, restored, unprepared)
+    needs: plan
+    if: needs.plan.outputs.hub-image == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -177,7 +228,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
-          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ needs.plan.outputs.manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "checksums.txt"
       - name: Pull the image by digest and run the Hub on fresh, restored and unprepared data dirs
         id: image
@@ -188,9 +239,9 @@ jobs:
 
   macos:
     name: macOS binary (${{ matrix.runner }})
+    needs: plan
+    if: needs.plan.outputs.worker-macos == 'true'
     runs-on: ${{ matrix.runner }}
-    # Homebrew builds no bottles for macOS on Intel any more (since September
-    # 2026): there tmux and its libraries are built from source.
     timeout-minutes: 60
     permissions:
       contents: write # read the draft release
@@ -200,6 +251,10 @@ jobs:
         runner: [macos-latest, macos-15-intel]
     env:
       TAG: ${{ inputs.tag }}
+      TMUX_VERSION: "3.8"
+      TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
+      LIBEVENT_VERSION: "2.1.13-stable"
+      LIBEVENT_SHA256: f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -208,18 +263,56 @@ jobs:
       - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Install tmux (the Worker drives it)
+      - name: Install the Homebrew tmux bottle on Arm
+        if: runner.arch == 'ARM64'
         env:
-          # Only what tmux needs: no update of Homebrew and no upgrade of
-          # installed formulae (on Intel each one is a build from source).
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_UPGRADE: "1"
         run: brew install tmux
+      # Intel Homebrew can build a chain of unrelated dependencies from
+      # source. Build only tmux and libevent with the runner's SDK and tools.
+      - name: Cache the Intel tmux install prefix
+        if: runner.arch == 'X64'
+        id: tmux-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/minion-smoke-tmux
+          key: tmux-smoke-${{ matrix.runner }}-${{ runner.arch }}-${{ env.TMUX_SHA256 }}-${{ env.LIBEVENT_SHA256 }}-1
+      - name: Build pinned tmux and libevent on Intel
+        if: runner.arch == 'X64' && steps.tmux-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          prefix="$HOME/minion-smoke-tmux"
+          jobs=$(sysctl -n hw.logicalcpu)
+          cd "$(mktemp -d)"
+          curl -fsSL --retry 3 -o libevent.tar.gz "https://github.com/libevent/libevent/releases/download/release-${LIBEVENT_VERSION}/libevent-${LIBEVENT_VERSION}.tar.gz"
+          curl -fsSL --retry 3 -o tmux.tar.gz "https://github.com/tmux/tmux/releases/download/${TMUX_VERSION}/tmux-${TMUX_VERSION}.tar.gz"
+          printf '%s  libevent.tar.gz\n%s  tmux.tar.gz\n' "$LIBEVENT_SHA256" "$TMUX_SHA256" | shasum -a 256 -c -
+          tar xzf libevent.tar.gz
+          tar xzf tmux.tar.gz
+          (
+            cd "libevent-${LIBEVENT_VERSION}"
+            ./configure --prefix="$prefix" --disable-openssl --disable-shared --disable-samples --disable-libevent-regress
+            make -j"$jobs"
+            make install
+          )
+          cd "tmux-${TMUX_VERSION}"
+          # The smoke session uses ASCII and needs no optional utf8proc library.
+          LIBEVENT_CORE_CFLAGS="-I$prefix/include" LIBEVENT_CORE_LIBS="$prefix/lib/libevent_core.a" \
+            ./configure --prefix="$prefix" --disable-utf8proc
+          make -j"$jobs"
+          make install
+      - name: Put the pinned Intel tmux first on PATH
+        if: runner.arch == 'X64'
+        run: |
+          prefix="$HOME/minion-smoke-tmux/bin"
+          test "$("$prefix/tmux" -V)" = "tmux $TMUX_VERSION"
+          printf '%s\n' "$prefix" >>"$GITHUB_PATH"
       - name: Download the exact draft assets and verify them
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
-          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ needs.plan.outputs.manifest_sha256 }}
         run: |
           case "$(uname -m)" in arm64) arch=arm64 ;; *) arch=amd64 ;; esac
           test/smoke/fetch.sh "$TAG" assets "*_darwin_${arch}.tar.gz"
@@ -228,6 +321,8 @@ jobs:
 
   windows:
     name: Windows preview zip
+    needs: plan
+    if: needs.plan.outputs.worker-windows == 'true'
     runs-on: windows-latest
     timeout-minutes: 20
     permissions:
@@ -247,23 +342,58 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # only this step may read the draft
           SMOKE_CHECKSUMS_SHA256: ${{ inputs.checksums_sha256 }}
-          SMOKE_RELEASE_MANIFEST_SHA256: ${{ inputs.release_manifest_sha256 }}
+          SMOKE_RELEASE_MANIFEST_SHA256: ${{ needs.plan.outputs.manifest_sha256 }}
         run: test/smoke/fetch.sh "$TAG" assets "*_windows_amd64_preview.zip"
       - name: Run version and a foreground Worker from the zip
         shell: pwsh
         run: ./test/smoke/windows.ps1 -Assets assets -Tag $env:TAG
 
-  # One job that is green only when every smoke job passed; publish.yml waits
-  # for the whole workflow, and this name is the one to require elsewhere.
+  # The required check for the entire workflow. It accepts a skipped install job
+  # only when the signed manifest identifies its artifact as carried.
   smoke-passed:
     name: all smoke tests passed
     if: always()
-    needs: [deb, rpm, bootstrap, image, macos, windows]
+    needs: [plan, deb, rpm, bootstrap, image, macos, windows]
     runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.gate.outputs.digest }}
     steps:
-      - name: Every smoke job succeeded
+      - name: Every required smoke job succeeded
+        id: gate
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BOOTSTRAP_RESULT: ${{ needs.bootstrap.result }}
+          PACKAGES_REBUILT: ${{ needs.plan.outputs.worker-packages }}
+          DEB_RESULT: ${{ needs.deb.result }}
+          RPM_RESULT: ${{ needs.rpm.result }}
+          IMAGE_REBUILT: ${{ needs.plan.outputs.hub-image }}
+          IMAGE_RESULT: ${{ needs.image.result }}
+          MACOS_REBUILT: ${{ needs.plan.outputs.worker-macos }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+          WINDOWS_REBUILT: ${{ needs.plan.outputs.worker-windows }}
+          WINDOWS_RESULT: ${{ needs.windows.result }}
+          MANIFEST_DIGEST: ${{ needs.plan.outputs.image_digest }}
+          TESTED_DIGEST: ${{ needs.image.outputs.digest }}
         run: |
-          echo "results: $RESULTS"
-          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+          set -euo pipefail
+          check_result() {
+            case "$2:$3" in
+              true:success|false:skipped) ;;
+              *) printf '%s returned %s (required: %s)\n' "$1" "$3" "$2" >&2; return 1 ;;
+            esac
+          }
+          check_result plan true "$PLAN_RESULT"
+          check_result bootstrap true "$BOOTSTRAP_RESULT"
+          check_result deb "$PACKAGES_REBUILT" "$DEB_RESULT"
+          check_result rpm "$PACKAGES_REBUILT" "$RPM_RESULT"
+          check_result image "$IMAGE_REBUILT" "$IMAGE_RESULT"
+          check_result macos "$MACOS_REBUILT" "$MACOS_RESULT"
+          check_result windows "$WINDOWS_REBUILT" "$WINDOWS_RESULT"
+
+          [[ "$MANIFEST_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          digest=$MANIFEST_DIGEST
+          if [ "$IMAGE_REBUILT" = true ]; then
+            [ "$TESTED_DIGEST" = "$MANIFEST_DIGEST" ]
+            digest=$TESTED_DIGEST
+          fi
+          printf 'digest=%s\n' "$digest" >>"$GITHUB_OUTPUT"

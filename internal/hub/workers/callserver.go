@@ -847,7 +847,7 @@ var directGrantOps = map[string]bool{
 	ops.OpSessionKeepSet: true,
 	// v0.26.0: the file and app flags of a grant reach an ordinary session.
 	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true,
-	ops.OpAppInstall: true, ops.OpAppInstallStatus: true,
+	ops.OpAppInstall: true, ops.OpAppInstallStatus: true, ops.OpAppInstallCancel: true,
 	// Epic E5: target_resolve resolves a target as the operations above do,
 	// among the Workers the direct grants reach, when the call it resolves
 	// for is one of them (resolvedFor).
@@ -1187,6 +1187,13 @@ func (s *CallServer) decodeArgs(ctx context.Context, pr authz.Principal, workerI
 // callTarget is the audit target of a call: "worker_id:session" of the op's
 // target, or "".
 func callTarget(args any) string {
+	// An app install write names its Worker, not a session.
+	switch a := args.(type) {
+	case *ops.AppInstallArgs:
+		return a.WorkerID
+	case *ops.AppInstallCancelArgs:
+		return a.WorkerID
+	}
 	if t, ok := targetOfArgs(args); ok {
 		return t.WorkerID + ":" + t.SessionName
 	}

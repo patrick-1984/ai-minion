@@ -60,3 +60,22 @@ func TestCleanFactsKeepsTheOutdatedLoginStartup(t *testing.T) {
 		t.Fatal("invented")
 	}
 }
+
+// AND-25: the Worker's own restrictions pass through as display facts.
+func TestCleanFactsKeepsLocalRestrictions(t *testing.T) {
+	f := CleanFacts(transport.WorkerFacts{LocalPreviewOnly: true, NewSessionsOff: true})
+	if !f.LocalPreviewOnly || !f.NewSessionsOff {
+		t.Fatalf("facts = %+v", f)
+	}
+}
+
+// Gate finding 24: the device's own file_transfer switch passes as a fact; an
+// unknown value does not.
+func TestCleanFactsKeepsTheFileSwitch(t *testing.T) {
+	if f := CleanFacts(transport.WorkerFacts{FileTransfer: "send_only"}); f.FileTransfer != "send_only" {
+		t.Fatalf("facts = %+v", f)
+	}
+	if f := CleanFacts(transport.WorkerFacts{FileTransfer: "<b>"}); f.FileTransfer != "" {
+		t.Fatalf("unknown value kept: %+v", f)
+	}
+}

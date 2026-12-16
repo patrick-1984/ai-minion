@@ -9,6 +9,14 @@
 // Android app sets. It takes effect only in a GOOS=android build
 // (dial_android.go); every other build compiles [Dial] to the identity
 // (dial_other.go), so it behaves exactly as before.
+//
+// A saved address can go stale (AND-31): after a network change, or after
+// repeated failures to reach the saved address, the next dial tries normal
+// name resolution of the same hostname first. The URL, the TLS server name
+// and the Hub pin stay the same, so the handshake still verifies the very
+// same Hub. A dial that reaches a server is never retried elsewhere: only
+// unreachable addresses lead to the fallback, never an identity mismatch,
+// which instead ends a fallback in use ([Override.IdentityMismatch]).
 package hubdial
 
 import (
@@ -18,6 +26,8 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"sync"
+	"time"
 )
 
 // EnvName is the environment variable the Android app sets on every native
@@ -35,6 +45,103 @@ type Override struct {
 	Host string
 	// Addr is the IPv4 or IPv6 address dialled instead of Host.
 	Addr netip.Addr
+
+	fb fallback
+}
+
+// UnreachableFailures is how many dials in a row that do not reach the saved
+// address make the next dial try normal name resolution.
+const UnreachableFailures = 2
+
+// fallback is the state of the name-resolution fallback of an override.
+type fallback struct {
+	mu sync.Mutex
+	// failures counts the dials in a row that did not reach the address.
+	failures int
+	// tryDNS makes the next dial try name resolution first.
+	tryDNS bool
+	// usingDNS is set while name resolution reaches the Hub.
+	usingDNS bool
+	// lastErr and lastAt are the last failure of name resolution.
+	lastErr string
+	lastAt  time.Time
+}
+
+// Status is the state of the override for the Worker's status (AND-31).
+type Status struct {
+	// Active is true when an override is configured; Override is
+	// "hostname=address".
+	Active   bool   `json:"active"`
+	Override string `json:"override,omitempty"`
+	// UsingDNS is true while normal name resolution reaches the Hub instead
+	// of the saved address.
+	UsingDNS bool `json:"using_dns,omitempty"`
+	// LastResolutionError is the last failure of the name-resolution
+	// fallback, LastResolutionAt its time (RFC 3339, UTC).
+	LastResolutionError string `json:"last_resolution_error,omitempty"`
+	LastResolutionAt    string `json:"last_resolution_at,omitempty"`
+}
+
+// Status reports the override and its fallback.
+func (o *Override) Status() Status {
+	o.fb.mu.Lock()
+	defer o.fb.mu.Unlock()
+	st := Status{Active: true, Override: o.String(), UsingDNS: o.fb.usingDNS, LastResolutionError: o.fb.lastErr}
+	if !o.fb.lastAt.IsZero() {
+		st.LastResolutionAt = o.fb.lastAt.UTC().Format(time.RFC3339)
+	}
+	return st
+}
+
+// NetworkChanged makes the next dial try normal name resolution first: the
+// saved address may belong to the previous network.
+func (o *Override) NetworkChanged() {
+	o.fb.mu.Lock()
+	o.fb.tryDNS = true
+	o.fb.mu.Unlock()
+}
+
+// IdentityMismatch ends a fallback in use: the server that name resolution
+// reached did not prove the pinned Hub identity, so the saved address is
+// dialled again. It never starts a fallback.
+func (o *Override) IdentityMismatch() {
+	o.fb.mu.Lock()
+	o.fb.usingDNS, o.fb.tryDNS = false, false
+	o.fb.mu.Unlock()
+}
+
+func (o *Override) wantDNS() bool {
+	o.fb.mu.Lock()
+	defer o.fb.mu.Unlock()
+	return o.fb.tryDNS || o.fb.usingDNS
+}
+
+func (o *Override) dnsResult(err error) {
+	o.fb.mu.Lock()
+	defer o.fb.mu.Unlock()
+	o.fb.tryDNS, o.fb.failures = false, 0
+	if err == nil {
+		o.fb.usingDNS, o.fb.lastErr, o.fb.lastAt = true, "", time.Time{}
+		return
+	}
+	msg := err.Error()
+	if len(msg) > 200 {
+		msg = msg[:200]
+	}
+	o.fb.usingDNS, o.fb.lastErr, o.fb.lastAt = false, msg, time.Now()
+}
+
+func (o *Override) addrResult(err error) {
+	o.fb.mu.Lock()
+	defer o.fb.mu.Unlock()
+	if err == nil {
+		o.fb.failures = 0
+		return
+	}
+	o.fb.failures++
+	if o.fb.failures >= UnreachableFailures {
+		o.fb.tryDNS = true
+	}
 }
 
 // Parse reads "hostname=address". An empty value is no override (nil, nil).
@@ -75,12 +182,35 @@ func (o *Override) Target(addr string) string {
 // Wrap returns a dial function that dials the override's address for the
 // override's hostname and passes every other address to next unchanged. A
 // nil next uses a zero net.Dialer, as http.Transport does.
+//
+// After a network change or UnreachableFailures failed dials of the address,
+// the hostname is first dialled through normal name resolution; while that
+// works it is kept, and when it fails its error is kept for the status and
+// the saved address is dialled in the same call.
 func (o *Override) Wrap(next DialFunc) DialFunc {
 	if next == nil {
 		next = (&net.Dialer{}).DialContext
 	}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return next(ctx, network, o.Target(addr))
+		target := o.Target(addr)
+		if target == addr {
+			return next(ctx, network, addr)
+		}
+		if o.wantDNS() {
+			c, err := next(ctx, network, addr)
+			if ctx.Err() != nil {
+				return c, err
+			}
+			o.dnsResult(err)
+			if err == nil {
+				return c, nil
+			}
+		}
+		c, err := next(ctx, network, target)
+		if ctx.Err() == nil {
+			o.addrResult(err)
+		}
+		return c, err
 	}
 }
 

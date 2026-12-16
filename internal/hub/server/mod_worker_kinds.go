@@ -74,9 +74,14 @@ func initWorkerKinds(_ context.Context, env *Env) error {
 	if err != nil {
 		return fmt.Errorf("build the reassignment service: %w", err)
 	}
-	restrictions, err := workers.NewRestrictions(workers.RestrictionsConfig{
-		Store: st, Connections: svc.Registry(), Auditor: auditLog, Logger: cfg.logger(),
-	})
+	rc := workers.RestrictionsConfig{
+		Store: st, Unattended: st, Connections: svc.Registry(), Auditor: auditLog, Logger: cfg.logger(),
+	}
+	// Gate finding 24: the welcome states the Hub's side of file transfer.
+	if settings, err := Require[*SettingsService](env); err == nil {
+		rc.HubFiles = hubFileRule(settings, st)
+	}
+	restrictions, err := workers.NewRestrictions(rc)
 	if err != nil {
 		return fmt.Errorf("build the restriction service: %w", err)
 	}

@@ -34,6 +34,16 @@ var ErrNoWorkerKey = errors.New("agent: the Worker has no identity key yet")
 // combines it with its local policy, and local restrictions always win.
 type HubPolicy struct {
 	PreviewOnly bool `json:"preview_only"`
+	// Unattended is the Unattended preset of this Android Worker (contract
+	// C1); false from an older Hub. The Worker keeps it for the app in
+	// <state>/device/hub-policy.json (hub_policy_file.go).
+	Unattended bool `json:"unattended,omitempty"`
+	// MigrateAsk: the Hub mapped the device's legacy Ask (AND-38).
+	MigrateAsk bool `json:"migrate_ask,omitempty"`
+	// FilesSend and FilesReceive are the Hub's side of file transfer for
+	// this Worker (gate finding 24), kept for the app.
+	FilesSend    string `json:"files_send,omitempty"`
+	FilesReceive string `json:"files_receive,omitempty"`
 }
 
 // Enrollment is the Worker's pairing with its Hub: the pinned Hub key and what
