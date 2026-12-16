@@ -137,9 +137,21 @@ compose_worker() (
 	if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
 		die "--compose requires Docker with the Compose plugin"
 	fi
-	project_name=minion-worker-${name:-minion}
-	case $project_name in *[!a-zA-Z0-9._-]*) die "--compose needs a name with letters, digits, dots, dashes or underscores" ;; esac
-	project_name=$(printf '%s' "$project_name" | tr '[:upper:]' '[:lower:]' | tr . _)
+	# The project name takes only lower-case letters, digits, dashes and
+	# underscores: other characters of the Worker's name become dashes there
+	# (the Worker keeps its name). The volumes hold the Worker's identity, so
+	# a project whose volumes exist already (an installation of the same name
+	# in another directory) is never reused: the next free name is taken.
+	base_name=$(printf '%s' "minion-worker-${name:-minion}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | tr . _ | LC_ALL=C tr -c 'a-z0-9_-' -)
+	[ ! -e "$base_name" ] || die "$base_name already exists. Use a different --name or directory"
+	project_name=$base_name
+	n=1
+	while [ -e "$project_name" ] || docker volume inspect "${project_name}_worker-data" >/dev/null 2>&1; do
+		n=$((n + 1))
+		project_name=$base_name-$n
+	done
+	[ "$project_name" = "$base_name" ] ||
+		printf 'Docker volumes of the project %s exist already (another installation); this one is the project %s.\n' "$base_name" "$project_name"
 	umask 077
 	mkdir "$project_name" || die "$project_name already exists or cannot be created. Use a different --name or directory"
 	project_dir=$PWD/$project_name
