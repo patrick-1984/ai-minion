@@ -240,18 +240,20 @@ internal object UpdateChecks {
         approved: Boolean,
         userRequested: Boolean,
         throttleWait: Long,
+        /** The session asks for no user action: only then Android's silent-update gap applies. */
+        silent: Boolean = true,
     ): Pair<Step, String> = when {
         policy == UpdatePolicy.OFF -> Step.OFF to "updates are turned off on this device"
         !selfSigned -> Step.BLOCKED to "this copy of the app is not signed with the Minion release key"
         // An approval (legacy Ask's press) is no scheduling exemption: Android's silent-update gap still applies.
-        userRequested && sdkInt >= 31 && throttleWait > 0 ->
+        userRequested && silent && sdkInt >= 31 && throttleWait > 0 ->
             Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
         userRequested -> Step.INSTALL to ""
         policy == UpdatePolicy.ASK -> Step.WAIT_APPROVAL to "waiting for Install update on this device"
         liveSessions != 0 && !approved ->
             Step.WAIT_IDLE to if (liveSessions < 0) "waiting for the Worker's session list" else
                 "waiting until no terminal session runs ($liveSessions running), or approve the restart"
-        sdkInt >= 31 && throttleWait > 0 -> Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
+        silent && sdkInt >= 31 && throttleWait > 0 -> Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
         else -> Step.INSTALL to ""
     }
 }

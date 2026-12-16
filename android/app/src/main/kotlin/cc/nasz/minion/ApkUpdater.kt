@@ -358,8 +358,12 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         // A press of Install update (legacy Ask) stays with the attempt while it waits for the go-ahead.
         // The approval stays with the attempt while it waits for the gap or the go-ahead (Gate A #20).
         val requested = userRequested || (a.state == READY || a.state == WAITING_THROTTLE) && a.userRequested
+        // Android's silent-update gap applies only to a session that asks for no user action (Gate: interactive retry).
+        val silentNext = if (a.state == READY && a.prepared) a.askedSilent else facts().let {
+            UpdateChecks.commitSilently(Build.VERSION.SDK_INT, it.installer, it.updateOwner, app.packageName, a.forceUserAction)
+        }
         val (step, reason) = UpdateChecks.decide(
-            policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, requested, wait,
+            policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, requested, wait, silentNext,
         )
         val prepared = a.state == READY && a.prepared && a.sessionId >= 0 && sessionLive(a.sessionId)
         val next = SelfUpdateRules.next(prepared, SelfUpdateRules.commitGranted(p.commitOk, p.commitAt, a.readyAt, System.currentTimeMillis()),
@@ -527,7 +531,8 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val wait = UpdateChecks.throttleWait(
             preferences.getLong(LAST_SILENT, 0), preferences.getInt(LAST_BOOT, -1), SystemClock.uptimeMillis(), bootCount(),
         )
-        val (step, reason) = UpdateChecks.decide(policy, selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, userRequested, wait)
+        val (step, reason) = UpdateChecks.decide(policy, selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, userRequested, wait,
+            start.askedSilent)
         if (step != Step.INSTALL) {
             runCatching { installer.abandonSession(start.sessionId) }
             setAttempt(start.copy(state = stateOf(step), reason = reason, reasonCode = step.name.lowercase(), sessionId = -1,
@@ -544,7 +549,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                     finish(start.copy(sessionId = -1), FAILED, "persist_failed", "Minion could not store the update attempt (storage full?)")
                     return
                 }
-                if (Build.VERSION.SDK_INT >= 31) {
+                if (Build.VERSION.SDK_INT >= 31 && a.askedSilent) {
                     // Android records its throttle before the install ends.
                     preferences.edit().putLong(LAST_SILENT, SystemClock.uptimeMillis()).putInt(LAST_BOOT, bootCount()).commit()
                 }
@@ -607,9 +612,10 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION -> {
                 // Android refused the no-user-action session: once more at once, asking for Android's confirmation.
                 journal("update_retry", "id=${a.id} trigger=user_action_required ${device.detail()}")
-                setAttempt(withOs.copy(state = "new", reason = "Android refused the silent update; running it again with Android's confirmation",
+                // A failed store keeps the stored callback for a later replay (Gate: no re-drain loop).
+                if (!setAttempt(withOs.copy(state = "new", reason = "Android refused the silent update; running it again with Android's confirmation",
                     reasonCode = "retry_with_user_action", sessionId = -1, committed = false, prepared = false, readyAt = 0,
-                    tries = maxOf(0, a.tries - 1), forceUserAction = true))
+                    tries = maxOf(0, a.tries - 1), forceUserAction = true))) return
                 evaluate(requestedNow = a.userRequested, boundKey = if (a.userRequested) a.key else null)
                 return
             }

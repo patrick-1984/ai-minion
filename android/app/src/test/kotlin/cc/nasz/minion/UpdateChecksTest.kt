@@ -403,4 +403,12 @@ class UpdateChecksTest {
         assertEquals(SelfUpdateRules.Denied.NONE, SelfUpdateRules.onDenied(InstallOutcome.FAILURE_BLOCKED, msg, false, true, false))
         assertEquals(SelfUpdateRules.Denied.NONE, SelfUpdateRules.onDenied(null, msg, false, true, false))
     }
+
+    // Gate: the confirmation retry after a refused silent session does not wait for the silent-update gap.
+    @Test fun silentGapAppliesOnlyToSilentSessions() {
+        val wait = 50_000L
+        assertEquals(Step.WAIT_THROTTLE, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, false, wait, silent = true).first)
+        assertEquals(Step.INSTALL, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, false, wait, silent = false).first)
+        assertEquals(Step.INSTALL, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, true, wait, silent = false).first)
+    }
 }
