@@ -82,6 +82,15 @@ func (h *fakeAppHub) set(fn func(h *fakeAppHub)) {
 	fn(h)
 }
 
+func (h *fakeAppHub) lastAuthorize() proto.AppJobArgs {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.authorize) == 0 {
+		return proto.AppJobArgs{}
+	}
+	return h.authorize[len(h.authorize)-1]
+}
+
 func (h *fakeAppHub) counts() (authorize, results int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1028,8 +1037,8 @@ func TestAppInstallRecheckAuthorityBeforeDispatch(t *testing.T) {
 	if h, _ := g.a.readHandoff(); len(h.Jobs) != 0 {
 		t.Fatalf("a refused job reached the app: %+v", h.Jobs)
 	}
-	if n, _ := g.hub.counts(); n != 1 || g.hub.authorize[0].SHA256 != r.SHA256 || g.hub.authorize[0].SubmissionID != "sub-late" ||
-		g.hub.authorize[0].Purpose != proto.AppJobForDispatch {
+	if n, _ := g.hub.counts(); n != 1 || g.hub.lastAuthorize().SHA256 != r.SHA256 || g.hub.lastAuthorize().SubmissionID != "sub-late" ||
+		g.hub.lastAuthorize().Purpose != proto.AppJobForDispatch {
 		t.Fatalf("authorize calls = %+v", g.hub.authorize)
 	}
 }
@@ -1084,10 +1093,13 @@ func TestAppInstallRecreateNeedsAuthority(t *testing.T) {
 	if !j.Replaced || j.AuthorizedGen != 2 || j.Taken || !j.Deadline.Equal(before.Deadline) || j.ReasonCode != ops.AppReasonRecreated {
 		t.Fatalf("recreated = %+v (deadline before %v)", j, before.Deadline)
 	}
+	// The replacement generation is stored by the background re-decision;
+	// the hand-off file is written by the next tick.
+	f.a.tick(context.Background())
 	if h, _ := f.a.readHandoff(); len(h.Jobs) != 1 || h.Jobs[0].Generation != 2 {
 		t.Fatalf("hand-off = %+v", h.Jobs)
 	}
-	if f.hub.authorize[len(f.hub.authorize)-1].Purpose != proto.AppJobForRecreate {
+	if f.hub.lastAuthorize().Purpose != proto.AppJobForRecreate {
 		t.Fatalf("authorize = %+v", f.hub.authorize)
 	}
 	// The new generation waits for the device again, with the old deadline.

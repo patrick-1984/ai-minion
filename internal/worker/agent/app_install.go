@@ -744,6 +744,15 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, internalErr("store the install job", err)
 	}
 	a.kick()
+	if stored.Finished.IsZero() && stored.ReasonCode == ops.AppReasonAppNotReady {
+		// The app cannot take a job now: nothing happens within this call,
+		// so it answers at once with the queued job and its reason instead
+		// of holding the caller (and its call stream) for the whole wait.
+		a.mu.Lock()
+		delete(a.inCall, stored.ID)
+		a.mu.Unlock()
+		return a.result(stored, a.position(ctx, stored), res), nil
+	}
 	if stored.Finished.IsZero() {
 		defer func() {
 			a.mu.Lock()
