@@ -94,6 +94,11 @@ type WorkerInfo struct {
 	// Unattended is true when an administrator assigned the Unattended
 	// preset to this Android Worker (worker_unattended_set).
 	Unattended bool `json:"unattended,omitempty"`
+	// UnattendedState is where the last change of the preset is (D10):
+	// applied (the device stored it), pending (sent, not confirmed yet),
+	// saved (offline: applied when it connects) or unsupported (its app
+	// does not take it live); absent when nothing was delivered.
+	UnattendedState string `json:"unattended_state,omitempty"`
 	// SessionsSynced is true once the connected Worker sent its first session
 	// list on this connection: before that an empty list means "not known
 	// yet", not "no sessions".

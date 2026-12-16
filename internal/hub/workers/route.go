@@ -446,8 +446,10 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 	}
 	// The Hub's update policies, read once; a failed read shows none.
 	var unattended map[string]bool
+	var deliveries map[string]store.PolicyDelivery
 	if rt.unattended != nil {
 		unattended, _ = rt.unattended.UnattendedWorkers(ctx)
+		deliveries, _ = rt.unattended.ListPolicyDeliveries(ctx)
 	}
 	var appUpdates map[string]string
 	if rt.appUpdate != nil {
@@ -474,6 +476,11 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 		}
 		info.AppUpdate = appUpdates[w.ID]
 		info.Unattended = unattended[w.ID]
+		{
+			on, online := rt.backend.Get(w.ID)
+			del, ok := deliveries[w.ID]
+			info.UnattendedState = PolicyState(del, ok, on, online)
+		}
 		if on, ok := rt.backend.Get(w.ID); ok {
 			at := ops.Timestamp(on.ConnectedAt)
 			info.Online, info.ProtoVersion, info.ConnectedAt, info.Ops = true, on.Version.String(), &at, on.Ops

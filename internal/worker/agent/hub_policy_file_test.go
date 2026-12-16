@@ -1,10 +1,15 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // Contract C1: the Worker keeps the Hub's Unattended value for the app in
@@ -61,5 +66,68 @@ func TestHubWelcomeUnattendedMember(t *testing.T) {
 	w = HubWelcome{}
 	if err := json.Unmarshal([]byte(`{"type":"welcome","policy":{"preview_only":true}}`), &w); err != nil || w.Policy.Unattended || !w.Policy.PreviewOnly {
 		t.Fatalf("old Hub: %+v %v", w.Policy, err)
+	}
+}
+
+// D10: the receiver stores the frame's value first and acknowledges only
+// then; a frame for another Worker or one that cannot be stored is refused;
+// a reset or another Hub forgets the stored policy.
+func TestHubPolicyReceiver(t *testing.T) {
+	dir := t.TempDir()
+	r := NewHubPolicyReceiver(dir, func() string { return "w1" })
+	ack, perr := r.ApplyHubPolicy(proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: "w1", Revision: 4, Unattended: true})
+	if perr != nil || ack.Revision != 4 {
+		t.Fatalf("apply = %+v %v", ack, perr)
+	}
+	if d, ok := ReadHubPolicyFile(dir); !ok || !d.Unattended {
+		t.Fatalf("stored = %+v %v", d, ok)
+	}
+	if _, perr := r.ApplyHubPolicy(proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: "w2", Revision: 5}); perr == nil {
+		t.Fatal("a frame for another Worker was applied")
+	}
+	if _, perr := NewHubPolicyReceiver(dir, func() string { return "" }).ApplyHubPolicy(proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: "w1", Revision: 5}); perr == nil {
+		t.Fatal("a frame before the first welcome was applied")
+	}
+	blocked := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocked, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, perr := NewHubPolicyReceiver(blocked, func() string { return "w1" }).ApplyHubPolicy(
+		proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: "w1", Revision: 6, Unattended: true}); perr == nil {
+		t.Fatal("a policy that could not be stored was acknowledged")
+	}
+	ForgetHubPolicy(dir)
+	if _, ok := ReadHubPolicyFile(dir); ok {
+		t.Fatal("the policy survived ForgetHubPolicy")
+	}
+}
+
+// The op server answers the frame only with a receiver; without one it is
+// refused as unsupported.
+func TestOpServerHubPolicyFrame(t *testing.T) {
+	for _, withReceiver := range []bool{true, false} {
+		e := newEnv(t)
+		cfg := OpServerConfig{Executor: e.ex, Policy: e.policy}
+		dir := t.TempDir()
+		if withReceiver {
+			cfg.HubPolicy = NewHubPolicyReceiver(dir, func() string { return "w1" })
+		}
+		srv, err := NewOpServer(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := newFakeOpStream(t, proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: "w1", Revision: 1, Unattended: true})
+		srv.ServeStream(withLink(context.Background(), &Link{}), st)
+		out := st.frames
+		if withReceiver {
+			if len(out) != 1 || !strings.Contains(string(out[0]), `"revision":1`) {
+				t.Fatalf("answer = %s", out)
+			}
+			if d, ok := ReadHubPolicyFile(dir); !ok || !d.Unattended {
+				t.Fatal("not stored")
+			}
+		} else if len(out) != 1 || !strings.Contains(string(out[0]), "unsupported_op") {
+			t.Fatalf("answer without a receiver = %s", out)
+		}
 	}
 }

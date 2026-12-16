@@ -175,17 +175,37 @@ func initRoute(ctx context.Context, env *Env) error {
 	if err := api.RegisterWorkerAppUpdate(handlers, st); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}
-	// The Unattended preset of an Android Worker (contract C1):
-	// administrators only. A change reaches a connected Worker through its
-	// reconnect, whose welcome carries the stored value.
+	// The Unattended preset of an Android Worker (contract C1, D10):
+	// administrators only. A change is sent live on the Worker's
+	// authenticated connection (hub.policy) and acknowledged after the
+	// device stored it; the welcome carries it for the initial state.
 	reg := svc.Registry()
+	reg.OnAdd(func(info workers.Online, _ workers.OpSession) {
+		// The platform of the signed hello, for the check of an offline Worker.
+		if err := st.SetWorkerPlatform(context.Background(), info.WorkerID, info.Facts.OS); err != nil {
+			cfg.logger().Warn("cannot record the Worker platform", "worker_id", info.WorkerID, "error", err.Error())
+		}
+	})
+	deliveryCtx, stopDelivery := context.WithCancel(context.Background())
+	env.OnStop(func(context.Context) error { stopDelivery(); return nil })
+	delivery := workers.NewPolicyDelivery(deliveryCtx, st, reg, cfg.logger())
 	if err := api.RegisterWorkerUnattended(handlers, st, api.WorkerUnattendedDeps{
 		HubHidden: hubPolicy,
-		ConnectedOS: func(workerID string) (string, bool) {
-			on, ok := reg.Get(workerID)
-			return on.Facts.OS, ok
+		Platform: func(ctx context.Context, workerID string) (string, error) {
+			if on, ok := reg.Get(workerID); ok && on.Facts.OS != "" {
+				return on.Facts.OS, nil
+			}
+			return st.WorkerPlatform(ctx, workerID)
 		},
-		Deliver: reg.Disconnect,
+		Deliver: delivery.Deliver,
+		State: func(ctx context.Context, workerID string) string {
+			del, ok, err := st.WorkerPolicyDelivery(ctx, workerID)
+			if err != nil {
+				return ""
+			}
+			on, online := reg.Get(workerID)
+			return workers.PolicyState(del, ok, on, online)
+		},
 	}); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}

@@ -113,7 +113,7 @@ func (s *Store) SetWorkerUnattended(ctx context.Context, workerID string, on, hi
 				return fmt.Errorf("store: clear worker unattended: %w", err)
 			}
 			changed = true
-			return nil
+			return bumpPolicyRevision(ctx, tx, workerID, now)
 		}
 		if had == 0 {
 			if _, err := tx.ExecContext(ctx,
@@ -122,6 +122,9 @@ func (s *Store) SetWorkerUnattended(ctx context.Context, workerID string, on, hi
 				return fmt.Errorf("store: set worker unattended: %w", err)
 			}
 			changed = true
+			if err := bumpPolicyRevision(ctx, tx, workerID, now); err != nil {
+				return err
+			}
 		}
 		if !hiddenUserControlled {
 			return nil

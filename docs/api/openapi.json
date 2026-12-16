@@ -7343,6 +7343,9 @@
           "unattended": {
             "type": "boolean"
           },
+          "unattended_state": {
+            "type": "string"
+          },
           "update_block": {
             "type": "string"
           }

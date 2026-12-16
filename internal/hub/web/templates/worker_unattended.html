@@ -1,7 +1,11 @@
 {{/* The Unattended panel of the Worker detail page (contract C1): one administrator action assigns or removes the preset of an Android Worker. */}}
 {{define "worker_unattended_panel"}}{{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p>{{range .Warnings}}<p class="help">{{.}}</p>{{end}}</div>
 {{end}}<p class="help" data-unattended="{{.Unattended}}">{{if .Unattended}}<strong>Unattended.</strong> This device is managed from the Hub with nobody at it: it keeps its connection with the screen off, allows hidden sessions unless a choice here refuses them, and shares diagnostics with its owner and administrators.{{else}}Not unattended. Install, Update, Logs, Files and terminals work without this preset; it keeps a dedicated device reachable and manageable with nobody at it.{{end}}</p>
-{{if .Admin}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#unattended-panel" hx-swap="innerHTML" hx-disabled-elt="find button" aria-label="Unattended preset of {{.Worker}}" data-key="unattended-{{.WorkerID}}">
+{{if eq .State "applied"}}<p class="help" data-unattended-state="applied">The device has applied this setting.</p>
+{{else if eq .State "pending"}}<p class="help" data-unattended-state="pending">Sent to the device; waiting for it to confirm that it stored the setting.</p>
+{{else if eq .State "saved"}}<p class="help" data-unattended-state="saved">Saved on the Hub; the device applies it when it connects.</p>
+{{else if eq .State "unsupported"}}<p class="help" data-unattended-state="unsupported">The device's Minion app is too old to take this setting; update the app.</p>
+{{end}}{{if .Admin}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#unattended-panel" hx-swap="innerHTML" hx-disabled-elt="find button" aria-label="Unattended preset of {{.Worker}}" data-key="unattended-{{.WorkerID}}">
   {{if .Unattended}}<input type="hidden" name="unattended" value="false"><button type="submit" class="btn btn-secondary" data-control="unattended-remove">Remove Unattended</button>
   {{else}}<input type="hidden" name="unattended" value="true"><button type="submit" class="btn" data-control="unattended-assign">Make unattended</button>
   {{end}}</form>

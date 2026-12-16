@@ -43,8 +43,9 @@ func TestWorkerUnattendedSet(t *testing.T) {
 	newH := func(st *fakeUnattendedStore, hub, os string, delivered *[]string) workerUnattendedHandlers {
 		return workerUnattendedHandlers{st: st, deps: WorkerUnattendedDeps{
 			HubHidden:   func() string { return hub },
-			ConnectedOS: func(string) (string, bool) { return os, os != "" },
-			Deliver:     func(id string) bool { *delivered = append(*delivered, id); return true },
+			Platform: func(context.Context, string) (string, error) { return os, nil },
+			Deliver:  func(id string) { *delivered = append(*delivered, id) },
+			State:    func(context.Context, string) string { return "pending" },
 		}}
 	}
 	var sent []string
@@ -52,7 +53,8 @@ func TestWorkerUnattendedSet(t *testing.T) {
 	h := newH(st, config.HiddenSessionsUserControlled, "android", &sent)
 	c := &Call{Principal: authz.NewSessionPrincipal("root"), Identity: Identity{Actor: "root"}}
 	res, err := h.set(context.Background(), c, args)
-	if err != nil || !st.on[wid] || st.by != "root" || !st.uc || len(sent) != 1 || len(res.Warnings) != 0 || c.AuditDetail != "unattended=true" {
+	if err != nil || !st.on[wid] || st.by != "root" || !st.uc || len(sent) != 1 || len(res.Warnings) != 1 ||
+		res.Warnings[0].Code != WarnPolicyDelivery || c.AuditDetail != "unattended=true" {
 		t.Fatalf("assign: res %+v err %v store %+v sent %v audit %q", res, err, st, sent, c.AuditDetail)
 	}
 	// Again: nothing changes, nothing is delivered.
@@ -70,14 +72,14 @@ func TestWorkerUnattendedSet(t *testing.T) {
 	} {
 		st := &fakeUnattendedStore{on: map[string]bool{}, hidden: tc.hidden}
 		res, err := newH(st, tc.hub, "android", &sent).set(context.Background(), &Call{Principal: authz.NewSessionPrincipal("root"), Identity: Identity{Actor: "root"}}, args)
-		if err != nil || len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0].Message, tc.want) {
+		if err != nil || len(res.Warnings) != 2 || !strings.Contains(res.Warnings[0].Message, tc.want) {
 			t.Errorf("hub %s: res %+v err %v", tc.hub, res, err)
 		}
 	}
 	// Removal: no warning.
 	off := args
 	off.Unattended = false
-	if res, err := h.set(context.Background(), c, off); err != nil || st.on[wid] || len(res.Warnings) != 0 {
+	if res, err := h.set(context.Background(), c, off); err != nil || st.on[wid] || len(res.Warnings) != 1 {
 		t.Errorf("remove: %+v %v", res, err)
 	}
 	// Refusals.
@@ -98,9 +100,13 @@ func TestWorkerUnattendedSet(t *testing.T) {
 			t.Errorf("%s: err %v stored %v", tc.name, err, tc.st.on)
 		}
 	}
-	// An offline Worker (OS unknown) can be assigned.
+	// D10: a Worker the Hub has never seen connect (platform unknown) is not
+	// assigned; removal is always allowed.
 	st2 := &fakeUnattendedStore{on: map[string]bool{}}
-	if _, err := newH(st2, config.HiddenSessionsUserControlled, "", &sent).set(context.Background(), c, args); err != nil || !st2.on[wid] {
-		t.Errorf("offline: %v", err)
+	if _, err := newH(st2, config.HiddenSessionsUserControlled, "", &sent).set(context.Background(), c, args); ErrorOf(err).Code != proto.CodeConflict || st2.on[wid] {
+		t.Errorf("unknown platform: %v", err)
+	}
+	if _, err := newH(st2, config.HiddenSessionsUserControlled, "linux", &sent).set(context.Background(), c, off); err != nil {
+		t.Errorf("removal from a desktop Worker: %v", err)
 	}
 }

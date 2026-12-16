@@ -32,6 +32,8 @@ type WorkerUnattendedView struct {
 	Worker     string
 	URL        string
 	Unattended bool
+	// State is where the last change is on the device (D10); "" for none.
+	State string
 	// Admin is whether this person may change it.
 	Admin   bool
 	Results []ActionResult
@@ -43,7 +45,7 @@ var workerUnattendedTemplates = sync.OnceValue(func() *template.Template {
 
 func workerUnattendedView(r *http.Request, t target) WorkerUnattendedView {
 	v := WorkerUnattendedView{WorkerID: t.worker.ID, Worker: t.worker.Name, URL: WorkerUnattendedPath(t.worker.ID),
-		Unattended: t.worker.Unattended, Admin: isAdminRequest(r)}
+		Unattended: t.worker.Unattended, State: t.worker.UnattendedState, Admin: isAdminRequest(r)}
 	if v.Worker == "" {
 		v.Worker = t.worker.ID
 	}
@@ -69,9 +71,9 @@ func handleWorkerUnattendedSet(w http.ResponseWriter, r *http.Request, t target)
 		ar.Kind, ar.Summary = "danger", failureText(err)
 	} else {
 		if on {
-			ar.Summary = "This worker is unattended: it stays reachable and manageable from the Hub with nobody at the device."
+			ar.Summary = "Saved: this worker is unattended on the Hub."
 		} else {
-			ar.Summary = "This worker is no longer unattended."
+			ar.Summary = "Saved: this worker is no longer unattended on the Hub."
 		}
 		for _, wn := range res.Warnings {
 			ar.Kind = "warning"

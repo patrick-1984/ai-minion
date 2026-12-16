@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **The Unattended preset reaches the device live and is confirmed.** A change is sent on the Worker's existing connection (control frame `hub.policy`, Worker feature `hub.policy.v1`) without reconnecting, so running transfers and sessions continue; the Worker stores it for the app and acknowledges it, failed deliveries are retried and a reconnect reconciles. The Worker page shows whether the device applied it, has it pending, gets it when it connects, or runs an app too old to take it. The preset is assigned only to a Worker the Hub has seen connect as Android; removal is always allowed. A reset or another Hub forgets the stored policy on the device.
+
 - **Your rights on a Worker are the Hub's real decisions.** `worker_rights_get` (and the Worker page's "Your rights here") decides each action for you on that Worker or session with the Hub's own authorization, including People and API keys off and a key limited to sessions, says why one is refused, and shows your key's expiry and the grants your session carries there with their expiry.
 
 - **Registration shows the provider and the request deadline; an ended registration is replaced with one join.** The Hub sends the identity provider and when the request expires (`provider_name`, `request_expires_at` in `register.pending`, optional) for registrations and pre-registrations; the app and `minion worker status` show them apart from the sign-in code's own lifetime, and say that the Hub decides the owner at approval. A rejected, expired or stopped registration of an unpaired device is replaced by the next Scan, code or sign-in in one submission; a request that still waits and an established enrollment are kept.
