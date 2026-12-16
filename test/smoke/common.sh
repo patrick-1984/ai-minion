@@ -82,14 +82,18 @@ with open(path, encoding="utf-8") as file:
 if not isinstance(manifest, dict) or manifest.get("schema") != 1 or manifest.get("version") != tag:
     sys.exit("release-manifest.json does not describe schema 1 release " + tag)
 
-artifacts = (
+legacy_artifacts = (
     "hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages",
     "android-apk", "tray-linux", "tray-windows", "tray-macos",
 )
+# Releases from the Minion controller on also name android-controller; older ones (nine components) stay valid.
+artifacts = legacy_artifacts + ("android-controller",)
 components = manifest.get("components", {})
 if not isinstance(components, dict):
     sys.exit("release-manifest.json components must be an object")
 if set(artifacts).intersection(components):
+    if set(components) == set(legacy_artifacts):
+        artifacts = legacy_artifacts
     if set(components) != set(artifacts):
         sys.exit("release-manifest.json must name all artifact build tags")
     stable_tag = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -101,6 +105,8 @@ if set(artifacts).intersection(components):
         if origin is None or tuple(map(int, origin.groups())) >= release:
             sys.exit("release-manifest.json has an invalid " + artifact + " build tag")
 else:
+    # A release before component releases: every artifact of its time, built by it (no controller then).
+    artifacts = legacy_artifacts
     components = dict.fromkeys(artifacts, tag)
 
 image = manifest.get("image")

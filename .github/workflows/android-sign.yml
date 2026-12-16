@@ -8,6 +8,14 @@ on:
         description: Release tag, including v or android-v
         required: true
         type: string
+      worker:
+        description: Sign the Worker APK
+        type: boolean
+        default: true
+      controller:
+        description: Sign the Minion controller APK (never for an android-v release)
+        type: boolean
+        default: false
     secrets:
       MINION_ANDROID_KEYSTORE_BASE64:
         required: true
@@ -44,9 +52,15 @@ jobs:
           distribution: temurin
           java-version: '17.0.19'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.worker
         with:
           name: android-apk-unsigned
           path: ${{ runner.temp }}/unsigned
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.controller
+        with:
+          name: android-controller-unsigned
+          path: ${{ runner.temp }}/unsigned-controller
       - name: Install pinned SDK build tools
         run: |
           scripts/android/install-sdk.sh "$RUNNER_TEMP/android-sdk" 'build-tools;35.0.0'
@@ -54,6 +68,8 @@ jobs:
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
       - name: Sign with the release certificate
         env:
+          SIGN_WORKER: ${{ inputs.worker }}
+          SIGN_CONTROLLER: ${{ inputs.controller }}
           KEYSTORE_BASE64: ${{ secrets.MINION_ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.MINION_ANDROID_KEYSTORE_PASSWORD }}
         run: |
@@ -68,11 +84,26 @@ jobs:
           unset KEYSTORE_BASE64 KEYSTORE_PASSWORD
           export MINION_ANDROID_KEYSTORE="$work/release.p12"
           export MINION_ANDROID_PASSWORD_FILE="$work/password"
-          scripts/android/sign-apk.sh "$RUNNER_TEMP/unsigned/minion-android-${VERSION#v}-unsigned.apk" \
-            "$VERSION" "$RUNNER_TEMP/signed/minion-android-${VERSION#v}.apk"
+          if [ "$SIGN_WORKER" = true ]; then
+            scripts/android/sign-apk.sh "$RUNNER_TEMP/unsigned/minion-android-${VERSION#v}-unsigned.apk" \
+              "$VERSION" "$RUNNER_TEMP/signed/minion-android-${VERSION#v}.apk"
+          fi
+          if [ "$SIGN_CONTROLLER" = true ]; then
+            scripts/android/sign-apk.sh --controller \
+              "$RUNNER_TEMP/unsigned-controller/minion-android-controller-${VERSION#v}-unsigned.apk" \
+              "$VERSION" "$RUNNER_TEMP/signed-controller/minion-android-controller-${VERSION#v}.apk"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.worker
         with:
           name: android-apk-signed
           path: ${{ runner.temp }}/signed/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.controller
+        with:
+          name: android-controller-signed
+          path: ${{ runner.temp }}/signed-controller/*.apk
           if-no-files-found: error
           retention-days: 7

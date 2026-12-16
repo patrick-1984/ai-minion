@@ -47,13 +47,15 @@ if [[ -n $previous ]] && ! grep -Fxq "$previous"$'\tfalse\tfalse' <<< "$releases
 fi
 
 built=() carried=() linux=()
-build_linux=false build_tray_macos=false build_android=false build_hub=false
+build_linux=false build_tray_macos=false build_android=false build_android_controller=false build_hub=false
 for name in "${release_artifacts[@]}"; do
   if [[ ${listed[$name]+set} ]]; then
     built+=("$name")
     case $name in
       hub-image) build_hub=true ;;
       android-apk) build_android=true ;;
+      # The Minion controller is selected on its own (its build does not gate a Worker-only release).
+      android-controller) build_android_controller=true ;;
       tray-macos) build_tray_macos=true ;;
       *) linux+=("$name"); build_linux=true ;;
     esac
@@ -66,11 +68,17 @@ if [[ ${#carried[@]} != 0 ]]; then
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   release_download_previous "$previous" "$work"
+  # Verified carry-forward only: a release before the controller has no signed controller APK to carry.
+  if [[ " ${carried[*]} " == *" android-controller "* ]] &&
+    ! jq -e --arg name "minion-android-controller-${previous#v}.apk" 'any(.artifacts[]?; .name == $name)' \
+      "$work/release-manifest.json" >/dev/null; then
+    release_die "$previous has no signed controller APK to carry: list android-controller in release/ARTIFACTS"
+  fi
 fi
 
 built_json=$(jq -cn '$ARGS.positional' --args "${built[@]}")
 carried_json=$(jq -cn '$ARGS.positional' --args "${carried[@]}")
 linux_json=$(jq -cn '$ARGS.positional' --args "${linux[@]}")
 printf 'previous=%s\nbuilt=%s\ncarried=%s\nlinux=%s\n' "$previous" "$built_json" "$carried_json" "$linux_json"
-printf 'build_linux=%s\nbuild_tray_macos=%s\nbuild_android=%s\nbuild_hub=%s\n' \
-  "$build_linux" "$build_tray_macos" "$build_android" "$build_hub"
+printf 'build_linux=%s\nbuild_tray_macos=%s\nbuild_android=%s\nbuild_android_controller=%s\nbuild_hub=%s\n' \
+  "$build_linux" "$build_tray_macos" "$build_android" "$build_android_controller" "$build_hub"

@@ -18,7 +18,7 @@ type manifestDoc struct {
 
 var artifactGroups = []string{
 	"hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages",
-	"android-apk", "tray-linux", "tray-windows", "tray-macos",
+	"android-apk", "android-controller", "tray-linux", "tray-windows", "tray-macos",
 }
 
 func manifestScript(t *testing.T) string {
@@ -117,7 +117,7 @@ func TestReleaseManifestRecordsMixedBuildTags(t *testing.T) {
 		"--checksums", sums, "--output", "-", "--components"}
 	components := `{
 		"tray-macos":"v0.34.1", "tray-windows":"v0.35.0", "tray-linux":"v0.35.0",
-		"android-apk":"v0.35.1-rc.2", "worker-packages":"v0.35.0", "worker-windows":"v0.35.0",
+		"android-apk":"v0.35.1-rc.2", "android-controller":"v0.35.0", "worker-packages":"v0.35.0", "worker-windows":"v0.35.0",
 		"worker-macos":"v0.34.1", "worker-linux":"v0.35.0", "hub-image":"v0.35.0"
 	}`
 	res := run(t, "", nil, "bash", append(args, components)...)

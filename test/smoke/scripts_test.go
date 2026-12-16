@@ -808,3 +808,22 @@ func TestRequireSignedAssetsNeedsEveryChecksummedPayload(t *testing.T) {
 		t.Fatalf("a release without its APK was accepted: %s", r.all())
 	}
 }
+
+// A release from the Minion controller on names ten components; the plan
+// reports the controller too, while older nine-component manifests stay valid
+// (TestSmokeReleasePlan).
+func TestSmokeReleasePlanWithController(t *testing.T) {
+	needTools(t, "python3")
+	manifest := filepath.Join(t.TempDir(), "release-manifest.json")
+	doc := strings.Replace(artifactTestManifest, `"android-apk":"v0.1.1",`, `"android-apk":"v0.1.1","android-controller":"v0.1.0",`, 1)
+	writeFile(t, manifest, doc, 0o644)
+	r := sh(t, nil, "smoke_release_plan "+shQuote(manifest)+" "+componentTestTag)
+	if r.code != 0 || !strings.Contains(r.stdout, "android-controller=false\n") || !strings.Contains(r.stdout, "android-apk=true\n") {
+		t.Fatalf("plan: exit %d %s", r.code, r.all())
+	}
+	// Ten names minus one is incomplete.
+	writeFile(t, manifest, strings.Replace(doc, `"worker-macos":"v0.1.0",`, "", 1), 0o644)
+	if r := sh(t, nil, "smoke_release_plan "+shQuote(manifest)+" "+componentTestTag); r.code == 0 {
+		t.Fatalf("an incomplete ten-component manifest passed: %s", r.all())
+	}
+}

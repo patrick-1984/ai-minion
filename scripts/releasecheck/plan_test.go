@@ -68,7 +68,7 @@ func newPlanFixture(t *testing.T) planFixture {
 		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"RELEASE_CONFIG=" + p.config, "RELEASE_LIST=" + p.pages, "FIXTURE_DIR=" + dir,
 	}
-	p.write("release-manifest.json", `{"schema":1,"version":"v1.10.0"}`)
+	p.write("release-manifest.json", `{"schema":1,"version":"v1.10.0","artifacts":[{"name":"minion-android-controller-1.10.0.apk","sha256":"`+strings.Repeat("a", 64)+`"}]}`)
 	p.write("release-manifest.json.sigstore.json", "valid\n")
 	p.write("tags", "v1.9.9\nv1.10.3\nv1.10.2-rc.12\n")
 	p.write("releases.json", `[
@@ -113,12 +113,18 @@ func assertPlan(t *testing.T, res result, previous string, built, carried, linux
 		}
 		got[key] = value
 	}
-	if len(got) != 8 {
+	if len(got) != 9 {
 		t.Errorf("unexpected outputs: %v", got)
+	}
+	controllerFlag := "false"
+	for _, name := range built {
+		if name == "android-controller" {
+			controllerFlag = "true"
+		}
 	}
 	for key, want := range map[string]string{
 		"previous": previous, "build_linux": linuxFlag, "build_tray_macos": macosFlag,
-		"build_android": androidFlag, "build_hub": hubFlag,
+		"build_android": androidFlag, "build_android_controller": controllerFlag, "build_hub": hubFlag,
 	} {
 		if value, ok := got[key]; !ok || value != want {
 			t.Errorf("%s = %q, want %q", key, value, want)
@@ -137,7 +143,7 @@ func TestReleaseSelectUsesExplicitArtifactList(t *testing.T) {
 	p.write("ARTIFACTS", "version=v0.1.0\nartifacts=all\n")
 	assertPlan(t, p.plan("v1.10.3-rc.7", "tray-macos,worker-windows,hub-image"), "v1.10.0",
 		[]string{"hub-image", "worker-windows", "tray-macos"},
-		[]string{"worker-linux", "worker-macos", "worker-packages", "android-apk", "tray-linux", "tray-windows"},
+		[]string{"worker-linux", "worker-macos", "worker-packages", "android-apk", "android-controller", "tray-linux", "tray-windows"},
 		[]string{"worker-windows"}, "true", "true", "false", "true")
 }
 
@@ -145,8 +151,29 @@ func TestReleaseSelectUsesOnlyConfigForTheRequestedTag(t *testing.T) {
 	p := newPlanFixture(t)
 	p.write("ARTIFACTS", "version=v1.10.3\nartifacts=android-apk\n")
 	assertPlan(t, p.plan("v1.10.3"), "v1.10.0", []string{"android-apk"},
-		[]string{"hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages", "tray-linux", "tray-windows", "tray-macos"},
+		[]string{"hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages", "android-controller", "tray-linux", "tray-windows", "tray-macos"},
 		[]string{}, "false", "false", "true", "false")
+}
+
+// The Minion controller is selected on its own: a controller-only release does
+// not build the Worker APK, and a release before the controller cannot be the
+// baseline of a carried controller (verified carry-forward only).
+func TestReleaseSelectControllerIndependently(t *testing.T) {
+	p := newPlanFixture(t)
+	p.write("ARTIFACTS", "version=v1.10.3\nartifacts=android-controller\n")
+	assertPlan(t, p.plan("v1.10.3"), "v1.10.0", []string{"android-controller"},
+		[]string{"hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages", "android-apk", "tray-linux", "tray-windows", "tray-macos"},
+		[]string{}, "false", "false", "false", "false")
+
+	old := newPlanFixture(t)
+	old.write("release-manifest.json", `{"schema":1,"version":"v1.10.0"}`)
+	res := old.plan("v1.10.3", "android-apk")
+	if res.code == 0 || res.stdout != "" || !strings.Contains(res.stderr, "has no signed controller APK to carry") {
+		t.Errorf("a carried controller without a baseline was planned: %+v", res)
+	}
+	if res := old.plan("v1.10.3", "android-apk,android-controller"); res.code != 0 {
+		t.Errorf("building the controller from an older baseline failed: %s", res.combined())
+	}
 }
 
 func TestReleaseSelectAllAllowsFirstRelease(t *testing.T) {
