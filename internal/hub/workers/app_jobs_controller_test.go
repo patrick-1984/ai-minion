@@ -336,7 +336,9 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 
 	// The Router recorded the submission before forwarding; the answer
 	// with the job id has not come back yet.
-	aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall)
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall); err != nil {
+		t.Fatal(err)
+	}
 	digest := strings.Repeat("ab", 32)
 	facts := proto.ControllerFactsPayload{V: 1, JobID: "j-m", Generation: 1, Nonce: []byte("0123456789abcdef"), Package: "org.example.notepad",
 		VersionCode: 1, Signers: []string{strings.Repeat("cd", 32)}, SHA256: digest, Size: 10, KeyID: controllerauth.KeyID(spki), DeviceOwner: true}
