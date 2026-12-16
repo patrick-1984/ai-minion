@@ -217,7 +217,9 @@ func (s *Registrations) awaitApproval(ctx context.Context, rc *regConn, row stor
 		// again on a new connection.
 		return true, rc.c.Reject(proto.NewError(proto.CodeBusy, "the Hub identity changed while the registration waited; try again in a moment"))
 	}
-	return s.show(rc, approvalFrame(ctx, rc.c, rc.base, row))
+	f := approvalFrame(ctx, rc.c, rc.base, row)
+	f.ProviderName = s.providerName(ctx, row.ProviderID, row.LocalUserID != "")
+	return s.show(rc, f)
 }
 
 // approvalFrame is the register.pending of a stored request that waits for
@@ -231,10 +233,37 @@ func approvalFrame(ctx context.Context, c *Conn, base string, row store.Registra
 			account = name(ctx, row.LocalUserID)
 		}
 	}
-	return proto.RegisterPending{
+	f := proto.RegisterPending{
 		Type: proto.TypeRegisterPending, RequestID: row.ID, RequestNonce: nonceText(row.Nonce),
 		State: proto.RegisterAwaitingApproval, Identity: account, ApproveURL: base + RegisterPagePath(row.ID),
 	}
+	if row.ExpiresAt > 0 {
+		f.RequestExpiresAt = requestDeadline(time.UnixMilli(row.ExpiresAt))
+	}
+	return f
+}
+
+// requestDeadline writes the deadline of a registration request for
+// register.pending (RFC 3339, UTC, milliseconds).
+func requestDeadline(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000Z07:00") }
+
+// providerName is the display name of the identity provider id for
+// register.pending; "" for a local Hub account, no provider yet, or one the
+// Hub no longer lists.
+func (s *Registrations) providerName(ctx context.Context, id string, local bool) string {
+	if local || id == "" || s.signIn == nil {
+		return ""
+	}
+	provs, err := s.signIn.Providers(ctx)
+	if err != nil {
+		return ""
+	}
+	for _, p := range provs.Registering {
+		if p.ID == id {
+			return p.Name
+		}
+	}
+	return ""
 }
 
 // codeAnswer answers the code exchange of a pre-registration (epic E3, flow
@@ -253,6 +282,7 @@ func (s *Registrations) codeAnswer(ctx context.Context, c *Conn, row store.Regis
 	switch {
 	case row.State == store.RegistrationAwaitingApproval && row.Open(store.UnixMS(s.now())):
 		f := approvalFrame(ctx, c, strings.TrimRight(s.baseURL(c.req), "/"), row)
+		f.ProviderName = s.providerName(ctx, row.ProviderID, row.LocalUserID != "")
 		if perr := f.Check(); perr != nil {
 			return s.fail(c, "build register.pending", perr)
 		}
@@ -305,6 +335,13 @@ func (s *Registrations) stepLogin(ctx context.Context, rc *regConn) (bool, error
 		// The request ended or changed meanwhile (its connection is woken),
 		// or the Worker left during the start.
 		return false, nil
+	}
+	s.mu.Lock()
+	provider, local, deadline := e.providerID, e.local, e.deadline
+	s.mu.Unlock()
+	f.ProviderName = s.providerName(ctx, provider, local)
+	if !deadline.IsZero() {
+		f.RequestExpiresAt = requestDeadline(deadline)
 	}
 	return s.show(rc, f)
 }

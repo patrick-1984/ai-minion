@@ -24,14 +24,17 @@ var _ WorkerUnattendedStore = (*store.Store)(nil)
 type WorkerUnattendedDeps struct {
 	// HubHidden returns the Hub setting hidden_sessions as it applies now.
 	HubHidden func() string
-	// ConnectedOS returns the OS the connected Worker reported and whether it
-	// is connected now; nil treats every Worker as offline.
-	ConnectedOS func(workerID string) (os string, online bool)
-	// Deliver tells a connected Worker the new preset: it ends its
-	// connection, and the reconnect's welcome carries the stored value (the
-	// way a Hub-side policy reaches a Worker). nil delivers on the next
-	// connect only.
-	Deliver func(workerID string) bool
+	// Platform returns the operating system of the Worker as authenticated
+	// facts tell it: the signed hello of its connection, or of its last one
+	// (D10). "" when the Hub has not seen one. Nil skips the check.
+	Platform func(ctx context.Context, workerID string) (string, error)
+	// Deliver sends a changed preset to the connected Worker live on its
+	// authenticated connection (workers.PolicyDelivery); nil delivers on the
+	// next connect only.
+	Deliver func(workerID string)
+	// State is the delivery state after the change (applied, pending, saved,
+	// unsupported); nil reports none.
+	State func(ctx context.Context, workerID string) string
 }
 
 // RegisterWorkerUnattended registers worker_unattended_set (contract C1) in r.
@@ -64,8 +67,17 @@ func (h workerUnattendedHandlers) set(ctx context.Context, c *Call, a ops.Worker
 	if c.Identity.Actor == "" || p.UserID == "" || p.Kind == authz.KindWorker || p.ActorID != "" {
 		return ops.WriteResult{}, errWorkerUnattendedNotAllowed
 	}
-	if a.Unattended && h.deps.ConnectedOS != nil {
-		if os, online := h.deps.ConnectedOS(a.WorkerID); online && os != "" && os != "android" {
+	// D10: assigning needs an Android Worker as its authenticated facts say;
+	// removal is always allowed.
+	if a.Unattended && h.deps.Platform != nil {
+		os, err := h.deps.Platform(ctx, a.WorkerID)
+		switch {
+		case err != nil:
+			return ops.WriteResult{}, err
+		case os == "":
+			return ops.WriteResult{}, NewError(proto.CodeConflict,
+				"the Hub has not seen this Worker connect yet, so it cannot tell that it is an Android Worker; assign the preset once it has connected")
+		case os != "android":
 			return ops.WriteResult{}, NewError(proto.CodeInvalidArgument,
 				"the Unattended preset is for an Android Worker (the Minion app); this Worker runs "+os)
 		}
@@ -85,11 +97,35 @@ func (h workerUnattendedHandlers) set(ctx context.Context, c *Call, a ops.Worker
 	if changed && h.deps.Deliver != nil {
 		h.deps.Deliver(a.WorkerID)
 	}
-	if !a.Unattended {
-		return res, nil
+	if a.Unattended {
+		res.Warnings = unattendedRefusals(hub, hidden)
 	}
-	res.Warnings = unattendedRefusals(hub, hidden)
+	if h.deps.State != nil {
+		if w := deliveryNote(h.deps.State(ctx, a.WorkerID)); w != nil {
+			res.Warnings = append(res.Warnings, *w)
+		}
+	}
 	return res, nil
+}
+
+// WarnPolicyDelivery is the warning code of a preset the device has not
+// applied yet (D10).
+const WarnPolicyDelivery = "policy_delivery"
+
+// deliveryNote says where the change is when the device has not applied it.
+func deliveryNote(state string) *ops.Warning {
+	msg := ""
+	switch state {
+	case "saved":
+		msg = "saved on the Hub; the device applies it when it connects"
+	case "pending":
+		msg = "sent to the device; it is applied once the device confirms it stored it"
+	case "unsupported":
+		msg = "saved on the Hub, but the device's Minion app is too old to take it live; update the app"
+	default:
+		return nil
+	}
+	return &ops.Warning{Code: WarnPolicyDelivery, Message: msg}
 }
 
 // unattendedRefusals names the hidden-session refusal that stays in force on

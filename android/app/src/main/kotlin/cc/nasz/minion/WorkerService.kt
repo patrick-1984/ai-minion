@@ -91,11 +91,13 @@ internal data class PowerView(
     val lastHeartbeat: String = "",
 )
 
-// Whether the screen offers joining a Hub (Scan QR code, Use an invitation code, Sign in to a Hub): no Hub, or a saved
-// Hub without an enrollment or a registration (a pairing that never finished before the pairing code was retired, epic
-// E6), and nothing running, starting or waiting. registrationShown: the screen shows a registration.
-internal fun WorkerView.canEnroll(registrationShown: Boolean): Boolean =
-    !busy && !registrationSaved && (hub.isBlank() || (reported && !wanted && !paired && !registrationShown))
+// How the screen offers joining a Hub (Scan QR code, Use an invitation code, Sign in to a Hub): JoinEligibility, the one
+// predicate the main screen, the scanner and the service share.
+internal fun WorkerView.joinMode(): JoinEligibility.Join =
+    JoinEligibility.of(busy, hub.isBlank(), reported, wanted, paired, registration, registrationSaved)
+
+// Whether the screen offers joining (the shared predicate of D7: an ended, unpaired registration is replaced).
+internal fun WorkerView.canEnroll(): Boolean = joinMode() != JoinEligibility.Join.NONE
 
 internal fun workerPreferences(context: Context): SharedPreferences =
     context.getSharedPreferences("supervisor", Context.MODE_PRIVATE)
@@ -654,11 +656,22 @@ class WorkerService : Service() {
             return
         }
         queue.execute {
-            if (stopping.get() || wanted || busy) return@execute
+            if (stopping.get() || busy) return@execute
+            // D7: the same predicate as the screens, on the state of this queue: a running Worker is replaced only when
+            // its unpaired registration ended; an active request or an enrollment is never touched.
+            val r = report
+            val mode = JoinEligibility.of(busy, configuredHub(r).isBlank(), r != null, wanted, r?.optBoolean("paired") == true,
+                lastRegistration, r?.optBoolean("registration_saved") == true)
+            if (wanted && (mode != JoinEligibility.Join.REPLACE || server == null)) return@execute
+            if (server != null && mode == JoinEligibility.Join.NONE) return@execute
             safely {
                 busy = true
                 notice = ""
                 publish()
+                if (server != null && mode == JoinEligibility.Join.REPLACE && !replaceEndedRegistration()) {
+                    decline("Could not clear the ended registration. Try again.")
+                    return@safely
+                }
                 if (server != null) {
                     // Saved before provisioning: the enrollment and the registration dial already use it.
                     val edit = preferences.edit()
@@ -746,6 +759,20 @@ class WorkerService : Service() {
                 main.post { if (id == requestId) leaveForeground() }
             }
         }
+    }
+
+    // D7: clears an ended, unpaired registration for a new join in the same submission: stops its Worker and resets the
+    // pairing (its resume record goes with it). Nothing else is reset; the caller provisions the new join at once.
+    private fun replaceEndedRegistration(): Boolean {
+        AppEvents.record(this, AppEvents.LIFECYCLE, "registration_replaced", "state=${lastRegistration?.state.orEmpty()}")
+        wanted = false
+        try {
+            stopChildren()
+        } catch (_: Exception) {
+            return false
+        }
+        lastRegistration = null
+        return runCatching { native.workerCommand("reset", "--yes") }.getOrDefault(false)
     }
 
     private fun stopChildren() {

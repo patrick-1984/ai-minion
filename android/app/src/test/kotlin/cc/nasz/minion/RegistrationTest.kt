@@ -138,7 +138,8 @@ class RegistrationTest {
     fun theAccountAndTheConfirmationCodeAreShown() {
         val screen = waiting.screen(television = false, zone = utc)
         assertEquals("Awaiting Hub approval", screen.status)
-        assertEquals("Signed in as alice@example.com.\nConfirmation code:", screen.text)
+        assertEquals("Signed in as alice@example.com.\nOwner: decided by the Hub at approval (usually the Hub user of " +
+            "alice@example.com).\nConfirmation code:", screen.text)
         assertEquals("482-107", screen.code)
         assertEquals(
             "Waiting for approval. A Hub admin approves it under \"Registration requests\".\n" +
@@ -154,6 +155,18 @@ class RegistrationTest {
         assertEquals("Awaiting Hub approval", WorkerStatusLine.of(running.copy(registration = waiting.status)))
         assertEquals("Waiting for sign-in", WorkerStatusLine.of(running.copy(registration = device.status)))
         assertEquals("Paused", WorkerStatusLine.of(running.copy(registration = device.status, paused = true)))
+    }
+
+    // D7: the provider, the request's own deadline (not the sign-in code's) and an honest owner line.
+    @Test
+    fun theProviderAndTheRequestDeadlineAreShown() {
+        val withMeta = waiting.copy(providerName = "Example ID", requestExpiresAt = "2026-12-22T10:00:00Z")
+        val screen = withMeta.screen(television = false, zone = utc)
+        assertTrue(screen.text.startsWith("Signed in with Example ID as alice@example.com.\n"))
+        assertTrue(screen.text.contains("Owner: decided by the Hub at approval"))
+        assertTrue(screen.after.endsWith("\nThe request expires Dec 22, 10:00 AM unless it is approved."))
+        // Without the metadata (an older Hub) nothing is invented.
+        assertFalse(waiting.screen(television = false, zone = utc).after.contains("expires"))
     }
 
     @Test
@@ -211,7 +224,8 @@ class RegistrationTest {
         assertFalse(NativeWorker.provisioned("MN-7K3Q-9FXT", completed = false, configured = true, paired = false, registers = true))
         assertTrue(NativeWorker.provisioned("MN-7K3Q-9FXT", completed = false, configured = true, paired = true, registers = false))
         val preRegistered = Registration(state = Registration.AWAITING_APPROVAL, account = "alice@example.com", confirmationCode = "482-107")
-        assertEquals("Signed in as alice@example.com.\nConfirmation code:", preRegistered.screen(false, utc).text)
+        assertEquals("Signed in as alice@example.com.\nOwner: decided by the Hub at approval (usually the Hub user of " +
+            "alice@example.com).\nConfirmation code:", preRegistered.screen(false, utc).text)
         assertEquals("482-107", preRegistered.screen(false, utc).code)
     }
 

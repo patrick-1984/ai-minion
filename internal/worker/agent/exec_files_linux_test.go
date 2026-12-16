@@ -1118,3 +1118,73 @@ func TestFilesWorkerScopedMinionFiles(t *testing.T) {
 		t.Fatalf("desktop refusal = %s", code)
 	}
 }
+
+// D5 (AND-36 push side): a push that declares its SHA-256 reuses an identical
+// file already at the destination, publishes changed bytes under the first
+// free name, refuses bytes that do not match the declaration, and still
+// replaces with an explicit overwrite. The receipt names the destination.
+func TestFilesPushDigestReuseAndUniqueNames(t *testing.T) {
+	fx := newFxFixture(t)
+	srv := fx.legServer(fx.link)
+	pushSum := func(name string, body []byte, overwrite bool, declared string) ops.FileReceipt {
+		t.Helper()
+		leg, _ := legArgs(t)
+		_, err := fx.exec(ops.OpFilePush, fileWrite, ops.FilePushArgs{Target: fxTarget, Path: "local/" + name, As: name,
+			Kind: ops.FileKindFile, Size: int64(len(body)), Entries: 1, Overwrite: overwrite, SHA256: declared, FileLegArgs: leg})
+		if err != nil {
+			t.Fatalf("admission of %s: %v", name, err)
+		}
+		_, rc := fx.put(srv, leg, name, body, nil, false)
+		fx.files.DropConn(fx.link)
+		return rc
+	}
+	hexOf := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	v1, v2, v3 := []byte("apk version one"), []byte("apk version two"), []byte("apk version three")
+	fx.write("app.apk", string(v1))
+
+	// Identical bytes: reused, nothing replaced.
+	rc := pushSum("app.apk", v1, false, hexOf(v1))
+	if rc.Outcome != ops.OutcomeDelivered || len(rc.Entries) != 1 || rc.Entries[0].Path != "app.apk" || !rc.Entries[0].Reused {
+		t.Fatalf("identical = %+v", rc)
+	}
+	// Changed bytes: the first free name, then the next.
+	rc = pushSum("app.apk", v2, false, hexOf(v2))
+	if rc.Outcome != ops.OutcomeDelivered || rc.Entries[0].Path != "app-1.apk" || rc.Entries[0].Reused {
+		t.Fatalf("changed = %+v", rc)
+	}
+	rc = pushSum("app.apk", v3, false, hexOf(v3))
+	if rc.Entries[0].Path != "app-2.apk" {
+		t.Fatalf("changed again = %+v", rc)
+	}
+	// The same changed bytes again: reused at app-1.apk.
+	rc = pushSum("app.apk", v2, false, hexOf(v2))
+	if rc.Entries[0].Path != "app-1.apk" || !rc.Entries[0].Reused {
+		t.Fatalf("v2 again = %+v", rc)
+	}
+	for name, want := range map[string][]byte{"app.apk": v1, "app-1.apk": v2, "app-2.apk": v3} {
+		if got, err := os.ReadFile(filepath.Join(fx.dir, name)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("%s = %q, %v", name, got, err)
+		}
+	}
+	// A declaration that does not match the bytes publishes nothing.
+	rc = pushSum("new.apk", v1, false, hexOf(v2))
+	if rc.Outcome != ops.OutcomeFailedNotSent || rc.Reason != string(proto.CodeIntegrityFailed) {
+		t.Fatalf("wrong digest = %+v", rc)
+	}
+	if _, err := os.Stat(filepath.Join(fx.dir, "new.apk")); err == nil {
+		t.Fatal("a mismatching push was published")
+	}
+	// Explicit overwrite replaces.
+	rc = pushSum("app.apk", v3, true, hexOf(v3))
+	if rc.Outcome != ops.OutcomeDelivered || rc.Entries[0].Path != "app.apk" || rc.Entries[0].Reused {
+		t.Fatalf("overwrite = %+v", rc)
+	}
+	if got, _ := os.ReadFile(filepath.Join(fx.dir, "app.apk")); !bytes.Equal(got, v3) {
+		t.Fatalf("overwrite left %q", got)
+	}
+	// Without a digest (an older caller) an existing name is still a conflict.
+	if _, _, err := fx.push("app.apk", ops.FileKindFile, int64(len(v1)), false); err == nil {
+		t.Fatal("a push without a digest over an existing name was admitted")
+	}
+	fx.noParts()
+}

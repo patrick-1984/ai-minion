@@ -458,6 +458,13 @@ type FilePushArgs struct {
 	Kind    string `json:"kind,omitempty"`
 	Size    int64  `json:"size,omitempty"`
 	Entries int64  `json:"entries,omitempty"`
+	// SHA256 is the lowercase hex SHA-256 of a single file's bytes, set by
+	// the caller side (D5, AND-36). The receiver checks the received bytes
+	// against it, reuses an identical file already at the destination and,
+	// without Overwrite, publishes changed bytes under the first free name
+	// ("name-N.ext") instead of refusing; the receipt names the actual
+	// destination. A receiver that predates it ignores it.
+	SHA256 string `json:"sha256,omitempty"`
 	FileLegArgs
 }
 
@@ -472,6 +479,12 @@ func (a FilePushArgs) Validate() error {
 	}
 	if a.Size < 0 || a.Entries < 0 {
 		return invalid("size", "must not be negative")
+	}
+	if a.SHA256 != "" && !validSHA256Hex(a.SHA256) {
+		return invalid("sha256", "must be 64 lowercase hex digits")
+	}
+	if a.SHA256 != "" && a.Kind == FileKindDir {
+		return invalid("sha256", "is for a single file")
 	}
 	return a.FileLegArgs.Validate()
 }
@@ -518,6 +531,9 @@ type FileTransferEntry struct {
 	Size          int64  `json:"size"`
 	SHA256        string `json:"sha256,omitempty"`
 	SkippedReason string `json:"skipped_reason,omitempty"`
+	// Reused is set on a pushed file whose identical bytes were already at
+	// Path: nothing was replaced (D5).
+	Reused bool `json:"reused,omitempty"`
 }
 
 // FileTransferResult is the result of file_pull and file_push. At stage
@@ -756,4 +772,17 @@ func init() {
 	Register(Op{Name: OpFileTransfersList, Summary: "List the file transfers that touch your Workers or that you started (administrators: all).",
 		Scope: ScopeHub, Actions: read,
 		Args: reflect.TypeFor[FileTransfersListArgs](), Result: reflect.TypeFor[FileTransfersListResult]()})
+}
+
+// validSHA256Hex reports whether s is a SHA-256 in lowercase hex.
+func validSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }

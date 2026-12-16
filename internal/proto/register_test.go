@@ -161,3 +161,22 @@ func TestRegisterHandshakeCodes(t *testing.T) {
 		t.Error("the reasons of signin_refused are wire format")
 	}
 }
+
+// D7: the optional provider name and request deadline; a deadline that is
+// no RFC 3339 time is refused.
+func TestRegisterPendingOptionalMetadata(t *testing.T) {
+	nonce := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	f := RegisterPending{Type: TypeRegisterPending, RequestID: "r1", RequestNonce: nonce, State: RegisterAwaitingApproval,
+		Identity: "a@example.com", ApproveURL: "https://hub.example/register/r1"}
+	if err := f.Check(); err != nil {
+		t.Fatalf("without metadata: %v", err)
+	}
+	f.ProviderName, f.RequestExpiresAt = "Example ID", "2026-12-20T10:00:00.000Z"
+	if err := f.Check(); err != nil {
+		t.Fatalf("with metadata: %v", err)
+	}
+	f.RequestExpiresAt = "next week"
+	if err := f.Check(); err == nil {
+		t.Fatal("a bad deadline was accepted")
+	}
+}

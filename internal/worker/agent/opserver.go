@@ -145,6 +145,9 @@ type OpServerConfig struct {
 	// Readback receives the Hub's private read-back control frame. Nil
 	// refuses it (a Worker that cannot publish a usage document).
 	Readback ReadbackSink
+	// HubPolicy receives the Hub's private hub.policy control frame (D10).
+	// Nil refuses it (a Worker that does not keep a device policy).
+	HubPolicy HubPolicySink
 	// Revoker handles the Hub's signed live revoke, the first frame of an op
 	// stream that is not an op.request. Nil refuses it (the next handshake
 	// still delivers the revoke).
@@ -447,6 +450,10 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		s.serveReadback(linkCtx, out, body)
 		return
 	}
+	if typ, _ := proto.FrameType(body); typ == proto.TypeHubPolicyApply {
+		s.serveHubPolicy(linkCtx, out, body)
+		return
+	}
 	if typ, _ := proto.FrameType(body); typ == proto.TypePolicyMap {
 		s.servePolicyMap(linkCtx, out, body)
 		return
@@ -683,6 +690,42 @@ func (s *OpServer) serveReadback(linkCtx context.Context, out *opOutput, body js
 		return
 	}
 	ack, perr := s.cfg.Readback.Apply(l, f)
+	if perr != nil {
+		out.fail(perr)
+		return
+	}
+	raw, err := json.Marshal(ack)
+	if err != nil {
+		out.fail(proto.NewError(proto.CodeInternal, "the operation failed"))
+		return
+	}
+	out.result(raw)
+}
+
+// HubPolicySink stores the Hub's private hub.policy control frame (D10);
+// *HubPolicyReceiver implements it.
+type HubPolicySink interface {
+	ApplyHubPolicy(f proto.HubPolicyApply) (proto.HubPolicyAck, *proto.Error)
+}
+
+// serveHubPolicy handles the Hub's private hub.policy control frame: the
+// policy is stored first, then acknowledged. It is not an op: it needs no
+// action and passes no executor.
+func (s *OpServer) serveHubPolicy(linkCtx context.Context, out *opOutput, body json.RawMessage) {
+	if s.cfg.HubPolicy == nil || linkFrom(linkCtx) == nil {
+		out.fail(proto.NewError(proto.CodeUnsupportedOp, "the Worker does not keep a Hub policy"))
+		return
+	}
+	if s.expired(linkCtx) {
+		out.st.Reset()
+		return
+	}
+	var f proto.HubPolicyApply
+	if err := proto.DecodeFrame(body, &f); err != nil {
+		out.fail(errorAsProto(err))
+		return
+	}
+	ack, perr := s.cfg.HubPolicy.ApplyHubPolicy(f)
 	if perr != nil {
 		out.fail(perr)
 		return
