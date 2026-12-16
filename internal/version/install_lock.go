@@ -42,6 +42,11 @@ func installLocked(o Options, target SemVer, install func() error) error {
 			return fmt.Errorf("%s is already installed at %s (another update ran meanwhile); nothing was replaced", inst, real)
 		}
 	}
+	if o.BeforeReplace != nil {
+		if err := o.BeforeReplace(target.String()); err != nil {
+			return err
+		}
+	}
 	return install()
 }
 

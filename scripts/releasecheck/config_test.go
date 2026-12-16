@@ -1,146 +1,59 @@
 package releasecheck
 
-import (
-	"regexp"
-	"strings"
-	"testing"
-)
+import "testing"
 
 const versionPkg = "github.com/patrick-1984/ai-minion/internal/version"
 
-// AC "goreleaser builds linux amd64/arm64/armv7 (GOARM=7), darwin amd64/arm64,
-// windows amd64/arm64 with CGO_ENABLED=0 and version ldflags".
-func TestGoreleaserBuilds(t *testing.T) {
-	doc := readRepoFile(t, ".goreleaser.yaml")
-	if !regexp.MustCompile(`(?m)^version: 2$`).MatchString(doc) {
-		t.Error("the configuration must declare version: 2")
+func TestWorkerBuildersPreservePlatformsAndVersionMetadata(t *testing.T) {
+	for artifact, targets := range map[string]string{
+		"worker-linux":   "linux amd64 arm64 armv7",
+		"worker-macos":   "darwin amd64 arm64",
+		"worker-windows": "windows amd64 arm64",
+	} {
+		builder := "scripts/release/build-" + artifact + ".sh"
+		mustContain(t, builder, readRepoFile(t, builder), "build_worker_archives "+targets)
 	}
-	b := section(t, doc, "builds")
-	mustContain(t, "builds", b,
-		"main: ./cmd/minion",
-		"- CGO_ENABLED=0",
-		"-trimpath",
-		"goos: [linux, darwin, windows]",
-		"goarch: [amd64, arm64, arm]",
-		`goarm: ["7"]`,
-		// armv7 exists for linux only.
-		"{ goos: darwin, goarch: arm }",
-		"{ goos: windows, goarch: arm }",
-		"-X "+versionPkg+".Version=v{{ .Version }}",
-		"-X "+versionPkg+".Commit={{ .ShortCommit }}",
-		"-X "+versionPkg+".Date={{ .CommitDate }}",
-	)
-	mustNotContain(t, "builds", b, "CGO_ENABLED=1")
+	builder := readRepoFile(t, "scripts/release/worker-lib.sh")
+	mustContain(t, "native builder", builder, "CGO_ENABLED=0", "goarm=7", "go build -trimpath",
+		"release_worker_ldflags", "_preview.zip", "minion.exe", ".tar.gz", "LICENSE README.md",
+		"syft ", "spdx-json=$name.sbom.json")
+	mustNotContain(t, "native builder", builder, "CGO_ENABLED=1", "MINION_ANDROID_RELEASE")
+	mustContain(t, "native version flags", readRepoFile(t, "scripts/release/lib.sh"),
+		versionPkg, "-X $package.Version=$MINION_VERSION", "-X $package.Commit=$MINION_COMMIT",
+		"-X $package.Date=$MINION_DATE")
 }
 
-// AC "archives are tar.gz (zip for Windows, named with preview)".
-func TestGoreleaserArchives(t *testing.T) {
-	a := section(t, readRepoFile(t, ".goreleaser.yaml"), "archives")
-	mustContain(t, "archives", a,
-		"formats: [tar.gz]",
-		"- goos: windows",
-		"formats: [zip]",
-		`{{ if eq .Os "windows" }}_preview{{ end }}`,
-		"{{ with .Arm }}v{{ . }}{{ end }}", // linux_armv7
-	)
-}
-
-// AC "nfpm builds deb and rpm with /usr/bin/minion, an mn symlink,
-// /usr/lib/systemd/system/minion-worker@.service (from deploy/systemd), a tmux
-// dependency".
-func TestGoreleaserPackages(t *testing.T) {
-	n := section(t, readRepoFile(t, ".goreleaser.yaml"), "nfpms")
-	mustContain(t, "nfpms", n,
-		"formats: [deb, rpm]",
-		"bindir: /usr/bin",
-		"package_name: minion",
-		"license: Apache-2.0",
-		"dependencies:\n      - tmux",
-		"- src: minion\n        dst: /usr/bin/mn\n        type: symlink",
-		"- src: deploy/systemd/minion-worker@.service\n        dst: /usr/lib/systemd/system/minion-worker@.service",
-		"postinstall: deploy/nfpm/postinstall.sh",
-		"preremove: deploy/nfpm/preremove.sh",
+func TestWorkerPackageRecipe(t *testing.T) {
+	builder := readRepoFile(t, "scripts/release/build-worker-packages.sh")
+	mustContain(t, "package builder", builder, "for arch in amd64 arm64 armv7;",
+		"nfpm package --config deploy/nfpm/nfpm.yaml --packager deb",
+		"nfpm package --config deploy/nfpm/nfpm.yaml --packager rpm")
+	recipe := readRepoFile(t, "deploy/nfpm/nfpm.yaml")
+	mustContain(t, "package recipe", recipe,
+		"name: minion", "license: Apache-2.0", "depends:\n  - tmux",
+		`src: "${MINION_PACKAGE_BINARY}"`, "dst: /usr/bin/minion",
+		"src: minion\n    dst: /usr/bin/mn\n    type: symlink",
+		"src: deploy/systemd/minion-worker@.service\n    dst: /usr/lib/systemd/system/minion-worker@.service",
+		"postinstall: deploy/nfpm/postinstall.sh", "preremove: deploy/nfpm/preremove.sh",
 	)
 	for _, f := range []string{"deploy/systemd/minion-worker@.service", "deploy/nfpm/postinstall.sh", "deploy/nfpm/preremove.sh"} {
-		readRepoFile(t, f) // the referenced files exist
+		readRepoFile(t, f)
 	}
 }
 
-// AC "checksums.txt, an SBOM per archive ... are attached" and "checksums.txt is
-// signed with cosign keyless producing a .sigstore.json bundle".
-func TestGoreleaserChecksumsSbomAndSignature(t *testing.T) {
-	doc := readRepoFile(t, ".goreleaser.yaml")
-	mustContain(t, "checksum", section(t, doc, "checksum"),
-		"name_template: checksums.txt", "algorithm: sha256")
-	mustContain(t, "sboms", section(t, doc, "sboms"),
-		"artifacts: archive", `"${artifact}.sbom.json"`, "cmd: syft")
-	s := section(t, doc, "signs")
-	mustContain(t, "signs", s,
-		"artifacts: checksum",
-		`signature: "${artifact}.sigstore.json"`,
-		"cosign sign-blob --yes --bundle=${signature} ${artifact}",
-		// snapshot builds must not start a keyless (browser) flow
-		`if [ "{{ .IsSnapshot }}" = "true" ]`,
-	)
-	mustNotContain(t, "signs", s, "--key", "COSIGN_PASSWORD", "--yes=false")
-}
-
-// AC "ko ... ghcr.io/patrick-1984/minion for linux/amd64, linux/arm64 and
-// linux/arm/v7 on gcr.io/distroless/static-debian12:nonroot, tagged vX.Y.Z only,
-// cosign-signed".
-func TestGoreleaserImage(t *testing.T) {
-	doc := readRepoFile(t, ".goreleaser.yaml")
-	k := section(t, doc, "kos")
-	mustContain(t, "kos", k,
-		"- ghcr.io/patrick-1984/minion",
-		"base_image: gcr.io/distroless/static-debian12:nonroot",
-		"- linux/amd64", "- linux/arm64", "- linux/arm/v7",
-		"bare: true",
-		"sbom: none", // an SBOM would add extra tags to the repository
-	)
-	tags := regexp.MustCompile(`\n    tags:\n((?:      - .*\n)+)`).FindStringSubmatch(k)
-	if tags == nil {
-		t.Fatal("kos has no tags list")
-	}
-	if got := strings.TrimSpace(tags[1]); got != `- "{{ .Tag }}"` {
-		t.Errorf("the image is tagged with the exact version only, got %q", got)
-	}
-	mustNotContain(t, "kos", k, "latest", ".Major", ".Minor")
-
-	d := section(t, doc, "docker_signs")
-	mustContain(t, "docker_signs", d, "cmd: cosign", "artifacts: manifests", "- sign", "- --yes", "- ${artifact}@${digest}")
-}
-
-// AC "the GitHub release is a draft; channel tags are not moved here".
-func TestGoreleaserReleaseIsDraft(t *testing.T) {
-	doc := readRepoFile(t, ".goreleaser.yaml")
-	r := section(t, doc, "release")
-	mustContain(t, "release", r, "draft: true", "owner: patrick-1984", "name: ai-minion")
-	mustNotContain(t, "release", r, "draft: false", "disable: true")
-	for _, bad := range []string{"mode: replace", "tag_prefix", "homebrew", "scoop", "winget"} {
-		mustNotContain(t, ".goreleaser.yaml", doc, bad)
-	}
-}
-
-// The ko settings used by scripts/assert-image-platforms.sh equal those of the
-// release (the assertion must check the image that is released).
-func TestKoConfigMatchesGoreleaser(t *testing.T) {
+func TestHubImageBuilderPublishesOnlyTheExactTag(t *testing.T) {
+	image := readRepoFile(t, "scripts/release/build-hub-image.sh")
+	mustContain(t, "Hub image builder", image, "ko build ./cmd/minion", "--bare", "--sbom=none",
+		`--tags "$release_version"`, "--platform linux/amd64,linux/arm64,linux/arm/v7",
+		`cosign sign --yes "$image_ref"`, `hub-image.ref`)
+	mustNotContain(t, "Hub image builder", image, "--tags latest", "imagetools create", "docker tag")
 	ko := readRepoFile(t, ".ko.yaml")
-	gr := readRepoFile(t, ".goreleaser.yaml")
-	base := "gcr.io/distroless/static-debian12:nonroot"
-	mustContain(t, ".ko.yaml", ko, "defaultBaseImage: "+base,
-		"- linux/amd64", "- linux/arm64", "- linux/arm/v7",
-		"- CGO_ENABLED=0", "-trimpath", "main: ./cmd/minion",
-		"-X "+versionPkg+".Version=", "-X "+versionPkg+".Commit=", "-X "+versionPkg+".Date=")
-	mustContain(t, ".goreleaser.yaml", gr, "base_image: "+base)
-	for _, flag := range []string{
+	mustContain(t, ".ko.yaml", ko, "defaultBaseImage: gcr.io/distroless/static-debian12:nonroot",
+		"- linux/amd64", "- linux/arm64", "- linux/arm/v7", "- CGO_ENABLED=0", "-trimpath",
+		"main: ./cmd/minion", "-X "+versionPkg+".Version=", "-X "+versionPkg+".Commit=",
+		"-X "+versionPkg+".Date=",
 		`/internal/hub/updates.workerRelease={{ index .Env "MINION_WORKER_RELEASE" }}`,
-		`/internal/hub/updates.androidRelease={{ index .Env "MINION_ANDROID_RELEASE" }}`,
-	} {
-		mustContain(t, ".ko.yaml", ko, flag)
-		mustContain(t, "GoReleaser ko recipe", section(t, gr, "kos"), flag)
-		mustNotContain(t, "native build flags", section(t, gr, "builds"), flag)
-	}
+		`/internal/hub/updates.androidRelease={{ index .Env "MINION_ANDROID_RELEASE" }}`)
 }
 
 // The systemd unit is created and owned by this story (A-6); Story 4.11
@@ -155,14 +68,4 @@ func TestSystemdUnit(t *testing.T) {
 		"KillMode=process", // a restart must not end the tmux sessions
 		"WantedBy=multi-user.target",
 	)
-}
-
-// "goreleaser check" validates the whole configuration when goreleaser is
-// installed (CI runs it as its own step as well).
-func TestGoreleaserCheck(t *testing.T) {
-	needTools(t, "goreleaser")
-	res := run(t, repoRoot(t), nil, "goreleaser", "check")
-	if res.code != 0 {
-		t.Fatalf("goreleaser check failed:\n%s", res.combined())
-	}
 }

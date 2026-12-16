@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -28,19 +29,23 @@ type Result struct {
 	// Latest is the newest release in the channel ("v0.9.2"); empty before
 	// the first successful check.
 	Latest string
-	// Newer is true when Latest is newer than the running Hub.
+	// Newer is true when Latest contains a newer build of the running Hub.
 	Newer     bool
 	URL       string
 	Channel   string
 	CheckedAt time.Time
 	// Err is the error of the last check; the last good answer stays.
 	Err string
+	// components is the newest verified release that carries this Hub build.
+	components *version.Manifest
 }
 
 // Checker runs the daily check.
 type Checker struct {
 	// Source lists the releases (version.NewGitHubSource).
 	Source version.Source
+	// VerifiedManifest checks the signed metadata for an already listed release.
+	VerifiedManifest func(context.Context, version.Release) (version.Manifest, error)
 	// Current is the running version (version.Version).
 	Current string
 	// Setting resolves a Hub setting on every check (live: a change in the
@@ -359,13 +364,90 @@ func (c *Checker) check(ctx context.Context, channel string) (Result, error) {
 	}
 	c.mu.Lock()
 	c.tags, c.listedAt = tags, time.Now()
+	if m := c.last.components; m != nil && !tags[m.Version] {
+		c.last.components = nil
+	}
+	last := c.last
 	c.mu.Unlock()
 	rel, v, err := sel.Resolve(rels)
 	if err != nil {
 		return Result{}, err
 	}
-	return Result{Latest: rel.Tag, URL: ReleasesURL + rel.Tag, Channel: channel, CheckedAt: time.Now(),
-		Newer: curErr == nil && v.Compare(cur) > 0}, nil
+	result := Result{Latest: rel.Tag, URL: ReleasesURL + rel.Tag, Channel: channel,
+		Newer: curErr == nil && v.Compare(cur) > 0}
+	if curErr == nil && c.VerifiedManifest != nil {
+		component := hubComponent()
+		warned := false
+		verify := func(r version.Release) *version.Manifest {
+			var manifest version.Manifest
+			err := ctx.Err()
+			if err == nil {
+				manifest, err = c.VerifiedManifest(ctx, r)
+			}
+			if err == nil {
+				return &manifest
+			}
+			if !warned {
+				c.Log.Warn("release manifest verification failed", "release", r.Tag, "error", err)
+				warned = true
+			}
+			if m := last.components; m != nil && m.Version == r.Tag {
+				return m
+			}
+			return nil
+		}
+		selected := verify(rel)
+		if selected != nil {
+			build, err := selected.ComponentBuild(component)
+			result.Newer = err == nil && build.Compare(cur) > 0
+		} else if last.Channel == channel && last.Latest == rel.Tag && !last.CheckedAt.IsZero() {
+			// Keep the verified answer for the same release through a
+			// transient failure.
+			result.Newer = last.Newer
+		}
+		// Otherwise Newer stays the tag comparison: without verified
+		// metadata (for example a firewall that allows only the release
+		// list) an update is still announced rather than hidden.
+		result.components = newestForHub(rels, cur, component, func(candidate version.Release) *version.Manifest {
+			if candidate.Tag == rel.Tag {
+				return selected
+			}
+			return verify(candidate)
+		})
+	}
+	result.CheckedAt = time.Now()
+	return result, nil
+}
+
+func newestForHub(releases []version.Release, current version.SemVer, component string, verify func(version.Release) *version.Manifest) *version.Manifest {
+	type candidate struct {
+		release version.Release
+		tag     version.SemVer
+	}
+	var candidates []candidate
+	for _, rel := range releases {
+		tag, err := version.ParseVersion(rel.Tag)
+		if err != nil || tag.String() != rel.Tag || rel.Draft || tag.Compare(current) < 0 {
+			continue
+		}
+		// Channels never choose prereleases. A prerelease Hub can still read
+		// the metadata signed for its own build.
+		if (rel.Prerelease || tag.IsPrerelease()) && tag.Compare(current) != 0 {
+			continue
+		}
+		candidates = append(candidates, candidate{rel, tag})
+	}
+	slices.SortFunc(candidates, func(a, b candidate) int { return b.tag.Compare(a.tag) })
+	for _, cand := range candidates {
+		manifest := verify(cand.release)
+		if manifest == nil {
+			continue
+		}
+		if build, err := manifest.ComponentBuild(component); err == nil && build.Compare(current) == 0 {
+			return manifest
+		}
+	}
+	return nil
 }
 
 // ImageTag is the Hub image tag that follows a channel, relative to the

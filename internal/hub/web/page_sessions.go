@@ -114,9 +114,9 @@ type WorkerRow struct {
 	ApproveURL     string
 	RemoveURL      string
 	// Build is the release the Worker reported (v0.9.0 and later); UpdateTo
-	// is the Hub's release when the Worker is older and can update itself
-	// (then UpdateURL is set for admins); UpdateBlock says why it cannot.
+	// is the component build offered when the Worker is older.
 	Build       string
+	OS          string
 	SelfUpdate  bool
 	UpdateTo    string
 	UpdateURL   string
@@ -641,7 +641,11 @@ func newFilteredView(d Dashboard, all bool, f ListFilter) DashboardView {
 		} else if len(v.Attention) < maxAttention {
 			v.Attention = append(v.Attention, AttentionItem{Text: "Worker " + w.Name + " is offline.", Link: scopedLink("/workers", all, "worker", w.ID), LinkText: "View worker"})
 		}
-		if target, ok := updateTarget(osOfRow(w.Android)); ok && workerOutdated(w.Build, target) {
+		goos := w.OS
+		if w.Android {
+			goos = "android"
+		}
+		if target, ok := updateTarget(goos); ok && workerOutdated(w.Build, target) {
 			w.UpdateTo = target
 			if d.Admin && w.Online && !w.Pending && w.SelfUpdate {
 				w.UpdateUnpublished = notPublishedText(target)
@@ -1289,7 +1293,7 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 		d.Workers = append(d.Workers, WorkerRow{
 			ID: w.ID, Number: w.Number, Name: w.Name, Owner: w.Owner, Kind: w.Kind, Online: w.Online, Version: w.ProtoVersion,
 			Pending: w.Pending, Fingerprint: w.Fingerprint, FingerprintWords: w.FingerprintWords, EnrollAddr: w.EnrollAddr,
-			HubCheck: w.HubCheck, ApprovedAtOnce: w.ApprovedAtOnce, Build: w.Build, UpdateBlock: w.UpdateBlock,
+			HubCheck: w.HubCheck, ApprovedAtOnce: w.ApprovedAtOnce, Build: w.Build, OS: w.OS, UpdateBlock: w.UpdateBlock,
 			SessionHost: w.SessionHost, SessionsHidden: w.SessionsHidden, SessionHostReason: w.SessionHostReason,
 			NewSessionRefused: w.NewSessionRefused,
 			SessionsSynced:    w.SessionsSynced, SessionsListError: w.SessionsListError,

@@ -231,6 +231,33 @@ func (u *selfUpdater) update(ctx context.Context, force bool) (ops.HubUpdateResu
 		res.Reason = "the release " + rel.Tag + " names no image digest (released before 0.9.0)"
 		return res, nil
 	}
+	build, err := man.ComponentBuild("hub-image")
+	if err != nil {
+		return res, api.NewError(proto.CodeConflict, err.Error())
+	}
+	if build.Compare(cur) == 0 {
+		res.Reason = version.CarriedUpToDate(cur.String(), rel.Tag)
+		return res, nil
+	}
+	var self selfupdate.Self
+	dctx, dcancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer dcancel()
+	if u.host == nil {
+		var why string
+		self, why = selfupdate.Detect(dctx, u.docker, u.socket, u.channelTag(chk.Channel))
+		if why != "" {
+			res.Reason = why
+			return res, nil
+		}
+		if u.docker.RunsImage(dctx, self.Container, man.Image.Ref()) {
+			res.Reason = version.CarriedUpToDate(cur.String(), rel.Tag)
+			return res, nil
+		}
+	}
+	if build.Compare(cur) < 0 {
+		res.Reason = "no newer build in the channel " + chk.Channel
+		return res, nil
+	}
 	// The Hub must keep speaking with the connected Workers: refuse a release
 	// whose protocol range leaves some of them out, unless forced.
 	rng, err := man.Range()
@@ -252,13 +279,6 @@ func (u *selfUpdater) update(ctx context.Context, force bool) (ops.HubUpdateResu
 			return res, api.NewError(proto.CodeConflict, err.Error())
 		}
 		res.Queued = true
-		return res, nil
-	}
-	dctx, dcancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer dcancel()
-	self, why := selfupdate.Detect(dctx, u.docker, u.socket, u.channelTag(chk.Channel))
-	if why != "" {
-		res.Reason = why
 		return res, nil
 	}
 	if _, err := selfupdate.StartHelper(dctx, u.docker, self, man.Image.Ref(), version.Version); err != nil {

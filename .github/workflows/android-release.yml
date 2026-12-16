@@ -3,8 +3,8 @@
 # full release. Actions are pinned to commit SHAs (the comment gives the tag).
 #
 # The tag android-vX.Y.Z builds the APK version X.Y.Z (versionName X.Y.Z, the
-# same version code as a full vX.Y.Z would have) through android-apk.yml, the
-# same build and signing job the full release uses. It publishes a GitHub
+# same version code as a full vX.Y.Z would have) while the host tests run.
+# It shares the full release's build and signing workflows. It publishes a GitHub
 # release "android-vX.Y.Z" with exactly three assets:
 #
 #   minion-android-X.Y.Z.apk      the signed universal APK
@@ -42,23 +42,7 @@ env:
   COSIGN_VERSION: v3.1.4
 
 jobs:
-  version:
-    name: APK version from the tag
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    steps:
-      - name: The tag must be android-vX.Y.Z
-        id: version
-        env:
-          TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          echo "$TAG" | grep -Eq '^android-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-          echo "version=${TAG#android-}" >> "$GITHUB_OUTPUT"
-
-  # The Go Worker inside the APK is tested on this exact commit first, with
+  # The Go Worker inside the APK is tested on this exact commit, with
   # the commands of ci.yml's vet and race test jobs.
   tests:
     name: go vet (host and android) and go test -race -tags tmux
@@ -81,23 +65,32 @@ jobs:
           set -euo pipefail
           go vet ./...
           # Every package of this module that the Worker in the APK links.
-          GOOS=android GOARCH=arm64 go vet $(GOOS=android GOARCH=arm64 go list -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}' ./cmd/minion)
+          packages=$(GOOS=android GOARCH=arm64 go list -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}' ./cmd/minion)
+          mapfile -t android_packages < <(awk NF <<< "$packages")
+          GOOS=android GOARCH=arm64 go vet "${android_packages[@]}"
       - name: go test -race -tags tmux ./...
         run: make test-race TAGS=tmux
 
   android-apk:
-    name: signed Android Worker APK
-    needs: [version, tests]
+    name: unsigned Android Worker APK
     uses: ./.github/workflows/android-apk.yml
     with:
-      version: ${{ needs.version.outputs.version }}
+      version: ${{ github.ref_name }}
+      build_only: true
+
+  sign:
+    name: signed Android Worker APK
+    needs: [tests, android-apk]
+    uses: ./.github/workflows/android-sign.yml
+    with:
+      version: ${{ github.ref_name }}
     secrets:
       MINION_ANDROID_KEYSTORE_BASE64: ${{ secrets.MINION_ANDROID_KEYSTORE_BASE64 }}
       MINION_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MINION_ANDROID_KEYSTORE_PASSWORD }}
 
   release:
     name: publish the APK-only release
-    needs: [version, android-apk]
+    needs: sign
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -105,7 +98,6 @@ jobs:
       id-token: write # keyless cosign signature (GitHub OIDC)
     env:
       TAG: ${{ github.ref_name }}
-      VERSION: ${{ needs.version.outputs.version }}
       SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/android-release.yml@${{ github.ref }}
       OIDC_ISSUER: https://token.actions.githubusercontent.com
     steps:
@@ -120,7 +112,7 @@ jobs:
       - name: Exactly the APK, its checksums.txt and the signature bundle
         run: |
           set -euo pipefail
-          apk="minion-android-${VERSION#v}.apk"
+          apk="minion-android-${TAG#android-v}.apk"
           [ "$(ls android-dist)" = "$apk" ] || { echo "expected only $apk in android-dist" >&2; ls -l android-dist >&2; exit 1; }
           mkdir dist
           cp "android-dist/$apk" "dist/$apk"
@@ -146,13 +138,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          apk="minion-android-${VERSION#v}.apk"
-          notes="Android Worker app only: minion-android-${VERSION#v}.apk (version ${VERSION#v}).
+          version="${TAG#android-v}"
+          apk="minion-android-$version.apk"
+          notes="Android Worker app only: $apk (version $version).
           No Hub, Worker binary, container image or install script is part of this release.
           Verify: cosign verify-blob --bundle checksums.txt.sigstore.json --certificate-identity ${SIGNER_IDENTITY} --certificate-oidc-issuer ${OIDC_ISSUER} checksums.txt && sha256sum -c checksums.txt"
           gh release create "$TAG" "dist/$apk" dist/checksums.txt dist/checksums.txt.sigstore.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft --latest=false \
-            --title "Minion Android app ${VERSION#v} ($TAG)" --notes "$notes"
+            --title "Minion Android app $version ($TAG)" --notes "$notes"
           names=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name] | sort | join(" ")')
           [ "$names" = "checksums.txt checksums.txt.sigstore.json $apk" ] || { echo "unexpected assets: $names" >&2; exit 1; }
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest=false

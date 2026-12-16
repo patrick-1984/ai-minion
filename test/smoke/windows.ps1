@@ -47,7 +47,15 @@ if (Test-Path -LiteralPath $manifestPath) {
         Fail "release-manifest.json does not describe schema 1 release $Tag"
     }
     if ($manifest.Contains('components')) {
-        $workerVersion = $manifest.components.worker
+        $components = $manifest.components
+        if ($components -isnot [System.Collections.IDictionary]) {
+            Fail 'release-manifest.json has an invalid components object'
+        }
+        $workerVersion = if ($components.Keys -ccontains 'worker-windows') {
+            $components['worker-windows']
+        } else {
+            $components['worker']
+        }
         if ($workerVersion -isnot [string] -or $workerVersion -cnotmatch $tagPattern) {
             Fail 'release-manifest.json has an invalid Worker version'
         }

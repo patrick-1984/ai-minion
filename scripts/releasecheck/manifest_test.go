@@ -16,6 +16,11 @@ type manifestDoc struct {
 	Artifacts     []struct{ Name, Sha256 string }
 }
 
+var artifactGroups = []string{
+	"hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages",
+	"android-apk", "tray-linux", "tray-windows", "tray-macos",
+}
+
 func manifestScript(t *testing.T) string {
 	t.Helper()
 	needTools(t, "bash", "python3", "sha256sum")
@@ -67,10 +72,19 @@ func TestReleaseManifestContent(t *testing.T) {
 	if m.Schema != 1 || m.Version != "v0.1.0-rc.1" || m.ProtocolRange.Min != "1.0" || m.ProtocolRange.Max != "1.2" {
 		t.Errorf("header = %+v", m)
 	}
-	for _, component := range []string{"hub", "worker", "android", "tray"} {
+	if len(m.Components) != len(artifactGroups) {
+		t.Errorf("unexpected build tags: %v", m.Components)
+	}
+	last := -1
+	for _, component := range artifactGroups {
 		if m.Components[component] != m.Version {
 			t.Errorf("%s build tag = %q, want %q", component, m.Components[component], m.Version)
 		}
+		index := strings.Index(string(raw), `"`+component+`":`)
+		if index <= last {
+			t.Errorf("%s is out of order in the manifest", component)
+		}
+		last = index
 	}
 	want := []struct{ Name, Sha256 string }{
 		{"bootstrap.sh", sha256Hex(body)},
@@ -99,20 +113,34 @@ func TestReleaseManifestContent(t *testing.T) {
 func TestReleaseManifestRecordsMixedBuildTags(t *testing.T) {
 	script := manifestScript(t)
 	sums := writeChecksums(t, shaA+"  minion_0.35.1_linux_amd64.tar.gz")
-	args := []string{script, "--version", "v0.35.1", "--protocol-min", "3.0", "--protocol-max", "3.0",
+	args := []string{script, "--version", "v0.35.1-rc.2", "--protocol-min", "3.0", "--protocol-max", "3.0",
 		"--checksums", sums, "--output", "-", "--components"}
-	components := `{"hub":"v0.35.1","worker":"v0.35.0","android":"v0.35.1","tray":"v0.34.1"}`
+	components := `{
+		"tray-macos":"v0.34.1", "tray-windows":"v0.35.0", "tray-linux":"v0.35.0",
+		"android-apk":"v0.35.1-rc.2", "worker-packages":"v0.35.0", "worker-windows":"v0.35.0",
+		"worker-macos":"v0.34.1", "worker-linux":"v0.35.0", "hub-image":"v0.35.0"
+	}`
 	res := run(t, "", nil, "bash", append(args, components)...)
 	var m manifestDoc
 	if res.code != 0 || json.Unmarshal([]byte(res.stdout), &m) != nil {
 		t.Fatalf("exit %d: %s", res.code, res.combined())
 	}
-	if m.Components["worker"] != "v0.35.0" || m.Components["tray"] != "v0.34.1" {
+	if m.Components["worker-linux"] != "v0.35.0" || m.Components["worker-macos"] != "v0.34.1" ||
+		m.Components["android-apk"] != "v0.35.1-rc.2" || m.Components["tray-macos"] != "v0.34.1" {
 		t.Errorf("component build tags = %v", m.Components)
 	}
-	for _, invalid := range []string{`{"hub":"v0.35.1"}`, strings.Replace(components, "v0.34.1", "v0.36.0", 1)} {
+	for _, replacement := range []string{"v0.35.1", "v0.36.0", "v0.34.1-rc.1", "v0.35.1-rc.1"} {
+		invalid := strings.Replace(components, "v0.34.1", replacement, 1)
 		if res := run(t, "", nil, "bash", append(args, invalid)...); res.code == 0 {
 			t.Errorf("accepted invalid component tags: %s", invalid)
+		}
+	}
+	for _, invalid := range []string{
+		"", `{"hub-image":"v0.35.0"}`, strings.Replace(components, "tray-macos", "tray", 1),
+		strings.Replace(components, "}", `, "worker":"v0.35.0"}`, 1),
+	} {
+		if res := run(t, "", nil, "bash", append(args, invalid)...); res.code == 0 {
+			t.Errorf("accepted invalid component keys: %s", invalid)
 		}
 	}
 }

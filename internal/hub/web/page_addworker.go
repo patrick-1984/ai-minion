@@ -36,6 +36,9 @@ func addWorkerData(_ *http.Request, _ OpCaller, u pageUser) (any, error) {
 		Validities:      codeValidityChoices(u.Admin), MaxUses: maxCodeUses(u.Admin), Admin: u.Admin,
 	}
 	if tag := installerTag(); tag != "" {
+		if build, ok := updateTarget("android"); ok {
+			tag = build
+		}
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidInstallerLine(tag))
 	}
 	return p, nil

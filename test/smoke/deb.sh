@@ -23,7 +23,7 @@ arch=${3:-amd64}
 smoke_require_tag "$tag"
 case "$arch" in amd64 | arm64) ;; *) smoke_die "unsupported deb architecture '$arch'" ;; esac
 
-worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker)
+worker_version=$(smoke_component_version "$assets/release-manifest.json" "$tag" worker-packages)
 deb=$(smoke_one_file "$assets" "minion_*_${arch}.deb")
 smoke_log "deb smoke test: $(basename "$deb") on debian:13 ($arch)"
 

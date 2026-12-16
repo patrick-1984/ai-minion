@@ -318,30 +318,35 @@ func (u *selfUpdate) run(ctx context.Context, tag string, hub *version.ProtoRang
 		fail(err)
 		return
 	}
-	mine = pendingRecord{From: version.Version, To: tag, At: u.now()}
-	pendingMu.Lock()
-	prev, hadPrev = readPending(u.stateDir)
-	err = writePending(u.stateDir, mine)
-	pendingMu.Unlock()
-	if err != nil {
-		fail(fmt.Errorf("cannot write the update guard, so no rollback would be possible: %w", err))
-		return
+	beforeReplace := func(build string) error {
+		mine = pendingRecord{From: version.Version, To: build, At: u.now()}
+		pendingMu.Lock()
+		defer pendingMu.Unlock()
+		prev, hadPrev = readPending(u.stateDir)
+		if err := writePending(u.stateDir, mine); err != nil {
+			return fmt.Errorf("cannot write the update guard, so no rollback would be possible: %w", err)
+		}
+		wrote = true
+		return nil
 	}
-	wrote = true
-	u.log.Debug("worker update: crash guard written; downloading, verifying and installing", "to", tag,
+	u.log.Debug("worker update: downloading, verifying and installing", "to", tag,
 		"hub_proto_min", hub.Min.String(), "hub_proto_max", hub.Max.String())
-	r, err := inst.Run(ctx, version.Options{Selector: sel, Current: version.Version, HubRange: hub, ExecPath: u.exe})
-	u.log.Debug("worker update: installer finished", "to", tag, "installed", r.Tag, "up_to_date", r.UpToDate, "error", errString(err))
+	r, err := inst.Run(ctx, version.Options{Selector: sel, Current: version.Version, HubRange: hub, ExecPath: u.exe, BeforeReplace: beforeReplace})
+	u.log.Debug("worker update: installer finished", "to", tag, "build", r.Build, "up_to_date", r.UpToDate, "error", errString(err))
 	if err != nil {
 		fail(err)
 		return
 	}
 	if r.UpToDate {
-		fail(errors.New("already on " + r.Tag))
+		reason := "already on " + r.Build
+		if r.Build != r.Tag {
+			reason = version.CarriedUpToDate(r.Build, r.Tag)
+		}
+		fail(errors.New(reason))
 		return
 	}
-	u.setState(ops.UpdateStateRestarting, version.Version, r.Tag, "")
-	u.log.Info("worker updated; restarting", "from", version.Version, "to", r.Tag)
+	u.setState(ops.UpdateStateRestarting, version.Version, r.Build, "")
+	u.log.Info("worker updated; restarting", "from", version.Version, "to", r.Build)
 	if failed != nil { // wake the handler: the answer goes out before the restart
 		select {
 		case failed <- "":
