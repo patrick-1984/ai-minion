@@ -374,4 +374,41 @@ class UpdateChecksTest {
         assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = false, committedLocked = false))
         assertTrue(SelfUpdateRules.autoTrySpent(autoRetried = true, unlockRetry = false, committedLocked = true))
     }
+
+    // The tablet: installer of record com.google.android.packageinstaller, unlocked, Minion open, still "Permission denied".
+    @Test fun silentSessionOnlyWhereMinionOwnsTheApp() {
+        val own = "cc.nasz.minion"
+        assertFalse(UpdateChecks.commitSilently(36, "com.google.android.packageinstaller", null, own, false))
+        assertFalse(UpdateChecks.commitSilently(36, null, null, own, false))
+        assertTrue(UpdateChecks.commitSilently(36, own, null, own, false))
+        assertTrue(UpdateChecks.commitSilently(34, "com.google.android.packageinstaller", own, own, false))
+        // Before API 31 nothing is silent; after a refused silent session never again for that attempt.
+        assertFalse(UpdateChecks.commitSilently(30, own, own, own, false))
+        assertFalse(UpdateChecks.commitSilently(36, own, own, own, true))
+    }
+
+    @Test fun permissionDeniedRetriesOnceWithUserAction() {
+        val msg = "INSTALL_FAILED_ABORTED: Permission denied"
+        val abort = InstallOutcome.FAILURE_ABORTED
+        // A silent session: once more at once with Android's confirmation, in front or not.
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, SelfUpdateRules.onDenied(abort, msg, false, true, false))
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, SelfUpdateRules.onDenied(abort, msg, false, true, true))
+        // The session that asked for the confirmation: held until unlock in the background, else its own final code.
+        assertEquals(SelfUpdateRules.Denied.HOLD_UNTIL_UNLOCK, SelfUpdateRules.onDenied(abort, msg, false, false, true))
+        assertEquals(SelfUpdateRules.Denied.FINAL, SelfUpdateRules.onDenied(abort, msg, false, false, false))
+        assertEquals("os_denied_silent_install", SelfUpdateRules.OS_DENIED_SILENT_INSTALL)
+        // Other results keep their classification.
+        assertEquals(SelfUpdateRules.Denied.NONE, SelfUpdateRules.onDenied(abort, msg, true, true, false))
+        assertEquals(SelfUpdateRules.Denied.NONE, SelfUpdateRules.onDenied(abort, "User rejected permissions", false, true, false))
+        assertEquals(SelfUpdateRules.Denied.NONE, SelfUpdateRules.onDenied(InstallOutcome.FAILURE_BLOCKED, msg, false, true, false))
+        assertEquals(SelfUpdateRules.Denied.NONE, SelfUpdateRules.onDenied(null, msg, false, true, false))
+    }
+
+    // Gate: the confirmation retry after a refused silent session does not wait for the silent-update gap.
+    @Test fun silentGapAppliesOnlyToSilentSessions() {
+        val wait = 50_000L
+        assertEquals(Step.WAIT_THROTTLE, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, false, wait, silent = true).first)
+        assertEquals(Step.INSTALL, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, false, wait, silent = false).first)
+        assertEquals(Step.INSTALL, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, true, wait, silent = false).first)
+    }
 }

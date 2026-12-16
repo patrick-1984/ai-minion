@@ -358,8 +358,12 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         // A press of Install update (legacy Ask) stays with the attempt while it waits for the go-ahead.
         // The approval stays with the attempt while it waits for the gap or the go-ahead (Gate A #20).
         val requested = userRequested || (a.state == READY || a.state == WAITING_THROTTLE) && a.userRequested
+        // Android's silent-update gap applies only to a session that asks for no user action (Gate: interactive retry).
+        val silentNext = if (a.state == READY && a.prepared) a.askedSilent else facts().let {
+            UpdateChecks.commitSilently(Build.VERSION.SDK_INT, it.installer, it.updateOwner, app.packageName, a.forceUserAction)
+        }
         val (step, reason) = UpdateChecks.decide(
-            policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, requested, wait,
+            policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, requested, wait, silentNext,
         )
         val prepared = a.state == READY && a.prepared && a.sessionId >= 0 && sessionLive(a.sessionId)
         val next = SelfUpdateRules.next(prepared, SelfUpdateRules.commitGranted(p.commitOk, p.commitAt, a.readyAt, System.currentTimeMillis()),
@@ -437,12 +441,18 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         }
         // AND-20: the candidate's own target, known only once the signed candidate passed its checks.
         incomingTarget = facts?.targetSdk?.takeIf { it > 0 }
-        val silent = Build.VERSION.SDK_INT >= 31
+        // Ask for no user action only where Android can grant it: Minion is its own installer of record or
+        // update owner. Otherwise (another installer, or unknown) Android's normal confirmation is requested: some
+        // builds (HyperOS) abort a no-user-action session of a non-owner with "Permission denied" instead of asking.
+        val f = facts()
+        val silent = UpdateChecks.commitSilently(Build.VERSION.SDK_INT, f.installer, f.updateOwner, app.packageName, a.forceUserAction)
+        a = a.copy(askedSilent = silent)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
             setInstallReason(PackageManager.INSTALL_REASON_USER)
             // Never setRequestUpdateOwnership on an update (AND-03: initial installs only, and it needs a permission).
-            if (silent) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(if (silent) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                else PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
         }
         var sessionId = -1
         try {
@@ -465,7 +475,9 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                 // The session id is durable before anything is written to it (AND-03).
                 a = a.copy(sessionId = sessionId)
                 if (!setAttempt(a)) error("Minion could not store the update attempt (storage full?)")
-                journal("update_session_created", "id=${a.id} session=$sessionId version_code=${a.versionCode} try=${a.tries}")
+                journal("update_session_created", "id=${a.id} session=$sessionId version_code=${a.versionCode} try=${a.tries} " +
+                    "user_action=${if (silent) "not_required" else "required"} installer=${f.installer} update_owner=${f.updateOwner} " +
+                    "can_request_installs=${f.sourcePermission}")
                 installer.openSession(sessionId).use { session ->
                     val digest = MessageDigest.getInstance("SHA-256")
                     session.openWrite("base.apk", 0, length).use { out ->
@@ -519,7 +531,8 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val wait = UpdateChecks.throttleWait(
             preferences.getLong(LAST_SILENT, 0), preferences.getInt(LAST_BOOT, -1), SystemClock.uptimeMillis(), bootCount(),
         )
-        val (step, reason) = UpdateChecks.decide(policy, selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, userRequested, wait)
+        val (step, reason) = UpdateChecks.decide(policy, selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, userRequested, wait,
+            start.askedSilent)
         if (step != Step.INSTALL) {
             runCatching { installer.abandonSession(start.sessionId) }
             setAttempt(start.copy(state = stateOf(step), reason = reason, reasonCode = step.name.lowercase(), sessionId = -1,
@@ -536,13 +549,14 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                     finish(start.copy(sessionId = -1), FAILED, "persist_failed", "Minion could not store the update attempt (storage full?)")
                     return
                 }
-                if (Build.VERSION.SDK_INT >= 31) {
+                if (Build.VERSION.SDK_INT >= 31 && a.askedSilent) {
                     // Android records its throttle before the install ends.
                     preferences.edit().putLong(LAST_SILENT, SystemClock.uptimeMillis()).putInt(LAST_BOOT, bootCount()).commit()
                 }
                 sessionGone = false
                 unlockSeen = false
-                journal("update_commit", "id=${a.id} session=${a.sessionId} ${device.detail()}")
+                journal("update_commit", "id=${a.id} session=${a.sessionId} silent=${a.askedSilent} " +
+                    "can_request_installs=$canInstall ${device.detail()}")
                 session.commit(statusSender(start.sessionId).intentSender)
             }
         } catch (e: Exception) {
@@ -593,10 +607,29 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             }
             return
         }
-        if (SelfUpdateRules.blockedInBackground(code, message, confirmationUnavailable = false, cancelRequested = a.cancelRequested,
-                background = a.committedInBackground || device.background)) {
-            heldBack(a.copy(osStatus = code, osMessage = message.take(200), blockingPackage = other.take(200)), device)
-            return
+        val withOs = a.copy(osStatus = code, osMessage = message.take(200), blockingPackage = other.take(200))
+        when (SelfUpdateRules.onDenied(code, message, a.cancelRequested, a.askedSilent, a.committedInBackground || device.background)) {
+            SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION -> {
+                // Android refused the no-user-action session: once more at once, asking for Android's confirmation.
+                journal("update_retry", "id=${a.id} trigger=user_action_required ${device.detail()}")
+                // A failed store keeps the stored callback for a later replay (Gate: no re-drain loop).
+                if (!setAttempt(withOs.copy(state = "new", reason = "Android refused the silent update; running it again with Android's confirmation",
+                    reasonCode = "retry_with_user_action", sessionId = -1, committed = false, prepared = false, readyAt = 0,
+                    tries = maxOf(0, a.tries - 1), forceUserAction = true))) return
+                evaluate(requestedNow = a.userRequested, boundKey = if (a.userRequested) a.key else null)
+                return
+            }
+            SelfUpdateRules.Denied.HOLD_UNTIL_UNLOCK -> {
+                heldBack(withOs, device)
+                return
+            }
+            SelfUpdateRules.Denied.FINAL -> {
+                val why = "Android refused the update with \"Permission denied\" also when asked to confirm it on the device" +
+                    if (canInstall) "" else "; allow Minion under Install unknown apps (Minion: Set up this device), then retry the update"
+                finish(withOs, OS_BLOCKED, SelfUpdateRules.OS_DENIED_SILENT_INSTALL, why)
+                return
+            }
+            SelfUpdateRules.Denied.NONE -> Unit
         }
         val o = InstallOutcome.of(code, message, other, a.cancelRequested)
         val state = when (o.kind) {
@@ -981,6 +1014,10 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val committedInBackground: Boolean = false,
         /** The one automatic run after a hold-back in the background was used. */
         val autoRetried: Boolean = false,
+        /** The session asked Android for no user action (silent). */
+        val askedSilent: Boolean = false,
+        /** Android refused a silent session: every later session of this attempt asks for Android's confirmation. */
+        val forceUserAction: Boolean = false,
         /** This run was started by an unlock (the automatic try). */
         val unlockRetry: Boolean = false,
         /** The last commit happened with the screen off or the device locked. */
@@ -1000,6 +1037,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                 .putLong("a_prompted", promptedAt).putLong("a_ui_at", uiAt).putLong("a_finished", finishedAt)
                 .putLong("a_installed", installedAt).putBoolean("a_prepared", prepared)
                 .putBoolean("a_commit_bg", committedInBackground).putBoolean("a_auto_retried", autoRetried)
+                .putBoolean("a_silent", askedSilent).putBoolean("a_user_action", forceUserAction)
                 .putBoolean("a_unlock_retry", unlockRetry).putBoolean("a_commit_locked", committedLocked).commit()
         }
 
@@ -1007,7 +1045,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             private val KEYS = listOf("a_id", "a_code", "a_sha", "a_version", "a_tag", "a_state", "a_reason", "a_tries", "a_session",
                 "a_user", "a_code_reason", "a_committed", "a_ui_req", "a_ui", "a_cancel", "a_recreated", "a_os", "a_os_msg", "a_other",
                 "a_created", "a_committed_at", "a_prompted", "a_ui_at", "a_finished", "a_installed", "a_prepared", "a_commit_bg",
-                "a_auto_retried", "a_unlock_retry", "a_commit_locked")
+                "a_auto_retried", "a_unlock_retry", "a_commit_locked", "a_silent", "a_user_action")
 
             fun of(p: PendingApk) = Attempt(p.id, p.versionCode, p.sha256, p.version, p.tag, "new")
 
@@ -1034,6 +1072,8 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                     committedInBackground = p.getBoolean("a_commit_bg", false),
                     autoRetried = p.getBoolean("a_auto_retried", false),
                     unlockRetry = p.getBoolean("a_unlock_retry", false),
+                    askedSilent = p.getBoolean("a_silent", false),
+                    forceUserAction = p.getBoolean("a_user_action", false),
                     committedLocked = p.getBoolean("a_commit_locked", false),
                 )
             }
