@@ -49,6 +49,8 @@ internal data class AppArchiveFacts(
 internal data class InstalledApp(
     val versionCode: Long,
     val signers: List<String>,
+    /** SHA-256 of the installed APK (a single base.apk); null when unknown (split APKs, unreadable). */
+    val apkSha256: String? = null,
 )
 
 /**
@@ -153,6 +155,8 @@ internal object AppInstallChecks {
         data class Refuse(val reason: String) : Decision()
         /** The checks could not run (a failed lookup): a failure, not a refusal of the APK. */
         data class Fail(val reason: String) : Decision()
+        /** The same version is installed, but not provably these bytes (Gate A #10): nothing is installed or claimed. */
+        data class Conflict(val reason: String, val code: String) : Decision()
     }
 
     /**
@@ -164,7 +168,7 @@ internal object AppInstallChecks {
         decide(facts, own, installed?.let { InstalledLookup.Visible(it) } ?: InstalledLookup.Absent, intent)
 
     /** [decide] on what the lookup of the installed package found (AND-16). */
-    fun decide(facts: AppArchiveFacts?, own: String, lookup: InstalledLookup, intent: String): Decision {
+    fun decide(facts: AppArchiveFacts?, own: String, lookup: InstalledLookup, intent: String, apkSha256: String? = null): Decision {
         if (facts == null || facts.packageName.isNullOrBlank()) return Decision.Refuse("Android cannot read the APK")
         if (facts.packageName == own) return Decision.Refuse("Minion updates itself with its own update path")
         if (facts.signers.isEmpty()) return Decision.Refuse("the APK has no signer")
@@ -189,7 +193,18 @@ internal object AppInstallChecks {
         if (facts.versionCode == installed.versionCode) {
             return when (intent) {
                 INTENT_REINSTALL -> Decision.Install
-                INTENT_INSTALL -> Decision.AlreadyInstalled
+                // Gate A #10: "already installed" only for the very bytes installed; same version and signer alone
+                // do not prove it.
+                INTENT_INSTALL -> when {
+                    apkSha256 != null && installed.apkSha256 != null && UpdateChecks.normalizeDigest(installed.apkSha256) ==
+                        UpdateChecks.normalizeDigest(apkSha256) -> Decision.AlreadyInstalled
+                    installed.apkSha256 != null && apkSha256 != null -> Decision.Conflict(
+                        "version code ${installed.versionCode} of ${facts.packageName} is installed with other bytes from the same " +
+                            "signer; install it again with reinstall to replace it", "same_version_conflict")
+                    else -> Decision.Conflict(
+                        "version code ${installed.versionCode} of ${facts.packageName} is installed; whether it is this APK is " +
+                            "unknown; install it again with reinstall to replace it", "same_version_unknown")
+                }
                 else -> Decision.Refuse("already installed at this version; this request accepts only an update")
             }
         }

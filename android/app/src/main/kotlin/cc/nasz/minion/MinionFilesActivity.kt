@@ -211,7 +211,8 @@ class MinionFilesActivity : Activity() {
                             MinionFilesRules.signedCandidateLine(v.requestPresent, v.version, v.state, v.reason, v.offer)
                         // Only an actionable signed candidate gets a button, named after it.
                         if (v.offer && v.requestKey.isNotEmpty()) {
-                            actions.addView(button("Install signed update ${v.version}".trim()) { signedUpdate() })
+                            val shown = v.requestKey
+                            actions.addView(button("Install signed update ${v.version}".trim()) { signedUpdate(shown) })
                         }
                     }
                 }
@@ -237,10 +238,16 @@ class MinionFilesActivity : Activity() {
 
     // AND-02 (D14): Minion itself only through the signed Update. The copied file is never installed; the row shows
     // the signed candidate the Worker staged and its state, and its action is bound to that one request.
-    private fun signedUpdate() {
+    // Gate A #19: the button acts only on the candidate it showed; a changed request refreshes the list instead.
+    private fun signedUpdate(shown: String) {
         val v = ApkUpdater.get(this).view
+        if (!MinionFilesRules.boundCandidate(shown, v.requestKey, v.offer)) {
+            showMessage("The staged Minion update changed; the list now shows the current one.")
+            load("")
+            return
+        }
         showMessage(MinionFilesRules.signedCandidateLine(v.requestPresent, v.version, v.state, v.reason, v.offer))
-        if (v.offer && v.requestKey.isNotEmpty()) ApkUpdater.get(this).installNow(v.requestKey)
+        ApkUpdater.get(this).installNow(shown)
     }
 
     private fun export(file: FileRow) {

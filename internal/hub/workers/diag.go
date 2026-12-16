@@ -227,6 +227,7 @@ func (d *Diag) handle(ctx context.Context, w store.WorkerRow, raw json.RawMessag
 	d.mu.Unlock()
 	if status != nil {
 		d.saveStatus(cur, status, now)
+		d.applyUpdateReadiness(w.ID, status)
 	}
 	if a.ReplayConn != "" && len(a.Replay) > 0 && (cur == nil || a.ReplayConn != cur.gen.ID) {
 		d.replay(ctx, w, a.ReplayConn, cleanRecords(a.Replay))
@@ -430,4 +431,23 @@ func cleanRecords(in []proto.DiagRecord) []proto.DiagRecord {
 		out = append(out, c)
 	}
 	return out
+}
+
+// applyUpdateReadiness carries the app's Updates setting of a live device
+// status to the Worker's online record (Gate A #11): Off blocks self-update
+// at once, turning it on again lifts that block, without a reconnect.
+func (d *Diag) applyUpdateReadiness(workerID string, status json.RawMessage) {
+	var doc struct {
+		Install *struct {
+			UpdatePolicy string `json:"update_policy"`
+		} `json:"install"`
+	}
+	if d.reg == nil || json.Unmarshal(status, &doc) != nil || doc.Install == nil || doc.Install.UpdatePolicy == "" {
+		return
+	}
+	on, ok := d.reg.Get(workerID)
+	if !ok {
+		return
+	}
+	d.reg.SetAndroidUpdatesOff(workerID, on.TranscriptHash, doc.Install.UpdatePolicy == "off")
 }

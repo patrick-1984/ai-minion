@@ -70,6 +70,14 @@ class MinionFilesRulesTest {
         assertTrue(MinionFilesRules.signedCandidateLine(true, "v0.36.0", ApkUpdater.WAITING_THROTTLE, "", false).contains("60 s"))
     }
 
+    // Gate A #19: a button bound to candidate A never starts candidate B.
+    @Test fun boundCandidate() {
+        assertTrue(MinionFilesRules.boundCandidate("a|1|x", "a|1|x", true))
+        assertFalse(MinionFilesRules.boundCandidate("a|1|x", "b|2|y", true))
+        assertFalse(MinionFilesRules.boundCandidate("a|1|x", "a|1|x", false))
+        assertFalse(MinionFilesRules.boundCandidate("", "", true))
+    }
+
     @Test fun lines() {
         assertEquals("n.apk: Android asks to confirm it on this device (job j1)",
             MinionFilesRules.installLine("n.apk", "waiting_for_android", "Android asks", "j1"))

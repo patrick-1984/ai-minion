@@ -158,12 +158,26 @@ class AppInstallChecksTest {
     // AND-15: a repeated Install of the installed version reports already installed; only a deliberate
     // reinstall installs it again; update_only refuses it.
     @Test fun sameVersionFollowsTheIntent() {
-        val installed = InstalledApp(5, listOf(key))
-        assertEquals(AppInstallChecks.Decision.AlreadyInstalled, AppInstallChecks.decide(facts(code = 5), own, installed, INSTALL))
+        val apk = "a".repeat(64)
+        val installed = InstalledApp(5, listOf(key), apkSha256 = apk)
+        assertEquals(AppInstallChecks.Decision.AlreadyInstalled,
+            AppInstallChecks.decide(facts(code = 5), own, InstalledLookup.Visible(installed), INSTALL, apk.uppercase()))
         assertNull(AppInstallChecks.problem(facts(code = 5), own, installed, INSTALL))
         assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(code = 5), own, installed, REINSTALL))
         assertEquals("already installed at this version; this request accepts only an update",
             AppInstallChecks.problem(facts(code = 5), own, installed, UPDATE_ONLY))
+    }
+
+    // Gate A #10: same version and signer, other bytes (or bytes not known): a conflict, never "already installed".
+    @Test fun sameVersionOtherBytesIsAConflict() {
+        val other = AppInstallChecks.decide(facts(code = 5), own,
+            InstalledLookup.Visible(InstalledApp(5, listOf(key), apkSha256 = "b".repeat(64))), INSTALL, "a".repeat(64))
+        assertEquals("same_version_conflict", (other as AppInstallChecks.Decision.Conflict).code)
+        val unknown = AppInstallChecks.decide(facts(code = 5), own, InstalledLookup.Visible(InstalledApp(5, listOf(key))), INSTALL, "a".repeat(64))
+        assertEquals("same_version_unknown", (unknown as AppInstallChecks.Decision.Conflict).code)
+        // A deliberate reinstall still installs.
+        assertEquals(AppInstallChecks.Decision.Install, AppInstallChecks.decide(facts(code = 5), own,
+            InstalledLookup.Visible(InstalledApp(5, listOf(key), apkSha256 = "b".repeat(64))), REINSTALL, "a".repeat(64)))
     }
 
     @Test fun updateWithTheSameSignerIsAccepted() {

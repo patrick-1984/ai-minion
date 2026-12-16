@@ -107,4 +107,8 @@ internal object MinionFilesRules {
         }
         return "Signed Minion $v: $what" + if (reason.isBlank()) "." else " ($reason)."
     }
+
+    /** Whether a button that showed candidate [shown] may act now: the same request, still actionable (Gate A #19). */
+    fun boundCandidate(shown: String, current: String, actionable: Boolean): Boolean =
+        shown.isNotEmpty() && shown == current && actionable
 }
