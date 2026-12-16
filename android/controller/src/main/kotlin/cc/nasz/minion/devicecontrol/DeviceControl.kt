@@ -485,8 +485,11 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
     private fun discoveryFailed() {
         lastCode = "discovery_failed"; lastError = "Android could not start the search for the adb endpoint; Minion tries again"
         changed()
-        if (!enabled || !discoveryRetries.take()) return
-        retryTimer.postDelayed({ background.execute { runCatching { restartDiscovery() } } }, 5_000L)
+        if (!enabled) return
+        // Re-check B residual 20: the bounded retry restarts discovery itself, outside the network-change backoff
+        // window, so it cannot fall inside that window and vanish.
+        val delay = discoveryRetries.nextDelayMs() ?: return
+        retryTimer.postDelayed({ background.execute { runCatching { if (enabled) { stopDiscovery(); startDiscovery() } } } }, delay)
     }
 
     /** AND-34: discovery again after a network change or a failed attempt, with a growing pause. */

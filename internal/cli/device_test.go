@@ -86,3 +86,18 @@ func TestAppsInstallUnattended(t *testing.T) {
 		t.Fatalf("args = %s", c.Args)
 	}
 }
+
+// Re-check B residual 15: the CLI shows the controller's package state; a
+// retained-uninstalled record never reads as visible or enabled.
+func TestDevicePackageStateText(t *testing.T) {
+	yes, no := true, false
+	if got := packageState(ops.DevicePackage{State: "retained_uninstalled", Hidden: &no, Enabled: &yes}); got != "not installed (data retained)" {
+		t.Fatalf("retained = %q", got)
+	}
+	if got := packageState(ops.DevicePackage{State: "hidden", Hidden: &yes, Enabled: &yes}); got != "hidden, enabled" {
+		t.Fatalf("hidden = %q", got)
+	}
+	if got := packageState(ops.DevicePackage{State: "hidden"}); got != "hidden" {
+		t.Fatalf("hidden without flags = %q", got)
+	}
+}

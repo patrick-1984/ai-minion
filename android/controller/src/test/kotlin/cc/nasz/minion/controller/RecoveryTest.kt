@@ -11,8 +11,9 @@ class RecoveryTest {
     @get:Rule val tmp = TemporaryFolder()
 
     @Test fun inference() {
-        assertEquals("installed", Recovery.outcome(installedBefore = 1, installedNow = 2, wanted = 2))
-        assertEquals("installed", Recovery.outcome(installedBefore = 0, installedNow = 2, wanted = 2))
+        // Re-check B new 2: a changed version proves nothing without the authorized bytes.
+        assertEquals("interrupted", Recovery.outcome(installedBefore = 1, installedNow = 2, wanted = 2))
+        assertEquals("installed", Recovery.outcome(installedBefore = 0, installedNow = 2, wanted = 2, shaNow = "s", wantedSha = "s"))
         // A same-version reinstall: the version was there already.
         assertEquals("interrupted", Recovery.outcome(installedBefore = 2, installedNow = 2, wanted = 2))
         assertEquals("interrupted", Recovery.outcome(installedBefore = 1, installedNow = 1, wanted = 2))

@@ -333,15 +333,30 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
     }
 
     /** One step of a managed job: commit with the Hub's authorization, then poll the controller's outcome. */
+    /** When the controller stopped answering a managed job, by job id (re-check B residual 04). */
+    private val controllerSilentSince = HashMap<String, Long>()
+
     private fun advanceManaged(job: AppJob, h: HandoffJob?) {
         val client = ControllerClient.get(app)
-        when {
-            job.committed || job.state == AppJobState.INSTALLING -> client.job(job.id)?.let { applyControllerJob(job, it) }
+        val answer = when {
+            job.committed || job.state == AppJobState.INSTALLING -> client.job(job.id) ?: return silent(job)
             job.state == AppJobState.CHECKING && job.facts.isNotEmpty() && h != null && h.generation == job.generation &&
-                h.authorization.isNotEmpty() && !h.cancel -> {
-                val answer = client.commit(job.id, job.generation, h.authorization) ?: return
-                applyControllerJob(job, answer)
-            }
+                h.authorization.isNotEmpty() && !h.cancel && ManagedRoute.authorizationMatches(h.authorization, job.facts) ->
+                client.commit(job.id, job.generation, h.authorization) ?: return silent(job)
+            else -> return
+        }
+        controllerSilentSince.remove(job.id)
+        applyControllerJob(job, answer)
+    }
+
+    /** No answer from the controller: bounded, then the job fails with the reason instead of blocking the queue. */
+    private fun silent(job: AppJob) {
+        val now = System.currentTimeMillis()
+        val since = controllerSilentSince.getOrPut(job.id) { now }
+        if (ManagedRoute.silentTooLong(since, now)) {
+            controllerSilentSince.remove(job.id)
+            finish(job, AppJobState.FAILED, "the device's Minion controller stopped answering; the outcome is unknown",
+                "controller_unreachable")
         }
     }
 
@@ -359,6 +374,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             // A refusal of the call itself.
             when {
                 ManagedRoute.restage(code, reason) -> set(job.copy(state = AppJobState.QUEUED, facts = "", reason = reason, reasonCode = code))
+                // Re-check B residual 11: an authorization of earlier facts is no refusal of the job.
+                ManagedRoute.staleAuthorization(code, reason) -> Unit
                 code == "controller_busy" -> Unit
                 code == "digest_mismatch" || code == "authorization_refused" || code == "caller_refused" ->
                     finish(job, AppJobState.REFUSED, reason.ifEmpty { "the controller refused the install" }, code.ifEmpty { "refused_by_check" })

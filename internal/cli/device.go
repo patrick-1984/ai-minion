@@ -155,7 +155,15 @@ func printDeviceResult(cmd *cobra.Command, res ops.DevicePackagesResult) error {
 }
 
 func packageState(p ops.DevicePackage) string {
+	// The controller's own classification first (Gate B #15): a package
+	// uninstalled with its data kept is not installed, whatever its flags say.
+	if p.State == "retained_uninstalled" {
+		return "not installed (data retained)"
+	}
 	var parts []string
+	if p.State == "hidden" && p.Hidden == nil {
+		parts = append(parts, "hidden")
+	}
 	if p.Hidden != nil {
 		parts = append(parts, map[bool]string{true: "hidden", false: "visible"}[*p.Hidden])
 	}

@@ -79,6 +79,10 @@ object Installer {
 
     fun sessionLive(context: Context, id: Int): Boolean =
         id >= 0 && runCatching { context.packageManager.packageInstaller.getSessionInfo(id) }.getOrNull() != null
+
+    /** Android reports the session committed (API 29+). */
+    fun sessionCommitted(context: Context, id: Int): Boolean =
+        id >= 0 && runCatching { context.packageManager.packageInstaller.getSessionInfo(id)?.isCommitted }.getOrNull() == true
 }
 
 /** The commit results of the controller's sessions; stored before anything else happens (AND-41). */

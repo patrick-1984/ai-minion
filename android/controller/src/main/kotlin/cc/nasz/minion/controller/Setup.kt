@@ -305,6 +305,12 @@ object Setup {
         Intent(context, SetupRetryReceiver::class.java).setPackage(context.packageName),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
+    /** Arms the next attempt now when setup is unfinished (receivers call it before they return). */
+    fun armSuccessor(context: Context) {
+        val s = state(context)
+        if (s.extras.isNotEmpty() && !s.done) scheduleRetry(context)
+    }
+
     private fun scheduleRetry(context: Context) {
         val s = state(context)
         val delay = SetupRules.retryDelayMs(s.retries)
@@ -337,6 +343,9 @@ object SetupRules {
 /** Runs an unfinished setup again (only the controller's own alarm reaches it). */
 class SetupRetryReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Re-check B residual 10: the successor is armed here, synchronously, before onReceive returns; a process
+        // reclaimed while the attempt's thread runs keeps its next alarm.
+        Setup.armSuccessor(context.applicationContext)
         Setup.runAsync(context.applicationContext)
     }
 }

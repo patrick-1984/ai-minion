@@ -26,7 +26,10 @@ class GateBTest {
     // Gate B #4: prepared versus committed sessions, bounded missing results, same-version recovery by bytes.
     @Test fun committingSteps() {
         assertEquals(Recovery.Step.ABANDON_PREPARED, Recovery.committing(committedAtMs = 0, sessionLive = true, nowMs = 10))
-        assertEquals(Recovery.Step.ABANDON_PREPARED, Recovery.committing(committedAtMs = 0, sessionLive = false, nowMs = 10))
+        // Re-check B new 1: no marker and the session gone is uncertain (inferred from bytes, never "prepared").
+        assertEquals(Recovery.Step.INFER, Recovery.committing(committedAtMs = 0, sessionLive = false, nowMs = 10))
+        // No marker but Android reports the session committed (death right after commit(), or an old record): adopted.
+        assertEquals(Recovery.Step.ADOPT_COMMITTED, Recovery.committing(committedAtMs = 0, sessionLive = true, nowMs = 10, sessionCommitted = true))
         assertEquals(Recovery.Step.INFER, Recovery.committing(committedAtMs = 5, sessionLive = false, nowMs = 10))
         assertEquals(Recovery.Step.WAIT, Recovery.committing(committedAtMs = 5, sessionLive = true, nowMs = 10))
         assertEquals(Recovery.Step.TIMED_OUT, Recovery.committing(committedAtMs = 5, sessionLive = true, nowMs = 6 + Recovery.RESULT_TIMEOUT_MS))
@@ -35,6 +38,36 @@ class GateBTest {
         assertEquals("interrupted", Recovery.outcome(2, 2, 2, shaBefore = b, shaNow = b, wantedSha = b))
         assertEquals("interrupted", Recovery.outcome(2, 2, 2, shaBefore = "", shaNow = b, wantedSha = b))
         assertEquals("interrupted", Recovery.outcome(2, 2, 2, shaBefore = a, shaNow = null, wantedSha = b))
+        // Re-check B new 2: a new version is proven only by the authorized bytes, also on the timeout path.
+        assertEquals("installed", Recovery.outcome(1, 2, 2, shaBefore = a, shaNow = b, wantedSha = b))
+        assertEquals("interrupted", Recovery.outcome(1, 2, 2, shaBefore = a, shaNow = a, wantedSha = b))
+        assertEquals("interrupted", Recovery.outcome(1, 2, 2, shaBefore = a, shaNow = null, wantedSha = b))
+    }
+
+    // Re-check B new 4: the inventory is bounded by its encoded size, with an explicit truncation, below 1 MiB relayed.
+    @Test fun inventoryBudget() {
+        val entries = (0 until 2000).map { i ->
+            linkedMapOf<String, Any?>("package" to "org.example.package.with.a.long.name.n%05d".format(i), "version_code" to 123456789L,
+                "version_name" to "v".repeat(300), "hidden" to false, "state" to "installed", "enabled" to true)
+        }
+        val (fit, cut) = CanonicalResult.fit(entries, CanonicalResult.INVENTORY_BUDGET)
+        assertTrue(cut)
+        assertTrue(fit.size in 1 until 2000)
+        val bytes = CanonicalResult.bytes(linkedMapOf("op_id" to "x", "action" to "list", "outcome" to "ok", "packages" to fit, "truncated" to true))
+        assertTrue(bytes.size <= CanonicalResult.INVENTORY_BUDGET + 200)
+        assertTrue(java.util.Base64.getEncoder().encodeToString(bytes).length < 900_000)
+        val (all, notCut) = CanonicalResult.fit(entries.take(10), CanonicalResult.INVENTORY_BUDGET)
+        assertEquals(10, all.size)
+        assertFalse(notCut)
+    }
+
+    // Re-check B residual 20: the bounded retries have their own growing pauses.
+    @Test fun discoveryRetryDelays() {
+        val r = cc.nasz.minion.devicecontrol.BoundedRetry(3)
+        assertEquals(5_000L, r.nextDelayMs())
+        assertEquals(10_000L, r.nextDelayMs())
+        assertEquals(20_000L, r.nextDelayMs())
+        assertEquals(null, r.nextDelayMs())
     }
 
     // Gate B #15: installed, hidden by the device owner, or uninstalled with retained data (absent).

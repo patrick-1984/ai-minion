@@ -242,12 +242,18 @@ class ControllerJobs private constructor(context: Context) {
      * from the installed package and its bytes, never claimed without proof.
      */
     @Synchronized private fun reconcile() {
+        // Re-check B new 1: callbacks Android delivered but nobody applied yet come first.
+        for ((file, c) in inbox.pending()) {
+            onResult(c.tag, c.generation, c.session, c.status, c.message)
+            file.delete()
+        }
         for (job in store.all()) {
             if (job.state != ControllerJob.COMMITTING) continue
             val live = Installer.sessionLive(app, job.sessionId)
             val facts = factsOf(job)
-            when (Recovery.committing(job.committedAt, live, now())) {
+            when (Recovery.committing(job.committedAt, live, now(), live && Installer.sessionCommitted(app, job.sessionId))) {
                 Recovery.Step.WAIT -> continue
+                Recovery.Step.ADOPT_COMMITTED -> store.put(job.copy(committedAt = now()), now())
                 Recovery.Step.ABANDON_PREPARED -> {
                     if (live) runCatching { app.packageManager.packageInstaller.abandonSession(job.sessionId) }
                     finishNow(job, "interrupted", "not_committed", "the install was prepared but never committed; install it again",
@@ -370,9 +376,9 @@ class ControllerJobs private constructor(context: Context) {
         // Gate B #7: the complete result as the controller observed it, canonical bytes, and their digest in the signed
         // statement; the Hub believes only what these bytes say (CanonicalResult).
         val canonical = CanonicalResult.bytes(m)
-        val out = LinkedHashMap<String, Any?>(m)
-        out["verified"] = false
-        out["canonical"] = b64(canonical)
+        // Re-check B new 4: relayed once. The answer holds the canonical bytes (and the op id the Worker matches
+        // the answer with), not a structured copy of the same result.
+        val out = linkedMapOf<String, Any?>("op_id" to opId, "verified" to false, "canonical" to b64(canonical))
         if (opId.isNotEmpty() && ControllerKey.exists()) {
             runCatching {
                 ControllerKey.sign(Statements.PURPOSE_RESULT, Statements.result(ResultStatement(op = Authorization.OP_PACKAGES, id = opId,
@@ -389,9 +395,12 @@ class ControllerJobs private constructor(context: Context) {
         val all = if (Build.VERSION.SDK_INT >= 33) {
             app.packageManager.getInstalledPackages(PackageManager.PackageInfoFlags.of(PackageManager.MATCH_UNINSTALLED_PACKAGES.toLong()))
         } else app.packageManager.getInstalledPackages(PackageManager.MATCH_UNINSTALLED_PACKAGES)
-        val sorted = all.sortedBy { it.packageName }
-        // Gate B #15: uninstalled packages with retained data are listed as such, never as installed.
-        return sorted.take(MAX_LISTED).map(::describe) to (sorted.size > MAX_LISTED)
+        // Re-check B residual 15: uninstalled packages with retained data are not listed (they are not installed);
+        // hidden ones are, with their state.
+        val present = all.filter { PackageState.present(stateOf(it)) }.sortedBy { it.packageName }
+        // Re-check B new 4: bounded by the encoded size of the canonical result, with an explicit truncation.
+        val (fit, cut) = CanonicalResult.fit(present.take(MAX_LISTED).map(::describe), CanonicalResult.INVENTORY_BUDGET)
+        return fit to (cut || present.size > MAX_LISTED)
     }
 
     private fun describe(info: PackageInfo): Map<String, Any?> {

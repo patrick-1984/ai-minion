@@ -148,12 +148,14 @@ object Recovery {
     fun outcome(installedBefore: Long, installedNow: Long?, wanted: Long, shaBefore: String = "", shaNow: String? = null,
                 wantedSha: String = ""): String = when {
         installedNow == null || installedNow != wanted -> "interrupted"
+        // Re-check B new 2: success is never inferred without the installed bytes being the authorized ones.
+        shaNow == null || wantedSha.isEmpty() || shaNow != wantedSha -> "interrupted"
         installedBefore != wanted -> "installed"
-        shaNow != null && wantedSha.isNotEmpty() && shaNow == wantedSha && shaBefore.isNotEmpty() && shaBefore != wantedSha -> "installed"
+        shaBefore.isNotEmpty() && shaBefore != wantedSha -> "installed"
         else -> "interrupted"
     }
 
-    enum class Step { WAIT, ABANDON_PREPARED, INFER, TIMED_OUT }
+    enum class Step { WAIT, ABANDON_PREPARED, ADOPT_COMMITTED, INFER, TIMED_OUT }
 
     /** How long a committed session may stay without a result before the job is settled as unknown. */
     const val RESULT_TIMEOUT_MS = 15 * 60_000L
@@ -163,8 +165,12 @@ object Recovery {
      * abandon that session; committed and the session gone: infer from the package; committed and still live past
      * [RESULT_TIMEOUT_MS]: settle as unknown; otherwise wait. Checked on every poll, not only at start.
      */
-    fun committing(committedAtMs: Long, sessionLive: Boolean, nowMs: Long): Step = when {
-        committedAtMs <= 0 -> Step.ABANDON_PREPARED
+    fun committing(committedAtMs: Long, sessionLive: Boolean, nowMs: Long, sessionCommitted: Boolean = false): Step = when {
+        // Re-check B new 1: without the commit marker (process death right after session.commit(), or a record from
+        // before the marker) Android's own session state decides: a committed session is adopted, an uncommitted live
+        // one abandoned, a gone one inferred (stored callbacks are applied first).
+        committedAtMs <= 0 && sessionLive && sessionCommitted -> Step.ADOPT_COMMITTED
+        committedAtMs <= 0 && sessionLive -> Step.ABANDON_PREPARED
         !sessionLive -> Step.INFER
         nowMs - committedAtMs > RESULT_TIMEOUT_MS -> Step.TIMED_OUT
         else -> Step.WAIT
