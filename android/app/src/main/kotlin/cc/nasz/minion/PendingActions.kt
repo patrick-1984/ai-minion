@@ -242,6 +242,35 @@ internal object PendingActions {
         if (changed) onChange?.invoke()
     }
 
+    /**
+     * A notification that opens the Minion screen (no OS intent behind it):
+     * used when Android held an install back while nobody could answer the
+     * device, so opening Minion runs it again in front. Best effort.
+     */
+    fun notice(context: Context, key: String, title: String, text: String) {
+        val app = context.applicationContext
+        runCatching {
+            val manager = app.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Minion install confirmations", NotificationManager.IMPORTANCE_HIGH))
+            val open = PendingIntent.getActivity(
+                app, PendingActionRules.notificationId(key),
+                Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            manager.notify(PendingActionRules.notificationId(key), Notification.Builder(app, CHANNEL)
+                .setSmallIcon(R.drawable.notification_icon)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setVisibility(Notification.VISIBILITY_PRIVATE)
+                .build())
+        }
+    }
+
+    /** Removes a [notice]. */
+    fun cancelNotice(context: Context, key: String) = cancel(context.applicationContext, key)
+
     private fun cancel(context: Context, key: String) {
         runCatching { context.getSystemService(NotificationManager::class.java).cancel(PendingActionRules.notificationId(key)) }
     }

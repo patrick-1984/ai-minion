@@ -306,6 +306,11 @@ func updateStatusText(st ops.WorkerUpdateStatus, target string) string {
 		text = updateProgressPrefix + target + ": waiting until no client is attached and no agent is busy" + detail
 	case st.To == target && st.State == ops.UpdateStateInstalling:
 		text = updateProgressPrefix + target + ": installing on the device; the app restarts" + detail
+	case st.To == target && st.State == ops.UpdateStateNeedsConfirmation && st.Attempt != nil &&
+		st.Attempt.ReasonCode == "os_blocked_background":
+		// Android held the install back while the device was locked or the app was in the background.
+		text = updateProgressPrefix + target + ": Android held the install back while the device was locked or the Minion app " +
+			"was in the background; it runs again when the device is unlocked or the Minion app is opened (from its notification)"
 	case st.To == target && st.State == ops.UpdateStateNeedsConfirmation:
 		text = updateProgressPrefix + target + ": Android asks to confirm the update on the device (its confirmation opens on the Minion screen or from the Minion notification)"
 	case st.To == target && st.State == ops.UpdateStateWaitingApproval:

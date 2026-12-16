@@ -477,6 +477,8 @@ class WorkerService : Service() {
                     PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED -> "idle-changed"
                     else -> return
                 }
+                // An update Android held back while the device was locked runs again once it is unlocked.
+                if (reason == "screen-on" || reason == "unlock") updater.unlocked()
                 if (reason.startsWith("power") || reason == "idle-changed") {
                     val idle = runCatching { getSystemService(PowerManager::class.java).isDeviceIdleMode }.getOrNull()
                     AppEvents.record(this@WorkerService, AppEvents.POWER, reason.replace('-', '_'),

@@ -66,6 +66,12 @@ func TestUpdateStatusTextAndroidStates(t *testing.T) {
 	if isUpdateProgress(got) || !strings.HasPrefix(got, "Update to v0.24.0 failed") {
 		t.Errorf("failed: %q", got)
 	}
+	held := updateStatusText(ops.WorkerUpdateStatus{State: ops.UpdateStateNeedsConfirmation, To: to,
+		Attempt: &ops.AndroidUpdateAttempt{State: "needs_confirmation_on_device", ReasonCode: "os_blocked_background"}}, to)
+	if !isUpdateProgress(held) || !strings.Contains(held, "held the install back while the device was locked") ||
+		!strings.Contains(held, "runs again when the device is unlocked") {
+		t.Errorf("held back in the background: %q", held)
+	}
 	if got := updateStatusText(ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.23.5"}, to); got != "" {
 		t.Errorf("other target: %q", got)
 	}

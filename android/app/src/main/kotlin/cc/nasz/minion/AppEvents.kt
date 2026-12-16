@@ -7,7 +7,7 @@ import java.time.Instant
 
 /**
  * The app's diagnostics journal (contract C3): lifecycle, power, package,
- * pause, recovery and exit records appended to <state>/diag/app-events.jsonl,
+ * pause, recovery, exit and self-update records appended to <state>/diag/app-events.jsonl,
  * one JSON object per line (ts, boot_id, seq, kind, reason, detail). The
  * Worker reads it for worker_logs. Callers pass only short codes and redacted
  * details: never secrets, paths or terminal content. Bounded by size: the file
@@ -26,6 +26,7 @@ internal object AppEvents {
     const val PAUSE = "pause"
     const val RECOVERY = "recovery"
     const val EXIT = "exit"
+    const val UPDATE = "update"
 
     private var seq = -1L
     private var bootId: String? = null
