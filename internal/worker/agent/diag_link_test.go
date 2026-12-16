@@ -170,3 +170,38 @@ func TestReconnectView(t *testing.T) {
 		}
 	}
 }
+
+// AND-08: the journal ties the welcome, a planned close and the end to the
+// connection generation of the link, and a new connection replays the old
+// one's tail once.
+func TestLinkDiagJournalsTheConnection(t *testing.T) {
+	j := diag.New(t.TempDir(), nil)
+	d := newLinkDiag(j, nil, nil)
+	g := d.Attempt()
+	if g.ID == "" || g.ProcStart == "" || g.At == "" {
+		t.Fatalf("generation = %+v", g)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	l := &Link{Conn: g, ctx: ctx}
+	d.Welcomed(l)
+	d.Planned(proto.ClosingUpdate, time.Minute)
+	cancel()
+	d.Ended(l, "EOF", "")
+	res, err := j.Read(diag.Query{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, r := range res.Records {
+		kinds = append(kinds, r.Kind+"/"+r.Reason+"/"+r.Conn)
+	}
+	want := []string{"process_start//", "connected//" + g.ID, "planned_close/update/" + g.ID, "disconnected/transport/" + g.ID}
+	if strings.Join(kinds, " ") != strings.Join(want, " ") {
+		t.Fatalf("records = %q, want %q", kinds, want)
+	}
+	g2 := d.Attempt()
+	prev, tail := j.Replay(*g2)
+	if prev != g.ID || len(tail) != 3 {
+		t.Fatalf("replay = %q %d records", prev, len(tail))
+	}
+}

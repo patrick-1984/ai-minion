@@ -33,6 +33,10 @@ const (
 	// installs, which ends the process later.
 	closingStopWithin   = 30 * time.Second
 	closingUpdateWithin = 10 * time.Minute
+	// statusEvery is the shortest time between two device status reports:
+	// changes in between are sent together (the app may rewrite the file
+	// for every heartbeat).
+	statusEvery = 5 * time.Second
 )
 
 // linkDiag implements [ConnDiag].
@@ -53,7 +57,6 @@ func newLinkDiag(j *diag.Journal, status *diag.Watcher, log *slog.Logger) *linkD
 	d := &linkDiag{j: j, status: status, log: log, kick: make(chan struct{}, 1)}
 	if status != nil {
 		status.OnChange(func(json.RawMessage) {
-			d.note("device_status", "", "")
 			select {
 			case d.kick <- struct{}{}:
 			default:
@@ -149,6 +152,11 @@ func (d *linkDiag) serveStatus(l *Link) {
 			ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
 			d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, AndroidStatus: &st})
 			cancel()
+			select {
+			case <-l.Context().Done():
+				return
+			case <-time.After(statusEvery):
+			}
 		}
 	}
 }
