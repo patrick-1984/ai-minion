@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -314,5 +315,37 @@ func TestDiagKeepsTheFileSwitchLive(t *testing.T) {
 		if info.ID == wAlicePi1.ID && info.LocalFileTransfer != "send_only" {
 			t.Fatalf("listed switch = %q", info.LocalFileTransfer)
 		}
+	}
+}
+
+// Gate B finding 17: the Worker page's install rows follow the negotiated
+// controller: the device reports it ready and the Hub enrolled it.
+func TestDiagStatusManagedInstallRows(t *testing.T) {
+	d, _, w, _ := diagFixture(t)
+	doc := `{"schema":1,"controller":{"state":"ready"},"install":{"source_permission":false,"capabilities":{"new_app":{"state":"needs_user_action"}}}}`
+	d.Connected(w, helloFacts("c1", doc), diagFeatures)
+	row := func() ops.DeviceStateRow {
+		res, err := d.Status(context.Background(), w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range res.Device {
+			if r.Name == "Install new apps" {
+				return r
+			}
+		}
+		return ops.DeviceStateRow{}
+	}
+	if r := row(); !r.Blocked {
+		t.Fatalf("without the Hub's enrollment = %+v", r)
+	}
+	enrolled := false
+	d.SetControllerEnrolled(func(_ context.Context, id string) bool { return enrolled && id == w.ID })
+	if r := row(); !r.Blocked {
+		t.Fatalf("not enrolled = %+v", r)
+	}
+	enrolled = true
+	if r := row(); r.Blocked || !strings.HasPrefix(r.State, "ready") {
+		t.Fatalf("enrolled = %+v", r)
 	}
 }

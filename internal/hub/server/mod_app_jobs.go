@@ -72,6 +72,14 @@ func initAppJobs(_ context.Context, env *Env) error {
 		if pd, err := Require[*workers.PresetDelivery](env); err == nil {
 			aj.SetPresetDelivery(pd)
 		}
+		// The Worker page's install rows: effectively ready through an
+		// enrolled controller (gate B finding 17).
+		if diag, err := Require[*workers.Diag](env); err == nil {
+			diag.SetControllerEnrolled(func(ctx context.Context, workerID string) bool {
+				_, ok, err := st.AndroidController(ctx, workerID)
+				return err == nil && ok
+			})
+		}
 	}
 	if err := aj.Bind(svc); err != nil {
 		return fmt.Errorf("bind the app install jobs: %w", err)

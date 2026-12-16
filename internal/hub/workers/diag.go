@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
@@ -73,6 +74,17 @@ type Diag struct {
 	mu    sync.Mutex
 	conns map[string]*DiagConn
 	stash map[string]diagStash
+
+	// enrolled reports whether the Hub enrolled and serves the Worker's
+	// controller (SetControllerEnrolled; gate B finding 17).
+	enrolled atomic.Pointer[func(ctx context.Context, workerID string) bool]
+}
+
+// SetControllerEnrolled gives the device rows the Hub's side of the
+// controller: with it a ready controller makes app installs effectively
+// ready (ops.DeviceRowsManaged).
+func (d *Diag) SetControllerEnrolled(f func(ctx context.Context, workerID string) bool) {
+	d.enrolled.Store(&f)
 }
 
 // DiagConn is the diagnostics state of one connection.
@@ -422,7 +434,11 @@ func (d *Diag) Status(ctx context.Context, workerID string) (ops.WorkerDiagStatu
 		at := ops.Timestamp(row.DeviceStatusAt)
 		res.DeviceStatusAt = &at
 	}
-	res.Device = ops.DeviceRows(res.DeviceStatus)
+	enrolled := false
+	if f := d.enrolled.Load(); f != nil && res.DeviceStatus != nil {
+		enrolled = (*f)(ctx, w.ID)
+	}
+	res.Device = ops.DeviceRowsManaged(res.DeviceStatus, enrolled)
 	if res.UsageRestricted != "" {
 		res.UsageRestrictedText = restrictedText(res.UsageRestricted)
 		res.Device = append([]ops.DeviceStateRow{{Name: "Usage registration", State: "not accepted: connected for diagnosis and signed updates only",
