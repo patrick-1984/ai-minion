@@ -451,6 +451,41 @@ func TestLoginDeviceSignInFallbackAndProviderChoice(t *testing.T) {
 	}
 }
 
+// E-4: beside the device sign-in, a Hub that offers the Hub page as the
+// alternative gets one passive line with its address and code, so that a
+// person with a local Hub account need not wait for the device sign-in to
+// time out; an older Hub without it shows the device sign-in alone.
+func TestLoginDeviceSignInShowsTheHubPageAlternative(t *testing.T) {
+	const line = "Hub account without the identity provider? Open "
+	device := api.CLISignInView{Method: api.CLISignInDevice, VerificationURI: "https://idp.example/device", UserCode: "WDJB-MJHT",
+		ExpiresAt: ops.Timestamp(time.Now().Add(10 * time.Minute))}
+	for _, tc := range []struct {
+		name string
+		alt  bool
+	}{{"new Hub", true}, {"older Hub", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLoginHub(t)
+			page := h.view
+			h.view = device
+			if tc.alt {
+				h.view.PageURL, h.view.PageCode = page.URL, page.Code
+			}
+			h.pending = []api.CLISignInView{h.view, h.view}
+			code, out, errs := runLoginCmd(loginTestDeps(filepath.Join(t.TempDir(), "login.json"), h.env()), "login", "--server", h.srv.URL)
+			if code != 0 {
+				t.Fatalf("exit %d, %q %q", code, out, errs)
+			}
+			want := line + page.URL + " in a browser signed in to the Hub and enter the code " + page.Code + " there."
+			if got := strings.Count(out, line); tc.alt && (got != 1 || !strings.Contains(out, want)) || !tc.alt && got != 0 {
+				t.Fatalf("stdout:\n%s", out)
+			}
+			if !strings.Contains(out, "WDJB-MJHT") {
+				t.Fatalf("the device sign-in is missing:\n%s", out)
+			}
+		})
+	}
+}
+
 // minion login needs verified TLS: no plain http, no insecure switch; and a
 // Hub without the CLI sign-in says that it must be updated.
 func TestLoginNeedsVerifiedTLSAndAHubThatOffersIt(t *testing.T) {

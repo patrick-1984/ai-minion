@@ -2,7 +2,9 @@ package web
 
 // The page of a command line sign-in (epic E8, W13; H36). When `minion
 // login` cannot use the device sign-in of an identity provider, or the Hub
-// has none, the command line shows the address /login/cli/{id} and a code. The
+// has none, the command line shows the address /login/cli/{id} and a code;
+// beside a device sign-in it shows them as the alternative for a person with
+// a local Hub account, and whichever completes first signs it in. The
 // page needs a Hub session: a visitor without one signs in to the Hub first
 // and comes back. It shows the device label and the source address of the
 // waiting command line, a field for the code it shows, "Sign in this command

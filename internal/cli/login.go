@@ -358,6 +358,10 @@ func (l *loginRun) show(v *api.CLISignInView) error {
 		return fmt.Errorf("%w: the Hub asks for a sign-in this command line does not know; update minion", client.ErrProtocol)
 	}
 	l.printf("    %s          code: %s\n\n", proto.SafeText(address, 2048), proto.SafeText(code, 64))
+	if v.Method == api.CLISignInDevice && v.PageURL != "" && v.PageCode != "" {
+		l.printf("Hub account without the identity provider? Open %s in a browser signed in to the Hub and enter the code %s there.\n\n",
+			proto.SafeText(v.PageURL, 2048), proto.SafeText(v.PageCode, 64))
+	}
 	if c, err := qr.Encode(qrText); err == nil {
 		l.printf("%s\n", c.Terminal())
 	}
@@ -375,7 +379,7 @@ func (l *loginRun) show(v *api.CLISignInView) error {
 // sameSignInView reports whether a and b show the same sign-in.
 func sameSignInView(a, b api.CLISignInView) bool {
 	return a.Method == b.Method && a.VerificationURI == b.VerificationURI && a.VerificationURIComplete == b.VerificationURIComplete &&
-		a.UserCode == b.UserCode && a.URL == b.URL && a.Code == b.Code
+		a.UserCode == b.UserCode && a.URL == b.URL && a.Code == b.Code && a.PageURL == b.PageURL && a.PageCode == b.PageCode
 }
 
 // finish keeps the sign-in of the answer p. The sign-in that the login file
