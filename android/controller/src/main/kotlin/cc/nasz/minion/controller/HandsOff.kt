@@ -70,7 +70,11 @@ object HandsOffRules {
 
 object HandsOff {
     private fun shell(context: Context, command: String): String {
-        val (_, out) = DeviceControl.get(context).setupShell(command)
+        val dc = DeviceControl.get(context)
+        // A pairing made before (device control off) is reused: the setup mode is turned on here, not only by the
+        // pairing screen (gate re-check finding 1).
+        if (!dc.enabled && !dc.setup) dc.setSetup(true)
+        val (_, out) = dc.setupShell(command)
         return out
     }
 
