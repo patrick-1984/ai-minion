@@ -110,6 +110,11 @@ func registerFileAppCalls(cs *CallServer, rt SessionControlRouter) error {
 				// The audit names the apps_install grant or acceptance row the
 				// final admission decided on.
 				req.appBasis = func(b authz.FileBasis) { c.grantIDs = appAuditIDs(b) }
+			case *ops.AppInstallCancelArgs:
+				// A cancellation is routed by its Worker and audited on the
+				// apps_install basis, as the install it cancels.
+				req.WorkerID = a.WorkerID
+				req.appBasis = func(b authz.FileBasis) { c.grantIDs = appAuditIDs(b) }
 			case *ops.AppInstallStatusArgs:
 				req.WorkerID = a.WorkerID
 			default:
