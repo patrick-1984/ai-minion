@@ -86,13 +86,31 @@ func (s *Store) AppInstallJob(ctx context.Context, workerID, jobID string) (AppI
 	return r, true, nil
 }
 
-// SetAppInstallJobOutcome records that outcome revision rev of the job was
-// audited; it never lowers the revision. A missing row is no error.
-func (s *Store) SetAppInstallJobOutcome(ctx context.Context, workerID, jobID string, rev int, outcome, phase string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE app_install_jobs SET outcome_rev = ?, outcome = ?, phase = ?, updated_at = ?
-		WHERE worker_id = ? AND job_id = ? AND outcome_rev < ?`, rev, outcome, phase, time.Now().UnixMilli(), workerID, jobID, rev)
-	if err != nil {
-		return fmt.Errorf("store: record an app install outcome: %w", err)
-	}
-	return nil
+// RecordAppInstallOutcome records outcome revision rev of a job together with
+// its audit row in one transaction (gate A finding 17): record writes the row
+// into tx; when it or the revision update fails, neither commits. A revision
+// that is not above the stored one writes nothing. It returns the revision
+// stored afterwards; a job without a row is an error.
+func (s *Store) RecordAppInstallOutcome(ctx context.Context, workerID, jobID string, rev int, outcome, phase string,
+	record func(tx Execer) error) (int, error) {
+	stored := 0
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		if err := tx.QueryRowContext(ctx, `SELECT outcome_rev FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`,
+			workerID, jobID).Scan(&stored); err != nil {
+			return fmt.Errorf("store: read an app install job: %w", err)
+		}
+		if rev <= stored {
+			return nil
+		}
+		if err := record(tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET outcome_rev = ?, outcome = ?, phase = ?, updated_at = ?
+			WHERE worker_id = ? AND job_id = ?`, rev, outcome, phase, time.Now().UnixMilli(), workerID, jobID); err != nil {
+			return fmt.Errorf("store: record an app install outcome: %w", err)
+		}
+		stored = rev
+		return nil
+	})
+	return stored, err
 }

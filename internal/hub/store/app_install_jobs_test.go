@@ -31,11 +31,17 @@ func TestAppInstallJobs(t *testing.T) {
 	if err != nil || !ok || got.Actor != "worker:src" || len(got.GrantIDs) != 2 || got.SHA256 != "ab" || got.SubmissionID != "sub" {
 		t.Fatalf("row = %+v, %v, %v", got, ok, err)
 	}
-	if err := s.SetAppInstallJobOutcome(ctx, wid, "j1", 2, "installed", "installed"); err != nil {
-		t.Fatal(err)
+	wrote := 0
+	record := func(Execer) error { wrote++; return nil }
+	if got, err := s.RecordAppInstallOutcome(ctx, wid, "j1", 2, "installed", "installed", record); err != nil || got != 2 {
+		t.Fatalf("revision 2 = %d, %v", got, err)
 	}
-	if err := s.SetAppInstallJobOutcome(ctx, wid, "j1", 1, "failed", "expired"); err != nil {
-		t.Fatal(err)
+	if got, err := s.RecordAppInstallOutcome(ctx, wid, "j1", 1, "failed", "expired", record); err != nil || got != 2 || wrote != 1 {
+		t.Fatalf("revision 1 after 2 = %d, %v (records %d)", got, err, wrote)
+	}
+	// A failing record commits nothing.
+	if _, err := s.RecordAppInstallOutcome(ctx, wid, "j1", 3, "x", "y", func(Execer) error { return context.Canceled }); err == nil {
+		t.Fatal("a failed record was committed")
 	}
 	if got, _, _ = s.AppInstallJob(ctx, wid, "j1"); got.OutcomeRev != 2 || got.Phase != "installed" {
 		t.Fatalf("outcome = %+v", got)

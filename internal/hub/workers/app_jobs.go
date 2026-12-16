@@ -53,7 +53,8 @@ const (
 type AppJobStore interface {
 	PutAppInstallJob(ctx context.Context, r store.AppInstallJobRow) error
 	AppInstallJob(ctx context.Context, workerID, jobID string) (store.AppInstallJobRow, bool, error)
-	SetAppInstallJobOutcome(ctx context.Context, workerID, jobID string, rev int, outcome, phase string) error
+	RecordAppInstallOutcome(ctx context.Context, workerID, jobID string, rev int, outcome, phase string,
+		record func(tx store.Execer) error) (int, error)
 	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
 }
 
@@ -63,10 +64,16 @@ var _ AppJobStore = (*store.Store)(nil)
 // may install apps on the Worker, else a short reason.
 type AppAuthority func(ctx context.Context, r store.AppInstallJobRow) string
 
+// appJobAuditor writes an audit row inside the caller's transaction;
+// *audit.Log implements it.
+type appJobAuditor interface {
+	RecordTx(ctx context.Context, tx store.Execer, ev audit.Event) error
+}
+
 // AppJobs is the app install job service.
 type AppJobs struct {
 	st        AppJobStore
-	auditor   localAuditRecorder
+	auditor   appJobAuditor
 	authority AppAuthority
 	log       *slog.Logger
 	// mu serializes the result deliveries: one audit row per revision.
@@ -75,7 +82,7 @@ type AppJobs struct {
 
 // NewAppJobs returns the service. authority nil refuses every authorize
 // (fail closed).
-func NewAppJobs(st AppJobStore, auditor localAuditRecorder, authority AppAuthority, log *slog.Logger) *AppJobs {
+func NewAppJobs(st AppJobStore, auditor appJobAuditor, authority AppAuthority, log *slog.Logger) *AppJobs {
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
@@ -229,14 +236,14 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		Outcome: outcome, Source: row.Source, Detail: detail, GrantID: strings.Join(row.GrantIDs, ",")}
 	actx, cancel := context.WithTimeout(audit.WithRequestID(context.WithoutCancel(ctx), args.JobID), appJobWriteTimeout)
 	defer cancel()
-	if err := a.auditor.Record(actx, ev); err != nil {
+	// The audit row and the revision commit together: a failure of either
+	// leaves neither, and the Worker sends the outcome again (gate A
+	// finding 17).
+	acked, err := a.st.RecordAppInstallOutcome(actx, w.ID, args.JobID, args.Revision, outcome, res.Phase,
+		func(tx store.Execer) error { return a.auditor.RecordTx(actx, tx, ev) })
+	if err != nil {
 		a.log.Error("workers: audit write failed", "action", AuditActionAppInstallResult, "error", err.Error())
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "the outcome could not be audited; send it again")
 	}
-	if err := a.st.SetAppInstallJobOutcome(actx, w.ID, args.JobID, args.Revision, outcome, res.Phase); err != nil {
-		// The row is written: a repeat would add a second row, which is
-		// better than none; the Worker is told to send it again.
-		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
-	}
-	return proto.AppJobAnswer{Acked: args.Revision}, nil
+	return proto.AppJobAnswer{Acked: acked}, nil
 }

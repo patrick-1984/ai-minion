@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -37,15 +38,20 @@ func (f *fakeAppJobStore) AppInstallJob(_ context.Context, w, j string) (store.A
 	return r, ok, nil
 }
 
-func (f *fakeAppJobStore) SetAppInstallJobOutcome(_ context.Context, w, j string, rev int, outcome, phase string) error {
+func (f *fakeAppJobStore) RecordAppInstallOutcome(_ context.Context, w, j string, rev int, outcome, phase string,
+	record func(store.Execer) error) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	r := f.rows[w+"/"+j]
-	if rev > r.OutcomeRev {
-		r.OutcomeRev, r.Outcome, r.Phase = rev, outcome, phase
-		f.rows[w+"/"+j] = r
+	if rev <= r.OutcomeRev {
+		return r.OutcomeRev, nil
 	}
-	return nil
+	if err := record(nil); err != nil {
+		return r.OutcomeRev, err
+	}
+	r.OutcomeRev, r.Outcome, r.Phase = rev, outcome, phase
+	f.rows[w+"/"+j] = r
+	return rev, nil
 }
 
 func (f *fakeAppJobStore) WorkerByID(_ context.Context, id string) (store.WorkerRow, error) {
@@ -57,7 +63,7 @@ type fakeAppAudit struct {
 	fail   bool
 }
 
-func (a *fakeAppAudit) Record(_ context.Context, ev audit.Event) error {
+func (a *fakeAppAudit) RecordTx(_ context.Context, _ store.Execer, ev audit.Event) error {
 	if a.fail {
 		return errors.New("disk full")
 	}
@@ -158,5 +164,64 @@ func TestAppJobsAuthorizeAndResults(t *testing.T) {
 	raw, _ = json.Marshal(auth)
 	if ans, _ := none.handle(context.Background(), w, raw); ans.Allowed {
 		t.Fatal("no authority callback allowed a job")
+	}
+}
+
+// failAfterAudit writes the audit row in the transaction, then fails as a
+// crash between the two writes would.
+type failAfterAudit struct{ log *audit.Log }
+
+func (f failAfterAudit) RecordTx(ctx context.Context, tx store.Execer, ev audit.Event) error {
+	if err := f.log.RecordTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	return errors.New("crash after the audit row")
+}
+
+// Gate A finding 17: the audit row and the acknowledged revision commit
+// together. A failure between the two writes leaves no row, the replay
+// records exactly one, and a replay after the database was reopened adds
+// none.
+func TestAppJobsOutcomeAuditIsAtomic(t *testing.T) {
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	owner := store.NewID()
+	w := store.WorkerRow{ID: store.NewID(), Pub: newKey(t).Public(), Name: "phone", OwnerID: owner, Kind: store.WorkerKindPrivate,
+		CreatedAt: time.Now().UnixMilli()}
+	if err := st.InsertWorker(context.Background(), nil, w); err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("ab", 32)
+	raw, _ := json.Marshal(ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled})
+	args, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobResult, JobID: "j1", Revision: 1, Result: raw})
+	count := func(s *store.Store) int {
+		t.Helper()
+		page, err := audit.New(s).List(context.Background(), audit.Filter{Action: AuditActionAppInstallResult})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(page.Events)
+	}
+	log := audit.New(st)
+	crash := NewAppJobs(st, failAfterAudit{log}, nil, nil)
+	crash.Record(context.Background(), w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "", ops.AppInstallResult{JobID: "j1", SHA256: digest})
+	if _, perr := crash.handle(context.Background(), w, args); perr == nil {
+		t.Fatal("a crash between the writes was acknowledged")
+	}
+	if n := count(st); n != 0 {
+		t.Fatalf("audit rows after the crash = %d, want 0", n)
+	}
+	ok := NewAppJobs(st, log, nil, nil)
+	if ans, perr := ok.handle(context.Background(), w, args); perr != nil || ans.Acked != 1 {
+		t.Fatalf("replay = %+v, %v", ans, perr)
+	}
+	_ = st.Close()
+	st2 := openStore(t, dir)
+	again := NewAppJobs(st2, audit.New(st2), nil, nil)
+	if ans, perr := again.handle(context.Background(), w, args); perr != nil || ans.Acked != 1 {
+		t.Fatalf("replay after reopening = %+v, %v", ans, perr)
+	}
+	if n := count(st2); n != 1 {
+		t.Fatalf("audit rows = %d, want 1", n)
 	}
 }
