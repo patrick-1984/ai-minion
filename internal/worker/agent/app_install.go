@@ -281,7 +281,11 @@ type appInstaller struct {
 	// be asked about again (under mu); whether the Hub announced the
 	// controller kinds at its last welcome; the enrollment in flight and
 	// when it may be sent again (unix ms).
-	ctlAuth        map[string]ctlAuthEntry
+	ctlAuth map[string]ctlAuthEntry
+	// ctlFacts is the digest of the facts the app last reported per job:
+	// an authorization is handed over only for those facts (gate B
+	// finding 11).
+	ctlFacts       map[string]string
 	ctlAsking      map[string]bool
 	ctlAfter       map[string]time.Time
 	ctlHub         atomic.Bool
@@ -329,6 +333,7 @@ func (a *appInstaller) maps() {
 	}
 	if a.ctlAuth == nil {
 		a.ctlAuth, a.ctlAsking, a.ctlAfter = map[string]ctlAuthEntry{}, map[string]bool{}, map[string]time.Time{}
+		a.ctlFacts = map[string]string{}
 	}
 }
 

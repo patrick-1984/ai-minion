@@ -128,6 +128,7 @@ func (a *appInstaller) controllerTick(ctx context.Context, active []store.AppJob
 		j := &active[i]
 		if !j.Finished.IsZero() || j.Dispatched.IsZero() {
 			delete(a.ctlAuth, j.ID)
+			delete(a.ctlFacts, j.ID)
 			continue
 		}
 		r, ok := reports[j.ID]
@@ -137,8 +138,15 @@ func (a *appInstaller) controllerTick(ctx context.Context, active []store.AppJob
 			continue
 		}
 		key := payloadDigest(r.ControllerFacts.Payload)
-		if e, ok := a.ctlAuth[j.ID]; ok && e.facts == key && e.gen == j.Generation {
-			continue
+		a.ctlFacts[j.ID] = key
+		if e, ok := a.ctlAuth[j.ID]; ok {
+			if e.facts == key && e.gen == j.Generation {
+				continue
+			}
+			// The facts changed (a restaged copy has a fresh nonce under the
+			// same generation): the authorization of the former facts is
+			// never handed over again (gate B finding 11).
+			delete(a.ctlAuth, j.ID)
 		}
 		if a.ctlAsking[j.ID] || now.Before(a.ctlAfter[j.ID]) {
 			continue
@@ -193,13 +201,19 @@ func (a *appInstaller) managedAuthorize(ctx context.Context, hub AppHub, j store
 		a.kick()
 		return
 	}
+	if a.ctlFacts[j.ID] != key {
+		// A delayed answer for facts the app no longer reports: the
+		// current facts are asked about on the next tick.
+		return
+	}
 	a.ctlAuth[j.ID] = ctlAuthEntry{facts: key, gen: j.Generation, auth: ans.Authorization}
 	a.kick()
 }
 
-// controllerAuthorization is the authorization the hand-off carries for j.
+// controllerAuthorization is the authorization the hand-off carries for j:
+// only one for j's generation and for the facts the app reports now.
 func (a *appInstaller) controllerAuthorization(j store.AppJob) *proto.ControllerAuthorization {
-	if e, ok := a.ctlAuth[j.ID]; ok && e.gen == j.Generation {
+	if e, ok := a.ctlAuth[j.ID]; ok && e.gen == j.Generation && e.facts != "" && e.facts == a.ctlFacts[j.ID] {
 		return e.auth
 	}
 	return nil

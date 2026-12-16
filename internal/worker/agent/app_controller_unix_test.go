@@ -209,3 +209,52 @@ func TestDevicePackagesRelay(t *testing.T) {
 		t.Fatalf("unanswered = %+v", r)
 	}
 }
+
+// Gate B finding 11: a restaged copy reports new facts (a fresh nonce) under
+// the same generation. The authorization of the former facts is dropped at
+// once and never handed over for the new facts, and a delayed answer for the
+// former facts is not kept.
+func TestRestagedFactsInvalidateTheAuthorization(t *testing.T) {
+	f := newAppFixture(t)
+	a := f.a
+	ctx := context.Background()
+	now := time.Now()
+	j := store.AppJob{ID: "job-restage", SubmissionID: "sub-r", RelPath: "n.apk", Intent: ops.AppInstallIntentInstall,
+		Source: ops.AppJobSourceHub, Phase: ops.AppJobChecking, Created: now, Updated: now, Dispatched: now, Generation: 1}
+	j, err := f.st.AddAppJob(ctx, j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factsA := &proto.ControllerSigned{Payload: []byte(`{"nonce":"A"}`), Sig: []byte("s")}
+	factsB := &proto.ControllerSigned{Payload: []byte(`{"nonce":"B"}`), Sig: []byte("s")}
+	keyA := payloadDigest(factsA.Payload)
+	authA := &proto.ControllerAuthorization{Payload: []byte("auth-A")}
+
+	a.mu.Lock()
+	a.maps()
+	a.ctlFacts[j.ID] = keyA
+	a.ctlAuth[j.ID] = ctlAuthEntry{facts: keyA, gen: 1, auth: authA}
+	if got := a.controllerAuthorization(j); got != authA {
+		a.mu.Unlock()
+		t.Fatalf("authorization of the reported facts = %v", got)
+	}
+	// The Hub does not serve the controller kinds here: nothing is asked,
+	// only the facts change.
+	a.controllerTick(ctx, []store.AppJob{j}, map[string]appInstallAppAttempt{
+		j.ID: {ID: j.ID, Generation: 1, State: appStateChecking, ControllerFacts: factsB}}, now)
+	got := a.controllerAuthorization(j)
+	_, kept := a.ctlAuth[j.ID]
+	a.mu.Unlock()
+	if got != nil || kept {
+		t.Fatalf("the former facts' authorization survived new facts: %v kept=%v", got, kept)
+	}
+
+	// A delayed answer for the former facts arrives now.
+	f.hub.set(func(h *fakeAppHub) { h.controller = true })
+	a.managedAuthorize(ctx, f.hub, j, factsA, keyA)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.ctlAuth[j.ID]; ok || a.controllerAuthorization(j) != nil {
+		t.Fatal("a delayed authorization of the former facts was kept")
+	}
+}
