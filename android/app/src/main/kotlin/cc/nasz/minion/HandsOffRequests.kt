@@ -38,6 +38,10 @@ internal object HandsOffRequests {
             return
         }
         val front = AppForeground.resumed
+        if (front is HandsOffActivity && !front.isFinishing) {
+            ack(app, id, "screen_opened")
+            return
+        }
         if (front != null && !front.isFinishing) {
             front.runOnUiThread {
                 runCatching { front.startActivity(Intent(front, HandsOffActivity::class.java)) }

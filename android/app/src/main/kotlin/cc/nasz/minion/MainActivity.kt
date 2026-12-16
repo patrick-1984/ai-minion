@@ -418,7 +418,10 @@ class MainActivity : Activity() {
     }
 
     private fun render(value: WorkerView) {
+        // DESIGN-15 item 6: right after the first join the setup list opens once (never a gate).
+        val joinedNow = value.paired && !model.paired && value.reported
         model = value
+        if (joinedNow) refreshSetup(openIfDue = AppForeground.resumed === this)
         drawing = true
         status.text = value.status
         val configured = value.hub.isNotBlank()
