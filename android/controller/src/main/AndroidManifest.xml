@@ -2,7 +2,7 @@
 <!--
   The Minion controller (android/controller): device owner of a fully managed device, enrolled with the Hub's
   provisioning QR code. Its own package and UID: the Minion app and its terminals cannot use its authority or
-  read its keys. No launcher, no shell, no native code.
+  read its keys. No launcher, no shell; its only native code is the SPAKE2 library of the optional paired adb path.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Setup downloads the signed Minion app the QR code names (verified by digest and signer). -->

@@ -91,9 +91,6 @@ grep -Fxq 'assets/terminfo/s/screen-256color' <<<"$entries" || die "missing bund
 if grep -Fq 'SYSTEM_ALERT_WINDOW' <<<"$badging"; then die "the Worker APK asks for SYSTEM_ALERT_WINDOW"; fi
 if grep -Fq 'cc.nasz.minion.adbprobe' <<<"$manifest"; then die "the Worker APK has the provenance provider"; fi
 if grep -Fxq 'assets/licenses/boringssl-LICENSE.txt' <<<"$entries"; then die "the Worker APK has the BoringSSL notice"; fi
-  if grep -Fq 'cc.nasz.minion.adbprobe' <<<"$manifest"; then die "device control is off, but the APK has the provenance provider"; fi
-  if grep -Fxq 'assets/licenses/boringssl-LICENSE.txt' <<<"$entries"; then die "device control is off, but the APK has its notice"; fi
-fi
 
 # The Worker never holds device owner: the device admin receiver is the controller's alone.
 if grep -Fq 'android.app.device_admin' <<<"$manifest"; then die "the Worker APK must have no device admin receiver"; fi

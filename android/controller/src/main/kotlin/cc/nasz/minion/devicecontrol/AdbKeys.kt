@@ -47,7 +47,7 @@ object AdbKeys {
     const val SUBJECT = "CN=minion@cc.nasz.minion"
     const val NAME = "minion@cc.nasz.minion"
     const val ALIAS = "minion-adb"
-    const val FILE_WARNING = "Key stored in an app-private file. Every terminal of this Worker could read it."
+    const val FILE_WARNING = "Key stored in an app-private file. Only the Minion controller (its own app user) can read it; the Worker and its terminals cannot."
 
     /** Keystore key if possible, else the file key in [stateDir]/adb (0700 dir, 0600 files). */
     fun load(stateDir: File): AdbKey = runCatching { keystoreKey() }.getOrElse { fileKey(File(stateDir, "adb")) }

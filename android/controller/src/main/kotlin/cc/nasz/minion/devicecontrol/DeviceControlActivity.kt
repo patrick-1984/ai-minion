@@ -2,8 +2,8 @@
 // adb on 127.0.0.1:5555 or Wireless debugging TLS) and the first-connection hint for the TV dialog; Pair is the one
 // local action of the optional paired path (AND-33): in-app code entry with Settings beside it on a tablet, the
 // overlay keypad only as a TV convenience where Android allows it; manual connection port, status, disable, Forget
-// guidance. Managed package operations need none of this (the Minion controller). Declared only in -PminionDeviceControl=true builds and not
-// exported; MainActivity shows its button only when DeviceControl.available.
+// guidance. Managed package operations need none of this (the Minion controller). Declared only in -PminionDeviceControl=true builds; exported
+// only to holders of the signature permission cc.nasz.minion.permission.CONTROLLER (the Minion app opens it).
 // SPDX-License-Identifier: Apache-2.0
 package cc.nasz.minion.devicecontrol
 
@@ -127,7 +127,7 @@ class DeviceControlActivity : Activity() {
         val o = PairingOverlay(this, control) { result ->
             overlay = null
             main.post {
-                notice.text = result ?: ("Paired. You may revoke \"Display over other apps\" for Minion again.")
+                notice.text = result ?: ("Paired. You may revoke \"Display over other apps\" for the Minion controller again.")
                 render()
             }
         }
