@@ -204,6 +204,12 @@ func (st apkAppState) packageFacts() (installer, owner *string) {
 // install (AND-03): a remote Retry, never a repeated prompt on its own.
 func apkNextAction(code string) string {
 	switch code {
+	case "silent_retry_requires_confirmation":
+		return "Android requires confirmation. No prompt was opened for the silent retry."
+	case "silent_retry_ineligible":
+		return "check the install permissions and the APK target before requesting another update"
+	case "silent_retry_interrupted":
+		return "check the installed build before starting another update"
 	case "updates_off", "off":
 		return "turn Updates on in the Minion app, then update again"
 	case "not_release_signed", "blocked":
@@ -218,6 +224,7 @@ func apkNextAction(code string) string {
 
 // Attempt states of apk-status.json (ApkUpdater.kt).
 const (
+	apkAppSilentUnlock      = "waiting_silent_unlock"
 	apkAppInstalling        = "installing"
 	apkAppNeedsConfirmation = "needs_confirmation_on_device"
 	// apkAppReady: the app checked everything and asks the Worker for the
@@ -747,6 +754,13 @@ func (u *selfUpdate) awaitAPK(req apkRequest, asset string, held, taken bool) {
 				default:
 					u.setDetail(ops.UpdateStateWaitingIdle, why)
 				}
+			case state == apkAppSilentUnlock:
+				// The device is waiting for a natural unlock, not an Android prompt.
+				// A later ready state must acquire a new idle lease.
+				taken = true
+				release()
+				u.revokeCommit(&req)
+				u.setDetail(ops.UpdateStateInstalling, "waiting for device unlock before one silent retry")
 			case state == apkAppNeedsConfirmation:
 				taken = true
 				// The install waits for a person on the device: sessions may

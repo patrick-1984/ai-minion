@@ -3,8 +3,9 @@
 Back to the [README](../../README.md).
 
 The Minion app on Android updates itself. The Hub sends the update, the Worker inside the app downloads and verifies
-it, and the app installs it with Android's PackageInstaller. On Android 12 and newer this normally runs without a
-dialog. Nobody has to press anything in Minion: one Update on the Hub, or none with automatic updates.
+it, and the app installs it with Android's PackageInstaller. On Android 12 and newer Minion requests a
+silent update if the verified candidate and device meet Android's requirements. Android can still refuse
+or require confirmation. An automatic update uses the Hub policy and waits for idle sessions.
 
 ## Before the first update
 
@@ -60,6 +61,19 @@ not the programs that were running. The Hub shows this beside the buttons, with 
 installs when no client is attached and no agent is busy; Update now installs at once. The app restarts: the
 programs in its N sessions end; kept sessions come back." **Update now** also advances an update that already waits
 for an idle moment, without downloading it again. New sessions are held only around the install itself.
+
+## When the device is locked
+
+If Android aborts an eligible silent install with "Permission denied" while the
+device is locked and before showing a prompt, Minion can wait until the next
+normal unlock to try once more. This wait frees the terminal sessions. The retry
+checks the current lock state, signed update, permissions, idle state and update
+policy again. Restarting Minion does not grant another retry.
+
+The retry does not open a confirmation prompt. If Android still needs approval,
+the Hub reports `silent_retry_requires_confirmation`. A declined or cancelled
+request does not trigger a retry. Managed recovery takes precedence on an
+enrolled device. These rules apply to the Worker already running on the device.
 
 ## Recovery on a managed device
 

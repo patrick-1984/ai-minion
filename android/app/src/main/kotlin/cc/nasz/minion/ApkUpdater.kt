@@ -145,7 +145,12 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
     fun opened() = work.execute { safely { if (!wake(SelfUpdateRules.Wake.SCREEN_OPENED)) evaluate(requestedNow = false) } }
 
     /** The screen turned on or the device was unlocked: the one automatic try of a held-back attempt. */
-    fun unlocked() = work.execute { safely { wake(SelfUpdateRules.Wake.UNLOCKED) } }
+    fun unlocked() = work.execute {
+        safely {
+            if (attempt?.silentRetry == SelfUpdateRules.SilentRetry.QUEUED) evaluate(requestedNow = false)
+            else wake(SelfUpdateRules.Wake.UNLOCKED)
+        }
+    }
 
     fun setPolicy(policy: UpdatePolicy) {
         // Gate A #12: stored at once, on the caller's thread, so the final decision before a commit sees it even
@@ -357,11 +362,19 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             publish()
             return
         }
+        // A reboot or a missed unlock broadcast is safe: the ordinary poll checks current device state.
+        if (a.silentRetry == SelfUpdateRules.SilentRetry.QUEUED && !a.userRequested && !userRequested &&
+            policy() != UpdatePolicy.OFF && selfSigned && !deviceMoment().positivelyUnlocked) {
+            if (a.state != WAITING_SILENT_UNLOCK) waitForSilentUnlock(a)
+            publish()
+            return
+        }
         val wait = UpdateChecks.throttleWait(
             preferences.getLong(LAST_SILENT, 0), preferences.getInt(LAST_BOOT, -1), SystemClock.uptimeMillis(), bootCount(),
         )
         // A press of Install update stays with the attempt through the gap, go-ahead and confirmation fallback.
-        val requested = userRequested || (a.state == READY || a.state == WAITING_THROTTLE || a.forceUserAction) && a.userRequested
+        val requested = userRequested || (a.state == READY || a.state == WAITING_THROTTLE || a.forceUserAction ||
+            a.silentRetry == SelfUpdateRules.SilentRetry.QUEUED) && a.userRequested
         // Android's silent-update gap applies only to a session that asks for no user action (Gate: interactive retry).
         val silentNext = if (a.state == READY && a.prepared) a.askedSilent
             else UpdateChecks.commitSilently(facts(), a.forceUserAction, beforePreparation = true)
@@ -446,7 +459,11 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         incomingTarget = facts?.targetSdk?.takeIf { it > 0 }
         val f = facts()
         val silent = UpdateChecks.commitSilently(f, a.forceUserAction)
-        a = a.copy(askedSilent = silent)
+        if (a.silentRetry == SelfUpdateRules.SilentRetry.QUEUED && !userRequested && !silent) {
+            finish(a, OS_BLOCKED, "silent_retry_ineligible", "Android no longer reports that this update can run without confirmation")
+            return
+        }
+        a = a.copy(askedSilent = silent, targetSdk = incomingTarget ?: 0)
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
             setInstallReason(PackageManager.INSTALL_REASON_USER)
@@ -541,9 +558,26 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         }
         try {
             installer.openSession(start.sessionId).use { session ->
+                val silentRetry = start.silentRetry == SelfUpdateRules.SilentRetry.QUEUED && !userRequested
+                if (silentRetry) {
+                    val f = InstallFactsReader.read(app, policy, selfSigned, app.packageManager.canRequestPackageInstalls(),
+                        start.targetSdk.takeIf { it > 0 })
+                    if (!start.askedSilent || !UpdateChecks.commitSilently(f, forceUserAction = false)) {
+                        session.abandon()
+                        finish(start, OS_BLOCKED, "silent_retry_ineligible", "Android no longer reports that this update can run without confirmation")
+                        return
+                    }
+                    if (!SelfUpdateRules.commitGranted(p.commitOk, p.commitAt, start.readyAt, System.currentTimeMillis())) return
+                }
                 val device = deviceMoment()
+                if (silentRetry && !device.positivelyUnlocked) {
+                    waitForSilentUnlock(start)
+                    return
+                }
                 val a = start.copy(state = INSTALLING, committed = true, committedAt = System.currentTimeMillis(), reason = "", reasonCode = "",
-                    committedInBackground = device.background, committedLocked = !device.unlocked)
+                    committedInBackground = device.background, committedLocked = !device.unlocked,
+                    silentCommitLocked = start.askedSilent && device.positivelyLocked,
+                    silentRetry = if (silentRetry) SelfUpdateRules.SilentRetry.SPENT else start.silentRetry)
                 if (!setAttempt(a)) {
                     session.abandon()
                     finish(start.copy(sessionId = -1), FAILED, "persist_failed", "Minion could not store the update attempt (storage full?)")
@@ -556,7 +590,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                 sessionGone = false
                 unlockSeen = false
                 journal("update_commit", "id=${a.id} session=${a.sessionId} silent=${a.askedSilent} " +
-                    "can_request_installs=$canInstall ${device.detail()}")
+                    "silent_retry=$silentRetry can_request_installs=$canInstall ${device.detail()}")
                 session.commit(statusSender(start.sessionId).intentSender)
             }
         } catch (e: Exception) {
@@ -586,12 +620,19 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val a = attempt ?: return
         if (ours < 0 || ours != session || session != a.sessionId) return
         if (a.state in FINAL) return
+        val withOs = a.copy(osStatus = code, osMessage = message.take(200), blockingPackage = other.take(200))
         val now = System.currentTimeMillis()
         if (code == null) {
             setAttempt(a.copy(state = UNKNOWN, reason = "Android sent no install status", reasonCode = "no_status"))
             return
         }
         if (code == InstallOutcome.PENDING_USER_ACTION) {
+            if (SelfUpdateRules.silentRetryRequiresNoPrompt(a.silentRetry, a.userRequested)) {
+                finish(withOs.copy(uiRequested = true), OS_BLOCKED, "silent_retry_requires_confirmation",
+                    "Android requires confirmation for the silent retry; no confirmation was opened")
+                if (!saveFailed) runCatching { app.packageManager.packageInstaller.abandonSession(session) }
+                return
+            }
             when {
                 confirm != null -> {
                     if (!setAttempt(a.copy(state = NEEDS_CONFIRMATION, reason = "Android asks to confirm the update on this device",
@@ -607,9 +648,9 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             }
             return
         }
-        val withOs = a.copy(osStatus = code, osMessage = message.take(200), blockingPackage = other.take(200))
         val denial = SelfUpdateRules.onDenied(code, message, a.cancelRequested, a.askedSilent, a.committedInBackground || device.background,
-            a.uiRequested, a.forceUserAction) { ControllerClient.get(app).state().workerUpdate }
+            a.uiRequested, a.forceUserAction, lockedAtCommit = a.committed && a.silentCommitLocked && a.promptedAt == 0L,
+            silentRetry = a.silentRetry, userRequested = a.userRequested) { ControllerClient.get(app).state().workerUpdate }
         when (denial) {
             SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION -> {
                 // Persist the mode switch before consuming the callback. The next evaluation can resume it after a restart.
@@ -622,6 +663,10 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             }
             SelfUpdateRules.Denied.HOLD_UNTIL_UNLOCK -> {
                 heldBack(withOs, device)
+                return
+            }
+            SelfUpdateRules.Denied.WAIT_FOR_SILENT_RETRY -> {
+                waitForSilentUnlock(withOs)
                 return
             }
             SelfUpdateRules.Denied.MANAGED_RECOVERY -> {
@@ -656,6 +701,17 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 1) != PackageInstaller.STATUS_PENDING_USER_ACTION) null
         else if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
         else intent.getParcelableExtra(Intent.EXTRA_INTENT)
+
+    /** A locked denial waits for natural unlock without publishing an action or holding the Worker's sessions. */
+    private fun waitForSilentUnlock(a: Attempt) {
+        val abandonPrepared = a.prepared && !a.committed && a.sessionId >= 0
+        val tries = if (a.committed || abandonPrepared) maxOf(0, a.tries - 1) else a.tries
+        if (!setAttempt(a.copy(state = WAITING_SILENT_UNLOCK, reason = "The silent update will run once more when the device is unlocked",
+                reasonCode = WAITING_SILENT_UNLOCK, silentRetry = SelfUpdateRules.SilentRetry.QUEUED, tries = tries,
+                sessionId = -1, committed = false, prepared = false, readyAt = 0))) return
+        if (abandonPrepared) runCatching { app.packageManager.packageInstaller.abandonSession(a.sessionId) }
+        journal("update_waiting_for_unlock", "id=${a.id} ${deviceMoment().detail()}")
+    }
 
     /**
      * Android held the install back while nobody could answer the device
@@ -704,15 +760,17 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
 
     private fun deviceMoment(): DeviceMoment {
         val power = runCatching { app.getSystemService(PowerManager::class.java) }.getOrNull()
+        val keyguard = runCatching { app.getSystemService(KeyguardManager::class.java) }.getOrNull()
         val foreground = runCatching {
             ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance <=
                 ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
         }.getOrNull()
         return DeviceMoment(
             runCatching { power!!.isInteractive }.getOrNull(),
-            runCatching { app.getSystemService(KeyguardManager::class.java).isKeyguardLocked }.getOrNull(),
+            runCatching { keyguard?.isKeyguardLocked }.getOrNull(),
             runCatching { power!!.isDeviceIdleMode }.getOrNull(),
             foreground,
+            runCatching { keyguard?.isDeviceLocked }.getOrNull(),
         )
     }
 
@@ -735,6 +793,15 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
 
     private fun recoverAttempt(a: Attempt) {
         val live = a.sessionId >= 0 && sessionLive(a.sessionId)
+        if (a.state == INSTALLING && live && SelfUpdateRules.silentRetryRequiresNoPrompt(a.silentRetry, a.userRequested)) {
+            val installer = app.packageManager.packageInstaller
+            val committed = runCatching { installer.getSessionInfo(a.sessionId)?.isCommitted }.getOrNull()
+            if (SelfUpdateRules.silentRetryInterrupted(a.silentRetry, a.userRequested, committed)) {
+                finish(a, INTERRUPTED, "silent_retry_interrupted", "Minion stopped before Android committed the last silent retry")
+                if (!saveFailed) runCatching { installer.abandonSession(a.sessionId) }
+                return
+            }
+        }
         if (a.state == READY || a.state == PREPARING) {
             // Gate A #7: a prepared session is asked for a fresh go-ahead (one granted before the restart never
             // counts); a lost or unfinished one is prepared again.
@@ -1025,6 +1092,9 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val unlockRetry: Boolean = false,
         /** The last commit happened with the screen off or the device locked. */
         val committedLocked: Boolean = false,
+        val targetSdk: Int = 0,
+        val silentCommitLocked: Boolean = false,
+        val silentRetry: SelfUpdateRules.SilentRetry = SelfUpdateRules.SilentRetry.NONE,
     ) {
         val key: String get() = "$id|$versionCode|$sha256"
 
@@ -1041,14 +1111,17 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                 .putLong("a_installed", installedAt).putBoolean("a_prepared", prepared)
                 .putBoolean("a_commit_bg", committedInBackground).putBoolean("a_auto_retried", autoRetried)
                 .putBoolean("a_silent", askedSilent).putBoolean("a_user_action", forceUserAction)
-                .putBoolean("a_unlock_retry", unlockRetry).putBoolean("a_commit_locked", committedLocked).commit()
+                .putBoolean("a_unlock_retry", unlockRetry).putBoolean("a_commit_locked", committedLocked)
+                .putInt("a_target_sdk", targetSdk).putBoolean("a_silent_commit_locked", silentCommitLocked)
+                .putString("a_silent_retry", silentRetry.name).commit()
         }
 
         companion object {
             private val KEYS = listOf("a_id", "a_code", "a_sha", "a_version", "a_tag", "a_state", "a_reason", "a_tries", "a_session",
                 "a_user", "a_code_reason", "a_committed", "a_ui_req", "a_ui", "a_cancel", "a_recreated", "a_os", "a_os_msg", "a_other",
                 "a_created", "a_committed_at", "a_prompted", "a_ui_at", "a_finished", "a_installed", "a_prepared", "a_commit_bg",
-                "a_auto_retried", "a_unlock_retry", "a_commit_locked", "a_silent", "a_user_action")
+                "a_auto_retried", "a_unlock_retry", "a_commit_locked", "a_silent", "a_user_action", "a_target_sdk",
+                "a_silent_commit_locked", "a_silent_retry")
 
             fun of(p: PendingApk) = Attempt(p.id, p.versionCode, p.sha256, p.version, p.tag, "new")
 
@@ -1078,6 +1151,9 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                     askedSilent = p.getBoolean("a_silent", false),
                     forceUserAction = p.getBoolean("a_user_action", false),
                     committedLocked = p.getBoolean("a_commit_locked", false),
+                    targetSdk = p.getInt("a_target_sdk", 0), silentCommitLocked = p.getBoolean("a_silent_commit_locked", false),
+                    silentRetry = runCatching { SelfUpdateRules.SilentRetry.valueOf(p.getString("a_silent_retry", "NONE").orEmpty()) }
+                        .getOrDefault(SelfUpdateRules.SilentRetry.SPENT),
                 )
             }
 
@@ -1117,6 +1193,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         const val INCOMPATIBLE = "incompatible"
         /** Android held the install back while the device was locked or Minion in the background; runs again on unlock. */
         const val WAITING_UNLOCK = "waiting_unlock"
+        const val WAITING_SILENT_UNLOCK = "waiting_silent_unlock"
         /** Checked and decided: waits for the Worker's commit go-ahead (AND-38). */
         const val READY = "ready_to_commit"
         /** Verifying the candidate and copying it into a session (no commit yet; Gate A #7). */
@@ -1127,7 +1204,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         const val ASK_MIGRATED = "ask_migrated"
 
         /** Not started yet (or held): the attempt runs when the policy and the Worker allow it. */
-        private val WAITING = setOf("new", WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, BLOCKED, OFF, READY, PREPARING)
+        private val WAITING = setOf("new", WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, WAITING_SILENT_UNLOCK, BLOCKED, OFF, READY, PREPARING)
         /** Ended: nothing more happens to it without a new request (a remote Retry) or the Install update button. */
         private val FINAL = setOf(INSTALLED, DECLINED, CANCELLED, REFUSED, FAILED, INTERRUPTED, OS_BLOCKED, ABORTED, INCOMPATIBLE)
         /** What ends the Worker's update (it reports the outcome and cleans up). */

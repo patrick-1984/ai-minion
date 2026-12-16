@@ -1,5 +1,11 @@
 # Changelog
 
+## android-v0.35.13
+
+- Android can check the version and signature of a requested phone or TV launcher app before updating it. A package that Android hides is reported as unknown, even when Minion previously installed it. Update-only requests still require a verified installed package.
+
+- If Android denies a silent Worker upgrade while locked, an eligible device can retry once after a normal unlock. Minion releases the hold on new sessions while waiting. The retry needs a fresh idle check and never opens a confirmation dialog. A cancellation or a prompt that Android already showed prevents this retry.
+
 ## v0.35.12
 
 - An approved Worker stays connected to Hubs with the supported usage policy, including v0.34.1. A separate local review step is no longer needed. Update the existing Worker in place to recover a pending registration.

@@ -829,3 +829,39 @@ func TestAPKUpdateCarriesTheAttemptID(t *testing.T) {
 		t.Fatalf("request id = %q", req.ID)
 	}
 }
+
+func TestAPKSilentUnlockNeedsFreshIdleLease(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0"}); err != nil || !res.Accepted {
+		t.Fatalf("update request = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	report := func(state string) {
+		f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: state}})
+	}
+	report(apkAppReady)
+	f.waitCommitOK(t, true)
+	report(apkAppSilentUnlock)
+	f.waitCommitOK(t, false)
+	eventually(t, func() bool {
+		st := f.u.status()
+		return st.State == ops.UpdateStateInstalling && strings.Contains(st.Detail, "waiting for device unlock")
+	})
+	f.mu.Lock()
+	held := len(f.holds) == 0 || f.holds[len(f.holds)-1] != ""
+	f.mu.Unlock()
+	if held {
+		t.Fatal("locked retry kept sessions on hold")
+	}
+	f.idle.Store("attached")
+	report(apkAppReady)
+	f.waitState(t, ops.UpdateStateWaitingIdle)
+	f.waitCommitOK(t, false)
+	f.idle.Store("")
+	f.waitCommitOK(t, true)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "os_blocked", Final: boolPtr(true), ReasonCode: "silent_retry_requires_confirmation"}})
+	st := f.waitState(t, ops.UpdateStateFailed)
+	if !strings.Contains(st.NextAction, "No prompt") || st.ReasonCode != "silent_retry_requires_confirmation" {
+		t.Fatalf("outcome = %+v", st)
+	}
+}

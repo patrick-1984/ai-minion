@@ -714,6 +714,7 @@ class MainActivity : Activity() {
             ApkUpdater.INSTALLING -> "installing"
             ApkUpdater.NEEDS_CONFIRMATION -> "waits for Android's confirmation"
             ApkUpdater.WAITING_UNLOCK -> "held back by Android in the background; runs again when you unlock or open Minion"
+            ApkUpdater.WAITING_SILENT_UNLOCK -> "waiting for the device to unlock before one silent retry"
             ApkUpdater.INSTALLED -> "installed"
             ApkUpdater.DECLINED -> "declined in Android's confirmation"
             ApkUpdater.CANCELLED -> "cancelled"
