@@ -189,6 +189,37 @@ type RelayedCallerProof struct {
 	SourceSession string          `json:"source_session,omitempty"`
 }
 
+// AppendJSON appends r as one JSON object to dst, with the bytes of Args
+// exactly as they are: json.Marshal would compact them and escape <, > and &,
+// so a caller that signed other valid JSON bytes than the Go encoder writes
+// would not verify at the target. A frame that carries the result is written
+// with [EncodedFrame]. It refuses what Decode refuses.
+func (r RelayedCallerProof) AppendJSON(dst []byte) ([]byte, error) {
+	if _, _, _, err := r.Decode(); err != nil {
+		return nil, err
+	}
+	head, err := json.Marshal(struct {
+		V     int    `json:"v"`
+		Nonce string `json:"nonce"`
+		Sig   string `json:"sig"`
+	}{r.V, r.Nonce, r.Sig})
+	if err != nil {
+		return nil, NewError(CodeInternal, "caller proof: the proof cannot be encoded")
+	}
+	dst = append(dst, head[:len(head)-1]...)
+	dst = append(dst, `,"args":`...)
+	dst = append(dst, r.Args...)
+	if r.SourceSession != "" {
+		ss, err := json.Marshal(r.SourceSession)
+		if err != nil {
+			return nil, NewError(CodeInternal, "caller proof: the source session cannot be encoded")
+		}
+		dst = append(dst, `,"source_session":`...)
+		dst = append(dst, ss...)
+	}
+	return append(dst, '}'), nil
+}
+
 // Decode returns the nonce, the signature and the bytes of the caller's
 // arguments. It refuses what CallerProof.Decode refuses, and arguments that
 // are not one JSON object of valid UTF-8 (caller_proof_invalid) or larger

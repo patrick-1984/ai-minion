@@ -124,23 +124,39 @@ func newCallerRelay(p *proto.CallerProof, args []byte, session string) *callerRe
 // signed returns the request f as a target that verifies callers gets it: the
 // caller's proof with the bytes of its arguments, the Hub-owned members of f's
 // arguments in hub_args, and no args. The proof signs the calling session; an
-// origin of an API key cannot name it, so the relayed proof does. A proof or
-// arguments that cannot be relayed are refused (caller_proof_invalid,
-// frame_too_large), and nothing is sent.
-func (r *callerRelay) signed(f OpRequest) (OpRequest, error) {
+// origin of an API key cannot name it, so the relayed proof does. The request
+// is encoded here, with the caller's argument bytes exactly as the call frame
+// carried them (proto.RelayedCallerProof.AppendJSON): the frame codec would
+// re-encode them, and a caller that signed bytes the Go encoder writes
+// differently (space, member escapes) would not verify. A proof or arguments
+// that cannot be relayed are refused (caller_proof_invalid, frame_too_large),
+// and nothing is sent.
+func (r *callerRelay) signed(f OpRequest) (proto.EncodedFrame, error) {
 	proof, err := r.proof.Relay(r.args)
 	if err != nil {
-		return OpRequest{}, err
+		return nil, err
 	}
 	if f.Origin.Kind == proto.OriginAPIKey {
 		proof.SourceSession = r.session
 	}
 	hub, err := hubArgs(f.Op, f.Args)
 	if err != nil {
-		return OpRequest{}, err
+		return nil, err
 	}
-	f.Args, f.Caller, f.HubArgs = nil, &proof, hub
-	return f, nil
+	f.Args, f.Caller, f.HubArgs = nil, nil, hub
+	body, err := json.Marshal(f)
+	if err != nil || len(body) < 2 || body[len(body)-1] != '}' {
+		return nil, proto.NewError(proto.CodeInternal, "the request cannot be encoded")
+	}
+	out := append(body[:len(body)-1:len(body)-1], `,"caller":`...)
+	if out, err = proof.AppendJSON(out); err != nil {
+		return nil, err
+	}
+	out = append(out, '}')
+	if len(out) > proto.StreamFrameLimit {
+		return nil, proto.NewError(proto.CodeFrameTooLarge, "the request with the caller's arguments is larger than a frame")
+	}
+	return proto.EncodedFrame(out), nil
 }
 
 // ownEnd returns the admission res of a file transfer with the proof of the

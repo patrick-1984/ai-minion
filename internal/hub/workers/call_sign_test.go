@@ -158,6 +158,56 @@ func TestCallRelayPipeSend(t *testing.T) {
 	}
 }
 
+// TestCallRelayOutsideSignerBytes: a caller that signs valid JSON bytes the
+// Go encoder would write differently (space between members, members out of
+// order, a literal <, > and &, a \u escape, U+2028) reaches the target with
+// exactly those bytes, and the proof verifies there (finding D14): the relay
+// passes the signed bytes through unchanged.
+func TestCallRelayOutsideSignerBytes(t *testing.T) {
+	key := newKey(t)
+	w := newWorld(t)
+	pi1 := w.connectWith(t, wAlicePi1, append(allFeatures(), proto.FeatureCallSign))
+	id := ops.NewUUIDv7()
+	raw := json.RawMessage(`{ "text" : "<run> the tests & caf\u00e9 \u2028 > done",` + "\n\t" +
+		`"target":{"session_name":"minion-1", "worker_id":"` + wAlicePi1.ID + `"},  "request_id":"` + id + `" }`)
+	if !json.Valid(raw) {
+		t.Fatalf("test arguments are not JSON: %s", raw)
+	}
+	if again, _ := json.Marshal(raw); bytes.Equal(again, raw) {
+		t.Fatal("the test arguments do not change under re-encoding; the test proves nothing")
+	}
+	nonce := make([]byte, proto.CallProofNonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	data, err := proto.CallProofData(wAlicePi1.ID, wAlicePi1.ID, ops.OpPipeSend, "", raw, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := key.Sign(identity.PurposeCallProof, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := proto.NewCallerProof(nonce, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb, _ := json.Marshal(proof)
+	// The caller's frame as an outside signer writes it, byte for byte.
+	frame := `{"type":"` + proto.TypeOpRequest + `","op":"` + ops.OpPipeSend + `","request_id":"` + ops.NewUUIDv7() +
+		`","args":` + string(raw) + `,"caller":` + string(pb) + `}`
+	code, res := pi1.callFrame(t, proto.EncodedFrame(frame))
+	var wr ops.WriteResult
+	if code != "" || json.Unmarshal(res, &wr) != nil || wr.Outcome != ops.OutcomeDelivered {
+		t.Fatalf("signed pipe_send: code %q, result %s", code, res)
+	}
+	reqs := pi1.requests()
+	if len(reqs) != 1 {
+		t.Fatalf("pi-1 received %+v", reqs)
+	}
+	checkRelayed(t, reqs[0], key, wAlicePi1.ID, wAlicePi1.ID, "", raw, proof)
+}
+
 // TestCallRelayHubMembers: hub_args holds the members the Hub set, also on
 // the members of the caller's own arguments: a send_text under a Message
 // grant is sent as a prompt with agent_only and submit of the Hub, while the

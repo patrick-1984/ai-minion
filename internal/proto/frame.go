@@ -28,7 +28,8 @@ const frameHeaderLen = 4
 // the encoded frame is larger than limit (frame_too_large) or is not a UTF-8
 // object with a type field (invalid_argument). A json.RawMessage is re-encoded
 // by encoding/json, so insignificant whitespace is dropped and <, > and & are
-// escaped; the size limit applies to the bytes actually written.
+// escaped; the size limit applies to the bytes actually written. An
+// [EncodedFrame] is written byte for byte.
 func WriteFrame(w io.Writer, limit int, v any) error {
 	buf, err := EncodeFrame(limit, v)
 	if err != nil {
@@ -98,7 +99,30 @@ func DecodeFrame(body []byte, v any) error {
 	return nil
 }
 
+// EncodedFrame is a frame body that is already encoded: WriteFrame and
+// EncodeFrame write its bytes unchanged (after the same checks), where they
+// would re-encode a json.RawMessage. It carries members that must reach the
+// peer byte for byte, such as the signed arguments of a relayed call
+// ([RelayedCallerProof.AppendJSON]). Other encoders (json.Marshal) see it as
+// raw JSON.
+type EncodedFrame []byte
+
+// MarshalJSON returns the bytes of f, so that an encoder other than the frame
+// codec reads it as raw JSON.
+func (f EncodedFrame) MarshalJSON() ([]byte, error) {
+	if len(f) == 0 {
+		return []byte("null"), nil
+	}
+	return f, nil
+}
+
 func encodeBody(v any) ([]byte, error) {
+	if f, ok := v.(EncodedFrame); ok {
+		if _, err := frameType(f); err != nil {
+			return nil, err
+		}
+		return bytes.Clone(f), nil
+	}
 	body, err := json.Marshal(v)
 	if err != nil {
 		return nil, NewError(CodeInvalidArgument, "frame is not encodable as JSON: "+err.Error())
