@@ -166,3 +166,24 @@ func TestUsageRestrictedOldHubClosesAsBefore(t *testing.T) {
 		t.Fatal("an older Hub's link was kept")
 	}
 }
+
+// AND-29: a Hub policy newer than this Worker knows keeps the link
+// restricted with its own reason (a signed update is the remedy).
+func TestUsageRestrictedNewerPolicy(t *testing.T) {
+	var restricted atomic.Value
+	f := newConnFixture(t)
+	f.conn = f.newConnector(func(c *ConnectorConfig) {
+		c.UsageConnectionAllowed = func(context.Context, string) (bool, error) { return true, nil }
+		c.UsageRestrict = func(r string) { restricted.Store(r) }
+	})
+	w := okWelcome()
+	w.UsagePolicy = ops.UsageVersion + 1
+	w.UsageRestrictedV1 = true
+	sess := newFakeSession()
+	f.dial.script(f.welcomeStep(sess, w))
+	f.run()
+	f.waitState(ConnConnected)
+	if sess.closed.Load() || restricted.Load() != RestrictedUsagePolicy || f.conn.Status().UsageRestricted != RestrictedUsagePolicy {
+		t.Fatalf("restricted = %v, closed %v", restricted.Load(), sess.closed.Load())
+	}
+}

@@ -221,6 +221,11 @@ func TestDiagStatusOfflineLastKnown(t *testing.T) {
 	if res, _ := d.Status(context.Background(), w.ID); res.Reconnect != ops.ReconnectReconnectable {
 		t.Fatalf("reconnect after EOF = %s", res.Reconnect)
 	}
+	// With the automatic removal off (the default) there is no deadline.
+	d.removalDays = func() (int, error) { return 0, nil }
+	if res, _ := d.Status(context.Background(), w.ID); res.RemovalDeadline != nil {
+		t.Fatalf("a deadline with the removal off: %v", res.RemovalDeadline)
+	}
 }
 
 func rawPtr(s string) *json.RawMessage {
