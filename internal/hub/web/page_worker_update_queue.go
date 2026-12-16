@@ -26,8 +26,11 @@ import (
 const bulkConcurrency = maxUpdatesPerClick
 
 // bulkQueuedMax is how long a queued Worker waits (offline, or behind long
-// Android updates) before it leaves the queue with that outcome.
-const bulkQueuedMax = 24 * time.Hour
+// Android updates) before it leaves the queue with that outcome, and
+// bulkUnreachableMax how long a running update may stay unreachable (no
+// status answer) before the queue stops following it and frees its slot.
+// Atomic durations, so tests can shorten them.
+var bulkQueuedMax, bulkUnreachableMax atomic.Int64
 
 // bulkOutcomeTTL is how long the outcome of a queued Worker stays visible.
 const bulkOutcomeTTL = 24 * time.Hour
@@ -36,7 +39,19 @@ const bulkOutcomeTTL = 24 * time.Hour
 // atomic duration, so tests can shorten it).
 var bulkPollEvery atomic.Int64
 
-func init() { bulkPollEvery.Store(int64(15 * time.Second)) }
+func init() {
+	bulkPollEvery.Store(int64(15 * time.Second))
+	bulkQueuedMax.Store(int64(24 * time.Hour))
+	bulkUnreachableMax.Store(int64(2 * time.Hour))
+}
+
+// deliveryUnknown reports whether a send may have reached the Worker
+// although its answer was lost (connection_lost): its reservation is kept
+// until the Worker's status settles it.
+func deliveryUnknown(err error) bool {
+	var oe *OpError
+	return errors.As(err, &oe) && oe.Code == string(proto.CodeConnectionLost)
+}
 
 func bulkNow() time.Time { return time.Now() }
 
@@ -46,8 +61,8 @@ type bulkJob struct {
 	r        *http.Request
 	c        OpCaller
 	// queued is when the Worker joined the queue, started when its update
-	// was sent.
-	queued, started time.Time
+	// was sent, unreachable since when its status has not answered.
+	queued, started, unreachable time.Time
 }
 
 type bulkOutcome struct {
@@ -146,10 +161,20 @@ func (q *bulkQueue) loop() {
 		}
 		q.mu.Unlock()
 		for _, j := range running {
-			if done, outcome := q.finished(j); done {
+			done, outcome, reachable := q.finished(j)
+			switch {
+			case done:
 				q.release(j.id, outcome)
+			case reachable:
+				q.touch(j.id, time.Time{})
+			case j.unreachable.IsZero():
+				q.touch(j.id, bulkNow())
+			case bulkNow().Sub(j.unreachable) >= time.Duration(bulkUnreachableMax.Load()):
+				q.release(j.id, "Update all outdated stopped following this worker: it did not answer for "+
+					time.Duration(bulkUnreachableMax.Load()).String()+"; check it and update it again")
 			}
 		}
+		q.expireWaiting()
 		q.startWaiting()
 		q.mu.Lock()
 		if len(q.running) == 0 && len(q.waiting) == 0 {
@@ -159,6 +184,34 @@ func (q *bulkQueue) loop() {
 		}
 		q.mu.Unlock()
 	}
+}
+
+// touch sets since when a running update has been unreachable (zero: it
+// answered).
+func (q *bulkQueue) touch(id string, since time.Time) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if j, ok := q.running[id]; ok {
+		j.unreachable = since
+		q.running[id] = j
+	}
+}
+
+// expireWaiting ends the wait of queued Workers older than bulkQueuedMax,
+// whether or not a slot is free.
+func (q *bulkQueue) expireWaiting() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	keep := q.waiting[:0]
+	for _, j := range q.waiting {
+		if bulkNow().Sub(j.queued) >= time.Duration(bulkQueuedMax.Load()) {
+			q.outcomes[j.id] = bulkOutcome{text: "Not updated by Update all outdated: it waited too long for a free slot or for the worker",
+				at: bulkNow()}
+			continue
+		}
+		keep = append(keep, j)
+	}
+	q.waiting = keep
 }
 
 // startWaiting moves queued Workers into free slots, each with a fresh look
@@ -191,7 +244,7 @@ func (q *bulkQueue) startWaiting() {
 			q.mu.Unlock()
 		case outcome == "":
 			// Offline: it waits, without holding a slot.
-			if bulkNow().Sub(j.queued) >= bulkQueuedMax {
+			if bulkNow().Sub(j.queued) >= time.Duration(bulkQueuedMax.Load()) {
 				q.release(j.id, "Not updated by Update all outdated: the worker stayed offline")
 				continue
 			}
@@ -233,6 +286,8 @@ func (q *bulkQueue) send(j *bulkJob) (keep bool, outcome string) {
 	j.target = t
 	res, err := updateOneBuild(j.r, j.c, j.id, t, false, false)
 	switch {
+	case err != nil && deliveryUnknown(err):
+		return true, "" // it may run: the slot is held until its status settles it
 	case err != nil:
 		var oe *OpError
 		if errors.As(err, &oe) && oe.Code == string(proto.CodeWorkerOffline) {
@@ -261,20 +316,28 @@ func updateNotNeeded(w ops.WorkerInfo) string {
 // update of this target ended, reports no update at all, or is gone. An
 // update still in progress (an Android app waiting hours for an idle
 // device or a confirmation) keeps its slot.
-func (q *bulkQueue) finished(j bulkJob) (bool, string) {
+// reachable is false when the Worker did not answer (offline while it
+// restarts, or gone): the loop bounds that time.
+func (q *bulkQueue) finished(j bulkJob) (done bool, outcome string, reachable bool) {
 	var st ops.WorkerUpdateStatus
 	if err := j.c.CallOp(j.r, ops.OpWorkerUpdateStatus, ops.WorkerUpdateStatusArgs{WorkerID: j.id}, &st); err != nil {
 		var oe *OpError
 		if errors.As(err, &oe) && (oe.Code == string(proto.CodeNotFound) || oe.Code == string(proto.CodeForbidden)) {
-			return true, "Update all outdated stopped following this worker: " + failureText(err)
+			return true, "Update all outdated stopped following this worker: " + failureText(err), false
 		}
-		return false, "" // offline while it restarts: keep the slot
+		return false, "", false // offline while it restarts: keep the slot, for a bounded time
 	}
+	done, outcome = q.settled(j, st)
+	return done, outcome, true
+}
+
+// settled decides a running update from the Worker's status.
+func (q *bulkQueue) settled(j bulkJob, st ops.WorkerUpdateStatus) (bool, string) {
 	if st.Running != "" && !workerOutdated(st.Running, j.target.Build) {
 		return true, ""
 	}
 	switch {
-	case activeUpdate[st.State]:
+	case ops.UpdateInProgress(st.State):
 		return false, ""
 	case st.State == ops.UpdateStateFailed || st.State == ops.UpdateStateRolledBack:
 		if text := updateStatusText(st, j.target.Tag); text != "" {
@@ -285,12 +348,6 @@ func (q *bulkQueue) finished(j bulkJob) (bool, string) {
 		return true, "Update to " + j.target.Tag + " is not in progress on the worker (it may have restarted); update it again"
 	}
 	return false, ""
-}
-
-// activeUpdate are the Worker states of an update still in progress.
-var activeUpdate = map[string]bool{
-	ops.UpdateStateDownloading: true, ops.UpdateStateRestarting: true, ops.UpdateStateStaged: true,
-	ops.UpdateStateWaitingIdle: true, ops.UpdateStateInstalling: true, ops.UpdateStateNeedsConfirmation: true,
 }
 
 // detached is r for a send after the response: its context outlives the

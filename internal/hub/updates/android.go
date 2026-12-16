@@ -90,9 +90,14 @@ type AndroidStatus struct {
 	// LastSuccess is the last successful listing, LastAttempt the last try
 	// and NextAttempt the next scheduled one.
 	LastSuccess, LastAttempt, NextAttempt time.Time
-	// Reason is the error of the last attempt, or why the catalog does not
-	// look; empty after a good answer.
+	// Reason is the error of the last attempt, why the catalog does not
+	// look, or why the last answer is incomplete; empty after a complete
+	// answer.
 	Reason string
+	// Incomplete is true when the last listing worked but the signed
+	// metadata of some release could not be fetched for a passing reason (or
+	// waits for the next check): "up to date" is then not confirmed.
+	Incomplete bool
 }
 
 // AndroidCatalog is the shared, cached Android candidate resolver.
@@ -257,7 +262,10 @@ func (c *AndroidCatalog) TargetFor(installed string, component bool) AndroidTarg
 	c.mu.RLock()
 	listed, cands, st := c.listed, c.cands, c.status
 	c.mu.RUnlock()
-	if !listed || c.channelChanged(st.Channel) {
+	if off := c.discoveryOff(); off || !listed || c.channelChanged(st.Channel) {
+		if off {
+			st.Off = true
+		}
 		return c.embedded(inst, fresh, st)
 	}
 	var blocked *AndroidCandidate
@@ -281,10 +289,25 @@ func (c *AndroidCatalog) TargetFor(installed string, component bool) AndroidTarg
 		}
 		return AndroidTarget{Reason: blocked.Build + " cannot be installed: " + why}
 	}
+	if st.Incomplete {
+		return AndroidTarget{Reason: "not confirmed up to date: " + st.Reason}
+	}
 	if fresh {
 		return AndroidTarget{Reason: "no verified Android release in the " + st.Channel + " channel"}
 	}
 	return AndroidTarget{Reason: "up to date: no newer verified Android release in the " + st.Channel + " channel"}
+}
+
+// discoveryOff reports whether update_check is off now (live, before the
+// settings poll clears the catalog): no verified target is given then, so no
+// automatic update is sent; an explicit Update keeps the image's own build.
+// A setting that cannot be read counts as off.
+func (c *AndroidCatalog) discoveryOff() bool {
+	if c.Setting == nil {
+		return false
+	}
+	v, err := c.Setting(config.KeyUpdateCheck)
+	return err != nil || v != "on"
 }
 
 // channelChanged reports whether update_channel no longer matches the last
@@ -434,7 +457,7 @@ func (c *AndroidCatalog) Refresh(ctx context.Context, cooldown bool) bool {
 	defer cancel()
 	now := c.now()
 	c.lastAt = now
-	cands, err := c.build(ctx, channel)
+	cands, pending, err := c.build(ctx, channel)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.status.Off, c.status.LastAttempt = false, now
@@ -447,21 +470,31 @@ func (c *AndroidCatalog) Refresh(ctx context.Context, cooldown bool) bool {
 		return true
 	}
 	c.cands, c.listed = cands, true
-	c.status.Channel, c.status.Reason, c.status.LastSuccess = channel, "", now
+	c.status.Channel = channel
+	if len(pending) > 0 {
+		// Some releases are not verified yet: keep the found builds usable,
+		// but do not report a confirmed, complete check.
+		c.status.Incomplete = true
+		c.status.Reason = "the signed metadata of " + strings.Join(pending, ", ") + " could not be checked yet; the next check tries again"
+		return true
+	}
+	c.status.Incomplete, c.status.Reason, c.status.LastSuccess = false, "", now
 	return true
 }
 
 // build lists the releases and turns the verified, in-channel APK releases
 // into candidates, newest build first.
-func (c *AndroidCatalog) build(ctx context.Context, channel string) ([]AndroidCandidate, error) {
+// pending names the releases left unverified this time (a passing
+// failure, or beyond maxVerify).
+func (c *AndroidCatalog) build(ctx context.Context, channel string) (cands []AndroidCandidate, pending []string, err error) {
 	cur, curErr := version.ParseVersion(c.Current)
 	sel, err := SelectorFor(channel, cur, curErr == nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rels, err := c.List(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	type entry struct {
 		rel version.Release
@@ -505,18 +538,20 @@ func (c *AndroidCatalog) build(ctx context.Context, channel string) ([]AndroidCa
 		vm, ok := cache[e.rel.Tag]
 		if !ok || vm.key != key || (vm.err != nil && now.Sub(vm.at) >= failedTTL) {
 			if fresh >= maxVerify {
+				pending = append(pending, e.rel.Tag)
 				continue
 			}
 			fresh++
 			m, err := c.Verify(ctx, rels, e.rel.Tag)
 			if err != nil && ctx.Err() != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			vm = verifiedMeta{meta: m, err: err, key: key, at: now}
 			if err != nil && version.Retryable(err) {
 				// Passing: not remembered, tried again next time.
 				delete(cache, e.rel.Tag)
 				c.log().Debug("Android release skipped for now: its signed metadata could not be fetched", "tag", e.rel.Tag, "error", err)
+				pending = append(pending, e.rel.Tag+" ("+err.Error()+")")
 				continue
 			}
 			cache[e.rel.Tag] = vm
@@ -573,7 +608,7 @@ func (c *AndroidCatalog) build(ctx context.Context, channel string) ([]AndroidCa
 		b, _ := version.ParseVersion(out[j].Build)
 		return a.Compare(b) > 0
 	})
-	return out, nil
+	return out, pending, nil
 }
 
 // inChannelFloor reports whether a release of version v can hold a build in

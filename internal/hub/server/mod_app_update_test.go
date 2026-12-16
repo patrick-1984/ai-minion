@@ -569,3 +569,91 @@ func TestAppAutoUpdaterTypedReasonCodes(t *testing.T) {
 		t.Fatalf("another job's outcome was taken: %+v", got)
 	}
 }
+
+// Gate B #8/#9: a Worker-reported download_unavailable is acted on once.
+// At each retry deadline (1 h, 6 h, 24 h, across Hub restarts) the update is
+// really sent again, with the attempt id, until the attempt is exhausted.
+func TestAppAutoUpdaterTypedRetryDispatchesAtEachDeadline(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(oneRelease())
+	sends := 0
+	f.onSend = func() {
+		sends++
+		at := ops.Timestamp(f.now)
+		// The Worker accepts, then reports the passing failure of this job.
+		f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", At: &at,
+			ReasonCode: ops.UpdateReasonDownloadUnavailable, AttemptID: f.att().RequestID}
+	}
+	f.updater().tick(ctx) // send 1
+	for i, wait := range []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour} {
+		f.updater().tick(ctx) // the failure is seen: retry scheduled
+		a := f.att()
+		if a.State != store.AndroidAttemptRetry || !a.NextAt.Equal(f.now.Add(wait)) {
+			t.Fatalf("after send %d: %+v", i+1, a)
+		}
+		// Before the deadline the same result is not acted on again.
+		f.now = f.now.Add(wait - time.Minute)
+		f.updater().tick(ctx)
+		if got := f.att(); got.State != store.AndroidAttemptRetry || !got.NextAt.Equal(a.NextAt) || sends != i+1 {
+			t.Fatalf("rescheduled before the deadline: %+v (sends %d)", got, sends)
+		}
+		f.now = f.now.Add(time.Minute)
+		f.updater().tick(ctx) // deadline: dispatched again
+		if sends != i+2 {
+			t.Fatalf("retry %d was not sent (sends %d, attempt %+v)", i+1, sends, f.att())
+		}
+	}
+	f.updater().tick(ctx)
+	if a := f.att(); a.State != store.AndroidAttemptExhausted || a.Tries != 4 {
+		t.Fatalf("after the third retry: %+v", a)
+	}
+	for _, c := range f.calls {
+		if c.Op == ops.OpWorkerUpdate && c.Args.(ops.WorkerUpdateArgs).AttemptID == "" {
+			t.Fatalf("a send without the attempt id: %+v", c.Args)
+		}
+	}
+}
+
+// Gate B #9: a failure the Worker reports for another attempt id is never
+// taken for this attempt.
+func TestAppAutoUpdaterAttemptIDAttribution(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(oneRelease())
+	f.result = ops.WorkerUpdateResult{Accepted: true, AttemptID: "req-1"}
+	f.updater().tick(ctx)
+	if got := f.att(); got.JobID != "req-1" || got.RequestID != "req-1" {
+		t.Fatalf("attempt = %+v", got)
+	}
+	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", ReasonCode: "incompatible", AttemptID: "an-older-job"}
+	f.updater().tick(ctx)
+	if got := f.att(); got.State == store.AndroidAttemptBlocked {
+		t.Fatalf("an older job's failure was taken: %+v", got)
+	}
+}
+
+// Gate B #23: a legacy Ask wait on the device is an update in progress:
+// nothing else is sent meanwhile.
+func TestAppAutoUpdaterWaitingApprovalIsActive(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(oneRelease())
+	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateWaitingApproval, To: "v0.35.1"}
+	for range 3 {
+		f.now = f.now.Add(30 * time.Hour)
+		f.updater().tick(ctx)
+	}
+	if got := f.sends(); len(got) != 0 || f.att().State != store.AndroidAttemptSent {
+		t.Fatalf("sends %v, attempt %+v", got, f.att())
+	}
+}
+
+// Gate B #12: discovery switched off before the catalog's poll stops the
+// automatic dispatch at once.
+func TestAppAutoUpdaterStopsWhenDiscoveryTurnsOff(t *testing.T) {
+	h := oneRelease()
+	f := newAppFixture(h)
+	h.settings[config.KeyUpdateCheck] = "off" // no Refresh: the poll has not run
+	f.updater().tick(context.Background())
+	if got := f.sends(); len(got) != 0 {
+		t.Fatalf("sent with discovery off: %v", got)
+	}
+}

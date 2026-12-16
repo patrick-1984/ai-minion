@@ -260,13 +260,6 @@ func (a *appAutoUpdater) tick(ctx context.Context) {
 	}
 }
 
-// activeStates are the states of an update the Worker is still working on
-// (an OS prompt included): the Hub never sends another one meanwhile.
-var activeStates = map[string]bool{
-	ops.UpdateStateDownloading: true, ops.UpdateStateStaged: true, ops.UpdateStateWaitingIdle: true,
-	ops.UpdateStateInstalling: true, ops.UpdateStateNeedsConfirmation: true, ops.UpdateStateRestarting: true,
-}
-
 // outcome is how the Hub treats an ended update the Worker reports.
 type outcome int
 
@@ -315,10 +308,29 @@ func jobID(st ops.WorkerUpdateStatus) string {
 // endedFor reports whether the Worker's status is an ended update of the
 // attempt's tag and, when both are known, of the attempt's job.
 func endedFor(st ops.WorkerUpdateStatus, att store.AndroidUpdateAttempt) bool {
-	if att.JobID != "" && jobID(st) != "" && jobID(st) != att.JobID {
-		return false // another job's outcome
+	if otherJob(st, att) || consumed(st, att) {
+		return false // another job's outcome, or one acted on already
 	}
 	return (st.State == ops.UpdateStateFailed && st.To == att.Tag) || (st.State == ops.UpdateStateRolledBack && st.From == att.Tag)
+}
+
+// otherJob reports whether the status is about another job than the
+// attempt's current send: a Worker that reports the attempt id names it
+// exactly; else the app's attempt id is compared with the stored job id.
+func otherJob(st ops.WorkerUpdateStatus, att store.AndroidUpdateAttempt) bool {
+	if st.AttemptID != "" {
+		return st.AttemptID != att.RequestID && st.AttemptID != att.JobID
+	}
+	return att.JobID != "" && jobID(st) != "" && jobID(st) != att.JobID
+}
+
+// consumed reports whether the status is a result the Hub acted on already
+// (an older Worker reports no attempt id: its result's time decides).
+func consumed(st ops.WorkerUpdateStatus, att store.AndroidUpdateAttempt) bool {
+	if att.OutcomeAt.IsZero() {
+		return false
+	}
+	return st.At == nil || !st.At.Time().After(att.OutcomeAt)
 }
 
 // status asks the Worker about its update job; ok false when it cannot
@@ -351,7 +363,7 @@ func (a *appAutoUpdater) startAttempt(ctx context.Context, p autoPolicy, on work
 		att.Generation = prev.Generation
 	}
 	switch {
-	case activeStates[st.State]:
+	case ops.UpdateInProgress(st.State):
 		// An update (an explicit one, or of another build) is running: do
 		// not start a duplicate; follow it if it is this one.
 		if st.To != target.Tag {
@@ -378,7 +390,7 @@ func (a *appAutoUpdater) continueAttempt(ctx context.Context, p autoPolicy, on w
 		return
 	}
 	switch {
-	case activeStates[st.State] && st.To == att.Tag:
+	case ops.UpdateInProgress(st.State) && st.To == att.Tag && !otherJob(st, att):
 		if id := jobID(st); att.State != store.AndroidAttemptSent || (id != "" && att.JobID == "") {
 			att.State, att.NextAt = store.AndroidAttemptSent, time.Time{}
 			if att.JobID == "" {
@@ -387,9 +399,9 @@ func (a *appAutoUpdater) continueAttempt(ctx context.Context, p autoPolicy, on w
 			a.store(ctx, att)
 		}
 		return // still working on it (or waiting for the device)
-	case activeStates[st.State]:
+	case ops.UpdateInProgress(st.State):
 		return // another update runs: never a second one
-	case endedFor(st, att) && (att.State != store.AndroidAttemptRetry || st.At == nil || !st.At.Time().Before(att.SentAt)):
+	case endedFor(st, att):
 		a.ended(ctx, att, st)
 		return
 	}
@@ -410,6 +422,11 @@ func (a *appAutoUpdater) continueAttempt(ctx context.Context, p autoPolicy, on w
 
 // ended records an update the Worker reports as ended for the target.
 func (a *appAutoUpdater) ended(ctx context.Context, att store.AndroidUpdateAttempt, st ops.WorkerUpdateStatus) {
+	// Acted on once: the same result never schedules a second retry.
+	att.OutcomeAt = a.now()
+	if st.At != nil {
+		att.OutcomeAt = st.At.Time()
+	}
 	reason := st.Error
 	if reason == "" {
 		reason = "the update ended " + st.State
@@ -506,7 +523,9 @@ func (a *appAutoUpdater) dispatch(ctx context.Context, on workers.Online, att st
 	if !ok {
 		return // not reserved: nothing is sent
 	}
-	args := ops.WorkerUpdateArgs{WorkerID: att.WorkerID, Version: att.Tag}
+	// The attempt's id names this send on the Worker, in its answer, its
+	// status and the app's request (AND-04).
+	args := ops.WorkerUpdateArgs{WorkerID: att.WorkerID, Version: att.Tag, AttemptID: att.RequestID}
 	if target.Carried && component {
 		args.Build = att.Build
 	}
@@ -546,6 +565,9 @@ func (a *appAutoUpdater) dispatch(ctx context.Context, on workers.Online, att st
 		return
 	}
 	r, _ := res.(ops.WorkerUpdateResult)
+	if r.AttemptID != "" {
+		att.JobID = r.AttemptID
+	}
 	if !r.Accepted {
 		a.log.Info("app update: the Worker did not start the automatic update", "worker_id", att.WorkerID, "to", att.Tag, "reason", r.Reason)
 		if strings.Contains(r.Reason, "already running") {

@@ -38,6 +38,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -395,6 +396,9 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 	if err != nil {
 		return nil, apiErr(proto.CodeInvalidArgument, "version", "version must be one exact release such as v0.24.0 or android-v0.24.1 (no channel)")
 	}
+	if args.AttemptID != "" && !attemptIDRE.MatchString(args.AttemptID) {
+		return nil, apiErr(proto.CodeInvalidArgument, "attempt_id", "attempt_id must be 8 to 64 letters, digits or dashes")
+	}
 	if b := u.blockReason(); b != "" {
 		res.Reason = b
 		return res, nil
@@ -433,18 +437,30 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 	if !u.busy.CompareAndSwap(false, true) {
 		// Update now advances the running job of the same release without
 		// resubmitting its APK (AND-38/39 scheduling).
-		if args.Now && u.status().To == args.Version {
+		if st := u.status(); args.Now && st.To == args.Version {
 			u.apkNow.Store(true)
-			res.Accepted = true
+			res.Accepted, res.AttemptID = true, st.AttemptID
 			return res, nil
 		}
 		res.Reason = "an update is already running"
 		return res, nil
 	}
+	// The job's id: the Hub's attempt id, or the Worker's own. It names the
+	// request the app takes and every status of this job (AND-04).
+	id := args.AttemptID
+	if id == "" {
+		if id, err = newAPKRequestID(); err != nil {
+			u.busy.Store(false)
+			res.Reason = err.Error()
+			return res, nil
+		}
+	}
+	res.AttemptID = id
 	u.apkNow.Store(args.Now)
 	u.setState(ops.UpdateStateDownloading, version.Version, args.Version, "")
+	u.setAPKRequest(id)
 	failed := make(chan string, 1)
-	go u.runAPK(context.WithoutCancel(ctx), args.Version, args.Build, args.Now, hub, failed)
+	go u.runAPK(context.WithoutCancel(ctx), args.Version, args.Build, id, args.Now, hub, failed)
 	wait := u.earlyWait
 	if wait == 0 {
 		wait = earlyFailWait
@@ -474,7 +490,8 @@ func (u *selfUpdate) setDetail(state, detail string) {
 // runAPK stages the APK, waits for an idle moment and hands it to the app.
 // build is the component build the Hub named for a carried APK ("" when it
 // named none); the signed manifest must agree.
-func (u *selfUpdate) runAPK(ctx context.Context, tag, build string, now bool, hub *version.ProtoRange, failed chan<- string) {
+// id is the job's id, which the app's request carries.
+func (u *selfUpdate) runAPK(ctx context.Context, tag, build, id string, now bool, hub *version.ProtoRange, failed chan<- string) {
 	a := u.apk
 	held := false
 	failCode := func(msg, code, next string) {
@@ -548,11 +565,6 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag, build string, now bool, hu
 	// The app's readiness can have changed while the update waited.
 	if b := a.block(); b != "" {
 		fail(b)
-		return
-	}
-	id, err := newAPKRequestID()
-	if err != nil {
-		fail(err.Error())
 		return
 	}
 	fromCode, _ := version.APKVersionCode(mustVersion(version.Version))
@@ -762,6 +774,9 @@ func mustVersion(s string) version.SemVer {
 	v, _ := version.ParseVersion(s)
 	return v
 }
+
+// attemptIDRE is the form of a Hub attempt id the Worker takes as its job id.
+var attemptIDRE = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
 
 func newAPKRequestID() (string, error) {
 	var b [12]byte

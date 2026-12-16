@@ -1618,6 +1618,7 @@ main:has(> .access-wide) { max-width: none; }
 .dedicated-qr { width: min(100%, 480px); padding: 8px; background: #fff; border: 1px solid var(--border); border-radius: var(--r-md); }
 .dedicated-qr svg { display: block; width: 100%; height: auto; }
 [data-dedicated-created] code { overflow-wrap: anywhere; word-break: break-all; }
+[data-android-apk-sha] code { overflow-wrap: anywhere; word-break: break-all; }
 dialog.qr-dialog { width: auto; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); padding: 16px; background: #fff;
   color: #111; border: 0; border-radius: var(--r-lg); overflow: auto;
   /* Light colours in every theme: the dialog is a white card. */

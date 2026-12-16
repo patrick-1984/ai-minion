@@ -762,3 +762,96 @@ func TestWorkerUpdateCarriedByCapability(t *testing.T) {
 	}
 	mustHave(t, rec.Body.String(), "published only inside v0.35.2")
 }
+
+// shortQueueTimes shortens the queue's poll, wait and unreachable bounds.
+func shortQueueTimes(t *testing.T, queued, unreachable time.Duration) {
+	t.Helper()
+	p, q, u := bulkPollEvery.Load(), bulkQueuedMax.Load(), bulkUnreachableMax.Load()
+	bulkPollEvery.Store(int64(10 * time.Millisecond))
+	bulkQueuedMax.Store(int64(queued))
+	bulkUnreachableMax.Store(int64(unreachable))
+	t.Cleanup(func() { bulkPollEvery.Store(p); bulkQueuedMax.Store(q); bulkUnreachableMax.Store(u) })
+}
+
+func nineWorkers() []ops.WorkerInfo {
+	var ws []ops.WorkerInfo
+	for i := range 9 {
+		ws = append(ws, ops.WorkerInfo{ID: fmt.Sprintf("w%d", i), Name: fmt.Sprintf("dev%d", i), Online: true, Build: "v0.34.0",
+			Features: []string{proto.FeatureSelfUpdate}})
+	}
+	return ws
+}
+
+// Gate B #13: a send whose answer was lost (connection_lost) may have
+// reached the Worker: it keeps its slot, so nine such sends never run more
+// than eight updates.
+func TestUpdateAllKeepsLostAcknowledgements(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	resetUpdateQueue(t)
+	shortQueueTimes(t, time.Hour, time.Hour)
+	f := newFakeOps().reply(ops.OpWorkersList, listing(nineWorkers()...)).
+		on(ops.OpWorkerUpdate, func(map[string]any) (any, error) {
+			return nil, &OpError{Status: 502, Code: string(proto.CodeConnectionLost), Message: "the connection was lost"}
+		}).
+		reply(ops.OpWorkerUpdateStatus, ops.WorkerUpdateStatus{State: ops.UpdateStateDownloading, Running: "v0.34.0"})
+	connect(t, f)
+	_ = post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+	time.Sleep(100 * time.Millisecond)
+	if n := len(f.called(ops.OpWorkerUpdate)); n != 8 {
+		t.Fatalf("sends = %d, want 8 (lost answers must keep their slots)", n)
+	}
+	updateQueue.mu.Lock()
+	running := len(updateQueue.running)
+	updateQueue.mu.Unlock()
+	if running != 8 {
+		t.Fatalf("running = %d", running)
+	}
+}
+
+// Gate B #14: Workers that stop answering lose their slots after the bound,
+// and a queued Worker's wait expires even when no slot frees.
+func TestUpdateAllBoundsUnreachableAndWaiting(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	resetUpdateQueue(t)
+	shortQueueTimes(t, time.Hour, 80*time.Millisecond)
+	f := newFakeOps().reply(ops.OpWorkersList, listing(nineWorkers()...)).
+		reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).
+		on(ops.OpWorkerUpdateStatus, func(map[string]any) (any, error) {
+			return nil, &OpError{Status: 503, Code: string(proto.CodeWorkerOffline), Message: "offline"}
+		})
+	connect(t, f)
+	_ = post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if text, _ := updateQueue.view("w0"); strings.Contains(text, "did not answer") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if text, _ := updateQueue.view("w0"); !strings.Contains(text, "did not answer") {
+		t.Fatalf("w0 outcome = %q", text)
+	}
+
+	// All slots stuck (status keeps saying downloading), the ninth waits:
+	// its wait expires by itself.
+	resetUpdateQueue(t)
+	shortQueueTimes(t, 80*time.Millisecond, time.Hour)
+	g := newFakeOps().reply(ops.OpWorkersList, listing(nineWorkers()...)).
+		reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).
+		reply(ops.OpWorkerUpdateStatus, ops.WorkerUpdateStatus{State: ops.UpdateStateWaitingIdle, Running: "v0.34.0"})
+	connect(t, g)
+	_ = post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if text, queued := updateQueue.view("w8"); text != "" && !queued {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if text, queued := updateQueue.view("w8"); queued || !strings.Contains(text, "waited too long") {
+		t.Fatalf("w8 = %q queued %v", text, queued)
+	}
+	if n := len(g.called(ops.OpWorkerUpdate)); n != 8 {
+		t.Fatalf("sends = %d", n)
+	}
+}

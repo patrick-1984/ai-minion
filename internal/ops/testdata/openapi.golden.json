@@ -7969,6 +7969,9 @@
       },
       "WorkerUpdateArgs": {
         "properties": {
+          "attempt_id": {
+            "type": "string"
+          },
           "build": {
             "type": "string"
           },
@@ -7996,6 +7999,9 @@
           "accepted": {
             "type": "boolean"
           },
+          "attempt_id": {
+            "type": "string"
+          },
           "from": {
             "type": "string"
           },
@@ -8021,6 +8027,9 @@
           },
           "attempt": {
             "$ref": "#/components/schemas/AndroidUpdateAttempt"
+          },
+          "attempt_id": {
+            "type": "string"
           },
           "detail": {
             "type": "string"

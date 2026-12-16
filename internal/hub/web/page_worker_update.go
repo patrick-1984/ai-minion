@@ -441,6 +441,10 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		}
 		res, err := updateOneBuild(r, c, wk.ID, t, false, false)
 		switch {
+		case err != nil && deliveryUnknown(err):
+			// It may have reached the Worker: the slot stays reserved
+			// until the Worker's status settles it.
+			skipped = append(skipped, wk.Name+" (the answer was lost; the Hub follows it)")
 		case err != nil:
 			updateQueue.release(wk.ID, "")
 			skipped = append(skipped, wk.Name+" ("+failureText(err)+")")

@@ -328,3 +328,48 @@ func TestAndroidCatalogRunSchedule(t *testing.T) {
 		t.Fatalf("status = %+v", st)
 	}
 }
+
+// Gate B #22: a release whose signed metadata could not be fetched for a
+// passing reason makes the answer incomplete: an older Worker is "not
+// confirmed up to date", the status says why, and the last successful check
+// is not advanced until the check is complete.
+func TestAndroidCatalogIncompleteIsNotUpToDate(t *testing.T) {
+	h := &fakeAndroidHost{bad: map[string]error{
+		"v0.35.2": fmt.Errorf("base: %w", &version.HTTPError{What: "downloading checksums.txt", Status: 503}),
+	}}
+	h.add("v0.35.1", "v0.35.1", false, "3.0")
+	h.add("v0.35.2", "v0.35.2", false, "3.0")
+	c := h.catalog(onMinor())
+	c.Refresh(context.Background(), false)
+	got := c.Target("v0.35.1")
+	if got.Tag != "" || strings.HasPrefix(got.Reason, "up to date") || !strings.Contains(got.Reason, "not confirmed up to date") {
+		t.Fatalf("target = %+v", got)
+	}
+	st := c.Status()
+	if !st.Incomplete || !strings.Contains(st.Reason, "v0.35.2") || !st.LastSuccess.IsZero() {
+		t.Fatalf("status = %+v", st)
+	}
+	// An older Worker still gets the verified build.
+	if got := c.Target("v0.35.0"); got.Tag != "v0.35.1" {
+		t.Fatalf("older = %+v", got)
+	}
+	delete(h.bad, "v0.35.2")
+	c.Refresh(context.Background(), false)
+	if st := c.Status(); st.Incomplete || st.Reason != "" || st.LastSuccess.IsZero() {
+		t.Fatalf("complete status = %+v", st)
+	}
+}
+
+// Gate B #12: update_check turned off counts at once, before the poll
+// clears the catalog: no verified target, only the image's own build.
+func TestAndroidCatalogDiscoveryOffIsLive(t *testing.T) {
+	h := &fakeAndroidHost{}
+	h.add("v0.35.1", "v0.35.1", false, "3.0")
+	settings := onMinor()
+	c := h.catalog(settings)
+	c.Refresh(context.Background(), false)
+	settings[config.KeyUpdateCheck] = "off"
+	if got := c.Target("v0.35.0"); got.Verified || !strings.Contains(got.Reason, "discovery is off") {
+		t.Fatalf("target = %+v", got)
+	}
+}
