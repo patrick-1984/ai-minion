@@ -10,7 +10,7 @@ release_image=ghcr.io/patrick-1984/minion
 release_stable_pattern='v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'
 release_tag_pattern="^${release_stable_pattern}(-rc\.[1-9][0-9]*)?$"
 release_artifacts=(hub-image worker-linux worker-macos worker-windows worker-packages
-  android-apk tray-linux tray-windows tray-macos)
+  android-apk android-controller tray-linux tray-windows tray-macos)
 # The installer scripts come fresh from deploy/ in every release. checksums.txt
 # lists them with the payloads; each is also signed on its own.
 release_installers=(bootstrap.sh install.sh install.ps1 android.sh esp32.sh)
@@ -123,6 +123,9 @@ release_payloads() {
       printf 'minion-%s-1.%s.rpm\n' "$package" armv7hl
       return ;;
     android-apk) printf 'minion-android-%s.apk\n' "$version"; return ;;
+    # The Minion controller (android/controller): its own signed APK, carried like the Worker APK. The Hub's
+    # dedicated-device provisioning QR code names it with the digest of this release's signed checksums.txt.
+    android-controller) printf 'minion-android-controller-%s.apk\n' "$version"; return ;;
     tray-linux) suffix=(-linux-amd64.tar.gz -linux-arm64.tar.gz) ;;
     tray-windows) suffix=(-windows-amd64.zip -windows-arm64.zip) ;;
     tray-macos) suffix=(-darwin-universal.tar.gz) ;;

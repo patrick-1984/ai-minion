@@ -9,6 +9,7 @@ on:
       - 'android/**'
       - 'scripts/android/**'
       - 'scripts/release/build-android-apk.sh'
+      - 'scripts/release/build-android-controller.sh'
       - 'scripts/release/lib.sh'
       - 'internal/**'
       - 'go.mod'
@@ -36,6 +37,14 @@ on:
         description: Upload the unsigned APK and let the caller gate signing
         type: boolean
         default: false
+      worker:
+        description: Build the Worker APK (android-apk)
+        type: boolean
+        default: true
+      controller:
+        description: Build the Minion controller APK (android-controller); android-v releases leave it out
+        type: boolean
+        default: false
     secrets:
       MINION_ANDROID_KEYSTORE_BASE64:
         required: false
@@ -52,6 +61,9 @@ jobs:
     timeout-minutes: 30
     env:
       APK_TAG: ${{ inputs.version || 'v0.0.0-rc.1' }}
+      # A pull request or a push builds both; a caller selects each one.
+      BUILD_WORKER: ${{ github.event_name != 'workflow_call' && 'true' || inputs.worker && 'true' || 'false' }}
+      BUILD_CONTROLLER: ${{ github.event_name != 'workflow_call' && 'true' || inputs.controller && 'true' || 'false' }}
       MINION_ANDROID_NATIVE_CACHE: '1'
       PRIME_NATIVE_CACHE: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
     steps:
@@ -98,17 +110,30 @@ jobs:
       - name: Install the pinned Android SDK
         if: env.PRIME_NATIVE_CACHE != 'true'
         run: |
-          scripts/android/install-sdk.sh "$RUNNER_TEMP/android-sdk" 'platforms;android-35' 'build-tools;35.0.0'
+          packages=('platforms;android-35' 'build-tools;35.0.0')
+          # The controller's device control (SPAKE2 over BoringSSL) needs the pinned NDK and CMake.
+          if [ "$BUILD_CONTROLLER" = true ]; then packages+=('ndk;28.2.13676358' 'cmake;3.31.6'); fi
+          scripts/android/install-sdk.sh "$RUNNER_TEMP/android-sdk" "${packages[@]}"
           echo "ANDROID_HOME=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$RUNNER_TEMP/android-sdk" >> "$GITHUB_ENV"
       - name: Build native binaries and package them
-        if: env.PRIME_NATIVE_CACHE != 'true'
+        if: env.PRIME_NATIVE_CACHE != 'true' && env.BUILD_WORKER == 'true'
         run: scripts/release/build-android-apk.sh "$VERSION" "$RUNNER_TEMP/unsigned"
+      - name: Build and verify the Minion controller APK
+        if: env.PRIME_NATIVE_CACHE != 'true' && env.BUILD_CONTROLLER == 'true'
+        run: scripts/release/build-android-controller.sh "$VERSION" "$RUNNER_TEMP/unsigned-controller"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.PRIME_NATIVE_CACHE != 'true'
+        if: env.PRIME_NATIVE_CACHE != 'true' && env.BUILD_WORKER == 'true'
         with:
           name: android-apk-unsigned
           path: ${{ runner.temp }}/unsigned/*.apk
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.PRIME_NATIVE_CACHE != 'true' && env.BUILD_CONTROLLER == 'true'
+        with:
+          name: android-controller-unsigned
+          path: ${{ runner.temp }}/unsigned-controller/*.apk
           if-no-files-found: error
           retention-days: 7
 
@@ -119,6 +144,8 @@ jobs:
     uses: ./.github/workflows/android-sign.yml
     with:
       version: ${{ inputs.version }}
+      worker: ${{ inputs.worker }}
+      controller: ${{ inputs.controller }}
     secrets:
       MINION_ANDROID_KEYSTORE_BASE64: ${{ secrets.MINION_ANDROID_KEYSTORE_BASE64 }}
       MINION_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MINION_ANDROID_KEYSTORE_PASSWORD }}

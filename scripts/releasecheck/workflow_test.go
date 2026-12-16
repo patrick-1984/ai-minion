@@ -66,7 +66,7 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 
 	mustContain(t, "workflow env", section(t, doc, "env"), "KO_VERSION: v0.19.1", "COSIGN_VERSION: v3.1.4")
 	for job, enabled := range map[string]string{
-		"build-linux": "build_linux", "build-tray-macos": "build_tray_macos", "android-apk": "build_android",
+		"build-linux": "build_linux", "build-tray-macos": "build_tray_macos",
 	} {
 		if !strings.Contains(needs[1], "- "+job+"\n") {
 			t.Errorf("the release job must need %s", job)
@@ -76,6 +76,19 @@ func TestReleaseWorkflowTriggersAndGate(t *testing.T) {
 			"needs.plan.outputs."+enabled+" == 'true' && needs."+job+".result == 'success'",
 			"needs.plan.outputs."+enabled+" == 'false' && needs."+job+".result == 'skipped'")
 	}
+	// The Android job builds the Worker, the controller or both (independent selections).
+	if !strings.Contains(needs[1], "- android-apk\n") {
+		t.Error("the release job must need android-apk")
+	}
+	mustContain(t, "android-apk", jobBlock(t, doc, "android-apk"), "needs: plan",
+		"needs.plan.outputs.build_android == 'true' || needs.plan.outputs.build_android_controller == 'true'",
+		"worker: ${{ needs.plan.outputs.build_android == 'true' }}",
+		"controller: ${{ needs.plan.outputs.build_android_controller == 'true' }}")
+	mustContain(t, "release gate", release,
+		"(needs.plan.outputs.build_android == 'true' || needs.plan.outputs.build_android_controller == 'true') &&\n        needs.android-apk.result == 'success'",
+		"needs.plan.outputs.build_android == 'false' && needs.plan.outputs.build_android_controller == 'false' &&\n        needs.android-apk.result == 'skipped'")
+	mustContain(t, "release job", release, "contains(fromJSON(needs.plan.outputs.built), 'android-controller')",
+		"name: android-controller-signed")
 	const selectedWindowsTray = "contains(fromJSON(needs.plan.outputs.built), 'tray-windows')"
 	if !strings.Contains(needs[1], "- smoke-tray-windows\n") {
 		t.Error("the release job must need the Windows tray smoke test")
@@ -131,6 +144,13 @@ func TestAndroidReleaseWaitsForTheUnsignedBuildAndTestsBeforeSigning(t *testing.
 	build := jobBlock(t, doc, "android-apk")
 	mustContain(t, "unsigned Android build", build, "uses: ./.github/workflows/android-apk.yml", "build_only: true")
 	mustNotContain(t, "unsigned Android build", build, "needs:", "secrets:", "KEYSTORE")
+	// android-v releases stay Worker-only: the controller is neither built nor signed there.
+	mustNotContain(t, "android-v release", doc, "controller: true", "android-controller")
+	reusable := readRepoFile(t, ".github/workflows/android-apk.yml")
+	mustContain(t, "reusable Android build", reusable, "controller:\n        description: Build the Minion controller APK (android-controller); android-v releases leave it out\n        type: boolean\n        default: false",
+		"env.BUILD_WORKER == 'true'", "env.BUILD_CONTROLLER == 'true'")
+	signer := readRepoFile(t, ".github/workflows/android-sign.yml")
+	mustContain(t, "reusable Android signing", signer, "if: inputs.worker", "if: inputs.controller", "sign-apk.sh --controller")
 	sign := jobBlock(t, doc, "sign")
 	mustContain(t, "Android signing gate", sign, "needs: [tests, android-apk]", "uses: ./.github/workflows/android-sign.yml",
 		"MINION_ANDROID_KEYSTORE_BASE64", "MINION_ANDROID_KEYSTORE_PASSWORD")

@@ -19,7 +19,7 @@ func TestReleaseChecksumsRequireEveryPayload(t *testing.T) {
 	names := []string{
 		"minion_0.35.1~rc.2_amd64.deb", "minion_0.35.1~rc.2_arm64.deb", "minion_0.35.1~rc.2_armhf.deb",
 		"minion-0.35.1~rc.2-1.x86_64.rpm", "minion-0.35.1~rc.2-1.aarch64.rpm", "minion-0.35.1~rc.2-1.armv7hl.rpm",
-		"minion-android-0.35.1-rc.2.apk", "minion-tray-0.35.1-rc.2-darwin-universal.tar.gz",
+		"minion-android-0.35.1-rc.2.apk", "minion-android-controller-0.35.1-rc.2.apk", "minion-tray-0.35.1-rc.2-darwin-universal.tar.gz",
 		"minion-tray-0.35.1-rc.2-windows-amd64.zip", "minion-tray-0.35.1-rc.2-windows-arm64.zip",
 		"minion-tray-0.35.1-rc.2-linux-amd64.tar.gz", "minion-tray-0.35.1-rc.2-linux-arm64.tar.gz",
 		// The installer scripts are listed too (each also has its own bundle).

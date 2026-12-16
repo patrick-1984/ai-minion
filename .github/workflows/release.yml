@@ -144,6 +144,7 @@ jobs:
       build_linux: ${{ steps.plan.outputs.build_linux }}
       build_tray_macos: ${{ steps.plan.outputs.build_tray_macos }}
       build_android: ${{ steps.plan.outputs.build_android }}
+      build_android_controller: ${{ steps.plan.outputs.build_android_controller }}
       build_hub: ${{ steps.plan.outputs.build_hub }}
       ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}
       e2e_trusted: ${{ steps.evidence.outputs.e2e_trusted }}
@@ -285,12 +286,14 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "minion-tray --version exited with $($p.ExitCode)" }
 
   android-apk:
-    name: signed Android Worker APK
+    name: signed Android Worker and controller APKs
     needs: plan
-    if: github.ref_type == 'tag' && needs.plan.outputs.build_android == 'true'
+    if: github.ref_type == 'tag' && (needs.plan.outputs.build_android == 'true' || needs.plan.outputs.build_android_controller == 'true')
     uses: ./.github/workflows/android-apk.yml
     with:
       version: ${{ github.ref_name }}
+      worker: ${{ needs.plan.outputs.build_android == 'true' }}
+      controller: ${{ needs.plan.outputs.build_android_controller == 'true' }}
     secrets:
       MINION_ANDROID_KEYSTORE_BASE64: ${{ secrets.MINION_ANDROID_KEYSTORE_BASE64 }}
       MINION_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.MINION_ANDROID_KEYSTORE_PASSWORD }}
@@ -316,8 +319,10 @@ jobs:
        (needs.plan.outputs.build_tray_macos == 'false' && needs.build-tray-macos.result == 'skipped')) &&
       ((contains(fromJSON(needs.plan.outputs.built), 'tray-windows') && needs.smoke-tray-windows.result == 'success') ||
        (!contains(fromJSON(needs.plan.outputs.built), 'tray-windows') && needs.smoke-tray-windows.result == 'skipped')) &&
-      ((needs.plan.outputs.build_android == 'true' && needs.android-apk.result == 'success') ||
-       (needs.plan.outputs.build_android == 'false' && needs.android-apk.result == 'skipped'))
+      (((needs.plan.outputs.build_android == 'true' || needs.plan.outputs.build_android_controller == 'true') &&
+        needs.android-apk.result == 'success') ||
+       (needs.plan.outputs.build_android == 'false' && needs.plan.outputs.build_android_controller == 'false' &&
+        needs.android-apk.result == 'skipped'))
     needs:
       - plan
       - snapshot
@@ -359,10 +364,16 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Android APK
-        if: needs.plan.outputs.build_android == 'true'
+        if: contains(fromJSON(needs.plan.outputs.built), 'android-apk')
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: android-apk-signed
+          path: dist
+      - name: Android controller APK
+        if: contains(fromJSON(needs.plan.outputs.built), 'android-controller')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-controller-signed
           path: dist
       - name: Install cosign ${{ env.COSIGN_VERSION }}
         uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3

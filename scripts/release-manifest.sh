@@ -103,7 +103,7 @@ if not release:
 
 component_names = (
     "hub-image", "worker-linux", "worker-macos", "worker-windows", "worker-packages",
-    "android-apk", "tray-linux", "tray-windows", "tray-macos",
+    "android-apk", "android-controller", "tray-linux", "tray-windows", "tray-macos",
 )
 raw_components = os.environ.get("COMPONENTS")
 try:
