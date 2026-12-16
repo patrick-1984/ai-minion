@@ -67,12 +67,12 @@ func defaultWorkerStatusDeps() workerStatusDeps {
 }
 
 // workerLocalBackend is the local control socket of the Worker of stateDir:
-// the Worker of a Claude app installation (its state folder is always named
-// config.ClaudeStateDirName) listens on the socket of its installation,
+// the Worker of a Claude app installation (its state folder is named as one,
+// config.IsClaudeStateDir) listens on the socket of its installation,
 // every other Worker of this user on the per-user socket. The answer names
 // its state folder, and status uses it only when that is stateDir.
 func workerLocalBackend(stateDir string) client.Backend {
-	if filepath.Base(filepath.Clean(stateDir)) == config.ClaudeStateDirName {
+	if config.IsClaudeStateDir(stateDir) {
 		if sock, err := localapi.EndpointSocketPath(config.SystemPathEnv(), stateDir); err == nil {
 			return client.Local(client.WithSocketPath(sock))
 		}
