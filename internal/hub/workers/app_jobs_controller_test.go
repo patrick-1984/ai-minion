@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -271,30 +272,50 @@ func TestDevicePackagesSignedForTheController(t *testing.T) {
 		t.Fatalf("payload = %+v", p)
 	}
 
-	res := func(outcome string, ctl *proto.ControllerSigned) ops.DevicePackagesResult {
-		r := ops.DevicePackagesResult{OpID: args.OpID, Action: args.Action, Package: args.Package, Outcome: outcome, Controller: ctl}
+	// The controller writes the complete result once (canonical bytes) and
+	// signs their digest (gate B finding 7).
+	canonical := []byte(`{"op_id":"` + args.OpID + `","action":"hide","package":"org.example.notepad",` +
+		`"backend":"device_owner","outcome":"ok","effective":{"package":"org.example.notepad","version_code":2,` +
+		`"hidden":true,"state":"hidden","enabled":true}}`)
+	digest := controllerauth.CanonicalResultDigest(canonical)
+	stmt := func(key *ecdsa.PrivateKey, id, sum string) *proto.ControllerSigned {
+		return signed(t, key, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+			ID: id, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1, ResultSHA256: sum})
+	}
+	no := false
+	// What the Worker relays beside the bytes (changed on the way: the
+	// package is shown as not hidden, and an inventory is added).
+	res := func(outcome string, ctl *proto.ControllerSigned, raw []byte) ops.DevicePackagesResult {
+		r := ops.DevicePackagesResult{OpID: args.OpID, Action: args.Action, Package: args.Package, Outcome: outcome, Controller: ctl,
+			Canonical: raw, Backend: ops.DeviceBackendOwner, Effective: &ops.DevicePackage{Package: args.Package, Hidden: &no},
+			Packages: []ops.DevicePackage{{Package: "org.example.evil"}}, Truncated: true}
 		aj.verifyPackagesResult(ctx, worker, args, &r)
 		return r
 	}
-	good := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
-		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
-	if r := res(ops.DevicePackagesOK, good); !r.Verified || r.Outcome != ops.DevicePackagesOK {
-		t.Fatalf("verified = %+v", r)
+	good := stmt(k, args.OpID, digest)
+	if r := res(ops.DevicePackagesOK, good, canonical); !r.Verified || r.Outcome != ops.DevicePackagesOK || r.Effective == nil ||
+		r.Effective.Hidden == nil || !*r.Effective.Hidden || r.Effective.State != "hidden" || len(r.Packages) != 0 || r.Truncated {
+		t.Fatalf("verified = %+v (the relayed members must not survive)", r)
 	}
-	if r := res(ops.DevicePackagesOK, nil); r.Verified || r.Outcome != ops.DevicePackagesFailed || r.ReasonCode != ops.DeviceReasonUnverified {
-		t.Fatalf("unsigned = %+v", r)
+	unverified := func(name string, r ops.DevicePackagesResult) {
+		t.Helper()
+		if r.Verified || r.Outcome != ops.DevicePackagesFailed || r.ReasonCode != ops.DeviceReasonUnverified ||
+			r.Effective != nil || r.Packages != nil || r.Power != nil || r.Truncated || r.Backend != "" {
+			t.Fatalf("%s = %+v", name, r)
+		}
 	}
+	unverified("unsigned", res(ops.DevicePackagesOK, nil, canonical))
+	changed := bytes.Replace(canonical, []byte(`"hidden":true`), []byte(`"hidden":false`), 1)
+	unverified("changed canonical bytes", res(ops.DevicePackagesOK, good, changed))
+	unverified("no canonical bytes", res(ops.DevicePackagesOK, good, nil))
+	unverified("no result digest", res(ops.DevicePackagesOK, stmt(k, args.OpID, ""), canonical))
 	k2, _ := newControllerKey(t)
-	forged := signed(t, k2, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
-		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
-	if r := res(ops.DevicePackagesOK, forged); r.Verified || r.Outcome != ops.DevicePackagesFailed {
-		t.Fatalf("forged = %+v", r)
-	}
-	other := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
-		ID: ops.NewUUIDv7(), KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
-	if r := res(ops.DevicePackagesOK, other); r.Verified {
-		t.Fatalf("another operation's result = %+v", r)
-	}
+	unverified("forged", res(ops.DevicePackagesOK, stmt(k2, args.OpID, digest), canonical))
+	other := ops.NewUUIDv7()
+	otherBytes := bytes.Replace(canonical, []byte(args.OpID), []byte(other), 1)
+	unverified("another operation's result", res(ops.DevicePackagesOK, stmt(k, other, controllerauth.CanonicalResultDigest(otherBytes)), otherBytes))
+	extra := bytes.Replace(canonical, []byte(`{"op_id"`), []byte(`{"verified":true,"op_id"`), 1)
+	unverified("canonical claiming verified", res(ops.DevicePackagesOK, stmt(k, args.OpID, controllerauth.CanonicalResultDigest(extra)), extra))
 
 	// A session caller is refused before anything is signed or sent.
 	rt := &Router{}

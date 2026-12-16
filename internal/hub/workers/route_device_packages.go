@@ -10,6 +10,7 @@ package workers
 // outcome is believed.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -147,30 +148,57 @@ func (a *AppJobs) authorizePackages(ctx context.Context, p authz.Principal, args
 }
 
 // verifyPackagesResult believes a result only with the enrolled
-// controller's signature over the same operation and outcome.
+// controller's signature over the digest of its complete canonical bytes
+// (gate B finding 7): the result returned is the one decoded from those
+// bytes, never the members the Worker relayed beside them. Anything else is
+// returned without its evidence (inventory, effective state, power) and an
+// ok outcome becomes failed with result_unverified.
 func (a *AppJobs) verifyPackagesResult(ctx context.Context, workerID string, args ops.DevicePackagesArgs, res *ops.DevicePackagesResult) {
 	res.Verified = false
 	if res.Outcome == ops.DevicePackagesUnsupported && res.Controller == nil {
 		// Nothing ran (no controller reachable): nothing to verify.
+		res.Canonical = nil
 		return
 	}
 	err := errors.New("no controller result")
 	if c := a.ctl.Load(); c != nil {
 		if ctl, ok, rerr := c.st.AndroidController(ctx, workerID); rerr == nil && ok && res.Controller != nil {
-			var p proto.ControllerResultPayload
-			p, err = controllerauth.DecodeResult(ctl.KeySPKI, res.Controller)
-			if err == nil && (p.Op != proto.ControllerOpPackages || p.ID != args.OpID || p.Outcome != res.Outcome ||
-				(args.Package != "" && p.Package != args.Package)) {
-				err = controllerauth.ErrBindingMatch
+			var got ops.DevicePackagesResult
+			if got, err = verifiedPackagesResult(ctl.KeySPKI, args, res.Controller, res.Canonical); err == nil {
+				got.Verified, got.Controller, got.Canonical = true, res.Controller, res.Canonical
+				*res = got
+				return
 			}
 		}
 	}
-	if err == nil {
-		res.Verified = true
-		return
-	}
-	if res.Outcome == ops.DevicePackagesOK {
+	res.Backend, res.Effective, res.Packages, res.Truncated, res.Power, res.Canonical = "", nil, nil, false, nil, nil
+	if res.Outcome == ops.DevicePackagesOK || res.Outcome == "" {
 		res.Outcome, res.ReasonCode = ops.DevicePackagesFailed, ops.DeviceReasonUnverified
 		res.Reason = "the Worker reported an outcome the controller did not sign; nothing is claimed"
 	}
+}
+
+// verifiedPackagesResult checks the controller's signed result statement
+// against spki and the canonical bytes against its result_sha256, and
+// returns the result those bytes hold when it is the result of args.
+func verifiedPackagesResult(spki []byte, args ops.DevicePackagesArgs, stmt *proto.ControllerSigned, canonical []byte) (ops.DevicePackagesResult, error) {
+	var got ops.DevicePackagesResult
+	p, err := controllerauth.DecodeResult(spki, stmt)
+	if err != nil {
+		return got, err
+	}
+	if p.Op != proto.ControllerOpPackages || p.ID != args.OpID || p.ResultSHA256 == "" || len(canonical) == 0 ||
+		controllerauth.CanonicalResultDigest(canonical) != p.ResultSHA256 {
+		return got, controllerauth.ErrBindingMatch
+	}
+	dec := json.NewDecoder(bytes.NewReader(canonical))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&got) != nil || dec.More() || got.Verified || got.Controller != nil || got.Canonical != nil {
+		return ops.DevicePackagesResult{}, controllerauth.ErrMalformed
+	}
+	if got.OpID != args.OpID || got.Action != args.Action || got.Package != args.Package || got.Outcome != p.Outcome ||
+		(p.Package != "" && p.Package != args.Package) {
+		return ops.DevicePackagesResult{}, controllerauth.ErrBindingMatch
+	}
+	return got, nil
 }
