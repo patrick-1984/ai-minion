@@ -193,6 +193,10 @@ type ResetOptions struct {
 	// the old identity itself, held back while the replacement can still roll
 	// back and bring the old Worker back ([ReplaceBackupSuffix]).
 	RetireReason string
+	// EnrollmentLock, when set, is the enrollment lock of StateDir that the
+	// caller holds (`worker up --replace` holds it across the preparation of
+	// the new profile); the reset then does not take it again.
+	EnrollmentLock *EnrollmentLock
 }
 
 // ResetReport says what [ResetWorker] removed.
@@ -247,11 +251,13 @@ func ResetWorker(ctx context.Context, o ResetOptions) (rep ResetReport, err erro
 	if err != nil {
 		return rep, fmt.Errorf("read the config file: %w", err)
 	}
-	release, err := lockEnrollment(ctx, filepath.Join(o.StateDir, enrollLockName))
-	if err != nil {
-		return rep, err
+	if o.EnrollmentLock == nil {
+		release, err := lockEnrollment(ctx, filepath.Join(o.StateDir, enrollLockName))
+		if err != nil {
+			return rep, err
+		}
+		defer release()
 	}
-	defer release()
 	if o.RetireReason != "" {
 		// Whatever happens below, what is staged is settled against the
 		// state the reset leaves: an identity still enrolled is unstaged, any
