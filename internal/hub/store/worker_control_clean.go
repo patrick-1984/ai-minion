@@ -23,6 +23,8 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		`DELETE FROM worker_hidden_sessions WHERE worker_id = ?1`,
 		// So was the Hub's update policy of it (v0.24.0).
 		`DELETE FROM worker_app_update WHERE worker_id = ?1`,
+		// And the diagnostics recorded under the old owner (AND-08).
+		`DELETE FROM worker_diag WHERE worker_id = ?1`,
 	} {
 		res, err := ex.ExecContext(ctx, q, workerID)
 		if err != nil {

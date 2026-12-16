@@ -1602,6 +1602,75 @@
         ],
         "type": "object"
       },
+      "DeviceStateRow": {
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "layer": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_action": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "state"
+        ],
+        "type": "object"
+      },
+      "DiagRecord": {
+        "properties": {
+          "boot_id": {
+            "type": "string"
+          },
+          "conn": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "proc": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "seq": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "src": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "seq",
+          "src",
+          "ts"
+        ],
+        "type": "object"
+      },
       "Error": {
         "properties": {
           "code": {
@@ -6813,6 +6882,155 @@
         ],
         "type": "object"
       },
+      "WorkerDiagJournal": {
+        "properties": {
+          "boot_id": {
+            "type": "string"
+          },
+          "next_before": {
+            "type": "string"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "proc_start": {
+            "type": "string"
+          },
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/DiagRecord"
+            },
+            "type": "array"
+          },
+          "since": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "records",
+          "since"
+        ],
+        "type": "object"
+      },
+      "WorkerDiagStatusArgs": {
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerDiagStatusResult": {
+        "properties": {
+          "current_conn": {
+            "type": "string"
+          },
+          "device": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceStateRow"
+            },
+            "type": "array"
+          },
+          "device_live": {
+            "type": "boolean"
+          },
+          "device_status": {},
+          "device_status_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "diag_read": {
+            "type": "boolean"
+          },
+          "last_disconnect": {
+            "$ref": "#/components/schemas/WorkerDisconnect"
+          },
+          "last_verified": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "online": {
+            "type": "boolean"
+          },
+          "reconnect": {
+            "type": "string"
+          },
+          "reconnect_reason": {
+            "type": "string"
+          },
+          "removal_deadline": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "usage_restricted": {
+            "type": "string"
+          },
+          "usage_restricted_text": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "online",
+          "reconnect",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerDisconnect": {
+        "properties": {
+          "boot_id": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "cause_source": {
+            "type": "string"
+          },
+          "conn": {
+            "type": "string"
+          },
+          "connected_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/DiagRecord"
+            },
+            "type": "array"
+          },
+          "observed": {
+            "type": "string"
+          },
+          "observed_detail": {
+            "type": "string"
+          },
+          "proc_start": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cause",
+          "ended_at",
+          "observed"
+        ],
+        "type": "object"
+      },
       "WorkerEnrollmentReissueArgs": {
         "properties": {
           "worker_id": {
@@ -6972,7 +7190,13 @@
       },
       "WorkerLogsArgs": {
         "properties": {
+          "before": {
+            "type": "string"
+          },
           "lines": {
+            "type": "integer"
+          },
+          "records": {
             "type": "integer"
           },
           "worker_id": {
@@ -6989,6 +7213,9 @@
           "debug": {
             "type": "boolean"
           },
+          "diag": {
+            "$ref": "#/components/schemas/WorkerDiagJournal"
+          },
           "dropped": {
             "minimum": 0,
             "type": "integer"
@@ -7004,6 +7231,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "lines_withheld": {
+            "type": "string"
           },
           "remaining_seconds": {
             "type": "integer"
@@ -18724,6 +18954,172 @@
         "x-minion-write": false
       }
     },
+    "/api/v1/ops/worker_diag_status": {
+      "get": {
+        "operationId": "worker_diag_status_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "worker_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerDiagStatusResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read what the Hub knows of a Worker's connection and device: the live or last-known device status with each blocked capability's layer and next action, the last disconnect (observed transport reason apart from the confirmed cause or unknown), the last verified connection, whether it reconnects by itself and any pending removal deadline. The owner or an administrator.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "worker_diag_status",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerDiagStatusArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkerDiagStatusResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Read what the Hub knows of a Worker's connection and device: the live or last-known device status with each blocked capability's layer and next action, the last disconnect (observed transport reason apart from the confirmed cause or unknown), the last verified connection, whether it reconnects by itself and any pending removal deadline. The owner or an administrator.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
     "/api/v1/ops/worker_enrollment_reissue": {
       "post": {
         "operationId": "worker_enrollment_reissue",
@@ -18955,7 +19351,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Read the most recent lines of a Worker's log from its memory (default 500, at most 2000); the Worker must allow it (allow_debug_remote).",
+        "summary": "Read a Worker's diagnostics journal (the last hour of redacted connection and app records; read-only, independent of debug) and, when it allows remote debug (allow_debug_remote), the most recent lines of its log from its memory (default 500, at most 2000).",
         "x-minion-actions": [
           "manage",
           "operate"
