@@ -362,6 +362,12 @@ func (a *appAutoUpdater) startAttempt(ctx context.Context, p autoPolicy, on work
 	if has {
 		att.Generation = prev.Generation
 	}
+	// No identity of the Hub's own yet (a new target, or an explicit Update
+	// cleared the row): a job the Worker reports for this target is adopted,
+	// so its outcome (a decline) is this attempt's and is never re-sent.
+	if st.To == target.Tag || (st.State == ops.UpdateStateRolledBack && st.From == target.Tag) {
+		att.JobID = st.AttemptID
+	}
 	switch {
 	case ops.UpdateInProgress(st.State):
 		// An update (an explicit one, or of another build) is running: do

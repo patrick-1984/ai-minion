@@ -465,7 +465,8 @@ func (c *AndroidCatalog) Refresh(ctx context.Context, cooldown bool) bool {
 		if c.status.Channel != channel {
 			c.cands, c.listed = nil, false
 		}
-		c.status.Channel, c.status.Reason = channel, err.Error()
+		// The kept answer (if any) is not confirmed now: never "up to date".
+		c.status.Channel, c.status.Reason, c.status.Incomplete = channel, err.Error(), true
 		c.log().Debug("Android release discovery failed; keeping the last answer", "error", err)
 		return true
 	}

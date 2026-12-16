@@ -43,9 +43,9 @@ func addWorkerData(_ *http.Request, _ OpCaller, u pageUser) (any, error) {
 		// The newest verified Android build in the Hub's channel (AND-39),
 		// which can be newer than the Hub's own release.
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidCandidateLine(t.Candidate))
-		if t.Candidate.APKOnly {
-			c := t.Candidate
-			p.AndroidAPK = &AndroidAPKLink{URL: releaseDownloadBase + c.Tag + "/" + c.Asset, Asset: c.Asset, Build: c.Build, SHA256: c.SHA256}
+		if c, ok := standaloneAPK(); ok {
+			// Served by this Hub, verified against the signed digest.
+			p.AndroidAPK = &AndroidAPKLink{URL: pathAndroidAPK, Asset: c.Asset, Build: c.Build, SHA256: c.SHA256}
 		}
 	} else if tag := installerTag(); tag != "" {
 		if build, ok := componentTarget("android"); ok {
@@ -56,8 +56,9 @@ func addWorkerData(_ *http.Request, _ OpCaller, u pageUser) (any, error) {
 	return p, nil
 }
 
-// AndroidAPKLink is a verified APK to download directly: its release
-// asset and the SHA-256 the release's signed checksums list for it.
+// AndroidAPKLink is a verified APK to download directly from this Hub: its
+// URL, its release asset name and the SHA-256 the release's signed
+// checksums list for it.
 type AndroidAPKLink struct {
 	URL, Asset, Build, SHA256 string
 }

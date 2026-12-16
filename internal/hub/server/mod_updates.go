@@ -81,6 +81,14 @@ func initUpdates(_ context.Context, env *Env) error {
 		return err
 	}
 	web.SetAndroidCatalog(cat.TargetFor, cat.Status)
+	// Add worker serves the verified APK of a standalone release itself
+	// (AND-39); only a verified candidate (update_check on) is fetched.
+	apkSrc, err := version.NewGitHubSource(releasesAPI, "minion-hub/"+version.Version)
+	if err != nil {
+		return err
+	}
+	apkCache := &updates.APKCache{Dir: filepath.Join(cfg.DataDir, "android-apk-cache"), Open: apkSrc.Open}
+	web.SetAndroidAPKSource(apkCache.Get)
 	web.SetUpdateSource(func() (string, string, bool) {
 		r := chk.Latest()
 		// An answer for another channel (just after update_channel changed)
@@ -115,6 +123,7 @@ func initUpdates(_ context.Context, env *Env) error {
 		web.SetPublishedSource(nil)
 		web.SetPublishedRecheck(nil)
 		web.SetAndroidCatalog(nil, nil)
+		web.SetAndroidAPKSource(nil)
 		web.SetWorkerUpdateTarget(nil)
 		if !started.Load() {
 			return nil

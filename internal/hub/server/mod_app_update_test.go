@@ -657,3 +657,36 @@ func TestAppAutoUpdaterStopsWhenDiscoveryTurnsOff(t *testing.T) {
 		t.Fatalf("sent with discovery off: %v", got)
 	}
 }
+
+// Re-check new 3: an explicit Update clears the scheduler's row; Android
+// declines it before the next tick. The first automatic tick adopts the
+// Worker's job for this target and shows the decline: no re-send.
+func TestAppAutoUpdaterAdoptsTheExplicitJob(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(oneRelease())
+	at := ops.Timestamp(f.now)
+	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", At: &at, ReasonCode: "declined_on_device",
+		Error: "the app did not install the update (declined)", AttemptID: "explicit-job-1"}
+	for range 3 {
+		f.updater().tick(ctx)
+		f.now = f.now.Add(30 * time.Hour)
+	}
+	if got := f.sends(); len(got) != 0 {
+		t.Fatalf("the declined explicit update was re-sent: %v", got)
+	}
+	if a := f.att(); a.State != store.AndroidAttemptAttention || a.JobID != "explicit-job-1" {
+		t.Fatalf("attempt = %+v", a)
+	}
+	// While it ran, the explicit job is followed, not duplicated.
+	g := newAppFixture(oneRelease())
+	g.status = ops.WorkerUpdateStatus{State: ops.UpdateStateWaitingIdle, To: "v0.35.1", AttemptID: "explicit-job-2"}
+	g.updater().tick(ctx)
+	g.status = ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", ReasonCode: "declined_on_device", AttemptID: "explicit-job-2"}
+	for range 3 {
+		g.now = g.now.Add(30 * time.Hour)
+		g.updater().tick(ctx)
+	}
+	if got := g.sends(); len(got) != 0 || g.att().State != store.AndroidAttemptAttention {
+		t.Fatalf("sends %v, attempt %+v", got, g.att())
+	}
+}
