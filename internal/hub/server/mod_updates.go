@@ -69,7 +69,7 @@ func initUpdates(_ context.Context, env *Env) error {
 	if err := Provide(env, cat); err != nil {
 		return err
 	}
-	web.SetAndroidCatalog(cat.Target, cat.Status)
+	web.SetAndroidCatalog(cat.TargetFor, cat.Status)
 	web.SetUpdateSource(func() (string, string, bool) {
 		r := chk.Latest()
 		// An answer for another channel (just after update_channel changed)

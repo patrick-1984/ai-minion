@@ -116,11 +116,14 @@ type WorkerRow struct {
 	// Build is the release the Worker reported (v0.9.0 and later); UpdateTo
 	// is the Hub's release when the Worker is older and can update itself
 	// (then UpdateURL is set for admins); UpdateBlock says why it cannot.
-	Build       string
-	SelfUpdate  bool
-	UpdateTo    string
-	UpdateURL   string
-	UpdateBlock string
+	Build      string
+	SelfUpdate bool
+	// SelfUpdateComponent: the Worker announces self.update.component.v1
+	// (it can install a carried-only Android APK).
+	SelfUpdateComponent bool
+	UpdateTo            string
+	UpdateURL           string
+	UpdateBlock         string
 	// UpdateFailed is "Update to vX failed: reason (time)" after a failed
 	// attempt; UpdateUnpublished is why the Update button is disabled (the
 	// Hub's release is not published on GitHub yet).
@@ -635,7 +638,8 @@ func newFilteredView(d Dashboard, all bool, f ListFilter) DashboardView {
 		} else if len(v.Attention) < maxAttention {
 			v.Attention = append(v.Attention, AttentionItem{Text: "Worker " + w.Name + " is offline.", Link: scopedLink("/workers", all, "worker", w.ID), LinkText: "View worker"})
 		}
-		if target, ok := updateTarget(osOfRow(w.Android), w.Build); ok && workerOutdated(w.Build, target) {
+		if t, ok := resolveUpdateTarget(osOfRow(w.Android), w.Build, w.SelfUpdateComponent); ok && workerOutdated(w.Build, t.Build) {
+			target := t.Tag
 			w.UpdateTo = target
 			if d.Admin && w.Online && !w.Pending && w.SelfUpdate {
 				w.UpdateUnpublished = notPublishedText(target)
@@ -1289,16 +1293,27 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			SessionsSynced:    w.SessionsSynced, SessionsListError: w.SessionsListError,
 			LoginStartupOutdated: w.LoginStartupOutdated,
 			SelfUpdate:           proto.HasFeature(w.Features, proto.FeatureSelfUpdate),
+			SelfUpdateComponent:  componentWorker(w.Features),
 			Android:              w.OS == "android", AppUpdate: w.AppUpdate,
 			InstallsApps: workerInstallsApps(w),
 		})
 		if row := &d.Workers[len(d.Workers)-1]; d.Admin && w.Online && !w.Pending && (row.SelfUpdate || row.Android) {
-			if target, ok := updateTarget(w.OS, w.Build); ok && workerOutdated(w.Build, target) {
+			if t, ok := resolveUpdateTarget(w.OS, w.Build, componentWorker(w.Features)); ok && workerOutdated(w.Build, t.Build) {
+				target := t.Tag
 				// An Android app update in progress can take the Worker's
 				// self.update away (the app reports it is busy): ask anyway.
 				if text := updateFailureText(r, s.c, w.ID, target); isUpdateProgress(text) {
 					row.UpdateProgress = text
 				} else if row.SelfUpdate {
+					row.UpdateFailed = text
+				}
+			}
+			// What Update all outdated did with this Worker: queued, or
+			// why a queued update did not start or install.
+			if row.UpdateProgress == "" && row.UpdateFailed == "" {
+				if text, queued := updateQueue.view(w.ID); queued {
+					row.UpdateProgress = text
+				} else {
 					row.UpdateFailed = text
 				}
 			}

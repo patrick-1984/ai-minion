@@ -43,14 +43,30 @@ const maxUpdatesPerClick = 8
 // catalog, the Android build of the Hub's release. A development build of the
 // Hub has no Worker target.
 func updateTarget(goos, build string) (string, bool) {
+	t, ok := resolveUpdateTarget(goos, build, false)
+	return t.Tag, ok
+}
+
+// workerTarget is the release a Worker is sent (Tag) and the build it
+// installs (Build; older than Tag for a carried Android APK, which is then
+// sent with Build: Carried).
+type workerTarget struct {
+	Tag, Build string
+	Carried    bool
+}
+
+// resolveUpdateTarget is updateTarget with the build and the Worker's capability:
+// component is true for a Worker that announces self.update.component.v1,
+// which can install a carried-only Android APK.
+func resolveUpdateTarget(goos, build string, component bool) (workerTarget, bool) {
 	if goos == "android" {
-		if t, ok := androidTarget(build); ok {
-			return t.Tag, t.Tag != ""
+		if t, ok := androidTarget(build, component); ok {
+			return workerTarget{Tag: t.Tag, Build: t.Build, Carried: t.Carried}, t.Tag != ""
 		}
 	}
 	v, err := version.ParseVersion(version.Version)
 	if err != nil {
-		return "", false
+		return workerTarget{}, false
 	}
 	hub := v.String()
 	t := workerRelease(hub)
@@ -59,9 +75,14 @@ func updateTarget(goos, build string) (string, bool) {
 	}
 	tv, err := version.ParseVersion(t)
 	if err != nil {
-		return hub, true
+		return workerTarget{Tag: hub, Build: hub}, true
 	}
-	return tv.String(), true
+	return workerTarget{Tag: tv.String(), Build: tv.String()}, true
+}
+
+// componentWorker reports whether a Worker announces self.update.component.v1.
+func componentWorker(features []string) bool {
+	return proto.HasFeature(features, proto.FeatureSelfUpdateComponent)
 }
 
 // workerRelease and androidRelease are the component build tags of the
@@ -81,7 +102,8 @@ func osOfRow(android bool) string {
 }
 
 // workerOutdated reports whether a Worker that reported build b runs an older
-// release than target (an APK-only "android-vX.Y.Z" counts as vX.Y.Z).
+// release than target (an APK-only "android-vX.Y.Z" counts as vX.Y.Z; a
+// carried target is compared by its build, see resolveUpdateTarget).
 func workerOutdated(b, target string) bool {
 	bv, err1 := version.ParseVersion(b)
 	tv, _, err2 := version.ParseReleaseTag(target)
@@ -92,9 +114,15 @@ func workerOutdated(b, target string) bool {
 // release it updates w to. A Worker whose updates from the Hub are off is
 // never updated.
 func updatable(w ops.WorkerInfo) (string, bool) {
-	target, ok := updateTarget(w.OS, w.Build)
-	return target, ok && w.Online && !w.Pending && w.AppUpdate != ops.WorkerAppUpdateOff &&
-		proto.HasFeature(w.Features, proto.FeatureSelfUpdate) && workerOutdated(w.Build, target)
+	t, ok := updatableTarget(w)
+	return t.Tag, ok
+}
+
+// updatableTarget is updatable with the build the target installs.
+func updatableTarget(w ops.WorkerInfo) (workerTarget, bool) {
+	t, ok := resolveUpdateTarget(w.OS, w.Build, componentWorker(w.Features))
+	return t, ok && w.Online && !w.Pending && w.AppUpdate != ops.WorkerAppUpdateOff &&
+		proto.HasFeature(w.Features, proto.FeatureSelfUpdate) && workerOutdated(w.Build, t.Build)
 }
 
 // updateProgressPrefix starts the status text of an update that is still
@@ -297,12 +325,23 @@ func friendlyUpdateError(msg, target string) string {
 }
 
 func updateOne(r *http.Request, c OpCaller, id, target string, force, now bool) (ops.WorkerUpdateResult, error) {
+	return updateOneBuild(r, c, id, workerTarget{Tag: target, Build: target}, force, now)
+}
+
+// updateOneBuild is updateOne for a resolved target: a carried Android APK
+// is sent with its component build (self.update.component.v1).
+func updateOneBuild(r *http.Request, c OpCaller, id string, t workerTarget, force, now bool) (ops.WorkerUpdateResult, error) {
+	target := t.Tag
 	if reason := notPublishedFresh(r.Context(), target); reason != "" {
 		// A release the Hub cannot see publicly cannot be downloaded: do not send it.
 		return ops.WorkerUpdateResult{Reason: reason}, nil
 	}
 	var res ops.WorkerUpdateResult
-	err := c.CallOp(r, ops.OpWorkerUpdate, ops.WorkerUpdateArgs{WorkerID: id, Version: target, Force: force, Now: now}, &res)
+	args := ops.WorkerUpdateArgs{WorkerID: id, Version: target, Force: force, Now: now}
+	if t.Carried {
+		args.Build = t.Build
+	}
+	err := c.CallOp(r, ops.OpWorkerUpdate, args, &res)
 	if err == nil && res.Accepted {
 		// Only an update the Hub accepted makes the old status obsolete.
 		forgetUpdateFailure(id)
@@ -337,16 +376,16 @@ func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pa
 		return
 	}
 	android := wk.OS == "android"
-	target, ok := updateTarget(wk.OS, wk.Build)
+	wt, ok := resolveUpdateTarget(wk.OS, wk.Build, componentWorker(wk.Features))
 	if !ok {
-		if t, has := androidTarget(wk.Build); android && has {
+		if t, has := androidTarget(wk.Build, componentWorker(wk.Features)); android && has {
 			writeResultError(w, "There is no Android release to update this worker to: "+t.Reason+".")
 			return
 		}
 		writeResultError(w, "This Hub is a development build: there is no release to update Workers to.")
 		return
 	}
-	res, err := updateOne(r, c, id, target, r.PostFormValue("force") == "1", now)
+	res, err := updateOneBuild(r, c, id, wt, r.PostFormValue("force") == "1", now)
 	if err == nil && res.Accepted && android {
 		// An explicit Update is a new attempt: the Hub's automatic retries
 		// of the previous one end.
@@ -386,12 +425,12 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 	// publication once.
 	unpublished := map[string]string{}
 	queued, already := 0, 0
-	free := updateQueue.free()
 	for _, wk := range list.Workers {
-		target, ok := updatable(wk)
+		t, ok := updatableTarget(wk)
 		if !ok {
 			continue
 		}
+		target := t.Tag
 		reason, checked := unpublished[target]
 		if !checked {
 			reason = notPublishedFresh(r.Context(), target)
@@ -401,33 +440,32 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		if reason != "" {
 			continue
 		}
-		if updateQueue.has(wk.ID) {
+		// At most bulkConcurrency Workers update at once; the Hub starts the
+		// others as these finish. The slot is reserved before the send.
+		switch updateQueue.reserve(bulkJob{id: wk.ID, name: wk.Name, target: t, r: detached(r), c: c}) {
+		case reservedAlready:
 			already++
 			continue
-		}
-		job := bulkJob{id: wk.ID, name: wk.Name, target: target, android: wk.OS == "android", r: detached(r), c: c}
-		// At most bulkConcurrency Workers download and restart at once; the
-		// Hub starts the others as these finish.
-		if free <= 0 {
-			updateQueue.enqueue(job)
+		case reservedQueue:
 			queued++
 			continue
 		}
-		res, err := updateOne(r, c, wk.ID, target, false, false)
+		res, err := updateOneBuild(r, c, wk.ID, t, false, false)
 		switch {
 		case err != nil:
+			updateQueue.release(wk.ID, "")
 			skipped = append(skipped, wk.Name+" ("+failureText(err)+")")
 		case !res.Accepted:
+			updateQueue.release(wk.ID, "")
 			skipped = append(skipped, wk.Name+" ("+res.Reason+")")
 		default:
-			if job.android {
+			if wk.OS == "android" {
 				resetAndroidAttempt(r.Context(), wk.ID)
 			}
-			free--
 			started = append(started, wk.Name)
-			updateQueue.started(job)
 		}
 	}
+	updateQueue.drain()
 	if len(started) == 0 && len(skipped) == 0 && queued == 0 {
 		if already > 0 {
 			writeResultError(w, fmt.Sprintf("Every outdated Worker is already updating or queued (%d).", already))

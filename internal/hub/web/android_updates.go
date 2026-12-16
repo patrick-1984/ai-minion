@@ -16,14 +16,16 @@ import (
 )
 
 type androidCatalogFuncs struct {
-	target func(installed string) updates.AndroidTarget
+	target func(installed string, component bool) updates.AndroidTarget
 	status func() updates.AndroidStatus
 }
 
 var androidCatalog atomic.Pointer[androidCatalogFuncs]
 
 // SetAndroidCatalog installs the shared Android catalog (nil removes it).
-func SetAndroidCatalog(target func(installed string) updates.AndroidTarget, status func() updates.AndroidStatus) {
+// target answers for a Worker that runs installed ("" for a fresh install);
+// component is true when it announces self.update.component.v1.
+func SetAndroidCatalog(target func(installed string, component bool) updates.AndroidTarget, status func() updates.AndroidStatus) {
 	if target == nil || status == nil {
 		androidCatalog.Store(nil)
 		return
@@ -33,12 +35,12 @@ func SetAndroidCatalog(target func(installed string) updates.AndroidTarget, stat
 
 // androidTarget is the Android target of a Worker that runs installed, from
 // the catalog; ok is false without a catalog.
-func androidTarget(installed string) (updates.AndroidTarget, bool) {
+func androidTarget(installed string, component bool) (updates.AndroidTarget, bool) {
 	f := androidCatalog.Load()
 	if f == nil {
 		return updates.AndroidTarget{}, false
 	}
-	return f.target(installed), true
+	return f.target(installed, component), true
 }
 
 // AndroidAttemptInfo is the Hub's automatic update attempt of one Worker.
@@ -98,13 +100,13 @@ func formatUTC(t time.Time) string {
 }
 
 // androidUpdateReport builds the report for a Worker that runs build.
-func androidUpdateReport(ctx context.Context, workerID, build string) (AndroidUpdateReport, bool) {
+func androidUpdateReport(ctx context.Context, workerID, build string, component bool) (AndroidUpdateReport, bool) {
 	f := androidCatalog.Load()
 	if f == nil {
 		return AndroidUpdateReport{}, false
 	}
 	st := f.status()
-	t := f.target(build)
+	t := f.target(build, component)
 	rep := AndroidUpdateReport{Off: st.Off, Channel: st.Channel, LastCheck: formatUTC(st.LastSuccess),
 		NextCheck: formatUTC(st.NextAttempt), CheckReason: st.Reason, Target: t.Tag, Reason: t.Reason}
 	if a := androidAttempts.Load(); a != nil {

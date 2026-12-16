@@ -15,6 +15,7 @@ import (
 	"sync"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 const pathWorkerAppUpdatePattern = "/w/{worker}/app-update"
@@ -59,7 +60,8 @@ func workerAppUpdateView(r *http.Request, t target) WorkerAppUpdateView {
 		v.Worker = t.worker.ID
 	}
 	if t.worker.OS == "android" {
-		if rep, ok := androidUpdateReport(r.Context(), t.worker.ID, t.worker.Build); ok {
+		if rep, ok := androidUpdateReport(r.Context(), t.worker.ID, t.worker.Build,
+			proto.HasFeature(t.worker.Features, proto.FeatureSelfUpdateComponent)); ok {
 			v.Report = &rep
 		}
 	}

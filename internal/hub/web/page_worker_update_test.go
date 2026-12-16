@@ -417,6 +417,13 @@ func resetUpdateQueue(t *testing.T) {
 // withAndroidCatalog installs a fake shared Android catalog.
 func withAndroidCatalog(t *testing.T, target func(string) updates.AndroidTarget, status updates.AndroidStatus) {
 	t.Helper()
+	withAndroidCatalogFor(t, func(installed string, _ bool) updates.AndroidTarget { return target(installed) }, status)
+}
+
+// withAndroidCatalogFor installs a fake catalog that sees the Worker's
+// self.update.component.v1 capability.
+func withAndroidCatalogFor(t *testing.T, target func(string, bool) updates.AndroidTarget, status updates.AndroidStatus) {
+	t.Helper()
 	SetAndroidCatalog(target, func() updates.AndroidStatus { return status })
 	t.Cleanup(func() { SetAndroidCatalog(nil, nil) })
 }
@@ -567,4 +574,167 @@ func TestUpdateAllQueuesBeyondEight(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("the queue did not empty")
+}
+
+// The reservation of Update all is atomic: many concurrent reservations
+// never hold more than eight slots, and a Worker is reserved once.
+func TestBulkReservationIsAtomic(t *testing.T) {
+	resetUpdateQueue(t)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	got := map[reservation]int{}
+	for i := range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := updateQueue.reserve(bulkJob{id: fmt.Sprintf("w%d", i%20)})
+			mu.Lock()
+			got[r]++
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if got[reservedSlot] != 8 || got[reservedQueue] != 12 || got[reservedAlready] != 20 {
+		t.Fatalf("reservations = %v", got)
+	}
+}
+
+// Two concurrent clicks of Update all with nine Workers send at most eight.
+func TestConcurrentUpdateAllSendsAtMostEight(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	resetUpdateQueue(t)
+	feats := []string{proto.FeatureSelfUpdate}
+	var ws []ops.WorkerInfo
+	for i := range 9 {
+		ws = append(ws, ops.WorkerInfo{ID: fmt.Sprintf("w%d", i), Name: fmt.Sprintf("dev%d", i), Online: true, Build: "v0.34.0", Features: feats})
+	}
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).reply(ops.OpWorkersList, listing(ws...)).
+		reply(ops.OpWorkerUpdateStatus, ops.WorkerUpdateStatus{State: ops.UpdateStateDownloading, Running: "v0.34.0"})
+	connect(t, f)
+	srv := adminServer(t)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = post(t, srv, WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+		}()
+	}
+	wg.Wait()
+	if n := len(f.called(ops.OpWorkerUpdate)); n != 8 {
+		t.Fatalf("sent %d, want 8", n)
+	}
+}
+
+// A queued Worker is read again when its turn comes: one whose updates were
+// turned off meanwhile is not sent and says why; one that refuses keeps the
+// refusal visible on its row; a carried Android target counts as finished
+// when the Worker runs the component build.
+func TestUpdateAllDequeueRechecksAndKeepsOutcomes(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	resetUpdateQueue(t)
+	oldPoll := bulkPollEvery.Load()
+	bulkPollEvery.Store(int64(20 * time.Millisecond))
+	t.Cleanup(func() { bulkPollEvery.Store(oldPoll) })
+	withAndroidCatalogFor(t, func(installed string, component bool) updates.AndroidTarget {
+		if installed == "v0.35.1" {
+			return updates.AndroidTarget{Reason: "up to date"}
+		}
+		if component {
+			return updates.AndroidTarget{Tag: "v0.35.2", Build: "v0.35.1", Verified: true, Carried: true}
+		}
+		return updates.AndroidTarget{Reason: "v0.35.1 cannot be installed: carried"}
+	}, updates.AndroidStatus{})
+	feats := []string{proto.FeatureSelfUpdate}
+	var mu sync.Mutex
+	var ws []ops.WorkerInfo
+	for i := range 8 {
+		ws = append(ws, ops.WorkerInfo{ID: fmt.Sprintf("w%d", i), Name: fmt.Sprintf("dev%d", i), Online: true, Build: "v0.34.0", Features: feats})
+	}
+	// w0 is a capable Android Worker sent the carried APK with its build.
+	ws[0].OS, ws[0].Build, ws[0].Features = "android", "v0.35.0", []string{proto.FeatureSelfUpdate, proto.FeatureSelfUpdateComponent}
+	ws = append(ws,
+		ops.WorkerInfo{ID: "off", Name: "off", Online: true, Build: "v0.34.0", Features: feats},
+		ops.WorkerInfo{ID: "refuser", Name: "refuser", Online: true, Build: "v0.34.0", Features: feats})
+	running := map[string]string{}
+	f := newFakeOps().
+		on(ops.OpWorkersList, func(map[string]any) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return listing(append([]ops.WorkerInfo(nil), ws...)...), nil
+		}).
+		on(ops.OpWorkerUpdate, func(args map[string]any) (any, error) {
+			if args["worker_id"] == "refuser" {
+				return ops.WorkerUpdateResult{Reason: "an update is already running"}, nil
+			}
+			return ops.WorkerUpdateResult{Accepted: true}, nil
+		}).
+		on(ops.OpWorkerUpdateStatus, func(args map[string]any) (any, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			id, _ := args["worker_id"].(string)
+			if r, ok := running[id]; ok {
+				return ops.WorkerUpdateStatus{State: ops.UpdateStateIdle, Running: r}, nil
+			}
+			return ops.WorkerUpdateStatus{State: ops.UpdateStateWaitingIdle, Running: "v0.34.0"}, nil
+		})
+	connect(t, f)
+	_ = post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+	calls := f.called(ops.OpWorkerUpdate)
+	if len(calls) != 8 || calls[0].Args["worker_id"] != "w0" || calls[0].Args["version"] != "v0.35.2" || calls[0].Args["build"] != "v0.35.1" {
+		t.Fatalf("first calls = %+v", calls)
+	}
+	// An Android update waiting for an idle device keeps its slot.
+	time.Sleep(100 * time.Millisecond)
+	if n := len(f.called(ops.OpWorkerUpdate)); n != 8 {
+		t.Fatalf("a slot was freed while the update still runs (%d)", n)
+	}
+	mu.Lock()
+	ws[8].AppUpdate = ops.WorkerAppUpdateOff // turned off while queued
+	running["w0"] = "v0.35.1"                // the carried build installed
+	running["w1"] = "v0.35.0"
+	mu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if text, queued := updateQueue.view("refuser"); text != "" && !queued {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	for _, c := range f.called(ops.OpWorkerUpdate) {
+		if c.Args["worker_id"] == "off" {
+			t.Fatal("a Worker whose updates were turned off was sent the queued update")
+		}
+	}
+	if text, _ := updateQueue.view("off"); !strings.Contains(text, "now off") {
+		t.Fatalf("off outcome = %q", text)
+	}
+	if text, _ := updateQueue.view("refuser"); !strings.Contains(text, "already running") {
+		t.Fatalf("refusal outcome = %q", text)
+	}
+}
+
+// D1: the Update button sends a capable Android Worker the carried APK
+// with its component build; a legacy one is told why there is none.
+func TestWorkerUpdateCarriedByCapability(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	withAndroidCatalogFor(t, func(installed string, component bool) updates.AndroidTarget {
+		if component {
+			return updates.AndroidTarget{Tag: "v0.35.2", Build: "v0.35.1", Verified: true, Carried: true}
+		}
+		return updates.AndroidTarget{Reason: "v0.35.1 cannot be installed: the APK of build v0.35.1 is published only inside v0.35.2"}
+	}, updates.AndroidStatus{})
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true}).
+		reply(ops.OpWorkersList, listing(
+			ops.WorkerInfo{ID: "new", Online: true, Build: "v0.35.0", OS: "android", Features: []string{proto.FeatureSelfUpdate, proto.FeatureSelfUpdateComponent}},
+			ops.WorkerInfo{ID: "old", Online: true, Build: "v0.35.0", OS: "android", Features: []string{proto.FeatureSelfUpdate}}))
+	connect(t, f)
+	srv := adminServer(t)
+	_ = post(t, srv, "/workers/new/update", adminHeader, url.Values{})
+	rec := post(t, srv, "/workers/old/update", adminHeader, url.Values{})
+	calls := f.called(ops.OpWorkerUpdate)
+	if len(calls) != 1 || calls[0].Args["version"] != "v0.35.2" || calls[0].Args["build"] != "v0.35.1" {
+		t.Fatalf("calls = %+v", calls)
+	}
+	mustHave(t, rec.Body.String(), "published only inside v0.35.2")
 }
