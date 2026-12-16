@@ -38,6 +38,8 @@ internal data class PendingApk(
     val expiresAt: Long = 0,
     /** The Worker's commit go-ahead (AND-38): idle again and new sessions held, or Update now. */
     val commitOk: Boolean = false,
+    /** When the Worker gave it (epoch ms, 0 unknown). */
+    val commitAt: Long = 0,
 ) {
     /** One install attempt belongs to exactly one staged file. */
     val key: String get() = "$id|$versionCode|$sha256"
@@ -216,6 +218,9 @@ internal object UpdateChecks {
     ): Pair<Step, String> = when {
         policy == UpdatePolicy.OFF -> Step.OFF to "updates are turned off on this device"
         !selfSigned -> Step.BLOCKED to "this copy of the app is not signed with the Minion release key"
+        // An approval (legacy Ask's press) is no scheduling exemption: Android's silent-update gap still applies.
+        userRequested && sdkInt >= 31 && throttleWait > 0 ->
+            Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
         userRequested -> Step.INSTALL to ""
         policy == UpdatePolicy.ASK -> Step.WAIT_APPROVAL to "waiting for Install update on this device"
         liveSessions != 0 && !approved ->
@@ -246,6 +251,8 @@ internal object SelfUpdateRules {
     fun recover(
         state: String, committed: Boolean, sessionLive: Boolean, installed: Boolean, uiAppeared: Boolean, recreated: Boolean,
     ): Recovery {
+        // A terminal attempt is immutable: a later, unrelated upgrade never rewrites its outcome (Gate A #14).
+        if (state in TERMINAL) return Recovery.Keep
         if (installed && (state == ApkUpdater.INSTALLING || state == ApkUpdater.NEEDS_CONFIRMATION || state == ApkUpdater.UNKNOWN || committed)) {
             return Recovery.Installed
         }
@@ -274,6 +281,22 @@ internal object SelfUpdateRules {
      * result: lost only when two checks apart agree (a result may be on its
      * way between them) and the update is not installed.
      */
+    /**
+     * Whether the Worker's go-ahead counts (Gate A #7): granted, and after this
+     * process reported the prepared attempt ready ([readyAt], never restored
+     * across a restart).
+     */
+    fun commitGranted(commitOk: Boolean, commitAt: Long, readyAt: Long): Boolean = commitOk && readyAt > 0 && commitAt >= readyAt
+
+    /** Whether a cold receiver is delivering a result of [sessionId] right now (Gate A #2). */
+    fun deliveringFor(sessionId: Int, inFlight: Set<Int>): Boolean = sessionId >= 0 && sessionId in inFlight
+
+    /** The states that end an attempt (ApkUpdater's final outcomes). */
+    val TERMINAL = setOf(
+        ApkUpdater.INSTALLED, ApkUpdater.DECLINED, ApkUpdater.CANCELLED, ApkUpdater.REFUSED, ApkUpdater.FAILED,
+        ApkUpdater.INTERRUPTED, ApkUpdater.OS_BLOCKED, ApkUpdater.ABORTED, ApkUpdater.INCOMPATIBLE,
+    )
+
     fun lost(committed: Boolean, sessionLive: Boolean, goneBefore: Boolean, installed: Boolean): Boolean =
         committed && !sessionLive && goneBefore && !installed
 }

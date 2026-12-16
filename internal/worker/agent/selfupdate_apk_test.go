@@ -585,3 +585,64 @@ func TestFreshResolveReadsTheConfigFileAgain(t *testing.T) {
 		t.Fatalf("after off = %q", got)
 	}
 }
+
+// Gate A #7: a go-ahead answers the app's ready report after its
+// preparation. A session that became busy while the app verified and copied
+// gets no go-ahead; a saved go-ahead of an earlier Worker run is taken back at
+// start and given again only after a fresh idle check; one given before the
+// app's latest ready report is checked again.
+func TestAPKGoAheadOnlyAfterPreparation(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0"}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	// The app prepares (verification, copy): no go-ahead is asked for or given.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "preparing"}})
+	time.Sleep(30 * time.Millisecond)
+	if r, _ := f.u.apk.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead during the preparation")
+	}
+	// A client attached meanwhile: the ready report gets none.
+	f.idle.Store(`a client is attached to session "a"`)
+	ready := time.Now()
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady, ReadyAt: &ready}})
+	f.waitState(t, ops.UpdateStateWaitingIdle)
+	if r, _ := f.u.apk.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead while busy after the preparation")
+	}
+	f.idle.Store("")
+	first := f.waitCommitOK(t, true)
+	// The app restarted and reports ready again later: busy now, so the old go-ahead is taken back.
+	f.idle.Store(`an agent is working in session "a"`)
+	again := first.CommitAt.Add(time.Second)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady, ReadyAt: &again}})
+	f.waitCommitOK(t, false)
+}
+
+func TestAPKStartUpTakesASavedGoAheadBack(t *testing.T) {
+	f := newAPKFixture(t)
+	a := f.u.apk
+	stage := a.stageDir()
+	_ = os.MkdirAll(stage, 0o700)
+	apk := filepath.Join(stage, "minion-android-0.24.0.apk")
+	_ = os.WriteFile(apk, []byte("x"), 0o400)
+	at := time.Now().Add(-time.Minute)
+	if err := a.writeRequest(apkRequest{Schema: 1, ID: "r9", Tag: "v0.24.0", From: "v0.23.0", APK: apk, CommitOK: true, CommitAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	f.idle.Store(`a client is attached to session "a"`)
+	ready := time.Now()
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: "r9", State: apkAppReady, Final: boolPtr(false), ReadyAt: &ready}})
+	a.startUp(f.u)
+	if r, _ := a.readRequest(); r.CommitOK {
+		t.Fatal("the saved go-ahead survived the restart")
+	}
+	f.waitState(t, ops.UpdateStateWaitingIdle)
+	time.Sleep(30 * time.Millisecond)
+	if r, _ := a.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead after a failed idle check")
+	}
+	f.idle.Store("")
+	f.waitCommitOK(t, true)
+}

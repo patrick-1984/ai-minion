@@ -192,7 +192,10 @@ class UpdateChecksTest {
         assertEquals(Step.INSTALL, decide(sessions = 2, approved = true))
         assertEquals(Step.INSTALL, decide(sessions = 2, user = true))
         assertEquals(Step.WAIT_THROTTLE, decide(wait = 5_000))
-        assertEquals(Step.INSTALL, decide(wait = 5_000, user = true))
+        // Gate A #20: an approval is no scheduling exemption; the gap holds it, then it installs.
+        assertEquals(Step.WAIT_THROTTLE, decide(policy = UpdatePolicy.ASK, wait = 47_000, user = true, sdk = 36))
+        assertEquals(Step.INSTALL, decide(policy = UpdatePolicy.ASK, wait = 0, user = true, sdk = 36))
+        assertEquals(Step.INSTALL, decide(wait = 5_000, user = true, sdk = 30))
     }
 
     private fun recover(state: String, committed: Boolean = true, live: Boolean = false, installed: Boolean = false,
@@ -225,6 +228,26 @@ class UpdateChecksTest {
         // Waiting and final states are kept as they are.
         assertEquals(SelfUpdateRules.Recovery.Keep, recover(ApkUpdater.WAITING_IDLE, committed = false))
         assertEquals(SelfUpdateRules.Recovery.Keep, recover(ApkUpdater.DECLINED, committed = false))
+        // Gate A #14: a terminal outcome is immutable, also when a later unrelated upgrade installed the version,
+        // on every cold start.
+        for (state in listOf(ApkUpdater.OS_BLOCKED, ApkUpdater.DECLINED, ApkUpdater.ABORTED, ApkUpdater.INTERRUPTED)) {
+            repeat(2) { assertEquals(state, SelfUpdateRules.Recovery.Keep, recover(state, committed = true, installed = true, ui = true)) }
+        }
+    }
+
+    // Gate A #7: only a go-ahead given after this process reported the prepared attempt ready counts.
+    @Test fun goAheadAfterPreparation() {
+        assertTrue(SelfUpdateRules.commitGranted(commitOk = true, commitAt = 2_000, readyAt = 1_000))
+        assertFalse(SelfUpdateRules.commitGranted(commitOk = true, commitAt = 900, readyAt = 1_000))
+        assertFalse(SelfUpdateRules.commitGranted(commitOk = true, commitAt = 2_000, readyAt = 0))
+        assertFalse(SelfUpdateRules.commitGranted(commitOk = false, commitAt = 2_000, readyAt = 1_000))
+    }
+
+    // Gate A #2: a result a cold receiver is delivering holds its attempt or job back from recovery.
+    @Test fun inFlightDeliveryHoldsRecoveryBack() {
+        assertTrue(SelfUpdateRules.deliveringFor(7, setOf(7, 9)))
+        assertFalse(SelfUpdateRules.deliveringFor(8, setOf(7, 9)))
+        assertFalse(SelfUpdateRules.deliveringFor(-1, setOf(-1)))
     }
 
     // AND-03: a committed session is lost only when two checks agree and nothing was installed (no time limit).

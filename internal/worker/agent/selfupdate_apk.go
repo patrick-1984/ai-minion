@@ -151,6 +151,9 @@ type apkAppAttempt struct {
 	PromptedAt           string `json:"prompted_at,omitempty"`
 	FinishedAt           string `json:"finished_at,omitempty"`
 	InstalledVersionCode int64  `json:"installed_version_code,omitempty"`
+	// ReadyAt is when the app reported its prepared attempt ready for the
+	// go-ahead (Gate A #7); a go-ahead given before it is given again.
+	ReadyAt *time.Time `json:"ready_at,omitempty"`
 }
 
 // final reports whether the attempt ended.
@@ -330,6 +333,12 @@ func (a *apkUpdater) startUp(u *selfUpdate) {
 	st, _ := a.appState()
 	at, taken := st.attempt(req.ID)
 	if taken && at.State != "" && !at.final() && at.State != apkAppInstalled && u.busy.CompareAndSwap(false, true) {
+		// Gate A #7: a go-ahead of the earlier run is taken back; the app
+		// gets a new one only after a fresh idle check.
+		if req.CommitOK {
+			req.CommitOK, req.CommitAt = false, nil
+			_ = a.writeRequest(req)
+		}
 		u.setAPKRequest(req.ID)
 		u.setState(ops.UpdateStateInstalling, req.From, req.Tag, "")
 		u.setDetail(ops.UpdateStateInstalling, "followed again after the Worker restarted ("+at.State+")")
@@ -621,8 +630,15 @@ func (u *selfUpdate) awaitAPK(req apkRequest, asset string, held, taken bool) {
 			case state == apkAppReady:
 				taken = true
 				why := ""
-				if !held || !req.CommitOK {
+				// Gate A #7: the go-ahead answers this ready report: one given
+				// before the app prepared (or before a restart) is given again
+				// after a fresh idle check, or taken back.
+				stale := req.CommitAt == nil || at.ReadyAt != nil && at.ReadyAt.After(*req.CommitAt)
+				if !held || !req.CommitOK || stale {
 					held, why = u.grantCommit(&req)
+					if !held {
+						u.revokeCommit(&req)
+					}
 				}
 				switch {
 				case held:
