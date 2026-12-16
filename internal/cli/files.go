@@ -270,6 +270,9 @@ func newFilesPush(deps opsDeps, use string, hidden bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Gate 18: "./notepad.apk" names the same local file as
+			// "notepad.apk"; the relative-path checks then apply as before.
+			p = trimDotSlash(p)
 			as, _ := cmd.Flags().GetString("as")
 			ow, _ := cmd.Flags().GetBool("overwrite")
 			a := ops.FilePushArgs{Target: t, Area: area, Path: p, As: as, Overwrite: ow}
@@ -284,6 +287,14 @@ func newFilesPush(deps opsDeps, use string, hidden bool) *cobra.Command {
 	cmd.Flags().String("as", "", "the destination, relative to the session's folder (default: the last element of the path)")
 	cmd.Flags().Bool("overwrite", false, "replace an existing regular file (without it, a current Worker reuses an identical file and gives changed bytes a free name such as app-1.apk, and the result names the destination; an older Worker refuses an existing name)")
 	return cmd
+}
+
+// trimDotSlash removes leading "./" elements of a local source path.
+func trimDotSlash(p string) string {
+	for strings.HasPrefix(p, "./") {
+		p = strings.TrimLeft(p[2:], "/")
+	}
+	return p
 }
 
 // fileLegBackend is the Hub backend's data-leg port (client.HubBackend).
