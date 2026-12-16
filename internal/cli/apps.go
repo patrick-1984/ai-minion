@@ -135,6 +135,7 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 				return err
 			}
 			a := ops.AppInstallArgsFor(id, p, intent)
+			a.Unattended, _ = cmd.Flags().GetBool("unattended")
 			// One submission id per command: a transport retry of this
 			// request answers with the same job (AND-06).
 			a.SubmissionID = strings.ReplaceAll(ops.NewUUIDv7(), "-", "")
@@ -163,6 +164,8 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 	cmd.Flags().Bool("allow-new", false, "the older name of the default install (kept for scripts)")
 	cmd.Flags().Bool("update-only", false, "accept only an update of an app that is installed already")
 	cmd.Flags().Bool("reinstall", false, "install the installed version again")
+	cmd.Flags().Bool("unattended", false, "install only through the device's enrolled controller, with nobody at the device; "+
+		"refused before anything shows on the device when it has no eligible controller")
 	cmd.Flags().Bool("wait", false, "wait for the job's outcome: exit 0 only when the app is installed (or the same version already was)")
 	cmd.Flags().Duration("timeout", 35*time.Minute, "how long --wait waits; a job still running then exits 4 with its id")
 	return cmd
