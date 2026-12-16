@@ -845,9 +845,9 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		submission := ""
 		switch a := req.Args.(type) {
 		case ops.AppInstallArgs:
-			submission = a.SubmissionID
+			submission, res.Intent = a.SubmissionID, a.EffectiveIntent()
 		case *ops.AppInstallArgs:
-			submission = a.SubmissionID
+			submission, res.Intent = a.SubmissionID, a.EffectiveIntent()
 		}
 		source := ""
 		if req.source.session != "" {

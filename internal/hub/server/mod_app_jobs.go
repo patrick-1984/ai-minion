@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,8 +11,10 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/apikey"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
+	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -61,11 +64,31 @@ func initAppJobs(_ context.Context, env *Env) error {
 		log = cfg.logger()
 	}
 	aj := workers.NewAppJobs(st, alog, appAuthority(az, st, keys, time.Now), log)
+	// The Android controller (enrollment, managed installs): signed with the
+	// Hub's operational key, verified against its root.
+	if id, err := Require[*hubid.Service](env); err == nil {
+		aj.SetController(st, hubSigner(id), time.Now)
+		svc.SetControllerV1(true)
+	}
 	if err := aj.Bind(svc); err != nil {
 		return fmt.Errorf("bind the app install jobs: %w", err)
 	}
 	rt.SetAppJobs(aj)
 	return Provide(env, aj)
+}
+
+// hubSigner reads the Hub's current operational key, certificate and root.
+func hubSigner(id *hubid.Service) workers.HubSigner {
+	return func() (*identity.Key, *identity.HubCert, ed25519.PublicKey, error) {
+		snap, err := id.Current()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if snap.OpKey == nil || snap.Cert == nil {
+			return nil, nil, nil, errors.New("the Hub has no operational key")
+		}
+		return snap.OpKey, snap.Cert, snap.RootPub, nil
+	}
 }
 
 // appKeys is the part of the API key service the re-decision uses.

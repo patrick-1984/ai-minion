@@ -109,6 +109,12 @@ type Welcome struct {
 	// app_job_v1: it re-decides a job's authority before a dispatch or a
 	// recreation and records its final outcomes (AND-06).
 	AppJobV1 bool `json:"app_job_v1,omitempty"`
+	// ControllerV1 tells an Android Worker that announced
+	// proto.FeatureAndroidControllerV1 that this Hub's app_job_v1 also
+	// enrolls its Android controller and authorizes managed installs, and
+	// that it routes device_packages (proto/controller.go). An older Hub
+	// omits it: the Worker then never relays to the controller.
+	ControllerV1 bool `json:"controller_v1,omitempty"`
 	// UsageRestrictedV1 tells a Worker that announced
 	// proto.FeatureUsageRestrictedV1 that it may stay connected in the
 	// restricted state while its usage registration is unresolved (AND-29).
@@ -262,6 +268,9 @@ type Config struct {
 
 // Handler serves GET /api/v1/worker/connect.
 type Handler struct {
+	// controllerV1 says that app_job_v1 serves the Android controller kinds
+	// (Service.SetControllerV1).
+	controllerV1 atomic.Bool
 	cfg       Config
 	telemetry telemetryBox
 	log       *slog.Logger
@@ -977,6 +986,8 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		UsageRestrictedV1: slices.Contains(c.res.Worker.Features, proto.FeatureUsageRestrictedV1),
 		AppJobV1: !w.Pending && slices.Contains(c.res.Worker.Features, proto.FeatureAppInstallJobsV1) &&
 			h.callOp(proto.OpAppJobV1) != nil,
+		ControllerV1: !w.Pending && slices.Contains(c.res.Worker.Features, proto.FeatureAndroidControllerV1) &&
+			h.callOp(proto.OpAppJobV1) != nil && h.controllerV1.Load(),
 	}); err != nil {
 		return fmt.Errorf("send welcome: %w", err)
 	}
@@ -1366,6 +1377,10 @@ func (s *Service) SetRemoveWorker(f RemoveWorkerFunc, audited bool) {
 // second accept loop to add: the call streams of a session are read by the one
 // loop of the connect handler.
 func (s *Service) HandleCallOp(op string, fn CallOp) bool { return s.handler.HandleCallOp(op, fn) }
+
+// SetControllerV1 says whether app_job_v1 serves the Android controller
+// kinds (the welcome's controller_v1).
+func (s *Service) SetControllerV1(on bool) { s.handler.controllerV1.Store(on) }
 
 // SetOwnerNames sets how welcome.owner is rendered: the auth module passes
 // the user name lookup. Without it the owner id is sent.

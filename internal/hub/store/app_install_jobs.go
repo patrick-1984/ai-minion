@@ -29,7 +29,10 @@ type AppInstallJobRow struct {
 	GrantIDs      []string
 	SHA256        string
 	SubmissionID  string
-	CreatedAt     time.Time
+	// Intent is the effective install intent the caller asked for (install,
+	// update_only, reinstall; migration 0060), "" for a job routed before.
+	Intent    string
+	CreatedAt time.Time
 	OutcomeRev    int
 	Outcome       string
 	Phase         string
@@ -51,10 +54,10 @@ func (s *Store) PutAppInstallJob(ctx context.Context, r AppInstallJobRow) error 
 	}
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO app_install_jobs (worker_id, job_id, owner_id, actor, acting_as, source,
-			principal_kind, user_id, actor_id, key_id, grant_ids, sha256, submission_id, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (worker_id, job_id) DO NOTHING`,
+			principal_kind, user_id, actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (worker_id, job_id) DO NOTHING`,
 			r.WorkerID, r.JobID, r.OwnerID, r.Actor, r.ActingAs, r.Source, r.PrincipalKind, r.UserID, r.ActorID, r.KeyID,
-			strings.Join(r.GrantIDs, ","), strings.ToLower(r.SHA256), r.SubmissionID, r.CreatedAt.UnixMilli(), now.UnixMilli()); err != nil {
+			strings.Join(r.GrantIDs, ","), strings.ToLower(r.SHA256), r.SubmissionID, r.Intent, r.CreatedAt.UnixMilli(), now.UnixMilli()); err != nil {
 			return fmt.Errorf("store: record an app install job: %w", err)
 		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM app_install_jobs WHERE created_at < ?`,
@@ -69,10 +72,10 @@ func (s *Store) AppInstallJob(ctx context.Context, workerID, jobID string) (AppI
 	var grants string
 	var created int64
 	err := s.db.QueryRowContext(ctx, `SELECT worker_id, job_id, owner_id, actor, acting_as, source, principal_kind, user_id,
-		actor_id, key_id, grant_ids, sha256, submission_id, created_at, outcome_rev, outcome, phase
+		actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, outcome_rev, outcome, phase
 		FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`, workerID, jobID).Scan(&r.WorkerID, &r.JobID, &r.OwnerID,
 		&r.Actor, &r.ActingAs, &r.Source, &r.PrincipalKind, &r.UserID, &r.ActorID, &r.KeyID, &grants, &r.SHA256,
-		&r.SubmissionID, &created, &r.OutcomeRev, &r.Outcome, &r.Phase)
+		&r.SubmissionID, &r.Intent, &created, &r.OutcomeRev, &r.Outcome, &r.Phase)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AppInstallJobRow{}, false, nil
 	}
