@@ -57,9 +57,9 @@ func TestUsageCLILocalReviewAndAcceptance(t *testing.T) {
 	}
 	checkGrant := func(want bool) {
 		t.Helper()
-		allowed, err := st.UsageConnectionAllowed(ctx, enrollment.WorkerID)
+		allowed, err := st.UsageEnabled(ctx, enrollment.WorkerID)
 		if err != nil || allowed != want {
-			t.Fatalf("connection admission = %t, %v, want %t", allowed, err, want)
+			t.Fatalf("usage reporting = %t, %v, want %t", allowed, err, want)
 		}
 		granted, err := st.UsageRegistration(ctx, enrollment.WorkerID)
 		if err != nil || granted != want {
@@ -70,10 +70,17 @@ func TestUsageCLILocalReviewAndAcceptance(t *testing.T) {
 	out, _, err := configCmd(t, testConfigDeps(nil), dir, "usage")
 	if err != nil || !strings.Contains(out, ops.UsageDisclosure) || !strings.Contains(out, hub.Fingerprint().String()) ||
 		!strings.Contains(out, enrollment.WorkerID) || !strings.Contains(out, enrollment.Owner) ||
-		!strings.Contains(out, "minion worker config usage --accept") {
+		!strings.Contains(out, "Usage reporting is inactive") {
 		t.Fatalf("local review: %q, %v", out, err)
 	}
 	checkGrant(false)
+	if err := st.UpdateWelcome(ctx, store.WelcomeInfo{WorkerID: enrollment.WorkerID, Owner: enrollment.Owner, UsagePolicy: ops.UsageVersion}); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err = configCmd(t, testConfigDeps(nil), dir, "usage", "--json")
+	if err != nil || !strings.Contains(out, `"enabled":true`) || !strings.Contains(out, `"accepted":false`) || !strings.Contains(out, `"source":"default_on"`) || !strings.Contains(out, `"required":false`) {
+		t.Fatalf("default baseline %q %v", out, err)
+	}
 	out, _, err = configCmd(t, testConfigDeps(nil), dir, "usage", "--accept")
 	if err != nil || !strings.Contains(out, "Usage monitoring accepted for this enrollment.") {
 		t.Fatalf("local acceptance: %q, %v", out, err)

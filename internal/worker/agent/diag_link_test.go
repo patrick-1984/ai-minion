@@ -137,7 +137,7 @@ func TestExecutorUsageRestricted(t *testing.T) {
 	}
 	_, err := ex.Execute(context.Background(), Request{Op: ops.OpSessionsList, Args: json.RawMessage(`{}`), Origin: hub})
 	var ae *APIError
-	if !errors.As(err, &ae) || !strings.Contains(ae.Message, "Usage registration pending") {
+	if !errors.As(err, &ae) || !strings.Contains(ae.Message, "could not read its usage monitoring state") {
 		t.Fatalf("err = %v", err)
 	}
 	// The local caller on the device is not restricted.
@@ -147,6 +147,26 @@ func TestExecutorUsageRestricted(t *testing.T) {
 	ex.SetUsageRestricted("")
 	if _, err := ex.Execute(context.Background(), Request{Op: ops.OpSessionsList, Args: json.RawMessage(`{}`), Origin: hub}); err != nil {
 		t.Fatalf("lifted state still refuses: %v", err)
+	}
+}
+
+func TestOpServerKeepsTheRestrictionOfItsOwnLink(t *testing.T) {
+	ex := &fakeExec{}
+	srv := newOpServer(t, ex)
+	link := &Link{Restricted: RestrictedUsagePolicy}
+	for _, frame := range []map[string]any{
+		opRequest(ops.OpSessionsList, allActions, nil),
+		{"type": proto.TypeShareProbe},
+	} {
+		if typ, code := serveOn(t, srv, link, frame); typ != proto.TypeError || code != proto.CodeForbidden {
+			t.Fatalf("restricted link accepted %v: %s %s", frame, typ, code)
+		}
+	}
+	if typ, code := serveOn(t, srv, link, opRequest(ops.OpWorkerLogs, allActions, nil)); typ != proto.TypeOpResult {
+		t.Fatalf("restricted link refused diagnosis: %s %s", typ, code)
+	}
+	if got := ex.requests(); len(got) != 1 || got[0].Op != ops.OpWorkerLogs {
+		t.Fatalf("unexpected operations reached the executor: %+v", got)
 	}
 }
 

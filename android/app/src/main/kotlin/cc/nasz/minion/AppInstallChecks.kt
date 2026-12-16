@@ -43,6 +43,7 @@ internal data class AppArchiveFacts(
      * included); empty without rotation or with several signers.
      */
     val lineage: List<String> = emptyList(),
+    val targetSdk: Int? = null,
 )
 
 /** The installed package of the same name, or null when it is not installed. */
@@ -144,6 +145,20 @@ internal object AppInstallChecks {
     fun intentOf(intent: String, allowNew: Boolean): String = when (intent) {
         INTENT_INSTALL, INTENT_UPDATE_ONLY, INTENT_REINSTALL -> intent
         else -> if (allowNew) INTENT_REINSTALL else INTENT_UPDATE_ONLY
+    }
+
+    /** A personal device may update packages Minion installed or owns. A first install
+     * needs Android's confirmation. Never infer ownership from a prior job alone. */
+    fun canUpdateSilently(
+        api: Int, ownPackage: String, installer: String?, updateOwner: String?,
+        installedVersion: Long, candidateVersion: Long, targetSdk: Int?,
+        sourceAllowed: Boolean, updateAllowed: Boolean,
+    ): Boolean {
+        if (api < 31 || !sourceAllowed || !updateAllowed || installedVersion <= 0 ||
+            candidateVersion <= installedVersion || targetSdk == null) return false
+        val minimum = UpdateChecks.silentTargetSdk(api) ?: return false
+        if (targetSdk < minimum) return false
+        return if (api >= 34 && !updateOwner.isNullOrEmpty()) updateOwner == ownPackage else installer == ownPackage
     }
 
     /** What to do with a checked APK. */

@@ -7,8 +7,8 @@ import (
 	"errors"
 )
 
-// UsageRegistration reads the consent for this exact enrollment. An absent
-// grant is expected on upgraded Workers, pending enrollment and reassignment.
+// UsageRegistration reads explicit acceptance for this enrollment. It does
+// not report whether baseline metadata reporting is enabled.
 func (s *Store) UsageRegistration(ctx context.Context, workerID string) (bool, error) {
 	var granted bool
 	err := s.db.QueryRowContext(ctx, `SELECT usage_policy=1 FROM hub_enrollment WHERE id=1 AND worker_id=? AND worker_id<>'' AND owner<>''`, workerID).Scan(&granted)
@@ -32,34 +32,36 @@ func (s *Store) AcceptUsageRegistration(ctx context.Context, key ed25519.PublicK
 	return err
 }
 
-// UsageGrantID binds caches and an in-flight scan to the accepted Hub, owner
+// UsageEnabled reports whether the approved Hub welcome enables monitoring.
+func (s *Store) UsageEnabled(ctx context.Context, workerID string) (bool, error) {
+	var enabled bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1 AND worker_id=?)`, workerID).Scan(&enabled)
+	return enabled, err
+}
+
+// UsageSource reports why monitoring is enabled. Empty means it is off.
+func (s *Store) UsageSource(ctx context.Context, workerID string) (string, error) {
+	var source string
+	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN usage_policy=1 THEN 'accepted' ELSE 'default_on' END
+ FROM effective_usage_enrollment WHERE id=1 AND worker_id=?`, workerID).Scan(&source)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return source, err
+}
+
+// UsageGrantID binds caches and an in-flight scan to the approved Hub, owner
 // and Worker identity. The token is local and never leaves this database API.
 func (s *Store) UsageGrantID(ctx context.Context, workerID string) (string, error) {
 	var token string
-	err := s.db.QueryRowContext(ctx, `SELECT hex(hub_pub)||':'||worker_id||':'||owner FROM hub_enrollment WHERE id=1 AND worker_id=? AND worker_id<>'' AND owner<>'' AND usage_policy=1`, workerID).Scan(&token)
+	err := s.db.QueryRowContext(ctx, `SELECT grant_id FROM effective_usage_enrollment WHERE id=1 AND worker_id=?`, workerID).Scan(&token)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return token, err
 }
 
-// UsageConnectionAllowed applies only when the authenticated Hub asks for
-// the metadata registration policy. Previously enrolled Workers retain their
-// original contract while coverage is explicitly marked pending.
-func (s *Store) UsageConnectionAllowed(ctx context.Context, workerID string) (bool, error) {
-	var allowed bool
-	err := s.db.QueryRowContext(ctx, `SELECT usage_required=0 OR usage_policy=1 FROM hub_enrollment WHERE id=1 AND worker_id=? AND worker_id<>''`, workerID).Scan(&allowed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return allowed, err
-}
-
 func (s *Store) UsageConsent(ctx context.Context, workerID string) string {
-	var status string
-	err := s.db.QueryRowContext(ctx, `SELECT CASE WHEN usage_policy=1 THEN 'accepted' WHEN usage_required=0 THEN 'legacy_pending' ELSE 'pending' END FROM hub_enrollment WHERE id=1 AND worker_id=?`, workerID).Scan(&status)
-	if err != nil {
-		return "pending"
-	}
-	return status
+	source, _ := s.UsageSource(ctx, workerID)
+	return source
 }

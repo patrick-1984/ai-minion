@@ -22,6 +22,7 @@ internal data class UsageRegistration(
     val owner: String,
     val accepted: Boolean,
     val required: Boolean,
+    val enabled: Boolean,
 )
 
 internal class NativeWorker(private val context: Context) {
@@ -201,7 +202,8 @@ internal class NativeWorker(private val context: Context) {
         val hubFingerprint = json.optString("hub_fingerprint")
         val owner = json.optString("owner")
         if (!json.optBoolean("enrolled") || workerId.isBlank() || hubFingerprint.isBlank() || owner.isBlank()) return null
-        return UsageRegistration(workerId, hubFingerprint, owner, json.optBoolean("accepted"), json.optBoolean("required"))
+        return UsageRegistration(workerId, hubFingerprint, owner, json.optBoolean("accepted"), json.optBoolean("required"),
+            json.optBoolean("enabled", json.optBoolean("accepted")))
     }
 
     fun acceptUsage(registration: UsageRegistration): Boolean = workerCommand(

@@ -37,6 +37,9 @@ func claudeFixtureEnrollment(t *testing.T, accept bool) (*store.Store, store.Enr
 	if err := st.SaveEnrollment(context.Background(), en); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.UpdateWelcome(t.Context(), store.WelcomeInfo{WorkerID: en.WorkerID, Owner: en.Owner, UsagePolicy: ops.UsageVersion}); err != nil {
+		t.Fatal(err)
+	}
 	if accept {
 		if err := st.AcceptUsageRegistration(context.Background(), en.HubPub, en.WorkerID, en.Owner); err != nil {
 			t.Fatal(err)

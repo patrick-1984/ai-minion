@@ -92,7 +92,7 @@ internal object ControllerLink {
             ControllerLinkRules.Step.CONFIRMED -> confirmJoin(context)
             ControllerLinkRules.Step.ATTEMPT -> {
                 p.edit().putLong("attempt_at", now).commit()
-                worker.joinWithCode(hub, code, JoinDefaults.SHARE, JoinDefaults.ACCEPT_USAGE, "")
+                worker.joinWithCode(hub, code, JoinDefaults.SHARE, JoinDefaults.EXPLICIT_USAGE_ACCEPTANCE, "")
             }
             ControllerLinkRules.Step.WAIT -> Unit
         }

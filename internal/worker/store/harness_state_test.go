@@ -83,9 +83,7 @@ func TestHarnessJournalConsentRestartAndPaneGeneration(t *testing.T) {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	grant, err := s.UsageGrantID(ctx, en.WorkerID)
 	if err != nil {
 		t.Fatal(err)
@@ -144,7 +142,7 @@ func TestHarnessJournalConsentRestartAndPaneGeneration(t *testing.T) {
 	if _, ok := read("%7", e.Created); ok {
 		t.Fatal("expired process accepted")
 	}
-	if _, err := s.db.Exec("UPDATE hub_enrollment SET usage_policy=0 WHERE id=1"); err != nil {
+	if _, err := s.db.Exec("UPDATE hub_enrollment SET usage_baseline_policy=0 WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.RecordHarnessEvent(ctx, grant, e); err == nil {

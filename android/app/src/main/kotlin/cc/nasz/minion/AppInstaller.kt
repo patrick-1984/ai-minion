@@ -312,7 +312,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             AppInstallChecks.Decision.AlreadyInstalled ->
                 finish(job, AppJobState.ALREADY_INSTALLED, "version code ${job.versionCode} from the same signer is installed already",
                     "already_installed")
-            AppInstallChecks.Decision.Install -> install(job, h, staged)
+            AppInstallChecks.Decision.Install -> install(job, h, staged, facts?.targetSdk)
         }
     }
 
@@ -413,16 +413,24 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         runCatching { JSONObject(String(java.util.Base64.getDecoder().decode(it), UTF_8)) }.getOrNull()
     }
 
-    private fun install(start: AppJob, h: HandoffJob, staged: File) {
+    private fun install(start: AppJob, h: HandoffJob, staged: File, targetSdk: Int?) {
         var job = set(start.copy(state = AppJobState.INSTALLING))
         publish()
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(job.packageName)
             setInstallReason(PackageManager.INSTALL_REASON_USER)
-            // Silent only when Minion is the installer of record of the
-            // package; Android asks on the device otherwise.
-            if (Build.VERSION.SDK_INT >= 31) setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            if (Build.VERSION.SDK_INT >= 31) {
+                val source = runCatching { app.packageManager.getInstallSourceInfo(job.packageName) }.getOrNull()
+                val silent = AppInstallChecks.canUpdateSilently(
+                    Build.VERSION.SDK_INT, app.packageName, source?.installingPackageName,
+                    if (Build.VERSION.SDK_INT >= 34) source?.updateOwnerPackageName else null,
+                    job.installedCode, job.versionCode, targetSdk, canInstall,
+                    app.checkSelfPermission("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION") == PackageManager.PERMISSION_GRANTED,
+                )
+                setRequireUserAction(if (silent) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                    else PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+            }
         }
         var sessionId = -1
         try {
@@ -884,7 +892,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             }
         }.getOrNull().orEmpty().take(100)
         AppArchiveFacts(info.packageName, info.longVersionCode, info.versionName.orEmpty().take(100),
-            label.ifBlank { info.packageName.orEmpty() }, signers(info), lineage(info))
+            label.ifBlank { info.packageName.orEmpty() }, signers(info), lineage(info), info.applicationInfo?.targetSdkVersion)
     }.getOrNull()
 
     /**

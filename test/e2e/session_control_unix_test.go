@@ -55,6 +55,11 @@ func startController(t *testing.T, ph *shareHub, ownerID, name string, sessions 
 
 func startControllerWith(t *testing.T, ph *shareHub, ownerID, name, share, pathPrefix string, sessions ...string) *controller {
 	t.Helper()
+	return startControllerUsage(t, ph, ownerID, name, share, pathPrefix, true, sessions...)
+}
+
+func startControllerUsage(t *testing.T, ph *shareHub, ownerID, name, share, pathPrefix string, accept bool, sessions ...string) *controller {
+	t.Helper()
 	bin := minionBinary(t)
 	state := t.TempDir()
 	st, err := wstore.Open(state)
@@ -104,8 +109,11 @@ func startControllerWith(t *testing.T, ph *shareHub, ownerID, name, share, pathP
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(c.rt) })
 	w := &minionWorker{done: make(chan error, 1)}
-	w.cmd = exec.Command(bin, "worker", "up", "--foreground", "--accept-usage", "--server", "https://"+ph.addr, "--share-existing", share,
-		"--state-dir", state, "--tmux-socket", srv.Socket(), "--name", name)
+	args := []string{"worker", "up", "--foreground", "--server", "https://" + ph.addr, "--share-existing", share, "--state-dir", state, "--tmux-socket", srv.Socket(), "--name", name}
+	if accept {
+		args = append(args, "--accept-usage")
+	}
+	w.cmd = exec.Command(bin, args...)
 	w.cmd.Env = c.env("")
 	w.cmd.Stdout, w.cmd.Stderr = &w.out, &w.out
 	if err := w.cmd.Start(); err != nil {

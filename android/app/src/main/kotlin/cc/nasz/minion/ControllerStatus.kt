@@ -60,9 +60,9 @@ internal object ControllerStatus {
             ?: return State(UNREACHABLE, "the controller did not answer", "Nothing: Minion asks it again")
         val owner = s.bool("device_owner")
         if (!owner) return State(UNPROVISIONED, "the controller is not the device owner yet",
-            "Make this device hands-off (Minion: Set up this device)")
+            "Optional: Device settings > Managed installs")
         if (!s.bool("enrolled")) return State(UNPROVISIONED, s.str("reason").ifEmpty { "the device is not hands-off yet" },
-            "Make this device hands-off (Minion: Set up this device)", true)
+            "Optional: Device settings > Managed installs", true)
         if (!s.bool("setup_done")) return State(SETUP, s.str("reason").ifEmpty { "setup is not finished" }, "Nothing: setup continues by itself", true)
         val e = enrolledFile?.let { runCatching { MiniJson.obj(it) }.getOrNull() }
             ?: return State(UNENROLLED, "the Hub has not confirmed the controller yet", "Nothing: the Worker sends it once connected", true)
@@ -72,7 +72,7 @@ internal object ControllerStatus {
                 val code = e.str("code")
                 val state = if (code == "controller_already_enrolled" || code == "controller_binding_invalid") REVOKED else UNENROLLED
                 State(state, e.str("reason").ifEmpty { "the Hub refused the controller" },
-                    "Make this device hands-off again (Minion: Set up this device)", true)
+                    "Device settings > Managed installs", true)
             }
             else -> State(UNENROLLED, "the Hub has not confirmed the controller yet", "Nothing: the Worker sends it once connected", true)
         }

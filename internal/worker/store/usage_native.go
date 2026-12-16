@@ -28,8 +28,9 @@ func (s *Store) SaveNativeUsage(ctx context.Context, enrollment Enrollment, r op
 	}
 	defer func() { _ = tx.Rollback() }()
 	var granted bool
-	if err := tx.QueryRowContext(ctx, `SELECT usage_policy=1 FROM hub_enrollment WHERE id=1 AND worker_id=? AND worker_id<>'' AND owner=? AND owner<>'' AND hub_pub=?`, enrollment.WorkerID, enrollment.Owner, []byte(enrollment.HubPub)).Scan(&granted); err != nil || !granted {
-		return errors.New("accept usage monitoring for this enrollment before recording metrics")
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM effective_usage_enrollment
+ WHERE id=1 AND worker_id=? AND owner=? AND owner_id=? AND hub_pub=?)`, enrollment.WorkerID, enrollment.Owner, enrollment.OwnerID, []byte(enrollment.HubPub)).Scan(&granted); err != nil || !granted {
+		return errors.New("usage monitoring is not enabled for this approved enrollment")
 	}
 	row := r.Sessions[0]
 	for _, e := range r.Events {

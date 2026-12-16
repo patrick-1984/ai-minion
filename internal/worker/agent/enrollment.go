@@ -712,6 +712,7 @@ func (e *Enrollments) ApplyWelcomeIf(ctx context.Context, gen uint64, w HubWelco
 func (e *Enrollments) applyWelcome(ctx context.Context, w HubWelcome) error {
 	return e.repo.UpdateWelcome(ctx, store.WelcomeInfo{
 		WorkerID: w.WorkerID, Name: w.Name, Owner: w.Owner, OwnerID: w.OwnerID, Kind: w.Kind, PreviewOnly: w.Policy.PreviewOnly,
+		UsagePolicy: w.UsagePolicy, Pending: w.Pending,
 	})
 }
 

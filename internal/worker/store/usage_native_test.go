@@ -23,9 +23,7 @@ func TestNativeUsageRetriesAndGenerationFence(t *testing.T) {
 	if err := s.SaveNativeUsage(ctx, en, r, now); err == nil {
 		t.Fatal("accepted unregistered telemetry")
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	for range 2 {
 		if err := s.SaveNativeUsage(ctx, en, r, now); err != nil {
 			t.Fatal(err)
@@ -56,9 +54,7 @@ func TestNativeUsageRetriesAndGenerationFence(t *testing.T) {
 	if err := s.SaveEnrollment(ctx, changed); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, changed.HubPub, changed.WorkerID, changed.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, changed)
 	if err := s.SaveNativeUsage(ctx, en, r, now); err == nil {
 		t.Fatal("accepted old owner after new registration")
 	}
@@ -72,9 +68,7 @@ func TestNativeUsageObservedAPIAccessBeatsTheProfileSubscription(t *testing.T) {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	subID := ops.UsageID("subscription", "profile")
 	id := ops.UsageID("native", "api-session")
 	row := ops.UsageSession{ID: id, NativeID: id, Name: "tty", Provider: "Anthropic", AccountID: subID, AuthMode: "subscription", Source: "claude-statusline", ObservedAt: now.UnixMilli()}
@@ -108,9 +102,7 @@ func TestNativeUsageEventsNeverCarryAnAccountOfACorrectedSession(t *testing.T) {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	subID := ops.UsageID("subscription", "profile")
 	id := ops.UsageID("native", "api-session")
 	row := ops.UsageSession{ID: id, NativeID: id, Name: "tty", Provider: "Anthropic", AccountID: subID, AuthMode: "subscription", Source: "claude-statusline", ObservedAt: now.UnixMilli()}
@@ -144,9 +136,7 @@ func TestNativeUsageKeepsAnExpiredClaudeWindowAsReset(t *testing.T) {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	native := ops.UsageID("native", "claude-window")
 	account := ops.UsageID("acct", "sub")
 	five, week := int64(5*3600*1000), int64(7*24*3600*1000)
@@ -210,9 +200,7 @@ func TestNativeUsageRepairsLegacyAPIRowsAndKeepsTheSessionAccount(t *testing.T) 
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	native := ops.UsageID("native", "legacy")
 	cost := 1.5
 	// A v0.20.0 row: verified API access, no account.

@@ -37,7 +37,8 @@ done
 			t.Fatal(err)
 		}
 	}
-	c := startControllerWith(t, h, id, "usage-worker", "none", bin, "private-build")
+	// Do not pass --accept-usage: this exercises default reporting on approval.
+	c := startControllerUsage(t, h, id, "usage-worker", "none", bin, false, "private-build")
 	get := func(section string) ops.UsageListResult {
 		t.Helper()
 		code, body := h.do("POST", "/api/v1/ops/"+ops.OpUsageList, map[string]any{"section": section, "worker_id": c.wid}, headers)

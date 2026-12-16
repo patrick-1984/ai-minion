@@ -62,9 +62,8 @@ func TestReadbackWelcomeOfAnotherOwnerClearsBeforeConsent(t *testing.T) {
 	}
 }
 
-// The connector reports the stored welcome to the hook before it closes the
-// link for the pending usage registration.
-func TestConnectorReportsTheWelcomeBeforeTheRegistrationGateAndHubLink(t *testing.T) {
+// The connector applies the new owner before serving the approved link.
+func TestConnectorReportsTheWelcomeBeforeServing(t *testing.T) {
 	f := newConnFixture(t)
 	type seen struct {
 		owner   string
@@ -72,41 +71,50 @@ func TestConnectorReportsTheWelcomeBeforeTheRegistrationGateAndHubLink(t *testin
 	}
 	var got atomic.Pointer[seen]
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageConnectionAllowed
+		c.UsageEnabled = f.st.UsageEnabled
 		c.OnWelcomeStored = func(w HubWelcome, _ ed25519.PublicKey) { got.Store(&seen{owner: w.OwnerID, pending: w.Pending}) }
 		c.Out = &logBuf{}
 	})
 	if f.conn.HubLink() != HubLinkDisconnected {
 		t.Fatalf("hub link before connecting = %q", f.conn.HubLink())
 	}
-	var links atomic.Int32
-	f.conn.OnLink("x", func(*Link) { links.Add(1) })
+	var ownerAtLink atomic.Pointer[seen]
+	f.conn.OnLink("x", func(*Link) { ownerAtLink.Store(got.Load()) })
 	w := okWelcome()
 	w.OwnerID = "bob"
 	w.UsagePolicy = ops.UsageVersion
-	f.dial.script(f.welcomeStep(newFakeSession(), w), f.welcomeStep(newFakeSession(), w))
+	f.dial.script(f.welcomeStep(newFakeSession(), w))
 	f.run()
-	f.waitState(ConnBackoff)
-	if g := got.Load(); g == nil || g.owner != "bob" {
-		t.Fatalf("the welcome hook did not run before the registration gate: %+v", g)
-	}
-	if links.Load() != 0 {
-		t.Fatal("the link was served")
-	}
-	if f.conn.HubLink() != HubLinkRegistrationPending {
-		t.Fatalf("hub link = %q, want registration_pending", f.conn.HubLink())
-	}
-	en, err := f.st.LoadEnrollment(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.st.AcceptUsageRegistration(context.Background(), en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
-	f.step(time.Minute)
 	f.waitState(ConnConnected)
+	eventually(t, func() bool { return ownerAtLink.Load() != nil })
+	if g := ownerAtLink.Load(); g.owner != "bob" || g.pending {
+		t.Fatalf("the welcome hook did not install the new owner before the link: %+v", g)
+	}
 	if f.conn.HubLink() != HubLinkConnected {
 		t.Fatalf("hub link = %q, want connected", f.conn.HubLink())
+	}
+}
+
+func TestUsageUnavailableLinkClearsAndRefusesReadback(t *testing.T) {
+	e := newRBEnv(t)
+	old, cancel := e.link("w1", "alice", 1)
+	defer cancel()
+	e.rcv.LinkAdmitted(old)
+	if _, err := e.rcv.Apply(old, e.frame(old, 1, docA)); err != nil {
+		t.Fatal(err)
+	}
+	link, stop := e.link("w1", "alice", 2)
+	defer stop()
+	link.usageUnavailable = true
+	e.rcv.LinkAdmitted(link)
+	if e.onDisk() != nil || e.pub.Usage() != nil {
+		t.Fatal("cached usage stayed visible before acceptance")
+	}
+	if _, err := e.rcv.Apply(link, e.frame(link, 2, docA)); err == nil || err.Code != proto.CodeConflict {
+		t.Fatalf("usage read-back was not fenced: %v", err)
+	}
+	if e.onDisk() != nil {
+		t.Fatal("the fenced document was published")
 	}
 }
 
@@ -452,11 +460,11 @@ func TestPinChangeClearsUsageEvenWhenTheHubAnswersNotEnrolled(t *testing.T) {
 func TestHubLinkForgetsRegistrationPendingAfterAnEnrollmentWipe(t *testing.T) {
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageConnectionAllowed
+		c.UsageEnabled = f.st.UsageEnabled
 		c.Out = &logBuf{}
 	})
 	w := okWelcome()
-	w.UsagePolicy = ops.UsageVersion
+	w.UsagePolicy = ops.UsageVersion + 1
 	f.dial.script(f.welcomeStep(newFakeSession(), w))
 	f.run()
 	f.waitState(ConnBackoff)

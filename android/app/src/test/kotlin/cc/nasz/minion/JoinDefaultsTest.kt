@@ -2,12 +2,14 @@ package cc.nasz.minion
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class JoinDefaultsTest {
     @Test
-    fun joiningReportsUsageAndSharesAllSessions() {
-        assertTrue(JoinDefaults.ACCEPT_USAGE)
+    fun joiningUsesBaselineReportingAndSharesAllSessions() {
+        assertFalse(JoinDefaults.EXPLICIT_USAGE_ACCEPTANCE)
+        assertTrue(JoinDefaults.NOTICE.contains("reports usage"))
         assertEquals("all", JoinDefaults.SHARE)
     }
 

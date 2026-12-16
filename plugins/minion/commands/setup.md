@@ -27,7 +27,10 @@ Hub URL from the user, if given: $ARGUMENTS
    own request with the confirmation code); never sign in or approve for them. A code from `/register` leads to
    the account and a confirmation code in the same way.
 6. Wait for the user, then run `minion worker status` again and report: joined to which Hub, connected, share mode.
-   Remind them that nothing is shared until they choose on the Worker's page in the Hub (Sharing). Then, with their
-   consent, run `minion worker config unset share_existing` so their Hub choice survives restarts.
+   Explain that terminal sessions are unshared until they choose on the Worker's Sharing page. A current Worker on a
+   Hub with a supported monitoring policy reports available usage metadata from shared and unshared sessions after
+   approval. Sharing and grants still govern all terminal access. `minion worker config usage` shows the enrollment
+   and monitoring status. With their consent, run `minion worker config unset share_existing` so their Hub sharing
+   choice survives restarts.
 7. Reaching sessions on other Workers (also as an agent that coordinates whole Workers) needs a grant that a
    person adds in the Hub (Access > Add access); tell the user where, do not try to grant it yourself.

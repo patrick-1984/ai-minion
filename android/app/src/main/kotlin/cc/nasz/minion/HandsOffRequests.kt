@@ -11,10 +11,8 @@ import cc.nasz.minion.shared.str
 import java.time.Instant
 
 /**
- * The Hub's "Make hands-off" button (device_handsoff, DESIGN-15): the Worker writes `controller/handsoff-open.json`;
- * this app opens the screen when one of its screens is in front, or posts a notification whose tap opens it, and
- * answers what reached the person in `handsoff-open-ack.json` (screen_opened, notified, notification_unavailable,
- * ready). A request nobody saw opens the screen the next time Minion is opened. Never a background activity start.
+ * A Hub request can acknowledge an already open managed setup screen or offer a quiet notification.
+ * The person opens the optional screen from the notification or Device settings.
  */
 internal object HandsOffRequests {
     private const val PREFS = "handsoff"
@@ -22,7 +20,7 @@ internal object HandsOffRequests {
     private const val PENDING = "open_pending"
     private const val OPEN_FILE = "handsoff-open.json"
     private const val ACK_FILE = "handsoff-open-ack.json"
-    private const val CHANNEL = "handsoff"
+    private const val CHANNEL = "managed_setup"
     private const val NOTIFICATION_ID = 4242
 
     /** From the Worker service tick (a background thread). */
@@ -32,8 +30,14 @@ internal object HandsOffRequests {
         val id = req.str("id")
         val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (id.isEmpty() || p.getString(HANDLED, "") == id) return
+        respond(app, id, ControllerClient.get(app).state().ready)
+    }
+
+    @Synchronized private fun respond(app: Context, id: String, ready: Boolean) {
+        val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (p.getString(HANDLED, "") == id) return
         p.edit().putString(HANDLED, id).apply()
-        if (ControllerClient.get(app).state().ready) {
+        if (ready) {
             ack(app, id, "ready")
             return
         }
@@ -42,31 +46,26 @@ internal object HandsOffRequests {
             ack(app, id, "screen_opened")
             return
         }
-        if (front != null && !front.isFinishing) {
-            front.runOnUiThread {
-                runCatching { front.startActivity(Intent(front, HandsOffActivity::class.java)) }
-            }
-            p.edit().putString(PENDING, id).apply()
-            return // the screen answers screen_opened itself (opened)
-        }
         p.edit().putString(PENDING, id).apply()
         ack(app, id, if (notify(app)) "notified" else "notification_unavailable")
     }
 
     /** The hands-off screen opened: a waiting Hub request is answered and done. */
-    fun opened(context: Context) {
+    @Synchronized fun opened(context: Context) {
         val app = context.applicationContext
         val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val id = p.getString(PENDING, "").orEmpty()
-        if (id.isEmpty()) return
         p.edit().remove(PENDING).apply()
-        ack(app, id, "screen_opened")
+        if (id.isNotEmpty()) ack(app, id, "screen_opened")
         runCatching { app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) }
     }
 
-    /** Minion was opened: a Hub request nobody saw yet opens the screen (once). */
-    fun takePending(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(PENDING, "").orEmpty().isNotEmpty()
+    /** Leaving setup clears the reminder without letting this request reappear. */
+    @Synchronized fun dismissed(context: Context) {
+        val app = context.applicationContext
+        app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(PENDING).apply()
+        runCatching { app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID) }
+    }
 
     private fun ack(context: Context, id: String, delivery: String) {
         runCatching {
@@ -76,17 +75,22 @@ internal object HandsOffRequests {
     }
 
     private fun notify(context: Context): Boolean {
-        if (!PendingActions.notificationFacts(context).deliverable) return false
+        val facts = PendingActions.notificationFacts(context)
+        if (facts.permission != true || facts.television) return false
         return runCatching {
             val manager = context.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Make this device hands-off", NotificationManager.IMPORTANCE_HIGH))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, "Optional managed setup", NotificationManager.IMPORTANCE_LOW))
+            val channel = manager.getNotificationChannel(CHANNEL) ?: return false
+            if (channel.importance == NotificationManager.IMPORTANCE_NONE) return false
             val open = PendingIntent.getActivity(context, NOTIFICATION_ID, Intent(context, HandsOffActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             manager.notify(NOTIFICATION_ID, Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.notification_icon)
-                .setContentTitle("Make this device hands-off")
-                .setContentText("Your Hub asks: tap to set it up, then installs need nobody at the device.")
+                .setContentTitle("Optional managed setup")
+                .setContentText("Your Hub invited you to review managed installs.")
                 .setContentIntent(open)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .build())
         }.isSuccess

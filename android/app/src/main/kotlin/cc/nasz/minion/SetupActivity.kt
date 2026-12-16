@@ -1,6 +1,7 @@
 package cc.nasz.minion
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -8,12 +9,11 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.LinearLayout
+import cc.nasz.minion.shared.ControllerContract
 
 /**
- * "Set up this device" (DESIGN-15 item 6): the whole list in one screen, each row with its state and one button to
- * the exact system screen, so the owner taps through it in one go after installing. Rows Android cannot report
- * have a "Done" and a "Not on this device" mark. Never a gate: Back closes it and the app works as before. Not
- * exported: the main screen opens it.
+ * Device settings for ordinary use, with the managed options below the Android settings. Rows Android cannot
+ * report can be marked on the device. Back returns to Minion.
  */
 class SetupActivity : SimpleScreen() {
     private lateinit var list: LinearLayout
@@ -21,9 +21,9 @@ class SetupActivity : SimpleScreen() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(page { p ->
-            p.addView(label("Set up this device", 28f, android.graphics.Color.WHITE, true))
-            p.addView(label("Each step opens the right Android screen. Nothing here blocks Minion; come back any time from the " +
-                "main screen.", 16f, ink), row(8))
+            p.addView(label("Device settings", 28f, android.graphics.Color.WHITE, true))
+            p.addView(label("For a new app from your Hub, confirm the install in Android. On the first install, Android may also " +
+                "ask you to allow Minion to install apps.", 16f, ink), row(8))
             list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
             p.addView(list, row(12))
         })
@@ -73,8 +73,22 @@ class SetupActivity : SimpleScreen() {
             }
             list.addView(box, row(10))
         }
+        if (intent.getBooleanExtra(OPENED_FROM_SETTINGS, false)) showManagedOptions()
         // The Hub sees the same list (read-only) at the next device status.
         ControllerRelay.get(this).refresh()
+    }
+
+    private fun showManagedOptions() {
+        val controller = ControllerRelay.get(this).state
+        list.addView(button("Managed installs (optional)") { HandsOffActivity.open(this) }, row(16))
+        val managedNote = if (controller.ready) "The Minion controller is ready for unattended app installs."
+            else "For devices managed by a Minion controller. Personal devices can keep using Android confirmations."
+        list.addView(label(managedNote, 15f, ink), row(4))
+        if (controller.dcAvailable) {
+            list.addView(button("Advanced device control") {
+                openFirst(Intent().setClassName(ControllerContract.CONTROLLER_PACKAGE, ControllerContract.DEVICE_CONTROL_ACTIVITY))
+            }, row(10))
+        }
     }
 
     /** The one button of a row: the exact system screen (best effort with fallbacks on vendor screens). */
@@ -100,9 +114,6 @@ class SetupActivity : SimpleScreen() {
             SetupChecklist.AUTOSTART -> "Open Autostart" to { openFirst(SetupChecklist.autostartIntent(), details); Unit }
             SetupChecklist.NO_RESTRICTIONS -> "Open battery saver" to { openFirst(SetupChecklist.noRestrictionsIntent(this), details); Unit }
             SetupChecklist.RECENTS -> null
-            SetupChecklist.HANDSOFF -> if (r.state == SetupChecklist.DONE) null else "Make this device hands-off" to {
-                startActivity(Intent(this, HandsOffActivity::class.java))
-            }
             else -> null
         }
     }
@@ -112,7 +123,12 @@ class SetupActivity : SimpleScreen() {
             SetupChecklist.appDetails(this))
     }
 
-    private companion object {
-        const val NOTIFICATION_REQUEST = 31
+    companion object {
+        private const val NOTIFICATION_REQUEST = 31
+        private const val OPENED_FROM_SETTINGS = "opened_from_settings"
+
+        fun openSettings(activity: Activity) {
+            activity.startActivity(Intent(activity, SetupActivity::class.java).putExtra(OPENED_FROM_SETTINGS, true))
+        }
     }
 }

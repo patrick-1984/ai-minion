@@ -33,7 +33,7 @@ internal object WorkerStatusLine {
         val identityAlarm: Boolean = false,
         /** The status line of the registration the running Worker reports (Registration.status); "" for none. */
         val registration: String = "",
-        val usageRequired: Boolean = false,
+        val usageRestriction: String = "",
         val workerAlive: Boolean = false,
         /** A report of the running Worker was read. */
         val reportAvailable: Boolean = false,
@@ -54,11 +54,12 @@ internal object WorkerStatusLine {
         i.paused -> "Paused"
         i.identityAlarm -> "Hub identity changed"
         i.registration.isNotEmpty() -> i.registration
-        i.usageRequired -> "Usage acceptance required"
         !i.workerAlive || !i.reportAvailable -> if (i.networkUp == false) WAITING_FOR_NETWORK else STARTING
         i.state == "connected" -> when {
             !linkFresh(i) -> RECONNECTING
             i.approvalPending -> "Awaiting Hub approval"
+            i.usageRestriction == "usage_policy_newer" -> "Connected for updates only. Update Minion."
+            i.usageRestriction.isNotBlank() -> "Connected for updates and diagnostics only"
             i.workPaused -> WORK_PAUSED
             else -> CONNECTED
         }

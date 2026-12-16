@@ -31,8 +31,7 @@ type ReadbackSink interface {
 	// WelcomeStored is called when an authenticated welcome has been stored,
 	// before the usage registration (A72) decides whether the link is served.
 	// A document bound to another owner, Worker or Hub key is removed then, so
-	// that a reassignment is effective even while the registration is pending
-	// and the link is closed before any handler starts.
+	// that a reassignment is effective before any link handler starts.
 	WelcomeStored(workerID, ownerID string, hubPub ed25519.PublicKey, pending bool)
 	// Apply publishes the document of f if every binding of f matches l, and
 	// acknowledges the revision.
@@ -272,7 +271,7 @@ func (r *ReadbackReceiver) LinkAdmitted(l *Link) {
 	r.latest = l
 	r.rev, r.have, r.sum = 0, false, [32]byte{}
 	b, ok := bindingOfLink(l)
-	if r.bound != nil && (!ok || *r.bound != b) {
+	if l.usageUnavailable || l.Restricted != "" || r.bound != nil && (!ok || *r.bound != b) {
 		_ = r.clearLocked()
 	}
 }
@@ -318,6 +317,8 @@ func (r *ReadbackReceiver) Apply(l *Link, f proto.ReadbackApply) (proto.Readback
 		return fenced("the Hub connection has ended")
 	case l.Welcome.Pending:
 		return fenced("the Worker is not approved")
+	case (l.usageUnavailable || l.Restricted != "") && !f.Clear:
+		return fenced("usage read-back is not enabled for this enrollment")
 	case r.moved != nil && r.moved(l.gen):
 		return fenced("the enrollment changed")
 	}

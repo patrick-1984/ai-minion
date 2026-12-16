@@ -286,6 +286,10 @@ func installClaudeUsageOnce(ctx context.Context, dir string, desired claudeUsage
 	if err != nil {
 		return false, errClaudeNotEnrolled
 	}
+	// Writing a harness profile is separate from reporting baseline metadata.
+	if explicit, err := st.UsageRegistration(ctx, enrollment.WorkerID); err != nil || !explicit {
+		return false, errClaudeNotAccepted
+	}
 	grant, err := st.UsageGrantID(ctx, enrollment.WorkerID)
 	if err != nil || grant == "" {
 		return false, errClaudeNotAccepted

@@ -456,7 +456,7 @@ class ScanActivity : Activity() {
             return
         }
         if (!gate.take(gen)) return
-        target.joinWithCode(invitation.server, invitation.code, JoinDefaults.SHARE, JoinDefaults.ACCEPT_USAGE, "")
+        target.joinWithCode(invitation.server, invitation.code, JoinDefaults.SHARE, JoinDefaults.EXPLICIT_USAGE_ACCEPTANCE, "")
         setResult(RESULT_OK)
         finish()
     }

@@ -101,6 +101,11 @@ type minionWorker struct {
 
 func startMinionWorker(t *testing.T, hubURL, stateDir, keyFile string, extraEnv ...string) *minionWorker {
 	t.Helper()
+	return startWorkerWithUsage(t, hubURL, stateDir, keyFile, true, extraEnv...)
+}
+
+func startWorkerWithUsage(t *testing.T, hubURL, stateDir, keyFile string, accept bool, extraEnv ...string) *minionWorker {
+	t.Helper()
 	bin := minionBinary(t)
 	rt, err := os.MkdirTemp("", "mw")
 	if err != nil {
@@ -110,7 +115,7 @@ func startMinionWorker(t *testing.T, hubURL, stateDir, keyFile string, extraEnv 
 	t.Cleanup(func() { _ = os.RemoveAll(rt) })
 	args := []string{"worker", "up", "--foreground", "--share-existing", "none",
 		"--state-dir", stateDir, "--tmux-socket", filepath.Join(rt, "tmux.sock"), "--name", "pi"}
-	if keyFile != "" || len(extraEnv) > 0 {
+	if accept && (keyFile != "" || len(extraEnv) > 0) {
 		args = append(args, "--accept-usage")
 	}
 	if hubURL != "" {

@@ -112,12 +112,3 @@ func (s *Store) ConsumeUsageIntent(ctx context.Context, server, workerID, owner 
 	}
 	return tx.Commit()
 }
-
-func (s *Store) UsageRequired(ctx context.Context, id string) (bool, error) {
-	var required bool
-	err := s.db.QueryRowContext(ctx, `SELECT usage_required=1 AND usage_hub_policy=1 FROM hub_enrollment WHERE id=1 AND worker_id=?`, id).Scan(&required)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return required, err
-}

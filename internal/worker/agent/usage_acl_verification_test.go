@@ -36,7 +36,7 @@ func TestUsageTelemetryPreservesUnsharedConsoleRestrictions(t *testing.T) {
 	args := ops.WorkerUsageArgs{WorkerID: selfWorker}
 	_, err = e.call(ops.OpWorkerUsage, allActions, args)
 	wantAPIError(t, err, "forbidden", "")
-	if err := e.st.AcceptUsageRegistration(ctx, registration.HubPub, registration.WorkerID, registration.Owner); err != nil {
+	if err := e.st.UpdateWelcome(ctx, store.WelcomeInfo{WorkerID: registration.WorkerID, Owner: registration.Owner, UsagePolicy: ops.UsageVersion}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := e.call(ops.OpWorkerUsage, allActions, args)

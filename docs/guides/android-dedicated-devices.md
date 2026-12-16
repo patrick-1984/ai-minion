@@ -30,22 +30,21 @@ The way for a device that is already set up and running Minion. Nothing is erase
 keeps its apps and data. You need Android 12 or newer, the Minion app of this release or newer, and a Hub of this
 release or newer with the update check on (it names the signed controller APK).
 
-Start it from either side:
+For personal use, leave management off. Android handles any installation
+confirmations. You can connect, run sessions, transfer files and receive Worker
+updates without pairing a controller.
 
-- on the Hub, Worker page of the device: **Make hands-off** (the Worker's owner or an administrator, the same
-  permission as Install). The device opens **Make this device hands-off**, or shows a notification that opens it;
-  the result says which;
-- on the device: Minion > **Set up this device** > **Make this device hands-off**. Minion also offers it where an
-  install waits for a tap on the device.
-
-The screen shows one step at a time, each with one button; it goes on by itself where nothing is to do:
+To set up a managed device, open **Device settings** in Minion, then
+**Managed installs (optional)**. The Hub's **Make hands-off** button can send
+a notification to this screen. It does not enroll the device. Choose
+**Keep using Minion** to leave, or **Start managed setup** to continue.
 
 1. **One-time code from your Hub**: Minion asks its Hub for a single-use enrollment code for this device (24
    hours) and the Hub's key. An older Hub says "update the Hub" here, before anything changes on the device.
 2. **Install the Minion controller** (or update an older one): Minion downloads the controller of the Hub's
    release, checks its SHA-256 from the signed checksums, its package and its release signer, and installs it.
    Android asks once to confirm.
-3. **Pair device control**: turn on Developer options if needed (About > tap the OS version or Build number 7
+3. **Wireless debugging for managed setup**: turn on Developer options if needed (About > tap the OS version or Build number 7
    times), then in Developer options > Wireless debugging tap "Pair device with pairing code" and type the code and
    port in the pairing screen, which opens beside Settings. A device paired before skips this step.
 4. **Accounts**: Android makes an app the device owner on a device that is already set up only while no account
@@ -94,8 +93,8 @@ minutes, after a restart and when the Minion app connects to it. The Minion app 
 minute until it is paired with that Hub. The setup screen says "Setting up Minion. This takes a minute; nothing
 to do here." and then "Minion is set up." or "Minion setup continues by itself: <reason>".
 
-A dedicated device joins like any other: usage monitoring on and terminal sessions shared with the Hub. Turn
-sharing off on the device before you use [device control](android-device-control.md); package operations and
+The Android join screen explains usage reporting for shared and unshared sessions. A fresh setup shares terminal sessions.
+Turn sharing off on the device before you use [device control](android-device-control.md). Package operations and
 managed installs work with sharing on.
 
 ## Controller state

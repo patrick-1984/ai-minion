@@ -975,7 +975,7 @@ class WorkerService : Service() {
                 busy = busy, wanted = wanted, paused = paused, workPaused = pauseMode == PauseControls.WORK,
                 identityAlarm = r?.optString("alarm") == "hub_identity_changed",
                 registration = registration?.status.orEmpty(),
-                usageRequired = usage?.let { it.required && !it.accepted } == true,
+                usageRestriction = live?.optString("usage_restricted").orEmpty(),
                 workerAlive = worker?.isAlive == true,
                 reportAvailable = r != null && connection != null,
                 state = connection?.optString("state").orEmpty(),

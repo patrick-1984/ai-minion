@@ -632,7 +632,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             SelfUpdateRules.Denied.FINAL -> {
                 val why = "Android refused the update with \"Permission denied\"" +
                     (if (a.forceUserAction) " after Minion requested device confirmation" else "") +
-                    if (canInstall) "" else "; allow Minion under Install unknown apps (Minion: Set up this device), then retry the update"
+                    if (canInstall) "" else "; allow Minion under Install unknown apps (Minion: Device settings), then retry the update"
                 finish(withOs, OS_BLOCKED, SelfUpdateRules.OS_PERMISSION_DENIED, why)
                 return
             }

@@ -66,7 +66,8 @@ The plugin never sees the text of a conversation. A read of one of these session
 
 - No update from the Hub: the plugin's update brings the newer Minion (the next start downloads and checks it). The Worker keeps its key and name.
 - Online only while the Claude app is open.
-- No usage figures, no pipe (inbox and reply), no file transfer, no app install, no new sessions.
+- The app plugin and its MCPB desktop extension use the same managed Worker runtime. It exports no usage figures and has no usage acceptance step. The ordinary Minion MCP server can use a separate Worker with its own enrollment and sharing settings.
+- No pipe (inbox and reply), file transfer, app install or new sessions.
 - It runs no terminal: its sessions are the app's connections.
 
 ## Claude Code in the same app

@@ -113,8 +113,7 @@ func (s *Store) harnessTitleTx(ctx context.Context, grant string, e HarnessEvent
 	}
 	defer func() { _ = tx.Rollback() }()
 	var granted bool
-	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM hub_enrollment WHERE id=1 AND usage_policy=1 AND worker_id<>'' AND owner<>''
- AND hex(hub_pub)||':'||worker_id||':'||owner=?)`, grant).Scan(&granted); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1 AND grant_id=?)`, grant).Scan(&granted); err != nil {
 		return err
 	}
 	if !granted {
@@ -161,7 +160,7 @@ func (s *Store) HarnessTitle(ctx context.Context, session, pane, harness string,
     )
     SELECT t.title,l.pid,l.birth FROM latest l JOIN chosen c JOIN harness_titles t
       ON t.session=?1 AND t.pane=?2 AND t.created=?3 AND t.harness=?4 AND t.native=c.native
-      WHERE t.title<>'' AND EXISTS(SELECT 1 FROM hub_enrollment WHERE id=1 AND usage_policy=1)`,
+      WHERE t.title<>'' AND EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1)`,
 		session, pane, created, harness, now.UnixNano()).Scan(&title, &pid, &birth)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, nil

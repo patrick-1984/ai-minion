@@ -32,23 +32,26 @@ Without a terminal and without one of these (or `--register`), `worker up` stops
 - **Show a code again.** The **Invitations** page lists the codes by their first four characters, with their state, kind, uses and validity, and never shows a code. **Show code** on an unused code shows it again to its creator or an administrator, after a new sign-in made for that invitation every time: a local account types its password, an account of an identity provider signs in at the provider again. A session that is merely signed in shows nothing, an API key never gets a code, and every reveal is in the audit log (`invitation.reveal`). **Revoke** ends a code; Workers that enrolled with it keep working.
 - **From the command line.** `minion invitation_create` (with `--validity`, `--max-uses`, `--kind`, `--approve-at-once`, `--label`, `--worker-name`), `minion invitation_list` and `minion invitation_revoke` against the Hub ([API keys and MCP](api-keys-and-mcp.md)) do the same; `invitation_create` answers with the code and the line to run. No operation makes an invitation key.
 
-The current Hub's commands show the usage disclosure before the commands
-that accept it. Running one with `--accept-usage` accepts monitoring for
-that enrollment. The Hub administrator
-and Worker owner can see metadata for shared and unshared sessions, such as
-names, folders, models, timing, token counts and usage limits. This acceptance
-grants no access to terminal content or controls. Sharing and personal
-bucket choices do not narrow usage coverage.
+Once approved, a current Worker is available under its normal sharing choices
+and grants. On a Hub with a supported monitoring policy, it reports available
+usage metadata from shared and unshared sessions by default. The Worker owner
+and Hub administrators can see that metadata, including names, folders, models,
+timing, token counts and usage limits where available. Terminal viewing and
+control still require the normal sharing settings and grants. Personal bucket
+choices leave usage coverage unchanged. [Usage monitoring](usage.md#register-a-worker).
 
-A new Worker on a Hub that requires usage monitoring waits for local
-acceptance if you enroll it without the flag. Run `minion worker config usage`
-on the Worker to review the current enrollment and
-`minion worker config usage --accept` to accept it. Previously enrolled
-Workers keep their console access and can accept from the same command.
-The Android app accepts it when it joins (scan, code or sign-in), with one passive line on the join screen and **What is shared?** for the full text; nothing to tick. An older Hub
-keeps its previous enrollment behavior.
+Join screens and installer commands explain what the Worker reports. There is
+no separate acceptance step. Older join commands can still pass `--accept-usage`.
+Run `minion worker config usage` to review the enrollment on the Worker. On
+Android, **What is shared?** opens the full notice.
 
-A Worker older than this release cannot use a code: update it first (the installer commands of the page install the current release), or enroll it with the [infrastructure key file](#the-infrastructure-key-file).
+If an approved older Worker goes offline with **Usage registration pending**,
+update it using its existing state directory. A current Worker can report on a
+Hub that requests the supported policy even if that Hub lacks restricted
+connections, as in v0.34.1. On a Hub that requests no usage policy, the Worker
+connects normally and usage figures are unavailable.
+
+Invitation codes require v0.27.0 or later on both the Hub and the Worker. For an older Worker, update it first or enroll it with the [infrastructure key file](#the-infrastructure-key-file).
 
 ### Scan the QR code with the Android app
 

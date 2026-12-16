@@ -19,8 +19,10 @@ You need a Hub only if you want the web UI, several users or Workers on several 
    [macOS](docs/install/worker-macos.md),
    [Docker](docs/install/worker-docker.md),
    [Windows (preview)](docs/install/worker-windows-preview.md).
-3. **Join the Worker to the Hub**: the Hub's Add worker page gives an invitation code and the one line to run on the machine, `minion worker up --server <Hub address> --code <code>` (or run it without `--code` and type the code when it asks); without a code, press Enter there to register the Worker by a sign-in at the Hub's identity provider (or sign in first on the Hub's page `/register` for a code), and approve it under Registration requests; a small device (ESP32, OpenWrt) gets a one-time key there. Then choose what the Hub may see: [adding a Worker and sharing](docs/guides/pairing.md).
+3. **Join the Worker to the Hub**: the Hub's Add worker page gives an invitation code and the one line to run on the machine, `minion worker up --server <Hub address> --code <code>` (or run it without `--code` and type the code when it asks); without a code, press Enter there to register the Worker by a sign-in at the Hub's identity provider (or sign in first on the Hub's page `/register` for a code), and approve it under Registration requests; a small device (ESP32, OpenWrt) gets a one-time key there. Choose which terminal sessions to share on the Worker page. [Adding a Worker and sharing](docs/guides/pairing.md).
 4. **Use Minion from the Claude desktop app (Cowork, Duet)**: install the plugin **minion-app** from the marketplace `patrick-1984/marketplace` (Claude app: **Customize > Plugins**), then say "Connect Minion to my Hub https://…" in Cowork on this computer (Duet: to be confirmed on your PC, [Check it with Duet](docs/guides/claude-desktop.md#check-it-with-duet)). Steps: [Use Minion from the Claude desktop app](#use-minion-from-the-claude-desktop-app-cowork-duet).
+
+When the Hub and Worker support usage monitoring, an approved Worker reports available usage metadata from shared and unshared sessions by default. Terminal access follows the Worker's sharing settings and Hub grants. [Usage monitoring](docs/guides/usage.md#register-a-worker).
 
 ### One-line install
 
@@ -86,7 +88,7 @@ docker run -d --name minion-hub --restart unless-stopped \
   -v "$PWD/admin_password.txt:/run/secrets/minion_admin_password:ro" \
   -e MINION_DATA_DIR=/data \
   -e MINION_ADMIN_PASSWORD_FILE=/run/secrets/minion_admin_password \
-  ghcr.io/patrick-1984/minion:v0.35.10 hub serve
+  ghcr.io/patrick-1984/minion:v0.35.12 hub serve
 
 docker logs minion-hub
 ```
@@ -119,7 +121,7 @@ services:
       - ./hub-data:/data
 
   hub:
-    image: ghcr.io/patrick-1984/minion:${MINION_VERSION:-v0.35.10}
+    image: ghcr.io/patrick-1984/minion:${MINION_VERSION:-v0.35.12}
     command: ["hub", "serve"]
     restart: unless-stopped
     depends_on:
@@ -143,7 +145,7 @@ services:
 
 ```dotenv
 # Image tag: an exact release, or a channel that follows new releases (0.8, 0, latest).
-MINION_VERSION=v0.35.10
+MINION_VERSION=v0.35.12
 
 # Where the Hub's port is published on the host. 127.0.0.1 keeps it on this machine
 # (for a reverse proxy on the same host); 0.0.0.0 publishes it on every interface.

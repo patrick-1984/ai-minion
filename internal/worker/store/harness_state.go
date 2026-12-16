@@ -76,8 +76,7 @@ func (s *Store) RecordHarnessEvent(ctx context.Context, grant string, e HarnessE
 	defer func() { _ = tx.Rollback() }()
 	// Fence changes of ownership or monitoring consent inside the writer transaction.
 	change, err := tx.ExecContext(ctx, `INSERT INTO harness_events(session,pane,created,pid,birth,harness,native,kind,entity,registry,at)
- SELECT ?,?,?,?,?,?,?,?,?,?,? FROM hub_enrollment WHERE id=1 AND usage_policy=1 AND worker_id<>'' AND owner<>''
- AND hex(hub_pub)||':'||worker_id||':'||owner=?`, e.Session, e.Pane, e.Created, e.ProcessPID, e.ProcessBirth, e.Harness, e.NativeID, e.Kind, e.Entity, string(registry), e.At.UnixNano(), grant)
+ SELECT ?,?,?,?,?,?,?,?,?,?,? FROM effective_usage_enrollment WHERE id=1 AND grant_id=?`, e.Session, e.Pane, e.Created, e.ProcessPID, e.ProcessBirth, e.Harness, e.NativeID, e.Kind, e.Entity, string(registry), e.At.UnixNano(), grant)
 	if err != nil {
 		return err
 	}
@@ -115,7 +114,7 @@ func (s *Store) NativeHarnessState(ctx context.Context, session, pane, harness s
       JOIN latest l USING(pid,birth) LEFT JOIN generation g ON TRUE
       WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4 AND e.at BETWEEN ?6 AND ?5
         AND e.native=coalesce(g.native,l.native) AND (g.at IS NULL OR (e.at,e.seq)>=(g.at,g.seq))
-        AND EXISTS(SELECT 1 FROM hub_enrollment WHERE id=1 AND usage_policy=1)
+        AND EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1)
       ORDER BY e.at DESC,e.seq DESC LIMIT ?7`, session, pane, created, harness, now.UnixNano(), now.Add(-harnessMaxAge).UnixNano(), maxHarnessEvents+1)
 	if err != nil {
 		return HarnessState{}, false, err
