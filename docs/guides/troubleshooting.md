@@ -64,6 +64,35 @@ minion worker_debug --worker-id <id> --enabled=false
 
 A Worker that does not allow it refuses both with the command to allow it. Both work on a preview-only Worker too: they touch no session. Every call, the panel's reads included, is recorded in the Hub's audit log. The log never holds terminal content, messages, keys or pairing codes: secret values, pairing codes and the credentials and query of URLs are masked before a line is kept, and the Hub connection lines show only the scheme and host of the Hub and the proxy. When the Worker is paired again, moves to another owner or is removed, it clears the kept lines and switches remote debug off.
 
+## Android diagnostics
+
+An Android Worker keeps a diagnostics journal of the last hour that the Worker's owner or an administrator reads
+through the Hub **with remote debug off**: no `allow_debug_remote`, nothing to switch on the device. It holds the
+Worker's connection events (with the connection generation, the boot and the process that wrote them) and the
+app's records: service lifecycle, power, package, pause, recovery, earlier app exits (Android 11 and newer) and
+the exit value of the native Worker with a short redacted error summary. Records are redacted (no terminal
+content, keystrokes, codes, credentials, URLs with secrets or private paths), survive a process death and are
+rotated by time and size (each file at one hour or 256 KiB).
+
+- **Web:** the **Diagnostics** panel on the Worker's page. The page also shows the last disconnect, with the
+  transport reason the Hub observed kept apart from the confirmed cause (a planned stop, restart, pause or update
+  the Worker announced or found in its journal after reconnecting) or "unknown", and the device status (live, or
+  last known while the Worker is offline) with each blocked capability, the layer that blocks it and the next
+  action.
+- **Command line** (through the Hub, [API keys](api-keys-and-mcp.md)):
+
+  ```sh
+  minion worker_logs --worker-id <id> --records 200 --json      # newest records, at most 1000
+  minion worker_logs --worker-id <id> --before <next_before> --json   # page back through the hour
+  minion worker_diag_status --worker-id <id> --json             # what the Hub knows of the connection and device
+  ```
+
+The answer says `truncated` (older records of the hour did not fit; page with `next_before`) and `partial` (the
+journal rotated older records out by its size bound). Without remote debug the log lines are withheld and
+`lines_withheld` says why; switching the debug level still needs `allow_debug_remote` as above. A viewer, a
+delegated terminal grant and a former owner cannot read it. Every read is recorded in the Hub's audit log, and an
+Unattended device ([Installing Android apps](android-apps.md#the-unattended-preset)) has diagnostics on.
+
 ## Worker status as JSON
 
 ```sh

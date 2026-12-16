@@ -43,12 +43,35 @@ minion files push --target build-box:api ./fix.patch --as patches/fix.patch
 minion files push --target build-box:api ./assets
 ```
 
-- `--target` is `worker:session` and must name a Worker (a session code such as `5-667` works too).
+- `--target` is `worker:session` and must name a Worker (a session code such as `5-667` works too). For an Android
+  Worker it can also be the Worker id alone: see [An Android Worker without a session](#an-android-worker-without-a-session).
 - An existing destination file is never replaced unless you pass `--overwrite`, and only when it is a regular file.
   A pushed folder is merged into an existing folder; an existing file in it is a conflict.
+- `minion files push` sends the file's SHA-256 with the request. A current Worker checks the bytes against it,
+  reuses an identical file that is already at the destination, and puts changed bytes under the first free name
+  (`app.apk` becomes `app-1.apk`, taken atomically, so concurrent pushes never collide) unless you pass
+  `--overwrite`. The result names the actual destination and says when a file was reused. An older Hub or Worker
+  refuses an existing name as before.
 - Exit status: 0 delivered, 3 nothing was published (`failed_not_sent`), 4 partly published or unknown, 1 error,
   2 usage. Progress goes to stderr on a terminal; `--json` prints the result.
 - Ctrl-C stops the transfer; nothing is published at the receiving end.
+
+### An Android Worker without a session
+
+On an Android Worker the Worker id alone (no `:session`) names the Worker's **Minion files** folder, the folder
+`minion apps install` reads ([Installing Android apps](android-apps.md)):
+
+```sh
+minion files push --target <android-worker-id> ./example.apk
+minion files ls --target <android-worker-id>
+```
+
+This works on a new Worker with no session, with sharing off and when a pane sits in a subfolder. The Worker
+decides it for its owner, an administrator or an API key that names the file actions, separately from session
+grants. The target must be the Worker id (a UUIDv7), not its name. `WORKER:SESSION` works as before. Only the
+Android app's Worker announces it (`files.worker_scope.v1`). From a session without a Hub client it is refused: the
+Minion files folder of a Worker is reached with a Hub client (`MINION_HUB_URL` and `MINION_API_KEY_FILE`), and the
+grants of a session do not cover it.
 
 Inside a session of a Worker (no Hub configured in that shell, the CLI talks to the local daemon) the caller end is
 that session's own folder. That path needs the calling session to hold file authority through the Hub: see
@@ -134,7 +157,7 @@ minion worker config set file_transfer on             # default
 
 The environment variable `MINION_FILE_TRANSFER` works too; a narrower value in the config file holds against a wider
 one in the environment. A change applies to the next request and stops a publish that has not happened yet. A
-refused request gets `files_disabled`. On Android the checkbox **Allow file transfer (Minion files folder)** sets it.
+refused request gets `files_disabled`. On Android **Change file transfer** on the Minion screen sets it, and the screen shows whether files may be sent and received and which setting restricts a direction.
 
 Two more local relaxations, both off by default:
 

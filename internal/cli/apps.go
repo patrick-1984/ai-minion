@@ -381,7 +381,7 @@ func writeAppAttempt(w io.Writer, res ops.AppInstallResult) {
 func newAppsStatus(deps opsDeps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show whether an Android Worker can install apps, its last install and the APK files in Minion files",
+		Short: "Show whether an Android Worker can install apps, its install jobs (one with --id), the limits and the APK files of a folder of Minion files",
 		Args:  noArgs, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if v, _ := cmd.Flags().GetString("target"); strings.TrimSpace(v) == "" {

@@ -1,10 +1,12 @@
 # Device control: Worker side and bridge protocol
 
-Status: compiled in, **off**. Device control (on-device adb of the Android Worker) ships disabled until the
-device release gate passes (DESIGN section 9, `docs/minion-android-adb/DESIGN.md` of the planning workspace):
-the app reports `feature_enabled` only in a build made with `-PminionDeviceControl=true`, and the `adb_*` ops
-are `Unreleased` in the catalog (no MCP tool, hidden generic CLI commands, `x-minion-unreleased` in the
-OpenAPI). Nothing is reachable by default.
+Status: **off until enabled on the device**. Since Release B (Android hands-off plan, Codex verdict 5 on D18) the
+adb client, the adb key, pairing, SPAKE2 and the provenance provider live in the Minion controller
+(`cc.nasz.minion.controller`, its own app UID, built with `-PminionDeviceControl=true`); the Minion app (Worker)
+has none of them and relays the bridge socket to the controller over Binder (`BridgeRelay.kt`,
+`TX_BRIDGE_CONNECT`). `feature_enabled` is reported only when such a controller is present. The `adb_*` ops are
+still `Unreleased` in the catalog (no MCP tool, hidden generic CLI commands, `x-minion-unreleased` in the
+OpenAPI). Managed package operations (`device_packages`) do not use this bridge (see ARCHITECTURE-SPINE AM-28).
 
 ```
  pane (app uid)            Worker (Go, libminion.so)                    App (Kotlin AdbBridge)        adbd
@@ -50,9 +52,9 @@ Worker became shared by a path that did not ask (for example while the Worker wa
 Socket: the path in `MINION_ADB_BRIDGE_SOCKET` (set by the app's `NativeWorker.startWorker`; it must be an
 absolute path ending in `adb-bridge.sock`), else `<runtime dir>/adb-bridge.sock` next to `worker.sock`
 (`r/minion/` in the app); a filesystem Unix socket, 0600, peer uid == app uid, served by the app's
-`BridgeServer`. No TCP listener anywhere.
+`BridgeRelay`, which hands each connection to the controller's `BridgeServer`. No TCP listener anywhere.
 
-Token: the app writes exactly one line to the Worker's stdin at launch, `MINION_ADB_BRIDGE_TOKEN=<64 hex>\n`
+Token: the controller makes it and the app writes exactly one line to the Worker's stdin at launch, `MINION_ADB_BRIDGE_TOKEN=<64 hex>\n`
 (`BridgeToken.stdinLine`). The Worker reads that one line on Android only and sends the token in every request.
 It prevents accidental use by other same-uid code; it is not a security boundary.
 

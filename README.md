@@ -196,8 +196,10 @@ denies later calls from the revoked attachment even if Claude presents a cached 
 | Guide | What it covers |
 | --- | --- |
 | [Desktop tray](docs/guides/tray.md) | Optional tray for Windows, Ubuntu desktop and macOS: start, stop, pause, set up the Hub, shared sessions, block new sessions, Hub key words; the menu-to-command table |
-| [Android app updates](docs/guides/android-updates.md) | The Minion app updates itself from the Hub: the one-time step, Update and Update now, automatic/manual/off per Worker, the device setting, limits |
-| [Installing Android apps](docs/guides/android-apps.md) | Install other apps on an Android Worker from an APK in its Minion files folder (v0.35.0): `minion apps install\|status`, the one press on the device for a first install, silent updates afterwards, checks, who may install (`apps_install`), security trade-offs |
+| [Android app updates](docs/guides/android-updates.md) | The Minion app updates itself from the Hub: Update and Update now, outcomes, the effective automatic/manual/off policy and the legacy Ask migration, release discovery and retries on the Hub, limits |
+| [Installing Android apps](docs/guides/android-apps.md) | Install other apps on an Android Worker from an APK in its Minion files folder: one Install, durable jobs (`minion apps install\|status\|cancel`, `--wait`, `--update-only`, `--reinstall`), when Android asks on the device, checks, the Unattended preset, who may install (`apps_install`), security trade-offs |
+| [Dedicated Android devices](docs/guides/android-dedicated-devices.md) | The Minion controller: enroll a new or reset device with the Hub's provisioning QR code, installs with nobody at the device (`--unattended`), `minion device packages` and `device power` |
+| [Android on HyperOS](docs/guides/android-hyperos.md) | Setup and recovery for an Android Worker on Xiaomi HyperOS (battery, Autostart, Recents lock, wake lock) and what to do when it goes offline or an install waits |
 | [Pairing and sharing](docs/guides/pairing.md) | Invitation codes, registration by a sign-in and Registration requests, pairing codes, one-time keys for small devices, the Hub fingerprint (`--hub-fingerprint`, `minion worker verify-hub`), choosing which sessions the Hub may see, the local share lock |
 | [Reverse proxy](docs/guides/reverse-proxy.md) | TLS in front of the Hub, WebSocket and event-stream settings, trusted proxies |
 | [No direct route](docs/guides/no-direct-route.md) | A Worker that cannot reach the Hub directly: SSH tunnels |
@@ -205,7 +207,7 @@ denies later calls from the revoked attachment even if Claude presents a cached 
 | [Claude desktop app](docs/guides/claude-desktop.md) | The Minion app plugin of the Claude desktop app (Cowork and Duet): install the plugin, admit the app's Worker, grant it, what it can do, what leaves your network |
 | [API keys and MCP](docs/guides/api-keys-and-mcp.md) | Scoped API keys, the CLI against a Hub, the read-only MCP server |
 | [Claude Code without per-command prompts](docs/guides/claude-code-standing-allow.md) | Using Minion from Claude Code without per-command prompts: `minion claude allow`, `status`, `revoke`, the target limit of `minion mcp`, the audit and the security trade-off |
-| [File transfer](docs/guides/file-transfer.md) | Copy files and folders between session folders, the CLI and the browser (v0.35.0): `minion files ls\|pull\|push`, who may transfer, the off switch `file_transfer` on each Worker, protected and sensitive names, limits, resume, security trade-offs |
+| [File transfer](docs/guides/file-transfer.md) | Copy files and folders between session folders, the CLI and the browser (v0.35.0): `minion files ls\|pull\|push`, an Android Worker's Minion files without a session, reuse of identical pushes, who may transfer, the off switch `file_transfer` on each Worker, protected and sensitive names, limits, resume, security trade-offs |
 | [The pipe](docs/guides/pipe.md) | Sending a message to an agent and reading its replies |
 | [AI agents](docs/guides/agents.md) | `minion llm-help`, the Claude Code and Codex plugin (`/plugin marketplace add patrick-1984/ai-minion`), an agent that coordinates others with grants, the prepared terminal |
 | [Access: who reaches what](docs/guides/access.md) | The one access model (v0.34.0): grants from one session to another (View, Message, Control, the boxes, the pipe), Verified grants tied to one terminal, the switch People and API keys, who may decide, the Access page (Workers, Grants, matrix, Why?), how master sessions became grants, why a call is refused |
@@ -214,11 +216,11 @@ denies later calls from the revoked attachment even if Claude presents a cached 
 | [Hub identity](docs/guides/hub-identity.md) | The sealed root key and its passphrase, certificate re-issue, master-key rotation, `minion hub identity` |
 | [Usage and subscription limits](docs/guides/usage.md) | Harness inventory, session and account telemetry, token buckets, native collectors and enrollment notice |
 | [Log export](docs/guides/observability.md) | Sending the Hub's and the Workers' logs to syslog (RFC 5424, TLS) and OpenTelemetry (OTLP/HTTP), per-sink levels, what is masked |
-| [Android device control](docs/guides/android-device-control.md) | On-device adb for a Worker in the Android app (`minion adb status`, `shell`, `screencap`, `input`): present but off until its device gate passes; one-time steps, limits (needs Wi-Fi), security trade-off, how to disable |
+| [Android device control](docs/guides/android-device-control.md) | On-device adb for a Worker in the Android app (`minion adb status`, `shell`, `screencap`, `input`) through the Minion controller: one-time steps and pairing, limits (needs Wi-Fi), security trade-off, how to disable |
 | [ESP32 and ESPHome](docs/guides/esphome.md) | Install an ESP32 Worker, bridge an ESPHome device over UART, and consume its console, log and UART sessions |
 | [Local integration](docs/guides/integrate-local.md) | How other programs on the machine see whether a Worker runs (user or root), its version, and nominated usage meters for a progress bar: paths, modes, schemas, the checks a reader must make, examples |
-| [Control a Worker](docs/guides/worker-control.md) | `minion worker start`, `pause` and `resume`, blocking new sessions (`allow_new_sessions`) |
-| [Troubleshooting](docs/guides/troubleshooting.md) | Verbose logs (`-v`, `MINION_VERBOSE`), `minion worker status --json`, Administration > Diagnostics and `hub_diagnostics` |
+| [Control a Worker](docs/guides/worker-control.md) | `minion worker start`, `pause` and `resume`, `pause-work` and `resume-work` (stay connected), blocking new sessions (`allow_new_sessions`) |
+| [Troubleshooting](docs/guides/troubleshooting.md) | Verbose logs (`-v`, `MINION_VERBOSE`), Android diagnostics without debug (`worker_logs`, `worker_diag_status`), `minion worker status --json`, Administration > Diagnostics and `hub_diagnostics` |
 | [Backup and restore](docs/guides/backup-restore.md) | The Hub's data, keys and identity |
 | [Security and trust model](docs/security.md) | What the Hub sees, what to trust, what is not reviewed yet |
 
