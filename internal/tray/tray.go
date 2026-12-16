@@ -494,17 +494,32 @@ func SetupItem() (title, tooltip string) {
 // output, so worker up runs without a terminal: on a Worker that was never set
 // up it takes the sharing choice of an unattended first run,
 // --non-interactive-share all (as the Android app passes it); a saved choice
-// is kept.
+// is kept. It records the usage consent for this enrollment with
+// --accept-usage, as the Hub's install commands and the Android app do: a Hub
+// that requires it keeps the Worker restricted (offline) without it, also
+// after approval. [CodeEntryText] says both.
 func SetupArgs(server string) []string {
-	return []string{"worker", "up", "--server=" + server, "--code", "-", "--non-interactive-share", "all"}
+	return signInArgs(server, "--code", "-")
 }
+
+// signInArgs are the arguments of the `worker up` of Setup for the Hub at
+// server with mode (the code on stdin, or --register).
+func signInArgs(server string, mode ...string) []string {
+	args := append([]string{"worker", "up", "--server=" + server}, mode...)
+	return append(args, "--non-interactive-share", "all", "--accept-usage")
+}
+
+// SetupNotice is the passive line of the Connect dialog that says what a
+// Worker set up from the tray shares and reports.
+const SetupNotice = "This device shares its sessions and reports usage statistics of all its sessions to your Hub; " +
+	"change sharing under Shared sessions."
 
 // CodeEntryText is the question of the Connect dialog for the code, and
 // SignInLabel the label of its button that signs in instead. Connect answers
 // "Sign in" with an empty code.
 func CodeEntryText() string {
-	return "The invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX), or Sign in to register " +
-		"this Worker with your account instead:"
+	return SetupNotice + "\nThe invitation code from the Hub's Add worker page (MN-XXXX-XXXX or MN-XXXX-XXXX-XXXX), or Sign in " +
+		"to register this Worker with your account instead:"
 }
 
 // HubKeyEntryText is the text of the dialog that asks for the Hub key.
@@ -523,7 +538,7 @@ func SignInLabel() string {
 // stdin, never in the argument list. The address goes in one argument with
 // the flag, so that no address is read as an option. An empty code signs in:
 // it runs `minion worker up --server=<address> --register
-// --non-interactive-share all` and opens the sign-in window.
+// --non-interactive-share all --accept-usage` and opens the sign-in window.
 func (c *Controller) Setup() {
 	if c.setup() {
 		c.followSignIn()
@@ -556,7 +571,7 @@ func (c *Controller) setup() bool {
 		return false
 	}
 	if code == "" {
-		started := c.do("", append([]string{"worker", "up", "--server=" + server, "--register", "--non-interactive-share", "all"}, keyArg...)...)
+		started := c.do("", append(signInArgs(server, "--register"), keyArg...)...)
 		c.refresh()
 		return started
 	}
