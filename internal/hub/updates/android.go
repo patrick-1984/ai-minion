@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,6 +53,12 @@ type AndroidCandidate struct {
 	// Reason says exactly why.
 	Compatible bool
 	Reason     string
+	// Carried is true when the APK is available only as a carried copy in a
+	// newer release (Tag is that release, Build the original build). Only a
+	// Worker that announces self.update.component.v1, or a fresh ADB
+	// install, can install it; CarriedReason says why another cannot.
+	Carried       bool
+	CarriedReason string
 	CheckedAt  time.Time
 }
 
@@ -66,6 +73,9 @@ type AndroidTarget struct {
 	Verified bool
 	// Candidate is the catalog entry of a verified target.
 	Candidate AndroidCandidate
+	// Carried is true when Tag is a carrying release of Build: the Worker
+	// is then sent Build as well (self.update.component.v1).
+	Carried bool
 	// Reason says why nothing is sent ("up to date", an incompatible build)
 	// or where an unverified target comes from.
 	Reason string
@@ -124,6 +134,60 @@ type AndroidCatalog struct {
 type verifiedMeta struct {
 	meta version.AndroidMeta
 	err  error
+	// key fingerprints the release assets the answer was made from; at is
+	// when it was made (a failure expires after failedTTL).
+	key string
+	at  time.Time
+}
+
+// failedTTL is how long a release whose signed metadata did not verify for
+// a lasting reason stays skipped; a passing failure (network, HTTP 5xx or
+// 429) is tried again at the next refresh.
+const failedTTL = 6 * time.Hour
+
+// assetKey fingerprints the assets of rel (and of the base of an APK-only
+// release) that its verified metadata depends on: a change of any of them
+// verifies the release again.
+func assetKey(rels []version.Release, rel version.Release, v version.SemVer, apkOnly bool) string {
+	var b strings.Builder
+	add := func(r version.Release, names ...string) {
+		b.WriteString(r.Tag + "|")
+		for _, n := range names {
+			a, _ := r.Asset(n)
+			fmt.Fprintf(&b, "%s=%s:%d|", n, a.URL, a.Size)
+		}
+	}
+	add(rel, version.ChecksumsAsset, version.BundleName(version.ChecksumsAsset), version.ManifestAsset,
+		version.BundleName(version.ManifestAsset), version.APKAssetName(v), version.AndroidInstallerAsset)
+	if apkOnly {
+		if base, ok := apkBaseOf(rels, v); ok {
+			add(base, version.ChecksumsAsset, version.BundleName(version.ChecksumsAsset), version.ManifestAsset,
+				version.BundleName(version.ManifestAsset))
+		}
+	}
+	return b.String()
+}
+
+// apkBaseOf is the base release of an APK-only release of version v: the
+// newest published final full release vX.Y.Z' with Z' <= Z (as the Worker
+// and version.VerifiedAndroid choose it).
+func apkBaseOf(rels []version.Release, v version.SemVer) (version.Release, bool) {
+	var best version.Release
+	var bestVer version.SemVer
+	found := false
+	for _, r := range rels {
+		if r.Draft || r.Prerelease {
+			continue
+		}
+		rv, err := version.ParseVersion(r.Tag)
+		if err != nil || rv.String() != r.Tag || rv.IsPrerelease() || rv.Major != v.Major || rv.Minor != v.Minor || rv.Compare(v) > 0 {
+			continue
+		}
+		if !found || rv.Compare(bestVer) > 0 {
+			best, bestVer, found = r, rv, true
+		}
+	}
+	return best, found
 }
 
 // maxVerify bounds how many releases one refresh verifies for the first
@@ -168,10 +232,19 @@ func (c *AndroidCatalog) Candidates() []AndroidCandidate {
 	return append([]AndroidCandidate(nil), c.cands...)
 }
 
-// Target returns what to send to an Android Worker that runs installed
-// ("" for a fresh install: the newest compatible build). It never blocks on
-// the network.
+// Target returns what to send to an Android Worker that runs installed and
+// does not announce self.update.component.v1 ("" for a fresh install).
 func (c *AndroidCatalog) Target(installed string) AndroidTarget {
+	return c.TargetFor(installed, false)
+}
+
+// TargetFor returns what to send to an Android Worker that runs installed
+// ("" for a fresh ADB install: the newest compatible build). component is
+// true for a Worker that announces self.update.component.v1: it can install
+// a carried-only APK, verifying it with its component build. A fresh install
+// can too (adb installs the bytes; their version code is the build's). It
+// never blocks on the network.
+func (c *AndroidCatalog) TargetFor(installed string, component bool) AndroidTarget {
 	var inst version.SemVer
 	fresh := installed == ""
 	if !fresh {
@@ -193,16 +266,20 @@ func (c *AndroidCatalog) Target(installed string) AndroidTarget {
 		if err != nil || (!fresh && b.Compare(inst) <= 0) {
 			continue
 		}
-		if !cands[i].Compatible {
+		if !cands[i].Compatible || (cands[i].Carried && !component && !fresh) {
 			if blocked == nil {
 				blocked = &cands[i]
 			}
 			continue
 		}
-		return AndroidTarget{Tag: cands[i].Tag, Build: cands[i].Build, Verified: true, Candidate: cands[i]}
+		return AndroidTarget{Tag: cands[i].Tag, Build: cands[i].Build, Verified: true, Candidate: cands[i], Carried: cands[i].Carried}
 	}
 	if blocked != nil {
-		return AndroidTarget{Reason: blocked.Build + " cannot be installed: " + blocked.Reason}
+		why := blocked.Reason
+		if blocked.Compatible {
+			why = blocked.CarriedReason
+		}
+		return AndroidTarget{Reason: blocked.Build + " cannot be installed: " + why}
 	}
 	if fresh {
 		return AndroidTarget{Reason: "no verified Android release in the " + st.Channel + " channel"}
@@ -257,6 +334,11 @@ func (c *AndroidCatalog) Run(ctx context.Context) {
 	p := time.NewTicker(poll)
 	defer p.Stop()
 	c.schedule(c.FirstDelay)
+	started, wanted := false, false
+	every := c.Every
+	if every <= 0 {
+		every = time.Hour
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -265,13 +347,30 @@ func (c *AndroidCatalog) Run(ctx context.Context) {
 			if c.settingsChanged() {
 				c.Refresh(ctx, true)
 			}
+			// The first Worker set to Automatic moves a daily schedule to
+			// hourly at once (the cooldown still holds).
+			if now := c.wanted(); started && now && !wanted {
+				wanted = true
+				c.Refresh(ctx, true)
+				if !t.Stop() {
+					select {
+					case <-t.C:
+					default:
+					}
+				}
+				t.Reset(every)
+				c.schedule(every)
+			} else if !now {
+				wanted = false
+			}
 			continue
 		case <-t.C:
 		}
+		started = true
 		c.Refresh(ctx, false)
 		next := c.Idle
-		if c.Wanted != nil && c.Wanted() {
-			next = c.Every
+		if wanted = c.wanted(); wanted {
+			next = every
 		}
 		if next <= 0 {
 			next = time.Hour
@@ -280,6 +379,8 @@ func (c *AndroidCatalog) Run(ctx context.Context) {
 		c.schedule(next)
 	}
 }
+
+func (c *AndroidCatalog) wanted() bool { return c.Wanted != nil && c.Wanted() }
 
 func (c *AndroidCatalog) schedule(d time.Duration) {
 	c.mu.Lock()
@@ -399,8 +500,10 @@ func (c *AndroidCatalog) build(ctx context.Context, channel string) ([]AndroidCa
 	byBuild := map[string]AndroidCandidate{}
 	carried := map[string]bool{}
 	for _, e := range todo {
+		_, apkOnly, _ := version.ParseReleaseTag(e.rel.Tag)
+		key := assetKey(rels, e.rel, e.v, apkOnly)
 		vm, ok := cache[e.rel.Tag]
-		if !ok || (vm.err != nil && errors.Is(vm.err, version.ErrNetwork)) {
+		if !ok || vm.key != key || (vm.err != nil && now.Sub(vm.at) >= failedTTL) {
 			if fresh >= maxVerify {
 				continue
 			}
@@ -409,7 +512,13 @@ func (c *AndroidCatalog) build(ctx context.Context, channel string) ([]AndroidCa
 			if err != nil && ctx.Err() != nil {
 				return nil, err
 			}
-			vm = verifiedMeta{meta: m, err: err}
+			vm = verifiedMeta{meta: m, err: err, key: key, at: now}
+			if err != nil && version.Retryable(err) {
+				// Passing: not remembered, tried again next time.
+				delete(cache, e.rel.Tag)
+				c.log().Debug("Android release skipped for now: its signed metadata could not be fetched", "tag", e.rel.Tag, "error", err)
+				continue
+			}
 			cache[e.rel.Tag] = vm
 		}
 		if vm.err != nil {
@@ -439,9 +548,9 @@ func (c *AndroidCatalog) build(ctx context.Context, channel string) ([]AndroidCa
 				}
 				continue
 			}
-			cand.Compatible = false
-			cand.Reason = fmt.Sprintf("the APK of build %s is published only inside %s (carried forward under a newer release number), "+
-				"and the Minion app cannot install it under that number; publish the release %s or update the app by hand", cand.Build, m.Tag, cand.Build)
+			cand.Carried = true
+			cand.CarriedReason = fmt.Sprintf("the APK of build %s is published only inside %s (carried forward under a newer release number), "+
+				"and this Minion app version cannot install it under that number; update the app by hand once, or publish the release %s", cand.Build, m.Tag, cand.Build)
 			byBuild[cand.Build], carried[cand.Build] = cand, true
 		case !have || carried[cand.Build] || prev.Tag != prev.Build && cand.Tag == cand.Build:
 			// The original release; a full tag wins over an APK-only one of

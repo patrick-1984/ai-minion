@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,8 +128,9 @@ func TestAndroidCatalogResolves(t *testing.T) {
 	}
 }
 
-// Without its original release a carried APK is never sent: the reason
-// names the build and the carrying release.
+// Without its original release a carried APK goes only to a Worker that
+// announces self.update.component.v1, or to a fresh ADB install; a legacy
+// Worker gets the reason, naming the build and the carrying release.
 func TestAndroidCatalogCarriedOnly(t *testing.T) {
 	h := &fakeAndroidHost{}
 	h.add("v0.35.0", "v0.35.0", false, "3.0")
@@ -137,7 +139,65 @@ func TestAndroidCatalogCarriedOnly(t *testing.T) {
 	c.Refresh(context.Background(), false)
 	got := c.Target("v0.35.0")
 	if got.Tag != "" || !strings.Contains(got.Reason, "only inside v0.35.2") || !strings.Contains(got.Reason, "v0.35.1") {
-		t.Fatalf("carried only = %+v", got)
+		t.Fatalf("legacy Worker = %+v", got)
+	}
+	got = c.TargetFor("v0.35.0", true)
+	if got.Tag != "v0.35.2" || got.Build != "v0.35.1" || !got.Carried || !got.Verified {
+		t.Fatalf("capable Worker = %+v", got)
+	}
+	if got := c.Target(""); got.Tag != "v0.35.2" || !got.Carried {
+		t.Fatalf("fresh install = %+v", got)
+	}
+	// The capable Worker on the carried build is up to date.
+	if got := c.TargetFor("v0.35.1", true); got.Tag != "" {
+		t.Fatalf("capable on the build = %+v", got)
+	}
+	// Once the original is published it is preferred for everyone.
+	h.add("v0.35.1", "v0.35.1", false, "3.0")
+	c.Refresh(context.Background(), false)
+	if got := c.TargetFor("v0.35.0", true); got.Tag != "v0.35.1" || got.Carried {
+		t.Fatalf("original = %+v", got)
+	}
+}
+
+// A passing metadata failure (HTTP 503, 429, network) is tried again at the
+// next refresh; a lasting one expires after failedTTL; a changed asset is
+// verified again.
+func TestAndroidCatalogVerificationCache(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	h := &fakeAndroidHost{bad: map[string]error{
+		"v0.35.1": fmt.Errorf("base: %w", &version.HTTPError{What: "downloading checksums.txt", Status: 503}),
+		"v0.35.2": errors.New("release manifest: invalid"),
+	}}
+	h.add("v0.35.1", "v0.35.1", false, "3.0")
+	h.add("v0.35.2", "v0.35.2", false, "3.0")
+	c := h.catalog(onMinor())
+	c.Now = func() time.Time { return now }
+	c.Refresh(context.Background(), false)
+	if got := c.Target("v0.35.0"); got.Verified {
+		t.Fatalf("target = %+v", got)
+	}
+	delete(h.bad, "v0.35.1")
+	c.Refresh(context.Background(), false)
+	if got := c.Target("v0.35.0"); got.Tag != "v0.35.1" {
+		t.Fatalf("after the 503 passed: %+v", got)
+	}
+	delete(h.bad, "v0.35.2")
+	c.Refresh(context.Background(), false)
+	if h.verifies["v0.35.2"] != 1 {
+		t.Fatalf("a lasting failure was verified again at once: %d", h.verifies["v0.35.2"])
+	}
+	now = now.Add(failedTTL)
+	c.Refresh(context.Background(), false)
+	if got := c.Target("v0.35.0"); got.Tag != "v0.35.2" {
+		t.Fatalf("after expiry: %+v", got)
+	}
+	// A re-uploaded asset (new URL) verifies the release again.
+	n := h.verifies["v0.35.1"]
+	h.rels[0].Assets[0].URL = "https://example.invalid/new"
+	c.Refresh(context.Background(), false)
+	if h.verifies["v0.35.1"] != n+1 {
+		t.Fatalf("a changed asset was not verified again: %d", h.verifies["v0.35.1"])
 	}
 }
 
@@ -205,6 +265,43 @@ func TestAndroidCatalogPolicyAndErrors(t *testing.T) {
 	c.Refresh(context.Background(), true)
 	if got := c.Target("v0.35.1"); got.Tag != "v0.36.0" || c.Status().Channel != config.UpdateChannelMajor {
 		t.Fatalf("major = %+v", got)
+	}
+}
+
+// The first Worker set to Automatic moves a daily schedule to hourly at
+// once.
+func TestAndroidCatalogAutoDemandReschedules(t *testing.T) {
+	h := &fakeAndroidHost{}
+	h.add("v0.35.1", "v0.35.1", false, "3.0")
+	c := h.catalog(onMinor())
+	c.FirstDelay, c.Every, c.Idle, c.Poll, c.MinRefresh = time.Millisecond, time.Hour, 24*time.Hour, 5*time.Millisecond, time.Nanosecond
+	var want atomic.Bool
+	c.Wanted = want.Load
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); c.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	waitFor := func(what string, ok func(AndroidStatus) bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !ok(c.Status()) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: %+v", what, c.Status())
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	waitFor("daily schedule", func(st AndroidStatus) bool {
+		return !st.LastSuccess.IsZero() && st.NextAttempt.Sub(st.LastSuccess) > 23*time.Hour
+	})
+	first := h.lists
+	want.Store(true)
+	waitFor("hourly schedule", func(st AndroidStatus) bool {
+		d := time.Until(st.NextAttempt)
+		return d > 59*time.Minute && d < 61*time.Minute
+	})
+	if h.lists <= first {
+		t.Fatal("no refresh when Automatic became wanted")
 	}
 }
 
