@@ -35,7 +35,8 @@ import (
 // the running reads of the Hub again (the op server ends those the new map no
 // longer allows, change map item A18), writes the log row of the change and
 // answers policy.ack with the serial it holds. A changed map whose log row
-// cannot be written is not acknowledged: the connection drops it and ends. A
+// cannot be written is not acknowledged: the connection keeps it in force and
+// ends. A
 // map that does not verify or is not for this Worker is not applied, is
 // logged as refused and ends the connection. Until the first map arrives the
 // op server refuses every request of the Hub with not_ready.
@@ -177,10 +178,9 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 		// A changed map is acknowledged only once its log row is recorded
 		// (P2, one row per applied change). The Hub opens no op stream before
 		// the acknowledgement; without it the connection ends and the Hub
-		// sends the map again on the next one. Until then the connection
-		// decides nothing by a map: what the map withdrew stays withdrawn.
-		l.maps.cur.Store(nil)
-		l.maps.decideRunning()
+		// sends the map again on the next one. The new map stays in force
+		// until then: what it withdrew is never given back, and no request
+		// falls back to the legacy model.
 		c.log.Warn("the log row of an applied access map was not written; the map is not acknowledged and the connection is ended",
 			"serial", m.Serial, "error", err.Error())
 		answer(proto.NewError(proto.CodeInternal, "this Worker could not record the access map in its log; it is not acknowledged").Frame())
