@@ -156,3 +156,50 @@ func TestUnattendedAssignmentAppliesThePrecedence(t *testing.T) {
 		t.Error("a device without Ask was migrated")
 	}
 }
+
+// Gate A #13: assigning the Unattended preset to a legacy-Ask device maps Ask
+// to an explicit Hub Manual by that administrator, also over an earlier
+// Automatic row; an explicit Off or Manual is kept; a deliberate Automatic
+// chosen afterwards stays Automatic.
+func TestPresetMigratesLegacyAskOverEveryStoredPolicy(t *testing.T) {
+	for _, c := range []struct {
+		before, want string
+	}{
+		{"", "manual"},
+		{WorkerAppUpdateAuto, "manual"},
+		{WorkerAppUpdateManual, "manual"},
+		{WorkerAppUpdateOff, "off"},
+	} {
+		t.Run("before="+c.before, func(t *testing.T) {
+			f := newKindFixture(t)
+			ctx := context.Background()
+			w := f.worker(t, 1, f.u1, "tablet", WorkerKindPrivate)
+			if c.before != "" {
+				// Stored before the device reported Ask, by an earlier administrator.
+				if err := f.s.SetWorkerAppUpdate(ctx, w.ID, c.before, f.u2); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.s.SaveWorkerDeviceStatus(ctx, w.ID, f.u1, []byte(`{"schema":1,"install":{"update_policy":"ask"}}`), time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := f.s.SetWorkerUnattended(ctx, w.ID, true, false, f.admin); err != nil {
+				t.Fatal(err)
+			}
+			e, err := f.s.EffectiveWorkerAppUpdate(ctx, w.ID)
+			if err != nil || e.Policy != c.want || !e.MigratedAsk {
+				t.Fatalf("effective = %+v, %v", e, err)
+			}
+			if c.before == WorkerAppUpdateAuto && e.UpdatedBy != f.admin {
+				t.Errorf("the migration kept the old actor: %+v", e)
+			}
+			// The administrator deliberately chooses Automatic afterwards.
+			if err := f.s.SetWorkerAppUpdate(ctx, w.ID, WorkerAppUpdateAuto, f.admin); err != nil {
+				t.Fatal(err)
+			}
+			if e, _ := f.s.EffectiveWorkerAppUpdate(ctx, w.ID); e.Policy != "auto" {
+				t.Errorf("deliberate auto = %+v", e)
+			}
+		})
+	}
+}

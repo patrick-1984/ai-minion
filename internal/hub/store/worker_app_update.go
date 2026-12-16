@@ -242,11 +242,14 @@ func (s *Store) WorkerAskMigrated(ctx context.Context, workerID string) (bool, e
 }
 
 // migrateAskTx maps the device's unmigrated legacy Ask once, during an
-// administrator's assignment (AND-38): a Worker without a row gets an
-// explicit Manual row by that administrator, an existing row keeps its
-// policy; both record migrated_ask, and the Hub policy delivery tells the
-// app. It reports whether it migrated now.
-func (s *Store) migrateAskTx(ctx context.Context, tx *sql.Tx, workerID, by string, now int64) (bool, error) {
+// administrator's assignment (AND-38). preset is the assignment of the
+// Unattended preset: Ask becomes an explicit Hub Manual by that
+// administrator (an earlier Automatic row too; an explicit Off or Manual is
+// kept). An explicit policy choice (preset false) is the administrator's
+// deliberate choice and is kept as it was stored. Both record migrated_ask,
+// and the Hub policy delivery tells the app. It reports whether it migrated
+// now.
+func (s *Store) migrateAskTx(ctx context.Context, tx *sql.Tx, workerID, by string, now int64, preset bool) (bool, error) {
 	devs, err := s.deviceUpdates(ctx, tx, workerID)
 	if err != nil {
 		return false, err
@@ -254,9 +257,16 @@ func (s *Store) migrateAskTx(ctx context.Context, tx *sql.Tx, workerID, by strin
 	if !devs[workerID].legacyAsk {
 		return false, nil
 	}
+	update := `migrated_ask = 1`
+	if preset {
+		update = `migrated_ask = 1,
+		     policy = CASE WHEN policy = 'auto' THEN 'manual' ELSE policy END,
+		     updated_by = CASE WHEN policy = 'auto' THEN ?2 ELSE updated_by END,
+		     updated_at = CASE WHEN policy = 'auto' THEN ?3 ELSE updated_at END`
+	}
 	res, err := tx.ExecContext(ctx,
 		`INSERT INTO worker_app_update (worker_id, policy, updated_by, updated_at, migrated_ask) VALUES (?1, 'manual', ?2, ?3, 1)
-		 ON CONFLICT (worker_id) DO UPDATE SET migrated_ask = 1 WHERE migrated_ask = 0`, workerID, by, now)
+		 ON CONFLICT (worker_id) DO UPDATE SET `+update+` WHERE migrated_ask = 0`, workerID, by, now)
 	if err != nil {
 		return false, fmt.Errorf("store: migrate the legacy Ask: %w", err)
 	}
@@ -304,7 +314,7 @@ func (s *Store) SetWorkerAppUpdateMigrating(ctx context.Context, workerID, polic
 			workerID, policy, by, now); err != nil {
 			return fmt.Errorf("store: set worker app update: %w", err)
 		}
-		migrated, err = s.migrateAskTx(ctx, tx, workerID, by, now)
+		migrated, err = s.migrateAskTx(ctx, tx, workerID, by, now, false)
 		return err
 	})
 	return migrated, err
