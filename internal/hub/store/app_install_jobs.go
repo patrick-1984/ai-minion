@@ -114,3 +114,52 @@ func (s *Store) RecordAppInstallOutcome(ctx context.Context, workerID, jobID str
 	})
 	return stored, err
 }
+
+// AppInstallPendingPrefix starts the job id of a submission the Hub recorded
+// before it forwarded the app_install (gate A finding 4): the row is bound to
+// the Worker's job id when the answer, or the Worker's first report of the
+// job, names it.
+const AppInstallPendingPrefix = "pending:"
+
+// BindAppInstallJob binds the submission recorded before the forward to the
+// job the Worker created for it: the pending row of the submission takes the
+// job id and, when it has none, the digest. A job that has its row already
+// keeps it (its digest is filled in when it had none). It reports whether a
+// row for the job exists afterwards.
+func (s *Store) BindAppInstallJob(ctx context.Context, workerID, submissionID, jobID, sha256 string) (bool, error) {
+	if jobID == "" {
+		return false, nil
+	}
+	found := false
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		var n int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`,
+			workerID, jobID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 && submissionID != "" {
+			res, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET job_id = ?, updated_at = ?
+				WHERE worker_id = ? AND job_id = ?`, jobID, time.Now().UnixMilli(), workerID, AppInstallPendingPrefix+submissionID)
+			if err != nil {
+				return err
+			}
+			if k, _ := res.RowsAffected(); k > 0 {
+				n = 1
+			}
+		}
+		if n == 0 {
+			return nil
+		}
+		found = true
+		if sha256 != "" {
+			_, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET sha256 = ? WHERE worker_id = ? AND job_id = ? AND sha256 = ''`,
+				strings.ToLower(sha256), workerID, jobID)
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("store: bind an app install job: %w", err)
+	}
+	return found, nil
+}

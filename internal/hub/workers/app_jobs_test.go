@@ -54,6 +54,28 @@ func (f *fakeAppJobStore) RecordAppInstallOutcome(_ context.Context, w, j string
 	return rev, nil
 }
 
+func (f *fakeAppJobStore) BindAppInstallJob(_ context.Context, w, sub, j, sha string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.rows[w+"/"+j]; ok {
+		if r.SHA256 == "" {
+			r.SHA256 = strings.ToLower(sha)
+			f.rows[w+"/"+j] = r
+		}
+		return true, nil
+	}
+	if r, ok := f.rows[w+"/"+store.AppInstallPendingPrefix+sub]; ok && sub != "" {
+		delete(f.rows, w+"/"+store.AppInstallPendingPrefix+sub)
+		r.JobID = j
+		if r.SHA256 == "" {
+			r.SHA256 = strings.ToLower(sha)
+		}
+		f.rows[w+"/"+j] = r
+		return true, nil
+	}
+	return false, nil
+}
+
 func (f *fakeAppJobStore) WorkerByID(_ context.Context, id string) (store.WorkerRow, error) {
 	return f.workers[id], nil
 }
@@ -223,5 +245,61 @@ func TestAppJobsOutcomeAuditIsAtomic(t *testing.T) {
 	}
 	if n := count(st2); n != 1 {
 		t.Fatalf("audit rows = %d, want 1", n)
+	}
+}
+
+// Gate A finding 4: the submission's authority is recorded before the
+// forward. An outcome that arrives before the answer is attributed to the
+// original actor, not the Worker; when the answer is lost, the Worker's first
+// authorize binds the job to the recorded submission; the answer arriving
+// later changes nothing; and the binding survives a restart of the Hub.
+func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	owner := store.NewID()
+	w := store.WorkerRow{ID: store.NewID(), Pub: newKey(t).Public(), Name: "phone", OwnerID: owner, Kind: store.WorkerKindPrivate,
+		CreatedAt: time.Now().UnixMilli()}
+	if err := st.InsertWorker(context.Background(), nil, w); err != nil {
+		t.Fatal(err)
+	}
+	log := audit.New(st)
+	aj := NewAppJobs(st, log, func(context.Context, store.AppInstallJobRow) string { return "" }, nil)
+	p := authz.NewSessionPrincipal(owner)
+	digest := strings.Repeat("ab", 32)
+	ctx := context.Background()
+
+	// Outcome before the answer.
+	aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-fast")
+	raw, _ := json.Marshal(ops.AppInstallResult{JobID: "j-fast", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled, SHA256: digest})
+	args, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobResult, JobID: "j-fast", SubmissionID: "sub-fast", SHA256: digest, Revision: 1, Result: raw})
+	if ans, perr := aj.handle(ctx, w, args); perr != nil || ans.Acked != 1 {
+		t.Fatalf("early outcome = %+v, %v", ans, perr)
+	}
+	aj.BindJob(ctx, w.ID, "sub-fast", ops.AppInstallResult{JobID: "j-fast", SHA256: digest})
+	page, err := log.List(ctx, audit.Filter{Action: AuditActionAppInstallResult})
+	if err != nil || len(page.Events) != 1 || page.Events[0].Actor != "user:"+owner {
+		t.Fatalf("early outcome events = %+v, %v", page.Events, err)
+	}
+
+	// Lost answer: the first authorize binds the job.
+	aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-lost")
+	auth, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobAuthorize, JobID: "j-lost", SubmissionID: "sub-lost", SHA256: digest})
+	if ans, perr := aj.handle(ctx, w, auth); perr != nil || !ans.Allowed {
+		t.Fatalf("authorize after a lost answer = %+v, %v", ans, perr)
+	}
+	// A job of an unknown submission stays unknown.
+	other, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobAuthorize, JobID: "j-x", SubmissionID: "sub-never", SHA256: digest})
+	if ans, _ := aj.handle(ctx, w, other); ans.Allowed || ans.Code != proto.AppJobUnknown {
+		t.Fatalf("unknown submission = %+v", ans)
+	}
+
+	// After a Hub restart the bound rows are still there with their actor.
+	_ = st.Close()
+	st2 := openStore(t, dir)
+	for _, id := range []string{"j-fast", "j-lost"} {
+		row, ok, err := st2.AppInstallJob(ctx, w.ID, id)
+		if err != nil || !ok || row.Actor != "user:"+owner || row.SubmissionID == "" || row.SHA256 != digest {
+			t.Fatalf("%s after a restart = %+v, %v, %v", id, row, ok, err)
+		}
 	}
 }
