@@ -487,6 +487,9 @@ printf '#!/bin/sh\nexit 0\n' >"$REL/v1.6.0/bootstrap.sh"
 cat >"$WORK/dockerbin/docker" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$DOCKER_LOG"
+if [ "$1 $2" = "volume inspect" ]; then
+	case " ${DOCKER_VOLUMES:-} " in *" $3 "*) exit 0 ;; *) exit 1 ;; esac
+fi
 if [ "$2" = run ]; then cat >"$DOCKER_LOG.stdin"; fi
 EOF
 chmod +x "$WORK/dockerbin/docker"
@@ -523,6 +526,27 @@ compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux
 	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
 	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'CodeBox' 2>&1)
 assert_contains "an existing Compose project is untouched" "$compose_out" "minion-worker-codebox already exists"
+# A valid Worker name with characters a project name refuses: only the
+# project name maps them to dashes; the Worker keeps its name.
+: >"$WORK/docker.log"
+compose_out=$(cd "$WORK/compose" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
+	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
+	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'build+arm' 2>&1)
+assert_contains "Compose accepts a Worker name with a plus" "$compose_out" "minion-worker-build-arm"
+assert_contains "Compose keeps the Worker name as given" "$(cat "$WORK/docker.log")" "--name build+arm"
+assert_contains "Compose names the project without the plus" "$(cat "$WORK/compose/minion-worker-build-arm/compose.yaml")" "name: minion-worker-build-arm"
+# The same name in another directory: the existing project's volumes (the
+# identity of another Worker) are never reused; the next free name is taken.
+mkdir "$WORK/compose2"
+: >"$WORK/docker.log"
+compose_out=$(cd "$WORK/compose2" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
+	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
+	DOCKER_VOLUMES="minion-worker-codebox_worker-data minion-worker-codebox-2_worker-data" \
+	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'CodeBox' 2>&1)
+assert_contains "Compose says it takes another project name" "$compose_out" "this one is the project minion-worker-codebox-3"
+assert_contains "Compose with existing volumes uses a new project" "$(cat "$WORK/compose2/minion-worker-codebox-3/compose.yaml")" "name: minion-worker-codebox-3"
+assert_no_file "Compose with existing volumes leaves the old project name" "$WORK/compose2/minion-worker-codebox"
+assert_contains "Compose with existing volumes keeps the Worker name" "$(cat "$WORK/docker.log")" "--name CodeBox"
 
 if command -v shellcheck >/dev/null 2>&1; then
 	if SC=$(shellcheck -s sh "$SCRIPT" "$0" 2>&1); then ok "shellcheck"; else bad "shellcheck" "$SC"; fi
