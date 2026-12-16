@@ -720,11 +720,33 @@ internal class ApkUpdater private constructor(context: Context) {
     }
 }
 
-/** Receives the commit result; not exported, reached only by our own mutable PendingIntent. */
+/**
+ * Receives the commit result; not exported, reached only by our own mutable
+ * PendingIntent. It stores the minimal callback first (AND-41: the record
+ * outlives a process that dies before the work thread runs; the self-update
+ * recovery reads it, see CallbackInbox in AppJobRules.kt) and finishes in a
+ * finally block; the work happens off the broadcast path.
+ */
 class InstallStatusReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ACTION) return
-        ApkUpdater.get(context).onStatus(intent)
+        val pending = goAsync()
+        try {
+            runCatching {
+                CallbackInbox(File(context.applicationContext.noBackupFilesDir, "self-update/callbacks")).persist(CallbackRecord(
+                    session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -2),
+                    ourSession = intent.getIntExtra(EXTRA_OUR_SESSION, -1), jobId = "", generation = 0,
+                    status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE),
+                    message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty(),
+                    at = System.currentTimeMillis(),
+                ))
+            }
+            ApkUpdater.get(context).onStatus(intent)
+        } catch (_: Exception) {
+            // Nothing more can be done on the broadcast path.
+        } finally {
+            pending.finish()
+        }
     }
 
     companion object {
@@ -740,8 +762,17 @@ class InstallStatusReceiver : BroadcastReceiver() {
 class PackageReplacedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
-        ApkUpdater.get(context) // records the outcome of the attempt
-        // Starts whenever Enabled (A124), and a Disabled Worker the update interrupted.
-        autostartAfter(context, Autostart.Trigger.PACKAGE_REPLACED)
+        val pending = goAsync()
+        try {
+            ApkUpdater.get(context) // records the outcome of the attempt
+            // Recovers the app install jobs of the replaced package (AND-06).
+            AppInstaller.get(context)
+            // Starts whenever Enabled (A124), and a Disabled Worker the update interrupted.
+            autostartAfter(context, Autostart.Trigger.PACKAGE_REPLACED)
+        } catch (_: Exception) {
+            // The next start recovers what this one could not.
+        } finally {
+            pending.finish()
+        }
     }
 }

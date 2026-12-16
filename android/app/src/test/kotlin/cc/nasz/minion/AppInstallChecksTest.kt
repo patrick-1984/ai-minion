@@ -53,7 +53,7 @@ class AppInstallChecksTest {
     @Test fun pathOutsideTheFolderIsRefused() {
         val dir = folder()
         val outside = apk(temp.newFolder("elsewhere"))
-        assertEquals("the APK is outside the Minion files folder", AppInstallChecks.requestProblem(request(outside.path), dir))
+        assertEquals("the APK is outside the staging folder of the jobs", AppInstallChecks.requestProblem(request(outside.path), dir))
         assertEquals("the APK path is not plain", AppInstallChecks.requestProblem(request("${dir.path}/../elsewhere/app.apk"), dir))
         assertEquals("the APK path is not absolute", AppInstallChecks.requestProblem(request("app.apk"), dir))
     }

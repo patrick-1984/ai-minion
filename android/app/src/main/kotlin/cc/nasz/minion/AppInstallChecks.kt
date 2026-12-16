@@ -12,8 +12,9 @@ import java.security.MessageDigest
 // cover them. AppInstaller feeds them what Package Manager reports.
 
 /**
- * app-install-pending.json: an APK in the Minion files folder that the Go
- * Worker checked (confinement, size, SHA-256) and asks the app to install.
+ * One job of app-install-jobs.json: the Worker's staged copy of an APK from
+ * the Minion files folder, which the Go Worker checked (confinement, size,
+ * SHA-256) and asks the app to install.
  * [expiresAt] (epoch ms, 0 none) bounds when the app may take it.
  */
 internal data class PendingAppInstall(
@@ -79,7 +80,10 @@ internal object AppInstallChecks {
     /** Upper bound of an APK the app streams into an install session. */
     const val MAX_APK_BYTES = 512L shl 20
 
-    /** Why the request cannot be used at all, or null. [filesDir] is the Minion files folder. */
+    /**
+     * Why the request cannot be used at all, or null. [filesDir] is the
+     * folder the path must be in: the Worker's staging folder of the jobs.
+     */
     fun requestProblem(request: PendingAppInstall, filesDir: File): String? {
         if (request.id.isBlank()) return "the install request has no id"
         if (!UpdateChecks.validDigest(request.sha256)) return "the install request has no valid SHA-256"
@@ -96,8 +100,10 @@ internal object AppInstallChecks {
         if (path.isBlank() || !path.startsWith("/")) return "the APK path is not absolute"
         if (path.split('/').drop(1).any { it.isEmpty() || it == "." || it == ".." }) return "the APK path is not plain"
         val file = File(path)
-        if (!file.name.lowercase().endsWith(".apk") || file.name.startsWith(".")) return "the file is not an .apk file"
-        val dir = runCatching { filesDir.canonicalFile }.getOrNull() ?: return "the Minion files folder cannot be resolved"
+        // A dot-named APK is an APK like any other (AND-36): the Worker lists
+        // and accepts it.
+        if (!file.name.lowercase().endsWith(".apk") || file.name == ".apk") return "the file is not an .apk file"
+        val dir = runCatching { filesDir.canonicalFile }.getOrNull() ?: return "the staging folder of the jobs cannot be resolved"
         // The path as written must already be inside the folder (the folder's
         // own path may contain a system link such as /data/user/0).
         val base = filesDir.absolutePath.trimEnd('/')
@@ -105,7 +111,7 @@ internal object AppInstallChecks {
         val relative = when {
             path.startsWith("$base/") -> path.removePrefix("$base/")
             path.startsWith("$canonicalBase/") -> path.removePrefix("$canonicalBase/")
-            else -> return "the APK is outside the Minion files folder"
+            else -> return "the APK is outside the staging folder of the jobs"
         }
         // No link anywhere below the folder.
         var current = dir
@@ -114,7 +120,7 @@ internal object AppInstallChecks {
             if (Files.isSymbolicLink(current.toPath())) return "the APK path contains a link"
         }
         val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return "the APK path cannot be resolved"
-        if (!canonical.path.startsWith("$canonicalBase/")) return "the APK is outside the Minion files folder"
+        if (!canonical.path.startsWith("$canonicalBase/")) return "the APK is outside the staging folder of the jobs"
         if (!Files.isRegularFile(current.toPath(), LinkOption.NOFOLLOW_LINKS)) return "the APK is not a regular file"
         if (current.length() != size) return CHANGED
         return null
