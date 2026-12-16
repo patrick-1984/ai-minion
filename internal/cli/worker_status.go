@@ -117,6 +117,10 @@ func accessOf(ctx context.Context, ask func(context.Context, string) (agent.Acce
 		return unknown, ""
 	}
 	a := reply.Status()
+	if reply.LogError != "" {
+		// The map is live; only its history could not be read (C20).
+		return &a, "cannot read the log of access maps (\"minion worker access log\"): " + reply.LogError
+	}
 	return &a, ""
 }
 

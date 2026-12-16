@@ -55,6 +55,9 @@ type AccessReply struct {
 	Map *ops.WorkerAccessMap `json:"map,omitempty"`
 	// Log holds the newest rows of the policy log, newest first.
 	Log []AccessLogEntry `json:"log"`
+	// LogError says why the policy log could not be read; Log is then empty
+	// and the map is still the one the connection holds (C20).
+	LogError string `json:"log_error,omitempty"`
 }
 
 // AccessLogEntry is one row of the policy log: a map the Worker applied that
@@ -115,11 +118,13 @@ func accessOp(ctx context.Context, stateDir string, conn *Connector, log PolicyL
 		}
 	}
 	if log != nil {
-		rows, err := log.ListPolicyLog(ctx, AccessLogRows)
-		if err != nil {
-			return nil, internalErr("read the policy log", err)
+		// The live map never depends on the history: a log that cannot be
+		// read is named in the reply, the map is still shown (C20).
+		if rows, err := log.ListPolicyLog(ctx, AccessLogRows); err != nil {
+			reply.LogError = err.Error()
+		} else {
+			reply.Log = AccessLogEntries(rows)
 		}
-		reply.Log = AccessLogEntries(rows)
 	}
 	b, err := json.Marshal(reply)
 	if err != nil {
