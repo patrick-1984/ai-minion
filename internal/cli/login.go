@@ -6,9 +6,10 @@ package cli
 //   - `minion login --server <Hub address>` starts the sign-in of a command
 //     line at the Hub (POST /api/v1/auth/cli/start, with the host name as the
 //     device label), asks on the terminal which identity provider when the
-//     Hub offers several, shows the address, the code and the QR code that
-//     the Hub returned (the provider's device page, or the Hub page
-//     /login/cli/{id}) and polls (POST /api/v1/auth/cli/poll) until the
+//     Hub offers several (or its Hub page, for a local Hub account; taken
+//     when there is no terminal to ask on), shows the address, the code and
+//     the QR code that the Hub returned (the provider's device page, or the
+//     Hub page /login/cli/{id}) and polls (POST /api/v1/auth/cli/poll) until the
 //     person signed in or was refused. The login key and the Hub address go
 //     into a private file in the user's configuration directory
 //     (client.DefaultLoginFile); the key is never printed. When that file
@@ -225,7 +226,7 @@ func (l *loginRun) start(ctx context.Context) (api.CLISignInStartResult, error) 
 		return res, errHubWithoutLogin
 	}
 	if err == nil && res.State == api.CLISignInChooseProvider && len(res.Providers) > 0 {
-		if args.ProviderID, err = l.choose(ctx, res.Providers); err != nil {
+		if args.ProviderID, args.HubPage, err = l.choose(ctx, res.Providers, res.HubPage); err != nil {
 			return res, err
 		}
 		res = api.CLISignInStartResult{}
@@ -240,34 +241,52 @@ func (l *loginRun) start(ctx context.Context) (api.CLISignInStartResult, error) 
 	return res, nil
 }
 
-// choose asks on the terminal which of the providers ps to sign in with.
-func (l *loginRun) choose(ctx context.Context, ps []api.CLISignInProvider) (string, error) {
+// choose asks on the terminal which of the providers ps to sign in with,
+// or the Hub page when the Hub offers it (hubPage): the provider's id, or
+// true for the Hub page. Without a terminal it takes the Hub page when the Hub
+// offers it.
+func (l *loginRun) choose(ctx context.Context, ps []api.CLISignInProvider, hubPage bool) (string, bool, error) {
 	names := make([]string, 0, len(ps))
 	for _, p := range ps {
 		names = append(names, proto.SafeText(p.Name, 128))
 	}
 	tty, err := l.deps.tty()
+	if err != nil && hubPage {
+		l.printf("This Hub offers several identity providers (%s); without a terminal to choose one on, "+
+			"this sign-in uses the Hub page (run minion login in a terminal to choose a provider).\n", strings.Join(names, ", "))
+		return "", true, nil
+	}
 	if err != nil {
-		return "", fmt.Errorf("this Hub offers several identity providers (%s), and there is no terminal to choose one on; "+
+		return "", false, fmt.Errorf("this Hub offers several identity providers (%s), and there is no terminal to choose one on; "+
 			"run minion login in a terminal", strings.Join(names, ", "))
 	}
 	defer func() { _ = tty.Close() }()
+	n := len(ps)
+	if hubPage {
+		n++
+	}
 	_, _ = fmt.Fprintf(tty, "This Hub offers several identity providers. Sign in with:\n")
-	for i, n := range names {
-		_, _ = fmt.Fprintf(tty, "  %d  %s\n", i+1, n)
+	for i, name := range names {
+		_, _ = fmt.Fprintf(tty, "  %d  %s\n", i+1, name)
+	}
+	if hubPage {
+		_, _ = fmt.Fprintf(tty, "  %d  Hub account (confirm on a Hub page)\n", n)
 	}
 	for {
-		_, _ = fmt.Fprintf(tty, "Choice [1-%d]: ", len(ps))
+		_, _ = fmt.Fprintf(tty, "Choice [1-%d]: ", n)
 		line, err := readTTYAnswer(ctx, tty, errNoLoginProvider)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
-		n, err := strconv.Atoi(strings.TrimSpace(line))
-		if err != nil || n < 1 || n > len(ps) {
-			_, _ = fmt.Fprintf(tty, "Type a number from 1 to %d.\n", len(ps))
+		c, err := strconv.Atoi(strings.TrimSpace(line))
+		switch {
+		case err != nil || c < 1 || c > n:
+			_, _ = fmt.Fprintf(tty, "Type a number from 1 to %d.\n", n)
 			continue
+		case c > len(ps):
+			return "", true, nil
 		}
-		return ps[n-1].ID, nil
+		return ps[c-1].ID, false, nil
 	}
 }
 

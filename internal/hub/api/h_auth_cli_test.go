@@ -383,8 +383,23 @@ func TestCLISignInDeviceWithPageAlternative(t *testing.T) {
 func TestCLISignInChooseProvider(t *testing.T) {
 	f := newCLIFixture(t, nil, CLISignInProvider{ID: "default", Name: "Acme SSO"}, CLISignInProvider{ID: "corp", Name: "Corp"})
 	res := f.start("laptop", "")
-	if res.State != CLISignInChooseProvider || len(res.Providers) != 2 || res.Providers[1].Name != "Corp" || res.ID != "" || res.Secret != "" {
+	if res.State != CLISignInChooseProvider || len(res.Providers) != 2 || res.Providers[1].Name != "Corp" || !res.HubPage ||
+		res.ID != "" || res.Secret != "" {
 		t.Fatalf("start without a provider = %+v", res)
+	}
+	// The Hub page as the choice: a person with a local Hub account signs in
+	// there, without a provider.
+	var page CLISignInStartResult
+	if code, ecode := f.post(CLISignInStartPath, CLISignInStartArgs{DeviceLabel: "laptop", HubPage: true}, &page); code != http.StatusOK ||
+		page.State != CLISignInPending || page.SignIn == nil || page.SignIn.Method != CLISignInPage ||
+		page.SignIn.URL != "https://hub.example/login/cli/"+page.ID || page.SignIn.Code == "" {
+		t.Fatalf("start with the Hub page = %d %s %+v", code, ecode, page)
+	}
+	if label, _, ok := f.svc.Waiting(page.ID); !ok || label != "laptop" {
+		t.Fatal("the Hub page sign-in does not wait on the page")
+	}
+	if code, ecode := f.post(CLISignInStartPath, CLISignInStartArgs{DeviceLabel: "laptop", ProviderID: "corp", HubPage: true}, nil); code != http.StatusBadRequest || ecode != proto.CodeInvalidArgument {
+		t.Fatalf("the Hub page and a provider = %d %s", code, ecode)
 	}
 	if res := f.start("laptop", "corp"); res.State != CLISignInPending || res.SignIn.Method != CLISignInDevice {
 		t.Fatalf("start with a provider = %+v", res)
