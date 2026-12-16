@@ -1,6 +1,9 @@
 package cc.nasz.minion
 
+import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.content.Context
+import android.os.PowerManager
 import android.provider.Settings
 import java.io.File
 import java.time.Instant
@@ -32,6 +35,23 @@ internal object AppEvents {
     private var bootId: String? = null
 
     fun file(context: Context): File = File(File(stateDir(context), "diag"), FILE)
+
+    /** Reads only device-state flags. A failed query stays unknown. */
+    fun deviceMoment(context: Context): DeviceMoment {
+        val power = runCatching { context.getSystemService(PowerManager::class.java) }.getOrNull()
+        val keyguard = runCatching { context.getSystemService(KeyguardManager::class.java) }.getOrNull()
+        val foreground = runCatching {
+            ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance <=
+                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        }.getOrNull()
+        return DeviceMoment(
+            runCatching { power?.isInteractive }.getOrNull(),
+            runCatching { keyguard?.isKeyguardLocked }.getOrNull(),
+            runCatching { power?.isDeviceIdleMode }.getOrNull(),
+            foreground,
+            runCatching { keyguard?.isDeviceLocked }.getOrNull(),
+        )
+    }
 
     /** Appends one record; a failure to write never disturbs the caller. */
     @Synchronized

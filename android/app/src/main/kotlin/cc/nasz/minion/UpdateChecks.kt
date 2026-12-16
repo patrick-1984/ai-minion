@@ -360,11 +360,7 @@ internal object SelfUpdateRules {
      * while [background]. A cancellation Minion asked for never counts.
      */
     fun blockedInBackground(status: Int?, message: String, confirmationUnavailable: Boolean, cancelRequested: Boolean, background: Boolean): Boolean =
-        background && !cancelRequested && (confirmationUnavailable || permissionDenied(status, message))
-
-    private fun permissionDenied(status: Int?, message: String): Boolean = status == InstallOutcome.FAILURE_ABORTED &&
-        message.trim().let { it.equals("INSTALL_FAILED_ABORTED: Permission denied", ignoreCase = true) ||
-            it.equals("Permission denied", ignoreCase = true) }
+        background && !cancelRequested && (confirmationUnavailable || InstallOutcome.permissionDenied(status, message))
 
     const val OS_PERMISSION_DENIED = "os_permission_denied"
 
@@ -390,7 +386,7 @@ internal object SelfUpdateRules {
         uiRequested: Boolean, forceUserAction: Boolean, lockedAtCommit: Boolean = false,
         silentRetry: SilentRetry = SilentRetry.NONE, userRequested: Boolean = false, controllerReady: () -> Boolean = { false },
     ): Denied = when {
-        cancelRequested || !permissionDenied(status, message) -> Denied.NONE
+        cancelRequested || !InstallOutcome.permissionDenied(status, message) -> Denied.NONE
         uiRequested || forceUserAction -> Denied.FINAL
         askedSilent && controllerReady() -> Denied.MANAGED_RECOVERY
         askedSilent && silentRetryRequiresNoPrompt(silentRetry, userRequested) -> Denied.FINAL

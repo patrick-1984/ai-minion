@@ -1618,3 +1618,27 @@ func TestAppInstallImportKeepsTheStagedCopyOfAStoredJob(t *testing.T) {
 		t.Fatalf("job after the resume = %+v", j)
 	}
 }
+
+func TestAppInstallSilentUpdateOutcomes(t *testing.T) {
+	for code, hint := range map[string]string{
+		"os_permission_denied":                "denied",
+		"silent_update_requires_confirmation": "No prompt",
+		"silent_update_ineligible":            "changed",
+	} {
+		t.Run(code, func(t *testing.T) {
+			f := newAppFixture(t)
+			f.run(t)
+			f.apk(t, "upgrade.apk", []byte("new version"))
+			startFakeApp(t, f.a, func(it appHandoffItem, _ *appInstallAppAttempt) *appInstallAppAttempt {
+				return &appInstallAppAttempt{State: appStateRefused, ReasonCode: code, Package: "org.example.app", VersionCode: 122, InstalledVersionCode: 121}
+			})
+			res, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "upgrade.apk", ops.AppInstallIntentUpdateOnly))
+			if err != nil || res.Phase != ops.AppJobBlocked || res.Outcome != ops.AppInstallRefused || res.ReasonCode != code || !strings.Contains(res.NextAction, hint) || res.InstalledVersionCode != 121 || res.VersionCode != 122 {
+				t.Fatalf("reported %+v, %v", res, err)
+			}
+			if got := nextAction(store.AppJob{Phase: ops.AppJobBlocked, Intent: ops.AppInstallIntentInstall, ReasonCode: code}); got != "" {
+				t.Fatalf("ordinary install given silent-only guidance: %q", got)
+			}
+		})
+	}
+}

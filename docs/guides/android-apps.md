@@ -85,6 +85,17 @@ and `failed` (`failed`, `cancelled`, `expired`, `interrupted`). The result also 
 `next_action`, `source` (`hub` or `local`), the deadline, the package, the version code and name, the signer's
 SHA-256, the APK's SHA-256 and size, and the installer of record and update owner of the app.
 
+For an update-only job sent from the Hub on a personal device, Minion checks
+the installed package, signer, target SDK, permissions and install source. When
+it submits an eligible silent upgrade and Android asks for approval instead,
+the job stops with `silent_update_requires_confirmation` without opening a
+prompt. A silent upgrade that Android refuses with "Permission denied" reports
+`os_permission_denied`. If eligibility changes before commit, the job reports
+`silent_update_ineligible`. The device journal distinguishes a requested silent
+upgrade from one that Android accepted. A normal install can still ask for
+confirmation. The stricter `--unattended` option still requires an enrolled
+controller.
+
 **Exit status of `install`:** 0 for `installed`, `already_installed`, `needs_confirmation_on_device` and
 `installing`; 3 for `refused`; 1 for `failed` or an error; 2 for a usage error. With `--wait` the command waits for
 the job (`--timeout`, default 35 minutes): 0 only for `installed` or `already_installed`, 3 for `refused`, 1 for

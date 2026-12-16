@@ -137,9 +137,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
     fun onCallback(record: CallbackRecord, confirm: Intent?, stored: File?, storeError: Throwable?) = work.execute {
         safely {
             if (storeError != null) noteError("could not store an install result: ${storeError.message ?: storeError.javaClass.simpleName}")
-            apply(record, confirm)
             // Gate A #3: the stored callback goes only once the job's new state is stored.
-            if (persist()) inbox.remove(stored)
+            if (apply(record, confirm) && persist()) inbox.remove(stored)
             stored?.let { delivering.remove(it.name) }
             inFlightSessions.remove(record.session)
             evaluate()
@@ -179,8 +178,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         canInstall = app.packageManager.canRequestPackageInstalls()
         // Stored callbacks no live delivery applies right now (a process that died first left them).
         for ((file, record) in synchronized(delivering) { inbox.pending().filter { it.first.name !in delivering } }) {
-            apply(record, null)
-            if (persist()) inbox.remove(file)
+            if (apply(record, null) && persist()) inbox.remove(file)
         }
         val handoff = readHandoff()
         val byId = handoff.orEmpty().associateBy { it.id }
@@ -412,22 +410,32 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         runCatching { JSONObject(String(java.util.Base64.getDecoder().decode(it), UTF_8)) }.getOrNull()
     }
 
+    private fun updateFacts(job: AppJob, archive: AppArchiveFacts, installedCode: Long, sourceAllowed: Boolean): PersonalUpdateFacts {
+        val api = Build.VERSION.SDK_INT
+        val source = if (api >= 31) runCatching { app.packageManager.getInstallSourceInfo(job.packageName) }.getOrNull() else null
+        val owner = if (api >= 34) source?.updateOwnerPackageName else null
+        val updateAllowed = api >= 31 && app.checkSelfPermission("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION") ==
+            PackageManager.PERMISSION_GRANTED
+        return PersonalUpdateFacts(api, archive.targetSdk, installedCode, job.versionCode,
+            installerMatches = source?.let { it.installingPackageName == app.packageName },
+            updateOwnerPresent = if (api >= 34) source?.let { !owner.isNullOrEmpty() } else null,
+            updateOwnerMatches = if (api >= 34) source?.let { owner == app.packageName } else null,
+            sourcePermission = sourceAllowed, updatePermission = updateAllowed,
+            eligible = AppInstallChecks.canUpdateSilently(api, app.packageName, source?.installingPackageName,
+                owner, installedCode, job.versionCode, archive.targetSdk, sourceAllowed, updateAllowed))
+    }
+
     private fun install(start: AppJob, h: HandoffJob, staged: File, archive: AppArchiveFacts) {
-        var job = set(start.copy(state = AppJobState.INSTALLING))
+        val initial = updateFacts(start, archive, start.installedCode, canInstall)
+        val mode = AppJobRules.personalUpdateMode(h, Build.VERSION.SDK_INT, initial.eligible)
+        var job = set(start.copy(state = AppJobState.INSTALLING, personalUpdateMode = mode))
         publish()
         val installer = app.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(job.packageName)
             setInstallReason(PackageManager.INSTALL_REASON_USER)
             if (Build.VERSION.SDK_INT >= 31) {
-                val source = runCatching { app.packageManager.getInstallSourceInfo(job.packageName) }.getOrNull()
-                val silent = AppInstallChecks.canUpdateSilently(
-                    Build.VERSION.SDK_INT, app.packageName, source?.installingPackageName,
-                    if (Build.VERSION.SDK_INT >= 34) source?.updateOwnerPackageName else null,
-                    job.installedCode, job.versionCode, archive.targetSdk, canInstall,
-                    app.checkSelfPermission("android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION") == PackageManager.PERMISSION_GRANTED,
-                )
-                setRequireUserAction(if (silent) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
+                setRequireUserAction(if (initial.eligible) PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED
                     else PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
             }
         }
@@ -468,6 +476,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                         return
                     }
                     // The installed app may have changed while Android copied a large APK.
+                    var installedCode = job.installedCode
                     if (h.intent == AppInstallChecks.INTENT_UPDATE_ONLY) {
                         val latest = installedApp(job.packageName)
                         val decision = AppInstallChecks.decide(archive, app.packageName, latest, h.intent, h.sha256)
@@ -481,6 +490,19 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                             finish(job.copy(sessionId = -1), AppJobState.REFUSED, reason, "refused_by_check")
                             return
                         }
+                        installedCode = (latest as? InstalledLookup.Visible)?.app?.versionCode ?: 0
+                    }
+                    val commitFacts = mode?.let {
+                        updateFacts(job, archive, installedCode,
+                            runCatching { app.packageManager.canRequestPackageInstalls() }.getOrDefault(false))
+                    }
+                    if (mode == PersonalUpdateMode.USER_ACTION_NOT_REQUIRED && commitFacts?.eligible != true) {
+                        commitFacts?.let { AppEvents.record(app, AppEvents.PACKAGE, "app_update_not_committed",
+                            it.detail(sessionId, job.generation, mode, AppEvents.deviceMoment(app))) }
+                        session.abandon()
+                        finish(job.copy(sessionId = -1), AppJobState.REFUSED,
+                            "Android no longer reports that this update can run without confirmation", AppJobRules.SILENT_UPDATE_INELIGIBLE)
+                        return
                     }
                     // Right before the commit: the Worker may have withdrawn
                     // or cancelled it.
@@ -498,6 +520,10 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                         finish(job.copy(sessionId = -1), AppJobState.FAILED,
                             "could not store the install job before the commit (storage full?)", "persist_failed")
                         return
+                    }
+                    if (commitFacts != null && mode != null) {
+                        AppEvents.record(app, AppEvents.PACKAGE, "app_update_commit",
+                            commitFacts.detail(sessionId, job.generation, mode, AppEvents.deviceMoment(app)))
                     }
                     session.commit(statusSender(sessionId, job).intentSender)
                 }
@@ -527,9 +553,17 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
     }
 
     /** Applies one callback (live or stored). */
-    private fun apply(r: CallbackRecord, confirm: Intent?) {
+    private fun apply(r: CallbackRecord, confirm: Intent?): Boolean {
         val job = jobs.values.firstOrNull { it.sessionId == r.session && (r.jobId.isEmpty() || it.id == r.jobId) }
-        when (val c = AppJobRules.callback(job, r, confirm != null)) {
+        val c = AppJobRules.callback(job, r, confirm != null)
+        val mode = job?.personalUpdateMode
+        if (mode != null && c != AppJobRules.Callback.Ignore) {
+            AppEvents.record(app, AppEvents.PACKAGE, "app_update_callback",
+                "session=${r.session} generation=${r.generation} requested=${mode.name.lowercase()} status=${r.status} " +
+                    "category=${AppJobRules.callbackCategory(r)} confirmation_intent=${confirm != null} " +
+                    "prompt_offered=${c == AppJobRules.Callback.Waiting} blocker_named=${r.other.isNotBlank()} ${AppEvents.deviceMoment(app).detail()}")
+        }
+        when (c) {
             AppJobRules.Callback.Ignore -> Unit
             AppJobRules.Callback.Waiting -> {
                 confirmations[job!!.id] = confirm!!
@@ -542,9 +576,19 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             AppJobRules.Callback.LostConfirmation -> recoverOne(job!!.copy(state = AppJobState.WAITING),
                 inHandoff = readHandoff()?.any { it.id == job.id && !it.cancel && it.generation == job.generation } == true)
             is AppJobRules.Callback.To -> {
-                finish(job!!, c.state, c.reason, c.reasonCode, abandonSession = false)
+                val current = checkNotNull(job)
+                finish(current, c.state, c.reason, c.reasonCode, abandonSession = false)
+                if (c.abandon) {
+                    // Store the decision before abandoning: Android may send another result for that session.
+                    if (!persist()) {
+                        jobs[current.id] = current
+                        return false
+                    }
+                    abandon(current.sessionId)
+                }
             }
         }
+        return true
     }
 
     private fun withdraw(job: AppJob, state: String, reason: String, code: String) {
@@ -571,8 +615,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         importLegacy()
         canInstall = app.packageManager.canRequestPackageInstalls()
         for ((file, record) in synchronized(delivering) { inbox.pending().filter { it.first.name !in delivering } }) {
-            apply(record, null)
-            if (persist()) inbox.remove(file)
+            if (apply(record, null) && persist()) inbox.remove(file)
         }
         val handoff = readHandoff().orEmpty().filter { !it.cancel }.associateBy { it.id }
         // Gate A #2: a callback a cold receiver is delivering right now is applied by that delivery first; its job
@@ -581,6 +624,10 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             inbox.pending().filter { it.first.name in delivering }.map { it.second.session }.toSet() + inFlightSessions
         }
         for (job in jobs.values.toList()) {
+            // A crash between recording a blocked confirmation and abandoning it must not revive the prompt.
+            if (job.final && job.silentPersonalUpdate && job.reasonCode == AppJobRules.SILENT_UPDATE_REQUIRES_CONFIRMATION) {
+                abandon(job.sessionId)
+            }
             if (job.final) continue
             // A managed job: the controller keeps it across restarts; a committed one is settled by polling it,
             // one waiting for the Hub keeps its facts.
@@ -601,12 +648,14 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
 
     private fun recoverOne(job: AppJob, inHandoff: Boolean) {
         val staged = readHandoff()?.firstOrNull { it.id == job.id }?.path?.let(::File)
+        val session = if (job.sessionId >= 0) sessionInfo(job.sessionId) else null
         val decision = AppJobRules.recover(
             job,
             installedMatches = job.packageName.isNotBlank() && installedMatches(job),
-            sessionLive = job.sessionId >= 0 && sessionInfo(job.sessionId) != null,
+            sessionLive = session != null,
             inHandoff = inHandoff,
             stagedExists = staged?.isFile == true,
+            sessionCommitted = session?.isCommitted,
         )
         when (decision) {
             AppJobRules.Recovery.Keep -> if (job.state == AppJobState.CHECKING) set(job.copy(state = AppJobState.QUEUED))
@@ -763,6 +812,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                     waitingSince = o.optLong("waiting_since"), updatedAt = o.optLong("updated_at"), recreated = o.optBoolean("recreated"),
                     managed = o.optBoolean("managed"), facts = o.optString("facts"), result = o.optString("result"),
                     sha256 = o.optString("sha256"),
+                    personalUpdateMode = PersonalUpdateMode.entries.firstOrNull { it.name == o.optString("personal_update_mode") },
                 )
             }
         }.onFailure { noteError("the stored install jobs cannot be read: ${it.message ?: it.javaClass.simpleName}") }
@@ -778,7 +828,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                 .put("installed_code", j.installedCode).put("new_install", j.newInstall).put("session", j.sessionId)
                 .put("committed", j.committed).put("committed_at", j.committedAt).put("waiting_since", j.waitingSince)
                 .put("updated_at", j.updatedAt).put("recreated", j.recreated).put("sha256", j.sha256)
-                .put("managed", j.managed).put("facts", j.facts).put("result", j.result))
+                .put("managed", j.managed).put("facts", j.facts).put("result", j.result)
+                .put("personal_update_mode", j.personalUpdateMode?.name))
         }
         try {
             ensureStageDir()

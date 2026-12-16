@@ -948,6 +948,16 @@ func jobOutcome(j store.AppJob) string {
 
 // nextAction is the default next action of a phase.
 func nextAction(j store.AppJob) string {
+	if j.Phase == ops.AppJobBlocked && j.Intent == ops.AppInstallIntentUpdateOnly {
+		switch j.ReasonCode {
+		case "os_permission_denied":
+			return "Android denied this silent upgrade. Check the install journal before trying again."
+		case "silent_update_requires_confirmation":
+			return "Android requires approval. No prompt was opened. Use a normal install if you want to confirm it."
+		case "silent_update_ineligible":
+			return "The installed app or its installer permissions changed. Check the device before trying again."
+		}
+	}
 	switch j.Phase {
 	case ops.AppJobQueued, ops.AppJobChecking, ops.AppJobInstalling, ops.AppJobRetryScheduled:
 		return "nothing: the Worker reports the outcome by its id (minion apps status --id " + j.ID + ")"
