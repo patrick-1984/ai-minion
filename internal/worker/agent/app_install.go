@@ -706,6 +706,9 @@ func (a *appInstaller) handleStatus(ctx context.Context, rq Request) (any, error
 	default:
 		out.Ready = true
 	}
+	if ok {
+		out.AppError = proto.SafeText(st.Error, 300)
+	}
 	if a.st != nil {
 		a.importOnce(ctx)
 		if args.ID != "" {

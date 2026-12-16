@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -124,7 +125,7 @@ func TestAppsInstallExitCodes(t *testing.T) {
 	for outcome, want := range map[string]int{
 		ops.AppInstallInstalled: ExitOK, ops.AppInstallNeedsConfirmation: ExitOK, ops.AppInstallInstalling: ExitOK,
 		ops.AppInstallAlreadyInstalled: ExitOK,
-		ops.AppInstallRefused: ExitFailedNotSent, ops.AppInstallFailed: ExitError,
+		ops.AppInstallRefused:          ExitFailedNotSent, ops.AppInstallFailed: ExitError,
 	} {
 		b := &fakeOpsBackend{call: func(string, json.RawMessage) (json.RawMessage, error) {
 			return json.Marshal(ops.AppInstallResult{Outcome: outcome, Reason: "why"})
@@ -201,5 +202,125 @@ func TestAppsInstallWithoutAHubUsesTheLocalWorker(t *testing.T) {
 	}
 	if c := b.last(t); c.Op != ops.OpAppInstallStatus || !strings.Contains(string(c.Args), id) {
 		t.Fatalf("call = %s %s", c.Op, c.Args)
+	}
+}
+
+// AND-19: install --wait polls the job by id and exits 0 only on a verified
+// installed (or already installed) package; a refusal, a failure and a wait
+// that ends first keep their own exit status, the last with the live id.
+func TestAppsInstallWait(t *testing.T) {
+	old := appsPollInterval
+	appsPollInterval = time.Millisecond
+	t.Cleanup(func() { appsPollInterval = old })
+	worker := ops.NewUUIDv7()
+	for _, tc := range []struct {
+		final   ops.AppInstallResult
+		timeout string
+		want    int
+	}{
+		{ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled}, "5s", ExitOK},
+		{ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobAlreadyInstalled, Outcome: ops.AppInstallAlreadyInstalled}, "5s", ExitOK},
+		{ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobBlocked, Outcome: ops.AppInstallRefused, Reason: "signer"}, "5s", ExitFailedNotSent},
+		{ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobCancelled, Outcome: ops.AppInstallFailed}, "5s", ExitError},
+		{ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobExpired, Outcome: ops.AppInstallFailed}, "5s", ExitError},
+		{ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobWaitingForAndroid, Outcome: ops.AppInstallNeedsConfirmation}, "50ms", ExitPartial},
+	} {
+		polls := 0
+		b := &fakeOpsBackend{call: func(op string, args json.RawMessage) (json.RawMessage, error) {
+			if op == ops.OpAppInstall {
+				return json.Marshal(ops.AppInstallResult{JobID: "j1", RequestID: "j1", Phase: ops.AppJobQueued, Outcome: ops.AppInstallInstalling})
+			}
+			var a ops.AppInstallStatusArgs
+			if json.Unmarshal(args, &a) != nil || a.ID != "j1" || a.WorkerID != worker {
+				t.Errorf("status args = %s", args)
+			}
+			polls++
+			if polls == 1 {
+				return nil, errors.New("lost reply")
+			}
+			if polls < 3 {
+				return json.Marshal(ops.AppInstallStatus{Job: &ops.AppInstallResult{JobID: "j1", Phase: ops.AppJobInstalling, Outcome: ops.AppInstallInstalling}})
+			}
+			return json.Marshal(ops.AppInstallStatus{Job: &tc.final})
+		}}
+		out, err := runApps(t, appsDeps(b), "apps", "install", "--target", worker, "x.apk", "--wait", "--timeout", tc.timeout)
+		if got := exitCodeOf(err); got != tc.want {
+			t.Errorf("%s: exit %d (%v), want %d\n%s", tc.final.Phase, got, err, tc.want, out)
+		}
+		if !strings.Contains(out, "job: j1") || !strings.Contains(out, "phase: ") {
+			t.Errorf("%s: output lacks the id or phase:\n%s", tc.final.Phase, out)
+		}
+		if tc.want == ExitPartial && !strings.Contains(out, "--id j1") {
+			t.Errorf("timeout output lacks the live id:\n%s", out)
+		}
+	}
+	// Without --wait the legacy asynchronous exit stays: a queued job is 0.
+	b := &fakeOpsBackend{call: func(string, json.RawMessage) (json.RawMessage, error) {
+		return json.Marshal(ops.AppInstallResult{JobID: "j2", Phase: ops.AppJobQueued, Outcome: ops.AppInstallInstalling, Position: 2,
+			Reason: "waits for 1 earlier install(s)", NextAction: "nothing: the Worker reports the outcome"})
+	}}
+	out, err := runApps(t, appsDeps(b), "apps", "install", "--target", worker, "x.apk")
+	if exitCodeOf(err) != ExitOK {
+		t.Fatalf("async exit = %v", err)
+	}
+	for _, want := range []string{"job: j2", "phase: queued (place 2 in the queue)", "reason: waits for 1 earlier", "next: nothing"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	var a ops.AppInstallArgs
+	if json.Unmarshal(b.last(t).Args, &a) != nil || a.SubmissionID == "" || a.Validate() != nil {
+		t.Errorf("install sent no valid submission id: %s", b.last(t).Args)
+	}
+}
+
+// AND-19: status --id shows one job; cancel cancels one job by its id.
+func TestAppsStatusByIDAndCancel(t *testing.T) {
+	worker := ops.NewUUIDv7()
+	b := &fakeOpsBackend{call: func(op string, args json.RawMessage) (json.RawMessage, error) {
+		switch op {
+		case ops.OpAppInstallStatus:
+			return json.Marshal(ops.AppInstallStatus{Job: &ops.AppInstallResult{JobID: "j9", Phase: ops.AppJobWaitingForAndroid,
+				Outcome: ops.AppInstallNeedsConfirmation, Reason: "Android asks", ReasonCode: "confirm_on_device",
+				NextAction: "confirm the install on the device", Deadline: "2026-12-16T10:00:00.000Z"}})
+		case ops.OpAppInstallCancel:
+			var a ops.AppInstallCancelArgs
+			_ = json.Unmarshal(args, &a)
+			if a.ID == "done" {
+				return json.Marshal(ops.AppInstallResult{JobID: "done", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled,
+					ReasonCode: ops.AppReasonLateSuccess})
+			}
+			return json.Marshal(ops.AppInstallResult{JobID: a.ID, Phase: ops.AppJobCancelled, Outcome: ops.AppInstallFailed})
+		}
+		return nil, errors.New("unexpected " + op)
+	}}
+	out, err := runApps(t, appsDeps(b), "apps", "status", "--target", worker, "--id", "j9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"job: j9", "phase: waiting_for_android", "reason: Android asks [confirm_on_device]", "next: confirm", "expires: 2026-12-16"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output lacks %q:\n%s", want, out)
+		}
+	}
+	if c := b.last(t); !strings.Contains(string(c.Args), `"id":"j9"`) {
+		t.Fatalf("status args = %s", c.Args)
+	}
+	out, err = runApps(t, appsDeps(b), "apps", "cancel", "--target", worker, "j9")
+	if err != nil || !strings.Contains(out, "phase: cancelled") {
+		t.Fatalf("cancel = %v\n%s", err, out)
+	}
+	if c := b.last(t); c.Op != ops.OpAppInstallCancel || !strings.Contains(string(c.Args), `"id":"j9"`) || !strings.Contains(string(c.Args), worker) {
+		t.Fatalf("cancel call = %s %s", c.Op, c.Args)
+	}
+	// A job that Android installed first: the real outcome, not a success of the cancel.
+	if _, err := runApps(t, appsDeps(b), "apps", "cancel", "--target", worker, "done"); exitCodeOf(err) != ExitError {
+		t.Fatalf("cancel of an installed job = %v", err)
+	}
+	for _, args := range [][]string{{"apps", "cancel", "--target", worker}, {"apps", "cancel", "j9"}, {"apps", "cancel", "--target", worker, "bad id!"}} {
+		var ue *usageError
+		if _, err := runApps(t, appsDeps(b), args...); !errors.As(err, &ue) {
+			t.Errorf("%v: %v, want a usage error", args, err)
+		}
 	}
 }

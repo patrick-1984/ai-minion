@@ -2,6 +2,8 @@ package web
 
 import (
 	"net/url"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -100,5 +102,97 @@ func TestAppOutcomeTexts(t *testing.T) {
 		if got := appOutcome(tc.r).Text; !strings.Contains(got, tc.want) {
 			t.Errorf("%s: %q, want %q", tc.r.Outcome, got, tc.want)
 		}
+	}
+}
+
+// AND-19 and AND-36: a Worker with the install jobs shows every job with its
+// id, phase, cause and next action, follows a running job by its id (poll
+// URL; 204 while nothing changed), lists folders and pages, and passes the
+// form's submission id so a repeated POST is the same job.
+func TestWorkerAppsPanelJobs(t *testing.T) {
+	d := Dashboard{Workers: []WorkerRow{wPrivate}}
+	w := wAliceInfo
+	w.OS, w.Online = "android", true
+	w.Features = proto.NormaliseFeatures(append(w.Features, proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1))
+	w.Ops = append(w.Ops, ops.OpAppInstall, ops.OpAppInstallStatus, ops.OpAppInstallCancel)
+	waiting := ops.AppInstallResult{JobID: "job-wait-1", Phase: ops.AppJobWaitingForAndroid, Outcome: ops.AppInstallNeedsConfirmation,
+		Label: "Player", Reason: "Android asks for a confirmation on the device", ReasonCode: ops.AppReasonConfirmOnDevice,
+		NextAction: "confirm the install on the device before it expires"}
+	done := ops.AppInstallResult{JobID: "job-done-2", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled, Package: "org.example.tv"}
+	status := ops.AppInstallStatus{Ready: true, FilesState: ops.AppFilesOK, Files: []ops.AppInstallFile{{Path: "player.apk", Size: 1}},
+		Dirs: []string{"nested"}, NextCursor: "player.apk", Jobs: []ops.AppInstallResult{waiting, done},
+		Limits: &ops.AppInstallLimits{MaxAPKBytes: ops.AppInstallMaxBytes, FreeBytes: 3 << 30, MaxUploadBytes: 512 << 20, MaxInstallBytes: 512 << 20}}
+	var statusArgs []map[string]any
+	f := newFakeOps().
+		reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w}}).
+		on(ops.OpAppInstallStatus, func(a map[string]any) (any, error) {
+			statusArgs = append(statusArgs, a)
+			st := status
+			if a["id"] == waiting.JobID {
+				j := waiting
+				st.Job = &j
+			}
+			return st, nil
+		}).
+		on(ops.OpAppInstall, func(map[string]any) (any, error) { return waiting, nil })
+	connect(t, f)
+	s, _ := listServer(t, d, d)
+
+	body := get(t, s, "/w/w1/apps", "X-Test-Session", "alice:user").Body.String()
+	mustHave(t, body, "job-wait-1", "waiting_for_android", "Android asks for a confirmation", "(confirm_on_device)",
+		"Next: confirm the install", "job-done-2", "org.example.tv", "data-apps-poll", `hx-trigger="apps-poll queue:none"`,
+		"job=job-wait-1", "nested/", "More files", "can be copied here and installed now", `name="submission"`)
+	poll := strings.TrimPrefix(between(t, body, `hx-get="/w/w1/apps?job=`, `" hx-trigger`), `hx-get="/w/w1/apps?`)
+	// The poll asks by the job's id (the first answer adds the job's
+	// facts); while nothing changed it is 204.
+	rec := get(t, s, "/w/w1/apps?"+strings.ReplaceAll(poll, "&amp;", "&"), "X-Test-Session", "alice:user")
+	mustHave(t, rec.Body.String(), "<h3>Install job</h3>", "Next</dt><dd>confirm the install")
+	poll = strings.TrimPrefix(between(t, rec.Body.String(), `hx-get="/w/w1/apps?job=`, `" hx-trigger`), `hx-get="/w/w1/apps?`)
+	rec = get(t, s, "/w/w1/apps?"+strings.ReplaceAll(poll, "&amp;", "&"), "X-Test-Session", "alice:user")
+	if rec.Code != 204 {
+		t.Fatalf("an unchanged poll = %d %q", rec.Code, rec.Body.String())
+	}
+	if last := statusArgs[len(statusArgs)-1]; last["id"] != waiting.JobID {
+		t.Fatalf("the poll did not ask by id: %+v", last)
+	}
+	// A finished job: no poll any more.
+	status.Jobs = []ops.AppInstallResult{done}
+	waiting.Phase, waiting.Outcome = ops.AppJobInstalled, ops.AppInstallInstalled
+	body = get(t, s, "/w/w1/apps?job=job-wait-1", "X-Test-Session", "alice:user").Body.String()
+	if strings.Contains(body, "data-apps-poll") {
+		t.Fatal("a finished job is still polled")
+	}
+	// Folder navigation asks for that folder.
+	get(t, s, "/w/w1/apps?dir=nested", "X-Test-Session", "alice:user")
+	if last := statusArgs[len(statusArgs)-1]; last["dir"] != "nested" {
+		t.Fatalf("folder args = %+v", last)
+	}
+	// Install: the job's id in the answer; the form's submission id is sent.
+	waiting.Phase, waiting.Outcome = ops.AppJobWaitingForAndroid, ops.AppInstallNeedsConfirmation
+	rec = post(t, s, "/w/w1/apps", "alice:user", url.Values{"path": {"player.apk"}, "submission": {"sub123"}})
+	mustHave(t, rec.Body.String(), "Job job-wait-1.")
+	calls := f.called(ops.OpAppInstall)
+	if len(calls) != 1 || calls[0].Args["submission_id"] != "sub123" || calls[0].Args["intent"] != ops.AppInstallIntentInstall {
+		t.Fatalf("install calls = %+v", calls)
+	}
+}
+
+// TestAppsPollScript runs static/apps-poll.js against a DOM stub
+// (testdata/apps_poll_test.js).
+func TestAppsPollScript(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	script, err := filepath.Abs(filepath.Join("testdata", "apps_poll_test.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := filepath.Abs(filepath.Join("static", "apps-poll.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command(node, script, src).CombinedOutput(); err != nil {
+		t.Fatalf("apps-poll.js: %v\n%s", err, out)
 	}
 }

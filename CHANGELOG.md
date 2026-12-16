@@ -3,6 +3,7 @@
 ## Unreleased
 
 - App install: one Install on the Worker page or `minion apps install` installs a new app or updates an installed one; the "Allow a new app" checkbox is gone. Installing the same version again reports "already installed". `--update-only` accepts only an update, `--reinstall` installs the installed version again, and `--allow-new` stays as the older name of the default.
+- App install jobs: every install on an Android Worker is a job with an id that survives restarts and Minion updates. Several installs queue instead of being refused or replacing each other; one waiting for a confirmation on the device no longer blocks the next. `minion apps status --id ID`, `minion apps cancel ID` and `minion apps install --wait` (exit 0 only when the app is installed) are new; the output always shows the job id, phase, cause and next action. The Worker page lists the jobs and follows a running one until it finishes, browses folders of Minion files and shows how large an APK can be installed with the free space. The Hub audit records an outcome that arrives later, by job id.
 - Android app install: an app that Android hides from Minion is no longer treated as "not installed"; a failed lookup is reported as such, and an update signed with a rotated key (APK signature lineage) is accepted.
 
 ## v0.35.1

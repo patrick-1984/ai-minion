@@ -479,6 +479,8 @@ type AppInstallStatus struct {
 	Jobs []AppInstallResult `json:"jobs,omitempty"`
 	// Job is the job the arguments named by id.
 	Job *AppInstallResult `json:"job,omitempty"`
+	// AppError is a storage or dispatch error the app reported (AND-41).
+	AppError string `json:"app_error,omitempty"`
 }
 
 // AppInstallCancelArgs are the arguments of app_install_cancel.
