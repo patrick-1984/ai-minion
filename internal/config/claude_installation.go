@@ -20,8 +20,11 @@ import (
 // ~/.minion-claude-app, so the Worker that exists there today keeps its key
 // and its enrollment; every other installation of the same OS user gets a
 // folder of its own next to it, ~/.minion-claude-app-<12 hex digits>, and so
-// a Worker with its own key and name. An installation whose app names no
-// data folder of this plugin uses ~/.minion-claude-app, as before.
+// a Worker with its own key and name. An app that names no data folder of
+// this plugin (Claude Desktop) is one installation too, recorded as
+// [claudeUnidentified]: it takes ~/.minion-claude-app when no installation
+// has it, and otherwise has the folder ~/.minion-claude-app-unidentified, so
+// two installations never share a key.
 
 // ClaudeInstallationFile is the file in the state folder that names the
 // installation it belongs to (the SHA-256 of its data folder's path).
@@ -37,15 +40,22 @@ const claudePluginName = "minion-app"
 // of a further installation.
 const claudeInstallationSuffix = 12
 
+// claudeUnidentified records, and names the folder of, the installation of
+// an app that names no data folder of this plugin.
+const claudeUnidentified = "unidentified"
+
 // IsClaudeStateDir reports whether dir is named as the state folder of a
 // Claude app installation: [ClaudeStateDirName], or that name, a hyphen and
-// the hex digits of a further installation.
+// the hex digits of a further installation or [claudeUnidentified].
 func IsClaudeStateDir(dir string) bool {
 	base := filepath.Base(filepath.Clean(dir))
 	if base == ClaudeStateDirName {
 		return true
 	}
 	rest, ok := strings.CutPrefix(base, ClaudeStateDirName+"-")
+	if ok && rest == claudeUnidentified {
+		return true
+	}
 	if !ok || len(rest) != claudeInstallationSuffix {
 		return false
 	}
@@ -55,21 +65,23 @@ func IsClaudeStateDir(dir string) bool {
 
 // ClaudeInstallationStateDir returns the state folder of the installation
 // whose plugin data folder is pluginData, given the folder base the launcher
-// names. Without a data folder of this plugin it is base. Otherwise the
-// installation that base records is the one that keeps base; base records
-// the first installation that starts (an existing Worker there stays the
-// Worker of that installation), and every other installation gets
-// base-<12 hex digits>. An installation that has that folder keeps it, also
-// when base records no installation any more.
+// names. The installation that base records is the one that keeps base;
+// base records the first installation that starts (an existing Worker there
+// stays the Worker of that installation), and every other installation gets
+// base-<12 hex digits>, or base-unidentified without a data folder of this
+// plugin. An installation that has that folder keeps it, also when base
+// records no installation any more.
 func ClaudeInstallationStateDir(base, pluginData string) (string, error) {
 	key := claudeInstallationKey(pluginData)
+	own := base + "-" + claudeUnidentified
 	if key == "" {
-		return base, nil
+		key = claudeUnidentified
+	} else {
+		own = base + "-" + key[:claudeInstallationSuffix]
 	}
 	if err := os.MkdirAll(base, 0o700); err != nil {
 		return "", fmt.Errorf("create the state folder %s: %w", base, err)
 	}
-	own := base + "-" + key[:claudeInstallationSuffix]
 	claim := filepath.Join(base, ClaudeInstallationFile)
 	owner, err := readClaudeInstallation(claim)
 	if errors.Is(err, fs.ErrNotExist) {

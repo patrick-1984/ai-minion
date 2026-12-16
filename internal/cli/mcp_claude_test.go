@@ -490,11 +490,12 @@ func TestClaudeMCPStateDirOfItsInstallation(t *testing.T) {
 	if got := stateOf(map[string]string{"MINION_STATE_DIR": base, claudePluginDataEnv: dataB}); got != base {
 		t.Fatalf("an ordinary minion mcp: %q", got)
 	}
-	if got := stateOf(claude("")); got != base {
-		t.Fatalf("no data folder: %q", got)
-	}
 	if got := stateOf(claude(dataA)); got != base {
 		t.Fatalf("first installation: %q", got)
+	}
+	// An app without a data folder (Claude Desktop) is another installation.
+	if got := stateOf(claude("")); got != base+"-unidentified" {
+		t.Fatalf("no data folder: %q", got)
 	}
 	b := stateOf(claude(dataB))
 	if b == base || !config.IsClaudeStateDir(b) || filepath.Dir(b) != home {
