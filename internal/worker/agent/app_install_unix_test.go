@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1210,5 +1211,77 @@ func waitTicks(t *testing.T, f *appFixture, id string, ok func(store.AppJob) boo
 			t.Fatalf("job %s = %+v", id, j)
 		}
 		time.Sleep(3 * time.Millisecond)
+	}
+}
+
+// Gate A finding 5: a job that waits behind another one while its own
+// request is still answered is re-decided by the Hub before its hand-off;
+// a job handed over right after its admission is not.
+func TestAppInstallQueuedJobIsReDecidedDuringItsRequest(t *testing.T) {
+	f := newAppFixture(t)
+	f.a.immediate = 50 * time.Millisecond
+	f.run(t)
+	f.hub.set(func(h *fakeAppHub) {
+		h.decide = func(proto.AppJobArgs) proto.AppJobAnswer {
+			return proto.AppJobAnswer{Code: proto.AppJobRevoked, Reason: "the grant was revoked"}
+		}
+	})
+	var release atomic.Bool
+	startFakeApp(t, f.a, func(it appHandoffItem, _ *appInstallAppAttempt) *appInstallAppAttempt {
+		if it.RelPath == "a.apk" && !release.Load() {
+			return &appInstallAppAttempt{State: appStateInstalling, Package: "org.example.a"}
+		}
+		return &appInstallAppAttempt{State: appStateInstalled, Package: "org.example." + strings.TrimSuffix(it.RelPath, ".apk")}
+	})
+	f.apk(t, "a.apk", []byte("a"))
+	f.apk(t, "b.apk", []byte("b"))
+	f.a.wait = 50 * time.Millisecond
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	if ra.Phase != ops.AppJobInstalling {
+		t.Fatalf("A = %+v", ra)
+	}
+	// B's request stays open while A holds the writer.
+	f.a.wait = 3 * time.Second
+	go func() { time.Sleep(300 * time.Millisecond); release.Store(true) }()
+	rb, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
+	if err != nil || rb.Phase != ops.AppJobBlocked || rb.ReasonCode != proto.AppJobRevoked {
+		t.Fatalf("B behind A = %+v, %v", rb, err)
+	}
+	if n, _ := f.hub.counts(); n != 1 {
+		t.Fatalf("authorize calls = %d, want 1 (B only)", n)
+	}
+	if j := waitJob(t, f, ra.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() }); j.Phase != ops.AppJobInstalled {
+		t.Fatalf("A = %+v", j)
+	}
+}
+
+// Gate A finding 23: A waits for a confirmation, the app holds B (A's
+// package) back; an independent C still reaches Android and installs.
+func TestAppInstallPackageWaitDoesNotBlockOthers(t *testing.T) {
+	f := newAppFixture(t)
+	f.run(t)
+	startFakeApp(t, f.a, func(it appHandoffItem, _ *appInstallAppAttempt) *appInstallAppAttempt {
+		switch it.RelPath {
+		case "a.apk":
+			return &appInstallAppAttempt{State: appStateConfirmation, Package: "org.example.shared"}
+		case "b.apk":
+			return &appInstallAppAttempt{State: appStateQueued, ReasonCode: ops.AppReasonWaitingForPackage, Package: "org.example.shared"}
+		}
+		return &appInstallAppAttempt{State: appStateInstalled, Package: "org.example.c"}
+	})
+	for _, n := range []string{"a.apk", "b.apk", "c.apk"} {
+		f.apk(t, n, []byte(n))
+	}
+	f.a.wait = 300 * time.Millisecond
+	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+	rb, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
+	if ra.Phase != ops.AppJobWaitingForAndroid || rb.Phase != ops.AppJobQueued {
+		t.Fatalf("A = %+v, B = %+v", ra, rb)
+	}
+	waitJob(t, f, rb.JobID, func(j store.AppJob) bool { return waitsForPackage(j) })
+	f.a.wait = 3 * time.Second
+	rc, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "c.apk", ops.AppInstallIntentInstall))
+	if err != nil || rc.Phase != ops.AppJobInstalled {
+		t.Fatalf("C = %+v, %v", rc, err)
 	}
 }

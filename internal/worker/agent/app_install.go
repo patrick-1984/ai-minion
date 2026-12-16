@@ -91,6 +91,9 @@ const (
 	appInstallWait = 75 * time.Second
 	// appInstallKeepFinished is how many finished jobs the store keeps.
 	appInstallKeepFinished = 50
+	// appInstallImmediate is how soon after its admission a job must be
+	// handed over to stand on the decision of its own request.
+	appInstallImmediate = 2 * time.Second
 	// appInstallRetryAuth is how long the dispatcher waits before it asks
 	// the Hub again after a re-decision could not be made (offline, error).
 	appInstallRetryAuth = 10 * time.Second
@@ -235,8 +238,8 @@ type appInstaller struct {
 	// space check and the reservation of a staging one step.
 	staging atomic.Int64
 	spaceMu sync.Mutex
-	// poll, handoff, confirm and wait override the timings (tests).
-	poll, handoff, confirm, wait time.Duration
+	// poll, handoff, confirm, wait and immediate override the timings (tests).
+	poll, handoff, confirm, wait, immediate time.Duration
 	// mu serializes the dispatcher and the admission: it is held only to
 	// read and write the store and the handover files, never while a job
 	// waits for the app or the person.
@@ -1091,10 +1094,12 @@ func (a *appInstaller) tick(ctx context.Context) {
 		}
 	}
 	// Dispatch: the next queued job when none is being handed over, checked
-	// or installed. A job that waits for the device does not hold the queue.
+	// or installed. A job that waits for the device does not hold the queue,
+	// nor does one the app holds back until another install of its package
+	// ends (gate A finding 23): independent jobs go on meanwhile.
 	busy := false
 	for _, j := range active {
-		if j.Finished.IsZero() && !j.Dispatched.IsZero() && j.Phase != ops.AppJobWaitingForAndroid {
+		if j.Finished.IsZero() && !j.Dispatched.IsZero() && j.Phase != ops.AppJobWaitingForAndroid && !waitsForPackage(j) {
 			busy = true
 		}
 	}
@@ -1111,9 +1116,12 @@ func (a *appInstaller) tick(ctx context.Context) {
 				break
 			}
 			a.maps()
-			if !a.inCall[j.ID] && j.AuthorizedGen <= j.Generation {
-				// The job waited after its request was answered: the Hub
-				// re-decides its original authority first (D3).
+			// Only a job handed over right after its admission stands on the
+			// decision of its own request; one that waited (behind another
+			// job, for the app), even while its request is still answered,
+			// is re-decided by the Hub first (D3, gate A finding 5).
+			immediate := a.inCall[j.ID] && now.Sub(j.Created) <= a.timing(a.immediate, appInstallImmediate)
+			if !immediate && j.AuthorizedGen <= j.Generation {
 				if a.askAuthority(*j, proto.AppJobForDispatch, now) {
 					_ = a.st.SaveAppJob(ctx, *j)
 				}
@@ -1145,6 +1153,12 @@ func (a *appInstaller) tick(ctx context.Context) {
 	_ = a.writeHandoffLocked(ctx)
 	a.cleanup(ctx)
 	a.deliverAsync()
+}
+
+// waitsForPackage reports whether the app holds dispatched job j back until
+// another install of its package ends.
+func waitsForPackage(j store.AppJob) bool {
+	return !j.Dispatched.IsZero() && j.Taken && j.Phase == ops.AppJobQueued && j.ReasonCode == ops.AppReasonWaitingForPackage
 }
 
 // apply takes the app's report r of j; it reports whether j changed.
