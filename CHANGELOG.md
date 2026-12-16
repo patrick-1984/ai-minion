@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.35.3
+
+**Android remote management, part 1 (every artifact is rebuilt).** The Android Worker is managed from the Hub with nobody at the device: one Install installs (no checkbox, no Minion question), installs are durable jobs with ids that survive restarts and Minion updates, the tablet stays reachable with the screen off, read-only diagnostics work with debug off, and Pause work keeps the connection. The Hub, the Worker and CLI on every platform, the tray and the Android app share new protocol features, so update the Hub first, then the Workers and the Android app. Silent first installs on a fully managed device come in the next release.
 
 - **Pushing the same APK twice no longer fails.** `minion files push` sends the file's SHA-256 (`sha256` of `file_push`); a current Worker checks the bytes against it, reuses an identical file already at the destination, and puts changed bytes under the first free name (`app-1.apk`, taken atomically so concurrent pushes never collide) unless `--overwrite` is given; the result names the actual destination and says when a file was reused. An older Hub or Worker keeps the previous behaviour.
 
