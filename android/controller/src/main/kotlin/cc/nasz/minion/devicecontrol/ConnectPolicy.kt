@@ -63,6 +63,9 @@ class BoundedRetry(private val max: Int = 6) {
 
     @Synchronized fun take(): Boolean = if (used < max) { used++; true } else false
 
+    /** Re-check B residual 20: the pause before the next retry (5 s, 10 s, 20 s ...), null once all are used. */
+    @Synchronized fun nextDelayMs(baseMs: Long = 5_000): Long? = if (used < max) baseMs shl used++ else null
+
     @Synchronized fun reset() { used = 0 }
 }
 

@@ -112,4 +112,23 @@ object CanonicalResult {
         MiniJson.write(LinkedHashMap(result.filterKeys { it !in EXCLUDED })).toByteArray(Charsets.UTF_8)
 
     fun digest(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
+    /**
+     * Re-check B new 4: the encoded bytes the inventory may take in the canonical result, so that its base64 in the
+     * relayed answer, with the signature and the frame's overhead, stays well below the 1 MiB transport frame.
+     */
+    const val INVENTORY_BUDGET = 600_000
+
+    /** The leading [entries] whose encoded JSON fits in [budget] bytes, and whether some were cut. */
+    fun fit(entries: List<Map<String, Any?>>, budget: Int): Pair<List<Map<String, Any?>>, Boolean> {
+        var used = 2
+        val out = ArrayList<Map<String, Any?>>()
+        for (e in entries) {
+            val n = MiniJson.write(e).toByteArray(Charsets.UTF_8).size + 1
+            if (used + n > budget) return out to true
+            used += n
+            out += e
+        }
+        return out to false
+    }
 }

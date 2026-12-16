@@ -83,3 +83,25 @@ class BridgeRestartTest {
         assertEquals(null, BridgeRelay.connectOrRestart<String>(connect = { null }, restart = { false }))
     }
 }
+
+// Re-check B residuals 04 and 11.
+class ManagedRecheckTest {
+    private fun signed(payload: String) = "{\"payload\":\"" + java.util.Base64.getEncoder().encodeToString(payload.toByteArray()) + "\",\"sig\":\"c2ln\"}"
+
+    @Test fun authorizationMustMatchTheCurrentFacts() {
+        val facts = signed("""{"v":1,"job_id":"j1","generation":1,"nonce":"bm9uY2Ux","sha256":"aa"}""")
+        val auth = signed("""{"v":1,"op":"install","id":"j1","generation":1,"nonce":"bm9uY2Ux","sha256":"aa"}""")
+        val older = signed("""{"v":1,"op":"install","id":"j1","generation":1,"nonce":"b2xkbm9uY2U=","sha256":"aa"}""")
+        assertTrue(ManagedRoute.authorizationMatches(auth, facts))
+        assertFalse(ManagedRoute.authorizationMatches(older, facts))
+        assertFalse(ManagedRoute.authorizationMatches("{}", facts))
+        assertTrue(ManagedRoute.staleAuthorization("authorization_refused", "the Hub authorized another job, other bytes or another copy"))
+        assertFalse(ManagedRoute.staleAuthorization("authorization_refused", "the Hub's signature does not verify"))
+    }
+
+    @Test fun silentControllerIsBounded() {
+        assertFalse(ManagedRoute.silentTooLong(0, 10))
+        assertFalse(ManagedRoute.silentTooLong(1, 1 + ManagedRoute.SILENT_LIMIT_MS))
+        assertTrue(ManagedRoute.silentTooLong(1, 2 + ManagedRoute.SILENT_LIMIT_MS))
+    }
+}

@@ -319,6 +319,27 @@ internal object ManagedRoute {
     /** A refusal code of the controller that asks for a fresh copy (and so a fresh authorization). */
     fun restage(code: String, reason: String): Boolean = code == "authorization_refused" && reason.contains("too old")
 
+    /** A refusal of an authorization for other facts: wait for the Hub's answer to the current ones (re-check B 11). */
+    fun staleAuthorization(code: String, reason: String): Boolean =
+        code == "authorization_refused" && reason.contains("another job, other bytes or another copy")
+
+    /**
+     * Re-check B residual 11: the hand-off may still carry the Hub's authorization of an earlier copy. It is handed to
+     * the controller only when it authorizes the current facts: the same job, generation, nonce and digest.
+     */
+    fun authorizationMatches(authorization: String, facts: String): Boolean = runCatching {
+        val dec = java.util.Base64.getDecoder()
+        val a = cc.nasz.minion.shared.MiniJson.obj(String(dec.decode(cc.nasz.minion.shared.MiniJson.obj(authorization)["payload"] as String)))
+        val f = cc.nasz.minion.shared.MiniJson.obj(String(dec.decode(cc.nasz.minion.shared.MiniJson.obj(facts)["payload"] as String)))
+        a["id"] == f["job_id"] && a["generation"] == f["generation"] && a["nonce"] == f["nonce"] && a["sha256"] == f["sha256"] &&
+            a["nonce"] is String
+    }.getOrDefault(false)
+
+    /** Re-check B residual 04: how long a managed job may hear nothing from the controller before it fails. */
+    const val SILENT_LIMIT_MS = 10 * 60_000L
+
+    fun silentTooLong(silentSince: Long, now: Long): Boolean = silentSince > 0 && now - silentSince > SILENT_LIMIT_MS
+
     const val REQUIRED_REASON = "an unattended install needs this device's Minion controller (a fully managed device enrolled " +
         "with the Hub's provisioning QR code); nothing was shown on the device"
     const val REQUIRED_CODE = "controller_required"
