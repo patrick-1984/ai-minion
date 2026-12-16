@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Your rights on a Worker are the Hub's real decisions.** `worker_rights_get` (and the Worker page's "Your rights here") decides each action for you on that Worker or session with the Hub's own authorization, including People and API keys off and a key limited to sessions, says why one is refused, and shows your key's expiry and the grants your session carries there with their expiry.
+
 - **Registration shows the provider and the request deadline; an ended registration is replaced with one join.** The Hub sends the identity provider and when the request expires (`provider_name`, `request_expires_at` in `register.pending`, optional) for registrations and pre-registrations; the app and `minion worker status` show them apart from the sign-in code's own lifetime, and say that the Hub decides the owner at approval. A rejected, expired or stopped registration of an unpaired device is replaced by the next Scan, code or sign-in in one submission; a request that still waits and an established enrollment are kept.
 
 - **Pause work keeps the Worker connected.** A new **Pause work** mode keeps the Hub link and heartbeats, takes no new work and still answers status, diagnostics, cancellations and **Resume work**, which the owner or an administrator can press on the Worker's page in the Hub (`worker_pause_state`, `worker_resume_work`; CLI `minion worker pause-work` / `resume-work`). The local hard disconnect (`minion worker pause`) stays as before; a pause marker that cannot be read is now shown with its recovery.

@@ -189,6 +189,13 @@ func initRoute(ctx context.Context, env *Env) error {
 	}); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}
+	// What the caller may do on a Worker now (AND-23, D9): the same
+	// authorization and user-managed switch as the Router, per action.
+	if err := api.RegisterWorkerRights(handlers, api.WorkerRightsDeps{
+		Decider: az, UserManaged: userManaged(st), APIKey: st.APIKeyByID,
+	}); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
 	// The same router resolves the human form of a target (pi-1:minion-3)
 	// for the authenticated caller, on every Worker op.
 	if err := api.RegisterTargetResolution(handlers, rt); err != nil {
