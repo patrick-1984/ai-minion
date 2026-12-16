@@ -30,6 +30,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
@@ -81,6 +82,8 @@ type AppJobs struct {
 	log       *slog.Logger
 	// mu serializes the result deliveries: one audit row per revision.
 	mu sync.Mutex
+	// ctl serves the controller kinds (SetController); nil refuses them.
+	ctl atomic.Pointer[controllerPart]
 }
 
 // NewAppJobs returns the service. authority nil refuses every authorize
@@ -121,7 +124,7 @@ func principalActor(p authz.Principal) (actor, acting string) {
 // submission id until the Worker's answer or its first report of the job
 // binds it. A submission without an id (an older caller) is recorded only
 // from the answer.
-func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Principal, source string, basis authz.FileBasis, submission string) error {
+func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Principal, source string, basis authz.FileBasis, submission, intent string) error {
 	if a == nil || submission == "" {
 		return errors.New("workers: an app install without a correlation id")
 	}
@@ -134,7 +137,7 @@ func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Pr
 	actor, acting := principalActor(p)
 	row := store.AppInstallJobRow{WorkerID: workerID, OwnerID: w.OwnerID, Actor: actor, ActingAs: acting, Source: source,
 		PrincipalKind: string(p.Kind), UserID: p.UserID, ActorID: p.ActorID, KeyID: p.KeyID, GrantIDs: basis.GrantIDs,
-		SubmissionID: submission}
+		SubmissionID: submission, Intent: intent}
 	if p.Kind == authz.KindWorker {
 		row.UserID = ""
 	}
@@ -200,7 +203,7 @@ func (a *AppJobs) Record(ctx context.Context, workerID string, p authz.Principal
 	actor, acting := principalActor(p)
 	row := store.AppInstallJobRow{WorkerID: workerID, JobID: res.JobID, OwnerID: ownerID, Actor: actor, ActingAs: acting,
 		Source: source, PrincipalKind: string(p.Kind), UserID: p.UserID, ActorID: p.ActorID, KeyID: p.KeyID,
-		GrantIDs: basis.GrantIDs, SHA256: res.SHA256, SubmissionID: submission}
+		GrantIDs: basis.GrantIDs, SHA256: res.SHA256, SubmissionID: submission, Intent: res.Intent}
 	if p.Kind == authz.KindWorker {
 		row.UserID = ""
 	}
@@ -226,10 +229,18 @@ func (a *AppJobs) handle(ctx context.Context, w store.WorkerRow, raw json.RawMes
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInvalidArgument, "the app job report is too large")
 	}
 	var args proto.AppJobArgs
-	if err := json.Unmarshal(raw, &args); err != nil || args.JobID == "" || len(args.JobID) > ops.AppInstallMaxIDLen {
+	if err := json.Unmarshal(raw, &args); err != nil || len(args.JobID) > ops.AppInstallMaxIDLen {
+		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInvalidArgument, "invalid app job report")
+	}
+	if args.Kind == proto.AppJobControllerEnroll {
+		return a.enroll(ctx, w, args)
+	}
+	if args.JobID == "" {
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInvalidArgument, "invalid app job report")
 	}
 	switch args.Kind {
+	case proto.AppJobManagedAuthorize:
+		return a.managedAuthorize(ctx, w, args)
 	case proto.AppJobAuthorize:
 		return a.authorize(ctx, w, args)
 	case proto.AppJobResult:
@@ -298,6 +309,9 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		outcome = ops.AppJobOutcome(res.Phase)
 	}
 	detail := proto.AppendDetail("phase="+res.Phase, ops.AppInstallAuditDetail(res))
+	if cd := a.controllerDetail(ctx, w, args, res); cd != "" {
+		detail = proto.AppendDetail(detail, cd)
+	}
 	if row.OwnerID != w.OwnerID {
 		detail = proto.AppendDetail(detail, "enrollment=former")
 	}

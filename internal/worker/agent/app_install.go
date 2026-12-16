@@ -124,9 +124,13 @@ var _ AppJobStore = (*store.Store)(nil)
 
 // appJobsHandoff is app-install-jobs.json.
 type appJobsHandoff struct {
-	Schema    int              `json:"schema"`
-	UpdatedAt time.Time        `json:"updated_at"`
-	Jobs      []appHandoffItem `json:"jobs"`
+	Schema    int       `json:"schema"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// HubController says that the Hub authorizes managed installs (its
+	// last welcome set controller_v1): the app uses an eligible controller
+	// only then.
+	HubController bool             `json:"hub_controller,omitempty"`
+	Jobs          []appHandoffItem `json:"jobs"`
 }
 
 // appHandoffItem is one dispatched job of app-install-jobs.json.
@@ -147,6 +151,12 @@ type appHandoffItem struct {
 	ConfirmDeadlineMS int64     `json:"confirm_deadline_ms"`
 	Cancel            bool      `json:"cancel,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
+	// Unattended: only the controller may install the job; without an
+	// eligible controller the app refuses it before Android shows anything.
+	Unattended bool `json:"unattended,omitempty"`
+	// ControllerAuthorization is the Hub's authorization of the facts the
+	// controller signed for this generation (app_controller.go).
+	ControllerAuthorization *proto.ControllerAuthorization `json:"controller_authorization,omitempty"`
 }
 
 // appInstallRequest is the v1 app-install-pending.json (imported once).
@@ -194,6 +204,10 @@ type appInstallAppAttempt struct {
 	SignerSHA256         string `json:"signer_sha256,omitempty"`
 	InstalledVersionCode int64  `json:"installed_version_code,omitempty"`
 	NewInstall           bool   `json:"new_install,omitempty"`
+	// ControllerFacts are the facts the controller signed for a managed
+	// install of this generation; ControllerResult its signed result.
+	ControllerFacts  *proto.ControllerSigned `json:"controller_facts,omitempty"`
+	ControllerResult *proto.ControllerSigned `json:"controller_result,omitempty"`
 }
 
 // Job states the app reports (AppInstaller.kt).
@@ -262,6 +276,17 @@ type appInstaller struct {
 	recreate map[string]bool
 	// delivering says an outcome delivery runs.
 	delivering atomic.Bool
+	// The controller relay (app_controller.go): the Hub's authorizations of
+	// managed installs by job, the jobs being asked about and when a job may
+	// be asked about again (under mu); whether the Hub announced the
+	// controller kinds at its last welcome; the enrollment in flight and
+	// when it may be sent again (unix ms).
+	ctlAuth        map[string]ctlAuthEntry
+	ctlAsking      map[string]bool
+	ctlAfter       map[string]time.Time
+	ctlHub         atomic.Bool
+	ctlEnrolling   atomic.Bool
+	ctlEnrollAfter atomic.Int64
 	// runCtx is the context of the dispatcher (background work ends with it).
 	runCtx context.Context
 }
@@ -302,6 +327,9 @@ func (a *appInstaller) maps() {
 		a.inCall, a.authorizing, a.authAfter, a.recreate = map[string]bool{}, map[string]bool{}, map[string]time.Time{}, map[string]bool{}
 		a.alone = map[string]bool{}
 	}
+	if a.ctlAuth == nil {
+		a.ctlAuth, a.ctlAsking, a.ctlAfter = map[string]ctlAuthEntry{}, map[string]bool{}, map[string]time.Time{}
+	}
 }
 
 // AttachAppInstall registers app_install, app_install_status and
@@ -318,6 +346,7 @@ func (e *Executor) AttachAppInstall(stateDir, confine string, floor func() *file
 	e.Handle(ops.OpAppInstall, a.handleInstall)
 	e.Handle(ops.OpAppInstallStatus, a.handleStatus)
 	e.Handle(ops.OpAppInstallCancel, a.handleCancel)
+	e.Handle(ops.OpDevicePackages, a.handleDevicePackages)
 	return a
 }
 
@@ -689,7 +718,7 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 	}
 	now := a.clock()
 	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.Path, Intent: args.EffectiveIntent(),
-		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now}
+		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now, Unattended: args.IsUnattended()}
 	if origin != nil {
 		if b, err := json.Marshal(origin); err == nil {
 			job.Origin = string(b)
@@ -1132,6 +1161,9 @@ func (a *appInstaller) tick(ctx context.Context) {
 			_ = a.st.SaveAppJob(ctx, *j)
 		}
 	}
+	// Managed installs: the controller's facts go to the Hub, its
+	// authorization comes back with the hand-off; the enrollment is sent.
+	a.controllerTick(ctx, active, reports, now)
 	// Dispatch: the next queued job when none is being handed over, checked
 	// or installed. A job that waits for the device does not hold the queue,
 	// nor does one the app holds back until another install of its package
@@ -1208,6 +1240,11 @@ func (a *appInstaller) apply(j *store.AppJob, r appInstallAppAttempt, now time.T
 	before := *j
 	j.Taken = true
 	applyFacts(j, r)
+	if r.ControllerResult != nil && j.Finished.IsZero() {
+		if b, err := json.Marshal(r.ControllerResult); err == nil {
+			j.ControllerResult = string(b)
+		}
+	}
 	reason := proto.SafeText(r.Reason, 300)
 	code := proto.SafeText(r.ReasonCode, 64)
 	switch r.State {
@@ -1303,7 +1340,8 @@ func (a *appInstaller) writeHandoffLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	h := appJobsHandoff{Schema: 2, UpdatedAt: a.clock().UTC(), Jobs: []appHandoffItem{}}
+	a.maps()
+	h := appJobsHandoff{Schema: 2, UpdatedAt: a.clock().UTC(), HubController: a.ctlHub.Load(), Jobs: []appHandoffItem{}}
 	for _, j := range active {
 		if j.Dispatched.IsZero() || !j.Finished.IsZero() {
 			continue
@@ -1311,7 +1349,8 @@ func (a *appInstaller) writeHandoffLocked(ctx context.Context) error {
 		h.Jobs = append(h.Jobs, appHandoffItem{ID: j.ID, Generation: j.Generation, Path: j.Staged, RelPath: j.RelPath,
 			SHA256: j.SHA256, Size: j.Size, Intent: j.Intent, AllowNew: j.Intent != ops.AppInstallIntentUpdateOnly,
 			Source: j.Source, ConfirmDeadlineMS: a.timing(a.confirm, appInstallConfirm).Milliseconds(),
-			Cancel: j.CancelRequested, CreatedAt: j.Created.UTC()})
+			Cancel: j.CancelRequested, CreatedAt: j.Created.UTC(), Unattended: j.Unattended,
+			ControllerAuthorization: a.controllerAuthorization(j)})
 	}
 	if old, ok := a.readHandoff(); ok && sameHandoff(old, h) {
 		return nil
@@ -1320,7 +1359,7 @@ func (a *appInstaller) writeHandoffLocked(ctx context.Context) error {
 }
 
 func sameHandoff(a, b appJobsHandoff) bool {
-	if a.Schema != b.Schema || len(a.Jobs) != len(b.Jobs) {
+	if a.Schema != b.Schema || a.HubController != b.HubController || len(a.Jobs) != len(b.Jobs) {
 		return false
 	}
 	for i := range a.Jobs {
@@ -1329,7 +1368,10 @@ func sameHandoff(a, b appJobsHandoff) bool {
 			return false
 		}
 		x.CreatedAt, y.CreatedAt = time.Time{}, time.Time{}
-		if x != y {
+		xa, _ := json.Marshal(x.ControllerAuthorization)
+		ya, _ := json.Marshal(y.ControllerAuthorization)
+		x.ControllerAuthorization, y.ControllerAuthorization = nil, nil
+		if x != y || string(xa) != string(ya) {
 			return false
 		}
 	}
@@ -1879,8 +1921,15 @@ func (a *appInstaller) deliver(ctx context.Context) {
 		}
 		var ans proto.AppJobAnswer
 		cctx, cancel := context.WithTimeout(withoutCallKey(ctx), appInstallReportTimeout)
+		var ctl *proto.ControllerSigned
+		if j.ControllerResult != "" {
+			var c proto.ControllerSigned
+			if json.Unmarshal([]byte(j.ControllerResult), &c) == nil {
+				ctl = &c
+			}
+		}
 		err = hub.Do(cctx, proto.OpAppJobV1, proto.AppJobArgs{Kind: proto.AppJobResult, JobID: j.ID, SHA256: j.SHA256,
-			SubmissionID: j.SubmissionID, Revision: j.ResultRev, Result: raw}, &ans)
+			SubmissionID: j.SubmissionID, Revision: j.ResultRev, Result: raw, Controller: ctl}, &ans)
 		cancel()
 		if err != nil || ans.Acked < j.ResultRev {
 			return

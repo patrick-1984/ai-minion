@@ -1,0 +1,71 @@
+package cc.nasz.minion
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+// AND-11: separate controller states, each with its reason and next action; a missing controller is not
+// read as an owner's choice, and ready needs device owner, an enrollment, a finished setup and the Hub.
+class ControllerStatusTest {
+    private val ready = """{"device_owner":true,"enrolled":true,"setup_done":true,"reason":""}"""
+
+    @Test fun states() {
+        assertEquals(ControllerStatus.ABSENT, ControllerStatus.of(false, false, null, null).state)
+        assertEquals("", ControllerStatus.of(false, false, null, null).line())
+        assertEquals(ControllerStatus.FOREIGN, ControllerStatus.of(true, false, null, null).state)
+        assertEquals(ControllerStatus.UNREACHABLE, ControllerStatus.of(true, true, null, null).state)
+        assertEquals(ControllerStatus.UNPROVISIONED, ControllerStatus.of(true, true, """{"device_owner":false}""", null).state)
+        assertEquals(ControllerStatus.UNPROVISIONED, ControllerStatus.of(true, true, """{"device_owner":true,"enrolled":false}""", null).state)
+        assertEquals(ControllerStatus.SETUP,
+            ControllerStatus.of(true, true, """{"device_owner":true,"enrolled":true,"setup_done":false,"reason":"download failed"}""", null).state)
+        assertEquals(ControllerStatus.UNENROLLED, ControllerStatus.of(true, true, ready, null).state)
+        val ok = ControllerStatus.of(true, true, ready, """{"schema":1,"result":"enrolled"}""")
+        assertTrue(ok.ready)
+        assertTrue(ok.line().contains("ready"))
+        val revoked = ControllerStatus.of(true, true, ready, """{"schema":1,"result":"refused","code":"controller_already_enrolled","reason":"another key"}""")
+        assertEquals(ControllerStatus.REVOKED, revoked.state)
+        assertFalse(revoked.ready)
+        assertTrue(revoked.nextAction.isNotEmpty())
+    }
+}
+
+// AND-05 managed path and D11: an eligible controller takes every job the Hub can authorize; an explicitly
+// unattended job without one is refused before Android shows anything; the rest take the ordinary installer.
+class ManagedRouteTest {
+    @Test fun route() {
+        assertEquals(ManagedRoute.Route.MANAGED, ManagedRoute.route(unattended = false, hubController = true, controllerReady = true))
+        assertEquals(ManagedRoute.Route.MANAGED, ManagedRoute.route(unattended = true, hubController = true, controllerReady = true))
+        assertEquals(ManagedRoute.Route.REFUSE, ManagedRoute.route(unattended = true, hubController = true, controllerReady = false))
+        assertEquals(ManagedRoute.Route.REFUSE, ManagedRoute.route(unattended = true, hubController = false, controllerReady = true))
+        assertEquals(ManagedRoute.Route.ORDINARY, ManagedRoute.route(unattended = false, hubController = false, controllerReady = true))
+        assertEquals(ManagedRoute.Route.ORDINARY, ManagedRoute.route(unattended = false, hubController = true, controllerReady = false))
+        // A local Files gesture (no Hub admission) stays ordinary on a managed device.
+        assertEquals(ManagedRoute.Route.ORDINARY, ManagedRoute.route(unattended = false, hubController = true, controllerReady = true, local = true))
+    }
+
+    @Test fun controllerStates() {
+        assertEquals(AppJobState.INSTALLED, ManagedRoute.finalState("installed"))
+        assertEquals(AppJobState.REFUSED, ManagedRoute.finalState("refused"))
+        assertEquals(null, ManagedRoute.finalState("staged"))
+        assertEquals(null, ManagedRoute.finalState("committing"))
+        assertTrue(ManagedRoute.restage("authorization_refused", "the copy is too old; hand the job over again"))
+        assertFalse(ManagedRoute.restage("authorization_refused", "the Hub's signature does not verify"))
+    }
+}
+
+// Codex verdict 5 finding 4: the pending join is kept until the Worker is paired with the intended Hub, and retried
+// without anyone's action while it is not.
+class ControllerLinkRulesTest {
+    private val hub = "https://hub.example.com"
+
+    @Test fun steps() {
+        assertEquals(ControllerLinkRules.Step.CONFIRMED, ControllerLinkRules.step(hub, true, "$hub/", false, false, 0, 10))
+        assertEquals(ControllerLinkRules.Step.ATTEMPT, ControllerLinkRules.step(hub, false, "", true, false, 0, 10))
+        assertEquals(ControllerLinkRules.Step.WAIT, ControllerLinkRules.step(hub, false, "", true, false, 5, 10))
+        assertEquals(ControllerLinkRules.Step.ATTEMPT, ControllerLinkRules.step(hub, false, "", true, false, 5, 5 + ControllerLinkRules.RETRY_MS))
+        assertEquals(ControllerLinkRules.Step.WAIT, ControllerLinkRules.step(hub, false, "", true, true, 0, 10))
+        // Paired with another Hub: never confirmed, never replaced.
+        assertEquals(ControllerLinkRules.Step.WAIT, ControllerLinkRules.step(hub, true, "https://other.example.com", false, false, 0, 10))
+    }
+}

@@ -939,3 +939,74 @@ func (u *Updater) VerifiedInstaller(ctx context.Context, tag string) (InstallerI
 	c := sha256.Sum256(meta.checksumsRaw)
 	return InstallerInfo{InstallerSHA256: sum, ChecksumsSHA256: hex.EncodeToString(c[:])}, nil
 }
+
+// ControllerAPKAssetName is the name of the signed Android controller APK of
+// version v (android/controller): "minion-android-controller-X.Y.Z[-rc.N].apk".
+func ControllerAPKAssetName(v SemVer) string {
+	return "minion-android-controller-" + strings.TrimPrefix(v.String(), "v") + ".apk"
+}
+
+// AndroidSources are the download addresses and SHA-256 digests (lower-case
+// hex) of the signed Android Worker and controller APKs of one full release,
+// as its signed checksums.txt lists them.
+type AndroidSources struct {
+	Tag                             string
+	WorkerURL, WorkerSHA256         string
+	ControllerURL, ControllerSHA256 string
+	WorkerAsset, ControllerAsset    string
+}
+
+// VerifiedAndroidSources returns the Android sources of the exact full release
+// tag. Both signatures of the release are verified exactly as for an install,
+// so the digests are the publisher's; nothing is downloaded but the signed
+// metadata. A release without the controller APK has no sources.
+func (u *Updater) VerifiedAndroidSources(ctx context.Context, tag string) (AndroidSources, error) {
+	v, err := ParseVersion(tag)
+	if err != nil {
+		return AndroidSources{}, err
+	}
+	if u.Verifier == nil || u.Source == nil {
+		return AndroidSources{}, errors.New("update: no source or verifier configured")
+	}
+	releases, err := u.Source.Releases(ctx)
+	if err != nil {
+		return AndroidSources{}, withOfflineHint(err)
+	}
+	rel, _, err := Selector{Kind: SelectExact, Exact: v}.Resolve(releases)
+	if err != nil {
+		return AndroidSources{}, err
+	}
+	if err := u.Cache.Prepare(); err != nil {
+		return AndroidSources{}, err
+	}
+	verifier, err := u.Verifier(ctx, false)
+	if err != nil {
+		return AndroidSources{}, withOfflineHint(err)
+	}
+	meta, err := u.fetchMetadata(ctx, verifier, rel)
+	if err != nil {
+		return AndroidSources{}, err
+	}
+	return androidSources(rel, meta.checksums, v)
+}
+
+// androidSources picks the two APKs of release rel from its verified
+// checksums.
+func androidSources(rel Release, sums Checksums, v SemVer) (AndroidSources, error) {
+	out := AndroidSources{Tag: rel.Tag, WorkerAsset: APKAssetName(v), ControllerAsset: ControllerAPKAssetName(v)}
+	for _, x := range []struct {
+		name      string
+		url, hash *string
+	}{{out.WorkerAsset, &out.WorkerURL, &out.WorkerSHA256}, {out.ControllerAsset, &out.ControllerURL, &out.ControllerSHA256}} {
+		a, ok := rel.Asset(x.name)
+		sum, listed := sums[x.name]
+		if !ok || !listed {
+			return AndroidSources{}, fmt.Errorf("release %s has no signed %s", rel.Tag, x.name)
+		}
+		if err := checkURL(a.URL); err != nil {
+			return AndroidSources{}, fmt.Errorf("release %s: %s: %w", rel.Tag, x.name, err)
+		}
+		*x.url, *x.hash = a.URL, strings.ToLower(sum)
+	}
+	return out, nil
+}

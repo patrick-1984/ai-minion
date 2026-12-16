@@ -839,18 +839,25 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 	if aj := rt.appJobs.Load(); aj != nil && req.Op == ops.OpAppInstall {
 		return rt.callAppInstall(ctx, aj, req, out)
 	}
+	if req.Op == ops.OpDevicePackages {
+		aj := rt.appJobs.Load()
+		if aj == nil {
+			aj = &AppJobs{}
+		}
+		return rt.callDevicePackages(ctx, aj, req, out)
+	}
 	return rt.callRouted(ctx, req, out)
 }
 
 // callAppInstall routes an app_install and records the job the Worker
 // accepted with the authority that decided it (AND-06).
 func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
-	submission := ""
+	submission, intent := "", ""
 	switch a := req.Args.(type) {
 	case ops.AppInstallArgs:
-		submission = a.SubmissionID
+		submission, intent = a.SubmissionID, a.EffectiveIntent()
 	case *ops.AppInstallArgs:
-		submission = a.SubmissionID
+		submission, intent = a.SubmissionID, a.EffectiveIntent()
 	}
 	source := ""
 	if req.source.session != "" {
@@ -873,7 +880,7 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		if correlation == "" {
 			correlation = ops.AppInstallFrameCorrelation(frameID)
 		}
-		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation); err != nil {
+		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation, intent); err != nil {
 			aj.log.Error("workers: cannot record an app install before its forward", "worker_id", req.WorkerID, "error", err.Error())
 			return proto.NewError(proto.CodeInternal, "the install could not be recorded, so it was not sent")
 		}
@@ -895,6 +902,7 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		}
 	}
 	if ok && res.JobID != "" && !aj.BindJob(ctx, req.WorkerID, correlation, res) {
+		res.Intent = intent
 		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, correlation, res)
 	}
 	return result, err

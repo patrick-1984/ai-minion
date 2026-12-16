@@ -1731,6 +1731,45 @@
         ],
         "type": "object"
       },
+      "ControllerAuthorization": {
+        "properties": {
+          "hub_cert": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "payload": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "sig": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "hub_cert",
+          "payload",
+          "sig"
+        ],
+        "type": "object"
+      },
+      "ControllerSigned": {
+        "properties": {
+          "payload": {
+            "contentEncoding": "base64",
+            "type": "string"
+          },
+          "sig": {
+            "contentEncoding": "base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "payload",
+          "sig"
+        ],
+        "type": "object"
+      },
       "Cursor": {
         "properties": {
           "col": {
@@ -1789,6 +1828,128 @@
           "shared",
           "state"
         ],
+        "type": "object"
+      },
+      "DevicePackage": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "hidden": {
+            "type": "boolean"
+          },
+          "package": {
+            "type": "string"
+          },
+          "system": {
+            "type": "boolean"
+          },
+          "version_code": {
+            "type": "integer"
+          },
+          "version_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "package"
+        ],
+        "type": "object"
+      },
+      "DevicePackagesArgs": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "authorization": {
+            "$ref": "#/components/schemas/ControllerAuthorization"
+          },
+          "op_id": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "DevicePackagesResult": {
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "backend": {
+            "type": "string"
+          },
+          "controller": {
+            "$ref": "#/components/schemas/ControllerSigned"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/DevicePackage"
+          },
+          "op_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "package": {
+            "type": "string"
+          },
+          "packages": {
+            "items": {
+              "$ref": "#/components/schemas/DevicePackage"
+            },
+            "type": "array"
+          },
+          "power": {
+            "$ref": "#/components/schemas/DevicePower"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "action",
+          "op_id",
+          "outcome",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "DevicePower": {
+        "properties": {
+          "battery_percent": {
+            "type": "integer"
+          },
+          "charging": {
+            "type": "boolean"
+          },
+          "device_idle": {
+            "type": "boolean"
+          },
+          "interactive": {
+            "type": "boolean"
+          },
+          "power_save": {
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "DeviceStateRow": {
@@ -10724,6 +10885,85 @@
         "x-minion-session-only": false,
         "x-minion-stream": false,
         "x-minion-write": true
+      }
+    },
+    "/api/v1/ops/device_packages": {
+      "post": {
+        "operationId": "device_packages",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DevicePackagesArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DevicePackagesResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "List, hide, unhide, disable or enable packages, or read the power state, of an Android Worker through its enrolled controller (device owner), authorized by the Hub; works with shared sessions, never from a session.",
+        "x-minion-actions": [
+          "app_install"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "worker",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
       }
     },
     "/api/v1/ops/file_list": {

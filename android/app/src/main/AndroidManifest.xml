@@ -22,6 +22,17 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
+    <!-- The optional Minion controller (android/controller): both signature permissions are declared by the app
+         and the controller (same release key), so the order of installation does not matter. The app binds the
+         controller's service; the controller binds the app's link service during setup. -->
+    <permission android:name="cc.nasz.minion.permission.CONTROLLER" android:protectionLevel="signature" />
+    <permission android:name="cc.nasz.minion.permission.CONTROLLER_LINK" android:protectionLevel="signature" />
+    <uses-permission android:name="cc.nasz.minion.permission.CONTROLLER" />
+
+    <queries>
+        <package android:name="cc.nasz.minion.controller" />
+    </queries>
+
     <application
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
@@ -74,6 +85,12 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- The controller's setup link: only with the signature permission, and the caller must be the controller. -->
+        <service
+            android:name=".ControllerLinkService"
+            android:exported="true"
+            android:permission="cc.nasz.minion.permission.CONTROLLER_LINK" />
 
         <!-- Reached only by the app's own explicit PendingIntent of an install session. -->
         <receiver android:name=".InstallStatusReceiver" android:exported="false" />

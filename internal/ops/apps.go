@@ -195,7 +195,8 @@ type AppInstallArgs struct {
 	// older Worker that ignores Intent still does what was asked.
 	AllowNew bool `json:"allow_new,omitempty"`
 	// Intent is one of the AppInstallIntent* values; empty: legacy, see
-	// AllowNew.
+	// AllowNew. With the prefix AppInstallUnattendedPrefix it asks for an
+	// install nobody confirms on the device (see IsUnattended).
 	Intent string `json:"intent,omitempty"`
 	// SubmissionID names this submission for the caller: a repeat with the
 	// same submission id and the same file digest (a transport retry) answers
@@ -209,11 +210,27 @@ type AppInstallArgs struct {
 func (a AppInstallArgs) EffectiveIntent() string {
 	switch {
 	case a.Intent != "":
-		return a.Intent
+		return strings.TrimPrefix(a.Intent, AppInstallUnattendedPrefix)
 	case a.AllowNew:
 		return AppInstallIntentReinstall
 	}
 	return AppInstallIntentUpdateOnly
+}
+
+// AppInstallUnattendedPrefix marks an explicitly unattended install in the
+// intent ("unattended_install", "unattended_update_only",
+// "unattended_reinstall", D11, Codex verdict 5): the Worker's enrolled
+// controller (device owner) installs it, and without an eligible controller
+// the job is refused before Android shows anything. It travels in the intent,
+// not in a field of its own, because an older Hub, forwarding daemon or
+// Worker ignores an unknown field but refuses an unknown intent: such a
+// request can never turn into a prompt on the device. A Worker needs
+// proto.FeatureAndroidControllerV1 for it.
+const AppInstallUnattendedPrefix = "unattended_"
+
+// IsUnattended reports whether the caller asked for an unattended install.
+func (a AppInstallArgs) IsUnattended() bool {
+	return strings.HasPrefix(a.Intent, AppInstallUnattendedPrefix)
 }
 
 // AppInstallFrameCorrelation is the correlation id of an app_install whose
@@ -239,8 +256,12 @@ func (a AppInstallArgs) Validate() error {
 	if err := validJobID("submission_id", a.SubmissionID); err != nil {
 		return err
 	}
-	switch a.Intent {
-	case "", AppInstallIntentInstall, AppInstallIntentReinstall:
+	switch strings.TrimPrefix(a.Intent, AppInstallUnattendedPrefix) {
+	case "":
+		if a.IsUnattended() {
+			return invalid("intent", "must be install, update_only or reinstall")
+		}
+	case AppInstallIntentInstall, AppInstallIntentReinstall:
 	case AppInstallIntentUpdateOnly:
 		if a.AllowNew {
 			return invalid("allow_new", "contradicts intent update_only")

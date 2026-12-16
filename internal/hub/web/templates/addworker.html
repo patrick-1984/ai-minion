@@ -4,7 +4,8 @@
   <p><strong>Usage monitoring is part of registration for new Workers that support it.</strong> {{.Data.UsageDisclosure}}</p>
   <p>Accepting adds no permission to read or control terminals. Session sharing and personal bucket choices do not change usage coverage.</p>
 </div>
-{{template "invite_code_panel" .Data}}
+{{template "invite_code_panel" .Data}}{{if .Data.Admin}}
+{{template "dedicated_android_panel" .Data}}{{end}}
 <section class="panel" aria-labelledby="other-devices">
   <h2 id="other-devices">Other devices</h2>
   {{if .Data.Android.Text}}<h3>Android and Android TV (ADB)</h3>

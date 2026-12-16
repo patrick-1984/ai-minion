@@ -2,6 +2,7 @@ package ops
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -100,5 +101,32 @@ func TestDeviceRowsAndroidCapabilityStates(t *testing.T) {
 	}
 	if r := by["Update Minion"]; !r.Blocked || r.Reason != "updates_off" || r.Layer != "device_setting" {
 		t.Errorf("self update = %+v", r)
+	}
+}
+
+// AND-11: the controller's state is a row of its own: absent is no block,
+// ready is ready, any other state is blocked by the controller with its
+// reason and next action.
+func TestDeviceRowsController(t *testing.T) {
+	find := func(raw string) DeviceStateRow {
+		for _, r := range DeviceRows(json.RawMessage(raw)) {
+			if r.Name == "Device controller" {
+				return r
+			}
+		}
+		return DeviceStateRow{}
+	}
+	if r := find(`{"controller":{"state":"absent"}}`); r.Blocked || !strings.Contains(r.State, "not installed") {
+		t.Fatalf("absent = %+v", r)
+	}
+	if r := find(`{"controller":{"state":"ready","device_owner":true}}`); r.Blocked || r.State != "ready (device owner)" {
+		t.Fatalf("ready = %+v", r)
+	}
+	r := find(`{"controller":{"state":"unenrolled","reason":"the Hub has not confirmed the controller yet","next_action":"Nothing"}}`)
+	if !r.Blocked || r.Layer != "Minion controller" || r.State != "unenrolled" || r.NextAction != "Nothing" {
+		t.Fatalf("unenrolled = %+v", r)
+	}
+	if r := find(`{}`); r.Name != "" {
+		t.Fatalf("no controller block gave %+v", r)
 	}
 }

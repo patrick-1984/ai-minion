@@ -91,6 +91,10 @@ const (
 	ErrInternal           = "internal"             // anything else
 	ErrBridgeDown         = "bridge_unavailable"   // Worker side only: no bridge socket
 	ErrUnsupportedOS      = "unsupported_platform" // Worker side only: not Android
+	// AND-35: a transport that broke during the handshake (the pairing is
+	// kept, Minion tries again) and a bridge that could not start.
+	ErrTransport   = "transport_error"
+	ErrBridgeStart = "bridge_start_failed"
 )
 
 // Request is the one frame the Worker sends.
@@ -185,7 +189,7 @@ func (e *Error) Error() string {
 func Reason(code string) string {
 	switch code {
 	case ErrNotAvailable:
-		return "device control is not available in this build"
+		return "device control is not available: it needs the Minion controller with device control (the signed controller release), Android 12 or later"
 	case ErrDisabled:
 		return "device control is disabled; enable it in the Minion app on the device"
 	case ErrNotPaired:
@@ -212,6 +216,10 @@ func Reason(code string) string {
 		return "device control is not running: the Minion app bridge is not reachable"
 	case ErrUnsupportedOS:
 		return "device control is not available on this system (Android only)"
+	case ErrTransport:
+		return "the adb connection broke during the handshake; the pairing is kept and Minion tries again"
+	case ErrBridgeStart:
+		return "the device control bridge of the Minion app could not start; restart the Minion app"
 	}
 	return "device control failed"
 }

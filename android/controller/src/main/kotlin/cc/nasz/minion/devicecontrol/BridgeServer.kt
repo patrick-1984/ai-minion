@@ -1,18 +1,15 @@
-// Device control: the bridge socket server (Worker -> app). Filesystem Unix socket, 0600, peer uid == app uid,
-// per-start token, one operation per connection. No TCP listener anywhere.
+// Device control: the bridge (Worker -> controller). The Minion app keeps the filesystem socket the Worker dials
+// (0600, peer uid == app uid, BridgeRelay.kt in the app) and hands each connection over Binder as one end of a socket
+// pair (ControllerService TX_BRIDGE_CONNECT); this server reads one operation from it, with the per-start token.
+// The adb key, the pairing and the connection stay in the controller's UID (Codex verdict 5, D18): the raw channel
+// is the separate, dedicated-only legacy path; managed package work goes through Hub-authorized typed operations.
 // SPDX-License-Identifier: Apache-2.0
 package cc.nasz.minion.devicecontrol
 
-import android.net.LocalServerSocket
-import android.net.LocalSocket
-import android.net.LocalSocketAddress
-import android.os.Process
-import android.system.Os
-import android.system.OsConstants
+import android.os.ParcelFileDescriptor
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
-import java.io.File
 import java.io.IOException
 import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,66 +22,44 @@ interface BridgeHandler {
     fun run(op: String, request: JSONObject, sink: OutputSink): Int
 }
 
-class BridgeServer(private val socketFile: File, private val token: String, private val handler: BridgeHandler) {
+class BridgeServer(private val token: String, private val handler: BridgeHandler) {
     private val stopped = AtomicBoolean()
     private val slots = Semaphore(OpLimits.MAX_CONCURRENT)
-    private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<LocalSocket>()
-    private var bound: LocalSocket? = null
-    private var server: LocalServerSocket? = null
+    private val clients = java.util.concurrent.ConcurrentHashMap.newKeySet<ParcelFileDescriptor>()
 
-    fun start() {
-        val dir = socketFile.parentFile!!
-        check(dir.isDirectory || dir.mkdirs())
-        Os.chmod(dir.path, 448) // 0700
-        socketFile.delete()
-        check(socketFile.path.toByteArray(Charsets.UTF_8).size <= 100) { "bridge socket path too long" }
-        val s = LocalSocket(LocalSocket.SOCKET_STREAM)
-        s.bind(LocalSocketAddress(socketFile.path, LocalSocketAddress.Namespace.FILESYSTEM))
-        Os.chmod(socketFile.path, 384) // 0600
-        bound = s
-        server = LocalServerSocket(s.fileDescriptor)
-        Thread({ acceptLoop() }, "adb-bridge-accept").apply { isDaemon = true }.start()
+    /** One new connection: the far end goes to the app, this end is served on its own thread; null once stopped. */
+    fun connect(): ParcelFileDescriptor? {
+        if (stopped.get()) return null
+        val (mine, theirs) = ParcelFileDescriptor.createSocketPair().let { it[0] to it[1] }
+        clients.add(mine)
+        Thread({ serve(mine) }, "adb-bridge-client").apply { isDaemon = true }.start()
+        return theirs
     }
 
     fun stop() {
         if (!stopped.compareAndSet(false, true)) return
-        // LocalServerSocket.close() alone does not wake accept(): shut the descriptor down first.
-        runCatching { bound?.fileDescriptor?.let { Os.shutdown(it, OsConstants.SHUT_RDWR) } }
-        runCatching { server?.close() }
-        runCatching { bound?.close() }
         for (c in clients) runCatching { c.close() }
-        socketFile.delete()
     }
 
-    private fun acceptLoop() {
-        while (!stopped.get()) {
-            val client = try { server?.accept() ?: return } catch (_: IOException) { if (stopped.get()) return else continue }
-            if (stopped.get()) { runCatching { client.close() }; return }
-            Thread({ serve(client) }, "adb-bridge-client").apply { isDaemon = true }.start()
-        }
-    }
-
-    private fun serve(client: LocalSocket) {
-        clients.add(client)
+    private fun serve(client: ParcelFileDescriptor) {
         try {
-            client.use { c ->
-                if (c.peerCredentials.uid != Process.myUid()) return
-                val out = DataOutputStream(c.outputStream)
-                val inp = DataInputStream(c.inputStream)
-                c.soTimeout = 5_000
-                val (channel, payload) = try { BridgeFrames.read(inp, 256 * 1024) } catch (_: IOException) { return }
-                c.soTimeout = 0
-                val request = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull()
-                if (channel != BridgeFrames.CONTROL || request == null) return error(out, "bad_request", "expected one JSON request")
-                if (!BridgeToken.matches(token, request.optString("token", ""))) return error(out, "bad_token", "bridge token mismatch")
-                when (val op = request.optString("op")) {
-                    "status" -> control(out, handler.status().put("type", "status"))
-                    "disable" -> {
-                        handler.disable(request.optString("reason", "worker"))
-                        control(out, JSONObject().put("type", "ok"))
+            ParcelFileDescriptor.AutoCloseInputStream(client).use { input ->
+                val out = DataOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(client.dup()))
+                val inp = DataInputStream(input)
+                out.use {
+                    val (channel, payload) = try { BridgeFrames.read(inp, 256 * 1024) } catch (_: IOException) { return }
+                    val request = runCatching { JSONObject(String(payload, Charsets.UTF_8)) }.getOrNull()
+                    if (channel != BridgeFrames.CONTROL || request == null) return error(out, "bad_request", "expected one JSON request")
+                    if (!BridgeToken.matches(token, request.optString("token", ""))) return error(out, "bad_token", "bridge token mismatch")
+                    when (val op = request.optString("op")) {
+                        "status" -> control(out, handler.status().put("type", "status"))
+                        "disable" -> {
+                            handler.disable(request.optString("reason", "worker"))
+                            control(out, JSONObject().put("type", "ok"))
+                        }
+                        "shell", "screencap", "input" -> runOp(op, request, inp, out)
+                        else -> error(out, "bad_request", "unknown op")
                     }
-                    "shell", "screencap", "input" -> runOp(op, request, inp, out)
-                    else -> error(out, "bad_request", "unknown op")
                 }
             }
         } catch (_: Exception) {

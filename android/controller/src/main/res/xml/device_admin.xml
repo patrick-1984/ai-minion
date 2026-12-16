@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The device owner needs no legacy device-admin policy; its package and install authority come from device owner. -->
+<device-admin>
+    <uses-policies />
+</device-admin>

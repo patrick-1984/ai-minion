@@ -7,11 +7,12 @@ This file is the contract between the app (Kotlin, `cc.nasz.minion.devicecontrol
 
 | Build | Device control |
 |---|---|
-| any build without `-PminionDeviceControl=true` (all normal releases) | `BuildConfig.DEVICE_CONTROL = false`. No provider, no screen, no `SYSTEM_ALERT_WINDOW`, no `libminion_spake2.so`, no bridge socket, no token, no `MINION_ADB_BRIDGE_SOCKET`. The Kotlin classes are compiled in but unreachable (no manifest entry, the only UI button is behind the constant). |
-| `-PminionDeviceControl=true` (gate RC, release or debug) | Overlay manifest `app/src/deviceControl/AndroidManifest.xml` is merged; the SPAKE2 JNI shim is built for `arm64-v8a` and `armeabi-v7a`. Still off until the owner enables it on the device. Needs API 31+. |
+| the Minion app (Worker) | Never has device control parts: no provider, no screen, no `SYSTEM_ALERT_WINDOW`, no `libminion_spake2.so`, no adb key. It keeps the bridge socket and relays each connection to the controller (`BridgeRelay.kt`). |
+| the Minion controller, release (`scripts/android/build-controller-apk.sh`, `-PminionDeviceControl=true`) | Overlay manifest `controller/src/deviceControl/AndroidManifest.xml` is merged; the SPAKE2 JNI shim is built for `arm64-v8a` and `armeabi-v7a`; the adb key and pairing live in the controller's UID. Still off until the owner enables it on the device. Needs API 31+. |
+| the controller, development build without the NDK | `BuildConfig.DEVICE_CONTROL = false`: no device control parts. |
 
 ```
-./gradlew :app:assembleRelease -PminionDeviceControl=true [-PminionBoringsslDir=<checkout of 0.20261020.0>]
+./gradlew :controller:assembleRelease -PminionDeviceControl=true [-PminionBoringsslDir=<checkout of 0.20261020.0>]
 ./gradlew :app:testDebugUnitTest -PminionSpake2HostLib=<host build>/libminion_spake2.so   # host build: see app/src/main/cpp/CMakeLists.txt
 ```
 

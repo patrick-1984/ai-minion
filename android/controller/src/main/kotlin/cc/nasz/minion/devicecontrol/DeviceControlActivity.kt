@@ -1,6 +1,8 @@
-// Device control screen (D-pad): enable with the plain statement, the transport in use (legacy adb on 127.0.0.1:5555
-// or Wireless debugging TLS) and the first-connection hint for the TV dialog, pair through the overlay keypad, manual
-// connection port, status, disable, Forget guidance. Declared only in -PminionDeviceControl=true builds and not
+// Device control screen (D-pad): enable with one action and the plain statement inline, the transport in use (legacy
+// adb on 127.0.0.1:5555 or Wireless debugging TLS) and the first-connection hint for the TV dialog; Pair is the one
+// local action of the optional paired path (AND-33): in-app code entry with Settings beside it on a tablet, the
+// overlay keypad only as a TV convenience where Android allows it; manual connection port, status, disable, Forget
+// guidance. Managed package operations need none of this (the Minion controller). Declared only in -PminionDeviceControl=true builds and not
 // exported; MainActivity shows its button only when DeviceControl.available.
 // SPDX-License-Identifier: Apache-2.0
 package cc.nasz.minion.devicecontrol
@@ -12,7 +14,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -69,8 +70,8 @@ class DeviceControlActivity : Activity() {
         status = label("", 22f, mint, true); page.addView(status)
         detail = label("", 16f, ink); page.addView(detail)
         notice = label("", 16f, Color.parseColor("#F3C969")); page.addView(notice)
-        enable = button("Enable device control") { confirmEnable() }
-        pair = button("Pair Wireless debugging (type the code from Settings)") { startPairing() }
+        enable = button("Enable device control") { notice.text = control.enable() ?: ""; render() }
+        pair = button("Pair Wireless debugging") { startPairing() }
         port = button("Wireless debugging connection port") { askPort() }
         disable = button("Disable device control") { control.disable("app"); notice.text = control.forgetGuidance() }
         forget = button("How to remove the authorization from Android") {
@@ -79,7 +80,9 @@ class DeviceControlActivity : Activity() {
         }
         for (b in listOf(enable, pair, port, disable, forget)) page.addView(b, row(10))
         page.addView(label(
-            "Uses adb on 127.0.0.1:5555 when this TV has it (no Wi-Fi needed; the first connection asks \"Allow debugging?\" " +
+            "Sessions of this Worker get shell-level control of this device (install apps, change settings, read the screen, " +
+                "send key presses) while adb is on; disable it here or on the Hub at any time. " +
+                "Uses adb on 127.0.0.1:5555 when this TV has it (no Wi-Fi needed; the first connection asks \"Allow debugging?\" " +
                 "on the TV once, tick \"Always allow\"). Otherwise Wireless debugging, which needs Wi-Fi and a pairing. " +
                 "Only for a dedicated Worker that is not shared.",
             15f, ink), row(16))
@@ -106,33 +109,19 @@ class DeviceControlActivity : Activity() {
         }
         val on = control.enabled
         enable.visibility = if (on) View.GONE else View.VISIBLE
-        pair.visibility = if (on) View.VISIBLE else View.GONE
+        // AND-33: Pair is offered whenever the paired path is not ready, also before Enable (it enables first).
+        pair.visibility = if (PairingRoute.offerPair(control.paired, control.state == DcState.READY) || on) View.VISIBLE else View.GONE
         port.visibility = if (on) View.VISIBLE else View.GONE
         disable.visibility = if (on) View.VISIBLE else View.GONE
         if (currentFocus == null) listOf(enable, pair).firstOrNull { it.visibility == View.VISIBLE }?.requestFocus()
     }
 
-    private fun confirmEnable() {
-        AlertDialog.Builder(this)
-            .setTitle("Enable device control?")
-            .setMessage(
-                "Sessions of this Worker get shell-level control of this TV (install apps, change settings, read the " +
-                    "screen, send key presses) while adb is on (adb on 127.0.0.1:5555 or Wireless debugging).\n\nOnly for a dedicated Worker that is not shared. " +
-                    "You can disable it here or on the Hub at any time."
-            )
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Enable") { _, _ -> notice.text = control.enable() ?: ""; render() }
-            .show()
-    }
-
     private fun startPairing() {
-        if (!Settings.canDrawOverlays(this)) {
-            notice.text = "Allow \"Display over other apps\" for Minion, then press Pair again. It is used only while pairing."
-            runCatching {
-                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-            }.onFailure {
-                notice.text = "This device hides \"Display over other apps\". See the Minion guide for the one-time PC step."
-            }
+        if (!control.enabled) control.enable()?.let { notice.text = it; render(); return }
+        val television = getSystemService(android.app.UiModeManager::class.java)?.currentModeType ==
+            android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        if (PairingRoute.choose(television, Settings.canDrawOverlays(this)) == PairingRoute.Way.IN_APP) {
+            pairInApp()
             return
         }
         val o = PairingOverlay(this, control) { result ->
@@ -146,6 +135,57 @@ class DeviceControlActivity : Activity() {
         overlay = o
         notice.text = "Now open Settings > Developer options > Wireless debugging > Pair device with pairing code."
         runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+    }
+
+    /**
+     * AND-33: normal in-app code entry. Settings opens beside Minion where the device supports split screen (a
+     * tablet); the code and the pairing port are typed here. No overlay and no other permission.
+     */
+    private fun pairInApp() {
+        control.startPairing()
+        runCatching {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        val code = EditText(this).apply {
+            hint = "Pairing code (6 digits)"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(6))
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        }
+        val portField = EditText(this).apply {
+            hint = "Pairing port"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(5))
+            isSaveEnabled = false
+            control.pairingPortHint()?.let { setText(it.toString()) }
+        }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), 0); addView(code); addView(portField) }
+        notice.text = "In Settings: Developer options > Wireless debugging > Pair device with pairing code. Type the code and the port here."
+        AlertDialog.Builder(this)
+            .setTitle("Pair Wireless debugging")
+            .setView(box)
+            .setNegativeButton("Cancel") { _, _ -> control.stopPairing() }
+            .setPositiveButton("Pair") { _, _ ->
+                val p = portField.text.toString().trim().toIntOrNull()
+                val digits = code.text.toString().trim().toCharArray()
+                code.text.clear()
+                if (p == null || !EndpointChooser.validPort(p) || digits.size != 6) {
+                    digits.fill('\u0000')
+                    control.stopPairing()
+                    notice.text = "Type the 6-digit code and the pairing port shown in Settings."
+                    return@setPositiveButton
+                }
+                control.pair(p, digits) { error ->
+                    main.post {
+                        control.stopPairing()
+                        notice.text = error ?: "Paired as ${AdbKeys.NAME}."
+                        render()
+                    }
+                }
+            }
+            .show()
     }
 
     private fun askPort() {

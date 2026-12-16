@@ -46,6 +46,10 @@ type AppJobArgs struct {
 	// Result is the job's result (ops.AppInstallResult as JSON).
 	Revision int             `json:"revision,omitempty"`
 	Result   json.RawMessage `json:"result,omitempty"`
+	// Controller is the controller's signed statement: the enrollment
+	// (kind controller_enroll), the facts of a managed install (kind
+	// managed_authorize) or its result (kind result). See controller.go.
+	Controller *ControllerSigned `json:"controller,omitempty"`
 }
 
 // AppJobAnswer is the result of [OpAppJobV1]. For authorize, Allowed says
@@ -57,6 +61,12 @@ type AppJobAnswer struct {
 	Code    string `json:"code,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	Acked   int    `json:"acked,omitempty"`
+	// Authorization is the Hub's signed authorization of a managed install
+	// (kind managed_authorize, when Allowed).
+	Authorization *ControllerAuthorization `json:"authorization,omitempty"`
+	// Controller says how the Hub took a controller statement: verified or
+	// unverified (kind result), enrolled (kind controller_enroll).
+	Controller string `json:"controller,omitempty"`
 }
 
 // Refusal codes of an authorize answer.

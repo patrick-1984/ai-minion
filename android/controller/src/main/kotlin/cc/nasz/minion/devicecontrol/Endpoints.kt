@@ -26,12 +26,16 @@ object EndpointChooser {
      * address is one of this device's own addresses; records of other devices are ignored; several local
      * candidates with different ports are ambiguous and never auto-dialled.
      */
-    fun choose(manualPort: Int?, services: Collection<AdbService>, own: Set<InetAddress>): EndpointChoice {
-        if (manualPort != null && validPort(manualPort)) return EndpointChoice.Port(manualPort, "manual")
-        val ports = services.filter { s -> validPort(s.port) && s.addresses.any { it in own } }.map { it.port }.toSet()
-        return when (ports.size) {
-            0 -> EndpointChoice.None
-            1 -> EndpointChoice.Port(ports.first(), "nsd")
+    fun choose(manualPort: Int?, services: Collection<AdbService>, own: Set<InetAddress>,
+               retired: (Int) -> Boolean = { false }, lastVerified: Int? = null): EndpointChoice {
+        // AND-34: a manual port that just failed is retired for a while; discovery takes over meanwhile.
+        if (manualPort != null && validPort(manualPort) && !retired(manualPort)) return EndpointChoice.Port(manualPort, "manual")
+        val ports = services.filter { s -> validPort(s.port) && s.addresses.any { it in own } && !retired(s.port) }.map { it.port }.toSet()
+        return when {
+            ports.isEmpty() -> EndpointChoice.None
+            ports.size == 1 -> EndpointChoice.Port(ports.first(), "nsd")
+            // Several records of this device: the one that verified last is the same device's endpoint.
+            lastVerified != null && lastVerified in ports -> EndpointChoice.Port(lastVerified, "nsd")
             else -> EndpointChoice.Ambiguous(ports.size)
         }
     }
@@ -56,6 +60,9 @@ class NsdWatcher(context: Context, private val type: String, private val onChang
     private var listener: NsdManager.DiscoveryListener? = null
 
     val services: Collection<AdbService> get() = found.values
+
+    /** AND-34: false once discovery failed to start or was stopped (a retained watcher is restarted). */
+    val active: Boolean @Synchronized get() = listener != null
 
     @Synchronized
     fun start() {

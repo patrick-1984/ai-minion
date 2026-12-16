@@ -99,6 +99,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
     private var lastStatus = ""
     private var lastError = ""
     private var ticking = false
+    /** The Hub authorizes managed installs (the hand-off's hub_controller). */
+    private var hubController = false
 
     init {
         work.execute { safely { recover() } }
@@ -152,6 +154,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         return runCatching {
             val json = JSONObject(file.readText(UTF_8))
             if (json.optInt("schema", 0) != 2) return null
+            hubController = json.optBoolean("hub_controller", false)
             val list = json.optJSONArray("jobs") ?: JSONArray()
             (0 until list.length()).mapNotNull { i ->
                 val o = list.optJSONObject(i) ?: return@mapNotNull null
@@ -162,6 +165,9 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                     size = o.optLong("size", 0),
                     intent = AppInstallChecks.intentOf(o.optString("intent"), o.optBoolean("allow_new", false)),
                     cancel = o.optBoolean("cancel", false), confirmDeadlineMs = o.optLong("confirm_deadline_ms", DEFAULT_CONFIRM),
+                    unattended = o.optBoolean("unattended", false),
+                    authorization = o.optJSONObject("controller_authorization")?.toString().orEmpty(),
+                    source = o.optString("source"),
                 )
             }
         }.getOrNull()
@@ -195,9 +201,13 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                 h != null && h.cancel -> withdraw(job, AppJobState.CANCELLED, "cancelled", "cancelled_by_caller")
                 h != null && AppJobRules.confirmationExpired(job, h.confirmDeadlineMs, now) -> withdraw(job, AppJobState.EXPIRED,
                     "nobody confirmed the install on the device in time", "confirmation_expired")
-                job.state == AppJobState.INSTALLING && job.committed && job.committedAt > 0 && now - job.committedAt > RESULT_TIMEOUT ->
-                    noResult(job)
+                job.state == AppJobState.INSTALLING && job.committed && !job.managed && job.committedAt > 0 &&
+                    now - job.committedAt > RESULT_TIMEOUT -> noResult(job)
             }
+        }
+        // Managed jobs (AND-05): the Hub's authorization goes to the controller, its outcome comes back.
+        for (job in jobs.values.toList()) {
+            if (job.managed && !job.final) advanceManaged(job, byId[job.id])
         }
         // New jobs (or a new generation of one) are taken.
         for (h in handoff.orEmpty()) {
@@ -247,6 +257,21 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             finish(job, AppJobState.REFUSED, it, "refused_by_check")
             return
         }
+        // AND-05 managed path, D11: an eligible controller installs under its own authority; an explicitly
+        // unattended job without one is refused before anything shows on the device.
+        val local = h.source == "local"
+        val controllerReady = !local && (hubController || h.unattended) && ControllerClient.get(app).state().ready
+        when (ManagedRoute.route(h.unattended, hubController, controllerReady, local)) {
+            ManagedRoute.Route.REFUSE -> {
+                finish(job, AppJobState.REFUSED, ManagedRoute.REQUIRED_REASON, ManagedRoute.REQUIRED_CODE)
+                return
+            }
+            ManagedRoute.Route.MANAGED -> {
+                stageManaged(job, h)
+                return
+            }
+            ManagedRoute.Route.ORDINARY -> Unit
+        }
         val staged = stagedCopy(job.id)
         // One copy of the APK, the bytes the Worker hashed, is what is
         // checked, reported and installed.
@@ -289,6 +314,86 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                     "already_installed")
             AppInstallChecks.Decision.Install -> install(job, h, staged)
         }
+    }
+
+    // ---- the managed path (AND-05, plan Operation flow item 4) ------------------
+
+    /**
+     * Hands the Worker's staged copy to the controller read-only; the controller copies it once, decides with
+     * its own view of the installed packages and signs the facts it read. The facts wait for the Hub's
+     * authorization (the Worker asks the Hub); nothing is shown on the device.
+     */
+    private fun stageManaged(job: AppJob, h: HandoffJob) {
+        val answer = ControllerClient.get(app).stage(job.id, job.generation, File(h.path), h.size, h.sha256, h.intent)
+        if (answer == null) {
+            finish(job.copy(managed = true), AppJobState.FAILED, "the device's Minion controller did not answer", "controller_unreachable")
+            return
+        }
+        applyControllerJob(job.copy(managed = true), answer)
+    }
+
+    /** One step of a managed job: commit with the Hub's authorization, then poll the controller's outcome. */
+    private fun advanceManaged(job: AppJob, h: HandoffJob?) {
+        val client = ControllerClient.get(app)
+        when {
+            job.committed || job.state == AppJobState.INSTALLING -> client.job(job.id)?.let { applyControllerJob(job, it) }
+            job.state == AppJobState.CHECKING && job.facts.isNotEmpty() && h != null && h.generation == job.generation &&
+                h.authorization.isNotEmpty() && !h.cancel -> {
+                val answer = client.commit(job.id, job.generation, h.authorization) ?: return
+                applyControllerJob(job, answer)
+            }
+        }
+    }
+
+    /** Takes a controller answer (a job or a refusal) into [job]. */
+    private fun applyControllerJob(job: AppJob, answer: String) {
+        val o = runCatching { JSONObject(answer) }.getOrNull()
+        if (o == null) {
+            finish(job, AppJobState.FAILED, "the controller's answer cannot be read", "controller_unreadable")
+            return
+        }
+        val code = o.optString("code")
+        val reason = o.optString("reason")
+        val state = o.optString("state")
+        if (state.isEmpty()) {
+            // A refusal of the call itself.
+            when {
+                ManagedRoute.restage(code, reason) -> set(job.copy(state = AppJobState.QUEUED, facts = "", reason = reason, reasonCode = code))
+                code == "controller_busy" -> Unit
+                code == "digest_mismatch" || code == "authorization_refused" || code == "caller_refused" ->
+                    finish(job, AppJobState.REFUSED, reason.ifEmpty { "the controller refused the install" }, code.ifEmpty { "refused_by_check" })
+                else -> finish(job, AppJobState.FAILED, reason.ifEmpty { "the controller could not install it" }, code.ifEmpty { "controller_failed" })
+            }
+            return
+        }
+        val facts = o.optJSONObject("facts")
+        val result = o.optJSONObject("result")
+        var j = job.copy(managed = true, facts = facts?.toString() ?: job.facts, result = result?.toString() ?: job.result)
+        // The facts the controller read itself are what the app reports.
+        (factsPayload(result) ?: factsPayload(facts))?.let { p ->
+            j = j.copy(packageName = p.optString("package").ifEmpty { j.packageName },
+                versionCode = p.optLong("version_code").takeIf { it > 0 } ?: j.versionCode,
+                versionName = p.optString("version_name").ifEmpty { j.versionName },
+                signer = p.optJSONArray("signers")?.let { a -> (0 until a.length()).map { a.optString(it) }.sorted().joinToString(",") }
+                    ?.ifEmpty { null } ?: j.signer,
+                installedCode = p.optLong("installed_version_code").takeIf { it > 0 } ?: j.installedCode)
+        }
+        val final = ManagedRoute.finalState(state)
+        when {
+            final != null -> {
+                if (final == AppJobState.INSTALLED) rememberInstalled(j.packageName)
+                finish(j.copy(committed = j.committed || state == "installed"), final, reason, code, abandonSession = false)
+            }
+            state == "committing" -> set(j.copy(state = AppJobState.INSTALLING, committed = true,
+                committedAt = j.committedAt.takeIf { it > 0 } ?: System.currentTimeMillis(), reason = "the controller is installing it", reasonCode = ""))
+            state == "staged" -> if (j.state != AppJobState.CHECKING || j.reasonCode != AWAITING) {
+                set(j.copy(state = AppJobState.CHECKING, reason = "waits for the Hub's authorization of the managed install", reasonCode = AWAITING))
+            } else set(j)
+        }
+    }
+
+    private fun factsPayload(signed: JSONObject?): JSONObject? = signed?.optString("payload")?.takeIf { it.isNotEmpty() }?.let {
+        runCatching { JSONObject(String(java.util.Base64.getDecoder().decode(it), UTF_8)) }.getOrNull()
     }
 
     private fun install(start: AppJob, h: HandoffJob, staged: File) {
@@ -439,7 +544,11 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
             inbox.pending().filter { it.first.name in delivering }.map { it.second.session }.toSet() + inFlightSessions
         }
         for (job in jobs.values.toList()) {
-            if (!job.final && !SelfUpdateRules.deliveringFor(job.sessionId, inFlight)) {
+            if (job.final) continue
+            // A managed job: the controller keeps it across restarts; a committed one is settled by polling it,
+            // one waiting for the Hub keeps its facts.
+            if (job.managed) continue
+            if (!SelfUpdateRules.deliveringFor(job.sessionId, inFlight)) {
                 recoverOne(job, inHandoff = handoff[job.id]?.generation == job.generation)
             }
         }
@@ -575,6 +684,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
     private fun actionKey(job: AppJob) = "app:${job.id}:${job.sessionId}"
 
     private fun finish(job: AppJob, state: String, reason: String, code: String, abandonSession: Boolean = true) {
+        // A managed job that the controller has not committed is cancelled there too (only that job).
+        if (job.managed && !job.committed && job.result.isEmpty()) runCatching { ControllerClient.get(app).cancel(job.id) }
         // A session waiting for a confirmation is still abandoned; one that
         // Android is installing is not (its result comes as it comes).
         if (abandonSession && job.sessionId >= 0 && (!job.committed || job.state == AppJobState.WAITING)) abandon(job.sessionId)
@@ -614,6 +725,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                     installedCode = o.optLong("installed_code"), newInstall = o.optBoolean("new_install"),
                     sessionId = o.optInt("session", -1), committed = o.optBoolean("committed"), committedAt = o.optLong("committed_at"),
                     waitingSince = o.optLong("waiting_since"), updatedAt = o.optLong("updated_at"), recreated = o.optBoolean("recreated"),
+                    managed = o.optBoolean("managed"), facts = o.optString("facts"), result = o.optString("result"),
                     sha256 = o.optString("sha256"),
                 )
             }
@@ -629,7 +741,8 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                 .put("version_name", j.versionName).put("label", j.label).put("signer", j.signer)
                 .put("installed_code", j.installedCode).put("new_install", j.newInstall).put("session", j.sessionId)
                 .put("committed", j.committed).put("committed_at", j.committedAt).put("waiting_since", j.waitingSince)
-                .put("updated_at", j.updatedAt).put("recreated", j.recreated).put("sha256", j.sha256))
+                .put("updated_at", j.updatedAt).put("recreated", j.recreated).put("sha256", j.sha256)
+                .put("managed", j.managed).put("facts", j.facts).put("result", j.result))
         }
         try {
             ensureStageDir()
@@ -683,7 +796,13 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                 .put("id", j.id).put("generation", j.generation).put("state", j.state).put("reason", reasonLine(j))
                 .put("reason_code", j.reasonCode).put("package", j.packageName).put("version_code", j.versionCode)
                 .put("version_name", j.versionName).put("label", j.label).put("signer_sha256", j.signer)
-                .put("installed_version_code", j.installedCode).put("new_install", j.newInstall))
+                .put("installed_version_code", j.installedCode).put("new_install", j.newInstall)
+                .apply {
+                    // The controller's signed statements (managed path): the facts while the Hub's authorization is
+                    // awaited, the result once final.
+                    if (j.facts.isNotEmpty() && !j.final && !j.committed) runCatching { put("controller_facts", JSONObject(j.facts)) }
+                    if (j.result.isNotEmpty()) runCatching { put("controller_result", JSONObject(j.result)) }
+                })
         }
         val json = JSONObject()
             .put("schema", 2)
@@ -814,6 +933,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         private const val DEFAULT_CONFIRM = 30 * 60_000L
         private const val KEEP_FINISHED = 10 * 60_000L
         private const val TICK = 1_000L
+        private const val AWAITING = "awaiting_hub_authorization"
         private val RECREATING = setOf(AppJobState.CLOSING, AppJobState.RECREATE)
 
         @SuppressLint("StaticFieldLeak") // the application context only

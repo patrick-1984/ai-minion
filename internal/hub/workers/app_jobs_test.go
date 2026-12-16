@@ -294,7 +294,7 @@ func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
 	ctx := context.Background()
 
 	// Outcome before the answer.
-	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-fast"); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-fast", ""); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(ops.AppInstallResult{JobID: "j-fast", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled, SHA256: digest})
@@ -309,7 +309,7 @@ func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
 	}
 
 	// Lost answer: the first authorize binds the job.
-	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-lost"); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-lost", ""); err != nil {
 		t.Fatal(err)
 	}
 	auth, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobAuthorize, JobID: "j-lost", SubmissionID: "sub-lost", SHA256: digest})

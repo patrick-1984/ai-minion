@@ -151,6 +151,13 @@ func initRoute(ctx context.Context, env *Env) error {
 			return fmt.Errorf("route: %w", err)
 		}
 	}
+	// Managed package operations through the Android controller (AND-12,
+	// AND-14): the dispatcher decides app_install on the named Worker; the
+	// Router refuses sessions and signs the operation for the enrolled
+	// controller.
+	if err := api.RegisterWorkerOp(handlers, ops.OpDevicePackages, rt); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
 	// Kept sessions (v0.24.0): session_keep_set is a session write routed
 	// like set_task (the dispatcher decides operate on the named session; a
 	// Worker that does not serve it answers unsupported_op).

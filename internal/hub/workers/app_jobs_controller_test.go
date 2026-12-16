@@ -1,0 +1,365 @@
+package workers
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/controllerauth"
+	"github.com/patrick-1984/ai-minion/internal/hub/audit"
+	"github.com/patrick-1984/ai-minion/internal/hub/authz"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+type fakeControllerStore struct {
+	mu       sync.Mutex
+	bindings map[string]store.ControllerBindingRow // by secret hash
+	ctl      map[string]store.AndroidControllerRow
+}
+
+func (f *fakeControllerStore) AndroidController(_ context.Context, w string) (store.AndroidControllerRow, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.ctl[w]
+	return c, ok, nil
+}
+
+func (f *fakeControllerStore) ClaimControllerBinding(_ context.Context, hash, owner string, now time.Time, c store.AndroidControllerRow,
+	audit func(store.Execer) error) (store.AndroidControllerRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.bindings[hash]
+	if !ok || !b.UsedAt.IsZero() || now.After(b.ExpiresAt) || b.OwnerID != owner {
+		return c, store.ErrControllerBindingInvalid
+	}
+	if _, ok := f.ctl[c.WorkerID]; ok {
+		return c, store.ErrControllerEnrolled
+	}
+	if audit != nil {
+		if err := audit(nil); err != nil {
+			return c, err
+		}
+	}
+	b.UsedAt, b.WorkerID = now, c.WorkerID
+	f.bindings[hash] = b
+	c.BindingID = b.ID
+	f.ctl[c.WorkerID] = c
+	return c, nil
+}
+
+type ctlHub struct {
+	root ed25519.PublicKey
+	op   *identity.Key
+	cert *identity.HubCert
+}
+
+func newCtlHub(t *testing.T) ctlHub {
+	t.Helper()
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	op, _ := identity.GenerateKey()
+	now := time.Now().UnixMilli()
+	cert, err := identity.IssueHubCert(priv, op.Public(), 1, now-1000, now+24*3600*1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctlHub{root: pub, op: op, cert: cert}
+}
+
+func (h ctlHub) signer() HubSigner {
+	return func() (*identity.Key, *identity.HubCert, ed25519.PublicKey, error) { return h.op, h.cert, h.root, nil }
+}
+
+func newControllerKey(t *testing.T) (*ecdsa.PrivateKey, []byte) {
+	t.Helper()
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	spki, _ := x509.MarshalPKIXPublicKey(&k.PublicKey)
+	return k, spki
+}
+
+func signed(t *testing.T, k *ecdsa.PrivateKey, purpose string, v any) *proto.ControllerSigned {
+	t.Helper()
+	raw, _ := json.Marshal(v)
+	s, err := controllerauth.SignController(k, purpose, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// Plan "One-time setup and authority" items 2 and 4: the controller key is
+// bound once with the QR code's single-use binding and this Hub's root; a
+// managed install is authorized only for the enrolled key's facts of the job
+// the Hub routed, after the original authority was re-decided; the
+// authorization verifies against the root and binds the facts, the intent,
+// the key, the enrollment and the job; results are verified against the key.
+func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
+	ctx := context.Background()
+	worker := ops.NewUUIDv7()
+	st := &fakeAppJobStore{rows: map[string]store.AppInstallJobRow{},
+		workers: map[string]store.WorkerRow{worker: {ID: worker, OwnerID: "u-alice"}}}
+	cs := &fakeControllerStore{bindings: map[string]store.ControllerBindingRow{
+		controllerauth.HashBinding("secret-1"): {ID: "b-1", OwnerID: "u-alice", ExpiresAt: time.Now().Add(time.Hour)},
+	}, ctl: map[string]store.AndroidControllerRow{}}
+	au := &fakeAppAudit{}
+	revoked := ""
+	aj := NewAppJobs(st, au, func(context.Context, store.AppInstallJobRow) string { return revoked }, nil)
+	hub := newCtlHub(t)
+	w := store.WorkerRow{ID: worker, OwnerID: "u-alice"}
+	ask := func(a proto.AppJobArgs) proto.AppJobAnswer {
+		t.Helper()
+		raw, _ := json.Marshal(a)
+		ans, perr := aj.handle(ctx, w, raw)
+		if perr != nil {
+			t.Fatalf("%s: %v", a.Kind, perr)
+		}
+		return ans
+	}
+	k, spki := newControllerKey(t)
+	enroll := proto.ControllerEnrollPayload{V: 1, Binding: "secret-1", Key: spki, HubRoot: hub.root,
+		Package: "cc.nasz.minion.controller", VersionCode: 1, DeviceOwner: true}
+	enrollArgs := proto.AppJobArgs{Kind: proto.AppJobControllerEnroll, Controller: signed(t, k, proto.ControllerPurposeEnroll, enroll)}
+
+	// A Hub without the controller refuses (an older Hub's answer is an
+	// error the Worker falls back on).
+	if ans := ask(enrollArgs); ans.Allowed || ans.Code != proto.ControllerNotEnrolled {
+		t.Fatalf("no controller part: %+v", ans)
+	}
+	aj.SetController(cs, hub.signer(), nil)
+
+	// Another Hub's root is refused.
+	other := enroll
+	other.HubRoot = make([]byte, 32)
+	if ans := ask(proto.AppJobArgs{Kind: proto.AppJobControllerEnroll, Controller: signed(t, k, proto.ControllerPurposeEnroll, other)}); ans.Allowed || ans.Code != proto.ControllerBindingInvalid {
+		t.Fatalf("other root: %+v", ans)
+	}
+	if ans := ask(enrollArgs); !ans.Allowed || ans.Controller != "enrolled" {
+		t.Fatalf("enroll: %+v", ans)
+	}
+	// A repeat (lost answer) is fine; another key is refused.
+	if ans := ask(enrollArgs); !ans.Allowed {
+		t.Fatalf("repeat: %+v", ans)
+	}
+	k2, spki2 := newControllerKey(t)
+	e2 := enroll
+	e2.Key = spki2
+	if ans := ask(proto.AppJobArgs{Kind: proto.AppJobControllerEnroll, Controller: signed(t, k2, proto.ControllerPurposeEnroll, e2)}); ans.Allowed || ans.Code != proto.ControllerAlreadyEnrolled {
+		t.Fatalf("second key: %+v", ans)
+	}
+	if len(au.events) != 1 || au.events[0].Action != AuditActionControllerEnroll {
+		t.Fatalf("audit = %+v", au.events)
+	}
+
+	// The job: routed with intent install by alice.
+	digest := strings.Repeat("ab", 32)
+	aj.Record(ctx, worker, authz.NewSessionPrincipal("u-alice"), "", authz.FileBasis{}, "sub-1",
+		ops.AppInstallResult{JobID: "j1", SHA256: digest, Intent: ops.AppInstallIntentInstall})
+	facts := proto.ControllerFactsPayload{V: 1, JobID: "j1", Generation: 1, Nonce: []byte("0123456789abcdef"),
+		Package: "org.example.notepad", VersionCode: 3, Signers: []string{strings.Repeat("cd", 32)}, SHA256: digest,
+		Size: 100, KeyID: controllerauth.KeyID(spki), DeviceOwner: true}
+	authArgs := func(f proto.ControllerFactsPayload, key *ecdsa.PrivateKey) proto.AppJobArgs {
+		return proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: f.JobID, SHA256: f.SHA256, SubmissionID: "sub-1",
+			Controller: signed(t, key, proto.ControllerPurposeFacts, f)}
+	}
+	ans := ask(authArgs(facts, k))
+	if !ans.Allowed || ans.Authorization == nil {
+		t.Fatalf("managed authorize: %+v", ans)
+	}
+	p, err := controllerauth.VerifyOp(hub.root, ans.Authorization, time.Now().UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := controllerauth.MatchInstall(p, facts, worker, "b-1"); err != nil {
+		t.Fatal(err)
+	}
+	if p.Intent != ops.AppInstallIntentInstall || p.Actor != "user:u-alice" {
+		t.Fatalf("payload = %+v", p)
+	}
+
+	// Refusals: facts signed by another key, other bytes than the job's,
+	// no device owner, a revoked actor.
+	if ans := ask(authArgs(facts, k2)); ans.Allowed || ans.Code != proto.ControllerBadSignature {
+		t.Fatalf("other key: %+v", ans)
+	}
+	f2 := facts
+	f2.SHA256 = strings.Repeat("ef", 32)
+	if ans := ask(authArgs(f2, k)); ans.Allowed || ans.Code != proto.AppJobDigestMismatch {
+		t.Fatalf("other bytes: %+v", ans)
+	}
+	f3 := facts
+	f3.DeviceOwner = false
+	if ans := ask(authArgs(f3, k)); ans.Allowed || ans.Code != proto.ControllerFactsMismatch {
+		t.Fatalf("no owner: %+v", ans)
+	}
+	revoked = "the person who asked may no longer install apps on this Worker"
+	if ans := ask(authArgs(facts, k)); ans.Allowed || ans.Code != proto.AppJobRevoked {
+		t.Fatalf("revoked: %+v", ans)
+	}
+	revoked = ""
+
+	// Results: a verified controller result is recorded as verified; an
+	// outcome without one, or with a forged one, as unverified.
+	result := func(rev int, phase string, ctl *proto.ControllerSigned) proto.AppJobArgs {
+		raw, _ := json.Marshal(ops.AppInstallResult{JobID: "j1", Phase: phase, SHA256: digest, Package: "org.example.notepad"})
+		return proto.AppJobArgs{Kind: proto.AppJobResult, JobID: "j1", SubmissionID: "sub-1", Revision: rev, Result: raw, Controller: ctl}
+	}
+	good := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpInstall,
+		ID: "j1", Generation: 1, KeyID: controllerauth.KeyID(spki), Outcome: proto.ControllerInstalled, SHA256: digest, AtMS: 1})
+	if ans := ask(result(1, ops.AppJobInstalled, good)); ans.Acked != 1 {
+		t.Fatalf("result: %+v", ans)
+	}
+	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerVerifiedDetail) {
+		t.Fatalf("detail = %q", d)
+	}
+	forged := signed(t, k2, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpInstall,
+		ID: "j1", KeyID: controllerauth.KeyID(spki2), Outcome: proto.ControllerInstalled, AtMS: 1})
+	if ans := ask(result(2, ops.AppJobInstalled, forged)); ans.Acked != 2 {
+		t.Fatalf("result 2: %+v", ans)
+	}
+	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
+		t.Fatalf("detail = %q", d)
+	}
+	// A result that claims another outcome than the signed one.
+	if ans := ask(result(3, ops.AppJobFailed, good)); ans.Acked != 3 {
+		t.Fatalf("result 3: %+v", ans)
+	}
+	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
+		t.Fatalf("detail = %q", d)
+	}
+}
+
+// AND-12, AND-14: a package operation is signed only for the Worker's
+// enrolled controller, bound to the operation, the action and the package;
+// a session caller is refused before anything is signed; the result is
+// believed only with the controller's signature over the same operation and
+// outcome (else it is not claimed).
+func TestDevicePackagesSignedForTheController(t *testing.T) {
+	ctx := context.Background()
+	worker := ops.NewUUIDv7()
+	k, spki := newControllerKey(t)
+	cs := &fakeControllerStore{bindings: map[string]store.ControllerBindingRow{}, ctl: map[string]store.AndroidControllerRow{}}
+	aj := NewAppJobs(&fakeAppJobStore{rows: map[string]store.AppInstallJobRow{}, workers: map[string]store.WorkerRow{}}, &fakeAppAudit{},
+		nil, nil)
+	hub := newCtlHub(t)
+	aj.SetController(cs, hub.signer(), nil)
+	args := ops.DevicePackagesArgs{WorkerID: worker, Action: ops.DevicePackagesHide, Package: "org.example.notepad", OpID: ops.NewUUIDv7()}
+	if auth, code, _ := aj.authorizePackages(ctx, authz.NewSessionPrincipal("u-alice"), args); auth != nil || code != ops.DeviceReasonNoController {
+		t.Fatalf("without a controller: %v %s", auth, code)
+	}
+	cs.ctl[worker] = store.AndroidControllerRow{WorkerID: worker, BindingID: "b-1", KeySPKI: spki, KeyID: controllerauth.KeyID(spki)}
+	auth, _, _ := aj.authorizePackages(ctx, authz.NewSessionPrincipal("u-alice"), args)
+	if auth == nil {
+		t.Fatal("no authorization")
+	}
+	p, err := controllerauth.VerifyOp(hub.root, auth, time.Now().UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Op != proto.ControllerOpPackages || p.Action != "hide" || p.Package != "org.example.notepad" || p.ID != args.OpID ||
+		p.KeyID != controllerauth.KeyID(spki) || p.Binding != "b-1" || p.WorkerID != worker || p.Actor != "user:u-alice" {
+		t.Fatalf("payload = %+v", p)
+	}
+
+	res := func(outcome string, ctl *proto.ControllerSigned) ops.DevicePackagesResult {
+		r := ops.DevicePackagesResult{OpID: args.OpID, Action: args.Action, Package: args.Package, Outcome: outcome, Controller: ctl}
+		aj.verifyPackagesResult(ctx, worker, args, &r)
+		return r
+	}
+	good := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
+	if r := res(ops.DevicePackagesOK, good); !r.Verified || r.Outcome != ops.DevicePackagesOK {
+		t.Fatalf("verified = %+v", r)
+	}
+	if r := res(ops.DevicePackagesOK, nil); r.Verified || r.Outcome != ops.DevicePackagesFailed || r.ReasonCode != ops.DeviceReasonUnverified {
+		t.Fatalf("unsigned = %+v", r)
+	}
+	k2, _ := newControllerKey(t)
+	forged := signed(t, k2, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
+	if r := res(ops.DevicePackagesOK, forged); r.Verified || r.Outcome != ops.DevicePackagesFailed {
+		t.Fatalf("forged = %+v", r)
+	}
+	other := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+		ID: ops.NewUUIDv7(), KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
+	if r := res(ops.DevicePackagesOK, other); r.Verified {
+		t.Fatalf("another operation's result = %+v", r)
+	}
+
+	// A session caller is refused before anything is signed or sent.
+	rt := &Router{}
+	_, err = rt.callDevicePackages(ctx, aj, CallRequest{Principal: authz.NewWorkerPrincipal("src"), Op: ops.OpDevicePackages,
+		WorkerID: worker, Args: args}, nil)
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != proto.CodeForbidden {
+		t.Fatalf("session caller: %v", err)
+	}
+}
+
+// Codex verdict 5 finding 1: the Hub records the submission's authority (and
+// its intent) before it forwards the app_install, so a fast controller whose
+// facts reach the Hub before the routed answer is authorized against that
+// record, with the real store.
+func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t, t.TempDir())
+	owner := store.NewID()
+	w := store.WorkerRow{ID: store.NewID(), Pub: newKey(t).Public(), Name: "tablet", OwnerID: owner, Kind: store.WorkerKindPrivate,
+		CreatedAt: time.Now().UnixMilli()}
+	if err := st.InsertWorker(ctx, nil, w); err != nil {
+		t.Fatal(err)
+	}
+	aj := NewAppJobs(st, audit.New(st), func(context.Context, store.AppInstallJobRow) string { return "" }, nil)
+	hub := newCtlHub(t)
+	aj.SetController(st, hub.signer(), nil)
+	k, spki := newControllerKey(t)
+	if err := st.CreateControllerBinding(ctx, store.ControllerBindingRow{ID: "b-1", SecretHash: controllerauth.HashBinding("s"),
+		OwnerID: owner, CreatedBy: owner, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	enroll := proto.ControllerEnrollPayload{V: 1, Binding: "s", Key: spki, HubRoot: hub.root, Package: "cc.nasz.minion.controller",
+		VersionCode: 1, DeviceOwner: true}
+	raw, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobControllerEnroll, Controller: signed(t, k, proto.ControllerPurposeEnroll, enroll)})
+	if ans, perr := aj.handle(ctx, w, raw); perr != nil || !ans.Allowed {
+		t.Fatalf("enroll = %+v, %v", ans, perr)
+	}
+
+	// The Router recorded the submission before forwarding; the answer
+	// with the job id has not come back yet.
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall); err != nil {
+		t.Fatal(err)
+	}
+	digest := strings.Repeat("ab", 32)
+	facts := proto.ControllerFactsPayload{V: 1, JobID: "j-m", Generation: 1, Nonce: []byte("0123456789abcdef"), Package: "org.example.notepad",
+		VersionCode: 1, Signers: []string{strings.Repeat("cd", 32)}, SHA256: digest, Size: 10, KeyID: controllerauth.KeyID(spki), DeviceOwner: true}
+	raw, _ = json.Marshal(proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: "j-m", SHA256: digest, SubmissionID: "sub-m",
+		Controller: signed(t, k, proto.ControllerPurposeFacts, facts)})
+	ans, perr := aj.handle(ctx, w, raw)
+	if perr != nil || !ans.Allowed || ans.Authorization == nil {
+		t.Fatalf("managed authorize before the answer = %+v, %v", ans, perr)
+	}
+	p, err := controllerauth.VerifyOp(hub.root, ans.Authorization, time.Now().UnixMilli())
+	if err != nil || p.Intent != ops.AppInstallIntentInstall || p.Actor != "user:"+owner || p.Binding != "b-1" {
+		t.Fatalf("authorization = %+v, %v", p, err)
+	}
+	// The routed answer arrives afterwards and finds the bound job.
+	if !aj.BindJob(ctx, w.ID, "sub-m", ops.AppInstallResult{JobID: "j-m", SHA256: digest}) {
+		t.Fatal("the late answer did not find the job")
+	}
+	// A submission the Hub never routed is not authorized.
+	raw, _ = json.Marshal(proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: "j-x", SHA256: digest, SubmissionID: "sub-x",
+		Controller: signed(t, k, proto.ControllerPurposeFacts, func() proto.ControllerFactsPayload { f := facts; f.JobID = "j-x"; return f }())})
+	if ans, _ := aj.handle(ctx, w, raw); ans.Allowed || ans.Code != proto.AppJobUnknown {
+		t.Fatalf("unrouted = %+v", ans)
+	}
+}
