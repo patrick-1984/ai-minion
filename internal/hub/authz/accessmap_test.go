@@ -40,7 +40,7 @@ var amAll = []ops.Action{ops.ActionRead, ops.ActionOperate, ops.ActionMessage, o
 var amDirectOps = map[string]bool{
 	ops.OpWorkersList: true, ops.OpSessionsList: true, ops.OpSessionSnapshot: true, ops.OpSessionCapture: true,
 	ops.OpSendText: true, ops.OpSendKeys: true, ops.OpSetTask: true, ops.OpAnswer: true, ops.OpSessionKeepSet: true,
-	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true, ops.OpAppInstall: true, ops.OpAppInstallStatus: true,
+	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true, ops.OpAppInstall: true, ops.OpAppInstallStatus: true, ops.OpAppInstallCancel: true,
 }
 
 // amPipeOps are the pipe operations a Worker serves: a grant with the pipe
@@ -51,7 +51,7 @@ var amPipeOps = map[string]bool{ops.OpPipeSend: true}
 // amFileOps are the operations decided with the master acceptances of the
 // calling session (Router.withFileAuthority).
 var amFileOps = map[string]bool{
-	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true, ops.OpAppInstall: true, ops.OpAppInstallStatus: true,
+	ops.OpFileList: true, ops.OpFilePull: true, ops.OpFilePush: true, ops.OpAppInstall: true, ops.OpAppInstallStatus: true, ops.OpAppInstallCancel: true,
 }
 
 func amPick[T any](r *rand.Rand, in []T) T { return in[r.IntN(len(in))] }
