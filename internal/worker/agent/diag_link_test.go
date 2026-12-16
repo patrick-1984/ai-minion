@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -200,8 +201,86 @@ func TestLinkDiagJournalsTheConnection(t *testing.T) {
 		t.Fatalf("records = %q, want %q", kinds, want)
 	}
 	g2 := d.Attempt()
-	prev, tail := j.Replay(*g2)
-	if prev != g.ID || len(tail) != 3 {
-		t.Fatalf("replay = %q %d records", prev, len(tail))
+	if p := j.Begin(*g2); len(p) != 1 || p[0].Conn != g.ID || len(p[0].Records) != 3 {
+		t.Fatalf("replay = %+v", p)
 	}
+}
+
+// Gate findings 21 and 22: the first report of a connection states the
+// restriction it negotiated; a replay is acknowledged only when the Hub took
+// it, so a reconnect whose report failed replays the old tail again.
+func TestLinkDiagReportsRestrictionAndAcksReplays(t *testing.T) {
+	j := diag.New(t.TempDir(), nil)
+	d := newLinkDiag(j, nil, nil)
+	var mu sync.Mutex
+	var sent []proto.DiagReportArgs
+	fail := true
+	d.sendFn = func(_ context.Context, _ *Link, a proto.DiagReportArgs) error {
+		mu.Lock()
+		defer mu.Unlock()
+		sent = append(sent, a)
+		if fail && a.ReplayConn != "" {
+			return errors.New("the link ended")
+		}
+		return nil
+	}
+	welcome := func(restricted string) (*Link, context.CancelFunc) {
+		ctx, cancel := context.WithCancel(context.Background())
+		l := &Link{Conn: d.Attempt(), ctx: ctx, Restricted: restricted, Welcome: HubWelcome{DiagReportV1: true}}
+		d.Welcomed(l)
+		return l, cancel
+	}
+	sentFor := func(conn string) []proto.DiagReportArgs {
+		var out []proto.DiagReportArgs
+		eventually(t, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			out = out[:0]
+			for _, a := range sent {
+				if a.Conn == conn {
+					out = append(out, a)
+				}
+			}
+			return len(out) > 0
+		})
+		return out
+	}
+	l1, c1 := welcome(RestrictedUsagePolicy)
+	if a := sentFor(l1.Conn.ID); a[0].UsageRestricted == nil || *a[0].UsageRestricted != RestrictedUsagePolicy {
+		t.Fatalf("first report = %+v", a[0])
+	}
+	d.Planned(proto.ClosingStop, time.Second)
+	c1()
+	d.Ended(l1, "EOF", proto.ClosingStop)
+	// The reconnect's replay fails: the tail of c1 stays pending.
+	l2, c2 := welcome("")
+	eventually(t, func() bool {
+		for _, a := range sentFor(l2.Conn.ID) {
+			if a.ReplayConn == l1.Conn.ID {
+				return true
+			}
+		}
+		return false
+	})
+	c2()
+	d.Ended(l2, "EOF", "")
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	l3, c3 := welcome("")
+	defer c3()
+	var replayed []string
+	eventually(t, func() bool {
+		replayed = replayed[:0]
+		for _, a := range sentFor(l3.Conn.ID) {
+			if a.ReplayConn != "" {
+				replayed = append(replayed, a.ReplayConn)
+			}
+		}
+		return len(replayed) == 2
+	})
+	if replayed[0] != l1.Conn.ID || replayed[1] != l2.Conn.ID {
+		t.Fatalf("replayed = %v", replayed)
+	}
+	eventually(t, func() bool { return len(j.Begin(*l3.Conn)) == 0 })
 }

@@ -124,6 +124,10 @@ type DiagReportArgs struct {
 	// Replay are the records (oldest first).
 	ReplayConn string       `json:"replay_conn,omitempty"`
 	Replay     []DiagRecord `json:"replay,omitempty"`
+	// UsageRestricted is the restriction the connection Conn negotiated
+	// after its hello (AND-29): a reason code, or "" when it serves
+	// normally. Absent says nothing.
+	UsageRestricted *string `json:"usage_restricted,omitempty"`
 }
 
 var diagCodeRE = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,47}$`)

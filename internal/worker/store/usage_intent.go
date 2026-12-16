@@ -49,8 +49,11 @@ func (s *Store) PrepareUsageIntent(ctx context.Context, server, expected string)
 		}
 		expected = fp.String()
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO usage_registration_intent(id,server,expected_pin,worker_id,owner,expires_at) VALUES(1,?,?,?,?,?)
-	ON CONFLICT(id) DO UPDATE SET server=excluded.server,expected_pin=excluded.expected_pin,worker_id=excluded.worker_id,owner=excluded.owner,expires_at=excluded.expires_at`, server, expected, worker, owner, s.clock.now().Add(30*time.Minute).UnixMilli())
+	// A fresh disclosure starts a fresh binding (gate finding 8): the next
+	// write of a registration record to this Hub binds it (migrations 0018,
+	// 0019); a binding of an earlier registration never carries over.
+	_, err = tx.ExecContext(ctx, `INSERT INTO usage_registration_intent(id,server,expected_pin,worker_id,owner,expires_at,registration_id) VALUES(1,?,?,?,?,?,?)
+	ON CONFLICT(id) DO UPDATE SET server=excluded.server,expected_pin=excluded.expected_pin,worker_id=excluded.worker_id,owner=excluded.owner,expires_at=excluded.expires_at,registration_id=excluded.registration_id`, server, expected, worker, owner, s.clock.now().Add(30*time.Minute).UnixMilli(), "")
 	if err != nil {
 		return err
 	}

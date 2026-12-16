@@ -169,7 +169,7 @@ func TestPurgeRemovesEverything(t *testing.T) {
 	j, _ := newJournal(t)
 	j.Append("connected", "", "")
 	_ = os.WriteFile(filepath.Join(j.Dir(), AppFile), []byte(`{"ts":"2026-12-01T10:00:00Z","kind":"x","seq":1}`+"\n"), 0o600)
-	j.Connected(j.Generation("c1"))
+	j.Begin(j.Generation("c1"))
 	j.Purge()
 	res, err := j.Read(Query{})
 	if err != nil {
@@ -178,18 +178,22 @@ func TestPurgeRemovesEverything(t *testing.T) {
 	if len(res.Records) != 0 {
 		t.Errorf("records after purge: %+v", res.Records)
 	}
-	if prev, _ := j.Replay(j.Generation("c2")); prev != "" {
-		t.Errorf("replay state survived the purge")
+	if p := j.Begin(j.Generation("c2")); len(p) != 0 {
+		t.Errorf("replay state survived the purge: %+v", p)
 	}
 }
 
-// AND-08: the tail after the previous connection is replayed once, never a
-// record written after the replacement connection started.
+// AND-08: the tail after the previous connection is replayed, never a
+// record written after the replacement connection started; it stays pending
+// until acknowledged, also across a reconnect that ended before (gate
+// finding 22).
 func TestReplayWindow(t *testing.T) {
 	j, clk := newJournal(t)
 	j.SetConn("c1")
 	g1 := j.Generation("c1")
-	j.Connected(g1)
+	if p := j.Begin(g1); len(p) != 0 {
+		t.Fatalf("first connection replays %+v", p)
+	}
 	clk.t = clk.t.Add(time.Second)
 	j.Append("planned_close", proto.ClosingPause, "")
 	j.SetConn("")
@@ -198,16 +202,32 @@ func TestReplayWindow(t *testing.T) {
 	clk.t = clk.t.Add(time.Second)
 	j.SetConn("c2")
 	j.Append("connected", "", "")
-	prev, recs := j.Replay(g2)
-	if prev != "c1" || len(recs) != 1 || recs[0].Kind != "planned_close" || recs[0].Conn != "c1" {
-		t.Fatalf("replay = %q %+v", prev, recs)
+	p := j.Begin(g2)
+	if len(p) != 1 || p[0].Conn != "c1" || len(p[0].Records) != 1 || p[0].Records[0].Kind != "planned_close" || p[0].Records[0].Conn != "c1" {
+		t.Fatalf("replay = %+v", p)
 	}
-	j.Connected(g2)
-	if prev, recs := j.Replay(g2); prev != "" || recs != nil {
-		t.Errorf("the replay is sent once: %q %+v", prev, recs)
+	// c2 ends before its report was acknowledged; c3 still replays c1, and c2.
+	clk.t = clk.t.Add(time.Second)
+	g3 := j.Generation("c3")
+	p = j.Begin(g3)
+	if len(p) != 2 || p[0].Conn != "c1" || len(p[0].Records) != 1 || p[1].Conn != "c2" {
+		t.Fatalf("after an unacknowledged reconnect = %+v", p)
 	}
-	if !j.LastConnected().Equal(clk.t.Add(-time.Second)) {
+	j.Ack("c1")
+	j.Ack("c2")
+	if p := j.Begin(g3); len(p) != 0 {
+		t.Errorf("acknowledged tails are replayed again: %+v", p)
+	}
+	if !j.LastConnected().Equal(clk.t) {
 		t.Errorf("last connected = %v", j.LastConnected())
+	}
+	// The pending tails are bounded.
+	for i := 0; i < MaxPendingReplays+3; i++ {
+		clk.t = clk.t.Add(time.Second)
+		j.Begin(j.Generation("x" + string(rune('a'+i))))
+	}
+	if p := j.Begin(j.Generation("last")); len(p) != MaxPendingReplays {
+		t.Errorf("%d pending tails kept", len(p))
 	}
 }
 
