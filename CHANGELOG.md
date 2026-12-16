@@ -1,5 +1,10 @@
 # Changelog
 
+## android-v0.35.9
+
+- The Android Worker now checks the candidate APK's target and Android permissions before requesting a silent self-update. If Android refuses with "Permission denied" before showing a prompt, Minion retries once with Android's confirmation. It remembers the retry across restarts and respects cancellations. The new behavior applies to upgrades started by this version.
+- Android-only release jobs build the selected APK and check the exact source tree before reusing completed race tests. Host and Android vet still run on the tag.
+
 ## v0.35.8
 
 **Android self-update held back while the device is locked.** The Android app and the Hub image are rebuilt; the Worker archives, packages, trays and the controller are carried from v0.35.7. Update the Hub, then the Android app.

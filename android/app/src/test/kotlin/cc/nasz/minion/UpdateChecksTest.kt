@@ -374,4 +374,58 @@ class UpdateChecksTest {
         assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = false, committedLocked = false))
         assertTrue(SelfUpdateRules.autoTrySpent(autoRetried = true, unlockRetry = false, committedLocked = true))
     }
+
+    @Test fun selfUpdateUsesAndroidEligibilityIndependentlyOfInstaller() {
+        val eligible = InstallFacts(36, true, true, true, UpdatePolicy.AUTOMATIC,
+            installer = "com.google.android.packageinstaller", targetSdk = 35, incomingTarget = 35)
+        assertTrue(UpdateChecks.commitSilently(eligible, forceUserAction = false))
+        assertTrue(UpdateChecks.commitSilently(eligible.copy(installer = null), forceUserAction = false))
+        assertFalse(UpdateChecks.commitSilently(eligible.copy(api = 30), forceUserAction = false))
+        assertFalse(UpdateChecks.commitSilently(eligible.copy(api = 38), forceUserAction = false))
+        assertFalse(UpdateChecks.commitSilently(eligible.copy(incomingTarget = 33), forceUserAction = false))
+        assertFalse(UpdateChecks.commitSilently(eligible.copy(sourcePermission = false), forceUserAction = false))
+        assertFalse(UpdateChecks.commitSilently(eligible.copy(updatePermission = false), forceUserAction = false))
+        assertFalse(UpdateChecks.commitSilently(eligible, forceUserAction = true))
+
+        // The silent gap can be scheduled before reading the APK, but only its verified target qualifies a session.
+        val unread = eligible.copy(incomingTarget = null)
+        assertTrue(UpdateChecks.commitSilently(unread, forceUserAction = false, beforePreparation = true))
+        assertFalse(UpdateChecks.commitSilently(unread, forceUserAction = false))
+        assertFalse(UpdateChecks.commitSilently(unread, forceUserAction = true, beforePreparation = true))
+        assertFalse(UpdateChecks.commitSilently(unread.copy(updatePermission = null), forceUserAction = false, beforePreparation = true))
+    }
+
+    @Test fun permissionDeniedRetriesOnceWithUserAction() {
+        val msg = "INSTALL_FAILED_ABORTED: Permission denied"
+        val abort = InstallOutcome.FAILURE_ABORTED
+        fun denied(status: Int? = abort, text: String = msg, cancelled: Boolean = false, silent: Boolean = true,
+            background: Boolean = false, prompted: Boolean = false, fallback: Boolean = false) =
+            SelfUpdateRules.onDenied(status, text, cancelled, silent, background, prompted, fallback)
+        // A silent session: once more at once with Android's confirmation, in front or not.
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, denied())
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, denied(background = true))
+        assertEquals(SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION, denied(text = "permission denied"))
+        // An originally interactive attempt can wait for unlock. A confirmed fallback denied again is final.
+        assertEquals(SelfUpdateRules.Denied.HOLD_UNTIL_UNLOCK, denied(silent = false, background = true))
+        assertEquals(SelfUpdateRules.Denied.FINAL, denied(silent = false))
+        assertEquals(SelfUpdateRules.Denied.FINAL, denied(silent = false, background = true, fallback = true))
+        assertEquals(SelfUpdateRules.Denied.FINAL, denied(background = true, prompted = true))
+        assertEquals("os_permission_denied", SelfUpdateRules.OS_PERMISSION_DENIED)
+        // Other results keep their classification.
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(cancelled = true))
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(text = "User rejected permissions"))
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(text = "Storage error: permission denied"))
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(status = InstallOutcome.FAILURE_BLOCKED))
+        assertEquals(SelfUpdateRules.Denied.NONE, denied(status = null))
+        // Interrupting and restarting a queued fallback leaves it available for the next evaluation.
+        assertEquals(SelfUpdateRules.Recovery.Keep, recover("new", committed = false))
+    }
+
+    // Gate: the confirmation retry after a refused silent session does not wait for the silent-update gap.
+    @Test fun silentGapAppliesOnlyToSilentSessions() {
+        val wait = 50_000L
+        assertEquals(Step.WAIT_THROTTLE, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, false, wait, silent = true).first)
+        assertEquals(Step.INSTALL, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, false, wait, silent = false).first)
+        assertEquals(Step.INSTALL, UpdateChecks.decide(UpdatePolicy.AUTOMATIC, true, 36, 0, true, true, wait, silent = false).first)
+    }
 }

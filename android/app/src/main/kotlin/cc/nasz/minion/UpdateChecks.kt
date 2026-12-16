@@ -203,6 +203,15 @@ internal object UpdateChecks {
         else -> null
     }
 
+    /** A self-update qualifies independently of the installer of record. */
+    fun commitSilently(facts: InstallFacts, forceUserAction: Boolean, beforePreparation: Boolean = false): Boolean {
+        if (forceUserAction) return false
+        val eligibility = InstallCapabilities.eligibility(facts)
+        // Scheduling can count the silent gap before reading the APK if only its target is unknown.
+        return eligibility.silent == true || beforePreparation && eligibility.reason == "incoming_target_unknown" &&
+            eligibility.permission == true && eligibility.sourcePermission == true
+    }
+
     /**
      * How long to wait before the next silent commit, from the last one.
      * Uptime restarts at boot, so a record of another boot does not count.
@@ -231,18 +240,20 @@ internal object UpdateChecks {
         approved: Boolean,
         userRequested: Boolean,
         throttleWait: Long,
+        /** The session asks for no user action: only then Android's silent-update gap applies. */
+        silent: Boolean = true,
     ): Pair<Step, String> = when {
         policy == UpdatePolicy.OFF -> Step.OFF to "updates are turned off on this device"
         !selfSigned -> Step.BLOCKED to "this copy of the app is not signed with the Minion release key"
         // An approval (legacy Ask's press) is no scheduling exemption: Android's silent-update gap still applies.
-        userRequested && sdkInt >= 31 && throttleWait > 0 ->
+        userRequested && silent && sdkInt >= 31 && throttleWait > 0 ->
             Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
         userRequested -> Step.INSTALL to ""
         policy == UpdatePolicy.ASK -> Step.WAIT_APPROVAL to "waiting for Install update on this device"
         liveSessions != 0 && !approved ->
             Step.WAIT_IDLE to if (liveSessions < 0) "waiting for the Worker's session list" else
                 "waiting until no terminal session runs ($liveSessions running), or approve the restart"
-        sdkInt >= 31 && throttleWait > 0 -> Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
+        silent && sdkInt >= 31 && throttleWait > 0 -> Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
         else -> Step.INSTALL to ""
     }
 }
@@ -344,8 +355,32 @@ internal object SelfUpdateRules {
      * while [background]. A cancellation Minion asked for never counts.
      */
     fun blockedInBackground(status: Int?, message: String, confirmationUnavailable: Boolean, cancelRequested: Boolean, background: Boolean): Boolean =
-        background && !cancelRequested && (confirmationUnavailable ||
-            status == InstallOutcome.FAILURE_ABORTED && message.contains("permission denied", ignoreCase = true))
+        background && !cancelRequested && (confirmationUnavailable || permissionDenied(status, message))
+
+    private fun permissionDenied(status: Int?, message: String): Boolean = status == InstallOutcome.FAILURE_ABORTED &&
+        message.trim().let { it.equals("INSTALL_FAILED_ABORTED: Permission denied", ignoreCase = true) ||
+            it.equals("Permission denied", ignoreCase = true) }
+
+    const val OS_PERMISSION_DENIED = "os_permission_denied"
+
+    /** What an abort naming "Permission denied" leads to. */
+    enum class Denied { NONE, RETRY_WITH_USER_ACTION, HOLD_UNTIL_UNLOCK, FINAL }
+
+    /**
+     * A denied silent session can run once with confirmation if Android did
+     * not already request it. An originally interactive session can wait for
+     * unlock if Android denied it in the background without requesting UI.
+     */
+    fun onDenied(
+        status: Int?, message: String, cancelRequested: Boolean, askedSilent: Boolean, background: Boolean,
+        uiRequested: Boolean, forceUserAction: Boolean,
+    ): Denied = when {
+        cancelRequested || !permissionDenied(status, message) -> Denied.NONE
+        uiRequested || forceUserAction -> Denied.FINAL
+        askedSilent -> Denied.RETRY_WITH_USER_ACTION
+        background -> Denied.HOLD_UNTIL_UNLOCK
+        else -> Denied.FINAL
+    }
 
     /** What may run an attempt held back in the background again. */
     enum class Wake { UNLOCKED, SCREEN_OPENED }

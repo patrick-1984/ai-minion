@@ -61,11 +61,12 @@ jobs:
     timeout-minutes: 30
     env:
       APK_TAG: ${{ inputs.version || 'v0.0.0-rc.1' }}
-      # A pull request or a push builds both; a caller selects each one.
-      BUILD_WORKER: ${{ github.event_name != 'workflow_call' && 'true' || inputs.worker && 'true' || 'false' }}
-      BUILD_CONTROLLER: ${{ github.event_name != 'workflow_call' && 'true' || inputs.controller && 'true' || 'false' }}
+      # Reusable workflows inherit the caller's event. The required version
+      # input distinguishes a caller's selection from a direct PR or push.
+      BUILD_WORKER: ${{ (!inputs.version || inputs.worker) && 'true' || 'false' }}
+      BUILD_CONTROLLER: ${{ (!inputs.version || inputs.controller) && 'true' || 'false' }}
       MINION_ANDROID_NATIVE_CACHE: '1'
-      PRIME_NATIVE_CACHE: ${{ github.event_name == 'push' && github.ref_type == 'branch' }}
+      PRIME_NATIVE_CACHE: ${{ !inputs.version && github.event_name == 'push' && github.ref_type == 'branch' }}
     steps:
       - name: Validate the release version
         run: |
