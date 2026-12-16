@@ -107,6 +107,8 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
     private var installedCode = 0L
     private var lastStatus = ""
     private var requestPresent = false
+    /** The device was unlocked while a background commit was in flight (work thread). */
+    private var unlockSeen = false
     /** A store of the attempt failed since the flag was last cleared (Gate A #3: a stored result is kept then). */
     private var saveFailed = false
     /** The committed session was missing at the last check (AND-03: lost only when two checks agree). */
@@ -528,7 +530,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             installer.openSession(start.sessionId).use { session ->
                 val device = deviceMoment()
                 val a = start.copy(state = INSTALLING, committed = true, committedAt = System.currentTimeMillis(), reason = "", reasonCode = "",
-                    committedInBackground = device.background)
+                    committedInBackground = device.background, committedLocked = !device.unlocked)
                 if (!setAttempt(a)) {
                     session.abandon()
                     finish(start.copy(sessionId = -1), FAILED, "persist_failed", "Minion could not store the update attempt (storage full?)")
@@ -539,6 +541,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                     preferences.edit().putLong(LAST_SILENT, SystemClock.uptimeMillis()).putInt(LAST_BOOT, bootCount()).commit()
                 }
                 sessionGone = false
+                unlockSeen = false
                 journal("update_commit", "id=${a.id} session=${a.sessionId} ${device.detail()}")
                 session.commit(statusSender(start.sessionId).intentSender)
             }
@@ -622,28 +625,40 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
      */
     private fun heldBack(a: Attempt, device: DeviceMoment) {
         PendingActions.clear(app, actionKey(a))
-        val reason = if (a.autoRetried) "Android held the update back again while Minion was in the background; open Minion (tap its notification) to install it"
+        // The automatic try counts only once it was committed on an unlocked device (a relock meanwhile keeps it).
+        val spent = SelfUpdateRules.autoTrySpent(a.autoRetried, a.unlockRetry, a.committedLocked)
+        val reason = if (spent) "Android held the update back again while Minion was in the background; open Minion (tap its notification) to install it"
             else "Android held the update back while the device was locked or Minion was in the background; it runs again when the device is unlocked or Minion is opened"
         setAttempt(a.copy(state = WAITING_UNLOCK, reason = reason, reasonCode = SelfUpdateRules.OS_BLOCKED_BACKGROUND, sessionId = -1,
-            committed = false, prepared = false, readyAt = 0))
-        journal("update_held_back", "id=${a.id} auto_retried=${a.autoRetried} os_status=${a.osStatus ?: "none"} ${device.detail()}")
+            committed = false, prepared = false, readyAt = 0, autoRetried = spent, unlockRetry = false))
+        journal("update_held_back", "id=${a.id} auto_retried=$spent os_status=${a.osStatus ?: "none"} ${device.detail()}")
         PendingActions.notice(app, noticeKey(a), "Confirm the Minion update ${a.version.ifBlank { a.versionCode.toString() }}",
             "Android held it back while the device was locked. Tap to install it now.")
+        // An unlock that came while Android still held the commit is not lost (Gate: event order).
+        if (unlockSeen) {
+            unlockSeen = false
+            if (!spent) wake(SelfUpdateRules.Wake.UNLOCKED)
+        }
     }
 
     /** Runs a held-back attempt again when [trigger] allows it; true when it did. */
     private fun wake(trigger: SelfUpdateRules.Wake): Boolean {
         val a = attempt ?: return false
-        if (a.state != WAITING_UNLOCK) return false
+        if (a.state != WAITING_UNLOCK) {
+            // Remembered while a commit is in flight: its result may still turn into a hold-back.
+            if (trigger == SelfUpdateRules.Wake.UNLOCKED && a.state == INSTALLING && a.committed && deviceMoment().unlocked) unlockSeen = true
+            return false
+        }
         val device = deviceMoment()
         if (!SelfUpdateRules.retryAfterBlock(trigger, a.autoRetried, device.unlocked)) return false
         journal("update_retry", "id=${a.id} trigger=${trigger.name.lowercase()} ${device.detail()}")
         PendingActions.cancelNotice(app, noticeKey(a))
         // The held-back try never reached a decision: it does not count against the automatic tries.
         setAttempt(a.copy(state = "new", reason = "running again now that the device is unlocked", reasonCode = "retry_after_unlock",
-            tries = maxOf(0, a.tries - 1), autoRetried = a.autoRetried || trigger == SelfUpdateRules.Wake.UNLOCKED,
-            committedInBackground = false))
-        evaluate(requestedNow = false)
+            tries = maxOf(0, a.tries - 1), unlockRetry = trigger == SelfUpdateRules.Wake.UNLOCKED,
+            committedInBackground = false, committedLocked = false))
+        // An approval the owner gave this candidate (legacy Ask's Install update) stays with it.
+        evaluate(requestedNow = a.userRequested, boundKey = if (a.userRequested) a.key else null)
         return true
     }
 
@@ -966,6 +981,10 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val committedInBackground: Boolean = false,
         /** The one automatic run after a hold-back in the background was used. */
         val autoRetried: Boolean = false,
+        /** This run was started by an unlock (the automatic try). */
+        val unlockRetry: Boolean = false,
+        /** The last commit happened with the screen off or the device locked. */
+        val committedLocked: Boolean = false,
     ) {
         val key: String get() = "$id|$versionCode|$sha256"
 
@@ -980,14 +999,15 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                 .putString("a_other", blockingPackage).putLong("a_created", createdAt).putLong("a_committed_at", committedAt)
                 .putLong("a_prompted", promptedAt).putLong("a_ui_at", uiAt).putLong("a_finished", finishedAt)
                 .putLong("a_installed", installedAt).putBoolean("a_prepared", prepared)
-                .putBoolean("a_commit_bg", committedInBackground).putBoolean("a_auto_retried", autoRetried).commit()
+                .putBoolean("a_commit_bg", committedInBackground).putBoolean("a_auto_retried", autoRetried)
+                .putBoolean("a_unlock_retry", unlockRetry).putBoolean("a_commit_locked", committedLocked).commit()
         }
 
         companion object {
             private val KEYS = listOf("a_id", "a_code", "a_sha", "a_version", "a_tag", "a_state", "a_reason", "a_tries", "a_session",
                 "a_user", "a_code_reason", "a_committed", "a_ui_req", "a_ui", "a_cancel", "a_recreated", "a_os", "a_os_msg", "a_other",
                 "a_created", "a_committed_at", "a_prompted", "a_ui_at", "a_finished", "a_installed", "a_prepared", "a_commit_bg",
-                "a_auto_retried")
+                "a_auto_retried", "a_unlock_retry", "a_commit_locked")
 
             fun of(p: PendingApk) = Attempt(p.id, p.versionCode, p.sha256, p.version, p.tag, "new")
 
@@ -1013,6 +1033,8 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                     prepared = p.getBoolean("a_prepared", false),
                     committedInBackground = p.getBoolean("a_commit_bg", false),
                     autoRetried = p.getBoolean("a_auto_retried", false),
+                    unlockRetry = p.getBoolean("a_unlock_retry", false),
+                    committedLocked = p.getBoolean("a_commit_locked", false),
                 )
             }
 

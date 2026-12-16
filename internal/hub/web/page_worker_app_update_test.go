@@ -66,11 +66,17 @@ func TestUpdateStatusTextAndroidStates(t *testing.T) {
 	if isUpdateProgress(got) || !strings.HasPrefix(got, "Update to v0.24.0 failed") {
 		t.Errorf("failed: %q", got)
 	}
+	// Held back in the background: the app's own reason (unlock once, then open the app), else a plain fallback.
+	again := "Android held the update back again while Minion was in the background; open Minion (tap its notification) to install it"
 	held := updateStatusText(ops.WorkerUpdateStatus{State: ops.UpdateStateNeedsConfirmation, To: to,
-		Attempt: &ops.AndroidUpdateAttempt{State: "needs_confirmation_on_device", ReasonCode: "os_blocked_background"}}, to)
-	if !isUpdateProgress(held) || !strings.Contains(held, "held the install back while the device was locked") ||
-		!strings.Contains(held, "runs again when the device is unlocked") {
+		Attempt: &ops.AndroidUpdateAttempt{State: "needs_confirmation_on_device", ReasonCode: "os_blocked_background", Reason: again}}, to)
+	if !isUpdateProgress(held) || !strings.Contains(held, again) {
 		t.Errorf("held back in the background: %q", held)
+	}
+	held = updateStatusText(ops.WorkerUpdateStatus{State: ops.UpdateStateNeedsConfirmation, To: to,
+		Attempt: &ops.AndroidUpdateAttempt{State: "needs_confirmation_on_device", ReasonCode: "os_blocked_background"}}, to)
+	if !isUpdateProgress(held) || !strings.Contains(held, "held the install back while the device was locked") {
+		t.Errorf("held back, no reason: %q", held)
 	}
 	if got := updateStatusText(ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.23.5"}, to); got != "" {
 		t.Errorf("other target: %q", got)

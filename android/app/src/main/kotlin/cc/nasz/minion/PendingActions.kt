@@ -254,7 +254,10 @@ internal object PendingActions {
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "Minion install confirmations", NotificationManager.IMPORTANCE_HIGH))
             val open = PendingIntent.getActivity(
                 app, PendingActionRules.notificationId(key),
-                Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                // A token no action holds: the resumed screen launches no other pending confirmation for this tap.
+                Intent(app, MainActivity::class.java).setAction(ACTION_OPEN)
+                    .putExtra(EXTRA_TOKEN, ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it.toInt() and 0xff) })
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             manager.notify(PendingActionRules.notificationId(key), Notification.Builder(app, CHANNEL)

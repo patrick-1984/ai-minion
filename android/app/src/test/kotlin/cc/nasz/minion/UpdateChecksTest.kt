@@ -364,4 +364,14 @@ class UpdateChecksTest {
         assertEquals("screen_on=false locked=true idle=true foreground=null",
             DeviceMoment(false, true, true, null).detail())
     }
+
+    // Gate: unlock, Android's gap, relock, a locked commit: the next unlock still runs it once.
+    @Test fun automaticTryCountsOnlyWhenCommittedUnlocked() {
+        assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = false, committedLocked = true))
+        assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = true, committedLocked = true))
+        assertTrue(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = true, committedLocked = false))
+        // A run the Minion screen started never spends it; a spent try stays spent.
+        assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = false, committedLocked = false))
+        assertTrue(SelfUpdateRules.autoTrySpent(autoRetried = true, unlockRetry = false, committedLocked = true))
+    }
 }

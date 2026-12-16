@@ -359,6 +359,15 @@ internal object SelfUpdateRules {
     fun retryAfterBlock(trigger: Wake, autoRetried: Boolean, unlocked: Boolean): Boolean =
         unlocked && (trigger == Wake.SCREEN_OPENED || !autoRetried)
 
+    /**
+     * Whether the one automatic try is used up after another hold-back: only
+     * a run an unlock started that was committed on an unlocked device counts
+     * (one that waited, for example for Android's gap, until the device was
+     * locked again keeps the try for the next unlock).
+     */
+    fun autoTrySpent(autoRetried: Boolean, unlockRetry: Boolean, committedLocked: Boolean): Boolean =
+        autoRetried || unlockRetry && !committedLocked
+
     /** Whether a cold receiver is delivering a result of [sessionId] right now (Gate A #2). */
     fun deliveringFor(sessionId: Int, inFlight: Set<Int>): Boolean = sessionId >= 0 && sessionId in inFlight
 
