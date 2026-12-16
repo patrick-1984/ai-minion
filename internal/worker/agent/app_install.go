@@ -988,7 +988,42 @@ func (a *appInstaller) handleStatus(ctx context.Context, rq Request) (any, error
 		out.Jobs, out.Last = jobs, newest
 	}
 	a.listFiles(&out, args.Dir, args.Cursor)
+	if args.Hash != "" {
+		f, err := a.hashOne(args.Hash)
+		if err != nil {
+			return nil, err
+		}
+		out.Hashed = &f
+	}
 	return out, nil
+}
+
+// hashOne is the size and SHA-256 of the APK rel of the Minion files folder,
+// hashed now (app_install_status hash; recheck residual 03).
+func (a *appInstaller) hashOne(rel string) (ops.AppInstallFile, error) {
+	root, err := a.openRoot()
+	if err != nil {
+		return ops.AppInstallFile{}, fileErr(err, "the Minion files folder cannot be opened")
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ops.AppInstallFile{}, apiErr(proto.CodeNotFound, "", "no such file in the Minion files folder: "+proto.SafeText(rel, 200))
+		}
+		return ops.AppInstallFile{}, fileErr(err, "the file cannot be opened")
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return ops.AppInstallFile{}, apiErr(proto.CodeFileTypeRefused, "", "the path is not a regular file")
+	}
+	budget := int64(ops.AppInstallMaxBytes)
+	sum := a.listDigest(f, rel, fi, &budget)
+	if sum == "" {
+		return ops.AppInstallFile{}, apiErr(proto.CodeTransferTooLarge, "", "the APK cannot be hashed (larger than 512 MiB, or it changed while it was read)")
+	}
+	return ops.AppInstallFile{Path: rel, Size: fi.Size(), SHA256: sum}, nil
 }
 
 // jobList is every unfinished job in queue order, then the newest finished

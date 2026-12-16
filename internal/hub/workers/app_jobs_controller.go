@@ -219,7 +219,9 @@ func (a *AppJobs) controllerDetail(ctx context.Context, w store.WorkerRow, row s
 		return ""
 	}
 	if args.Controller == nil {
-		if row.Controller != "" {
+		// Authorized or explicitly unattended: the controller's result is
+		// required. Expected only: the ordinary installer ran it.
+		if row.Controller != "" && row.Controller != store.AppInstallControllerExpected && row.Controller != store.AppInstallControllerOrdinary {
 			return proto.ControllerUnverifiedDetail
 		}
 		return ""
@@ -234,6 +236,24 @@ func (a *AppJobs) controllerDetail(ctx context.Context, w store.WorkerRow, row s
 		return proto.ControllerUnverifiedDetail
 	}
 	return proto.ControllerVerifiedDetail
+}
+
+// expectedProof is the controller state a submission starts with: required
+// for an explicitly unattended install, expected when the Hub enrolled the
+// Worker's controller, else "" (recheck residuals 03 and 06).
+func (a *AppJobs) expectedProof(ctx context.Context, workerID string, unattended bool) string {
+	if unattended {
+		return store.AppInstallControllerRequired
+	}
+	c := a.ctl.Load()
+	if c == nil {
+		return ""
+	}
+	if _, ok, err := c.st.AndroidController(ctx, workerID); err != nil || ok {
+		// An unreadable enrollment counts as enrolled: never weaker.
+		return store.AppInstallControllerExpected
+	}
+	return ""
 }
 
 // Reason codes of a managed job whose completion is not proven (gate B
@@ -265,7 +285,10 @@ func (a *AppJobs) proveInstallResult(ctx context.Context, workerID string, r *op
 		return false
 	}
 	switch row.Controller {
-	case store.AppInstallControllerAuthorized:
+	case store.AppInstallControllerAuthorized, store.AppInstallControllerExpected, store.AppInstallControllerRequired:
+		// Also before any authorization: an early already_installed of the
+		// controller, or a job routed to an enrolled controller whose
+		// result has not reached the Hub (recheck residual 06).
 		r.Phase, r.Outcome, r.ReasonCode = ops.AppJobInstalling, ops.AppInstallInstalling, AppReasonControllerPending
 		r.Reason = "Android reported the install; the Hub waits for the controller's signed result before it reports it installed"
 		r.NextAction = "nothing: the status reports the outcome once the controller's result is verified"
@@ -304,6 +327,13 @@ func (a *AppJobs) proveAppResult(ctx context.Context, op, workerID string, resul
 	case ops.OpAppInstallStatus:
 		prove := func(st *ops.AppInstallStatus) bool {
 			changed := false
+			// Job is what --wait reads (recheck residual 06).
+			if st.Job != nil {
+				j := *st.Job
+				if a.proveInstallResult(ctx, workerID, &j) {
+					st.Job, changed = &j, true
+				}
+			}
 			if st.Last != nil {
 				l := *st.Last
 				if a.proveInstallResult(ctx, workerID, &l) {

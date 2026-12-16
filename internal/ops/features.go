@@ -65,8 +65,9 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 			ID     string `json:"id"`
 			Dir    string `json:"dir"`
 			Cursor string `json:"cursor"`
+			Hash   string `json:"hash"`
 		}
-		if len(args) != 0 && json.Unmarshal(args, &a) != nil || a.ID != "" || a.Dir != "" || a.Cursor != "" {
+		if len(args) != 0 && json.Unmarshal(args, &a) != nil || a.ID != "" || a.Dir != "" || a.Cursor != "" || a.Hash != "" {
 			return []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}
 		}
 		return []string{proto.FeatureAppInstallV1}

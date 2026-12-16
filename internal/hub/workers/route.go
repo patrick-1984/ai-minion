@@ -864,12 +864,25 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 // callAppInstall routes an app_install and records the job the Worker
 // accepted with the authority that decided it (AND-06).
 func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
-	submission, intent, digest := "", "", ""
+	submission, intent, digest, unattended := "", "", "", false
 	switch a := req.Args.(type) {
 	case ops.AppInstallArgs:
-		submission, intent, digest = a.SubmissionID, a.EffectiveIntent(), a.SHA256
+		submission, intent, digest, unattended = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended()
 	case *ops.AppInstallArgs:
-		submission, intent, digest = a.SubmissionID, a.EffectiveIntent(), a.SHA256
+		submission, intent, digest, unattended = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended()
+	}
+	if digest == "" {
+		if aj.expectedProof(ctx, req.WorkerID, unattended) != "" {
+			// A managed install is bound to the chosen file's digest at
+			// submission, never to what the Worker reports first (recheck
+			// residual 03). Decided first, so a caller without the action
+			// learns nothing about the Worker.
+			if err := rt.decideOnly(ctx, req); err != nil {
+				return nil, err
+			}
+			return nil, proto.NewError(proto.CodeInvalidArgument,
+				"a managed install names the chosen APK's sha256 (minion apps status lists it; the Worker page sends it); nothing was sent")
+		}
 	}
 	source := ""
 	if req.source.session != "" {
@@ -892,7 +905,7 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		if correlation == "" {
 			correlation = ops.AppInstallFrameCorrelation(frameID)
 		}
-		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation, intent, digest); err != nil {
+		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation, intent, digest, unattended); err != nil {
 			aj.log.Error("workers: cannot record an app install before its forward", "worker_id", req.WorkerID, "error", err.Error())
 			return proto.NewError(proto.CodeInternal, "the install could not be recorded, so it was not sent")
 		}

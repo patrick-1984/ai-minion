@@ -138,6 +138,13 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 			// The digest of the chosen APK (minion apps status lists it, the
 			// files push receipt prints it): only those bytes are installed.
 			a.SHA256, _ = cmd.Flags().GetString("sha256")
+			if a.SHA256 == "" {
+				// Always the chosen file's digest (recheck residual 03): the
+				// Worker hashes it now. A Worker that cannot leaves it out
+				// (an ordinary install still works; a managed one is
+				// refused by the Hub).
+				a.SHA256 = appDigest(cmd, backend, id, p)
+			}
 			if unattended, _ := cmd.Flags().GetBool("unattended"); unattended {
 				// The wire form an older Hub or daemon refuses instead of
 				// forwarding as an interactive install (gate B finding 1).
@@ -255,6 +262,21 @@ var appsPollInterval = 2 * time.Second
 
 // waitAppJob polls app_install_status for job id until it finishes or the
 // wait ends; timedOut says the wait ended first.
+// appDigest asks the Worker for the SHA-256 of the APK p (app_install_status
+// hash); "" when it cannot tell.
+func appDigest(cmd *cobra.Command, backend client.Backend, workerID, p string) string {
+	raw, _ := json.Marshal(ops.AppInstallStatusArgs{WorkerID: workerID, Hash: p})
+	out, err := backend.Call(filesCtx(cmd), ops.OpAppInstallStatus, json.RawMessage(raw))
+	if err != nil {
+		return ""
+	}
+	var st ops.AppInstallStatus
+	if json.Unmarshal(out, &st) != nil || st.Hashed == nil || st.Hashed.Path != p {
+		return ""
+	}
+	return st.Hashed.SHA256
+}
+
 func waitAppJob(cmd *cobra.Command, backend client.Backend, workerID string, res ops.AppInstallResult, timeout time.Duration) (ops.AppInstallResult, bool, error) {
 	id := res.JobID
 	if id == "" {
