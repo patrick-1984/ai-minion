@@ -59,8 +59,8 @@ type WorkerAppsView struct {
 	LimitText string
 	// Submission is the submission id of the rendered form.
 	Submission string
-	Error     string
-	Results   []ActionResult
+	Error      string
+	Results    []ActionResult
 }
 
 // AppDirLink is one subfolder of the listed folder.

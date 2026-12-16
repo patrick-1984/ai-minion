@@ -1422,6 +1422,9 @@
       },
       "AppInstallStatus": {
         "properties": {
+          "app_error": {
+            "type": "string"
+          },
           "block_reason": {
             "type": "string"
           },

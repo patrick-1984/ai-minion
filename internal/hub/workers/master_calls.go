@@ -528,19 +528,20 @@ func masterRoute(requestID, op string, raw json.RawMessage) (CallRequest, error)
 		// apps_install flag of the verified grants and acceptances.
 		var args ops.Validator
 		var workerID string
-		if op == ops.OpAppInstall {
+		switch op {
+		case ops.OpAppInstall:
 			var a ops.AppInstallArgs
 			if err := proto.DecodeMasterJSON(raw, &a); err != nil {
 				return r, err
 			}
 			args, workerID, r.Args = a, a.WorkerID, a
-		} else if op == ops.OpAppInstallCancel {
+		case ops.OpAppInstallCancel:
 			var a ops.AppInstallCancelArgs
 			if err := proto.DecodeMasterJSON(raw, &a); err != nil {
 				return r, err
 			}
 			args, workerID, r.Args = a, a.WorkerID, a
-		} else {
+		default:
 			var a ops.AppInstallStatusArgs
 			if err := proto.DecodeMasterJSON(raw, &a); err != nil {
 				return r, err
