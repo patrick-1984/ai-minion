@@ -36,9 +36,12 @@ type appFixture struct {
 // fakeAppHub is the Hub as the install queue sees it: authorize answers with
 // decide (allowed when nil), results are acknowledged unless fail is set.
 type fakeAppHub struct {
-	mu        sync.Mutex
-	up        bool
-	older     bool // a Hub without app_job_v1
+	mu    sync.Mutex
+	up    bool
+	older bool // a Hub without app_job_v1
+	// welcomes, while not empty, answer Welcome in turn: true is a
+	// compatible connection, false none.
+	welcomes  []bool
 	decide    func(proto.AppJobArgs) proto.AppJobAnswer
 	fail      bool
 	authorize []proto.AppJobArgs
@@ -54,6 +57,11 @@ type fakeAppHub struct {
 func (h *fakeAppHub) Welcome() (HubWelcome, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if len(h.welcomes) > 0 {
+		w := h.welcomes[0]
+		h.welcomes = h.welcomes[1:]
+		return HubWelcome{AppJobV1: w, ControllerV1: w && h.controller}, w
+	}
 	return HubWelcome{AppJobV1: !h.older, ControllerV1: h.controller && !h.older}, h.up
 }
 
@@ -1249,7 +1257,6 @@ func waitTicks(t *testing.T, f *appFixture, id string, ok func(store.AppJob) boo
 // a job handed over right after its admission is not.
 func TestAppInstallQueuedJobIsReDecidedDuringItsRequest(t *testing.T) {
 	f := newAppFixture(t)
-	f.a.immediate = 50 * time.Millisecond
 	f.run(t)
 	f.hub.set(func(h *fakeAppHub) {
 		h.decide = func(proto.AppJobArgs) proto.AppJobAnswer {
@@ -1265,14 +1272,21 @@ func TestAppInstallQueuedJobIsReDecidedDuringItsRequest(t *testing.T) {
 	})
 	f.apk(t, "a.apk", []byte("a"))
 	f.apk(t, "b.apk", []byte("b"))
-	f.a.wait = 50 * time.Millisecond
+	f.a.wait = 20 * time.Millisecond
 	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
-	if ra.Phase != ops.AppJobInstalling {
-		t.Fatalf("A = %+v", ra)
-	}
-	// B's request stays open while A holds the writer.
-	f.a.wait = 3 * time.Second
-	go func() { time.Sleep(300 * time.Millisecond); release.Store(true) }()
+	waitJob(t, f, ra.JobID, func(j store.AppJob) bool { return j.Phase == ops.AppJobInstalling })
+	// B is queued behind A while its request stays open; A ends only once B
+	// is queued, however fast or slow the machine is.
+	f.a.wait = 30 * time.Second
+	go func() {
+		for {
+			if jobs, _ := f.st.ActiveAppJobs(context.Background()); len(jobs) == 2 {
+				release.Store(true)
+				return
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}()
 	rb, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
 	if err != nil || rb.Phase != ops.AppJobBlocked || rb.ReasonCode != proto.AppJobRevoked {
 		t.Fatalf("B behind A = %+v, %v", rb, err)
@@ -1438,5 +1452,161 @@ func TestAppInstallImportResumesAfterAFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.a.dir, appInstallImported)); err != nil {
 		t.Fatal("the complete import has no marker")
+	}
+}
+
+// Release A re-check finding 1 and residual 05: a job queued behind no
+// other one stands on its own request however long its staging or its
+// hand-off takes; a caller without a submission id is correlated by the
+// request frame's id.
+func TestAppInstallAloneJobNeedsNoRecheckWhateverTheTime(t *testing.T) {
+	f := newAppFixture(t)
+	f.apk(t, "a.apk", []byte("a"))
+	startFakeApp(t, f.a, answer(appStateInstalled, ""))
+	f.a.wait = 30 * time.Second
+	frame := ops.NewUUIDv7()
+	done := make(chan ops.AppInstallResult, 1)
+	go func() {
+		rq := appRequest(ops.OpAppInstall, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
+		rq.FrameRequestID = frame
+		res, err := f.a.handleInstall(context.Background(), rq)
+		if err != nil {
+			t.Error(err)
+		}
+		r, _ := res.(ops.AppInstallResult)
+		done <- r
+	}()
+	// The dispatcher starts late (a slow staging or a busy machine), past
+	// the two seconds a time threshold allowed.
+	for {
+		if jobs, _ := f.st.ActiveAppJobs(context.Background()); len(jobs) == 1 {
+			break
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	time.Sleep(2500 * time.Millisecond)
+	f.run(t)
+	r := <-done
+	if r.Phase != ops.AppJobInstalled {
+		t.Fatalf("alone job = %+v", r)
+	}
+	if n, _ := f.hub.counts(); n != 0 {
+		t.Fatalf("an alone job asked the Hub %d times", n)
+	}
+	if j, _, _ := f.st.AppJob(context.Background(), r.JobID); j.SubmissionID != ops.AppInstallFrameCorrelation(frame) {
+		t.Fatalf("submission = %q", j.SubmissionID)
+	}
+}
+
+// Release A re-check residual 06: the Hub connection is read once per
+// decision; a compatible connection that comes up between two readings is
+// never taken for an older Hub, so the recreation goes on.
+func TestAppInstallRecreationReadsTheHubOnce(t *testing.T) {
+	f := newAppFixture(t)
+	f.a.confirm = time.Hour
+	r := queuedJob(t, f, "a.apk")
+	dispatched(t, f, r.JobID)
+	j, _, _ := f.st.AppJob(context.Background(), r.JobID)
+	// No connection at the first reading, a compatible one right after.
+	f.hub.set(func(h *fakeAppHub) { h.welcomes = []bool{false, true} })
+	f.a.mu.Lock()
+	f.a.askAuthority(j, proto.AppJobForRecreate, time.Now())
+	f.a.mu.Unlock()
+	if j, _, _ = f.st.AppJob(context.Background(), r.JobID); !j.Finished.IsZero() {
+		t.Fatalf("a connection that came up between two readings ended the recreation: %+v", j)
+	}
+}
+
+// Release A re-check finding 5 and residual 15: a transient staging error
+// (no space) keeps the v1 request for a later import instead of ending it;
+// a resumed import of a stored job whose staged copy is gone stages it
+// again from the v1 source.
+func TestAppInstallImportStagingErrors(t *testing.T) {
+	f := newAppFixture(t)
+	body := []byte("waiting apk")
+	f.apk(t, "w.apk", body)
+	sum := sha256.Sum256(body)
+	if err := os.MkdirAll(f.a.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(appInstallRequest{Schema: 1, ID: "v1waiting", RelPath: "w.apk", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body))})
+	reqFile := filepath.Join(f.a.dir, appInstallRequestFile)
+	if err := os.WriteFile(reqFile, req, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// No space: transient.
+	f.a.free = func() (int64, int64, bool) { return 1, 2 << 30, true }
+	appStatus(t, f.a, ops.AppInstallStatusArgs{})
+	if _, ok, _ := f.st.AppJob(context.Background(), "v1waiting"); ok {
+		t.Fatal("a transient staging error became a job")
+	}
+	if _, err := os.Stat(reqFile); err != nil {
+		t.Fatal("the v1 request was removed after a transient error")
+	}
+	// Space again: the import completes with a staged job.
+	f.a.free = func() (int64, int64, bool) { return 64 << 30, 128 << 30, true }
+	st := appStatus(t, f.a, ops.AppInstallStatusArgs{ID: "v1waiting"})
+	if st.Job == nil || st.Job.Phase != ops.AppJobQueued {
+		t.Fatalf("after the retry = %+v", st.Job)
+	}
+
+	// A stored job of an interrupted import whose staged copy is gone.
+	g := newAppFixture(t)
+	g.apk(t, "w.apk", body)
+	_ = os.MkdirAll(g.a.dir, 0o700)
+	if _, err := g.st.AddAppJob(context.Background(), store.AppJob{ID: "v1waiting", RelPath: "w.apk", SHA256: hex.EncodeToString(sum[:]),
+		Size: int64(len(body)), Phase: ops.AppJobQueued, Staged: g.a.stagePath("v1waiting"), Source: ops.AppJobSourceHub}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(g.a.dir, appInstallRequestFile), req, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appStatus(t, g.a, ops.AppInstallStatusArgs{})
+	j, _, _ := g.st.AppJob(context.Background(), "v1waiting")
+	if j.Phase != ops.AppJobQueued || !stagedMatches(j) {
+		t.Fatalf("resumed job = %+v (staged ok %v)", j, stagedMatches(j))
+	}
+	if _, err := os.Stat(filepath.Join(g.a.dir, appInstallRequestFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the v1 request is still there after the resumed import")
+	}
+}
+
+// committedButFailingStore stores the job and still reports an error, as a
+// failed read after a committed insert did.
+type committedButFailingStore struct{ AppJobStore }
+
+func (c committedButFailingStore) AddAppJob(ctx context.Context, j store.AppJob) (store.AppJob, error) {
+	if _, err := c.AppJobStore.AddAppJob(ctx, j); err != nil {
+		return store.AppJob{}, err
+	}
+	return store.AppJob{}, errors.New("read after insert failed")
+}
+
+// Release A re-check finding 5: an import whose insert committed but
+// reported an error keeps the staged copy the stored job refers to; the
+// resumed import verifies it and completes, and the job stays dispatchable.
+func TestAppInstallImportKeepsTheStagedCopyOfAStoredJob(t *testing.T) {
+	f := newAppFixture(t)
+	body := []byte("waiting apk")
+	f.apk(t, "w.apk", body)
+	sum := sha256.Sum256(body)
+	_ = os.MkdirAll(f.a.dir, 0o700)
+	req, _ := json.Marshal(appInstallRequest{Schema: 1, ID: "v1waiting", RelPath: "w.apk", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body))})
+	if err := os.WriteFile(filepath.Join(f.a.dir, appInstallRequestFile), req, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a.st = committedButFailingStore{f.st}
+	appStatus(t, f.a, ops.AppInstallStatusArgs{})
+	j, ok, _ := f.st.AppJob(context.Background(), "v1waiting")
+	if !ok || !stagedMatches(j) {
+		t.Fatalf("the stored job lost its staged copy: %+v (found %v)", j, ok)
+	}
+	f.a.st = f.st
+	appStatus(t, f.a, ops.AppInstallStatusArgs{})
+	if _, err := os.Stat(filepath.Join(f.a.dir, appInstallRequestFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the resumed import did not complete")
+	}
+	if j, _, _ = f.st.AppJob(context.Background(), "v1waiting"); j.Phase != ops.AppJobQueued || !stagedMatches(j) {
+		t.Fatalf("job after the resume = %+v", j)
 	}
 }

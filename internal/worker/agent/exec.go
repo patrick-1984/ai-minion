@@ -88,6 +88,10 @@ type Request struct {
 	// intersected with the local policy, and the command shell rule is the
 	// map's (Map.ShellOK), never origin.shell_ok.
 	Map *policymap.Decision
+	// FrameRequestID is the request id of the Hub's op.request frame; the
+	// app install queue correlates a job with the Hub's record of its
+	// submission by it when the caller sent no submission id.
+	FrameRequestID string
 }
 
 // Handler executes one op. The executor passes the request through unchanged;

@@ -17,9 +17,34 @@ import (
 )
 
 type fakeAppJobStore struct {
-	mu      sync.Mutex
-	rows    map[string]store.AppInstallJobRow
-	workers map[string]store.WorkerRow
+	mu         sync.Mutex
+	rows       map[string]store.AppInstallJobRow
+	workers    map[string]store.WorkerRow
+	failRecord bool
+}
+
+func (f *fakeAppJobStore) PutPendingAppInstallJob(_ context.Context, r store.AppInstallJobRow) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failRecord {
+		return errors.New("disk full")
+	}
+	r.JobID = store.AppInstallPendingPrefix + r.SubmissionID
+	f.rows[r.WorkerID+"/"+r.JobID] = r
+	return nil
+}
+
+func (f *fakeAppJobStore) RetireAppInstallPending(_ context.Context, w, sub string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.rows, w+"/"+store.AppInstallPendingPrefix+sub)
+	return nil
+}
+
+func (f *fakeAppJobStore) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.rows)
 }
 
 func (f *fakeAppJobStore) PutAppInstallJob(_ context.Context, r store.AppInstallJobRow) error {
@@ -269,7 +294,9 @@ func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
 	ctx := context.Background()
 
 	// Outcome before the answer.
-	aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-fast", "")
+	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-fast", ""); err != nil {
+		t.Fatal(err)
+	}
 	raw, _ := json.Marshal(ops.AppInstallResult{JobID: "j-fast", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled, SHA256: digest})
 	args, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobResult, JobID: "j-fast", SubmissionID: "sub-fast", SHA256: digest, Revision: 1, Result: raw})
 	if ans, perr := aj.handle(ctx, w, args); perr != nil || ans.Acked != 1 {
@@ -282,7 +309,9 @@ func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
 	}
 
 	// Lost answer: the first authorize binds the job.
-	aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-lost", "")
+	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-lost", ""); err != nil {
+		t.Fatal(err)
+	}
 	auth, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobAuthorize, JobID: "j-lost", SubmissionID: "sub-lost", SHA256: digest})
 	if ans, perr := aj.handle(ctx, w, auth); perr != nil || !ans.Allowed {
 		t.Fatalf("authorize after a lost answer = %+v, %v", ans, perr)
@@ -301,5 +330,65 @@ func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
 		if err != nil || !ok || row.Actor != "user:"+owner || row.SubmissionID == "" || row.SHA256 != digest {
 			t.Fatalf("%s after a restart = %+v, %v, %v", id, row, ok, err)
 		}
+	}
+}
+
+// Release A re-check, finding 2 and residual 04, through the Router: the
+// authority is recorded (under the caller's submission id, or the request
+// frame's id when it sent none) before the frame is written; a failure to
+// record it sends nothing; a request never forwarded leaves no record; a
+// retry records its own current basis.
+func TestAppInstallAuthorityRecordedBeforeTheForward(t *testing.T) {
+	r := newRig(t, nil)
+	r.be.online[wAlicePi1.ID] = Online{WorkerID: wAlicePi1.ID, OwnerID: idAlice, Version: proto.Version{Major: 1, Minor: 0},
+		Ops: []string{ops.OpAppInstall}, Features: []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}}
+	st := &fakeAppJobStore{rows: map[string]store.AppInstallJobRow{},
+		workers: map[string]store.WorkerRow{wAlicePi1.ID: {ID: wAlicePi1.ID, OwnerID: idAlice}}}
+	r.rt.SetAppJobs(NewAppJobs(st, &fakeAppAudit{}, nil, nil))
+	ctx := context.Background()
+	install := func(sub string) (any, error) {
+		a := ops.AppInstallArgsFor(wAlicePi1.ID, "x.apk", ops.AppInstallIntentInstall)
+		a.SubmissionID = sub
+		return r.rt.Call(ctx, CallRequest{Principal: routeAlice(), Op: ops.OpAppInstall, WorkerID: wAlicePi1.ID, Args: a})
+	}
+
+	// The record fails: nothing is sent.
+	st.failRecord = true
+	s1 := newFakeStream(resultFrame(t, ops.AppInstallResult{JobID: "j1", Outcome: ops.AppInstallInstalling}))
+	r.script(s1)
+	if _, err := install("sub-1"); err == nil {
+		t.Fatal("an install without a durable record was forwarded")
+	}
+	if len(s1.written) != 0 {
+		t.Fatalf("%d frames written without a record", len(s1.written))
+	}
+	st.failRecord = false
+
+	// Offline: not forwarded, no record left.
+	r.be.openErr = proto.NewError(proto.CodeWorkerOffline, "offline")
+	if _, err := install("sub-2"); err == nil {
+		t.Fatal("an offline install succeeded")
+	}
+	if n := st.count(); n != 0 {
+		t.Fatalf("records after a request never forwarded = %d", n)
+	}
+	r.be.openErr = nil
+
+	// Forwarded: the record is bound to the job.
+	r.script(newFakeStream(resultFrame(t, ops.AppInstallResult{JobID: "j2", SHA256: strings.Repeat("ab", 32), Outcome: ops.AppInstallInstalling})))
+	if _, err := install("sub-2"); err != nil {
+		t.Fatal(err)
+	}
+	if row, ok, _ := st.AppInstallJob(ctx, wAlicePi1.ID, "j2"); !ok || row.SubmissionID != "sub-2" || row.Actor != "user:"+idAlice {
+		t.Fatalf("bound row = %+v, %v", row, ok)
+	}
+
+	// No submission id: the frame's request id correlates.
+	r.script(newFakeStream(resultFrame(t, ops.AppInstallResult{JobID: "j3", Outcome: ops.AppInstallInstalling})))
+	if _, err := install(""); err != nil {
+		t.Fatal(err)
+	}
+	if row, ok, _ := st.AppInstallJob(ctx, wAlicePi1.ID, "j3"); !ok || !strings.HasPrefix(row.SubmissionID, "frame-") {
+		t.Fatalf("row without a submission id = %+v, %v", row, ok)
 	}
 }

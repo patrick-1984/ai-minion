@@ -233,6 +233,14 @@ func (a AppInstallArgs) IsUnattended() bool {
 	return strings.HasPrefix(a.Intent, AppInstallUnattendedPrefix)
 }
 
+// AppInstallFrameCorrelation is the correlation id of an app_install whose
+// caller sent no submission id: derived from the id of the Hub's request
+// frame, which the Hub records the request's authority under and the Worker
+// reports the job with.
+func AppInstallFrameCorrelation(frameRequestID string) string {
+	return "frame-" + frameRequestID
+}
+
 // AppInstallArgsFor returns the arguments of an explicit install with intent:
 // AllowNew is set as an older Worker needs it.
 func AppInstallArgsFor(workerID, path, intent string) AppInstallArgs {
