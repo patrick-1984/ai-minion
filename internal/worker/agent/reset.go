@@ -337,6 +337,11 @@ func resetPairing(ctx context.Context, o ResetOptions, rep *ResetReport) error {
 			}
 		}
 	}
+	// The record of an invitation key enrollment under way belongs to the
+	// old key: it was kept above when the reset tells the old Hub.
+	if err := clearAdmission(o.StateDir); err != nil {
+		return err
+	}
 	// The published presence record and usage document of this profile go
 	// first: the owner data they carry must not outlive the pairing, whatever
 	// fails later, and a second run finishes the job.
@@ -396,7 +401,10 @@ func LeavingIdentity(ctx context.Context, repo interface {
 		// registration that waits or whose welcome was lost: the Hub may
 		// hold the Worker already, and the resume record has its address and
 		// the Hub root that admission accepted.
-		res, ok, err := admissionUnderWay(ctx, repo)
+		res, ok, err := admissionUnderWay(ctx, repo, stateDir)
+		if err == nil && !ok {
+			res, ok, err = legacyPairingUnderWay(ctx, repo, stateDir)
+		}
 		if err != nil || !ok {
 			return RetiredIdentity{}, false, err
 		}
@@ -426,6 +434,37 @@ func LeavingIdentity(ctx context.Context, repo interface {
 		MaxSerial: row.MaxSerial, CertSHA256: row.CertSHA256, RatchetSeeded: true,
 		RetiredAt: time.Now(), Reason: reason, EnrollPending: pending,
 	}, true, nil
+}
+
+// legacyPairingUnderWay returns the pairing of a release up to 0.29 whose
+// welcome may have been lost (its pair_resume record, A1-20) as a revocation
+// without a key. That record holds the root the pairing authenticated but no
+// address: the Hub address of the config file of stateDir is used, and the
+// retirement reaches the Hub only when it proves that root there.
+func legacyPairingUnderWay(ctx context.Context, repo any, stateDir string) (rec RetiredIdentity, ok bool, err error) {
+	rr, has := repo.(interface {
+		LoadPairResume(ctx context.Context) (store.PairResume, error)
+	})
+	if !has {
+		return RetiredIdentity{}, false, nil
+	}
+	r, err := rr.LoadPairResume(ctx)
+	if errors.Is(err, store.ErrNoPairResume) {
+		return RetiredIdentity{}, false, nil
+	}
+	if err != nil {
+		return RetiredIdentity{}, false, fmt.Errorf("read the pairing resume record: %w", err)
+	}
+	cfg, err := config.LoadFile(filepath.Join(stateDir, "config.json"))
+	if err != nil {
+		return RetiredIdentity{}, false, fmt.Errorf("read the config file: %w", err)
+	}
+	hubURL, _, _ := cfg.Lookup(config.KeyServer)
+	if hubURL == "" {
+		return RetiredIdentity{}, false, nil
+	}
+	return RetiredIdentity{HubURL: hubURL, Pin: identity.Pin{Pub: r.RootPub}, MaxSerial: r.Serial, CertSHA256: r.CertSHA256,
+		EnrollPending: true}, true, nil
 }
 
 // ReconcileStagedRevocations settles the staged revocations that an
@@ -557,7 +596,7 @@ var ErrAdmissionsAtTwoHubs = errors.New("an enrollment with an invitation code a
 // a key: the Hub address, the root it accepted and its certificate memory,
 // marked EnrollPending. ok is false when there is none. Both records naming
 // different Hubs (address or root) is [ErrAdmissionsAtTwoHubs].
-func admissionUnderWay(ctx context.Context, repo any) (rec RetiredIdentity, ok bool, err error) {
+func admissionUnderWay(ctx context.Context, repo any, stateDir string) (rec RetiredIdentity, ok bool, err error) {
 	var found []RetiredIdentity
 	if rr, has := repo.(interface {
 		LoadEnrollResume(ctx context.Context) (store.EnrollResume, error)
@@ -581,11 +620,16 @@ func admissionUnderWay(ctx context.Context, repo any) (rec RetiredIdentity, ok b
 			return RetiredIdentity{}, false, fmt.Errorf("read the registration resume record: %w", err)
 		}
 	}
-	switch {
-	case len(found) == 0:
-		return RetiredIdentity{}, false, nil
-	case len(found) == 2 && (!sameHubAddress(found[0].HubURL, found[1].HubURL) || !bytes.Equal(found[0].Pin.Pub, found[1].Pin.Pub)):
-		return RetiredIdentity{}, false, ErrAdmissionsAtTwoHubs
+	if len(found) == 0 {
+		// An invitation key enrollment whose welcome was lost (A1-20). Its
+		// record may also stay from an attempt that the Hub refused, so it
+		// counts only when no other admission is under way.
+		return admissionInFiles(stateDir)
+	}
+	for _, f := range found[1:] {
+		if !sameHubAddress(found[0].HubURL, f.HubURL) || !bytes.Equal(found[0].Pin.Pub, f.Pin.Pub) {
+			return RetiredIdentity{}, false, ErrAdmissionsAtTwoHubs
+		}
 	}
 	return found[0], true, nil
 }
