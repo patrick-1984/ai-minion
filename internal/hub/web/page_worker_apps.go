@@ -121,7 +121,7 @@ func appOutcome(r ops.AppInstallResult) AppOutcomeView {
 		v.Text = name + " is already installed at this version."
 	case ops.AppInstallNeedsConfirmation:
 		v.Kind = "warning"
-		v.Text = "Android asks for a confirmation on the device: press Install " + name + " on the Minion screen of the device."
+		v.Text = "Android asks to confirm the install of " + name + " on the device: its own confirmation opens when the Minion screen is open, or from the Minion notification."
 	case ops.AppInstallInstalling:
 		v.Text = name + " is being installed. This panel shows the outcome when the Worker reports it."
 		if r.Phase == ops.AppJobQueued {

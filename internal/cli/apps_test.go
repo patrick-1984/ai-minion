@@ -58,7 +58,7 @@ func TestAppsInstallSendsTheRequest(t *testing.T) {
 		t.Fatalf("call = %s %s", c.Op, c.Args)
 	}
 	for _, want := range []string{"outcome: needs_confirmation_on_device", "Example (org.example.app)", "new install",
-		"signer sha256: " + strings.Repeat("ab", 32), "Confirm the install on the device: open Minion and press Install Example"} {
+		"signer sha256: " + strings.Repeat("ab", 32), "Android asks to confirm the install of Example on the device"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}

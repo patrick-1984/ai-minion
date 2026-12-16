@@ -368,7 +368,7 @@ func writeAppAttempt(w io.Writer, res ops.AppInstallResult) {
 		if name == "" {
 			name = "the app"
 		}
-		_, _ = fmt.Fprintf(w, "Confirm the install on the device: open Minion and press Install %s\n", safeText(name))
+		_, _ = fmt.Fprintf(w, "Android asks to confirm the install of %s on the device (its confirmation opens on the Minion screen or from the Minion notification)\n", safeText(name))
 	}
 }
 

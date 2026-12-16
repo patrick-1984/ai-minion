@@ -259,7 +259,7 @@ func updateStatusText(st ops.WorkerUpdateStatus, target string) string {
 	case st.To == target && st.State == ops.UpdateStateInstalling:
 		text = updateProgressPrefix + target + ": installing on the device; the app restarts" + detail
 	case st.To == target && st.State == ops.UpdateStateNeedsConfirmation:
-		text = updateProgressPrefix + target + ": needs confirmation on the device: open the Minion app and choose Install update"
+		text = updateProgressPrefix + target + ": Android asks to confirm the update on the device (its confirmation opens on the Minion screen or from the Minion notification)"
 	case st.State == ops.UpdateStateFailed && st.To == target:
 		text = "Update to " + target + " failed: " + friendlyUpdateError(st.Error, target)
 	case st.State == ops.UpdateStateRolledBack && st.From == target:
