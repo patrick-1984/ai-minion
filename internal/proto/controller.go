@@ -166,6 +166,10 @@ type ControllerResultPayload struct {
 	SHA256               string   `json:"sha256,omitempty"`
 	InstalledVersionCode int64    `json:"installed_version_code,omitempty"`
 	AtMS                 int64    `json:"at_ms"`
+	// ResultSHA256 is the SHA-256 (hex) of the canonical bytes of a complete
+	// package operation result (ops.DevicePackagesResult.Canonical, Gate B
+	// #7); empty for installs.
+	ResultSHA256 string `json:"result_sha256,omitempty"`
 }
 
 // Install outcomes of a [ControllerResultPayload].

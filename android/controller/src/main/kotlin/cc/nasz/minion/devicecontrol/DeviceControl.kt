@@ -183,10 +183,10 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
     // --- Bridge socket lifecycle (WorkerService) -----------------------------------------------------------------
 
     /** Starts the bridge for one Worker start; returns the token for the Worker's stdin, or null. */
-    fun startBridge(): String? {
+    fun startBridge(launchToken: String = ""): String? {
         if (!available) return null
         stopBridge()
-        val token = BridgeToken.generate()
+        val token = launchToken.takeIf { BridgeToken.valid(it) } ?: BridgeToken.generate()
         return runCatching {
             BridgeServer(token, this).also { server = it }
             bridgeStartError = ""
@@ -401,9 +401,11 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         } catch (e: BridgeException) {
             when (e.code) {
                 HandshakeErrors.NOT_PAIRED -> { prefs.edit().putBoolean(PAIRED, false).apply(); audit("revoked", "denied:not_paired", started) }
-                HandshakeErrors.UNVERIFIED -> { audit("provenance", "denied:provenance", started); hints.failed(ch.port, SystemClock.elapsedRealtime()) }
-                HandshakeErrors.TRANSPORT -> { hints.failed(ch.port, SystemClock.elapsedRealtime()); restartDiscovery() }
+                HandshakeErrors.UNVERIFIED -> audit("provenance", "denied:provenance", started)
+                HandshakeErrors.TRANSPORT -> restartDiscovery()
             }
+            // Gate B #19: a refused, unverified or broken endpoint rests; discovery (or another record) takes over.
+            if (HintFailure.retires(e.code)) hints.failed(ch.port, SystemClock.elapsedRealtime())
             lastCode = e.code; lastError = e.message ?: e.code
             throw e
         }
@@ -469,8 +471,22 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
             // AND-34: a watcher whose discovery failed to start is not kept.
             connectWatcher?.takeIf { !it.active }?.let { it.stop(); connectWatcher = null }
             if (connectWatcher != null) return
-            connectWatcher = NsdWatcher(app, NsdWatcher.CONNECT) { onEndpointsChanged() }.also { it.start() }
+            connectWatcher = NsdWatcher(app, NsdWatcher.CONNECT, onFailed = { discoveryFailed() }) {
+                discoveryRetries.reset()
+                onEndpointsChanged()
+            }.also { it.start() }
         }
+    }
+
+    private val discoveryRetries = BoundedRetry()
+    private val retryTimer = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** Gate B #20: a failed discovery start is tried again a bounded number of times, with the backoff's pause. */
+    private fun discoveryFailed() {
+        lastCode = "discovery_failed"; lastError = "Android could not start the search for the adb endpoint; Minion tries again"
+        changed()
+        if (!enabled || !discoveryRetries.take()) return
+        retryTimer.postDelayed({ background.execute { runCatching { restartDiscovery() } } }, 5_000L)
     }
 
     /** AND-34: discovery again after a network change or a failed attempt, with a growing pause. */
@@ -488,7 +504,14 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
                 override fun onAvailable(network: android.net.Network) { discoveryBackoff.reset(); restartDiscovery() }
                 override fun onLost(network: android.net.Network) { restartDiscovery() }
             }
-            if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) networkCallback = cb
+            val registered = runCatching { cm.registerDefaultNetworkCallback(cb) }
+            if (registered.isSuccess) networkCallback = cb
+            else {
+                // Gate B #20: reported, never swallowed.
+                lastCode = "network_watch_failed"
+                lastError = "network changes cannot be followed: ${registered.exceptionOrNull()?.message ?: "refused"}"
+                changed()
+            }
         }
     }
 

@@ -129,6 +129,9 @@ type DevicePackage struct {
 	Hidden  *bool `json:"hidden,omitempty"`
 	Enabled *bool `json:"enabled,omitempty"`
 	System  bool  `json:"system,omitempty"`
+	// State is installed, hidden (by the device owner) or
+	// retained_uninstalled (removed, data kept; Gate B #15).
+	State string `json:"state,omitempty"`
 }
 
 // DevicePower is the power state the controller reads.
@@ -164,6 +167,12 @@ type DevicePackagesResult struct {
 	// Controller is the controller's signed result as the Worker relayed
 	// it.
 	Controller *proto.ControllerSigned `json:"controller,omitempty"`
+	// Canonical is the complete result exactly as the controller wrote it
+	// (Gate B #7): JSON bytes of every member above except verified,
+	// canonical and controller. The controller's signed result carries their
+	// SHA-256 (result_sha256); the Hub believes only these bytes
+	// (controllerauth.CanonicalResultDigest).
+	Canonical []byte `json:"canonical,omitempty"`
 }
 
 func init() {

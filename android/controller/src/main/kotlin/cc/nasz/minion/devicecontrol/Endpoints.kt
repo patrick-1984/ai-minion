@@ -52,7 +52,7 @@ object EndpointChooser {
  * Watches one NSD service type and keeps the resolved records. [onChange] runs on an NSD thread. Resolves are
  * serialized (NsdManager allows one at a time on older releases).
  */
-class NsdWatcher(context: Context, private val type: String, private val onChange: () -> Unit) {
+class NsdWatcher(context: Context, private val type: String, private val onFailed: () -> Unit = {}, private val onChange: () -> Unit) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val found = ConcurrentHashMap<String, AdbService>()
     private val queue = ArrayDeque<NsdServiceInfo>()
@@ -70,7 +70,10 @@ class NsdWatcher(context: Context, private val type: String, private val onChang
         val l = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) { synchronized(this@NsdWatcher) { listener = null } }
+            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                synchronized(this@NsdWatcher) { listener = null }
+                onFailed()
+            }
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
             override fun onServiceFound(info: NsdServiceInfo) = enqueue(info)
             override fun onServiceLost(info: NsdServiceInfo) {
@@ -78,7 +81,7 @@ class NsdWatcher(context: Context, private val type: String, private val onChang
             }
         }
         listener = l
-        runCatching { nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, l) }.onFailure { listener = null }
+        runCatching { nsd.discoverServices(type, NsdManager.PROTOCOL_DNS_SD, l) }.onFailure { listener = null; onFailed() }
     }
 
     @Synchronized

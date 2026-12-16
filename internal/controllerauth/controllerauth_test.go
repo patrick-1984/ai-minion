@@ -234,3 +234,35 @@ func TestGoldenVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestCanonicalResultGolden pins the canonical package result bytes and their
+// digest that the controller's Kotlin test (GateBTest.canonicalResultGolden)
+// produces, and that a controller result statement carrying result_sha256
+// decodes strictly (Gate B #7).
+func TestCanonicalResultGolden(t *testing.T) {
+	const canonical = `{"op_id":"0190d2a6-7b1e-7c3d-9a00-000000000001","action":"hide","package":"org.example.notepad",` +
+		`"backend":"device_owner","outcome":"ok","effective":{"package":"org.example.notepad","version_code":2,` +
+		`"hidden":true,"state":"hidden","enabled":true}}`
+	const want = "3a48e0c87ae0533a51b2ff748f6139dbe54bcad26aaea028203f1ce94a22a9d0"
+	if got := CanonicalResultDigest([]byte(canonical)); got != want {
+		t.Fatalf("digest = %s", got)
+	}
+	var res struct {
+		OpID      string `json:"op_id"`
+		Effective struct {
+			State  string `json:"state"`
+			Hidden bool   `json:"hidden"`
+		} `json:"effective"`
+	}
+	if err := json.Unmarshal([]byte(canonical), &res); err != nil || res.Effective.State != "hidden" || !res.Effective.Hidden {
+		t.Fatalf("canonical = %+v, %v", res, err)
+	}
+	k, spki := controllerKey(t)
+	payload, _ := json.Marshal(proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages, ID: res.OpID,
+		KeyID: KeyID(spki), Outcome: "ok", AtMS: 1, ResultSHA256: want})
+	s, _ := SignController(k, proto.ControllerPurposeResult, payload)
+	p, err := DecodeResult(spki, s)
+	if err != nil || p.ResultSHA256 != want {
+		t.Fatalf("result = %+v, %v", p, err)
+	}
+}

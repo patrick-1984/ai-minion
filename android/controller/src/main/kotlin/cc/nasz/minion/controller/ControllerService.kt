@@ -44,7 +44,9 @@ class ControllerService : Service() {
                     ControllerContract.TX_BRIDGE_START -> {
                         val dc = cc.nasz.minion.devicecontrol.DeviceControl
                         if (!dc.available) MiniJson.write(linkedMapOf("code" to "not_available", "reason" to "device control is not in this controller build"))
-                        else dc.get(applicationContext).startBridge()?.let { MiniJson.write(linkedMapOf("token" to it)) }
+                        // Gate B #21: the app's launch-scoped token, so the bridge comes back with the same token after
+                        // the controller restarted or was replaced (an older app sends none: a new one is made).
+                        else dc.get(applicationContext).startBridge(data.readString().orEmpty())?.let { MiniJson.write(linkedMapOf("token" to it)) }
                             ?: MiniJson.write(linkedMapOf("code" to cc.nasz.minion.devicecontrol.DeviceControl.BRIDGE_START_FAILED,
                                 "reason" to "the device control bridge could not start"))
                     }

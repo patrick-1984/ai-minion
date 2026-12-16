@@ -97,11 +97,13 @@ object Setup {
      * signed app is installed and both handoffs are made (never inside the setup wizard), until the app confirms the
      * pairing with the intended Hub.
      */
-    fun run(context: Context, launch: Boolean): String {
-        val why = runSteps(context, launch)
-        if (why.isNotEmpty() && why != RUNNING && state(context).extras.isNotEmpty()) scheduleRetry(context)
-        return why
-    }
+    fun run(context: Context, launch: Boolean): String = SetupRules.attempt(
+        // Gate B #10: the successor is armed before the attempt starts, so a process that dies during the download
+        // or the install wait still has its next attempt; a complete setup disarms it.
+        arm = { if (state(context).extras.isNotEmpty() && !state(context).done) scheduleRetry(context) },
+        steps = { runSteps(context, launch) },
+        disarm = { cancelRetry(context) },
+    )
 
     private const val RUNNING = "setup is running"
 
@@ -299,19 +301,36 @@ object Setup {
     }
 
     /** The next automatic attempt of an unfinished setup: 1, 2, 4 ... up to 30 minutes later. */
+    private fun retryIntent(context: Context) = PendingIntent.getBroadcast(context, 0,
+        Intent(context, SetupRetryReceiver::class.java).setPackage(context.packageName),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
     private fun scheduleRetry(context: Context) {
         val s = state(context)
         val delay = SetupRules.retryDelayMs(s.retries)
         runCatching { save(context, s.copy(retries = s.retries + 1)) }
         val am = context.getSystemService(android.app.AlarmManager::class.java) ?: return
-        val intent = PendingIntent.getBroadcast(context, 0, Intent(context, SetupRetryReceiver::class.java).setPackage(context.packageName),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        runCatching { am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, android.os.SystemClock.elapsedRealtime() + delay, intent) }
+        runCatching { am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, android.os.SystemClock.elapsedRealtime() + delay, retryIntent(context)) }
+    }
+
+    private fun cancelRetry(context: Context) {
+        runCatching { context.getSystemService(android.app.AlarmManager::class.java)?.cancel(retryIntent(context)) }
     }
 }
 
 /** The pause before the next setup attempt. Pure Kotlin. */
 object SetupRules {
+    /**
+     * One attempt (Gate B #10): [arm] the successor first, run [steps] ("" complete, else why not), [disarm] only on a
+     * complete setup. An attempt that dies inside [steps] leaves the successor armed.
+     */
+    fun attempt(arm: () -> Unit, steps: () -> String, disarm: () -> Unit): String {
+        arm()
+        val why = steps()
+        if (why.isEmpty()) disarm()
+        return why
+    }
+
     fun retryDelayMs(retries: Int): Long = (60_000L shl retries.coerceIn(0, 5)).coerceAtMost(30 * 60_000L)
 }
 

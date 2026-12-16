@@ -104,10 +104,17 @@ internal class NativeWorker(private val context: Context) {
         stopBridge()
         val client = ControllerClient.get(context)
         if (client.installed() != true) return null to ""
-        val (token, code) = client.bridgeStart()
+        // Gate B #21: the token belongs to this Worker start (it is on the Worker's stdin); after the controller restarted
+        // or was replaced, the relay starts its bridge again with the same token on the next connection.
+        val launchToken = ByteArray(32).also(java.security.SecureRandom()::nextBytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val (token, code) = client.bridgeStart(launchToken)
         if (token == null) return null to code
         return try {
-            BridgeRelay(bridgeSocket) { client.bridgeConnect() }.also { it.start(); relay = it }
+            BridgeRelay(bridgeSocket) {
+                BridgeRelay.connectOrRestart(connect = { client.bridgeConnect() }, restart = {
+                    client.bridgeStart(token).first == token && run { ControllerRelay.get(context).resendShare(); true }
+                })
+            }.also { it.start(); relay = it }
             token to ""
         } catch (_: Exception) {
             client.bridgeStop()

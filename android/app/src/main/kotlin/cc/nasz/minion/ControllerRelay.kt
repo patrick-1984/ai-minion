@@ -41,12 +41,22 @@ internal class ControllerRelay private constructor(context: Context) {
     fun refresh() { nextState = 0 }
 
     @Volatile private var shareMode: String? = null
-    private var sentShare: String? = "\u0000"
+    @Volatile private var sentShare: String? = "\u0000"
 
     /** The Worker's share mode as last reported: sharing turned on disables device control (fail closed, D18). */
     fun observeShare(mode: String?) {
         shareMode = mode
         if (mode != sentShare) work.execute { runCatching { sendShare() } }
+    }
+
+    /**
+     * After the controller restarted: its share state is gone, so it is sent again at once, before the relayed
+     * connection, from the calling thread (Gate B #21).
+     */
+    fun resendShare() {
+        val mode = shareMode
+        ControllerClient.get(app).bridgeShare(mode)
+        sentShare = mode
     }
 
     private fun sendShare() {
