@@ -57,6 +57,22 @@ internal data class ArchiveFacts(
 
 internal enum class Step { OFF, BLOCKED, WAIT_APPROVAL, WAIT_IDLE, WAIT_THROTTLE, INSTALL }
 
+/**
+ * Whether a person could see and answer the device at one moment: screen on,
+ * keyguard, Doze and whether a Minion screen is in front (null: unknown).
+ * Journaled with every update step and used to tell an install Android held
+ * back in the background from one aborted for an unknown cause.
+ */
+internal data class DeviceMoment(val screenOn: Boolean?, val locked: Boolean?, val idle: Boolean?, val foreground: Boolean?) {
+    /** Screen off, locked or Minion not in front: no OS install prompt can reach a person now. */
+    val background: Boolean get() = screenOn == false || locked == true || foreground == false
+
+    /** The screen is on and the keyguard is gone. */
+    val unlocked: Boolean get() = screenOn != false && locked != true
+
+    fun detail(): String = "screen_on=$screenOn locked=$locked idle=$idle foreground=$foreground"
+}
+
 internal object UpdateChecks {
     /** Upper bound of an APK we stream into a session (the universal APK is tens of MB). */
     const val MAX_APK_BYTES = 512L shl 20
@@ -315,6 +331,42 @@ internal object SelfUpdateRules {
 
     /** The migration of the legacy Ask (AND-38): Ask becomes Automatic; Automatic and a deliberate Off stay. */
     fun migratedPolicy(current: UpdatePolicy): UpdatePolicy = if (current == UpdatePolicy.ASK) UpdatePolicy.AUTOMATIC else current
+
+    /** The reason code of an install Android held back while nobody could answer the device. */
+    const val OS_BLOCKED_BACKGROUND = "os_blocked_background"
+
+    /**
+     * Whether an install result means Android refused it only because the
+     * device was locked, its screen off or Minion in the background (some
+     * vendor builds, for example HyperOS, abort a background commit with
+     * "INSTALL_FAILED_ABORTED: Permission denied" without asking): an abort
+     * naming "Permission denied", or a confirmation that could not be shown,
+     * while [background]. A cancellation Minion asked for never counts.
+     */
+    fun blockedInBackground(status: Int?, message: String, confirmationUnavailable: Boolean, cancelRequested: Boolean, background: Boolean): Boolean =
+        background && !cancelRequested && (confirmationUnavailable ||
+            status == InstallOutcome.FAILURE_ABORTED && message.contains("permission denied", ignoreCase = true))
+
+    /** What may run an attempt held back in the background again. */
+    enum class Wake { UNLOCKED, SCREEN_OPENED }
+
+    /**
+     * Whether such an attempt runs again now: once by itself when the device
+     * is unlocked, and whenever the Minion screen opens on an unlocked device
+     * (a person is in front of it; the notification opens it). Never while
+     * locked, so the one automatic try is not spent where it cannot work.
+     */
+    fun retryAfterBlock(trigger: Wake, autoRetried: Boolean, unlocked: Boolean): Boolean =
+        unlocked && (trigger == Wake.SCREEN_OPENED || !autoRetried)
+
+    /**
+     * Whether the one automatic try is used up after another hold-back: only
+     * a run an unlock started that was committed on an unlocked device counts
+     * (one that waited, for example for Android's gap, until the device was
+     * locked again keeps the try for the next unlock).
+     */
+    fun autoTrySpent(autoRetried: Boolean, unlockRetry: Boolean, committedLocked: Boolean): Boolean =
+        autoRetried || unlockRetry && !committedLocked
 
     /** Whether a cold receiver is delivering a result of [sessionId] right now (Gate A #2). */
     fun deliveringFor(sessionId: Int, inFlight: Set<Int>): Boolean = sessionId >= 0 && sessionId in inFlight

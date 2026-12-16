@@ -175,8 +175,9 @@ class MainActivity : Activity() {
             typeCodeNext = false
             showJoin(Join.CODE)
         }
-        // Back from the Install unknown apps page: read the switch again.
-        ApkUpdater.get(this).refresh()
+        // Back from the Install unknown apps page: read the switch again; an update Android held back in the
+        // background runs again now that Minion is in front.
+        ApkUpdater.get(this).opened()
         AppInstaller.get(this)
         // AND-05: only the resumed screen starts Android's confirmation, once per action (a notification's own
         // action first); the others stay notified. Re-posts what notifications could not deliver before (AND-21).
@@ -732,6 +733,7 @@ class MainActivity : Activity() {
             ApkUpdater.READY -> "waits until no session is busy"
             ApkUpdater.INSTALLING -> "installing"
             ApkUpdater.NEEDS_CONFIRMATION -> "waits for Android's confirmation"
+            ApkUpdater.WAITING_UNLOCK -> "held back by Android in the background; runs again when you unlock or open Minion"
             ApkUpdater.INSTALLED -> "installed"
             ApkUpdater.DECLINED -> "declined in Android's confirmation"
             ApkUpdater.CANCELLED -> "cancelled"

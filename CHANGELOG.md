@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.35.8
+
+**Android self-update held back while the device is locked.** The Android app and the Hub image are rebuilt; the Worker archives, packages, trays and the controller are carried from v0.35.7. Update the Hub, then the Android app.
+
+- Some Android builds (seen on HyperOS 3 / Android 16) abort an update installed while the screen is off or Minion is in the background with "INSTALL_FAILED_ABORTED: Permission denied" and no confirmation. The app now reports this as `os_blocked_background` instead of `aborted_unknown`, keeps the update pending, posts a "Confirm the Minion update" notification and runs the update again once by itself when the device is unlocked, and whenever the Minion app is opened (the notification opens it, so Android's confirmation can appear in front). The Hub's update status says so in plain words.
+- The app's diagnostics journal records every update step: the install session, the commit and each result Android sends (status, message, the names of its extras and whether the screen was on, the device locked or idle and Minion in front).
+
 ## v0.35.7
 
 **Security and setup follow-ups (the Astra list).** The Worker archives and packages, the trays and the Hub image are rebuilt; the Android app and the controller are carried from v0.35.6, whose Android app and Hub image already contain these changes (they were merged before v0.35.6 was cut). Update the Hub first, then the Workers and the trays. A new `minion worker up --new-key --register` needs an updated Hub (an older Hub cannot confirm that it accepts registrations, so the command keeps the working key and says so).

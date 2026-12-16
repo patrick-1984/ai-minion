@@ -317,4 +317,61 @@ class UpdateChecksTest {
         assertFalse(SelfUpdateRules.lost(committed = true, sessionLive = false, goneBefore = true, installed = true))
         assertFalse(SelfUpdateRules.lost(committed = false, sessionLive = false, goneBefore = true, installed = false))
     }
+
+    // The tablet's case: HyperOS aborted a background commit with "Permission denied" (status 3), screen off, idle.
+    @Test fun permissionDeniedAbortInTheBackgroundIsHeldBack() {
+        val msg = "INSTALL_FAILED_ABORTED: Permission denied"
+        val asleep = DeviceMoment(screenOn = false, locked = true, idle = true, foreground = false)
+        assertTrue(asleep.background)
+        assertTrue(SelfUpdateRules.blockedInBackground(InstallOutcome.FAILURE_ABORTED, msg, false, false, asleep.background))
+        // Minion behind another app on an unlocked screen is background too.
+        assertTrue(DeviceMoment(screenOn = true, locked = false, idle = false, foreground = false).background)
+        // A confirmation that could not be shown while locked.
+        assertTrue(SelfUpdateRules.blockedInBackground(null, "", true, false, true))
+    }
+
+    @Test fun otherAbortsStayUnknownOrDeclined() {
+        val msg = "INSTALL_FAILED_ABORTED: Permission denied"
+        val front = DeviceMoment(screenOn = true, locked = false, idle = false, foreground = true)
+        assertFalse(front.background)
+        // In front of a person the abort keeps its own classification.
+        assertFalse(SelfUpdateRules.blockedInBackground(InstallOutcome.FAILURE_ABORTED, msg, false, false, front.background))
+        assertEquals("aborted_unknown", InstallOutcome.of(InstallOutcome.FAILURE_ABORTED, msg, "", false).code)
+        // A cancellation Minion asked for, another message or another status is never held back.
+        assertFalse(SelfUpdateRules.blockedInBackground(InstallOutcome.FAILURE_ABORTED, msg, false, true, true))
+        assertFalse(SelfUpdateRules.blockedInBackground(InstallOutcome.FAILURE_ABORTED, "User rejected permissions", false, false, true))
+        assertFalse(SelfUpdateRules.blockedInBackground(InstallOutcome.FAILURE_BLOCKED, msg, false, false, true))
+        assertFalse(SelfUpdateRules.blockedInBackground(InstallOutcome.FAILURE_ABORTED, "", false, false, true))
+        // Unknown facts are not taken as background.
+        assertFalse(DeviceMoment(null, null, null, null).background)
+    }
+
+    @Test fun heldBackAttemptRunsAgainOnceByItself() {
+        val unlock = SelfUpdateRules.Wake.UNLOCKED
+        val opened = SelfUpdateRules.Wake.SCREEN_OPENED
+        // The first unlock runs it again; a later unlock does not.
+        assertTrue(SelfUpdateRules.retryAfterBlock(unlock, autoRetried = false, unlocked = true))
+        assertFalse(SelfUpdateRules.retryAfterBlock(unlock, autoRetried = true, unlocked = true))
+        // Screen on while still locked never spends the one automatic try.
+        assertFalse(SelfUpdateRules.retryAfterBlock(unlock, autoRetried = false, unlocked = false))
+        assertFalse(DeviceMoment(screenOn = true, locked = true, idle = false, foreground = false).unlocked)
+        // Opening Minion (its notification) runs it whenever a person is in front, also after the automatic try.
+        assertTrue(SelfUpdateRules.retryAfterBlock(opened, autoRetried = true, unlocked = true))
+        assertFalse(SelfUpdateRules.retryAfterBlock(opened, autoRetried = true, unlocked = false))
+    }
+
+    @Test fun deviceMomentDetailNamesEveryFact() {
+        assertEquals("screen_on=false locked=true idle=true foreground=null",
+            DeviceMoment(false, true, true, null).detail())
+    }
+
+    // Gate: unlock, Android's gap, relock, a locked commit: the next unlock still runs it once.
+    @Test fun automaticTryCountsOnlyWhenCommittedUnlocked() {
+        assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = false, committedLocked = true))
+        assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = true, committedLocked = true))
+        assertTrue(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = true, committedLocked = false))
+        // A run the Minion screen started never spends it; a spent try stays spent.
+        assertFalse(SelfUpdateRules.autoTrySpent(autoRetried = false, unlockRetry = false, committedLocked = false))
+        assertTrue(SelfUpdateRules.autoTrySpent(autoRetried = true, unlockRetry = false, committedLocked = true))
+    }
 }
