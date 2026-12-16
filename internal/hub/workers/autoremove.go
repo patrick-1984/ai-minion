@@ -21,7 +21,10 @@ import (
 // Worker can connect, the Hub moves last_seen_at forward by the time since
 // last_alive_at (store.Store.ShiftLastSeen), so that the time during which the
 // Hub did not run is not offline time: a Worker that was connected when the
-// Hub stopped, with or without notice, starts at about zero.
+// Hub stopped, with or without notice, starts at about zero. A stop without
+// a successful final stamp (a killed Hub) leaves the stop time uncertain: a
+// last_seen_at write may have failed just before it, so that start restarts
+// every offline interval.
 //
 // With worker_auto_remove_offline_days set, the job then removes every Worker
 // that is not connected and whose last_seen_at is older than that, through
@@ -43,6 +46,7 @@ const msPerDay = int64(24 * time.Hour / time.Millisecond)
 // implements it.
 type AutoRemoveStore interface {
 	StampAlive(ctx context.Context, connected []string, gone map[string]int64, at int64) error
+	StampStop(ctx context.Context, connected []string, gone map[string]int64, at int64) error
 	WorkersSeenBefore(ctx context.Context, cutoff int64) ([]string, error)
 	WorkerSeenBeforeTx(ctx context.Context, tx *sql.Tx, workerID string, cutoff int64) (bool, error)
 }
@@ -120,12 +124,18 @@ func (a *AutoRemover) Run(ctx context.Context) {
 // Stamp writes the present time into last_seen_at of every connected Worker
 // and into last_alive_at, and the end of every connection that ended in this
 // process into last_seen_at. The Hub calls it at a clean stop, so that the time
-// it ran is not taken for time it did not run at the next start.
+// it ran is not taken for time it did not run at the next start; it also
+// records the stop as clean (store.Store.StampStop). After a stop without it
+// the next start restarts every offline interval (store.Store.ShiftLastSeen).
 func (a *AutoRemover) Stamp(ctx context.Context) error {
-	return a.stamp(ctx, store.UnixMS(a.cfg.Now()))
+	return a.stampWith(ctx, store.UnixMS(a.cfg.Now()), a.cfg.Store.StampStop)
 }
 
 func (a *AutoRemover) stamp(ctx context.Context, now int64) error {
+	return a.stampWith(ctx, now, a.cfg.Store.StampAlive)
+}
+
+func (a *AutoRemover) stampWith(ctx context.Context, now int64, write func(context.Context, []string, map[string]int64, int64) error) error {
 	online := a.cfg.Registry.List()
 	connected := make([]string, len(online))
 	for i, o := range online {
@@ -137,7 +147,7 @@ func (a *AutoRemover) stamp(ctx context.Context, now int64) error {
 	for id, at := range a.cfg.Registry.goneTimes() {
 		gone[id] = store.UnixMS(at)
 	}
-	return a.cfg.Store.StampAlive(ctx, connected, gone, now)
+	return write(ctx, connected, gone, now)
 }
 
 // RunOnce is one run of the job. It writes the present time into last_seen_at

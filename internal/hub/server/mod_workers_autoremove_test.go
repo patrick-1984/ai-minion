@@ -122,6 +122,10 @@ func TestAutoRemoveModuleShiftsAtTheStartAndChecksTheSetting(t *testing.T) {
 	if n, err := strconv.ParseInt(alive, 10, 64); err != nil || n < stopping {
 		t.Errorf("last_alive_at after a clean stop = %q, %v; want at least %d", alive, err, stopping)
 	}
+	var clean string
+	if err := post.DB().QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, store.CleanStopAtKey).Scan(&clean); err != nil || clean != alive {
+		t.Errorf("clean_stop_at after a clean stop = %q, %v; want last_alive_at %q", clean, err, alive)
+	}
 }
 
 // blockedHandler is a log sink that stalls until release is closed.

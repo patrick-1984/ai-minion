@@ -288,24 +288,23 @@ func TestAutoRemoveChecksAgainBeforeItRemoves(t *testing.T) {
 	}
 }
 
-// A Hub that was killed under a long-lived connection, and was down longer
-// than the setting: at the next start the time it did not run is not counted
-// (store.Store.ShiftLastSeen), so the first job after the restart removes
-// nobody. A Worker that was offline before the Hub went down is removed only
-// once the Hub has run for the rest of its time.
+// A Hub that stopped cleanly and was down longer than the setting: at the
+// next start the time it did not run is not counted (store.Store.ShiftLastSeen),
+// so the first job after the restart removes nobody. A Worker that was offline
+// before the Hub went down is removed only once the Hub has run for the rest
+// of its time.
 func TestAutoRemoveAfterTheHubWasDown(t *testing.T) {
 	r := newAutoRig(t, nil)
 	r.days = 7
 	ctx := context.Background()
 	start := time.Now().Truncate(time.Millisecond)
-	lastJob := start.Add(-30 * day) // the Hub's last job; it was killed after it
-	_, killed := r.worker("killed")
-	_, graceful := r.worker("graceful")
+	stopped := start.Add(-30 * day) // the clean stop
+	_, conn := r.worker("connected")
+	_, ended := r.worker("ended")
 	_, before := r.worker("before")
-	r.setSeen(killed.ID, lastJob)                       // stamped by the last job, connected when killed
-	r.setSeen(graceful.ID, lastJob.Add(30*time.Minute)) // connection ended at a stop with notice
-	r.setSeen(before.ID, lastJob.Add(-5*day))           // offline 5 days before the Hub went down
-	if err := r.st.StampAlive(ctx, nil, nil, lastJob.UnixMilli()); err != nil {
+	r.setSeen(ended.ID, stopped.Add(-30*time.Minute)) // connection ended before the stop
+	r.setSeen(before.ID, stopped.Add(-5*day))         // offline 5 days before the Hub went down
+	if err := r.st.StampStop(ctx, []string{conn.ID}, nil, stopped.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -317,7 +316,7 @@ func TestAutoRemoveAfterTheHubWasDown(t *testing.T) {
 		id   string
 		want time.Time
 	}{
-		{"killed", killed.ID, start}, {"graceful", graceful.ID, start}, {"before", before.ID, start.Add(-5 * day)},
+		{"connected", conn.ID, start}, {"ended", ended.ID, start.Add(-30 * time.Minute)}, {"before", before.ID, start.Add(-5 * day)},
 	} {
 		if got := r.seen(c.id); got != c.want.UnixMilli() {
 			t.Errorf("%s: last seen %v after the start, want %v", c.name, time.UnixMilli(got), c.want)
@@ -335,8 +334,66 @@ func TestAutoRemoveAfterTheHubWasDown(t *testing.T) {
 	if got := r.run(); len(got) != 1 || got[0] != before.ID {
 		t.Fatalf("removed %v, want only the Worker that was offline before the Hub went down", got)
 	}
-	if !r.exists(killed.ID) || !r.exists(graceful.ID) {
-		t.Error("a Worker that was connected when the Hub stopped was removed")
+	if !r.exists(conn.ID) || !r.exists(ended.ID) {
+		t.Error("a Worker that was connected shortly before the Hub stopped was removed")
+	}
+}
+
+// A2-9: a Hub killed after a failed last_seen_at write of a Worker that
+// connected after its last job does not know that the Worker was connected.
+// The stop was not clean (no final stamp), so the stop time is uncertain: the
+// start restarts every offline interval, and no Worker is removed before the
+// Hub itself has run the whole interval. A second start, after a clean stop,
+// keeps that.
+func TestAutoRemoveDefersAfterAStopWithoutAFinalStamp(t *testing.T) {
+	r := newAutoRig(t, nil)
+	r.days = 7
+	ctx := context.Background()
+	lastJob := time.Now().Truncate(time.Millisecond).Add(-40 * day)
+	_, failed := r.worker("failed")
+	_, before := r.worker("before")
+	// "failed" was offline 20 days, connected after the last job and its
+	// write failed; "before" really was offline before the Hub went down.
+	r.setSeen(failed.ID, lastJob.Add(-20*day))
+	r.setSeen(before.ID, lastJob.Add(-5*day))
+	if err := r.st.StampStop(ctx, nil, nil, lastJob.Add(-2*day).UnixMilli()); err != nil {
+		t.Fatal(err) // an earlier clean stop
+	}
+	if err := r.st.StampAlive(ctx, nil, nil, lastJob.UnixMilli()); err != nil {
+		t.Fatal(err) // the last job; the Hub was killed after it
+	}
+	start := lastJob.Add(10 * day)
+	if err := r.st.ShiftLastSeen(ctx, start.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{failed.ID, before.ID} {
+		if got := r.seen(id); got != start.UnixMilli() {
+			t.Errorf("last seen %v after a start without a clean stop, want the start %v", time.UnixMilli(got), start)
+		}
+	}
+
+	r.now = start.Add(AutoRemoveInterval) // the first job after the recorded failure
+	if got := r.run(); len(got) != 0 {
+		t.Fatalf("the first job after a stop without a final stamp removed %v", got)
+	}
+	r.now = start.Add(5 * day)
+	if got := r.run(); len(got) != 0 {
+		t.Fatalf("removed %v before the Hub ran the whole interval", got)
+	}
+	// A clean stop and start in between keep the restarted interval.
+	if err := r.job.Stamp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.ShiftLastSeen(ctx, start.Add(6*day).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	r.now = start.Add(6*day + AutoRemoveInterval)
+	if got := r.run(); len(got) != 0 {
+		t.Fatalf("removed %v after a clean restart, before the Hub ran the whole interval", got)
+	}
+	r.now = start.Add(8*day + AutoRemoveInterval)
+	if got := r.run(); len(got) != 2 {
+		t.Fatalf("removed %v once the Hub ran the whole interval, want both", got)
 	}
 }
 
