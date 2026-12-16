@@ -14,10 +14,19 @@ class HandsOffFlowTest {
     private val clean = HandsOffFlow.Check(true, "", false, "", false, 1, emptyList())
     private fun facts(
         code: HandsOffFlow.Code? = this.code, installed: Boolean = true, supports: Boolean = true, owner: Boolean = false,
-        ready: Boolean = false, paired: Boolean = true, check: HandsOffFlow.Check? = clean,
-    ) = HandsOffFlow.Facts(code, installed, supports, owner, ready, paired, check, now)
+        ready: Boolean = false, paired: Boolean = true, check: HandsOffFlow.Check? = clean, started: Boolean = true,
+    ) = HandsOffFlow.Facts(code, installed, supports, owner, ready, paired, check, now, setupStarted = started)
 
     private fun step(f: HandsOffFlow.Facts) = HandsOffFlow.step(f).step
+
+    @Test fun managedSetupRequiresAnExplicitStartOnEveryNewScreen() {
+        assertEquals(HandsOffFlow.Step.INTRO, step(facts(code = null, installed = false, started = false)))
+        // A pending Hub answer or a previous pairing still cannot restart setup after the person leaves it.
+        assertEquals(HandsOffFlow.Step.INTRO, step(facts(paired = false, started = false)))
+        assertEquals(HandsOffFlow.Step.INTRO, step(facts(owner = true, started = false)))
+        assertEquals(HandsOffFlow.Step.READY, step(facts(ready = true, started = false)))
+        assertEquals(HandsOffFlow.Step.DEVICE_CONTROL, step(facts(paired = false)))
+    }
 
     @Test fun theStepsInOrder() {
         assertEquals(HandsOffFlow.Step.HUB_CODE, step(facts(code = null)))

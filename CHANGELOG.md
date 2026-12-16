@@ -1,5 +1,10 @@
 # Changelog
 
+## android-v0.35.11
+
+- Personal Android devices can use Minion without the managed setup checklist or a pairing prompt. The managed option stays in Device settings. A Hub request can offer a quiet notification. Leaving setup clears the reminder.
+- For a new app Minion requests Android's normal confirmation. It requests a silent update when the installed package, installer or update owner, target SDK and permissions allow it.
+
 ## v0.35.10
 
 - The Hub can recover an automatic Android Worker update after a terminal Android permission refusal. It sends the verified APK to the enrolled controller with a separate authorization for that upgrade. The Worker waits for idle. The Hub requires the signed result and a new connection on the requested build before recording success. A cancellation or a confirmation already shown stops automatic recovery.

@@ -33,6 +33,24 @@ class AppInstallChecksTest {
     private fun facts(pkg: String? = "com.example.app", code: Long = 5, signers: List<String> = listOf(key)) =
         AppArchiveFacts(pkg, code, "1.0", "Example", signers)
 
+    @Test fun personalDeviceOnlyRequestsSilentUpdatesForEligiblePackages() {
+        fun silent(api: Int = 36, installer: String? = "minion", owner: String? = null,
+                   installed: Long = 1, target: Int? = 34, source: Boolean = true, permission: Boolean = true) =
+            AppInstallChecks.canUpdateSilently(api, "minion", installer, owner, installed, 2, target, source, permission)
+        assertTrue(silent())
+        assertTrue(silent(installer = "other", owner = "minion"))
+        assertFalse(silent(installer = "other"))
+        assertFalse(silent(owner = "other"))
+        assertFalse(silent(installer = null))
+        assertFalse(silent(installed = 0))
+        assertFalse(silent(installed = 2))
+        assertFalse(silent(target = null))
+        assertFalse(silent(target = 33))
+        assertFalse(silent(api = 30))
+        assertFalse(silent(permission = false))
+        assertFalse(silent(source = false))
+    }
+
     @Test fun plainApkInsideTheFolderIsAccepted() {
         val dir = folder()
         val file = apk(File(dir, "sub"))

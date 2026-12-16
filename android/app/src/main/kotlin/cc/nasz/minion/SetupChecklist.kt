@@ -11,7 +11,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * "Set up this device" (DESIGN-15 item 6): one list of everything a dedicated device needs, each with its state
+ * Device settings (DESIGN-15 item 6): Android settings for ordinary use, each with its state
  * and one button to the exact system screen. Rows Android reports are verified; rows Android cannot report
  * (HyperOS Autostart and battery saver, the Recents lock) stay unknown until the person marks them done or not on
  * this device. Never a gate: the app works whatever the list says. The Hub shows the same list read-only (the
@@ -24,7 +24,6 @@ internal object SetupChecklist {
     const val AUTOSTART = "autostart"
     const val NO_RESTRICTIONS = "battery_saver_no_restrictions"
     const val RECENTS = "recents_lock"
-    const val HANDSOFF = "handsoff"
 
     const val DONE = "done"
     const val NEEDED = "needed"
@@ -32,7 +31,7 @@ internal object SetupChecklist {
     const val NOT_AVAILABLE = "not_available"
 
     /** The rows whose state Android reports (a regression of one of them opens the list again). */
-    val VERIFIED = setOf(INSTALL, BATTERY, NOTIFICATIONS, HANDSOFF)
+    val VERIFIED = setOf(INSTALL, BATTERY, NOTIFICATIONS)
 
     data class Row(val id: String, val title: String, val state: String, val marked: Boolean = false, val hint: String = "")
 
@@ -41,7 +40,6 @@ internal object SetupChecklist {
         val installUnknownApps: Boolean?,
         val batteryUnrestricted: Boolean?,
         val notifications: Boolean?,
-        val handsOff: Boolean,
         /** The vendor screens exist on this device (HyperOS / MIUI). */
         val autostartScreen: Boolean,
         val noRestrictionsScreen: Boolean,
@@ -69,14 +67,13 @@ internal object SetupChecklist {
             add(Row(RECENTS, "Lock Minion in Recents", marked(RECENTS, f)?.state ?: UNKNOWN, f.marks.containsKey(RECENTS),
                 "Open Recents, long-press Minion (or pull its card down) and tap the lock. Not every model has it."))
         }
-        add(Row(HANDSOFF, "Make this device hands-off", if (f.handsOff) DONE else NEEDED))
     }
 
     /** Done (verified or marked) or not on this device. */
     fun complete(r: Row): Boolean = r.state == DONE || r.state == NOT_AVAILABLE
 
-    /** The one main-screen line: "Set up this device: 4 of 7 done". */
-    fun summary(rows: List<Row>): String = "Set up this device: ${rows.count(::complete)} of ${rows.size} done"
+    /** The main-screen summary of ordinary Android settings. */
+    fun summary(rows: List<Row>): String = "Device settings: ${rows.count(::complete)} of ${rows.size} ready"
 
     /** Verified rows that were done before and are needed now (after an update, a settings change). */
     fun regressed(before: Set<String>, rows: List<Row>): Boolean =
@@ -119,7 +116,6 @@ internal object SetupChecklist {
             installUnknownApps = runCatching { context.packageManager.canRequestPackageInstalls() }.getOrNull(),
             batteryUnrestricted = runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrNull(),
             notifications = PendingActions.notificationFacts(context).permission,
-            handsOff = ControllerRelay.get(context).state.ready,
             autostartScreen = xiaomi && resolves(context, autostartIntent()),
             noRestrictionsScreen = xiaomi && resolves(context, noRestrictionsIntent(context)),
             xiaomi = xiaomi,

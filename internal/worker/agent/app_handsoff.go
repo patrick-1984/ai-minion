@@ -288,10 +288,10 @@ func handsoffResult(delivery string) ops.DeviceHandsoffResult {
 	case ops.HandsoffNotified:
 		return ops.DeviceHandsoffResult{Delivery: delivery, Message: "The device shows a notification: tapping it opens Make this device hands-off."}
 	case ops.HandsoffNotificationUnavailable:
-		return ops.DeviceHandsoffResult{Delivery: delivery, Message: "Notifications cannot reach anybody on the device; the screen opens when Minion is opened there."}
+		return ops.DeviceHandsoffResult{Delivery: delivery, Message: "Notifications are unavailable. Open device settings in Minion to review optional management."}
 	case ops.HandsoffReady:
 		return ops.DeviceHandsoffResult{Delivery: delivery, Message: "This device is hands-off already: installs need nobody at the device."}
 	}
 	return ops.DeviceHandsoffResult{Delivery: ops.HandsoffRequested,
-		Message: "Sent; the app did not confirm yet. The screen opens when Minion runs or is opened on the device."}
+		Message: "The request was sent. The device has not confirmed it yet."}
 }
