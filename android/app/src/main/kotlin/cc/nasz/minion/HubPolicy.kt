@@ -1,5 +1,6 @@
 package cc.nasz.minion
 
+import android.content.Context
 import java.io.File
 
 /**
@@ -28,4 +29,7 @@ object HubPolicy {
     } catch (_: Exception) {
         false
     }
+
+    /** Whether this app's Worker state says unattended (the wake lock and the primary screen read it). */
+    fun unattended(context: Context): Boolean = isUnattended(stateDir(context))
 }

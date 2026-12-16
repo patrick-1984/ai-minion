@@ -93,7 +93,7 @@ class AppInstallChecksTest {
         // Linked root leaf.
         val leaf = File(data, "app/home/leaf")
         Files.createSymbolicLink(leaf.toPath(), real.toPath())
-        assertEquals("the Minion files folder is a link",
+        assertEquals("the staging folder of the jobs is a link",
             AppInstallChecks.requestProblem(request("${File(user0, "app/home/leaf").path}/notepad.apk"), File(user0, "app/home/leaf")))
         // Inner link and traversal.
         val outside = apk(temp.newFolder("outside"), "evil.apk")

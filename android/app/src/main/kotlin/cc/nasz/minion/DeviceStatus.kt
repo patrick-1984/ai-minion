@@ -46,18 +46,3 @@ internal object DeviceStatus {
         true
     }.getOrDefault(false)
 }
-
-/**
- * The Hub's policy for this device as the Worker last saved it (contract C1):
- * <state>/device/hub-policy.json {"schema":1,"unattended":bool,"updated_at":...}.
- * Absent or unreadable means not unattended.
- */
-internal object HubPolicy {
-    const val FILE = "hub-policy.json"
-
-    fun unattended(context: Context): Boolean = runCatching {
-        val file = File(File(stateDir(context), "device"), FILE)
-        if (!file.isFile || file.length() > 64 * 1024) return@runCatching false
-        JSONObject(file.readText(Charsets.UTF_8)).optBoolean("unattended", false)
-    }.getOrDefault(false)
-}
