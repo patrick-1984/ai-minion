@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.35.9
+
+**Android self-update asks for Android's confirmation where it cannot be silent.** The Android app is rebuilt; everything else, the Hub image included, is carried from v0.35.8. Update the Android app.
+
+- The app asks Android to update it without a confirmation only when Minion is its own installer of record or update owner. Otherwise (for example after a first install through Android's package installer), it asks for Android's normal confirmation. Some Android builds (seen on HyperOS 3 / Android 16) refused the silent request with "INSTALL_FAILED_ABORTED: Permission denied" even with the device unlocked and Minion open.
+- If Android still refuses a silent request with "Permission denied", the app runs the update again at once with Android's confirmation. If the confirmed request is refused too, the update ends as `os_denied_silent_install` (not `aborted_unknown`), with a hint to allow Install unknown apps when it is off. v0.35.8's retry on unlock stays for a device that is locked.
+- The update journal records whether each session asked for a confirmation, the installer of record, the update owner and whether Install unknown apps is allowed.
+
 ## v0.35.8
 
 **Android self-update held back while the device is locked.** The Android app and the Hub image are rebuilt; the Worker archives, packages, trays and the controller are carried from v0.35.7. Update the Hub, then the Android app.
