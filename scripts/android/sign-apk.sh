@@ -3,7 +3,6 @@
 # Usage: sign-apk.sh [--controller] <unsigned.apk> <version> <signed.apk>
 #   --controller  the APK is the Minion controller (android/controller): verified with its own settings
 # Set MINION_ANDROID_KEYSTORE and MINION_ANDROID_PASSWORD_FILE to private files.
-# MINION_DEVICE_CONTROL=true verifies a device control gate RC (see build-apk.sh).
 set -euo pipefail
 umask 077
 
@@ -16,7 +15,6 @@ keystore="${MINION_ANDROID_KEYSTORE:?set MINION_ANDROID_KEYSTORE}"
 password="${MINION_ANDROID_PASSWORD_FILE:?set MINION_ANDROID_PASSWORD_FILE}"
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
-if [ "${MINION_DEVICE_CONTROL:-}" = true ] && [ "${#verify_extra[@]}" = 0 ]; then verify_extra+=(--device-control); fi
 
 "$root/scripts/android/verify-apk.sh" --unsigned ${verify_extra[@]+"${verify_extra[@]}"} "$1" "$2"
 "$tools/zipalign" -f -P 16 4 "$1" "$work/aligned.apk"

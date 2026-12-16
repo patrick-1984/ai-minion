@@ -71,6 +71,7 @@ class ControllerJobs private constructor(context: Context) {
             "device_owner" to owner, "user" to Owner.user(), "version_code" to BuildConfig.VERSION_CODE,
             "key_id" to ControllerKey.keyId(), "enrolled" to (owner && extras != null && ControllerKey.exists()),
             "setup_done" to setup.done, "hub_root" to (extras?.hubRoot?.let(::b64) ?: ""), "hub" to (extras?.hub ?: ""),
+            "device_control" to deviceControl(),
             "reason" to when {
                 !owner -> "the controller is not the device owner of this device"
                 extras == null -> "the device was not enrolled with a Minion provisioning code"
@@ -79,6 +80,14 @@ class ControllerJobs private constructor(context: Context) {
             },
         )
         return MiniJson.write(m)
+    }
+
+    /** The optional paired adb path's state for the app's screen and notification (D18). */
+    private fun deviceControl(): Map<String, Any?> {
+        val dc = cc.nasz.minion.devicecontrol.DeviceControl
+        if (!dc.available) return linkedMapOf("available" to false)
+        val c = dc.get(app)
+        return linkedMapOf("available" to true, "enabled" to c.enabled, "line" to c.statusLine())
     }
 
     // ---- managed install ----------------------------------------------------------------------------------

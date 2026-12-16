@@ -2,6 +2,7 @@ package cc.nasz.minion
 
 import cc.nasz.minion.shared.MiniJson
 import cc.nasz.minion.shared.bool
+import cc.nasz.minion.shared.obj
 import cc.nasz.minion.shared.str
 
 /**
@@ -21,7 +22,11 @@ internal object ControllerStatus {
     const val REVOKED = "revoked"
     const val READY = "ready"
 
-    data class State(val state: String, val reason: String = "", val nextAction: String = "", val deviceOwner: Boolean = false) {
+    data class State(
+        val state: String, val reason: String = "", val nextAction: String = "", val deviceOwner: Boolean = false,
+        /** The optional paired adb path in the controller (D18): in its build, enabled, its status line. */
+        val dcAvailable: Boolean = false, val dcEnabled: Boolean = false, val dcLine: String = "",
+    ) {
         val ready: Boolean get() = state == READY
         /** One line for the Minion screen. */
         fun line(): String = when (state) {
@@ -37,6 +42,12 @@ internal object ControllerStatus {
      * TX_STATUS answer (null: no answer), [enrolledFile] the Worker's enrolled.json text (null: none yet).
      */
     fun of(installed: Boolean, signedLikeMinion: Boolean, status: String?, enrolledFile: String?): State {
+        val base = ofController(installed, signedLikeMinion, status, enrolledFile)
+        val dc = status?.let { runCatching { MiniJson.obj(it) }.getOrNull() }?.obj("device_control") ?: return base
+        return base.copy(dcAvailable = dc.bool("available"), dcEnabled = dc.bool("enabled"), dcLine = dc.str("line"))
+    }
+
+    private fun ofController(installed: Boolean, signedLikeMinion: Boolean, status: String?, enrolledFile: String?): State {
         if (!installed) return State(ABSENT)
         if (!signedLikeMinion) return State(FOREIGN, "the controller is not signed with Minion's release key", "Remove it")
         val s = status?.let { runCatching { MiniJson.obj(it) }.getOrNull() }

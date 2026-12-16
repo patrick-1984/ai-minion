@@ -116,6 +116,40 @@ internal class ControllerClient private constructor(context: Context) {
 
     fun packages(request: String): String? = call(ControllerContract.TX_PACKAGES) { writeString(request) }
 
+    /** The device control bridge token of this Worker start, or the error code ("" without device control). */
+    fun bridgeStart(): Pair<String?, String> {
+        val answer = call(ControllerContract.TX_BRIDGE_START) ?: return null to ""
+        val o = runCatching { cc.nasz.minion.shared.MiniJson.obj(answer) }.getOrNull() ?: return null to ""
+        val token = o["token"] as? String
+        if (token != null) return token to ""
+        val code = o["code"] as? String ?: ""
+        return null to if (code == "not_available") "" else code
+    }
+
+    /** One bridge connection: a socket-pair end the controller serves; null when it has none. */
+    fun bridgeConnect(): ParcelFileDescriptor? {
+        val b = service() ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(ControllerContract.DESCRIPTOR)
+            if (!b.transact(ControllerContract.TX_BRIDGE_CONNECT, data, reply, 0)) return null
+            reply.readString()
+            @Suppress("DEPRECATION")
+            if (reply.dataAvail() > 0) reply.readParcelable(ParcelFileDescriptor::class.java.classLoader) else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    fun bridgeStop() { call(ControllerContract.TX_BRIDGE_STOP) }
+
+    /** The Worker's share mode, so that sharing turned on disables device control (fail closed). */
+    fun bridgeShare(mode: String?) { call(ControllerContract.TX_BRIDGE_SHARE) { writeString(mode.orEmpty()) } }
+
     /** The effective state (AND-11). */
     fun state(): ControllerStatus.State {
         val installed = installed()

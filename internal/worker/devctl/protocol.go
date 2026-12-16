@@ -189,7 +189,7 @@ func (e *Error) Error() string {
 func Reason(code string) string {
 	switch code {
 	case ErrNotAvailable:
-		return "device control is not available in this build"
+		return "device control is not available: it needs the Minion controller with device control (the signed controller release), Android 12 or later"
 	case ErrDisabled:
 		return "device control is disabled; enable it in the Minion app on the device"
 	case ErrNotPaired:

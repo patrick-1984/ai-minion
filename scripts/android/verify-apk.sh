@@ -1,28 +1,25 @@
 #!/usr/bin/env bash
 # Validate package identity, launchers, architecture coverage and signed bytes.
-# Usage: verify-apk.sh [--unsigned] [--device-control | --controller] <apk> <version>
-#   --controller      the APK is the Minion controller (android/controller): package cc.nasz.minion.controller, no
-#                     launcher and no native code, a device admin receiver protected by BIND_DEVICE_ADMIN with its
-#                     metadata, the provisioning-mode and policy-compliance activities, signed like the Worker.
-#   --device-control  the APK is a device control build (-PminionDeviceControl=true, the gate RC): it must have
-#                     libminion_spake2.so per ABI, the BoringSSL notice, the provenance provider and
-#                     SYSTEM_ALERT_WINDOW. Without it the APK must have none of them (device control off).
+# Usage: verify-apk.sh [--unsigned] [--controller] <apk> <version>
+#   --controller  the APK is the Minion controller (android/controller): package cc.nasz.minion.controller, no
+#                 launcher, a device admin receiver protected by BIND_DEVICE_ADMIN with its metadata, the
+#                 provisioning-mode and policy-compliance activities, and the optional paired adb path (device
+#                 control, D18): exactly libminion_spake2.so for arm64-v8a and armeabi-v7a, the BoringSSL notice, the
+#                 provenance provider, the pairing screen and SYSTEM_ALERT_WINDOW; signed like the Worker.
+# The Worker (without --controller) has none of the device control parts: they are the controller's.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 unsigned=0
-device_control=0
 controller=0
 while [ "$#" -gt 2 ]; do
   case "$1" in
     --unsigned) unsigned=1; shift ;;
-    --device-control) device_control=1; shift ;;
     --controller) controller=1; shift ;;
     *) break ;;
   esac
 done
-[ "$#" = 2 ] || { echo "usage: $0 [--unsigned] [--device-control | --controller] <apk> <version>" >&2; exit 2; }
-[ "$device_control$controller" != 11 ] || { echo "verify-apk: --device-control and --controller exclude each other" >&2; exit 2; }
+[ "$#" = 2 ] || { echo "usage: $0 [--unsigned] [--controller] <apk> <version>" >&2; exit 2; }
 apk="$1"
 version="${2#v}"
 tools="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?set ANDROID_HOME or ANDROID_SDK_ROOT}}/build-tools/35.0.0"
@@ -53,14 +50,19 @@ if [ "$controller" = 1 ]; then
   grep -Eq 'android:allowBackup.*0x0$' <<<"$manifest" || die "controller backup must be disabled"
   for needed in 'android.app.action.DEVICE_ADMIN_ENABLED' 'android.app.device_admin' \
       'android.app.action.GET_PROVISIONING_MODE' 'android.app.action.ADMIN_POLICY_COMPLIANCE' \
-      'android.permission.BIND_DEVICE_ADMIN' 'cc.nasz.minion.permission.CONTROLLER'; do
+      'android.permission.BIND_DEVICE_ADMIN' 'cc.nasz.minion.permission.CONTROLLER' \
+      'cc.nasz.minion.adbprobe' 'cc.nasz.minion.devicecontrol.DeviceControlActivity'; do
     grep -Fq "$needed" <<<"$manifest" || die "the controller manifest lacks $needed"
   done
   entries="$(unzip -Z1 "$apk")"
-  if grep -Eq '^lib/' <<<"$entries"; then die "the controller must have no native code"; fi
-  if grep -Fq 'SYSTEM_ALERT_WINDOW' <<<"$badging"; then die "the controller must not ask for SYSTEM_ALERT_WINDOW"; fi
+  expected_libs="$(printf 'lib/%s/libminion_spake2.so\n' arm64-v8a armeabi-v7a | LC_ALL=C sort)"
+  actual_libs="$(grep -E '^lib/' <<<"$entries" | LC_ALL=C sort || true)"
+  [ "$actual_libs" = "$expected_libs" ] || die "the controller's native code must be exactly libminion_spake2.so for both ABIs"
+  grep -Fxq 'assets/licenses/boringssl-LICENSE.txt' <<<"$entries" || die "missing license notice boringssl-LICENSE.txt"
+  grep -Fq "uses-permission: name='android.permission.SYSTEM_ALERT_WINDOW'" <<<"$badging" ||
+    die "the controller lacks SYSTEM_ALERT_WINDOW (the TV pairing keypad)"
   [ "$unsigned" = 1 ] || verify_signer
-  echo "Verified $package_id $actual_version ($version_code), no native code"
+  echo "Verified $package_id $actual_version ($version_code), device control for arm64-v8a and armeabi-v7a"
   exit 0
 fi
 [ "$package_id" = cc.nasz.minion ] && [ "$version" = "$actual_version" ] && [ "$version_code" -gt 0 ] ||
@@ -75,7 +77,6 @@ grep -Eq 'android:allowBackup.*0x0$' <<<"$manifest" || die "app backup must be d
 entries="$(unzip -Z1 "$apk")"
 expected="$(for abi in arm64-v8a armeabi-v7a; do
   libs="libminion-launch.so libminion.so libtmux.so"
-  [ "$device_control" = 1 ] && libs="$libs libminion_spake2.so"
   for lib in $libs; do
     echo "lib/$abi/$lib"
   done
@@ -86,13 +87,10 @@ for notice in minion-LICENSE.txt tmux-COPYING.txt libevent-LICENSE.txt ncurses-C
   grep -Fxq "assets/licenses/$notice" <<<"$entries" || die "missing license notice $notice"
 done
 grep -Fxq 'assets/terminfo/s/screen-256color' <<<"$entries" || die "missing bundled terminfo"
-if [ "$device_control" = 1 ]; then
-  grep -Fxq 'assets/licenses/boringssl-LICENSE.txt' <<<"$entries" || die "missing license notice boringssl-LICENSE.txt"
-  grep -Fq "uses-permission: name='android.permission.SYSTEM_ALERT_WINDOW'" <<<"$badging" ||
-    die "device control build without SYSTEM_ALERT_WINDOW"
-  grep -Fq 'cc.nasz.minion.adbprobe' <<<"$manifest" || die "device control build without the provenance provider"
-else
-  if grep -Fq 'SYSTEM_ALERT_WINDOW' <<<"$badging"; then die "device control is off, but the APK asks for SYSTEM_ALERT_WINDOW"; fi
+# Device control is the controller's (D18): the Worker has no SPAKE2, no provider, no overlay, no notice of it.
+if grep -Fq 'SYSTEM_ALERT_WINDOW' <<<"$badging"; then die "the Worker APK asks for SYSTEM_ALERT_WINDOW"; fi
+if grep -Fq 'cc.nasz.minion.adbprobe' <<<"$manifest"; then die "the Worker APK has the provenance provider"; fi
+if grep -Fxq 'assets/licenses/boringssl-LICENSE.txt' <<<"$entries"; then die "the Worker APK has the BoringSSL notice"; fi
   if grep -Fq 'cc.nasz.minion.adbprobe' <<<"$manifest"; then die "device control is off, but the APK has the provenance provider"; fi
   if grep -Fxq 'assets/licenses/boringssl-LICENSE.txt' <<<"$entries"; then die "device control is off, but the APK has its notice"; fi
 fi

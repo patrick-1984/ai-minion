@@ -6,8 +6,6 @@ import android.net.LocalSocketAddress
 import android.os.Process
 import android.system.Os
 import android.system.OsConstants
-import cc.nasz.minion.devicecontrol.BridgeToken
-import cc.nasz.minion.devicecontrol.DeviceControl
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.DataInputStream
@@ -70,16 +68,17 @@ internal class NativeWorker(private val context: Context) {
     fun startWorker(): java.lang.Process {
         prepare()
         prepareMinionFiles()
-        val control = if (DeviceControl.available) DeviceControl.get(context) else null
-        val token = control?.startBridge(bridgeSocket)
-        // AND-35: a bridge that could not start is reported as such, not as a build without device control.
+        // Device control lives in the Minion controller (D18): it gives a token for this start, the app relays the
+        // Worker's bridge connections to it. AND-35: a bridge that could not start is reported as such.
+        val bridge = startBridge()
+        val token = bridge.first
         val extra = when {
             token != null -> mapOf(BRIDGE_ENVIRONMENT to bridgeSocket.path)
-            control != null && control.bridgeStartError.isNotEmpty() -> mapOf(BRIDGE_ERROR_ENVIRONMENT to control.bridgeStartError)
+            bridge.second.isNotEmpty() -> mapOf(BRIDGE_ERROR_ENVIRONMENT to bridge.second)
             else -> emptyMap()
         }
         val process = try { start("libminion.so", listOf("worker", "run"), extra = extra, keepStderr = true) } catch (e: Exception) {
-            control?.stopBridge()
+            stopBridge()
             throw e
         }
         // D13: a fresh local key per launch, only on stdin and in this process's memory; the Worker admits the
@@ -88,15 +87,38 @@ internal class NativeWorker(private val context: Context) {
         appLocalKey = key
         runCatching {
             process.outputStream.use {
-                if (token != null) it.write(BridgeToken.stdinLine(token).toByteArray(UTF_8))
+                if (token != null) it.write("MINION_ADB_BRIDGE_TOKEN=$token\n".toByteArray(UTF_8))
                 it.write("$APP_LOCAL_KEY_PREFIX$key\n".toByteArray(UTF_8))
             }
         }
         return process
     }
 
+    @Volatile private var relay: BridgeRelay? = null
+
+    /**
+     * The controller's token for this Worker start and the relay of the bridge socket; (null, "") without a
+     * controller that has device control, (null, code) when its bridge could not start. Never on the main thread.
+     */
+    private fun startBridge(): Pair<String?, String> {
+        stopBridge()
+        val client = ControllerClient.get(context)
+        if (client.installed() != true) return null to ""
+        val (token, code) = client.bridgeStart()
+        if (token == null) return null to code
+        return try {
+            BridgeRelay(bridgeSocket) { client.bridgeConnect() }.also { it.start(); relay = it }
+            token to ""
+        } catch (_: Exception) {
+            client.bridgeStop()
+            null to "bridge_start_failed"
+        }
+    }
+
     fun stopBridge() {
-        if (DeviceControl.available) DeviceControl.get(context).stopBridge()
+        relay?.stop()
+        relay = null
+        runCatching { if (ControllerClient.get(context).installed() == true) ControllerClient.get(context).bridgeStop() }
     }
 
     // The local file transfer switch as the Worker reads it at every request

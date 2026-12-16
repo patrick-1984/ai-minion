@@ -40,6 +40,23 @@ internal class ControllerRelay private constructor(context: Context) {
     /** Reads the state again at the next poll (the enrollment answer arrived, a package changed). */
     fun refresh() { nextState = 0 }
 
+    @Volatile private var shareMode: String? = null
+    private var sentShare: String? = "\u0000"
+
+    /** The Worker's share mode as last reported: sharing turned on disables device control (fail closed, D18). */
+    fun observeShare(mode: String?) {
+        shareMode = mode
+        if (mode != sentShare) work.execute { runCatching { sendShare() } }
+    }
+
+    private fun sendShare() {
+        val mode = shareMode
+        if (mode == sentShare || !state.dcAvailable) return
+        ControllerClient.get(app).bridgeShare(mode)
+        sentShare = mode
+        nextState = 0
+    }
+
     private fun relayOps() {
         val requests = opsDir.listFiles { f -> f.isFile && f.name.endsWith(".json") && !f.name.endsWith(".result.json") && !f.name.startsWith(".") }
             ?: return
@@ -71,6 +88,7 @@ internal class ControllerRelay private constructor(context: Context) {
             state = s
             onChange?.invoke()
         }
+        sendShare()
     }
 
     companion object {

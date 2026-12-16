@@ -35,6 +35,18 @@ object ControllerContract {
     const val TX_CANCEL = 5
     /** request JSON {op_id, action, package, authorization} -> the result JSON (ops.DevicePackagesResult). */
     const val TX_PACKAGES = 6
+    // The optional paired adb path (device control, moved into the controller, D18): the raw legacy channel for a
+    // dedicated Worker. The adb key and the connection stay in the controller's UID.
+    /** -> {token} for this Worker start (the app passes it to the Worker's stdin) or {code, reason}. */
+    const val TX_BRIDGE_START = 7
+    /** -> the answer string, then a socket-pair end (ParcelFileDescriptor) carrying one bridge connection. */
+    const val TX_BRIDGE_CONNECT = 8
+    /** Ends the bridge of the Worker start. */
+    const val TX_BRIDGE_STOP = 9
+    /** share mode (none, all, select, later, "" unknown) -> sharing turned on disables device control. */
+    const val TX_BRIDGE_SHARE = 10
+    /** The controller's device control screen (exported with [PERMISSION_CONTROLLER]). */
+    const val DEVICE_CONTROL_ACTIVITY = "cc.nasz.minion.devicecontrol.DeviceControlActivity"
 
     // Transactions of the app's link service (setup only).
     /** hub, code -> the app keeps the join and joins once its service runs. */

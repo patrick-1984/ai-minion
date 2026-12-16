@@ -25,7 +25,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import cc.nasz.minion.devicecontrol.DeviceControl
 import org.json.JSONObject
 import java.time.Instant
 import java.util.concurrent.ScheduledThreadPoolExecutor
@@ -290,7 +289,7 @@ class WorkerService : Service() {
         fun refreshPower() = queue.execute { nextReport = 0 }
         fun share(share: Boolean) {
             // Design 5: device control needs a dedicated Worker; sharing is refused while it is enabled.
-            if (share && DeviceControl.available && DeviceControl.get(this@WorkerService).enabled) {
+            if (share && ControllerRelay.get(this@WorkerService).state.dcEnabled) {
                 queue.execute {
                     notice = "Disable Device control before sharing this Worker's terminal sessions."
                     nextReport = 0
@@ -987,16 +986,14 @@ class WorkerService : Service() {
         val workerWords = r?.optString("worker_fingerprint_words").orEmpty()
         val hubWords = r?.optString("hub_fingerprint_words").orEmpty()
         val share = r?.optJSONObject("share")
-        if (DeviceControl.available) {
-            // Fail closed: a share change while enabled disables device control and closes its streams.
-            DeviceControl.get(this).observeShare(if (worker?.isAlive == true) share?.optString("mode") else null)
-        }
+        // Fail closed: a share change while enabled disables device control (in the controller) and closes its streams.
+        ControllerRelay.get(this).observeShare(if (worker?.isAlive == true) share?.optString("mode") else null)
         val v = WorkerView(
             wanted, busy, status, notice, configuredHub(r), workerWords, hubWords,
             r?.optBoolean("paired") == true, r?.optInt("sessions", -1)?.takeIf { it >= 0 }?.toString().orEmpty(),
             share?.optString("mode") != "none", autostartEnabled(preferences),
             usage, preferences.getString(HubDialOverride.PREFERENCE, null).orEmpty(), updater.view,
-            if (DeviceControl.available && DeviceControl.get(this).enabled) DeviceControl.get(this).statusLine() else "",
+            ControllerRelay.get(this).state.let { if (it.dcEnabled) it.dcLine else "" },
             fileTransfer, native.minionFilesPath, filesUnavailable(r), appInstaller.view, registration, r != null,
             r?.optBoolean("registration_saved") == true,
             pauseMode = pauseMode,

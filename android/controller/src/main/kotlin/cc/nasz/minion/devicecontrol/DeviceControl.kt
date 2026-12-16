@@ -7,7 +7,7 @@ package cc.nasz.minion.devicecontrol
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
-import cc.nasz.minion.BuildConfig
+import cc.nasz.minion.controller.BuildConfig
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -182,13 +182,13 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
 
     // --- Bridge socket lifecycle (WorkerService) -----------------------------------------------------------------
 
-    /** Starts the bridge socket for one Worker start; returns the token for the Worker's stdin, or null. */
-    fun startBridge(socketFile: File): String? {
+    /** Starts the bridge for one Worker start; returns the token for the Worker's stdin, or null. */
+    fun startBridge(): String? {
         if (!available) return null
         stopBridge()
         val token = BridgeToken.generate()
         return runCatching {
-            BridgeServer(socketFile, token, this).also { it.start(); server = it }
+            BridgeServer(token, this).also { server = it }
             bridgeStartError = ""
             if (enabled) {
                 startDiscovery()
@@ -204,6 +204,9 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
             changed()
         }.getOrNull()
     }
+
+    /** One connection of the Worker (relayed by the app), or null without a running bridge. */
+    fun connectBridge(): android.os.ParcelFileDescriptor? = server?.connect()
 
     fun stopBridge() {
         server?.stop()

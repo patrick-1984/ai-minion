@@ -41,6 +41,30 @@ class ControllerService : Service() {
                     ControllerContract.TX_JOB -> jobs.job(data.readString().orEmpty())
                     ControllerContract.TX_CANCEL -> jobs.cancel(data.readString().orEmpty())
                     ControllerContract.TX_PACKAGES -> jobs.packages(data.readString().orEmpty())
+                    ControllerContract.TX_BRIDGE_START -> {
+                        val dc = cc.nasz.minion.devicecontrol.DeviceControl
+                        if (!dc.available) MiniJson.write(linkedMapOf("code" to "not_available", "reason" to "device control is not in this controller build"))
+                        else dc.get(applicationContext).startBridge()?.let { MiniJson.write(linkedMapOf("token" to it)) }
+                            ?: MiniJson.write(linkedMapOf("code" to cc.nasz.minion.devicecontrol.DeviceControl.BRIDGE_START_FAILED,
+                                "reason" to "the device control bridge could not start"))
+                    }
+                    ControllerContract.TX_BRIDGE_CONNECT -> {
+                        val dc = cc.nasz.minion.devicecontrol.DeviceControl
+                        val pfd = if (dc.available) dc.get(applicationContext).connectBridge() else null
+                        reply?.writeString(MiniJson.write(linkedMapOf("ok" to (pfd != null))))
+                        if (pfd != null) reply?.writeParcelable(pfd, android.os.Parcelable.PARCELABLE_WRITE_RETURN_VALUE)
+                        return true
+                    }
+                    ControllerContract.TX_BRIDGE_STOP -> {
+                        val dc = cc.nasz.minion.devicecontrol.DeviceControl
+                        if (dc.available) dc.get(applicationContext).stopBridge()
+                        MiniJson.write(linkedMapOf("ok" to true))
+                    }
+                    ControllerContract.TX_BRIDGE_SHARE -> {
+                        val dc = cc.nasz.minion.devicecontrol.DeviceControl
+                        if (dc.available) dc.get(applicationContext).observeShare(data.readString().orEmpty().ifEmpty { null })
+                        MiniJson.write(linkedMapOf("ok" to true))
+                    }
                     else -> return super.onTransact(code, data, reply, flags)
                 }
             }
