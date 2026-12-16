@@ -51,10 +51,8 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		}
 		return []string{proto.FeatureFilesV1}
 	case OpAppInstall:
-		var a struct {
-			Unattended bool `json:"unattended"`
-		}
-		if len(args) != 0 && json.Unmarshal(args, &a) != nil || a.Unattended {
+		var a AppInstallArgs
+		if len(args) != 0 && json.Unmarshal(args, &a) != nil || a.IsUnattended() {
 			return []string{proto.FeatureAppInstallV1, proto.FeatureAndroidControllerV1}
 		}
 		return []string{proto.FeatureAppInstallV1}

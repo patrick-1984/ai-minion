@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/controllerauth"
+	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
@@ -302,5 +303,61 @@ func TestDevicePackagesSignedForTheController(t *testing.T) {
 	var pe *proto.Error
 	if !errors.As(err, &pe) || pe.Code != proto.CodeForbidden {
 		t.Fatalf("session caller: %v", err)
+	}
+}
+
+// Codex verdict 5 finding 1: the Hub records the submission's authority (and
+// its intent) before it forwards the app_install, so a fast controller whose
+// facts reach the Hub before the routed answer is authorized against that
+// record, with the real store.
+func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
+	ctx := context.Background()
+	st := openStore(t, t.TempDir())
+	owner := store.NewID()
+	w := store.WorkerRow{ID: store.NewID(), Pub: newKey(t).Public(), Name: "tablet", OwnerID: owner, Kind: store.WorkerKindPrivate,
+		CreatedAt: time.Now().UnixMilli()}
+	if err := st.InsertWorker(ctx, nil, w); err != nil {
+		t.Fatal(err)
+	}
+	aj := NewAppJobs(st, audit.New(st), func(context.Context, store.AppInstallJobRow) string { return "" }, nil)
+	hub := newCtlHub(t)
+	aj.SetController(st, hub.signer(), nil)
+	k, spki := newControllerKey(t)
+	if err := st.CreateControllerBinding(ctx, store.ControllerBindingRow{ID: "b-1", SecretHash: controllerauth.HashBinding("s"),
+		OwnerID: owner, CreatedBy: owner, ExpiresAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	enroll := proto.ControllerEnrollPayload{V: 1, Binding: "s", Key: spki, HubRoot: hub.root, Package: "cc.nasz.minion.controller",
+		VersionCode: 1, DeviceOwner: true}
+	raw, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobControllerEnroll, Controller: signed(t, k, proto.ControllerPurposeEnroll, enroll)})
+	if ans, perr := aj.handle(ctx, w, raw); perr != nil || !ans.Allowed {
+		t.Fatalf("enroll = %+v, %v", ans, perr)
+	}
+
+	// The Router recorded the submission before forwarding; the answer
+	// with the job id has not come back yet.
+	aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall)
+	digest := strings.Repeat("ab", 32)
+	facts := proto.ControllerFactsPayload{V: 1, JobID: "j-m", Generation: 1, Nonce: []byte("0123456789abcdef"), Package: "org.example.notepad",
+		VersionCode: 1, Signers: []string{strings.Repeat("cd", 32)}, SHA256: digest, Size: 10, KeyID: controllerauth.KeyID(spki), DeviceOwner: true}
+	raw, _ = json.Marshal(proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: "j-m", SHA256: digest, SubmissionID: "sub-m",
+		Controller: signed(t, k, proto.ControllerPurposeFacts, facts)})
+	ans, perr := aj.handle(ctx, w, raw)
+	if perr != nil || !ans.Allowed || ans.Authorization == nil {
+		t.Fatalf("managed authorize before the answer = %+v, %v", ans, perr)
+	}
+	p, err := controllerauth.VerifyOp(hub.root, ans.Authorization, time.Now().UnixMilli())
+	if err != nil || p.Intent != ops.AppInstallIntentInstall || p.Actor != "user:"+owner || p.Binding != "b-1" {
+		t.Fatalf("authorization = %+v, %v", p, err)
+	}
+	// The routed answer arrives afterwards and finds the bound job.
+	if !aj.BindJob(ctx, w.ID, "sub-m", ops.AppInstallResult{JobID: "j-m", SHA256: digest}) {
+		t.Fatal("the late answer did not find the job")
+	}
+	// A submission the Hub never routed is not authorized.
+	raw, _ = json.Marshal(proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: "j-x", SHA256: digest, SubmissionID: "sub-x",
+		Controller: signed(t, k, proto.ControllerPurposeFacts, func() proto.ControllerFactsPayload { f := facts; f.JobID = "j-x"; return f }())})
+	if ans, _ := aj.handle(ctx, w, raw); ans.Allowed || ans.Code != proto.AppJobUnknown {
+		t.Fatalf("unrouted = %+v", ans)
 	}
 }

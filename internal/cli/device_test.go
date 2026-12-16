@@ -80,7 +80,7 @@ func TestAppsInstallUnattended(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	var a ops.AppInstallArgs
-	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || !a.Unattended {
+	if c := b.last(t); json.Unmarshal(c.Args, &a) != nil || a.Intent != ops.AppInstallUnattendedPrefix+ops.AppInstallIntentInstall || !a.IsUnattended() {
 		t.Fatalf("args = %s", c.Args)
 	}
 }

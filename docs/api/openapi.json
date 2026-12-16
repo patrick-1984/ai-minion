@@ -1328,9 +1328,6 @@
           "submission_id": {
             "type": "string"
           },
-          "unattended": {
-            "type": "boolean"
-          },
           "worker_id": {
             "type": "string"
           }

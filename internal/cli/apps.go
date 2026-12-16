@@ -135,7 +135,10 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 				return err
 			}
 			a := ops.AppInstallArgsFor(id, p, intent)
-			a.Unattended, _ = cmd.Flags().GetBool("unattended")
+			if unattended, _ := cmd.Flags().GetBool("unattended"); unattended {
+				// In the intent, which an older Hub or daemon refuses instead of ignoring.
+				a.Intent = ops.AppInstallUnattendedPrefix + a.Intent
+			}
 			// One submission id per command: a transport retry of this
 			// request answers with the same job (AND-06).
 			a.SubmissionID = strings.ReplaceAll(ops.NewUUIDv7(), "-", "")
