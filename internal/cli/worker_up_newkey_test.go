@@ -622,6 +622,44 @@ func TestWorkerNewKeyChecksTheHubBeforeRetiring(t *testing.T) {
 	unchanged(t, f, kd, hub, oldKey)
 }
 
+// A1-1: --new-key --register keeps the working key when the Hub refuses the
+// check because self-registration is off, or cannot make the check (an older
+// Hub): no new key, no retirement, no registration, the enrollment stays.
+func TestWorkerNewKeyRegisterKeepsTheKeyWhenRegistrationIsOff(t *testing.T) {
+	for _, refusal := range []error{agent.ErrProbeRegistrationDisabled, agent.ErrProbeRegisterUnchecked} {
+		reg := approvedRegistration(t)
+		f, _ := regFixture(t, &codeTTY{typed: "y\n"}, reg, nil)
+		hub := &retireDialer{reply: &agent.Reply{Type: proto.TypeNotEnrolled}}
+		probed := 0
+		f.deps.codes.hubDialer, f.deps.codes.retireWait = hub, time.Second
+		f.deps.codes.probe = func(_ context.Context, _ string, _ ed25519.PublicKey, _ transport.Ratchet, code *identity.PairingCode) error {
+			probed++
+			if code != nil {
+				t.Errorf("probed with a code")
+			}
+			return refusal
+		}
+		registered := false
+		f.deps.codes.registration = func(cfg agent.RegisterConfig) (func(context.Context) (agent.RegisterResult, error), registrationViews, error) {
+			registered = true
+			return reg.make(cfg)
+		}
+		enrollForTest(t, f.stateDir())
+		oldKey := workerKeyIn(t, f.stateDir())
+		_, err := f.runIn(readFailer{t}, "--new-key", "--register", "--server", regHub, "--share-existing", "later", "--name", "build-box")
+		if !errors.Is(err, refusal) || !strings.Contains(err.Error(), "nothing was changed") || probed != 1 {
+			t.Fatalf("err = %v, probed %d", err, probed)
+		}
+		if !bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey) || registered || hub.calls() != 0 || len(f.runCalls()) != 0 {
+			t.Fatalf("changed: key kept %v, registered %v, retirements %d, service %v",
+				bytes.Equal(workerKeyIn(t, f.stateDir()), oldKey), registered, hub.calls(), f.runCalls())
+		}
+		if pending, err := agent.NewRetiredStore(f.stateDir()).List(); err != nil || len(pending) != 0 {
+			t.Fatalf("pending revocations %v, %v", pending, err)
+		}
+	}
+}
+
 // An enrollment that fails after the renewal says that the key was replaced.
 func TestWorkerNewKeyErrorAfterTheRenewalSaysSo(t *testing.T) {
 	f, kd, _, _, _ := newKeyFixture(t, "y\n")

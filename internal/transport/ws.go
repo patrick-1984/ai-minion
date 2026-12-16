@@ -27,6 +27,11 @@ const (
 	ConnectPath = "/api/v1/worker/connect"
 	// Subprotocol is the WebSocket subprotocol of the Worker connection.
 	Subprotocol = "minion.v1"
+	// HeaderRegisterCheck is set to "1" on the upgrade answer of a Hub that
+	// refuses a hello with the feature register.check before the handshake
+	// when self-registration is off (proto.FeatureRegisterCheck). Its absence
+	// means that the Hub cannot say so before a registration starts.
+	HeaderRegisterCheck = "Minion-Register-Check"
 
 	// wsReadLimit bounds one WebSocket message. The largest legitimate
 	// message is a handshake frame (4 + 64 KiB); records are 16 KiB.
@@ -114,6 +119,9 @@ type DialFacts struct {
 	// Redirected is true when the upgrade request was redirected (the
 	// answer came from another URL than the one dialled).
 	Redirected bool
+	// RegisterCheck is true when the upgrade answer carried
+	// [HeaderRegisterCheck].
+	RegisterCheck bool
 	// DirectVerified is true only when the WebSocket upgrade was answered
 	// over wss on the TLS connection to the dialled host itself, with no
 	// proxy and no redirect, and that certificate verified for the dialled
@@ -278,6 +286,7 @@ func DialInfo(ctx context.Context, hubURL string) (net.Conn, DialFacts, error) {
 	})
 	if resp != nil {
 		facts.HTTPStatus = resp.StatusCode
+		facts.RegisterCheck = resp.Header.Get(HeaderRegisterCheck) == "1"
 		host := ""
 		if u, perr := url.Parse(wsURL); perr == nil {
 			host = u.Hostname()

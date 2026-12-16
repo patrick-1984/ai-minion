@@ -158,6 +158,13 @@ const (
 	// several, it leaves the choice to the Hub's registration page: the Hub
 	// sends the page sign-in, and the page lists the providers.
 	FeatureRegisterPageChoice = "register.page_choice"
+	// FeatureRegisterCheck: the hello is the check that `minion worker up
+	// --new-key` runs before it retires the old key for a registration. It
+	// never signs. A Hub that knows it refuses such a hello before the
+	// handshake with registration_disabled when self-registration is off for
+	// everyone, and announces that it does with the upgrade answer header
+	// transport.HeaderRegisterCheck. An older Hub ignores it.
+	FeatureRegisterCheck = "register.check"
 	// FeaturePolicyMap: the Worker applies an access map (epic E4). It reads
 	// the welcome member enforcement (absent: legacy; EnforcementMap: map
 	// enforcement; any other value ends the connection), verifies and

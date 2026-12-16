@@ -597,6 +597,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	chain = chainUpTo(chain, snap.RootPub)
 	hubTLS := HubTLSOf(r)
+	if h.registrations() != nil {
+		// The check before a key renewal can rely on the refusal of admit.
+		w.Header().Set(transport.HeaderRegisterCheck, "1")
+	}
 	conn, err := transport.Accept(w, r)
 	if err != nil {
 		return // Accept has answered the request
