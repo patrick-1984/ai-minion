@@ -110,15 +110,9 @@ func workerOutdated(b, target string) bool {
 	return err1 == nil && err2 == nil && bv.Compare(tv) < 0
 }
 
-// updatable reports whether the Hub offers the Update button for w, and the
-// release it updates w to. A Worker whose updates from the Hub are off is
-// never updated.
-func updatable(w ops.WorkerInfo) (string, bool) {
-	t, ok := updatableTarget(w)
-	return t.Tag, ok
-}
-
-// updatableTarget is updatable with the build the target installs.
+// updatableTarget reports whether the Hub offers the Update button for w,
+// and the release (and build) it updates w to. A Worker whose updates from
+// the Hub are off is never updated.
 func updatableTarget(w ops.WorkerInfo) (workerTarget, bool) {
 	t, ok := resolveUpdateTarget(w.OS, w.Build, componentWorker(w.Features))
 	return t, ok && w.Online && !w.Pending && w.AppUpdate != ops.WorkerAppUpdateOff &&
@@ -324,12 +318,8 @@ func friendlyUpdateError(msg, target string) string {
 	return msg
 }
 
-func updateOne(r *http.Request, c OpCaller, id, target string, force, now bool) (ops.WorkerUpdateResult, error) {
-	return updateOneBuild(r, c, id, workerTarget{Tag: target, Build: target}, force, now)
-}
-
-// updateOneBuild is updateOne for a resolved target: a carried Android APK
-// is sent with its component build (self.update.component.v1).
+// updateOneBuild sends one Worker its resolved target: a carried Android
+// APK is sent with its component build (self.update.component.v1).
 func updateOneBuild(r *http.Request, c OpCaller, id string, t workerTarget, force, now bool) (ops.WorkerUpdateResult, error) {
 	target := t.Tag
 	if reason := notPublishedFresh(r.Context(), target); reason != "" {
