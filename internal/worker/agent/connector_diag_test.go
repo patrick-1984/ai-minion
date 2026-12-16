@@ -141,8 +141,18 @@ func TestUsageRestrictedKeepsTheLinkConnected(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, func() bool { return first.closed.Load() })
-	f.step(time.Minute)
-	f.waitState(ConnConnected)
+	// Other timers of the link (status and file-mode polls) can be the
+	// pending ones when the redial is not scheduled yet: advance until the
+	// second connection is up.
+	eventually(t, func() bool {
+		if f.dial.count() >= 2 && f.conn.Status().State == ConnConnected {
+			return true
+		}
+		if f.clk.pending() > 0 {
+			f.clk.Advance(time.Minute)
+		}
+		return false
+	})
 	eventually(t, func() bool { return events.Load() == 1 })
 	if r := restricted.Load().(string); r != "" {
 		t.Fatalf("restriction not lifted: %q", r)
