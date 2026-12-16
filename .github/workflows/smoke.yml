@@ -297,9 +297,10 @@ jobs:
             make install
           )
           cd "tmux-${TMUX_VERSION}"
-          # The smoke session uses ASCII and needs no optional utf8proc library.
+          # The smoke session uses ASCII and needs no optional utf8proc or jemalloc library
+          # (tmux configure now refuses to guess the jemalloc choice).
           LIBEVENT_CORE_CFLAGS="-I$prefix/include" LIBEVENT_CORE_LIBS="$prefix/lib/libevent_core.a" \
-            ./configure --prefix="$prefix" --disable-utf8proc
+            ./configure --prefix="$prefix" --disable-utf8proc --disable-jemalloc
           make -j"$jobs"
           make install
       - name: Put the pinned Intel tmux first on PATH
