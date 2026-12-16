@@ -535,8 +535,16 @@ func TestAPKCommitGoAheadAndUpdateNow(t *testing.T) {
 		t.Errorf("hold kept while the app waits: %q", f.holds)
 	}
 	f.mu.Unlock()
-	if st := f.u.status(); !strings.Contains(st.Detail, "waiting 30 s") {
-		t.Errorf("throttle not visible: %+v", st)
+	// The status follows the app's report on the next poll.
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		st := f.u.status()
+		if strings.Contains(st.Detail, "waiting 30 s") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("throttle not visible: %+v", st)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
