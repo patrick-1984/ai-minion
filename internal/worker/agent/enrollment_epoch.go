@@ -31,7 +31,10 @@ import (
 //
 //  1. <state>/.enroll.lock (lockEnroll): key creation and replacement,
 //     invitation and pairing commits, identity replacement. Held across
-//     network round trips.
+//     network round trips, and by `worker up --replace` across the rename of
+//     the state directory ([EnrollmentLock]). On Windows it is the LockFileEx
+//     lock of <state>/.enroll.flock, with .enroll.lock kept present for
+//     earlier releases.
 //  2. Enrollments.mu, then <state>/enrollment.lock (locked, lockedIf): every
 //     read-then-write of the enrollment, the pin, the ratchet, the welcome
 //     data and the pair_resume record. The generation is re-read and the

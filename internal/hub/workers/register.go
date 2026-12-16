@@ -49,10 +49,21 @@ import (
 // filed request waits for approval, or that is a Worker, is not held by the
 // pending limits: it needs no sign-in, only its answer, and its handshake
 // proves the key.
+//
+// The check of a key renewal (a hello with proto.FeatureRegisterCheck, which
+// never signs) is refused with registration_disabled while self-registration
+// is off for everyone, whatever its key: the old key then stays. Every other
+// hello is answered by its key as before, so a stored request or a lost
+// welcome is still answered while registration is off.
 func (s *Registrations) admit(wh transport.WorkerHello, ip netip.Addr) error {
 	if s.limiter != nil {
 		if ok, _ := s.limiter.Allow(ratelimit.PolicyRegister, ip, ""); !ok {
 			return proto.NewError(proto.CodeRateLimited, "too many registration attempts; retry later")
+		}
+	}
+	if slices.Contains(wh.Features, proto.FeatureRegisterCheck) {
+		if perr := s.offForEveryone(); perr != nil {
+			return perr
 		}
 	}
 	key := hex.EncodeToString(wh.WorkerPub)
@@ -74,6 +85,28 @@ func (s *Registrations) admit(wh transport.WorkerHello, ip netip.Addr) error {
 		return nil
 	}
 	return errTooManyRegistering()
+}
+
+// offForEveryone is registration_disabled when no new registration can start
+// on this Hub (the rule of newLogin): no provider registers and local Hub
+// accounts do not apply. It does not depend on any Worker key.
+func (s *Registrations) offForEveryone() *proto.Error {
+	ctx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+	defer cancel()
+	provs, err := s.signIn.Providers(ctx)
+	if err != nil {
+		s.log.Error("registration: read the identity providers", "error", err.Error())
+		return proto.NewError(proto.CodeInternal, "")
+	}
+	set, err := s.hubSettings(ctx)
+	if err != nil {
+		s.log.Error("registration: read the settings", "error", err.Error())
+		return proto.NewError(proto.CodeInternal, "")
+	}
+	if len(provs.Registering) == 0 && (provs.OIDC || !set.LocalAccounts) {
+		return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub. Ask for an invitation code.")
+	}
+	return nil
 }
 
 // storedKey reports whether the Worker key has a filed request that waits

@@ -105,6 +105,10 @@ type InviteParams struct {
 	// Clock supplies the wall and monotonic clock of the certificate window; nil
 	// means the system clocks.
 	Clock transport.WallMono
+	// BeforeSecret, when set, runs once the Hub is authenticated and before
+	// the secret is sent, with the pin and the certificate memory of the
+	// handshake. An error ends the attempt and the secret is not sent.
+	BeforeSecret func(pin identity.Pin, rt transport.Ratchet) error
 }
 
 // InviteOutcome is what a successful enrollment attempt returns.
@@ -242,10 +246,18 @@ func (e *InviteEnroller) Enroll(ctx context.Context, invite identity.InviteKey) 
 		return InviteResult{}, fmt.Errorf("save the Worker key: %w", err)
 	}
 
-	// 2. Connect, verify the Hub, send the secret.
-	out, err := e.dialWithRetry(ctx, InviteParams{
+	// 2. Connect, verify the Hub, send the secret. Before the secret leaves,
+	// the Hub is recorded: should the welcome be lost after the Hub stored
+	// the Worker, a reset or replacement tells that Hub (A1-20).
+	params := InviteParams{
 		HubURL: e.cfg.HubURL, Key: key, Name: e.cfg.Name, Protocols: e.cfg.Protocols, Invite: invite, Clock: e.cfg.WallMono,
-	})
+	}
+	if rec, ok := e.cfg.State.(interface {
+		saveAdmission(hubURL string, pin identity.Pin, rt transport.Ratchet) error
+	}); ok {
+		params.BeforeSecret = func(pin identity.Pin, rt transport.Ratchet) error { return rec.saveAdmission(e.cfg.HubURL, pin, rt) }
+	}
+	out, err := e.dialWithRetry(ctx, params)
 	if err != nil {
 		return InviteResult{}, err
 	}
@@ -441,6 +453,11 @@ func (d inviteDialer) Enroll(ctx context.Context, p InviteParams) (*InviteOutcom
 		return nil, errEnrollExpired
 	}
 
+	if p.BeforeSecret != nil {
+		if err := p.BeforeSecret(res.Pin, res.Ratchet); err != nil {
+			return nil, err
+		}
+	}
 	// The secret goes out now, inside the channel.
 	secret := inviteSecretPart(p.Invite)
 	if err := proto.WriteFrame(res.Channel, proto.StreamFrameLimit,

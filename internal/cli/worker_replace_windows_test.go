@@ -36,7 +36,7 @@ func TestReplaceWindowsRollbackRetainsPrivateACL(t *testing.T) {
 	if err := os.Rename(state, original); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyTree(original, state); err != nil {
+	if err := copyTree(original, state, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := restoreTree(original, state); err != nil {

@@ -480,6 +480,8 @@ func (e *Enrollments) commit(ctx context.Context, enr Enrollment) error {
 	}); err != nil {
 		return err
 	}
+	// The enrollment now holds the Hub of an invitation key enrollment.
+	_ = clearAdmission(e.stateDir)
 	// An explicit new enrollment ends the record of a removed pairing, but
 	// only once it is durably stored (the store commits with
 	// synchronous=FULL): a failed or interrupted save keeps the record, so a

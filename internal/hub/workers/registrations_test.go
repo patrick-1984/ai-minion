@@ -462,6 +462,35 @@ func TestRegistrationServiceLimits(t *testing.T) {
 			t.Errorf("%d requests in memory", n)
 		}
 	})
+
+	// The check of a key renewal (A1-1): refused before the handshake while
+	// registration is off for everyone, whatever its key; a stored request
+	// is still answered to its Worker.
+	t.Run("renewal check", func(t *testing.T) {
+		h := newRegHub(t, nil)
+		conn, facts, err := transport.DialInfo(context.Background(), h.srv.URL)
+		if err != nil || !facts.RegisterCheck {
+			t.Fatalf("the upgrade answer does not announce the check: %v %+v", err, facts)
+		}
+		_ = conn.Close()
+		waiting := newKey(t)
+		_, filed := h.file(waiting, aliceIdP)
+		w := h.connect(newKey(t), proto.FeatureRegisterCheck)
+		w.pending() // registration on: the check passes the admission
+		w.close()
+		h.signIn.set(SignInProviders{OIDC: true}, nil)
+		h.connect(newKey(t), proto.FeatureRegisterCheck).refusedBeforeKeyWork(proto.CodeRegistrationDisabled)
+		h.connect(waiting, proto.FeatureRegisterCheck).refusedBeforeKeyWork(proto.CodeRegistrationDisabled)
+		if p := h.connect(waiting).pending(); p.RequestID != filed.RequestID || p.State != proto.RegisterAwaitingApproval {
+			t.Errorf("the stored request = %+v", p)
+		}
+		// Local accounts on a Hub without a provider register: the check passes.
+		h.settings(func(s *config.HubRegistration) { s.LocalAccounts = true })
+		h.signIn.set(SignInProviders{}, nil)
+		if w := h.connect(newKey(t), proto.FeatureRegisterCheck); w.err != nil {
+			t.Errorf("local accounts: %v", w.err)
+		}
+	})
 }
 
 // inMemory is the number of requests in memory.

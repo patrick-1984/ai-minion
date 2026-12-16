@@ -201,7 +201,7 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 			}
 			retired = &RetiredIdentity{HubURL: enr.HubURL, Pin: enr.Pin, WorkerID: enr.WorkerID,
 				MaxSerial: enr.Ratchet.MaxSerial, CertSHA256: enr.Ratchet.CertSHA256}
-		} else if rec, ok, err := admissionUnderWay(ctx, e.repo); err != nil {
+		} else if rec, ok, err := admissionUnderWay(ctx, e.repo, e.stateDir); err != nil {
 			return err
 		} else if ok {
 			retired = &rec
@@ -230,6 +230,9 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 			}
 		}
 		// The resume records belong to the old key.
+		if err := clearAdmission(e.stateDir); err != nil {
+			return err
+		}
 		if _, err := e.repo.DeleteEnrollResume(ctx); err != nil {
 			return err
 		}
