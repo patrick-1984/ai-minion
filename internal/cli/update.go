@@ -245,10 +245,14 @@ local cache that matches the selector is installed.`,
 			return err
 		}
 		if result.UpToDate {
-			_, err = fmt.Fprintf(out, "minion is up to date (%s)\n", result.Tag)
+			if result.Build != result.Tag {
+				_, err = fmt.Fprintln(out, "minion is "+version.CarriedUpToDate(result.Build, result.Tag))
+			} else {
+				_, err = fmt.Fprintf(out, "minion is up to date (%s)\n", result.Tag)
+			}
 			return err
 		}
-		if _, err = fmt.Fprintf(out, "updated minion from %s to %s (%s)\n", result.Previous, result.Tag, result.Path); err != nil {
+		if _, err = fmt.Fprintf(out, "updated minion from %s to %s (%s)\n", result.Previous, result.Build, result.Path); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintln(out, "restart running services to use the new version")

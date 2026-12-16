@@ -323,10 +323,26 @@ func TestForgetUpdateFailureKeepsTheInflightReservation(t *testing.T) {
 // image of a component release carries.
 func withComponentReleases(t *testing.T, worker, android string) {
 	t.Helper()
-	oldW, oldA := workerRelease, androidRelease
-	workerRelease = func(string) string { return worker }
-	androidRelease = func(string) string { return android }
-	t.Cleanup(func() { workerRelease, androidRelease = oldW, oldA })
+	SetWorkerUpdateTarget(func(goos string) (string, bool) {
+		switch goos {
+		case "android":
+			return android, true
+		case "darwin":
+			return "v0.35.2", true
+		default:
+			return worker, true
+		}
+	})
+	t.Cleanup(func() { SetWorkerUpdateTarget(nil) })
+}
+
+func TestAddWorkerInstallsTheAndroidComponentBuild(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	withComponentReleases(t, "v0.35.0", "v0.35.1")
+	connect(t, newFakeOps())
+	body := onbGet(t, onbUser(t), pathAddWorker).Body.String()
+	mustHave(t, body, "/releases/download/v0.35.1/android.sh", "--version v0.35.1")
+	mustNotHave(t, body, "/releases/download/v0.35.0/android.sh")
 }
 
 // In a component release (Hub v0.35.2 carrying the v0.35.0 Worker build), a
@@ -341,13 +357,17 @@ func TestWorkerUpdateFollowsTheComponentBuild(t *testing.T) {
 	old.Build = "v0.34.1"
 	phone := wOld
 	phone.ID, phone.Name, phone.Build, phone.Android = "w4", "phone", "v0.35.0", true
-	admin := Dashboard{Admin: true, Workers: []WorkerRow{old, current, phone}}
+	mac := wOld
+	mac.ID, mac.Name, mac.Build, mac.OS = "w5", "studio mac", "v0.35.0", "darwin"
+	admin := Dashboard{Admin: true, Workers: []WorkerRow{old, current, phone, mac}}
 	s, _ := listServer(t, admin, admin)
 	body := get(t, s, "/workers?scope=all", "X-Test-Session", adminHeader).Body.String()
-	mustHave(t, body, `→ v0.35.0`, `action="/workers/w1/update"`, `→ v0.35.1`, `action="/workers/w4/update"`)
-	mustNotHave(t, body, `action="/workers/w3/update"`, `→ v0.35.2`)
+	mustHave(t, body, `→ v0.35.0`, `action="/workers/w1/update"`, `→ v0.35.1`, `action="/workers/w4/update"`,
+		`→ v0.35.2`, `action="/workers/w5/update"`)
+	mustNotHave(t, body, `action="/workers/w3/update"`)
 
-	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.34.1", To: "v0.35.0"})
+	f := newFakeOps().reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true, From: "v0.34.1", To: "v0.35.0"}).
+		reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{{ID: mac.ID, OS: mac.OS}}})
 	connect(t, f)
 	srv := adminServer(t)
 	if rec := post(t, srv, "/workers/w1/update", adminHeader, url.Values{}); rec.Code != 200 {
@@ -356,8 +376,11 @@ func TestWorkerUpdateFollowsTheComponentBuild(t *testing.T) {
 	if rec := post(t, srv, "/workers/w4/update", adminHeader, url.Values{"android": {"1"}}); rec.Code != 200 {
 		t.Fatalf("POST android = %d %s", rec.Code, rec.Body.String())
 	}
+	if rec := post(t, srv, "/workers/w5/update", adminHeader, url.Values{}); rec.Code != 200 {
+		t.Fatalf("POST macOS = %d %s", rec.Code, rec.Body.String())
+	}
 	calls := f.called(ops.OpWorkerUpdate)
-	if len(calls) != 2 || calls[0].Args["version"] != "v0.35.0" || calls[1].Args["version"] != "v0.35.1" {
+	if len(calls) != 3 || calls[0].Args["version"] != "v0.35.0" || calls[1].Args["version"] != "v0.35.1" || calls[2].Args["version"] != "v0.35.2" {
 		t.Fatalf("calls = %+v", calls)
 	}
 }
@@ -372,6 +395,7 @@ func TestUpdateAllFollowsTheComponentBuild(t *testing.T) {
 		{ID: "w1", Name: "laptop", Online: true, Build: "v0.34.1", Features: feats},
 		{ID: "w2", Name: "nas", Online: true, Build: "v0.35.0", Features: feats},
 		{ID: "w3", Name: "phone", Online: true, Build: "v0.35.0", OS: "android", Features: feats},
+		{ID: "w4", Name: "studio mac", Online: true, Build: "v0.35.1", OS: "darwin", Features: feats},
 	}}).reply(ops.OpWorkerUpdate, ops.WorkerUpdateResult{Accepted: true})
 	connect(t, f)
 	_ = post(t, adminServer(t), "/workers/update-all", adminHeader, url.Values{"scope": {"all"}})
@@ -380,7 +404,7 @@ func TestUpdateAllFollowsTheComponentBuild(t *testing.T) {
 	for _, c := range calls {
 		got[c.Args["worker_id"]] = c.Args["version"]
 	}
-	if len(calls) != 2 || got["w1"] != "v0.35.0" || got["w3"] != "v0.35.1" {
+	if len(calls) != 3 || got["w1"] != "v0.35.0" || got["w3"] != "v0.35.1" || got["w4"] != "v0.35.2" {
 		t.Fatalf("calls = %+v", calls)
 	}
 }
