@@ -3,6 +3,11 @@ Return scrollback lines of a session pane.
 This is a Worker operation. It runs on the local Worker through its control socket, or through the Hub when one is configured (MINION_HUB_URL and MINION_API_KEY_FILE, --hub-url); a configured Hub is never replaced by the local Worker.
 Accepted actions: read.
 
+Who can refuse it:
+  - the Hub: it authorizes every call by the caller's standing (owner, administrator, an API key whose actions name read) or a grant, and refuses with forbidden or not_found;
+  - the Worker: its own settings (preview only, sharing, allow_new_sessions, file transfer) and the safeguards it announces; such a refusal names the setting;
+  - an MCP client: minion mcp offers this tool also when read-only (unless it is not released yet). The CLI and the Hub's web pages do not depend on it.
+
 Usage:
   minion session_capture [flags]
 

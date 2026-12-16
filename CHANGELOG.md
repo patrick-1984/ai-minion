@@ -9,6 +9,7 @@
 - **What callers can do on a Worker.** The Worker page shows create, view, type, upload and install separately and names the side of a refusal: the Hub (preview only, hidden-sessions policy) or the device (its own preview_only or allow_new_sessions, which a Worker now reports when it connects). The Android app's share tick moved to a **Change sharing** control under a line that says what is shared.
 - **Android: joining asks nothing else.** Scan QR code asks only for the camera, and a typed join or sign-in asks no permission question on submission; notifications are optional under **Allow notifications** on the main screen. A rejected, expired or stopped registration says how to join again and offers joining (also the typed code, without a camera) on the same screen.
 - **Send to an Android shell without "Send anyway".** On an Android Worker the session page's Send goes straight to the shell it shows (`send_text` with `shell`, Worker feature `send_text.shell`): only the shell guard is lifted; an open dialog and a busy agent keep theirs. The result says Submitted, Typed or why it was not sent.
+- **Which layer refused.** The help of every generated command lists who can refuse it (the Hub, the Worker's own settings, the MCP client); a read-only `minion mcp` tells the model that this client leaves out the write tools; a standing-rule refusal says it came from the client, not the Hub.
 
 ## v0.35.1
 
