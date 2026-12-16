@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "minion-android"
 include(":app")
+include(":controller")

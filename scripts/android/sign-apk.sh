@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
 # Sign a verified unsigned APK with the dedicated release key.
-# Usage: sign-apk.sh <unsigned.apk> <version> <signed.apk>
+# Usage: sign-apk.sh [--controller] <unsigned.apk> <version> <signed.apk>
+#   --controller  the APK is the Minion controller (android/controller): verified with its own settings
 # Set MINION_ANDROID_KEYSTORE and MINION_ANDROID_PASSWORD_FILE to private files.
-# MINION_DEVICE_CONTROL=true verifies a device control gate RC (see build-apk.sh).
 set -euo pipefail
 umask 077
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-[ "$#" = 3 ] || { echo "usage: $0 <unsigned.apk> <version> <signed.apk>" >&2; exit 2; }
+verify_extra=()
+if [ "${1:-}" = --controller ]; then verify_extra+=(--controller); shift; fi
+[ "$#" = 3 ] || { echo "usage: $0 [--controller] <unsigned.apk> <version> <signed.apk>" >&2; exit 2; }
 tools="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?set ANDROID_HOME or ANDROID_SDK_ROOT}}/build-tools/35.0.0"
 keystore="${MINION_ANDROID_KEYSTORE:?set MINION_ANDROID_KEYSTORE}"
 password="${MINION_ANDROID_PASSWORD_FILE:?set MINION_ANDROID_PASSWORD_FILE}"
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
-verify_extra=()
-if [ "${MINION_DEVICE_CONTROL:-}" = true ]; then verify_extra+=(--device-control); fi
 
 "$root/scripts/android/verify-apk.sh" --unsigned ${verify_extra[@]+"${verify_extra[@]}"} "$1" "$2"
 "$tools/zipalign" -f -P 16 4 "$1" "$work/aligned.apk"

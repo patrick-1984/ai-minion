@@ -208,7 +208,7 @@ func (u *Updater) StageAPK(ctx context.Context, o APKOptions) (StagedAPK, error)
 		if err != nil {
 			return res, err
 		}
-		res.Version, err = meta.manifest.ComponentBuild("android-apk")
+		res.Version, err = meta.manifest.ComponentBuild(AndroidAPKComponent)
 		if err != nil {
 			return res, err
 		}
@@ -490,5 +490,5 @@ func stagedAPKBuild(dir, tag string, release SemVer, verifier BlobVerifier, asse
 	if digest, listed := m.Digest(asset); listed && digest != checksum {
 		return SemVer{}, fmt.Errorf("%w: release manifest and checksums.txt disagree about %s", ErrChecksum, asset)
 	}
-	return m.ComponentBuild("android-apk")
+	return m.ComponentBuild(AndroidAPKComponent)
 }

@@ -124,9 +124,13 @@ var _ AppJobStore = (*store.Store)(nil)
 
 // appJobsHandoff is app-install-jobs.json.
 type appJobsHandoff struct {
-	Schema    int              `json:"schema"`
-	UpdatedAt time.Time        `json:"updated_at"`
-	Jobs      []appHandoffItem `json:"jobs"`
+	Schema    int       `json:"schema"`
+	UpdatedAt time.Time `json:"updated_at"`
+	// HubController says that the Hub authorizes managed installs (its
+	// last welcome set controller_v1): the app uses an eligible controller
+	// only then.
+	HubController bool             `json:"hub_controller,omitempty"`
+	Jobs          []appHandoffItem `json:"jobs"`
 }
 
 // appHandoffItem is one dispatched job of app-install-jobs.json.
@@ -147,6 +151,12 @@ type appHandoffItem struct {
 	ConfirmDeadlineMS int64     `json:"confirm_deadline_ms"`
 	Cancel            bool      `json:"cancel,omitempty"`
 	CreatedAt         time.Time `json:"created_at"`
+	// Unattended: only the controller may install the job; without an
+	// eligible controller the app refuses it before Android shows anything.
+	Unattended bool `json:"unattended,omitempty"`
+	// ControllerAuthorization is the Hub's authorization of the facts the
+	// controller signed for this generation (app_controller.go).
+	ControllerAuthorization *proto.ControllerAuthorization `json:"controller_authorization,omitempty"`
 }
 
 // appInstallRequest is the v1 app-install-pending.json (imported once).
@@ -194,6 +204,10 @@ type appInstallAppAttempt struct {
 	SignerSHA256         string `json:"signer_sha256,omitempty"`
 	InstalledVersionCode int64  `json:"installed_version_code,omitempty"`
 	NewInstall           bool   `json:"new_install,omitempty"`
+	// ControllerFacts are the facts the controller signed for a managed
+	// install of this generation; ControllerResult its signed result.
+	ControllerFacts  *proto.ControllerSigned `json:"controller_facts,omitempty"`
+	ControllerResult *proto.ControllerSigned `json:"controller_result,omitempty"`
 }
 
 // Job states the app reports (AppInstaller.kt).
@@ -262,8 +276,26 @@ type appInstaller struct {
 	recreate map[string]bool
 	// delivering says an outcome delivery runs.
 	delivering atomic.Bool
+	// The controller relay (app_controller.go): the Hub's authorizations of
+	// managed installs by job, the jobs being asked about and when a job may
+	// be asked about again (under mu); whether the Hub announced the
+	// controller kinds at its last welcome; the enrollment in flight and
+	// when it may be sent again (unix ms).
+	ctlAuth map[string]ctlAuthEntry
+	// ctlFacts is the digest of the facts the app last reported per job:
+	// an authorization is handed over only for those facts (gate B
+	// finding 11).
+	ctlFacts       map[string]string
+	ctlAsking      map[string]bool
+	ctlAfter       map[string]time.Time
+	ctlHub         atomic.Bool
+	ctlEnrolling   atomic.Bool
+	ctlEnrollAfter atomic.Int64
 	// runCtx is the context of the dispatcher (background work ends with it).
 	runCtx context.Context
+	// listSums caches the digests of listed files (listDigest).
+	listMu   sync.Mutex
+	listSums map[string]listDigestEntry
 }
 
 // SetHub gives the queue its Hub connection, looked up on every use.
@@ -302,6 +334,10 @@ func (a *appInstaller) maps() {
 		a.inCall, a.authorizing, a.authAfter, a.recreate = map[string]bool{}, map[string]bool{}, map[string]time.Time{}, map[string]bool{}
 		a.alone = map[string]bool{}
 	}
+	if a.ctlAuth == nil {
+		a.ctlAuth, a.ctlAsking, a.ctlAfter = map[string]ctlAuthEntry{}, map[string]bool{}, map[string]time.Time{}
+		a.ctlFacts = map[string]string{}
+	}
 }
 
 // AttachAppInstall registers app_install, app_install_status and
@@ -318,6 +354,7 @@ func (e *Executor) AttachAppInstall(stateDir, confine string, floor func() *file
 	e.Handle(ops.OpAppInstall, a.handleInstall)
 	e.Handle(ops.OpAppInstallStatus, a.handleStatus)
 	e.Handle(ops.OpAppInstallCancel, a.handleCancel)
+	e.Handle(ops.OpDevicePackages, a.handleDevicePackages)
 	return a
 }
 
@@ -672,7 +709,7 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, noJobStore()
 	}
 	a.importOnce(ctx)
-	res := ops.AppInstallResult{Path: args.Path}
+	res := ops.AppInstallResult{Path: args.APKPath()}
 	active, err := a.st.ActiveAppJobs(ctx)
 	if err != nil {
 		return nil, internalErr("install queue", err)
@@ -688,20 +725,28 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		return nil, internalErr("job id", err)
 	}
 	now := a.clock()
-	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.Path, Intent: args.EffectiveIntent(),
-		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now}
+	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.APKPath(), Intent: args.EffectiveIntent(),
+		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now, Unattended: args.IsUnattended()}
 	if origin != nil {
 		if b, err := json.Marshal(origin); err == nil {
 			job.Origin = string(b)
 		}
 	}
-	size, digest, err := a.stage(ctx, args.Path, id)
+	size, digest, err := a.stage(ctx, args.APKPath(), id)
 	var refusal *jobRefusal
 	switch {
 	case errors.As(err, &refusal):
 		a.finish(&job, now, ops.AppJobBlocked, refusal.code, refusal.reason, refusal.next)
 	case err != nil:
 		return nil, err
+	case args.SHA256 != "" && digest != args.SHA256:
+		// Another file than the one the caller chose (gate B finding 3).
+		a.removeStaged(a.stagePath(id))
+		job.Size, job.SHA256 = size, digest
+		a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonFileChanged,
+			"the file at this path changed after it was chosen (its SHA-256 is not the chosen file's)",
+			"choose the file again, then install it")
+		digest = ""
 	default:
 		job.Size, job.SHA256, job.Staged = size, digest, a.stagePath(id)
 	}
@@ -943,7 +988,42 @@ func (a *appInstaller) handleStatus(ctx context.Context, rq Request) (any, error
 		out.Jobs, out.Last = jobs, newest
 	}
 	a.listFiles(&out, args.Dir, args.Cursor)
+	if args.Hash != "" {
+		f, err := a.hashOne(args.Hash)
+		if err != nil {
+			return nil, err
+		}
+		out.Hashed = &f
+	}
 	return out, nil
+}
+
+// hashOne is the size and SHA-256 of the APK rel of the Minion files folder,
+// hashed now (app_install_status hash; recheck residual 03).
+func (a *appInstaller) hashOne(rel string) (ops.AppInstallFile, error) {
+	root, err := a.openRoot()
+	if err != nil {
+		return ops.AppInstallFile{}, fileErr(err, "the Minion files folder cannot be opened")
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(rel)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return ops.AppInstallFile{}, apiErr(proto.CodeNotFound, "", "no such file in the Minion files folder: "+proto.SafeText(rel, 200))
+		}
+		return ops.AppInstallFile{}, fileErr(err, "the file cannot be opened")
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return ops.AppInstallFile{}, apiErr(proto.CodeFileTypeRefused, "", "the path is not a regular file")
+	}
+	budget := int64(ops.AppInstallMaxBytes)
+	sum := a.listDigest(f, rel, fi, &budget)
+	if sum == "" {
+		return ops.AppInstallFile{}, apiErr(proto.CodeTransferTooLarge, "", "the APK cannot be hashed (larger than 512 MiB, or it changed while it was read)")
+	}
+	return ops.AppInstallFile{Path: rel, Size: fi.Size(), SHA256: sum}, nil
 }
 
 // jobList is every unfinished job in queue order, then the newest finished
@@ -1132,6 +1212,9 @@ func (a *appInstaller) tick(ctx context.Context) {
 			_ = a.st.SaveAppJob(ctx, *j)
 		}
 	}
+	// Managed installs: the controller's facts go to the Hub, its
+	// authorization comes back with the hand-off; the enrollment is sent.
+	a.controllerTick(ctx, active, reports, now)
 	// Dispatch: the next queued job when none is being handed over, checked
 	// or installed. A job that waits for the device does not hold the queue,
 	// nor does one the app holds back until another install of its package
@@ -1208,6 +1291,11 @@ func (a *appInstaller) apply(j *store.AppJob, r appInstallAppAttempt, now time.T
 	before := *j
 	j.Taken = true
 	applyFacts(j, r)
+	if r.ControllerResult != nil && j.Finished.IsZero() {
+		if b, err := json.Marshal(r.ControllerResult); err == nil {
+			j.ControllerResult = string(b)
+		}
+	}
 	reason := proto.SafeText(r.Reason, 300)
 	code := proto.SafeText(r.ReasonCode, 64)
 	switch r.State {
@@ -1303,7 +1391,8 @@ func (a *appInstaller) writeHandoffLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	h := appJobsHandoff{Schema: 2, UpdatedAt: a.clock().UTC(), Jobs: []appHandoffItem{}}
+	a.maps()
+	h := appJobsHandoff{Schema: 2, UpdatedAt: a.clock().UTC(), HubController: a.ctlHub.Load(), Jobs: []appHandoffItem{}}
 	for _, j := range active {
 		if j.Dispatched.IsZero() || !j.Finished.IsZero() {
 			continue
@@ -1311,7 +1400,8 @@ func (a *appInstaller) writeHandoffLocked(ctx context.Context) error {
 		h.Jobs = append(h.Jobs, appHandoffItem{ID: j.ID, Generation: j.Generation, Path: j.Staged, RelPath: j.RelPath,
 			SHA256: j.SHA256, Size: j.Size, Intent: j.Intent, AllowNew: j.Intent != ops.AppInstallIntentUpdateOnly,
 			Source: j.Source, ConfirmDeadlineMS: a.timing(a.confirm, appInstallConfirm).Milliseconds(),
-			Cancel: j.CancelRequested, CreatedAt: j.Created.UTC()})
+			Cancel: j.CancelRequested, CreatedAt: j.Created.UTC(), Unattended: j.Unattended,
+			ControllerAuthorization: a.controllerAuthorization(j)})
 	}
 	if old, ok := a.readHandoff(); ok && sameHandoff(old, h) {
 		return nil
@@ -1320,7 +1410,7 @@ func (a *appInstaller) writeHandoffLocked(ctx context.Context) error {
 }
 
 func sameHandoff(a, b appJobsHandoff) bool {
-	if a.Schema != b.Schema || len(a.Jobs) != len(b.Jobs) {
+	if a.Schema != b.Schema || a.HubController != b.HubController || len(a.Jobs) != len(b.Jobs) {
 		return false
 	}
 	for i := range a.Jobs {
@@ -1329,7 +1419,10 @@ func sameHandoff(a, b appJobsHandoff) bool {
 			return false
 		}
 		x.CreatedAt, y.CreatedAt = time.Time{}, time.Time{}
-		if x != y {
+		xa, _ := json.Marshal(x.ControllerAuthorization)
+		ya, _ := json.Marshal(y.ControllerAuthorization)
+		x.ControllerAuthorization, y.ControllerAuthorization = nil, nil
+		if x != y || string(xa) != string(ya) {
 			return false
 		}
 	}
@@ -1648,6 +1741,7 @@ func (a *appInstaller) listFiles(out *ops.AppInstallStatus, dir, cursor string) 
 	}
 	seen := false
 	lastName := ""
+	budget := int64(appListHashBudget)
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, ".minion") {
@@ -1686,17 +1780,60 @@ func (a *appInstaller) listFiles(out *ops.AppInstallStatus, dir, cursor string) 
 			continue
 		}
 		fi, err := f.Stat()
-		_ = f.Close()
 		if err != nil || !fi.Mode().IsRegular() {
+			_ = f.Close()
 			continue
 		}
-		out.Files = append(out.Files, ops.AppInstallFile{Path: rel(name), Size: fi.Size()})
+		sum := a.listDigest(f, rel(name), fi, &budget)
+		_ = f.Close()
+		out.Files = append(out.Files, ops.AppInstallFile{Path: rel(name), Size: fi.Size(), SHA256: sum})
 		lastName = name
 	}
 	out.FilesState = ops.AppFilesOK
 	if !seen {
 		out.FilesState = ops.AppFilesEmpty
 	}
+}
+
+// appListHashBudget bounds the bytes one file listing hashes that are not
+// in the digest cache; a file beyond it is listed without its digest.
+const appListHashBudget = 256 << 20
+
+// listDigestEntry is a cached digest of a listed file.
+type listDigestEntry struct {
+	size int64
+	mod  time.Time
+	sum  string
+}
+
+// listDigest is the SHA-256 of the open file f (path rel, info fi) for the
+// file list (gate B finding 3), from the cache while its size and time are
+// unchanged; "" when hashing it would exceed *budget. A stale cache entry can
+// only make the Worker refuse the install later (it compares the staged
+// bytes with the digest the caller sends), never install other bytes.
+func (a *appInstaller) listDigest(f io.Reader, rel string, fi fs.FileInfo, budget *int64) string {
+	a.listMu.Lock()
+	if e, ok := a.listSums[rel]; ok && e.size == fi.Size() && e.mod.Equal(fi.ModTime()) {
+		a.listMu.Unlock()
+		return e.sum
+	}
+	a.listMu.Unlock()
+	if fi.Size() > *budget || fi.Size() > ops.AppInstallMaxBytes {
+		return ""
+	}
+	*budget -= fi.Size()
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(f, fi.Size()+1)); err != nil || n != fi.Size() {
+		return ""
+	}
+	sum := hex.EncodeToString(h.Sum(nil))
+	a.listMu.Lock()
+	if a.listSums == nil || len(a.listSums) >= 4*ops.AppInstallMaxListed {
+		a.listSums = map[string]listDigestEntry{}
+	}
+	a.listSums[rel] = listDigestEntry{size: fi.Size(), mod: fi.ModTime(), sum: sum}
+	a.listMu.Unlock()
+	return sum
 }
 
 func errText(err error) string {
@@ -1879,8 +2016,15 @@ func (a *appInstaller) deliver(ctx context.Context) {
 		}
 		var ans proto.AppJobAnswer
 		cctx, cancel := context.WithTimeout(withoutCallKey(ctx), appInstallReportTimeout)
+		var ctl *proto.ControllerSigned
+		if j.ControllerResult != "" {
+			var c proto.ControllerSigned
+			if json.Unmarshal([]byte(j.ControllerResult), &c) == nil {
+				ctl = &c
+			}
+		}
 		err = hub.Do(cctx, proto.OpAppJobV1, proto.AppJobArgs{Kind: proto.AppJobResult, JobID: j.ID, SHA256: j.SHA256,
-			SubmissionID: j.SubmissionID, Revision: j.ResultRev, Result: raw}, &ans)
+			SubmissionID: j.SubmissionID, Revision: j.ResultRev, Result: raw, Controller: ctl}, &ans)
 		cancel()
 		if err != nil || ans.Acked < j.ResultRev {
 			return

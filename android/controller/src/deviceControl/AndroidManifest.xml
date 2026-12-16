@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Device control (on-device adb, the optional paired path) of the Minion controller. Merged into the controller
+  release build (-PminionDeviceControl, default true for the controller); a build without it declares none of this.
+  The Minion app (Worker) never declares it: the adb key and the connection stay in the controller's UID.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Used only while the pairing keypad is shown over TV Settings (design 4.2); the owner may revoke it after. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
+    <application>
+        <activity
+            android:name="cc.nasz.minion.devicecontrol.DeviceControlActivity"
+            android:exported="true"
+            android:permission="cc.nasz.minion.permission.CONTROLLER"
+            android:label="Device control" />
+
+        <!--
+          Endpoint provenance check (design 4.4). Exported so that `content call` run by adbd's shell (uid 2000)
+          reaches it; call() accepts only uid 2000 with a pending one-time nonce and has no data and no other method.
+        -->
+        <provider
+            android:name="cc.nasz.minion.devicecontrol.ProvenanceProvider"
+            android:authorities="cc.nasz.minion.adbprobe"
+            android:exported="true"
+            android:grantUriPermissions="false"
+            android:multiprocess="false" />
+    </application>
+</manifest>

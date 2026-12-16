@@ -75,9 +75,40 @@ func TestWorkerAppsPanel(t *testing.T) {
 		t.Fatalf("app_install calls = %d, want 3", n)
 	}
 
+	// Gate B finding 3: a listed file with its digest is installed bound to
+	// those bytes.
+	f.on(ops.OpAppInstall, func(map[string]any) (any, error) { return install, nil })
+	sum := strings.Repeat("cd", 32)
+	status.Files = []ops.AppInstallFile{{Path: "player.apk", Size: 1234, SHA256: sum}}
+	f.reply(ops.OpAppInstallStatus, status)
+	mustHave(t, get(t, s, "/w/w1/apps", "X-Test-Session", "alice:user").Body.String(), `name="pick" value="`+sum+`:player.apk"`)
+	post(t, s, "/w/w1/apps", "alice:user", url.Values{"pick": {sum + ":player.apk"}})
+	if calls := f.called(ops.OpAppInstall); len(calls) != 4 || calls[3].Args["path"] != "player.apk" || calls[3].Args["sha256"] != sum {
+		t.Fatalf("calls = %+v", calls)
+	}
+	// A malformed digest is not sent.
+	post(t, s, "/w/w1/apps", "alice:user", url.Values{"pick": {"xyz:player.apk"}})
+	if n := len(f.called(ops.OpAppInstall)); n != 4 {
+		t.Fatalf("a malformed digest was sent (%d calls)", n)
+	}
+	// Recheck residual 03: a file listed without a digest is hashed by the
+	// Worker for the install, never sent path-only when it can be hashed.
+	onDemand := strings.Repeat("ef", 32)
+	f.on(ops.OpAppInstallStatus, func(a map[string]any) (any, error) {
+		st := status
+		if h, _ := a["hash"].(string); h != "" {
+			st.Hashed = &ops.AppInstallFile{Path: h, Size: 1234, SHA256: onDemand}
+		}
+		return st, nil
+	})
+	post(t, s, "/w/w1/apps", "alice:user", url.Values{"path": {"player.apk"}})
+	if calls := f.called(ops.OpAppInstall); len(calls) != 5 || calls[4].Args["sha256"] != onDemand {
+		t.Fatalf("on-demand digest: calls = %+v", calls)
+	}
+
 	// Bob's Worker: alice may not install; nothing is called.
 	post(t, s, "/w/w2/apps", "alice:user", url.Values{"path": {"player.apk"}})
-	if n := len(f.called(ops.OpAppInstall)); n != 3 {
+	if n := len(f.called(ops.OpAppInstall)); n != 5 {
 		t.Fatal("app_install was called for a person who may not operate the worker")
 	}
 

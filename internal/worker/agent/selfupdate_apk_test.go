@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,9 @@ type apkFixture struct {
 	mu       sync.Mutex
 	staged   []version.APKOptions
 	stageErr error
+	// stageBuild is the signed component build the staged APK holds ("":
+	// the tag's version).
+	stageBuild string
 }
 
 func newAPKFixture(t *testing.T) *apkFixture {
@@ -68,8 +72,13 @@ func newAPKFixture(t *testing.T) *apkFixture {
 				return version.StagedAPK{}, err
 			}
 			v, _, _ := version.ParseReleaseTag(o.Tag)
-			code, _ := version.APKVersionCode(v)
 			p := filepath.Join(o.Dir, version.APKAssetName(v))
+			f.mu.Lock()
+			if f.stageBuild != "" {
+				v, _ = version.ParseVersion(f.stageBuild)
+			}
+			f.mu.Unlock()
+			code, _ := version.APKVersionCode(v)
 			_ = os.MkdirAll(o.Dir, 0o700)
 			_ = os.WriteFile(p, []byte("apk"), 0o400)
 			return version.StagedAPK{Tag: o.Tag, Version: v, VersionCode: code, Asset: filepath.Base(p), SHA256: strings.Repeat("a", 64), Size: 3, Path: p}, nil
@@ -684,5 +693,85 @@ func TestAPKRevokeCommitRetriesAFailedWrite(t *testing.T) {
 	}
 	if r, _ := a.readRequest(); r.CommitOK {
 		t.Fatal("the go-ahead stayed on disk")
+	}
+}
+
+// D1 (self.update.component.v1): a carried APK is sent with its component
+// build. The build decides newer or not, a build newer than the release is
+// refused, and staging refuses a release whose signed build differs.
+func TestAPKUpdateCarriedBuild(t *testing.T) {
+	f := newAPKFixture(t)
+	if _, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.2", Build: "v0.24.3"}); err == nil {
+		t.Fatal("a build newer than its release was accepted")
+	}
+	// Running v0.23.0: the release v0.23.2 carrying the v0.23.0 build is up to date.
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.23.2", Build: "v0.23.0"})
+	if err != nil || res.Accepted || !strings.Contains(res.Reason, "already on") {
+		t.Fatalf("carried current build: %+v, %v", res, err)
+	}
+	// The signed manifest names another build than the Hub: refused.
+	f.mu.Lock()
+	f.stageBuild = "v0.24.0"
+	f.mu.Unlock()
+	res, err = callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.2", Build: "v0.24.1"})
+	if err != nil || res.Accepted || !strings.Contains(res.Reason, "holds Android build v0.24.0, not v0.24.1") {
+		t.Fatalf("disagreeing build: %+v, %v", res, err)
+	}
+	// Agreeing: staged and handed over with the component build's code.
+	f.mu.Lock()
+	f.stageBuild = "v0.24.1"
+	f.mu.Unlock()
+	res, err = callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.2", Build: "v0.24.1", Now: true})
+	if err != nil || !res.Accepted {
+		t.Fatalf("carried: %+v, %v", res, err)
+	}
+	req := f.request(t)
+	if req.Tag != "v0.24.2" || req.Version != "v0.24.1" || req.VersionCode != 2_401_999 {
+		t.Fatalf("request = %+v", req)
+	}
+}
+
+// A staging failure for a passing reason (network, HTTP 5xx/429) carries the
+// typed reason code the Hub retries; another failure carries none.
+func TestAPKUpdateDownloadUnavailableReason(t *testing.T) {
+	f := newAPKFixture(t)
+	f.mu.Lock()
+	f.stageErr = &version.HTTPError{What: "downloading checksums.txt", Status: 503}
+	f.mu.Unlock()
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0"})
+	if err != nil || res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	if st := f.u.status(); st.State != ops.UpdateStateFailed || st.ReasonCode != ops.UpdateReasonDownloadUnavailable {
+		t.Fatalf("status = %+v", st)
+	}
+	f.mu.Lock()
+	f.stageErr = errors.New("checksums.txt: signature verification failed")
+	f.mu.Unlock()
+	if _, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if st := f.u.status(); st.State != ops.UpdateStateFailed || st.ReasonCode != "" {
+		t.Fatalf("status = %+v", st)
+	}
+}
+
+// Gate B #9: the Hub's attempt id is the job's id in the answer, in every
+// status and in the request the app takes; a malformed one is refused.
+func TestAPKUpdateCarriesTheAttemptID(t *testing.T) {
+	f := newAPKFixture(t)
+	if _, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", AttemptID: "bad id!"}); err == nil {
+		t.Fatal("a malformed attempt id was accepted")
+	}
+	const id = "0193f1a2-7b3c-7d4e-8f50-123456789abc"
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", AttemptID: id, Now: true})
+	if err != nil || !res.Accepted || res.AttemptID != id {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	if st := f.u.status(); st.AttemptID != id {
+		t.Fatalf("status = %+v", st)
+	}
+	if req := f.request(t); req.ID != id {
+		t.Fatalf("request id = %q", req.ID)
 	}
 }

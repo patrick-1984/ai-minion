@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/updates"
 	"github.com/patrick-1984/ai-minion/internal/version"
 )
 
@@ -246,6 +247,33 @@ func codeInstallerLine(tag, server, code, name, mode string) string {
 
 func androidInstallerLine(tag string) string {
 	return deviceInstallerLine(tag, "android.sh", "--version "+tag)
+}
+
+// androidCandidateLine installs a verified Android candidate over ADB. A
+// full release with its android.sh runs that script after checking its
+// SHA-256 against the signed manifest, and tells it the digest of the signed
+// checksums.txt, which authenticates the APK. An APK-only release has no
+// script: the command downloads the APK straight from the release, checks
+// its signed SHA-256 and only then installs it.
+func androidCandidateLine(c updates.AndroidCandidate) string {
+	if c.InstallerSHA256 != "" && !c.APKOnly && sha256Hex.MatchString(c.InstallerSHA256) && sha256Hex.MatchString(c.ChecksumsSHA256) {
+		var b strings.Builder
+		b.WriteString(`(f=$(mktemp "${TMPDIR:-/tmp}/minion-android.XXXXXX") && curl -fsSL ` + shellArg(releaseDownloadBase+c.Tag+"/"+version.AndroidInstallerAsset) + ` -o "$f" && [ -s "$f" ] && `)
+		b.WriteString(`{ sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } | grep -q '^` + c.InstallerSHA256 + ` ' && `)
+		b.WriteString("MINION_CHECKSUMS_SHA256=" + c.ChecksumsSHA256 + ` sh "$f" --version ` + c.Tag + `; s=$?; rm -f "$f"; exit $s)`)
+		return b.String()
+	}
+	return androidAPKLine(c)
+}
+
+// androidAPKLine downloads the APK of a candidate from its release, checks
+// the SHA-256 that the signed checksums list, installs it with adb and opens
+// the app.
+func androidAPKLine(c updates.AndroidCandidate) string {
+	url := releaseDownloadBase + c.Tag + "/" + c.Asset
+	return `(d=$(mktemp -d "${TMPDIR:-/tmp}/minion-android.XXXXXX") && curl -fsSL ` + shellArg(url) + ` -o "$d/m.apk" && ` +
+		`{ sha256sum "$d/m.apk" 2>/dev/null || shasum -a 256 "$d/m.apk"; } | grep -q '^` + c.SHA256 + ` ' && ` +
+		`adb install -r "$d/m.apk" && adb shell am start -n cc.nasz.minion/.MainActivity; s=$?; rm -rf "$d"; exit $s)`
 }
 
 func deviceInstallerLine(tag, asset, args string) string {

@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"errors"
 	"reflect"
 	"strconv"
 	"strings"
@@ -140,6 +141,9 @@ const (
 	AppReasonAuthorityUnconfirmed = "authority_unconfirmed"
 	AppReasonRecreating           = "recreate_requested"
 	AppReasonRecreated            = "recreated"
+	// AppReasonFileChanged: the file at the path is not the one the caller
+	// chose (its digest differs from the request's sha256).
+	AppReasonFileChanged = "file_changed"
 )
 
 // Outcomes of app_install.
@@ -185,8 +189,9 @@ const (
 type AppInstallArgs struct {
 	// WorkerID names the Android Worker; required through the Hub.
 	WorkerID string `json:"worker_id,omitempty"`
-	// Path is the APK, relative to the Minion files folder.
-	Path string `json:"path"`
+	// Path is the APK, relative to the Minion files folder; required except
+	// in an unattended install (UnattendedPath).
+	Path string `json:"path,omitempty"`
 	// AllowNew is the legacy form of the intent: it allows an app that is not
 	// installed yet (and the reinstall of the installed version). Without it,
 	// and without Intent, only an update of an installed app with the same
@@ -195,12 +200,48 @@ type AppInstallArgs struct {
 	// older Worker that ignores Intent still does what was asked.
 	AllowNew bool `json:"allow_new,omitempty"`
 	// Intent is one of the AppInstallIntent* values; empty: legacy, see
-	// AllowNew.
+	// AllowNew. With the prefix AppInstallUnattendedPrefix it asks for an
+	// install nobody confirms on the device (see IsUnattended and Unattended).
 	Intent string `json:"intent,omitempty"`
 	// SubmissionID names this submission for the caller: a repeat with the
 	// same submission id and the same file digest (a transport retry) answers
 	// with the job of the first one instead of a second job.
 	SubmissionID string `json:"submission_id,omitempty"`
+	// UnattendedPath is the APK of an explicitly unattended install, which
+	// leaves Path empty and AllowNew false (gate B finding 1): every
+	// decoder of v0.35.2, which knows neither Intent nor this field, then
+	// refuses the request as it has no path, and v0.35.3 refuses the
+	// unattended intent; neither can forward it as an interactive install.
+	// Use APKPath to read the APK of any request.
+	UnattendedPath string `json:"unattended_path,omitempty"`
+	// SHA256 is the digest (lower-case hex) of the APK the caller chose: the
+	// sha256 of its entry in app_install_status's file list or of the
+	// file_push receipt that put it there (gate B finding 3). The Worker
+	// installs only those bytes (another file at the path is blocked with
+	// file_changed) and the Hub authorizes the job only for that digest.
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+// APKPath is the APK of the request: UnattendedPath for an unattended
+// install, Path otherwise.
+func (a AppInstallArgs) APKPath() string {
+	if a.IsUnattended() {
+		return a.UnattendedPath
+	}
+	return a.Path
+}
+
+// Unattended returns a with the unattended intent in its wire form: the
+// intent prefixed, the APK in UnattendedPath, no Path and no AllowNew.
+func (a AppInstallArgs) Unattended() AppInstallArgs {
+	if !a.IsUnattended() {
+		a.Intent = AppInstallUnattendedPrefix + a.EffectiveIntent()
+	}
+	if a.UnattendedPath == "" {
+		a.UnattendedPath = a.Path
+	}
+	a.Path, a.AllowNew = "", false
+	return a
 }
 
 // EffectiveIntent is the intent the Worker applies: Intent, or for a legacy
@@ -209,11 +250,27 @@ type AppInstallArgs struct {
 func (a AppInstallArgs) EffectiveIntent() string {
 	switch {
 	case a.Intent != "":
-		return a.Intent
+		return strings.TrimPrefix(a.Intent, AppInstallUnattendedPrefix)
 	case a.AllowNew:
 		return AppInstallIntentReinstall
 	}
 	return AppInstallIntentUpdateOnly
+}
+
+// AppInstallUnattendedPrefix marks an explicitly unattended install in the
+// intent ("unattended_install", "unattended_update_only",
+// "unattended_reinstall", D11, Codex verdict 5): the Worker's enrolled
+// controller (device owner) installs it, and without an eligible controller
+// the job is refused before Android shows anything. It travels in the intent,
+// not in a field of its own, because an older Hub, forwarding daemon or
+// Worker ignores an unknown field but refuses an unknown intent: such a
+// request can never turn into a prompt on the device. A Worker needs
+// proto.FeatureAndroidControllerV1 for it.
+const AppInstallUnattendedPrefix = "unattended_"
+
+// IsUnattended reports whether the caller asked for an unattended install.
+func (a AppInstallArgs) IsUnattended() bool {
+	return strings.HasPrefix(a.Intent, AppInstallUnattendedPrefix)
 }
 
 // AppInstallFrameCorrelation is the correlation id of an app_install whose
@@ -239,14 +296,42 @@ func (a AppInstallArgs) Validate() error {
 	if err := validJobID("submission_id", a.SubmissionID); err != nil {
 		return err
 	}
-	switch a.Intent {
-	case "", AppInstallIntentInstall, AppInstallIntentReinstall:
+	if a.IsUnattended() {
+		// The wire form older intermediaries refuse (gate B finding 1).
+		switch {
+		case a.Path != "":
+			return invalid("path", "is empty in an unattended install (its APK is in unattended_path)")
+		case a.AllowNew:
+			return invalid("allow_new", "is not sent with an unattended install")
+		}
+	} else if a.UnattendedPath != "" {
+		return invalid("unattended_path", "is only taken by an unattended intent")
+	}
+	if a.SHA256 != "" && !validSHA256Hex(a.SHA256) {
+		return invalid("sha256", "must be 64 lowercase hex digits")
+	}
+	switch strings.TrimPrefix(a.Intent, AppInstallUnattendedPrefix) {
+	case "":
+		if a.IsUnattended() {
+			return invalid("intent", "must be install, update_only or reinstall")
+		}
+	case AppInstallIntentInstall, AppInstallIntentReinstall:
 	case AppInstallIntentUpdateOnly:
 		if a.AllowNew {
 			return invalid("allow_new", "contradicts intent update_only")
 		}
 	default:
 		return invalid("intent", "must be install, update_only or reinstall")
+	}
+	if a.IsUnattended() {
+		if err := ValidAppInstallPath(a.UnattendedPath); err != nil {
+			var ae *ArgumentError
+			if errors.As(err, &ae) {
+				return invalid("unattended_path", "%s", ae.Reason)
+			}
+			return err
+		}
+		return nil
 	}
 	return ValidAppInstallPath(a.Path)
 }
@@ -420,6 +505,11 @@ type AppInstallStatusArgs struct {
 	// Cursor the NextCursor of the page before (AND-36).
 	Dir    string `json:"dir,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
+	// Hash names one APK (relative to the Minion files folder) the Worker
+	// hashes now, whatever the listing's budget; the result then has Hashed
+	// (recheck residual 03: an install always names the chosen file's
+	// digest). Needs proto.FeatureAppInstallJobsV1.
+	Hash string `json:"hash,omitempty"`
 }
 
 // Validate checks the Worker id, the job id, the folder and the cursor.
@@ -433,6 +523,15 @@ func (a AppInstallStatusArgs) Validate() error {
 	if len(a.Cursor) > AppInstallMaxCursor {
 		return invalid("cursor", "is longer than %d bytes", AppInstallMaxCursor)
 	}
+	if a.Hash != "" {
+		if err := ValidAppInstallPath(a.Hash); err != nil {
+			var ae *ArgumentError
+			if errors.As(err, &ae) {
+				return invalid("hash", "%s", ae.Reason)
+			}
+			return err
+		}
+	}
 	return ValidAppInstallDir(a.Dir)
 }
 
@@ -441,6 +540,11 @@ func (a AppInstallStatusArgs) Validate() error {
 type AppInstallFile struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
+	// SHA256 is the digest of the file's bytes when the Worker listed it
+	// (omitted when it did not hash it within the listing's budget); an
+	// install of this entry sends it, so the Worker installs only these
+	// bytes (gate B finding 3).
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // States of the file list of app_install_status (AND-36).
@@ -495,6 +599,9 @@ type AppInstallStatus struct {
 	Jobs []AppInstallResult `json:"jobs,omitempty"`
 	// Job is the job the arguments named by id.
 	Job *AppInstallResult `json:"job,omitempty"`
+	// Hashed is the file Hash named with its size and digest (nil without
+	// Hash, or from a Worker that does not hash on demand).
+	Hashed *AppInstallFile `json:"hashed,omitempty"`
 	// AppError is a storage or dispatch error the app reported (AND-41).
 	AppError string `json:"app_error,omitempty"`
 	// Installer is the Android installer of record of the Minion app (API

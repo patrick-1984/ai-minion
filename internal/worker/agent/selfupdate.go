@@ -146,6 +146,9 @@ func (u *selfUpdate) status() ops.WorkerUpdateStatus {
 		st.State = ops.UpdateStateIdle
 	}
 	st.Running = version.Version
+	if st.State != ops.UpdateStateIdle && id != "" {
+		st.AttemptID = id // the job this status is about (AND-04)
+	}
 	if u.apk != nil {
 		// AND-03: the installer of record and update owner of the app, and
 		// the app's own record of the attempt, in the status operation.

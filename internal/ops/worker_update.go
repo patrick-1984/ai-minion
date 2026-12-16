@@ -38,6 +38,25 @@ const (
 	UpdateStateWaitingApproval = "waiting_approval"
 )
 
+// UpdateInProgress reports whether a Worker update in state is still being
+// worked on (an Android prompt or a legacy Ask wait included): nobody sends
+// another update meanwhile. The one definition for the Hub's automatic
+// updates and Update all.
+func UpdateInProgress(state string) bool {
+	switch state {
+	case UpdateStateDownloading, UpdateStateRestarting, UpdateStateStaged, UpdateStateWaitingIdle,
+		UpdateStateInstalling, UpdateStateNeedsConfirmation, UpdateStateWaitingApproval:
+		return true
+	}
+	return false
+}
+
+// UpdateReasonDownloadUnavailable is the ReasonCode of an Android update
+// whose signed release could not be fetched for a passing reason (no network,
+// the release host answered 5xx or 429) before anything reached the app: the
+// one reason the Hub retries by itself (AND-04).
+const UpdateReasonDownloadUnavailable = "download_unavailable"
+
 // WorkerUpdateArgs are the arguments of worker_update.
 type WorkerUpdateArgs struct {
 	// WorkerID names the Worker; required through the Hub.
@@ -54,6 +73,19 @@ type WorkerUpdateArgs struct {
 	// ends, kept sessions come back after the restart. Version may then also
 	// be an APK-only release "android-vX.Y.Z". Other Workers ignore it.
 	Now bool `json:"now,omitempty"`
+	// Build is the Android build of a carried APK (AND-04): Version is the
+	// release that carries the APK (assets and signatures), Build the
+	// component build it holds ("vX.Y.Z", older than Version), which the
+	// Worker checks against the signed components.android and uses for the
+	// version code and the installed comparison. Sent only to a Worker that
+	// announces self.update.component.v1; empty otherwise.
+	Build string `json:"build,omitempty"`
+	// AttemptID names the Hub's attempt (AND-04): 8 to 64 letters, digits
+	// and dashes. An Android Worker uses it as the id of its job, hands it to
+	// the app and reports it in WorkerUpdateResult and WorkerUpdateStatus, so
+	// an outcome is attributed to exactly this attempt. Empty: the Worker
+	// makes its own id.
+	AttemptID string `json:"attempt_id,omitempty"`
 }
 
 // WorkerUpdateResult says whether the Worker started the update.
@@ -63,6 +95,9 @@ type WorkerUpdateResult struct {
 	To       string `json:"to"`
 	// Reason says why not, when Accepted is false.
 	Reason string `json:"reason,omitempty"`
+	// AttemptID is the id of the job this answer is about (an Android
+	// Worker; absent from older Workers).
+	AttemptID string `json:"attempt_id,omitempty"`
 }
 
 // WorkerUpdateStatusArgs are the arguments of worker_update_status.
@@ -92,6 +127,10 @@ type WorkerUpdateStatus struct {
 	// (an older Android, an app that does not report them, another OS).
 	Installer   *string `json:"installer,omitempty"`
 	UpdateOwner *string `json:"update_owner,omitempty"`
+	// AttemptID is the id of the job the status is about: the Hub's
+	// WorkerUpdateArgs.AttemptID, or the Worker's own (an Android Worker;
+	// absent from older Workers).
+	AttemptID string `json:"attempt_id,omitempty"`
 	// Attempt is what the Android app recorded of the last update attempt.
 	Attempt *AndroidUpdateAttempt `json:"attempt,omitempty"`
 }

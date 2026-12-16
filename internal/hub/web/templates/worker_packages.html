@@ -1,0 +1,27 @@
+{{/* The Managed packages panel of the Worker detail page (device_packages through the enrolled controller): one button is
+one operation, no confirmation. Disable and enable are not offered (no backend supports them). */}}
+{{define "worker_packages_panel"}}{{if .Show}}<section class="panel" aria-labelledby="packages-h" id="packages-section">
+  <h2 id="packages-h">Managed packages</h2>
+  {{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p></div>
+  {{end}}{{if .Error}}<p class="notice notice-info" role="status">{{.Error}}</p>
+  {{else}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#packages-section" hx-swap="outerHTML" hx-disabled-elt="find button" class="inline-form" aria-label="Package operations on {{.Worker}}">
+    <button type="submit" class="btn btn-secondary" name="action" value="power" data-control="packages-power">Power status</button>
+    <button type="submit" class="btn btn-secondary" name="action" value="list" data-control="packages-list">Show packages</button>
+  </form>
+  {{with .Power}}<dl class="facts" data-packages-power>
+    <dt>Battery</dt><dd>{{if ge (pct .BatteryPercent) 0}}{{pct .BatteryPercent}}%{{else}}unknown{{end}}{{if known .Charging}}, {{if deref .Charging}}charging{{else}}on battery{{end}}{{end}}</dd>
+    <dt>Battery saver</dt><dd>{{if known .PowerSave}}{{if deref .PowerSave}}on{{else}}off{{end}}{{else}}unknown{{end}}</dd>
+    <dt>Device idle</dt><dd>{{if known .DeviceIdle}}{{if deref .DeviceIdle}}yes (Doze){{else}}no{{end}}{{else}}unknown{{end}}</dd>
+    <dt>Screen</dt><dd>{{if known .Interactive}}{{if deref .Interactive}}on{{else}}off{{end}}{{else}}unknown{{end}}</dd>
+  </dl>
+  {{end}}{{if .Packages}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#packages-section" hx-swap="outerHTML" hx-disabled-elt="find button" aria-label="Hide or unhide a package on {{.Worker}}">
+    <div class="table-wrap"><table class="table" data-packages-list>
+      <thead><tr><th scope="col">Package</th><th scope="col">Version</th><th scope="col">State</th><th scope="col"><span class="sr-only">Action</span></th></tr></thead>
+      <tbody>{{range .Packages}}<tr><td><code>{{.Package}}</code>{{if .System}} <span class="muted">(system)</span>{{end}}</td><td>{{if .VersionName}}{{.VersionName}}{{else if .VersionCode}}{{.VersionCode}}{{else}}-{{end}}</td><td>{{if .State}}{{.State}}{{else if deref .Hidden}}hidden{{else}}installed{{end}}{{if and (known .Enabled) (not (deref .Enabled))}}, disabled{{end}}</td><td>{{if deref .Hidden}}<button type="submit" class="btn btn-secondary btn-sm" name="pick" value="unhide:{{.Package}}" data-control="packages-unhide">Unhide</button>{{else}}<button type="submit" class="btn btn-secondary btn-sm" name="pick" value="hide:{{.Package}}" data-control="packages-hide">Hide</button>{{end}}</td></tr>
+      {{end}}</tbody>
+    </table></div>
+  </form>
+  {{if and .Result .Result.Truncated}}<p class="help">The list is cut off at {{len .Packages}} packages.</p>
+  {{end}}{{end}}<p class="help">The device controller (device owner) runs these operations for the Hub; it works with shared sessions and needs nothing on the device. Hiding a package makes it unavailable until it is unhidden. Disabling and enabling packages is not supported by the controller.</p>
+  {{end}}
+</section>{{end}}{{end}}

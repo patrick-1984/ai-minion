@@ -9,7 +9,8 @@ import (
 
 // DeleteSessionControlOfWorker deletes the control rows of the Worker on ex:
 // its People and API keys switch, its v0.8 session-control rows, its hidden
-// sessions, its app update policy and its Unattended preset. It runs in the open transaction of a
+// sessions, its app update policy, its Unattended preset and its Android update
+// attempt. It runs in the open transaction of a
 // reassignment or a removal, next to [Store.DeleteTrustOfWorker], so no
 // setting decided for the old owner survives (its grants end with their own
 // triggers). It returns the number of rows deleted.
@@ -44,12 +45,14 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 	}
 	// And the Unattended preset an administrator assigned (C1) with its
-	// delivery state (D10). The tables are newer than archives a restore
-	// applies withdrawals to, so each delete runs only where its table exists.
+	// delivery state (D10), and the Android update attempt sent with an
+	// administrator's rights (AND-04). The tables are newer than archives a
+	// restore applies withdrawals to, so each delete runs only where its
+	// table exists.
 	q, canQuery := ex.(interface {
 		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	})
-	for _, table := range []string{"worker_unattended", "worker_policy_delivery"} {
+	for _, table := range []string{"worker_unattended", "worker_policy_delivery", "android_update_attempt"} {
 		if canQuery {
 			var n int
 			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil {

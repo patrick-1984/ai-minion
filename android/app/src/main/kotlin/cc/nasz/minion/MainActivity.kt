@@ -37,7 +37,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import cc.nasz.minion.devicecontrol.DeviceControl
 import java.net.URI
 import java.time.ZoneId
 
@@ -95,6 +94,8 @@ class MainActivity : Activity() {
     private lateinit var stop: Button
     // Power (AND-07): the facts, the one battery settings action while not exempt, and the HyperOS guide.
     private lateinit var power: TextView
+    // AND-11: the optional Minion controller's effective state (empty without a controller).
+    private lateinit var controllerLine: TextView
     private lateinit var battery: Button
     private lateinit var hyperOs: Button
     private lateinit var enable: Button
@@ -102,7 +103,7 @@ class MainActivity : Activity() {
     private lateinit var forget: Button
     private lateinit var clearOverride: Button
     private lateinit var reviewUsage: Button
-    // Only in -PminionDeviceControl=true builds (BuildConfig.DEVICE_CONTROL); never created otherwise.
+    // The controller's device control screen (D18); shown only when the controller's build has it.
     private var deviceControl: Button? = null
 
     private val service = object : ServiceConnection {
@@ -110,6 +111,7 @@ class MainActivity : Activity() {
             worker = binder as WorkerService.LocalBinder
             worker?.observe(::render)
             worker?.opened()
+            ControllerRelay.get(this@MainActivity).onChange = { runOnUiThread { render(model) } }
         }
 
         override fun onServiceDisconnected(name: ComponentName) {
@@ -188,6 +190,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        ControllerRelay.get(this).onChange = null
         worker?.observe(null)
         if (bound) unbindService(service)
         bound = false
@@ -278,6 +281,8 @@ class MainActivity : Activity() {
         details.addView(updateStatus, row(8))
         power = label("", 15f, ink)
         details.addView(power, row(8))
+        controllerLine = label("", 15f, ink)
+        details.addView(controllerLine, row(8))
 
         done = button("OK, keep running in the background") { keepRunningInBackground() }
         // v0.35.0: the camera reads the QR code of an invitation on the Hub's Add worker page and joins at once.
@@ -369,11 +374,13 @@ class MainActivity : Activity() {
         page.addView(battery, row(6))
         hyperOs = button("HyperOS: keep Minion running") { showHyperOsGuide() }
         page.addView(hyperOs, row(6))
-        if (DeviceControl.available) {
-            deviceControl = button("Device control") {
-                startActivity(Intent().setClassName(this, "cc.nasz.minion.devicecontrol.DeviceControlActivity"))
-            }.also { page.addView(it, row(6)) }
-        }
+        // The optional paired adb path is the controller's (D18): its screen opens when its build has it.
+        deviceControl = button("Device control") {
+            runCatching {
+                startActivity(Intent().setClassName(cc.nasz.minion.shared.ControllerContract.CONTROLLER_PACKAGE,
+                    cc.nasz.minion.shared.ControllerContract.DEVICE_CONTROL_ACTIVITY))
+            }
+        }.also { page.addView(it, row(6)); it.visibility = View.GONE }
         connectionTitle = label("Connection", 17f, Color.WHITE, true)
         page.addView(connectionTitle, row(22))
         pauseNote = label("", 15f, ink)
@@ -437,6 +444,11 @@ class MainActivity : Activity() {
         disable.visible(configured && value.boot && !value.busy)
         connectionTitle.visible(connection.stop || disable.visibility == View.VISIBLE)
         power.show(if (configured) powerText(value) else "")
+        controllerLine.show(ControllerRelay.get(this).state.line())
+        deviceControl?.visible(ControllerRelay.get(this).state.dcAvailable)
+        // The join the Minion controller handed over during setup (a fully managed device): once, with the usual
+        // defaults, the same path as Scan QR code; nothing to tap.
+        worker?.let { ControllerLink.join(this, it) }
         battery.visible(configured && !value.busy && BatteryExemption.offer(value.power.exempt))
         hyperOs.visible(configured && !value.busy && xiaomi)
         share.visible(configured && !value.busy)

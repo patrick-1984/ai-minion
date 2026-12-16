@@ -836,8 +836,27 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 			return nil, err
 		}
 	}
-	if aj := rt.appJobs.Load(); aj != nil && req.Op == ops.OpAppInstall {
-		return rt.callAppInstall(ctx, aj, req, out)
+	if aj := rt.appJobs.Load(); aj != nil && (req.Op == ops.OpAppInstall || req.Op == ops.OpAppInstallStatus) {
+		var result any
+		var err error
+		if req.Op == ops.OpAppInstall {
+			result, err = rt.callAppInstall(ctx, aj, req, out)
+		} else {
+			result, err = rt.callRouted(ctx, req, out)
+		}
+		if err != nil {
+			return result, err
+		}
+		// A managed job is reported installed only with the controller's
+		// verified result (gate B finding 6).
+		return aj.proveAppResult(ctx, req.Op, req.WorkerID, result), nil
+	}
+	if req.Op == ops.OpDevicePackages {
+		aj := rt.appJobs.Load()
+		if aj == nil {
+			aj = &AppJobs{}
+		}
+		return rt.callDevicePackages(ctx, aj, req, out)
 	}
 	return rt.callRouted(ctx, req, out)
 }
@@ -845,12 +864,25 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 // callAppInstall routes an app_install and records the job the Worker
 // accepted with the authority that decided it (AND-06).
 func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
-	submission := ""
+	submission, intent, digest, unattended := "", "", "", false
 	switch a := req.Args.(type) {
 	case ops.AppInstallArgs:
-		submission = a.SubmissionID
+		submission, intent, digest, unattended = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended()
 	case *ops.AppInstallArgs:
-		submission = a.SubmissionID
+		submission, intent, digest, unattended = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended()
+	}
+	if digest == "" {
+		if aj.expectedProof(ctx, req.WorkerID, unattended) != "" {
+			// A managed install is bound to the chosen file's digest at
+			// submission, never to what the Worker reports first (recheck
+			// residual 03). Decided first, so a caller without the action
+			// learns nothing about the Worker.
+			if err := rt.decideOnly(ctx, req); err != nil {
+				return nil, err
+			}
+			return nil, proto.NewError(proto.CodeInvalidArgument,
+				"a managed install names the chosen APK's sha256 (minion apps status lists it; the Worker page sends it); nothing was sent")
+		}
 	}
 	source := ""
 	if req.source.session != "" {
@@ -873,7 +905,7 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		if correlation == "" {
 			correlation = ops.AppInstallFrameCorrelation(frameID)
 		}
-		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation); err != nil {
+		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation, intent, digest, unattended); err != nil {
 			aj.log.Error("workers: cannot record an app install before its forward", "worker_id", req.WorkerID, "error", err.Error())
 			return proto.NewError(proto.CodeInternal, "the install could not be recorded, so it was not sent")
 		}
@@ -895,6 +927,7 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		}
 	}
 	if ok && res.JobID != "" && !aj.BindJob(ctx, req.WorkerID, correlation, res) {
+		res.Intent = intent
 		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, correlation, res)
 	}
 	return result, err

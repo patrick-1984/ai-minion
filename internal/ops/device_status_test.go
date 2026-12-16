@@ -2,6 +2,7 @@ package ops
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -100,5 +101,69 @@ func TestDeviceRowsAndroidCapabilityStates(t *testing.T) {
 	}
 	if r := by["Update Minion"]; !r.Blocked || r.Reason != "updates_off" || r.Layer != "device_setting" {
 		t.Errorf("self update = %+v", r)
+	}
+}
+
+// AND-11: the controller's state is a row of its own: absent is no block,
+// ready is ready, any other state is blocked by the controller with its
+// reason and next action.
+func TestDeviceRowsController(t *testing.T) {
+	find := func(raw string) DeviceStateRow {
+		for _, r := range DeviceRows(json.RawMessage(raw)) {
+			if r.Name == "Device controller" {
+				return r
+			}
+		}
+		return DeviceStateRow{}
+	}
+	if r := find(`{"controller":{"state":"absent"}}`); r.Blocked || !strings.Contains(r.State, "not installed") {
+		t.Fatalf("absent = %+v", r)
+	}
+	if r := find(`{"controller":{"state":"ready","device_owner":true}}`); r.Blocked || r.State != "ready (device owner)" {
+		t.Fatalf("ready = %+v", r)
+	}
+	r := find(`{"controller":{"state":"unenrolled","reason":"the Hub has not confirmed the controller yet","next_action":"Nothing"}}`)
+	if !r.Blocked || r.Layer != "Minion controller" || r.State != "unenrolled" || r.NextAction != "Nothing" {
+		t.Fatalf("unenrolled = %+v", r)
+	}
+	if r := find(`{}`); r.Name != "" {
+		t.Fatalf("no controller block gave %+v", r)
+	}
+}
+
+// Gate B finding 17: with the controller ready on the device and enrolled
+// at the Hub, installing and updating apps is ready through it; the
+// ordinary install permission stays visible but blocks nothing. Without the
+// Hub's enrollment (or with the controller not ready) the ordinary rows
+// stay as they are.
+func TestDeviceRowsManagedInstallCapabilities(t *testing.T) {
+	doc := `{"schema":1,"controller":{"state":"ready","device_owner":true},"install":{"source_permission":false,"capabilities":{
+	  "new_app":{"state":"needs_user_action","reason":"source_permission_denied","layer":"android","next_action":"allow installing unknown apps"},
+	  "existing_app":{"state":"needs_user_action","reason":"source_permission_denied","layer":"android"},
+	  "self_update":{"state":"blocked","reason":"updates_off","layer":"device_setting"}}}}`
+	rows := func(raw string, enrolled bool) map[string]DeviceStateRow {
+		by := map[string]DeviceStateRow{}
+		for _, r := range DeviceRowsManaged(json.RawMessage(raw), enrolled) {
+			by[r.Name] = r
+		}
+		return by
+	}
+	by := rows(doc, true)
+	for _, n := range []string{"Install new apps", "Update installed apps"} {
+		if r := by[n]; r.Blocked || !strings.HasPrefix(r.State, "ready") {
+			t.Errorf("%s = %+v", n, r)
+		}
+	}
+	if r := by["Install permission"]; r.Blocked || r.Reason != "source_permission_denied" || !strings.Contains(r.State, "ordinary installs") {
+		t.Errorf("source permission = %+v", r)
+	}
+	if r := by["Update Minion"]; !r.Blocked || r.Reason != "updates_off" {
+		t.Errorf("self update = %+v", r)
+	}
+	if by := rows(doc, false); !by["Install new apps"].Blocked || !by["Install permission"].Blocked {
+		t.Errorf("not enrolled at the Hub = %+v", by)
+	}
+	if r := rows(strings.Replace(doc, `"state":"ready"`, `"state":"unenrolled"`, 1), true)["Install new apps"]; !r.Blocked {
+		t.Errorf("controller not ready: new app = %+v", r)
 	}
 }

@@ -63,7 +63,7 @@ func aliasShort(use, own string) string {
 func addFilesCommands(root *cobra.Command, deps opsDeps) {
 	files := &cobra.Command{
 		Use:   "files",
-		Short: "List, pull and push files of a session's folder on another Worker",
+		Short: "List, pull and push files of a session's folder on another Worker, or of an Android Worker's Minion files",
 		Long: "List a session's folder and copy files or folders between the folder of this session (or, with a Hub configured, the current folder) and a session's folder on another Worker.\n\n" +
 			"Paths are relative to the folders; nothing outside them is read or written. Protected names (.git/hooks, .ssh, agent configuration, ...) are never written and sensitive names (.ssh, keys, ...) never sent.\n" +
 			"Exit status: 0 delivered, 3 failed_not_sent, 4 partial or unknown, 1 error, 2 usage.",
@@ -154,7 +154,7 @@ func filesCtx(cmd *cobra.Command) context.Context {
 
 func newFilesLs(deps opsDeps, use string, hidden bool) *cobra.Command {
 	cmd := &cobra.Command{
-		Use: use + " [path]", Short: aliasShort(use, "List one folder of a session's folder (paginated)"), Hidden: hidden,
+		Use: use + " [path]", Short: aliasShort(use, "List one folder of a session's folder, or of an Android Worker's Minion files (paginated)"), Hidden: hidden,
 		Args: cobra.MaximumNArgs(1), SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			t, area, err := filesTargetArea(cmd, true)
@@ -259,7 +259,7 @@ func newFilesPull(deps opsDeps, use string, hidden bool) *cobra.Command {
 
 func newFilesPush(deps opsDeps, use string, hidden bool) *cobra.Command {
 	cmd := &cobra.Command{
-		Use: use + " <path>", Short: aliasShort(use, "Copy a file or folder from this folder into a session's folder"), Hidden: hidden,
+		Use: use + " <path>", Short: aliasShort(use, "Copy a file or folder from this folder into a session's folder, or into an Android Worker's Minion files"), Hidden: hidden,
 		Args: cobra.MaximumNArgs(1), SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			t, area, err := filesTargetArea(cmd, true)

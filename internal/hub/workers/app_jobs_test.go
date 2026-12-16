@@ -83,7 +83,7 @@ func (f *fakeAppJobStore) BindAppInstallJob(_ context.Context, w, sub, j, sha st
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r, ok := f.rows[w+"/"+j]; ok {
-		if r.SHA256 == "" {
+		if r.SHA256 == "" && !store.AppInstallManaged(r.Controller) {
 			r.SHA256 = strings.ToLower(sha)
 			f.rows[w+"/"+j] = r
 		}
@@ -92,13 +92,34 @@ func (f *fakeAppJobStore) BindAppInstallJob(_ context.Context, w, sub, j, sha st
 	if r, ok := f.rows[w+"/"+store.AppInstallPendingPrefix+sub]; ok && sub != "" {
 		delete(f.rows, w+"/"+store.AppInstallPendingPrefix+sub)
 		r.JobID = j
-		if r.SHA256 == "" {
+		if r.SHA256 == "" && !store.AppInstallManaged(r.Controller) {
 			r.SHA256 = strings.ToLower(sha)
 		}
 		f.rows[w+"/"+j] = r
 		return true, nil
 	}
 	return false, nil
+}
+
+func (f *fakeAppJobStore) MarkAppInstallManaged(_ context.Context, w, j string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.rows[w+"/"+j]; ok && (r.Controller == "" || r.Controller == store.AppInstallControllerExpected ||
+		r.Controller == store.AppInstallControllerRequired) {
+		r.Controller = store.AppInstallControllerAuthorized
+		f.rows[w+"/"+j] = r
+	}
+	return nil
+}
+
+func (f *fakeAppJobStore) SetAppInstallProof(_ context.Context, w, j, proof string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r, ok := f.rows[w+"/"+j]; ok && r.Controller != "" {
+		r.Controller = proof
+		f.rows[w+"/"+j] = r
+	}
+	return nil
 }
 
 func (f *fakeAppJobStore) WorkerByID(_ context.Context, id string) (store.WorkerRow, error) {
@@ -294,7 +315,7 @@ func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
 	ctx := context.Background()
 
 	// Outcome before the answer.
-	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-fast"); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-fast", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(ops.AppInstallResult{JobID: "j-fast", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled, SHA256: digest})
@@ -309,7 +330,7 @@ func TestAppJobsSubmissionRecordedBeforeTheForward(t *testing.T) {
 	}
 
 	// Lost answer: the first authorize binds the job.
-	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-lost"); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, p, "", authz.FileBasis{}, "sub-lost", "", "", false); err != nil {
 		t.Fatal(err)
 	}
 	auth, _ := json.Marshal(proto.AppJobArgs{Kind: proto.AppJobAuthorize, JobID: "j-lost", SubmissionID: "sub-lost", SHA256: digest})
@@ -390,5 +411,96 @@ func TestAppInstallAuthorityRecordedBeforeTheForward(t *testing.T) {
 	}
 	if row, ok, _ := st.AppInstallJob(ctx, wAlicePi1.ID, "j3"); !ok || !strings.HasPrefix(row.SubmissionID, "frame-") {
 		t.Fatalf("row without a submission id = %+v, %v", row, ok)
+	}
+}
+
+// Recheck residuals 03 and 06 through the Router, on a Worker whose
+// controller the Hub enrolled: an install without the chosen file's digest
+// is refused before anything is sent; with it, the digest is bound at
+// submission (never the Worker's first report), and an early
+// already_installed is not passed on as installed, in the result, in Job
+// (what --wait reads), Last or Jobs, until the delivered result says the
+// ordinary installer ran it or the controller's proof verified.
+func TestManagedSubmissionNeedsTheDigestAndProof(t *testing.T) {
+	r := newRig(t, nil)
+	r.be.online[wAlicePi1.ID] = Online{WorkerID: wAlicePi1.ID, OwnerID: idAlice, Version: proto.Version{Major: 1, Minor: 0},
+		Ops: []string{ops.OpAppInstall, ops.OpAppInstallStatus}, Features: []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}}
+	st := &fakeAppJobStore{rows: map[string]store.AppInstallJobRow{},
+		workers: map[string]store.WorkerRow{wAlicePi1.ID: {ID: wAlicePi1.ID, OwnerID: idAlice}}}
+	aj := NewAppJobs(st, &fakeAppAudit{}, nil, nil)
+	_, spki := newControllerKey(t)
+	cs := &fakeControllerStore{bindings: map[string]store.ControllerBindingRow{},
+		ctl: map[string]store.AndroidControllerRow{wAlicePi1.ID: {WorkerID: wAlicePi1.ID, BindingID: "b-1", KeySPKI: spki}}}
+	aj.SetController(cs, newCtlHub(t).signer(), nil)
+	r.rt.SetAppJobs(aj)
+	ctx := context.Background()
+	install := func(sub, digest string) (any, error) {
+		a := ops.AppInstallArgsFor(wAlicePi1.ID, "x.apk", ops.AppInstallIntentInstall)
+		a.SubmissionID, a.SHA256 = sub, digest
+		return r.rt.Call(ctx, CallRequest{Principal: routeAlice(), Op: ops.OpAppInstall, WorkerID: wAlicePi1.ID, Args: a})
+	}
+
+	// No digest: refused, nothing written, nothing recorded.
+	s0 := newFakeStream(resultFrame(t, ops.AppInstallResult{JobID: "j0", Outcome: ops.AppInstallInstalling}))
+	r.script(s0)
+	var pe *proto.Error
+	if _, err := install("sub-0", ""); !errors.As(err, &pe) || pe.Code != proto.CodeInvalidArgument {
+		t.Fatalf("managed install without a digest: %v", err)
+	}
+	if len(s0.written) != 0 || st.count() != 0 {
+		t.Fatalf("sent %d frames, %d records", len(s0.written), st.count())
+	}
+
+	// With the digest; the Worker reports other bytes and an early
+	// already_installed.
+	chosen, other := strings.Repeat("ab", 32), strings.Repeat("cd", 32)
+	early := ops.AppInstallResult{JobID: "j1", SHA256: other, Phase: ops.AppJobAlreadyInstalled, Outcome: ops.AppInstallAlreadyInstalled}
+	r.script(newFakeStream(resultFrame(t, early)))
+	res, err := install("sub-1", chosen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := appInstallResultOf(res)
+	if raw, ok := res.(json.RawMessage); ok {
+		_ = json.Unmarshal(raw, &got)
+	}
+	if got.Phase != ops.AppJobInstalling || got.ReasonCode != AppReasonControllerPending {
+		t.Fatalf("early already_installed passed on: %+v", got)
+	}
+	row, ok, _ := st.AppInstallJob(ctx, wAlicePi1.ID, "j1")
+	if !ok || row.SHA256 != chosen || row.Controller != store.AppInstallControllerExpected {
+		t.Fatalf("row = %+v (the first reported digest must not replace the chosen one)", row)
+	}
+	status := ops.AppInstallStatus{Job: &early, Last: &early, Jobs: []ops.AppInstallResult{early}}
+	pst := aj.proveAppResult(ctx, ops.OpAppInstallStatus, wAlicePi1.ID, status).(ops.AppInstallStatus)
+	if pst.Job.Phase != ops.AppJobInstalling || pst.Last.Phase != ops.AppJobInstalling || pst.Jobs[0].Phase != ops.AppJobInstalling {
+		t.Fatalf("status = %+v", pst)
+	}
+	// The delivered result says no controller ran it: ordinary, passed on.
+	raw, _ := json.Marshal(early)
+	if ans, perr := aj.result(ctx, store.WorkerRow{ID: wAlicePi1.ID, OwnerID: idAlice},
+		proto.AppJobArgs{Kind: proto.AppJobResult, JobID: "j1", SubmissionID: "sub-1", Revision: 1, Result: raw}); perr != nil || ans.Acked != 1 {
+		t.Fatalf("result = %+v, %v", ans, perr)
+	}
+	pst = aj.proveAppResult(ctx, ops.OpAppInstallStatus, wAlicePi1.ID, status).(ops.AppInstallStatus)
+	if pst.Job.Phase != ops.AppJobAlreadyInstalled {
+		t.Fatalf("ordinary result = %+v", pst.Job)
+	}
+
+	// An explicitly unattended job needs the proof even without an
+	// authorization: no statement means unverified.
+	if err := aj.RecordPending(ctx, wAlicePi1.ID, routeAlice(), "", authz.FileBasis{}, "sub-u", ops.AppInstallIntentInstall, chosen, true); err != nil {
+		t.Fatal(err)
+	}
+	aj.BindJob(ctx, wAlicePi1.ID, "sub-u", ops.AppInstallResult{JobID: "ju", SHA256: chosen})
+	u := ops.AppInstallResult{JobID: "ju", SHA256: chosen, Phase: ops.AppJobAlreadyInstalled, Outcome: ops.AppInstallAlreadyInstalled}
+	raw, _ = json.Marshal(u)
+	if _, perr := aj.result(ctx, store.WorkerRow{ID: wAlicePi1.ID, OwnerID: idAlice},
+		proto.AppJobArgs{Kind: proto.AppJobResult, JobID: "ju", SubmissionID: "sub-u", Revision: 1, Result: raw}); perr != nil {
+		t.Fatal(perr)
+	}
+	if r := aj.proveAppResult(ctx, ops.OpAppInstall, wAlicePi1.ID, u).(ops.AppInstallResult); r.Phase != ops.AppJobFailed ||
+		r.ReasonCode != AppReasonControllerUnverified {
+		t.Fatalf("unattended without proof = %+v", r)
 	}
 }

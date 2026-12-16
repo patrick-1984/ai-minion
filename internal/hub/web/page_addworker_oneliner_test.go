@@ -7,6 +7,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/updates"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/version"
 )
@@ -346,5 +348,93 @@ func TestSimpleOneLinerNeedsACompleteDownload(t *testing.T) {
 				t.Errorf("installer status = %v, marker = %v, output length = %d", err, markerErr, len(out))
 			}
 		})
+	}
+}
+
+// Add worker offers the newest verified Android build of the catalog: a
+// full release through its own android.sh, checked against the signed
+// digest; an APK-only release (no script) through its direct APK link,
+// checked against the APK's signed digest. Without a verified candidate
+// the Hub's own release stays.
+func TestAddWorkerServesTheVerifiedAndroidCandidate(t *testing.T) {
+	apk := strings.Repeat("c", 64)
+	full := updates.AndroidCandidate{Tag: "v0.35.4", Build: "v0.35.4", Asset: "minion-android-0.35.4.apk", SHA256: apk,
+		InstallerSHA256: testInstallerDigest, ChecksumsSHA256: testChecksumsDigest}
+	cand := full
+	withAndroidCatalog(t, func(installed string) updates.AndroidTarget {
+		if installed != "" {
+			t.Errorf("Add worker asked for an installed build %q", installed)
+		}
+		return updates.AndroidTarget{Tag: cand.Tag, Build: cand.Build, Verified: true, Candidate: cand}
+	}, updates.AndroidStatus{})
+	connect(t, newFakeOps())
+	line := pres(onbGet(t, onbUser(t), pathAddWorker).Body.String())["android-install"]
+	for _, want := range []string{
+		"curl -fsSL https://github.com/patrick-1984/ai-minion/releases/download/v0.35.4/android.sh -o \"$f\"",
+		"grep -q '^" + testInstallerDigest + " '",
+		"MINION_CHECKSUMS_SHA256=" + testChecksumsDigest + " sh \"$f\" --version v0.35.4;",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("full release line lacks %q:\n%s", want, line)
+		}
+	}
+
+	body := onbGet(t, onbUser(t), pathAddWorker).Body.String()
+	mustNotHave(t, body, "data-android-apk")
+
+	cand = updates.AndroidCandidate{Tag: "android-v0.35.5", Build: "v0.35.5", Asset: "minion-android-0.35.5.apk", SHA256: apk, APKOnly: true}
+	served := []byte("verified apk bytes")
+	var asked updates.AndroidCandidate
+	SetAndroidAPKSource(func(_ context.Context, c updates.AndroidCandidate) (*os.File, error) {
+		asked = c
+		p := filepath.Join(t.TempDir(), "a.apk")
+		if err := os.WriteFile(p, served, 0o600); err != nil {
+			return nil, err
+		}
+		return os.Open(p)
+	})
+	t.Cleanup(func() { SetAndroidAPKSource(nil) })
+	body = onbGet(t, onbUser(t), pathAddWorker).Body.String()
+	// Gate B #24: the verified APK is offered directly on the device; ADB
+	// stays as an optional way.
+	mustHave(t, body, `data-android-apk`,
+		`href="/workers/add/android-apk"`,
+		"verified Minion app v0.35.5", apk, "<details data-android-adb><summary>Or install from a computer with ADB</summary>")
+	// Re-check residual 24: the link is this Hub's, for a signed-in person
+	// only, and streams the verified bytes.
+	rec := onbGet(t, onbUser(t), pathAndroidAPK)
+	if rec.Code != 200 || rec.Body.String() != string(served) || asked.SHA256 != apk ||
+		rec.Header().Get("Content-Type") != "application/vnd.android.package-archive" ||
+		!strings.Contains(rec.Header().Get("Content-Disposition"), "minion-android-0.35.5.apk") {
+		t.Fatalf("APK download = %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+	anon := httptest.NewRecorder()
+	handleAndroidAPK(anon, httptest.NewRequest(http.MethodGet, pathAndroidAPK, nil))
+	if anon.Code != http.StatusNotFound || anon.Body.Len() > 200 {
+		t.Fatalf("anonymous download = %d", anon.Code)
+	}
+	line = pres(body)["android-install"]
+	for _, want := range []string{
+		"curl -fsSL https://github.com/patrick-1984/ai-minion/releases/download/android-v0.35.5/minion-android-0.35.5.apk -o \"$d/m.apk\"",
+		"grep -q '^" + apk + " '", `adb install -r "$d/m.apk"`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("APK-only line lacks %q:\n%s", want, line)
+		}
+	}
+	if strings.Contains(line, "android.sh") || strings.Contains(line, "\n") {
+		t.Errorf("APK-only line:\n%s", line)
+	}
+
+	// Discovery off: the Hub's own release, as before.
+	withAndroidCatalog(t, func(string) updates.AndroidTarget {
+		return updates.AndroidTarget{Tag: "v1.2.3", Build: "v1.2.3", Reason: "release discovery is off"}
+	}, updates.AndroidStatus{Off: true})
+	old := hubVersion
+	hubVersion = func() string { return "v1.2.3" }
+	t.Cleanup(func() { hubVersion = old })
+	line = pres(onbGet(t, onbUser(t), pathAddWorker).Body.String())["android-install"]
+	if !strings.Contains(line, "releases/download/v1.2.3/android.sh") || !strings.Contains(line, "--version v1.2.3") {
+		t.Errorf("discovery off line:\n%s", line)
 	}
 }

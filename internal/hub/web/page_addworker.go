@@ -20,6 +20,10 @@ type AddWorkerPage struct {
 	// AdminTTL is true when the choices go beyond one week (an admin).
 	AdminTTL bool
 	Android  FoldBlock
+	// AndroidAPK is the verified APK of a standalone android-vX.Y.Z release,
+	// offered as a direct download on the device itself (AND-39); nil
+	// otherwise. The ADB command stays as an optional way.
+	AndroidAPK *AndroidAPKLink
 	// Validities are the validity choices of "Invite with a code" and MaxUses
 	// the most machines one code may admit; Admin offers the kind, "approve
 	// at once", unlimited and a typed validity.
@@ -35,13 +39,28 @@ func addWorkerData(_ *http.Request, _ OpCaller, u pageUser) (any, error) {
 		UsageDisclosure: ops.UsageDisclosure,
 		Validities:      codeValidityChoices(u.Admin), MaxUses: maxCodeUses(u.Admin), Admin: u.Admin,
 	}
-	if tag := installerTag(); tag != "" {
-		if build, ok := updateTarget("android"); ok {
+	if t, ok := androidTarget("", false); ok && t.Verified {
+		// The newest verified Android build in the Hub's channel (AND-39),
+		// which can be newer than the Hub's own release.
+		p.Android = foldBlock("android-install", "Copy the ADB command", androidCandidateLine(t.Candidate))
+		if c, ok := standaloneAPK(); ok {
+			// Served by this Hub, verified against the signed digest.
+			p.AndroidAPK = &AndroidAPKLink{URL: pathAndroidAPK, Asset: c.Asset, Build: c.Build, SHA256: c.SHA256}
+		}
+	} else if tag := installerTag(); tag != "" {
+		if build, ok := componentTarget("android"); ok {
 			tag = build
 		}
 		p.Android = foldBlock("android-install", "Copy the ADB command", androidInstallerLine(tag))
 	}
 	return p, nil
+}
+
+// AndroidAPKLink is a verified APK to download directly from this Hub: its
+// URL, its release asset name and the SHA-256 the release's signed
+// checksums list for it.
+type AndroidAPKLink struct {
+	URL, Asset, Build, SHA256 string
 }
 
 var addWorkerFragments = fragments("addworker.html", "_hosted_join.html", "_invitation_codes.html")

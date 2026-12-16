@@ -13,7 +13,17 @@ import (
 // the Worker page shows: each blocked capability with the layer that blocks
 // it, its reason code, since when and the shortest next action. The main
 // capabilities that the document does not report are shown as unknown.
-func DeviceRows(raw json.RawMessage) []DeviceStateRow {
+func DeviceRows(raw json.RawMessage) []DeviceStateRow { return DeviceRowsManaged(raw, false) }
+
+// DeviceRowsManaged is DeviceRows for a Worker whose controller the Hub
+// enrolled and serves (enrolled: the negotiated side of the controller,
+// gate B finding 17). When the device also reports its controller ready,
+// installing and updating apps is effectively ready through the controller:
+// those rows say so instead of the ordinary installer's prerequisites, and
+// the ordinary install-unknown-apps permission is still shown, but as what
+// it is (needed by ordinary installs only), not as a block. Minion's own
+// update keeps its ordinary row.
+func DeviceRowsManaged(raw json.RawMessage, enrolled bool) []DeviceStateRow {
 	var doc map[string]any
 	if len(raw) == 0 || json.Unmarshal(raw, &doc) != nil {
 		return nil
@@ -132,9 +142,15 @@ func DeviceRows(raw json.RawMessage) []DeviceStateRow {
 	// Installs.
 	install, hasInstall := obj(doc, "install")
 	caps, _ := obj(install, "capabilities")
+	ctlDoc, _ := obj(doc, "controller")
+	managed := enrolled && str(ctlDoc, "state") == "ready"
 	for _, c := range []struct{ key, name string }{
 		{"new_app", "Install new apps"}, {"existing_app", "Update installed apps"}, {"self_update", "Update Minion"},
 	} {
+		if managed && c.key != "self_update" {
+			add(DeviceStateRow{Name: c.name, State: "ready (device controller, nobody needed at the device)"})
+			continue
+		}
 		capObj, ok := obj(caps, c.key)
 		if !ok {
 			unknown(c.name)
@@ -156,8 +172,26 @@ func DeviceRows(raw json.RawMessage) []DeviceStateRow {
 	}
 	if hasInstall {
 		if sp, ok := boolean(install, "source_permission"); ok && !sp {
-			add(DeviceStateRow{Name: "Install permission", State: "not granted", Blocked: true, Layer: "Android install-unknown-apps permission",
-				Reason: "source_permission_denied", NextAction: "Allow Minion to install apps in Android settings"})
+			if managed {
+				add(DeviceStateRow{Name: "Install permission", State: "not granted (needed only by ordinary installs; the device controller installs without it)",
+					Layer: "Android install-unknown-apps permission", Reason: "source_permission_denied"})
+			} else {
+				add(DeviceStateRow{Name: "Install permission", State: "not granted", Blocked: true, Layer: "Android install-unknown-apps permission",
+					Reason: "source_permission_denied", NextAction: "Allow Minion to install apps in Android settings"})
+			}
+		}
+	}
+
+	// The optional Minion controller (AND-11): reported only where a controller is installed or expected.
+	if ctl, ok := obj(doc, "controller"); ok {
+		switch st := str(ctl, "state"); st {
+		case "", "absent":
+			add(DeviceStateRow{Name: "Device controller", State: "not installed (only fully managed devices have one)"})
+		case "ready":
+			add(DeviceStateRow{Name: "Device controller", State: "ready (device owner)"})
+		default:
+			add(DeviceStateRow{Name: "Device controller", State: strings.ReplaceAll(st, "_", " "), Blocked: true, Layer: "Minion controller",
+				Reason: str(ctl, "reason"), NextAction: str(ctl, "next_action")})
 		}
 	}
 

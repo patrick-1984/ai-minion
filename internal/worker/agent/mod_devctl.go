@@ -72,7 +72,7 @@ func startDeviceControl(ctx context.Context, env *Env) (StopFunc, error) {
 	})
 	svc := devctl.New(devctl.Config{
 		GOOS: deviceControlGOOS, Bridge: bridge, ShareMode: ex.DeviceShareMode, Panes: ex.DevicePanes,
-		Audit: audit, Log: log,
+		Audit: audit, Log: log, StartError: bridgeStartError(),
 	})
 	ex.AttachDeviceControl(svc)
 	wctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
@@ -82,6 +82,18 @@ func startDeviceControl(ctx context.Context, env *Env) (StopFunc, error) {
 
 // BridgeSocketEnv names the bridge socket the app started for this Worker.
 const BridgeSocketEnv = "MINION_ADB_BRIDGE_SOCKET"
+
+// BridgeErrorEnv carries the app's error code when its bridge could not start
+// for this Worker start (AND-35).
+const BridgeErrorEnv = "MINION_ADB_BRIDGE_ERROR"
+
+// bridgeStartError is the known code of BridgeErrorEnv, "" otherwise.
+func bridgeStartError() string {
+	if os.Getenv(BridgeErrorEnv) == devctl.ErrBridgeStart {
+		return devctl.ErrBridgeStart
+	}
+	return ""
+}
 
 // deviceBridgePath is the bridge socket: the app's MINION_ADB_BRIDGE_SOCKET
 // when it is an absolute path to an adb-bridge.sock, else adb-bridge.sock next

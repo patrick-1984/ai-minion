@@ -135,6 +135,21 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 				return err
 			}
 			a := ops.AppInstallArgsFor(id, p, intent)
+			// The digest of the chosen APK (minion apps status lists it, the
+			// files push receipt prints it): only those bytes are installed.
+			a.SHA256, _ = cmd.Flags().GetString("sha256")
+			if a.SHA256 == "" {
+				// Always the chosen file's digest (recheck residual 03): the
+				// Worker hashes it now. A Worker that cannot leaves it out
+				// (an ordinary install still works; a managed one is
+				// refused by the Hub).
+				a.SHA256 = appDigest(cmd, backend, id, p)
+			}
+			if unattended, _ := cmd.Flags().GetBool("unattended"); unattended {
+				// The wire form an older Hub or daemon refuses instead of
+				// forwarding as an interactive install (gate B finding 1).
+				a = a.Unattended()
+			}
 			// One submission id per command: a transport retry of this
 			// request answers with the same job (AND-06).
 			a.SubmissionID = strings.ReplaceAll(ops.NewUUIDv7(), "-", "")
@@ -163,6 +178,10 @@ func newAppsInstall(deps opsDeps) *cobra.Command {
 	cmd.Flags().Bool("allow-new", false, "the older name of the default install (kept for scripts)")
 	cmd.Flags().Bool("update-only", false, "accept only an update of an app that is installed already")
 	cmd.Flags().Bool("reinstall", false, "install the installed version again")
+	cmd.Flags().Bool("unattended", false, "install only through the device's enrolled controller, with nobody at the device; "+
+		"refused before anything shows on the device when it has no eligible controller")
+	cmd.Flags().String("sha256", "", "install only the APK with this SHA-256 (from minion apps status or the files push receipt); "+
+		"another file at the path is blocked as file_changed")
 	cmd.Flags().Bool("wait", false, "wait for the job's outcome: exit 0 only when the app is installed (or the same version already was)")
 	cmd.Flags().Duration("timeout", 35*time.Minute, "how long --wait waits; a job still running then exits 4 with its id")
 	return cmd
@@ -243,6 +262,21 @@ var appsPollInterval = 2 * time.Second
 
 // waitAppJob polls app_install_status for job id until it finishes or the
 // wait ends; timedOut says the wait ended first.
+// appDigest asks the Worker for the SHA-256 of the APK p (app_install_status
+// hash); "" when it cannot tell.
+func appDigest(cmd *cobra.Command, backend client.Backend, workerID, p string) string {
+	raw, _ := json.Marshal(ops.AppInstallStatusArgs{WorkerID: workerID, Hash: p})
+	out, err := backend.Call(filesCtx(cmd), ops.OpAppInstallStatus, json.RawMessage(raw))
+	if err != nil {
+		return ""
+	}
+	var st ops.AppInstallStatus
+	if json.Unmarshal(out, &st) != nil || st.Hashed == nil || st.Hashed.Path != p {
+		return ""
+	}
+	return st.Hashed.SHA256
+}
+
 func waitAppJob(cmd *cobra.Command, backend client.Backend, workerID string, res ops.AppInstallResult, timeout time.Duration) (ops.AppInstallResult, bool, error) {
 	id := res.JobID
 	if id == "" {
@@ -375,7 +409,7 @@ func writeAppAttempt(w io.Writer, res ops.AppInstallResult) {
 func newAppsStatus(deps opsDeps) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show whether an Android Worker can install apps, its last install and the APK files in Minion files",
+		Short: "Show whether an Android Worker can install apps, its install jobs (one with --id), the limits and the APK files of a folder of Minion files",
 		Args:  noArgs, SilenceUsage: true, SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if v, _ := cmd.Flags().GetString("target"); strings.TrimSpace(v) == "" {
@@ -537,6 +571,10 @@ func printAppStatus(cmd *cobra.Command, raw json.RawMessage) error {
 		_, _ = fmt.Fprintf(w, "  %12s  %s/\n", "folder", safeText(d))
 	}
 	for _, f := range st.Files {
+		if f.SHA256 != "" {
+			_, _ = fmt.Fprintf(w, "  %12d  %s  sha256 %s\n", f.Size, safeText(f.Path), safeText(f.SHA256))
+			continue
+		}
 		_, _ = fmt.Fprintf(w, "  %12d  %s\n", f.Size, safeText(f.Path))
 	}
 	if st.NextCursor != "" {
