@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -140,4 +141,65 @@ func unattendedRefusals(hub string, hidden store.UnattendedHidden) []ops.Warning
 			Message: "new sessions on this Worker stay refused: its own Hidden sessions choice is Refuse (change it under Hidden sessions on this page)"}}
 	}
 	return nil
+}
+
+// WorkerUnattendedReadDeps are the live parts of worker_unattended and
+// worker_unattended_panel.
+type WorkerUnattendedReadDeps struct {
+	// Worker returns one Worker as the principal's workers_list shows it
+	// (workers.Router.ListWorkers): the stored preset with its delivery
+	// state from the delivery record, the live connection and features, and
+	// the effective update policy. ok is false when the principal cannot
+	// see it.
+	Worker func(ctx context.Context, p authz.Principal, workerID string) (w ops.WorkerInfo, ok bool, err error)
+	// Preset returns who assigned the preset and when; nil reports neither.
+	Preset func(ctx context.Context, workerID string) (store.WorkerUnattended, bool, error)
+}
+
+// RegisterWorkerUnattendedRead registers worker_unattended and its alias
+// worker_unattended_panel (one read handler) in r. The dispatcher has decided
+// read on the Worker named by worker_id.
+func RegisterWorkerUnattendedRead(r *Registry, deps WorkerUnattendedReadDeps) error {
+	if deps.Worker == nil {
+		return errors.New("api: worker_unattended needs the Worker list")
+	}
+	for _, name := range []string{ops.OpWorkerUnattended, ops.OpWorkerUnattendedPanel} {
+		if err := HandleTyped(r, name, deps.read); err != nil {
+			return fmt.Errorf("api: register worker unattended read: %w", err)
+		}
+	}
+	return nil
+}
+
+func (d WorkerUnattendedReadDeps) read(ctx context.Context, c *Call, a ops.WorkerUnattendedArgs) (ops.WorkerUnattendedResult, error) {
+	w, ok, err := d.Worker(ctx, c.Principal, a.WorkerID)
+	switch {
+	case err != nil:
+		return ops.WorkerUnattendedResult{}, err
+	case !ok:
+		return ops.WorkerUnattendedResult{}, NewError(proto.CodeNotFound, "the Worker does not exist")
+	}
+	res := ops.WorkerUnattendedResult{WorkerID: w.ID, Unattended: w.Unattended, State: w.UnattendedState,
+		UpdateMode: w.AppUpdate, UpdateModeSource: w.AppUpdateSource,
+		SessionsHidden: w.SessionsHidden, NewSessionRefused: w.NewSessionRefused, Online: w.Online}
+	if res.UpdateMode == "" {
+		// No policy assigned: the Update button only (legacy manual).
+		res.UpdateMode, res.UpdateModeSource = ops.WorkerAppUpdateManual, store.AppUpdateSourceLegacyManual
+	}
+	if w.AllowHiddenSessions != nil {
+		res.HiddenSessions = "refuse"
+		if *w.AllowHiddenSessions {
+			res.HiddenSessions = "allow"
+		}
+	}
+	if w.Unattended && d.Preset != nil {
+		if u, ok, err := d.Preset(ctx, w.ID); err == nil && ok {
+			res.SetBy = u.By
+			if u.At > 0 {
+				at := ops.Timestamp(time.UnixMilli(u.At))
+				res.SetAt = &at
+			}
+		}
+	}
+	return res, nil
 }

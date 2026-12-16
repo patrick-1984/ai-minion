@@ -103,6 +103,9 @@ class MainActivity : Activity() {
     private lateinit var forget: Button
     private lateinit var clearOverride: Button
     private lateinit var reviewUsage: Button
+    private lateinit var setupLine: TextView
+    private lateinit var setupButton: Button
+    private var setupRows: List<SetupChecklist.Row> = emptyList()
     // The controller's device control screen (D18); shown only when the controller's build has it.
     private var deviceControl: Button? = null
 
@@ -182,9 +185,28 @@ class MainActivity : Activity() {
         // Back from the battery or app settings: read the power facts again.
         worker?.refreshPower()
         worker?.refreshInstallFacts()
+        AppForeground.resumed = this
+        // DESIGN-15: a Make hands-off request of the Hub that nobody saw opens its screen now.
+        if (HandsOffRequests.takePending(this)) startActivity(Intent(this, HandsOffActivity::class.java))
+        else refreshSetup(openIfDue = true)
+    }
+
+    /** The Set up this device line; the list opens once after the first join and after a regression (never a gate). */
+    private fun refreshSetup(openIfDue: Boolean) {
+        Thread {
+            val rows = runCatching { SetupChecklist.rows(this) }.getOrNull() ?: return@Thread
+            val open = openIfDue && SetupChecklist.shouldOpen(this, model.paired, PendingActions.snapshot().any { !it.launched }, rows)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                setupRows = rows
+                setupLine.show(SetupChecklist.summary(rows))
+                if (open && AppForeground.resumed === this) startActivity(Intent(this, SetupActivity::class.java))
+            }
+        }.start()
     }
 
     override fun onPause() {
+        if (AppForeground.resumed === this) AppForeground.resumed = null
         PendingActions.paused()
         super.onPause()
     }
@@ -328,6 +350,11 @@ class MainActivity : Activity() {
         appInstallStatus = label("", 15f, ink)
         // AND-02: the private Minion files folder, browsed in the app (Install, Export to Downloads).
         minionFiles = button("Minion files") { startActivity(Intent(this, MinionFilesActivity::class.java)) }
+        // DESIGN-15 item 6: the whole device setup in one list; one passive line here, never a gate.
+        setupLine = label("", 15f, ink)
+        setupButton = button("Set up this device") { startActivity(Intent(this, SetupActivity::class.java)) }
+        page.addView(setupLine, row(12))
+        page.addView(setupButton, row(2))
         page.addView(shareStatus, row(12))
         page.addView(share, row(2))
         page.addView(filesFolder, row(2))
@@ -391,7 +418,10 @@ class MainActivity : Activity() {
     }
 
     private fun render(value: WorkerView) {
+        // DESIGN-15 item 6: right after the first join the setup list opens once (never a gate).
+        val joinedNow = value.paired && !model.paired && value.reported
         model = value
+        if (joinedNow) refreshSetup(openIfDue = AppForeground.resumed === this)
         drawing = true
         status.text = value.status
         val configured = value.hub.isNotBlank()
@@ -683,7 +713,10 @@ class MainActivity : Activity() {
             AppJobState.ALREADY_INSTALLED -> "already installed"
             else -> v.state.replace('_', ' ')
         }
-        return "App install ${v.label}: $state" + if (v.reason.isBlank() || v.state == AppJobState.INSTALLING) "" else "\n${v.reason}"
+        // DESIGN-15: where Android asks for a tap, Minion offers the way to installs nobody confirms.
+        val offer = if (v.state == AppJobState.WAITING && !ControllerRelay.get(this).state.ready)
+            "\nMake this device hands-off (Set up this device) and installs need nobody at the device." else ""
+        return "App install ${v.label}: $state" + (if (v.reason.isBlank() || v.state == AppJobState.INSTALLING) "" else "\n${v.reason}") + offer
     }
 
     private fun updateText(update: UpdateView): String {

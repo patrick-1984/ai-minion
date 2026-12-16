@@ -323,6 +323,12 @@ func (q *bulkQueue) send(j *bulkJob) (keep bool, outcome string) {
 			return false, ""
 		}
 		return false, "Not updated by Update all outdated: " + failureText(err)
+	case res.UpToDate:
+		// Nothing to install: done, shown as a success.
+		if wk.OS == "android" {
+			resetAndroidAttempt(j.r.Context(), j.id)
+		}
+		return false, upToDateText(res.Reason)
 	case !res.Accepted:
 		return false, "Not updated by Update all outdated: " + res.Reason
 	}
@@ -379,12 +385,16 @@ func (q *bulkQueue) settled(j bulkJob, st ops.WorkerUpdateStatus) (bool, string)
 	switch {
 	case ops.UpdateInProgress(st.State):
 		return false, ""
+	case st.State == ops.UpdateStateUpToDate && !earlierResult(st, j):
+		// The release carries the build the Worker runs: nothing to install.
+		return true, upToDateText(st.Detail)
 	case (st.State == ops.UpdateStateFailed || st.State == ops.UpdateStateRolledBack) && !earlierResult(st, j):
 		if text := updateStatusText(st, j.target.Tag); text != "" {
 			return true, text
 		}
 		return true, "Update to " + j.target.Tag + " did not install: " + st.Error
-	case (st.State == ops.UpdateStateIdle || st.State == ops.UpdateStateFailed || st.State == ops.UpdateStateRolledBack) &&
+	case (st.State == ops.UpdateStateIdle || st.State == ops.UpdateStateFailed || st.State == ops.UpdateStateRolledBack ||
+		st.State == ops.UpdateStateUpToDate) &&
 		bulkNow().Sub(j.started) >= time.Duration(bulkPollEvery.Load()):
 		return true, "Update to " + j.target.Tag + " is not in progress on the worker (it may have restarted); update it again"
 	}

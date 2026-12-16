@@ -1,0 +1,12 @@
+{{/* The Hands-off panel of the Worker detail page (DESIGN-15 item 1): one button shows "Make this device hands-off" on the
+device. Nothing is erased, no PC; the result says what reached the device. */}}
+{{define "worker_handsoff_panel"}}{{if .Show}}<section class="panel" aria-labelledby="handsoff-h" id="handsoff-section">
+  <h2 id="handsoff-h">Hands-off</h2>
+  {{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p></div>
+  {{end}}<p class="help">Make this device hands-off: the device shows a short guided screen (install the Minion controller, pair device control, then Minion makes the controller the device owner). Only the taps Android requires remain; afterwards installs and package changes need nobody at the device.</p>
+  {{if .Error}}<p class="notice notice-info" role="status">{{.Error}}</p>
+  {{else}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#handsoff-section" hx-swap="outerHTML" hx-disabled-elt="find button" aria-label="Make {{.Worker}} hands-off">
+    <button type="submit" class="btn" data-control="handsoff">Make hands-off</button>
+  </form>
+  {{end}}
+</section>{{end}}{{end}}

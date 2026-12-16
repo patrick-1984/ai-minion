@@ -143,6 +143,28 @@ func initWeb(_ context.Context, env *Env, wr *web.Registry) error {
 	// assembled without the invitations module).
 	releaseKeys := func() {}
 	releaseProvisioner := func() {}
+	// The verified sources of the release the Hub serves to Android:
+	// the QR code names them, and so does the answer to a device that
+	// asks to become hands-off (workers.SetHandsoffSources).
+	androidSources := func(ctx context.Context) (version.AndroidSources, error) {
+		if v, err := updateSetting.Resolve(config.KeyUpdateCheck); err != nil || v.Value == "off" {
+			return version.AndroidSources{}, errors.New("the update check is off, so the Hub cannot verify the release's APKs")
+		}
+		tag := web.AndroidReleaseTag()
+		if tag == "" {
+			return version.AndroidSources{}, errors.New("this Hub build serves no release")
+		}
+		src, err := version.NewGitHubSource(releasesAPI, "minion-hub/"+version.Version)
+		if err != nil {
+			return version.AndroidSources{}, err
+		}
+		up := &version.Updater{Source: src,
+			Verifier: version.SigstoreVerifierFactory(version.TUFTrustedRoot{Dir: updateCache}),
+			Cache:    version.Cache{Dir: updateCache}}
+		return up.VerifiedAndroidSources(ctx, tag)
+	}
+	workers.SetHandsoffSources(androidSources)
+	releaseHandsoffSources := func() { workers.SetHandsoffSources(nil) }
 	if inv, err := Require[*workers.Invitations](env); err == nil {
 		releaseKeys = web.SetOneTimeKeys(inv)
 		// The dedicated-device provisioning QR code (Android controller):
@@ -159,29 +181,14 @@ func initWeb(_ context.Context, env *Env, wr *web.Registry) error {
 						}
 						return snap.RootPub, nil
 					},
-					Sources: func(ctx context.Context) (version.AndroidSources, error) {
-						if v, err := updateSetting.Resolve(config.KeyUpdateCheck); err != nil || v.Value == "off" {
-							return version.AndroidSources{}, errors.New("the update check is off, so the Hub cannot verify the release's APKs")
-						}
-						tag := web.AndroidReleaseTag()
-						if tag == "" {
-							return version.AndroidSources{}, errors.New("this Hub build serves no release")
-						}
-						src, err := version.NewGitHubSource(releasesAPI, "minion-hub/"+version.Version)
-						if err != nil {
-							return version.AndroidSources{}, err
-						}
-						up := &version.Updater{Source: src,
-							Verifier: version.SigstoreVerifierFactory(version.TUFTrustedRoot{Dir: updateCache}),
-							Cache:    version.Cache{Dir: updateCache}}
-						return up.VerifiedAndroidSources(ctx, tag)
-					},
+					Sources: androidSources,
 				})
 			}
 		}
 	}
 	env.OnStop(func(context.Context) error {
 		releaseProvisioner()
+		releaseHandsoffSources()
 		releaseKeys()
 		releaseMon()
 		releaseInstaller()

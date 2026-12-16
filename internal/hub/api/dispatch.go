@@ -861,6 +861,14 @@ func resultDetail(result any) string {
 		}
 	case ops.DevicePackagesResult:
 		return ops.DevicePackagesAuditDetail(v)
+	case ops.WorkerUpdateResult:
+		if v.UpToDate {
+			return "up_to_date=true"
+		}
+	case *ops.WorkerUpdateResult:
+		if v != nil && v.UpToDate {
+			return "up_to_date=true"
+		}
 	case *ops.DevicePackagesResult:
 		if v != nil {
 			return ops.DevicePackagesAuditDetail(*v)
@@ -870,9 +878,10 @@ func resultDetail(result any) string {
 }
 
 // updateOutcome is "failed" when the Worker did not start the update (or it
-// failed at once), so the audit never records a success for it.
+// failed at once), so the audit never records a success for it. A Worker
+// that already runs the build (up to date) is a success: nothing to do.
 func updateOutcome(r ops.WorkerUpdateResult) string {
-	if r.Accepted {
+	if r.Accepted || r.UpToDate {
 		return AuditOutcomeSuccess
 	}
 	return auditOutcomeError

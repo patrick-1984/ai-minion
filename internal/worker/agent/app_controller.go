@@ -83,6 +83,10 @@ type controllerEnrolledFile struct {
 	Code      string    `json:"code,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
 	At        time.Time `json:"at"`
+	// Confirmation is the Hub's signed confirmation of the enrollment (op
+	// enrolled): a controller adopted on an existing device commits the Hub
+	// root it was given only with it.
+	Confirmation *proto.ControllerAuthorization `json:"confirmation,omitempty"`
 }
 
 // controllerOpRequest is <state>/controller/ops/<op id>.json.
@@ -165,6 +169,7 @@ func (a *appInstaller) controllerTick(ctx context.Context, active []store.AppJob
 		go a.managedAuthorize(a.backgroundCtx(), hub, *j, facts, key)
 	}
 	a.enrollAsync(hub)
+	a.handsoffAsync(hub)
 }
 
 func (a *appInstaller) backgroundCtx() context.Context {
@@ -251,7 +256,7 @@ func (a *appInstaller) enrollAsync(hub AppHub) {
 			a.ctlEnrollAfter.Store(time.Now().Add(controllerRetry).UnixMilli())
 			return
 		}
-		out := controllerEnrolledFile{Schema: 1, Statement: key, Result: "enrolled", At: time.Now().UTC()}
+		out := controllerEnrolledFile{Schema: 1, Statement: key, Result: "enrolled", At: time.Now().UTC(), Confirmation: ans.Authorization}
 		if !ans.Allowed {
 			out.Result, out.Code, out.Reason = "refused", proto.SafeText(ans.Code, 64), proto.SafeText(ans.Reason, 240)
 		}

@@ -43,6 +43,8 @@ sealed class Verdict {
 object Authorization {
     const val OP_INSTALL = "install"
     const val OP_PACKAGES = "packages"
+    /** The Hub's confirmation of an enrollment (Make this device hands-off commits its Hub root with it). */
+    const val OP_ENROLLED = "enrolled"
     const val CLOCK_SKEW_MS = 10 * 60_000L
     const val MAX_TTL_MS = 5 * 60_000L
     private const val MAX_PAYLOAD = 8 * 1024
@@ -103,6 +105,7 @@ object Authorization {
                 it.action in ACTIONS && (it.packageName.isEmpty() || validPackage(it.packageName)) &&
                     (it.action !in PACKAGE_ACTIONS || it.packageName.isNotEmpty())
             }
+            OP_ENROLLED -> p.takeIf { it.packageName.isEmpty() && it.action.isEmpty() && it.sha256.isEmpty() }
             else -> null
         }
     }

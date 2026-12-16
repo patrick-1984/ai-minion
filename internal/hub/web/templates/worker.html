@@ -94,6 +94,7 @@
   <div id="app-update-panel" hx-get="{{.Data.AppUpdateURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the update setting...</p></div>
 </section>
 {{end}}{{if .Data.AppsURL}}<div id="apps-section" hx-get="{{.Data.AppsURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
+{{end}}{{if .Data.HandsoffURL}}<div id="handsoff-section" hx-get="{{.Data.HandsoffURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
 {{end}}{{if .Data.PackagesURL}}<div id="packages-section" hx-get="{{.Data.PackagesURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
 {{end}}{{if .Data.DeviceURL}}<div id="device-section" hx-get="{{.Data.DeviceURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
 {{end}}{{if .Data.DiagURL}}<section class="panel" aria-labelledby="diag-h" id="diag-section">

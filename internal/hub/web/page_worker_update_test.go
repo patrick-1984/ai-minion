@@ -918,3 +918,63 @@ func TestUpdateAllDrainDoesNotReleaseASendInFlight(t *testing.T) {
 		t.Fatal("an earlier failure released the slot of the lost answer")
 	}
 }
+
+// Item 3: a Worker that already runs the build the release carries answers
+// up to date. Update shows it as a success ("Already up to date"), resets
+// the automatic attempt like an accepted update and never as a refusal;
+// Update all outdated lists it as already up to date, not as not updated.
+func TestWorkerUpdateAlreadyUpToDateIsASuccess(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	withAndroidCatalog(t, catalogTarget, updates.AndroidStatus{})
+	var reset []string
+	SetAndroidAttempts(func(context.Context, string) (AndroidAttemptInfo, bool) { return AndroidAttemptInfo{}, false },
+		func(_ context.Context, id string) error { reset = append(reset, id); return nil })
+	t.Cleanup(func() { SetAndroidAttempts(nil, nil) })
+	up := ops.WorkerUpdateResult{UpToDate: true, From: "v0.34.0", To: "v0.35.0",
+		Reason: "up to date: v0.34.0 (release v0.35.0 carries this build)"}
+	f := newFakeOps().reply(ops.OpWorkerUpdate, up).
+		reply(ops.OpWorkersList, listing(ops.WorkerInfo{ID: "w4", Name: "tablet", Online: true, Build: "v0.34.0", OS: "android",
+			Features: []string{proto.FeatureSelfUpdate}}))
+	connect(t, f)
+	rec := post(t, adminServer(t), "/workers/w4/update", adminHeader, url.Values{})
+	fl := flashesOf(rec)
+	if rec.Header().Get("HX-Refresh") != "true" || len(fl) != 1 ||
+		fl[0].Text != "Already up to date: v0.34.0 (release v0.35.0 carries this build)." {
+		t.Fatalf("update = %d %s %+v", rec.Code, rec.Body.String(), fl)
+	}
+	if len(reset) != 1 || reset[0] != "w4" {
+		t.Fatalf("reset = %v", reset)
+	}
+
+	resetUpdateQueue(t)
+	rec = post(t, adminServer(t), "/workers/update-all", adminHeader, url.Values{"scope": {"all"}})
+	fl = flashesOf(rec)
+	if len(fl) != 1 || fl[0].Text != "Already up to date: tablet." {
+		t.Fatalf("update all = %d %s %+v", rec.Code, rec.Body.String(), fl)
+	}
+}
+
+// The Worker's up_to_date status is a success text, neither progress nor a
+// failure; Update all settles a running reservation with it.
+func TestUpdateStatusTextUpToDate(t *testing.T) {
+	const to = "v0.35.5"
+	st := ops.WorkerUpdateStatus{State: ops.UpdateStateUpToDate, To: to, AttemptID: "a-12345678",
+		Detail: "up to date: v0.35.4 (release v0.35.5 carries this build)"}
+	got := updateStatusText(st, to)
+	if !isUpToDateText(got) || isUpdateProgress(got) ||
+		!strings.HasPrefix(got, "Already up to date: v0.35.4 (release v0.35.5 carries this build)") {
+		t.Fatalf("text = %q", got)
+	}
+	j := bulkJob{id: "w1", target: workerTarget{Tag: to, Build: "v0.35.5"}, started: time.Now().Add(-time.Minute)}
+	at := ops.Timestamp(time.Now())
+	st.At, st.Running = &at, "v0.35.4"
+	done, text := updateQueue.settled(j, st)
+	if !done || !isUpToDateText(text) {
+		t.Fatalf("settled = %v %q", done, text)
+	}
+	// The automatic attempt the Hub ended as up to date.
+	if got := attemptText(AndroidAttemptInfo{Tag: to, State: "succeeded", Reason: st.Detail}); got !=
+		"v0.35.5: Already up to date: v0.35.4 (release v0.35.5 carries this build)" {
+		t.Fatalf("attempt = %q", got)
+	}
+}

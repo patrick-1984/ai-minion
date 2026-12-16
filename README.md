@@ -7,7 +7,7 @@ Run and steer terminal AI agents (Claude Code, Codex and others) in tmux session
 
 One binary, `minion` (also installed as `mn` by the Linux packages), is the Hub, the Worker, the command line and the MCP server.
 
-Version 0.35.5. License: Apache-2.0.
+Version 0.35.6. License: Apache-2.0.
 
 ## Start here
 
@@ -86,7 +86,7 @@ docker run -d --name minion-hub --restart unless-stopped \
   -v "$PWD/admin_password.txt:/run/secrets/minion_admin_password:ro" \
   -e MINION_DATA_DIR=/data \
   -e MINION_ADMIN_PASSWORD_FILE=/run/secrets/minion_admin_password \
-  ghcr.io/patrick-1984/minion:v0.35.5 hub serve
+  ghcr.io/patrick-1984/minion:v0.35.6 hub serve
 
 docker logs minion-hub
 ```
@@ -119,7 +119,7 @@ services:
       - ./hub-data:/data
 
   hub:
-    image: ghcr.io/patrick-1984/minion:${MINION_VERSION:-v0.35.5}
+    image: ghcr.io/patrick-1984/minion:${MINION_VERSION:-v0.35.6}
     command: ["hub", "serve"]
     restart: unless-stopped
     depends_on:
@@ -143,7 +143,7 @@ services:
 
 ```dotenv
 # Image tag: an exact release, or a channel that follows new releases (0.8, 0, latest).
-MINION_VERSION=v0.35.5
+MINION_VERSION=v0.35.6
 
 # Where the Hub's port is published on the host. 127.0.0.1 keeps it on this machine
 # (for a reverse proxy on the same host); 0.0.0.0 publishes it on every interface.
@@ -198,7 +198,7 @@ denies later calls from the revoked attachment even if Claude presents a cached 
 | [Desktop tray](docs/guides/tray.md) | Optional tray for Windows, Ubuntu desktop and macOS: start, stop, pause, set up the Hub, shared sessions, block new sessions, Hub key words; the menu-to-command table |
 | [Android app updates](docs/guides/android-updates.md) | The Minion app updates itself from the Hub: Update and Update now, outcomes, the effective automatic/manual/off policy and the legacy Ask migration, release discovery and retries on the Hub, limits |
 | [Installing Android apps](docs/guides/android-apps.md) | Install other apps on an Android Worker from an APK in its Minion files folder: one Install, durable jobs (`minion apps install\|status\|cancel`, `--wait`, `--update-only`, `--reinstall`), when Android asks on the device, checks, the Unattended preset, who may install (`apps_install`), security trade-offs |
-| [Dedicated Android devices](docs/guides/android-dedicated-devices.md) | The Minion controller: enroll a new or reset device with the Hub's provisioning QR code, installs with nobody at the device (`--unattended`), `minion device packages` and `device power` |
+| [Dedicated Android devices](docs/guides/android-dedicated-devices.md) | The Minion controller: make a device you already use hands-off from the app (no PC), or enroll a new device with the Hub's QR code; installs with nobody at the device (`--unattended`), `minion device packages` and `device power` |
 | [Android on HyperOS](docs/guides/android-hyperos.md) | Setup and recovery for an Android Worker on Xiaomi HyperOS (battery, Autostart, Recents lock, wake lock) and what to do when it goes offline or an install waits |
 | [Pairing and sharing](docs/guides/pairing.md) | Invitation codes, registration by a sign-in and Registration requests, pairing codes, one-time keys for small devices, the Hub fingerprint (`--hub-fingerprint`, `minion worker verify-hub`), choosing which sessions the Hub may see, the local share lock |
 | [Reverse proxy](docs/guides/reverse-proxy.md) | TLS in front of the Hub, WebSocket and event-stream settings, trusted proxies |

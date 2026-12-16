@@ -49,6 +49,19 @@ object ControllerContract {
     const val TX_BRIDGE_STOP = 9
     /** share mode (none, all, select, later, "" unknown) -> sharing turned on disables device control. */
     const val TX_BRIDGE_SHARE = 10
+    // Make this device hands-off (DESIGN-15): an existing device becomes fully managed without a reset. A controller
+    // that serves these reports "handsoff" in TX_STATUS; an older one answers nothing (the app installs the new one).
+    /** on ("1") or off ("0") -> the controller's setup mode of device control (pair and connect for setup only). */
+    const val TX_HANDSOFF_SETUP = 11
+    /** "check" or "owner" -> the preflight (accounts, users, owners) or `dpm set-device-owner`, as JSON. */
+    const val TX_HANDSOFF_SHELL = 12
+    /** hub, hub root (base64), one-time code -> {statement} (the signed enrollment) or {code, reason}. */
+    const val TX_HANDSOFF_ENROLL = 13
+    /** the Hub's signed confirmation (JSON) -> {ok} once the Hub root is committed, or {reason}. */
+    const val TX_HANDSOFF_CONFIRM = 14
+    /** Extra of the device control screen: open the pairing for the hands-off setup at once. */
+    const val EXTRA_HANDSOFF = "cc.nasz.minion.extra.HANDSOFF"
+
     /** The controller's device control screen (exported with [PERMISSION_CONTROLLER]). */
     const val DEVICE_CONTROL_ACTIVITY = "cc.nasz.minion.devicecontrol.DeviceControlActivity"
 

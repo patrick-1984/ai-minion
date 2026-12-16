@@ -27,8 +27,10 @@ authorized to operate this Worker.
    private to the app. Its sessions count as hidden, and a Hub administrator
    can disable them.
 
-For a new or reset device that should only run Minion and install apps with
-nobody at it, enroll it with the Hub's provisioning QR code instead: see
+To install apps with nobody at the device, make it hands-off from the app
+(**Set up this device** > **Make this device hands-off**, or **Make hands-off**
+on its Worker page in the Hub); a new device can also be enrolled during its
+first setup with the Hub's provisioning QR code. See
 [Dedicated Android devices](../docs/guides/android-dedicated-devices.md).
 
 **Scan QR code** is shown only on a device with a camera (not on an Android

@@ -50,6 +50,15 @@ object Setup {
         val joinConfirmed: Boolean = false,
         /** Retries scheduled so far (the pause grows). */
         val retries: Int = 0,
+        /**
+         * Make this device hands-off (DESIGN-15): the Hub, Hub root (base64) and one-time code given by the Minion
+         * app on an existing device. Pending until [adoptCommitted]: the Hub's signed confirmation of this
+         * controller's key verified against that root. Only a committed root authorizes anything.
+         */
+        val adoptHub: String = "",
+        val adoptRoot: String = "",
+        val adoptBinding: String = "",
+        val adoptCommitted: Boolean = false,
     ) {
         val handed: Boolean get() = workerInstalled && joinHanded && enrollHanded
         val done: Boolean get() = handed && joinConfirmed
@@ -61,7 +70,8 @@ object Setup {
         return runCatching {
             val o = MiniJson.obj(f.readText(Charsets.UTF_8))
             State(o.obj("extras")?.mapValues { it.value as? String ?: "" } ?: emptyMap(), o.bool("worker_installed"),
-                o.bool("join_handed"), o.bool("enroll_handed"), o.str("error"), o.bool("join_confirmed"), o.long("retries").toInt())
+                o.bool("join_handed"), o.bool("enroll_handed"), o.str("error"), o.bool("join_confirmed"), o.long("retries").toInt(),
+                o.str("adopt_hub"), o.str("adopt_root"), o.str("adopt_binding"), o.bool("adopt_committed"))
         }.getOrDefault(State())
     }
 
@@ -70,7 +80,9 @@ object Setup {
         val tmp = File(f.parentFile, ".setup.json.tmp")
         tmp.writeText(MiniJson.write(linkedMapOf("schema" to 1, "extras" to LinkedHashMap<String, Any?>(s.extras),
             "worker_installed" to s.workerInstalled, "join_handed" to s.joinHanded, "enroll_handed" to s.enrollHanded,
-            "error" to s.error, "join_confirmed" to s.joinConfirmed, "retries" to s.retries)), Charsets.UTF_8)
+            "error" to s.error, "join_confirmed" to s.joinConfirmed, "retries" to s.retries,
+            "adopt_hub" to s.adoptHub, "adopt_root" to s.adoptRoot, "adopt_binding" to s.adoptBinding,
+            "adopt_committed" to s.adoptCommitted)), Charsets.UTF_8)
         check(tmp.renameTo(f))
     }
 
@@ -81,6 +93,57 @@ object Setup {
         if (cur.extras.isNotEmpty()) return
         val (parsed, why) = ProvisioningExtras.parse(extras, BuildConfig.SIGNING_CERT_SHA256)
         save(context, if (parsed != null) cur.copy(extras = parsed.toMap()) else cur.copy(error = why))
+    }
+
+    /** The Hub root of a committed adoption (Make this device hands-off), or null. */
+    fun adoptedRoot(context: Context): ByteArray? = state(context).takeIf { it.adoptCommitted }?.let { decodeRoot(it.adoptRoot) }
+
+    /** The Hub of a committed adoption, "" without one. */
+    fun adoptedHub(context: Context): String = state(context).takeIf { it.adoptCommitted }?.adoptHub.orEmpty()
+
+    private fun decodeRoot(b64: String): ByteArray? =
+        runCatching { java.util.Base64.getDecoder().decode(b64) }.getOrNull()?.takeIf { it.size == 32 }
+
+    /**
+     * Make this device hands-off, step e (DESIGN-15): the controller, device owner now, takes the Hub root and the
+     * one-time code the Minion app got from its Hub, makes its key and answers its signed enrollment statement
+     * (the app hands it to the Worker, which sends it to the Hub). The root stays pending until [confirm]; a new
+     * adoption replaces a pending one; after a confirmed one only the same root is taken again. Returns the
+     * statement JSON or null with the reason.
+     */
+    @Synchronized fun adopt(context: Context, hub: String, rootB64: String, binding: String): Pair<String?, String> {
+        if (!Owner.isDeviceOwner(context)) return null to "the controller is not the device owner yet"
+        val root = decodeRoot(rootB64) ?: return null to "the Hub key is missing or malformed"
+        if (binding.isEmpty() || binding.length > 128) return null to "the one-time code is missing"
+        val s = state(context)
+        extras(context)?.let { e ->
+            if (!e.hubRoot.contentEquals(root)) return null to "this controller was enrolled with another Hub's QR code"
+        }
+        if (s.adoptCommitted && decodeRoot(s.adoptRoot)?.contentEquals(root) != true) {
+            return null to "this controller is enrolled with another Hub"
+        }
+        if (!ControllerKey.ensure()) return null to "the controller key could not be made"
+        val key = ControllerKey.publicKey() ?: return null to "the controller key is missing"
+        save(context, s.copy(adoptHub = hub.take(300), adoptRoot = rootB64, adoptBinding = binding))
+        val statement = ControllerKey.sign(Statements.PURPOSE_ENROLL,
+            Statements.enroll(binding, key, root, BuildConfig.VERSION_CODE.toLong(), true))
+        return statement.json() to ""
+    }
+
+    /**
+     * Commits a pending adoption with the Hub's signed confirmation (op enrolled) of this controller's key, verified
+     * against the pending root. "" when committed, else the reason.
+     */
+    @Synchronized fun confirm(context: Context, authorization: String): String {
+        val s = state(context)
+        val root = decodeRoot(s.adoptRoot) ?: return "no hands-off enrollment is pending"
+        return when (val v = Authorization.verify(authorization, root, ControllerKey.keyId(), System.currentTimeMillis())) {
+            is Verdict.Refused -> v.reason
+            is Verdict.Ok -> if (v.payload.op != Authorization.OP_ENROLLED) "the Hub's answer is not an enrollment confirmation" else {
+                save(context, s.copy(adoptCommitted = true, error = ""))
+                ""
+            }
+        }
     }
 
     fun extras(context: Context): ProvisioningExtras? =

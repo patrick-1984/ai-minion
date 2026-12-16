@@ -53,10 +53,10 @@ internal object ControllerStatus {
         val s = status?.let { runCatching { MiniJson.obj(it) }.getOrNull() }
             ?: return State(UNREACHABLE, "the controller did not answer", "Nothing: Minion asks it again")
         val owner = s.bool("device_owner")
-        if (!owner) return State(UNPROVISIONED, "the controller is not the device owner (a fully managed device enrolled " +
-            "with the Hub's provisioning QR code)", "Enroll a new or reset device with the Hub's dedicated device QR code")
-        if (!s.bool("enrolled")) return State(UNPROVISIONED, s.str("reason").ifEmpty { "the device was not enrolled with a Minion code" },
-            "Enroll with the Hub's dedicated device QR code", true)
+        if (!owner) return State(UNPROVISIONED, "the controller is not the device owner yet",
+            "Make this device hands-off (Minion: Set up this device)")
+        if (!s.bool("enrolled")) return State(UNPROVISIONED, s.str("reason").ifEmpty { "the device is not hands-off yet" },
+            "Make this device hands-off (Minion: Set up this device)", true)
         if (!s.bool("setup_done")) return State(SETUP, s.str("reason").ifEmpty { "setup is not finished" }, "Nothing: setup continues by itself", true)
         val e = enrolledFile?.let { runCatching { MiniJson.obj(it) }.getOrNull() }
             ?: return State(UNENROLLED, "the Hub has not confirmed the controller yet", "Nothing: the Worker sends it once connected", true)
@@ -66,7 +66,7 @@ internal object ControllerStatus {
                 val code = e.str("code")
                 val state = if (code == "controller_already_enrolled" || code == "controller_binding_invalid") REVOKED else UNENROLLED
                 State(state, e.str("reason").ifEmpty { "the Hub refused the controller" },
-                    "Make a new provisioning code on the Hub for a fresh enrollment", true)
+                    "Make this device hands-off again (Minion: Set up this device)", true)
             }
             else -> State(UNENROLLED, "the Hub has not confirmed the controller yet", "Nothing: the Worker sends it once connected", true)
         }

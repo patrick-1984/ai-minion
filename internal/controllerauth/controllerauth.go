@@ -243,6 +243,10 @@ func checkOp(p proto.ControllerOpPayload) error {
 			!ValidDigest(p.SHA256) || p.Size <= 0 {
 			return ErrMalformed
 		}
+	case proto.ControllerOpEnrolled:
+		if p.Package != "" || p.Action != "" || p.SHA256 != "" {
+			return ErrMalformed
+		}
 	case proto.ControllerOpPackages:
 		if !ValidPackageAction(p.Action) || (p.Package != "" && !ValidPackageName(p.Package)) ||
 			(PackageActionNeedsPackage(p.Action) && p.Package == "") {

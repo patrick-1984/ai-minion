@@ -18,6 +18,17 @@ func TestWorkerUpdateAuditOutcome(t *testing.T) {
 	if got := outcomeOf(&ops.WorkerUpdateResult{Reason: "x"}); got != auditOutcomeError {
 		t.Errorf("refused pointer = %q", got)
 	}
+	// Already up to date: nothing to install, a success with its detail.
+	up := ops.WorkerUpdateResult{UpToDate: true, Reason: "up to date: v0.35.4 (release v0.35.5 carries this build)"}
+	if got := outcomeOf(up); got != AuditOutcomeSuccess {
+		t.Errorf("up to date = %q", got)
+	}
+	if got := outcomeOf(&up); got != AuditOutcomeSuccess {
+		t.Errorf("up to date pointer = %q", got)
+	}
+	if d := resultDetail(up); d != "up_to_date=true" {
+		t.Errorf("up to date detail = %q", d)
+	}
 }
 
 // Gate B finding 16: every terminal device_packages outcome reaches the

@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -44,6 +45,10 @@ var (
 	// ErrControllerEnrolled: the Worker has a controller already.
 	ErrControllerEnrolled = errors.New("store: the Worker has an enrolled controller already")
 )
+
+// ControllerBindingByWorker prefixes the created_by of a code a Worker asked
+// for itself ("worker:<id>"): only that Worker can claim it.
+const ControllerBindingByWorker = "worker:"
 
 // controllerBindingsKeep is how long a used or expired binding is kept.
 const controllerBindingsKeep = 30 * 24 * time.Hour
@@ -103,6 +108,11 @@ func (s *Store) ClaimControllerBinding(ctx context.Context, secretHash, ownerID 
 		if used.Valid || now.UnixMilli() > expires || owner != ownerID {
 			return ErrControllerBindingInvalid
 		}
+		// A code the Worker asked for itself (Make this device hands-off) is
+		// bound to that Worker (DESIGN-15 revision 7).
+		if strings.HasPrefix(createdBy, ControllerBindingByWorker) && createdBy != ControllerBindingByWorker+c.WorkerID {
+			return ErrControllerBindingInvalid
+		}
 		var n int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM android_controllers WHERE worker_id = ?`, c.WorkerID).Scan(&n); err != nil {
 			return err
@@ -122,7 +132,9 @@ func (s *Store) ClaimControllerBinding(ctx context.Context, secretHash, ownerID 
 			VALUES (?, ?, ?, ?, ?, ?, ?)`, c.WorkerID, c.BindingID, c.KeySPKI, c.KeyID, c.VersionCode, c.HubRoot, c.EnrolledAt.UnixMilli()); err != nil {
 			return err
 		}
-		if preset.Apply {
+		// The Unattended preset comes with a code an administrator made (the
+		// QR code), never with one the Worker asked for itself.
+		if preset.Apply && !strings.HasPrefix(createdBy, ControllerBindingByWorker) {
 			if presetChanged, _, err = s.setWorkerUnattendedTx(ctx, tx, c.WorkerID, true, preset.HiddenUserControlled, createdBy); err != nil {
 				return err
 			}

@@ -129,7 +129,7 @@ func TestControllerEnrollmentRelay(t *testing.T) {
 	for {
 		f.a.tick(context.Background())
 		if e, ok := f.a.readEnrolled(); ok {
-			if e.Result != "enrolled" || e.Statement != payloadDigest(stmt.Payload) {
+			if e.Result != "enrolled" || e.Statement != payloadDigest(stmt.Payload) || e.Confirmation == nil {
 				t.Fatalf("enrolled = %+v", e)
 			}
 			break

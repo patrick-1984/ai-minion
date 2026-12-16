@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,6 +44,8 @@ type apkFixture struct {
 	// stageBuild is the signed component build the staged APK holds ("":
 	// the tag's version).
 	stageBuild string
+	// stageGate, when set, holds staging until it is closed.
+	stageGate chan struct{}
 }
 
 func newAPKFixture(t *testing.T) *apkFixture {
@@ -66,8 +69,11 @@ func newAPKFixture(t *testing.T) *apkFixture {
 		stage: func(_ context.Context, o version.APKOptions) (version.StagedAPK, error) {
 			f.mu.Lock()
 			f.staged = append(f.staged, o)
-			err := f.stageErr
+			err, gate := f.stageErr, f.stageGate
 			f.mu.Unlock()
+			if gate != nil {
+				<-gate
+			}
 			if err != nil {
 				return version.StagedAPK{}, err
 			}
@@ -249,8 +255,8 @@ func TestAPKUpdateRefusals(t *testing.T) {
 	}{
 		{"v0.22.0", "downgrade"},
 		{"android-v0.22.9", "downgrade"},
-		{"v0.23.0", "already on"},
-		{"android-v0.23.0", "already on"},
+		{"v0.23.0", "up to date: v0.23.0"},
+		{"android-v0.23.0", "up to date: v0.23.0"},
 	} {
 		res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: c.version})
 		if err != nil || res.Accepted || !strings.Contains(res.Reason, c.want) {
@@ -705,9 +711,13 @@ func TestAPKUpdateCarriedBuild(t *testing.T) {
 		t.Fatal("a build newer than its release was accepted")
 	}
 	// Running v0.23.0: the release v0.23.2 carrying the v0.23.0 build is up to date.
-	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.23.2", Build: "v0.23.0"})
-	if err != nil || res.Accepted || !strings.Contains(res.Reason, "already on") {
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.23.2", Build: "v0.23.0", AttemptID: "attempt-early-1"})
+	if err != nil || res.Accepted || !res.UpToDate || res.AttemptID != "attempt-early-1" ||
+		res.Reason != "up to date: v0.23.0 (release v0.23.2 carries this build)" {
 		t.Fatalf("carried current build: %+v, %v", res, err)
+	}
+	if st := f.u.status(); st.State != ops.UpdateStateIdle {
+		t.Fatalf("the early check changed the status: %+v", st)
 	}
 	// The signed manifest names another build than the Hub: refused.
 	f.mu.Lock()
@@ -728,6 +738,50 @@ func TestAPKUpdateCarriedBuild(t *testing.T) {
 	req := f.request(t)
 	if req.Tag != "v0.24.2" || req.Version != "v0.24.1" || req.VersionCode != 2_401_999 {
 		t.Fatalf("request = %+v", req)
+	}
+}
+
+// Staging finds that the signed release holds the build the app runs (a
+// carried APK the Hub did not name): the answer and the status say up to
+// date with the attempt id, both when staging ends before the answer and
+// after the handler answered accepted.
+func TestAPKUpdateStagedUpToDate(t *testing.T) {
+	f := newAPKFixture(t)
+	f.mu.Lock()
+	f.stageErr = fmt.Errorf("%w: v0.23.0", version.ErrUpToDate)
+	f.mu.Unlock()
+	const id = "attempt-staged-1"
+	want := "up to date: v0.23.0 (release v0.23.1 carries this build)"
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.23.1", AttemptID: id})
+	if err != nil || res.Accepted || !res.UpToDate || res.Reason != want || res.AttemptID != id {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	st := f.u.status()
+	if st.State != ops.UpdateStateUpToDate || st.AttemptID != id || st.Detail != want || st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if ops.UpdateInProgress(st.State) || f.u.busy.Load() {
+		t.Fatal("up to date counts as running")
+	}
+
+	// Late: staging ends after the handler answered accepted.
+	gate := make(chan struct{})
+	f.mu.Lock()
+	f.stageGate = gate
+	f.mu.Unlock()
+	f.u.earlyWait = time.Millisecond
+	const late = "attempt-staged-2"
+	res, err = callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.23.1", AttemptID: late})
+	if err != nil || !res.Accepted || res.AttemptID != late {
+		t.Fatalf("late res = %+v, %v", res, err)
+	}
+	close(gate)
+	st = f.waitState(t, ops.UpdateStateUpToDate)
+	if st.AttemptID != late || st.Detail != want {
+		t.Fatalf("late status = %+v", st)
+	}
+	if _, ok := f.u.apk.readRequest(); ok {
+		t.Error("a request was handed to the app")
 	}
 }
 

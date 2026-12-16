@@ -291,6 +291,10 @@ type appInstaller struct {
 	ctlHub         atomic.Bool
 	ctlEnrolling   atomic.Bool
 	ctlEnrollAfter atomic.Int64
+	// Make this device hands-off: one Hub request at a time, and the id of
+	// the app's request being answered (app_handsoff.go).
+	ctlHandsoffAsking atomic.Bool
+	ctlHandsoffAfter  atomic.Int64
 	// runCtx is the context of the dispatcher (background work ends with it).
 	runCtx context.Context
 	// listSums caches the digests of listed files (listDigest).
@@ -355,6 +359,7 @@ func (e *Executor) AttachAppInstall(stateDir, confine string, floor func() *file
 	e.Handle(ops.OpAppInstallStatus, a.handleStatus)
 	e.Handle(ops.OpAppInstallCancel, a.handleCancel)
 	e.Handle(ops.OpDevicePackages, a.handleDevicePackages)
+	e.Handle(ops.OpDeviceHandsoff, a.handleDeviceHandsoff)
 	return a
 }
 

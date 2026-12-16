@@ -3,9 +3,10 @@
 Back to the [README](../../README.md).
 
 An ordinary Android device may ask a person to confirm an app install: Android decides that, not Minion. A
-**dedicated** (fully managed) device installs apps from the Hub with nobody at the device. It is enrolled once in its
-setup wizard with a provisioning QR code from the Hub, and the small **Minion controller** app becomes its device
-owner. An ordinary device never needs the controller: diagnostics, file transfer, terminals and ordinary app
+**hands-off** (fully managed) device installs apps from the Hub with nobody at the device: the small **Minion
+controller** app is its device owner. A device you already use becomes hands-off from the Minion app itself, with no
+PC ([Make an existing device hands-off](#make-an-existing-device-hands-off)); a new device can also be enrolled
+during its first setup with a provisioning QR code from the Hub. An ordinary device never needs the controller: diagnostics, file transfer, terminals and ordinary app
 installs work without it ([Installing Android apps](android-apps.md)).
 
 ## The Minion controller
@@ -23,10 +24,54 @@ enrollment, and sends it on the Worker's existing connection. The controller ver
 bytes it installs, keeps the job and result across restarts and signs its result for the Hub. A file written by a
 terminal can never authorize a managed install.
 
-## Enroll a device
+## Make an existing device hands-off
 
-You need: a new or reset device with Android 12 or newer and no data you want to keep, a Hub with the update check
-on and a public URL (`MINION_PUBLIC_URL`), and a Hub release that publishes the signed controller APK.
+The way for a device that is already set up and running Minion. Nothing is erased and no PC is needed; the device
+keeps its apps and data. You need Android 12 or newer, the Minion app of this release or newer, and a Hub of this
+release or newer with the update check on (it names the signed controller APK).
+
+Start it from either side:
+
+- on the Hub, Worker page of the device: **Make hands-off** (the Worker's owner or an administrator, the same
+  permission as Install). The device opens **Make this device hands-off**, or shows a notification that opens it;
+  the result says which;
+- on the device: Minion > **Set up this device** > **Make this device hands-off**. Minion also offers it where an
+  install waits for a tap on the device.
+
+The screen shows one step at a time, each with one button; it goes on by itself where nothing is to do:
+
+1. **One-time code from your Hub**: Minion asks its Hub for a single-use enrollment code for this device (24
+   hours) and the Hub's key. An older Hub says "update the Hub" here, before anything changes on the device.
+2. **Install the Minion controller** (or update an older one): Minion downloads the controller of the Hub's
+   release, checks its SHA-256 from the signed checksums, its package and its release signer, and installs it.
+   Android asks once to confirm.
+3. **Pair device control**: turn on Developer options if needed (About > tap the OS version or Build number 7
+   times), then in Developer options > Wireless debugging tap "Pair device with pairing code" and type the code and
+   port in the pairing screen, which opens beside Settings. A device paired before skips this step.
+4. **Accounts**: Android makes an app the device owner on a device that is already set up only while no account
+   is signed in and the device has one user. Minion reads this first. If another app is device owner, or there are
+   other users or a work profile, it says so before you sign out of anything. If accounts are signed in, it lists
+   them (on HyperOS the Mi account too) and opens Settings > Accounts: sign out for now.
+5. **Make hands-off**: the controller runs `dpm set-device-owner cc.nasz.minion.controller/.AdminReceiver` over its
+   own paired loopback adb on the device. Android's answer is shown as it is, with a hint for known refusals (on
+   HyperOS: also turn on "USB debugging (Security settings)").
+6. **Confirmed by your Hub**: the controller makes its key and signs its enrollment with the one-time code; the Hub
+   binds the key to this Worker and answers with its signed confirmation, and only then does the controller trust
+   that Hub. The screen says **This device is hands-off**.
+
+Then sign back in to your accounts (**Sign back in to your accounts**, also offered when a step stops). Wireless
+debugging may stay on for [device control](android-device-control.md) or be turned off: hands-off installs do not
+need it. An install that waited for a tap before: install it again from the Hub, it now goes through the controller.
+
+The steps work with session sharing on: the controller uses its adb pairing only for its own fixed setup commands
+here, never for sessions. An interrupted setup continues where it stopped when the screen opens again; an expired
+one-time code is replaced by itself.
+
+## Enroll a new device with a QR code
+
+For a new device, during its first setup. You need Android 12 or newer, a Hub with the update check on and a public
+URL (`MINION_PUBLIC_URL`), and a Hub release that publishes the signed controller APK. A device that is already set
+up uses [Make an existing device hands-off](#make-an-existing-device-hands-off) instead.
 
 1. On the Hub, as an administrator, open **Workers > Add worker**. Under **Dedicated Android device (fully
    managed)** press **Make the provisioning QR code**.
@@ -42,8 +87,7 @@ the same list.
 
 The Hub refuses to make a code, and says why, when the update check is off ("the Hub cannot verify the release's
 APKs"), on a development build that serves no release, when the release has no signed controller or app APK, and
-when the Hub has no public URL. Minion never resets a device: never reset a device whose data you need. An
-existing device owner or a vendor restriction can prevent enrollment.
+when the Hub has no public URL. An existing device owner or a vendor restriction can prevent enrollment.
 
 If a step fails, setup continues by itself: the controller retries after 1, 2, 4, 8 and 16 minutes, then every 30
 minutes, after a restart and when the Minion app connects to it. The Minion app keeps the join and retries every
@@ -61,13 +105,13 @@ with its reason. The device panel of the Worker page shows the row **Device cont
 
 | State | Meaning | Next |
 | --- | --- | --- |
-| not installed | an ordinary device | nothing; only fully managed devices have one |
+| not set up | an ordinary device | Make hands-off (Worker page) or Set up this device (Minion), if installs should need nobody at the device |
 | unsupported build | the controller is not signed with Minion's release key | remove it |
 | unreachable | the controller did not answer | nothing: Minion asks it again |
-| unprovisioned | not device owner, or the device was not enrolled with a Minion code | enroll a new or reset device with the Hub's dedicated device QR code |
+| unprovisioned | the controller is not the device owner, or not confirmed by the Hub yet | Make this device hands-off |
 | setting up | setup is not finished | nothing: setup continues by itself |
 | unenrolled | the Hub has not confirmed the controller yet | nothing: the Worker sends it once connected |
-| revoked | the Hub refused the controller (for example a second enrollment) | make a new provisioning code for a fresh enrollment |
+| revoked | the Hub refused the controller (for example a second enrollment) | Make this device hands-off again |
 | ready | device owner, enrolled, set up and confirmed by the Hub | |
 
 ## Managed installs

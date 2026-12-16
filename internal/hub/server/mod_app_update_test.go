@@ -690,3 +690,58 @@ func TestAppAutoUpdaterAdoptsTheExplicitJob(t *testing.T) {
 		t.Fatalf("sends %v, attempt %+v", got, g.att())
 	}
 }
+
+// Item 3: a release that carries the build the Worker runs is a no-op. The
+// immediate up-to-date answer and a later up_to_date status of the attempt's
+// job both end the attempt as done (succeeded), audited as a success, never
+// attention, and nothing is sent again.
+func TestAppAutoUpdaterUpToDateIsDone(t *testing.T) {
+	ctx := context.Background()
+	const detail = "up to date: v0.35.0 (release v0.35.1 carries this build)"
+
+	f := newAppFixture(oneRelease())
+	f.result = ops.WorkerUpdateResult{UpToDate: true, Reason: detail, AttemptID: "req-1"}
+	f.updater().tick(ctx)
+	for range 4 {
+		f.now = f.now.Add(25 * time.Hour)
+		f.updater().tick(ctx)
+	}
+	if got := f.sends(); len(got) != 1 || f.att().State != store.AndroidAttemptSucceeded || f.att().Reason != detail {
+		t.Fatalf("immediate: sends %v, attempt %+v", got, f.att())
+	}
+	if n := len(f.events); n == 0 || f.events[n-1].Outcome != "success" || !strings.Contains(f.events[n-1].Detail, "state=up_to_date") {
+		t.Fatalf("immediate audit = %+v", f.events)
+	}
+
+	// Late: the Worker answered accepted, its staging then found the build
+	// it runs; the status of the same job says up_to_date.
+	g := newAppFixture(oneRelease())
+	g.updater().tick(ctx)
+	if g.att().State != store.AndroidAttemptSent {
+		t.Fatalf("sent: %+v", g.att())
+	}
+	at := ops.Timestamp(g.now.Add(time.Minute))
+	g.status = ops.WorkerUpdateStatus{State: ops.UpdateStateUpToDate, To: "v0.35.1", AttemptID: g.att().RequestID,
+		Detail: detail, At: &at}
+	for range 4 {
+		g.now = g.now.Add(25 * time.Hour)
+		g.updater().tick(ctx)
+	}
+	if got := g.sends(); len(got) != 1 || g.att().State != store.AndroidAttemptSucceeded {
+		t.Fatalf("late: sends %v, attempt %+v", got, g.att())
+	}
+	for _, ev := range g.events {
+		if ev.Outcome != "success" {
+			t.Fatalf("late audit = %+v", g.events)
+		}
+	}
+
+	// Another job's up_to_date is not this attempt's outcome.
+	h := newAppFixture(oneRelease())
+	h.updater().tick(ctx)
+	h.status = ops.WorkerUpdateStatus{State: ops.UpdateStateUpToDate, To: "v0.35.1", AttemptID: "other-job-1", Detail: detail, At: &at}
+	h.updater().tick(ctx)
+	if h.att().State == store.AndroidAttemptSucceeded {
+		t.Fatalf("another job's result was taken: %+v", h.att())
+	}
+}

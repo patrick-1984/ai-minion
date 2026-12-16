@@ -1,4 +1,4 @@
 # Artifacts this release builds (CONTRIBUTING.md, "Releases"). Everything else is
 # carried from the previous published release.
-version=v0.35.5
-artifacts=android-controller,hub-image
+version=v0.35.6
+artifacts=android-apk,android-controller,hub-image

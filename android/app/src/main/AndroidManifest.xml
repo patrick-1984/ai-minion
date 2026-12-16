@@ -55,6 +55,11 @@
         <!-- AND-02: the in-app Minion files browser; reached only from the main screen. -->
         <activity android:name=".MinionFilesActivity" android:exported="false" />
 
+        <!-- DESIGN-15: Set up this device and Make this device hands-off; reached only from Minion's own screens and
+             notifications. -->
+        <activity android:name=".SetupActivity" android:exported="false" />
+        <activity android:name=".HandsOffActivity" android:exported="false" android:launchMode="singleTop" />
+
         <service
             android:name=".WorkerService"
             android:exported="false"
@@ -97,5 +102,8 @@
 
         <!-- Reached only by the app's own explicit PendingIntent of an app install session (app_install). -->
         <receiver android:name=".AppInstallStatusReceiver" android:exported="false" />
+
+        <!-- Reached only by the app's own explicit PendingIntent of the controller install session (hands-off). -->
+        <receiver android:name=".ControllerInstallReceiver" android:exported="false" />
     </application>
 </manifest>

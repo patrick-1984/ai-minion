@@ -43,12 +43,19 @@ class DeviceControlActivity : Activity() {
     private var overlay: PairingOverlay? = null
     private val listener: () -> Unit = { main.post { render() } }
     private val tick = object : Runnable { override fun run() { render(); main.postDelayed(this, 2_000) } }
+    /** Opened by Make this device hands-off (DESIGN-15): the pairing opens at once and the screen closes when paired. */
+    private var handsOff = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!DeviceControl.available) { finish(); return }
         control = DeviceControl.get(this)
         setContentView(screen())
+        handsOff = intent?.getBooleanExtra(cc.nasz.minion.shared.ControllerContract.EXTRA_HANDSOFF, false) == true
+        if (handsOff && savedInstanceState == null) {
+            if (!control.setup) control.setSetup(true)
+            main.post { pairInApp() }
+        }
     }
 
     override fun onStart() {
@@ -110,14 +117,14 @@ class DeviceControlActivity : Activity() {
         val on = control.enabled
         enable.visibility = if (on) View.GONE else View.VISIBLE
         // AND-33: Pair is offered whenever the paired path is not ready, also before Enable (it enables first).
-        pair.visibility = if (PairingRoute.offerPair(control.paired, control.state == DcState.READY) || on) View.VISIBLE else View.GONE
+        pair.visibility = if (PairingRoute.offerPair(control.paired, control.state == DcState.READY) || on || control.setup) View.VISIBLE else View.GONE
         port.visibility = if (on) View.VISIBLE else View.GONE
         disable.visibility = if (on) View.VISIBLE else View.GONE
         if (currentFocus == null) listOf(enable, pair).firstOrNull { it.visibility == View.VISIBLE }?.requestFocus()
     }
 
     private fun startPairing() {
-        if (!control.enabled) control.enable()?.let { notice.text = it; render(); return }
+        if (!control.enabled && !control.setup) control.enable()?.let { notice.text = it; render(); return }
         val television = getSystemService(android.app.UiModeManager::class.java)?.currentModeType ==
             android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
         if (PairingRoute.choose(television, Settings.canDrawOverlays(this)) == PairingRoute.Way.IN_APP) {
@@ -182,6 +189,8 @@ class DeviceControlActivity : Activity() {
                         control.stopPairing()
                         notice.text = error ?: "Paired as ${AdbKeys.NAME}."
                         render()
+                        // Back to Make this device hands-off, which goes on by itself.
+                        if (error == null && handsOff) finish()
                     }
                 }
             }
