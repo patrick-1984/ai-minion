@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -228,5 +229,72 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	}
 	if d := au.events[len(au.events)-1].Detail; !strings.Contains(d, proto.ControllerUnverifiedDetail) {
 		t.Fatalf("detail = %q", d)
+	}
+}
+
+// AND-12, AND-14: a package operation is signed only for the Worker's
+// enrolled controller, bound to the operation, the action and the package;
+// a session caller is refused before anything is signed; the result is
+// believed only with the controller's signature over the same operation and
+// outcome (else it is not claimed).
+func TestDevicePackagesSignedForTheController(t *testing.T) {
+	ctx := context.Background()
+	worker := ops.NewUUIDv7()
+	k, spki := newControllerKey(t)
+	cs := &fakeControllerStore{bindings: map[string]store.ControllerBindingRow{}, ctl: map[string]store.AndroidControllerRow{}}
+	aj := NewAppJobs(&fakeAppJobStore{rows: map[string]store.AppInstallJobRow{}, workers: map[string]store.WorkerRow{}}, &fakeAppAudit{},
+		nil, nil)
+	hub := newCtlHub(t)
+	aj.SetController(cs, hub.signer(), nil)
+	args := ops.DevicePackagesArgs{WorkerID: worker, Action: ops.DevicePackagesHide, Package: "org.example.notepad", OpID: ops.NewUUIDv7()}
+	if auth, code, _ := aj.authorizePackages(ctx, authz.NewSessionPrincipal("u-alice"), args); auth != nil || code != ops.DeviceReasonNoController {
+		t.Fatalf("without a controller: %v %s", auth, code)
+	}
+	cs.ctl[worker] = store.AndroidControllerRow{WorkerID: worker, BindingID: "b-1", KeySPKI: spki, KeyID: controllerauth.KeyID(spki)}
+	auth, _, _ := aj.authorizePackages(ctx, authz.NewSessionPrincipal("u-alice"), args)
+	if auth == nil {
+		t.Fatal("no authorization")
+	}
+	p, err := controllerauth.VerifyOp(hub.root, auth, time.Now().UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Op != proto.ControllerOpPackages || p.Action != "hide" || p.Package != "org.example.notepad" || p.ID != args.OpID ||
+		p.KeyID != controllerauth.KeyID(spki) || p.Binding != "b-1" || p.WorkerID != worker || p.Actor != "user:u-alice" {
+		t.Fatalf("payload = %+v", p)
+	}
+
+	res := func(outcome string, ctl *proto.ControllerSigned) ops.DevicePackagesResult {
+		r := ops.DevicePackagesResult{OpID: args.OpID, Action: args.Action, Package: args.Package, Outcome: outcome, Controller: ctl}
+		aj.verifyPackagesResult(ctx, worker, args, &r)
+		return r
+	}
+	good := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
+	if r := res(ops.DevicePackagesOK, good); !r.Verified || r.Outcome != ops.DevicePackagesOK {
+		t.Fatalf("verified = %+v", r)
+	}
+	if r := res(ops.DevicePackagesOK, nil); r.Verified || r.Outcome != ops.DevicePackagesFailed || r.ReasonCode != ops.DeviceReasonUnverified {
+		t.Fatalf("unsigned = %+v", r)
+	}
+	k2, _ := newControllerKey(t)
+	forged := signed(t, k2, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+		ID: args.OpID, KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
+	if r := res(ops.DevicePackagesOK, forged); r.Verified || r.Outcome != ops.DevicePackagesFailed {
+		t.Fatalf("forged = %+v", r)
+	}
+	other := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages,
+		ID: ops.NewUUIDv7(), KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, Package: args.Package, AtMS: 1})
+	if r := res(ops.DevicePackagesOK, other); r.Verified {
+		t.Fatalf("another operation's result = %+v", r)
+	}
+
+	// A session caller is refused before anything is signed or sent.
+	rt := &Router{}
+	_, err = rt.callDevicePackages(ctx, aj, CallRequest{Principal: authz.NewWorkerPrincipal("src"), Op: ops.OpDevicePackages,
+		WorkerID: worker, Args: args}, nil)
+	var pe *proto.Error
+	if !errors.As(err, &pe) || pe.Code != proto.CodeForbidden {
+		t.Fatalf("session caller: %v", err)
 	}
 }

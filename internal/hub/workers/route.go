@@ -817,6 +817,13 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 	if aj := rt.appJobs.Load(); aj != nil && req.Op == ops.OpAppInstall {
 		return rt.callAppInstall(ctx, aj, req, out)
 	}
+	if req.Op == ops.OpDevicePackages {
+		aj := rt.appJobs.Load()
+		if aj == nil {
+			aj = &AppJobs{}
+		}
+		return rt.callDevicePackages(ctx, aj, req, out)
+	}
 	return rt.callRouted(ctx, req, out)
 }
 

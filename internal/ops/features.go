@@ -31,6 +31,9 @@ import (
 //     it does not announce the ops either; the check also refuses a newer CLI
 //     against an older local daemon.
 //   - app_install, app_install_status: proto.FeatureAppInstallV1 (Android);
+//     an unattended app_install also proto.FeatureAndroidControllerV1 (an
+//     older Worker would turn it into a prompt on the device);
+//   - device_packages: proto.FeatureAndroidControllerV1;
 //     app_install_status that names a job, a folder or a page, and
 //     app_install_cancel, also proto.FeatureAppInstallJobsV1 (an older Worker
 //     would ignore the id and answer with another job).
@@ -48,7 +51,15 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		}
 		return []string{proto.FeatureFilesV1}
 	case OpAppInstall:
+		var a struct {
+			Unattended bool `json:"unattended"`
+		}
+		if len(args) != 0 && json.Unmarshal(args, &a) != nil || a.Unattended {
+			return []string{proto.FeatureAppInstallV1, proto.FeatureAndroidControllerV1}
+		}
 		return []string{proto.FeatureAppInstallV1}
+	case OpDevicePackages:
+		return []string{proto.FeatureAndroidControllerV1}
 	case OpAppInstallCancel:
 		return []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}
 	case OpAppInstallStatus:

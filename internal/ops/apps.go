@@ -201,6 +201,14 @@ type AppInstallArgs struct {
 	// same submission id and the same file digest (a transport retry) answers
 	// with the job of the first one instead of a second job.
 	SubmissionID string `json:"submission_id,omitempty"`
+	// Unattended asks for an install nobody confirms on the device: the
+	// Worker's enrolled controller (device owner) installs it, and without an
+	// eligible controller the job is refused before Android shows anything
+	// (an explicitly unattended job never becomes a prompt on the device). It
+	// needs a Worker with proto.FeatureAndroidControllerV1. Without it a
+	// Worker with an eligible controller still installs through the
+	// controller, and one without installs the ordinary way.
+	Unattended bool `json:"unattended,omitempty"`
 }
 
 // EffectiveIntent is the intent the Worker applies: Intent, or for a legacy
