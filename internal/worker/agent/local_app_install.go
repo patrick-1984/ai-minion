@@ -1,11 +1,8 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"os"
-	"strconv"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -13,7 +10,8 @@ import (
 
 // OpLocalAppInstall is the op of the local control socket that the Minion
 // app's files browser sends for a local Install gesture (AND-02): the app
-// process itself installs an APK of the Minion files folder through the
+// that started this Worker (proved by the local key it wrote to the Worker's
+// stdin at launch, app_stdin.go) installs an APK of the Minion files folder through the
 // ordinary install intake, recorded with the local source. Arguments are
 // those of app_install (path relative to the Minion files folder, intent);
 // the answer is an ops.AppInstallResult. It is no catalog op and never
@@ -27,35 +25,23 @@ const OpLocalAppInstall = "worker_app_install_local"
 // file part only).
 const OpLocalAppFiles = "worker_app_files_local"
 
-// localAppCaller reports whether the peer process pid is the Minion app's
-// own process (its command line is the package name), not a terminal
-// session's process of the same user. Tests replace it.
-var localAppCaller = func(pid int) bool {
-	if pid <= 0 {
-		return false
-	}
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	if err != nil {
-		return false
-	}
-	name, _, _ := bytes.Cut(b, []byte{0})
-	return string(name) == apkPackage
-}
-
 // localAppInstall serves OpLocalAppInstall.
-func (l localExecutor) localAppInstall(ctx context.Context, args json.RawMessage, peer int) (json.RawMessage, error) {
+func (l localExecutor) localAppInstall(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 	a := l.ex.appInstall.Load()
 	if a == nil {
 		return nil, apiErr(proto.CodeUnsupportedOp, "", "this Worker installs no apps")
 	}
-	if !localAppCaller(peer) {
-		return nil, apiErr(proto.CodeForbidden, "", "only the Minion app's files browser installs locally; use minion apps install through the Hub")
+	var in struct {
+		ops.AppInstallArgs
+		AppKey string `json:"app_key"`
 	}
-	var in ops.AppInstallArgs
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &in); err != nil {
 			return nil, apiErr(proto.CodeInvalidArgument, "", "the arguments cannot be read")
 		}
+	}
+	if !appLocalKeyOK(in.AppKey) {
+		return nil, apiErr(proto.CodeForbidden, "", "only the Minion app's files browser installs locally; use minion apps install through the Hub")
 	}
 	if in.WorkerID != "" {
 		return nil, apiErr(proto.CodeInvalidArgument, "worker_id", "a local install names no Worker")
@@ -63,7 +49,7 @@ func (l localExecutor) localAppInstall(ctx context.Context, args json.RawMessage
 	if in.Intent == "" {
 		in.Intent = ops.AppInstallIntentInstall
 	}
-	res, err := a.LocalInstall(ctx, in)
+	res, err := a.LocalInstall(ctx, in.AppInstallArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -71,22 +57,25 @@ func (l localExecutor) localAppInstall(ctx context.Context, args json.RawMessage
 }
 
 // localAppFiles serves OpLocalAppFiles.
-func (l localExecutor) localAppFiles(args json.RawMessage, peer int) (json.RawMessage, error) {
+func (l localExecutor) localAppFiles(args json.RawMessage) (json.RawMessage, error) {
 	a := l.ex.appInstall.Load()
 	if a == nil {
 		return nil, apiErr(proto.CodeUnsupportedOp, "", "this Worker installs no apps")
 	}
-	if !localAppCaller(peer) {
-		return nil, apiErr(proto.CodeForbidden, "", "only the Minion app's files browser lists the folder this way; use minion apps status")
+	var in struct {
+		ops.AppInstallStatusArgs
+		AppKey string `json:"app_key"`
 	}
-	var in ops.AppInstallStatusArgs
 	if len(args) > 0 {
 		if err := json.Unmarshal(args, &in); err != nil {
 			return nil, apiErr(proto.CodeInvalidArgument, "", "the arguments cannot be read")
 		}
 	}
+	if !appLocalKeyOK(in.AppKey) {
+		return nil, apiErr(proto.CodeForbidden, "", "only the Minion app's files browser lists the folder this way; use minion apps status")
+	}
 	in.ID, in.WorkerID = "", ""
-	if err := in.Validate(); err != nil {
+	if err := in.AppInstallStatusArgs.Validate(); err != nil {
 		return nil, apiErr(proto.CodeInvalidArgument, "", err.Error())
 	}
 	out := ops.AppInstallStatus{Files: []ops.AppInstallFile{}}

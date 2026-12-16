@@ -20,7 +20,7 @@ internal data class InstallFacts(
     val installer: String? = null,
     val updateOwner: String? = null,
     val ownPackage: String = "cc.nasz.minion",
-    /** targetSdk of this build, and of the staged incoming update APK when one is staged. */
+    /** targetSdk of the installed build, and of the verified incoming update APK (null until it was read). */
     val targetSdk: Int? = null,
     val incomingTarget: Int? = null,
     /** The install backend: the ordinary PackageInstaller of a normal app (a controller comes later). */
@@ -63,6 +63,8 @@ internal data class SelfUpdateEligibility(
     /** The floor of [api] (0: never silent, null: unverified Android release). */
     val targetFloor: Int?,
     val reason: String,
+    /** The installed build's target, reported apart from the incoming one. */
+    val installedTarget: Int? = null,
 )
 
 /** The notification facts of AND-21; null is unknown. */
@@ -124,7 +126,8 @@ internal object InstallCapabilities {
     /** The silent self-update eligibility (AND-20). */
     fun eligibility(f: InstallFacts): SelfUpdateEligibility {
         val floor = UpdateChecks.silentTargetSdk(f.api)
-        val incoming = f.incomingTarget ?: f.targetSdk
+        // Only the verified candidate's own target counts; the installed build's target never stands in (unknown).
+        val incoming = f.incomingTarget
         val (silent, reason) = when {
             f.api < 31 -> false to "android_version"
             floor == null -> null to "android_release_unverified"
@@ -136,7 +139,7 @@ internal object InstallCapabilities {
             else -> true to "eligible"
         }
         return SelfUpdateEligibility(silent, f.api, true, f.installer, f.updateOwner, f.updatePermission,
-            f.sourcePermission, incoming, floor, reason)
+            f.sourcePermission, incoming, floor, reason, f.targetSdk)
     }
 
     /**

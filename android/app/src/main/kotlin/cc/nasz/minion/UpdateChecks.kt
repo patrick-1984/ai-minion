@@ -36,6 +36,8 @@ internal data class PendingApk(
     val packageName: String = "cc.nasz.minion",
     val size: Long = 0,
     val expiresAt: Long = 0,
+    /** The Worker's commit go-ahead (AND-38): idle again and new sessions held, or Update now. */
+    val commitOk: Boolean = false,
 ) {
     /** One install attempt belongs to exactly one staged file. */
     val key: String get() = "$id|$versionCode|$sha256"
@@ -64,6 +66,13 @@ internal object UpdateChecks {
     const val MAX_TRIES = 3
 
     private val SHA256 = Regex("[0-9a-f]{64}")
+
+    /** The restart impact of installing an update, shown inline (AND-38). */
+    fun restartImpact(sessions: Int): String = when {
+        sessions > 0 -> "Installing restarts Minion: the programs running in $sessions terminal " +
+            (if (sessions == 1) "session end" else "sessions end") + "; kept sessions come back with their windows and folders."
+        else -> "Installing restarts Minion; kept sessions come back with their windows and folders."
+    }
 
     fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 

@@ -77,8 +77,15 @@ internal class NativeWorker(private val context: Context) {
             control?.stopBridge()
             throw e
         }
-        if (token != null) {
-            runCatching { process.outputStream.use { it.write(BridgeToken.stdinLine(token).toByteArray(UTF_8)) } }
+        // D13: a fresh local key per launch, only on stdin and in this process's memory; the Worker admits the
+        // local install and files ops of the files browser (AND-02) only with it. The bridge line comes first.
+        val key = ByteArray(32).also(java.security.SecureRandom()::nextBytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        appLocalKey = key
+        runCatching {
+            process.outputStream.use {
+                if (token != null) it.write(BridgeToken.stdinLine(token).toByteArray(UTF_8))
+                it.write("$APP_LOCAL_KEY_PREFIX$key\n".toByteArray(UTF_8))
+            }
         }
         return process
     }
@@ -93,6 +100,17 @@ internal class NativeWorker(private val context: Context) {
     // for the Worker; the app shows it as FileTransferStatus.UNREADABLE so the
     // screen names the cause (AND-22) instead of a plain Off.
     // The app removes every MINION_ variable, so no environment value applies.
+    // AND-38: the Worker's remote_update as saved in its config file ("on" when none is saved, null when the file
+    // cannot be read), to reconcile it with the app's update setting.
+    fun remoteUpdate(): String? = runCatching {
+        val file = File(state, CONFIG_FILE)
+        if (!file.exists()) return@runCatching "on"
+        check(file.length() <= 1 shl 20)
+        val text = file.readText(UTF_8)
+        if (text.isBlank()) return@runCatching "on"
+        (JSONObject(text).opt("remote_update") as? String) ?: "on"
+    }.getOrNull()
+
     fun fileTransferMode(): String = runCatching {
         val file = File(state, CONFIG_FILE)
         if (!file.exists()) return@runCatching FILE_TRANSFER_ON
@@ -181,14 +199,14 @@ internal class NativeWorker(private val context: Context) {
     // (worker_app_files_local). Throws with the Worker's message when it refuses.
     fun appFiles(dir: String, cursor: String): JSONObject =
         localResult(JSONObject().put("type", "op.request").put("op", "worker_app_files_local")
-            .put("args", JSONObject().put("dir", dir).put("cursor", cursor)), 5_000)
+            .put("args", JSONObject().put("dir", dir).put("cursor", cursor).put("app_key", appLocalKey)), 5_000)
 
     // AND-02: the local Install gesture of the files browser: the ordinary install intake with the local source
     // (worker_app_install_local); the answer is the job (id, phase, reason). The Worker stages the APK before it
     // answers, so this waits longer.
     fun installLocal(path: String): JSONObject =
         localResult(JSONObject().put("type", "op.request").put("op", "worker_app_install_local")
-            .put("args", JSONObject().put("path", path).put("intent", "install")), 120_000)
+            .put("args", JSONObject().put("path", path).put("intent", "install").put("app_key", appLocalKey)), 120_000)
 
     private fun localResult(request: JSONObject, timeoutMs: Int): JSONObject {
         val frame = localCall(request, timeoutMs)
@@ -363,6 +381,11 @@ internal class NativeWorker(private val context: Context) {
     }
 
     companion object {
+        /** The stdin line prefix of the local key (agent.AppLocalKeyPrefix). */
+        private const val APP_LOCAL_KEY_PREFIX = "MINION_APP_LOCAL_KEY="
+
+        /** The local key of the Worker this process started last ("" none): memory only, never on disk. */
+        @Volatile private var appLocalKey = ""
         const val BRIDGE_ENVIRONMENT = "MINION_ADB_BRIDGE_SOCKET"
         const val MINION_FILES = "Minion files"
         const val FILE_TRANSFER_KEY = "file_transfer"

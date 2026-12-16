@@ -206,8 +206,13 @@ class MinionFilesActivity : Activity() {
                 when (MinionFilesRules.action(pkg, packageName)) {
                     RowAction.INSTALL -> actions.addView(button("Install") { install(file) })
                     RowAction.SIGNED_UPDATE -> {
-                        info.text = "${file.path} · ${MinionFilesRules.size(file.size)}\nThis is Minion: it installs only through the signed Update."
-                        actions.addView(button("Update Minion (signed)") { signedUpdate() })
+                        val v = ApkUpdater.get(this).view
+                        info.text = "${file.path} · ${MinionFilesRules.size(file.size)}\nThis is Minion: this copy is never installed. " +
+                            MinionFilesRules.signedCandidateLine(v.requestPresent, v.version, v.state, v.reason, v.offer)
+                        // Only an actionable signed candidate gets a button, named after it.
+                        if (v.offer && v.requestKey.isNotEmpty()) {
+                            actions.addView(button("Install signed update ${v.version}".trim()) { signedUpdate() })
+                        }
                     }
                 }
                 actions.addView(button("Export to Downloads") { export(file) }, row(6))
@@ -230,17 +235,12 @@ class MinionFilesActivity : Activity() {
         }
     }
 
-    // AND-02: Minion itself only through the signed Update: a staged signed update installs now; otherwise the Hub
-    // offers it (Update on the Worker page), never this file.
+    // AND-02 (D14): Minion itself only through the signed Update. The copied file is never installed; the row shows
+    // the signed candidate the Worker staged and its state, and its action is bound to that one request.
     private fun signedUpdate() {
-        val updater = ApkUpdater.get(this)
-        if (updater.view.offer) {
-            updater.installNow()
-            showMessage("Installing the signed Minion update ${updater.view.version}.")
-        } else {
-            showMessage("No signed update is staged. Minion updates itself through the signed Update from the Hub " +
-                "(Update on its Worker page); a copied Minion APK is never installed as an ordinary app.")
-        }
+        val v = ApkUpdater.get(this).view
+        showMessage(MinionFilesRules.signedCandidateLine(v.requestPresent, v.version, v.state, v.reason, v.offer))
+        if (v.offer && v.requestKey.isNotEmpty()) ApkUpdater.get(this).installNow(v.requestKey)
     }
 
     private fun export(file: FileRow) {

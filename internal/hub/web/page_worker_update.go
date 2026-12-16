@@ -244,6 +244,10 @@ func updateStatusText(st ops.WorkerUpdateStatus, target string) string {
 		text = updateProgressPrefix + target + ": installing on the device; the app restarts" + detail
 	case st.To == target && st.State == ops.UpdateStateNeedsConfirmation:
 		text = updateProgressPrefix + target + ": Android asks to confirm the update on the device (its confirmation opens on the Minion screen or from the Minion notification)"
+	case st.To == target && st.State == ops.UpdateStateWaitingApproval:
+		// AND-38: the device's legacy Ask, not an Android confirmation.
+		text = updateProgressPrefix + target + ": waits for Install update in the Minion app (the device's legacy Ask setting); " +
+			"setting Updates from the Hub on this page moves it to Hub Manual"
 	case st.State == ops.UpdateStateFailed && st.To == target:
 		text = "Update to " + target + " failed: " + friendlyUpdateError(st.Error, target)
 	case st.State == ops.UpdateStateRolledBack && st.From == target:

@@ -32,6 +32,10 @@ const (
 	UpdateStateWaitingIdle       = "waiting_idle"
 	UpdateStateInstalling        = "installing"
 	UpdateStateNeedsConfirmation = "needs_confirmation"
+	// UpdateStateWaitingApproval: the device's legacy Ask setting waits for a
+	// person to press Install update in the app (AND-38); no Android prompt
+	// exists yet. Assigning a Hub policy migrates Ask to Hub Manual.
+	UpdateStateWaitingApproval = "waiting_approval"
 )
 
 // WorkerUpdateArgs are the arguments of worker_update.

@@ -98,6 +98,12 @@ type apkRequest struct {
 	Approved  bool      `json:"approved"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	// CommitOK is the Worker's go-ahead for the commit (AND-38): set only
+	// while the Worker holds new sessions, after it found the Worker idle
+	// again (or for Update now) when the app reported ready_to_commit;
+	// cleared when the app waits again. The app commits only with it.
+	CommitOK bool       `json:"commit_ok,omitempty"`
+	CommitAt *time.Time `json:"commit_at,omitempty"`
 }
 
 // apkAppState is apk-status.json, written by the app (the fields the Worker
@@ -210,6 +216,12 @@ func apkNextAction(code string) string {
 const (
 	apkAppInstalling        = "installing"
 	apkAppNeedsConfirmation = "needs_confirmation_on_device"
+	// apkAppReady: the app checked everything and asks the Worker for the
+	// commit go-ahead (AND-38: idle again and new sessions held).
+	apkAppReady = "ready_to_commit"
+	// apkAppLocalApproval: an unmigrated legacy Ask waits for a person to
+	// press Install update in the app; no Android prompt exists yet.
+	apkAppLocalApproval = "waiting_local_approval"
 	apkAppFailed            = "failed"
 	apkAppInstalled         = "installed"
 )
@@ -397,9 +409,17 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 		return res, nil
 	}
 	if !u.busy.CompareAndSwap(false, true) {
+		// Update now advances the running job of the same release without
+		// resubmitting its APK (AND-38/39 scheduling).
+		if args.Now && u.status().To == args.Version {
+			u.apkNow.Store(true)
+			res.Accepted = true
+			return res, nil
+		}
 		res.Reason = "an update is already running"
 		return res, nil
 	}
+	u.apkNow.Store(args.Now)
 	u.setState(ops.UpdateStateDownloading, version.Version, args.Version, "")
 	failed := make(chan string, 1)
 	go u.runAPK(context.WithoutCancel(ctx), args.Version, args.Now, hub, failed)
@@ -469,39 +489,21 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *vers
 	u.setDetail(ops.UpdateStateStaged, "verified "+staged.Asset)
 	accepted()
 
+	// The real blocker is shown while it waits; new sessions are held only
+	// around the commit itself (awaitAPK), never while anything waits.
 	poll := a.timing(a.poll, apkPoll)
 	idleUntil := u.now().Add(a.timing(a.idleMax, apkIdleWaitMax))
-	for {
-		if !now {
-			idle, why := a.idle(ctx)
-			if !idle {
-				if u.now().After(idleUntil) {
-					fail("no idle moment for the update (" + why + "); use Update now")
-					return
-				}
-				u.setDetail(ops.UpdateStateWaitingIdle, why)
-				time.Sleep(poll)
-				continue
-			}
+	for !now && !u.apkNow.Load() {
+		idle, why := a.idle(ctx)
+		if idle {
+			break
 		}
-		// No new session from here on; then look once more, so none started
-		// between the check and the hold.
-		if u.holdSessions != nil {
-			u.holdSessions("the Minion app is updating")
-			held = true
+		if u.now().After(idleUntil) {
+			fail("no idle moment for the update (" + why + "); use Update now")
+			return
 		}
-		if !now {
-			if idle, why := a.idle(ctx); !idle {
-				if u.holdSessions != nil {
-					u.holdSessions("")
-					held = false
-				}
-				u.setDetail(ops.UpdateStateWaitingIdle, why)
-				time.Sleep(poll)
-				continue
-			}
-		}
-		break
+		u.setDetail(ops.UpdateStateWaitingIdle, why)
+		time.Sleep(poll)
 	}
 	// The app's readiness can have changed while the update waited.
 	if b := a.block(); b != "" {
@@ -532,6 +534,49 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *vers
 	u.awaitAPK(req, staged.Asset, held, false)
 }
 
+// grantCommit answers the app's ready_to_commit (AND-38): unless it is
+// Update now, the Worker must be idle again; it then holds new sessions,
+// looks once more and gives the go-ahead in the request. It reports whether
+// new sessions are held and why it waits otherwise.
+func (u *selfUpdate) grantCommit(req *apkRequest) (held bool, why string) {
+	a := u.apk
+	now := req.Now || u.apkNow.Load()
+	if !now {
+		if idle, w := a.idle(context.Background()); !idle {
+			return false, w
+		}
+	}
+	if u.holdSessions != nil {
+		u.holdSessions("the Minion app is updating")
+	}
+	if !now {
+		if idle, w := a.idle(context.Background()); !idle {
+			if u.holdSessions != nil {
+				u.holdSessions("")
+			}
+			return false, w
+		}
+	}
+	at := u.now()
+	req.CommitOK, req.CommitAt = true, &at
+	if err := a.writeRequest(*req); err != nil {
+		if u.holdSessions != nil {
+			u.holdSessions("")
+		}
+		return false, "cannot give the app the go-ahead: " + err.Error()
+	}
+	return true, ""
+}
+
+// revokeCommit takes the go-ahead back when the app waits again.
+func (u *selfUpdate) revokeCommit(req *apkRequest) {
+	if !req.CommitOK {
+		return
+	}
+	req.CommitOK, req.CommitAt = false, nil
+	_ = u.apk.writeRequest(*req)
+}
+
 // awaitAPK follows the app's attempt of req until it ends, the request is
 // removed or the deadlines pass. held says new sessions are held; taken that
 // the app took the request already (a request followed again after a Worker
@@ -557,28 +602,55 @@ func (u *selfUpdate) awaitAPK(req apkRequest, asset string, held, taken bool) {
 	}
 	poll := a.timing(a.poll, apkPoll)
 	installUntil := u.now().Add(a.timing(a.installMax, apkInstallMax))
+	idleUntil := u.now().Add(a.timing(a.idleMax, apkIdleWaitMax))
 	for {
 		time.Sleep(poll)
 		st, _ := a.appState()
 		if at, ok := st.attempt(req.ID); ok {
 			state, reason := at.State, at.Reason
+			release := func() {
+				if held && u.holdSessions != nil {
+					u.holdSessions("")
+				}
+				held = false
+			}
 			switch {
 			case at.final() && state != apkAppInstalled:
 				fail("the app did not install the update ("+state+"): "+reason, &at)
 				return
+			case state == apkAppReady:
+				taken = true
+				why := ""
+				if !held || !req.CommitOK {
+					held, why = u.grantCommit(&req)
+				}
+				switch {
+				case held:
+					u.setDetail(ops.UpdateStateInstalling, "the app commits "+asset)
+				case u.now().After(idleUntil):
+					fail("no idle moment for the update ("+why+"); use Update now", nil)
+					return
+				default:
+					u.setDetail(ops.UpdateStateWaitingIdle, why)
+				}
 			case state == apkAppNeedsConfirmation:
 				taken = true
 				// The install waits for a person on the device: sessions may
 				// start again meanwhile.
-				if held && u.holdSessions != nil {
-					u.holdSessions("")
-					held = false
-				}
+				release()
 				detail := "Android asks to confirm the update on the device"
 				if reason != "" {
 					detail = reason
 				}
 				u.setDetail(ops.UpdateStateNeedsConfirmation, detail)
+			case state == apkAppLocalApproval:
+				// An unmigrated legacy Ask (AND-38): a local approval in the
+				// app, never an Android confirmation.
+				taken = true
+				release()
+				u.revokeCommit(&req)
+				u.setDetail(ops.UpdateStateWaitingApproval,
+					"waits for Install update in the Minion app (the device's legacy Ask setting; assigning a Hub policy moves it to Hub Manual)")
 			case state == apkAppInstalling || state == apkAppInstalled:
 				if !taken && u.planned != nil {
 					// The app replaces this process: a planned close (AND-08).
@@ -587,9 +659,11 @@ func (u *selfUpdate) awaitAPK(req apkRequest, asset string, held, taken bool) {
 				taken = true
 				u.setDetail(ops.UpdateStateInstalling, "the app is installing "+asset)
 			case state != "":
-				// waiting_idle, waiting_throttle, waiting_approval, an attempt
-				// the app runs again: the app holds the request and says why.
+				// waiting_idle, waiting_throttle, an attempt the app runs
+				// again: no hold while it waits, the go-ahead is taken back.
 				taken = true
+				release()
+				u.revokeCommit(&req)
 				u.setDetail(ops.UpdateStateInstalling, "the app waits ("+state+") "+reason)
 			}
 		}

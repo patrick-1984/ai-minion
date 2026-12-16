@@ -52,6 +52,7 @@ internal object InstallFactsReader {
         e.permission?.let { json.put("permission", it) }
         e.sourcePermission?.let { json.put("source_permission", it) }
         e.incomingTarget?.let { json.put("incoming_target", it) }
+        e.installedTarget?.let { json.put("installed_target", it) }
         e.targetFloor?.let { json.put("target_floor", it) }
         return json
     }
@@ -61,7 +62,10 @@ internal object InstallFactsReader {
      * version code; [pending] the actions of the shared handler.
      */
     @Synchronized
-    fun publish(context: Context, f: InstallFacts, notifications: NotificationFacts, versionCode: Long, pending: List<PendingActionInfo>) {
+    fun publish(
+        context: Context, f: InstallFacts, notifications: NotificationFacts, versionCode: Long, pending: List<PendingActionInfo>,
+        askMigrated: Boolean = false,
+    ) {
         val now = System.currentTimeMillis()
         val caps = JSONObject()
         for ((name, c) in InstallCapabilities.all(f)) {
@@ -75,6 +79,9 @@ internal object InstallFactsReader {
         }
         val install = JSONObject().put("capabilities", caps).put("backend", f.backend)
         f.sourcePermission?.let { install.put("source_permission", it) }
+        // AND-37/38: the app's own update setting (a legacy "ask" makes the Hub's effective policy Manual until an
+        // administrator's assignment migrates it) and whether the Hub's Ask migration was applied here.
+        install.put("update_policy", f.policy.key).put("ask_migrated", askMigrated)
         install.put("self_update_eligibility", eligibilityJson(InstallCapabilities.eligibility(f)))
         val pkg = packageJson(f).put("version_code", versionCode)
         val notes = JSONObject()

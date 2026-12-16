@@ -1058,9 +1058,22 @@ class WorkerService : Service() {
         nextInstallFacts = now + 4_000
         runCatching {
             val u = updater.view
+            reconcileRemoteUpdate(u.policy)
             val facts = InstallFactsReader.read(this, u.policy, u.selfSigned, packageManager.canRequestPackageInstalls(), updater.incomingTarget)
             val code = runCatching { packageManager.getPackageInfo(packageName, 0).longVersionCode }.getOrDefault(0L)
-            InstallFactsReader.publish(this, facts, PendingActions.notificationFacts(this), code, PendingActions.snapshot())
+            InstallFactsReader.publish(this, facts, PendingActions.notificationFacts(this), code, PendingActions.snapshot(),
+                updater.askMigrated())
+        }
+    }
+
+    // AND-38: one effective policy: the Worker's remote_update follows the app's setting (Off is off, anything else
+    // on); a mismatch (an older build, a hand edit, a failed save) is corrected, and the Worker applies it at once.
+    private fun reconcileRemoteUpdate(policy: UpdatePolicy) {
+        val want = if (policy == UpdatePolicy.OFF) "off" else "on"
+        val saved = native.remoteUpdate() ?: return
+        if ((saved == "off") == (want == "off")) return
+        if (runCatching { native.workerCommand("config", "set", "remote_update", want) }.getOrDefault(false)) {
+            AppEvents.record(this, AppEvents.RECOVERY, "remote_update_reconciled", want)
         }
     }
 

@@ -35,6 +35,10 @@ internal data class UpdateView(
     val offer: Boolean = false,
     val sessions: Int = -1,
     val lastResult: String = "",
+    /** The signed candidate the Worker staged ("" none): its attempt key, bound by actions on it (D14). */
+    val requestKey: String = "",
+    /** The Worker still holds the request (the candidate is staged now). */
+    val requestPresent: Boolean = false,
 )
 
 /**
@@ -135,7 +139,13 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
     }
 
     /** The Install update button: starts a staged install the policy holds. */
-    fun installNow() = work.execute { safely { evaluate(userRequested = true) } }
+    fun installNow(key: String? = null) = work.execute {
+        safely {
+            // An action bound to one signed candidate never starts another one (D14).
+            if (key != null && attempt?.key != key) return@safely
+            evaluate(userRequested = true)
+        }
+    }
 
     /** The commit result from [InstallStatusReceiver], already stored in [stored] (null when storing failed). */
     fun onStatus(intent: Intent, stored: File?) = work.execute {
@@ -215,6 +225,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             // Unreadable: treated as already expired unless taken.
             expiresAt = if (expires.isBlank()) 0 else
                 runCatching { OffsetDateTime.parse(expires).toInstant().toEpochMilli() }.getOrDefault(1),
+            commitOk = json.optBoolean("commit_ok", false),
         )
     }
 
@@ -235,12 +246,15 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
     }
 
     private fun evaluate(userRequested: Boolean) {
+        migrateAsk()
         readiness()
         drainInbox()
         val p = pending()
         requestPresent = p != null
         var a = attempt
         if (p == null) {
+            // The candidate went (withdrawn or never staged): its facts go with it.
+            incomingTarget = null
             if (a != null && a.state == NEEDS_CONFIRMATION && a.sessionId >= 0) {
                 // The Worker withdrew the update while Android asks: an explicit cancellation of that one session.
                 setAttempt(a.copy(cancelRequested = true))
@@ -301,13 +315,36 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val wait = UpdateChecks.throttleWait(
             preferences.getLong(LAST_SILENT, 0), preferences.getInt(LAST_BOOT, -1), SystemClock.uptimeMillis(), bootCount(),
         )
+        // A press of Install update (legacy Ask) stays with the attempt while it waits for the go-ahead.
+        val requested = userRequested || a.state == READY && a.userRequested
         val (step, reason) = UpdateChecks.decide(
-            policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, userRequested, wait,
+            policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions, p.approved, requested, wait,
         )
-        if (step == Step.INSTALL) install(p, a, userRequested)
-        else setAttempt(a.copy(state = stateOf(step), reason = reason, reasonCode = step.name.lowercase()))
+        when {
+            step != Step.INSTALL -> setAttempt(a.copy(state = stateOf(step), reason = reason, reasonCode = step.name.lowercase()))
+            // AND-38: the commit happens only with the Worker's go-ahead (idle again, new sessions held, or Update now).
+            !p.commitOk -> setAttempt(a.copy(state = READY, reason = "waits for the Worker's go-ahead (no busy session; new sessions held)",
+                reasonCode = "waiting_commit_go_ahead", userRequested = requested))
+            else -> install(p, a, requested)
+        }
         publish()
     }
+
+    /**
+     * AND-38: the Hub migrated this device's legacy Ask (an administrator
+     * assigned a Hub policy; the Hub stores Manual): the app's policy becomes
+     * Automatic once and the migration is acknowledged in the device status.
+     * A deliberate Off is never touched.
+     */
+    private fun migrateAsk() {
+        if (preferences.getBoolean(ASK_MIGRATED, false) || !HubPolicy.migrateAsk(app)) return
+        val edit = preferences.edit().putBoolean(ASK_MIGRATED, true)
+        if (policy() == UpdatePolicy.ASK) edit.putString(POLICY, UpdatePolicy.AUTOMATIC.key)
+        edit.commit()
+    }
+
+    /** Whether the Hub's Ask migration was applied here (the acknowledgement). */
+    fun askMigrated(): Boolean = preferences.getBoolean(ASK_MIGRATED, false)
 
     private fun stateOf(step: Step) = when (step) {
         Step.OFF -> OFF
@@ -342,11 +379,12 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         // The digest the bytes must have: the one the signed checksums gave.
         val authenticated = UpdateChecks.normalizeDigest(verified.optString("sha256"))
         val facts = archiveFacts(file)
-        incomingTarget = facts?.targetSdk?.takeIf { it > 0 }
         UpdateChecks.archiveProblem(facts, p, app.packageName, installedCode, BuildConfig.SIGNING_CERT_SHA256)?.let {
             finish(a, REFUSED, "refused_by_check", it)
             return
         }
+        // AND-20: the candidate's own target, known only once the signed candidate passed its checks.
+        incomingTarget = facts?.targetSdk?.takeIf { it > 0 }
         val silent = Build.VERSION.SDK_INT >= 31
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(app.packageName)
@@ -407,6 +445,13 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
                         policy(), selfSigned, Build.VERSION.SDK_INT, liveSessions,
                         again?.approved == true, userRequested, wait,
                     )
+                    if (again?.key == p.key && step == Step.INSTALL && again.commitOk != true) {
+                        // The Worker took its go-ahead back (a session became busy, or the app waited again).
+                        session.abandon()
+                        setAttempt(a.copy(state = READY, reason = "waits for the Worker's go-ahead (no busy session; new sessions held)",
+                            reasonCode = "waiting_commit_go_ahead", sessionId = -1, tries = a.tries - 1))
+                        return
+                    }
                     if (again?.key != p.key || step != Step.INSTALL) {
                         session.abandon()
                         val withdrawn = again?.key != p.key
@@ -568,6 +613,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         val v = UpdateView(
             policy, canInstall, selfSigned, a?.state.orEmpty(), a?.version.orEmpty(),
             a?.let { reasonLine(it) }.orEmpty(), offer, liveSessions, preferences.getString(LAST_RESULT, null).orEmpty(),
+            a?.key.orEmpty(), requestPresent,
         )
         writeStatus(v, a)
         if (v != view) {
@@ -641,11 +687,11 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
     }
 
     /**
-     * The attempt state the Worker follows: waiting for the owner on this
-     * device is needs_confirmation_on_device, so the Worker allows sessions
-     * again meanwhile; the other states are reported as they are.
+     * The attempt state the Worker follows: the legacy Ask waiting for the
+     * owner's press is waiting_local_approval (AND-38: never reported as an
+     * Android confirmation); the other states are reported as they are.
      */
-    private fun workerState(a: Attempt): String = if (a.state == WAITING_APPROVAL) NEEDS_CONFIRMATION else a.state
+    private fun workerState(a: Attempt): String = if (a.state == WAITING_APPROVAL) WAITING_LOCAL_APPROVAL else a.state
 
     private fun history(a: Attempt) = runCatching {
         ensureDir()
@@ -833,14 +879,24 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         const val OS_BLOCKED = "os_blocked"
         const val ABORTED = "aborted_unknown"
         const val INCOMPATIBLE = "incompatible"
+        /** Checked and decided: waits for the Worker's commit go-ahead (AND-38). */
+        const val READY = "ready_to_commit"
+        /** What the Worker sees while the legacy Ask waits for the owner's press. */
+        const val WAITING_LOCAL_APPROVAL = "waiting_local_approval"
+        /** Set once the Hub's Ask migration was applied (AND-38); reported in the device status. */
+        const val ASK_MIGRATED = "ask_migrated"
 
         /** Not started yet (or held): the attempt runs when the policy and the Worker allow it. */
-        private val WAITING = setOf("new", WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, BLOCKED, OFF)
+        private val WAITING = setOf("new", WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, BLOCKED, OFF, READY)
         /** Ended: nothing more happens to it without a new request (a remote Retry) or the Install update button. */
         private val FINAL = setOf(INSTALLED, DECLINED, CANCELLED, REFUSED, FAILED, INTERRUPTED, OS_BLOCKED, ABORTED, INCOMPATIBLE)
         /** What ends the Worker's update (it reports the outcome and cleans up). */
         private val WORKER_FINAL = FINAL + setOf(BLOCKED, OFF)
-        private val OFFERED = setOf(WAITING_APPROVAL, WAITING_IDLE, WAITING_THROTTLE, DECLINED, FAILED, INTERRUPTED, ABORTED)
+        /**
+         * The local Install update button: only the legacy Ask's own approval (D16). Waits for idle or the
+         * throttle are the Worker's and Android's schedule; ended attempts need a fresh Hub Retry.
+         */
+        private val OFFERED = setOf(WAITING_APPROVAL)
 
         /** Results stored by the receiver that a live delivery applies right now (in this process). */
         internal val delivering: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()

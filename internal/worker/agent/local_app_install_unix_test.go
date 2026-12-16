@@ -5,7 +5,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"os"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -24,19 +27,17 @@ func TestLocalAppInstallFromTheAppsFilesBrowser(t *testing.T) {
 	ex := &Executor{}
 	ex.appInstall.Store(f.a)
 	l := localExecutor{ex: ex}
-	prev := localAppCaller
-	t.Cleanup(func() { localAppCaller = prev })
-
-	localAppCaller = func(int) bool { return false }
-	args, _ := json.Marshal(ops.AppInstallArgs{Path: "nested/dir/example.apk"})
-	if _, err := l.localAppInstall(context.Background(), args, 4242); err == nil {
-		t.Fatal("a caller that is not the app installed locally")
-	} else if ae, ok := AsAPIError(err); !ok || ae.Code != proto.CodeForbidden {
-		t.Fatalf("err = %v", err)
+	key := setAppStdin(t)
+	for _, wrong := range []string{"", strings.Repeat("0", 64), key[:63]} {
+		args := localArgs(t, ops.AppInstallArgs{Path: "nested/dir/example.apk"}, wrong)
+		if _, err := l.localAppInstall(context.Background(), args); err == nil {
+			t.Fatalf("a caller without the app's launch key (%q) installed locally", wrong)
+		} else if ae, ok := AsAPIError(err); !ok || ae.Code != proto.CodeForbidden {
+			t.Fatalf("err = %v", err)
+		}
 	}
-
-	localAppCaller = func(pid int) bool { return pid == 4242 }
-	raw, err := l.localAppInstall(context.Background(), args, 4242)
+	args := localArgs(t, ops.AppInstallArgs{Path: "nested/dir/example.apk"}, key)
+	raw, err := l.localAppInstall(context.Background(), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,13 +65,13 @@ func TestLocalAppInstallFromTheAppsFilesBrowser(t *testing.T) {
 	}
 	f.hub.mu.Unlock()
 	// The same confinement: a path out of the folder is refused.
-	bad, _ := json.Marshal(ops.AppInstallArgs{Path: "../outside.apk"})
-	if _, err := l.localAppInstall(context.Background(), bad, 4242); err == nil {
+	bad := localArgs(t, ops.AppInstallArgs{Path: "../outside.apk"}, key)
+	if _, err := l.localAppInstall(context.Background(), bad); err == nil {
 		t.Error("a path outside the Minion files folder was accepted")
 	}
 	// A local install names no Worker (it is never a forwarded Hub request).
-	named, _ := json.Marshal(ops.AppInstallArgs{Path: "nested/dir/example.apk", WorkerID: "0190f3f4-0000-7000-8000-000000000001"})
-	if _, err := l.localAppInstall(context.Background(), named, 4242); err == nil {
+	named := localArgs(t, ops.AppInstallArgs{Path: "nested/dir/example.apk", WorkerID: "0190f3f4-0000-7000-8000-000000000001"}, key)
+	if _, err := l.localAppInstall(context.Background(), named); err == nil {
 		t.Error("a local install with a Worker id was accepted")
 	}
 	// The Hub path still refuses a local caller (no origin).
@@ -90,13 +91,10 @@ func TestLocalAppFilesListsTheConfinedFolder(t *testing.T) {
 	ex := &Executor{}
 	ex.appInstall.Store(f.a)
 	l := localExecutor{ex: ex}
-	prev := localAppCaller
-	t.Cleanup(func() { localAppCaller = prev })
-	localAppCaller = func(int) bool { return true }
+	key := setAppStdin(t)
 	list := func(dir string) ops.AppInstallStatus {
 		t.Helper()
-		args, _ := json.Marshal(ops.AppInstallStatusArgs{Dir: dir})
-		raw, err := l.localAppFiles(args, 1)
+		raw, err := l.localAppFiles(localArgs(t, ops.AppInstallStatusArgs{Dir: dir}, key))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,13 +117,11 @@ func TestLocalAppFilesListsTheConfinedFolder(t *testing.T) {
 	if st := list("empty"); st.FilesState != ops.AppFilesEmpty {
 		t.Fatalf("empty = %+v", st)
 	}
-	args, _ := json.Marshal(ops.AppInstallStatusArgs{Dir: "../x"})
-	if _, err := l.localAppFiles(args, 1); err == nil {
+	if _, err := l.localAppFiles(localArgs(t, ops.AppInstallStatusArgs{Dir: "../x"}, key)); err == nil {
 		t.Error("a folder outside was listed")
 	}
-	localAppCaller = func(int) bool { return false }
-	if _, err := l.localAppFiles(nil, 1); err == nil {
-		t.Error("a caller that is not the app listed")
+	if _, err := l.localAppFiles(localArgs(t, ops.AppInstallStatusArgs{}, "")); err == nil {
+		t.Error("a caller without the app's launch key listed")
 	}
 }
 
@@ -145,12 +141,47 @@ func TestAppInstallStatusReportsInstallerAndOwner(t *testing.T) {
 	}
 }
 
-func TestLocalAppCallerReadsTheCommandLine(t *testing.T) {
-	if localAppCaller(0) || localAppCaller(-1) {
-		t.Error("no peer accepted")
+// setAppStdin plays the app's launch: the bridge token line and a fresh
+// local key on the Worker's stdin, read once; it returns the key.
+func setAppStdin(t *testing.T) string {
+	t.Helper()
+	key := strings.Repeat("ab", 32)
+	prevSrc := appStdinSource
+	appStdinSource = func() io.Reader {
+		return strings.NewReader("MINION_ADB_BRIDGE_TOKEN=\n" + AppLocalKeyPrefix + key + "\n")
 	}
-	// This test process is not the Minion app.
-	if localAppCaller(os.Getpid()) {
-		t.Error("a process that is not the app accepted")
+	appStdin.once, appStdin.lines = sync.Once{}, nil
+	t.Cleanup(func() {
+		appStdinSource = prevSrc
+		appStdin.once, appStdin.lines = sync.Once{}, nil
+	})
+	return key
+}
+
+// localArgs adds the app key to args.
+func localArgs(t *testing.T, args any, key string) json.RawMessage {
+	t.Helper()
+	b, _ := json.Marshal(args)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	m["app_key"] = key
+	out, _ := json.Marshal(m)
+	return out
+}
+
+// AND-02 (D13): the launch-scoped lines of the app's stdin: one reader takes
+// the bridge token and the local key; no key, no local app op.
+func TestAppStdinLines(t *testing.T) {
+	key := setAppStdin(t)
+	if appStdinLine(AppLocalKeyPrefix) != key || appStdinLine("MINION_ADB_BRIDGE_TOKEN=") != "" {
+		t.Fatalf("lines = %v", appStdin.lines)
+	}
+	if !appLocalKeyOK(key) || appLocalKeyOK(strings.ToUpper(key)) || appLocalKeyOK("") {
+		t.Error("key check")
+	}
+	appStdinSource = func() io.Reader { return nil }
+	appStdin.once, appStdin.lines = sync.Once{}, nil
+	if appLocalKeyOK("") || appLocalKeyOK(key) {
+		t.Error("a Worker without a launch key admitted a local app op")
 	}
 }

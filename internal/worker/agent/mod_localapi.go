@@ -348,11 +348,11 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		return raw, l.protoError(rq.Op, err)
 	}
 	if rq.Op == OpLocalAppInstall {
-		raw, err := l.localAppInstall(ctx, rq.Args, rq.PeerPID)
+		raw, err := l.localAppInstall(ctx, rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
 	if rq.Op == OpLocalAppFiles {
-		raw, err := l.localAppFiles(rq.Args, rq.PeerPID)
+		raw, err := l.localAppFiles(rq.Args)
 		return raw, l.protoError(rq.Op, err)
 	}
 	if rq.Op == OpLocalStatus && l.live != nil {

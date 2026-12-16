@@ -647,7 +647,8 @@ class MainActivity : Activity() {
     }
 
     private fun choosePolicy() {
-        val choices = UpdatePolicy.entries
+        // AND-38: Ask is the legacy choice the Hub migrates to Hub Manual; offered only while it is still the setting.
+        val choices = UpdatePolicy.entries.filter { it != UpdatePolicy.ASK || model.update.policy == UpdatePolicy.ASK }
         AlertDialog.Builder(this)
             .setTitle("Updates on this device")
             .setSingleChoiceItems(choices.map { it.label }.toTypedArray(), choices.indexOf(model.update.policy)) { dialog, which ->
@@ -680,9 +681,10 @@ class MainActivity : Activity() {
         val version = update.version
         val state = when (update.state) {
             "" -> ""
-            ApkUpdater.WAITING_APPROVAL -> "ready to install"
+            ApkUpdater.WAITING_APPROVAL -> "ready; waits for Install update (legacy Ask setting)"
             ApkUpdater.WAITING_IDLE -> "waits until the terminal sessions are idle"
-            ApkUpdater.WAITING_THROTTLE -> "waits a moment"
+            ApkUpdater.WAITING_THROTTLE -> "waits for Android's 60 s gap between silent updates"
+            ApkUpdater.READY -> "waits until no session is busy"
             ApkUpdater.INSTALLING -> "installing"
             ApkUpdater.NEEDS_CONFIRMATION -> "waits for Android's confirmation"
             ApkUpdater.INSTALLED -> "installed"
@@ -701,6 +703,10 @@ class MainActivity : Activity() {
         if (state.isNotEmpty()) {
             lines.add("Update $version: $state" + if (update.reason.isBlank() || update.state == ApkUpdater.INSTALLING) "" else
                 "\n${update.reason}")
+            // AND-38: the restart impact inline, instead of a confirmation dialog.
+            if (update.requestPresent && update.state !in setOf(ApkUpdater.INSTALLED, ApkUpdater.INSTALLING)) {
+                lines.add(UpdateChecks.restartImpact(update.sessions))
+            }
         } else if (update.lastResult.isNotBlank()) {
             lines.add(update.lastResult)
         }

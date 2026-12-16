@@ -85,4 +85,26 @@ internal object MinionFilesRules {
         bytes >= 1L shl 10 -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
         else -> "$bytes bytes"
     }
+
+    /**
+     * The passive line about Minion's signed candidate (D14): the version and
+     * state of the update the Worker staged, or that none is staged and how
+     * one comes (the Hub's Update); never an install of a copied file.
+     */
+    fun signedCandidateLine(present: Boolean, version: String, state: String, reason: String, actionable: Boolean): String {
+        if (!present || state.isEmpty()) {
+            return "No signed Minion update is staged; the Hub's Update (or Automatic from the Hub) stages and installs one."
+        }
+        val v = version.ifBlank { "update" }
+        val what = when (state) {
+            ApkUpdater.WAITING_APPROVAL -> if (actionable) "staged and waits for your Install update" else "staged"
+            ApkUpdater.READY -> "staged, waits until no session is busy"
+            ApkUpdater.WAITING_THROTTLE -> "staged, waits for Android's 60 s gap between silent updates"
+            ApkUpdater.INSTALLING -> "installing"
+            ApkUpdater.NEEDS_CONFIRMATION -> "waits for Android's confirmation"
+            ApkUpdater.INSTALLED -> "installed"
+            else -> state.replace('_', ' ')
+        }
+        return "Signed Minion $v: $what" + if (reason.isBlank()) "." else " ($reason)."
+    }
 }

@@ -44,6 +44,17 @@ internal object PendingActionRules {
     fun byToken(actions: Collection<PendingActionInfo>, token: String?): PendingActionInfo? =
         if (token.isNullOrEmpty()) null else actions.firstOrNull { it.token == token && !it.launched }
 
+    /**
+     * What a resume launches: with a notification token only the action it
+     * names (a stale or consumed token launches nothing, never another job's
+     * confirmation); without one, the oldest action not launched yet.
+     */
+    fun toLaunch(actions: Collection<PendingActionInfo>, token: String?, unlocked: Boolean): PendingActionInfo? = when {
+        !unlocked -> null
+        !token.isNullOrEmpty() -> byToken(actions, token)
+        else -> onResume(actions, true)
+    }
+
     /** Whether to post (or post again) the notification of [a]: not launched, not delivered yet. */
     fun shouldNotify(a: PendingActionInfo, deliverable: Boolean): Boolean = !a.launched && !a.notified && deliverable
 
@@ -121,10 +132,7 @@ internal object PendingActions {
         app = context.applicationContext
         launcher = launch
         val unlocked = runCatching { !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked }.getOrDefault(true)
-        val pick = synchronized(this) {
-            PendingActionRules.byToken(entries.values.map { it.info }, token)
-                ?: PendingActionRules.onResume(entries.values.map { it.info }, unlocked)
-        }
+        val pick = synchronized(this) { PendingActionRules.toLaunch(entries.values.map { it.info }, token, unlocked) }
         if (pick != null && unlocked) launchNow(pick.key)
         postNotifications()
     }

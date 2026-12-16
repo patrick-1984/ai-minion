@@ -16,11 +16,29 @@ object HubPolicy {
 
     private val schema = Regex("\"schema\"\\s*:\\s*1\\s*[,}]")
     private val unattended = Regex("\"unattended\"\\s*:\\s*(true|false)")
+    private val migrateAsk = Regex("\"migrate_ask\"\\s*:\\s*(true|false)")
 
     /** Whether [text] (the file's content) says the device is unattended. */
     fun parseUnattended(text: String): Boolean {
         if (!schema.containsMatchIn(text)) return false
         return unattended.find(text)?.groupValues?.get(1) == "true"
+    }
+
+    /**
+     * Whether [text] says the Hub migrated this device's legacy Ask (AND-38):
+     * an administrator assigned a Hub policy, the Hub stored Manual, and the
+     * app's own policy becomes Automatic once.
+     */
+    fun parseMigrateAsk(text: String): Boolean {
+        if (!schema.containsMatchIn(text)) return false
+        return migrateAsk.find(text)?.groupValues?.get(1) == "true"
+    }
+
+    /** Whether this app's Worker state carries the Hub's Ask migration. */
+    fun migrateAsk(context: Context): Boolean = try {
+        parseMigrateAsk(File(stateDir(context), RELATIVE_PATH).readText())
+    } catch (_: Exception) {
+        false
     }
 
     /** Whether the Worker's state directory [stateDir] says unattended. */

@@ -85,6 +85,8 @@ type selfUpdate struct {
 	exe      string
 	// block is why the Worker cannot update itself; empty when it can.
 	block string
+	// liveBlock re-reads it on every use (nil: block as read at start).
+	liveBlock func() string
 	// installer builds the verified updater for one run.
 	installer func() (releaseInstaller, error)
 	// hubRange is the protocol range of the connected Hub (nil: unknown).
@@ -113,6 +115,9 @@ type selfUpdate struct {
 	busy atomic.Bool
 	mu   sync.Mutex
 	st   ops.WorkerUpdateStatus
+	// apkNow: Update now was asked for the running Android update (AND-38/39:
+	// it advances the waiting job, the commit needs no idle moment).
+	apkNow atomic.Bool
 	// apkRequest is the id of the last Android update request, whose
 	// attempt the status reports (under mu).
 	apkRequest string
@@ -270,8 +275,12 @@ func (u *selfUpdate) handleUpdate(ctx context.Context, rq Request) (any, error) 
 // blockReason is why the Worker cannot update itself now, "" when it can: the
 // fixed reason of the install, then (Android) the app's readiness.
 func (u *selfUpdate) blockReason() string {
-	if u.block != "" {
-		return u.block
+	block := u.block
+	if u.liveBlock != nil {
+		block = u.liveBlock()
+	}
+	if block != "" {
+		return block
 	}
 	if u.apk != nil {
 		return u.apk.block()

@@ -49,6 +49,7 @@ func TestUpdateStatusTextAndroidStates(t *testing.T) {
 		ops.UpdateStateWaitingIdle:       "waiting until no client is attached and no agent is busy (verified minion-android-0.24.0.apk)",
 		ops.UpdateStateInstalling:        "installing on the device",
 		ops.UpdateStateNeedsConfirmation: "Android asks to confirm the update on the device",
+		ops.UpdateStateWaitingApproval:   "waits for Install update in the Minion app",
 	} {
 		got := updateStatusText(ops.WorkerUpdateStatus{State: state, To: to, Detail: "verified minion-android-0.24.0.apk"}, to)
 		if !isUpdateProgress(got) || !strings.Contains(got, want) {

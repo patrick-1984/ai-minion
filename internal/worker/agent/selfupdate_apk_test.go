@@ -109,6 +109,19 @@ func (f *apkFixture) waitState(t *testing.T, state string) ops.WorkerUpdateStatu
 	return ops.WorkerUpdateStatus{}
 }
 
+func (f *apkFixture) waitCommitOK(t *testing.T, want bool) apkRequest {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if r, ok := f.u.apk.readRequest(); ok && r.CommitOK == want {
+			return r
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("commit_ok never %v", want)
+	return apkRequest{}
+}
+
 func (f *apkFixture) request(t *testing.T) apkRequest {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -146,11 +159,20 @@ func TestAPKUpdateWaitsForIdleAndHandsOver(t *testing.T) {
 	if len(f.staged) != 1 || f.staged[0].CurrentCode != 2_300_999 || f.staged[0].HubRange == nil {
 		t.Errorf("stage options = %+v", f.staged)
 	}
-	if len(f.holds) == 0 || f.holds[len(f.holds)-1] == "" {
-		t.Errorf("sessions not held at the handover: %q", f.holds)
+	// AND-38: new sessions are held only around the commit, not while the app checks or waits.
+	if len(f.holds) != 0 {
+		t.Errorf("sessions held at the handover: %q", f.holds)
 	}
 	f.mu.Unlock()
 	f.waitState(t, ops.UpdateStateInstalling)
+	// The app asks for the go-ahead; the Worker is idle, holds sessions and grants it.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady}})
+	f.waitCommitOK(t, true)
+	f.mu.Lock()
+	if len(f.holds) == 0 || f.holds[len(f.holds)-1] == "" {
+		t.Errorf("sessions not held for the commit: %q", f.holds)
+	}
+	f.mu.Unlock()
 	// The app reports a failure: the Worker withdraws, cleans up and frees.
 	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppFailed, Reason: "INSTALL_FAILED_UPDATE_INCOMPATIBLE"}})
 	st = f.waitState(t, ops.UpdateStateFailed)
@@ -462,5 +484,72 @@ func TestAPKStatusReportsInstallerAndOwner(t *testing.T) {
 	b, _ := json.Marshal(st)
 	if strings.Contains(string(b), "update_owner") || !strings.Contains(string(b), `"installer":"com.android.packageinstaller"`) {
 		t.Errorf("wire = %s", b)
+	}
+}
+
+// AND-38/39 scheduling: the commit go-ahead needs an idle Worker again (the
+// real blocker is shown), the hold is taken only for it and released when
+// the app waits again; Update now advances the waiting job without a new
+// download and grants the go-ahead while busy.
+func TestAPKCommitGoAheadAndUpdateNow(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0"}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	// Busy when the app is ready: no go-ahead, no hold, the blocker shown.
+	f.idle.Store(`a client is attached to session "a"`)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppReady}})
+	st := f.waitState(t, ops.UpdateStateWaitingIdle)
+	if !strings.Contains(st.Detail, "attached") {
+		t.Errorf("blocker = %+v", st)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if r, _ := f.u.apk.readRequest(); r.CommitOK {
+		t.Fatal("go-ahead while busy")
+	}
+	f.mu.Lock()
+	for _, h := range f.holds {
+		if h != "" {
+			t.Errorf("held while busy: %q", f.holds)
+		}
+	}
+	f.mu.Unlock()
+	// Update now advances this job: no second download, the go-ahead while busy.
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true})
+	if err != nil || !res.Accepted {
+		t.Fatalf("update now = %+v, %v", res, err)
+	}
+	f.waitCommitOK(t, true)
+	f.mu.Lock()
+	if len(f.staged) != 1 {
+		t.Errorf("Update now downloaded again: %d", len(f.staged))
+	}
+	f.mu.Unlock()
+	// The app waits again (the silent throttle): hold released, go-ahead taken back.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "waiting_throttle", Reason: "waiting 30 s before the next silent update"}})
+	f.waitCommitOK(t, false)
+	f.mu.Lock()
+	if f.holds[len(f.holds)-1] != "" {
+		t.Errorf("hold kept while the app waits: %q", f.holds)
+	}
+	f.mu.Unlock()
+	if st := f.u.status(); !strings.Contains(st.Detail, "waiting 30 s") {
+		t.Errorf("throttle not visible: %+v", st)
+	}
+}
+
+// AND-38: an unmigrated legacy Ask is reported as a local approval in the
+// app, never as an Android confirmation.
+func TestAPKLegacyAskIsNotAnAndroidConfirmation(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: apkAppLocalApproval}})
+	st := f.waitState(t, ops.UpdateStateWaitingApproval)
+	if strings.Contains(st.Detail, "Android") || !strings.Contains(st.Detail, "Ask") {
+		t.Errorf("legacy Ask = %+v", st)
 	}
 }
