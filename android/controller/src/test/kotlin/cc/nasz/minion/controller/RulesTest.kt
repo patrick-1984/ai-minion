@@ -23,6 +23,12 @@ class RulesTest {
         assertTrue(InstallRules.decide("org.example.app", 2, listOf(a), emptyList(), absent, "update_only") is InstallDecision.Refuse)
         assertTrue(InstallRules.decide("cc.nasz.minion", 2, listOf(a), emptyList(), absent, "install") is InstallDecision.Refuse)
         assertTrue(InstallRules.decide("cc.nasz.minion.controller", 2, listOf(a), emptyList(), absent, "install") is InstallDecision.Refuse)
+        // A signed upgrade of the controller itself: the release certificate and a higher version only.
+        val ctl = Lookup.Visible(Installed(1, listOf(a)))
+        assertEquals(InstallDecision.Install, InstallRules.decide("cc.nasz.minion.controller", 2, listOf(a), emptyList(), ctl, "install", a))
+        assertTrue(InstallRules.decide("cc.nasz.minion.controller", 2, listOf(b), emptyList(), ctl, "install", a) is InstallDecision.Refuse)
+        assertTrue(InstallRules.decide("cc.nasz.minion.controller", 1, listOf(a), emptyList(), ctl, "reinstall", a) is InstallDecision.Refuse)
+        assertTrue(InstallRules.decide("cc.nasz.minion", 9, listOf(a), emptyList(), ctl, "install", a) is InstallDecision.Refuse)
         val v1 = Lookup.Visible(Installed(1, listOf(a)))
         assertEquals(InstallDecision.Install, InstallRules.decide("org.example.app", 2, listOf(a), emptyList(), v1, "update_only"))
         assertTrue(InstallRules.decide("org.example.app", 2, listOf(b), emptyList(), v1, "install") is InstallDecision.Refuse)

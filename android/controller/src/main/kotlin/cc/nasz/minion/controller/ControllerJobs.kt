@@ -138,7 +138,7 @@ class ControllerJobs private constructor(context: Context) {
                 file.delete()
                 return finishNow(ControllerJob(jobId, generation, "refused"), "refused", ControllerContract.CODE_REFUSED, "Android cannot read the APK", sha256)
             }
-            when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), intent)) {
+            when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), intent, BuildConfig.SIGNING_CERT_SHA256)) {
                 is InstallDecision.Refuse -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "refused"), "refused", ControllerContract.CODE_REFUSED, d.reason, sha256, archive) }
                 is InstallDecision.Fail -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "failed"), "failed", "lookup_failed", d.reason, sha256, archive) }
                 InstallDecision.AlreadyInstalled -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "already_installed"), "already_installed", "already_installed", "", sha256, archive) }
@@ -179,7 +179,7 @@ class ControllerJobs private constructor(context: Context) {
         }
         val archive = archive(File(job.staged))
             ?: return finishNow(job, "failed", ControllerContract.CODE_STAGING, "the private copy is gone", facts.sha256)
-        when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), p.intent)) {
+        when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), p.intent, BuildConfig.SIGNING_CERT_SHA256)) {
             is InstallDecision.Refuse -> return finishNow(job, "refused", ControllerContract.CODE_REFUSED, d.reason, facts.sha256, archive)
             is InstallDecision.Fail -> return finishNow(job, "failed", "lookup_failed", d.reason, facts.sha256, archive)
             InstallDecision.AlreadyInstalled -> return finishNow(job, "already_installed", "already_installed", "", facts.sha256, archive)

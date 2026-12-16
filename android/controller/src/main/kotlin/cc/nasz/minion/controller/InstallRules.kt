@@ -26,11 +26,29 @@ object InstallRules {
     const val INTENT_INSTALL = "install"
     const val INTENT_UPDATE_ONLY = "update_only"
     const val INTENT_REINSTALL = "reinstall"
-    val OWN_PACKAGES = setOf("cc.nasz.minion", "cc.nasz.minion.controller")
+    const val WORKER = "cc.nasz.minion"
+    const val CONTROLLER = "cc.nasz.minion.controller"
 
-    fun decide(packageName: String, versionCode: Long, signers: List<String>, lineage: List<String>, lookup: Lookup, intent: String): InstallDecision {
+    /**
+     * [releaseSigner] is the release certificate (BuildConfig.SIGNING_CERT_SHA256). The Minion app updates through
+     * its own signed self-update; the controller itself is upgraded through this managed path only with an APK
+     * signed with the release certificate and a higher version code (a signed upgrade, never a downgrade or a
+     * reinstall).
+     */
+    fun decide(packageName: String, versionCode: Long, signers: List<String>, lineage: List<String>, lookup: Lookup, intent: String,
+               releaseSigner: String = ""): InstallDecision {
         if (packageName.isBlank()) return InstallDecision.Refuse("Android cannot read the APK")
-        if (packageName in OWN_PACKAGES) return InstallDecision.Refuse("Minion and its controller update through their own signed update path")
+        if (packageName == WORKER) return InstallDecision.Refuse("Minion updates through its own signed update path")
+        if (packageName == CONTROLLER) {
+            val installed = (lookup as? Lookup.Visible)?.app
+            return when {
+                releaseSigner.isEmpty() || signers.map { it.lowercase() } != listOf(releaseSigner.lowercase()) ->
+                    InstallDecision.Refuse("a controller upgrade must be signed with Minion's release certificate")
+                installed == null -> InstallDecision.Refuse("the controller is not installed")
+                versionCode <= installed.versionCode -> InstallDecision.Refuse("a controller upgrade needs a higher version code")
+                else -> InstallDecision.Install
+            }
+        }
         if (signers.isEmpty()) return InstallDecision.Refuse("the APK has no signer")
         val installed = when (lookup) {
             is Lookup.Failed -> return InstallDecision.Fail("could not look up the installed $packageName: ${lookup.reason}")
