@@ -13,7 +13,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 
 	"github.com/patrick-1984/ai-minion/internal/controllerauth"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -160,11 +159,9 @@ func (a *AppJobs) verifyPackagesResult(ctx context.Context, workerID string, arg
 		res.Canonical = nil
 		return
 	}
-	err := errors.New("no controller result")
 	if c := a.ctl.Load(); c != nil {
 		if ctl, ok, rerr := c.st.AndroidController(ctx, workerID); rerr == nil && ok && res.Controller != nil {
-			var got ops.DevicePackagesResult
-			if got, err = verifiedPackagesResult(ctl.KeySPKI, args, res.Controller, res.Canonical); err == nil {
+			if got, err := verifiedPackagesResult(ctl.KeySPKI, args, res.Controller, res.Canonical); err == nil {
 				got.Verified, got.Controller, got.Canonical = true, res.Controller, res.Canonical
 				*res = got
 				return
