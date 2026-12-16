@@ -235,3 +235,28 @@ func TestRestrictCommittingBetweenThePolicyReadAndTheRegistrationEndsTheConnecti
 	}
 	eventually(t, "the Worker to be online again", func() bool { return h.svc.Registry().IsOnline(w.ID) })
 }
+
+// Contract C1: the welcome carries the Unattended preset of an approved
+// Worker, read on every connect; a Worker without it gets none.
+func TestWelcomeCarriesTheUnattendedPreset(t *testing.T) {
+	h := newTestHub(t, nil)
+	rs, err := NewRestrictions(RestrictionsConfig{Store: h.st, Unattended: h.st, Connections: h.svc.Registry()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.svc.UsePolicy(rs.Policy)
+	key := newKey(t)
+	w := h.enrol(key, "owner-1", "tablet")
+	welcome, sess := connectOnline(t, h, key)
+	if welcome.Policy.Unattended {
+		t.Fatalf("a new Worker is unattended: %+v", welcome.Policy)
+	}
+	_ = sess.Close()
+	eventually(t, "the Worker to go offline", func() bool { return !h.svc.Registry().IsOnline(w.ID) })
+	if _, _, err := h.st.SetWorkerUnattended(context.Background(), w.ID, true, false, "admin-1"); err != nil {
+		t.Fatal(err)
+	}
+	if welcome, _ = connectOnline(t, h, key); !welcome.Policy.Unattended || welcome.Policy.PreviewOnly {
+		t.Fatalf("welcome of an unattended Worker = %+v", welcome.Policy)
+	}
+}

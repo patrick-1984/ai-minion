@@ -36,7 +36,7 @@ type Store interface {
 // Decider decides the file action of a transfer on its target session;
 // *authz.Authorizer implements it.
 type Decider interface {
-	DecideFile(ctx context.Context, p authz.Principal, direction string, res authz.SessionResource) (owner string, basis authz.FileBasis, err error)
+	DecideFile(ctx context.Context, p authz.Principal, direction string, res authz.Resource) (owner string, basis authz.FileBasis, err error)
 }
 
 // Auditor records audit events; *audit.Log implements it.

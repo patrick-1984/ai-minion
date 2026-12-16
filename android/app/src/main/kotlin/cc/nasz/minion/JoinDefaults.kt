@@ -13,6 +13,6 @@ internal object JoinDefaults {
     const val SHARING =
         "Joining also shares this device's terminal sessions with the Hub: the people the Hub lets operate this Worker " +
             "(its owner, the administrators and the access they grant) can see and type into shared sessions, and " +
-            "their content passes through the Hub. Turn off \"Share terminal sessions with the Hub\" on the main screen " +
-            "to stop sharing."
+            "their content passes through the Hub. Choose \"Change sharing\" on the main screen, or Sharing on the Worker " +
+            "page in the Hub, to stop sharing."
 }

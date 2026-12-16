@@ -585,6 +585,7 @@ func CleanFacts(f transport.WorkerFacts) transport.WorkerFacts {
 	out.SessionsListErrorCode, out.SessionsListError = cleanReason(f.SessionsListErrorCode, f.SessionsListError, transport.ListErrorText, maxUpdateBlock)
 	out.DebugRemote = f.DebugRemote
 	out.LoginStartupOutdated = f.LoginStartupOutdated
+	out.LocalPreviewOnly, out.NewSessionsOff = f.LocalPreviewOnly, f.NewSessionsOff
 	switch f.HubCheck {
 	// code: checked by the exchange of an invitation code (epic E1); tls: a
 	// verified TLS certificate of the Hub's address (self-registration).

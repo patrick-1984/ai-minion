@@ -3,6 +3,10 @@ List audit log events, newest first.
 This is a Hub operation: it needs a Hub (MINION_HUB_URL and MINION_API_KEY_FILE) and is not served by the local control socket. A Worker forwards only workers_list to its Hub, never this operation.
 Accepted actions: manage.
 
+Who can refuse it:
+  - the Hub: it authorizes every call by the caller's standing (owner, administrator, an API key whose actions name manage) or a grant, and refuses with forbidden or not_found;
+  - an MCP client: this is no tool of minion mcp; use the CLI or the Hub's web pages.
+
 Usage:
   minion audit_list [flags]
 

@@ -1,0 +1,9 @@
+{{/* The Unattended panel of the Worker detail page (contract C1): one administrator action assigns or removes the preset of an Android Worker. */}}
+{{define "worker_unattended_panel"}}{{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p>{{range .Warnings}}<p class="help">{{.}}</p>{{end}}</div>
+{{end}}<p class="help" data-unattended="{{.Unattended}}">{{if .Unattended}}<strong>Unattended.</strong> This device is managed from the Hub with nobody at it: it keeps its connection with the screen off, allows hidden sessions unless a choice here refuses them, and shares diagnostics with its owner and administrators.{{else}}Not unattended. Install, Update, Logs, Files and terminals work without this preset; it keeps a dedicated device reachable and manageable with nobody at it.{{end}}</p>
+{{if .Admin}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#unattended-panel" hx-swap="innerHTML" hx-disabled-elt="find button" aria-label="Unattended preset of {{.Worker}}" data-key="unattended-{{.WorkerID}}">
+  {{if .Unattended}}<input type="hidden" name="unattended" value="false"><button type="submit" class="btn btn-secondary" data-control="unattended-remove">Remove Unattended</button>
+  {{else}}<input type="hidden" name="unattended" value="true"><button type="submit" class="btn" data-control="unattended-assign">Make unattended</button>
+  {{end}}</form>
+{{else}}<p class="help">Only an administrator can change this.</p>
+{{end}}{{end}}

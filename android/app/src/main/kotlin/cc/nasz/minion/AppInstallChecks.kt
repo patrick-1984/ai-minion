@@ -103,6 +103,10 @@ internal object AppInstallChecks {
         // A dot-named APK is an APK like any other (AND-36): the Worker lists
         // and accepts it.
         if (!file.name.lowercase().endsWith(".apk") || file.name == ".apk") return "the file is not an .apk file"
+        // The folder itself must be the directory, never a link put in its
+        // place (the Go Worker refuses a linked root leaf the same way); a
+        // link in a system ancestor such as /data/user/0 is resolved.
+        if (Files.isSymbolicLink(filesDir.toPath())) return "the staging folder of the jobs is a link"
         val dir = runCatching { filesDir.canonicalFile }.getOrNull() ?: return "the staging folder of the jobs cannot be resolved"
         // The path as written must already be inside the folder (the folder's
         // own path may contain a system link such as /data/user/0).

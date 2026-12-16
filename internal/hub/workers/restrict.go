@@ -20,9 +20,20 @@ type PolicyStore interface {
 
 var _ PolicyStore = (*store.Store)(nil)
 
+// UnattendedSource reads the Unattended preset of a Worker (contract C1);
+// *store.Store implements it.
+type UnattendedSource interface {
+	IsWorkerUnattended(ctx context.Context, workerID string) (bool, error)
+}
+
+var _ UnattendedSource = (*store.Store)(nil)
+
 // RestrictionsConfig configures [NewRestrictions]. Store is required.
 type RestrictionsConfig struct {
 	Store PolicyStore
+	// Unattended adds the Unattended preset to the welcome policy; nil
+	// delivers none.
+	Unattended UnattendedSource
 	// Connections ends the connection of an online Worker whose policy
 	// changed, so that its reconnect reads the new policy; nil leaves it
 	// connected until it reconnects by itself.
@@ -39,6 +50,7 @@ type RestrictionsConfig struct {
 // the Hub sends.
 type Restrictions struct {
 	st    PolicyStore
+	unatt UnattendedSource
 	conns Disconnector
 	audit Auditor
 	log   *slog.Logger
@@ -49,7 +61,7 @@ func NewRestrictions(cfg RestrictionsConfig) (*Restrictions, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("workers: the restriction service needs a store")
 	}
-	r := &Restrictions{st: cfg.Store, conns: cfg.Connections, audit: cfg.Auditor, log: cfg.Logger}
+	r := &Restrictions{st: cfg.Store, unatt: cfg.Unattended, conns: cfg.Connections, audit: cfg.Auditor, log: cfg.Logger}
 	if r.log == nil {
 		r.log = slog.Default()
 	}
@@ -64,7 +76,13 @@ func (r *Restrictions) Policy(ctx context.Context, w store.WorkerRow) (Policy, e
 	if err != nil {
 		return Policy{}, fmt.Errorf("workers: read policy: %w", err)
 	}
-	return Policy{PreviewOnly: on}, nil
+	pol := Policy{PreviewOnly: on}
+	if r.unatt != nil && !w.Pending {
+		if pol.Unattended, err = r.unatt.IsWorkerUnattended(ctx, w.ID); err != nil {
+			return Policy{}, fmt.Errorf("workers: read the unattended preset: %w", err)
+		}
+	}
+	return pol, nil
 }
 
 // RestrictResult tells what a policy change did.

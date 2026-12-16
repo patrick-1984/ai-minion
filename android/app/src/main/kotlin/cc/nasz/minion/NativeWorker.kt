@@ -89,7 +89,9 @@ internal class NativeWorker(private val context: Context) {
 
     // The local file transfer switch as the Worker reads it at every request
     // (config.ResolveFileTransfer): the value saved in the config file, on when
-    // none is saved, off when the file cannot be read or holds another value.
+    // none is saved. A file that cannot be read or holds another value is off
+    // for the Worker; the app shows it as FileTransferStatus.UNREADABLE so the
+    // screen names the cause (AND-22) instead of a plain Off.
     // The app removes every MINION_ variable, so no environment value applies.
     fun fileTransferMode(): String = runCatching {
         val file = File(state, CONFIG_FILE)
@@ -99,10 +101,10 @@ internal class NativeWorker(private val context: Context) {
         if (text.isBlank()) return@runCatching FILE_TRANSFER_ON
         when (val value = JSONObject(text).opt(FILE_TRANSFER_KEY)) {
             null -> FILE_TRANSFER_ON
-            is String -> value.takeIf { it in FILE_TRANSFER_MODES } ?: FILE_TRANSFER_OFF
-            else -> FILE_TRANSFER_OFF
+            is String -> value.takeIf { it in FILE_TRANSFER_MODES } ?: FileTransferStatus.UNREADABLE
+            else -> FileTransferStatus.UNREADABLE
         }
-    }.getOrDefault(FILE_TRANSFER_OFF)
+    }.getOrDefault(FileTransferStatus.UNREADABLE)
 
     fun provision(
         server: String?, code: String?, share: String, acceptUsage: Boolean, register: Boolean = false, hubKey: String? = null,

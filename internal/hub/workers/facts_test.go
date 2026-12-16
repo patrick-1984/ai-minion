@@ -60,3 +60,11 @@ func TestCleanFactsKeepsTheOutdatedLoginStartup(t *testing.T) {
 		t.Fatal("invented")
 	}
 }
+
+// AND-25: the Worker's own restrictions pass through as display facts.
+func TestCleanFactsKeepsLocalRestrictions(t *testing.T) {
+	f := CleanFacts(transport.WorkerFacts{LocalPreviewOnly: true, NewSessionsOff: true})
+	if !f.LocalPreviewOnly || !f.NewSessionsOff {
+		t.Fatalf("facts = %+v", f)
+	}
+}

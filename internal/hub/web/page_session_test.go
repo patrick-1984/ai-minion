@@ -660,7 +660,7 @@ func TestSendTextCallsSendTextWithAFreshRequestID(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("POST = %d", rec.Code)
 		}
-		mustHave(t, rec.Body.String(), `class="result result-info"`, "<strong>Text:</strong> Delivered.")
+		mustHave(t, rec.Body.String(), `class="result result-info"`, "<strong>Text:</strong> Typed: the text is in the input line; Enter was not pressed.")
 		a := argsOf(f, ops.OpSendText, i)
 		id, _ := a["request_id"].(string)
 		if !ops.ValidUUIDv7(id) || ids[id] {
@@ -695,7 +695,7 @@ func TestSendTextEventsTellTheBrowserToRefreshAndClearTheBox(t *testing.T) {
 func TestSendTextWithEnterIsOneAtomicSubmit(t *testing.T) {
 	s, f := sessionOps(t)
 	rec := post(t, s, "/s/pi-1/minion-1/text", sessUser, url.Values{"text": {"ls"}, "enter": {"1"}})
-	mustHave(t, rec.Body.String(), "<strong>Text:</strong> Delivered.")
+	mustHave(t, rec.Body.String(), "<strong>Text:</strong> Submitted: the text was typed and Enter was pressed.")
 	mustNotHave(t, rec.Body.String(), "Key Enter")
 	if n := len(f.called(ops.OpSendKeys)); n != 0 {
 		t.Fatalf("send_keys was called %d times; the Enter belongs to the send_text call", n)

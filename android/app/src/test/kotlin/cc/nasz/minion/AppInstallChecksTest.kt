@@ -77,6 +77,38 @@ class AppInstallChecksTest {
         assertEquals("the APK path contains a link", AppInstallChecks.requestProblem(request("${linkedDir.path}/app.apk"), dir))
     }
 
+    // AND-01: the same fixture as the Go test: the app's data path goes
+    // through a link in a system ancestor (/data/user/0 -> /data/data). The
+    // APK is accepted by either spelling of the folder; a linked root leaf,
+    // an inner link, traversal and a replaced file are refused.
+    @Test fun symlinkedParentIsResolvedAndTheLeafIsNot() {
+        val data = temp.newFolder("data")
+        val real = File(data, "app/home/Minion files").apply { mkdirs() }
+        val user0 = File(temp.root, "user0")
+        Files.createSymbolicLink(user0.toPath(), data.toPath())
+        val configured = File(user0, "app/home/Minion files")
+        val file = apk(real, "notepad.apk")
+        assertNull(AppInstallChecks.requestProblem(request("${configured.path}/notepad.apk"), configured))
+        assertNull(AppInstallChecks.requestProblem(request(file.path), configured))
+        // Linked root leaf.
+        val leaf = File(data, "app/home/leaf")
+        Files.createSymbolicLink(leaf.toPath(), real.toPath())
+        assertEquals("the Minion files folder is a link",
+            AppInstallChecks.requestProblem(request("${File(user0, "app/home/leaf").path}/notepad.apk"), File(user0, "app/home/leaf")))
+        // Inner link and traversal.
+        val outside = apk(temp.newFolder("outside"), "evil.apk")
+        Files.createSymbolicLink(File(real, "inner.apk").toPath(), outside.toPath())
+        assertEquals("the APK path contains a link", AppInstallChecks.requestProblem(request("${configured.path}/inner.apk"), configured))
+        assertEquals("the APK path is not plain",
+            AppInstallChecks.requestProblem(request("${configured.path}/../../outside/evil.apk"), configured))
+        // Replaced: other bytes (size) and then a link in its place.
+        file.writeBytes(ByteArray(12))
+        assertEquals(AppInstallChecks.CHANGED, AppInstallChecks.requestProblem(request("${configured.path}/notepad.apk"), configured))
+        file.delete()
+        Files.createSymbolicLink(file.toPath(), outside.toPath())
+        assertEquals("the APK path contains a link", AppInstallChecks.requestProblem(request("${configured.path}/notepad.apk"), configured))
+    }
+
     @Test fun folderIsNotARegularFile() {
         val dir = folder()
         val sub = File(dir, "x.apk").apply { mkdirs() }

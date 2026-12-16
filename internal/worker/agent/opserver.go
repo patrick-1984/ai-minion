@@ -795,7 +795,7 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		// The map replaces origin.grant and origin.shell_ok: the Worker reads
 		// the rule from its map and not the Hub's flag.
 		mrq = &policymap.Request{Op: f.Op, Origin: *origin, Session: targetSession(args), Actions: f.Actions,
-			PromptOnly: promptArgs(f.Op, args)}
+			PromptOnly: promptArgs(f.Op, args), WorkerScope: ops.IsWorkerScopedFileOp(f.Op, args)}
 		d, err := policymap.Evaluate(m, *mrq)
 		if err == nil && prompt != nil {
 			// The Hub admitted the send_text only as a submitted prompt (a

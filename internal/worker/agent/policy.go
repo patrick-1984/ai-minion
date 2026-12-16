@@ -77,6 +77,9 @@ func (p *Policy) SetHubPreviewOnly(on bool) { p.hubPreviewOnly.Store(on) }
 // HubPreviewOnly reports whether the Hub restricts this Worker to preview.
 func (p *Policy) HubPreviewOnly() bool { return p.hubPreviewOnly.Load() }
 
+// LocalPreviewOnly reports the Worker's own preview_only restriction.
+func (p *Policy) LocalPreviewOnly() bool { return p.previewOnly.Load() }
+
 // PreviewOnly reports whether the Worker is preview-only: the local setting
 // or the Hub's restriction. Local restrictions always win, because the Hub can
 // only add a restriction, never remove the local one.

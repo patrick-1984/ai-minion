@@ -146,3 +146,15 @@ func TestClaudeAppSessionsListTakesAWorkerID(t *testing.T) {
 		t.Fatal("the catalog's sessions_list took a worker_id")
 	}
 }
+
+// AND-40: a read-only server says that this client, not the Hub, leaves out
+// the write tools; with writes allowed it does not.
+func TestReadOnlyInstructionsNameTheClientLayer(t *testing.T) {
+	ro := connect(t, Config{Backend: newFake()}).InitializeResult().Instructions
+	if !strings.Contains(ro, "read-only") || !strings.Contains(ro, "--allow-writes") || !strings.Contains(ro, "the Hub would still decide") {
+		t.Fatalf("read-only instructions %q", ro)
+	}
+	if rw := connect(t, Config{Backend: newFake(), AllowWrites: true}).InitializeResult().Instructions; strings.Contains(rw, "read-only") {
+		t.Fatalf("writable instructions %q", rw)
+	}
+}

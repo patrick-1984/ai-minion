@@ -134,7 +134,9 @@ internal data class Registration(
                     if (approveUrl.isBlank()) "" else "\nWith a Hub account of your own you can approve it at $approveUrl\n" +
                         "(you will be asked for the confirmation code above).",
             )
-            else -> Screen(status, "The registration ended (${stateText(state)})." + if (error.isBlank()) "" else "\n$error")
+            // AND-30: an ended request says how to recover; joining again is offered on the same screen.
+            else -> Screen(status, "The registration ended (${stateText(state)})." + (if (error.isBlank()) "" else "\n$error") +
+                "\n" + RECOVERY)
         }
     }
 
@@ -152,6 +154,7 @@ internal data class Registration(
         const val STOPPED = "stopped"
         const val DEVICE = "device"
         const val PAGE = "page"
+        const val RECOVERY = "Join again below: Sign in to a Hub, Use an invitation code (no camera needed) or Scan QR code."
 
         /** Only an http or https address goes to the browser. */
         fun browsable(address: String): Boolean =

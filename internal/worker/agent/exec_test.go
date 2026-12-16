@@ -1797,3 +1797,47 @@ func TestDisplayOnlyAgentKindNeverAuthorizesInput(t *testing.T) {
 		t.Fatalf("%d writes reached the pane", n)
 	}
 }
+
+// AND-26: the intentional Send to a displayed shell (shell=true) is a normal
+// write there, not a forced one; it never lifts the guard of an open dialog,
+// never submits to a busy agent, and on a pane that is no shell it changes
+// nothing.
+func TestSendTextShellLiftsOnlyTheShellGuard(t *testing.T) {
+	for _, c := range []struct {
+		name, kind, state string
+		want              ops.Outcome
+		reason            proto.Code
+	}{
+		{"shell", ops.PaneKindShell, ops.PaneStateStable, ops.OutcomeDelivered, ""},
+		// A busy shell gets the text typed, not submitted (never submit to a busy pane).
+		{"shell busy", ops.PaneKindShell, ops.PaneStateBusy, ops.OutcomePartial, proto.CodeBusy},
+		{"agent dialog", "agent:claude", ops.PaneStateDialog, ops.OutcomeFailedNotSent, proto.CodeDialogOpen},
+		{"agent stable", "agent:claude", ops.PaneStateStable, ops.OutcomeDelivered, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			ref := e.host.addSession("work", "prog")
+			e.host.setScreen(ref, "screen")
+			e.cls.set("prog", c.kind, c.state)
+			args := sendText("work", "echo hi", false)
+			args.Shell, args.Submit = true, true
+			res := e.mustWrite(ops.OpSendText, args)
+			if res.Outcome != c.want || res.Forced || res.Reason != string(c.reason) {
+				t.Fatalf("result = %+v", res)
+			}
+		})
+	}
+	// A busy agent with shell=true is typed, not submitted (as without it).
+	e := newEnv(t)
+	ref := e.host.addSession("work", "claude")
+	e.host.setScreen(ref, "screen")
+	e.cls.set("claude", "agent:claude", ops.PaneStateBusy)
+	args := sendText("work", "go", false)
+	args.Shell, args.Submit = true, true
+	if res := e.mustWrite(ops.OpSendText, args); res.Forced || res.Note == "" {
+		t.Fatalf("busy agent = %+v", res)
+	}
+	if len(e.host.keys()) != 0 {
+		t.Fatalf("Enter pressed on a busy agent: %v", e.host.keys())
+	}
+}
