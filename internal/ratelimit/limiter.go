@@ -49,7 +49,7 @@ const (
 	// PolicyRetireUnknown guards the retirement of a Worker key that the Hub
 	// does not know (proto.FeatureWorkerRetireV1), which writes a tombstone
 	// and a line of the withdrawal list for any key: by client address and,
-	// with the empty target, for the whole Hub. A refused retirement is
+	// with one fixed target, for the whole Hub. A refused retirement is
 	// repeated by the Worker later.
 	PolicyRetireUnknown Policy = "retire_unknown"
 )

@@ -532,42 +532,54 @@ func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (j
 	// A retry of a write goes to the target its first attempt resolved to
 	// (call_pin.go).
 	id := pinKey(f.Op, obj)
-	digest := sha256.Sum256(f.Args)
 	if id != "" {
-		t, ok, err := c.pins.lookup(id, f.Op, f.SourceSession, digest)
+		t, ok, bind, err := c.pins.acquire(ctx, id, f.Op, f.SourceSession, sha256.Sum256(f.Args))
 		if err != nil {
 			return nil, err
 		}
 		if ok {
 			return withTarget(obj, t)
 		}
+		// This attempt makes the first binding; a concurrent attempt of the
+		// same write waits for it.
+		var bound *ops.Target
+		defer func() { bind(bound) }()
+		b, t, err := c.resolveText(ctx, l, f, obj)
+		if err == nil {
+			bound = &t
+		}
+		return b, err
 	}
+	b, _, err := c.resolveText(ctx, l, f, obj)
+	return b, err
+}
+
+// resolveText resolves the target given as text in obj with target_resolve
+// and returns the arguments with the resolved target and that target.
+func (c *CallClient) resolveText(ctx context.Context, l *Link, f callFrame, obj map[string]json.RawMessage) (json.RawMessage, ops.Target, error) {
 	rf := callFrame{Type: proto.TypeOpRequest, Op: ops.OpTargetResolve, RequestID: ops.NewUUIDv7(),
 		APIKey: f.APIKey, SourceSession: f.SourceSession}
 	var err error
 	op, _ := json.Marshal(f.Op)
 	if rf.Args, err = json.Marshal(map[string]json.RawMessage{"target": obj["target"], "op": op}); err != nil {
-		return nil, proto.NewError(proto.CodeInvalidArgument, "the target cannot be encoded")
+		return nil, ops.Target{}, proto.NewError(proto.CodeInvalidArgument, "the target cannot be encoded")
 	}
 	var raw json.RawMessage
 	if err := c.runRequest(ctx, l, rf, false, nil, func(body json.RawMessage) { raw = body }); err != nil {
 		if lost := (*CallLostError)(nil); errors.As(err, &lost) {
-			return nil, proto.NewError(proto.CodeWorkerOffline, "the connection to the Hub ended before it resolved the target; nothing of the call was sent")
+			return nil, ops.Target{}, proto.NewError(proto.CodeWorkerOffline, "the connection to the Hub ended before it resolved the target; nothing of the call was sent")
 		}
-		return nil, err
+		return nil, ops.Target{}, err
 	}
 	var t ops.Target
 	if json.Unmarshal(raw, &t) != nil || t.WorkerID == "" || t.Validate() != nil {
-		return nil, proto.NewError(proto.CodeInternal, "the Hub resolved the target into a target this Worker cannot read")
+		return nil, ops.Target{}, proto.NewError(proto.CodeInternal, "the Hub resolved the target into a target this Worker cannot read")
 	}
 	b, err := withTarget(obj, t)
 	if err != nil {
-		return nil, err
+		return nil, ops.Target{}, err
 	}
-	if id != "" {
-		c.pins.put(id, f.Op, f.SourceSession, digest, t)
-	}
-	return b, nil
+	return b, t, nil
 }
 
 // withTarget returns the arguments obj with the member target set to t.

@@ -598,10 +598,84 @@ func TestCallSignRetryKeepsTarget(t *testing.T) {
 	}
 	callTo(5, renamed)
 
-	// Once the target no longer keeps the result, the retry is a new write.
+	// pipe_send: the Hub keeps the message (7 days), so the pin outlives the
+	// result cache of a target.
 	now = now.Add(writePinTTL)
 	if err := c.Do(ctx, ops.OpPipeSend, args, nil); err != nil {
 		t.Fatal(err)
 	}
-	callTo(7, renamed)
+	callTo(6, first)
+
+	// Once the Hub no longer keeps the message, the retry is a new write.
+	now = now.Add(pipeSendPinTTL)
+	if err := c.Do(ctx, ops.OpPipeSend, args, nil); err != nil {
+		t.Fatal(err)
+	}
+	callTo(8, renamed)
+}
+
+// TestCallSignConcurrentRetryKeepsTarget: two overlapping attempts of one
+// signed write (the same request id) bind one target: the second waits for the
+// resolution of the first and goes to the same target, also when the name
+// resolves elsewhere by then (finding D13b).
+func TestCallSignConcurrentRetryKeepsTarget(t *testing.T) {
+	key, self := signKey(t), ops.NewUUIDv7()
+	first := ops.Target{WorkerID: ops.NewUUIDv7(), SessionName: "main"}
+	renamed := ops.Target{WorkerID: ops.NewUUIDv7(), SessionName: "main"}
+	var mu sync.Mutex
+	resolves := 0
+	resolving, release := make(chan struct{}), make(chan struct{})
+	h := startCallHub(t, func(st *transport.Stream, req map[string]json.RawMessage) {
+		var op string
+		_ = json.Unmarshal(req["op"], &op)
+		if op == ops.OpTargetResolve {
+			mu.Lock()
+			resolves++
+			n := resolves
+			mu.Unlock()
+			r := renamed
+			if n == 1 {
+				close(resolving)
+				<-release
+				r = first
+			}
+			reply(st, map[string]any{"type": proto.TypeOpResult, "result": r})
+			return
+		}
+		reply(st, map[string]any{"type": proto.TypeOpResult, "result": ops.WriteResult{Outcome: ops.OutcomeDelivered}})
+	})
+	c := NewCallClient(CallConfig{})
+	_, end := signLink(t, h, c, HubWelcome{CallSignV1: true}, self, key)
+	defer end()
+
+	ctx := WithSourceSession(context.Background(), "agent")
+	args := map[string]any{"request_id": ops.NewUUIDv7(), "target": "main", "text": "hi"}
+	errs := make(chan error, 2)
+	go func() { errs <- c.Do(ctx, ops.OpPipeSend, args, nil) }()
+	<-resolving
+	go func() { errs <- c.Do(ctx, ops.OpPipeSend, args, nil) }()
+	time.Sleep(100 * time.Millisecond) // the second attempt reaches the pin
+	close(release)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	n := resolves
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d target resolutions, want 1", n)
+	}
+	for _, call := range requestsOf(h) {
+		var op string
+		_ = json.Unmarshal(call["op"], &op)
+		if op != ops.OpPipeSend {
+			continue
+		}
+		var got ops.PipeSendArgs
+		if err := json.Unmarshal(call["args"], &got); err != nil || got.Target != first {
+			t.Fatalf("an attempt went to %s, want %v", call["args"], first)
+		}
+	}
 }
