@@ -20,6 +20,9 @@ internal object AppJobState {
     const val CANCELLED = "cancelled"
     const val EXPIRED = "expired"
     const val INTERRUPTED = "interrupted"
+    /** Recreation (D3): the lost session is being closed; then it is closed and the Worker is asked for a replacement. */
+    const val CLOSING = "closing_session"
+    const val RECREATE = "recreate_requested"
 
     val FINAL = setOf(INSTALLED, ALREADY_INSTALLED, REFUSED, FAILED, DECLINED, CANCELLED, EXPIRED, INTERRUPTED)
 
@@ -210,6 +213,22 @@ internal object AppJobRules {
             !stagedExists -> Recovery.Interrupt(abandon, "the staged copy of the APK is gone")
             else -> Recovery.Recreate(abandon)
         }
+    }
+
+    /** A step of closing a lost session before a recreation (D3). */
+    enum class Close { Inactive, Retry, GiveUp }
+
+    /** Max attempts to close a lost session before the job ends. */
+    const val CLOSE_ATTEMPTS = 5
+
+    /**
+     * Whether a lost session is confirmed inactive (Android no longer knows
+     * it after it was abandoned), should be closed again, or will not close.
+     */
+    fun closeStep(sessionLive: Boolean, attempts: Int): Close = when {
+        !sessionLive -> Close.Inactive
+        attempts >= CLOSE_ATTEMPTS -> Close.GiveUp
+        else -> Close.Retry
     }
 
     /**

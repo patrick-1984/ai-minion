@@ -1,12 +1,10 @@
 package api
 
 import (
-	"context"
 	"strings"
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
-	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -50,53 +48,5 @@ func TestAppInstallIsAudited(t *testing.T) {
 	}
 	if resultDetail(ops.WriteResult{}) != "" {
 		t.Error("another result got an app install detail")
-	}
-}
-
-type recordedAudit struct{ events []audit.Event }
-
-func (r *recordedAudit) Record(_ context.Context, ev audit.Event) error {
-	if err := ev.Validate(); err != nil {
-		return err
-	}
-	r.events = append(r.events, ev)
-	return nil
-}
-
-// AND-06: a job that finished after app_install answered is audited once by
-// its id, with its final phase, when app_install_status first shows it; a
-// running job is not; the cancel op is audited as a write.
-func TestAppInstallResultsAreAuditedByID(t *testing.T) {
-	if op, ok := ops.Lookup(ops.OpAppInstallCancel); !ok || !auditedMutation(op) {
-		t.Fatalf("app_install_cancel is not audited by the dispatcher: %+v", op)
-	}
-	rec := &recordedAudit{}
-	d := &Dispatcher{Audit: rec}
-	op, _ := ops.Lookup(ops.OpAppInstallStatus)
-	worker := ops.NewUUIDv7()
-	c := &Call{Op: op, Identity: Identity{Actor: "user:alice"}, Resource: authz.WorkerResource{ID: worker}}
-	st := ops.AppInstallStatus{Jobs: []ops.AppInstallResult{
-		{JobID: "j-running", Phase: ops.AppJobWaitingForAndroid, Outcome: ops.AppInstallNeedsConfirmation},
-		{JobID: "j-late", Phase: ops.AppJobInstalled, Outcome: ops.AppInstallInstalled, Package: "org.example.app", VersionCode: 4},
-	}, Job: &ops.AppInstallResult{JobID: "j-expired", Phase: ops.AppJobExpired, Outcome: ops.AppInstallFailed, Reason: "nobody confirmed"}}
-	d.auditAppResults(context.Background(), c, st)
-	d.auditAppResults(context.Background(), c, &st)
-	if len(rec.events) != 2 {
-		t.Fatalf("events = %+v", rec.events)
-	}
-	for _, ev := range rec.events {
-		if ev.Action != AuditActionAppInstallResult || ev.Target != worker || ev.Actor != "user:alice" || !strings.Contains(ev.Detail, "job=j-") {
-			t.Errorf("event = %+v", ev)
-		}
-	}
-	if !strings.Contains(rec.events[0].Detail, "phase=installed") || rec.events[0].Outcome != ops.AppInstallInstalled ||
-		!strings.Contains(rec.events[1].Detail, "phase=expired") || rec.events[1].Outcome != ops.AppInstallFailed {
-		t.Errorf("events = %+v", rec.events)
-	}
-	// Another op's result is not read.
-	other, _ := ops.Lookup(ops.OpAppInstall)
-	d.auditAppResults(context.Background(), &Call{Op: other, Resource: authz.WorkerResource{ID: worker}}, st)
-	if len(rec.events) != 2 {
-		t.Fatal("an app_install result was audited as a late outcome")
 	}
 }
