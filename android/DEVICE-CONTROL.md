@@ -1,17 +1,21 @@
 # Device control (on-device adb): Android side and bridge protocol
 
 Design: `docs/minion-android-adb/DESIGN.md` v2 (sections 2-5, 9, 10) with the K0 desk corrections.
-This file is the contract between the app (Kotlin, `cc.nasz.minion.devicecontrol`) and the Go Worker (WP G1).
+This file is the contract between the device control side (Kotlin, `cc.nasz.minion.devicecontrol`, since Release B
+in the Minion controller `cc.nasz.minion.controller`, its own app UID) and the Go Worker (WP G1). The Minion app only
+relays the bridge socket to the controller; "the app" below means the controller's device control unless it says
+the Minion app.
 
 ## Build flag (compiled in, off)
 
 | Build | Device control |
 |---|---|
-| any build without `-PminionDeviceControl=true` (all normal releases) | `BuildConfig.DEVICE_CONTROL = false`. No provider, no screen, no `SYSTEM_ALERT_WINDOW`, no `libminion_spake2.so`, no bridge socket, no token, no `MINION_ADB_BRIDGE_SOCKET`. The Kotlin classes are compiled in but unreachable (no manifest entry, the only UI button is behind the constant). |
-| `-PminionDeviceControl=true` (gate RC, release or debug) | Overlay manifest `app/src/deviceControl/AndroidManifest.xml` is merged; the SPAKE2 JNI shim is built for `arm64-v8a` and `armeabi-v7a`. Still off until the owner enables it on the device. Needs API 31+. |
+| the Minion app (Worker) | Never has device control parts: no provider, no screen, no `SYSTEM_ALERT_WINDOW`, no `libminion_spake2.so`, no adb key. It keeps the bridge socket and relays each connection to the controller (`BridgeRelay.kt`). |
+| the Minion controller, release (`scripts/android/build-controller-apk.sh`, `-PminionDeviceControl=true`) | Overlay manifest `controller/src/deviceControl/AndroidManifest.xml` is merged; the SPAKE2 JNI shim is built for `arm64-v8a` and `armeabi-v7a`; the adb key and pairing live in the controller's UID. Still off until the owner enables it on the device. Needs API 31+. |
+| the controller, development build without the NDK | `BuildConfig.DEVICE_CONTROL = false`: no device control parts. |
 
 ```
-./gradlew :app:assembleRelease -PminionDeviceControl=true [-PminionBoringsslDir=<checkout of 0.20261020.0>]
+./gradlew :controller:assembleRelease -PminionDeviceControl=true [-PminionBoringsslDir=<checkout of 0.20261020.0>]
 ./gradlew :app:testDebugUnitTest -PminionSpake2HostLib=<host build>/libminion_spake2.so   # host build: see app/src/main/cpp/CMakeLists.txt
 ```
 
@@ -47,17 +51,20 @@ bridge then tries TLS; if TLS is not there either, the legacy failure is reporte
 |---|---|---|
 | `MINION_BINARY` | tmux server, Worker, panes (every start) | `<nativeLibraryDir>/libminion.so` (changes on APK update) |
 | `ENV` | same | `r/minion.shrc`: `alias minion='"$MINION_BINARY"'`, then sources `~/.mkshrc` if present |
-| `MINION_ADB_BRIDGE_SOCKET` | Worker only, flag builds only | `<noBackupFilesDir>/r/minion/adb-bridge.sock` |
+| `MINION_ADB_BRIDGE_SOCKET` | Worker only, only when the controller has device control and handed out a token | `<noBackupFilesDir>/r/minion/adb-bridge.sock` (the Minion app's relay) |
 
-Token: in flag builds the app writes exactly one line to the Worker's stdin at launch and closes stdin:
-`MINION_ADB_BRIDGE_TOKEN=<64 lowercase hex>\n`. A new token and a new socket for every Worker start. Read it only
+Token: the controller makes the token; the Minion app writes exactly one line to the Worker's stdin at launch
+(before its own local key line) and closes stdin: `MINION_ADB_BRIDGE_TOKEN=<64 lowercase hex>\n`. A new token and
+a new socket for every Worker start. Read it only
 when `MINION_ADB_BRIDGE_SOCKET` is set. Never log it, never put it in an event. It is not a security boundary
 (same uid, design 5); it stops accidental use.
 
 ## Socket
 
-Filesystem Unix stream socket, mode 0600 in a 0700 directory; the app accepts only peers with its own uid.
-One operation per connection; the client opens a new connection per call. At most 8 operations at once
+Filesystem Unix stream socket, mode 0600 in a 0700 directory, served by the Minion app's relay (`BridgeRelay.kt`),
+which accepts only peers with its own uid and hands each connection to the controller as one end of a socket pair
+over Binder (`TX_BRIDGE_CONNECT`). The relay holds no secret and decides nothing: the token check, the adb key, the
+pairing and the adb connection are the controller's. One operation per connection; the client opens a new connection per call. At most 8 operations at once
 (`busy` otherwise).
 
 Frame: `u32 big-endian n` (1 .. 1 MiB + 1), `u8 channel`, `n-1` payload bytes.
@@ -99,7 +106,7 @@ or legacy adb seen), `AWAITING_AUTHORIZATION` (legacy: "Allow debugging?" is on 
 `ENDPOINT_UNVERIFIED`, `READY`. `transport` is set while connected (`legacy-loopback` also while the TV asks);
 `port` is 5555 for legacy.
 
-Error codes (the CLI maps all of them to exit 255 with the message): `bad_token`, `bad_request`, `busy`,
+Error codes (the CLI maps all of them to exit 255 with the message): `bad_token`, `bad_request`, `busy`, `bridge_start_failed`,
 `not_available`, `disabled`, `shared`, `not_paired`, `needs_authorization` (legacy: confirm the TV dialog),
 `needs_wifi`, `ambiguous` (several local adb endpoints;
 the message says to enter the connection port), `endpoint_unverified`, `timeout`, `internal`.
@@ -122,22 +129,31 @@ The app never enables on a request from the socket; there is no `enable` op.
 
 ## What the app does on its own
 
-- Enable only on the device (confirm text of design 5) and only while the Worker reports `share.mode = none`.
-  While enabled the app's share switch is refused; if the report shows sharing on, the app disables (fail closed).
-- Pairing: overlay keypad (`TYPE_APPLICATION_OVERLAY`, `FLAG_SECURE`, 3 min), code in a `CharArray` only, wiped
-  after use, never sent to the Worker, never logged. `_adb-tls-pairing._tcp` NSD hint prefills the port.
+- Enable only on the device and only while the Worker reports `share.mode = none` (the Minion app passes the share
+  state to the controller, `TX_BRIDGE_SHARE`). Enable acts at once; the statement of design 5 is shown inline on the
+  screen, with no second dialog. While enabled the app's share switch is refused; if the report shows sharing on,
+  device control disables (fail closed).
+- Pairing: **Pair Wireless debugging** is offered before Enable and enables first. On a phone or tablet Settings
+  opens beside the screen and a dialog asks for the six-digit code and the pairing port. On a TV with "Display over
+  other apps" allowed for the controller, the overlay keypad (`TYPE_APPLICATION_OVERLAY`, `FLAG_SECURE`, 3 min) sits
+  over Settings. The code lives in a `CharArray` only, is wiped after use, never sent to the Worker, never logged.
+  `_adb-tls-pairing._tcp` NSD hint prefills the port.
+- Errors: a transport error during the handshake keeps the pairing and retries with a fresh discovery; only
+  Android's refusal of the key ends it. A paired TLS connection is preferred over a pending TV dialog, a failed port
+  is set aside for a while, and a bridge that could not start is reported as `bridge_start_failed`.
 - Connection: legacy adb on `127.0.0.1:5555` first (above); then `_adb-tls-connect._tcp` NSD records filtered to this device's own interface addresses, or the
   manual connection port (wins when set); several local candidates = `ambiguous`, never auto-dialled. Dials only
   `127.0.0.1`. No port scan, no `tcpip:`, no setting writes.
 - Provenance (design 4.4) on every new connection: `content call --uri content://cc.nasz.minion.adbprobe
-  --method prove --arg <128-bit nonce>`; `ProvenanceProvider` accepts only `Binder.getCallingUid() == 2000` with
+  --method prove --arg <128-bit nonce>`; `ProvenanceProvider` (in the controller) accepts only `Binder.getCallingUid() == 2000` with
   the pending nonce; READY only if seen within 5 s and the shell exited 0.
-- Key: AndroidKeyStore RSA-2048, purpose SIGN, digests SHA-256 + NONE, signature paddings PSS + PKCS1, encryption
-  padding NONE (K0 Q2); fallback `state/adb/adbkey` (0600) with the warning text in `key_warning`.
-- Audit: app-side events (`enable`, `disable`, `pair`, `authorize` (legacy TV dialog: `pending`, `ok`,
+- Key: AndroidKeyStore RSA-2048 of the controller, purpose SIGN, digests SHA-256 + NONE, signature paddings PSS +
+  PKCS1, encryption padding NONE (K0 Q2); fallback `state/adb/adbkey` (0600) in the controller's private storage
+  with the warning text in `key_warning`. Terminals of the device (the Minion app's UID) cannot read either.
+- Audit: controller-side events (`enable`, `disable`, `pair`, `authorize` (legacy TV dialog: `pending`, `ok`,
   `denied:not_allowed`), `provenance`, `revoked`) with their `transport` are appended as JSON lines to
-  `state/adb/audit.log` (0600) with `actor=local`, `session=app`; no codes, keys, commands or output. The Worker
-  (G3) owns rotation and mirroring.
+  `state/adb/audit.log` (0600) in the controller's private storage with `actor=local`, `session=app`; no codes,
+  keys, commands or output. The Worker keeps its own operation audit in its `state/adb/audit.log` (G3).
 
 ## Needs the device (gate, design 9)
 
