@@ -162,13 +162,16 @@ func (a *AppJobs) verifyPackagesResult(ctx context.Context, workerID string, arg
 	if c := a.ctl.Load(); c != nil {
 		if ctl, ok, rerr := c.st.AndroidController(ctx, workerID); rerr == nil && ok && res.Controller != nil {
 			if got, err := verifiedPackagesResult(ctl.KeySPKI, args, res.Controller, res.Canonical); err == nil {
-				got.Verified, got.Controller, got.Canonical = true, res.Controller, res.Canonical
+				// The decoded result with the statement; the bytes are not
+				// sent on a second time (frame budget, recheck new 4).
+				got.Verified, got.Controller, got.Canonical = true, res.Controller, nil
 				*res = got
 				return
 			}
 		}
 	}
 	res.Backend, res.Effective, res.Packages, res.Truncated, res.Power, res.Canonical = "", nil, nil, false, nil, nil
+	res.OpID, res.Action, res.Package = args.OpID, args.Action, args.Package
 	if res.Outcome == ops.DevicePackagesOK || res.Outcome == "" {
 		res.Outcome, res.ReasonCode = ops.DevicePackagesFailed, ops.DeviceReasonUnverified
 		res.Reason = "the Worker reported an outcome the controller did not sign; nothing is claimed"

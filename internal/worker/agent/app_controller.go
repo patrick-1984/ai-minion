@@ -320,7 +320,9 @@ func (a *appInstaller) handleDevicePackages(ctx context.Context, rq Request) (an
 	for {
 		if b, err := os.ReadFile(filepath.Join(dir, resName)); err == nil && len(b) <= 4<<20 {
 			var got ops.DevicePackagesResult
-			if json.Unmarshal(b, &got) == nil && got.OpID == args.OpID {
+			// The controller may relay only its canonical bytes (no op_id
+			// beside them): the Hub decodes and checks those (recheck new 4).
+			if json.Unmarshal(b, &got) == nil && (got.OpID == args.OpID || got.OpID == "" && len(got.Canonical) > 0) {
 				got.Action, got.Package, got.Verified = args.Action, args.Package, false
 				return got, nil
 			}

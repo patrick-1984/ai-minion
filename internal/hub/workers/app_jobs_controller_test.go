@@ -10,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -445,5 +446,58 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 	row, _, _ := st.AppInstallJob(ctx, w.ID, "j-d")
 	if row.SHA256 != chosen {
 		t.Fatalf("the chosen digest was replaced by the staged one: %+v", row)
+	}
+}
+
+// Recheck new 4 (Hub half): the controller relays a package result once, as
+// its canonical bytes only. The Hub decodes those alone (no structured
+// duplicate needed), and a supported 2,000-entry inventory with long names
+// fits the 1 MiB stream frame both as the Worker's relay and as the Hub's
+// answer.
+func TestCanonicalOnlyLargeInventory(t *testing.T) {
+	ctx := context.Background()
+	worker := ops.NewUUIDv7()
+	k, spki := newControllerKey(t)
+	cs := &fakeControllerStore{bindings: map[string]store.ControllerBindingRow{},
+		ctl: map[string]store.AndroidControllerRow{worker: {WorkerID: worker, BindingID: "b-1", KeySPKI: spki, KeyID: controllerauth.KeyID(spki)}}}
+	aj := NewAppJobs(&fakeAppJobStore{rows: map[string]store.AppInstallJobRow{}, workers: map[string]store.WorkerRow{}}, &fakeAppAudit{}, nil, nil)
+	aj.SetController(cs, newCtlHub(t).signer(), nil)
+	args := ops.DevicePackagesArgs{WorkerID: worker, Action: ops.DevicePackagesList, OpID: ops.NewUUIDv7()}
+
+	yes := true
+	full := ops.DevicePackagesResult{OpID: args.OpID, Action: args.Action, Backend: ops.DeviceBackendOwner, Outcome: ops.DevicePackagesOK}
+	for i := range ops.DevicePackagesMaxListed {
+		full.Packages = append(full.Packages, ops.DevicePackage{Package: fmt.Sprintf("org.example.%031d", i), VersionCode: int64(i + 1),
+			VersionName: strings.Repeat("v", 80), Hidden: &yes, Enabled: &yes, State: "hidden"})
+	}
+	canonical, _ := json.Marshal(full)
+	stmt := signed(t, k, proto.ControllerPurposeResult, proto.ControllerResultPayload{V: 1, Op: proto.ControllerOpPackages, ID: args.OpID,
+		KeyID: controllerauth.KeyID(spki), Outcome: ops.DevicePackagesOK, AtMS: 1, ResultSHA256: controllerauth.CanonicalResultDigest(canonical)})
+
+	// What the Worker relays: the bytes and the statement, nothing else.
+	relay := ops.DevicePackagesResult{Canonical: canonical, Controller: stmt}
+	relayed, _ := json.Marshal(relay)
+	if len(relayed) >= proto.StreamFrameLimit {
+		t.Fatalf("the relay is %d bytes, over the frame limit", len(relayed))
+	}
+	var res ops.DevicePackagesResult
+	if err := json.Unmarshal(relayed, &res); err != nil {
+		t.Fatal(err)
+	}
+	res.Action, res.Package = args.Action, args.Package // as the Worker sets them
+	aj.verifyPackagesResult(ctx, worker, args, &res)
+	if !res.Verified || res.Outcome != ops.DevicePackagesOK || len(res.Packages) != ops.DevicePackagesMaxListed || res.Canonical != nil ||
+		res.Controller == nil || res.Packages[1999].State != "hidden" {
+		t.Fatalf("decoded = verified %v outcome %s packages %d canonical %d", res.Verified, res.Outcome, len(res.Packages), len(res.Canonical))
+	}
+	answer, _ := json.Marshal(res)
+	if len(answer) >= proto.StreamFrameLimit {
+		t.Fatalf("the Hub's answer is %d bytes, over the frame limit", len(answer))
+	}
+	// Canonical-only bytes that do not match the statement: nothing claimed.
+	bad := ops.DevicePackagesResult{Canonical: canonical[:len(canonical)-1], Controller: stmt}
+	aj.verifyPackagesResult(ctx, worker, args, &bad)
+	if bad.Verified || bad.Outcome != ops.DevicePackagesFailed || bad.Packages != nil || bad.OpID != args.OpID {
+		t.Fatalf("bad bytes = %+v", bad)
 	}
 }

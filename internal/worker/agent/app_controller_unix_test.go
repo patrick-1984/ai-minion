@@ -333,3 +333,34 @@ func (f fakeFileInfo) Mode() fs.FileMode  { return 0o600 }
 func (f fakeFileInfo) ModTime() time.Time { return time.Time{} }
 func (f fakeFileInfo) IsDir() bool        { return false }
 func (f fakeFileInfo) Sys() any           { return nil }
+
+// Recheck new 4: a controller answer that carries only the canonical bytes
+// and the statement (no op_id beside them) is relayed to the Hub as it is.
+func TestDevicePackagesRelayCanonicalOnly(t *testing.T) {
+	f := newAppFixture(t)
+	a := f.a
+	a.wait = 2 * time.Second
+	op := ops.NewUUIDv7()
+	args := ops.DevicePackagesArgs{Action: ops.DevicePackagesList, OpID: op,
+		Authorization: &proto.ControllerAuthorization{Payload: []byte("p"), Sig: []byte("s"), HubCert: []byte("c")}}
+	dir := filepath.Join(a.ctlDir(), controllerOpsDir)
+	canonical := []byte(`{"op_id":"` + op + `","action":"list","outcome":"ok"}`)
+	go func() {
+		for range 400 {
+			if _, err := os.Stat(filepath.Join(dir, op+".json")); err == nil {
+				_ = writeJSONFile(dir, op+".result.json", ops.DevicePackagesResult{Canonical: canonical,
+					Controller: &proto.ControllerSigned{Payload: []byte("r"), Sig: []byte("s")}})
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	}()
+	out, err := a.handleDevicePackages(context.Background(), appRequest(ops.OpDevicePackages, args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := out.(ops.DevicePackagesResult)
+	if string(r.Canonical) != string(canonical) || r.Controller == nil || r.Action != "list" || r.Outcome == ops.DevicePackagesFailed {
+		t.Fatalf("relayed = %+v", r)
+	}
+}
