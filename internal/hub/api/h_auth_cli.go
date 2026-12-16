@@ -11,7 +11,10 @@ package api
 //     secret and the sign-in to show: the device sign-in that the Hub runs at
 //     the provider (address and sign-in code), or, when device login is not
 //     available and on a Hub without an identity provider (local accounts),
-//     the Hub page /login/cli/{id} with a code.
+//     the Hub page /login/cli/{id} with a code. A device sign-in also
+//     carries the Hub page as an alternative (page_url, page_code), for a
+//     person with a local Hub account on a Hub with an identity provider:
+//     whichever of the two completes first signs the command line in.
 //   - POST /api/v1/auth/cli/poll {id, secret}: pending (with the sign-in to
 //     show, which may have changed to the Hub page), refused with a reason,
 //     or once the login key. A poller without the secret learns nothing.
@@ -146,6 +149,13 @@ type CLISignInView struct {
 	// URL is the Hub page and Code the code to type there (page method).
 	URL  string `json:"url,omitempty"`
 	Code string `json:"code,omitempty"`
+	// PageURL and PageCode are the Hub page and its code as an alternative
+	// to the device sign-in (device method): a person with a local Hub
+	// account confirms there instead. A command line that does not know them
+	// ignores them; the page keeps the same code when the device sign-in
+	// changes to it.
+	PageURL  string `json:"page_url,omitempty"`
+	PageCode string `json:"page_code,omitempty"`
 	// DeviceFailed says that the device sign-in did not work and the Hub
 	// page is used instead.
 	DeviceFailed bool `json:"device_failed,omitempty"`
@@ -298,7 +308,8 @@ type cliSignIn struct {
 	device       *CLIDeviceSignIn
 	cancel       context.CancelFunc
 	deviceFailed bool
-	// code is the canonical code of the Hub page (method page).
+	// code is the canonical code of the Hub page: of the method page, and of
+	// the alternative to a device sign-in.
 	code string
 
 	// user is the decided user and decidedBy the method that decided it;
@@ -474,7 +485,7 @@ func (c *CLISignIns) open(ip netip.Addr, label, base string) (*cliSignIn, string
 	secret := base64.RawURLEncoding.EncodeToString(raw)
 	e := &cliSignIn{
 		id: store.NewID(), secret: sha256.Sum256([]byte(secret)), label: label,
-		netKey: ratelimit.IPKey(ip), base: base, deadline: c.cfg.Now().Add(CLISignInTTL),
+		netKey: ratelimit.IPKey(ip), base: base, deadline: c.cfg.Now().Add(CLISignInTTL), code: newCLICode(),
 	}
 	if ip.IsValid() {
 		e.addr = ip.String()
@@ -537,10 +548,13 @@ func (c *CLISignIns) removeLocked(e *cliSignIn) {
 	}
 }
 
-// toPageLocked changes e to the Hub page with a new code; the page gets its
-// time anew.
+// toPageLocked changes e to the Hub page; the page keeps the code it had as
+// the alternative to the device sign-in and gets its time anew.
 func (c *CLISignIns) toPageLocked(e *cliSignIn, deviceFailed bool) {
-	e.method, e.device, e.code = CLISignInPage, nil, newCLICode()
+	if e.code == "" {
+		e.code = newCLICode()
+	}
+	e.method, e.device = CLISignInPage, nil
 	e.deviceFailed = deviceFailed
 	e.deadline = c.cfg.Now().Add(CLISignInTTL)
 }
@@ -558,7 +572,7 @@ func (c *CLISignIns) awaitDevice(ctx context.Context, cancel context.CancelFunc,
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
-	case e.ended || e.device != d:
+	case e.ended || e.device != d || e.user != nil || e.refusal != nil:
 	case err == nil:
 		e.user, e.decidedBy = &u, CLISignInDevice
 	case refused != nil:
@@ -577,6 +591,7 @@ func (c *CLISignIns) viewLocked(e *cliSignIn) *CLISignInView {
 		if e.device.Expiry.Before(e.deadline) {
 			v.ExpiresAt = ops.Timestamp(e.device.Expiry)
 		}
+		v.PageURL, v.PageCode = e.base+CLILoginPagePath(e.id), formatCLICode(e.code)
 	case CLISignInPage:
 		v.URL, v.Code = e.base+CLILoginPagePath(e.id), formatCLICode(e.code)
 	}
@@ -661,10 +676,11 @@ var (
 )
 
 // waitingLocked returns the sign-in with the id while it waits for a
-// confirmation on the Hub page, or nil.
+// confirmation on the Hub page, or nil: a page sign-in, or a device sign-in
+// whose alternative is the Hub page.
 func (c *CLISignIns) waitingLocked(id string) *cliSignIn {
 	e := c.byID[id]
-	if e == nil || e.ended || e.method != CLISignInPage || e.user != nil || e.refusal != nil ||
+	if e == nil || e.ended || e.code == "" || e.user != nil || e.refusal != nil ||
 		!c.cfg.Now().Before(e.deadline) {
 		return nil
 	}
@@ -703,6 +719,9 @@ func (c *CLISignIns) Confirm(r *http.Request, id, code string, u CLIUser) error 
 		return ErrCLICodeWrong
 	}
 	e.user, e.decidedBy = &u, CLISignInPage
+	if e.cancel != nil {
+		e.cancel() // the device sign-in is no longer needed
+	}
 	return nil
 }
 
@@ -717,6 +736,9 @@ func (c *CLISignIns) Decline(id string) error {
 	}
 	e.refusal = &CLISignInRefusedError{Reason: CLIRefusedDeclined,
 		Message: "The sign-in was declined in the browser. Nothing was signed in."}
+	if e.cancel != nil {
+		e.cancel()
+	}
 	return nil
 }
 
