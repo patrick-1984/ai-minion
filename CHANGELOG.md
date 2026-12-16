@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.35.5
+
+**The Minion controller APK; the Hub image is rebuilt, everything else is carried.** This release publishes the signed controller (`minion-android-controller-0.35.5.apk`), the separate Android package that a dedicated device installs from the Hub's provisioning QR code (Add worker, Dedicated Android device). The Hub image is rebuilt without code changes so that it offers the controller of this release: a Hub offers the Android packages of the release its image belongs to. The Worker archives and packages, their SBOMs, the trays and the Worker APK are copied byte for byte from v0.35.4 after checking its signatures. Update the Hub (Docker image) to make dedicated devices; Workers and the Android app have nothing to update.
+
 ## v0.35.4
 
 **Android remote management, part 2.** A dedicated Android device enrolled with the Hub's provisioning QR code installs, updates and manages apps with nobody at the device: a separate Minion controller (its own app user, device owner) installs only what the Hub signed for that job and signs its result back. The Hub finds newer Android builds by itself, retries automatic updates, and updates every outdated Worker eight at a time. Update the Hub first, then the Workers and the Android app. The controller APK is not published in this release yet (its release-pipeline integration follows).
