@@ -176,6 +176,46 @@ func (r *callerRelay) ownEnd(res any) (any, error) {
 	return adm, nil
 }
 
+// resultJSON returns the JSON of the result res of a call. A file-transfer
+// admission that carries a caller proof (ownEnd) is encoded with the bytes of
+// the caller's arguments exactly as they are (proto.RelayedCallerProof.
+// AppendJSON): json.Marshal would compact them and escape <, > and &, and the
+// caller's end would not verify bytes other than the ones it signed. Any other
+// result is json.Marshal's.
+func resultJSON(res any) ([]byte, error) {
+	adm, ok := res.(ops.FileTransferResult)
+	if !ok || adm.Caller == nil {
+		return json.Marshal(res)
+	}
+	proof := *adm.Caller
+	adm.Caller = nil
+	body, err := json.Marshal(adm)
+	if err != nil || len(body) < 2 || body[len(body)-1] != '}' {
+		return nil, proto.NewError(proto.CodeInternal, "the result cannot be encoded")
+	}
+	out := body[: len(body)-1 : len(body)-1]
+	if len(body) > 2 {
+		out = append(out, ',')
+	}
+	out = append(out, `"caller":`...)
+	if out, err = proof.AppendJSON(out); err != nil {
+		return nil, err
+	}
+	return append(out, '}'), nil
+}
+
+// opResultFrame returns the op.result frame with the result JSON b (from
+// resultJSON), so that the frame codec writes b byte for byte.
+func opResultFrame(b []byte) proto.EncodedFrame {
+	head, _ := json.Marshal(proto.TypeOpResult)
+	out := make([]byte, 0, len(b)+len(head)+20)
+	out = append(out, `{"type":`...)
+	out = append(out, head...)
+	out = append(out, `,"result":`...)
+	out = append(out, b...)
+	return proto.EncodedFrame(append(out, '}'))
+}
+
 // hubArgs returns the members of the arguments args of op that are the Hub's
 // own (ops.HubOwnedMembers), with the values the Hub set, as one JSON object;
 // a member the arguments leave out is left out, and the target takes its

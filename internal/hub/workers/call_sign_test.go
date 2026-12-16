@@ -582,3 +582,79 @@ func TestCallRelayOwnEnd(t *testing.T) {
 		t.Fatalf("another result was changed: %+v", out)
 	}
 }
+
+// TestCallRelayOwnEndOutsideSignerBytes: the admission of a signed file
+// transfer reaches the caller's end with the argument bytes the caller signed,
+// byte for byte, also when the caller's encoder wrote them differently from
+// the Go encoder (space, a literal & < >, U+2028), and the proof verifies
+// there; encoding the admission as an ordinary result would rewrite them.
+func TestCallRelayOwnEndOutsideSignerBytes(t *testing.T) {
+	key := newKey(t)
+	raw := []byte(`{ "path" : "notes & <draft> ` + " " + `.txt",` + "\n\t" +
+		`"target":{"session_name":"main", "worker_id":"` + wAlicePi1.ID + `"} }`)
+	if again, _ := json.Marshal(json.RawMessage(raw)); bytes.Equal(again, raw) {
+		t.Fatal("the test arguments do not change under re-encoding; the test proves nothing")
+	}
+	nonce := make([]byte, proto.CallProofNonceLen)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	data, err := proto.CallProofData(wAlicePi2.ID, wAlicePi1.ID, ops.OpFilePull, "main", raw, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := key.Sign(identity.PurposeCallProof, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof, err := proto.NewCallerProof(nonce, sig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adm := ops.FileTransferResult{Stage: ops.FileStageAdmitted, TransferID: ops.NewUUIDv7(), LegPath: "/files/leg?a=1&b=2"}
+	out, err := newCallerRelay(&proof, raw, "main").ownEnd(adm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// verifies reports whether the caller's end, reading the frame body as
+	// the frame codec wrote it, verifies the relayed proof.
+	verifies := func(frame any) bool {
+		t.Helper()
+		body, err := proto.EncodeFrame(proto.StreamFrameLimit, frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var f struct {
+			Result struct {
+				ops.FileTransferResult
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(body[4:], &f); err != nil || f.Result.Caller == nil {
+			t.Fatalf("result frame %s: %v", body[4:], err)
+		}
+		if f.Result.TransferID != adm.TransferID || f.Result.LegPath != adm.LegPath {
+			t.Fatalf("the admission changed: %+v", f.Result)
+		}
+		n, s, args, err := f.Result.Caller.Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := proto.CallProofData(wAlicePi2.ID, wAlicePi1.ID, ops.OpFilePull, "main", args, n)
+		return err == nil && identity.Verify(key.Public(), identity.PurposeCallProof, d, s) == nil
+	}
+	b, err := resultJSON(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !verifies(opResultFrame(b)) {
+		t.Fatal("the caller's end does not verify the relayed proof")
+	}
+	if verifies(map[string]any{"type": proto.TypeOpResult, "result": out}) {
+		t.Fatal("an ordinary encoding keeps the bytes; the test proves nothing")
+	}
+	// Any other result is encoded as before.
+	wr := ops.WriteResult{Outcome: ops.OutcomeDelivered}
+	if b, err := resultJSON(wr); err != nil || !json.Valid(b) {
+		t.Fatalf("another result: %s, %v", b, err)
+	}
+}
