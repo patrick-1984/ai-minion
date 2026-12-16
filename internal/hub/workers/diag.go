@@ -214,6 +214,9 @@ func (d *Diag) handle(ctx context.Context, w store.WorkerRow, raw json.RawMessag
 		cl.WithinSeconds = min(max(cl.WithinSeconds, 1), proto.MaxClosingWithin)
 		cur.closing, cur.closingAt = &cl, now
 	}
+	if current && a.UsageRestricted != nil && (*a.UsageRestricted == "" || reasonCodeRE.MatchString(*a.UsageRestricted)) {
+		cur.restricted = *a.UsageRestricted
+	}
 	var status json.RawMessage
 	if current && a.AndroidStatus != nil {
 		if st, ok := cleanStatus(*a.AndroidStatus); ok {

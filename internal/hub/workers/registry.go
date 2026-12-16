@@ -586,6 +586,22 @@ func CleanFacts(f transport.WorkerFacts) transport.WorkerFacts {
 	out.DebugRemote = f.DebugRemote
 	out.LoginStartupOutdated = f.LoginStartupOutdated
 	out.LocalPreviewOnly, out.NewSessionsOff = f.LocalPreviewOnly, f.NewSessionsOff
+	// The connection generation and the bounded device status (AND-08,
+	// contract C2): the diagnostics tie reports to this connection by the
+	// generation, and show the status live and last known.
+	if f.Conn != nil {
+		if g := cleanGeneration(*f.Conn); g.ID != "" {
+			out.Conn = &g
+		}
+	}
+	if f.AndroidStatus != nil {
+		if st, ok := cleanStatus(*f.AndroidStatus); ok {
+			out.AndroidStatus = &st
+		}
+	}
+	if reasonCodeRE.MatchString(f.UsageRestricted) {
+		out.UsageRestricted = f.UsageRestricted
+	}
 	switch f.HubCheck {
 	// code: checked by the exchange of an invitation code (epic E1); tls: a
 	// verified TLS certificate of the Hub's address (self-registration).

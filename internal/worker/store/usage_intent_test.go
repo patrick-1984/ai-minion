@@ -185,3 +185,82 @@ func TestUsageIntentUnboundStillExpires(t *testing.T) {
 		t.Fatal("an expired intent without a registration granted consent")
 	}
 }
+
+// Gate finding 8: a registration that ends without an enrollment takes its
+// usage intent with it, and a new join's fresh disclosure binds to the new
+// request and survives its delayed approval (rejection or expiry, then a new
+// join; also a new join while the old record is still there).
+func TestUsageIntentNewJoinAfterAnEndedRegistration(t *testing.T) {
+	ctx := context.Background()
+	server := "https://hub.example"
+	for _, ended := range []string{"deleted", "replaced"} {
+		t.Run(ended, func(t *testing.T) {
+			now := time.Now()
+			s := openStore(t, t.TempDir(), WithClock(func() time.Time { return now }))
+			if err := s.PrepareUsageIntent(ctx, server, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SaveRegisterResume(ctx, registerResumeOf(3, RegisterBasisTLS, RegisterAwaitingApproval)); err != nil {
+				t.Fatal(err)
+			}
+			if ended == "deleted" {
+				// Rejected or expired: the Hub ends the registration.
+				if _, err := s.DeleteRegisterResume(ctx); err != nil {
+					t.Fatal(err)
+				}
+				var n int
+				_ = s.db.QueryRow(`SELECT COUNT(*) FROM usage_registration_intent`).Scan(&n)
+				if n != 0 {
+					t.Fatal("the ended registration kept its usage intent")
+				}
+			}
+			// The new join discloses again and files a new request.
+			if err := s.PrepareUsageIntent(ctx, server, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SaveRegisterResume(ctx, registerResumeOf(4, RegisterBasisTLS, RegisterAwaitingLogin)); err != nil {
+				t.Fatal(err)
+			}
+			now = now.Add(48 * time.Hour)
+			en := Enrollment{HubPub: pubKey(4), WorkerID: "work", Owner: "alice"}
+			if err := s.SaveEnrollment(ctx, en); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.ConsumeUsageIntent(ctx, server, en.WorkerID, en.Owner, en.HubPub, 1); err != nil {
+				t.Fatal(err)
+			}
+			if ok, _ := s.UsageRegistration(ctx, en.WorkerID); !ok {
+				t.Fatal("the new join lost its disclosed usage choice")
+			}
+		})
+	}
+}
+
+// Gate finding 8: a fresh disclosure while a registration already waits
+// binds on the record's next write (the sign-in moves its state).
+func TestUsageIntentBindsAWaitingRegistrationOnItsNextWrite(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	s := openStore(t, t.TempDir(), WithClock(func() time.Time { return now }))
+	server := "https://hub.example"
+	if err := s.SaveRegisterResume(ctx, registerResumeOf(3, RegisterBasisTLS, RegisterAwaitingLogin)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PrepareUsageIntent(ctx, server, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveRegisterResume(ctx, registerResumeOf(3, RegisterBasisTLS, RegisterAwaitingApproval)); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(48 * time.Hour)
+	en := Enrollment{HubPub: pubKey(3), WorkerID: "work", Owner: "alice"}
+	if err := s.SaveEnrollment(ctx, en); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ConsumeUsageIntent(ctx, server, en.WorkerID, en.Owner, en.HubPub, 1); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.UsageRegistration(ctx, en.WorkerID); !ok {
+		t.Fatal("the disclosure was not bound to the waiting registration")
+	}
+}
