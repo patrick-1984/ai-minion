@@ -19,9 +19,7 @@ func TestHarnessTitleBindingAndRevocation(t *testing.T) {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	grant, err := s.UsageGrantID(ctx, en.WorkerID)
 	if err != nil {
 		t.Fatal(err)
@@ -115,7 +113,7 @@ func TestHarnessTitleBindingAndRevocation(t *testing.T) {
 		t.Fatalf("cleared name = %q", title)
 	}
 
-	if _, err := s.db.Exec("UPDATE hub_enrollment SET usage_policy=0 WHERE id=1"); err != nil {
+	if _, err := s.db.Exec("UPDATE hub_enrollment SET usage_baseline_policy=0 WHERE id=1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.ObserveHarnessTitle(ctx, grant, e, "after"); err == nil {
@@ -134,9 +132,7 @@ func titleGrant(t *testing.T, s *Store) string {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	grant, err := s.UsageGrantID(ctx, en.WorkerID)
 	if err != nil {
 		t.Fatal(err)
@@ -370,9 +366,7 @@ func TestHarnessTitlePurgedOnOwnerIDChangeWithSameDisplayName(t *testing.T) {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	grant, err := s.UsageGrantID(ctx, en.WorkerID)
 	if err != nil {
 		t.Fatal(err)
@@ -394,7 +388,7 @@ func TestHarnessTitlePurgedOnOwnerIDChangeWithSameDisplayName(t *testing.T) {
 		return n
 	}
 	// The same owner welcomed again keeps the name.
-	same := WelcomeInfo{WorkerID: en.WorkerID, Name: "box", Owner: en.Owner, OwnerID: en.OwnerID}
+	same := WelcomeInfo{WorkerID: en.WorkerID, Name: "box", Owner: en.Owner, OwnerID: en.OwnerID, UsagePolicy: ops.UsageVersion}
 	if err := s.UpdateWelcome(ctx, same); err != nil {
 		t.Fatal(err)
 	}
@@ -410,9 +404,10 @@ func TestHarnessTitlePurgedOnOwnerIDChangeWithSameDisplayName(t *testing.T) {
 	if n := count(); n != 0 {
 		t.Fatalf("reassignment to another account with the same display name left %d names", n)
 	}
-	// The grant token keeps its v0.20.3 form so existing Claude exporter
-	// manifests keep working after an upgrade; the purge above is the fence.
-	if now, err := s.UsageGrantID(ctx, en.WorkerID); err != nil || now != grant {
-		t.Fatalf("grant token changed with the owner id: %q, %v", now, err)
+	if now, err := s.UsageGrantID(ctx, en.WorkerID); err != nil || now == "" || now == grant {
+		t.Fatalf("grant token survived the owner id change: %q, %v", now, err)
+	}
+	if err := s.RecordHarnessEvent(ctx, grant, e); err == nil {
+		t.Fatal("an observation from the previous owner was accepted")
 	}
 }

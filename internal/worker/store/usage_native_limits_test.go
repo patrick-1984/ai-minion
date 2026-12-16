@@ -16,9 +16,7 @@ func limitsStore(t *testing.T) (*Store, Enrollment) {
 	if err := s.SaveEnrollment(ctx, en); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.AcceptUsageRegistration(ctx, en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	storeApprovedUsageWelcome(t, s, en)
 	return s, en
 }
 

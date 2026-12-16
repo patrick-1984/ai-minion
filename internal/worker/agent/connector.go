@@ -259,6 +259,8 @@ type Link struct {
 	// Restricted is the reason code of a connected restricted state (AND-29);
 	// empty for a link that serves normally.
 	Restricted string
+	// usageUnavailable keeps read-back off when baseline monitoring could not be activated.
+	usageUnavailable bool
 }
 
 // Context ends when the connection is lost or the Worker stops. For a lost
@@ -357,10 +359,9 @@ const (
 func (c *Connector) HubURL() string { return c.cfg.HubURL }
 
 // HubLink is the coarse usability of the Hub connection: connected, waiting
-// for the local usage registration (the Hub answers but the link is closed
-// until the owner accepts it) or for the Hub's approval of the Worker (a
-// welcomed connection that refuses operations), disconnected, or none (Solo:
-// no Hub is configured).
+// for Hub approval or blocked by a usage policy that cannot be applied,
+// disconnected, or none (Solo: no Hub is configured). Optional usage
+// monitoring does not determine whether an approved connection is usable.
 func (c *Connector) HubLink() string {
 	if c.cfg.HubURL == "" {
 		return HubLinkNone
@@ -406,8 +407,9 @@ const AlarmHubIdentityChanged = "hub_identity_changed"
 // ConnectorConfig configures a [Connector]. Dialer, Enrollment and Key are
 // required.
 type ConnectorConfig struct {
-	ConsumeUsageIntent     func(context.Context, string, string, string, ed25519.PublicKey, int) error
-	UsageConsent           func(context.Context, string) string
+	ConsumeUsageIntent func(context.Context, string, string, string, ed25519.PublicKey, int) error
+	UsageConsent       func(context.Context, string) string
+	// UsageConnectionAllowed verifies that the authenticated welcome activated baseline monitoring.
 	UsageConnectionAllowed func(context.Context, string) (bool, error)
 	// OnWelcomeStored, when set, is called after an authenticated welcome was
 	// stored and before the usage registration decides whether the link is
@@ -429,8 +431,8 @@ type ConnectorConfig struct {
 	// UsageRestrict, when set, applies (reason code) or lifts ("") the
 	// connected restricted state of AND-29 in the op server.
 	UsageRestrict func(reason string)
-	// UsagePoll is how often a restricted link checks whether the usage
-	// registration was accepted meanwhile; zero means DefaultUsagePoll.
+	// UsagePoll is how often a link checks for a change of its local usage registration;
+	// zero means DefaultUsagePoll.
 	UsagePoll time.Duration
 	// OnNetworkChange, when set, is called when a reconnect is asked for
 	// because the device's network changed (a reason "network-..."): the Hub
@@ -752,7 +754,7 @@ func (c *Connector) OnLink(name string, h LinkHandler) {
 // startHandler runs h for r. The caller holds c.mu, which is what keeps
 // wg.Add before the wg.Wait of the end of the link.
 func (c *Connector) startHandler(r *running, nh namedHandler) {
-	if (r.link.Welcome.Pending || r.link.Restricted != "") && !servesWhilePending(nh.name) {
+	if r.link.Restricted != "" && nh.name != "op-server" || r.link.Welcome.Pending && !servesWhilePending(nh.name) {
 		return
 	}
 	r.wg.Add(1)
@@ -1362,35 +1364,40 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 			return true
 		}
 	}
-	restricted := ""
-	if w.UsagePolicy > 0 && c.cfg.UsageConnectionAllowed != nil {
-		allowed, checkErr := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID)
-		if checkErr != nil || !allowed || w.UsagePolicy != ops.UsageVersion {
-			msg := "Usage registration pending. Run minion worker config usage on this Worker to review the Hub's monitoring policy and accept this enrollment."
-			restricted = RestrictedUsagePending
-			if w.UsagePolicy != ops.UsageVersion {
-				msg = "The Hub requires a newer usage registration policy; update this Worker."
-				restricted = RestrictedUsagePolicy
+	var restricted, usageNotice string
+	var usageUnavailable bool
+	if w.UsagePolicy > 0 {
+		switch {
+		case w.UsagePolicy != ops.UsageVersion:
+			restricted = RestrictedUsagePolicy
+			usageNotice = "The Hub requires a newer usage registration policy; update this Worker."
+		case !w.Pending && c.cfg.UsageConnectionAllowed != nil:
+			allowed, err := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID)
+			if err != nil {
+				restricted = RestrictedUsagePending
+				usageNotice = "The local usage registration could not be read. The Worker will check again."
+			} else if !allowed {
+				usageUnavailable = true
+			} else {
+				usageNotice = "This Worker reports usage metadata for all sessions to its Hub, including unshared sessions. To review it, run minion worker config usage."
 			}
-			c.regGen.Store(gen)
-			c.regPending.Store(true)
-			if c.usageShown.CompareAndSwap(false, true) {
-				lines := strings.SplitAfter(ops.UsageDisclosure, ". ")
-				writeConsoleBox(c.cfg.Out, "MINION WORKER REGISTRATION", append(lines, msg)...)
-			}
-			if !w.UsageRestrictedV1 || c.cfg.UsageRestrict == nil {
-				// An older Hub: the link is closed, as before.
-				_ = att.Session.Close()
-				c.failMsg(msg)
-				return true
-			}
-			// AND-29: the link stays up in the restricted state. Usage is
-			// neither collected nor exported (no accepted registration);
-			// only diagnosis and signed updates are served.
-			c.log.Warn("connected in a restricted state: "+msg, "reason", restricted)
-		} else {
-			c.usageShown.Store(false)
 		}
+	}
+	if usageNotice == "" {
+		c.usageShown.Store(false)
+	} else if c.usageShown.CompareAndSwap(false, true) {
+		lines := append([]string{usageNotice, ""}, strings.SplitAfter(ops.UsageDisclosure, ". ")...)
+		writeConsoleBox(c.cfg.Out, "MINION WORKER USAGE", lines...)
+	}
+	if restricted != "" {
+		c.regGen.Store(gen)
+		c.regPending.Store(true)
+		if !w.UsageRestrictedV1 || c.cfg.UsageRestrict == nil {
+			_ = att.Session.Close()
+			c.failMsg(usageNotice)
+			return true
+		}
+		c.log.Warn("connected in a restricted state: "+usageNotice, "reason", restricted)
 	}
 	if restricted == "" {
 		c.regPending.Store(false)
@@ -1415,7 +1422,7 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 	r := &running{link: &Link{
 		Welcome: w, Version: att.Version, Session: sess, ctx: linkCtx,
 		pin: att.Pin, transcript: att.TranscriptHash, gen: gen, opPub: att.OpPub, certSerial: att.CertSerial, key: key,
-		Conn: cg, Restricted: restricted,
+		Conn: cg, Restricted: restricted, usageUnavailable: usageUnavailable,
 	}, cancel: cancel}
 	if mapEnforced {
 		r.link.maps = &linkMap{}
@@ -1502,10 +1509,9 @@ func (c *Connector) serve(ctx context.Context, gen uint64, att *Attempt, key *id
 		"protocol", att.Version.String(), "hub_proto_min", w.Min.String(), "hub_proto_max", w.Max.String())
 	connectedAt := c.clk.Now()
 
-	// A restricted link looks at the usage registration again: once it is
-	// accepted the link is ended, and the reconnect serves normally.
+	// A recovered store calls for a fresh hello with current usage facts.
 	var usageCheck <-chan time.Time
-	if restricted != "" && restricted == RestrictedUsagePending {
+	if restricted == RestrictedUsagePending {
 		poll := c.cfg.UsagePoll
 		if poll <= 0 {
 			poll = DefaultUsagePoll
@@ -1523,9 +1529,8 @@ wait:
 		case <-ctx.Done():
 			break wait
 		case <-usageCheck:
-			if ok, err := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID); err == nil && ok {
-				c.log.Info("the usage registration was accepted; reconnecting to leave the restricted state")
-				c.note("usage_accepted", "", "")
+			if _, err := c.cfg.UsageConnectionAllowed(ctx, w.WorkerID); err == nil {
+				c.log.Info("the local usage registration is readable again; reconnecting")
 				_ = att.Session.Close()
 				break wait
 			}

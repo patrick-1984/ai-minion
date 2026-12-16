@@ -12,6 +12,8 @@ In the Hub open **Workers**, **Add worker**, **Invite with a code**, then start 
 
 Without Compose, see [Start it with docker run](#start-it-with-docker-run).
 
+Once approved, a current container Worker reports available usage metadata from shared and unshared sessions to a Hub with a supported monitoring policy. This applies to manual Compose, `docker run`, and the Hub's generated Compose installer. Terminal access follows the container Worker's sharing settings and grants. [Usage monitoring](../guides/usage.md#register-a-worker).
+
 ## Two ways to use it
 
 **A. Serve the sessions of a host user (the default in the example).** The container mounts that user's tmux socket directory and runs as that user's UID and GID. It then lists and controls the tmux sessions on the host. Requirements:

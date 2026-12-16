@@ -322,7 +322,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		Out:                    s.Out,
 		Enrollment:             enr,
 		ConsumeUsageIntent:     st.ConsumeUsageIntent,
-		UsageConnectionAllowed: st.UsageConnectionAllowed, UsageConsent: st.UsageConsent,
+		UsageConnectionAllowed: st.UsageEnabled, UsageConsent: st.UsageConsent,
 		PolicyLog: st,
 		OnWelcomeStored: func(w HubWelcome, hubPub ed25519.PublicKey) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)

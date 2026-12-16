@@ -59,6 +59,8 @@ The command asks for the invitation code: in the Hub open **Workers**, **Add wor
 
 To join and start the Worker in the background, run the same line without `--foreground` in a normal PowerShell terminal: it enrolls the Worker, registers its logon supervisor ([Run it at logon](#run-it-at-logon)) and prints the fingerprint for approval. The [tray](../guides/tray.md) does the same with **Connect to a Hub...**.
 
+`install.ps1` installs the binary and the session host. After `minion worker up` and Hub approval, both run modes report available usage metadata from shared and unshared sessions to a Hub with a supported monitoring policy. Terminal access still follows your sharing settings and grants. [Usage monitoring](../guides/usage.md#register-a-worker).
+
 `--share-existing` has no tmux sessions to count on Windows; it decides what the Hub may see of the sessions you create.
 
 ## Run it at logon

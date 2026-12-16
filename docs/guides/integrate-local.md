@@ -65,7 +65,7 @@ The public directories are written by root only. A user can neither plant nor ch
 | `stale_after_s` | how old `updated_at` may be, in seconds (90) |
 | `pid` | the daemon's process id, informative only |
 | `hub_origin` | scheme, host and optional port of the Hub; absent for a Worker without a Hub (Solo) |
-| `hub_link` | optional, the coarse state of the Hub connection: `connected` (usable), `registration_pending` (the Hub has not approved the Worker yet, or the local usage registration is not finished), `disconnected` (a Hub is configured and not reachable) or `none` (Solo). Absent when the daemon does not say. It never carries an owner, credential or error text |
+| `hub_link` | Optional coarse state of the Hub connection. `connected` means usable under the Worker's sharing settings and Hub grants. `registration_pending` means approval or a connection restriction is pending. Older daemons may also report it while usage acceptance is pending. `disconnected` means a Hub is configured and unreachable. `none` means Solo. The field carries no owner, credential or error text. |
 
 The record holds nothing else: no Hub owner, Worker name, key, key words, pairing code, session data or error text.
 

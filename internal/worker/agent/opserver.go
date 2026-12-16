@@ -274,7 +274,7 @@ func (s *OpServer) Serve(l *Link) {
 		if st.Kind() == transport.KindFiles {
 			// A data leg of a file transfer (files.v1): the session accepts
 			// the kind only when both ends announced the feature.
-			if fx := s.files(); fx != nil {
+			if fx := s.files(); l.Restricted == "" && fx != nil {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -434,7 +434,12 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	_ = st.SetReadDeadline(time.Time{})
 
 	out := &opOutput{st: st, timeout: s.cfg.WriteTimeout, sent: make(chan struct{})}
+	l := linkFrom(linkCtx)
 	if typ, _ := proto.FrameType(body); typ == proto.TypeShareProbe {
+		if l != nil && l.Restricted != "" {
+			out.fail(proto.NewError(proto.CodeForbidden, RestrictedText(l.Restricted)))
+			return
+		}
 		if s.expired(linkCtx) {
 			st.Reset()
 			return
@@ -462,7 +467,6 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	// first access map (epic E4), and decides every request by it.
 	// The map is read once: a request of a connection in map enforcement
 	// never falls back to the legacy model, whatever a concurrent map does.
-	l := linkFrom(linkCtx)
 	m := l.accessMap()
 	if m == nil && l != nil && l.maps != nil {
 		out.fail(errNotReady())
@@ -471,6 +475,10 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	rq, held, mrq, perr := s.parse(l, body, m)
 	if perr != nil {
 		out.fail(perr)
+		return
+	}
+	if l != nil && l.Restricted != "" && !servedWhileRestricted(rq.Op) {
+		out.fail(proto.NewError(proto.CodeForbidden, RestrictedText(l.Restricted)))
 		return
 	}
 	// Op admission recheck (section 11.3): the request was decoded before the

@@ -70,6 +70,14 @@ func autoInstallCodexExporter(ctx context.Context, res *config.Resolver, stateDi
 		return false
 	}
 	defer func() { _ = st.Close() }()
+	// Do not edit an existing Codex profile on the strength of the baseline alone.
+	enrollment, err := st.LoadEnrollment(ctx)
+	if err != nil {
+		return ctx.Err() == nil
+	}
+	if explicit, err := st.UsageRegistration(ctx, enrollment.WorkerID); err != nil || !explicit {
+		return ctx.Err() == nil
+	}
 	if grant := codexUsageGrant(ctx, st); grant == "" {
 		return ctx.Err() == nil
 	}

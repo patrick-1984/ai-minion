@@ -444,9 +444,9 @@ class MainActivity : Activity() {
         workerWords.show(if (value.workerWords.isBlank()) "" else "Worker key words\n${value.workerWords}")
         sessions.show(if (value.sessions.isBlank()) "" else "Terminal sessions  ${value.sessions}")
 
-        usageStatus.show(when (value.usage?.accepted) {
-            true -> "Usage monitoring accepted"
-            false -> if (value.usage.required) "Usage monitoring pending local acceptance" else "Usage monitoring acceptance is available"
+        usageStatus.show(when (value.usage?.enabled) {
+            true -> "Usage reporting is on for all sessions"
+            false -> "Usage reporting is inactive"
             null -> ""
         })
         done.visible(value.wanted && !value.busy)
@@ -490,7 +490,7 @@ class MainActivity : Activity() {
         // A local setting: it can be switched off before the first pairing.
         fileTransfer.visible(!value.busy)
         filesFolder.show(if (value.busy) "" else filesLine(value))
-        reviewUsage.visible(value.usage?.accepted == false && !value.busy)
+        reviewUsage.visible(value.usage?.enabled == false && !value.busy)
         // A saved registration without a saved Hub (a first setup that stopped in between) can be dropped here.
         forget.visible((configured || value.registrationSaved) && !value.wanted && !value.busy)
         clearOverride.visible(value.dialOverride.isNotBlank() && !value.busy)

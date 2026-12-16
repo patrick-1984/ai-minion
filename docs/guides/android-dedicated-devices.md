@@ -94,8 +94,8 @@ minutes, after a restart and when the Minion app connects to it. The Minion app 
 minute until it is paired with that Hub. The setup screen says "Setting up Minion. This takes a minute; nothing
 to do here." and then "Minion is set up." or "Minion setup continues by itself: <reason>".
 
-A dedicated device joins like any other: usage monitoring on and terminal sessions shared with the Hub. Turn
-sharing off on the device before you use [device control](android-device-control.md); package operations and
+The Android join screen explains usage reporting for shared and unshared sessions. A fresh setup shares terminal sessions.
+Turn sharing off on the device before you use [device control](android-device-control.md). Package operations and
 managed installs work with sharing on.
 
 ## Controller state

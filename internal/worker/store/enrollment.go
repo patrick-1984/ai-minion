@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
 // Errors of the enrollment API. Test with [errors.Is].
@@ -119,6 +120,8 @@ type WelcomeInfo struct {
 	OwnerID     string
 	Kind        string
 	PreviewOnly bool
+	UsagePolicy int
+	Pending     bool
 }
 
 // SaveEnrollment stores the pin and the welcome data of e in one statement,
@@ -418,7 +421,12 @@ func (s *Store) UpdatePinRatchet(ctx context.Context, pub ed25519.PublicKey, seq
 // UpdateWelcome stores what the latest welcome said: the Worker id, name,
 // owner, kind and Hub policy. [ErrNotEnrolled] when there is no enrollment.
 func (s *Store) UpdateWelcome(ctx context.Context, w WelcomeInfo) error {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: update welcome: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
 		`UPDATE hub_enrollment SET worker_id = ?, worker_name = ?, owner = ?, owner_id = ?, kind = ?, preview_only = ?, updated_at = ?
 		 WHERE id = 1`,
 		w.WorkerID, w.Name, w.Owner, w.OwnerID, w.Kind, boolInt(w.PreviewOnly), s.clock.now().UnixMilli())
@@ -428,7 +436,16 @@ func (s *Store) UpdateWelcome(ctx context.Context, w WelcomeInfo) error {
 	if n, err := res.RowsAffected(); err == nil && n == 0 {
 		return ErrNotEnrolled
 	}
-	return nil
+	baseline := 0
+	if !w.Pending && w.UsagePolicy == ops.UsageVersion {
+		baseline = ops.UsageVersion
+	}
+	// An owner change clears the old grant. Apply the authenticated welcome's
+	// policy after that reset and commit both changes together.
+	if _, err := tx.ExecContext(ctx, `UPDATE hub_enrollment SET usage_baseline_policy=?,usage_hub_policy=? WHERE id=1`, baseline, w.UsagePolicy); err != nil {
+		return fmt.Errorf("store: update usage policy in welcome: %w", err)
+	}
+	return tx.Commit()
 }
 
 // WipeEnrollment deletes the pin and the enrollment, and nothing else: the

@@ -49,7 +49,7 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 			return nil, internalErr("read usage registration", err)
 		}
 		if grant == "" {
-			return nil, apiErr(proto.CodeForbidden, "", "usage monitoring awaits local enrollment acceptance; run minion worker config usage on the Worker")
+			return nil, apiErr(proto.CodeForbidden, "", "usage monitoring is not enabled for this approved enrollment")
 		}
 		var r ops.UsageReport
 		if a.AccountID != "" {

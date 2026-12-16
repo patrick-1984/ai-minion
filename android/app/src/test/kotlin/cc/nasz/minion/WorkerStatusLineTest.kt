@@ -37,6 +37,16 @@ class WorkerStatusLineTest {
     }
 
     @Test
+    fun onlyARealRestrictionChangesTheConnectedLabel() {
+        val live = running.copy(state = "connected", verified = true)
+        assertEquals(WorkerStatusLine.CONNECTED, WorkerStatusLine.of(live))
+        assertEquals("Connected for updates only. Update Minion.", WorkerStatusLine.of(live.copy(usageRestriction = "usage_policy_newer")))
+        assertEquals("Connected for updates and diagnostics only", WorkerStatusLine.of(live.copy(usageRestriction = "usage_registration_pending")))
+        assertEquals("Awaiting Hub approval", WorkerStatusLine.of(live.copy(approvalPending = true, usageRestriction = "usage_registration_pending")))
+        assertEquals(WorkerStatusLine.RECONNECTING, WorkerStatusLine.of(live.copy(verified = false, usageRestriction = "usage_policy_newer")))
+    }
+
+    @Test
     fun connectedButNotVerifiedRecentlyIsReconnecting() {
         assertEquals(WorkerStatusLine.RECONNECTING, WorkerStatusLine.of(running.copy(state = "connected", verified = false, heardAgeSeconds = 600)))
         assertEquals(WorkerStatusLine.RECONNECTING, WorkerStatusLine.of(running.copy(state = "connected", heardAgeSeconds = WorkerStatusLine.FRESH_SECONDS + 1)))

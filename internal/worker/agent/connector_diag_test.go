@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -96,22 +97,29 @@ func TestConnectorUnplannedLossHasNoCause(t *testing.T) {
 	}
 }
 
-// AND-29: with a Hub that negotiates it, an unresolved usage registration
-// keeps the link up in a restricted state (no repeated EOF cycle): only the
-// op server and the call client run, the reason is shown, and the accepted
-// registration ends the restricted link once so the reconnect serves fully.
+// An unreadable usage registration keeps a modern Hub link restricted until
+// the store can report the local choice again.
 func TestUsageRestrictedKeepsTheLinkConnected(t *testing.T) {
 	var restricted atomic.Value
 	restricted.Store("unset")
+	var unreadable atomic.Bool
+	unreadable.Store(true)
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
-		c.UsageConnectionAllowed = f.st.UsageConnectionAllowed
+		c.UsageConnectionAllowed = func(context.Context, string) (bool, error) {
+			if unreadable.Load() {
+				return false, errors.New("test store unavailable")
+			}
+			return false, nil
+		}
 		c.UsageRestrict = func(r string) { restricted.Store(r) }
 		c.UsagePoll = 5 * time.Millisecond
 	})
-	var events, ops1 atomic.Int32
-	f.conn.OnLink("events", func(*Link) { events.Add(1) })
-	f.conn.OnLink("ops", func(*Link) { ops1.Add(1) })
+	var ordinary, ops1 atomic.Int32
+	for _, handler := range []string{"events", "turns", "hub-call", "master", "file-receipts"} {
+		f.conn.OnLink(handler, func(*Link) { ordinary.Add(1) })
+	}
+	f.conn.OnLink("op-server", func(*Link) { ops1.Add(1) })
 	w := okWelcome()
 	w.UsagePolicy = ops.UsageVersion
 	w.UsageRestrictedV1 = true
@@ -120,8 +128,8 @@ func TestUsageRestrictedKeepsTheLinkConnected(t *testing.T) {
 	f.run()
 	f.waitState(ConnConnected)
 	eventually(t, func() bool { return ops1.Load() == 1 })
-	if first.closed.Load() || events.Load() != 0 {
-		t.Fatalf("restricted link: closed=%v events=%d", first.closed.Load(), events.Load())
+	if first.closed.Load() || ordinary.Load() != 0 {
+		t.Fatalf("restricted link: closed=%v ordinary handlers=%d", first.closed.Load(), ordinary.Load())
 	}
 	if r := restricted.Load().(string); r != RestrictedUsagePending {
 		t.Fatalf("restricted = %q", r)
@@ -133,13 +141,7 @@ func TestUsageRestrictedKeepsTheLinkConnected(t *testing.T) {
 	if first.closed.Load() || f.dial.count() != 1 {
 		t.Fatal("the restricted link was dropped and redialled")
 	}
-	en, err := f.st.LoadEnrollment(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := f.st.AcceptUsageRegistration(context.Background(), en.HubPub, en.WorkerID, en.Owner); err != nil {
-		t.Fatal(err)
-	}
+	unreadable.Store(false)
 	eventually(t, func() bool { return first.closed.Load() })
 	// Other timers of the link (status and file-mode polls) can be the
 	// pending ones when the redial is not scheduled yet: advance until the
@@ -153,21 +155,22 @@ func TestUsageRestrictedKeepsTheLinkConnected(t *testing.T) {
 		}
 		return false
 	})
-	eventually(t, func() bool { return events.Load() == 1 })
+	eventually(t, func() bool { return ordinary.Load() == 5 })
 	if r := restricted.Load().(string); r != "" {
 		t.Fatalf("restriction not lifted: %q", r)
 	}
 }
 
-// AND-29: an older Hub (no usage_restricted_v1) still gets the closed link.
-func TestUsageRestrictedOldHubClosesAsBefore(t *testing.T) {
+// An unknown policy never gets a normal connection. An older Hub without
+// restricted-link negotiation still gets a closed link in that case.
+func TestUsageRestrictedUnknownPolicyWithoutNegotiationCloses(t *testing.T) {
 	f := newConnFixture(t)
 	f.conn = f.newConnector(func(c *ConnectorConfig) {
 		c.UsageConnectionAllowed = f.st.UsageConnectionAllowed
 		c.UsageRestrict = func(string) {}
 	})
 	w := okWelcome()
-	w.UsagePolicy = ops.UsageVersion
+	w.UsagePolicy = ops.UsageVersion + 1
 	sess := newFakeSession()
 	f.dial.script(f.welcomeStep(sess, w))
 	f.run()

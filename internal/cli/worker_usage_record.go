@@ -55,9 +55,9 @@ func newUsageRecordCmd(deps workerConfigDeps) *cobra.Command {
 		if err != nil {
 			return errors.New("usage recording requires an enrolled Worker")
 		}
-		allowed, err := st.UsageRegistration(cmd.Context(), enrollment.WorkerID)
+		allowed, err := st.UsageEnabled(cmd.Context(), enrollment.WorkerID)
 		if err != nil || !allowed {
-			return errors.New("review and accept monitoring with minion worker config usage before recording")
+			return errors.New("usage reporting is inactive for this enrollment; check minion worker config usage")
 		}
 		if opts.Session == "" {
 			pane := os.Getenv("TMUX_PANE")
