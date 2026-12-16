@@ -12,7 +12,7 @@ changes the Worker. */}}
 {{with .LastDisconnect}}<h3 id="diag-last-h">Last disconnect</h3>
 <dl class="facts" aria-labelledby="diag-last-h" data-diag-observed="{{.Observed}}" data-diag-cause="{{.Cause}}">
   <dt>Ended</dt><dd>{{stampv .EndedAt}}</dd>
-  <dt>Observed</dt><dd>{{$.Observed}}{{if .ObservedDetail}} <span class="muted">({{.ObservedDetail}})</span>{{end}}</dd>
+  <dt>Observed</dt><dd>{{$.Observed}}{{if and .ObservedDetail (ne .ObservedDetail $.Observed) (ne .ObservedDetail "EOF")}} <span class="muted">({{.ObservedDetail}})</span>{{end}}</dd>
   <dt>Confirmed cause</dt><dd>{{$.Cause}}</dd>
   {{if .Conn}}<dt>Connection</dt><dd><code>{{.Conn}}</code>{{if .ConnectedAt}}, connected {{stamp .ConnectedAt}}{{end}}</dd>
   {{end}}</dl>
