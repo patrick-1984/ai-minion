@@ -373,3 +373,32 @@ func TestAndroidCatalogDiscoveryOffIsLive(t *testing.T) {
 		t.Fatalf("target = %+v", got)
 	}
 }
+
+// Re-check residual 22: a verification that times out keeps the last
+// answer but marks it incomplete: an older Worker is not reported up to
+// date.
+func TestAndroidCatalogTimeoutIsIncomplete(t *testing.T) {
+	h := &fakeAndroidHost{}
+	h.add("v0.35.1", "v0.35.1", false, "3.0")
+	c := h.catalog(onMinor())
+	c.Refresh(context.Background(), false)
+	if got := c.Target("v0.35.1"); !strings.HasPrefix(got.Reason, "up to date") {
+		t.Fatalf("complete = %+v", got)
+	}
+	h.add("v0.35.2", "v0.35.2", false, "3.0")
+	verify := c.Verify
+	c.Verify = func(ctx context.Context, rels []version.Release, tag string) (version.AndroidMeta, error) {
+		if tag == "v0.35.2" {
+			<-ctx.Done()
+			return version.AndroidMeta{}, ctx.Err()
+		}
+		return verify(ctx, rels, tag)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	c.Refresh(ctx, false)
+	got := c.Target("v0.35.1")
+	if strings.HasPrefix(got.Reason, "up to date") || !strings.Contains(got.Reason, "not confirmed up to date") || !c.Status().Incomplete {
+		t.Fatalf("after a timeout: %+v %+v", got, c.Status())
+	}
+}

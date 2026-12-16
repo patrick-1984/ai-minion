@@ -9,7 +9,7 @@
 <section class="panel" aria-labelledby="other-devices">
   <h2 id="other-devices">Other devices</h2>
   {{with .Data.AndroidAPK}}<h3>Android and Android TV</h3>
-  <p data-android-apk>On the device, download and install the verified Minion app {{.Build}}: <a href="{{.URL}}" rel="noopener">{{.Asset}}</a>. Then choose <strong>Scan QR code</strong> in the app and point it at the QR code above: it joins at once, reports usage and shares its sessions with this Hub, and you approve it here.</p>
+  <p data-android-apk>On the device, sign in to this Hub, then download and install the verified Minion app {{.Build}}: <a href="{{.URL}}">{{.Asset}}</a> (served by this Hub after checking it against the release's signed checksums). Then choose <strong>Scan QR code</strong> in the app and point it at the QR code above: it joins at once, reports usage and shares its sessions with this Hub, and you approve it here.</p>
   <p class="help" data-android-apk-sha>SHA-256 from the release's signed checksums: <code>{{.SHA256}}</code></p>
   {{end}}{{if .Data.Android.Text}}{{if .Data.AndroidAPK}}<details data-android-adb><summary>Or install from a computer with ADB</summary>{{else}}<h3>Android and Android TV (ADB)</h3>{{end}}
   <p>Run on a computer with ADB after enabling debugging on the device. Then choose <strong>Scan QR code</strong> in the app and point it at the QR code above: it joins at once, reports usage and shares its sessions with this Hub, and you approve it here.</p>

@@ -63,6 +63,11 @@ type bulkJob struct {
 	// queued is when the Worker joined the queue, started when its update
 	// was sent, unreachable since when its status has not answered.
 	queued, started, unreachable time.Time
+	// gen names this reservation; sending is true until its submission
+	// completed: the loop never judges or releases a slot whose send is
+	// still on its way, nor a newer reservation than the one it looked at.
+	gen     uint64
+	sending bool
 }
 
 type bulkOutcome struct {
@@ -76,6 +81,7 @@ type bulkQueue struct {
 	running  map[string]bulkJob
 	outcomes map[string]bulkOutcome
 	draining bool
+	gen      uint64
 }
 
 var updateQueue = &bulkQueue{running: map[string]bulkJob{}, outcomes: map[string]bulkOutcome{}}
@@ -92,33 +98,51 @@ const (
 // reserve takes a slot for the Worker, or queues it, atomically: the check
 // of the Worker and of the capacity and the reservation are one step, so
 // concurrent clicks never run more than bulkConcurrency.
-func (q *bulkQueue) reserve(j bulkJob) reservation {
+// gen names the reservation (for [bulkQueue.sent] and
+// [bulkQueue.releaseGen]).
+func (q *bulkQueue) reserve(j bulkJob) (r reservation, gen uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if _, ok := q.running[j.id]; ok {
-		return reservedAlready
+		return reservedAlready, 0
 	}
 	for _, w := range q.waiting {
 		if w.id == j.id {
-			return reservedAlready
+			return reservedAlready, 0
 		}
 	}
 	delete(q.outcomes, j.id)
 	j.queued = bulkNow()
+	q.gen++
+	j.gen = q.gen
 	if len(q.running) < bulkConcurrency {
-		j.started = j.queued
+		j.started, j.sending = j.queued, true
 		q.running[j.id] = j
-		return reservedSlot
+		return reservedSlot, j.gen
 	}
 	q.waiting = append(q.waiting, j)
-	return reservedQueue
+	return reservedQueue, j.gen
 }
 
-// release frees a Worker's slot; a non-empty outcome stays visible.
-func (q *bulkQueue) release(id, outcome string) {
+// sent marks reservation gen as submitted (accepted, or its answer lost):
+// from now on the loop follows it.
+func (q *bulkQueue) sent(id string, gen uint64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	delete(q.running, id)
+	if j, ok := q.running[id]; ok && j.gen == gen {
+		j.sending = false
+		j.started = bulkNow()
+		q.running[id] = j
+	}
+}
+
+// releaseGen frees the slot of reservation gen only, never a newer one.
+func (q *bulkQueue) releaseGen(id string, gen uint64, outcome string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if j, ok := q.running[id]; ok && j.gen == gen {
+		delete(q.running, id)
+	}
 	if outcome != "" {
 		q.outcomes[id] = bulkOutcome{text: outcome, at: bulkNow()}
 	}
@@ -157,20 +181,22 @@ func (q *bulkQueue) loop() {
 		q.mu.Lock()
 		running := make([]bulkJob, 0, len(q.running))
 		for _, j := range q.running {
-			running = append(running, j)
+			if !j.sending {
+				running = append(running, j)
+			}
 		}
 		q.mu.Unlock()
 		for _, j := range running {
 			done, outcome, reachable := q.finished(j)
 			switch {
 			case done:
-				q.release(j.id, outcome)
+				q.releaseGen(j.id, j.gen, outcome)
 			case reachable:
-				q.touch(j.id, time.Time{})
+				q.touch(j.id, j.gen, time.Time{})
 			case j.unreachable.IsZero():
-				q.touch(j.id, bulkNow())
+				q.touch(j.id, j.gen, bulkNow())
 			case bulkNow().Sub(j.unreachable) >= time.Duration(bulkUnreachableMax.Load()):
-				q.release(j.id, "Update all outdated stopped following this worker: it did not answer for "+
+				q.releaseGen(j.id, j.gen, "Update all outdated stopped following this worker: it did not answer for "+
 					time.Duration(bulkUnreachableMax.Load()).String()+"; check it and update it again")
 			}
 		}
@@ -188,10 +214,10 @@ func (q *bulkQueue) loop() {
 
 // touch sets since when a running update has been unreachable (zero: it
 // answered).
-func (q *bulkQueue) touch(id string, since time.Time) {
+func (q *bulkQueue) touch(id string, gen uint64, since time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if j, ok := q.running[id]; ok {
+	if j, ok := q.running[id]; ok && j.gen == gen {
 		j.unreachable = since
 		q.running[id] = j
 	}
@@ -233,25 +259,28 @@ func (q *bulkQueue) startWaiting() {
 		}
 		j := q.waiting[0]
 		q.waiting = q.waiting[1:]
-		j.started = bulkNow()
+		j.started, j.sending = bulkNow(), true
 		q.running[j.id] = j // the slot is held while it is sent
 		q.mu.Unlock()
 		keep, outcome := q.send(&j)
 		switch {
 		case keep:
 			q.mu.Lock()
-			q.running[j.id] = j
+			if cur, ok := q.running[j.id]; ok && cur.gen == j.gen {
+				j.sending, j.started = false, bulkNow()
+				q.running[j.id] = j
+			}
 			q.mu.Unlock()
 		case outcome == "":
 			// Offline: it waits, without holding a slot.
 			if bulkNow().Sub(j.queued) >= time.Duration(bulkQueuedMax.Load()) {
-				q.release(j.id, "Not updated by Update all outdated: the worker stayed offline")
+				q.releaseGen(j.id, j.gen, "Not updated by Update all outdated: the worker stayed offline")
 				continue
 			}
-			q.release(j.id, "")
+			q.releaseGen(j.id, j.gen, "")
 			deferred = append(deferred, j)
 		default:
-			q.release(j.id, outcome)
+			q.releaseGen(j.id, j.gen, outcome)
 		}
 	}
 }
@@ -331,6 +360,17 @@ func (q *bulkQueue) finished(j bulkJob) (done bool, outcome string, reachable bo
 	return done, outcome, true
 }
 
+// earlierResult reports whether a failed status belongs to an earlier
+// update than this reservation's: another target, or a result older than
+// its submission. It does not settle the reservation by itself.
+func earlierResult(st ops.WorkerUpdateStatus, j bulkJob) bool {
+	of := st.To
+	if st.State == ops.UpdateStateRolledBack {
+		of = st.From
+	}
+	return of != j.target.Tag || (st.At != nil && st.At.Time().Before(j.started))
+}
+
 // settled decides a running update from the Worker's status.
 func (q *bulkQueue) settled(j bulkJob, st ops.WorkerUpdateStatus) (bool, string) {
 	if st.Running != "" && !workerOutdated(st.Running, j.target.Build) {
@@ -339,12 +379,13 @@ func (q *bulkQueue) settled(j bulkJob, st ops.WorkerUpdateStatus) (bool, string)
 	switch {
 	case ops.UpdateInProgress(st.State):
 		return false, ""
-	case st.State == ops.UpdateStateFailed || st.State == ops.UpdateStateRolledBack:
+	case (st.State == ops.UpdateStateFailed || st.State == ops.UpdateStateRolledBack) && !earlierResult(st, j):
 		if text := updateStatusText(st, j.target.Tag); text != "" {
 			return true, text
 		}
 		return true, "Update to " + j.target.Tag + " did not install: " + st.Error
-	case st.State == ops.UpdateStateIdle && bulkNow().Sub(j.started) >= time.Duration(bulkPollEvery.Load()):
+	case (st.State == ops.UpdateStateIdle || st.State == ops.UpdateStateFailed || st.State == ops.UpdateStateRolledBack) &&
+		bulkNow().Sub(j.started) >= time.Duration(bulkPollEvery.Load()):
 		return true, "Update to " + j.target.Tag + " is not in progress on the worker (it may have restarted); update it again"
 	}
 	return false, ""

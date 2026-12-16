@@ -611,7 +611,7 @@ func TestBulkReservationIsAtomic(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r := updateQueue.reserve(bulkJob{id: fmt.Sprintf("w%d", i%20)})
+			r, _ := updateQueue.reserve(bulkJob{id: fmt.Sprintf("w%d", i%20)})
 			mu.Lock()
 			got[r]++
 			mu.Unlock()
@@ -853,5 +853,54 @@ func TestUpdateAllBoundsUnreachableAndWaiting(t *testing.T) {
 	}
 	if n := len(g.called(ops.OpWorkerUpdate)); n != 8 {
 		t.Fatalf("sends = %d", n)
+	}
+}
+
+// Re-check residual 13: while a new reservation's send is on its way, the
+// drain neither judges it against the Worker's earlier failed status nor
+// releases it; a lost answer then keeps the slot.
+func TestUpdateAllDrainDoesNotReleaseASendInFlight(t *testing.T) {
+	withHubVersion(t, "v0.35.0")
+	resetUpdateQueue(t)
+	shortQueueTimes(t, time.Hour, time.Hour)
+	release := make(chan struct{})
+	f := newFakeOps().reply(ops.OpWorkersList, listing(nineWorkers()[:1]...)).
+		on(ops.OpWorkerUpdate, func(map[string]any) (any, error) {
+			<-release // the submission takes a while
+			return nil, &OpError{Status: 502, Code: string(proto.CodeConnectionLost), Message: "the connection was lost"}
+		}).
+		// An earlier update of this Worker failed.
+		reply(ops.OpWorkerUpdateStatus, ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.34.5", Running: "v0.34.0"})
+	connect(t, f)
+	// A drain is already running (another Worker's update).
+	updateQueue.reserve(bulkJob{id: "other", target: workerTarget{Tag: "v0.35.0", Build: "v0.35.0"}, r: httptest.NewRequest("GET", "/", nil), c: f})
+	updateQueue.drain()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = post(t, adminServer(t), WorkersUpdateAllPath, adminHeader, url.Values{"scope": {"all"}})
+	}()
+	time.Sleep(80 * time.Millisecond) // several drain passes while the send is on its way
+	updateQueue.mu.Lock()
+	_, held := updateQueue.running["w0"]
+	updateQueue.mu.Unlock()
+	if !held {
+		t.Fatal("the drain released a reservation whose send was still on its way")
+	}
+	close(release)
+	<-done
+	updateQueue.mu.Lock()
+	j, held := updateQueue.running["w0"]
+	updateQueue.mu.Unlock()
+	if !held || j.sending {
+		t.Fatalf("after the lost answer: held %v, %+v", held, j)
+	}
+	// The earlier failure (another target) does not settle it at once.
+	time.Sleep(5 * time.Millisecond)
+	updateQueue.mu.Lock()
+	_, held = updateQueue.running["w0"]
+	updateQueue.mu.Unlock()
+	if !held {
+		t.Fatal("an earlier failure released the slot of the lost answer")
 	}
 }

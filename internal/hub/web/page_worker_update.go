@@ -431,7 +431,8 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		}
 		// At most bulkConcurrency Workers update at once; the Hub starts the
 		// others as these finish. The slot is reserved before the send.
-		switch updateQueue.reserve(bulkJob{id: wk.ID, name: wk.Name, target: t, r: detached(r), c: c}) {
+		res0, gen := updateQueue.reserve(bulkJob{id: wk.ID, name: wk.Name, target: t, r: detached(r), c: c})
+		switch res0 {
 		case reservedAlready:
 			already++
 			continue
@@ -444,14 +445,16 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		case err != nil && deliveryUnknown(err):
 			// It may have reached the Worker: the slot stays reserved
 			// until the Worker's status settles it.
+			updateQueue.sent(wk.ID, gen)
 			skipped = append(skipped, wk.Name+" (the answer was lost; the Hub follows it)")
 		case err != nil:
-			updateQueue.release(wk.ID, "")
+			updateQueue.releaseGen(wk.ID, gen, "")
 			skipped = append(skipped, wk.Name+" ("+failureText(err)+")")
 		case !res.Accepted:
-			updateQueue.release(wk.ID, "")
+			updateQueue.releaseGen(wk.ID, gen, "")
 			skipped = append(skipped, wk.Name+" ("+res.Reason+")")
 		default:
+			updateQueue.sent(wk.ID, gen)
 			if wk.OS == "android" {
 				resetAndroidAttempt(r.Context(), wk.ID)
 			}

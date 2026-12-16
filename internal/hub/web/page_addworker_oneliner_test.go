@@ -7,6 +7,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -382,12 +383,36 @@ func TestAddWorkerServesTheVerifiedAndroidCandidate(t *testing.T) {
 	mustNotHave(t, body, "data-android-apk")
 
 	cand = updates.AndroidCandidate{Tag: "android-v0.35.5", Build: "v0.35.5", Asset: "minion-android-0.35.5.apk", SHA256: apk, APKOnly: true}
+	served := []byte("verified apk bytes")
+	var asked updates.AndroidCandidate
+	SetAndroidAPKSource(func(_ context.Context, c updates.AndroidCandidate) (*os.File, error) {
+		asked = c
+		p := filepath.Join(t.TempDir(), "a.apk")
+		if err := os.WriteFile(p, served, 0o600); err != nil {
+			return nil, err
+		}
+		return os.Open(p)
+	})
+	t.Cleanup(func() { SetAndroidAPKSource(nil) })
 	body = onbGet(t, onbUser(t), pathAddWorker).Body.String()
 	// Gate B #24: the verified APK is offered directly on the device; ADB
 	// stays as an optional way.
 	mustHave(t, body, `data-android-apk`,
-		`href="https://github.com/patrick-1984/ai-minion/releases/download/android-v0.35.5/minion-android-0.35.5.apk"`,
+		`href="/workers/add/android-apk"`,
 		"verified Minion app v0.35.5", apk, "<details data-android-adb><summary>Or install from a computer with ADB</summary>")
+	// Re-check residual 24: the link is this Hub's, for a signed-in person
+	// only, and streams the verified bytes.
+	rec := onbGet(t, onbUser(t), pathAndroidAPK)
+	if rec.Code != 200 || rec.Body.String() != string(served) || asked.SHA256 != apk ||
+		rec.Header().Get("Content-Type") != "application/vnd.android.package-archive" ||
+		!strings.Contains(rec.Header().Get("Content-Disposition"), "minion-android-0.35.5.apk") {
+		t.Fatalf("APK download = %d %q %v", rec.Code, rec.Body.String(), rec.Header())
+	}
+	anon := httptest.NewRecorder()
+	handleAndroidAPK(anon, httptest.NewRequest(http.MethodGet, pathAndroidAPK, nil))
+	if anon.Code != http.StatusNotFound || anon.Body.Len() > 200 {
+		t.Fatalf("anonymous download = %d", anon.Code)
+	}
 	line = pres(body)["android-install"]
 	for _, want := range []string{
 		"curl -fsSL https://github.com/patrick-1984/ai-minion/releases/download/android-v0.35.5/minion-android-0.35.5.apk -o \"$d/m.apk\"",
