@@ -420,7 +420,10 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 	}
 	if c := target.Compare(cur); c <= 0 {
 		if c == 0 {
-			res.Reason = "already on " + version.Version
+			// Nothing to install: a no-op answer about this attempt. The
+			// status is left alone, it may be about another active job.
+			res.Reason, res.UpToDate = ops.UpToDateReason(version.Version, args.Version), true
+			res.AttemptID = args.AttemptID
 		} else {
 			res.Reason = "refusing a downgrade from " + version.Version
 		}
@@ -459,16 +462,15 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 	u.apkNow.Store(args.Now)
 	u.setState(ops.UpdateStateDownloading, version.Version, args.Version, "")
 	u.setAPKRequest(id)
-	failed := make(chan string, 1)
+	failed := make(chan updateEnd, 1)
 	go u.runAPK(context.WithoutCancel(ctx), args.Version, args.Build, id, args.Now, hub, failed)
 	wait := u.earlyWait
 	if wait == 0 {
 		wait = earlyFailWait
 	}
 	select {
-	case msg := <-failed:
-		if msg != "" {
-			res.Reason = msg
+	case end := <-failed:
+		if end.answer(&res) {
 			return res, nil
 		}
 	case <-time.After(wait):
@@ -491,7 +493,7 @@ func (u *selfUpdate) setDetail(state, detail string) {
 // build is the component build the Hub named for a carried APK ("" when it
 // named none); the signed manifest must agree.
 // id is the job's id, which the app's request carries.
-func (u *selfUpdate) runAPK(ctx context.Context, tag, build, id string, now bool, hub *version.ProtoRange, failed chan<- string) {
+func (u *selfUpdate) runAPK(ctx context.Context, tag, build, id string, now bool, hub *version.ProtoRange, failed chan<- updateEnd) {
 	a := u.apk
 	held := false
 	failCode := func(msg, code, next string) {
@@ -510,14 +512,14 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag, build, id string, now bool
 		}
 		u.busy.Store(false)
 		select {
-		case failed <- msg:
+		case failed <- updateEnd{reason: msg}:
 		default:
 		}
 	}
 	fail := func(msg string) { failCode(msg, "", "") }
 	accepted := func() {
 		select {
-		case failed <- "":
+		case failed <- updateEnd{}:
 		default:
 		}
 	}
@@ -528,6 +530,23 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag, build, id string, now bool
 	sctx, cancel := context.WithTimeout(ctx, selfUpdateTimeout)
 	staged, err := a.stage(sctx, version.APKOptions{Tag: tag, Current: version.Version, CurrentCode: curCode, HubRange: hub, Dir: a.stageDir()})
 	cancel()
+	if errors.Is(err, version.ErrUpToDate) {
+		// The signed release holds the build the app already runs (a
+		// release that carries it, or the same version code): nothing to
+		// install. The job ends as up to date with its attempt id, also
+		// when the handler has answered accepted already.
+		a.withdraw()
+		version.RemoveStagedAPK(a.stageDir())
+		reason := ops.UpToDateReason(version.Version, tag)
+		u.log.Info("app update: already up to date", "to", tag, "request", id)
+		u.setUpToDate(version.Version, tag, reason)
+		u.busy.Store(false)
+		select {
+		case failed <- updateEnd{reason: reason, upToDate: true}:
+		default:
+		}
+		return
+	}
 	if err != nil {
 		if version.Retryable(err) {
 			// Typed for the Hub (AND-04): the release host could not be

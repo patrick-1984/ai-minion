@@ -134,6 +134,9 @@ type WorkerPage struct {
 	// the controller, AND-12/AND-35): set when this person may operate an
 	// Android Worker that relays to its controller.
 	PackagesURL string
+	// HandsoffURL is the "Hands-off" panel (device_handsoff, DESIGN-15):
+	// set when this person may operate an Android Worker that offers it.
+	HandsoffURL string
 	// AccessMap is the section "Who can access this Worker"; nil when this
 	// person may not operate the Worker.
 	AccessMap *WorkerMapView
@@ -518,6 +521,9 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			}
 			if v.Worker.ManagesPackages {
 				p.PackagesURL = WorkerPackagesPath(id)
+			}
+			if v.Worker.OffersHandsoff {
+				p.HandsoffURL = WorkerHandsoffPath(id)
 			}
 		}
 		if operate {

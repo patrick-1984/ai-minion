@@ -67,6 +67,31 @@ class ControllerService : Service() {
                         if (dc.available) dc.get(applicationContext).observeShare(data.readString().orEmpty().ifEmpty { null })
                         MiniJson.write(linkedMapOf("ok" to true))
                     }
+                    ControllerContract.TX_HANDSOFF_SETUP -> {
+                        val dc = cc.nasz.minion.devicecontrol.DeviceControl
+                        if (dc.available) dc.get(applicationContext).setSetup(data.readString() == "1")
+                        MiniJson.write(linkedMapOf("ok" to dc.available))
+                    }
+                    ControllerContract.TX_HANDSOFF_SHELL -> when (data.readString()) {
+                        "check" -> HandsOff.check(applicationContext)
+                        "owner" -> HandsOff.makeOwner(applicationContext)
+                        else -> MiniJson.write(linkedMapOf("ok" to false, "code" to "bad_request", "reason" to "unknown step"))
+                    }
+                    ControllerContract.TX_HANDSOFF_ENROLL -> {
+                        val (statement, why) = Setup.adopt(applicationContext, data.readString().orEmpty(), data.readString().orEmpty(),
+                            data.readString().orEmpty())
+                        if (statement != null) MiniJson.write(linkedMapOf("statement" to statement))
+                        else MiniJson.write(linkedMapOf("code" to ControllerContract.CODE_NOT_ENROLLED, "reason" to why))
+                    }
+                    ControllerContract.TX_HANDSOFF_CONFIRM -> {
+                        val why = Setup.confirm(applicationContext, data.readString().orEmpty())
+                        if (why.isEmpty()) {
+                            // Ready: the setup mode of device control ends (Device control itself stays as the owner set it).
+                            val dc = cc.nasz.minion.devicecontrol.DeviceControl
+                            if (dc.available) dc.get(applicationContext).setSetup(false)
+                        }
+                        MiniJson.write(linkedMapOf("ok" to why.isEmpty(), "reason" to why))
+                    }
                     else -> return super.onTransact(code, data, reply, flags)
                 }
             }

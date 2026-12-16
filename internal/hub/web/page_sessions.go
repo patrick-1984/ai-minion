@@ -155,6 +155,9 @@ type WorkerRow struct {
 	// ManagesPackages is true for an Android Worker that relays to the
 	// controller (android.controller.v1) and serves device_packages.
 	ManagesPackages bool
+	// OffersHandsoff is true for an Android Worker that can show Make this
+	// device hands-off (device_handsoff).
+	OffersHandsoff bool
 	// Version is the protocol version of the current connection; empty while
 	// the Worker is offline.
 	Version string
@@ -1316,13 +1319,15 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			SelfUpdateComponent: componentWorker(w.Features),
 			Android:             w.OS == "android", AppUpdate: w.AppUpdate, Unattended: w.Unattended,
 			InstallsApps: workerInstallsApps(w), ManagesPackages: workerManagesPackages(w),
+			OffersHandsoff: workerOffersHandsoff(w),
 		})
 		if row := &d.Workers[len(d.Workers)-1]; d.Admin && w.Online && !w.Pending && (row.SelfUpdate || row.Android) {
 			if t, ok := resolveUpdateTarget(w.OS, w.Build, componentWorker(w.Features)); ok && workerOutdated(w.Build, t.Build) {
 				target := t.Tag
 				// An Android app update in progress can take the Worker's
 				// self.update away (the app reports it is busy): ask anyway.
-				if text := updateFailureText(r, s.c, w.ID, target); isUpdateProgress(text) {
+				// An up-to-date answer is a success: shown like progress, not as a failure.
+				if text := updateFailureText(r, s.c, w.ID, target); isUpdateProgress(text) || isUpToDateText(text) {
 					row.UpdateProgress = text
 				} else if row.SelfUpdate {
 					row.UpdateFailed = text
@@ -1331,7 +1336,7 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			// What Update all outdated did with this Worker: queued, or
 			// why a queued update did not start or install.
 			if row.UpdateProgress == "" && row.UpdateFailed == "" {
-				if text, queued := updateQueue.view(w.ID); queued {
+				if text, queued := updateQueue.view(w.ID); queued || isUpToDateText(text) {
 					row.UpdateProgress = text
 				} else {
 					row.UpdateFailed = text

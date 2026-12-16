@@ -78,6 +78,25 @@ type releaseInstaller interface {
 	Run(ctx context.Context, o version.Options) (version.Result, error)
 }
 
+// updateEnd is what an update job tells the handler that waits for its
+// early outcome: the zero value means accepted (staged, or installed and
+// about to restart); reason a failure; upToDate a release that holds the
+// build already running, which is a no-op with reason as its words.
+type updateEnd struct {
+	reason   string
+	upToDate bool
+}
+
+// answer fills res from an early outcome; it reports whether the job ended
+// (failed or up to date) before it was accepted.
+func (e updateEnd) answer(res *ops.WorkerUpdateResult) bool {
+	if e.reason == "" {
+		return false
+	}
+	res.Reason, res.UpToDate = e.reason, e.upToDate
+	return true
+}
+
 // selfUpdate is the Worker side of worker_update.
 type selfUpdate struct {
 	log      *slog.Logger
@@ -135,6 +154,16 @@ func (u *selfUpdate) setState(state, from, to, msg string) {
 	at := ops.Timestamp(u.now())
 	u.st = ops.WorkerUpdateStatus{State: state, Running: version.Version, From: from, To: to,
 		Error: proto.SafeText(msg, 500), At: &at}
+}
+
+// setUpToDate ends the running job as up to date: nothing to install, a
+// terminal success with its words in Detail. The attempt id stays (status).
+func (u *selfUpdate) setUpToDate(from, to, detail string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	at := ops.Timestamp(u.now())
+	u.st = ops.WorkerUpdateStatus{State: ops.UpdateStateUpToDate, Running: version.Version, From: from, To: to,
+		Detail: proto.SafeText(detail, 300), At: &at}
 }
 
 func (u *selfUpdate) status() ops.WorkerUpdateStatus {
@@ -224,7 +253,9 @@ func (u *selfUpdate) handleUpdate(ctx context.Context, rq Request) (any, error) 
 	}
 	if c := target.Compare(cur); c <= 0 {
 		if c == 0 {
-			res.Reason = "already on " + version.Version
+			// Nothing to install: a no-op answer. The status of an
+			// earlier job is left as it is.
+			res.Reason, res.UpToDate = ops.UpToDateReason(version.Version, args.Version), true
 		} else {
 			res.Reason = "refusing a downgrade from " + version.Version
 		}
@@ -256,16 +287,16 @@ func (u *selfUpdate) handleUpdate(ctx context.Context, rq Request) (any, error) 
 		}
 	}
 	u.setState(ops.UpdateStateDownloading, version.Version, args.Version, "")
-	failed := make(chan string, 1)
+	failed := make(chan updateEnd, 1)
 	go u.run(context.WithoutCancel(ctx), args.Version, hub, failed)
 	wait := u.earlyWait
 	if wait == 0 {
 		wait = earlyFailWait
 	}
 	select {
-	case msg := <-failed:
-		if msg != "" { // "" means: installed, the restart follows the answer
-			res.Reason = msg
+	case end := <-failed:
+		// The zero value means: installed, the restart follows the answer.
+		if end.answer(&res) {
 			return res, nil
 		}
 	case <-time.After(wait):
@@ -301,7 +332,7 @@ func (u *selfUpdate) release() {
 
 // run installs the release and restarts. The crash guard is written before
 // anything is replaced; without it nothing is installed.
-func (u *selfUpdate) run(ctx context.Context, tag string, hub *version.ProtoRange, failed chan<- string) {
+func (u *selfUpdate) run(ctx context.Context, tag string, hub *version.ProtoRange, failed chan<- updateEnd) {
 	ctx, cancel := context.WithTimeout(ctx, selfUpdateTimeout)
 	defer cancel()
 	// The guard of this run, and the one it replaces (the trial of the
@@ -328,7 +359,7 @@ func (u *selfUpdate) run(ctx context.Context, tag string, hub *version.ProtoRang
 		u.release()
 		if failed != nil {
 			select {
-			case failed <- proto.SafeText(msg, 500):
+			case failed <- updateEnd{reason: proto.SafeText(msg, 500)}:
 			default:
 			}
 		}
@@ -364,18 +395,25 @@ func (u *selfUpdate) run(ctx context.Context, tag string, hub *version.ProtoRang
 		return
 	}
 	if r.UpToDate {
-		reason := "already on " + r.Build
-		if r.Build != r.Tag {
-			reason = version.CarriedUpToDate(r.Build, r.Tag)
+		// The release is (or carries) the running build: nothing was
+		// replaced, so the job ends as up to date, not failed.
+		reason := ops.UpToDateReason(version.Version, tag)
+		u.log.Info("worker update: already up to date", "to", tag, "build", r.Build)
+		u.setUpToDate(version.Version, tag, reason)
+		u.release()
+		if failed != nil {
+			select {
+			case failed <- updateEnd{reason: reason, upToDate: true}:
+			default:
+			}
 		}
-		fail(errors.New(reason))
 		return
 	}
 	u.setState(ops.UpdateStateRestarting, version.Version, r.Build, "")
 	u.log.Info("worker updated; restarting", "from", version.Version, "to", r.Build)
 	if failed != nil { // wake the handler: the answer goes out before the restart
 		select {
-		case failed <- "":
+		case failed <- updateEnd{}:
 		default:
 		}
 	}

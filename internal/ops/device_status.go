@@ -167,6 +167,11 @@ func DeviceRowsManaged(raw json.RawMessage, enrolled bool) []DeviceStateRow {
 			r.Reason = str(capObj, "reason")
 			r.Since = orText(str(capObj, "at"), str(capObj, "timestamp"))
 			r.NextAction = str(capObj, "next_action")
+			// DESIGN-15 item 1: Minion offers the way to installs nobody
+			// confirms, where the tap is asked.
+			if c.key != "self_update" {
+				r.NextAction = strings.TrimSuffix(orText(r.NextAction, "confirm on the device"), ".") + "; or Make hands-off (this page) so installs need nobody at the device"
+			}
 		}
 		add(r)
 	}
@@ -186,7 +191,8 @@ func DeviceRowsManaged(raw json.RawMessage, enrolled bool) []DeviceStateRow {
 	if ctl, ok := obj(doc, "controller"); ok {
 		switch st := str(ctl, "state"); st {
 		case "", "absent":
-			add(DeviceStateRow{Name: "Device controller", State: "not installed (only fully managed devices have one)"})
+			add(DeviceStateRow{Name: "Device controller", State: "not set up", Layer: "Minion controller",
+				NextAction: "Make hands-off (this page): the device asks only the taps Android requires, then installs need nobody at the device"})
 		case "ready":
 			add(DeviceStateRow{Name: "Device controller", State: "ready (device owner)"})
 		default:
@@ -198,12 +204,17 @@ func DeviceRowsManaged(raw json.RawMessage, enrolled bool) []DeviceStateRow {
 	// Package and OS facts.
 	if pkg, ok := obj(doc, "package"); ok {
 		var facts []string
-		if v := str(pkg, "installer"); v != "" {
-			facts = append(facts, "installed by "+v)
+		// Item 2 (AND-16): who Android lets update Minion without asking.
+		installer, owner := str(pkg, "installer"), str(pkg, "update_owner")
+		r := DeviceStateRow{Name: "Installer of record", State: orText(installer, "unknown") + "; update owner: " + orText(owner, "none")}
+		switch {
+		case installer == "":
+		case installer == AndroidWorkerPackage || owner == AndroidWorkerPackage:
+			r.State += " (later Minion updates are silent)"
+		case owner == "":
+			r.State += " (Android asks on the device for the next Minion update; after it Minion is its own installer and Android normally updates it silently)"
 		}
-		if v := str(pkg, "update_owner"); v != "" {
-			facts = append(facts, "update owner "+v)
-		}
+		add(r)
 		if v, ok := number(pkg, "target_sdk"); ok {
 			facts = append(facts, fmt.Sprintf("target SDK %d", v))
 		}
@@ -212,6 +223,37 @@ func DeviceRowsManaged(raw json.RawMessage, enrolled bool) []DeviceStateRow {
 		}
 		if len(facts) > 0 {
 			add(DeviceStateRow{Name: "Package", State: strings.Join(facts, ", ")})
+		}
+	}
+	// The "Set up this device" list of the app (DESIGN-15 item 6),
+	// read-only: done (Android reports it), done (marked on the device: Android
+	// cannot report it), not on this device, needed or unknown.
+	if su, ok := obj(doc, "setup"); ok {
+		if list, ok := su["rows"].([]any); ok {
+			for i, it := range list {
+				if i == 16 {
+					break
+				}
+				row, ok := it.(map[string]any)
+				if !ok {
+					continue
+				}
+				r := DeviceStateRow{Name: "Setup: " + orText(str(row, "title"), str(row, "id"))}
+				switch st := str(row, "state"); st {
+				case "done":
+					r.State = "done"
+					if marked, _ := boolean(row, "marked"); marked {
+						r.State = "done (marked on the device)"
+					}
+				case "not_available":
+					r.State = "not on this device (marked on the device)"
+				case "needed":
+					r.State, r.Blocked, r.Layer, r.NextAction = "needed", true, "Minion app", "Set up this device in the Minion app"
+				default:
+					r.State = "unknown (Android does not report it)"
+				}
+				add(r)
+			}
 		}
 	}
 	if d, ok := obj(doc, "dial_override"); ok {
@@ -237,6 +279,10 @@ func DeviceRowsManaged(raw json.RawMessage, enrolled bool) []DeviceStateRow {
 	}
 	return rows
 }
+
+// AndroidWorkerPackage is the package of the Minion app (the Android
+// Worker).
+const AndroidWorkerPackage = "cc.nasz.minion"
 
 func obj(m map[string]any, key string) (map[string]any, bool) {
 	if m == nil {

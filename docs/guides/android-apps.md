@@ -149,6 +149,9 @@ Android itself then refuses an APK with another signer or a lower version than t
 An administrator makes an approved Android Worker unattended with one action: **Make unattended** in the
 **Unattended** panel of its Worker page (op `worker_unattended_set`; **Remove Unattended** undoes it). It is one
 policy for the whole device. Install, Update, Logs, Files and terminals work without it.
+Anyone who may read the Worker sees the same state with `minion worker_unattended --worker-id <id>`
+(alias `worker_unattended_panel`): `unattended`, `state` (`applied`, `pending`, `saved`, `unsupported` or empty),
+`set_by`, `set_at`, the effective `update_mode` with `update_mode_source`, and the hidden-sessions facts.
 
 - The device keeps its connection with the screen off: the app holds its wake lock on battery as well as on the
   charger ([Android on HyperOS](android-hyperos.md)).

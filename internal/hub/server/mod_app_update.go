@@ -314,6 +314,13 @@ func endedFor(st ops.WorkerUpdateStatus, att store.AndroidUpdateAttempt) bool {
 	return (st.State == ops.UpdateStateFailed && st.To == att.Tag) || (st.State == ops.UpdateStateRolledBack && st.From == att.Tag)
 }
 
+// upToDateFor reports whether the Worker's status says the attempt's job
+// had nothing to install (the release carries the build it runs): a
+// terminal no-op, done like an install, never attention.
+func upToDateFor(st ops.WorkerUpdateStatus, att store.AndroidUpdateAttempt) bool {
+	return st.State == ops.UpdateStateUpToDate && st.To == att.Tag && !otherJob(st, att) && !consumed(st, att)
+}
+
 // otherJob reports whether the status is about another job than the
 // attempt's current send: a Worker that reports the attempt id names it
 // exactly; else the app's attempt id is compared with the stored job id.
@@ -378,6 +385,9 @@ func (a *appAutoUpdater) startAttempt(ctx context.Context, p autoPolicy, on work
 		att.State = store.AndroidAttemptSent
 		a.store(ctx, att)
 		return
+	case upToDateFor(st, att):
+		a.upToDate(ctx, att, st.Detail, st.At)
+		return
 	case endedFor(st, att):
 		a.ended(ctx, att, st)
 		return
@@ -407,6 +417,9 @@ func (a *appAutoUpdater) continueAttempt(ctx context.Context, p autoPolicy, on w
 		return // still working on it (or waiting for the device)
 	case ops.UpdateInProgress(st.State):
 		return // another update runs: never a second one
+	case upToDateFor(st, att):
+		a.upToDate(ctx, att, st.Detail, st.At)
+		return
 	case endedFor(st, att):
 		a.ended(ctx, att, st)
 		return
@@ -451,6 +464,24 @@ func (a *appAutoUpdater) ended(ctx context.Context, att store.AndroidUpdateAttem
 		"state", st.State, "attempt", att.State)
 	if _, ok := a.store(ctx, att); ok {
 		a.record(ctx, att.Actor, att.WorkerID, att.Tag, "failed", "auto=true state="+st.State+" attempt="+att.State)
+	}
+}
+
+// upToDate records an attempt whose job had nothing to install: the Worker
+// already runs the build the release carries. It is done (succeeded), with
+// the Worker's words, and never sent again.
+func (a *appAutoUpdater) upToDate(ctx context.Context, att store.AndroidUpdateAttempt, detail string, at *ops.Timestamp) {
+	att.OutcomeAt = a.now()
+	if at != nil {
+		att.OutcomeAt = at.Time()
+	}
+	if detail == "" {
+		detail = ops.UpToDateReason(att.Build, att.Tag)
+	}
+	att.State, att.NextAt, att.Reason = store.AndroidAttemptSucceeded, time.Time{}, detail
+	a.log.Info("app update: already up to date", "worker_id", att.WorkerID, "to", att.Tag)
+	if _, ok := a.store(ctx, att); ok {
+		a.record(ctx, att.Actor, att.WorkerID, att.Tag, "success", "auto=true state=up_to_date")
 	}
 }
 
@@ -573,6 +604,11 @@ func (a *appAutoUpdater) dispatch(ctx context.Context, on workers.Online, att st
 	r, _ := res.(ops.WorkerUpdateResult)
 	if r.AttemptID != "" {
 		att.JobID = r.AttemptID
+	}
+	if !r.Accepted && r.UpToDate {
+		// Nothing to install: the Worker runs the build already.
+		a.upToDate(ctx, att, r.Reason, nil)
+		return
 	}
 	if !r.Accepted {
 		a.log.Info("app update: the Worker did not start the automatic update", "worker_id", att.WorkerID, "to", att.Tag, "reason", r.Reason)

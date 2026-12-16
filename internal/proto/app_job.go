@@ -67,6 +67,8 @@ type AppJobAnswer struct {
 	// Controller says how the Hub took a controller statement: verified or
 	// unverified (kind result), enrolled (kind controller_enroll).
 	Controller string `json:"controller,omitempty"`
+	// Handsoff is the answer to controller_handsoff (when Allowed).
+	Handsoff *ControllerHandsoff `json:"handsoff,omitempty"`
 }
 
 // Refusal codes of an authorize answer.

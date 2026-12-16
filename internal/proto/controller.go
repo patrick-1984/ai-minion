@@ -44,7 +44,28 @@ const (
 	AppJobControllerEnroll = "controller_enroll"
 	// AppJobManagedAuthorize asks for the authorization of a managed install.
 	AppJobManagedAuthorize = "managed_authorize"
+	// AppJobControllerHandsoff asks the Hub for what an existing device needs
+	// to become hands-off (DESIGN-15 item 1): a one-time enrollment code bound
+	// to this Worker, the Hub root and the verified controller APK of the
+	// Hub's release (AppJobAnswer.Handsoff). An older Hub refuses the kind,
+	// so the device stops before anything changes on it.
+	AppJobControllerHandsoff = "controller_handsoff"
 )
+
+// ControllerHandsoff is the Hub's answer to controller_handsoff.
+type ControllerHandsoff struct {
+	// Binding is the single-use enrollment code (secret) for this Worker.
+	Binding string `json:"binding"`
+	// HubRoot is the Hub root public key (32 bytes).
+	HubRoot []byte `json:"hub_root"`
+	// ControllerURL and ControllerSHA256 are the signed controller APK of
+	// the Hub's release (verified checksums), ControllerTag its release.
+	ControllerURL    string `json:"controller_url,omitempty"`
+	ControllerSHA256 string `json:"controller_sha256,omitempty"`
+	ControllerTag    string `json:"controller_tag,omitempty"`
+	// ExpiresAtMS is when the code stops working (unix milliseconds).
+	ExpiresAtMS int64 `json:"expires_at_ms"`
+}
 
 // Domain separation of the controller's ECDSA signatures: the controller
 // signs "minion/v1/<purpose>" 0x00 payload with SHA256withECDSA, the same
@@ -112,6 +133,11 @@ type ControllerFactsPayload struct {
 const (
 	ControllerOpInstall  = "install"
 	ControllerOpPackages = "packages"
+	// ControllerOpEnrolled confirms an enrollment: the Hub signs it with the
+	// answer to controller_enroll, so a controller adopted on an existing
+	// device commits the Hub root it was given only once the Hub that holds
+	// that root confirmed its key (DESIGN-15 revision 6).
+	ControllerOpEnrolled = "enrolled"
 )
 
 // ControllerOpPayload is the payload of a [ControllerAuthorization].

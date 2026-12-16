@@ -162,3 +162,25 @@ dialog on the TV, silent reconnect after "Always allow", after a cold boot witho
 (SPAKE2 + exporter interop), the Keystore key signing the TLS 1.3 handshake, the overlay
 over the TvSettings pairing screen without `onPause()`, NSD behaviour of the test TV, `content call` provenance as
 uid 2000, Wi-Fi loss handling, and all G-tests.
+
+## Make this device hands-off (setup mode)
+
+The Minion app's **Make this device hands-off** screen (DESIGN-15) uses the controller's device control for two
+fixed commands of its own, also on a shared Worker: a preflight (`dumpsys account`, `pm list users`,
+`dumpsys device_policy`) and `dpm set-device-owner cc.nasz.minion.controller/.AdminReceiver`. While the screen runs
+the controller keeps a persistent **setup mode** (`TX_HANDSOFF_SETUP`): discovery, pairing and the loopback
+connection work without `enabled`, so nothing is turned on for the Worker bridge, which still needs `enabled` and an
+unshared Worker. A share report turns off `enabled` only. Setup mode ends when the Hub's signed enrollment
+confirmation commits the controller (`TX_HANDSOFF_CONFIRM`); the connection then closes unless device control is
+enabled. The commands are built by the controller (`HandsOff.kt`); a caller only names the step (`check`, `owner`).
+
+| Transaction | In | Out |
+| --- | --- | --- |
+| `TX_HANDSOFF_SETUP` (11) | `"1"` or `"0"` | `{ok}` |
+| `TX_HANDSOFF_SHELL` (12) | `check` or `owner` | preflight `{ok, already_owner, other_owner, profile_owner, users, accounts[]}` or `{ok, output, hint}` |
+| `TX_HANDSOFF_ENROLL` (13) | hub, Hub root (base64), one-time code | `{statement}` (signed enrollment) or `{code, reason}` |
+| `TX_HANDSOFF_CONFIRM` (14) | the Hub's signed confirmation (op `enrolled`) | `{ok, reason}` |
+
+The Hub root given with `TX_HANDSOFF_ENROLL` stays pending (it authorizes nothing) until the Hub's confirmation,
+signed by its operational key with a certificate that chains to that root and naming this controller's key,
+commits it. A new adoption replaces a pending one; a committed one accepts only the same root again.

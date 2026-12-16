@@ -150,6 +150,13 @@ internal class ControllerClient private constructor(context: Context) {
     /** The Worker's share mode, so that sharing turned on disables device control (fail closed). */
     fun bridgeShare(mode: String?) { call(ControllerContract.TX_BRIDGE_SHARE) { writeString(mode.orEmpty()) } }
 
+    // Make this device hands-off (DESIGN-15). Each answer is the controller's JSON, null when it did not answer.
+    fun handsoffSetup(on: Boolean): String? = call(ControllerContract.TX_HANDSOFF_SETUP) { writeString(if (on) "1" else "0") }
+    fun handsoffShell(step: String): String? = call(ControllerContract.TX_HANDSOFF_SHELL) { writeString(step) }
+    fun handsoffEnroll(hub: String, rootB64: String, binding: String): String? =
+        call(ControllerContract.TX_HANDSOFF_ENROLL) { writeString(hub); writeString(rootB64); writeString(binding) }
+    fun handsoffConfirm(authorization: String): String? = call(ControllerContract.TX_HANDSOFF_CONFIRM) { writeString(authorization) }
+
     /** The effective state (AND-11). */
     fun state(): ControllerStatus.State {
         val installed = installed()

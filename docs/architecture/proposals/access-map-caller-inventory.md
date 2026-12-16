@@ -110,6 +110,7 @@ the `source_proof` when the request names its calling session.
 | app_install_cancel | K1 K2 K4 K5 K7 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | app_install_status | K1 K2 K4 K5 K7 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | app_job_v1 | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
+| device_handsoff | K1 K2 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | device_packages | K1 K2 | apps_install | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | diag_report_v1 | K3 | - | caller | caller | - | yes | no | no | 1024 KiB | hub |
 | file_list | K1 K2 K4 K5 K7 | files_pull | session | target | - | no | no | no | 1024 KiB | file_end |

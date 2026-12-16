@@ -9,6 +9,7 @@ package web
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -137,6 +138,9 @@ func attemptText(a AndroidAttemptInfo) string {
 	case "blocked":
 		s += ": stopped; the Hub does not repeat it by itself (press Update to try again)"
 	case "succeeded":
+		if strings.HasPrefix(a.Reason, "up to date") {
+			return s + ": " + upToDateText(a.Reason)
+		}
 		s += ": installed"
 	default:
 		s += ": " + a.State

@@ -56,7 +56,7 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 			return []string{proto.FeatureAppInstallV1, proto.FeatureAndroidControllerV1}
 		}
 		return []string{proto.FeatureAppInstallV1}
-	case OpDevicePackages:
+	case OpDevicePackages, OpDeviceHandsoff:
 		return []string{proto.FeatureAndroidControllerV1}
 	case OpAppInstallCancel:
 		return []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}

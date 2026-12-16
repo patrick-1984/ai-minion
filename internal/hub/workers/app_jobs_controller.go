@@ -20,10 +20,13 @@ package workers
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -33,6 +36,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/version"
 )
 
 // AuditActionControllerEnroll is the audit action of a controller
@@ -43,6 +47,7 @@ const AuditActionControllerEnroll = "controller_enroll"
 // *store.Store implements it.
 type ControllerStore interface {
 	AndroidController(ctx context.Context, workerID string) (store.AndroidControllerRow, bool, error)
+	CreateControllerBinding(ctx context.Context, r store.ControllerBindingRow) error
 	ClaimControllerBinding(ctx context.Context, secretHash, ownerID string, now time.Time, c store.AndroidControllerRow,
 		preset store.ControllerPreset, audit func(store.Execer) error) (store.AndroidControllerRow, bool, error)
 }
@@ -113,8 +118,9 @@ func (a *AppJobs) enroll(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
 	} else if ok {
 		if cur.KeyID == keyID {
-			// A repeat after a lost answer.
-			return proto.AppJobAnswer{Allowed: true, Controller: "enrolled"}, nil
+			// A repeat after a lost answer: idempotent, with a fresh
+			// confirmation (DESIGN-15 revision 7).
+			return a.enrolledAnswer(c, w.ID, cur.BindingID, keyID), nil
 		}
 		return refuse(proto.ControllerAlreadyEnrolled, "this Worker has another enrolled controller")
 	}
@@ -135,7 +141,7 @@ func (a *AppJobs) enroll(ctx context.Context, w store.WorkerRow, args proto.AppJ
 	if pd != nil && pd.HubHidden != nil {
 		preset.HiddenUserControlled = pd.HubHidden() == config.HiddenSessionsUserControlled
 	}
-	_, changed, err := c.st.ClaimControllerBinding(actx, controllerauth.HashBinding(p.Binding), w.OwnerID, c.now(),
+	row, changed, err := c.st.ClaimControllerBinding(actx, controllerauth.HashBinding(p.Binding), w.OwnerID, c.now(),
 		store.AndroidControllerRow{WorkerID: w.ID, KeySPKI: p.Key, KeyID: keyID, VersionCode: p.VersionCode, HubRoot: p.HubRoot},
 		preset, recordAudit)
 	switch {
@@ -150,7 +156,90 @@ func (a *AppJobs) enroll(ctx context.Context, w store.WorkerRow, args proto.AppJ
 	if changed && pd != nil && pd.Deliver != nil {
 		pd.Deliver(w.ID)
 	}
-	return proto.AppJobAnswer{Allowed: true, Controller: "enrolled"}, nil
+	return a.enrolledAnswer(c, w.ID, row.BindingID, keyID), nil
+}
+
+// enrolledAnswer is the answer to an accepted enrollment: with the Hub's
+// signed confirmation (op enrolled, naming the Worker, the enrollment and the
+// controller key), which a controller adopted on an existing device needs
+// before it commits the Hub root it was given. Without a signer the answer
+// still says enrolled (a QR-enrolled controller pinned its root already).
+func (a *AppJobs) enrolledAnswer(c *controllerPart, workerID, bindingID, keyID string) proto.AppJobAnswer {
+	ans := proto.AppJobAnswer{Allowed: true, Controller: "enrolled"}
+	op, cert, _, err := c.sign()
+	if err != nil || bindingID == "" {
+		return ans
+	}
+	auth, err := controllerauth.SignOp(op, cert, proto.ControllerOpPayload{V: 1, Op: proto.ControllerOpEnrolled,
+		WorkerID: workerID, Binding: bindingID, KeyID: keyID, ID: bindingID, IssuedAtMS: c.now().UnixMilli(),
+		TTLMS: controllerauth.InstallTTL.Milliseconds()})
+	if err == nil {
+		ans.Authorization = auth
+	}
+	return ans
+}
+
+// HandsoffValidity is how long the one-time code of Make this device
+// hands-off works; the device asks for a new one when it expired.
+const HandsoffValidity = 24 * time.Hour
+
+// handsoffSources returns the verified controller APK of the Hub's release
+// (set by the web module, which knows the release the Hub serves to
+// Android); nil leaves it out of the answer.
+var handsoffSources atomic.Pointer[func(ctx context.Context) (version.AndroidSources, error)]
+
+// SetHandsoffSources sets how the Hub finds the signed controller APK it
+// names in the answer to controller_handsoff.
+func SetHandsoffSources(f func(ctx context.Context) (version.AndroidSources, error)) {
+	if f == nil {
+		handsoffSources.Store(nil)
+		return
+	}
+	handsoffSources.Store(&f)
+}
+
+// handsoff answers controller_handsoff: what an existing Android device
+// needs to become hands-off (DESIGN-15 item 1). The Worker asks over its
+// authenticated connection; the Hub makes a single-use enrollment code bound
+// to this Worker and its owner (no administrator step: the enrollment itself
+// is verified as for the QR code) and names the signed controller APK.
+func (a *AppJobs) handsoff(ctx context.Context, w store.WorkerRow) (proto.AppJobAnswer, *proto.Error) {
+	c := a.ctl.Load()
+	if c == nil {
+		return refuse(proto.ControllerNotEnrolled, "this Hub does not enroll Android controllers")
+	}
+	if w.Pending {
+		return refuse(proto.AppJobEnrollmentChanged, "the Worker is not approved yet")
+	}
+	_, _, root, err := c.sign()
+	if err != nil {
+		return refuse(proto.ControllerNoSigner, "the Hub cannot sign now")
+	}
+	secret := make([]byte, 32)
+	if _, err := rand.Read(secret); err != nil {
+		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
+	}
+	binding := base64.RawURLEncoding.EncodeToString(secret)
+	now := c.now()
+	expires := now.Add(HandsoffValidity)
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appJobWriteTimeout)
+	defer cancel()
+	if err := c.st.CreateControllerBinding(actx, store.ControllerBindingRow{ID: ops.NewUUIDv7(), SecretHash: controllerauth.HashBinding(binding),
+		OwnerID: w.OwnerID, CreatedBy: store.ControllerBindingByWorker + w.ID, CreatedAt: now, ExpiresAt: expires}); err != nil {
+		a.log.Error("workers: cannot make a hands-off code", "worker_id", w.ID, "error", err.Error())
+		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
+	}
+	h := &proto.ControllerHandsoff{Binding: binding, HubRoot: append([]byte(nil), root...), ExpiresAtMS: expires.UnixMilli()}
+	if f := handsoffSources.Load(); f != nil {
+		sctx, scancel := context.WithTimeout(ctx, 30*time.Second)
+		if src, err := (*f)(sctx); err == nil {
+			h.ControllerURL, h.ControllerSHA256, h.ControllerTag = src.ControllerURL, src.ControllerSHA256, src.Tag
+		} else {
+			a.log.Info("workers: no verified controller APK for hands-off", "error", err.Error())
+		}
+		scancel()
+	}
+	return proto.AppJobAnswer{Allowed: true, Handsoff: h}, nil
 }
 
 // managedAuthorize answers the facts of a managed install with an

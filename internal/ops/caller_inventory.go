@@ -309,6 +309,8 @@ var callerInventory = []OpCallers{
 		Flag: FlagAppsInstall, Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: proto.OpAppJobV1, Classes: []CallerClass{CallerWorkerSelf},
 		Resource: CallResourceCaller, Target: TargetFromCaller, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
+	{Op: OpDeviceHandsoff, Classes: []CallerClass{CallerUser, CallerAPIKey}, Flag: FlagAppsInstall,
+		Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpDevicePackages, Classes: []CallerClass{CallerUser, CallerAPIKey}, Flag: FlagAppsInstall,
 		Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: proto.OpDiagReportV1, Classes: []CallerClass{CallerWorkerSelf},

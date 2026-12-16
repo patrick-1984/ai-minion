@@ -237,8 +237,11 @@ func (a *AppJobs) handle(ctx context.Context, w store.WorkerRow, raw json.RawMes
 	if err := json.Unmarshal(raw, &args); err != nil || len(args.JobID) > ops.AppInstallMaxIDLen {
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInvalidArgument, "invalid app job report")
 	}
-	if args.Kind == proto.AppJobControllerEnroll {
+	switch args.Kind {
+	case proto.AppJobControllerEnroll:
 		return a.enroll(ctx, w, args)
+	case proto.AppJobControllerHandsoff:
+		return a.handsoff(ctx, w)
 	}
 	if args.JobID == "" {
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInvalidArgument, "invalid app job report")

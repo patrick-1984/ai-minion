@@ -864,13 +864,14 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 // callAppInstall routes an app_install and records the job the Worker
 // accepted with the authority that decided it (AND-06).
 func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
-	submission, intent, digest, unattended := "", "", "", false
+	submission, intent, digest, unattended, legacy := "", "", "", false, false
 	switch a := req.Args.(type) {
 	case ops.AppInstallArgs:
-		submission, intent, digest, unattended = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended()
+		submission, intent, digest, unattended, legacy = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended(), a.Intent == ""
 	case *ops.AppInstallArgs:
-		submission, intent, digest, unattended = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended()
+		submission, intent, digest, unattended, legacy = a.SubmissionID, a.EffectiveIntent(), a.SHA256, a.IsUnattended(), a.Intent == ""
 	}
+	updateOnlyLegacy := legacy && intent == ops.AppInstallIntentUpdateOnly
 	if digest == "" {
 		if aj.expectedProof(ctx, req.WorkerID, unattended) != "" {
 			// A managed install is bound to the chosen file's digest at
@@ -880,8 +881,11 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 			if err := rt.decideOnly(ctx, req); err != nil {
 				return nil, err
 			}
-			return nil, proto.NewError(proto.CodeInvalidArgument,
-				"a managed install names the chosen APK's sha256 (minion apps status lists it; the Worker page sends it); nothing was sent")
+			msg := "a managed install names the chosen APK's sha256 (minion apps status lists it; the Worker page sends it); nothing was sent"
+			if legacy {
+				msg += "; " + legacyDigestHint
+			}
+			return nil, proto.NewError(proto.CodeInvalidArgument, msg)
 		}
 	}
 	source := ""
@@ -930,7 +934,75 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 		res.Intent = intent
 		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, correlation, res)
 	}
+	if updateOnlyLegacy {
+		result = withLegacyHint(result)
+	}
 	return result, err
+}
+
+// legacyUpdateOnlyHint is what the answer to a refused legacy app_install
+// adds: a request without an intent and without allow_new comes from a
+// minion CLI before v0.35.4, whose default means update only (the meaning
+// stays, Astra verdict 9), so the person learns how to install a new app.
+const legacyUpdateOnlyHint = "this request came from an older minion CLI without --allow-new, which asks for an update only; " +
+	"run it again with --allow-new, or update the minion CLI, or use Install on the Hub"
+
+// legacyDigestHint is what the refusal of a request without a digest adds
+// for a caller without an intent (a minion CLI before v0.35.4, which never
+// sends the APK's sha256).
+const legacyDigestHint = "this request came from an older minion CLI, which does not send it; " +
+	"update the minion CLI, or use Install on the Hub"
+
+// legacyRefusal reports whether a refusal (or block) of a legacy update-only request
+// is one that an install of a new app (or a reinstall) would have avoided:
+// the app is not installed, Android hides whether it is, or the same version
+// is installed. Every Android Worker version words these with "only an
+// update" (v0.35.4+) or "is not installed" (v0.35.0). A signer or downgrade
+// refusal gets no hint: --allow-new would not change it.
+func legacyRefusal(r ops.AppInstallResult) bool {
+	return (r.Outcome == ops.AppInstallRefused || r.Phase == ops.AppJobBlocked) &&
+		(strings.Contains(r.Reason, "only an update") || strings.Contains(r.Reason, "is not installed"))
+}
+
+// withLegacyHint adds [legacyUpdateOnlyHint] to the reason (which every
+// minion CLI prints) and the next action of a refused legacy update-only
+// install. The result keeps its type; a raw result keeps its other fields
+// as the Worker sent them.
+func withLegacyHint(result any) any {
+	hint := func(r *ops.AppInstallResult) {
+		if strings.Contains(r.Reason, legacyUpdateOnlyHint) {
+			return
+		}
+		r.Reason = strings.TrimSuffix(strings.TrimSpace(r.Reason), ".") + "; " + legacyUpdateOnlyHint
+		r.NextAction = "run minion apps install again with --allow-new, update the minion CLI, or use Install on the Hub"
+	}
+	switch v := result.(type) {
+	case ops.AppInstallResult:
+		if legacyRefusal(v) {
+			hint(&v)
+		}
+		return v
+	case *ops.AppInstallResult:
+		if v != nil && legacyRefusal(*v) {
+			c := *v
+			hint(&c)
+			return &c
+		}
+	case json.RawMessage:
+		var r ops.AppInstallResult
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(v, &r) != nil || json.Unmarshal(v, &fields) != nil || !legacyRefusal(r) {
+			return result
+		}
+		hint(&r)
+		reason, _ := json.Marshal(r.Reason)
+		next, _ := json.Marshal(r.NextAction)
+		fields["reason"], fields["next_action"] = reason, next
+		if b, err := json.Marshal(fields); err == nil {
+			return json.RawMessage(b)
+		}
+	}
+	return result
 }
 
 // callerSession is the calling session of req as its admission path

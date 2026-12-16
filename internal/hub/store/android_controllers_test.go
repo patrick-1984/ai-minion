@@ -131,3 +131,38 @@ func TestControllerEnrollmentAssignsThePreset(t *testing.T) {
 		t.Fatalf("explicit Manual lost: %+v", e)
 	}
 }
+
+// Make this device hands-off (DESIGN-15 revision 7): a code the Worker asked
+// for itself is claimed only by that Worker and never assigns the Unattended
+// preset (no administrator made it).
+func TestControllerWorkerCodeIsBoundToItsWorker(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	cvUser(t, s, "usr-a", "user", true)
+	w1 := "0190a0a0-0000-7000-8000-0000000000e1"
+	w2 := "0190a0a0-0000-7000-8000-0000000000e2"
+	cvWorker(t, s, 1, w1, "usr-a", true)
+	cvWorker(t, s, 2, w2, "usr-a", true)
+	now := time.Now()
+	if err := s.CreateControllerBinding(ctx, ControllerBindingRow{ID: "wb1", SecretHash: "hw1", OwnerID: "usr-a",
+		CreatedBy: ControllerBindingByWorker + w1, ExpiresAt: now.Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	ctl := func(w string) AndroidControllerRow {
+		return AndroidControllerRow{WorkerID: w, KeySPKI: []byte("spki-" + w), KeyID: "kid-" + w, VersionCode: 1, HubRoot: make([]byte, 32)}
+	}
+	if _, _, err := s.ClaimControllerBinding(ctx, "hw1", "usr-a", now, ctl(w2), ControllerPreset{Apply: true}, nil); !errors.Is(err, ErrControllerBindingInvalid) {
+		t.Fatalf("another Worker claimed it: %v", err)
+	}
+	got, changed, err := s.ClaimControllerBinding(ctx, "hw1", "usr-a", now, ctl(w1), ControllerPreset{Apply: true, HiddenUserControlled: true}, nil)
+	if err != nil || got.BindingID != "wb1" || changed {
+		t.Fatalf("claim = %+v, changed %v, %v", got, changed, err)
+	}
+	if all, err := s.ListWorkerUnattended(ctx); err != nil || len(all) != 0 {
+		t.Fatalf("the Worker's own code assigned the preset: %+v, %v", all, err)
+	}
+}

@@ -52,6 +52,7 @@ type fakeAppHub struct {
 	controller bool
 	managed    []proto.AppJobArgs
 	enrolls    []proto.AppJobArgs
+	handsoffs  int
 }
 
 func (h *fakeAppHub) Welcome() (HubWelcome, bool) {
@@ -87,6 +88,11 @@ func (h *fakeAppHub) Do(_ context.Context, op string, args, out any) error {
 			h.enrolls = append(h.enrolls, a)
 		}
 		*ans = proto.AppJobAnswer{Allowed: true, Authorization: &proto.ControllerAuthorization{Payload: []byte("auth-" + a.JobID)}}
+		if h.decide != nil {
+			*ans = h.decide(a)
+		}
+	case proto.AppJobControllerHandsoff:
+		h.handsoffs++
 		if h.decide != nil {
 			*ans = h.decide(a)
 		}

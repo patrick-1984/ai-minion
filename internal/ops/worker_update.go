@@ -36,7 +36,22 @@ const (
 	// person to press Install update in the app (AND-38); no Android prompt
 	// exists yet. Assigning a Hub policy migrates Ask to Hub Manual.
 	UpdateStateWaitingApproval = "waiting_approval"
+	// UpdateStateUpToDate: the asked release is (or carries) the build the
+	// Worker already runs, so there was nothing to install. A terminal
+	// success, not a failure; the status keeps the attempt id and says in
+	// Detail which build it runs.
+	UpdateStateUpToDate = "up_to_date"
 )
+
+// UpToDateReason is the words of an update that had nothing to install:
+// running is the version the Worker runs, release the release it was asked
+// for (a release that carries the running build names it).
+func UpToDateReason(running, release string) string {
+	if release == "" || release == running || release == "android-"+running {
+		return "up to date: " + running
+	}
+	return "up to date: " + running + " (release " + release + " carries this build)"
+}
 
 // UpdateInProgress reports whether a Worker update in state is still being
 // worked on (an Android prompt or a legacy Ask wait included): nobody sends
@@ -95,6 +110,11 @@ type WorkerUpdateResult struct {
 	To       string `json:"to"`
 	// Reason says why not, when Accepted is false.
 	Reason string `json:"reason,omitempty"`
+	// UpToDate: the Worker already runs the asked build (or the build the
+	// asked release carries), so nothing was installed. Accepted is false
+	// and Reason says which build; it is a success, not a failure. Absent
+	// from older Workers, which answer this with a Reason only.
+	UpToDate bool `json:"up_to_date,omitempty"`
 	// AttemptID is the id of the job this answer is about (an Android
 	// Worker; absent from older Workers).
 	AttemptID string `json:"attempt_id,omitempty"`

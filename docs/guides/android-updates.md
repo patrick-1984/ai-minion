@@ -83,6 +83,10 @@ Android's status and message, the blocking package, whether a confirmation was r
 `app_install_status` reports the installer and update owner too. The state `waiting_approval` means the legacy Ask
 setting of the device waits for **Install update** on the Minion screen; it is never reported as an Android
 confirmation.
+The state `up_to_date` (with the attempt id) means the release is, or carries, the build the app already runs:
+nothing was installed and nothing failed. `worker_update` then answers `up_to_date: true` with a reason such as
+"up to date: v0.35.4 (release v0.35.5 carries this build)"; the Worker page and **Update all outdated** show
+"Already up to date", and the Hub's automatic update counts the attempt as done.
 
 ## Who controls updates
 

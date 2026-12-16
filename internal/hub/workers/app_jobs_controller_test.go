@@ -24,6 +24,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/version"
 )
 
 type fakeControllerStore struct {
@@ -62,6 +63,13 @@ func (f *fakeControllerStore) ClaimControllerBinding(_ context.Context, hash, ow
 	f.ctl[c.WorkerID] = c
 	f.presets = append(f.presets, preset)
 	return c, preset.Apply, nil
+}
+
+func (f *fakeControllerStore) CreateControllerBinding(_ context.Context, r store.ControllerBindingRow) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.bindings[r.SecretHash] = r
+	return nil
 }
 
 type ctlHub struct {
@@ -499,5 +507,61 @@ func TestCanonicalOnlyLargeInventory(t *testing.T) {
 	aj.verifyPackagesResult(ctx, worker, args, &bad)
 	if bad.Verified || bad.Outcome != ops.DevicePackagesFailed || bad.Packages != nil || bad.OpID != args.OpID {
 		t.Fatalf("bad bytes = %+v", bad)
+	}
+}
+
+// Make this device hands-off (DESIGN-15 item 1): the Worker asks for a
+// one-time code, the Hub root and the controller APK; enrolling with that
+// code answers enrolled with the Hub's signed confirmation for that key, and
+// a repeat (lost answer) answers it again.
+func TestControllerHandsoffCodeAndConfirmation(t *testing.T) {
+	ctx := context.Background()
+	worker := ops.NewUUIDv7()
+	st := &fakeAppJobStore{rows: map[string]store.AppInstallJobRow{},
+		workers: map[string]store.WorkerRow{worker: {ID: worker, OwnerID: "u-alice"}}}
+	cs := &fakeControllerStore{bindings: map[string]store.ControllerBindingRow{}, ctl: map[string]store.AndroidControllerRow{}}
+	aj := NewAppJobs(st, &fakeAppAudit{}, func(context.Context, store.AppInstallJobRow) string { return "" }, nil)
+	hub := newCtlHub(t)
+	w := store.WorkerRow{ID: worker, OwnerID: "u-alice"}
+	ask := func(a proto.AppJobArgs) proto.AppJobAnswer {
+		t.Helper()
+		raw, _ := json.Marshal(a)
+		ans, perr := aj.handle(ctx, w, raw)
+		if perr != nil {
+			t.Fatalf("%s: %v", a.Kind, perr)
+		}
+		return ans
+	}
+	if ans := ask(proto.AppJobArgs{Kind: proto.AppJobControllerHandsoff}); ans.Allowed || ans.Code != proto.ControllerNotEnrolled {
+		t.Fatalf("no controller part: %+v", ans)
+	}
+	aj.SetController(cs, hub.signer(), nil)
+	SetHandsoffSources(func(context.Context) (version.AndroidSources, error) {
+		return version.AndroidSources{Tag: "v9.9.9", ControllerURL: "https://example.org/c.apk", ControllerSHA256: strings.Repeat("ef", 32)}, nil
+	})
+	t.Cleanup(func() { SetHandsoffSources(nil) })
+	ans := ask(proto.AppJobArgs{Kind: proto.AppJobControllerHandsoff})
+	h := ans.Handsoff
+	if !ans.Allowed || h == nil || h.Binding == "" || !ed25519.PublicKey(h.HubRoot).Equal(hub.root) || h.ControllerTag != "v9.9.9" ||
+		h.ControllerURL == "" || h.ExpiresAtMS <= time.Now().UnixMilli() {
+		t.Fatalf("handsoff = %+v", ans)
+	}
+	b := cs.bindings[controllerauth.HashBinding(h.Binding)]
+	if b.OwnerID != "u-alice" || b.CreatedBy != store.ControllerBindingByWorker+worker {
+		t.Fatalf("binding = %+v", b)
+	}
+	k, spki := newControllerKey(t)
+	enroll := proto.ControllerEnrollPayload{V: 1, Binding: h.Binding, Key: spki, HubRoot: h.HubRoot,
+		Package: "cc.nasz.minion.controller", VersionCode: 1, DeviceOwner: true}
+	args := proto.AppJobArgs{Kind: proto.AppJobControllerEnroll, Controller: signed(t, k, proto.ControllerPurposeEnroll, enroll)}
+	for i := 0; i < 2; i++ {
+		ans := ask(args)
+		if !ans.Allowed || ans.Controller != "enrolled" || ans.Authorization == nil {
+			t.Fatalf("enroll %d: %+v", i, ans)
+		}
+		p, err := controllerauth.VerifyOp(hub.root, ans.Authorization, time.Now().UnixMilli())
+		if err != nil || p.Op != proto.ControllerOpEnrolled || p.KeyID != controllerauth.KeyID(spki) || p.WorkerID != worker || p.Binding != b.ID {
+			t.Fatalf("confirmation %d = %+v, %v", i, p, err)
+		}
 	}
 }

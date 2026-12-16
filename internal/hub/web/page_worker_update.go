@@ -122,6 +122,27 @@ const updateProgressPrefix = "Updating to "
 // update in progress rather than a failure.
 func isUpdateProgress(text string) bool { return strings.HasPrefix(text, updateProgressPrefix) }
 
+// alreadyUpToDatePrefix starts the text of an update that had nothing to
+// install (the Worker already runs the build the release carries): a
+// success, never shown as a failure; see [isUpToDateText].
+const alreadyUpToDatePrefix = "Already up to date"
+
+// isUpToDateText reports whether text says the Worker was already up to date.
+func isUpToDateText(text string) bool { return strings.HasPrefix(text, alreadyUpToDatePrefix) }
+
+// upToDateText words a Worker's up-to-date answer or status detail ("up to
+// date: v0.35.4 (release v0.35.5 carries this build)") as "Already up to
+// date: v0.35.4 (release v0.35.5 carries this build)".
+func upToDateText(reason string) string {
+	if rest, ok := strings.CutPrefix(reason, "up to date: "); ok {
+		return alreadyUpToDatePrefix + ": " + rest
+	}
+	if reason == "" {
+		return alreadyUpToDatePrefix
+	}
+	return alreadyUpToDatePrefix + " (" + reason + ")"
+}
+
 // PublishedSource says whether the release tag is published on GitHub as far
 // as the Hub's release check knows: known is false when it has no recent list
 // (the check is off or has not answered), and the Update button then stays on.
@@ -291,6 +312,8 @@ func updateStatusText(st ops.WorkerUpdateStatus, target string) string {
 		// AND-38: the device's legacy Ask, not an Android confirmation.
 		text = updateProgressPrefix + target + ": waits for Install update in the Minion app (the device's legacy Ask setting); " +
 			"setting Updates from the Hub on this page moves it to Hub Manual"
+	case st.State == ops.UpdateStateUpToDate && st.To == target:
+		text = upToDateText(st.Detail)
 	case st.State == ops.UpdateStateFailed && st.To == target:
 		text = "Update to " + target + " failed: " + friendlyUpdateError(st.Error, target)
 	case st.State == ops.UpdateStateRolledBack && st.From == target:
@@ -331,11 +354,12 @@ func updateOneBuild(r *http.Request, c OpCaller, id string, t workerTarget, forc
 		args.Build = t.Build
 	}
 	err := c.CallOp(r, ops.OpWorkerUpdate, args, &res)
-	if err == nil && res.Accepted {
-		// Only an update the Hub accepted makes the old status obsolete.
+	if err == nil && (res.Accepted || res.UpToDate) {
+		// Only an update the Hub accepted (or found nothing to install
+		// for) makes the old status obsolete.
 		forgetUpdateFailure(id)
 	}
-	if !res.Accepted {
+	if !res.Accepted && !res.UpToDate {
 		res.Reason = friendlyUpdateError(res.Reason, target)
 	}
 	return res, err
@@ -375,7 +399,7 @@ func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pa
 		return
 	}
 	res, err := updateOneBuild(r, c, id, wt, r.PostFormValue("force") == "1", now)
-	if err == nil && res.Accepted && android {
+	if err == nil && (res.Accepted || res.UpToDate) && android {
 		// An explicit Update is a new attempt: the Hub's automatic retries
 		// of the previous one end.
 		resetAndroidAttempt(r.Context(), id)
@@ -383,6 +407,9 @@ func handleWorkerUpdate(w http.ResponseWriter, r *http.Request, c OpCaller, _ pa
 	switch {
 	case err != nil:
 		writeResultError(w, failureText(err))
+	case res.UpToDate:
+		// Nothing to install: a success, not a refusal.
+		done(w, r, upToDateText(res.Reason)+".", ops.WriteResult{})
 	case !res.Accepted:
 		writeResultError(w, "The Worker did not start the update: "+res.Reason+".")
 	case android && now:
@@ -408,7 +435,7 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		writeResultError(w, failureText(err))
 		return
 	}
-	var started, skipped, targets []string
+	var started, current, skipped, targets []string
 	// A Worker and an Android app can have different targets (component
 	// releases, the Android catalog); each target is checked for
 	// publication once.
@@ -450,6 +477,12 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		case err != nil:
 			updateQueue.releaseGen(wk.ID, gen, "")
 			skipped = append(skipped, wk.Name+" ("+failureText(err)+")")
+		case res.UpToDate:
+			updateQueue.releaseGen(wk.ID, gen, "")
+			if wk.OS == "android" {
+				resetAndroidAttempt(r.Context(), wk.ID)
+			}
+			current = append(current, wk.Name)
 		case !res.Accepted:
 			updateQueue.releaseGen(wk.ID, gen, "")
 			skipped = append(skipped, wk.Name+" ("+res.Reason+")")
@@ -462,6 +495,10 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 		}
 	}
 	updateQueue.drain()
+	if len(started) == 0 && len(skipped) == 0 && queued == 0 && len(current) > 0 {
+		done(w, r, alreadyUpToDatePrefix+": "+strings.Join(current, ", ")+".", ops.WriteResult{})
+		return
+	}
 	if len(started) == 0 && len(skipped) == 0 && queued == 0 {
 		if already > 0 {
 			writeResultError(w, fmt.Sprintf("Every outdated Worker is already updating or queued (%d).", already))
@@ -483,6 +520,9 @@ func handleWorkersUpdateAll(w http.ResponseWriter, r *http.Request, c OpCaller, 
 	msg := fmt.Sprintf("Updating %d Workers to %s: %s.", len(started), strings.Join(targets, " / "), strings.Join(started, ", "))
 	if len(started) == 0 {
 		msg = "No Worker started the update yet."
+	}
+	if len(current) > 0 {
+		msg += " " + alreadyUpToDatePrefix + ": " + strings.Join(current, ", ") + "."
 	}
 	if len(skipped) > 0 {
 		msg += " Not updated: " + strings.Join(skipped, "; ") + "."

@@ -58,6 +58,14 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         private set
 
     val enabled: Boolean get() = available && prefs.getBoolean(ENABLED, false)
+    /**
+     * Make this device hands-off (DESIGN-15 revision 4): while the Minion app's setup screen runs, the controller
+     * may discover, pair and connect for its own fixed setup commands ([setupShell]), also on a shared Worker.
+     * It never turns on the Worker bridge: that still needs [enabled] and an unshared Worker. Kept until the setup
+     * finishes or is cancelled (no timeout), so an interrupted setup continues.
+     */
+    val setup: Boolean get() = available && prefs.getBoolean(SETUP, false)
+    private val allowConnect: Boolean get() = enabled || setup
     val paired: Boolean get() = prefs.getBoolean(PAIRED, false)
     val manualPort: Int? get() = prefs.getInt(MANUAL_PORT, 0).takeIf { EndpointChooser.validPort(it) }
 
@@ -115,18 +123,72 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         val was = enabled
         prefs.edit().putBoolean(ENABLED, false).apply()
         closeConnection()
-        stopDiscovery()
-        unwatchNetwork()
-        stopPairing()
+        if (!setup) {
+            stopDiscovery()
+            unwatchNetwork()
+            stopPairing()
+        }
         if (was) audit("disable", "ok")
         changed()
+    }
+
+    /** Starts or ends the hands-off setup mode ([setup]). */
+    fun setSetup(on: Boolean) {
+        if (!available) return
+        prefs.edit().putBoolean(SETUP, on).apply()
+        if (on) {
+            startDiscovery()
+            watchNetwork()
+            background.execute { runCatching { ensureConnection() } }
+        } else if (!enabled) {
+            closeConnection()
+            stopDiscovery()
+            unwatchNetwork()
+            stopPairing()
+        }
+        changed()
+    }
+
+    /**
+     * Runs one of the controller's own fixed setup commands over the paired loopback adb (uid shell) and returns its
+     * exit code and output (stdout then stderr, at most 64 KiB). Never a command of a caller: [HandsOff] builds them.
+     */
+    fun setupShell(commandLine: String, timeoutMs: Long = 60_000L): Pair<Int, String> {
+        if (!available) throw BridgeException("not_available", "device control is not available in this build")
+        if (!allowConnect) throw BridgeException("disabled", "the hands-off setup is not running")
+        // After a restart of the controller the search for the endpoint starts here; it needs a moment.
+        startDiscovery()
+        watchNetwork()
+        var c: AdbConnection? = null
+        for (attempt in 0 until 8) {
+            try {
+                c = ensureConnection()
+                break
+            } catch (e: BridgeException) {
+                if (attempt == 7 || e.code !in setOf("needs_wifi", "not_paired", "discovery_failed", "ambiguous")) throw e
+                Thread.sleep(1_000)
+            }
+        }
+        val c1 = c ?: throw BridgeException("internal", "no adb connection")
+        val out = java.io.ByteArrayOutputStream()
+        val code = try {
+            AdbOps.shell(c1, commandLine, timeoutMs) { _, data -> if (out.size() < 64 * 1024) out.write(data) }
+        } catch (e: AdbTimeoutException) {
+            throw BridgeException("timeout", "timeout")
+        } catch (e: IOException) {
+            if (e is BridgeException) throw e
+            if (c1.closed && conn === c1) conn = null
+            throw BridgeException("internal", "the adb connection was lost; try again")
+        }
+        lastOk = Instant.now().toString()
+        return code to out.toString(Charsets.UTF_8.name())
     }
 
     fun setManualPort(port: Int?) {
         prefs.edit().putInt(MANUAL_PORT, port ?: 0).apply()
         closeConnection()
         lastCode = ""
-        if (enabled) background.execute { runCatching { ensureConnection() } }
+        if (allowConnect) background.execute { runCatching { ensureConnection() } }
         changed()
     }
 
@@ -140,7 +202,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         (EndpointChooser.choose(null, pairingWatcher?.services.orEmpty(), EndpointChooser.ownAddresses()) as? EndpointChoice.Port)?.port
 
     fun startPairing() {
-        if (!enabled) return
+        if (!allowConnect) return
         synchronized(this) {
             if (pairingWatcher == null) pairingWatcher = NsdWatcher(app, NsdWatcher.PAIRING) { changed() }.also { it.start() }
         }
@@ -157,7 +219,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
         background.execute {
             val started = SystemClock.elapsedRealtime()
             val result = try {
-                if (!enabled) throw BridgeException("disabled", "Device control is off.")
+                if (!allowConnect) throw BridgeException("disabled", "Device control is off.")
                 AdbBridge(loadKey()).pair(port, copy)
                 prefs.edit().putBoolean(PAIRED, true).apply()
                 lastCode = ""; lastError = ""
@@ -332,7 +394,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
 
     private fun connectLocked(): AdbConnection {
         conn?.takeIf { !it.closed }?.let { return it }
-        if (!enabled) throw BridgeException("disabled", "device control is disabled")
+        if (!allowConnect) throw BridgeException("disabled", "device control is disabled")
         val bridge = AdbBridge(loadKey())
         // AND-34: with a pairing and a usable endpoint the verified TLS connection comes first.
         val tls = if (paired) choice() as? EndpointChoice.Port else null
@@ -412,7 +474,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
     }
 
     private fun adopt(c: AdbConnection, port: Int, source: String, transport: String, started: Long): AdbConnection {
-        if (!enabled) { c.close(); throw BridgeException("disabled", "device control is disabled") }
+        if (!allowConnect) { c.close(); throw BridgeException("disabled", "device control is disabled") }
         conn = c; connPort = port; connSource = source; connTransport = transport
         lastCode = ""; lastError = ""; lastOk = Instant.now().toString()
         audit("provenance", "ok", started, transport)
@@ -485,16 +547,16 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
     private fun discoveryFailed() {
         lastCode = "discovery_failed"; lastError = "Android could not start the search for the adb endpoint; Minion tries again"
         changed()
-        if (!enabled) return
+        if (!allowConnect) return
         // Re-check B residual 20: the bounded retry restarts discovery itself, outside the network-change backoff
         // window, so it cannot fall inside that window and vanish.
         val delay = discoveryRetries.nextDelayMs() ?: return
-        retryTimer.postDelayed({ background.execute { runCatching { if (enabled) { stopDiscovery(); startDiscovery() } } } }, delay)
+        retryTimer.postDelayed({ background.execute { runCatching { if (allowConnect) { stopDiscovery(); startDiscovery() } } } }, delay)
     }
 
     /** AND-34: discovery again after a network change or a failed attempt, with a growing pause. */
     private fun restartDiscovery() {
-        if (!enabled || !discoveryBackoff.take(SystemClock.elapsedRealtime())) return
+        if (!allowConnect || !discoveryBackoff.take(SystemClock.elapsedRealtime())) return
         stopDiscovery()
         startDiscovery()
     }
@@ -538,7 +600,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
             closeConnection()
             lastCode = "needs_wifi"; lastError = "the adb endpoint went away (Wi-Fi or Wireless debugging off)"
         }
-        if (conn == null && pendingAuth == null && enabled && paired && ch is EndpointChoice.Port) background.execute { runCatching { ensureConnection() } }
+        if (conn == null && pendingAuth == null && allowConnect && paired && ch is EndpointChoice.Port) background.execute { runCatching { ensureConnection() } }
         changed()
     }
 
@@ -561,6 +623,7 @@ class DeviceControl private constructor(context: Context) : BridgeHandler {
 
     companion object {
         private const val ENABLED = "enabled"
+        private const val SETUP = "handsoff_setup"
         private const val PAIRED = "paired"
         private const val MANUAL_PORT = "manual_port"
         const val TRANSPORT_LEGACY = "legacy-loopback"

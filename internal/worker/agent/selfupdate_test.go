@@ -110,7 +110,7 @@ func TestWorkerUpdateRefusals(t *testing.T) {
 	}{
 		{"downgrade", func() {}, ops.WorkerUpdateArgs{Version: "v0.8.2"}, "downgrade"},
 		{"downgrade with force", func() {}, ops.WorkerUpdateArgs{Version: "v0.8.2", Force: true}, "downgrade"},
-		{"same", func() {}, ops.WorkerUpdateArgs{Version: "v0.9.0"}, "already"},
+		{"same", func() {}, ops.WorkerUpdateArgs{Version: "v0.9.0"}, "up to date: v0.9.0"},
 		{"blocked", func() { u.block = "remote updates are turned off on this Worker (remote_update=off)" }, ops.WorkerUpdateArgs{Version: "v0.9.1"}, "remote_update=off"},
 		{"sessions", func() {
 			u.block = ""
@@ -126,6 +126,39 @@ func TestWorkerUpdateRefusals(t *testing.T) {
 	}
 	if len(inst.opts) != 0 {
 		t.Fatal("the installer ran")
+	}
+}
+
+// A release that is (or carries) the running build is a no-op: the answer
+// and the status say up to date, never failed, and nothing restarts.
+func TestWorkerUpdateUpToDate(t *testing.T) {
+	withVersion(t, "v0.9.0")
+	inst := &fakeInstaller{}
+	u, restarted := newTestUpdate(t, inst)
+	res, err := callUpdate(t, u, ops.WorkerUpdateArgs{Version: "v0.9.0"})
+	if err != nil || res.Accepted || !res.UpToDate || res.Reason != "up to date: v0.9.0" {
+		t.Fatalf("same version: %+v, %v", res, err)
+	}
+	if st := u.status(); st.State != ops.UpdateStateIdle {
+		t.Fatalf("the early check changed the status: %+v", st)
+	}
+	// The signed release v0.9.1 carries the running build v0.9.0.
+	inst.res = version.Result{Tag: "v0.9.1", Build: "v0.9.0", UpToDate: true}
+	res, err = callUpdate(t, u, ops.WorkerUpdateArgs{Version: "v0.9.1"})
+	want := "up to date: v0.9.0 (release v0.9.1 carries this build)"
+	if err != nil || res.Accepted || !res.UpToDate || res.Reason != want {
+		t.Fatalf("carried: %+v, %v", res, err)
+	}
+	if st := u.status(); st.State != ops.UpdateStateUpToDate || st.Detail != want || st.Error != "" {
+		t.Fatalf("status = %+v", st)
+	}
+	if u.busy.Load() {
+		t.Fatal("the update stayed busy")
+	}
+	select {
+	case <-restarted:
+		t.Fatal("restarted")
+	default:
 	}
 }
 

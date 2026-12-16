@@ -1,9 +1,10 @@
 package workers
 
 // The dedicated-device provisioning QR code (plan "One-time setup and
-// authority" item 2): an administrator makes one on Add worker; a new or
-// reset Android device scans it in its setup wizard (fully managed device
-// enrollment). Android downloads the controller from the verified source the
+// authority" item 2): an administrator makes one on Add worker; a new
+// Android device scans it in its setup wizard (fully managed device
+// enrollment). A device that is already set up becomes hands-off from the
+// Minion app instead (controller_handsoff, app_jobs_controller.go). Android downloads the controller from the verified source the
 // code names, checks its digest and signer and makes it device owner; the
 // controller then downloads the signed Worker APK the code names, checks it,
 // installs it and joins it to this Hub with the code's single-use invitation

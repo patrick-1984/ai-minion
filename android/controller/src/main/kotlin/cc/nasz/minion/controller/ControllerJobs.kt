@@ -58,7 +58,7 @@ class ControllerJobs private constructor(context: Context) {
 
     private fun error(code: String, reason: String) = MiniJson.write(linkedMapOf("code" to code, "reason" to reason))
 
-    private fun root(): ByteArray? = Setup.extras(app)?.hubRoot
+    private fun root(): ByteArray? = Setup.extras(app)?.hubRoot ?: Setup.adoptedRoot(app)
 
     // ---- status -------------------------------------------------------------------------------------------
 
@@ -68,15 +68,20 @@ class ControllerJobs private constructor(context: Context) {
         if (!setup.done && setup.extras.isNotEmpty()) Setup.runAsync(app)
         val owner = Owner.isDeviceOwner(app)
         val extras = Setup.extras(app)
+        val adopted = setup.adoptCommitted
+        val root = extras?.hubRoot ?: Setup.adoptedRoot(app)
         val m = linkedMapOf<String, Any?>(
             "device_owner" to owner, "user" to Owner.user(), "version_code" to BuildConfig.VERSION_CODE,
-            "key_id" to ControllerKey.keyId(), "enrolled" to (owner && extras != null && ControllerKey.exists()),
-            "setup_done" to setup.done, "hub_root" to (extras?.hubRoot?.let(::b64) ?: ""), "hub" to (extras?.hub ?: ""),
+            "key_id" to ControllerKey.keyId(), "enrolled" to (owner && (extras != null || adopted) && ControllerKey.exists()),
+            "setup_done" to (setup.done || adopted), "hub_root" to (root?.let(::b64) ?: ""), "hub" to (extras?.hub ?: Setup.adoptedHub(app)),
+            // DESIGN-15: this controller can make an existing device hands-off (adoption transactions).
+            "handsoff" to 1, "adoption_pending" to (setup.adoptRoot.isNotEmpty() && !adopted),
             "device_control" to deviceControl(),
             "reason" to when {
                 !owner -> "the controller is not the device owner of this device"
-                extras == null -> "the device was not enrolled with a Minion provisioning code"
-                !setup.done -> setup.error.ifEmpty { "setup is not finished" }
+                extras == null && !adopted -> if (setup.adoptRoot.isNotEmpty()) "waiting for the Hub to confirm the controller"
+                    else "the device is not hands-off yet"
+                !setup.done && !adopted -> setup.error.ifEmpty { "setup is not finished" }
                 else -> ""
             },
         )
@@ -88,7 +93,8 @@ class ControllerJobs private constructor(context: Context) {
         val dc = cc.nasz.minion.devicecontrol.DeviceControl
         if (!dc.available) return linkedMapOf("available" to false)
         val c = dc.get(app)
-        return linkedMapOf("available" to true, "enabled" to c.enabled, "line" to c.statusLine())
+        return linkedMapOf("available" to true, "enabled" to c.enabled, "line" to c.statusLine(), "paired" to c.paired,
+            "setup" to c.setup, "state" to c.state.name)
     }
 
     // ---- managed install ----------------------------------------------------------------------------------

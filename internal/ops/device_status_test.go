@@ -40,7 +40,7 @@ func TestDeviceRows(t *testing.T) {
 	if r := by["Notifications"]; !r.Blocked || r.Layer != "Android permission" {
 		t.Errorf("notifications = %+v", r)
 	}
-	if r := by["Install new apps"]; !r.Blocked || r.Layer != "Android" || r.Reason != "source_permission_denied" || r.Since == "" || r.NextAction != "Allow installs" {
+	if r := by["Install new apps"]; !r.Blocked || r.Layer != "Android" || r.Reason != "source_permission_denied" || r.Since == "" || !strings.HasPrefix(r.NextAction, "Allow installs; or Make hands-off") {
 		t.Errorf("new app = %+v", r)
 	}
 	if r := by["Update Minion"]; r.Blocked || r.State != "ready" {
@@ -116,7 +116,7 @@ func TestDeviceRowsController(t *testing.T) {
 		}
 		return DeviceStateRow{}
 	}
-	if r := find(`{"controller":{"state":"absent"}}`); r.Blocked || !strings.Contains(r.State, "not installed") {
+	if r := find(`{"controller":{"state":"absent"}}`); r.Blocked || r.State != "not set up" || !strings.Contains(r.NextAction, "Make hands-off") {
 		t.Fatalf("absent = %+v", r)
 	}
 	if r := find(`{"controller":{"state":"ready","device_owner":true}}`); r.Blocked || r.State != "ready (device owner)" {
@@ -165,5 +165,44 @@ func TestDeviceRowsManagedInstallCapabilities(t *testing.T) {
 	}
 	if r := rows(strings.Replace(doc, `"state":"ready"`, `"state":"unenrolled"`, 1), true)["Install new apps"]; !r.Blocked {
 		t.Errorf("controller not ready: new app = %+v", r)
+	}
+}
+
+// Items 2 and 6 (DESIGN-15): the installer of record and the update owner
+// are always shown with what they mean for the next Minion update, and the
+// app's Set up this device list is shown read-only.
+func TestDeviceRowsInstallerAndSetup(t *testing.T) {
+	rows := func(raw string) map[string]DeviceStateRow {
+		by := map[string]DeviceStateRow{}
+		for _, r := range DeviceRows(json.RawMessage(raw)) {
+			by[r.Name] = r
+		}
+		return by
+	}
+	by := rows(`{"package":{"installer":"com.google.android.packageinstaller"}}`)
+	if r := by["Installer of record"]; !strings.HasPrefix(r.State, "com.google.android.packageinstaller; update owner: none (Android asks") {
+		t.Fatalf("other installer = %+v", r)
+	}
+	by = rows(`{"package":{"installer":"cc.nasz.minion"}}`)
+	if r := by["Installer of record"]; !strings.Contains(r.State, "later Minion updates are silent") {
+		t.Fatalf("own installer = %+v", r)
+	}
+	by = rows(`{"package":{}}`)
+	if r := by["Installer of record"]; r.State != "unknown; update owner: none" {
+		t.Fatalf("unknown installer = %+v", r)
+	}
+	by = rows(`{"setup":{"rows":[{"id":"battery","title":"Battery unrestricted","state":"done"},` +
+		`{"id":"autostart","title":"Autostart","state":"done","marked":true},{"id":"recents","title":"Lock in Recents","state":"not_available"},` +
+		`{"id":"notifications","title":"Notifications","state":"needed"},{"id":"x","title":"Other","state":"unknown"}]}}`)
+	want := map[string]string{"Setup: Battery unrestricted": "done", "Setup: Autostart": "done (marked on the device)",
+		"Setup: Lock in Recents": "not on this device (marked on the device)", "Setup: Notifications": "needed",
+		"Setup: Other": "unknown (Android does not report it)"}
+	for name, state := range want {
+		if by[name].State != state {
+			t.Errorf("%s = %+v", name, by[name])
+		}
+	}
+	if !by["Setup: Notifications"].Blocked {
+		t.Error("a needed step is not shown as blocking")
 	}
 }

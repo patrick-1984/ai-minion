@@ -159,6 +159,11 @@ func initRoute(ctx context.Context, env *Env) error {
 	if err := api.RegisterWorkerOp(handlers, ops.OpDevicePackages, rt); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}
+	// Make this device hands-off (DESIGN-15 item 1): the Hub routes the
+	// request to show the screen on the device, decided like app_install.
+	if err := api.RegisterWorkerOp(handlers, ops.OpDeviceHandsoff, rt); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
 	// Kept sessions (v0.24.0): session_keep_set is a session write routed
 	// like set_task (the dispatcher decides operate on the named session; a
 	// Worker that does not serve it answers unsupported_op).
@@ -231,6 +236,27 @@ func initRoute(ctx context.Context, env *Env) error {
 			on, online := reg.Get(workerID)
 			return workers.PolicyState(del, ok, on, online)
 		},
+	}); err != nil {
+		return fmt.Errorf("route: %w", err)
+	}
+	// The Unattended preset as the Worker page shows it (worker_unattended
+	// and its alias worker_unattended_panel): the same live calculation as
+	// workers_list (delivery record, connection, features, effective update
+	// policy), for a caller who may read the Worker.
+	if err := api.RegisterWorkerUnattendedRead(handlers, api.WorkerUnattendedReadDeps{
+		Worker: func(ctx context.Context, p authz.Principal, workerID string) (ops.WorkerInfo, bool, error) {
+			list, err := rt.ListWorkers(ctx, p, true)
+			if err != nil {
+				return ops.WorkerInfo{}, false, err
+			}
+			for _, w := range list {
+				if w.ID == workerID {
+					return w, true, nil
+				}
+			}
+			return ops.WorkerInfo{}, false, nil
+		},
+		Preset: st.WorkerUnattendedOf,
 	}); err != nil {
 		return fmt.Errorf("route: %w", err)
 	}

@@ -30,6 +30,8 @@ internal class ControllerRelay private constructor(context: Context) {
     /** From the Worker service tick. */
     fun poll() = work.execute {
         runCatching { relayOps() }
+        // The Hub's Make hands-off button (DESIGN-15): show the screen or the notification.
+        runCatching { HandsOffRequests.poll(app) }
         val now = SystemClock.elapsedRealtime()
         if (now >= nextState) {
             nextState = now + STATE_EVERY
@@ -99,7 +101,14 @@ internal class ControllerRelay private constructor(context: Context) {
             onChange?.invoke()
         }
         sendShare()
+        // Set up this device (DESIGN-15 item 6): the Hub shows the same list, read-only.
+        runCatching {
+            val setup = SetupChecklist.json(SetupChecklist.rows(app)).toString()
+            if (setup != publishedSetup && DeviceStatus.update(app, mapOf("setup" to JSONObject(setup)))) publishedSetup = setup
+        }
     }
+
+    private var publishedSetup = ""
 
     companion object {
         private const val STATE_EVERY = 30_000L
