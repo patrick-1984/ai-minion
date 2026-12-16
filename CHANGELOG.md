@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.35.2
+
+**Hub only; every other asset is carried.** Only the Hub image is built. The Worker archives and packages for Linux, macOS and Windows, their SBOMs, the tray and the Android APK are copied byte for byte from v0.35.1 after checking its signatures (Worker, packages and tray: the v0.35.0 builds; APK: the v0.35.1 build), and `release-manifest.json` names the build of every artifact. Update the Hub (Docker image); Workers, native Hubs and the Android app have nothing to update.
+
+### Release process
+
+- **One build script per artifact; a release builds only the artifacts it names.** The release commit says which artifacts to build in `release/ARTIFACTS` (`hub-image`, `worker-linux`, `worker-macos`, `worker-windows`, `worker-packages`, `android-apk`, `tray-linux`, `tray-windows`, `tray-macos`, or `all` on purpose); everything else is carried from the previous release. There is no default that builds everything. See CONTRIBUTING.md, "Releases".
+- **Faster releases.** The tag reuses the CI results of the merged pull request instead of running the tests again, the install smoke tests run only for rebuilt artifacts, and the CI checks run in parallel shards.
+
+### Changed
+
+- **The Hub compares Workers with the build its release ships.** The Workers page, **Update**, **Update all outdated** and the Android app auto-update treat a Worker on a carried build as current and update to that build, never to the release name; a Hub carried into a later release takes these builds from that release's signed manifest, so phones are offered the newest APK.
+- **A release that carries the running build is not an update.** The Hub's release check and its Docker and TrueNAS self-updates report "already up to date" when the newer release carries the running Hub image.
+- **Add worker:** the ADB paragraph no longer asks to accept usage monitoring in the app.
+
 ## v0.35.1
 
 **Android only; other assets are the v0.35.0 builds.** This is the first component release: only the Android APK is rebuilt. Every other asset (Worker archives and packages for Linux, macOS and Windows, their SBOMs and the tray) is the v0.35.0 build, verified against the signed v0.35.0 checksums and copied byte for byte under the v0.35.1 file names, and the Hub image is the v0.35.0 image, tagged and signed for v0.35.1. checksums.txt (which now also lists the deploy scripts) and release-manifest.json (with a new `components` object that names the build of each component: `hub`, `worker` and `tray` v0.35.0, `android` v0.35.1) are new and signed for v0.35.1. Workers and Hubs of v0.35.0 have nothing to update. Update the Android app to get both fixes.
