@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
-	"github.com/patrick-1984/ai-minion/internal/hubdial"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -287,7 +286,7 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		OnRevoked:       claudeRevoked(s, log, env.RequestStop),
 		Diag:            ldiag,
 		UsageRestrict:   ex.SetUsageRestricted,
-		OnNetworkChange: hubdial.NetworkChanged,
+		OnNetworkChange: transport.HubDialNetworkChanged,
 		Policy:          policy,
 		Dialer:          d.dialer,
 		Clock:           d.clock,

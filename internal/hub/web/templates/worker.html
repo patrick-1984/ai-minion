@@ -79,6 +79,10 @@
 </section>
 {{end}}{{if .Data.AppsURL}}<div id="apps-section" hx-get="{{.Data.AppsURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
 {{end}}{{if .Data.DeviceURL}}<div id="device-section" hx-get="{{.Data.DeviceURL}}" hx-trigger="load" hx-swap="outerHTML"></div>
+{{end}}{{if .Data.DiagURL}}<section class="panel" aria-labelledby="diag-h" id="diag-section">
+  <h2 id="diag-h">Diagnostics</h2>
+  <div id="diag-panel" hx-get="{{.Data.DiagURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the diagnostics...</p></div>
+</section>
 {{end}}{{if .Data.DebugURL}}<section class="panel" aria-labelledby="debug-h" id="debug-section">
   <h2 id="debug-h">Debug</h2>
   <div id="debug-panel" hx-get="{{.Data.DebugURL}}" hx-trigger="load" hx-swap="innerHTML" aria-live="polite"><p class="muted">Loading the debug state...</p></div>

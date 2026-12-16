@@ -101,6 +101,9 @@ type WorkerPage struct {
 	// DebugURL is the Debug panel of the Worker (v0.10.0); empty when this
 	// person may not operate the Worker.
 	DebugURL string
+	// DiagURL is the Diagnostics panel (connection, device, read-only
+	// journal); empty when this person may not operate the Worker.
+	DiagURL string
 	// RenameURL is the post of the Rename form (worker_rename); empty when
 	// this person may not operate the Worker (the owner and admins may).
 	RenameURL string
@@ -345,6 +348,7 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			p.ShareURL = SharePath(id)
 			p.AccessURL = WorkerAccessPath(id)
 			p.DebugURL = DebugPath(id)
+			p.DiagURL = DiagPath(id)
 			p.RenameURL = WorkerRenamePath(id)
 			p.MaxName = ops.MaxWorkerNameLen
 			p.HiddenURL = WorkerHiddenPath(id)

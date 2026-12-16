@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/patrick-1984/ai-minion/internal/hubdial"
 	"io"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -99,7 +99,7 @@ type LiveStatus struct {
 	Reconnect *ReconnectView
 	// HubDial is the Hub address override of the Android app and its
 	// name-resolution fallback (AND-31); nil without an override.
-	HubDial *hubdial.Status
+	HubDial *transport.HubDialStatus
 }
 
 // LiveDaemon identifies the running daemon behind a [LiveStatus]. It is the
@@ -208,7 +208,7 @@ func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 	if s.Connector != nil && s.Connector.HubURL() != "" {
 		out.Reconnect = NewReconnectView(out.Connector)
 	}
-	out.HubDial = hubdial.CurrentStatus()
+	out.HubDial = transport.HubDialCurrent()
 	return out, nil
 }
 

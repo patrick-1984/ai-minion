@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **Remote diagnostics without debug (Android).** The owner or an administrator reads the last hour of the Worker's connection events and the app's lifecycle, power, package, pause, recovery and exit records from the new Diagnostics panel of the Worker page (or `worker_logs`), with remote debug off. Records are redacted, bounded and rotated; every read is audited; switching debug logging still needs `allow_debug_remote`.
+- **Why a Worker went offline.** The Worker page shows the last disconnect with the transport reason the Hub observed kept apart from the confirmed cause (a planned stop, restart, pause or update the Worker announced, or found in its journal after reconnecting) or "unknown", also while the Worker is offline. The `worker_offline` event carries the observed reason.
+- **Device state on the Worker page.** An Android Worker reports its device status (service, pause, battery, notifications, install capabilities, package, Hub address override) live; the Hub keeps the last known one and shows each blocked capability with the layer that blocks it and the next action, plus the last verified connection, whether the Worker reconnects by itself and any pending automatic removal (`worker_diag_status`).
+- **No disconnect loop while the usage registration is pending.** A Worker whose usage registration is not accepted yet stays connected in a restricted state (diagnosis and signed updates only) instead of closing the link; the usage choice made at join stays bound to its pending registration through a delayed approval.
+- **Stale Hub address override.** After a network change or repeated unreachable dials the Android Worker tries normal name resolution of the Hub's hostname (same TLS name and pin, never after an identity mismatch); `minion worker status` shows the override and the last resolution error.
+
 ## v0.35.1
 
 **Android only; other assets are the v0.35.0 builds.** This is the first component release: only the Android APK is rebuilt. Every other asset (Worker archives and packages for Linux, macOS and Windows, their SBOMs and the tray) is the v0.35.0 build, verified against the signed v0.35.0 checksums and copied byte for byte under the v0.35.1 file names, and the Hub image is the v0.35.0 image, tagged and signed for v0.35.1. checksums.txt (which now also lists the deploy scripts) and release-manifest.json (with a new `components` object that names the build of each component: `hub`, `worker` and `tray` v0.35.0, `android` v0.35.1) are new and signed for v0.35.1. Workers and Hubs of v0.35.0 have nothing to update. Update the Android app to get both fixes.

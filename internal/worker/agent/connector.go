@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/patrick-1984/ai-minion/internal/hubdial"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -1137,7 +1136,7 @@ func (c *Connector) attempt(ctx context.Context, gen uint64, enr Enrollment, key
 func (c *Connector) identityChanged(enr Enrollment, hk *transport.HubKeyError, err error) {
 	// A Hub address fallback in use did not reach the pinned Hub: it ends.
 	// An identity mismatch never starts one (AND-31).
-	hubdial.IdentityMismatch()
+	transport.HubDialIdentityMismatch()
 	c.mu.Lock()
 	c.status.Alarm = AlarmHubIdentityChanged
 	first := !c.alarmShown

@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/patrick-1984/ai-minion/internal/hubdial"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
 // OpLocalStatus is the op of the local control socket that returns the live
@@ -103,7 +103,7 @@ type LiveStatusReply struct {
 	UsageRestrictedText string `json:"usage_restricted_text,omitempty"`
 	// HubDial is the Hub address override and its name-resolution fallback
 	// (AND-31); absent without an override.
-	HubDial *hubdial.Status `json:"hub_dial,omitempty"`
+	HubDial *transport.HubDialStatus `json:"hub_dial,omitempty"`
 }
 
 // DaemonInfo is the wire contract that identifies one running Worker daemon
