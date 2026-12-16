@@ -37,7 +37,22 @@ class ControllerJobs private constructor(context: Context) {
     private val stageDir = File(app.noBackupFilesDir, "stage")
     private val random = SecureRandom()
 
-    init { reconcile() }
+    private val inbox = inbox(app)
+
+    init {
+        // Stored callbacks first, then inference from sessions and packages.
+        for ((file, c) in inbox.pending()) {
+            onResult(c.tag, c.generation, c.session, c.status, c.message)
+            file.delete()
+        }
+        reconcile()
+    }
+
+    /** The receiver's entry: [stored] (by the receiver, before this instance existed) is applied, then forgotten. */
+    fun deliver(c: CallbackInbox.Callback, stored: File?) {
+        onResult(c.tag, c.generation, c.session, c.status, c.message)
+        stored?.delete()
+    }
 
     private fun now() = System.currentTimeMillis()
 
@@ -162,8 +177,9 @@ class ControllerJobs private constructor(context: Context) {
             InstallDecision.Install -> Unit
         }
         return try {
+            val before = installedVersion(facts.packageName) ?: 0
             Installer.commit(app, File(job.staged), facts.packageName, facts.sha256, job.id, job.generation) { session ->
-                store.put(job.copy(state = ControllerJob.COMMITTING, sessionId = session), now())
+                store.put(job.copy(state = ControllerJob.COMMITTING, sessionId = session, installedBefore = before), now())
             }
             jobJson(store.get(jobId)!!)
         } catch (_: Installer.DigestMismatch) {
@@ -207,8 +223,12 @@ class ControllerJobs private constructor(context: Context) {
             if (job.state != ControllerJob.COMMITTING || Installer.sessionLive(app, job.sessionId)) continue
             val facts = factsOf(job)
             val installed = facts?.let { installedVersion(it.packageName) }
-            if (facts != null && installed == facts.versionCode) finishNow(job, "installed", "", "", facts.sha256)
-            else finishNow(job, "failed", "no_android_result", "Android sent no install result", facts?.sha256.orEmpty())
+            when {
+                facts != null && Recovery.outcome(job.installedBefore, installed, facts.versionCode) == "installed" ->
+                    finishNow(job, "installed", "", "", facts.sha256)
+                else -> finishNow(job, "interrupted", "no_android_result",
+                    "Android sent no install result; the outcome is unknown", facts?.sha256.orEmpty())
+            }
         }
     }
 
@@ -412,6 +432,8 @@ class ControllerJobs private constructor(context: Context) {
 
         @SuppressLint("StaticFieldLeak") // the application context only
         @Volatile private var instance: ControllerJobs? = null
+
+        fun inbox(context: Context) = CallbackInbox(File(context.applicationContext.noBackupFilesDir, "callbacks"))
 
         fun get(context: Context): ControllerJobs =
             instance ?: synchronized(this) { instance ?: ControllerJobs(context).also { instance = it } }

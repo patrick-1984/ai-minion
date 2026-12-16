@@ -92,7 +92,12 @@ class InstallResultReceiver : android.content.BroadcastReceiver() {
             val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
             val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
             if (tag == Installer.TAG_SETUP) Setup.onInstallResult(status, message)
-            else ControllerJobs.get(context).onResult(tag, intent.getIntExtra(Installer.EXTRA_GENERATION, 0), session, status, message)
+            else {
+                // Stored before the jobs load: a cold start applies it before recovery infers anything.
+                val c = CallbackInbox.Callback(tag, intent.getIntExtra(Installer.EXTRA_GENERATION, 0), session, status, message)
+                val stored = runCatching { ControllerJobs.inbox(context).persist(c) }.getOrNull()
+                ControllerJobs.get(context).deliver(c, stored)
+            }
         } catch (_: Exception) {
             // Recovery reconciles the job from the session and the installed package.
         } finally {

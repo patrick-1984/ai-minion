@@ -40,6 +40,8 @@ class ManagedRouteTest {
         assertEquals(ManagedRoute.Route.REFUSE, ManagedRoute.route(unattended = true, hubController = false, controllerReady = true))
         assertEquals(ManagedRoute.Route.ORDINARY, ManagedRoute.route(unattended = false, hubController = false, controllerReady = true))
         assertEquals(ManagedRoute.Route.ORDINARY, ManagedRoute.route(unattended = false, hubController = true, controllerReady = false))
+        // A local Files gesture (no Hub admission) stays ordinary on a managed device.
+        assertEquals(ManagedRoute.Route.ORDINARY, ManagedRoute.route(unattended = false, hubController = true, controllerReady = true, local = true))
     }
 
     @Test fun controllerStates() {

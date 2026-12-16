@@ -212,6 +212,8 @@ func controllerOutcomePhase(outcome string) string {
 		return ops.AppJobBlocked
 	case proto.ControllerCancelled:
 		return ops.AppJobCancelled
+	case proto.ControllerInterrupted:
+		return ops.AppJobInterrupted
 	}
 	return ops.AppJobFailed
 }

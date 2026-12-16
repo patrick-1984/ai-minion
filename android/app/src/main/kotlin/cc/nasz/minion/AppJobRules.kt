@@ -45,6 +45,8 @@ internal data class HandoffJob(
     val unattended: Boolean = false,
     /** The Hub's authorization of the controller's facts for this generation (JSON), "" none yet. */
     val authorization: String = "",
+    /** hub (a Hub admission) or local (a gesture in the Minion files browser, AND-02). */
+    val source: String = "",
 )
 
 /**
@@ -295,8 +297,10 @@ internal object ManagedRoute {
      * Hub can authorize ([hubController]); an explicitly unattended job without one is refused before Android
      * shows anything; every other job takes the ordinary installer.
      */
-    fun route(unattended: Boolean, hubController: Boolean, controllerReady: Boolean): Route = when {
-        controllerReady && hubController -> Route.MANAGED
+    fun route(unattended: Boolean, hubController: Boolean, controllerReady: Boolean, local: Boolean = false): Route = when {
+        // A local gesture has no Hub admission to authorize: it stays with the ordinary installer (Codex verdict 5).
+        local && !unattended -> Route.ORDINARY
+        controllerReady && hubController && !local -> Route.MANAGED
         unattended -> Route.REFUSE
         else -> Route.ORDINARY
     }
@@ -308,6 +312,7 @@ internal object ManagedRoute {
         "refused" -> AppJobState.REFUSED
         "cancelled" -> AppJobState.CANCELLED
         "failed" -> AppJobState.FAILED
+        "interrupted" -> AppJobState.INTERRUPTED
         else -> null
     }
 

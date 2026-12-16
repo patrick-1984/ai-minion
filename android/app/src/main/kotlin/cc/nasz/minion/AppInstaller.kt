@@ -167,6 +167,7 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
                     cancel = o.optBoolean("cancel", false), confirmDeadlineMs = o.optLong("confirm_deadline_ms", DEFAULT_CONFIRM),
                     unattended = o.optBoolean("unattended", false),
                     authorization = o.optJSONObject("controller_authorization")?.toString().orEmpty(),
+                    source = o.optString("source"),
                 )
             }
         }.getOrNull()
@@ -258,8 +259,9 @@ internal class AppInstaller private constructor(context: Context) : PendingActio
         }
         // AND-05 managed path, D11: an eligible controller installs under its own authority; an explicitly
         // unattended job without one is refused before anything shows on the device.
-        val controllerReady = (hubController || h.unattended) && ControllerClient.get(app).state().ready
-        when (ManagedRoute.route(h.unattended, hubController, controllerReady)) {
+        val local = h.source == "local"
+        val controllerReady = !local && (hubController || h.unattended) && ControllerClient.get(app).state().ready
+        when (ManagedRoute.route(h.unattended, hubController, controllerReady, local)) {
             ManagedRoute.Route.REFUSE -> {
                 finish(job, AppJobState.REFUSED, ManagedRoute.REQUIRED_REASON, ManagedRoute.REQUIRED_CODE)
                 return

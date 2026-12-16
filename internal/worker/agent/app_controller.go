@@ -131,7 +131,9 @@ func (a *appInstaller) controllerTick(ctx context.Context, active []store.AppJob
 			continue
 		}
 		r, ok := reports[j.ID]
-		if !ok || r.ControllerFacts == nil || r.Generation != j.Generation {
+		// A local gesture (AND-02) has no Hub admission: never sent for a
+		// managed authorization (the app keeps it on the ordinary path).
+		if !ok || r.ControllerFacts == nil || r.Generation != j.Generation || j.Source == ops.AppJobSourceLocal {
 			continue
 		}
 		key := payloadDigest(r.ControllerFacts.Payload)

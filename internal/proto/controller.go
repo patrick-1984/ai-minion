@@ -153,8 +153,8 @@ type ControllerResultPayload struct {
 	// Generation is the job's hand-off generation (install).
 	Generation int    `json:"generation,omitempty"`
 	KeyID      string `json:"key_id"`
-	// Outcome is installed, already_installed, failed, refused or
-	// cancelled (install), ok, refused, unsupported or failed (packages).
+	// Outcome is installed, already_installed, failed, refused, cancelled
+	// or interrupted (install), ok, refused, unsupported or failed (packages).
 	Outcome string `json:"outcome"`
 	// Code is a snake_case reason code, Message the platform's message.
 	Code                 string   `json:"code,omitempty"`
@@ -175,8 +175,11 @@ const (
 	ControllerFailed           = "failed"
 	ControllerRefused          = "refused"
 	ControllerCancelled        = "cancelled"
-	ControllerOK               = "ok"
-	ControllerUnsupported      = "unsupported"
+	// ControllerInterrupted: the session is gone without a result and the
+	// installed package does not prove the install (an unknown outcome).
+	ControllerInterrupted = "interrupted"
+	ControllerOK          = "ok"
+	ControllerUnsupported = "unsupported"
 )
 
 // Refusal codes of the controller kinds of app_job_v1.
