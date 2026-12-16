@@ -1,7 +1,7 @@
 package store
 
 // The app install jobs the Hub routed to an Android Worker (AND-06), table
-// app_install_jobs (migration 0056): the original authority of a job, which
+// app_install_jobs (migration 0057): the original authority of a job, which
 // the Worker has re-decided before it dispatches or recreates the job, and
 // the outcome revision the Hub audited.
 
