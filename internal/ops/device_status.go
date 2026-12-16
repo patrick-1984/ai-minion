@@ -143,7 +143,8 @@ func DeviceRows(raw json.RawMessage) []DeviceStateRow {
 		state := str(capObj, "state")
 		r := DeviceStateRow{Name: c.name, State: orText(state, "unknown")}
 		switch state {
-		case "", "ready", "available", "allowed", "ok", "silent":
+		// conditional (AND-18): silent for apps Minion installed or owns; not a block of its own.
+		case "", "ready", "available", "allowed", "ok", "silent", "conditional":
 		default:
 			r.Blocked = true
 			r.Layer = orText(str(capObj, "layer"), str(capObj, "source"))
