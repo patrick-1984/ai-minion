@@ -113,6 +113,9 @@ type selfUpdate struct {
 	busy atomic.Bool
 	mu   sync.Mutex
 	st   ops.WorkerUpdateStatus
+	// apkRequest is the id of the last Android update request, whose
+	// attempt the status reports (under mu).
+	apkRequest string
 }
 
 // register adds worker_update and worker_update_status to the executor.
@@ -131,12 +134,23 @@ func (u *selfUpdate) setState(state, from, to, msg string) {
 
 func (u *selfUpdate) status() ops.WorkerUpdateStatus {
 	u.mu.Lock()
-	defer u.mu.Unlock()
 	st := u.st
+	id := u.apkRequest
+	u.mu.Unlock()
 	if st.State == "" {
 		st.State = ops.UpdateStateIdle
 	}
 	st.Running = version.Version
+	if u.apk != nil {
+		// AND-03: the installer of record and update owner of the app, and
+		// the app's own record of the attempt, in the status operation.
+		if app, ok := u.apk.appState(); ok {
+			st.Installer, st.UpdateOwner = app.packageFacts()
+			if at, ok := app.attempt(id); ok && id != "" {
+				st.Attempt = at.ops()
+			}
+		}
+	}
 	return st
 }
 

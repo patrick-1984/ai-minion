@@ -322,3 +322,145 @@ func TestUpdateIdleFromSessionState(t *testing.T) {
 		t.Errorf("attached: %v %s", idle, why)
 	}
 }
+
+func boolPtr(b bool) *bool { return &b }
+
+// AND-03: an interrupted attempt the app has not ended yet (it reconciles and
+// may run it again) keeps the request and the staged bytes; only the app's
+// final report ends the update, with its typed reason and a remote Retry.
+func TestAPKUpdateReconcilesBeforeCleanup(t *testing.T) {
+	f := newAPKFixture(t)
+	if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true}); err != nil || !res.Accepted {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	req := f.request(t)
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "interrupted", Final: boolPtr(false),
+		Reason: "running again after Minion restarted"}})
+	time.Sleep(100 * time.Millisecond)
+	if st := f.u.status(); st.State == ops.UpdateStateFailed {
+		t.Fatalf("an attempt the app has not ended failed the update: %+v", st)
+	}
+	if _, err := os.Stat(req.APK); err != nil {
+		t.Fatalf("staged APK removed before the app reconciled: %v", err)
+	}
+	if _, ok := f.u.apk.readRequest(); !ok {
+		t.Fatal("request withdrawn before the app reconciled")
+	}
+	// A legacy report without final: interrupted is no longer an end by itself.
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "interrupted"}})
+	time.Sleep(50 * time.Millisecond)
+	if st := f.u.status(); st.State == ops.UpdateStateFailed {
+		t.Fatalf("legacy interrupted failed the update: %+v", st)
+	}
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: "aborted_unknown", Final: boolPtr(true),
+		ReasonCode: "aborted_after_prompt", Reason: "the install ended after Android's confirmation was shown", UIRequested: true, UIAppeared: true}})
+	st := f.waitState(t, ops.UpdateStateFailed)
+	if st.ReasonCode != "aborted_after_prompt" || !strings.Contains(st.NextAction, "retry") {
+		t.Errorf("failed = %+v", st)
+	}
+	if st.Attempt == nil || !st.Attempt.UIAppeared || !st.Attempt.Final || st.Attempt.ReasonCode != "aborted_after_prompt" {
+		t.Errorf("attempt = %+v", st.Attempt)
+	}
+	if _, err := os.Stat(req.APK); !os.IsNotExist(err) {
+		t.Errorf("staged APK kept after the end: %v", err)
+	}
+}
+
+// AND-03: each distinct outcome keeps its own reason code and next action.
+func TestAPKUpdateOutcomesStayApart(t *testing.T) {
+	for _, c := range []struct{ state, code, next string }{
+		{"cancelled", "withdrawn", "retry"},
+		{"interrupted", "session_lost", "retry"},
+		{"os_blocked", "os_blocked", "verifier"},
+		{"aborted_unknown", "aborted_unknown", "retry"},
+		{"incompatible", "incompatible", "another release"},
+		{"declined", "declined_on_device", "retry"},
+	} {
+		t.Run(c.state, func(t *testing.T) {
+			f := newAPKFixture(t)
+			if res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", Now: true}); err != nil || !res.Accepted {
+				t.Fatalf("res = %+v, %v", res, err)
+			}
+			req := f.request(t)
+			f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: req.ID, State: c.state, Final: boolPtr(true), ReasonCode: c.code}})
+			st := f.waitState(t, ops.UpdateStateFailed)
+			if st.ReasonCode != c.code || !strings.Contains(st.NextAction, c.next) || !strings.Contains(st.Error, c.state) {
+				t.Errorf("status = %+v", st)
+			}
+		})
+	}
+}
+
+// AND-03: a Worker restart while the app waits for Android's confirmation
+// keeps the request and the staged bytes and follows the attempt again; it
+// never withdraws it (which would abandon the prompt and invite a duplicate).
+func TestAPKStartUpFollowsATakenRequestAgain(t *testing.T) {
+	f := newAPKFixture(t)
+	a := f.u.apk
+	stage := a.stageDir()
+	_ = os.MkdirAll(stage, 0o700)
+	apk := filepath.Join(stage, "minion-android-0.24.0.apk")
+	_ = os.WriteFile(apk, []byte("x"), 0o400)
+	if err := a.writeRequest(apkRequest{Schema: 1, ID: "r2", Tag: "v0.24.0", From: "v0.23.0", APK: apk,
+		ExpiresAt: time.Now().Add(-time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: "r2", State: apkAppNeedsConfirmation, Final: boolPtr(false),
+		UIRequested: true, UIAppeared: true}})
+	a.startUp(f.u)
+	if _, ok := a.readRequest(); !ok {
+		t.Fatal("a request the app works on was withdrawn at start")
+	}
+	if _, err := os.Stat(apk); err != nil {
+		t.Fatalf("staged APK removed at start: %v", err)
+	}
+	st := f.waitState(t, ops.UpdateStateNeedsConfirmation)
+	if st.Attempt == nil || st.Attempt.ID != "r2" || !st.Attempt.UIAppeared {
+		t.Errorf("status = %+v", st)
+	}
+	// The past hand-off deadline does not apply to a taken request.
+	time.Sleep(50 * time.Millisecond)
+	if st := f.u.status(); st.State != ops.UpdateStateNeedsConfirmation {
+		t.Errorf("after the deadline: %+v", st)
+	}
+	f.app.write(apkAppState{Ready: true, Attempt: &apkAppAttempt{ID: "r2", State: "declined", Final: boolPtr(true), ReasonCode: "declined_on_device"}})
+	st = f.waitState(t, ops.UpdateStateFailed)
+	if st.ReasonCode != "declined_on_device" {
+		t.Errorf("declined = %+v", st)
+	}
+}
+
+// AND-03: a request the app never took is still withdrawn at start.
+func TestAPKStartUpWithdrawsAnUntakenRequest(t *testing.T) {
+	f := newAPKFixture(t)
+	a := f.u.apk
+	if err := a.writeRequest(apkRequest{Schema: 1, ID: "r3", Tag: "v0.24.0", From: "v0.23.0"}); err != nil {
+		t.Fatal(err)
+	}
+	a.startUp(f.u)
+	if _, ok := a.readRequest(); ok {
+		t.Error("untaken request kept")
+	}
+	if f.u.busy.Load() {
+		t.Error("busy after withdrawing")
+	}
+}
+
+// AND-03: the installer of record (API 30+) and the update owner (API 34+)
+// in worker_update_status, absent (null) when the app does not know them.
+func TestAPKStatusReportsInstallerAndOwner(t *testing.T) {
+	f := newAPKFixture(t)
+	if st := f.u.status(); st.Installer != nil || st.UpdateOwner != nil {
+		t.Errorf("unknown facts reported: %+v", st)
+	}
+	installer := "com.android.packageinstaller"
+	f.app.write(apkAppState{Ready: true, Package: &apkPackageFacts{Installer: &installer}})
+	st := f.u.status()
+	if st.Installer == nil || *st.Installer != installer || st.UpdateOwner != nil {
+		t.Errorf("status = %+v", st)
+	}
+	b, _ := json.Marshal(st)
+	if strings.Contains(string(b), "update_owner") || !strings.Contains(string(b), `"installer":"com.android.packageinstaller"`) {
+		t.Errorf("wire = %s", b)
+	}
+}

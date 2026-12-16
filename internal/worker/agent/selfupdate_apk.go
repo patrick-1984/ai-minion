@@ -111,8 +111,17 @@ type apkAppState struct {
 	Reason string `json:"block_reason,omitempty"`
 	// InstalledVersionCode is the versionCode of the installed app.
 	InstalledVersionCode int64 `json:"app_version_code,omitempty"`
+	// Package is the app's installer of record (API 30+) and update owner
+	// (API 34+), each absent when unknown (AND-03).
+	Package *apkPackageFacts `json:"package,omitempty"`
 	// Attempt is the request the app took.
 	Attempt *apkAppAttempt `json:"attempt,omitempty"`
+}
+
+// apkPackageFacts is the package object of apk-status.json.
+type apkPackageFacts struct {
+	Installer   *string `json:"installer,omitempty"`
+	UpdateOwner *string `json:"update_owner,omitempty"`
 }
 
 // apkAppAttempt is the attempt object of apk-status.json.
@@ -120,14 +129,81 @@ type apkAppAttempt struct {
 	ID     string `json:"id"`
 	State  string `json:"state"`
 	Reason string `json:"reason,omitempty"`
+	// Final is set by the app once the attempt ended, after it reconciled
+	// the session (AND-03); an app that does not send it is judged by
+	// apkAppFinal.
+	Final                *bool  `json:"final,omitempty"`
+	ReasonCode           string `json:"reason_code,omitempty"`
+	OSStatus             *int   `json:"os_status,omitempty"`
+	OSMessage            string `json:"os_message,omitempty"`
+	BlockingPackage      string `json:"blocking_package,omitempty"`
+	UIRequested          bool   `json:"ui_requested,omitempty"`
+	UIAppeared           bool   `json:"ui_appeared,omitempty"`
+	CancelRequested      bool   `json:"cancel_requested,omitempty"`
+	CreatedAt            string `json:"created_at,omitempty"`
+	CommittedAt          string `json:"committed_at,omitempty"`
+	PromptedAt           string `json:"prompted_at,omitempty"`
+	FinishedAt           string `json:"finished_at,omitempty"`
+	InstalledVersionCode int64  `json:"installed_version_code,omitempty"`
 }
 
-// attempt returns the state and reason the app reports for request id.
-func (st apkAppState) attempt(id string) (state, reason string, ok bool) {
-	if st.Attempt == nil || st.Attempt.ID != id {
-		return "", "", false
+// final reports whether the attempt ended.
+func (at apkAppAttempt) final() bool {
+	if at.Final != nil {
+		return *at.Final
 	}
-	return st.Attempt.State, st.Attempt.Reason, true
+	return apkAppFinal[at.State]
+}
+
+// attempt returns the attempt the app reports for request id.
+func (st apkAppState) attempt(id string) (apkAppAttempt, bool) {
+	if st.Attempt == nil || st.Attempt.ID != id {
+		return apkAppAttempt{}, false
+	}
+	return *st.Attempt, true
+}
+
+// ops returns the attempt as the status operations report it.
+func (at apkAppAttempt) ops() *ops.AndroidUpdateAttempt {
+	return &ops.AndroidUpdateAttempt{ID: proto.SafeText(at.ID, 64), State: proto.SafeText(at.State, 64), Final: at.final(),
+		ReasonCode: proto.SafeText(at.ReasonCode, 64), Reason: proto.SafeText(at.Reason, 300), OSStatus: at.OSStatus,
+		OSMessage: proto.SafeText(at.OSMessage, 200), BlockingPackage: proto.SafeText(at.BlockingPackage, 200),
+		UIRequested: at.UIRequested, UIAppeared: at.UIAppeared, CancelRequested: at.CancelRequested,
+		CreatedAt: proto.SafeText(at.CreatedAt, 40), CommittedAt: proto.SafeText(at.CommittedAt, 40),
+		PromptedAt: proto.SafeText(at.PromptedAt, 40), FinishedAt: proto.SafeText(at.FinishedAt, 40),
+		InstalledVersionCode: at.InstalledVersionCode}
+}
+
+// packageFacts returns the app's installer of record and update owner
+// (nil when unknown), sanitized.
+func (st apkAppState) packageFacts() (installer, owner *string) {
+	if st.Package == nil {
+		return nil, nil
+	}
+	clean := func(p *string) *string {
+		if p == nil {
+			return nil
+		}
+		v := proto.SafeText(*p, 255)
+		return &v
+	}
+	return clean(st.Package.Installer), clean(st.Package.UpdateOwner)
+}
+
+// apkNextAction is what to do after an Android update ended without an
+// install (AND-03): a remote Retry, never a repeated prompt on its own.
+func apkNextAction(code string) string {
+	switch code {
+	case "updates_off", "off":
+		return "turn Updates on in the Minion app, then update again"
+	case "not_release_signed", "blocked":
+		return "install the release-signed Minion APK once by hand"
+	case "os_blocked":
+		return "check what blocked it on the device (a verifier or a device policy), then retry the update"
+	case "incompatible":
+		return "this build cannot install on the device; choose another release"
+	}
+	return "retry the update from the Hub"
 }
 
 // Attempt states of apk-status.json (ApkUpdater.kt).
@@ -138,9 +214,12 @@ const (
 	apkAppInstalled         = "installed"
 )
 
-// apkAppFinal is every attempt state that ends an attempt without an install.
-var apkAppFinal = map[string]bool{apkAppFailed: true, "refused": true, "declined": true, "interrupted": true,
-	"unknown": true, "blocked": true, "off": true}
+// apkAppFinal is every attempt state that ends an attempt without an install,
+// for an app that does not report final itself. interrupted and unknown are
+// not among them: such an app ran an interrupted attempt again by itself, and
+// the Worker reconciles before it cleans up (AND-03).
+var apkAppFinal = map[string]bool{apkAppFailed: true, "refused": true, "declined": true, "blocked": true, "off": true,
+	"cancelled": true, "os_blocked": true, "aborted_unknown": true, "incompatible": true}
 
 // apkUpdater is the Android part of selfUpdate.
 type apkUpdater struct {
@@ -215,26 +294,60 @@ func (a *apkUpdater) readRequest() (apkRequest, bool) {
 // withdraw removes the request, so the app installs nothing more of it.
 func (a *apkUpdater) withdraw() { _ = os.Remove(filepath.Join(a.dir, apkRequestFile)) }
 
-// startUp runs once when the Worker starts: a request of an earlier run is
-// withdrawn (that run can no longer watch it), and its outcome is reported.
+// startUp runs once when the Worker starts. It reconciles before it cleans
+// up (AND-03): a request the app still works on (installing, or waiting for
+// Android's confirmation shown on the device) stays with its staged bytes and
+// is followed again; a request the app ended is reported with its outcome; a
+// request the app never took is withdrawn.
 func (a *apkUpdater) startUp(u *selfUpdate) {
 	req, ok := a.readRequest()
-	a.withdraw()
 	if !ok {
+		a.withdraw()
 		return
 	}
-	switch {
-	case req.Tag != "" && apkTagVersion(req.Tag) == version.Version:
+	if req.Tag != "" && apkTagVersion(req.Tag) == version.Version {
 		u.log.Info("the Minion app was updated", "from", req.From, "to", version.Version)
+		a.withdraw()
 		version.RemoveStagedAPK(a.stageDir())
-	default:
-		if st, ok := a.appState(); ok {
-			if state, reason, ok := st.attempt(req.ID); ok && apkAppFinal[state] {
-				u.setState(ops.UpdateStateFailed, req.From, req.Tag, "the app did not install the update ("+state+"): "+reason)
-			}
-		}
-		version.RemoveStagedAPK(a.stageDir())
+		return
 	}
+	st, _ := a.appState()
+	at, taken := st.attempt(req.ID)
+	if taken && at.State != "" && !at.final() && at.State != apkAppInstalled && u.busy.CompareAndSwap(false, true) {
+		u.setAPKRequest(req.ID)
+		u.setState(ops.UpdateStateInstalling, req.From, req.Tag, "")
+		u.setDetail(ops.UpdateStateInstalling, "followed again after the Worker restarted ("+at.State+")")
+		u.log.Info("app update followed again after a restart", "to", req.Tag, "request", req.ID, "state", at.State)
+		go u.awaitAPK(req, filepath.Base(req.APK), false, true)
+		return
+	}
+	a.withdraw()
+	if taken && at.final() {
+		u.setAPKRequest(req.ID)
+		u.setFailed(req.From, req.Tag, at)
+	}
+	version.RemoveStagedAPK(a.stageDir())
+}
+
+// setFailed records the app's outcome of an attempt that ended without an
+// install: the state, the typed reason and the next action (AND-03).
+func (u *selfUpdate) setFailed(from, tag string, at apkAppAttempt) {
+	u.setState(ops.UpdateStateFailed, from, tag, "the app did not install the update ("+at.State+"): "+at.Reason)
+	code := at.ReasonCode
+	if code == "" {
+		code = at.State
+	}
+	u.mu.Lock()
+	u.st.ReasonCode = proto.SafeText(code, 64)
+	u.st.NextAction = apkNextAction(code)
+	u.mu.Unlock()
+}
+
+// setAPKRequest remembers the request whose attempt the status reports.
+func (u *selfUpdate) setAPKRequest(id string) {
+	u.mu.Lock()
+	u.apkRequest = id
+	u.mu.Unlock()
 }
 
 // apkTagVersion is the version a tag installs: "android-vX.Y.Z" installs
@@ -410,17 +523,44 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *vers
 		return
 	}
 	u.log.Info("app update handed to the app", "to", tag, "request", id, "now", now)
+	u.setAPKRequest(id)
 	u.setDetail(ops.UpdateStateInstalling, "handed to the app")
+	u.awaitAPK(req, staged.Asset, held, false)
+}
 
-	taken := false
+// awaitAPK follows the app's attempt of req until it ends, the request is
+// removed or the deadlines pass. held says new sessions are held; taken that
+// the app took the request already (a request followed again after a Worker
+// restart). The staged bytes are removed only once the app reported the end
+// of the attempt, after its own reconciliation (AND-03).
+func (u *selfUpdate) awaitAPK(req apkRequest, asset string, held, taken bool) {
+	a := u.apk
+	tag := req.Tag
+	fail := func(msg string, at *apkAppAttempt) {
+		a.withdraw()
+		version.RemoveStagedAPK(a.stageDir())
+		if held && u.holdSessions != nil {
+			u.holdSessions("")
+		}
+		msg = proto.SafeText(msg, 500)
+		u.log.Warn("app update failed", "to", tag, "error", msg)
+		if at != nil {
+			u.setFailed(version.Version, tag, *at)
+		} else {
+			u.setState(ops.UpdateStateFailed, version.Version, tag, msg)
+		}
+		u.busy.Store(false)
+	}
+	poll := a.timing(a.poll, apkPoll)
 	installUntil := u.now().Add(a.timing(a.installMax, apkInstallMax))
 	for {
 		time.Sleep(poll)
 		st, _ := a.appState()
-		if state, reason, ok := st.attempt(id); ok {
+		if at, ok := st.attempt(req.ID); ok {
+			state, reason := at.State, at.Reason
 			switch {
-			case apkAppFinal[state]:
-				fail("the app did not install the update (" + state + "): " + reason)
+			case at.final() && state != apkAppInstalled:
+				fail("the app did not install the update ("+state+"): "+reason, &at)
 				return
 			case state == apkAppNeedsConfirmation:
 				taken = true
@@ -430,31 +570,35 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *vers
 					u.holdSessions("")
 					held = false
 				}
-				u.setDetail(ops.UpdateStateNeedsConfirmation, "confirm the update on the device (open the Minion app)")
+				detail := "Android asks to confirm the update on the device"
+				if reason != "" {
+					detail = reason
+				}
+				u.setDetail(ops.UpdateStateNeedsConfirmation, detail)
 			case state == apkAppInstalling || state == apkAppInstalled:
 				if !taken && u.planned != nil {
 					// The app replaces this process: a planned close (AND-08).
 					u.planned(proto.ClosingUpdate, closingUpdateWithin)
 				}
 				taken = true
-				u.setDetail(ops.UpdateStateInstalling, "the app is installing "+staged.Asset)
+				u.setDetail(ops.UpdateStateInstalling, "the app is installing "+asset)
 			case state != "":
-				// waiting_idle, waiting_throttle, waiting_approval: the app
-				// holds the request and says why it waits.
+				// waiting_idle, waiting_throttle, waiting_approval, an attempt
+				// the app runs again: the app holds the request and says why.
 				taken = true
 				u.setDetail(ops.UpdateStateInstalling, "the app waits ("+state+") "+reason)
 			}
 		}
 		switch {
 		case !taken && u.now().After(req.ExpiresAt):
-			fail(fmt.Sprintf("the app did not take the update within %s", a.timing(a.handoverTTL, apkHandoverTTL)))
+			fail(fmt.Sprintf("the app did not take the update within %s", a.timing(a.handoverTTL, apkHandoverTTL)), nil)
 			return
 		case u.now().After(installUntil):
-			fail("the app did not finish the update")
+			fail("the app did not finish the update", nil)
 			return
 		}
-		if r, ok := a.readRequest(); !ok || r.ID != id {
-			fail("the update request was removed")
+		if r, ok := a.readRequest(); !ok || r.ID != req.ID {
+			fail("the update request was removed", nil)
 			return
 		}
 	}

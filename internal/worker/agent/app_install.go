@@ -162,6 +162,9 @@ type appInstallAppState struct {
 	Attempt *appInstallAppAttempt `json:"attempt,omitempty"`
 	// Error is a persistence or dispatch error of the app (AND-41).
 	Error string `json:"error,omitempty"`
+	// Package is the Minion app's installer of record (API 30+) and update
+	// owner (API 34+), each absent when unknown (AND-03).
+	Package *apkPackageFacts `json:"package,omitempty"`
 }
 
 // appInstallAppAttempt is one job (or the v1 attempt) of
@@ -488,6 +491,27 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	if err := appFromHub(rq, args.WorkerID); err != nil {
 		return nil, err
 	}
+	return a.admit(ctx, args, ops.AppJobSourceHub)
+}
+
+// LocalInstall is the install of a local gesture in the Minion app's files
+// browser (AND-02): the same intake, queue, checks and job contract as a Hub
+// request, recorded with the local source; never a forged Hub request.
+func (a *appInstaller) LocalInstall(ctx context.Context, args ops.AppInstallArgs) (ops.AppInstallResult, error) {
+	if err := args.Validate(); err != nil {
+		return ops.AppInstallResult{}, apiErr(proto.CodeInvalidArgument, "", err.Error())
+	}
+	res, err := a.admit(ctx, args, ops.AppJobSourceLocal)
+	if err != nil {
+		return ops.AppInstallResult{}, err
+	}
+	return res.(ops.AppInstallResult), nil
+}
+
+// admit stages the APK of args, stores its job with source and answers
+// once the job is durable (with its outcome when the app reports one within
+// the wait).
+func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, source string) (any, error) {
 	if a.st == nil {
 		return nil, noJobStore()
 	}
@@ -509,7 +533,7 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	}
 	now := a.clock()
 	job := store.AppJob{ID: id, SubmissionID: args.SubmissionID, RelPath: args.Path, Intent: args.EffectiveIntent(),
-		Source: ops.AppJobSourceHub, Phase: ops.AppJobQueued, Created: now, Updated: now}
+		Source: source, Phase: ops.AppJobQueued, Created: now, Updated: now}
 	size, digest, err := a.stage(ctx, args.Path, id)
 	var refusal *jobRefusal
 	switch {
@@ -538,16 +562,14 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	}
 	if job.Finished.IsZero() {
 		if st, ok := a.appState(); !ok || !st.Ready {
-			// The app cannot install now: the job is recorded with its id and
-			// the reason, and its bytes are dropped.
+			// AND-18: the app's readiness is no reason to refuse or to ask
+			// someone to open the app; the job is queued with its bytes and
+			// starts when the app (started with the Worker service) reports.
+			job.ReasonCode = ops.AppReasonAppNotReady
 			if !ok {
-				a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonAppNotReady,
-					"the Minion app has not reported that it can install apps yet; open the app once",
-					"open the Minion app on the device once, then install again")
+				job.Reason = "waits until the Minion app reports that it can install apps"
 			} else {
-				a.finish(&job, now, ops.AppJobBlocked, ops.AppReasonAppNotReady,
-					"the Minion app cannot install apps: "+proto.SafeText(orText(st.BlockReason, "not ready"), 300),
-					"fix what the reason names on the device, then install again")
+				job.Reason = "waits: the Minion app cannot install apps now: " + proto.SafeText(orText(st.BlockReason, "not ready"), 200)
 			}
 		}
 	}
@@ -708,6 +730,7 @@ func (a *appInstaller) handleStatus(ctx context.Context, rq Request) (any, error
 	}
 	if ok {
 		out.AppError = proto.SafeText(st.Error, 300)
+		out.Installer, out.UpdateOwner = apkAppState{Package: st.Package}.packageFacts()
 	}
 	if a.st != nil {
 		a.importOnce(ctx)
