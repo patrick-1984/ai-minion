@@ -263,6 +263,12 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		devStatus = diag.NewWatcher(s.StateDir, 0)
 	}
 	ldiag := newLinkDiag(journal, devStatus, log)
+	ldiag.fileMode = func() string {
+		if fs := ex.Files(); fs != nil && fs.Announce() {
+			return fs.Mode()
+		}
+		return ""
+	}
 	if su != nil {
 		su.planned = ldiag.Planned
 	}

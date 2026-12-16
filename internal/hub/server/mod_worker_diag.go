@@ -62,5 +62,9 @@ func initWorkerDiag(_ context.Context, env *Env) error {
 	if err := api.RegisterWorkerDiag(handlers, d); err != nil {
 		return err
 	}
+	// Gate finding 24: the Worker page shows the device's file switch live.
+	if rt, err := Require[*workers.Router](env); err == nil {
+		rt.SetLiveFileTransfer(d.LiveFileTransfer)
+	}
 	return Provide(env, d)
 }

@@ -232,3 +232,41 @@ func rawPtr(s string) *json.RawMessage {
 	r := json.RawMessage(s)
 	return &r
 }
+
+// Gate finding 24: the Hub keeps the Worker's own file switch from the hello
+// and from live reports of the current connection; a report of an older
+// connection or an unknown value changes nothing, and the Router lists the
+// live value.
+func TestDiagKeepsTheFileSwitchLive(t *testing.T) {
+	d, _, w, _ := diagFixture(t)
+	f := helloFacts("c1", "")
+	f.FileTransfer = "on"
+	d.Connected(w, f, diagFeatures)
+	if m, ok := d.LiveFileTransfer(w.ID); !ok || m != "on" {
+		t.Fatalf("after hello = %q %v", m, ok)
+	}
+	send := "send_only"
+	report(t, d, w, proto.DiagReportArgs{Conn: "c1", FileTransfer: &send})
+	if m, _ := d.LiveFileTransfer(w.ID); m != "send_only" {
+		t.Fatalf("after report = %q", m)
+	}
+	bad, old := "bogus", "off"
+	report(t, d, w, proto.DiagReportArgs{Conn: "c1", FileTransfer: &bad})
+	report(t, d, w, proto.DiagReportArgs{Conn: "c0", FileTransfer: &old})
+	if m, _ := d.LiveFileTransfer(w.ID); m != "send_only" {
+		t.Fatalf("after bad and stale reports = %q", m)
+	}
+
+	r := newRig(t, nil)
+	r.be.online[wAlicePi1.ID] = Online{Facts: transport.WorkerFacts{FileTransfer: "on"}}
+	r.rt.SetLiveFileTransfer(func(id string) (string, bool) { return "send_only", id == wAlicePi1.ID })
+	list, err := r.rt.ListWorkers(context.Background(), routeAlice(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range list {
+		if info.ID == wAlicePi1.ID && info.LocalFileTransfer != "send_only" {
+			t.Fatalf("listed switch = %q", info.LocalFileTransfer)
+		}
+	}
+}

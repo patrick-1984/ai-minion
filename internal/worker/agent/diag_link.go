@@ -37,6 +37,10 @@ const (
 	// changes in between are sent together (the app may rewrite the file
 	// for every heartbeat).
 	statusEvery = 5 * time.Second
+	// fileModeEvery is how often the Worker's own file switch is read for a
+	// change to report live (gate finding 24); the switch lives in the
+	// config file, which another process writes.
+	fileModeEvery = 2 * time.Second
 )
 
 // linkDiag implements [ConnDiag].
@@ -51,6 +55,11 @@ type linkDiag struct {
 	kick chan struct{}
 	// sendFn replaces the call to the Hub (tests).
 	sendFn func(ctx context.Context, l *Link, args proto.DiagReportArgs) error
+	// fileMode reads the Worker's own file switch now ("" when it has no
+	// file transfer end); nil reports none. fileEvery replaces
+	// fileModeEvery (tests).
+	fileMode  func() string
+	fileEvery time.Duration
 }
 
 // newLinkDiag returns the diagnostics of a Worker. j may be nil (no journal:
@@ -120,6 +129,10 @@ func (d *linkDiag) Welcomed(l *Link) {
 		r := l.Restricted
 		args.UsageRestricted = &r
 	}
+	// The hello stated the file switch; a change from now on is reported.
+	if d.fileMode != nil {
+		go d.serveFileMode(l, d.fileMode())
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
 		if args.AndroidStatus != nil || args.UsageRestricted != nil {
@@ -139,6 +152,34 @@ func (d *linkDiag) Welcomed(l *Link) {
 		cancel()
 		d.serveStatus(l)
 	}()
+}
+
+// serveFileMode reports every change of the Worker's own file switch on l
+// until l ends (gate finding 24); last is the value the hello stated.
+func (d *linkDiag) serveFileMode(l *Link, last string) {
+	every := d.fileEvery
+	if every <= 0 {
+		every = fileModeEvery
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-l.Context().Done():
+			return
+		case <-t.C:
+		}
+		m := d.fileMode()
+		if m == "" || m == last {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
+		err := d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, FileTransfer: &m})
+		cancel()
+		if err == nil {
+			last = m
+		}
+	}
 }
 
 // currentStatus is the device status to report, nil without one.
