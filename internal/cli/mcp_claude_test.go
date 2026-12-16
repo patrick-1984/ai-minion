@@ -465,3 +465,53 @@ func TestClaudeStatusShowsTheWorkerFingerprint(t *testing.T) {
 		}
 	}
 }
+
+// Each installation of the plugin is a Worker of its own (Astra list item
+// 4): the first one keeps the launcher's folder, a second one of the same
+// user is given its own folder; an ordinary minion mcp and an app that names
+// no data folder of this plugin are not changed.
+func TestClaudeMCPStateDirOfItsInstallation(t *testing.T) {
+	home := t.TempDir()
+	base := filepath.Join(home, config.ClaudeStateDirName)
+	dataA := filepath.Join(home, "a", "minion-app-patrick-1984")
+	dataB := filepath.Join(home, "b", "minion-app-patrick-1984")
+	stateOf := func(env map[string]string) string {
+		t.Helper()
+		lookup, err := claudeInstallationEnv(envFrom(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, _ := lookup("MINION_STATE_DIR")
+		return v
+	}
+	claude := func(data string) map[string]string {
+		return map[string]string{"MINION_MANAGED_HOST": "claude", "MINION_STATE_DIR": base, claudePluginDataEnv: data}
+	}
+	if got := stateOf(map[string]string{"MINION_STATE_DIR": base, claudePluginDataEnv: dataB}); got != base {
+		t.Fatalf("an ordinary minion mcp: %q", got)
+	}
+	if got := stateOf(claude(dataA)); got != base {
+		t.Fatalf("first installation: %q", got)
+	}
+	// An app without a data folder (Claude Desktop) is another installation.
+	if got := stateOf(claude("")); got != base+"-unidentified" {
+		t.Fatalf("no data folder: %q", got)
+	}
+	b := stateOf(claude(dataB))
+	if b == base || !config.IsClaudeStateDir(b) || filepath.Dir(b) != home {
+		t.Fatalf("second installation: %q", b)
+	}
+	if got := stateOf(claude(dataB)); got != b {
+		t.Fatalf("second installation again: %q", got)
+	}
+	// The second installation's folder passes the settings of the mode.
+	res := &config.Resolver{Role: config.ScopeWorker, LookupEnv: func(name string) (string, bool) {
+		if name == "MINION_STATE_DIR" {
+			return b, true
+		}
+		return envFrom(claude(dataB))(name)
+	}}
+	if core, err := config.ResolveWorkerCore(res); err != nil || core.StateDir != b {
+		t.Fatalf("core %+v, %v", core, err)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -132,6 +133,28 @@ func TestAccessViewLocalLogRows(t *testing.T) {
 	reply := askAccess(t, localExecutor{conn: f.conn, policyLog: f.st, log: f.conn.log})
 	if len(reply.Log) != AccessLogRows || reply.Log[0].Serial != AccessLogRows+5 || reply.Log[0].MapSHA256 != "" || reply.Log[0].Sig != nil {
 		t.Fatalf("log = %d rows, first %+v", len(reply.Log), reply.Log[0])
+	}
+}
+
+// brokenPolicyLog is a policy log that cannot be read.
+type brokenPolicyLog struct{}
+
+func (brokenPolicyLog) ListPolicyLog(context.Context, int) ([]store.PolicyLogRow, error) {
+	return nil, errors.New("database is locked")
+}
+
+// TestAccessViewLocalMapWithoutItsLog: a policy log that cannot be read
+// does not hide the map the connection holds (C20): the reply has the map,
+// no rows and why the log was not read.
+func TestAccessViewLocalMapWithoutItsLog(t *testing.T) {
+	r := newMapRig(t, 1, mapEnforcement)
+	r.sendMap(0, accessViewMap(5))
+	reply := askAccess(t, localExecutor{conn: r.f.conn, policyLog: brokenPolicyLog{}, stateDir: "/state", log: r.f.conn.log})
+	if reply.Enforcement != AccessMapEnforced || reply.Map == nil || reply.Map.Serial != 5 {
+		t.Fatalf("map with an unreadable log: %+v", reply)
+	}
+	if len(reply.Log) != 0 || !strings.Contains(reply.LogError, "database is locked") {
+		t.Fatalf("log %+v, log error %q", reply.Log, reply.LogError)
 	}
 }
 

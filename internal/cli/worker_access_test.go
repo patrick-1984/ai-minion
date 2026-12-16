@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/patrick-1984/ai-minion/internal/client"
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
@@ -115,11 +117,20 @@ func TestAccessViewStatus(t *testing.T) {
 }
 
 // runAccessCmd runs "minion worker access <args>" with call as the local
-// socket.
+// socket, in an environment without MINION_STATE_DIR.
 func runAccessCmd(t *testing.T, call func(ctx context.Context, op string, args any) (json.RawMessage, error), args ...string) (string, error) {
 	t.Helper()
+	return runAccessCmdAt(t, func(ctx context.Context, _ string, op string, a any) (json.RawMessage, error) {
+		return call(ctx, op, a)
+	}, args...)
+}
+
+// runAccessCmdAt is runAccessCmd with the state directory the command asks.
+func runAccessCmdAt(t *testing.T, call func(ctx context.Context, stateDir, op string, args any) (json.RawMessage, error), args ...string) (string, error) {
+	t.Helper()
 	root := &cobra.Command{Use: "minion", SilenceUsage: true, SilenceErrors: true}
-	workerCommand(root).AddCommand(newWorkerAccessCmd(call))
+	noEnv := func(string) (string, bool) { return "", false }
+	workerCommand(root).AddCommand(newWorkerAccessCmd(noEnv, call))
 	var out bytes.Buffer
 	root.SetOut(&out)
 	root.SetErr(&out)
@@ -224,5 +235,66 @@ func TestAccessViewLogReadsEveryKeptRow(t *testing.T) {
 	}
 	if !strings.Contains(out, "  change 1\n") || strings.Contains(out, "Showing the newest") {
 		t.Fatalf("the oldest row is missing or the log says it is cut:\n%s", out)
+	}
+}
+
+// TestAccessViewLogOfASelectedWorker: --state-dir selects the Worker whose
+// log the command prints, as for "minion worker status": the Worker of a
+// Claude app installation is asked on the socket of its installation (G5),
+// and an answer of a Worker with another state directory is not printed.
+func TestAccessViewLogOfASelectedWorker(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), config.ClaudeStateDirName)
+	at := ops.Timestamp(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
+	answer := dir
+	var asked string
+	call := func(_ context.Context, stateDir, _ string, _ any) (json.RawMessage, error) {
+		asked = stateDir
+		return json.Marshal(agent.AccessReply{StateDir: answer, Enforcement: agent.AccessMapEnforced,
+			Log: []agent.AccessLogEntry{{At: at, Serial: 9, Verdict: "applied", Summary: "user added: bob (u2): read"}}})
+	}
+	out, err := runAccessCmdAt(t, call, "log", "--state-dir", dir)
+	if err != nil || asked != dir || !strings.Contains(out, "serial 9") {
+		t.Fatalf("asked %q, err %v:\n%s", asked, err, out)
+	}
+	answer = t.TempDir()
+	if _, err := runAccessCmdAt(t, call, "log", "--state-dir", dir); err == nil || !strings.Contains(err.Error(), "uses the state directory") {
+		t.Fatalf("an answer of another Worker: %v", err)
+	}
+}
+
+// TestAccessViewLogUnreadable: a Worker that cannot read its policy log says
+// so in one line (C20); status still shows the live map, with one problem
+// line for the log only.
+func TestAccessViewLogUnreadable(t *testing.T) {
+	reply := accessViewReply("")
+	reply.LogError = "database is locked"
+	_, err := runAccessCmd(t, func(context.Context, string, any) (json.RawMessage, error) { return json.Marshal(reply) }, "log")
+	if err == nil || !strings.Contains(err.Error(), "cannot read its log of access maps: database is locked") {
+		t.Fatalf("err %v", err)
+	}
+
+	dir := t.TempDir()
+	enrollWorker(t, dir)
+	sd := testStatusDeps(nil)
+	sd.live = func(string) agent.LiveSource {
+		return fakeLive{ls: agent.LiveStatus{Connector: agent.Status{State: agent.ConnConnected}, ApprovalKnown: true}}
+	}
+	sd.access = func(context.Context, string) (agent.AccessReply, error) {
+		r := accessViewReply(dir)
+		r.LogError = "database is locked"
+		return r, nil
+	}
+	out, _, err := runWorkerCmds(t, sd, workerConfigDeps{}, "worker", "status", "--state-dir", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"Who can access this Worker: access map serial 42 of 2026-12-06T10:00:00Z\n",
+		"  Person alice (u1): read\n",
+		"cannot read the log of access maps",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status lacks %q:\n%s", want, out)
+		}
 	}
 }

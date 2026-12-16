@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -504,5 +505,118 @@ func TestWorkerMapRevokedKeyReplacesALiveMap(t *testing.T) {
 	r.sendMap(0, mapOf(6, reader()))
 	if typ, code := keyRequest(); typ != proto.TypeError || code != proto.CodeForbidden {
 		t.Fatalf("the key after the map without it: %s %s, want forbidden", typ, code)
+	}
+}
+
+// failingMapLog is a policy log whose writes fail while fail is set. A write
+// that fails first calls entered and waits for hold when they are set.
+type failingMapLog struct {
+	st      *store.Store
+	fail    atomic.Bool
+	entered func()
+	hold    <-chan struct{}
+}
+
+func (f *failingMapLog) AppendPolicyLog(ctx context.Context, row store.PolicyLogRow) error {
+	if f.fail.Load() {
+		if f.entered != nil {
+			f.entered()
+			<-f.hold
+		}
+		return errors.New("disk full")
+	}
+	return f.st.AppendPolicyLog(ctx, row)
+}
+
+// TestWorkerMapNotAcknowledgedWithoutItsLogRow: a changed map whose log row
+// cannot be written is not acknowledged (C19, P2: one row per applied
+// change); the connection keeps the new map in force (what it withdrew stays
+// withdrawn) and ends, and the next connection gets the map again and logs
+// it.
+func TestWorkerMapNotAcknowledgedWithoutItsLogRow(t *testing.T) {
+	r := newMapRig(t, 2, mapEnforcement)
+	log := &failingMapLog{st: r.f.st}
+	r.f.conn.cfg.PolicyLog = log
+	first := r.link.Load()
+	if got := r.sendMap(0, mapOf(5, reader())); got != 5 {
+		t.Fatalf("acknowledged %d", got)
+	}
+	log.fail.Store(true)
+	body := r.hubs[0].sendFrame(t, r.seal(mapOf(6, reader(ops.ActionRead, ops.ActionMessage))))
+	if typ, _ := proto.FrameType(body); typ != proto.TypeError {
+		t.Fatalf("answer to a changed map without its log row = %s, want an error", body)
+	}
+	if held := first.accessMap(); held == nil || held.Serial != 6 {
+		t.Fatalf("the connection holds %+v, want the new map 6 in force", held)
+	}
+	if rows := r.logRows(); len(rows) != 1 {
+		t.Fatalf("rows = %+v, want only the first map", rows)
+	}
+	log.fail.Store(false)
+	eventually(t, func() bool {
+		r.f.clk.Advance(time.Minute)
+		return r.f.dial.count() == 2 && r.f.conn.Status().State == ConnConnected && r.link.Load() != first
+	})
+	if got := r.sendMap(1, mapOf(7, reader(ops.ActionRead, ops.ActionMessage))); got != 7 {
+		t.Fatalf("acknowledged %d", got)
+	}
+	if rows := r.logRows(); len(rows) != 2 || rows[0].Serial != 7 {
+		t.Fatalf("rows = %+v, want the re-sent map logged", rows)
+	}
+}
+
+// TestWorkerMapLogFailureKeepsTheWithdrawal: a map that withdraws Message and
+// whose log row cannot be written stays in force while its connection ends.
+// A write queued before it and a write that arrives during the failing log
+// write are refused; neither falls back to the legacy model.
+func TestWorkerMapLogFailureKeepsTheWithdrawal(t *testing.T) {
+	all := []ops.Action{ops.ActionMessage, ops.ActionOperate, ops.ActionRead}
+	e := writeEnv(t)
+	r := newMapRig(t, 1, mapEnforcement, func(c *OpServerConfig) { c.Executor, c.Policy = e.ex, e.policy })
+	entered, enter := onceSignal()
+	hold, release := onceSignal()
+	t.Cleanup(release)
+	log := &failingMapLog{st: r.f.st, entered: enter, hold: hold}
+	r.f.conn.cfg.PolicyLog = log
+	first := r.link.Load()
+	r.sendMap(0, mapOf(5, reader(all...)))
+
+	// A write that passed the map and waits for the lock of its request id.
+	queuedArgs := sendText("work", "queued", false)
+	key := requestKey(queuedArgs.RequestID)
+	unlock, err := e.ex.locks.Lock(context.Background(), key, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued := r.startOp(0, opRequest(ops.OpSendText, all, queuedArgs))
+	eventually(t, func() bool { return lockRefs(e.ex.locks, key) == 2 })
+
+	log.fail.Store(true)
+	answer := r.startOp(0, r.seal(mapOf(6, reader())))
+	awaitSignal(t, entered, "the log write of the map")
+	during := streamFrames(t, r.startOp(0, opRequest(ops.OpSendText, all, sendText("work", "during", false))))
+	var de proto.ErrorFrame
+	if err := json.Unmarshal(during[len(during)-1], &de); err != nil || de.Type != proto.TypeError || de.Code != proto.CodeForbidden {
+		t.Fatalf("a write during the failing log write = %s, want forbidden", during)
+	}
+	release()
+	if got := streamFrames(t, answer); len(got) != 1 || !bytes.Contains(got[0], []byte(proto.TypeError)) {
+		t.Fatalf("answer to the map = %s, want an error", got)
+	}
+	if held := first.accessMap(); held == nil || held.Serial != 6 {
+		t.Fatalf("the connection holds %+v, want the withdrawing map 6", held)
+	}
+	// The queued write is refused at its second policy check; its stream
+	// ends with the connection, so the Hub may see no frame of it.
+	unlock()
+	for f := range queued {
+		wantWithdrawn(t, f)
+	}
+	eventually(t, func() bool { return lockRefs(e.ex.locks, key) == 0 })
+	if n := len(e.host.pastes()); n != 0 {
+		t.Fatalf("a refused write pasted %d times", n)
+	}
+	if _, hit, err := e.st.GetResult(context.Background(), queuedArgs.RequestID); err != nil || hit {
+		t.Fatalf("the request id of the refused write was reserved: hit %v, err %v", hit, err)
 	}
 }

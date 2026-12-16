@@ -3,9 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
@@ -53,5 +55,28 @@ func TestProbeAdmission(t *testing.T) {
 	}
 	if err := ProbeAdmission(ctx, rh.url(), other.Public(), transport.Ratchet{}, nil); !errors.Is(err, ErrProbeOtherRoot) {
 		t.Fatalf("register, another root: %v", err)
+	}
+	hello := rh.seenHellos()
+	if len(hello) == 0 || !slices.Contains(hello[0].Features, proto.FeatureRegisterCheck) {
+		t.Fatalf("the register probe did not announce the check: %+v", hello)
+	}
+
+	// Registration off: the Hub refuses the check before the handshake.
+	rh.mu.Lock()
+	rh.regOff = true
+	rh.mu.Unlock()
+	if err := ProbeAdmission(ctx, rh.url(), rh.root().RootPub(), transport.Ratchet{}, nil); !errors.Is(err, ErrProbeRegistrationDisabled) {
+		t.Fatalf("register, registration off: %v", err)
+	}
+	// A Hub before the check cannot say so: the check fails.
+	rh.mu.Lock()
+	rh.oldHub = true
+	rh.mu.Unlock()
+	if err := ProbeAdmission(ctx, rh.url(), rh.root().RootPub(), transport.Ratchet{}, nil); !errors.Is(err, ErrProbeRegisterUnchecked) {
+		t.Fatalf("register, older Hub: %v", err)
+	}
+	// A code needs no announcement.
+	if err := ProbeAdmission(ctx, ch.url(), ch.hub.RootPub(), transport.Ratchet{}, &code); !errors.Is(err, ErrHubWithoutCodes) {
+		t.Fatalf("code after the register cases: %v", err)
 	}
 }

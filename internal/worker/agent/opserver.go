@@ -460,12 +460,14 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	}
 	// A connection in map enforcement takes no request of the Hub before its
 	// first access map (epic E4), and decides every request by it.
+	// The map is read once: a request of a connection in map enforcement
+	// never falls back to the legacy model, whatever a concurrent map does.
 	l := linkFrom(linkCtx)
-	if l.awaitsMap() {
+	m := l.accessMap()
+	if m == nil && l != nil && l.maps != nil {
 		out.fail(errNotReady())
 		return
 	}
-	m := l.accessMap()
 	rq, held, mrq, perr := s.parse(l, body, m)
 	if perr != nil {
 		out.fail(perr)

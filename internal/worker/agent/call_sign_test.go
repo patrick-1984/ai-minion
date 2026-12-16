@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -518,6 +519,163 @@ func TestCallSignOwnEndCrossed(t *testing.T) {
 	for range 2 {
 		if err := <-errs; proto.CodeOf(err) != proto.CodeCallerProofInvalid {
 			t.Fatalf("a crossed admission: %v, want caller_proof_invalid", err)
+		}
+	}
+}
+
+// TestCallSignRetryKeepsTarget: a retry of a signed write (the same request
+// id, operation, calling session and arguments) goes to the target its first
+// attempt resolved to, without target_resolve, also when the name now
+// resolves elsewhere (finding D13b). The request id used for another write is
+// refused before anything is sent; a new write resolves anew, and so does a
+// retry once the target no longer keeps the result of the write.
+func TestCallSignRetryKeepsTarget(t *testing.T) {
+	key, self := signKey(t), ops.NewUUIDv7()
+	first := ops.Target{WorkerID: ops.NewUUIDv7(), SessionName: "main"}
+	renamed := ops.Target{WorkerID: ops.NewUUIDv7(), SessionName: "main"}
+	var mu sync.Mutex
+	resolved := first
+	h := startCallHub(t, func(st *transport.Stream, req map[string]json.RawMessage) {
+		var op string
+		_ = json.Unmarshal(req["op"], &op)
+		if op == ops.OpTargetResolve {
+			mu.Lock()
+			r := resolved
+			mu.Unlock()
+			reply(st, map[string]any{"type": proto.TypeOpResult, "result": r})
+			return
+		}
+		reply(st, map[string]any{"type": proto.TypeOpResult, "result": ops.WriteResult{Outcome: ops.OutcomeDelivered}})
+	})
+	c := NewCallClient(CallConfig{})
+	now := time.Now()
+	c.pins.now = func() time.Time { return now }
+	_, end := signLink(t, h, c, HubWelcome{CallSignV1: true}, self, key)
+	defer end()
+
+	ctx := WithSourceSession(context.Background(), "agent")
+	rid := ops.NewUUIDv7()
+	args := map[string]any{"request_id": rid, "target": "main", "text": "hi"}
+	callTo := func(n int, want ops.Target) {
+		t.Helper()
+		reqs := requestsOf(h)
+		if len(reqs) != n {
+			t.Fatalf("%d requests, want %d", len(reqs), n)
+		}
+		call := reqs[n-1]
+		var got ops.PipeSendArgs
+		if err := json.Unmarshal(call["args"], &got); err != nil || got.Target != want {
+			t.Fatalf("the call went to %s, want %v", call["args"], want)
+		}
+		checkProof(t, call, key, self, want.WorkerID, "agent")
+	}
+	if err := c.Do(ctx, ops.OpPipeSend, args, nil); err != nil {
+		t.Fatal(err)
+	}
+	callTo(2, first)
+
+	// The name now resolves to another Worker: the retry keeps the first.
+	mu.Lock()
+	resolved = renamed
+	mu.Unlock()
+	if err := c.Do(ctx, ops.OpPipeSend, args, nil); err != nil {
+		t.Fatal(err)
+	}
+	callTo(3, first)
+
+	// The same request id for another write: refused, nothing sent.
+	other := map[string]any{"request_id": rid, "target": "main", "text": "something else"}
+	if err := c.Do(ctx, ops.OpPipeSend, other, nil); proto.CodeOf(err) != proto.CodeConflict {
+		t.Fatalf("the request id of another write: %v", err)
+	}
+	if n := len(requestsOf(h)); n != 3 {
+		t.Fatalf("%d requests after the refusal, want 3", n)
+	}
+
+	// A new write resolves anew.
+	if err := c.Do(ctx, ops.OpPipeSend, map[string]any{"request_id": ops.NewUUIDv7(), "target": "main", "text": "hi"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	callTo(5, renamed)
+
+	// pipe_send: the Hub keeps the message (7 days), so the pin outlives the
+	// result cache of a target.
+	now = now.Add(writePinTTL)
+	if err := c.Do(ctx, ops.OpPipeSend, args, nil); err != nil {
+		t.Fatal(err)
+	}
+	callTo(6, first)
+
+	// Once the Hub no longer keeps the message, the retry is a new write.
+	now = now.Add(pipeSendPinTTL)
+	if err := c.Do(ctx, ops.OpPipeSend, args, nil); err != nil {
+		t.Fatal(err)
+	}
+	callTo(8, renamed)
+}
+
+// TestCallSignConcurrentRetryKeepsTarget: two overlapping attempts of one
+// signed write (the same request id) bind one target: the second waits for the
+// resolution of the first and goes to the same target, also when the name
+// resolves elsewhere by then (finding D13b).
+func TestCallSignConcurrentRetryKeepsTarget(t *testing.T) {
+	key, self := signKey(t), ops.NewUUIDv7()
+	first := ops.Target{WorkerID: ops.NewUUIDv7(), SessionName: "main"}
+	renamed := ops.Target{WorkerID: ops.NewUUIDv7(), SessionName: "main"}
+	var mu sync.Mutex
+	resolves := 0
+	resolving, release := make(chan struct{}), make(chan struct{})
+	h := startCallHub(t, func(st *transport.Stream, req map[string]json.RawMessage) {
+		var op string
+		_ = json.Unmarshal(req["op"], &op)
+		if op == ops.OpTargetResolve {
+			mu.Lock()
+			resolves++
+			n := resolves
+			mu.Unlock()
+			r := renamed
+			if n == 1 {
+				close(resolving)
+				<-release
+				r = first
+			}
+			reply(st, map[string]any{"type": proto.TypeOpResult, "result": r})
+			return
+		}
+		reply(st, map[string]any{"type": proto.TypeOpResult, "result": ops.WriteResult{Outcome: ops.OutcomeDelivered}})
+	})
+	c := NewCallClient(CallConfig{})
+	_, end := signLink(t, h, c, HubWelcome{CallSignV1: true}, self, key)
+	defer end()
+
+	ctx := WithSourceSession(context.Background(), "agent")
+	args := map[string]any{"request_id": ops.NewUUIDv7(), "target": "main", "text": "hi"}
+	errs := make(chan error, 2)
+	go func() { errs <- c.Do(ctx, ops.OpPipeSend, args, nil) }()
+	<-resolving
+	go func() { errs <- c.Do(ctx, ops.OpPipeSend, args, nil) }()
+	time.Sleep(100 * time.Millisecond) // the second attempt reaches the pin
+	close(release)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	n := resolves
+	mu.Unlock()
+	if n != 1 {
+		t.Fatalf("%d target resolutions, want 1", n)
+	}
+	for _, call := range requestsOf(h) {
+		var op string
+		_ = json.Unmarshal(call["op"], &op)
+		if op != ops.OpPipeSend {
+			continue
+		}
+		var got ops.PipeSendArgs
+		if err := json.Unmarshal(call["args"], &got); err != nil || got.Target != first {
+			t.Fatalf("an attempt went to %s, want %v", call["args"], first)
 		}
 	}
 }

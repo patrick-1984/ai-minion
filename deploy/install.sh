@@ -134,12 +134,27 @@ platform() {
 # durable project contains only the image recipe and the Worker state and
 # cache, with no code.
 compose_worker() (
+	# compose.yaml names the project; an inherited COMPOSE_PROJECT_NAME would
+	# override it and mount the volumes of another project.
+	unset COMPOSE_PROJECT_NAME
 	if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
 		die "--compose requires Docker with the Compose plugin"
 	fi
-	project_name=minion-worker-${name:-minion}
-	case $project_name in *[!a-zA-Z0-9._-]*) die "--compose needs a name with letters, digits, dots, dashes or underscores" ;; esac
-	project_name=$(printf '%s' "$project_name" | tr '[:upper:]' '[:lower:]' | tr . _)
+	# The project name takes only lower-case letters, digits, dashes and
+	# underscores: other characters of the Worker's name become dashes there
+	# (the Worker keeps its name). The volumes hold the Worker's identity, so
+	# a project whose volumes exist already (an installation of the same name
+	# in another directory) is never reused: the next free name is taken.
+	base_name=$(printf '%s' "minion-worker-${name:-minion}" | LC_ALL=C tr '[:upper:]' '[:lower:]' | tr . _ | LC_ALL=C tr -c 'a-z0-9_-' -)
+	[ ! -e "$base_name" ] || die "$base_name already exists. Use a different --name or directory"
+	project_name=$base_name
+	n=1
+	while [ -e "$project_name" ] || docker volume inspect "${project_name}_worker-data" >/dev/null 2>&1; do
+		n=$((n + 1))
+		project_name=$base_name-$n
+	done
+	[ "$project_name" = "$base_name" ] ||
+		printf 'Docker volumes of the project %s exist already (another installation); this one is the project %s.\n' "$base_name" "$project_name"
 	umask 077
 	mkdir "$project_name" || die "$project_name already exists or cannot be created. Use a different --name or directory"
 	project_dir=$PWD/$project_name
@@ -181,11 +196,11 @@ EOF
 	else
 		printf '%s\n' "$code" | docker compose run --build --rm -T minion-worker worker up --configure-only --server "$server" --code - --share-existing "$share" "$@"
 	fi ||
-		die "enrollment failed. Inspect the output above and use a new invitation. To discard this project and its data, run docker compose down -v in $project_dir"
-	docker compose up -d || die "the Worker is enrolled. To retry starting it, run docker compose up -d in $project_dir"
+		die "enrollment failed. Inspect the output above and use a new invitation. To discard this project and its data, run docker compose -p $project_name down -v in $project_dir"
+	docker compose up -d || die "the Worker is enrolled. To retry starting it, run docker compose -p $project_name up -d in $project_dir"
 	docker compose exec -T minion-worker sh /bootstrap.sh worker status --wait ||
-		die "the project started. Check Worker startup with docker compose logs minion-worker in $project_dir"
-	printf 'Compose project: %s\n  docker compose logs minion-worker\n  docker compose stop minion-worker\n  docker compose start minion-worker\n' "$project_dir"
+		die "the project started. Check Worker startup with docker compose -p $project_name logs minion-worker in $project_dir"
+	printf 'Compose project: %s\n  docker compose -p %s logs minion-worker\n  docker compose -p %s stop minion-worker\n  docker compose -p %s start minion-worker\n' "$project_dir" "$project_name" "$project_name" "$project_name"
 )
 
 # sudo never receives the code in its arguments or environment. Preflight

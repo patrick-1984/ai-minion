@@ -306,14 +306,100 @@ func TestCLISignInFallbackToPage(t *testing.T) {
 	})
 }
 
+// TestCLISignInDeviceWithPageAlternative (E-4): a device sign-in also
+// carries the Hub page with its code, so that a person with a local Hub
+// account confirms there at once; that ends the device sign-in and signs the
+// command line in by the page. When the device sign-in later fails, the page
+// keeps the same code. "Not mine" on the page ends the sign-in, and a device
+// outcome after the page decided changes nothing.
+func TestCLISignInDeviceWithPageAlternative(t *testing.T) {
+	prov := CLISignInProvider{ID: "default", Name: "Acme SSO"}
+	confirm := func(f *cliFixture, id, code string, u CLIUser) error {
+		r := httptest.NewRequest(http.MethodPost, "/login/cli/"+id+"/confirm", nil)
+		return f.svc.Confirm(r, id, code, u)
+	}
+	t.Run("the page decides first", func(t *testing.T) {
+		f := newCLIFixture(t, nil, prov)
+		res := f.start("laptop", "")
+		v := res.SignIn
+		if v == nil || v.Method != CLISignInDevice || v.UserCode != "WDJB-MJHT" ||
+			v.PageURL != "https://hub.example/login/cli/"+res.ID || len(v.PageCode) != 9 || v.PageCode[4] != '-' {
+			t.Fatalf("start = %+v, want the device sign-in with the Hub page beside it", v)
+		}
+		if label, _, ok := f.svc.Waiting(res.ID); !ok || label != "laptop" {
+			t.Fatal("the Hub page does not wait beside the device sign-in")
+		}
+		if err := confirm(f, res.ID, "WRONG-CODE", alice); !errors.Is(err, ErrCLICodeWrong) {
+			t.Fatalf("a wrong code = %v", err)
+		}
+		bob := CLIUser{ID: "u-bob", Username: "bob", CredentialVersion: 1}
+		if err := confirm(f, res.ID, strings.ToLower(v.PageCode), bob); err != nil {
+			t.Fatalf("confirm = %v", err)
+		}
+		f.outcomes <- cliOutcome{user: alice} // a late device outcome is ignored
+		p := f.pollUntil(res.ID, res.Secret)
+		if p.State != CLISignInSignedIn || p.Username != "bob" {
+			t.Fatalf("poll = %+v", p)
+		}
+		f.mu.Lock()
+		keys := f.keys
+		f.mu.Unlock()
+		if len(keys) != 1 || keys[0].user != bob || !strings.HasPrefix(keys[0].detail, "origin=login method=page") {
+			t.Fatalf("key calls = %+v", keys)
+		}
+	})
+	t.Run("the page keeps its code after the device sign-in fails", func(t *testing.T) {
+		f := newCLIFixture(t, nil, prov)
+		res := f.start("laptop", "")
+		f.outcomes <- cliOutcome{err: errors.New("the sign-in code expired")}
+		var p CLISignInPollResult
+		for range 500 {
+			p, _ = f.poll(res.ID, res.Secret)
+			if p.SignIn != nil && p.SignIn.Method == CLISignInPage {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if p.SignIn == nil || p.SignIn.Method != CLISignInPage || p.SignIn.Code != res.SignIn.PageCode ||
+			p.SignIn.URL != res.SignIn.PageURL || !p.SignIn.DeviceFailed || p.SignIn.PageURL != "" {
+			t.Fatalf("after the failed device sign-in: %+v, want the page with code %s", p.SignIn, res.SignIn.PageCode)
+		}
+	})
+	t.Run("not mine on the page", func(t *testing.T) {
+		f := newCLIFixture(t, nil, prov)
+		res := f.start("laptop", "")
+		if err := f.svc.Decline(res.ID); err != nil {
+			t.Fatal(err)
+		}
+		if p := f.pollUntil(res.ID, res.Secret); p.State != CLISignInRefused || p.Reason != CLIRefusedDeclined {
+			t.Fatalf("poll = %+v", p)
+		}
+	})
+}
+
 // TestCLISignInChooseProvider: with several providers and none named the
 // start lists them and opens nothing; with one named it starts there; an
 // unknown one is not found.
 func TestCLISignInChooseProvider(t *testing.T) {
 	f := newCLIFixture(t, nil, CLISignInProvider{ID: "default", Name: "Acme SSO"}, CLISignInProvider{ID: "corp", Name: "Corp"})
 	res := f.start("laptop", "")
-	if res.State != CLISignInChooseProvider || len(res.Providers) != 2 || res.Providers[1].Name != "Corp" || res.ID != "" || res.Secret != "" {
+	if res.State != CLISignInChooseProvider || len(res.Providers) != 2 || res.Providers[1].Name != "Corp" || !res.HubPage ||
+		res.ID != "" || res.Secret != "" {
 		t.Fatalf("start without a provider = %+v", res)
+	}
+	// The Hub page as the choice: a person with a local Hub account signs in
+	// there, without a provider.
+	var page CLISignInStartResult
+	if code, ecode := f.post(CLISignInStartPath, CLISignInStartArgs{DeviceLabel: "laptop", HubPage: true}, &page); code != http.StatusOK ||
+		page.State != CLISignInPending || page.SignIn == nil || page.SignIn.Method != CLISignInPage ||
+		page.SignIn.URL != "https://hub.example/login/cli/"+page.ID || page.SignIn.Code == "" {
+		t.Fatalf("start with the Hub page = %d %s %+v", code, ecode, page)
+	}
+	if label, _, ok := f.svc.Waiting(page.ID); !ok || label != "laptop" {
+		t.Fatal("the Hub page sign-in does not wait on the page")
+	}
+	if code, ecode := f.post(CLISignInStartPath, CLISignInStartArgs{DeviceLabel: "laptop", ProviderID: "corp", HubPage: true}, nil); code != http.StatusBadRequest || ecode != proto.CodeInvalidArgument {
+		t.Fatalf("the Hub page and a provider = %d %s", code, ecode)
 	}
 	if res := f.start("laptop", "corp"); res.State != CLISignInPending || res.SignIn.Method != CLISignInDevice {
 		t.Fatalf("start with a provider = %+v", res)
@@ -400,11 +486,18 @@ func TestCLISignInPage(t *testing.T) {
 			t.Errorf("poll after the expiry = %s", ecode)
 		}
 	})
+	// A device sign-in waits on the page as its alternative (E-4), and only
+	// until it was decided.
 	t.Run("device sign-in", func(t *testing.T) {
 		f := newCLIFixture(t, nil, CLISignInProvider{ID: "default", Name: "Acme SSO"})
 		res := f.start("laptop", "")
+		if _, _, ok := f.svc.Waiting(res.ID); !ok {
+			t.Error("a device sign-in does not wait on the page")
+		}
+		f.outcomes <- cliOutcome{user: alice}
+		f.pollUntil(res.ID, res.Secret)
 		if _, _, ok := f.svc.Waiting(res.ID); ok {
-			t.Error("a device sign-in waits on the page")
+			t.Error("a decided device sign-in still waits on the page")
 		}
 	})
 }

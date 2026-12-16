@@ -69,6 +69,13 @@ func TestWorkerCoreClaudeStateDirMustBeExplicit(t *testing.T) {
 	if !strings.HasSuffix(wc.Name, ClaudeNameSuffix) {
 		t.Errorf("default name %q has no %s suffix", wc.Name, ClaudeNameSuffix)
 	}
+
+	// The folder of a further installation of the same user (item 4).
+	further := own + "-0123456789ab"
+	env["MINION_STATE_DIR"] = further
+	if wc, err := ResolveWorkerCore(workerResolver(nil, env, nil)); err != nil || wc.StateDir != further {
+		t.Fatalf("a further installation: %+v, %v", wc, err)
+	}
 }
 
 // A name that is set is kept as it is, and a Worker call key is never used.

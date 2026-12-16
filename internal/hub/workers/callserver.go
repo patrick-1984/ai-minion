@@ -795,7 +795,12 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	if res == nil {
 		res = struct{}{}
 	}
-	if err := reply(map[string]any{"type": proto.TypeOpResult, "result": res}); err != nil {
+	body, err := resultJSON(res)
+	if err != nil {
+		fail(err)
+		return
+	}
+	if err := reply(opResultFrame(body)); err != nil {
 		if errors.Is(err, proto.ErrFrameTooLarge) {
 			fail(tooLargeAsError(err)) // nothing was written: answer with an error frame
 			return

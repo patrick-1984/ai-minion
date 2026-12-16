@@ -34,10 +34,12 @@ import (
 // Worker, ignores a map older than the one it holds, swaps the map, decides
 // the running reads of the Hub again (the op server ends those the new map no
 // longer allows, change map item A18), writes the log row of the change and
-// answers policy.ack with the serial it holds. A map that does not verify or
-// is not for this Worker is not applied, is logged as refused and ends the
-// connection. Until the first map arrives the op server refuses every request
-// of the Hub with not_ready.
+// answers policy.ack with the serial it holds. A changed map whose log row
+// cannot be written is not acknowledged: the connection keeps it in force and
+// ends. A
+// map that does not verify or is not for this Worker is not applied, is
+// logged as refused and ends the connection. Until the first map arrives the
+// op server refuses every request of the Hub with not_ready.
 
 // mapLogTimeout bounds the write of one row of the policy log.
 const mapLogTimeout = 10 * time.Second
@@ -172,28 +174,40 @@ func (c *Connector) HandlePolicyMap(l *Link, raw json.RawMessage, answer func(fr
 	// The running reads are decided again with the swap, before the log row
 	// is written: a read the map withdrew does not finish during that write.
 	l.maps.decideRunning()
-	c.logAppliedMap(l, row, &m)
+	if err := c.logAppliedMap(l, row, &m); err != nil {
+		// A changed map is acknowledged only once its log row is recorded
+		// (P2, one row per applied change). The Hub opens no op stream before
+		// the acknowledgement; without it the connection ends and the Hub
+		// sends the map again on the next one. The new map stays in force
+		// until then: what it withdrew is never given back, and no request
+		// falls back to the legacy model.
+		c.log.Warn("the log row of an applied access map was not written; the map is not acknowledged and the connection is ended",
+			"serial", m.Serial, "error", err.Error())
+		answer(proto.NewError(proto.CodeInternal, "this Worker could not record the access map in its log; it is not acknowledged").Frame())
+		_ = l.Session.Close()
+		return
+	}
 	answer(proto.PolicyAck{Type: proto.TypePolicyAck, Serial: m.Serial})
 }
 
 // logAppliedMap writes the log row of an applied map that differs from the
-// last map this process logged. A row that cannot be written is reported, and
-// the next row then describes the change from the last row written.
-func (c *Connector) logAppliedMap(l *Link, row store.PolicyLogRow, m *policymap.Map) {
+// last map this process logged. It returns the error of a row that cannot be
+// written; the next row then describes the change from the last row written.
+func (c *Connector) logAppliedMap(l *Link, row store.PolicyLogRow, m *policymap.Map) error {
 	c.mapLog.mu.Lock()
 	defer c.mapLog.mu.Unlock()
 	summary, changed := mapChange(c.mapLog.last, m)
 	if !changed {
 		c.log.Debug("applied the access map of the Hub; it did not change", "serial", m.Serial)
-		return
+		return nil
 	}
 	c.log.Info("applied a changed access map of the Hub", "serial", m.Serial, "peers", len(m.Peers), "users", len(m.Users))
 	row.Verdict, row.Summary = store.PolicyApplied, summary
 	if err := c.appendMapLog(l, row); err != nil {
-		c.log.Warn("the log row of an applied access map was not written", "serial", m.Serial, "error", err.Error())
-		return
+		return err
 	}
 	c.mapLog.last = m
+	return nil
 }
 
 // appendMapLog writes one row of the policy log, when the Worker keeps one.

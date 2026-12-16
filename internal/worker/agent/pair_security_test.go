@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -750,5 +751,41 @@ func TestUnreachableHubIsRetriedWithTheNormalBackoffNotTheLongFloor(t *testing.T
 	eventually(t, func() bool { return cd.n.Load() >= 3 })
 	if p, _ := rs.List(); len(p) != 1 {
 		t.Fatal("the record must stay")
+	}
+}
+
+// featureDialer records the features of every connect.
+type featureDialer struct {
+	Dialer
+	mu       sync.Mutex
+	features [][]string
+}
+
+func (d *featureDialer) Connect(ctx context.Context, p ConnectParams) (*Attempt, error) {
+	d.mu.Lock()
+	d.features = append(d.features, append([]string(nil), p.Features...))
+	d.mu.Unlock()
+	return d.Dialer.Connect(ctx, p)
+}
+
+// A2-10: a retirement connection announces proto.FeatureWorkerRetireV1, so
+// that a Hub that does not know the key records it as removed instead of
+// answering not_enrolled.
+func TestRetirerAnnouncesTheRetireFeature(t *testing.T) {
+	h := newRetireHub(t)
+	rec, _ := retiredFor(t, h, h.url())
+	rs := NewRetiredStore(t.TempDir())
+	if err := rs.Add(rec); err != nil {
+		t.Fatal(err)
+	}
+	fd := &featureDialer{Dialer: hubDialerWithTimeout(5 * time.Second)}
+	r := newRetirer(t, rs, h.url(), func(c *RetirerConfig) { c.Dialer = fd })
+	if _, err := r.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	fd.mu.Lock()
+	defer fd.mu.Unlock()
+	if len(fd.features) != 1 || !slices.Contains(fd.features[0], proto.FeatureWorkerRetireV1) {
+		t.Fatalf("features of the retirement connects = %v, want %q", fd.features, proto.FeatureWorkerRetireV1)
 	}
 }

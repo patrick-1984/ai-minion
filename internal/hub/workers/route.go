@@ -1740,7 +1740,7 @@ func (rt *Router) exchangeOnce(ctx context.Context, c *call, onElement func(json
 		st.Reset()
 		return nil, errMapStale
 	}
-	frame := c.frame
+	var frame any = c.frame
 	if c.caller != nil && destination.HasFeature(proto.FeatureCallSign) {
 		// The connection that took the op verifies callers: it gets the
 		// proof of this attempt (epic E5).

@@ -597,6 +597,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	chain = chainUpTo(chain, snap.RootPub)
 	hubTLS := HubTLSOf(r)
+	if h.registrations() != nil {
+		// The check before a key renewal can rely on the refusal of admit.
+		w.Header().Set(transport.HeaderRegisterCheck, "1")
+	}
 	conn, err := transport.Accept(w, r)
 	if err != nil {
 		return // Accept has answered the request
@@ -812,6 +816,8 @@ func (h *Handler) serveConnect(ctx context.Context, c *Conn) error {
 	}
 	w, err := h.cfg.Repository.WorkerByPub(ctx, pub)
 	switch {
+	case errors.Is(err, store.ErrWorkerNotFound) && slices.Contains(c.res.Worker.Features, proto.FeatureWorkerRetireV1):
+		return h.retireUnknown(ctx, c)
 	case errors.Is(err, store.ErrWorkerNotFound):
 		h.log.Info("worker connect: unknown key", "fingerprint", c.fingerprint(), "client_ip", c.ip.String())
 		return c.NotEnrolled()
@@ -820,6 +826,55 @@ func (h *Handler) serveConnect(ctx context.Context, c *Conn) error {
 		return fmt.Errorf("read worker: %w", err)
 	}
 	return c.Welcome(ctx, w)
+}
+
+// retireUnknownTarget is the target of every retirement of an unknown key in
+// the rate limiter: one shared bucket for the whole Hub, beside the bucket of
+// the client address (an empty target would skip the shared one).
+const retireUnknownTarget = "hub"
+
+// unknownKeyWithdrawer records the retirement of a key the Hub does not
+// know; *store.Store implements it.
+type unknownKeyWithdrawer interface {
+	WithdrawUnknownKey(ctx context.Context, pub []byte, label string, at int64) (store.TombstoneRow, error)
+}
+
+// retireUnknown answers the retirement connection (proto.FeatureWorkerRetireV1)
+// of a key the Hub does not know (A2-10): a database restored from a backup
+// made before the key's enrollment. Answering not_enrolled would end the
+// Worker's pending revocation, and a later restore that holds the enrollment
+// would bring the key back. The Hub records the key as removed (tombstone and
+// withdrawal list) and answers with its signed revoke, which ends the
+// revocation only now that the removal is durable. Any key can ask, so the
+// retirement of an unknown key is rate limited; a refused one is repeated by
+// the Worker later. A key enrolled meanwhile is welcomed, and the Worker
+// retires it with its call.
+func (h *Handler) retireUnknown(ctx context.Context, c *Conn) error {
+	ws, ok := h.cfg.Repository.(unknownKeyWithdrawer)
+	if !ok {
+		return c.NotEnrolled()
+	}
+	if h.cfg.Limiter != nil {
+		if ok, _ := h.cfg.Limiter.Allow(ratelimit.PolicyRetireUnknown, c.ip, retireUnknownTarget); !ok {
+			return c.Reject(proto.NewError(proto.CodeRateLimited, "too many retirements of unknown Worker keys; retry later"))
+		}
+	}
+	pub := []byte(c.res.WorkerPub)
+	t, err := ws.WithdrawUnknownKey(ctx, pub, c.fingerprint(), time.Now().UnixMilli())
+	if errors.Is(err, store.ErrWorkerExists) {
+		w, err := h.cfg.Repository.WorkerByPub(ctx, pub)
+		if err != nil {
+			_ = c.Reject(proto.NewError(proto.CodeInternal, ""))
+			return fmt.Errorf("read worker: %w", err)
+		}
+		return c.Welcome(ctx, w)
+	}
+	if err != nil {
+		_ = c.Reject(proto.NewError(proto.CodeInternal, ""))
+		return fmt.Errorf("record the retirement of an unknown key: %w", err)
+	}
+	h.log.Info("worker connect: recorded the retirement of a key this Hub does not know", "fingerprint", c.fingerprint(), "client_ip", c.ip.String())
+	return c.revoke(ctx, t)
 }
 
 // Conn is an authenticated Worker connection after the handshake and before

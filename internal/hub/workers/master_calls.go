@@ -235,17 +235,18 @@ func (m *MasterControl) serveMasterCall(ctx context.Context, c Call) {
 		_ = c.Stream.WriteFrame(pe.Frame())
 		return
 	}
-	frame := OpResult{Type: proto.TypeOpResult}
-	frame.Result, err = json.Marshal(result)
+	// resultJSON keeps the caller's argument bytes of a file-transfer
+	// admission as they are; the frame codec would re-encode a raw result.
+	body, err := resultJSON(result)
 	if err != nil {
 		_ = c.Stream.WriteFrame(proto.NewError(proto.CodeInternal, "the master operation returned an unreadable result").Frame())
 		return
 	}
-	if len(frame.Result) > 64<<10 {
+	if len(body) > 64<<10 {
 		_ = c.Stream.WriteFrame(proto.NewError(proto.CodeFrameTooLarge, "the master operation result exceeds the response limit").Frame())
 		return
 	}
-	_ = c.Stream.WriteFrame(frame)
+	_ = c.Stream.WriteFrame(opResultFrame(body))
 }
 
 func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) {

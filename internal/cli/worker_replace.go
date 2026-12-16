@@ -816,11 +816,22 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		}
 		return "The old Worker is running again."
 	}
+	// The enrollment lock of the profile is held from here until the new
+	// profile is prepared, across the move of the directory (A1-19): an
+	// enrollment of another process that waits for it continues only once
+	// the new profile is complete, and then in it.
+	lock, err := agent.LockEnrollmentOf(ctx, old.StateDir)
+	if err != nil {
+		restart(ctx)
+		return fmt.Errorf("could not take the enrollment lock of the old profile, nothing was changed: %w", err)
+	}
+	defer func() { lock.Release() }()
 	// A revocation that an interrupted reset staged in the old profile is
 	// settled against its enrollment first (P6): the copy for the new Worker
 	// must not carry it, because there it would find no enrollment and retire
 	// the identity that a failed replacement restores.
-	if err := settleStagedRevocations(ctx, old.StateDir); err != nil {
+	if err := settleStagedRevocations(ctx, old.StateDir, lock); err != nil {
+		lock.Release()
 		restart(ctx)
 		return fmt.Errorf("the revocations an interrupted reset left in the old profile could not be settled, nothing was changed: %w", err)
 	}
@@ -828,10 +839,12 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	// while the old directory is still in place (the public claim follows the
 	// directory's identity, which the move below keeps for the copy only).
 	if err := rd.clearPublishedFiles(old.StateDir); err != nil {
+		lock.Release()
 		restart(ctx)
 		return fmt.Errorf("the published presence files of the old Worker could not be removed, nothing was changed: %w", err)
 	}
 	if err := os.Mkdir(backup, 0o700); err != nil {
+		lock.Release()
 		restart(ctx)
 		return fmt.Errorf("could not keep a copy of the old profile: %w", err)
 	}
@@ -839,22 +852,39 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	// Windows the open lock file would prevent renaming its directory.
 	move := func() error {
 		if runtime.GOOS != "windows" {
-			lock, err := agent.LockLifecycle(old.StateDir)
+			lc, err := agent.LockLifecycle(old.StateDir)
 			if err != nil {
 				return err
 			}
-			defer func() { _ = lock.Close() }()
+			defer func() { _ = lc.Close() }()
 		}
+		lock.BeforeDirRename()
 		return os.Rename(old.StateDir, original)
 	}
 	if err := move(); err != nil {
+		lock.Release()
 		_ = os.Remove(backup)
 		restart(ctx)
 		return fmt.Errorf("could not preserve the original Worker profile: %w", err)
 	}
+	// locked tells whether this process still holds the enrollment lock; it
+	// is let go once the new profile is complete.
+	locked := true
 	rollback := func(cause error) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 		defer cancel()
+		// The enrollment lock is held until the candidate is gone: an
+		// enrollment that waits for it must not commit into the directory
+		// that is about to be deleted, and continues in the restored one.
+		// The new Worker may hold it while it enrolls; then it is taken once
+		// that Worker is stopped.
+		if !locked {
+			lctx, lcancel := context.WithTimeout(ctx, 10*time.Second)
+			if l, lerr := agent.LockEnrollmentOf(lctx, old.StateDir); lerr == nil {
+				lock, locked = l, true
+			}
+			lcancel()
+		}
 		// Whatever the failed join started (a unit, a login entry, a launchd
 		// agent) stops first, so that nothing serves the new Hub from the
 		// directory that is about to be replaced.
@@ -862,9 +892,22 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		if !rd.waitState(old.StateDir, false) {
 			return fmt.Errorf("%w; the new Worker could not be stopped, so the old profile was NOT restored: its copy is in %s", cause, original)
 		}
+		if !locked {
+			l, lerr := agent.LockEnrollmentOf(ctx, old.StateDir)
+			if lerr != nil {
+				return fmt.Errorf("%w; the enrollment lock could not be taken (%v), so the old profile was NOT restored: its copy is in %s", cause, lerr, original)
+			}
+			lock, locked = l, true
+		}
 		// The failed candidate may have received usage from the Hub already; its
 		// public copy must not outlive it.
 		candidateErr := rd.clearPublishedFiles(old.StateDir)
+		if runtime.GOOS == "windows" {
+			// The open LockFileEx file would keep the directory from being
+			// renamed; a process that waits for it keeps the rename from
+			// happening instead.
+			lock.Release()
+		}
 		if rerr := restoreTree(original, old.StateDir); rerr != nil {
 			return fmt.Errorf("%w; the old profile could NOT be restored (%v): its copy is in %s, move it back over %s", cause, rerr, original, old.StateDir)
 		}
@@ -875,6 +918,7 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 			candidateErr = rd.clearPublishedFiles(filepath.Join(filepath.Dir(original), "candidate"))
 		}
 		_ = os.RemoveAll(backup)
+		lock.Release()
 		if candidateErr != nil {
 			_, _ = fmt.Fprintf(stderr, "The published files of the failed new Worker could not be removed (%v); they stay readable until they are cleared.\n", candidateErr)
 		}
@@ -890,10 +934,10 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 		_, _ = fmt.Fprintf(stderr, "The join failed and the old Worker profile was restored. %s\n", msg)
 		return fmt.Errorf("%w; the old Worker was kept", cause)
 	}
-	if err := copyTree(original, old.StateDir); err != nil {
+	if err := copyTree(original, old.StateDir, func() error { return lock.Relocate(ctx, original, old.StateDir) }); err != nil {
 		return rollback(fmt.Errorf("preparing the new profile failed: %w", err))
 	}
-	if err := resetForJoin(ctx, old.StateDir); err != nil {
+	if err := resetForJoin(ctx, old.StateDir, lock); err != nil {
 		return rollback(fmt.Errorf("clearing the old profile failed: %w", err))
 	}
 	// The old identity becomes a pending revocation of the new profile before
@@ -905,6 +949,9 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 	if err != nil {
 		return rollback(fmt.Errorf("the old Hub could not be prepared to remove the old Worker: %w", err))
 	}
+	// The new profile is complete: the new Worker service takes the lock.
+	lock.Release()
+	locked = false
 	_, _ = fmt.Fprintln(out, "Replacing the Worker: the old profile is kept until the new Worker is live.")
 	deps.requireLive = true
 	lookupEnv := deps.run.lookupEnv
@@ -939,8 +986,9 @@ func replaceTransaction(cmd *cobra.Command, deps workerUpDeps, det service.Detec
 }
 
 // settleStagedRevocations runs [agent.ReconcileStagedRevocations] on the
-// stopped profile dir; a profile without a database was never paired.
-func settleStagedRevocations(ctx context.Context, dir string) error {
+// stopped profile dir, whose enrollment lock the caller holds; a profile
+// without a database was never paired.
+func settleStagedRevocations(ctx context.Context, dir string, lock *agent.EnrollmentLock) error {
 	if _, err := os.Stat(filepath.Join(dir, store.DBFile)); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -949,7 +997,7 @@ func settleStagedRevocations(ctx context.Context, dir string) error {
 		return err
 	}
 	defer func() { _ = st.Close() }()
-	return agent.ReconcileStagedRevocations(ctx, st, dir)
+	return agent.ReconcileStagedRevocationsLocked(ctx, st, dir, lock)
 }
 
 // keepLeavingIdentity keeps the identity enrolled in the old profile copy from
@@ -992,7 +1040,8 @@ func keepLeavingIdentity(ctx context.Context, from, to string) (string, error) {
 // choice, the Worker key and the Hub settings of the config file (what
 // "worker reset" does), and also every setting that ties the profile to the old
 // Hub (replaceClearKeys), and the pause marker, which "worker reset" keeps.
-func resetForJoin(ctx context.Context, stateDir string) error {
+// The caller holds the enrollment lock of stateDir.
+func resetForJoin(ctx context.Context, stateDir string, enrollLock *agent.EnrollmentLock) error {
 	lock, err := agent.LockLifecycle(stateDir)
 	if err != nil {
 		return err
@@ -1004,7 +1053,7 @@ func resetForJoin(ctx context.Context, stateDir string) error {
 	}
 	defer func() { _ = st.Close() }()
 	cfgPath := filepath.Join(stateDir, workerConfigName)
-	if _, err := agent.ResetWorker(ctx, agent.ResetOptions{StateDir: stateDir, ConfigPath: cfgPath, Store: st}); err != nil {
+	if _, err := agent.ResetWorker(ctx, agent.ResetOptions{StateDir: stateDir, ConfigPath: cfgPath, Store: st, EnrollmentLock: enrollLock}); err != nil {
 		return err
 	}
 	cfg, err := config.LoadFile(cfgPath)
@@ -1030,13 +1079,20 @@ func resetForJoin(ctx context.Context, stateDir string) error {
 }
 
 // copyTree clones the stopped profile into a new private state directory.
-// Sockets and other special files are skipped. Links are copied as links.
-func copyTree(src, dst string) error {
+// Sockets and other special files are skipped. Links are copied as links. The
+// files of the enrollment lock are not copied: created runs right after dst
+// is made, before anything is copied, and gives dst its lock.
+func copyTree(src, dst string, created func() error) error {
 	if err := os.Mkdir(dst, 0o700); err != nil {
 		return err
 	}
 	if err := store.ProtectStateDir(dst); err != nil {
 		return err
+	}
+	if created != nil {
+		if err := created(); err != nil {
+			return err
+		}
 	}
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -1050,6 +1106,9 @@ func copyTree(src, dst string) error {
 		// the profile: the replacement must not keep a copy of owner data.
 		if d.IsDir() && rel == "presence" {
 			return fs.SkipDir
+		}
+		if !d.IsDir() && agent.IsEnrollmentLockFile(rel) {
+			return nil
 		}
 		to := filepath.Join(dst, rel)
 		info, err := d.Info()

@@ -23,7 +23,7 @@ func TestCopyTreeSkipsThePresenceDirectory(t *testing.T) {
 		}
 	}
 	dst := filepath.Join(t.TempDir(), "copy")
-	if err := copyTree(src, dst); err != nil {
+	if err := copyTree(src, dst, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dst, "worker.key")); err != nil {

@@ -158,6 +158,13 @@ const (
 	// several, it leaves the choice to the Hub's registration page: the Hub
 	// sends the page sign-in, and the page lists the providers.
 	FeatureRegisterPageChoice = "register.page_choice"
+	// FeatureRegisterCheck: the hello is the check that `minion worker up
+	// --new-key` runs before it retires the old key for a registration. It
+	// never signs. A Hub that knows it refuses such a hello before the
+	// handshake with registration_disabled when self-registration is off for
+	// everyone, and announces that it does with the upgrade answer header
+	// transport.HeaderRegisterCheck. An older Hub ignores it.
+	FeatureRegisterCheck = "register.check"
 	// FeaturePolicyMap: the Worker applies an access map (epic E4). It reads
 	// the welcome member enforcement (absent: legacy; EnforcementMap: map
 	// enforcement; any other value ends the connection), verifies and
@@ -174,6 +181,17 @@ const (
 	// to a Worker that announced it, and relays a signed call with its proof
 	// only to a target that announced it.
 	FeatureCallSign = "call.sign"
+
+	// FeatureWorkerRetireV1: the connection is the retirement of the key
+	// that authenticated it (a pending revocation: key renewal, reset or
+	// replacement). A Hub that does not know the key (a database restored
+	// from a backup made before its enrollment) records the key as removed,
+	// with a tombstone and a line of its withdrawal list, and answers with
+	// its signed revoke instead of not_enrolled, so that a later restore that
+	// holds the enrollment removes it again. Announced only in the hello of a
+	// retirement connection; an older Hub ignores it and answers
+	// not_enrolled as before.
+	FeatureWorkerRetireV1 = "worker.retire.v1"
 )
 
 // Limits of an announced feature list. The hello is at most 64 KiB already;

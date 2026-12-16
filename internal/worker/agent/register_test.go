@@ -45,6 +45,9 @@ type stubRegHub struct {
 	hellos     []transport.WorkerHello
 	code       []byte // CPace password of enroll_code; nil: not served
 	codeAnswer any
+	// oldHub leaves out the register check header (a Hub before it);
+	// regOff refuses a register check hello with registration_disabled.
+	oldHub, regOff bool
 
 	conns    chan *regHubConn
 	connects atomic.Int32
@@ -92,6 +95,12 @@ func (h *stubRegHub) seenHellos() []transport.WorkerHello {
 
 func (h *stubRegHub) serve(w http.ResponseWriter, r *http.Request) {
 	h.connects.Add(1)
+	h.mu.Lock()
+	oldHub, regOff := h.oldHub, h.regOff
+	h.mu.Unlock()
+	if !oldHub {
+		w.Header().Set(transport.HeaderRegisterCheck, "1")
+	}
 	raw, err := transport.Accept(w, r)
 	if err != nil {
 		return
@@ -106,6 +115,9 @@ func (h *stubRegHub) serve(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.hellos = append(h.hellos, wh)
 		h.mu.Unlock()
+		if !oldHub && regOff && slices.Contains(wh.Features, proto.FeatureRegisterCheck) {
+			return proto.NewError(proto.CodeRegistrationDisabled, "Self-registration is not enabled on this Hub.")
+		}
 		return nil
 	}
 	if code != nil {

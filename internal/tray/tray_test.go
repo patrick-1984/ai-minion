@@ -372,7 +372,7 @@ func TestConnectWithCodeSendsTheCodeOnStdinOnly(t *testing.T) {
 	r.reply(t, "worker status --json", statusJSON)
 	r.c.Setup()
 	cs := r.calls(t)
-	if len(cs) < 2 || !reflect.DeepEqual(cs[1].Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-", "--non-interactive-share", "all"}) ||
+	if len(cs) < 2 || !reflect.DeepEqual(cs[1].Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-", "--non-interactive-share", "all", "--accept-usage"}) ||
 		cs[1].Stdin != "MN-7K3Q-9FXT\n" {
 		t.Fatalf("%+v", cs)
 	}
@@ -418,7 +418,7 @@ func TestConnectWithCodeFailureShowsMessage(t *testing.T) {
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "MN-7K3Q-9FXT", true, true
 	r.reply(t, "worker status --json", statusJSON)
-	r.fail(t, "worker up --server=https://hub.example --code - --non-interactive-share all", "enrollment with the invitation code: the invitation code is not valid")
+	r.fail(t, "worker up --server=https://hub.example --code - --non-interactive-share all --accept-usage", "enrollment with the invitation code: the invitation code is not valid")
 	r.c.Setup()
 	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "not valid") || len(r.d.infos) != 0 {
 		t.Fatal(r.d.errs, r.d.infos)
@@ -683,7 +683,10 @@ func TestWorkerRegisterCLITraySignIn(t *testing.T) {
 	if title, tip := SetupItem(); title != "Connect to a Hub..." || !strings.Contains(tip, "--register") {
 		t.Fatal(title, tip)
 	}
-	if !strings.Contains(CodeEntryText(), "Sign in to register") || SignInLabel() != "Sign in" {
+	// One passive line says what a Worker set up here shares and reports
+	// (no extra question): the usage consent is recorded with --accept-usage.
+	if !strings.Contains(CodeEntryText(), "Sign in to register") || !strings.HasPrefix(CodeEntryText(), SetupNotice+"\n") ||
+		!strings.Contains(SetupNotice, "reports usage") || SignInLabel() != "Sign in" {
 		t.Fatal(CodeEntryText(), SignInLabel())
 	}
 	r := newRig(t)
@@ -712,7 +715,7 @@ func TestWorkerRegisterCLITraySignIn(t *testing.T) {
 			up = &cs[i]
 		}
 	}
-	if up == nil || !reflect.DeepEqual(up.Args, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all"}) || up.Stdin != "" {
+	if up == nil || !reflect.DeepEqual(up.Args, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all", "--accept-usage"}) || up.Stdin != "" {
 		t.Fatalf("%+v", cs)
 	}
 	w := r.d.window
@@ -734,7 +737,7 @@ func TestWorkerRegisterCLITraySignInEnds(t *testing.T) {
 	r := newRig(t)
 	r.d.server, r.d.code, r.d.connectOK, r.d.confirm = "https://hub.example", "", true, true
 	r.reply(t, "worker status --json", `{"paired":false,"connection":{"live":false}}`)
-	r.fail(t, "worker up --server=https://hub.example --register --non-interactive-share all", "registration: this Hub must be updated for self-registration")
+	r.fail(t, "worker up --server=https://hub.example --register --non-interactive-share all --accept-usage", "registration: this Hub must be updated for self-registration")
 	r.d.window = &fakeWindow{done: make(chan struct{})}
 	r.c.Setup()
 	if len(r.d.errs) != 1 || !strings.Contains(r.d.errs[0], "must be updated") || r.d.signIns != 0 {
@@ -779,7 +782,7 @@ func TestWorkerRegisterCLITrayHubKey(t *testing.T) {
 			up = c.Args
 		}
 	}
-	if !reflect.DeepEqual(up, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all",
+	if !reflect.DeepEqual(up, []string{"worker", "up", "--server=https://hub.example", "--register", "--non-interactive-share", "all", "--accept-usage",
 		"--hub-fingerprint=apple banana cherry delta echo fox"}) {
 		t.Fatalf("worker up %q", up)
 	}
@@ -796,7 +799,7 @@ func TestWorkerRegisterCLITrayHubKey(t *testing.T) {
 			codeUp = &cs[i]
 		}
 	}
-	if codeUp == nil || !reflect.DeepEqual(codeUp.Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-", "--non-interactive-share", "all",
+	if codeUp == nil || !reflect.DeepEqual(codeUp.Args, []string{"worker", "up", "--server=https://hub.example", "--code", "-", "--non-interactive-share", "all", "--accept-usage",
 		"--hub-fingerprint=apple banana cherry delta echo fox"}) || codeUp.Stdin != "MN-7K3Q-9FXT\n" {
 		t.Fatalf("worker up %+v", codeUp)
 	}

@@ -39,7 +39,11 @@ import (
 // on a machine without the service, the service may be restarted. The record is
 // deleted only after the Hub answered the request, or answered the old key's
 // connect with a revoke it signed (already removed) or not_enrolled (it does not
-// know the key, so there is nothing to revoke).
+// know the key, so there is nothing to revoke). The connect announces
+// proto.FeatureWorkerRetireV1: a Hub that has it never answers not_enrolled
+// to it but records an unknown key as removed and answers with its revoke, so
+// that a Hub restored from a backup made before the enrollment cannot bring
+// the key back with a later restore (A2-10).
 //
 // `minion worker reset` and `minion worker up --replace` leave the old Hub the
 // same way (P6): before the identity is deleted it is kept as a pending
@@ -752,9 +756,13 @@ var errRetireExpired = errors.New("the Hub certificate expired before the answer
 // pending.
 func (r *Retirer) retireOne(ctx context.Context, id RetiredIdentity) (string, error) {
 	att, err := r.cfg.Dialer.Connect(ctx, ConnectParams{
-		HubURL:    id.HubURL,
-		Key:       id.Key,
-		Name:      r.cfg.Name,
+		HubURL: id.HubURL,
+		Key:    id.Key,
+		Name:   r.cfg.Name,
+		// A Hub that does not know the key records it as removed and
+		// answers with its signed revoke (A2-10); an older Hub ignores the
+		// feature and answers not_enrolled.
+		Features:  []string{proto.FeatureWorkerRetireV1},
 		Protocols: r.cfg.Protocols,
 		Pin:       id.Pin,
 		Ratchet:   transport.Ratchet{Root: id.Pin.Pub, MaxSerial: id.MaxSerial, CertSHA256: id.CertSHA256},

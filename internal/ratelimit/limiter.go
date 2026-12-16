@@ -46,14 +46,20 @@ const (
 	// and the codes typed on the page /login/cli/{id}, whose target is the
 	// sign-in.
 	PolicyCLILogin Policy = "cli_login"
+	// PolicyRetireUnknown guards the retirement of a Worker key that the Hub
+	// does not know (proto.FeatureWorkerRetireV1), which writes a tombstone
+	// and a line of the withdrawal list for any key: by client address and,
+	// with one fixed target, for the whole Hub. A refused retirement is
+	// repeated by the Worker later.
+	PolicyRetireUnknown Policy = "retire_unknown"
 )
 
 // DefaultMaxEntries is the cap of every LRU table: per policy one table of IP
 // buckets and one of target buckets, plus one table of back-off entries. With
-// nine policies that is at most 19 tables of 10000 entries. Measured with all
+// ten policies that is at most 21 tables of 10000 entries. Measured with all
 // tables full, an entry costs about 160 bytes with short keys and about 230
 // bytes with the longest verbatim key (128 bytes), so the defaults bound the
-// limiter at roughly 43 MiB.
+// limiter at roughly 48 MiB.
 //
 // Eviction never erases active protection. An entry is active while its bucket
 // has outstanding token debt or its login back-off has not expired; only idle
@@ -152,6 +158,9 @@ func DefaultPolicies() map[Policy]Spec {
 		// A command line polls its sign-in every few seconds for up to 15
 		// minutes; the target bucket counts the codes typed for one sign-in.
 		PolicyCLILogin: {IP: Bucket{30, time.Second}, Target: Bucket{5, 12 * time.Second}},
+		// A retirement of a forgotten key is rare (a Hub restored from an
+		// older backup); the Worker repeats a refused one with backoff.
+		PolicyRetireUnknown: {IP: Bucket{5, 12 * time.Second}, Target: Bucket{10, time.Minute}},
 	}
 }
 

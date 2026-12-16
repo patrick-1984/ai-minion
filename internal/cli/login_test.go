@@ -37,6 +37,10 @@ type loginHub struct {
 	mu sync.Mutex
 	// providers, when set, are offered to a start without a provider.
 	providers []api.CLISignInProvider
+	// hubPage offers the Hub page beside the providers, and a start with
+	// it shows page instead of view.
+	hubPage bool
+	page    api.CLISignInView
 	// view is the sign-in of a start; pending are the sign-ins of the polls
 	// before the decision.
 	view    api.CLISignInView
@@ -89,13 +93,16 @@ func (h *loginHub) serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(raw, &args)
 		h.starts = append(h.starts, args)
 		h.authAuth = append(h.authAuth, r.Header.Get("Authorization"))
-		if len(h.providers) > 0 && args.ProviderID == "" {
-			loginJSON(w, 200, api.CLISignInStartResult{State: api.CLISignInChooseProvider, Providers: h.providers})
+		if len(h.providers) > 0 && args.ProviderID == "" && (!h.hubPage || !args.HubPage) {
+			loginJSON(w, 200, api.CLISignInStartResult{State: api.CLISignInChooseProvider, Providers: h.providers, HubPage: h.hubPage})
 			return
 		}
 		h.signIns++
 		h.polls = 0
 		view := h.view
+		if args.HubPage {
+			view = h.page
+		}
 		loginJSON(w, 200, api.CLISignInStartResult{State: api.CLISignInPending, ID: fmt.Sprintf("s%d", h.signIns),
 			Secret: fmt.Sprintf("secret-%d", h.signIns), Interval: 1, SignIn: &view})
 	case api.CLISignInPollPath:
@@ -448,6 +455,107 @@ func TestLoginDeviceSignInFallbackAndProviderChoice(t *testing.T) {
 	fallback := strings.Index(out, "did not work; sign in on a Hub page instead")
 	if device < 0 || !strings.Contains(out, "WDJB-MJHT") || fallback < device || !strings.Contains(out[fallback:], page.Code) {
 		t.Fatalf("stdout:\n%s", out)
+	}
+}
+
+// A Hub with several providers that offers its Hub page as a choice: the
+// menu lists it after the providers, and choosing it starts the Hub page
+// sign-in; with no terminal the command takes the Hub page at once instead of
+// exiting. An older Hub without the choice keeps today's menu and the exit
+// without a terminal.
+func TestLoginProviderChoiceOffersTheHubPage(t *testing.T) {
+	newHub := func(t *testing.T, hubPage bool) *loginHub {
+		h := newLoginHub(t)
+		h.providers = []api.CLISignInProvider{{ID: "a", Name: "Staff"}, {ID: "b", Name: "Guests"}}
+		h.hubPage, h.page = hubPage, h.view
+		h.view = api.CLISignInView{Method: api.CLISignInDevice, VerificationURI: "https://idp.example/device", UserCode: "WDJB-MJHT",
+			ExpiresAt: ops.Timestamp(time.Now().Add(10 * time.Minute))}
+		return h
+	}
+	starts := func(h *loginHub) []api.CLISignInStartArgs {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return append([]api.CLISignInStartArgs(nil), h.starts...)
+	}
+	t.Run("chosen in the menu", func(t *testing.T) {
+		h := newHub(t, true)
+		deps := loginTestDeps(filepath.Join(t.TempDir(), "login.json"), h.env())
+		var asked bytes.Buffer
+		deps.tty = func() (io.ReadWriteCloser, error) {
+			return fakeTTY{Reader: strings.NewReader("4\n3\n"), Writer: &asked}, nil
+		}
+		code, out, errs := runLoginCmd(deps, "login", "--server", h.srv.URL)
+		if code != 0 {
+			t.Fatalf("exit %d, %q %q", code, out, errs)
+		}
+		if !strings.Contains(asked.String(), "3  Hub account (confirm on a Hub page)") || !strings.Contains(asked.String(), "Type a number from 1 to 3") {
+			t.Errorf("the choice asked:\n%s", asked.String())
+		}
+		if s := starts(h); len(s) != 2 || !s[1].HubPage || s[1].ProviderID != "" {
+			t.Fatalf("starts = %+v", s)
+		}
+		if !strings.Contains(out, h.page.URL) || !strings.Contains(out, h.page.Code) || strings.Contains(out, "WDJB-MJHT") {
+			t.Fatalf("stdout:\n%s", out)
+		}
+	})
+	t.Run("no terminal", func(t *testing.T) {
+		h := newHub(t, true)
+		code, out, errs := runLoginCmd(loginTestDeps(filepath.Join(t.TempDir(), "login.json"), h.env()), "login", "--server", h.srv.URL)
+		if code != 0 {
+			t.Fatalf("exit %d, %q %q", code, out, errs)
+		}
+		if s := starts(h); len(s) != 2 || !s[1].HubPage {
+			t.Fatalf("starts = %+v", s)
+		}
+		if !strings.Contains(out, "(Staff, Guests); without a terminal to choose one on, this sign-in uses the Hub page") ||
+			!strings.Contains(out, h.page.URL) || !strings.Contains(out, h.page.Code) {
+			t.Fatalf("stdout:\n%s", out)
+		}
+	})
+	t.Run("older Hub, no terminal", func(t *testing.T) {
+		h := newHub(t, false)
+		code, out, errs := runLoginCmd(loginTestDeps(filepath.Join(t.TempDir(), "login.json"), h.env()), "login", "--server", h.srv.URL)
+		if code == 0 || !strings.Contains(errs, "there is no terminal to choose one on") {
+			t.Fatalf("exit %d, %q %q", code, out, errs)
+		}
+		if s := starts(h); len(s) != 1 {
+			t.Fatalf("starts = %+v", s)
+		}
+	})
+}
+
+// E-4: beside the device sign-in, a Hub that offers the Hub page as the
+// alternative gets one passive line with its address and code, so that a
+// person with a local Hub account need not wait for the device sign-in to
+// time out; an older Hub without it shows the device sign-in alone.
+func TestLoginDeviceSignInShowsTheHubPageAlternative(t *testing.T) {
+	const line = "Hub account without the identity provider? Open "
+	device := api.CLISignInView{Method: api.CLISignInDevice, VerificationURI: "https://idp.example/device", UserCode: "WDJB-MJHT",
+		ExpiresAt: ops.Timestamp(time.Now().Add(10 * time.Minute))}
+	for _, tc := range []struct {
+		name string
+		alt  bool
+	}{{"new Hub", true}, {"older Hub", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLoginHub(t)
+			page := h.view
+			h.view = device
+			if tc.alt {
+				h.view.PageURL, h.view.PageCode = page.URL, page.Code
+			}
+			h.pending = []api.CLISignInView{h.view, h.view}
+			code, out, errs := runLoginCmd(loginTestDeps(filepath.Join(t.TempDir(), "login.json"), h.env()), "login", "--server", h.srv.URL)
+			if code != 0 {
+				t.Fatalf("exit %d, %q %q", code, out, errs)
+			}
+			want := line + page.URL + " in a browser signed in to the Hub and enter the code " + page.Code + " there."
+			if got := strings.Count(out, line); tc.alt && (got != 1 || !strings.Contains(out, want)) || !tc.alt && got != 0 {
+				t.Fatalf("stdout:\n%s", out)
+			}
+			if !strings.Contains(out, "WDJB-MJHT") {
+				t.Fatalf("the device sign-in is missing:\n%s", out)
+			}
+		})
 	}
 }
 

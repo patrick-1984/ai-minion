@@ -201,7 +201,7 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 			}
 			retired = &RetiredIdentity{HubURL: enr.HubURL, Pin: enr.Pin, WorkerID: enr.WorkerID,
 				MaxSerial: enr.Ratchet.MaxSerial, CertSHA256: enr.Ratchet.CertSHA256}
-		} else if rec, ok, err := admissionUnderWay(ctx, e.repo); err != nil {
+		} else if rec, ok, err := admissionUnderWay(ctx, e.repo, e.stateDir); err != nil {
 			return err
 		} else if ok {
 			retired = &rec
@@ -229,7 +229,10 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 				return fmt.Errorf("read the old Worker key: %w", kerr)
 			}
 		}
-		// The resume records belong to the old key.
+		// The resume records belong to the old key. The admission file goes
+		// only once the wipe committed (below): until then it may be the only
+		// record of the Hub that admitted the old key, and a renewal that
+		// fails here unstages the retirement.
 		if _, err := e.repo.DeleteEnrollResume(ctx); err != nil {
 			return err
 		}
@@ -251,6 +254,12 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 		}
 		return nil, err
 	}
+	// The identity is wiped and the retirement staged: the record of the old
+	// key's admission is no longer needed. The wipe has committed, so a failed
+	// removal must not stop the renewal halfway (no enrollment and no new
+	// key). A record left behind is harmless: the next enrollment commit or
+	// reset removes it, and at most it retires the new, unused key at that Hub.
+	_ = clearAdmission(e.stateDir)
 	if staged != "" {
 		// The old identity is no longer in use: the old key file goes and the
 		// revocation becomes pending.
