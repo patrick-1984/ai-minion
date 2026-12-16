@@ -229,10 +229,10 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 				return fmt.Errorf("read the old Worker key: %w", kerr)
 			}
 		}
-		// The resume records belong to the old key.
-		if err := clearAdmission(e.stateDir); err != nil {
-			return err
-		}
+		// The resume records belong to the old key. The admission file goes
+		// only once the wipe committed (below): until then it may be the only
+		// record of the Hub that admitted the old key, and a renewal that
+		// fails here unstages the retirement.
 		if _, err := e.repo.DeleteEnrollResume(ctx); err != nil {
 			return err
 		}
@@ -252,6 +252,11 @@ func RenewConfirmedIdentity(ctx context.Context, e *Enrollments, confirmed *Conf
 		if errors.Is(err, ErrUnknownEnrollmentHub) {
 			return nil, ErrUnknownEnrollmentHub
 		}
+		return nil, err
+	}
+	// The identity is wiped and the retirement staged: the record of the old
+	// key's admission is no longer needed.
+	if err := clearAdmission(e.stateDir); err != nil {
 		return nil, err
 	}
 	if staged != "" {
