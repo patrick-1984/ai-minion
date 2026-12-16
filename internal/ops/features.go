@@ -50,13 +50,17 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		var a struct {
 			Text   string `json:"text"`
 			Submit bool   `json:"submit"`
+			Shell  bool   `json:"shell"`
 		}
 		if json.Unmarshal(args, &a) != nil {
-			return []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim}
+			return []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell}
 		}
 		var need []string
 		if a.Submit {
 			need = append(need, proto.FeatureSendTextSubmit)
+		}
+		if a.Shell {
+			need = append(need, proto.FeatureSendTextShell)
 		}
 		if !PlainText(a.Text) {
 			need = append(need, proto.FeatureTextVerbatim)

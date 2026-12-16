@@ -4238,6 +4238,9 @@
           "request_id": {
             "type": "string"
           },
+          "shell": {
+            "type": "boolean"
+          },
           "submit": {
             "type": "boolean"
           },
@@ -6908,6 +6911,9 @@
           "kind": {
             "type": "string"
           },
+          "local_preview_only": {
+            "type": "boolean"
+          },
           "login_startup_outdated": {
             "type": "boolean"
           },
@@ -6919,6 +6925,9 @@
           },
           "new_session_refused": {
             "type": "string"
+          },
+          "new_sessions_off": {
+            "type": "boolean"
           },
           "number": {
             "type": "integer"

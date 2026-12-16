@@ -223,6 +223,12 @@ type SendTextArgs struct {
 	Submit bool `json:"submit,omitempty"`
 	// AgentOnly is the Hub master adapter's non-forceable destination guard.
 	AgentOnly bool `json:"agent_only,omitempty"`
+	// Shell is a direct, intentional send to the shell the caller displayed
+	// (AND-26, the Send of the session page on an Android Worker): it lifts
+	// only the shell guard, never the guard of an open dialog or a busy
+	// agent, and none on a pane that is no shell. It needs
+	// proto.FeatureSendTextShell.
+	Shell bool `json:"shell,omitempty"`
 }
 
 // Validate checks the request id, the target and the text.

@@ -168,7 +168,7 @@ func TestConnectorModuleConnectsAndAnnouncesTheExecutorOps(t *testing.T) {
 	// policy.map is in it too: the op server module hands the access maps to
 	// this connector (epic E4); and call.sign: the Worker signs its calls and
 	// verifies its callers (epic E5).
-	wantFeatures := []string{proto.FeatureAnswerReviewed, proto.FeatureCallSign, proto.FeaturePipeCausal, proto.FeaturePolicyMap, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit, proto.FeatureUsageReadbackV1}
+	wantFeatures := []string{proto.FeatureAnswerReviewed, proto.FeatureCallSign, proto.FeaturePipeCausal, proto.FeaturePolicyMap, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextShell, proto.FeatureSendTextSubmit, proto.FeatureUsageReadbackV1}
 	if !slices.Equal(p.Features, wantFeatures) {
 		t.Errorf("hello features = %v, want %v", p.Features, wantFeatures)
 	}
@@ -259,7 +259,7 @@ func TestExecutorFeaturesFollowTheHost(t *testing.T) {
 	}
 	e.ex.host = verbatimHost{newFakeHost()}
 	got := e.ex.Features()
-	want := []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim}
+	want := []string{proto.FeatureAnswerReviewed, proto.FeaturePipeCausal, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextShell, proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim}
 	if !slices.Equal(got, want) {
 		t.Fatalf("features = %v, want %v", got, want)
 	}

@@ -959,8 +959,17 @@ func handleSendText(w http.ResponseWriter, r *http.Request, t target) {
 	// lock. A refused call is repeated as the same single call with force=1, so
 	// the Enter can never go to a pane the text did not reach.
 	ff := t.forceForm(t.path()+"/text", fields)
-	args := ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7(), Force: forced(r)}, Target: t.opTarget(), Text: text, Submit: enter}
+	args := ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7(), Force: forced(r)}, Target: t.opTarget(), Text: text, Submit: enter,
+		Shell: shellSend(t.worker)}
 	ar, res, ok := callWrite(r, t, ops.OpSendText, args, "Text", ff)
+	if ok && res.Outcome == ops.OutcomeDelivered && !res.IsBusySend() && !res.Forced {
+		// AND-26: typed, submitted and failed read differently.
+		if enter {
+			ar.Summary = "Submitted: the text was typed and Enter was pressed."
+		} else {
+			ar.Summary = "Typed: the text is in the input line; Enter was not pressed."
+		}
+	}
 	// Text typed, not submitted, into a busy agent (A103) is partial like any
 	// other: the box and the copy below keep the draft, and the notice says
 	// to press Enter in the session (never to send it again).
@@ -969,6 +978,14 @@ func handleSendText(w http.ResponseWriter, r *http.Request, t target) {
 		ar.Submitted = truncateRunes(text, maxSubmittedRunes)
 	}
 	answerResultSignals(w, t, []ActionResult{ar}, resultEvents{sent: ok && res.Outcome == ops.OutcomeDelivered}.withOutcome(ok, res))
+}
+
+// shellSend reports whether the Send of the session page is the direct,
+// intentional send to the displayed shell (AND-26): on an Android Worker
+// that announces send_text.shell, its shell sessions take the text without a
+// "Send anyway"; a dialog and a busy agent keep their guard.
+func shellSend(w ops.WorkerInfo) bool {
+	return w.OS == "android" && proto.HasFeature(w.Features, proto.FeatureSendTextShell)
 }
 
 func handleSendKey(w http.ResponseWriter, r *http.Request, t target) {

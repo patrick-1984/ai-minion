@@ -73,7 +73,7 @@ func (e *Executor) Features() []string {
 		out = append(out, proto.FeaturePipeCausal)
 	}
 	if e.handles(ops.OpSendText) {
-		out = append(out, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly)
+		out = append(out, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextShell)
 	}
 	if term.IsVerbatim(e.host) {
 		out = append(out, proto.FeatureTextVerbatim)

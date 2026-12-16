@@ -52,6 +52,10 @@ const (
 	FeatureMasterSessionV1 = "master.session.v1"
 	// FeatureSendTextAgentOnly protects the resolved pane under the local lock.
 	FeatureSendTextAgentOnly = "send_text.agent_only"
+	// FeatureSendTextShell: send_text honours the argument shell (AND-26):
+	// an intentional send to a shell pane lifts only the shell guard; an
+	// open dialog, a busy agent and a pane that is no shell keep theirs.
+	FeatureSendTextShell = "send_text.shell"
 	// FeatureUsageReadbackV1: the Worker serves the Hub's private read-back
 	// control frame (TypeReadbackApply, see ReadbackApply): it publishes the
 	// verified nominated usage document in its local presence directory and

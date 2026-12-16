@@ -526,9 +526,10 @@ func (e *Executor) sendText(ctx context.Context, rq Request) (any, error) {
 		return nil, err
 	}
 	guards := inputGuards
-	if hubShellOK(rq) {
+	if hubShellOK(rq) || args.Shell && !args.AgentOnly {
 		// A command shell of the calling master: typing there is a normal
-		// write, not a forced one (A116).
+		// write, not a forced one (A116). An intentional send to the shell
+		// the caller displayed (AND-26) lifts the same guard and no other.
 		guards = skipShellGuard(guards)
 	}
 	if args.AgentOnly {
