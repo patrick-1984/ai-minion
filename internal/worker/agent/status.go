@@ -13,6 +13,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -95,6 +96,12 @@ type LiveStatus struct {
 	NewSessions string
 	// Daemon identifies the running daemon; nil from an older Worker.
 	Daemon *LiveDaemon
+	// Reconnect says whether the Worker reconnects by itself or a person
+	// must act (AND-32); nil without a Hub and from an older Worker.
+	Reconnect *ReconnectView
+	// HubDial is the Hub address override of the Android app and its
+	// name-resolution fallback (AND-31); nil without an override.
+	HubDial *transport.HubDialStatus
 }
 
 // LiveDaemon identifies the running daemon behind a [LiveStatus]. It is the
@@ -204,7 +211,62 @@ func (s LiveStatusSource) LiveStatus(ctx context.Context) (LiveStatus, error) {
 	if v, ok := s.Registration.Current(); ok {
 		out.Registration = &v
 	}
+	if s.Connector != nil && s.Connector.HubURL() != "" {
+		out.Reconnect = NewReconnectView(out.Connector)
+	}
+	out.HubDial = transport.HubDialCurrent()
 	return out, nil
+}
+
+// States of [ReconnectView].
+const (
+	// ReconnectConnected: the link is up.
+	ReconnectConnected = "connected"
+	// ReconnectReconnectable: the Worker reconnects by itself (backoff,
+	// network); nothing needs a person.
+	ReconnectReconnectable = "reconnectable"
+	// ReconnectLocalAction: a person on this device must act (Resume after
+	// a pause).
+	ReconnectLocalAction = "local_action_required"
+	// ReconnectEnrollmentAction: the enrollment needs a person: it is gone
+	// (removed in the Hub, reset), quarantined, or the Hub answers with
+	// another identity.
+	ReconnectEnrollmentAction = "enrollment_action_required"
+)
+
+// ReconnectView is whether the Worker reconnects by itself (AND-32), why
+// not, and when a connection was last verified.
+type ReconnectView struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+	// LastVerifiedAt is when a welcomed connection last started (RFC 3339,
+	// UTC), also across restarts where the Worker keeps a journal.
+	LastVerifiedAt string `json:"last_verified_at,omitempty"`
+}
+
+// NewReconnectView classifies a connector status. A transient loss (EOF,
+// timeout, refused) is always reconnectable: only a pause, a missing or
+// quarantined enrollment and a changed Hub identity need a person.
+func NewReconnectView(st Status) *ReconnectView {
+	v := &ReconnectView{State: ReconnectReconnectable}
+	switch {
+	case st.State == ConnConnected:
+		v.State = ReconnectConnected
+	case st.State == ConnIdle && st.Reason == ReasonPaused:
+		v.State, v.Reason = ReconnectLocalAction, "paused on this device: Resume to reconnect"
+	case st.State == ConnIdle && st.Reason == ReasonNotEnrolled:
+		v.State, v.Reason = ReconnectEnrollmentAction, "not enrolled: join a Hub again (the Hub removed this Worker, or it was reset)"
+	case st.State == ConnIdle && st.Reason == ReasonQuarantined:
+		v.State, v.Reason = ReconnectEnrollmentAction, ReasonQuarantined
+	case st.Alarm == AlarmHubIdentityChanged:
+		v.State, v.Reason = ReconnectEnrollmentAction, "the Hub answers with another identity; see minion worker verify-hub"
+	case st.LastError != "":
+		v.Reason = st.LastError
+	}
+	if !st.LastVerified.IsZero() {
+		v.LastVerifiedAt = st.LastVerified.UTC().Format(time.RFC3339)
+	}
+	return v
 }
 
 // Ports of the status report. Each is satisfied by a type the Worker already

@@ -312,6 +312,9 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 		// another instance took over this socket. Only stop the inspected one.
 		var args struct {
 			Instance string `json:"instance"`
+			// Reason is the planned close reason the Hub is told
+			// (proto.Closing*: stop, restart); empty means stop.
+			Reason string `json:"reason"`
 		}
 		if len(rq.Args) != 0 {
 			if err := json.Unmarshal(rq.Args, &args); err != nil {
@@ -320,6 +323,9 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 			if args.Instance != "" && args.Instance != l.instance {
 				return nil, l.protoError(rq.Op, apiErr(proto.CodeConflict, "", "the running Worker changed"))
 			}
+		}
+		if l.conn != nil && args.Reason != "" {
+			l.conn.SetCloseReason(args.Reason)
 		}
 		// Reply first: the stop closes this socket.
 		go func() { time.Sleep(200 * time.Millisecond); l.stop() }()

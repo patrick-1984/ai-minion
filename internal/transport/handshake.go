@@ -234,6 +234,20 @@ type WorkerFacts struct {
 	// user still holds the login block of v0.20.5 or earlier, which prints
 	// shell job lines (v0.20.6); "minion worker up" on the host replaces it.
 	LoginStartupOutdated bool `json:"login_startup_outdated,omitempty"`
+	// Conn is the connection generation of this attempt (AND-08): the Hub
+	// ties close notices and replayed journal records to exactly this
+	// connection. Absent from an older Worker.
+	Conn *proto.ConnGeneration `json:"conn,omitempty"`
+	// AndroidStatus is the Android app's device status document (contract
+	// C2, at most proto.MaxAndroidStatus bytes) at the time of the hello;
+	// absent elsewhere and from an older Worker. A pointer keeps the struct
+	// comparable.
+	AndroidStatus *json.RawMessage `json:"android_status,omitempty"`
+	// UsageRestricted is the reason code of a connected restricted state
+	// (AND-29): the usage registration of this enrollment is not resolved,
+	// so the Worker collects and exports no usage and serves only diagnosis
+	// and signed updates. Empty when not restricted.
+	UsageRestricted string `json:"usage_restricted,omitempty"`
 }
 
 // HubHello is the Hub's reply. Chain is present in connect mode only.

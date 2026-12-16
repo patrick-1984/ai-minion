@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 const (
@@ -85,6 +86,11 @@ func debugView(t target) (DebugView, bool) {
 		v.Note = "This worker is offline. Its debug logging can be switched when it reconnects."
 	case !slices.Contains(t.worker.Ops, ops.OpWorkerDebug) || !slices.Contains(t.worker.Ops, ops.OpWorkerLogs):
 		v.Note = "This worker is too old for remote debug. Update it to v0.10.0 or later; until then start it with --log-level debug and read its log on the machine."
+	case !t.worker.DebugRemote && slices.Contains(t.worker.Features, proto.FeatureDiagReadV1):
+		// Read-only diagnostics need no debug (AND-10): only the switch and
+		// the in-memory log stay behind allow_debug_remote.
+		v.Note = "Debug logging is off on this worker. Its diagnostics of the last hour are in the Diagnostics panel above; switching debug logging needs allow_debug_remote on the worker:"
+		v.Command = debugAllowCommand
 	case !t.worker.DebugRemote:
 		v.Note = "This worker does not allow remote debug (allow_debug_remote is off, the default). To allow it, run this on the worker machine:"
 		v.Command = debugAllowCommand

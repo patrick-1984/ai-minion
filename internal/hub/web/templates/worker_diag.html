@@ -1,0 +1,51 @@
+{{/* The Diagnostics panel of the Worker detail page: the connection and device state the Hub knows (live while connected,
+last known while offline) and one action that reads the Worker's diagnostics journal of the last hour. Nothing here
+changes the Worker. */}}
+{{define "diag_panel"}}{{range .Results}}<div class="result result-{{.Kind}}" role="status"><p class="result-title"><strong>{{.Label}}:</strong> {{.Summary}}</p></div>
+{{end}}{{if .Note}}<p class="notice notice-info" role="status" data-diag-note>{{.Note}}</p>
+{{else}}{{with .Status}}<dl class="facts" data-diag-reconnect="{{.Reconnect}}">
+  <dt>Connection</dt><dd>{{$.Reconnect}}</dd>
+  <dt>Last verified connection</dt><dd>{{if .LastVerified}}{{stamp .LastVerified}}{{else}}not known{{end}}</dd>
+  {{if .RemovalDeadline}}<dt>Automatic removal</dt><dd data-diag-removal>{{stamp .RemovalDeadline}}, unless it connects before then</dd>
+  {{end}}{{if .UsageRestricted}}<dt>Usage registration</dt><dd data-diag-restricted>{{.UsageRestrictedText}}</dd>
+  {{end}}</dl>
+{{with .LastDisconnect}}<h3 id="diag-last-h">Last disconnect</h3>
+<dl class="facts" aria-labelledby="diag-last-h" data-diag-observed="{{.Observed}}" data-diag-cause="{{.Cause}}">
+  <dt>Ended</dt><dd>{{stampv .EndedAt}}</dd>
+  <dt>Observed</dt><dd>{{$.Observed}}{{if .ObservedDetail}} <span class="muted">({{.ObservedDetail}})</span>{{end}}</dd>
+  <dt>Confirmed cause</dt><dd>{{$.Cause}}</dd>
+  {{if .Conn}}<dt>Connection</dt><dd><code>{{.Conn}}</code>{{if .ConnectedAt}}, connected {{stamp .ConnectedAt}}{{end}}</dd>
+  {{end}}</dl>
+{{if .Evidence}}<details><summary>Records the worker sent for this connection after it reconnected ({{len .Evidence}})</summary>
+<div class="table-wrap"><table class="table">
+  <thead><tr><th scope="col">Time</th><th scope="col">From</th><th scope="col">Event</th><th scope="col">Reason</th><th scope="col">Detail</th></tr></thead>
+  <tbody>{{range .Evidence}}<tr><td>{{.TS}}</td><td>{{.Src}}</td><td>{{.Kind}}</td><td>{{.Reason}}</td><td>{{.Detail}}</td></tr>
+  {{end}}</tbody>
+</table></div></details>
+{{end}}{{end}}
+{{if .Device}}<h3 id="diag-device-h">Device</h3>
+<p class="help" data-diag-device="{{if .DeviceLive}}live{{else}}last-known{{end}}">{{if .DeviceLive}}Live from the connected device{{else}}Last known{{end}}{{if .DeviceStatusAt}}, reported {{stamp .DeviceStatusAt}}{{end}}.</p>
+<div class="table-wrap"><table class="table" aria-labelledby="diag-device-h">
+  <thead><tr><th scope="col">Capability</th><th scope="col">State</th><th scope="col">Blocked by</th><th scope="col">Next action</th></tr></thead>
+  <tbody>{{range .Device}}<tr{{if .Blocked}} data-diag-blocked{{end}}><td>{{.Name}}</td><td>{{.State}}{{if .Reason}} <span class="muted">({{.Reason}}{{if .Since}}, {{.Since}}{{end}})</span>{{end}}</td><td>{{if .Blocked}}{{.Layer}}{{else}}-{{end}}</td><td>{{if .NextAction}}{{.NextAction}}{{else}}-{{end}}</td></tr>
+  {{end}}</tbody>
+</table></div>
+{{end}}
+{{if and .Online .DiagRead}}<form method="post" action="{{$.URL}}" hx-post="{{$.URL}}" hx-target="#diag-panel" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions">
+  <button type="submit" class="btn btn-secondary" data-control="diag-read">{{if $.Read}}Refresh{{else}}Read the last hour of diagnostics{{end}}</button>
+</form>
+<p class="help">The worker's own connection events and the app's lifecycle, power, package, pause, recovery and exit records, without screen content, keystrokes, codes or secrets. Works with remote debug off. Every read is recorded in the audit log.</p>
+{{else if not .Online}}<p class="help">The worker's journal of the last hour can be read when it reconnects; the facts above are the last known ones.</p>
+{{end}}{{end}}
+{{if .Read}}<h3 id="diag-records-h">Diagnostics, last hour</h3>
+{{if .Partial}}<p class="notice notice-info" role="status">The journal no longer holds the whole hour: older records were rotated out.</p>
+{{end}}{{if .Records}}<div class="table-wrap"><table class="table" aria-labelledby="diag-records-h" data-diag-records>
+  <thead><tr><th scope="col">Time</th><th scope="col">From</th><th scope="col">Event</th><th scope="col">Reason</th><th scope="col">Detail</th><th scope="col">Connection</th></tr></thead>
+  <tbody>{{range .Records}}<tr><td>{{.TS}}</td><td>{{.Src}}</td><td>{{.Kind}}</td><td>{{.Reason}}</td><td>{{.Detail}}</td><td>{{if .Conn}}<code>{{.Conn}}</code>{{end}}</td></tr>
+  {{end}}</tbody>
+</table></div>
+{{else}}<p class="muted">No records in the last hour.</p>
+{{end}}{{if .Truncated}}<form method="post" action="{{.URL}}" hx-post="{{.URL}}" hx-target="#diag-panel" hx-swap="innerHTML" hx-disabled-elt="find button" class="row-actions">
+  <input type="hidden" name="before" value="{{.Before}}"><button type="submit" class="btn btn-secondary" data-control="diag-older">Older records</button>
+</form>
+{{end}}{{end}}{{end}}{{end}}

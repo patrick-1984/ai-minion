@@ -94,6 +94,14 @@ type Welcome struct {
 	// the certificate served on that connection, or not. The Worker compares
 	// the key with the one it saw; it is information, never a verdict.
 	HubTLS *HubTLS `json:"hub_tls,omitempty"`
+	// DiagReportV1 tells a Worker that announced proto.FeatureDiagReportV1
+	// that this Hub takes its diagnostics reports (proto.OpDiagReportV1):
+	// close notices, the replayed journal tail and the device status.
+	DiagReportV1 bool `json:"diag_report_v1,omitempty"`
+	// UsageRestrictedV1 tells a Worker that announced
+	// proto.FeatureUsageRestrictedV1 that it may stay connected in the
+	// restricted state while its usage registration is unresolved (AND-29).
+	UsageRestrictedV1 bool `json:"usage_restricted_v1,omitempty"`
 	proto.Range
 }
 
@@ -271,6 +279,10 @@ type Handler struct {
 	removeMu      sync.RWMutex
 	remove        RemoveWorkerFunc
 	removeAudited bool
+
+	// diag records the connections and their ends (AND-08); nil records
+	// nothing.
+	diag atomic.Pointer[Diag]
 
 	// callMu guards callOps, the ops that later stories serve on the call
 	// streams ([Handler.HandleCallOp]).
@@ -949,6 +961,9 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 		CallSignV1:      callSign,
 		HubTLS:          c.hubTLS,
 		Range:           proto.SupportedRange(h.cfg.Current),
+		DiagReportV1: slices.Contains(c.res.Worker.Features, proto.FeatureDiagReportV1) &&
+			h.callOp(proto.OpDiagReportV1) != nil,
+		UsageRestrictedV1: slices.Contains(c.res.Worker.Features, proto.FeatureUsageRestrictedV1),
 	}); err != nil {
 		return fmt.Errorf("send welcome: %w", err)
 	}
@@ -1061,6 +1076,10 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 			_ = sess.Close()
 		}
 	}
+	var dconn *DiagConn
+	if d := h.diag.Load(); d != nil {
+		dconn = d.Connected(w, facts, c.res.Worker.Features)
+	}
 	// Registration is observable by the peer before this line. A local log
 	// sink may stall at that instant; it must not pin the handler through Close.
 	logx.BestEffort(h.log, slog.LevelInfo, "worker online", "worker_id", w.ID, "name", w.Name, "protocol", c.res.Version.String())
@@ -1077,13 +1096,18 @@ func (c *Conn) Welcome(ctx context.Context, w store.WorkerRow) error {
 	if maps != nil {
 		go maps.run(ctx)
 	}
+	stopping := false
 	select {
 	case <-sess.Done():
 	case <-h.done:
+		stopping = true
 		_ = sess.Close()
 	}
 	<-streams
 	h.recordLastSeen(ctx, w.ID)
+	if d := h.diag.Load(); d != nil {
+		d.Disconnected(dconn, sess.Err(), stopping)
+	}
 	logx.BestEffort(h.log, slog.LevelInfo, "worker offline", "worker_id", w.ID, "reason", causeText(sess.Err()))
 	return nil
 }

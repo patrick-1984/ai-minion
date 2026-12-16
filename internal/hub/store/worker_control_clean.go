@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 )
 
 // DeleteSessionControlOfWorker deletes the control rows of the Worker on ex:
@@ -33,6 +34,13 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 			return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 		}
 		total += n
+	}
+	// And the diagnostics recorded under the old owner (AND-08). A restore
+	// can apply its withdrawal list to a database of a release before the
+	// table (migration 0055): there is nothing to delete then.
+	if _, err := ex.ExecContext(ctx, `DELETE FROM worker_diag WHERE worker_id = ?1`, workerID); err != nil &&
+		!strings.Contains(err.Error(), "no such table: worker_diag") {
+		return total, fmt.Errorf("store: delete minion control of worker: %w", err)
 	}
 	return total, nil
 }
