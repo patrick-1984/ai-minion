@@ -36,7 +36,8 @@ package agent
 // retry of a write is a new call with the same request id and the same
 // arguments, so it gets a new proof. A target given as text is resolved with
 // target_resolve first, which the Hub answers itself, and the call names the
-// target it resolved to. A call of an operation the Hub always answers itself
+// target it resolved to; a retry of a write keeps the target of its first
+// attempt (call_pin.go). A call of an operation the Hub always answers itself
 // (the caller inventory) carries no proof. The nonce of a signed call stays
 // in the open calls of the connection, with the target Worker it was signed
 // for, until the call ends. On a connection without call_sign_v1 the Worker
@@ -46,6 +47,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +88,10 @@ type CallClient struct {
 
 	mu  sync.Mutex
 	cur *Link
+
+	// pins are the targets of signed writes that their first attempt
+	// resolved (call_pin.go).
+	pins writePins
 }
 
 // NewCallClient returns a call client. Register [CallClient.Serve] with
@@ -512,7 +518,8 @@ func (c *CallClient) sign(ctx context.Context, l *Link, f *callFrame) (release f
 // session and the operation of f, so that the Hub resolves the target for the
 // caller that makes the call, as it would resolve it inside the call. Nothing
 // of the call is sent before it: a resolution that ends with the connection
-// is worker_offline, never an outcome that is unknown.
+// is worker_offline, never an outcome that is unknown. A write with a request
+// id that this client resolved before reuses that target (call_pin.go).
 func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (json.RawMessage, error) {
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(f.Args, &obj) != nil {
@@ -521,6 +528,19 @@ func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (j
 	var text string
 	if t, ok := obj["target"]; !ok || json.Unmarshal(t, &text) != nil {
 		return f.Args, nil
+	}
+	// A retry of a write goes to the target its first attempt resolved to
+	// (call_pin.go).
+	id := pinKey(f.Op, obj)
+	digest := sha256.Sum256(f.Args)
+	if id != "" {
+		t, ok, err := c.pins.lookup(id, f.Op, f.SourceSession, digest)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return withTarget(obj, t)
+		}
 	}
 	rf := callFrame{Type: proto.TypeOpRequest, Op: ops.OpTargetResolve, RequestID: ops.NewUUIDv7(),
 		APIKey: f.APIKey, SourceSession: f.SourceSession}
@@ -540,10 +560,28 @@ func (c *CallClient) resolveTarget(ctx context.Context, l *Link, f callFrame) (j
 	if json.Unmarshal(raw, &t) != nil || t.WorkerID == "" || t.Validate() != nil {
 		return nil, proto.NewError(proto.CodeInternal, "the Hub resolved the target into a target this Worker cannot read")
 	}
-	if obj["target"], err = json.Marshal(t); err != nil {
+	b, err := withTarget(obj, t)
+	if err != nil {
+		return nil, err
+	}
+	if id != "" {
+		c.pins.put(id, f.Op, f.SourceSession, digest, t)
+	}
+	return b, nil
+}
+
+// withTarget returns the arguments obj with the member target set to t.
+func withTarget(obj map[string]json.RawMessage, t ops.Target) (json.RawMessage, error) {
+	tb, err := json.Marshal(t)
+	if err != nil {
 		return nil, proto.NewError(proto.CodeInternal, "the resolved target cannot be encoded")
 	}
-	b, err := json.Marshal(obj)
+	out := make(map[string]json.RawMessage, len(obj))
+	for k, v := range obj {
+		out[k] = v
+	}
+	out["target"] = tb
+	b, err := json.Marshal(out)
 	if err != nil {
 		return nil, proto.NewError(proto.CodeInvalidArgument, "the arguments cannot be encoded")
 	}
