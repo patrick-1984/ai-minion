@@ -57,6 +57,8 @@ type AppJobStore interface {
 		record func(tx store.Execer) error) (int, error)
 	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
 	BindAppInstallJob(ctx context.Context, workerID, submissionID, jobID, sha256 string) (bool, error)
+	PutPendingAppInstallJob(ctx context.Context, r store.AppInstallJobRow) error
+	RetireAppInstallPending(ctx context.Context, workerID, submissionID string) error
 }
 
 var _ AppJobStore = (*store.Store)(nil)
@@ -119,11 +121,37 @@ func principalActor(p authz.Principal) (actor, acting string) {
 // submission id until the Worker's answer or its first report of the job
 // binds it. A submission without an id (an older caller) is recorded only
 // from the answer.
-func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Principal, source string, basis authz.FileBasis, submission string) {
+func (a *AppJobs) RecordPending(ctx context.Context, workerID string, p authz.Principal, source string, basis authz.FileBasis, submission string) error {
+	if a == nil || submission == "" {
+		return errors.New("workers: an app install without a correlation id")
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appJobWriteTimeout)
+	defer cancel()
+	w, err := a.st.WorkerByID(ctx, workerID)
+	if err != nil {
+		return err
+	}
+	actor, acting := principalActor(p)
+	row := store.AppInstallJobRow{WorkerID: workerID, OwnerID: w.OwnerID, Actor: actor, ActingAs: acting, Source: source,
+		PrincipalKind: string(p.Kind), UserID: p.UserID, ActorID: p.ActorID, KeyID: p.KeyID, GrantIDs: basis.GrantIDs,
+		SubmissionID: submission}
+	if p.Kind == authz.KindWorker {
+		row.UserID = ""
+	}
+	return a.st.PutPendingAppInstallJob(ctx, row)
+}
+
+// Retire removes the pending record of a submission that was definitively
+// not forwarded (Release A re-check finding 2).
+func (a *AppJobs) Retire(ctx context.Context, workerID, submission string) {
 	if a == nil || submission == "" {
 		return
 	}
-	a.Record(ctx, workerID, p, source, basis, submission, ops.AppInstallResult{JobID: store.AppInstallPendingPrefix + submission})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appJobWriteTimeout)
+	defer cancel()
+	if err := a.st.RetireAppInstallPending(ctx, workerID, submission); err != nil {
+		a.log.Error("workers: cannot retire a pending app install", "worker_id", workerID, "error", err.Error())
+	}
 }
 
 // BindJob binds a recorded submission to the job the Worker answered with.
