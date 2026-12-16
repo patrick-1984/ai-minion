@@ -130,6 +130,10 @@ type WorkerPage struct {
 	// v0.25.0): set when this person may operate an Android Worker that
 	// announced app.install.v1.
 	AppsURL string
+	// PackagesURL is the "Managed packages" panel (device_packages through
+	// the controller, AND-12/AND-35): set when this person may operate an
+	// Android Worker that relays to its controller.
+	PackagesURL string
 	// AccessMap is the section "Who can access this Worker"; nil when this
 	// person may not operate the Worker.
 	AccessMap *WorkerMapView
@@ -511,6 +515,9 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 			p.DeviceURL = WorkerDevicePath(id)
 			if v.Worker.InstallsApps {
 				p.AppsURL = WorkerAppsPath(id)
+			}
+			if v.Worker.ManagesPackages {
+				p.PackagesURL = WorkerPackagesPath(id)
 			}
 		}
 		if operate {
