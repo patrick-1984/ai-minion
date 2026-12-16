@@ -1132,7 +1132,14 @@ func TestAppInstallDeliversOutcomesUntilAcknowledged(t *testing.T) {
 	if j.Phase != ops.AppJobExpired || j.ResultRev != 1 || j.ReportedRev != 0 {
 		t.Fatalf("expired, not delivered = %+v", j)
 	}
-	// The Hub takes it again (a reconnect, a restart of the Worker).
+	// The Hub takes it again (a reconnect, a restart of the Worker). The old
+	// installer's failed delivery ends first: one process runs one installer.
+	for deadline := time.Now().Add(5 * time.Second); f.a.delivering.Load(); {
+		if time.Now().After(deadline) {
+			t.Fatal("the failed delivery did not end")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	f.hub.set(func(h *fakeAppHub) { h.fail = false })
 	f.a = f.installer()
 	j = waitTicks(t, f, r.JobID, func(j store.AppJob) bool { return j.ReportedRev == 1 })
