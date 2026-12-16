@@ -18,10 +18,10 @@ const (
 	// HandsoffNotified: the app posted the notification.
 	HandsoffNotified = "notified"
 	// HandsoffNotificationUnavailable: notifications cannot reach a person;
-	// the screen opens when Minion is opened on the device.
+	// the setup screen can be opened manually from Device settings.
 	HandsoffNotificationUnavailable = "notification_unavailable"
 	// HandsoffRequested: the request is stored; the app did not answer in
-	// time (it shows it when it runs or is opened).
+	// time.
 	HandsoffRequested = "requested"
 	// HandsoffReady: the device is hands-off already.
 	HandsoffReady = "ready"

@@ -105,9 +105,7 @@ class MainActivity : Activity() {
     private lateinit var reviewUsage: Button
     private lateinit var setupLine: TextView
     private lateinit var setupButton: Button
-    private var setupRows: List<SetupChecklist.Row> = emptyList()
     // The controller's device control screen (D18); shown only when the controller's build has it.
-    private var deviceControl: Button? = null
 
     private val service = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -187,9 +185,7 @@ class MainActivity : Activity() {
         worker?.refreshPower()
         worker?.refreshInstallFacts()
         AppForeground.resumed = this
-        // DESIGN-15: a Make hands-off request of the Hub that nobody saw opens its screen now.
-        if (HandsOffRequests.takePending(this)) startActivity(Intent(this, HandsOffActivity::class.java))
-        else refreshSetup(openIfDue = true)
+        refreshSetup(openIfDue = true)
     }
 
     /** The Set up this device line; the list opens once after the first join and after a regression (never a gate). */
@@ -199,7 +195,6 @@ class MainActivity : Activity() {
             val open = openIfDue && SetupChecklist.shouldOpen(this, model.paired, PendingActions.snapshot().any { !it.launched }, rows)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                setupRows = rows
                 setupLine.show(SetupChecklist.summary(rows))
                 if (open && AppForeground.resumed === this) startActivity(Intent(this, SetupActivity::class.java))
             }
@@ -353,7 +348,7 @@ class MainActivity : Activity() {
         minionFiles = button("Minion files") { startActivity(Intent(this, MinionFilesActivity::class.java)) }
         // DESIGN-15 item 6: the whole device setup in one list; one passive line here, never a gate.
         setupLine = label("", 15f, ink)
-        setupButton = button("Set up this device") { startActivity(Intent(this, SetupActivity::class.java)) }
+        setupButton = button("Device settings") { SetupActivity.openSettings(this) }
         page.addView(setupLine, row(12))
         page.addView(setupButton, row(2))
         page.addView(shareStatus, row(12))
@@ -402,13 +397,6 @@ class MainActivity : Activity() {
         page.addView(battery, row(6))
         hyperOs = button("HyperOS: keep Minion running") { showHyperOsGuide() }
         page.addView(hyperOs, row(6))
-        // The optional paired adb path is the controller's (D18): its screen opens when its build has it.
-        deviceControl = button("Device control") {
-            runCatching {
-                startActivity(Intent().setClassName(cc.nasz.minion.shared.ControllerContract.CONTROLLER_PACKAGE,
-                    cc.nasz.minion.shared.ControllerContract.DEVICE_CONTROL_ACTIVITY))
-            }
-        }.also { page.addView(it, row(6)); it.visibility = View.GONE }
         connectionTitle = label("Connection", 17f, Color.WHITE, true)
         page.addView(connectionTitle, row(22))
         pauseNote = label("", 15f, ink)
@@ -475,8 +463,7 @@ class MainActivity : Activity() {
         disable.visible(configured && value.boot && !value.busy)
         connectionTitle.visible(connection.stop || disable.visibility == View.VISIBLE)
         power.show(if (configured) powerText(value) else "")
-        controllerLine.show(ControllerRelay.get(this).state.line())
-        deviceControl?.visible(ControllerRelay.get(this).state.dcAvailable)
+        controllerLine.show(ControllerRelay.get(this).state.takeIf { it.ready }?.line().orEmpty())
         // The join the Minion controller handed over during setup (a fully managed device): once, with the usual
         // defaults, the same path as Scan QR code; nothing to tap.
         worker?.let { ControllerLink.join(this, it) }
@@ -504,13 +491,9 @@ class MainActivity : Activity() {
         allowNotifications.visible(!value.busy && !television && !PendingActions.notificationFacts(this).deliverable)
         updatePolicy.visible(configured && !value.busy)
         updatePolicy.text = "Updates: ${update.policy.label}"
-        deviceControl?.let {
-            it.visible(configured && !value.busy)
-            it.text = value.deviceControl.ifEmpty { "Device control: off" }
-        }
         val controls = listOfNotNull(
             chooseProvider, openSignIn, installUpdate, done, scan, token, signIn, start, enable, share, fileTransfer, minionFiles,
-            reviewUsage, forget, clearOverride, allowInstalls, allowNotifications, updatePolicy, battery, hyperOs, deviceControl,
+            reviewUsage, forget, clearOverride, allowInstalls, allowNotifications, updatePolicy, battery, hyperOs,
         )
         for (control in controls) control.isEnabled = worker != null
         val connectionControls = listOf(pauseWork, resumeWork, disconnect, resumeConnection, stop, disable)
@@ -583,7 +566,7 @@ class MainActivity : Activity() {
             } catch (_: SecurityException) {
             }
         }
-        Toast.makeText(this, "Android has no settings page for this. Use adb: appops set $packageName REQUEST_INSTALL_PACKAGES allow",
+        Toast.makeText(this, "Android could not open this setting. Look for Install unknown apps in Android Settings.",
             Toast.LENGTH_LONG).show()
     }
 
@@ -714,10 +697,7 @@ class MainActivity : Activity() {
             AppJobState.ALREADY_INSTALLED -> "already installed"
             else -> v.state.replace('_', ' ')
         }
-        // DESIGN-15: where Android asks for a tap, Minion offers the way to installs nobody confirms.
-        val offer = if (v.state == AppJobState.WAITING && !ControllerRelay.get(this).state.ready)
-            "\nMake this device hands-off (Set up this device) and installs need nobody at the device." else ""
-        return "App install ${v.label}: $state" + (if (v.reason.isBlank() || v.state == AppJobState.INSTALLING) "" else "\n${v.reason}") + offer
+        return "App install ${v.label}: $state" + (if (v.reason.isBlank() || v.state == AppJobState.INSTALLING) "" else "\n${v.reason}")
     }
 
     private fun updateText(update: UpdateView): String {

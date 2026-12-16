@@ -7,7 +7,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
-import android.widget.LinearLayout
 import android.widget.TextView
 import cc.nasz.minion.shared.ControllerContract
 import cc.nasz.minion.shared.MiniJson
@@ -20,59 +19,56 @@ import java.util.Base64
 import java.util.concurrent.Executors
 
 /**
- * "Make this device hands-off" (DESIGN-15 item 1): an existing device becomes fully managed by the Minion
- * controller, with nothing erased and without a PC, so that installs and package changes from the Hub need
- * nobody at the device. One button per step; the only other taps are the ones Android requires (its install
- * confirmation, the pairing code, signing out while Android sets the device owner). Every step reads the real state
- * again when the screen comes back, so an interrupted setup continues where it stopped. Not exported.
+ * Optional managed installs (DESIGN-15 item 1). The overview can be opened from Device settings or a Hub
+ * notification. The controller setup begins only when the person starts it here.
  */
 class HandsOffActivity : SimpleScreen() {
     private val work = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
-    private lateinit var steps: TextView
     private lateinit var current: TextView
     private lateinit var detail: TextView
     private lateinit var primary: Button
     private lateinit var secondary: Button
     private lateinit var signBackIn: Button
     @Volatile private var check: HandsOffFlow.Check? = null
-    @Volatile private var checking = false
     @Volatile private var busy = ""
     @Volatile private var note = ""
+    @Volatile private var setupStarted = false
+    @Volatile private var resumed = false
+    private var requestId = "" // used on the work executor
     private var primaryAction: () -> Unit = {}
-    private var secondaryAction: () -> Unit = {}
     private val tick = object : Runnable {
         override fun run() {
             refresh()
-            main.postDelayed(this, 2_000)
+            if (resumed) main.postDelayed(this, 2_000)
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setupStarted = savedInstanceState?.getBoolean(SETUP_STARTED) == true
         setContentView(page { p ->
-            p.addView(label("Make this device hands-off", 28f, android.graphics.Color.WHITE, true))
-            p.addView(label("Afterwards apps install and update from your Hub with nobody at the device. No reset and no PC: " +
-                "only the taps Android requires.", 16f, ink), row(8))
-            steps = label("", 16f, ink)
-            p.addView(steps, row(16))
+            p.addView(label("Managed installs", 28f, android.graphics.Color.WHITE, true))
             current = label("", 20f, mint, true)
             p.addView(current, row(16))
             detail = label("", 15f, ink)
             p.addView(detail, row(6))
-            primary = button("") { primaryAction() }
+            primary = button("") { primaryAction() }.also { it.visible(false) }
             p.addView(primary, row(12))
-            secondary = button("") { secondaryAction() }
+            secondary = button("Keep using Minion") { finish() }
             p.addView(secondary, row(8))
-            signBackIn = button("Sign back in to your accounts") { openAccounts(); prefs(this).edit().putBoolean(ACCOUNTS_LISTED, false).apply() }
+            signBackIn = button("Sign back in to your accounts") {
+                openAccounts()
+                prefs(this).edit().putBoolean(ACCOUNTS_LISTED, false).apply()
+            }.also { it.visible(false) }
             p.addView(signBackIn, row(8))
         })
-        // A Hub request that opened this screen is answered (handsoff-open-ack.json).
-        HandsOffRequests.opened(this)
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
+        HandsOffRequests.opened(this)
         // Back from Settings (accounts, Wireless debugging) or Android's install confirmation: read everything again.
         check = null
         HandsOffEvents.listener = { main.post { refresh() } }
@@ -80,24 +76,45 @@ class HandsOffActivity : SimpleScreen() {
     }
 
     override fun onPause() {
+        resumed = false
         main.removeCallbacks(tick)
         HandsOffEvents.listener = null
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (isFinishing) {
+            HandsOffRequests.dismissed(this)
+            val app = applicationContext
+            work.execute {
+                discardRequest(app, requestId)
+                if (setupStarted) ControllerClient.get(app).handsoffSetup(false)
+            }
+        }
         work.shutdown()
         super.onDestroy()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(SETUP_STARTED, setupStarted)
+        super.onSaveInstanceState(outState)
+    }
+
     private fun refresh() {
-        if (isFinishing) return
+        if (!resumed || isFinishing) return
         work.execute {
-            val facts = runCatching { facts() }.getOrNull() ?: return@execute
-            val view = HandsOffFlow.step(facts)
-            if (view.step == HandsOffFlow.Step.CHECK && !checking && busy.isEmpty()) startCheck()
+            if (!resumed) return@execute
+            var facts = runCatching { facts() }.getOrNull() ?: return@execute
+            if (!resumed) return@execute
+            var view = HandsOffFlow.step(facts)
+            if (view.step == HandsOffFlow.Step.CHECK && facts.check == null && busy.isEmpty()) {
+                check = readCheck()
+                if (!resumed) return@execute
+                facts = facts.copy(check = check)
+                view = HandsOffFlow.step(facts)
+            }
             if (view.step == HandsOffFlow.Step.ENROLL) enroll(facts.code!!)
-            if (view.step == HandsOffFlow.Step.HUB_CODE && facts.code?.result == "failed") newRequest(this)
+            if (view.step == HandsOffFlow.Step.HUB_CODE && facts.code?.result == "failed") requestId = newRequest(this)
             main.post { render(facts, view) }
         }
     }
@@ -106,20 +123,20 @@ class HandsOffActivity : SimpleScreen() {
         val client = ControllerClient.get(this)
         val installed = client.installed() == true
         val status = if (installed) client.status() else null
-        val code = HandsOffFlow.code(readCtl(this, CODE_FILE), ensureRequest(this))
+        val ready = client.state().ready
+        val code = if (setupStarted && resumed && !ready) {
+            requestId = ensureRequest(this)
+            HandsOffFlow.code(readCtl(this, CODE_FILE), requestId)
+        } else null
         return HandsOffFlow.Facts(code, installed, HandsOffFlow.supportsHandsOff(status), HandsOffFlow.deviceOwner(status),
-            client.state().ready, HandsOffFlow.paired(status), check, System.currentTimeMillis())
+            ready, HandsOffFlow.paired(status), check, System.currentTimeMillis(), setupStarted)
     }
 
-    private fun startCheck() {
-        checking = true
-        work.execute {
-            check = HandsOffFlow.check(ControllerClient.get(this).handsoffShell("check"))
-                ?: HandsOffFlow.Check(false, "the Minion controller did not answer", false, "", false, 1, emptyList())
-            if (check?.accounts?.isNotEmpty() == true) prefs(this).edit().putBoolean(ACCOUNTS_LISTED, true).apply()
-            checking = false
-            main.post { refresh() }
-        }
+    private fun readCheck(): HandsOffFlow.Check {
+        val result = HandsOffFlow.check(ControllerClient.get(this).handsoffShell("check"))
+            ?: HandsOffFlow.Check(false, "the Minion controller did not answer", false, "", false, 1, emptyList())
+        if (result.accounts.isNotEmpty()) prefs(this).edit().putBoolean(ACCOUNTS_LISTED, true).apply()
+        return result
     }
 
     /** Step e: the controller's signed enrollment goes to the Hub; the Hub's signed confirmation commits it. */
@@ -168,7 +185,7 @@ class HandsOffActivity : SimpleScreen() {
                 if (e.str("code") == "controller_binding_invalid") {
                     // The one-time code expired or was used: a new one, then the same steps go on by themselves.
                     p.edit().remove(ENROLLED_BINDING).apply()
-                    newRequest(this)
+                    requestId = newRequest(this)
                 } else {
                     note = e.str("reason").ifEmpty { "the Hub refused the controller" }
                 }
@@ -177,44 +194,39 @@ class HandsOffActivity : SimpleScreen() {
     }
 
     private fun render(f: HandsOffFlow.Facts, v: HandsOffFlow.View) {
-        if (isFinishing) return
-        val order = listOf(
-            HandsOffFlow.Step.HUB_CODE to "One-time code from your Hub",
-            HandsOffFlow.Step.CONTROLLER to "Minion controller installed",
-            HandsOffFlow.Step.DEVICE_CONTROL to "Device control paired (Wireless debugging)",
-            HandsOffFlow.Step.ACCOUNTS to "No account signed in while Android sets the device owner",
-            HandsOffFlow.Step.OWNER to "Minion controller is the device owner",
-            HandsOffFlow.Step.ENROLL to "Confirmed by your Hub",
-        )
-        val position = when (v.step) {
-            HandsOffFlow.Step.CHECK -> 3
-            HandsOffFlow.Step.READY -> order.size
-            HandsOffFlow.Step.BLOCKED -> -1
-            else -> order.indexOfFirst { it.first == v.step }
-        }
-        steps.text = order.mapIndexed { i, (_, text) ->
-            val mark = when {
-                v.step == HandsOffFlow.Step.READY || (position >= 0 && i < position) -> "done"
-                i == position -> "now"
-                else -> "    "
-            }
-            "$mark  ${i + 1}. $text"
-        }.joinToString("\n")
+        if (!resumed || isFinishing) return
         var title = ""
         var text = v.reason
         var primaryText = ""
-        var secondaryText = ""
         primaryAction = {}
-        secondaryAction = {}
         when (v.step) {
+            HandsOffFlow.Step.INTRO -> {
+                title = "Optional for managed devices"
+                text = "On a personal device, confirm new app installs in Android. Managed setup lets an enrolled controller " +
+                    "install apps without a confirmation. On an existing device, setup can require Wireless debugging and temporarily " +
+                    "signing out of accounts."
+                primaryText = "Start managed setup"
+                primaryAction = {
+                    setupStarted = true
+                    primary.isEnabled = false
+                    refresh()
+                }
+            }
             HandsOffFlow.Step.HUB_CODE -> {
-                title = "Asking your Hub for a one-time code..."
-                if (text.isEmpty()) text = "Minion needs a connection to its Hub for this."
+                title = "Connecting managed setup to your Hub"
+                if (text.isEmpty()) text = "The Hub prepares the controller enrollment automatically."
             }
             HandsOffFlow.Step.BLOCKED -> {
                 title = "Not possible yet"
                 primaryText = "Try again"
-                primaryAction = { check = null; newRequest(this); refresh() }
+                primaryAction = {
+                    check = null
+                    work.execute {
+                        if (!resumed) return@execute
+                        requestId = newRequest(this)
+                        main.post { refresh() }
+                    }
+                }
             }
             HandsOffFlow.Step.CONTROLLER -> {
                 title = if (f.controllerInstalled) "Update the Minion controller" else "Install the Minion controller"
@@ -231,10 +243,10 @@ class HandsOffActivity : SimpleScreen() {
                     primaryText = "Open About"
                     primaryAction = { openFirst(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS), Intent(Settings.ACTION_SETTINGS)) }
                 } else {
-                    title = "Pair device control"
-                    text = "In Wireless debugging (Developer options) turn it on, tap \"Pair device with pairing code\" and type the " +
-                        "code and port in Minion. Settings opens beside Minion where the screen allows it."
-                    primaryText = "Pair device control"
+                    title = "Wireless debugging for managed setup"
+                    text = "The controller uses Android's Wireless debugging to complete managed setup. Open pairing only if " +
+                        "you want this device to become managed."
+                    primaryText = "Open Wireless debugging pairing"
                     primaryAction = { pair() }
                 }
             }
@@ -254,9 +266,9 @@ class HandsOffActivity : SimpleScreen() {
                 primaryAction = { openAccounts() }
             }
             HandsOffFlow.Step.OWNER -> {
-                title = "Make hands-off"
+                title = "Set the controller as device owner"
                 text = listOf(text, note).filter { it.isNotEmpty() }.joinToString("\n")
-                primaryText = if (busy.isNotEmpty()) "Working..." else "Make hands-off"
+                primaryText = if (busy.isNotEmpty()) "Working..." else "Set device owner"
                 primaryAction = { makeOwner() }
             }
             HandsOffFlow.Step.ENROLL -> {
@@ -264,9 +276,8 @@ class HandsOffActivity : SimpleScreen() {
                 text = note
             }
             HandsOffFlow.Step.READY -> {
-                title = "This device is hands-off"
-                text = "Apps install and update from your Hub with nobody at the device. Wireless debugging may stay on for " +
-                    "device control, or be turned off: hands-off installs do not need it." + pendingInstallsLine()
+                title = "Managed installs are ready"
+                text = "The enrolled controller can install and update apps from your Hub without a device confirmation." + pendingInstallsLine()
                 primaryText = "Done"
                 primaryAction = { finish() }
             }
@@ -276,8 +287,7 @@ class HandsOffActivity : SimpleScreen() {
         primary.text = primaryText
         primary.visible(primaryText.isNotEmpty())
         primary.isEnabled = busy.isEmpty()
-        secondary.text = secondaryText
-        secondary.visible(secondaryText.isNotEmpty())
+        secondary.visible(v.step != HandsOffFlow.Step.READY)
         // Offered after the owner step and whenever the setup stops, never depending on the Hub (Astra review 5).
         val listed = prefs(this).getBoolean(ACCOUNTS_LISTED, false)
         signBackIn.visible(listed && v.step != HandsOffFlow.Step.ACCOUNTS && v.step != HandsOffFlow.Step.OWNER)
@@ -291,6 +301,7 @@ class HandsOffActivity : SimpleScreen() {
     }
 
     private fun installController(code: HandsOffFlow.Code?) {
+        if (busy.isNotEmpty()) return
         val apk = code?.apk?.takeIf { it.isNotEmpty() }?.let { File(ctlDir(this), it) }
         if (apk == null) {
             note = code?.apkError.orEmpty()
@@ -299,18 +310,27 @@ class HandsOffActivity : SimpleScreen() {
         }
         busy = "install"
         work.execute {
-            ControllerInstall.install(this, apk)
-            busy = ""
-            main.post { refresh() }
+            try {
+                if (resumed) ControllerInstall.install(this, apk)
+            } finally {
+                busy = ""
+                main.post { refresh() }
+            }
         }
     }
 
     private fun pair() {
+        if (busy.isNotEmpty()) return
+        busy = "pair"
+        primary.isEnabled = false
         work.execute {
-            ControllerClient.get(this).handsoffSetup(true)
+            if (resumed) ControllerClient.get(this).handsoffSetup(true)
             main.post {
+                busy = ""
+                if (!resumed || isFinishing) return@post
                 openFirst(Intent().setClassName(ControllerContract.CONTROLLER_PACKAGE, ControllerContract.DEVICE_CONTROL_ACTIVITY)
                     .putExtra(ControllerContract.EXTRA_HANDSOFF, true))
+                refresh()
             }
         }
     }
@@ -321,15 +341,20 @@ class HandsOffActivity : SimpleScreen() {
         note = ""
         refresh()
         work.execute {
-            val answer = ControllerClient.get(this).handsoffShell("owner")?.let { runCatching { MiniJson.obj(it) }.getOrNull() }
-            note = when {
-                answer == null -> "the Minion controller did not answer; try again"
-                answer["ok"] == true -> ""
-                else -> listOf(answer.str("hint"), answer.str("output").ifEmpty { answer.str("reason") }).filter { it.isNotEmpty() }.joinToString("\n")
+            try {
+                if (!resumed) return@execute
+                val answer = ControllerClient.get(this).handsoffShell("owner")?.let { runCatching { MiniJson.obj(it) }.getOrNull() }
+                note = when {
+                    answer == null -> "the Minion controller did not answer; try again"
+                    answer["ok"] == true -> ""
+                    else -> listOf(answer.str("hint"), answer.str("output").ifEmpty { answer.str("reason") })
+                        .filter { it.isNotEmpty() }.joinToString("\n")
+                }
+            } finally {
+                check = null
+                busy = ""
+                main.post { refresh() }
             }
-            check = null
-            busy = ""
-            main.post { refresh() }
         }
     }
 
@@ -339,6 +364,7 @@ class HandsOffActivity : SimpleScreen() {
 
     companion object {
         private const val PREFS = "handsoff"
+        private const val SETUP_STARTED = "setup_started"
         private const val REQUEST_ID = "request_id"
         private const val ACCOUNTS_LISTED = "accounts_listed"
         private const val ENROLLED_BINDING = "enrolled_binding"
@@ -378,8 +404,16 @@ class HandsOffActivity : SimpleScreen() {
             return id
         }
 
+        private fun discardRequest(context: Context, id: String) {
+            val p = prefs(context)
+            if (id.isEmpty() || p.getString(REQUEST_ID, "") != id) return
+            File(ctlDir(context), REQUEST_FILE).delete()
+            p.edit().remove(REQUEST_ID).apply()
+        }
+
         fun open(context: Context) {
-            context.startActivity(Intent(context, HandsOffActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            context.startActivity(Intent(context, HandsOffActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
         }
     }
 }

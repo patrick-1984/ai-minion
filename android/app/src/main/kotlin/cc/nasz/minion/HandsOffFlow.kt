@@ -14,7 +14,7 @@ import cc.nasz.minion.shared.str
  * One action per step; nothing to tick or confirm in Minion. Pure Kotlin.
  */
 internal object HandsOffFlow {
-    enum class Step { HUB_CODE, CONTROLLER, DEVICE_CONTROL, CHECK, ACCOUNTS, OWNER, ENROLL, READY, BLOCKED }
+    enum class Step { INTRO, HUB_CODE, CONTROLLER, DEVICE_CONTROL, CHECK, ACCOUNTS, OWNER, ENROLL, READY, BLOCKED }
 
     /** The Hub's answer (handsoff-code.json), null while there is none for the current request. */
     data class Code(
@@ -42,12 +42,14 @@ internal object HandsOffFlow {
         val deviceControlPaired: Boolean,
         val check: Check?,
         val nowMs: Long,
+        val setupStarted: Boolean = false,
     )
 
     data class View(val step: Step, val reason: String = "")
 
     fun step(f: Facts): View {
         if (f.ready) return View(Step.READY)
+        if (!f.setupStarted) return View(Step.INTRO)
         val code = f.code ?: return View(Step.HUB_CODE)
         when (code.result) {
             "unsupported", "refused" -> return View(Step.BLOCKED, code.reason.ifEmpty { "the Hub cannot make this device hands-off" })

@@ -27,11 +27,11 @@ authorized to operate this Worker.
    private to the app. Its sessions count as hidden, and a Hub administrator
    can disable them.
 
-To install apps with nobody at the device, make it hands-off from the app
-(**Set up this device** > **Make this device hands-off**, or **Make hands-off**
-on its Worker page in the Hub); a new device can also be enrolled during its
-first setup with the Hub's provisioning QR code. See
-[Dedicated Android devices](../docs/guides/android-dedicated-devices.md).
+Personal use needs no device controller or debugging connection. Android asks for
+confirmation when you install a new app. Minion can request silent updates for
+eligible apps it installed. See [Installing Android apps](../docs/guides/android-apps.md).
+
+For managed devices, see [Optional managed installs](../docs/guides/android-dedicated-devices.md).
 
 **Scan QR code** is shown only on a device with a camera (not on an Android
 TV without one). It asks only for the camera when it opens, reads QR codes
