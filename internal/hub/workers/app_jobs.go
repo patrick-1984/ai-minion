@@ -86,6 +86,9 @@ type AppJobs struct {
 	mu sync.Mutex
 	// ctl serves the controller kinds (SetController); nil refuses them.
 	ctl atomic.Pointer[controllerPart]
+	// preset assigns and delivers the Unattended preset at enrollment
+	// (SetPresetDelivery).
+	preset atomic.Pointer[PresetDelivery]
 }
 
 // NewAppJobs returns the service. authority nil refuses every authorize

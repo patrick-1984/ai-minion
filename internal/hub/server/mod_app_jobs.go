@@ -69,6 +69,9 @@ func initAppJobs(_ context.Context, env *Env) error {
 	if id, err := Require[*hubid.Service](env); err == nil {
 		aj.SetController(st, hubSigner(id), time.Now)
 		svc.SetControllerV1(true)
+		if pd, err := Require[*workers.PresetDelivery](env); err == nil {
+			aj.SetPresetDelivery(pd)
+		}
 	}
 	if err := aj.Bind(svc); err != nil {
 		return fmt.Errorf("bind the app install jobs: %w", err)

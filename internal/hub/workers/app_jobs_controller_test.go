@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/controllerauth"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
@@ -28,6 +29,7 @@ type fakeControllerStore struct {
 	mu       sync.Mutex
 	bindings map[string]store.ControllerBindingRow // by secret hash
 	ctl      map[string]store.AndroidControllerRow
+	presets  []store.ControllerPreset
 }
 
 func (f *fakeControllerStore) AndroidController(_ context.Context, w string) (store.AndroidControllerRow, bool, error) {
@@ -38,26 +40,27 @@ func (f *fakeControllerStore) AndroidController(_ context.Context, w string) (st
 }
 
 func (f *fakeControllerStore) ClaimControllerBinding(_ context.Context, hash, owner string, now time.Time, c store.AndroidControllerRow,
-	audit func(store.Execer) error) (store.AndroidControllerRow, error) {
+	preset store.ControllerPreset, audit func(store.Execer) error) (store.AndroidControllerRow, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, ok := f.bindings[hash]
 	if !ok || !b.UsedAt.IsZero() || now.After(b.ExpiresAt) || b.OwnerID != owner {
-		return c, store.ErrControllerBindingInvalid
+		return c, false, store.ErrControllerBindingInvalid
 	}
 	if _, ok := f.ctl[c.WorkerID]; ok {
-		return c, store.ErrControllerEnrolled
+		return c, false, store.ErrControllerEnrolled
 	}
 	if audit != nil {
 		if err := audit(nil); err != nil {
-			return c, err
+			return c, false, err
 		}
 	}
 	b.UsedAt, b.WorkerID = now, c.WorkerID
 	f.bindings[hash] = b
 	c.BindingID = b.ID
 	f.ctl[c.WorkerID] = c
-	return c, nil
+	f.presets = append(f.presets, preset)
+	return c, preset.Apply, nil
 }
 
 type ctlHub struct {
@@ -138,6 +141,9 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 		t.Fatalf("no controller part: %+v", ans)
 	}
 	aj.SetController(cs, hub.signer(), nil)
+	var delivered []string
+	aj.SetPresetDelivery(&PresetDelivery{HubHidden: func() string { return config.HiddenSessionsUserControlled },
+		Deliver: func(id string) { delivered = append(delivered, id) }})
 
 	// Another Hub's root is refused.
 	other := enroll
@@ -160,6 +166,11 @@ func TestControllerEnrollAuthorizeAndVerify(t *testing.T) {
 	}
 	if len(au.events) != 1 || au.events[0].Action != AuditActionControllerEnroll {
 		t.Fatalf("audit = %+v", au.events)
+	}
+	// Gate B finding 2: the enrollment assigned the Unattended preset once
+	// and delivered it to the device.
+	if len(cs.presets) != 1 || !cs.presets[0].Apply || !cs.presets[0].HiddenUserControlled || len(delivered) != 1 || delivered[0] != worker {
+		t.Fatalf("preset = %+v, delivered = %v", cs.presets, delivered)
 	}
 
 	// The job: routed with intent install by alice.

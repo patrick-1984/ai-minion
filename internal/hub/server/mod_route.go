@@ -37,7 +37,8 @@ func init() {
 // Hub answers them with unsupported_op; it never routes pipe_send past the
 // broker, which would skip the limits, the budget and the history.
 func registerRouteModule(r *Registry) {
-	if err := r.Register("route", routeModuleOrder, initRoute, DeclaresService[*workers.Router]()); err != nil {
+	if err := r.Register("route", routeModuleOrder, initRoute, DeclaresService[*workers.Router](),
+		DeclaresService[*workers.PresetDelivery]()); err != nil {
 		panic(err)
 	}
 }
@@ -207,6 +208,11 @@ func initRoute(ctx context.Context, env *Env) error {
 	// a legacy Ask migrated by the assignment is delivered live (hub.policy).
 	if err := api.RegisterWorkerAppUpdate(handlers, st, delivery.Deliver); err != nil {
 		return fmt.Errorf("route: %w", err)
+	}
+	// A controller enrollment assigns the Unattended preset and delivers it
+	// the same way (gate B finding 2; the app jobs module takes it).
+	if err := Provide(env, &workers.PresetDelivery{HubHidden: hubPolicy, Deliver: delivery.Deliver}); err != nil {
+		return err
 	}
 	if err := api.RegisterWorkerUnattended(handlers, st, api.WorkerUnattendedDeps{
 		HubHidden: hubPolicy,

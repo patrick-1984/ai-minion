@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/controllerauth"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
@@ -43,7 +44,7 @@ const AuditActionControllerEnroll = "controller_enroll"
 type ControllerStore interface {
 	AndroidController(ctx context.Context, workerID string) (store.AndroidControllerRow, bool, error)
 	ClaimControllerBinding(ctx context.Context, secretHash, ownerID string, now time.Time, c store.AndroidControllerRow,
-		audit func(store.Execer) error) (store.AndroidControllerRow, error)
+		preset store.ControllerPreset, audit func(store.Execer) error) (store.AndroidControllerRow, bool, error)
 }
 
 var _ ControllerStore = (*store.Store)(nil)
@@ -58,6 +59,21 @@ type controllerPart struct {
 	sign HubSigner
 	now  func() time.Time
 }
+
+// PresetDelivery is how an enrollment assigns the Unattended preset (gate B
+// finding 2): HubHidden is the Hub setting hidden_sessions as it applies now
+// and Deliver sends a changed preset to the connected Worker (hub.policy,
+// workers.PolicyDelivery). The route module provides it.
+type PresetDelivery struct {
+	HubHidden func() string
+	Deliver   func(workerID string)
+}
+
+// SetPresetDelivery makes a controller enrollment assign and deliver the
+// Unattended preset; without it the enrollment assigns it without the live
+// delivery (the device applies it at its next connect) and with the Hub's
+// hidden-session setting taken as not user_controlled.
+func (a *AppJobs) SetPresetDelivery(p *PresetDelivery) { a.preset.Store(p) }
 
 // SetController enables the controller kinds of app_job_v1; without it they
 // are refused (an older Hub's behaviour: the Worker falls back as the
@@ -111,8 +127,17 @@ func (a *AppJobs) enroll(ctx context.Context, w store.WorkerRow, args proto.AppJ
 				Outcome: "ok", Detail: "key=" + keyID[:16]})
 		}
 	}
-	_, err = c.st.ClaimControllerBinding(actx, controllerauth.HashBinding(p.Binding), w.OwnerID, c.now(),
-		store.AndroidControllerRow{WorkerID: w.ID, KeySPKI: p.Key, KeyID: keyID, VersionCode: p.VersionCode, HubRoot: p.HubRoot}, recordAudit)
+	// The dedicated device gets the Unattended preset with the enrollment,
+	// under the authority of the administrator who made the QR code
+	// (gate B finding 2); explicit choices are kept.
+	preset := store.ControllerPreset{Apply: true}
+	pd := a.preset.Load()
+	if pd != nil && pd.HubHidden != nil {
+		preset.HiddenUserControlled = pd.HubHidden() == config.HiddenSessionsUserControlled
+	}
+	_, changed, err := c.st.ClaimControllerBinding(actx, controllerauth.HashBinding(p.Binding), w.OwnerID, c.now(),
+		store.AndroidControllerRow{WorkerID: w.ID, KeySPKI: p.Key, KeyID: keyID, VersionCode: p.VersionCode, HubRoot: p.HubRoot},
+		preset, recordAudit)
 	switch {
 	case errors.Is(err, store.ErrControllerBindingInvalid):
 		return refuse(proto.ControllerBindingInvalid, "the provisioning code is unknown, used, expired or for another owner")
@@ -121,6 +146,9 @@ func (a *AppJobs) enroll(ctx context.Context, w store.WorkerRow, args proto.AppJ
 	case err != nil:
 		a.log.Error("workers: controller enrollment failed", "error", err.Error())
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
+	}
+	if changed && pd != nil && pd.Deliver != nil {
+		pd.Deliver(w.ID)
 	}
 	return proto.AppJobAnswer{Allowed: true, Controller: "enrolled"}, nil
 }
