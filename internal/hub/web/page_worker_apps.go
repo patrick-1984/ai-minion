@@ -291,6 +291,16 @@ func handleWorkerAppsInstall(w http.ResponseWriter, r *http.Request, t target) {
 		// One explicit Install means install (AND-15): a new app or an update,
 		// no tick and no second question.
 		args := ops.AppInstallArgsFor(t.worker.ID, path, ops.AppInstallIntentInstall)
+		if digest == "" {
+			// A file the listing did not hash within its budget: the
+			// Worker hashes it now, so the install is still bound to the
+			// chosen bytes (recheck residual 03).
+			var st ops.AppInstallStatus
+			if err := t.c.CallOp(r, ops.OpAppInstallStatus, ops.AppInstallStatusArgs{WorkerID: t.worker.ID, Hash: path}, &st); err == nil &&
+				st.Hashed != nil && st.Hashed.Path == path {
+				digest = st.Hashed.SHA256
+			}
+		}
 		args.SHA256 = digest
 		// The form's submission id: a repeated POST of the same form (a
 		// double click, a retry) answers with the same job (AND-06).

@@ -46,13 +46,34 @@ const (
 	AppInstallControllerAuthorized = "authorized"
 	AppInstallControllerVerified   = "verified"
 	AppInstallControllerUnverified = "unverified"
+	// AppInstallControllerExpected: routed to a Worker whose controller the
+	// Hub enrolled; installed is reported only once the delivered result
+	// says whether the controller ran it (then its proof is needed) or not
+	// (ordinary). AppInstallControllerRequired: an explicitly unattended job,
+	// installed only with the controller's proof (recheck residual 06).
+	AppInstallControllerExpected = "expected"
+	AppInstallControllerRequired = "required"
+	// AppInstallControllerOrdinary: an expected job whose result came without
+	// a controller (the ordinary installer ran it).
+	AppInstallControllerOrdinary = "ordinary"
 )
+
+// AppInstallManaged reports whether a job with controller state c is a
+// managed job: its digest is bound at submission only, never taken from
+// the Worker's first report (recheck residual 03).
+func AppInstallManaged(c string) bool {
+	switch c {
+	case AppInstallControllerExpected, AppInstallControllerRequired, AppInstallControllerAuthorized:
+		return true
+	}
+	return false
+}
 
 // MarkAppInstallManaged records that the Hub signed a managed authorization
 // for the job: from now on its completion needs the controller's proof.
 func (s *Store) MarkAppInstallManaged(ctx context.Context, workerID, jobID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE app_install_jobs SET controller = ? WHERE worker_id = ? AND job_id = ? AND controller = ''`,
-		AppInstallControllerAuthorized, workerID, jobID)
+	_, err := s.db.ExecContext(ctx, `UPDATE app_install_jobs SET controller = ? WHERE worker_id = ? AND job_id = ?
+		AND controller IN ('', ?, ?)`, AppInstallControllerAuthorized, workerID, jobID, AppInstallControllerExpected, AppInstallControllerRequired)
 	if err != nil {
 		return fmt.Errorf("store: mark a managed app install job: %w", err)
 	}
@@ -187,8 +208,12 @@ func (s *Store) BindAppInstallJob(ctx context.Context, workerID, submissionID, j
 		}
 		found = true
 		if sha256 != "" {
-			_, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET sha256 = ? WHERE worker_id = ? AND job_id = ? AND sha256 = ''`,
-				strings.ToLower(sha256), workerID, jobID)
+			// A managed job keeps the digest bound at submission (none:
+			// never authorized); only an ordinary job takes the first
+			// reported one (recheck residual 03).
+			_, err := tx.ExecContext(ctx, `UPDATE app_install_jobs SET sha256 = ? WHERE worker_id = ? AND job_id = ? AND sha256 = ''
+				AND controller NOT IN (?, ?, ?)`,
+				strings.ToLower(sha256), workerID, jobID, AppInstallControllerExpected, AppInstallControllerRequired, AppInstallControllerAuthorized)
 			return err
 		}
 		return nil
@@ -211,14 +236,15 @@ func (s *Store) PutPendingAppInstallJob(ctx context.Context, r AppInstallJobRow)
 	}
 	now := time.Now()
 	_, err := s.db.ExecContext(ctx, `INSERT INTO app_install_jobs (worker_id, job_id, owner_id, actor, acting_as, source,
-		principal_kind, user_id, actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		principal_kind, user_id, actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, updated_at, controller)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (worker_id, job_id) DO UPDATE SET owner_id = excluded.owner_id, actor = excluded.actor,
 		acting_as = excluded.acting_as, source = excluded.source, principal_kind = excluded.principal_kind,
 		user_id = excluded.user_id, actor_id = excluded.actor_id, key_id = excluded.key_id, grant_ids = excluded.grant_ids,
-		sha256 = excluded.sha256, intent = excluded.intent, updated_at = excluded.updated_at`,
+		sha256 = excluded.sha256, intent = excluded.intent, updated_at = excluded.updated_at, controller = excluded.controller`,
 		r.WorkerID, AppInstallPendingPrefix+r.SubmissionID, r.OwnerID, r.Actor, r.ActingAs, r.Source, r.PrincipalKind, r.UserID,
-		r.ActorID, r.KeyID, strings.Join(r.GrantIDs, ","), strings.ToLower(r.SHA256), r.SubmissionID, r.Intent, now.UnixMilli(), now.UnixMilli())
+		r.ActorID, r.KeyID, strings.Join(r.GrantIDs, ","), strings.ToLower(r.SHA256), r.SubmissionID, r.Intent, now.UnixMilli(), now.UnixMilli(),
+		r.Controller)
 	if err != nil {
 		return fmt.Errorf("store: record a pending app install job: %w", err)
 	}

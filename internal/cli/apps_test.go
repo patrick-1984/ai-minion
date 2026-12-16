@@ -231,6 +231,10 @@ func TestAppsInstallWait(t *testing.T) {
 				return json.Marshal(ops.AppInstallResult{JobID: "j1", RequestID: "j1", Phase: ops.AppJobQueued, Outcome: ops.AppInstallInstalling})
 			}
 			var a ops.AppInstallStatusArgs
+			if json.Unmarshal(args, &a) == nil && a.Hash != "" {
+				// The digest asked before the install (recheck residual 03).
+				return json.Marshal(ops.AppInstallStatus{Hashed: &ops.AppInstallFile{Path: a.Hash, Size: 1, SHA256: strings.Repeat("ab", 32)}})
+			}
 			if json.Unmarshal(args, &a) != nil || a.ID != "j1" || a.WorkerID != worker {
 				t.Errorf("status args = %s", args)
 			}

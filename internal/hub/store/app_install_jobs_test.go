@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -94,5 +95,42 @@ func TestPendingAppInstallJobs(t *testing.T) {
 	_ = s.RetireAppInstallPending(ctx, wid, "sub")
 	if _, ok, _ := s.AppInstallJob(ctx, wid, "j9"); !ok {
 		t.Fatal("retiring removed a bound record")
+	}
+}
+
+// Recheck residual 03: a managed job's digest is the one bound at
+// submission; the Worker's first report never fills it in. An ordinary job
+// still takes it.
+func TestManagedJobKeepsTheBoundDigest(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	cvUser(t, s, "usr-a", "user", true)
+	wid := "0190a0a0-0000-7000-8000-0000000000ad"
+	cvWorker(t, s, 1, wid, "usr-a", true)
+	reported := strings.Repeat("cd", 32)
+	for _, c := range []struct{ sub, controller, want string }{
+		{"s-exp", AppInstallControllerExpected, ""}, {"s-req", AppInstallControllerRequired, ""}, {"s-ord", "", reported},
+	} {
+		if err := s.PutPendingAppInstallJob(ctx, AppInstallJobRow{WorkerID: wid, OwnerID: "usr-a", Actor: "user:usr-a",
+			PrincipalKind: "user", SubmissionID: c.sub, Controller: c.controller}); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := s.BindAppInstallJob(ctx, wid, c.sub, "job-"+c.sub, reported); err != nil || !ok {
+			t.Fatalf("%s: bind = %v, %v", c.sub, ok, err)
+		}
+		row, _, _ := s.AppInstallJob(ctx, wid, "job-"+c.sub)
+		if row.SHA256 != c.want || row.Controller != c.controller {
+			t.Fatalf("%s: row = %+v", c.sub, row)
+		}
+	}
+	if err := s.MarkAppInstallManaged(ctx, wid, "job-s-exp"); err != nil {
+		t.Fatal(err)
+	}
+	if row, _, _ := s.AppInstallJob(ctx, wid, "job-s-exp"); row.Controller != AppInstallControllerAuthorized {
+		t.Fatalf("expected -> authorized: %+v", row)
 	}
 }

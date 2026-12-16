@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -300,3 +301,35 @@ func TestInstallBindsTheChosenDigest(t *testing.T) {
 		t.Fatalf("chosen file = %+v", j)
 	}
 }
+
+// Recheck residual 03: a file the listing did not hash within its budget is
+// hashed on demand (app_install_status hash) for the install.
+func TestStatusHashesOneFileOnDemand(t *testing.T) {
+	f := newAppFixture(t)
+	f.apk(t, "big/n.apk", []byte("PK\x03\x04 on demand"))
+	var st ops.AppInstallStatus
+	budget := int64(0)
+	if sum := f.a.listDigest(nil, "big/n.apk", fakeFileInfo{size: 20}, &budget); sum != "" {
+		t.Fatalf("hashed beyond the budget: %s", sum)
+	}
+	res, err := f.a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{Hash: "big/n.apk"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st = res.(ops.AppInstallStatus)
+	if st.Hashed == nil || st.Hashed.Path != "big/n.apk" || st.Hashed.SHA256 != payloadDigest([]byte("PK\x03\x04 on demand")) {
+		t.Fatalf("hashed = %+v", st.Hashed)
+	}
+	if _, err := f.a.handleStatus(context.Background(), appRequest(ops.OpAppInstallStatus, ops.AppInstallStatusArgs{Hash: "none.apk"})); err == nil {
+		t.Fatal("a missing file was hashed")
+	}
+}
+
+type fakeFileInfo struct{ size int64 }
+
+func (f fakeFileInfo) Name() string       { return "n.apk" }
+func (f fakeFileInfo) Size() int64        { return f.size }
+func (f fakeFileInfo) Mode() fs.FileMode  { return 0o600 }
+func (f fakeFileInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeFileInfo) IsDir() bool        { return false }
+func (f fakeFileInfo) Sys() any           { return nil }

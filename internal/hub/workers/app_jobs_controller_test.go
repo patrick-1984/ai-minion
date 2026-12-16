@@ -402,7 +402,7 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 
 	// The Router recorded the submission before forwarding; the answer
 	// with the job id has not come back yet.
-	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall, ""); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-m", ops.AppInstallIntentInstall, strings.Repeat("ab", 32), false); err != nil {
 		t.Fatal(err)
 	}
 	digest := strings.Repeat("ab", 32)
@@ -432,7 +432,7 @@ func TestManagedAuthorizeBeforeTheRoutedAnswer(t *testing.T) {
 	// authorized only for those bytes; a replacement staged in its place is
 	// refused, even though its facts are otherwise valid.
 	chosen := strings.Repeat("12", 32)
-	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-d", ops.AppInstallIntentInstall, chosen); err != nil {
+	if err := aj.RecordPending(ctx, w.ID, authz.NewSessionPrincipal(owner), "", authz.FileBasis{}, "sub-d", ops.AppInstallIntentInstall, chosen, false); err != nil {
 		t.Fatal(err)
 	}
 	swapped := facts

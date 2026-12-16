@@ -505,6 +505,11 @@ type AppInstallStatusArgs struct {
 	// Cursor the NextCursor of the page before (AND-36).
 	Dir    string `json:"dir,omitempty"`
 	Cursor string `json:"cursor,omitempty"`
+	// Hash names one APK (relative to the Minion files folder) the Worker
+	// hashes now, whatever the listing's budget; the result then has Hashed
+	// (recheck residual 03: an install always names the chosen file's
+	// digest). Needs proto.FeatureAppInstallJobsV1.
+	Hash string `json:"hash,omitempty"`
 }
 
 // Validate checks the Worker id, the job id, the folder and the cursor.
@@ -517,6 +522,15 @@ func (a AppInstallStatusArgs) Validate() error {
 	}
 	if len(a.Cursor) > AppInstallMaxCursor {
 		return invalid("cursor", "is longer than %d bytes", AppInstallMaxCursor)
+	}
+	if a.Hash != "" {
+		if err := ValidAppInstallPath(a.Hash); err != nil {
+			var ae *ArgumentError
+			if errors.As(err, &ae) {
+				return invalid("hash", "%s", ae.Reason)
+			}
+			return err
+		}
 	}
 	return ValidAppInstallDir(a.Dir)
 }
@@ -585,6 +599,9 @@ type AppInstallStatus struct {
 	Jobs []AppInstallResult `json:"jobs,omitempty"`
 	// Job is the job the arguments named by id.
 	Job *AppInstallResult `json:"job,omitempty"`
+	// Hashed is the file Hash named with its size and digest (nil without
+	// Hash, or from a Worker that does not hash on demand).
+	Hashed *AppInstallFile `json:"hashed,omitempty"`
 	// AppError is a storage or dispatch error the app reported (AND-41).
 	AppError string `json:"app_error,omitempty"`
 	// Installer is the Android installer of record of the Minion app (API

@@ -86,3 +86,27 @@ func TestAppsInstallUnattended(t *testing.T) {
 		t.Fatalf("args = %s", c.Args)
 	}
 }
+
+// Recheck residual 03: without --sha256 the CLI asks the Worker for the
+// file's digest first and installs bound to it.
+func TestAppsInstallAsksForTheDigest(t *testing.T) {
+	id := ops.NewUUIDv7()
+	sum := strings.Repeat("cd", 32)
+	b := &fakeOpsBackend{call: func(op string, args json.RawMessage) (json.RawMessage, error) {
+		if op == ops.OpAppInstallStatus {
+			var a ops.AppInstallStatusArgs
+			if json.Unmarshal(args, &a) != nil || a.Hash != "dir/n.apk" || a.WorkerID != id {
+				t.Errorf("status args = %s", args)
+			}
+			return json.Marshal(ops.AppInstallStatus{Hashed: &ops.AppInstallFile{Path: a.Hash, Size: 3, SHA256: sum}})
+		}
+		return json.Marshal(ops.AppInstallResult{Outcome: ops.AppInstallInstalling})
+	}}
+	if out, err := runDevice(t, appsDeps(b), "apps", "install", "--target", id, "dir/n.apk", "--unattended"); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	var a ops.AppInstallArgs
+	if c := b.last(t); c.Op != ops.OpAppInstall || json.Unmarshal(c.Args, &a) != nil || a.SHA256 != sum || a.APKPath() != "dir/n.apk" {
+		t.Fatalf("install args = %s", c.Args)
+	}
+}
