@@ -242,6 +242,9 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		// The Worker's own restrictions, so the Hub names the side of a
 		// refusal (AND-25).
 		f.LocalPreviewOnly, f.NewSessionsOff = policy.LocalPreviewOnly(), !policy.NewSessionsAllowed()
+		if fs := ex.Files(); fs != nil && fs.Announce() {
+			f.FileTransfer = fs.Mode()
+		}
 		return f
 	}
 	dbg := setupDebugRemote(log, s, ex)
@@ -260,6 +263,12 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 		devStatus = diag.NewWatcher(s.StateDir, 0)
 	}
 	ldiag := newLinkDiag(journal, devStatus, log)
+	ldiag.fileMode = func() string {
+		if fs := ex.Files(); fs != nil && fs.Announce() {
+			return fs.Mode()
+		}
+		return ""
+	}
 	if su != nil {
 		su.planned = ldiag.Planned
 	}
@@ -318,7 +327,8 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			rcv.WelcomeStored(w.WorkerID, w.OwnerID, hubPub, w.Pending)
 			// The app of this build reads the Unattended preset (C1).
 			if hubPol != nil && !w.Pending {
-				if _, err := WriteHubPolicyFile(s.StateDir, HubPolicyValues{Unattended: w.Policy.Unattended, MigrateAsk: w.Policy.MigrateAsk}, time.Now()); err != nil {
+				if _, err := WriteHubPolicyFile(s.StateDir, HubPolicyValues{Unattended: w.Policy.Unattended, MigrateAsk: w.Policy.MigrateAsk,
+					FilesSend: w.Policy.FilesSend, FilesReceive: w.Policy.FilesReceive}, time.Now()); err != nil {
 					log.Warn("cannot keep the Hub policy for the app", "error", err.Error())
 				}
 			}

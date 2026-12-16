@@ -37,6 +37,10 @@ const (
 	// changes in between are sent together (the app may rewrite the file
 	// for every heartbeat).
 	statusEvery = 5 * time.Second
+	// fileModeEvery is how often the Worker's own file switch is read for a
+	// change to report live (gate finding 24); the switch lives in the
+	// config file, which another process writes.
+	fileModeEvery = 2 * time.Second
 )
 
 // linkDiag implements [ConnDiag].
@@ -49,6 +53,13 @@ type linkDiag struct {
 	cur *Link
 	// kick wakes the status sender.
 	kick chan struct{}
+	// sendFn replaces the call to the Hub (tests).
+	sendFn func(ctx context.Context, l *Link, args proto.DiagReportArgs) error
+	// fileMode reads the Worker's own file switch now ("" when it has no
+	// file transfer end); nil reports none. fileEvery replaces
+	// fileModeEvery (tests).
+	fileMode  func() string
+	fileEvery time.Duration
 }
 
 // newLinkDiag returns the diagnostics of a Worker. j may be nil (no journal:
@@ -97,34 +108,78 @@ func (d *linkDiag) Welcomed(l *Link) {
 	d.mu.Lock()
 	d.cur = l
 	d.mu.Unlock()
-	var prev string
-	var tail []proto.DiagRecord
+	var pending []diag.PendingReplay
 	if d.j != nil {
 		d.j.SetConn(l.Conn.ID)
-		prev, tail = d.j.Replay(*l.Conn)
+		// The tails of earlier connections stay pending until the Hub
+		// acknowledged them: a reconnect that ends first loses nothing.
+		pending = d.j.Begin(*l.Conn)
 		d.j.Append("connected", l.Restricted, "")
-		// The tail is sent once: whatever happens to the report, the next
-		// connection replays what follows this one.
-		d.j.Connected(*l.Conn)
 	}
 	if !l.Welcome.DiagReportV1 {
 		return
 	}
+	// The first report states the device status and the restriction this
+	// connection negotiated after its hello (AND-29).
 	args := proto.DiagReportArgs{Conn: l.Conn.ID}
-	if len(tail) > 0 {
-		args.ReplayConn, args.Replay = prev, tail
-	}
 	if st := d.currentStatus(); st != nil {
 		args.AndroidStatus = &st
 	}
+	if l.Restricted != "" {
+		r := l.Restricted
+		args.UsageRestricted = &r
+	}
+	// The hello stated the file switch; a change from now on is reported.
+	if d.fileMode != nil {
+		go d.serveFileMode(l, d.fileMode())
+	}
 	go func() {
-		if args.ReplayConn != "" || args.AndroidStatus != nil {
-			ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
-			d.send(ctx, l, args)
-			cancel()
+		ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
+		if args.AndroidStatus != nil || args.UsageRestricted != nil {
+			_ = d.send(ctx, l, args)
 		}
+		for _, p := range pending {
+			if len(p.Records) == 0 {
+				if d.j != nil {
+					d.j.Ack(p.Conn)
+				}
+				continue
+			}
+			if d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, ReplayConn: p.Conn, Replay: p.Records}) == nil && d.j != nil {
+				d.j.Ack(p.Conn)
+			}
+		}
+		cancel()
 		d.serveStatus(l)
 	}()
+}
+
+// serveFileMode reports every change of the Worker's own file switch on l
+// until l ends (gate finding 24); last is the value the hello stated.
+func (d *linkDiag) serveFileMode(l *Link, last string) {
+	every := d.fileEvery
+	if every <= 0 {
+		every = fileModeEvery
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-l.Context().Done():
+			return
+		case <-t.C:
+		}
+		m := d.fileMode()
+		if m == "" || m == last {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
+		err := d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, FileTransfer: &m})
+		cancel()
+		if err == nil {
+			last = m
+		}
+	}
 }
 
 // currentStatus is the device status to report, nil without one.
@@ -150,7 +205,7 @@ func (d *linkDiag) serveStatus(l *Link) {
 				continue
 			}
 			ctx, cancel := context.WithTimeout(l.Context(), diagReportTimeout)
-			d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, AndroidStatus: &st})
+			_ = d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, AndroidStatus: &st})
 			cancel()
 			select {
 			case <-l.Context().Done():
@@ -163,12 +218,17 @@ func (d *linkDiag) serveStatus(l *Link) {
 
 // send makes one report on l. It speaks as the Worker identity of the
 // connection; a failure is logged at debug level only.
-func (d *linkDiag) send(ctx context.Context, l *Link, args proto.DiagReportArgs) {
+func (d *linkDiag) send(ctx context.Context, l *Link, args proto.DiagReportArgs) error {
+	if d.sendFn != nil {
+		return d.sendFn(ctx, l, args)
+	}
 	cc := NewCallClient(CallConfig{Timeout: diagReportTimeout})
 	cc.cur = l
-	if err := cc.Do(withoutCallKey(ctx), proto.OpDiagReportV1, args, nil); err != nil && d.log != nil {
+	err := cc.Do(withoutCallKey(ctx), proto.OpDiagReportV1, args, nil)
+	if err != nil && d.log != nil {
 		d.log.Debug("cannot send diagnostics to the Hub", "error", err.Error())
 	}
+	return err
 }
 
 // Closing implements [ConnDiag]: the planned close is journaled first, then
@@ -178,7 +238,7 @@ func (d *linkDiag) Closing(ctx context.Context, l *Link, reason string) {
 	if l.Conn == nil || !l.Welcome.DiagReportV1 {
 		return
 	}
-	d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, Closing: &proto.DiagClosing{Reason: reason, WithinSeconds: int(closingStopWithin / time.Second)}})
+	_ = d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, Closing: &proto.DiagClosing{Reason: reason, WithinSeconds: int(closingStopWithin / time.Second)}})
 }
 
 // Planned announces a close that follows later (an update the app installs,
@@ -193,7 +253,7 @@ func (d *linkDiag) Planned(reason string, within time.Duration) {
 	}
 	ctx, cancel := context.WithTimeout(l.Context(), closeNoticeTimeout)
 	defer cancel()
-	d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, Closing: &proto.DiagClosing{Reason: reason, WithinSeconds: int(within / time.Second)}})
+	_ = d.send(ctx, l, proto.DiagReportArgs{Conn: l.Conn.ID, Closing: &proto.DiagClosing{Reason: reason, WithinSeconds: int(within / time.Second)}})
 }
 
 // Ended implements [ConnDiag].

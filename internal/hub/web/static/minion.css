@@ -1707,3 +1707,13 @@ dialog.qr-dialog::backdrop { background: rgba(0, 0, 0, 0.85); }
 #diag-panel [aria-labelledby="diag-device-h"] td:nth-child(4) { min-width: 20ch; }
 #diag-panel :is([data-diag-records], details .table) td:is(:nth-child(3), :nth-child(4)),
 #diag-panel [aria-labelledby="diag-device-h"] td:is(:nth-child(1), :nth-child(2), :nth-child(3)) { min-width: 12ch; overflow-wrap: break-word; }
+/* The Version cell of an outdated Worker (AND-38): Update and Update now side by side, the restart impact and the
+   progress each on their own line in small text, and a column wide enough to read them; the hidden words of the
+   row stay inside the table's scroll box instead of widening the page. */
+.worker-table td[data-label="Version"]:has(> [data-restart-impact], > [data-update-progress]) { min-width: 24ch; }
+.worker-table td[data-label="Version"] > form.row-actions { display: inline-flex; vertical-align: middle; margin: 4px 4px 0 0; }
+.worker-table td[data-label="Version"] .btn { white-space: nowrap; }
+.worker-table td[data-label="Version"] > :is([data-restart-impact], [data-update-progress]) { display: block; margin-top: 6px;
+  font-size: 12px; line-height: 1.45; }
+.worker-table .worker-sessions > summary { overflow-wrap: normal; }
+.table-wrap:has(> .worker-table) { position: relative; }

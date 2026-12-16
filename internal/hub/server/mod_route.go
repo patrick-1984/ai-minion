@@ -104,6 +104,7 @@ func initRoute(ctx context.Context, env *Env) error {
 		WorkerAppUpdate: st,
 		// The Unattended preset (contract C1), listed for the Worker page.
 		WorkerUnattended: st,
+		HubFiles:         hubFileRule(settings, st),
 		Codes:            &workers.SessionCodes{Store: st, Log: cfg.logger()},
 	})
 	if err != nil {
@@ -192,6 +193,16 @@ func initRoute(ctx context.Context, env *Env) error {
 	deliveryCtx, stopDelivery := context.WithCancel(context.Background())
 	env.OnStop(func(context.Context) error { stopDelivery(); return nil })
 	delivery := workers.NewPolicyDelivery(deliveryCtx, st, reg, cfg.logger())
+	// Gate finding 24: the Hub's side of file transfer reaches the app too,
+	// and a change of the Hub-wide policy is offered to every Android Worker.
+	delivery.UseFiles(hubFileRule(settings, st))
+	settings.OnChange([]string{config.KeyFileTransferPolicy}, nil, func(ctx context.Context, _ *config.Resolver) error {
+		if err := st.BumpAndroidPolicyRevisions(ctx); err != nil {
+			return err
+		}
+		delivery.DeliverAll()
+		return nil
+	})
 	// How the Hub updates a Worker (v0.24.0, AND-37/38): administrators only;
 	// a legacy Ask migrated by the assignment is delivered live (hub.policy).
 	if err := api.RegisterWorkerAppUpdate(handlers, st, delivery.Deliver); err != nil {
@@ -274,4 +285,23 @@ func complianceMonitor(env *Env) *compliance.Monitor {
 		return o.Compliance
 	}
 	return nil
+}
+
+// hubFileRule is the Hub's side of file transfer for one Worker (gate
+// finding 24): the Hub-wide file_transfer_policy, read live (a value that
+// does not resolve counts as off, as the transfer service reads it), with the
+// Hub's per-Worker mode.
+func hubFileRule(settings *SettingsService, st *store.Store) func(ctx context.Context, workerID string) (ops.HubFileRule, error) {
+	resolver := settings.Resolver()
+	return func(ctx context.Context, workerID string) (ops.HubFileRule, error) {
+		policy := ops.FileModeOff
+		if r, err := resolver.Resolve(config.KeyFileTransferPolicy); err == nil && r.Value != "" {
+			policy = r.Value
+		}
+		mode, err := st.WorkerFileMode(ctx, workerID)
+		if err != nil {
+			return ops.HubFileRule{}, err
+		}
+		return ops.HubFileRuleOf(policy, mode), nil
+	}
 }

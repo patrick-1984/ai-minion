@@ -21,7 +21,17 @@ type memDiagStore struct {
 	status   []byte
 	statusAt time.Time
 	last     []byte
+	earlier  []byte
 	lastSeen int64
+}
+
+func (m *memDiagStore) SaveWorkerEarlierDisconnects(_ context.Context, _, owner string, recs []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if owner == m.owner {
+		m.earlier = recs
+	}
+	return nil
 }
 
 func (m *memDiagStore) SaveWorkerDeviceStatus(_ context.Context, _, owner string, st []byte, at time.Time) error {
@@ -48,7 +58,7 @@ func (m *memDiagStore) WorkerDiag(_ context.Context, _, owner string) (store.Wor
 	if owner != m.owner {
 		return store.WorkerDiagRow{}, nil
 	}
-	return store.WorkerDiagRow{DeviceStatus: m.status, DeviceStatusAt: m.statusAt, LastDisconnect: m.last}, nil
+	return store.WorkerDiagRow{DeviceStatus: m.status, DeviceStatusAt: m.statusAt, LastDisconnect: m.last, EarlierDisconnects: m.earlier}, nil
 }
 
 func (m *memDiagStore) WorkerByID(_ context.Context, id string) (store.WorkerRow, error) {
@@ -231,4 +241,78 @@ func TestDiagStatusOfflineLastKnown(t *testing.T) {
 func rawPtr(s string) *json.RawMessage {
 	r := json.RawMessage(s)
 	return &r
+}
+
+// Gate re-check 22: a replay of an older connection that arrives after a
+// newer connection's end replaced the last record still attaches to the
+// older connection's own end, never to the newer one.
+func TestDiagLateReplayAttachesToItsOwnGeneration(t *testing.T) {
+	d, st, w, _ := diagFixture(t)
+	c1 := d.Connected(w, helloFacts("c1", ""), diagFeatures)
+	d.Disconnected(c1, io.EOF, false)
+	c2 := d.Connected(w, helloFacts("c2", ""), diagFeatures)
+	d.Disconnected(c2, io.EOF, false)
+	d.Connected(w, helloFacts("c3", ""), diagFeatures)
+	report(t, d, w, proto.DiagReportArgs{Conn: "c3", ReplayConn: "c1", Replay: []proto.DiagRecord{
+		{TS: "2026-12-01T09:59:59.000Z", Src: "worker", Seq: 4, Conn: "c1", Kind: "planned_close", Reason: proto.ClosingUpdate},
+	}})
+	if last := st.lastDisconnect(t); last.Conn != "c2" || len(last.Evidence) != 0 || last.Cause != ops.CauseUnknown {
+		t.Fatalf("the older evidence landed on the newer end: %+v", last)
+	}
+	var earlier []ops.WorkerDisconnect
+	st.mu.Lock()
+	err := json.Unmarshal(st.earlier, &earlier)
+	st.mu.Unlock()
+	if err != nil || len(earlier) != 1 || earlier[0].Conn != "c1" || len(earlier[0].Evidence) != 1 || earlier[0].Cause != proto.ClosingUpdate {
+		t.Fatalf("earlier ends = %+v (%v)", earlier, err)
+	}
+	// The earlier ends are bounded.
+	for i := 0; i < diagEarlierMax+2; i++ {
+		c := d.Connected(w, helloFacts("x"+string(rune('a'+i)), ""), diagFeatures)
+		d.Disconnected(c, io.EOF, false)
+	}
+	st.mu.Lock()
+	_ = json.Unmarshal(st.earlier, &earlier)
+	st.mu.Unlock()
+	if len(earlier) != diagEarlierMax {
+		t.Fatalf("%d earlier ends kept", len(earlier))
+	}
+}
+
+// Gate finding 24: the Hub keeps the Worker's own file switch from the hello
+// and from live reports of the current connection; a report of an older
+// connection or an unknown value changes nothing, and the Router lists the
+// live value.
+func TestDiagKeepsTheFileSwitchLive(t *testing.T) {
+	d, _, w, _ := diagFixture(t)
+	f := helloFacts("c1", "")
+	f.FileTransfer = "on"
+	d.Connected(w, f, diagFeatures)
+	if m, ok := d.LiveFileTransfer(w.ID); !ok || m != "on" {
+		t.Fatalf("after hello = %q %v", m, ok)
+	}
+	send := "send_only"
+	report(t, d, w, proto.DiagReportArgs{Conn: "c1", FileTransfer: &send})
+	if m, _ := d.LiveFileTransfer(w.ID); m != "send_only" {
+		t.Fatalf("after report = %q", m)
+	}
+	bad, old := "bogus", "off"
+	report(t, d, w, proto.DiagReportArgs{Conn: "c1", FileTransfer: &bad})
+	report(t, d, w, proto.DiagReportArgs{Conn: "c0", FileTransfer: &old})
+	if m, _ := d.LiveFileTransfer(w.ID); m != "send_only" {
+		t.Fatalf("after bad and stale reports = %q", m)
+	}
+
+	r := newRig(t, nil)
+	r.be.online[wAlicePi1.ID] = Online{Facts: transport.WorkerFacts{FileTransfer: "on"}}
+	r.rt.SetLiveFileTransfer(func(id string) (string, bool) { return "send_only", id == wAlicePi1.ID })
+	list, err := r.rt.ListWorkers(context.Background(), routeAlice(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, info := range list {
+		if info.ID == wAlicePi1.ID && info.LocalFileTransfer != "send_only" {
+			t.Fatalf("listed switch = %q", info.LocalFileTransfer)
+		}
+	}
 }

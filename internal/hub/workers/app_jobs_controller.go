@@ -40,7 +40,8 @@ const AuditActionControllerEnroll = "controller_enroll"
 // *store.Store implements it.
 type ControllerStore interface {
 	AndroidController(ctx context.Context, workerID string) (store.AndroidControllerRow, bool, error)
-	ClaimControllerBinding(ctx context.Context, secretHash, ownerID string, now time.Time, c store.AndroidControllerRow) (store.AndroidControllerRow, error)
+	ClaimControllerBinding(ctx context.Context, secretHash, ownerID string, now time.Time, c store.AndroidControllerRow,
+		audit func(store.Execer) error) (store.AndroidControllerRow, error)
 }
 
 var _ ControllerStore = (*store.Store)(nil)
@@ -99,24 +100,25 @@ func (a *AppJobs) enroll(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		}
 		return refuse(proto.ControllerAlreadyEnrolled, "this Worker has another enrolled controller")
 	}
-	row, err := c.st.ClaimControllerBinding(ctx, controllerauth.HashBinding(p.Binding), w.OwnerID, c.now(),
-		store.AndroidControllerRow{WorkerID: w.ID, KeySPKI: p.Key, KeyID: keyID, VersionCode: p.VersionCode, HubRoot: p.HubRoot})
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appJobWriteTimeout)
+	defer cancel()
+	var recordAudit func(store.Execer) error
+	if a.auditor != nil {
+		recordAudit = func(tx store.Execer) error {
+			return a.auditor.RecordTx(actx, tx, audit.Event{Actor: "worker:" + w.ID, Action: AuditActionControllerEnroll, Target: w.ID,
+				Outcome: "ok", Detail: "key=" + keyID[:16]})
+		}
+	}
+	_, err = c.st.ClaimControllerBinding(actx, controllerauth.HashBinding(p.Binding), w.OwnerID, c.now(),
+		store.AndroidControllerRow{WorkerID: w.ID, KeySPKI: p.Key, KeyID: keyID, VersionCode: p.VersionCode, HubRoot: p.HubRoot}, recordAudit)
 	switch {
 	case errors.Is(err, store.ErrControllerBindingInvalid):
 		return refuse(proto.ControllerBindingInvalid, "the provisioning code is unknown, used, expired or for another owner")
 	case errors.Is(err, store.ErrControllerEnrolled):
 		return refuse(proto.ControllerAlreadyEnrolled, "this Worker has another enrolled controller")
 	case err != nil:
+		a.log.Error("workers: controller enrollment failed", "error", err.Error())
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
-	}
-	if a.auditor != nil {
-		ev := audit.Event{Actor: "worker:" + w.ID, Action: AuditActionControllerEnroll, Target: w.ID, Outcome: "ok",
-			Detail: proto.AppendDetail("binding="+row.BindingID, "key="+keyID[:16])}
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), appJobWriteTimeout)
-		if err := a.auditor.Record(actx, ev); err != nil {
-			a.log.Error("workers: audit write failed", "action", AuditActionControllerEnroll, "error", err.Error())
-		}
-		cancel()
 	}
 	return proto.AppJobAnswer{Allowed: true, Controller: "enrolled"}, nil
 }

@@ -17,6 +17,23 @@ object HubPolicy {
     private val schema = Regex("\"schema\"\\s*:\\s*1\\s*[,}]")
     private val unattended = Regex("\"unattended\"\\s*:\\s*(true|false)")
     private val migrateAsk = Regex("\"migrate_ask\"\\s*:\\s*(true|false)")
+    private val filesSend = Regex("\"files_send\"\\s*:\\s*\"([a-z_]{1,32})\"")
+    private val filesReceive = Regex("\"files_receive\"\\s*:\\s*\"([a-z_]{1,32})\"")
+
+    /** The Hub's side of file transfer (gate finding 24): send and receive values, "" when the Hub did not say. */
+    data class Files(val send: String = "", val receive: String = "")
+
+    fun parseFiles(text: String): Files {
+        if (!schema.containsMatchIn(text)) return Files()
+        return Files(filesSend.find(text)?.groupValues?.get(1).orEmpty(), filesReceive.find(text)?.groupValues?.get(1).orEmpty())
+    }
+
+    /** The Hub's side of file transfer for this app's Worker. */
+    fun files(context: Context): Files = try {
+        parseFiles(File(stateDir(context), RELATIVE_PATH).readText())
+    } catch (_: Exception) {
+        Files()
+    }
 
     /** Whether [text] (the file's content) says the device is unattended. */
     fun parseUnattended(text: String): Boolean {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
@@ -175,5 +176,24 @@ func TestPolicyDeliveryUnsupportedAndReconnect(t *testing.T) {
 	}
 	if got := PolicyState(store.PolicyDelivery{Revision: 2, Applied: 1}, true, on, true); got != PolicyStatePending {
 		t.Fatalf("pending state %q", got)
+	}
+}
+
+// Gate finding 24: the frame states the Hub's side of file transfer.
+func TestPolicyDeliveryCarriesTheHubFileRule(t *testing.T) {
+	hs, w := newRBPair(t, policyAck)
+	r := NewRegistry()
+	r.Add(policyOnline("w1", proto.FeatureHubPolicyV1), hs)
+	st := &memPolicyStore{applied: make(chan uint64, 4)}
+	d := NewPolicyDelivery(t.Context(), st, r, nil)
+	d.UseFiles(func(context.Context, string) (ops.HubFileRule, error) {
+		return ops.HubFileRuleOf(ops.FilePolicyPushOnly, ""), nil
+	})
+	st.change(false)
+	d.DeliverAll()
+	waitApplied(t, st.applied)
+	var f proto.HubPolicyApply
+	if err := json.Unmarshal(<-w.frames, &f); err != nil || f.FilesSend != ops.FileRuleHubOff || f.FilesReceive != ops.FileRuleAllowed {
+		t.Fatalf("frame %+v (%v)", f, err)
 	}
 }

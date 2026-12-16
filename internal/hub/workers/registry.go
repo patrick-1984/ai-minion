@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
@@ -289,6 +290,49 @@ func (r *Registry) Get(workerID string) (Online, bool) {
 		return Online{}, false
 	}
 	return clone(e.info), true
+}
+
+// AndroidRemoteOffBlock is the update block an Android Worker reports while
+// the app's Updates setting is Off (remote_update=off).
+const AndroidRemoteOffBlock = "remote updates are turned off on this Worker (remote_update=off)"
+
+// AndroidAppOffBlock is the update block an Android Worker reports when the
+// app's own status says its Updates setting is Off (selfupdate_apk.go block).
+const AndroidAppOffBlock = "the Minion app cannot install updates: updates are turned off on this device"
+
+// androidOffBlock reports whether block is one of the two ways a hello states
+// the app's Off (the Worker's remote_update=off, or the app's own status).
+func androidOffBlock(block string) bool {
+	return block == AndroidRemoteOffBlock || block == AndroidAppOffBlock
+}
+
+// SetAndroidUpdatesOff applies the app's Updates setting that the connected
+// Android Worker reported in its live device status (Gate A #11, AND-38) to
+// its online record: Off blocks self-update (the block and no self.update
+// feature), turning it on again lifts exactly that block. Other blocks the
+// hello reported stay. It reports whether the record changed.
+func (r *Registry) SetAndroidUpdatesOff(workerID string, transcript []byte, off bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e := r.online[workerID]
+	if e == nil || e.info.Facts.OS != "android" || !bytes.Equal(e.info.TranscriptHash, transcript) {
+		return false
+	}
+	f := &e.info.Facts
+	switch {
+	case off && f.UpdateBlock == "":
+		f.UpdateBlock = AndroidRemoteOffBlock
+		e.info.Features = slices.DeleteFunc(slices.Clone(e.info.Features), func(s string) bool { return s == proto.FeatureSelfUpdate })
+	case !off && androidOffBlock(f.UpdateBlock):
+		f.UpdateBlock = ""
+		if !proto.HasFeature(e.info.Features, proto.FeatureSelfUpdate) {
+			e.info.Features = append(slices.Clone(e.info.Features), proto.FeatureSelfUpdate)
+			slices.Sort(e.info.Features)
+		}
+	default:
+		return false
+	}
+	return true
 }
 
 // hasLiveLink compares the exact authenticated link and checks whether the
@@ -586,6 +630,26 @@ func CleanFacts(f transport.WorkerFacts) transport.WorkerFacts {
 	out.DebugRemote = f.DebugRemote
 	out.LoginStartupOutdated = f.LoginStartupOutdated
 	out.LocalPreviewOnly, out.NewSessionsOff = f.LocalPreviewOnly, f.NewSessionsOff
+	// The connection generation and the bounded device status (AND-08,
+	// contract C2): the diagnostics tie reports to this connection by the
+	// generation, and show the status live and last known.
+	if f.Conn != nil {
+		if g := cleanGeneration(*f.Conn); g.ID != "" {
+			out.Conn = &g
+		}
+	}
+	if f.AndroidStatus != nil {
+		if st, ok := cleanStatus(*f.AndroidStatus); ok {
+			out.AndroidStatus = &st
+		}
+	}
+	if reasonCodeRE.MatchString(f.UsageRestricted) {
+		out.UsageRestricted = f.UsageRestricted
+	}
+	switch f.FileTransfer {
+	case ops.FileModeOn, ops.FileModeSendOnly, ops.FileModeReceiveOnly, ops.FileModeOff:
+		out.FileTransfer = f.FileTransfer
+	}
 	switch f.HubCheck {
 	// code: checked by the exchange of an invitation code (epic E1); tls: a
 	// verified TLS certificate of the Hub's address (self-registration).

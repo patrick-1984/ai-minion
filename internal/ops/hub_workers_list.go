@@ -132,6 +132,11 @@ type WorkerInfo struct {
 	// off in its local settings), so a refusal names the side that owns it.
 	LocalPreviewOnly bool `json:"local_preview_only,omitempty"`
 	NewSessionsOff   bool `json:"new_sessions_off,omitempty"`
+	// LocalFileTransfer is the connected Worker's own file_transfer switch
+	// (on, send_only, receive_only, off) as it reported it; HubFiles is the
+	// Hub's side for this Worker (gate finding 24).
+	LocalFileTransfer string       `json:"local_file_transfer,omitempty"`
+	HubFiles          *HubFileRule `json:"hub_files,omitempty"`
 	// Pending is true while the Worker waits for approval by its owner or an
 	// admin (F-02): it may be connected, but the Hub routes no operation to it.
 	Pending bool `json:"pending,omitempty"`

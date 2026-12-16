@@ -1,6 +1,6 @@
 package store
 
-// The Android controller's enrollment (migration 0060): the single-use
+// The Android controller's enrollment (migration 0061): the single-use
 // bindings of the dedicated-device provisioning QR codes and the controller
 // key bound to a Worker.
 
@@ -73,7 +73,11 @@ func (s *Store) CreateControllerBinding(ctx context.Context, r ControllerBinding
 // now and made for ownerID (the Worker's owner now), and the Worker must have
 // no controller. It marks the binding used and stores c in one transaction;
 // c.BindingID is set from the binding.
-func (s *Store) ClaimControllerBinding(ctx context.Context, secretHash, ownerID string, now time.Time, c AndroidControllerRow) (AndroidControllerRow, error) {
+//
+// audit, when set, writes the audit row inside the same transaction: the
+// binding is used and the key stored only together with it.
+func (s *Store) ClaimControllerBinding(ctx context.Context, secretHash, ownerID string, now time.Time, c AndroidControllerRow,
+	audit func(Execer) error) (AndroidControllerRow, error) {
 	if c.WorkerID == "" || len(c.KeySPKI) == 0 || c.KeyID == "" || len(c.HubRoot) == 0 {
 		return c, errors.New("store: a controller needs a Worker, a key and a Hub root")
 	}
@@ -107,9 +111,14 @@ func (s *Store) ClaimControllerBinding(ctx context.Context, secretHash, ownerID 
 		if c.EnrolledAt.IsZero() {
 			c.EnrolledAt = now
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO android_controllers (worker_id, binding_id, key_spki, key_id, version_code, hub_root, enrolled_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`, c.WorkerID, c.BindingID, c.KeySPKI, c.KeyID, c.VersionCode, c.HubRoot, c.EnrolledAt.UnixMilli())
-		return err
+		if _, err := tx.ExecContext(ctx, `INSERT INTO android_controllers (worker_id, binding_id, key_spki, key_id, version_code, hub_root, enrolled_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`, c.WorkerID, c.BindingID, c.KeySPKI, c.KeyID, c.VersionCode, c.HubRoot, c.EnrolledAt.UnixMilli()); err != nil {
+			return err
+		}
+		if audit != nil {
+			return audit(tx)
+		}
+		return nil
 	})
 	return c, err
 }

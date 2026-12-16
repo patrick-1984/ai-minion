@@ -196,3 +196,21 @@ func TestAppsPollScript(t *testing.T) {
 		t.Fatalf("apps-poll.js: %v\n%s", err, out)
 	}
 }
+
+// Gate 18: an empty Minion files folder names the command that works as
+// written: the Worker id alone (no session) and a ./ source.
+func TestWorkerAppsEmptyStateCommand(t *testing.T) {
+	d := Dashboard{Workers: []WorkerRow{wPrivate}}
+	w := wAliceInfo
+	w.OS, w.Online = "android", true
+	w.Features = append(w.Features, proto.FeatureAppInstallV1)
+	w.Ops = append(w.Ops, ops.OpAppInstall, ops.OpAppInstallStatus)
+	f := newFakeOps().
+		reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w}}).
+		reply(ops.OpAppInstallStatus, ops.AppInstallStatus{Ready: true})
+	connect(t, f)
+	s, _ := listServer(t, d, d)
+	body := get(t, s, "/w/w1/apps", "X-Test-Session", "alice:user").Body.String()
+	mustHave(t, body, "<code>minion files push --target "+w.ID+" ./app.apk</code>")
+	mustNotHave(t, body, "&lt;session&gt;")
+}

@@ -41,12 +41,16 @@ const (
 	// connection was recorded waits for it.
 	diagStashTTL     = time.Minute
 	diagWriteTimeout = 5 * time.Second
+	// diagEarlierMax bounds the ends kept before the last one, so a late
+	// replay still finds its own connection.
+	diagEarlierMax = 4
 )
 
 // DiagStore is the persistence port of [Diag]; *store.Store implements it.
 type DiagStore interface {
 	SaveWorkerDeviceStatus(ctx context.Context, workerID, ownerID string, status []byte, at time.Time) error
 	SaveWorkerDisconnect(ctx context.Context, workerID, ownerID string, rec []byte) error
+	SaveWorkerEarlierDisconnects(ctx context.Context, workerID, ownerID string, recs []byte) error
 	WorkerDiag(ctx context.Context, workerID, ownerID string) (store.WorkerDiagRow, error)
 	WorkerByID(ctx context.Context, id string) (store.WorkerRow, error)
 	WorkerLastSeen(ctx context.Context, id string) (int64, error)
@@ -62,6 +66,9 @@ type Diag struct {
 	now func() time.Time
 	// removalDays returns worker_auto_remove_offline_days (0 is off).
 	removalDays func() (int, error)
+
+	// saveMu orders the read-modify-write of the stored ends.
+	saveMu sync.Mutex
 
 	mu    sync.Mutex
 	conns map[string]*DiagConn
@@ -81,6 +88,9 @@ type DiagConn struct {
 	closingAt time.Time
 	status    json.RawMessage
 	statusAt  time.Time
+	// fileTransfer is the Worker's own file switch as last reported on this
+	// connection (hello, then live reports); "" when unknown.
+	fileTransfer string
 }
 
 type diagStash struct {
@@ -114,6 +124,9 @@ func (d *Diag) Bind(service *Service) error {
 func (d *Diag) Connected(w store.WorkerRow, facts transport.WorkerFacts, features []string) *DiagConn {
 	c := &DiagConn{workerID: w.ID, owner: w.OwnerID, connectedAt: d.now(), restricted: facts.UsageRestricted,
 		diagRead: slices.Contains(features, proto.FeatureDiagReadV1)}
+	if validFileSwitch(facts.FileTransfer) {
+		c.fileTransfer = facts.FileTransfer
+	}
 	if facts.Conn != nil {
 		c.gen = cleanGeneration(*facts.Conn)
 	}
@@ -154,7 +167,7 @@ func (d *Diag) Disconnected(c *DiagConn, err error, hubStopping bool) {
 		attachEvidence(&rec, s.recs)
 	}
 	d.mu.Unlock()
-	d.saveDisconnect(c.workerID, c.owner, rec)
+	d.recordEnd(c.workerID, c.owner, rec)
 }
 
 // observedReason classifies the end of a session: what the Hub saw, never a
@@ -214,6 +227,12 @@ func (d *Diag) handle(ctx context.Context, w store.WorkerRow, raw json.RawMessag
 		cl.WithinSeconds = min(max(cl.WithinSeconds, 1), proto.MaxClosingWithin)
 		cur.closing, cur.closingAt = &cl, now
 	}
+	if current && a.UsageRestricted != nil && (*a.UsageRestricted == "" || reasonCodeRE.MatchString(*a.UsageRestricted)) {
+		cur.restricted = *a.UsageRestricted
+	}
+	if current && a.FileTransfer != nil && validFileSwitch(*a.FileTransfer) {
+		cur.fileTransfer = *a.FileTransfer
+	}
 	var status json.RawMessage
 	if current && a.AndroidStatus != nil {
 		if st, ok := cleanStatus(*a.AndroidStatus); ok {
@@ -224,6 +243,7 @@ func (d *Diag) handle(ctx context.Context, w store.WorkerRow, raw json.RawMessag
 	d.mu.Unlock()
 	if status != nil {
 		d.saveStatus(cur, status, now)
+		d.applyUpdateReadiness(w.ID, status)
 	}
 	if a.ReplayConn != "" && len(a.Replay) > 0 && (cur == nil || a.ReplayConn != cur.gen.ID) {
 		d.replay(ctx, w, a.ReplayConn, cleanRecords(a.Replay))
@@ -231,19 +251,56 @@ func (d *Diag) handle(ctx context.Context, w store.WorkerRow, raw json.RawMessag
 	return nil
 }
 
+// validFileSwitch reports whether s is a value of a Worker's file switch.
+func validFileSwitch(s string) bool {
+	switch s {
+	case ops.FileModeOn, ops.FileModeSendOnly, ops.FileModeReceiveOnly, ops.FileModeOff:
+		return true
+	}
+	return false
+}
+
+// LiveFileTransfer is the connected Worker's own file switch as it last
+// reported it on its current connection (gate finding 24); ok is false when
+// it is not connected or never said.
+func (d *Diag) LiveFileTransfer(workerID string) (string, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c := d.conns[workerID]; c != nil && c.fileTransfer != "" {
+		return c.fileTransfer, true
+	}
+	return "", false
+}
+
 // replay attaches the records of the ended connection conn to its stored
 // end; an end not recorded yet (the old connection is still winding down)
 // gets them when it is.
 func (d *Diag) replay(ctx context.Context, w store.WorkerRow, conn string, recs []proto.DiagRecord) {
+	d.saveMu.Lock()
 	row, err := d.st.WorkerDiag(ctx, w.ID, w.OwnerID)
 	if err == nil && row.LastDisconnect != nil {
 		var rec ops.WorkerDisconnect
 		if json.Unmarshal(row.LastDisconnect, &rec) == nil && rec.Conn == conn {
 			attachEvidence(&rec, recs)
 			d.saveDisconnect(w.ID, w.OwnerID, rec)
+			d.saveMu.Unlock()
 			return
 		}
 	}
+	// An older connection whose end a newer one already replaced keeps its
+	// own record: the evidence attaches there (gate re-check 22).
+	if err == nil && conn != "" {
+		earlier := decodeEnds(row.EarlierDisconnects)
+		for i := range earlier {
+			if earlier[i].Conn == conn {
+				attachEvidence(&earlier[i], recs)
+				d.saveEarlier(w.ID, w.OwnerID, earlier)
+				d.saveMu.Unlock()
+				return
+			}
+		}
+	}
+	d.saveMu.Unlock()
 	d.mu.Lock()
 	for id, s := range d.stash {
 		if d.now().Sub(s.at) > diagStashTTL {
@@ -277,6 +334,48 @@ func (d *Diag) saveStatus(c *DiagConn, status json.RawMessage, at time.Time) {
 	defer cancel()
 	if err := d.st.SaveWorkerDeviceStatus(ctx, c.workerID, c.owner, status, at); err != nil {
 		d.log.Warn("cannot store the device status of a worker", "worker_id", c.workerID, "error", err.Error())
+	}
+}
+
+// recordEnd stores rec as the last end and moves the end it replaces to the
+// earlier ones (bounded), so a late replay of that connection still attaches.
+func (d *Diag) recordEnd(workerID, owner string, rec ops.WorkerDisconnect) {
+	d.saveMu.Lock()
+	defer d.saveMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), diagWriteTimeout)
+	row, err := d.st.WorkerDiag(ctx, workerID, owner)
+	cancel()
+	if err == nil && row.LastDisconnect != nil {
+		var prev ops.WorkerDisconnect
+		if json.Unmarshal(row.LastDisconnect, &prev) == nil && prev.Conn != "" && prev.Conn != rec.Conn {
+			earlier := slices.DeleteFunc(decodeEnds(row.EarlierDisconnects), func(e ops.WorkerDisconnect) bool { return e.Conn == prev.Conn })
+			earlier = append(earlier, prev)
+			if n := len(earlier); n > diagEarlierMax {
+				earlier = earlier[n-diagEarlierMax:]
+			}
+			d.saveEarlier(workerID, owner, earlier)
+		}
+	}
+	d.saveDisconnect(workerID, owner, rec)
+}
+
+func decodeEnds(b []byte) []ops.WorkerDisconnect {
+	var out []ops.WorkerDisconnect
+	if len(b) > 0 {
+		_ = json.Unmarshal(b, &out)
+	}
+	return out
+}
+
+func (d *Diag) saveEarlier(workerID, owner string, recs []ops.WorkerDisconnect) {
+	b, err := json.Marshal(recs)
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), diagWriteTimeout)
+	defer cancel()
+	if err := d.st.SaveWorkerEarlierDisconnects(ctx, workerID, owner, b); err != nil {
+		d.log.Warn("cannot store the earlier ends of a worker connection", "worker_id", workerID, "error", err.Error())
 	}
 }
 
@@ -427,4 +526,23 @@ func cleanRecords(in []proto.DiagRecord) []proto.DiagRecord {
 		out = append(out, c)
 	}
 	return out
+}
+
+// applyUpdateReadiness carries the app's Updates setting of a live device
+// status to the Worker's online record (Gate A #11): Off blocks self-update
+// at once, turning it on again lifts that block, without a reconnect.
+func (d *Diag) applyUpdateReadiness(workerID string, status json.RawMessage) {
+	var doc struct {
+		Install *struct {
+			UpdatePolicy string `json:"update_policy"`
+		} `json:"install"`
+	}
+	if d.reg == nil || json.Unmarshal(status, &doc) != nil || doc.Install == nil || doc.Install.UpdatePolicy == "" {
+		return
+	}
+	on, ok := d.reg.Get(workerID)
+	if !ok {
+		return
+	}
+	d.reg.SetAndroidUpdatesOff(workerID, on.TranscriptHash, doc.Install.UpdatePolicy == "off")
 }

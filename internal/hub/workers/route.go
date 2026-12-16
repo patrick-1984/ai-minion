@@ -295,6 +295,9 @@ type RouterConfig struct {
 	// WorkerUnattended lists the Workers with the Unattended preset
 	// (contract C1) for workers_list; nil lists none.
 	WorkerUnattended WorkerUnattendedLister
+	// HubFiles is the Hub's side of file transfer for a Worker (gate
+	// finding 24), listed for the Worker page; nil lists none.
+	HubFiles func(ctx context.Context, workerID string) (ops.HubFileRule, error)
 	// Monitor records the calls routed to Workers for compliance monitoring;
 	// nil: none.
 	Monitor *compliance.Monitor
@@ -326,6 +329,9 @@ type Router struct {
 	// appUpdate reads the Workers' update policies (worker_app_update_set).
 	appUpdate  WorkerAppUpdateSource
 	unattended WorkerUnattendedLister
+	hubFiles   func(ctx context.Context, workerID string) (ops.HubFileRule, error)
+	// liveFiles is the Worker's own file switch as reported live (SetLiveFileTransfer).
+	liveFiles  atomic.Pointer[func(workerID string) (string, bool)]
 	mon        *compliance.Monitor
 	contentMgd func(ctx context.Context, workerID string) (bool, error)
 	// converted tells whether the Hub runs on the one access model.
@@ -368,7 +374,7 @@ func NewRouter(c RouterConfig) (*Router, error) {
 		converted: c.AccessConverted,
 		backend:   c.Backend, dir: c.Directory, az: c.Authz, catalog: c.Catalog,
 		ownerName: c.OwnerName, timeout: c.ResultTimeout, log: c.Logger,
-		codes: c.Codes, appUpdate: c.WorkerAppUpdate, unattended: c.WorkerUnattended,
+		codes: c.Codes, appUpdate: c.WorkerAppUpdate, unattended: c.WorkerUnattended, hubFiles: c.HubFiles,
 	}
 	if rt.catalog == nil {
 		rt.catalog = ops.Default
@@ -507,6 +513,11 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.AppUpdateAskMigrated, info.AppUpdateAskAcked = e.MigratedAsk, e.AskAcked
 		}
 		info.Unattended = unattended[w.ID]
+		if rt.hubFiles != nil {
+			if rule, err := rt.hubFiles(ctx, w.ID); err == nil {
+				info.HubFiles = &rule
+			}
+		}
 		{
 			on, online := rt.backend.Get(w.ID)
 			del, ok := deliveries[w.ID]
@@ -537,6 +548,13 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.DebugRemote = on.Facts.DebugRemote
 			info.LoginStartupOutdated = on.Facts.LoginStartupOutdated
 			info.LocalPreviewOnly, info.NewSessionsOff = on.Facts.LocalPreviewOnly, on.Facts.NewSessionsOff
+			info.LocalFileTransfer = on.Facts.FileTransfer
+			if f := rt.liveFiles.Load(); f != nil {
+				// The switch as the Worker reported it last, live.
+				if m, ok := (*f)(w.ID); ok {
+					info.LocalFileTransfer = m
+				}
+			}
 			info.HubCheck = on.Facts.HubCheck
 			if w.Pending {
 				// Nothing is routed to a pending Worker; do not offer what it announced.
@@ -830,10 +848,25 @@ func (rt *Router) call(ctx context.Context, req CallRequest, out **call) (any, e
 // callAppInstall routes an app_install and records the job the Worker
 // accepted with the authority that decided it (AND-06).
 func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallRequest, out **call) (any, error) {
+	submission, intent := "", ""
+	switch a := req.Args.(type) {
+	case ops.AppInstallArgs:
+		submission, intent = a.SubmissionID, a.EffectiveIntent()
+	case *ops.AppInstallArgs:
+		submission, intent = a.SubmissionID, a.EffectiveIntent()
+	}
+	source := ""
+	if req.source.session != "" {
+		source = req.Principal.WorkerID + ":" + req.source.session
+	}
 	var basis authz.FileBasis
 	inner := req.appBasis
 	req.appBasis = func(b authz.FileBasis) {
 		basis = b
+		// The submission's authority is durable before anything is sent
+		// (gate A finding 4): an outcome that arrives before the answer,
+		// a lost answer and a Hub restart still find it.
+		aj.RecordPending(ctx, req.WorkerID, req.Principal, source, b, submission, intent)
 		if inner != nil {
 			inner(b)
 		}
@@ -848,18 +881,9 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 			ok = true
 		}
 	}
-	if ok && res.JobID != "" {
-		submission := ""
-		switch a := req.Args.(type) {
-		case ops.AppInstallArgs:
-			submission, res.Intent = a.SubmissionID, a.EffectiveIntent()
-		case *ops.AppInstallArgs:
-			submission, res.Intent = a.SubmissionID, a.EffectiveIntent()
-		}
-		source := ""
-		if req.source.session != "" {
-			source = req.Principal.WorkerID + ":" + req.source.session
-		}
+	if ok && res.JobID != "" && !aj.BindJob(ctx, req.WorkerID, submission, res) {
+		// No submission id (an older caller): recorded from the answer.
+		res.Intent = intent
 		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, submission, res)
 	}
 	return result, err
@@ -961,6 +985,17 @@ type FileAdmitter interface {
 // re-decisions of a file op.
 type FileAuthorizer interface {
 	FileAuthority(ctx context.Context, p authz.Principal, session string, bound bool) (authz.Principal, error)
+}
+
+// SetLiveFileTransfer makes workers_list show the Worker's own file switch
+// as it reported it last on its connection (Diag.LiveFileTransfer, gate
+// finding 24) instead of only the value of its hello.
+func (rt *Router) SetLiveFileTransfer(f func(workerID string) (string, bool)) {
+	if f == nil {
+		rt.liveFiles.Store(nil)
+		return
+	}
+	rt.liveFiles.Store(&f)
 }
 
 // SetFileAdmitter installs the transfer service. Without one the Router

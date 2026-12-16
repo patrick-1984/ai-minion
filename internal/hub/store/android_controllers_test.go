@@ -33,29 +33,29 @@ func TestControllerBindingIsSingleUse(t *testing.T) {
 		return AndroidControllerRow{WorkerID: w, KeySPKI: []byte("spki-" + w), KeyID: "kid-" + w, VersionCode: 1, HubRoot: make([]byte, 32)}
 	}
 	// Another owner's Worker cannot claim it.
-	if _, err := s.ClaimControllerBinding(ctx, "h1", "usr-b", now, ctl(w3)); !errors.Is(err, ErrControllerBindingInvalid) {
+	if _, err := s.ClaimControllerBinding(ctx, "h1", "usr-b", now, ctl(w3), nil); !errors.Is(err, ErrControllerBindingInvalid) {
 		t.Fatalf("other owner: %v", err)
 	}
 	// An unknown secret.
-	if _, err := s.ClaimControllerBinding(ctx, "nope", "usr-a", now, ctl(w1)); !errors.Is(err, ErrControllerBindingInvalid) {
+	if _, err := s.ClaimControllerBinding(ctx, "nope", "usr-a", now, ctl(w1), nil); !errors.Is(err, ErrControllerBindingInvalid) {
 		t.Fatalf("unknown: %v", err)
 	}
 	// Expired.
-	if _, err := s.ClaimControllerBinding(ctx, "h1", "usr-a", now.Add(2*time.Hour), ctl(w1)); !errors.Is(err, ErrControllerBindingInvalid) {
+	if _, err := s.ClaimControllerBinding(ctx, "h1", "usr-a", now.Add(2*time.Hour), ctl(w1), nil); !errors.Is(err, ErrControllerBindingInvalid) {
 		t.Fatalf("expired: %v", err)
 	}
-	got, err := s.ClaimControllerBinding(ctx, "h1", "usr-a", now, ctl(w1))
+	got, err := s.ClaimControllerBinding(ctx, "h1", "usr-a", now, ctl(w1), nil)
 	if err != nil || got.BindingID != "b1" {
 		t.Fatalf("claim = %+v, %v", got, err)
 	}
 	// Used: a second Worker cannot take it.
-	if _, err := s.ClaimControllerBinding(ctx, "h1", "usr-a", now, ctl(w2)); !errors.Is(err, ErrControllerBindingInvalid) {
+	if _, err := s.ClaimControllerBinding(ctx, "h1", "usr-a", now, ctl(w2), nil); !errors.Is(err, ErrControllerBindingInvalid) {
 		t.Fatalf("reused: %v", err)
 	}
 	// A second binding cannot replace the enrolled key of w1.
 	_ = s.CreateControllerBinding(ctx, ControllerBindingRow{ID: "b2", SecretHash: "h2", OwnerID: "usr-a", CreatedBy: "usr-a",
 		ExpiresAt: now.Add(time.Hour)})
-	if _, err := s.ClaimControllerBinding(ctx, "h2", "usr-a", now, ctl(w1)); !errors.Is(err, ErrControllerEnrolled) {
+	if _, err := s.ClaimControllerBinding(ctx, "h2", "usr-a", now, ctl(w1), nil); !errors.Is(err, ErrControllerEnrolled) {
 		t.Fatalf("second key: %v", err)
 	}
 	c, ok, err := s.AndroidController(ctx, w1)

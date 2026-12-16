@@ -192,7 +192,10 @@ class UpdateChecksTest {
         assertEquals(Step.INSTALL, decide(sessions = 2, approved = true))
         assertEquals(Step.INSTALL, decide(sessions = 2, user = true))
         assertEquals(Step.WAIT_THROTTLE, decide(wait = 5_000))
-        assertEquals(Step.INSTALL, decide(wait = 5_000, user = true))
+        // Gate A #20: an approval is no scheduling exemption; the gap holds it, then it installs.
+        assertEquals(Step.WAIT_THROTTLE, decide(policy = UpdatePolicy.ASK, wait = 47_000, user = true, sdk = 36))
+        assertEquals(Step.INSTALL, decide(policy = UpdatePolicy.ASK, wait = 0, user = true, sdk = 36))
+        assertEquals(Step.INSTALL, decide(wait = 5_000, user = true, sdk = 30))
     }
 
     private fun recover(state: String, committed: Boolean = true, live: Boolean = false, installed: Boolean = false,
@@ -225,6 +228,85 @@ class UpdateChecksTest {
         // Waiting and final states are kept as they are.
         assertEquals(SelfUpdateRules.Recovery.Keep, recover(ApkUpdater.WAITING_IDLE, committed = false))
         assertEquals(SelfUpdateRules.Recovery.Keep, recover(ApkUpdater.DECLINED, committed = false))
+        // Gate A #14: a terminal outcome is immutable, also when a later unrelated upgrade installed the version,
+        // on every cold start.
+        for (state in listOf(ApkUpdater.OS_BLOCKED, ApkUpdater.DECLINED, ApkUpdater.ABORTED, ApkUpdater.INTERRUPTED)) {
+            repeat(2) { assertEquals(state, SelfUpdateRules.Recovery.Keep, recover(state, committed = true, installed = true, ui = true)) }
+        }
+    }
+
+    // Gate A #7: only a go-ahead given after this process reported the prepared attempt ready counts.
+    @Test fun goAheadAfterPreparation() {
+        assertTrue(SelfUpdateRules.commitGranted(commitOk = true, commitAt = 2_000, readyAt = 1_000))
+        assertFalse(SelfUpdateRules.commitGranted(commitOk = true, commitAt = 900, readyAt = 1_000))
+        assertFalse(SelfUpdateRules.commitGranted(commitOk = true, commitAt = 2_000, readyAt = 0))
+        assertFalse(SelfUpdateRules.commitGranted(commitOk = false, commitAt = 2_000, readyAt = 1_000))
+    }
+
+    // Recheck A 07: the go-ahead is a lease; one the Worker could not take back expires.
+    @Test fun goAheadLease() {
+        assertTrue(SelfUpdateRules.commitGranted(true, 2_000, 1_000, now = 2_000 + SelfUpdateRules.COMMIT_LEASE_MS))
+        assertFalse(SelfUpdateRules.commitGranted(true, 2_000, 1_000, now = 2_001 + SelfUpdateRules.COMMIT_LEASE_MS))
+    }
+
+    // Recheck A #3: the retry limit stops only another preparation; a prepared session completes.
+    @Test fun preparedSessionCompletesAfterTheRetryLimit() {
+        val max = UpdateChecks.MAX_TRIES
+        assertEquals(SelfUpdateRules.Next.COMMIT, SelfUpdateRules.next(prepared = true, granted = true, tries = max, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.WAIT_GO_AHEAD, SelfUpdateRules.next(prepared = true, granted = false, tries = max, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.EXHAUSTED, SelfUpdateRules.next(prepared = false, granted = true, tries = max, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.PREPARE, SelfUpdateRules.next(prepared = false, granted = false, tries = max - 1, userRequested = false))
+        assertEquals(SelfUpdateRules.Next.PREPARE, SelfUpdateRules.next(prepared = false, granted = false, tries = max, userRequested = true))
+    }
+
+    // Recheck A 19: a press bound to candidate A never approves a replacement B.
+    @Test fun approvalIsBoundToItsCandidate() {
+        assertTrue(SelfUpdateRules.approves(true, "a|1|x", "a|1|x"))
+        assertFalse(SelfUpdateRules.approves(true, "a|1|x", "b|2|y"))
+        assertTrue(SelfUpdateRules.approves(true, null, "b|2|y"))
+        assertFalse(SelfUpdateRules.approves(false, "a|1|x", "a|1|x"))
+    }
+
+    // Recheck A #4, #12: the setting, the Ask migration and the commit run one at a time; Off is never overwritten
+    // and never lands between the final read and the commit.
+    @Test fun policyGateSerializesChanges() {
+        var stored: String? = UpdatePolicy.ASK.key
+        val gate = PolicyGate({ stored }, { stored = it; true })
+        val inCommit = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        var seenAtCommit: UpdatePolicy? = null
+        val committer = Thread {
+            gate.withPolicy { p ->
+                seenAtCommit = p
+                inCommit.countDown()
+                release.await()
+            }
+        }
+        committer.start()
+        inCommit.await()
+        val setter = Thread { gate.set(UpdatePolicy.OFF) }
+        setter.start()
+        Thread.sleep(50)
+        // Off waits until the commit that read Ask returned.
+        assertEquals(UpdatePolicy.ASK.key, stored)
+        release.countDown()
+        committer.join()
+        setter.join()
+        assertEquals(UpdatePolicy.ASK, seenAtCommit)
+        assertEquals(UpdatePolicy.OFF.key, stored)
+        // The migration after a deliberate Off keeps Off; Ask becomes Automatic.
+        gate.migrate { stored = it; true }
+        assertEquals(UpdatePolicy.OFF.key, stored)
+        stored = UpdatePolicy.ASK.key
+        gate.migrate { stored = it; true }
+        assertEquals(UpdatePolicy.AUTOMATIC.key, stored)
+    }
+
+    // Gate A #2: a result a cold receiver is delivering holds its attempt or job back from recovery.
+    @Test fun inFlightDeliveryHoldsRecoveryBack() {
+        assertTrue(SelfUpdateRules.deliveringFor(7, setOf(7, 9)))
+        assertFalse(SelfUpdateRules.deliveringFor(8, setOf(7, 9)))
+        assertFalse(SelfUpdateRules.deliveringFor(-1, setOf(-1)))
     }
 
     // AND-03: a committed session is lost only when two checks agree and nothing was installed (no time limit).

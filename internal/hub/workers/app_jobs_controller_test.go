@@ -35,7 +35,8 @@ func (f *fakeControllerStore) AndroidController(_ context.Context, w string) (st
 	return c, ok, nil
 }
 
-func (f *fakeControllerStore) ClaimControllerBinding(_ context.Context, hash, owner string, now time.Time, c store.AndroidControllerRow) (store.AndroidControllerRow, error) {
+func (f *fakeControllerStore) ClaimControllerBinding(_ context.Context, hash, owner string, now time.Time, c store.AndroidControllerRow,
+	audit func(store.Execer) error) (store.AndroidControllerRow, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, ok := f.bindings[hash]
@@ -44,6 +45,11 @@ func (f *fakeControllerStore) ClaimControllerBinding(_ context.Context, hash, ow
 	}
 	if _, ok := f.ctl[c.WorkerID]; ok {
 		return c, store.ErrControllerEnrolled
+	}
+	if audit != nil {
+		if err := audit(nil); err != nil {
+			return c, err
+		}
 	}
 	b.UsedAt, b.WorkerID = now, c.WorkerID
 	f.bindings[hash] = b

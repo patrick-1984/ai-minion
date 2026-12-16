@@ -38,6 +38,8 @@ internal data class PendingApk(
     val expiresAt: Long = 0,
     /** The Worker's commit go-ahead (AND-38): idle again and new sessions held, or Update now. */
     val commitOk: Boolean = false,
+    /** When the Worker gave it (epoch ms, 0 unknown). */
+    val commitAt: Long = 0,
 ) {
     /** One install attempt belongs to exactly one staged file. */
     val key: String get() = "$id|$versionCode|$sha256"
@@ -216,6 +218,9 @@ internal object UpdateChecks {
     ): Pair<Step, String> = when {
         policy == UpdatePolicy.OFF -> Step.OFF to "updates are turned off on this device"
         !selfSigned -> Step.BLOCKED to "this copy of the app is not signed with the Minion release key"
+        // An approval (legacy Ask's press) is no scheduling exemption: Android's silent-update gap still applies.
+        userRequested && sdkInt >= 31 && throttleWait > 0 ->
+            Step.WAIT_THROTTLE to "waiting ${(throttleWait + 999) / 1000} s before the next silent update"
         userRequested -> Step.INSTALL to ""
         policy == UpdatePolicy.ASK -> Step.WAIT_APPROVAL to "waiting for Install update on this device"
         liveSessions != 0 && !approved ->
@@ -246,6 +251,8 @@ internal object SelfUpdateRules {
     fun recover(
         state: String, committed: Boolean, sessionLive: Boolean, installed: Boolean, uiAppeared: Boolean, recreated: Boolean,
     ): Recovery {
+        // A terminal attempt is immutable: a later, unrelated upgrade never rewrites its outcome (Gate A #14).
+        if (state in TERMINAL) return Recovery.Keep
         if (installed && (state == ApkUpdater.INSTALLING || state == ApkUpdater.NEEDS_CONFIRMATION || state == ApkUpdater.UNKNOWN || committed)) {
             return Recovery.Installed
         }
@@ -274,6 +281,72 @@ internal object SelfUpdateRules {
      * result: lost only when two checks apart agree (a result may be on its
      * way between them) and the update is not installed.
      */
+    /**
+     * Whether the Worker's go-ahead counts (Gate A #7): granted, and after this
+     * process reported the prepared attempt ready ([readyAt], never restored
+     * across a restart).
+     */
+    fun commitGranted(commitOk: Boolean, commitAt: Long, readyAt: Long, now: Long = commitAt): Boolean =
+        commitOk && readyAt > 0 && commitAt >= readyAt && now - commitAt <= COMMIT_LEASE_MS
+
+    /**
+     * The go-ahead's lease (Recheck A 07): the Worker renews it while it holds new
+     * sessions; one it could not take back (a failed write, a restart) expires.
+     */
+    const val COMMIT_LEASE_MS = 30_000L
+
+    /** What the next evaluation of a decided (Install) attempt does (Recheck A #3). */
+    enum class Next { PREPARE, COMMIT, WAIT_GO_AHEAD, EXHAUSTED }
+
+    /**
+     * The retry limit applies only to starting another preparation: an already
+     * prepared session always completes once the go-ahead is granted.
+     */
+    fun next(prepared: Boolean, granted: Boolean, tries: Int, userRequested: Boolean): Next = when {
+        prepared && granted -> Next.COMMIT
+        prepared -> Next.WAIT_GO_AHEAD
+        tries < UpdateChecks.MAX_TRIES || userRequested -> Next.PREPARE
+        else -> Next.EXHAUSTED
+    }
+
+    /** Whether a press of Install update approves [candidate]: bound to the request it named (Recheck A 19). */
+    fun approves(userRequested: Boolean, boundKey: String?, candidate: String): Boolean =
+        userRequested && (boundKey == null || boundKey == candidate)
+
+    /** The migration of the legacy Ask (AND-38): Ask becomes Automatic; Automatic and a deliberate Off stay. */
+    fun migratedPolicy(current: UpdatePolicy): UpdatePolicy = if (current == UpdatePolicy.ASK) UpdatePolicy.AUTOMATIC else current
+
+    /** Whether a cold receiver is delivering a result of [sessionId] right now (Gate A #2). */
+    fun deliveringFor(sessionId: Int, inFlight: Set<Int>): Boolean = sessionId >= 0 && sessionId in inFlight
+
+    /** The states that end an attempt (ApkUpdater's final outcomes). */
+    val TERMINAL = setOf(
+        ApkUpdater.INSTALLED, ApkUpdater.DECLINED, ApkUpdater.CANCELLED, ApkUpdater.REFUSED, ApkUpdater.FAILED,
+        ApkUpdater.INTERRUPTED, ApkUpdater.OS_BLOCKED, ApkUpdater.ABORTED, ApkUpdater.INCOMPATIBLE,
+    )
+
     fun lost(committed: Boolean, sessionLive: Boolean, goneBefore: Boolean, installed: Boolean): Boolean =
         committed && !sessionLive && goneBefore && !installed
+}
+
+/**
+ * The one lock of the device's update setting (Recheck A #4, #12): a change of the
+ * setting, the Ask migration's read-modify-write and the final read of the
+ * setting together with the commit run one at a time, so a deliberate Off is
+ * never overwritten and never lands between the final check and the commit.
+ */
+internal class PolicyGate(private val read: () -> String?, private val write: (String) -> Boolean) {
+    private val lock = Any()
+
+    fun policy(): UpdatePolicy = synchronized(lock) { UpdatePolicy.of(read()) }
+
+    fun set(policy: UpdatePolicy): Boolean = synchronized(lock) { write(policy.key) }
+
+    /** Applies the Ask migration once ([mark] stores the acknowledgement with the new value); returns the result. */
+    fun migrate(mark: (String) -> Boolean): Boolean = synchronized(lock) {
+        mark(SelfUpdateRules.migratedPolicy(UpdatePolicy.of(read())).key)
+    }
+
+    /** Runs [block] with the setting as it is now; a change waits until [block] returned (the commit included). */
+    fun <T> withPolicy(block: (UpdatePolicy) -> T): T = synchronized(lock) { block(UpdatePolicy.of(read())) }
 }

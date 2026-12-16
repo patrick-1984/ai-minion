@@ -29,7 +29,7 @@ next action (AND-19). While a job runs the panel has data-apps-poll and static/a
     </table></div>
   </form>
   {{if .MoreURL}}<p><a href="{{.MoreURL}}" hx-get="{{.MoreURL}}" hx-target="#apps-section" hx-swap="outerHTML">More files</a></p>
-  {{end}}{{else}}<p class="muted">No .apk file in this folder of Minion files. Copy one there first: <code>minion files push --target {{.Worker}}:&lt;session&gt; ./app.apk</code>.</p>
+  {{end}}{{else}}<p class="muted">No .apk file in this folder of Minion files. Copy one there first: <code>minion files push --target {{.WorkerID}} ./app.apk</code> (no session needed).</p>
   {{end}}{{end}}{{if .LimitText}}<p class="help">{{.LimitText}}</p>
   {{end}}<p class="help">Install installs a new app or updates an installed one; the same version shows as already installed. An update needs the same signer and a version that is not lower. Android may still ask on the device for an app Minion did not install.</p>
   {{end}}

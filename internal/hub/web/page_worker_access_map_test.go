@@ -168,7 +168,37 @@ func TestWorkerCapabilitiesNameTheSide(t *testing.T) {
 	if got := strings.Join(workerCapabilities(hidden, false), "\n"); !strings.Contains(got, "hidden-sessions policy") {
 		t.Errorf("hidden refusal:\n%s", got)
 	}
-	if got := workerCapabilities(WorkerRow{}, false); len(got) != 4 {
+	if got := workerCapabilities(WorkerRow{}, false); len(got) != 5 {
 		t.Errorf("desktop Worker shows install: %v", got)
+	}
+}
+
+// Gate finding 24: upload and download show the effective intersection of
+// the Hub-wide file_transfer_policy, the Hub's setting for the Worker and the
+// device's own switch, naming the layer that refuses.
+func TestWorkerFileLinesShowTheEffectiveLayer(t *testing.T) {
+	row := func(policy, local string) WorkerRow {
+		r := ops.HubFileRuleOf(policy, "")
+		return WorkerRow{Android: true, Online: true, LocalFileTransfer: local, HubFiles: &r}
+	}
+	for _, c := range []struct {
+		name, policy, local, upload, download string
+	}{
+		{"all on", ops.FileModeOn, ops.FileModeOn, "Upload files: allowed", "Download files: allowed"},
+		{"Hub off", ops.FileModeOff, ops.FileModeOn, "Upload files: refused by the Hub's file transfer policy", "Download files: refused by the Hub's file transfer policy"},
+		{"push only", ops.FilePolicyPushOnly, ops.FileModeOn, "Upload files: allowed", "Download files: refused by the Hub's file transfer policy"},
+		{"pull only", ops.FilePolicyPullOnly, ops.FileModeOn, "Upload files: refused by the Hub's file transfer policy", "Download files: allowed"},
+		{"admins only", ops.FilePolicyAdminsOnly, ops.FileModeOn, "Upload files: administrators only", "Download files: administrators only"},
+		{"device send only", ops.FileModeOn, ops.FileModeSendOnly, "Upload files: refused by this device (its file_transfer setting is send_only)", "Download files: allowed"},
+		{"Hub before device", ops.FileModeOff, ops.FileModeSendOnly, "Upload files: refused by the Hub's", "Download files: refused by the Hub's"},
+	} {
+		got := strings.Join(workerCapabilities(row(c.policy, c.local), false), "\n")
+		if !strings.Contains(got, c.upload) || !strings.Contains(got, c.download) {
+			t.Errorf("%s:\n%s", c.name, got)
+		}
+	}
+	w := ops.HubFileRuleOf(ops.FileModeOn, ops.FileModeReceiveOnly)
+	if got := strings.Join(workerCapabilities(WorkerRow{HubFiles: &w, LocalFileTransfer: ops.FileModeOn}, false), "\n"); !strings.Contains(got, "Download files: refused by the Hub's file transfer setting for this Worker") {
+		t.Errorf("per-Worker override:\n%s", got)
 	}
 }

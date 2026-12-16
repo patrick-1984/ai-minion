@@ -21,6 +21,9 @@ type WorkerDiagRow struct {
 	// LastDisconnect is the JSON of the last end of a connection; nil
 	// without one.
 	LastDisconnect []byte
+	// EarlierDisconnects is the JSON array of the ends before the last one
+	// (newest last); nil without any.
+	EarlierDisconnects []byte
 }
 
 // SaveWorkerDeviceStatus stores the last device status of a Worker for its
@@ -28,6 +31,12 @@ type WorkerDiagRow struct {
 func (s *Store) SaveWorkerDeviceStatus(ctx context.Context, workerID, ownerID string, status []byte, at time.Time) error {
 	return s.saveWorkerDiag(ctx, workerID, ownerID,
 		`device_status = ?3, device_status_at = ?4`, string(status), at.UnixMilli())
+}
+
+// SaveWorkerEarlierDisconnects stores the ends before the last one (a JSON
+// array) for the owner ownerID. An unknown or removed Worker is no error.
+func (s *Store) SaveWorkerEarlierDisconnects(ctx context.Context, workerID, ownerID string, recs []byte) error {
+	return s.saveWorkerDiag(ctx, workerID, ownerID, `earlier_disconnects = ?3`, string(recs), nil)
 }
 
 // SaveWorkerDisconnect stores the last end of a Worker's connection for its
@@ -75,9 +84,10 @@ func (s *Store) WorkerDiag(ctx context.Context, workerID, ownerID string) (Worke
 		status sql.NullString
 		at     sql.NullInt64
 		last   sql.NullString
+		older  sql.NullString
 	)
-	err := s.db.QueryRowContext(ctx, `SELECT device_status, device_status_at, last_disconnect FROM worker_diag
-		WHERE worker_id = ? AND owner_id = ?`, workerID, ownerID).Scan(&status, &at, &last)
+	err := s.db.QueryRowContext(ctx, `SELECT device_status, device_status_at, last_disconnect, earlier_disconnects FROM worker_diag
+		WHERE worker_id = ? AND owner_id = ?`, workerID, ownerID).Scan(&status, &at, &last, &older)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return WorkerDiagRow{}, nil
@@ -92,6 +102,9 @@ func (s *Store) WorkerDiag(ctx context.Context, workerID, ownerID string) (Worke
 	}
 	if last.Valid && last.String != "" {
 		row.LastDisconnect = []byte(last.String)
+	}
+	if older.Valid && older.String != "" {
+		row.EarlierDisconnects = []byte(older.String)
 	}
 	return row, nil
 }

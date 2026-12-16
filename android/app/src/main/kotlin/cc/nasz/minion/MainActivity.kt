@@ -752,7 +752,8 @@ class MainActivity : Activity() {
     // direction (AND-22), and the folder files move in and out of.
     private fun filesLine(value: WorkerView): String {
         val lines = mutableListOf("File transfer")
-        lines.addAll(FileTransferStatus.lines(value.fileTransfer, value.filesUnavailable))
+        val hub = HubPolicy.files(this)
+        lines.addAll(FileTransferStatus.lines(value.fileTransfer, value.filesUnavailable, hub.send, hub.receive))
         if (value.filesFolder.isNotBlank()) {
             lines.add("Files move only in and out of this folder (~/Minion files in a terminal session):\n${value.filesFolder}")
         }

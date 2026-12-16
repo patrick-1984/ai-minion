@@ -47,6 +47,10 @@ type Policy struct {
 	// MigrateAsk: the Hub mapped the device's legacy Ask to Hub Manual
 	// (AND-38); the app switches its own setting to Automatic once.
 	MigrateAsk bool `json:"migrate_ask,omitempty"`
+	// FilesSend and FilesReceive are the Hub's side of file transfer for this
+	// Worker (gate finding 24, ops.HubFileRule values), for the app's status.
+	FilesSend    string `json:"files_send,omitempty"`
+	FilesReceive string `json:"files_receive,omitempty"`
 }
 
 // Welcome is the frame the Hub sends to an admitted Worker. proto_min and

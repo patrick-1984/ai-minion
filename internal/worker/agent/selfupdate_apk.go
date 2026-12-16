@@ -151,6 +151,9 @@ type apkAppAttempt struct {
 	PromptedAt           string `json:"prompted_at,omitempty"`
 	FinishedAt           string `json:"finished_at,omitempty"`
 	InstalledVersionCode int64  `json:"installed_version_code,omitempty"`
+	// ReadyAt is when the app reported its prepared attempt ready for the
+	// go-ahead (Gate A #7); a go-ahead given before it is given again.
+	ReadyAt *time.Time `json:"ready_at,omitempty"`
 }
 
 // final reports whether the attempt ended.
@@ -330,6 +333,15 @@ func (a *apkUpdater) startUp(u *selfUpdate) {
 	st, _ := a.appState()
 	at, taken := st.attempt(req.ID)
 	if taken && at.State != "" && !at.final() && at.State != apkAppInstalled && u.busy.CompareAndSwap(false, true) {
+		// Gate A #7: a go-ahead of the earlier run is taken back; the app
+		// gets a new one only after a fresh idle check.
+		if req.CommitOK {
+			next := req
+			next.CommitOK, next.CommitAt = false, nil
+			if a.writeRequest(next) == nil {
+				req = next
+			}
+		}
 		u.setAPKRequest(req.ID)
 		u.setState(ops.UpdateStateInstalling, req.From, req.Tag, "")
 		u.setDetail(ops.UpdateStateInstalling, "followed again after the Worker restarted ("+at.State+")")
@@ -558,23 +570,51 @@ func (u *selfUpdate) grantCommit(req *apkRequest) (held bool, why string) {
 		}
 	}
 	at := u.now()
-	req.CommitOK, req.CommitAt = true, &at
-	if err := a.writeRequest(*req); err != nil {
+	next := *req
+	next.CommitOK, next.CommitAt = true, &at
+	if err := a.writeRequest(next); err != nil {
 		if u.holdSessions != nil {
 			u.holdSessions("")
 		}
 		return false, "cannot give the app the go-ahead: " + err.Error()
 	}
+	*req = next
 	return true, ""
 }
 
 // revokeCommit takes the go-ahead back when the app waits again.
-func (u *selfUpdate) revokeCommit(req *apkRequest) {
+// It reports whether no go-ahead is on disk any more: a failed write keeps
+// req as it is, so the next poll tries again (Recheck A 07).
+func (u *selfUpdate) revokeCommit(req *apkRequest) bool {
 	if !req.CommitOK {
+		return true
+	}
+	next := *req
+	next.CommitOK, next.CommitAt = false, nil
+	if err := u.apk.writeRequest(next); err != nil {
+		u.log.Warn("cannot take the app's commit go-ahead back; retrying", "error", err.Error())
+		return false
+	}
+	*req = next
+	return true
+}
+
+// apkCommitLease is how long a go-ahead stays valid for the app; the Worker
+// renews it while it holds new sessions for the commit (Recheck A 07: an
+// approval it could not take back expires).
+const apkCommitLease = 30 * time.Second
+
+// renewCommit renews the go-ahead's lease well before it ends.
+func (u *selfUpdate) renewCommit(req *apkRequest) {
+	if !req.CommitOK || req.CommitAt == nil || u.now().Sub(*req.CommitAt) < apkCommitLease/3 {
 		return
 	}
-	req.CommitOK, req.CommitAt = false, nil
-	_ = u.apk.writeRequest(*req)
+	next := *req
+	at := u.now()
+	next.CommitAt = &at
+	if u.apk.writeRequest(next) == nil {
+		*req = next
+	}
 }
 
 // awaitAPK follows the app's attempt of req until it ends, the request is
@@ -621,11 +661,19 @@ func (u *selfUpdate) awaitAPK(req apkRequest, asset string, held, taken bool) {
 			case state == apkAppReady:
 				taken = true
 				why := ""
-				if !held || !req.CommitOK {
+				// Gate A #7: the go-ahead answers this ready report: one given
+				// before the app prepared (or before a restart) is given again
+				// after a fresh idle check, or taken back.
+				stale := req.CommitAt == nil || at.ReadyAt != nil && at.ReadyAt.After(*req.CommitAt)
+				if !held || !req.CommitOK || stale {
 					held, why = u.grantCommit(&req)
+					if !held {
+						u.revokeCommit(&req)
+					}
 				}
 				switch {
 				case held:
+					u.renewCommit(&req)
 					u.setDetail(ops.UpdateStateInstalling, "the app commits "+asset)
 				case u.now().After(idleUntil):
 					fail("no idle moment for the update ("+why+"); use Update now", nil)

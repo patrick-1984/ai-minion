@@ -80,6 +80,8 @@ internal data class AppJob(
     val facts: String = "",
     /** The controller's signed result (JSON {payload, sig}). */
     val result: String = "",
+    /** SHA-256 of the job's APK (the bytes the Worker hashed; Recheck A 10). */
+    val sha256: String = "",
 ) {
     val final get() = AppJobState.final(state)
 }
@@ -152,6 +154,14 @@ internal class CallbackInbox(private val dir: File) {
 }
 
 internal object AppJobRules {
+    /**
+     * Whether the installed APK is provably the job's bytes (Recheck A 10): both
+     * digests known and equal; an unavailable digest (split APKs, unreadable)
+     * is never a match.
+     */
+    fun installedIdentical(want: String?, have: String?): Boolean =
+        !want.isNullOrBlank() && !have.isNullOrBlank() && UpdateChecks.normalizeDigest(want) == UpdateChecks.normalizeDigest(have)
+
     // PackageInstaller status codes (the public constants).
     const val STATUS_PENDING_USER_ACTION = -1
     const val STATUS_SUCCESS = 0

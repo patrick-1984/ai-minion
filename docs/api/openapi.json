@@ -3111,6 +3111,17 @@
         ],
         "type": "object"
       },
+      "HubFileRule": {
+        "properties": {
+          "files_receive": {
+            "type": "string"
+          },
+          "files_send": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "HubHostUpdaterStatus": {
         "properties": {
           "allow_hub_policy": {
@@ -4669,6 +4680,9 @@
           "shell": {
             "type": "boolean"
           },
+          "shell_pane": {
+            "$ref": "#/components/schemas/ShellPane"
+          },
           "submit": {
             "type": "boolean"
           },
@@ -5108,6 +5122,29 @@
         "required": [
           "mode",
           "worker_id"
+        ],
+        "type": "object"
+      },
+      "ShellPane": {
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "pane_id": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "session_created": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "command",
+          "pane_id",
+          "pid",
+          "session_created"
         ],
         "type": "object"
       },
@@ -7523,6 +7560,9 @@
           "hub_check": {
             "type": "string"
           },
+          "hub_files": {
+            "$ref": "#/components/schemas/HubFileRule"
+          },
           "id": {
             "type": "string"
           },
@@ -7530,6 +7570,9 @@
             "type": "string"
           },
           "kind": {
+            "type": "string"
+          },
+          "local_file_transfer": {
             "type": "string"
           },
           "local_preview_only": {
