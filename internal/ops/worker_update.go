@@ -38,6 +38,12 @@ const (
 	UpdateStateWaitingApproval = "waiting_approval"
 )
 
+// UpdateReasonDownloadUnavailable is the ReasonCode of an Android update
+// whose signed release could not be fetched for a passing reason (no network,
+// the release host answered 5xx or 429) before anything reached the app: the
+// one reason the Hub retries by itself (AND-04).
+const UpdateReasonDownloadUnavailable = "download_unavailable"
+
 // WorkerUpdateArgs are the arguments of worker_update.
 type WorkerUpdateArgs struct {
 	// WorkerID names the Worker; required through the Hub.
@@ -54,6 +60,13 @@ type WorkerUpdateArgs struct {
 	// ends, kept sessions come back after the restart. Version may then also
 	// be an APK-only release "android-vX.Y.Z". Other Workers ignore it.
 	Now bool `json:"now,omitempty"`
+	// Build is the Android build of a carried APK (AND-04): Version is the
+	// release that carries the APK (assets and signatures), Build the
+	// component build it holds ("vX.Y.Z", older than Version), which the
+	// Worker checks against the signed components.android and uses for the
+	// version code and the installed comparison. Sent only to a Worker that
+	// announces self.update.component.v1; empty otherwise.
+	Build string `json:"build,omitempty"`
 }
 
 // WorkerUpdateResult says whether the Worker started the update.

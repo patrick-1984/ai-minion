@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 const pathWorkerAppUpdatePattern = "/w/{worker}/app-update"
@@ -42,6 +43,9 @@ type WorkerAppUpdateView struct {
 	// Admin is whether this person may change it.
 	Admin   bool
 	Results []ActionResult
+	// Report is what the Hub knows about Android releases for this Worker
+	// (AND-39); nil for another Worker or without the Hub's catalog.
+	Report *AndroidUpdateReport
 }
 
 var workerAppUpdateTemplates = sync.OnceValue(func() *template.Template {
@@ -65,6 +69,12 @@ func workerAppUpdateView(r *http.Request, t target) WorkerAppUpdateView {
 	}
 	if v.Worker == "" {
 		v.Worker = t.worker.ID
+	}
+	if t.worker.OS == "android" {
+		if rep, ok := androidUpdateReport(r.Context(), t.worker.ID, t.worker.Build,
+			proto.HasFeature(t.worker.Features, proto.FeatureSelfUpdateComponent)); ok {
+			v.Report = &rep
+		}
 	}
 	return v
 }

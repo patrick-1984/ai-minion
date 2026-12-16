@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/theupdateframework/go-tuf/v2/metadata/fetcher"
@@ -661,6 +662,48 @@ type GitHubSource struct {
 	apiURL    string
 	userAgent string
 	client    *http.Client
+
+	// pages caches each listed page with its ETag once
+	// [GitHubSource.UseConditionalRequests] turned it on: the next listing
+	// asks with If-None-Match and reuses the page on 304 Not Modified (which
+	// GitHub does not count against the rate limit).
+	pagesMu sync.Mutex
+	pages   map[string]ghPage
+}
+
+type ghPage struct {
+	etag string
+	list []ghRelease
+}
+
+// UseConditionalRequests makes Releases send cached conditional requests
+// (If-None-Match with the ETag of the last answer of each page).
+func (g *GitHubSource) UseConditionalRequests() {
+	g.pagesMu.Lock()
+	defer g.pagesMu.Unlock()
+	if g.pages == nil {
+		g.pages = map[string]ghPage{}
+	}
+}
+
+// cachedPage returns the cached page of u; ok is false when conditional
+// requests are off or nothing is cached.
+func (g *GitHubSource) cachedPage(u string) (ghPage, bool, bool) {
+	g.pagesMu.Lock()
+	defer g.pagesMu.Unlock()
+	if g.pages == nil {
+		return ghPage{}, false, false
+	}
+	p, ok := g.pages[u]
+	return p, ok, true
+}
+
+func (g *GitHubSource) storePage(u string, p ghPage) {
+	g.pagesMu.Lock()
+	defer g.pagesMu.Unlock()
+	if g.pages != nil {
+		g.pages[u] = p
+	}
 }
 
 // NewGitHubSource returns a source that lists releases at apiURL (use
@@ -777,14 +820,27 @@ func (g *GitHubSource) Releases(ctx context.Context) ([]Release, error) {
 		req.Header.Set("Accept", "application/vnd.github+json")
 		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
 		g.setUserAgent(req)
+		cached, haveCached, conditional := g.cachedPage(u)
+		if haveCached && cached.etag != "" {
+			req.Header.Set("If-None-Match", cached.etag)
+		}
 		resp, err := g.client.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrNetwork, err)
 		}
 		var list []ghRelease
-		err = decodeReleases(resp, &list)
-		if err != nil {
-			return nil, err
+		if haveCached && resp.StatusCode == http.StatusNotModified {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			list = cached.list
+		} else {
+			etag := resp.Header.Get("ETag")
+			if err := decodeReleases(resp, &list); err != nil {
+				return nil, err
+			}
+			if conditional {
+				g.storePage(u, ghPage{etag: etag, list: list})
+			}
 		}
 		for _, r := range list {
 			rel := Release{Tag: r.TagName, Draft: r.Draft, Prerelease: r.Prerelease}
@@ -804,12 +860,39 @@ func decodeReleases(resp *http.Response, list *[]ghRelease) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("listing releases: HTTP %d from the release host", resp.StatusCode)
+		return &HTTPError{What: "listing releases", Status: resp.StatusCode}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, ghMaxBody)).Decode(list); err != nil {
 		return fmt.Errorf("listing releases: %w", err)
 	}
 	return nil
+}
+
+// HTTPError is an unsuccessful HTTP answer of the release host.
+type HTTPError struct {
+	// What names the request ("listing releases", "downloading x").
+	What   string
+	Status int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("%s: HTTP %d from the release host", e.What, e.Status)
+}
+
+// Retryable reports whether the answer is passing: a server error or a rate
+// limit (429), not a missing or refused asset.
+func (e *HTTPError) Retryable() bool {
+	return e.Status == http.StatusTooManyRequests || e.Status >= 500
+}
+
+// Retryable reports whether err is a passing failure of the release host: a
+// network error, or an HTTP answer that [HTTPError.Retryable] accepts.
+func Retryable(err error) bool {
+	if errors.Is(err, ErrNetwork) {
+		return true
+	}
+	var he *HTTPError
+	return errors.As(err, &he) && he.Retryable()
 }
 
 // Open implements [Source].
@@ -828,7 +911,7 @@ func (g *GitHubSource) Open(ctx context.Context, a Asset) (io.ReadCloser, error)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("downloading %s: HTTP %d from the release host", a.Name, resp.StatusCode)
+		return nil, &HTTPError{What: "downloading " + a.Name, Status: resp.StatusCode}
 	}
 	return resp.Body, nil
 }

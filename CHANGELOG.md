@@ -60,6 +60,10 @@
 - **The Hub compares Workers with the build its release ships.** The Workers page, **Update**, **Update all outdated** and the Android app auto-update treat a Worker on a carried build as current and update to that build, never to the release name; a Hub carried into a later release takes these builds from that release's signed manifest, so phones are offered the newest APK.
 - **A release that carries the running build is not an update.** The Hub's release check and its Docker and TrueNAS self-updates report "already up to date" when the newer release carries the running Hub image.
 - **Add worker:** the ADB paragraph no longer asks to accept usage monitoring in the app.
+- **Hub: Android updates without a Hub update.** The Hub lists the published releases itself (at start, when the channel changes, and hourly while an Android Worker is set to Automatic, with cached conditional requests) and verifies the signed metadata of each APK, so it offers and sends a newer Android build (also an APK-only `android-vX.Y.Z` release) than the one its own image ships. Every path uses the same answer: automatic updates, Update, Update all outdated, the pages and Add worker. A carried APK is sent as its original release; with release discovery off an explicit Update still sends the Hub's own Android build.
+- **Hub: automatic Android updates are retried and remembered.** Each attempt is stored per Worker and build, so a Hub restart neither repeats nor forgets it. Only a failure of a known passing kind is retried by itself, after 1 h, 6 h and 24 h (an offline device just waits); a prompt, a refusal, a bad signature, a rollback or an unclear outcome is shown and waits for Update. Success is recorded when the device reconnects with the new build.
+- **Hub: Update all outdated updates every outdated Worker.** Eight update at a time; the Hub starts the others as these finish, instead of asking for another click.
+- **Hub: the App updates panel of an Android Worker** shows the last release check, the channel, the next check, the newest build for this device or exactly why there is none, and the automatic attempt with its next retry.
 
 ## v0.35.1
 
