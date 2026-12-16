@@ -30,7 +30,6 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -70,8 +69,10 @@ class MainActivity : Activity() {
     private lateinit var installUpdate: Button
     private lateinit var installApp: Button
     private lateinit var allowInstalls: Button
+    private lateinit var allowNotifications: Button
     private lateinit var updatePolicy: Button
-    private lateinit var share: CheckBox
+    private lateinit var share: Button
+    private lateinit var shareStatus: TextView
     private lateinit var fileTransfer: Button
     private lateinit var filesFolder: TextView
     private lateinit var done: Button
@@ -278,17 +279,16 @@ class MainActivity : Activity() {
         for (action in listOf(chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, pause, stop, enable,
             disable)) page.addView(action, row(10))
 
-        share = CheckBox(this).apply {
-            text = "Share terminal sessions with the Hub"
-            textSize = if (television) 18f else 16f
-            minHeight = dp(48)
-            setOnCheckedChangeListener { _, value -> if (!drawing) worker?.share(value) }
-        }
+        // AND-25: the local override is a secondary control; the main screen says what is shared. The Hub's Sharing
+        // panel changes the same rule from the Worker page.
+        shareStatus = label("", 15f, ink)
+        share = button("Change sharing") { chooseSharing() }
         // AND-22: the actual Send and Receive state and the layer that restricts it, not a tick; the setting
         // itself is a secondary control that keeps a directional choice.
         filesFolder = label("", 15f, ink)
         fileTransfer = button("Change file transfer") { chooseFileTransfer() }
-        page.addView(share, row(12))
+        page.addView(shareStatus, row(12))
+        page.addView(share, row(2))
         page.addView(filesFolder, row(2))
         page.addView(fileTransfer, row(2))
         reviewUsage = button("Review usage monitoring") { model.usage?.let(::showUsage) }
@@ -311,6 +311,11 @@ class MainActivity : Activity() {
         page.addView(clearOverride, row(6))
         allowInstalls = button("Allow Minion to install updates") { openInstallSettings() }
         page.addView(allowInstalls, row(6))
+        // Optional notification setup lives here, in the recovery settings, never in a join (Interaction acceptance).
+        allowNotifications = button("Allow notifications") {
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+        page.addView(allowNotifications, row(6))
         updatePolicy = button("Updates: Automatic") { choosePolicy() }
         page.addView(updatePolicy, row(6))
         if (DeviceControl.available) {
@@ -352,7 +357,8 @@ class MainActivity : Activity() {
         // A saved Hub without an enrollment or a registration, saved or running (a pairing that never finished
         // before the pairing code was retired, epic E6): the stopped Worker enrolls again.
         // A saved registration that waits is never replaced by a new enrollment.
-        val enroll = value.canEnroll(registration != null)
+        // AND-30: only a request that still waits hides joining; a rejected, expired or stopped one offers it again.
+        val enroll = value.canEnroll(value.registration?.waiting == true)
         // Only with a camera: an Android TV without one does not offer it.
         scan.visible(enroll && hasCamera)
         token.visible(enroll)
@@ -368,6 +374,10 @@ class MainActivity : Activity() {
         enable.text = Autostart.enableLabel(running)
         disable.visible(configured && value.boot && !value.busy)
         share.visible(configured && !value.busy)
+        shareStatus.show(if (configured && !value.busy) {
+            if (value.share) "Sharing: terminal sessions are shared with your Hub (also changeable on the Worker page in the Hub)."
+            else "Sharing: no terminal session is shared with your Hub."
+        } else "")
         // A local setting: it can be switched off before the first pairing.
         fileTransfer.visible(!value.busy)
         filesFolder.show(if (value.busy) "" else filesLine(value))
@@ -383,6 +393,8 @@ class MainActivity : Activity() {
         installApp.visible(value.appInstall.offer)
         installApp.text = "Install ${value.appInstall.label}".trim()
         allowInstalls.visible(configured && !update.canInstall && update.selfSigned && update.policy != UpdatePolicy.OFF)
+        allowNotifications.visible(configured && !value.busy && !television && Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
         updatePolicy.visible(configured && !value.busy)
         updatePolicy.text = "Updates: ${update.policy.label}"
         deviceControl?.let {
@@ -391,13 +403,12 @@ class MainActivity : Activity() {
         }
         val controls = listOfNotNull(
             chooseProvider, openSignIn, installApp, installUpdate, done, scan, token, signIn, start, pause, stop, enable, disable, share, fileTransfer,
-            reviewUsage, forget, clearOverride, allowInstalls, updatePolicy, deviceControl,
+            reviewUsage, forget, clearOverride, allowInstalls, allowNotifications, updatePolicy, deviceControl,
         )
         for (control in controls) control.isEnabled = worker != null
         if (television && currentFocus == null) {
             controls.firstOrNull { it.isEnabled && it.visibility == View.VISIBLE }?.requestFocus()
         }
-        share.isChecked = value.share
         drawing = false
         // A phone or tablet opens the sign-in in the browser once; back from it, this screen shows the waiting state.
         if (signInPage.isNotEmpty() && !isFinishing && !isDestroyed && worker?.takeHandOff(signInPage) == true) {
@@ -573,6 +584,18 @@ class MainActivity : Activity() {
         return lines.joinToString("\n")
     }
 
+    // Change sharing: all sessions or none, the current one selected.
+    private fun chooseSharing() {
+        AlertDialog.Builder(this)
+            .setTitle("Share terminal sessions with the Hub")
+            .setSingleChoiceItems(arrayOf("Share all sessions", "Share no session"), if (model.share) 0 else 1) { dialog, which ->
+                worker?.share(which == 0)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     // Change file transfer: the four saved values of this device's setting, the current one selected.
     private fun chooseFileTransfer() {
         val choices = FileTransferStatus.CHOICES
@@ -720,13 +743,9 @@ class MainActivity : Activity() {
                 }
                 input.text.clear()
                 codeInput.text.clear()
+                // No permission question on submission (Interaction acceptance): notifications are optional and
+                // set up from "Allow notifications" on the main screen.
                 dialog.dismiss()
-                if (!television && Build.VERSION.SDK_INT >= 33 &&
-                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
-                    !workerPreferences(this).getBoolean(ScanActivity.NOTIFICATION_ASKED, false)) {
-                    workerPreferences(this).edit().putBoolean(ScanActivity.NOTIFICATION_ASKED, true).apply()
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
-                }
             }
             val done = TextView.OnEditorActionListener { _, action, _ ->
                 if (action != EditorInfo.IME_ACTION_DONE) false else {

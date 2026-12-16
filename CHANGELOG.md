@@ -7,6 +7,7 @@
 - **Android: file transfer shows Send and Receive.** The main screen shows whether files may leave and arrive and which setting restricts a direction, instead of one tick that turned a send-only or receive-only choice into on or off. **Change file transfer** keeps the four choices; an unreadable settings file is named as the cause.
 - **Hub: your rights on a Worker, and one automation key.** The Worker page lists what you may do there (view and type in sessions, list and pull files, push files, install apps, each separately) and offers **Create an automation key for this Worker**: one action that makes an API key for that Worker only with view, file and app install actions, shown once.
 - **What callers can do on a Worker.** The Worker page shows create, view, type, upload and install separately and names the side of a refusal: the Hub (preview only, hidden-sessions policy) or the device (its own preview_only or allow_new_sessions, which a Worker now reports when it connects). The Android app's share tick moved to a **Change sharing** control under a line that says what is shared.
+- **Android: joining asks nothing else.** Scan QR code asks only for the camera, and a typed join or sign-in asks no permission question on submission; notifications are optional under **Allow notifications** on the main screen. A rejected, expired or stopped registration says how to join again and offers joining (also the typed code, without a camera) on the same screen.
 
 ## v0.35.1
 
