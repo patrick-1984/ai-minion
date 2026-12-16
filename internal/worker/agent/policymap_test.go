@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -504,5 +505,55 @@ func TestWorkerMapRevokedKeyReplacesALiveMap(t *testing.T) {
 	r.sendMap(0, mapOf(6, reader()))
 	if typ, code := keyRequest(); typ != proto.TypeError || code != proto.CodeForbidden {
 		t.Fatalf("the key after the map without it: %s %s, want forbidden", typ, code)
+	}
+}
+
+// failingMapLog is a policy log whose writes fail while fail is set.
+type failingMapLog struct {
+	st   *store.Store
+	fail atomic.Bool
+}
+
+func (f *failingMapLog) AppendPolicyLog(ctx context.Context, row store.PolicyLogRow) error {
+	if f.fail.Load() {
+		return errors.New("disk full")
+	}
+	return f.st.AppendPolicyLog(ctx, row)
+}
+
+// TestWorkerMapNotAcknowledgedWithoutItsLogRow: a changed map whose log row
+// cannot be written is not acknowledged (C19, P2: one row per applied
+// change); the connection then decides nothing by a map (what the map
+// withdrew stays withdrawn) and ends, and the next connection gets the map
+// again and logs it.
+func TestWorkerMapNotAcknowledgedWithoutItsLogRow(t *testing.T) {
+	r := newMapRig(t, 2, mapEnforcement)
+	log := &failingMapLog{st: r.f.st}
+	r.f.conn.cfg.PolicyLog = log
+	first := r.link.Load()
+	if got := r.sendMap(0, mapOf(5, reader())); got != 5 {
+		t.Fatalf("acknowledged %d", got)
+	}
+	log.fail.Store(true)
+	body := r.hubs[0].sendFrame(t, r.seal(mapOf(6, reader(ops.ActionRead, ops.ActionMessage))))
+	if typ, _ := proto.FrameType(body); typ != proto.TypeError {
+		t.Fatalf("answer to a changed map without its log row = %s, want an error", body)
+	}
+	if held := first.accessMap(); held != nil {
+		t.Fatalf("the connection still decides by the map %d", held.Serial)
+	}
+	if rows := r.logRows(); len(rows) != 1 {
+		t.Fatalf("rows = %+v, want only the first map", rows)
+	}
+	log.fail.Store(false)
+	eventually(t, func() bool {
+		r.f.clk.Advance(time.Minute)
+		return r.f.dial.count() == 2 && r.f.conn.Status().State == ConnConnected && r.link.Load() != first
+	})
+	if got := r.sendMap(1, mapOf(7, reader(ops.ActionRead, ops.ActionMessage))); got != 7 {
+		t.Fatalf("acknowledged %d", got)
+	}
+	if rows := r.logRows(); len(rows) != 2 || rows[0].Serial != 7 {
+		t.Fatalf("rows = %+v, want the re-sent map logged", rows)
 	}
 }
