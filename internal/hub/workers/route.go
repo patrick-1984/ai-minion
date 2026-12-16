@@ -749,6 +749,10 @@ type CallRequest struct {
 	// and at the final admission); for the audit of the caller. It decides
 	// nothing.
 	appBasis func(authz.FileBasis)
+	// beforeSend, when set, runs after the final admission and right
+	// before the frame is written, with the frame's request id; an error
+	// sends nothing (the app install's durable authority record).
+	beforeSend func(frameRequestID string) error
 	// source is the calling session as the admission path established it
 	// (a verified bound master lease, or a session named on a call stream);
 	// it only attributes the request in its origin.
@@ -855,17 +859,33 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 	var basis authz.FileBasis
 	inner := req.appBasis
 	req.appBasis = func(b authz.FileBasis) {
-		basis = b
-		// The submission's authority is durable before anything is sent
-		// (gate A finding 4): an outcome that arrives before the answer,
-		// a lost answer and a Hub restart still find it.
-		aj.RecordPending(ctx, req.WorkerID, req.Principal, source, b, submission)
+		basis = b // the latest decision: the final admission's
 		if inner != nil {
 			inner(b)
 		}
 	}
+	// The submission's authority (from the final admission) is durable
+	// before the frame is written, under the caller's submission id or the
+	// id of the request frame; a failure to record it sends nothing
+	// (Release A re-check: residual 04, finding 1).
+	correlation := submission
+	req.beforeSend = func(frameID string) error {
+		if correlation == "" {
+			correlation = ops.AppInstallFrameCorrelation(frameID)
+		}
+		if err := aj.RecordPending(ctx, req.WorkerID, req.Principal, source, basis, correlation); err != nil {
+			aj.log.Error("workers: cannot record an app install before its forward", "worker_id", req.WorkerID, "error", err.Error())
+			return proto.NewError(proto.CodeInternal, "the install could not be recorded, so it was not sent")
+		}
+		return nil
+	}
 	result, err := rt.callRouted(ctx, req, out)
 	if err != nil {
+		if correlation != "" && (*out == nil || !(*out).dispatched.Load()) {
+			// Definitively not forwarded: the record of this attempt goes,
+			// so a retry records its own current authority (finding 2).
+			aj.Retire(ctx, req.WorkerID, correlation)
+		}
 		return result, err
 	}
 	res, ok := appInstallResultOf(result)
@@ -874,9 +894,8 @@ func (rt *Router) callAppInstall(ctx context.Context, aj *AppJobs, req CallReque
 			ok = true
 		}
 	}
-	if ok && res.JobID != "" && !aj.BindJob(ctx, req.WorkerID, submission, res) {
-		// No submission id (an older caller): recorded from the answer.
-		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, submission, res)
+	if ok && res.JobID != "" && !aj.BindJob(ctx, req.WorkerID, correlation, res) {
+		aj.Record(ctx, req.WorkerID, req.Principal, source, basis, correlation, res)
 	}
 	return result, err
 }
@@ -1188,6 +1207,8 @@ type call struct {
 	granted   func(ids []string)
 	// appBasis is CallRequest.appBasis.
 	appBasis func(authz.FileBasis)
+	// beforeSend is CallRequest.beforeSend.
+	beforeSend func(string) error
 	// shell is set for a request that may carry shell_ok (shellCandidate);
 	// the final admission decides it again. report is
 	// CallRequest.CommandShell.
@@ -1398,19 +1419,20 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 		id = w.RequestID
 	}
 	return &call{
-		op:        op,
-		workerID:  req.WorkerID,
-		need:      requiredFeatures(op.Name, args),
-		check:     check,
-		admit:     req.admit,
-		principal: req.Principal,
-		accepted:  accepted,
-		res:       res,
-		granted:   req.granted,
-		appBasis:  req.appBasis,
-		shell:     shell,
-		report:    req.CommandShell,
-		caller:    req.caller,
+		op:         op,
+		workerID:   req.WorkerID,
+		need:       requiredFeatures(op.Name, args),
+		check:      check,
+		admit:      req.admit,
+		principal:  req.Principal,
+		accepted:   accepted,
+		res:        res,
+		granted:    req.granted,
+		appBasis:   req.appBasis,
+		beforeSend: req.beforeSend,
+		shell:      shell,
+		report:     req.CommandShell,
+		caller:     req.caller,
 		frame: OpRequest{
 			Type: proto.TypeOpRequest, Op: op.WireName(), RequestID: id,
 			Args: args, Actions: actions, Origin: origin, TargetWorkerID: routedTargetWorker(op.Name, args, req.WorkerID),
@@ -1690,6 +1712,12 @@ func (rt *Router) exchangeOnce(ctx context.Context, c *call, onElement func(json
 		// The connection that took the op verifies callers: it gets the
 		// proof of this attempt (epic E5).
 		if frame, err = c.caller.signed(c.frame); err != nil {
+			st.Reset()
+			return nil, err
+		}
+	}
+	if c.beforeSend != nil {
+		if err := c.beforeSend(c.frame.RequestID); err != nil {
 			st.Reset()
 			return nil, err
 		}

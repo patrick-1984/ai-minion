@@ -91,9 +91,6 @@ const (
 	appInstallWait = 75 * time.Second
 	// appInstallKeepFinished is how many finished jobs the store keeps.
 	appInstallKeepFinished = 50
-	// appInstallImmediate is how soon after its admission a job must be
-	// handed over to stand on the decision of its own request.
-	appInstallImmediate = 2 * time.Second
 	// appInstallRetryAuth is how long the dispatcher waits before it asks
 	// the Hub again after a re-decision could not be made (offline, error).
 	appInstallRetryAuth = 10 * time.Second
@@ -238,8 +235,8 @@ type appInstaller struct {
 	// space check and the reservation of a staging one step.
 	staging atomic.Int64
 	spaceMu sync.Mutex
-	// poll, handoff, confirm, wait and immediate override the timings (tests).
-	poll, handoff, confirm, wait, immediate time.Duration
+	// poll, handoff, confirm and wait override the timings (tests).
+	poll, handoff, confirm, wait time.Duration
 	// mu serializes the dispatcher and the admission: it is held only to
 	// read and write the store and the handover files, never while a job
 	// waits for the app or the person.
@@ -253,6 +250,9 @@ type appInstaller struct {
 	// answered: the Hub decided their authority in that very call, so their
 	// first hand-off needs no re-decision (under mu).
 	inCall map[string]bool
+	// alone holds the in-call jobs that were queued behind no other job
+	// when they were admitted (under mu).
+	alone map[string]bool
 	// authorizing holds the jobs whose re-decision runs, authAfter when a
 	// job may be asked about again (under mu).
 	authorizing map[string]bool
@@ -269,37 +269,38 @@ type appInstaller struct {
 // SetHub gives the queue its Hub connection, looked up on every use.
 func (a *appInstaller) SetHub(hub func() AppHub) { a.hub = hub }
 
-// hubConnected reports whether a Hub connection is up (whatever it takes).
-func (a *appInstaller) hubConnected() bool {
+// hubSnapshot reads the Hub connection once: the client when it takes
+// app_job_v1, and whether a connection is up at all. One reading decides
+// both, so a compatible connection that comes up meanwhile is never taken
+// for an older Hub (Release A re-check, residual 06).
+func (a *appInstaller) hubSnapshot() (jobs AppHub, connected bool) {
 	if a.hub == nil {
-		return false
+		return nil, false
 	}
 	h := a.hub()
 	if h == nil {
-		return false
+		return nil, false
 	}
-	_, up := h.Welcome()
-	return up
+	w, up := h.Welcome()
+	if !up {
+		return nil, false
+	}
+	if !w.AppJobV1 {
+		return nil, true
+	}
+	return h, true
 }
 
 // hubForJobs returns the Hub connection when it takes app_job_v1.
 func (a *appInstaller) hubForJobs() AppHub {
-	if a.hub == nil {
-		return nil
-	}
-	h := a.hub()
-	if h == nil {
-		return nil
-	}
-	if w, up := h.Welcome(); !up || !w.AppJobV1 {
-		return nil
-	}
+	h, _ := a.hubSnapshot()
 	return h
 }
 
 func (a *appInstaller) maps() {
 	if a.inCall == nil {
 		a.inCall, a.authorizing, a.authAfter, a.recreate = map[string]bool{}, map[string]bool{}, map[string]time.Time{}, map[string]bool{}
+		a.alone = map[string]bool{}
 	}
 }
 
@@ -640,6 +641,12 @@ func (a *appInstaller) handleInstall(ctx context.Context, rq Request) (any, erro
 	if err := appFromHub(rq, args.WorkerID); err != nil {
 		return nil, err
 	}
+	if args.SubmissionID == "" && rq.FrameRequestID != "" {
+		// A caller without a submission id: the Hub recorded the request's
+		// authority under the id of the request frame (Release A re-check
+		// finding 1).
+		args.SubmissionID = ops.AppInstallFrameCorrelation(rq.FrameRequestID)
+	}
 	return a.admit(ctx, args, ops.AppJobSourceHub, rq.Origin)
 }
 
@@ -731,12 +738,20 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		a.removeStaged(job.Staged)
 		job.Staged = ""
 	}
+	ahead := false
+	if job.Finished.IsZero() {
+		if others, err := a.st.ActiveAppJobs(ctx); err != nil || len(others) > 0 {
+			ahead = true
+		}
+	}
 	stored, err := a.st.AddAppJob(ctx, job)
 	if err == nil && stored.Finished.IsZero() {
 		// The Hub decided this request just now: while it is answered, the
-		// job's first hand-off stands on that decision.
+		// job's first hand-off stands on that decision, unless the job is
+		// queued behind another one.
 		a.maps()
 		a.inCall[stored.ID] = true
+		a.alone[stored.ID] = !ahead
 	}
 	a.mu.Unlock()
 	if err != nil {
@@ -750,6 +765,7 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		// of holding the caller (and its call stream) for the whole wait.
 		a.mu.Lock()
 		delete(a.inCall, stored.ID)
+		delete(a.alone, stored.ID)
 		a.mu.Unlock()
 		return a.result(stored, a.position(ctx, stored), res), nil
 	}
@@ -757,6 +773,7 @@ func (a *appInstaller) admit(ctx context.Context, args ops.AppInstallArgs, sourc
 		defer func() {
 			a.mu.Lock()
 			delete(a.inCall, stored.ID)
+			delete(a.alone, stored.ID)
 			a.mu.Unlock()
 		}()
 		return a.await(ctx, stored.ID, res), nil
@@ -1142,7 +1159,10 @@ func (a *appInstaller) tick(ctx context.Context) {
 			// decision of its own request; one that waited (behind another
 			// job, for the app), even while its request is still answered,
 			// is re-decided by the Hub first (D3, gate A finding 5).
-			immediate := a.inCall[j.ID] && now.Sub(j.Created) <= a.timing(a.immediate, appInstallImmediate)
+			// A job stands on its own request only while that request is
+			// answered and when it was queued behind no other job: any real
+			// queue wait, however short, is re-decided (residual 05).
+			immediate := a.inCall[j.ID] && a.alone[j.ID]
 			if !immediate && j.AuthorizedGen <= j.Generation {
 				if a.askAuthority(*j, proto.AppJobForDispatch, now) {
 					_ = a.st.SaveAppJob(ctx, *j)
@@ -1452,31 +1472,52 @@ func (a *appInstaller) importLegacy(ctx context.Context) error {
 			break
 		}
 		// Unfinished: queued again, once, when the file still has the bytes
-		// the request was for (an earlier, interrupted run may have stored
-		// it already).
+		// the request was for. An earlier, interrupted run may have stored
+		// it already: its staged copy is verified, and staged again when it
+		// is missing or changed (Release A re-check finding 5).
 		if exists(req.ID) {
 			ids = append(ids, req.ID)
+			cur, ok, err := a.st.AppJob(ctx, req.ID)
+			if err != nil {
+				return err
+			}
+			if ok && cur.Finished.IsZero() && !stagedMatches(cur) {
+				staged, permanent, err := a.restageImport(ctx, req)
+				switch {
+				case err != nil && !permanent:
+					return err // transient: the import resumes later
+				case err != nil:
+					a.finish(&cur, now, ops.AppJobInterrupted, ops.AppReasonStagedMissing,
+						"Minion was updated while this install waited, and the APK is no longer the same file", "install it again")
+					cur.Staged = ""
+				default:
+					cur.Staged = staged
+				}
+				if err := a.st.SaveAppJob(ctx, cur); err != nil {
+					return err
+				}
+			}
 			break
 		}
 		j := store.AppJob{ID: req.ID, RelPath: req.RelPath, Intent: intent, Source: ops.AppJobSourceHub,
 			Phase: ops.AppJobQueued, Created: at, Updated: now, ReasonCode: ops.AppReasonImported,
-			Reason: "carried over from the install that waited when Minion was updated"}
-		if ops.ValidAppInstallPath(req.RelPath) == nil {
-			a.removeStaged(a.stagePath(req.ID)) // a copy of an interrupted run
-			if size, digest, err := a.stage(ctx, req.RelPath, req.ID); err == nil {
-				if digest == strings.ToLower(req.SHA256) && size == req.Size {
-					j.SHA256, j.Size, j.Staged = digest, size, a.stagePath(req.ID)
-				} else {
-					a.removeStaged(a.stagePath(req.ID))
-				}
-			}
-		}
-		if j.Staged == "" {
+			Reason: "carried over from the install that waited when Minion was updated",
+			SHA256: strings.ToLower(req.SHA256), Size: req.Size}
+		staged, permanent, serr := a.restageImport(ctx, req)
+		switch {
+		case serr != nil && !permanent:
+			// A transient staging error (no space, I/O) is not a verdict
+			// on the job: the import resumes later (residual 15).
+			return serr
+		case serr != nil:
 			a.finish(&j, now, ops.AppJobInterrupted, ops.AppReasonStagedMissing,
 				"Minion was updated while this install waited, and the APK is no longer the same file", "install it again")
+		default:
+			j.Staged = staged
 		}
 		add(j)
-		if failed != nil {
+		if failed != nil && j.Staged != "" && !exists(req.ID) {
+			// Only a copy no stored job refers to is removed.
 			a.removeStaged(j.Staged)
 		}
 	case appOK && app.Attempt != nil && validID(app.Attempt.ID):
@@ -1503,6 +1544,53 @@ func (a *appInstaller) importLegacy(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// stagedMatches reports whether job j's staged copy exists with its digest.
+func stagedMatches(j store.AppJob) bool {
+	if j.Staged == "" || j.SHA256 == "" {
+		return false
+	}
+	f, err := os.Open(j.Staged)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return hex.EncodeToString(h.Sum(nil)) == strings.ToLower(j.SHA256)
+}
+
+// restageImport stages the APK of a v1 request again: the staged path, or
+// whether a failure is permanent (the file is gone or no longer the bytes
+// of the request) rather than transient (space, I/O), which the import
+// retries later.
+func (a *appInstaller) restageImport(ctx context.Context, req appInstallRequest) (string, bool, error) {
+	if ops.ValidAppInstallPath(req.RelPath) != nil {
+		return "", true, errors.New("the v1 request names no valid APK path")
+	}
+	a.removeStaged(a.stagePath(req.ID)) // a copy of an interrupted run
+	size, digest, err := a.stage(ctx, req.RelPath, req.ID)
+	if err != nil {
+		var refusal *jobRefusal
+		if errors.As(err, &refusal) {
+			return "", false, err
+		}
+		if ae, ok := AsAPIError(err); ok {
+			switch ae.Code {
+			case proto.CodeNotFound, proto.CodeFileTypeRefused, proto.CodeInvalidArgument, proto.CodeTransferTooLarge, proto.CodeConflict:
+				return "", true, err
+			}
+		}
+		return "", false, err
+	}
+	if digest != strings.ToLower(req.SHA256) || size != req.Size {
+		a.removeStaged(a.stagePath(req.ID))
+		return "", true, errors.New("the APK is no longer the file of the v1 request")
+	}
+	return a.stagePath(req.ID), false, nil
 }
 
 // appFinal reports whether a v1 attempt state is final.
@@ -1647,9 +1735,9 @@ func (a *appInstaller) askAuthority(j store.AppJob, purpose string, now time.Tim
 		go a.authorize(ctx, nil, j, purpose)
 		return false
 	}
-	hub := a.hubForJobs()
+	hub, connected := a.hubSnapshot()
 	if hub == nil {
-		if purpose == proto.AppJobForRecreate && a.hubConnected() {
+		if purpose == proto.AppJobForRecreate && connected {
 			// A connected Hub that cannot re-decide (an older Hub): a lost
 			// session is not recreated. While no Hub is connected (startup,
 			// an outage) the recreation stays pending until the original

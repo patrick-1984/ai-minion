@@ -883,7 +883,8 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 		// only the owner or an administrator, and the Worker its opt-in).
 		eff = held
 	}
-	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID, Map: decision}, held, mrq, nil
+	return Request{Op: f.Op, Actions: eff, Args: args, Origin: origin, TargetWorkerID: f.TargetWorkerID, Map: decision,
+		FrameRequestID: f.RequestID}, held, mrq, nil
 }
 
 // mapCall is one request of the Hub in flight on a connection in map

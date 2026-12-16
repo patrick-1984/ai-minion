@@ -199,28 +199,25 @@ func (s *Store) AddAppJob(ctx context.Context, j AppJob) (AppJob, error) {
 	if j.Updated.IsZero() {
 		j.Updated = j.Created
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO app_install_jobs (id, submission_id, sha256, size, rel_path, staged,
+	// One statement inserts the row and returns it (RETURNING): a job is
+	// either stored and returned, or not stored; never stored and reported
+	// as failed (Release A re-check finding 5).
+	row := s.db.QueryRowContext(ctx, `INSERT INTO app_install_jobs (id, submission_id, sha256, size, rel_path, staged,
 		intent, source, phase, reason_code, reason, next_action, generation, package, version_code, version_name, label,
 		signer, installed_code, new_install, cancel_requested, taken, created_at, updated_at, dispatched_at, waiting_at,
 		deadline_at, finished_at, origin, authorized_gen, replaced, result_rev, reported_rev)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (id) DO NOTHING`,
+		ON CONFLICT (id) DO NOTHING RETURNING `+appJobColumns,
 		j.ID, j.SubmissionID, j.SHA256, j.Size, j.RelPath, j.Staged, j.Intent, j.Source, j.Phase, j.ReasonCode, j.Reason,
 		j.NextAction, j.Generation, j.Package, j.VersionCode, j.VersionName, j.Label, j.Signer, j.InstalledCode,
 		b2i(j.NewInstall), b2i(j.CancelRequested), b2i(j.Taken), ms(j.Created), ms(j.Updated), ms(j.Dispatched),
 		ms(j.Waiting), ms(j.Deadline), ms(j.Finished), j.Origin, j.AuthorizedGen, b2i(j.Replaced), j.ResultRev, j.ReportedRev)
-	if err != nil {
-		return AppJob{}, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	got, err := scanAppJob(row)
+	if errors.Is(err, sql.ErrNoRows) {
 		return AppJob{}, ErrAppJobExists
 	}
-	got, ok, err := s.AppJob(ctx, j.ID)
 	if err != nil {
 		return AppJob{}, err
-	}
-	if !ok {
-		return AppJob{}, errors.New("store: the app install job was not stored")
 	}
 	return got, nil
 }

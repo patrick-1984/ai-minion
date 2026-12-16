@@ -50,3 +50,49 @@ func TestAppInstallJobs(t *testing.T) {
 		t.Fatal("a missing job was found")
 	}
 }
+
+// Release A re-check finding 2: a retry of a submission replaces the pending
+// record of an attempt that was not forwarded with its own authority;
+// retiring removes only a pending record, never a bound one.
+func TestPendingAppInstallJobs(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	cvUser(t, s, "usr-a", "user", true)
+	wid := "0190a0a0-0000-7000-8000-0000000000ac"
+	cvWorker(t, s, 1, wid, "usr-a", true)
+	first := AppInstallJobRow{WorkerID: wid, OwnerID: "usr-a", Actor: "worker:src", PrincipalKind: "worker",
+		GrantIDs: []string{"g-old"}, SubmissionID: "sub"}
+	if err := s.PutPendingAppInstallJob(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	retry := first
+	retry.GrantIDs = []string{"g-new"}
+	if err := s.PutPendingAppInstallJob(ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	row, ok, _ := s.AppInstallJob(ctx, wid, AppInstallPendingPrefix+"sub")
+	if !ok || len(row.GrantIDs) != 1 || row.GrantIDs[0] != "g-new" {
+		t.Fatalf("pending after the retry = %+v, %v", row, ok)
+	}
+	if err := s.RetireAppInstallPending(ctx, wid, "sub"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.AppInstallJob(ctx, wid, AppInstallPendingPrefix+"sub"); ok {
+		t.Fatal("a retired pending record is still there")
+	}
+	// A bound record is not retired.
+	if err := s.PutPendingAppInstallJob(ctx, retry); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.BindAppInstallJob(ctx, wid, "sub", "j9", "ab"); err != nil || !ok {
+		t.Fatalf("bind = %v, %v", ok, err)
+	}
+	_ = s.RetireAppInstallPending(ctx, wid, "sub")
+	if _, ok, _ := s.AppInstallJob(ctx, wid, "j9"); !ok {
+		t.Fatal("retiring removed a bound record")
+	}
+}
