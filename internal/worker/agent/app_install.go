@@ -269,6 +269,19 @@ type appInstaller struct {
 // SetHub gives the queue its Hub connection, looked up on every use.
 func (a *appInstaller) SetHub(hub func() AppHub) { a.hub = hub }
 
+// hubConnected reports whether a Hub connection is up (whatever it takes).
+func (a *appInstaller) hubConnected() bool {
+	if a.hub == nil {
+		return false
+	}
+	h := a.hub()
+	if h == nil {
+		return false
+	}
+	_, up := h.Welcome()
+	return up
+}
+
 // hubForJobs returns the Hub connection when it takes app_job_v1.
 func (a *appInstaller) hubForJobs() AppHub {
 	if a.hub == nil {
@@ -1566,15 +1579,18 @@ func (a *appInstaller) askAuthority(j store.AppJob, purpose string, now time.Tim
 	}
 	hub := a.hubForJobs()
 	if hub == nil {
-		if purpose == proto.AppJobForRecreate {
-			// Without a Hub that re-decides, a lost session is not recreated.
+		if purpose == proto.AppJobForRecreate && a.hubConnected() {
+			// A connected Hub that cannot re-decide (an older Hub): a lost
+			// session is not recreated. While no Hub is connected (startup,
+			// an outage) the recreation stays pending until the original
+			// deadline (gate A finding 6).
 			delete(a.recreate, j.ID)
 			a.finish(&j, now, ops.AppJobInterrupted, ops.AppReasonAuthorityUnconfirmed,
 				"the Hub cannot confirm the install's authority, so the lost Android session is not recreated", "install it again")
 			_ = a.st.SaveAppJob(context.Background(), j)
 			return false
 		}
-		if j.ReasonCode == ops.AppReasonAuthorityUnconfirmed {
+		if purpose == proto.AppJobForRecreate || j.ReasonCode == ops.AppReasonAuthorityUnconfirmed {
 			return false
 		}
 		j.ReasonCode, j.Updated = ops.AppReasonAuthorityUnconfirmed, now

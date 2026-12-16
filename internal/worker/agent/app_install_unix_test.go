@@ -38,6 +38,7 @@ type appFixture struct {
 type fakeAppHub struct {
 	mu        sync.Mutex
 	up        bool
+	older     bool // a Hub without app_job_v1
 	decide    func(proto.AppJobArgs) proto.AppJobAnswer
 	fail      bool
 	authorize []proto.AppJobArgs
@@ -47,7 +48,7 @@ type fakeAppHub struct {
 func (h *fakeAppHub) Welcome() (HubWelcome, bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return HubWelcome{AppJobV1: true}, h.up
+	return HubWelcome{AppJobV1: !h.older}, h.up
 }
 
 func (h *fakeAppHub) Do(_ context.Context, op string, args, out any) error {
@@ -1283,5 +1284,56 @@ func TestAppInstallPackageWaitDoesNotBlockOthers(t *testing.T) {
 	rc, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "c.apk", ops.AppInstallIntentInstall))
 	if err != nil || rc.Phase != ops.AppJobInstalled {
 		t.Fatalf("C = %+v, %v", rc, err)
+	}
+}
+
+// Gate A finding 6: a recreation requested while no Hub is connected (the
+// Worker starting after a package replacement, an outage) stays pending and
+// goes on once the Hub confirms; a connected Hub that cannot re-decide ends
+// it; the original deadline still ends a pending one.
+func TestAppInstallRecreationWaitsForTheHub(t *testing.T) {
+	setup := func(t *testing.T) (*appFixture, ops.AppInstallResult) {
+		f := newAppFixture(t)
+		f.a.confirm = time.Hour
+		r := queuedJob(t, f, "a.apk")
+		dispatched(t, f, r.JobID)
+		writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateConfirmation}}})
+		f.a.tick(context.Background())
+		return f, r
+	}
+	f, r := setup(t)
+	f.hub.set(func(h *fakeAppHub) { h.up = false })
+	f.a = f.installer() // the restart after the package replacement
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	for range 3 {
+		f.a.tick(context.Background())
+	}
+	j, _, _ := f.st.AppJob(context.Background(), r.JobID)
+	if !j.Finished.IsZero() || j.Generation != 1 || j.Staged == "" {
+		t.Fatalf("pending recreation without a Hub = %+v", j)
+	}
+	f.hub.set(func(h *fakeAppHub) { h.up = true })
+	if j = waitTicks(t, f, r.JobID, func(j store.AppJob) bool { return j.Generation == 2 }); !j.Replaced {
+		t.Fatalf("recreated = %+v", j)
+	}
+
+	g, r := setup(t)
+	g.hub.set(func(h *fakeAppHub) { h.older = true })
+	writeAppStatus(t, g.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	g.a.tick(context.Background())
+	if j, _, _ := g.st.AppJob(context.Background(), r.JobID); j.Phase != ops.AppJobInterrupted || j.ReasonCode != ops.AppReasonAuthorityUnconfirmed {
+		t.Fatalf("older Hub = %+v", j)
+	}
+
+	h, r := setup(t)
+	h.hub.set(func(x *fakeAppHub) { x.up = false })
+	h.a.confirm = 0
+	cur, _, _ := h.st.AppJob(context.Background(), r.JobID)
+	cur.Deadline = time.Now().Add(-time.Second)
+	_ = h.st.SaveAppJob(context.Background(), cur)
+	writeAppStatus(t, h.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	h.a.tick(context.Background())
+	if j, _, _ := h.st.AppJob(context.Background(), r.JobID); j.Phase != ops.AppJobExpired {
+		t.Fatalf("pending past the deadline = %+v", j)
 	}
 }
