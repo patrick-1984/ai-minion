@@ -41,7 +41,7 @@ class RulesTest {
         assertFalse(PackageRules.protected("org.example.app"))
         assertTrue(PackageRules.supported("hide", false))
         assertFalse(PackageRules.supported("disable", false))
-        assertTrue(PackageRules.supported("enable", true))
+        assertFalse(PackageRules.supported("enable", true))
         assertFalse(PackageRules.supported("enable", false))
     }
 

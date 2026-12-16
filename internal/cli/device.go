@@ -46,8 +46,8 @@ func addDeviceCommands(root *cobra.Command, deps opsDeps) {
 		{ops.DevicePackagesList, "List the installed packages with their version, hidden and enabled state"},
 		{ops.DevicePackagesHide, "Hide a package (device owner): it stays installed but cannot run or be seen"},
 		{ops.DevicePackagesUnhide, "Show a hidden package again"},
-		{ops.DevicePackagesDisable, "Disable a package where a backend supports it (else unsupported, with the reason)"},
-		{ops.DevicePackagesEnable, "Enable a disabled package where a backend supports it"},
+		{ops.DevicePackagesDisable, "Disable a package where a backend supports it (no backend does yet: unsupported, with the reason)"},
+		{ops.DevicePackagesEnable, "Enable a disabled package where a backend supports it (no backend does yet: unsupported, with the reason)"},
 	} {
 		packages.AddCommand(newDeviceCmd(deps, c.action, c.short))
 	}

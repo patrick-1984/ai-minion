@@ -302,7 +302,6 @@ class ControllerJobs private constructor(context: Context) {
                     when (action) {
                         "hide" -> dpm.setApplicationHidden(admin, pkg, true)
                         "unhide" -> dpm.setApplicationHidden(admin, pkg, false)
-                        "enable" -> { dpm.enableSystemApp(admin, pkg); true }
                         else -> false
                     }
                 }.getOrDefault(false)
@@ -311,7 +310,6 @@ class ControllerJobs private constructor(context: Context) {
                 val applied = when (action) {
                     "hide" -> eff?.get("hidden") == true
                     "unhide" -> eff?.get("hidden") == false
-                    "enable" -> eff?.get("enabled") == true
                     else -> false
                 }
                 if (ok && applied) packagesResult(opId, action, pkg, "ok", "", "", effective = eff)

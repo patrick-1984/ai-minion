@@ -76,13 +76,13 @@ object PackageRules {
     fun protected(packageName: String) = packageName in PROTECTED
 
     /**
-     * Disable and enable: a device owner has no general per-package disable on Android (it hides instead, and
-     * can only enable a system app it hid); the controller reports them as unsupported by this backend, with
-     * the reason, except enabling a disabled system app.
+     * Disable and enable: a device owner has no general per-package disable and enable on Android (it hides
+     * instead); both are reported as unsupported by this backend, with the reason, until a backend implements both
+     * and verifies the reversal (Codex verdict 5, D21).
      */
+    @Suppress("UNUSED_PARAMETER")
     fun supported(action: String, system: Boolean): Boolean = when (action) {
         "list", "power", "hide", "unhide" -> true
-        "enable" -> system
         else -> false
     }
 }
