@@ -23,11 +23,67 @@ import (
 )
 
 // appFixture is an installer over a temporary state folder (with a real
-// Worker store) and Minion files folder.
+// Worker store) and Minion files folder, and a fake Hub that takes
+// app_job_v1.
 type appFixture struct {
 	a            *appInstaller
 	state, files string
 	st           *store.Store
+	hub          *fakeAppHub
+}
+
+// fakeAppHub is the Hub as the install queue sees it: authorize answers with
+// decide (allowed when nil), results are acknowledged unless fail is set.
+type fakeAppHub struct {
+	mu        sync.Mutex
+	up        bool
+	decide    func(proto.AppJobArgs) proto.AppJobAnswer
+	fail      bool
+	authorize []proto.AppJobArgs
+	results   []proto.AppJobArgs
+}
+
+func (h *fakeAppHub) Welcome() (HubWelcome, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return HubWelcome{AppJobV1: true}, h.up
+}
+
+func (h *fakeAppHub) Do(_ context.Context, op string, args, out any) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	a := args.(proto.AppJobArgs)
+	if op != proto.OpAppJobV1 || !h.up {
+		return errors.New("offline")
+	}
+	ans := out.(*proto.AppJobAnswer)
+	switch a.Kind {
+	case proto.AppJobAuthorize:
+		h.authorize = append(h.authorize, a)
+		*ans = proto.AppJobAnswer{Allowed: true}
+		if h.decide != nil {
+			*ans = h.decide(a)
+		}
+	case proto.AppJobResult:
+		if h.fail {
+			return errors.New("the audit write failed")
+		}
+		h.results = append(h.results, a)
+		*ans = proto.AppJobAnswer{Acked: a.Revision}
+	}
+	return nil
+}
+
+func (h *fakeAppHub) set(fn func(h *fakeAppHub)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	fn(h)
+}
+
+func (h *fakeAppHub) counts() (authorize, results int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.authorize), len(h.results)
 }
 
 func newAppFixture(t *testing.T) *appFixture {
@@ -45,7 +101,7 @@ func newAppFixture(t *testing.T) *appFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	f := &appFixture{state: state, files: files, st: st}
+	f := &appFixture{state: state, files: files, st: st, hub: &fakeAppHub{up: true}}
 	f.a = f.installer()
 	return f
 }
@@ -53,8 +109,11 @@ func newAppFixture(t *testing.T) *appFixture {
 // installer is a fresh installer over the fixture's folders and store (a
 // Worker restart).
 func (f *appFixture) installer() *appInstaller {
-	return &appInstaller{dir: filepath.Join(f.state, apkUpdateDir), confine: f.files, st: f.st, wake: make(chan struct{}, 1),
-		poll: 5 * time.Millisecond, handoff: 2 * time.Second, confirm: 30 * time.Second, wait: 3 * time.Second}
+	a := &appInstaller{dir: filepath.Join(f.state, apkUpdateDir), confine: f.files, st: f.st, wake: make(chan struct{}, 1),
+		poll: 5 * time.Millisecond, handoff: 2 * time.Second, confirm: 30 * time.Second, wait: 3 * time.Second,
+		free: func() (int64, int64, bool) { return 64 << 30, 128 << 30, true }}
+	a.SetHub(func() AppHub { return f.hub })
+	return a
 }
 
 // run starts the dispatcher of the current installer until the test ends.
@@ -218,6 +277,23 @@ func waitJob(t *testing.T, f *appFixture, id string, ok func(store.AppJob) bool)
 			t.Fatalf("job %s = %+v (found %v)", id, j, found)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// dispatched ticks the dispatcher by hand until job id is handed to the app
+// (after the Hub's re-decision, which runs in the background).
+func dispatched(t *testing.T, f *appFixture, id string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.a.tick(context.Background())
+		if j, ok, _ := f.st.AppJob(context.Background(), id); ok && !j.Dispatched.IsZero() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %s was not dispatched", id)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
@@ -440,7 +516,9 @@ func TestAppInstallDiskSpace(t *testing.T) {
 	f := newAppFixture(t)
 	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
 	f.apk(t, "x.apk", make([]byte, 4096))
-	f.a.free = func() (int64, bool) { return appInstallReserve + 4096, true }
+	// A small file system: the reserve is the 1 GiB of files.v1, and 3
+	// copies of 4096 bytes do not fit into what is left.
+	f.a.free = func() (int64, int64, bool) { return proto.MinFreeBytes + 3*4096 - 1, 2 << 30, true }
 	res, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "x.apk", ops.AppInstallIntentInstall))
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +526,8 @@ func TestAppInstallDiskSpace(t *testing.T) {
 	if res.Outcome != ops.AppInstallRefused || res.Phase != ops.AppJobBlocked || res.ReasonCode != ops.AppReasonDiskSpace || res.JobID == "" {
 		t.Fatalf("result = %+v", res)
 	}
-	if lim := appStatus(t, f.a, ops.AppInstallStatusArgs{}).Limits; lim == nil || lim.MaxInstallBytes != 2048 || lim.MaxUploadBytes != 1365 ||
+	f.a.free = func() (int64, int64, bool) { return proto.MinFreeBytes + 12000, 2 << 30, true }
+	if lim := appStatus(t, f.a, ops.AppInstallStatusArgs{}).Limits; lim == nil || lim.MaxInstallBytes != 4000 || lim.MaxUploadBytes != 3000 ||
 		lim.MaxAPKBytes != ops.AppInstallMaxBytes || lim.FreeBytes == 0 {
 		t.Fatalf("limits = %+v", lim)
 	}
@@ -688,7 +767,7 @@ func TestAppInstallConfirmationExpires(t *testing.T) {
 	f.apk(t, "a.apk", []byte("a"))
 	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
 	ra, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "a.apk", ops.AppInstallIntentInstall))
-	f.a.tick(context.Background())
+	dispatched(t, f, ra.JobID)
 	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: ra.JobID, Generation: 1, State: appStateConfirmation}}})
 	f.a.tick(context.Background())
 	if j, _, _ := f.st.AppJob(context.Background(), ra.JobID); j.Phase != ops.AppJobWaitingForAndroid || j.Deadline.IsZero() {
@@ -726,6 +805,7 @@ func TestAppInstallJobsSurviveARestart(t *testing.T) {
 	}
 	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: ra.JobID, Generation: 0, State: appStateFailed}}})
 	f.a = f.installer() // the restart
+	dispatched(t, f, ra.JobID)
 	f.a.tick(context.Background())
 	if j, _, _ := f.st.AppJob(context.Background(), ra.JobID); j.Phase != ops.AppJobQueued || j.Generation != 1 {
 		t.Fatalf("a stale report was applied: %+v", j)
@@ -766,8 +846,8 @@ func TestAppInstallMissingBytesAndLostJobs(t *testing.T) {
 	f.a.handoff = 50 * time.Millisecond
 	f.apk(t, "b.apk", []byte("b"))
 	rb, _ := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "b.apk", ops.AppInstallIntentInstall))
-	f.a.tick(context.Background())
 	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: rb.JobID, Generation: 1, State: appStateInstalling}}})
+	dispatched(t, f, rb.JobID)
 	f.a.tick(context.Background())
 	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
 	time.Sleep(80 * time.Millisecond)
@@ -896,5 +976,231 @@ func TestAppInstallIntentReachesTheApp(t *testing.T) {
 		if it, _ := fa.item(res.JobID); it.Intent != tc.intent || it.AllowNew != tc.allowNew {
 			t.Fatalf("%+v: hand-off = %+v", tc.args, it)
 		}
+	}
+}
+
+// queuedJob submits an install whose call returns while the job still waits
+// in the queue (no dispatcher runs during the call).
+func queuedJob(t *testing.T, f *appFixture, name string) ops.AppInstallResult {
+	t.Helper()
+	f.apk(t, name, []byte("apk "+name))
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	f.a.wait = 5 * time.Millisecond
+	args := ops.AppInstallArgsFor("", name, ops.AppInstallIntentInstall)
+	args.SubmissionID = "sub-" + strings.TrimSuffix(name, ".apk")
+	r, err := callAppInstall(t, f.a, args)
+	if err != nil || r.Phase != ops.AppJobQueued {
+		t.Fatalf("queued job = %+v, %v", r, err)
+	}
+	return r
+}
+
+// D3 (Codex verdict 2): a job dispatched while its request is answered
+// stands on that decision; one that waited past its answer is re-decided by
+// the Hub (actor, grant, enrollment, job, digest) before the hand-off, and a
+// refusal ends it with the Hub's specific reason, never reaching the app.
+func TestAppInstallRecheckAuthorityBeforeDispatch(t *testing.T) {
+	f := newAppFixture(t)
+	f.run(t)
+	f.apk(t, "now.apk", []byte("now"))
+	startFakeApp(t, f.a, answer(appStateInstalled, ""))
+	if r, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "now.apk", ops.AppInstallIntentInstall)); err != nil || r.Phase != ops.AppJobInstalled {
+		t.Fatalf("in-call job = %+v, %v", r, err)
+	}
+	if n, _ := f.hub.counts(); n != 0 {
+		t.Fatalf("a job dispatched within its request asked the Hub %d times", n)
+	}
+
+	g := newAppFixture(t)
+	g.hub.set(func(h *fakeAppHub) {
+		h.decide = func(proto.AppJobArgs) proto.AppJobAnswer {
+			return proto.AppJobAnswer{Code: proto.AppJobRevoked, Reason: "the grant that allowed the install was revoked or changed"}
+		}
+	})
+	r := queuedJob(t, g, "late.apk")
+	j := waitTicks(t, g, r.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() })
+	if j.Phase != ops.AppJobBlocked || j.ReasonCode != proto.AppJobRevoked || !strings.Contains(j.Reason, "revoked") || !j.Dispatched.IsZero() {
+		t.Fatalf("refused job = %+v", j)
+	}
+	if h, _ := g.a.readHandoff(); len(h.Jobs) != 0 {
+		t.Fatalf("a refused job reached the app: %+v", h.Jobs)
+	}
+	if n, _ := g.hub.counts(); n != 1 || g.hub.authorize[0].SHA256 != r.SHA256 || g.hub.authorize[0].SubmissionID != "sub-late" ||
+		g.hub.authorize[0].Purpose != proto.AppJobForDispatch {
+		t.Fatalf("authorize calls = %+v", g.hub.authorize)
+	}
+}
+
+// D3: without a Hub that can decide (offline, older Hub) a waiting job is
+// not dispatched; it starts once the Hub confirms. Bytes that no longer
+// match the digest end the job before the Hub is asked.
+func TestAppInstallWaitsForTheHubAndReverifiesBytes(t *testing.T) {
+	f := newAppFixture(t)
+	f.hub.set(func(h *fakeAppHub) { h.up = false })
+	r := queuedJob(t, f, "a.apk")
+	f.a.tick(context.Background())
+	f.a.tick(context.Background())
+	j, _, _ := f.st.AppJob(context.Background(), r.JobID)
+	if !j.Dispatched.IsZero() || j.ReasonCode != ops.AppReasonAuthorityUnconfirmed {
+		t.Fatalf("offline = %+v", j)
+	}
+	f.hub.set(func(h *fakeAppHub) { h.up = true })
+	dispatched(t, f, r.JobID)
+
+	g := newAppFixture(t)
+	r = queuedJob(t, g, "b.apk")
+	if err := os.WriteFile(g.a.stagePath(r.JobID), []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j = waitTicks(t, g, r.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() })
+	if j.Phase != ops.AppJobInterrupted || j.ReasonCode != ops.AppReasonStagedMissing {
+		t.Fatalf("tampered = %+v", j)
+	}
+	if n, _ := g.hub.counts(); n != 0 {
+		t.Fatal("the Hub was asked about bytes that do not match")
+	}
+}
+
+// D3: a recreation of a lost Android session waits for the app's confirmed
+// inactivity (recreate_requested), the Hub's renewed authority and the
+// digest; it gets exactly one replacement generation that keeps the
+// original deadline; a second request ends the job, and a refusal blocks it.
+func TestAppInstallRecreateNeedsAuthority(t *testing.T) {
+	f := newAppFixture(t)
+	f.a.confirm = time.Hour
+	r := queuedJob(t, f, "a.apk")
+	dispatched(t, f, r.JobID)
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateConfirmation}}})
+	f.a.tick(context.Background())
+	before, _, _ := f.st.AppJob(context.Background(), r.JobID)
+	if before.Deadline.IsZero() {
+		t.Fatalf("waiting = %+v", before)
+	}
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	j := waitTicks(t, f, r.JobID, func(j store.AppJob) bool { return j.Generation == 2 })
+	if !j.Replaced || j.AuthorizedGen != 2 || j.Taken || !j.Deadline.Equal(before.Deadline) || j.ReasonCode != ops.AppReasonRecreated {
+		t.Fatalf("recreated = %+v (deadline before %v)", j, before.Deadline)
+	}
+	if h, _ := f.a.readHandoff(); len(h.Jobs) != 1 || h.Jobs[0].Generation != 2 {
+		t.Fatalf("hand-off = %+v", h.Jobs)
+	}
+	if f.hub.authorize[len(f.hub.authorize)-1].Purpose != proto.AppJobForRecreate {
+		t.Fatalf("authorize = %+v", f.hub.authorize)
+	}
+	// The new generation waits for the device again, with the old deadline.
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 2, State: appStateConfirmation}}})
+	f.a.tick(context.Background())
+	if j, _, _ = f.st.AppJob(context.Background(), r.JobID); !j.Deadline.Equal(before.Deadline) {
+		t.Fatalf("the deadline moved: %v -> %v", before.Deadline, j.Deadline)
+	}
+	// A second recreation is not granted.
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 2, State: appStateRecreate}}})
+	f.a.tick(context.Background())
+	if j, _, _ = f.st.AppJob(context.Background(), r.JobID); j.Phase != ops.AppJobInterrupted || j.Generation != 2 {
+		t.Fatalf("second recreation = %+v", j)
+	}
+
+	g := newAppFixture(t)
+	r = queuedJob(t, g, "b.apk")
+	dispatched(t, g, r.JobID)
+	g.hub.set(func(h *fakeAppHub) {
+		h.decide = func(proto.AppJobArgs) proto.AppJobAnswer {
+			return proto.AppJobAnswer{Code: proto.AppJobEnrollmentChanged}
+		}
+	})
+	writeAppStatus(t, g.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateRecreate}}})
+	j = waitTicks(t, g, r.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() })
+	if j.Phase != ops.AppJobBlocked || j.ReasonCode != proto.AppJobEnrollmentChanged || j.Generation != 1 {
+		t.Fatalf("refused recreation = %+v", j)
+	}
+}
+
+// D4: every final outcome is delivered to the Hub by its job and revision
+// until acknowledged, again after a failed delivery and after a restart; a
+// late success is a second revision.
+func TestAppInstallDeliversOutcomesUntilAcknowledged(t *testing.T) {
+	f := newAppFixture(t)
+	f.hub.set(func(h *fakeAppHub) { h.fail = true })
+	f.a.confirm = 50 * time.Millisecond
+	r := queuedJob(t, f, "a.apk")
+	dispatched(t, f, r.JobID)
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateConfirmation}}})
+	f.a.tick(context.Background())
+	time.Sleep(80 * time.Millisecond)
+	j := waitTicks(t, f, r.JobID, func(j store.AppJob) bool { return !j.Finished.IsZero() })
+	if j.Phase != ops.AppJobExpired || j.ResultRev != 1 || j.ReportedRev != 0 {
+		t.Fatalf("expired, not delivered = %+v", j)
+	}
+	// The Hub takes it again (a reconnect, a restart of the Worker).
+	f.hub.set(func(h *fakeAppHub) { h.fail = false })
+	f.a = f.installer()
+	j = waitTicks(t, f, r.JobID, func(j store.AppJob) bool { return j.ReportedRev == 1 })
+	// The late success is the second revision.
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true, Jobs: []appInstallAppAttempt{{ID: r.JobID, Generation: 1, State: appStateInstalled}}})
+	j = waitTicks(t, f, r.JobID, func(j store.AppJob) bool { return j.ReportedRev == 2 })
+	if j.Phase != ops.AppJobInstalled || j.ResultRev != 2 {
+		t.Fatalf("late success = %+v", j)
+	}
+	f.hub.mu.Lock()
+	defer f.hub.mu.Unlock()
+	if len(f.hub.results) != 2 || f.hub.results[0].Revision != 1 || f.hub.results[1].Revision != 2 ||
+		f.hub.results[0].SubmissionID != "sub-a" || f.hub.results[1].JobID != r.JobID {
+		t.Fatalf("results = %+v", f.hub.results)
+	}
+	var res ops.AppInstallResult
+	if json.Unmarshal(f.hub.results[1].Result, &res) != nil || res.Phase != ops.AppJobInstalled || res.ReasonCode != ops.AppReasonLateSuccess {
+		t.Fatalf("delivered result = %s", f.hub.results[1].Result)
+	}
+}
+
+// D6: the limits count the peak copies on the file system (three for an APK
+// in the folder, four with its upload), the transfer reserve and what the
+// unfinished jobs still need. The verdict's example: a 128 MiB APK with 360
+// MiB free does not fit.
+func TestAppInstallSpaceAccounting(t *testing.T) {
+	f := newAppFixture(t)
+	writeAppStatus(t, f.a, appInstallAppState{Ready: true})
+	const mib = 1 << 20
+	// A file system so small that the reserve is its 1 GiB floor.
+	f.a.free = func() (int64, int64, bool) { return proto.MinFreeBytes + 360*mib, 2 << 30, true }
+	lim := f.a.limits(nil)
+	if lim.MaxInstallBytes != 120*mib || lim.MaxUploadBytes != 90*mib {
+		t.Fatalf("limits = %+v", lim)
+	}
+	fh, err := os.Create(filepath.Join(f.files, "big.apk"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = fh.Truncate(128 * mib)
+	_ = fh.Close()
+	res, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "big.apk", ops.AppInstallIntentInstall))
+	if err != nil || res.ReasonCode != ops.AppReasonDiskSpace {
+		t.Fatalf("128 MiB with 360 MiB free = %+v, %v", res, err)
+	}
+	// An unfinished job's remaining copies count before a new one.
+	f.a.wait = time.Millisecond
+	f.apk(t, "small.apk", make([]byte, 30*mib))
+	if r, err := callAppInstall(t, f.a, ops.AppInstallArgsFor("", "small.apk", ops.AppInstallIntentInstall)); err != nil || r.Phase != ops.AppJobQueued {
+		t.Fatalf("small = %+v, %v", r, err)
+	}
+	if lim := f.a.limits(nil); lim.MaxInstallBytes != (360-60)*mib/3 {
+		t.Fatalf("limits with a queued job = %+v", lim)
+	}
+}
+
+// waitTicks ticks by hand until ok holds for job id.
+func waitTicks(t *testing.T, f *appFixture, id string, ok func(store.AppJob) bool) store.AppJob {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		f.a.tick(context.Background())
+		if j, found, _ := f.st.AppJob(context.Background(), id); found && ok(j) {
+			return j
+		}
+		if time.Now().After(deadline) {
+			j, _, _ := f.st.AppJob(context.Background(), id)
+			t.Fatalf("job %s = %+v", id, j)
+		}
+		time.Sleep(3 * time.Millisecond)
 	}
 }

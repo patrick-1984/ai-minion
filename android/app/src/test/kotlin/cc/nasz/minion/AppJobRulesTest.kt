@@ -119,4 +119,20 @@ class AppJobRulesTest {
         assertFalse(AppJobRules.packageBusy(listOf(first.copy(state = AppJobState.INSTALLED)), "b", "org.example"))
         assertFalse(AppJobRules.packageBusy(listOf(first), "b", "org.other"))
     }
+
+    // D3 (Codex verdict 2): a recreation asks the Worker only once the old session is confirmed inactive;
+    // a session that does not close ends the job after a few attempts.
+    @Test fun recreationWaitsForAnInactiveSession() {
+        assertEquals(AppJobRules.Close.Inactive, AppJobRules.closeStep(sessionLive = false, attempts = 1))
+        assertEquals(AppJobRules.Close.Retry, AppJobRules.closeStep(sessionLive = true, attempts = 1))
+        assertEquals(AppJobRules.Close.GiveUp, AppJobRules.closeStep(sessionLive = true, attempts = AppJobRules.CLOSE_ATTEMPTS))
+        // A job being recreated is not final and keeps its deadline anchor.
+        val closing = job(AppJobState.RECREATE, session = -1).copy(waitingSince = 1234)
+        assertFalse(closing.final)
+        assertEquals(AppJobRules.Recovery.Keep, AppJobRules.recover(closing, false, false, true, true))
+        assertTrue(AppJobRules.confirmationExpired(closing.copy(state = AppJobState.WAITING), 10, 1234 + 11))
+        // The replacement after a recreation cannot be recreated again.
+        val replaced = job(AppJobState.WAITING, committed = true, recreated = true)
+        assertTrue(AppJobRules.recover(replaced, false, true, true, true) is AppJobRules.Recovery.Interrupt)
+    }
 }

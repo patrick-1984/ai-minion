@@ -95,6 +95,10 @@ type HubWelcome struct {
 	// the replayed journal tail and the device status) on this connection;
 	// false from an older Hub.
 	DiagReportV1 bool `json:"diag_report_v1,omitempty"`
+	// AppJobV1 says that the Hub takes app_job_v1: the re-decision of an app
+	// install job's authority and the delivery of its outcomes (AND-06);
+	// false from an older Hub.
+	AppJobV1 bool `json:"app_job_v1,omitempty"`
 	// UsageRestrictedV1 says that the Hub keeps this Worker connected in a
 	// restricted state while its usage registration is unresolved (AND-29):
 	// the Worker then serves only diagnosis and signed updates instead of

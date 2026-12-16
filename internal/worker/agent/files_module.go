@@ -99,6 +99,15 @@ func startFiles(ctx context.Context, env *Env) (StopFunc, error) {
 		// durable queue of AND-06 lives in the Worker store).
 		if st, err := Require[*store.Store](env); err == nil {
 			a := ex.AttachAppInstall(s.StateDir, cfg.Confine, cfg.Floor, st, cfg.Unavailable)
+			// The Hub call client starts after this module: looked up on
+			// every use (the re-decision of a job's authority, the delivery
+			// of its outcomes).
+			a.SetHub(func() AppHub {
+				if cc, ok := lookupService[*CallClient](env.rt); ok && cc != nil {
+					return cc
+				}
+				return nil
+			})
 			dctx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			go func() { defer close(done); a.Run(dctx) }()
