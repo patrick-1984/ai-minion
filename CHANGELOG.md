@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.35.7
+
+**Security and setup follow-ups (the Astra list).** The Worker archives and packages, the trays and the Hub image are rebuilt; the Android app and the controller are carried from v0.35.6, whose Android app and Hub image already contain these changes (they were merged before v0.35.6 was cut). Update the Hub first, then the Workers and the trays. A new `minion worker up --new-key --register` needs an updated Hub (an older Hub cannot confirm that it accepts registrations, so the command keeps the working key and says so).
+
+- `minion worker up --new-key --register` keeps the working key when self-registration is off on the Hub, or when the Hub is too old to confirm that it accepts registrations; nothing is retired or registered then.
+- `minion worker up --replace` holds the enrollment lock across the move of the profile and through a rollback, so an enrollment started in another shell can no longer write into the wrong identity or be deleted.
+- Windows: a killed `minion worker reset` or enrollment no longer leaves a lock file that blocks the next run.
+- `minion worker reset` and `--replace` now tell the old Hub to remove a Worker whose invitation-key enrollment or legacy pairing lost its welcome; a failed `--new-key` renewal keeps that record.
+- A Worker that leaves (reset, replace, new key) while its Hub runs on a database restored from before its enrollment is recorded as removed there, so a later restore of a newer backup cannot bring the key back.
+- Automatic removal of offline Workers: after a Hub stop without a clean shutdown (killed, crashed, power loss), every Worker's offline time starts again, so a Worker that was connected when the Hub went down is never removed too early.
+- `minion login` on a Hub with an identity provider shows the Hub sign-in page and its code right away beside the device sign-in, and the provider menu of a Hub with several providers offers "Hub account", so a person with a local Hub account no longer waits for the device sign-in to time out.
+- Each installation of the Claude app plugin is a Worker of its own, with its own key and name. After the upgrade the installation that starts first keeps `~/.minion-claude-app` and its enrollment; another one gets `~/.minion-claude-app-<id>` (or `-unidentified` for a launcher that does not name its installation).
+- `minion worker access log --state-dir <folder>` shows the access log of a Claude app installation's Worker, as `minion worker status` does.
+- A Worker acknowledges a changed access map only after it has recorded it in its local access log; if it cannot, the new map stays in force, the Worker reconnects and the Hub sends it again. `minion worker status` shows who can access the Worker even when its access log cannot be read.
+- The Hub passes a signed Worker call's arguments byte for byte, to the target and back in a file transfer's admission, so callers whose JSON is formatted differently from Minion's own are no longer refused with `caller_proof_invalid`.
+- A retry of a signed write with the same `request_id` goes to the destination of its first attempt, also when attempts overlap or the name moved meanwhile; a `request_id` reused for another write is refused with `conflict`.
+- A Worker set up from the tray (Connect to a Hub) records its usage consent as the Hub's install commands do, so it comes online once approved; the code dialog says so in one line.
+- The Hub's Docker Compose command accepts Worker names such as `build+arm`, never reuses the identity volumes of another installation with the same name (it takes the next free project name and says so), and ignores an inherited `COMPOSE_PROJECT_NAME`.
+- Docs: a session-scoped API key follows the session name; revoke it before the name is used again.
+
 ## v0.35.6
 
 **Make an existing Android device hands-off from the app, with nothing erased and no PC.** The Android app, the Minion controller and the Hub image are rebuilt; the Worker archives, packages and trays are carried from v0.35.5. Update the Hub, then the Android app (the app installs the new controller itself in the hands-off steps).
