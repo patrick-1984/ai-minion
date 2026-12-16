@@ -11,8 +11,7 @@ import (
 // TestClaudeInstallationStateDir: the first installation keeps the folder
 // the launcher names (an existing Worker there keeps its key), every other
 // installation of the same user gets a folder of its own, the same one on
-// every start; an app that names no data folder of this plugin uses the
-// launcher's folder, as before (Astra list item 4).
+// every start (Astra list item 4).
 func TestClaudeInstallationStateDir(t *testing.T) {
 	home := t.TempDir()
 	base := filepath.Join(home, ClaudeStateDirName)
@@ -25,15 +24,6 @@ func TestClaudeInstallationStateDir(t *testing.T) {
 	}
 	dataA := filepath.Join(home, ".claude", "plugins", "data", "minion-app-patrick-1984")
 	dataB := filepath.Join(home, "other-claude", "plugins", "data", "minion-app-patrick-1984")
-
-	for name, data := range map[string]string{"no data folder": "", "another plugin's": filepath.Join(home, "data", "codex-openai-codex"), "relative": "data/minion-app-x"} {
-		if got, err := ClaudeInstallationStateDir(base, data); err != nil || got != base {
-			t.Fatalf("%s: %q, %v", name, got, err)
-		}
-	}
-	if _, err := os.Stat(filepath.Join(base, ClaudeInstallationFile)); !os.IsNotExist(err) {
-		t.Fatalf("an unidentified start recorded an installation: %v", err)
-	}
 
 	a, err := ClaudeInstallationStateDir(base, dataA)
 	if err != nil || a != base {
@@ -51,7 +41,7 @@ func TestClaudeInstallationStateDir(t *testing.T) {
 			t.Fatalf("second installation again: %q", got)
 		}
 	}
-	if got, _ := ClaudeInstallationStateDir(base, ""); got != base {
+	if got, _ := ClaudeInstallationStateDir(base, ""); got != base+"-unidentified" || !IsClaudeStateDir(got) {
 		t.Fatalf("unidentified start: %q", got)
 	}
 
@@ -68,6 +58,50 @@ func TestClaudeInstallationStateDir(t *testing.T) {
 	}
 	if got, _ := ClaudeInstallationStateDir(base, dataA); got != base {
 		t.Fatalf("first installation after the record was deleted: %q", got)
+	}
+}
+
+// TestClaudeInstallationStateDirUnidentified: an app that names no data
+// folder of this plugin (Claude Desktop) and Claude Code never share a
+// folder, whichever starts first; the first keeps the launcher's folder.
+// Every value that is not a data folder of this plugin is that one
+// unidentified installation.
+func TestClaudeInstallationStateDirUnidentified(t *testing.T) {
+	unidentified := map[string]string{"no data folder": "", "another plugin's": "/d/data/codex-openai-codex", "relative": "data/minion-app-x"}
+	for _, desktopFirst := range []bool{true, false} {
+		home := t.TempDir()
+		base := filepath.Join(home, ClaudeStateDirName)
+		code := filepath.Join(home, ".claude", "plugins", "data", "minion-app-patrick-1984")
+		var desk, cc string
+		var err error
+		if desktopFirst {
+			if desk, err = ClaudeInstallationStateDir(base, ""); err == nil {
+				cc, err = ClaudeInstallationStateDir(base, code)
+			}
+		} else {
+			if cc, err = ClaudeInstallationStateDir(base, code); err == nil {
+				desk, err = ClaudeInstallationStateDir(base, "")
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if desk == cc {
+			t.Fatalf("desktop first %v: both use %q", desktopFirst, desk)
+		}
+		if first := map[bool]string{true: desk, false: cc}[desktopFirst]; first != base {
+			t.Fatalf("desktop first %v: the first start got %q, want %q", desktopFirst, first, base)
+		}
+		for range 2 {
+			for name, data := range unidentified {
+				if got, _ := ClaudeInstallationStateDir(base, data); got != desk {
+					t.Fatalf("desktop first %v, %s: %q, want %q", desktopFirst, name, got, desk)
+				}
+			}
+			if got, _ := ClaudeInstallationStateDir(base, code); got != cc {
+				t.Fatalf("desktop first %v, Claude Code again: %q", desktopFirst, got)
+			}
+		}
 	}
 }
 
@@ -120,6 +154,8 @@ func TestIsClaudeStateDir(t *testing.T) {
 		"/h/.minion-claude-app":              true,
 		"/h/.minion-claude-app/":             true,
 		"/h/.minion-claude-app-0123456789ab": true,
+		"/h/.minion-claude-app-unidentified": true,
+		"/h/.minion-claude-app-Unidentified": false,
 		"/h/.minion-claude-app-0123456789AB": false,
 		"/h/.minion-claude-app-0123456789a":  false,
 		"/h/.minion-claude-app-x123456789ab": false,
