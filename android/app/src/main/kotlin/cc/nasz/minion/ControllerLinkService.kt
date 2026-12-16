@@ -50,7 +50,7 @@ internal object ControllerLink {
         return prefs(context).edit().putString("hub", hub).putString("code", code).commit()
     }
 
-    /** The join to make, or null. */
+    /** The join to make, or null (kept until the Worker is paired with that Hub). */
     fun pendingJoin(context: Context): Pair<String, String>? {
         val p = prefs(context)
         val hub = p.getString("hub", null) ?: return null
@@ -58,10 +58,12 @@ internal object ControllerLink {
         return hub to code
     }
 
-    fun consumeJoin(context: Context) {
-        prefs(context).edit().remove("hub").remove("code").putBoolean("joined", true).commit()
+    /** The join is confirmed: the Worker is paired with the intended Hub. */
+    fun confirmJoin(context: Context) {
+        prefs(context).edit().remove("hub").remove("code").remove("attempt_at").putBoolean("joined", true).commit()
     }
 
+    /** Confirmed only once the Worker reported pairing with the intended Hub. */
     fun joined(context: Context): Boolean = prefs(context).getBoolean("joined", false)
 
     fun writeEnrollment(context: Context, statement: String): Boolean = runCatching {
@@ -75,11 +77,39 @@ internal object ControllerLink {
         true
     }.getOrDefault(false)
 
-    /** The pending join through [worker], once, when the Worker can enroll (the same path as Scan QR code). */
-    fun join(context: Context, worker: WorkerService.LocalBinder) {
+    /**
+     * One step of the pending join through [worker] (Codex verdict 5 finding 4): confirmed once the Worker is paired
+     * with the intended Hub; otherwise one attempt at a time, again after [ControllerLinkRules.RETRY_MS] while it is
+     * not paired (a declined start or an unreachable Hub), with no question to anyone. Serialized by the callers'
+     * threads (the service queue and the main thread both go through this synchronized step).
+     */
+    @Synchronized fun join(context: Context, worker: WorkerService.LocalBinder) {
         val (hub, code) = pendingJoin(context) ?: return
-        if (!worker.snapshot().canEnroll()) return
-        consumeJoin(context)
-        worker.joinWithCode(hub, code, JoinDefaults.SHARE, JoinDefaults.ACCEPT_USAGE, "")
+        val v = worker.snapshot()
+        val p = prefs(context)
+        val now = System.currentTimeMillis()
+        when (ControllerLinkRules.step(hub, v.paired, v.hub, v.canEnroll(), v.busy, p.getLong("attempt_at", 0), now)) {
+            ControllerLinkRules.Step.CONFIRMED -> confirmJoin(context)
+            ControllerLinkRules.Step.ATTEMPT -> {
+                p.edit().putLong("attempt_at", now).commit()
+                worker.joinWithCode(hub, code, JoinDefaults.SHARE, JoinDefaults.ACCEPT_USAGE, "")
+            }
+            ControllerLinkRules.Step.WAIT -> Unit
+        }
+    }
+}
+
+/** The pending join's next step. Pure Kotlin. */
+internal object ControllerLinkRules {
+    enum class Step { CONFIRMED, ATTEMPT, WAIT }
+    const val RETRY_MS = 60_000L
+
+    fun sameHub(a: String, b: String) = a.trimEnd('/').equals(b.trimEnd('/'), ignoreCase = true)
+
+    fun step(pendingHub: String, paired: Boolean, currentHub: String, canEnroll: Boolean, busy: Boolean, lastAttempt: Long, now: Long): Step = when {
+        paired && sameHub(pendingHub, currentHub) -> Step.CONFIRMED
+        busy || !canEnroll -> Step.WAIT
+        lastAttempt > 0 && now - lastAttempt < RETRY_MS && now >= lastAttempt -> Step.WAIT
+        else -> Step.ATTEMPT
     }
 }

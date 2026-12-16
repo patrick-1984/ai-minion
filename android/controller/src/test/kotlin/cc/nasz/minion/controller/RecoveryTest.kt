@@ -34,3 +34,12 @@ class RecoveryTest {
         assertEquals(true, ControllerJob("j", 1, "interrupted").final)
     }
 }
+
+// Codex verdict 5 finding 3: an unfinished setup is tried again by itself, with a growing pause.
+class SetupRulesTest {
+    @Test fun retryDelay() {
+        assertEquals(60_000L, SetupRules.retryDelayMs(0))
+        assertEquals(120_000L, SetupRules.retryDelayMs(1))
+        assertEquals(30 * 60_000L, SetupRules.retryDelayMs(10))
+    }
+}

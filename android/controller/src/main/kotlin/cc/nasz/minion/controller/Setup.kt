@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package cc.nasz.minion.controller
 
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -19,6 +20,7 @@ import android.os.Parcel
 import cc.nasz.minion.shared.ControllerContract
 import cc.nasz.minion.shared.MiniJson
 import cc.nasz.minion.shared.bool
+import cc.nasz.minion.shared.long
 import cc.nasz.minion.shared.obj
 import cc.nasz.minion.shared.str
 import java.io.File
@@ -44,8 +46,13 @@ object Setup {
         val joinHanded: Boolean = false,
         val enrollHanded: Boolean = false,
         val error: String = "",
+        /** The app reported pairing with the intended Hub (Codex verdict 5 finding 3). */
+        val joinConfirmed: Boolean = false,
+        /** Retries scheduled so far (the pause grows). */
+        val retries: Int = 0,
     ) {
-        val done: Boolean get() = workerInstalled && joinHanded && enrollHanded
+        val handed: Boolean get() = workerInstalled && joinHanded && enrollHanded
+        val done: Boolean get() = handed && joinConfirmed
     }
 
     @Synchronized fun state(context: Context): State {
@@ -54,7 +61,7 @@ object Setup {
         return runCatching {
             val o = MiniJson.obj(f.readText(Charsets.UTF_8))
             State(o.obj("extras")?.mapValues { it.value as? String ?: "" } ?: emptyMap(), o.bool("worker_installed"),
-                o.bool("join_handed"), o.bool("enroll_handed"), o.str("error"))
+                o.bool("join_handed"), o.bool("enroll_handed"), o.str("error"), o.bool("join_confirmed"), o.long("retries").toInt())
         }.getOrDefault(State())
     }
 
@@ -63,7 +70,7 @@ object Setup {
         val tmp = File(f.parentFile, ".setup.json.tmp")
         tmp.writeText(MiniJson.write(linkedMapOf("schema" to 1, "extras" to LinkedHashMap<String, Any?>(s.extras),
             "worker_installed" to s.workerInstalled, "join_handed" to s.joinHanded, "enroll_handed" to s.enrollHanded,
-            "error" to s.error)), Charsets.UTF_8)
+            "error" to s.error, "join_confirmed" to s.joinConfirmed, "retries" to s.retries)), Charsets.UTF_8)
         check(tmp.renameTo(f))
     }
 
@@ -81,12 +88,25 @@ object Setup {
 
     fun runAsync(context: Context) {
         if (state(context).done) return
-        Thread({ run(context) }, "controller-setup").start()
+        Thread({ run(context, launch = true) }, "controller-setup").start()
     }
 
-    /** Runs the remaining steps; "" when setup is complete, else the reason it is not (also recorded). */
-    fun run(context: Context): String {
-        if (!running.compareAndSet(false, true)) return "setup is running"
+    /**
+     * Runs the remaining steps; "" when setup is complete, else the reason it is not (also recorded, and a retry is
+     * scheduled: unfinished setup completes by itself after an interruption). [launch] opens the Minion app once the
+     * signed app is installed and both handoffs are made (never inside the setup wizard), until the app confirms the
+     * pairing with the intended Hub.
+     */
+    fun run(context: Context, launch: Boolean): String {
+        val why = runSteps(context, launch)
+        if (why.isNotEmpty() && why != RUNNING && state(context).extras.isNotEmpty()) scheduleRetry(context)
+        return why
+    }
+
+    private const val RUNNING = "setup is running"
+
+    private fun runSteps(context: Context, launch: Boolean): String {
+        if (!running.compareAndSet(false, true)) return RUNNING
         try {
             var s = state(context)
             val extras = ProvisioningExtras.parse(s.extras, BuildConfig.SIGNING_CERT_SHA256).first
@@ -110,9 +130,22 @@ object Setup {
                     }
                 }?.let { return record(context, s, it) }
                 save(context, s)
-                if (!s.done) return record(context, s, "the Minion app did not take the join")
+                if (!s.handed) return record(context, s, "the Minion app did not take the join")
             }
-            save(context, s.copy(error = ""))
+            if (!s.joinConfirmed) {
+                var confirmed = false
+                link(context) { binder -> confirmed = transactJson(binder, ControllerContract.TX_LINK_STATE) {}.let { it.bool("joined") } }
+                if (confirmed) {
+                    s = s.copy(joinConfirmed = true)
+                } else {
+                    // The app joins when it runs in the foreground: open it (a device owner may start it from the
+                    // background), then check again later.
+                    if (launch) openWorker(context)
+                    save(context, s)
+                    return record(context, s, "waiting for the Minion app to join the Hub")
+                }
+            }
+            save(context, s.copy(error = "", retries = 0))
             return ""
         } catch (e: Exception) {
             return record(context, state(context), "setup failed: ${e.message ?: e.javaClass.simpleName}")
@@ -234,17 +267,57 @@ object Setup {
         }
     }
 
-    private fun transact(binder: IBinder, code: Int, write: Parcel.() -> Unit): Boolean {
+    private fun transact(binder: IBinder, code: Int, write: Parcel.() -> Unit): Boolean = transactJson(binder, code, write).bool("ok")
+
+    private fun transactJson(binder: IBinder, code: Int, write: Parcel.() -> Unit): Map<String, Any?> {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken(ControllerContract.DESCRIPTOR)
             data.write()
-            binder.transact(code, data, reply, 0) && runCatching { MiniJson.obj(reply.readString().orEmpty()).bool("ok") }.getOrDefault(false)
+            if (!binder.transact(code, data, reply, 0)) emptyMap() else runCatching { MiniJson.obj(reply.readString().orEmpty()) }.getOrDefault(emptyMap())
         } catch (_: Exception) {
-            false
+            emptyMap()
         } finally {
             data.recycle(); reply.recycle()
         }
+    }
+
+    @Volatile private var lastOpen = 0L
+
+    /** Opens the Minion app once in a while so that it starts and joins (no tap). */
+    private fun openWorker(context: Context) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastOpen != 0L && now - lastOpen < 120_000L) return
+        lastOpen = now
+        runCatching {
+            context.startActivity(Intent(Intent.ACTION_MAIN)
+                .setComponent(ComponentName(ControllerContract.WORKER_PACKAGE, "${ControllerContract.WORKER_PACKAGE}.MainActivity"))
+                .putExtra(ControllerContract.EXTRA_FROM_CONTROLLER, true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+
+    /** The next automatic attempt of an unfinished setup: 1, 2, 4 ... up to 30 minutes later. */
+    private fun scheduleRetry(context: Context) {
+        val s = state(context)
+        val delay = SetupRules.retryDelayMs(s.retries)
+        runCatching { save(context, s.copy(retries = s.retries + 1)) }
+        val am = context.getSystemService(android.app.AlarmManager::class.java) ?: return
+        val intent = PendingIntent.getBroadcast(context, 0, Intent(context, SetupRetryReceiver::class.java).setPackage(context.packageName),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        runCatching { am.set(android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP, android.os.SystemClock.elapsedRealtime() + delay, intent) }
+    }
+}
+
+/** The pause before the next setup attempt. Pure Kotlin. */
+object SetupRules {
+    fun retryDelayMs(retries: Int): Long = (60_000L shl retries.coerceIn(0, 5)).coerceAtMost(30 * 60_000L)
+}
+
+/** Runs an unfinished setup again (only the controller's own alarm reaches it). */
+class SetupRetryReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        Setup.runAsync(context.applicationContext)
     }
 }

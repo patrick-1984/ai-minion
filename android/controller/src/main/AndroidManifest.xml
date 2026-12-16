@@ -78,6 +78,9 @@
         <!-- Reached only by the controller's own explicit PendingIntent of an install session. -->
         <receiver android:name=".InstallResultReceiver" android:exported="false" />
 
+        <!-- The automatic retry of an unfinished setup: only the controller's own alarm reaches it. -->
+        <receiver android:name=".SetupRetryReceiver" android:exported="false" />
+
         <!-- Finishes an interrupted setup after a reboot. -->
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter>

@@ -53,3 +53,19 @@ class ManagedRouteTest {
         assertFalse(ManagedRoute.restage("authorization_refused", "the Hub's signature does not verify"))
     }
 }
+
+// Codex verdict 5 finding 4: the pending join is kept until the Worker is paired with the intended Hub, and retried
+// without anyone's action while it is not.
+class ControllerLinkRulesTest {
+    private val hub = "https://hub.example.com"
+
+    @Test fun steps() {
+        assertEquals(ControllerLinkRules.Step.CONFIRMED, ControllerLinkRules.step(hub, true, "$hub/", false, false, 0, 10))
+        assertEquals(ControllerLinkRules.Step.ATTEMPT, ControllerLinkRules.step(hub, false, "", true, false, 0, 10))
+        assertEquals(ControllerLinkRules.Step.WAIT, ControllerLinkRules.step(hub, false, "", true, false, 5, 10))
+        assertEquals(ControllerLinkRules.Step.ATTEMPT, ControllerLinkRules.step(hub, false, "", true, false, 5, 5 + ControllerLinkRules.RETRY_MS))
+        assertEquals(ControllerLinkRules.Step.WAIT, ControllerLinkRules.step(hub, false, "", true, true, 0, 10))
+        // Paired with another Hub: never confirmed, never replaced.
+        assertEquals(ControllerLinkRules.Step.WAIT, ControllerLinkRules.step(hub, true, "https://other.example.com", false, false, 0, 10))
+    }
+}

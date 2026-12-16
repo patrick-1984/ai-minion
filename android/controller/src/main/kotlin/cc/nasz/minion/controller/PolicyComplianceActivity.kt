@@ -1,7 +1,7 @@
 // Android 12+ provisioning, policy compliance: the controller is device owner now and finishes setup (its key,
 // the signed Minion app, the join and the enrollment, Setup.kt) while the setup wizard shows this screen. It
-// always answers OK: device owner is in place, and an unfinished setup is retried (boot, the app's bind) and
-// reported plainly instead of failing the whole enrollment. Nothing to tap.
+// always answers OK: device owner is in place, and an unfinished setup is retried by itself (an alarm, boot, the app's
+// bind) and reported plainly instead of failing the whole enrollment. Nothing to tap.
 // SPDX-License-Identifier: Apache-2.0
 package cc.nasz.minion.controller
 
@@ -27,9 +27,9 @@ class PolicyComplianceActivity : Activity() {
         setContentView(text)
         val main = Handler(Looper.getMainLooper())
         Thread({
-            val outcome = Setup.run(applicationContext)
+            val outcome = Setup.run(applicationContext, launch = false)
             main.post {
-                text.text = if (outcome.isEmpty()) "Minion is set up." else "Minion setup continues later: $outcome"
+                text.text = if (outcome.isEmpty()) "Minion is set up." else "Minion setup continues by itself: $outcome"
                 setResult(RESULT_OK)
                 main.postDelayed({ finish() }, if (outcome.isEmpty()) 500L else 3_000L)
             }
