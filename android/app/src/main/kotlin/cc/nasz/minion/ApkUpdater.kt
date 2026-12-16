@@ -1,8 +1,6 @@
 package cc.nasz.minion
 
 import android.annotation.SuppressLint
-import android.app.ActivityManager
-import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -11,7 +9,6 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
-import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.system.Os
@@ -758,21 +755,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
         return true
     }
 
-    private fun deviceMoment(): DeviceMoment {
-        val power = runCatching { app.getSystemService(PowerManager::class.java) }.getOrNull()
-        val keyguard = runCatching { app.getSystemService(KeyguardManager::class.java) }.getOrNull()
-        val foreground = runCatching {
-            ActivityManager.RunningAppProcessInfo().also { ActivityManager.getMyMemoryState(it) }.importance <=
-                ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
-        }.getOrNull()
-        return DeviceMoment(
-            runCatching { power!!.isInteractive }.getOrNull(),
-            runCatching { keyguard?.isKeyguardLocked }.getOrNull(),
-            runCatching { power!!.isDeviceIdleMode }.getOrNull(),
-            foreground,
-            runCatching { keyguard?.isDeviceLocked }.getOrNull(),
-        )
-    }
+    private fun deviceMoment(): DeviceMoment = AppEvents.deviceMoment(app)
 
     private fun journal(reason: String, detail: String) = AppEvents.record(app, AppEvents.UPDATE, reason, detail)
 

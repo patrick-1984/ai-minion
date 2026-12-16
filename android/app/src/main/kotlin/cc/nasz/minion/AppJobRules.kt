@@ -49,6 +49,28 @@ internal data class HandoffJob(
     val source: String = "",
 )
 
+/** The actual SessionParams mode used for a personal Hub update-only job. */
+internal enum class PersonalUpdateMode { PLATFORM_DEFAULT, USER_ACTION_REQUIRED, USER_ACTION_NOT_REQUIRED }
+
+/** Redacted facts of a personal app update: no app identifiers, paths, or OS strings. */
+internal data class PersonalUpdateFacts(
+    val api: Int,
+    val targetSdk: Int?,
+    val installedCode: Long,
+    val candidateCode: Long,
+    val installerMatches: Boolean?,
+    val updateOwnerPresent: Boolean?,
+    val updateOwnerMatches: Boolean?,
+    val sourcePermission: Boolean,
+    val updatePermission: Boolean,
+    val eligible: Boolean,
+) {
+    fun detail(session: Int, generation: Int, mode: PersonalUpdateMode, device: DeviceMoment): String =
+        "session=$session generation=$generation sdk=$api target_sdk=$targetSdk installed_code=$installedCode candidate_code=$candidateCode " +
+            "installer_matches=$installerMatches update_owner_present=$updateOwnerPresent update_owner_matches=$updateOwnerMatches " +
+            "source_permission=$sourcePermission update_permission=$updatePermission eligible=$eligible requested=${mode.name.lowercase()} ${device.detail()}"
+}
+
 /**
  * The app's record of one job: what it reports and the Android mapping it
  * persists before the commit (session id and the Worker's generation).
@@ -84,8 +106,11 @@ internal data class AppJob(
     val result: String = "",
     /** SHA-256 of the job's APK (the bytes the Worker hashed; Recheck A 10). */
     val sha256: String = "",
+    /** Absent on older jobs, the ordinary interactive paths, and managed jobs. */
+    val personalUpdateMode: PersonalUpdateMode? = null,
 ) {
     val final get() = AppJobState.final(state)
+    val silentPersonalUpdate get() = !managed && personalUpdateMode == PersonalUpdateMode.USER_ACTION_NOT_REQUIRED
 }
 
 /** The minimal record of a PackageInstaller callback, persisted by the receiver before anything else (AND-41). */
@@ -168,12 +193,28 @@ internal object AppJobRules {
     const val STATUS_PENDING_USER_ACTION = -1
     const val STATUS_SUCCESS = 0
     const val STATUS_FAILURE_ABORTED = 3
+    const val SILENT_UPDATE_REQUIRES_CONFIRMATION = "silent_update_requires_confirmation"
+    const val SILENT_UPDATE_INELIGIBLE = "silent_update_ineligible"
+
+    fun personalUpdateMode(h: HandoffJob, api: Int, silent: Boolean): PersonalUpdateMode? = when {
+        h.source != "hub" || h.intent != AppInstallChecks.INTENT_UPDATE_ONLY || h.unattended -> null
+        api < 31 -> PersonalUpdateMode.PLATFORM_DEFAULT
+        silent -> PersonalUpdateMode.USER_ACTION_NOT_REQUIRED
+        else -> PersonalUpdateMode.USER_ACTION_REQUIRED
+    }
+
+    /** Only an allowlisted category reaches the diagnostics journal, never the Android message or package. */
+    fun callbackCategory(r: CallbackRecord): String = when {
+        r.status == STATUS_PENDING_USER_ACTION -> "pending_user_action"
+        InstallOutcome.permissionDenied(r.status, r.message) -> "permission_denied"
+        else -> InstallOutcome.of(r.status, r.message, "", cancelRequested = false).code
+    }
 
     /** What a callback does to its job. */
     sealed class Callback {
         /** Not this job's session or generation, or a repeat: nothing. */
         object Ignore : Callback()
-        data class To(val state: String, val reason: String = "", val reasonCode: String = "") : Callback()
+        data class To(val state: String, val reason: String = "", val reasonCode: String = "", val abandon: Boolean = false) : Callback()
         /** Android asks on the device; the confirmation intent is in memory. */
         object Waiting : Callback()
         /** Android asked, but the confirmation intent is gone (a replayed callback): recreate once or interrupt. */
@@ -188,10 +229,20 @@ internal object AppJobRules {
     fun callback(job: AppJob?, r: CallbackRecord, hasConfirmIntent: Boolean): Callback {
         if (job == null || r.ourSession < 0 || r.ourSession != r.session || r.session != job.sessionId) return Callback.Ignore
         if (r.jobId.isNotEmpty() && r.jobId != job.id) return Callback.Ignore
+        if (job.silentPersonalUpdate && (!job.committed || r.jobId != job.id || r.generation != job.generation)) return Callback.Ignore
         if (job.final) {
             return if (r.status == STATUS_SUCCESS && job.state in setOf(AppJobState.CANCELLED, AppJobState.EXPIRED, AppJobState.INTERRUPTED))
                 Callback.To(AppJobState.INSTALLED, reasonCode = "installed_after_cancel")
             else Callback.Ignore
+        }
+        if (job.silentPersonalUpdate) {
+            if (r.status == STATUS_PENDING_USER_ACTION) {
+                return Callback.To(AppJobState.REFUSED, "Android requires confirmation for this update; no confirmation was opened",
+                    SILENT_UPDATE_REQUIRES_CONFIRMATION, abandon = true)
+            }
+            if (InstallOutcome.permissionDenied(r.status, r.message)) {
+                return Callback.To(AppJobState.REFUSED, "Android refused the silent update with Permission denied", "os_permission_denied")
+            }
         }
         return when (r.status) {
             STATUS_PENDING_USER_ACTION -> when {
@@ -233,13 +284,18 @@ internal object AppJobRules {
      * verified again when the job runs); otherwise the job ends with a
      * specific reason. Only this job's session is ever abandoned.
      */
-    fun recover(job: AppJob, installedMatches: Boolean, sessionLive: Boolean, inHandoff: Boolean, stagedExists: Boolean): Recovery {
+    fun recover(
+        job: AppJob, installedMatches: Boolean, sessionLive: Boolean, inHandoff: Boolean, stagedExists: Boolean,
+        sessionCommitted: Boolean? = null,
+    ): Recovery {
         if (job.final) return Recovery.Keep
         if (installedMatches && (job.committed || job.sessionId >= 0)) return Recovery.Installed
         if (job.sessionId < 0 && !job.committed) return Recovery.Keep
-        if (job.committed && sessionLive && job.state == AppJobState.INSTALLING) return Recovery.Wait
+        if (job.committed && sessionLive && job.state == AppJobState.INSTALLING &&
+            (!job.silentPersonalUpdate || sessionCommitted != false)) return Recovery.Wait
         val abandon = if (sessionLive) job.sessionId else -1
         return when {
+            job.silentPersonalUpdate -> Recovery.Interrupt(abandon, "the silent update outcome could not be recovered")
             !inHandoff -> Recovery.Interrupt(abandon, "the Worker withdrew the job while Minion restarted")
             job.recreated -> Recovery.Interrupt(abandon, "the install could not be recovered after Minion restarted")
             !stagedExists -> Recovery.Interrupt(abandon, "the staged copy of the APK is gone")

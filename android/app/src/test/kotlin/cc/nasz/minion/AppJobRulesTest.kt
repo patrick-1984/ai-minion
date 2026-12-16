@@ -72,6 +72,68 @@ class AppJobRulesTest {
         assertTrue(failed.state == AppJobState.FAILED && failed.reason.contains("storage") && failed.reason.contains("msg"))
     }
 
+    @Test fun onlyOrdinaryHubUpdateOnlyGetsThePersonalModeMarker() {
+        val remote = HandoffJob("job", 1, "/staged/file.apk", "file.apk", "", 1,
+            AppInstallChecks.INTENT_UPDATE_ONLY, cancel = false, confirmDeadlineMs = 0, source = "hub")
+        fun mode(h: HandoffJob = remote, api: Int = 36, silent: Boolean = true) = AppJobRules.personalUpdateMode(h, api, silent)
+
+        assertEquals(PersonalUpdateMode.USER_ACTION_NOT_REQUIRED, mode())
+        assertEquals(PersonalUpdateMode.USER_ACTION_REQUIRED, mode(silent = false))
+        assertEquals(PersonalUpdateMode.PLATFORM_DEFAULT, mode(api = 30))
+        assertEquals(null, mode(remote.copy(source = "local")))
+        assertEquals(null, mode(remote.copy(source = "")))
+        assertEquals(null, mode(remote.copy(intent = AppInstallChecks.INTENT_INSTALL)))
+        assertEquals(null, mode(remote.copy(intent = AppInstallChecks.INTENT_REINSTALL)))
+        assertEquals(null, mode(remote.copy(unattended = true)))
+    }
+
+    @Test fun silentPersonalUpdateDoesNotOpenOrRecreateAConfirmation() {
+        val installing = job(AppJobState.INSTALLING, committed = true)
+            .copy(personalUpdateMode = PersonalUpdateMode.USER_ACTION_NOT_REQUIRED)
+        for (intentAvailable in listOf(false, true)) {
+            val c = AppJobRules.callback(installing, cb(-1), intentAvailable) as AppJobRules.Callback.To
+            assertEquals(AppJobState.REFUSED, c.state)
+            assertEquals(AppJobRules.SILENT_UPDATE_REQUIRES_CONFIRMATION, c.reasonCode)
+            assertTrue(c.abandon)
+        }
+        val exact = cb(3).copy(message = "INSTALL_FAILED_ABORTED: Permission denied", other = "not-for-the-journal")
+        val denied = AppJobRules.callback(installing, exact, false) as AppJobRules.Callback.To
+        assertEquals("os_permission_denied", denied.reasonCode)
+        assertEquals(AppJobState.REFUSED, denied.state)
+        assertFalse(denied.abandon)
+        assertFalse(denied.reason.contains(exact.other))
+        val different = AppJobRules.callback(installing, cb(3).copy(message = "file: permission denied"), false) as AppJobRules.Callback.To
+        assertEquals("aborted_unknown", different.reasonCode)
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(installing, cb(-1).copy(generation = 2), true))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(installing.copy(committed = false), cb(-1), true))
+        assertEquals(AppJobRules.Callback.Ignore, AppJobRules.callback(installing.copy(state = AppJobState.CANCELLED), cb(-1), true))
+        assertEquals(AppJobRules.Callback.Waiting, AppJobRules.callback(installing.copy(personalUpdateMode = null), cb(-1), true))
+        assertEquals(AppJobRules.Callback.Waiting,
+            AppJobRules.callback(installing.copy(personalUpdateMode = PersonalUpdateMode.USER_ACTION_REQUIRED), cb(-1), true))
+        assertEquals(AppJobRules.Callback.To(AppJobState.INSTALLED), AppJobRules.callback(installing, cb(0), false))
+
+        fun recover(live: Boolean, committedToAndroid: Boolean? = null) = AppJobRules.recover(installing,
+            installedMatches = false, sessionLive = live, inHandoff = true, stagedExists = true, sessionCommitted = committedToAndroid)
+        assertTrue(recover(live = false) is AppJobRules.Recovery.Interrupt)
+        assertTrue(recover(live = true, committedToAndroid = false) is AppJobRules.Recovery.Interrupt)
+        assertEquals(AppJobRules.Recovery.Wait, recover(live = true, committedToAndroid = true))
+    }
+
+    @Test fun personalUpdateDiagnosticsUseOnlyTypedFactsAndOutcomeCategories() {
+        val facts = PersonalUpdateFacts(api = 36, targetSdk = 34, installedCode = 121, candidateCode = 122,
+            installerMatches = true, updateOwnerPresent = false, updateOwnerMatches = false,
+            sourcePermission = true, updatePermission = true, eligible = true)
+        val detail = facts.detail(7, 1, PersonalUpdateMode.USER_ACTION_NOT_REQUIRED,
+            DeviceMoment(false, true, true, false, true))
+        for (part in listOf("session=7", "generation=1", "sdk=36", "target_sdk=34", "installed_code=121", "candidate_code=122",
+            "installer_matches=true", "update_owner_present=false", "requested=user_action_not_required", "device_locked=true")) {
+            assertTrue(detail, detail.contains(part))
+        }
+        assertEquals("pending_user_action", AppJobRules.callbackCategory(cb(-1).copy(message = "private app description")))
+        assertEquals("permission_denied", AppJobRules.callbackCategory(cb(3).copy(message = "Permission denied")))
+        assertEquals("os_blocked", AppJobRules.callbackCategory(cb(2).copy(message = "private path", other = "private package")))
+    }
+
     // Another session, another job or a repeated callback changes nothing.
     @Test fun foreignAndRepeatedCallbacksAreIgnored() {
         val installing = job(AppJobState.INSTALLING, committed = true)

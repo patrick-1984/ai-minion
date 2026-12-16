@@ -33,6 +33,10 @@ internal object InstallOutcome {
     /** [kind] is one of the outcome names above, [code] the stable reason code, [reason] one line. */
     data class Result(val kind: String, val code: String, val reason: String)
 
+    fun permissionDenied(status: Int?, message: String): Boolean = status == FAILURE_ABORTED &&
+        message.trim().let { it.equals("INSTALL_FAILED_ABORTED: Permission denied", ignoreCase = true) ||
+            it.equals("Permission denied", ignoreCase = true) }
+
     /**
      * [cancelRequested]: Minion abandoned the session itself (a local or Hub
      * cancellation, a withdrawal). [other] is EXTRA_OTHER_PACKAGE_NAME.
