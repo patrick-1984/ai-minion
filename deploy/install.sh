@@ -134,6 +134,9 @@ platform() {
 # durable project contains only the image recipe and the Worker state and
 # cache, with no code.
 compose_worker() (
+	# compose.yaml names the project; an inherited COMPOSE_PROJECT_NAME would
+	# override it and mount the volumes of another project.
+	unset COMPOSE_PROJECT_NAME
 	if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
 		die "--compose requires Docker with the Compose plugin"
 	fi

@@ -487,6 +487,7 @@ printf '#!/bin/sh\nexit 0\n' >"$REL/v1.6.0/bootstrap.sh"
 cat >"$WORK/dockerbin/docker" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$DOCKER_LOG"
+if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then printf 'inherited COMPOSE_PROJECT_NAME=%s\n' "$COMPOSE_PROJECT_NAME" >>"$DOCKER_LOG"; fi
 if [ "$1 $2" = "volume inspect" ]; then
 	case " ${DOCKER_VOLUMES:-} " in *" $3 "*) exit 0 ;; *) exit 1 ;; esac
 fi
@@ -547,6 +548,19 @@ assert_contains "Compose says it takes another project name" "$compose_out" "thi
 assert_contains "Compose with existing volumes uses a new project" "$(cat "$WORK/compose2/minion-worker-codebox-3/compose.yaml")" "name: minion-worker-codebox-3"
 assert_no_file "Compose with existing volumes leaves the old project name" "$WORK/compose2/minion-worker-codebox"
 assert_contains "Compose with existing volumes keeps the Worker name" "$(cat "$WORK/docker.log")" "--name CodeBox"
+# An inherited COMPOSE_PROJECT_NAME would override the name in compose.yaml
+# and mount another project's volumes: the installer clears it.
+mkdir "$WORK/compose3"
+: >"$WORK/docker.log"
+compose_out=$(cd "$WORK/compose3" && env PATH="$WORK/dockerbin:$(fake_uname Linux x86_64):$WORK/installed:$PATH" \
+	MINION_RELEASE_BASE="file://$REL" MINION_VERSION=v1.6.0 DOCKER_LOG="$WORK/docker.log" \
+	COMPOSE_PROJECT_NAME=minion-worker-other \
+	sh "$SCRIPT" --compose --server https://hub.example --code "$CODE" --name 'Inherit' 2>&1)
+if grep -Fq 'inherited COMPOSE_PROJECT_NAME' "$WORK/docker.log"; then
+	bad "Compose ignores an inherited COMPOSE_PROJECT_NAME" "$(cat "$WORK/docker.log")"
+else
+	ok "Compose ignores an inherited COMPOSE_PROJECT_NAME"
+fi
 
 if command -v shellcheck >/dev/null 2>&1; then
 	if SC=$(shellcheck -s sh "$SCRIPT" "$0" 2>&1); then ok "shellcheck"; else bad "shellcheck" "$SC"; fi
