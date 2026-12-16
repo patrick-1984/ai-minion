@@ -757,13 +757,13 @@ func (r FileTransfersListResult) MarshalJSON() ([]byte, error) {
 func init() {
 	read := MustActionSet(ActionFileRead)
 	write := MustActionSet(ActionFileWrite)
-	Register(Op{Name: OpFileList, Summary: "List one folder of a session's folder (paginated): names, types, sizes and modification times.",
+	Register(Op{Name: OpFileList, Summary: "List one folder of a session's folder, or of an Android Worker's Minion files folder (area minion_files, no session), paginated: names, types, sizes and modification times.",
 		Scope: ScopeWorker, Actions: read,
 		Args: reflect.TypeFor[FileListArgs](), Result: reflect.TypeFor[FileListResult]()})
 	Register(Op{Name: OpFilePull, Summary: "Copy a file or folder from a session's folder into the caller's folder.",
 		Scope: ScopeWorker, Actions: read, Mutates: true,
 		Args: reflect.TypeFor[FilePullArgs](), Result: reflect.TypeFor[FileTransferResult]()})
-	Register(Op{Name: OpFilePush, Summary: "Copy a file or folder from the caller's folder into a session's folder.",
+	Register(Op{Name: OpFilePush, Summary: "Copy a file or folder from the caller's folder into a session's folder, or into an Android Worker's Minion files folder (area minion_files, no session); with sha256 a current Worker reuses an identical file and gives changed bytes a free name.",
 		Scope: ScopeWorker, Actions: write, Mutates: true,
 		Args: reflect.TypeFor[FilePushArgs](), Result: reflect.TypeFor[FileTransferResult]()})
 	Register(Op{Name: OpFileReceipt, Summary: "Report the final outcome of a received file transfer (receiving end only).",

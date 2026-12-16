@@ -10849,7 +10849,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List one folder of a session's folder (paginated): names, types, sizes and modification times.",
+        "summary": "List one folder of a session's folder, or of an Android Worker's Minion files folder (area minion_files, no session), paginated: names, types, sizes and modification times.",
         "x-minion-actions": [
           "file_read"
         ],
@@ -10926,7 +10926,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List one folder of a session's folder (paginated): names, types, sizes and modification times.",
+        "summary": "List one folder of a session's folder, or of an Android Worker's Minion files folder (area minion_files, no session), paginated: names, types, sizes and modification times.",
         "x-minion-actions": [
           "file_read"
         ],
@@ -11090,7 +11090,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Copy a file or folder from the caller's folder into a session's folder.",
+        "summary": "Copy a file or folder from the caller's folder into a session's folder, or into an Android Worker's Minion files folder (area minion_files, no session); with sha256 a current Worker reuses an identical file and gives changed bytes a free name.",
         "x-minion-actions": [
           "file_write"
         ],
