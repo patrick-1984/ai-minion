@@ -122,6 +122,10 @@ func androidUpdateReport(ctx context.Context, workerID, build string) (AndroidUp
 func attemptText(a AndroidAttemptInfo) string {
 	s := a.Tag
 	switch a.State {
+	case "reserved", "unknown":
+		s += ": sent; the Hub is checking with the device whether it arrived"
+	case "attention":
+		s += ": did not install; press Update to try again"
 	case "sent":
 		s += ": sent, the device works on it"
 	case "retry":

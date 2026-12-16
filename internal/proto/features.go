@@ -48,6 +48,13 @@ const (
 	// only when the install method allows it (not a package, not a container,
 	// not disabled with remote_update=off).
 	FeatureSelfUpdate = "self.update"
+	// FeatureSelfUpdateComponent: the Android Worker's worker_update takes
+	// an optional Build (AND-04): the component build of a carried APK,
+	// which it checks against the signed components.android of the release
+	// and uses for the version code and the installed comparison, while the
+	// release tag names the asset and the signatures. The Hub sends a
+	// carried-only APK only to a Worker that announces it.
+	FeatureSelfUpdateComponent = "self.update.component.v1"
 	// FeatureMasterSessionV1 offers the session-bound master control lane.
 	FeatureMasterSessionV1 = "master.session.v1"
 	// FeatureSendTextAgentOnly protects the resolved pane under the local lock.

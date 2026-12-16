@@ -7137,6 +7137,9 @@
       },
       "WorkerUpdateArgs": {
         "properties": {
+          "build": {
+            "type": "string"
+          },
           "force": {
             "type": "boolean"
           },

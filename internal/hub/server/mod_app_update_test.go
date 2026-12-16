@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -61,21 +62,32 @@ func (h *releaseHost) catalog(hub string) *updates.AndroidCatalog {
 	}
 }
 
-// attemptStore is the android_update_attempt table in memory; it survives
-// a "restart" (a new appAutoUpdater on the same store).
-type attemptStore map[string]store.AndroidUpdateAttempt
+// attemptStore is the android_update_attempt table in memory, with the
+// generation check of the real store; it survives a "restart" (a new
+// appAutoUpdater on the same store).
+type attemptStore struct {
+	rows    map[string]store.AndroidUpdateAttempt
+	failPut bool
+}
 
-func (s attemptStore) list(context.Context) (map[string]store.AndroidUpdateAttempt, error) {
+func (s *attemptStore) list(context.Context) (map[string]store.AndroidUpdateAttempt, error) {
 	out := map[string]store.AndroidUpdateAttempt{}
-	for k, v := range s {
+	for k, v := range s.rows {
 		out[k] = v
 	}
 	return out, nil
 }
 
-func (s attemptStore) put(_ context.Context, a store.AndroidUpdateAttempt) error {
-	s[a.WorkerID] = a
-	return nil
+func (s *attemptStore) put(_ context.Context, a store.AndroidUpdateAttempt) (store.AndroidUpdateAttempt, error) {
+	if s.failPut {
+		return a, errors.New("disk full")
+	}
+	if s.rows[a.WorkerID].Generation != a.Generation {
+		return a, store.ErrAttemptChanged
+	}
+	a.Generation++
+	s.rows[a.WorkerID] = a
+	return a, nil
 }
 
 // appFixture drives the automatic updater with a fake Worker that answers
@@ -84,24 +96,33 @@ type appFixture struct {
 	now     time.Time
 	online  []workers.Online
 	pols    map[string]autoPolicy
+	polsFn  func() map[string]autoPolicy
 	cat     *updates.AndroidCatalog
-	db      attemptStore
+	db      *attemptStore
 	calls   []workers.CallRequest
 	events  []audit.Event
 	status  ops.WorkerUpdateStatus
 	sendErr error
+	onSend  func()
 	result  ops.WorkerUpdateResult
+	ids     int
 }
 
 // updater is a fresh automatic updater on the same store: every call is a
 // Hub restart.
 func (f *appFixture) updater() *appAutoUpdater {
 	return &appAutoUpdater{
-		policies: func(context.Context) (map[string]autoPolicy, error) { return f.pols, nil },
+		policies: func(context.Context) (map[string]autoPolicy, error) {
+			if f.polsFn != nil {
+				return f.polsFn(), nil
+			}
+			return f.pols, nil
+		},
 		online:   func() []workers.Online { return f.online },
-		resolve:  f.cat.Target,
+		resolve:  f.cat.TargetFor,
 		attempts: f.db.list,
 		put:      f.db.put,
+		newID:    func() string { f.ids++; return fmt.Sprintf("req-%d", f.ids) },
 		log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		now:      func() time.Time { return f.now },
 		audit:    func(_ context.Context, ev audit.Event) { f.events = append(f.events, ev) },
@@ -109,6 +130,9 @@ func (f *appFixture) updater() *appAutoUpdater {
 			f.calls = append(f.calls, req)
 			if req.Op == ops.OpWorkerUpdateStatus {
 				return f.status, nil
+			}
+			if f.onSend != nil {
+				f.onSend()
 			}
 			if f.sendErr != nil {
 				return nil, f.sendErr
@@ -122,11 +146,18 @@ func (f *appFixture) sends() []string {
 	var out []string
 	for _, c := range f.calls {
 		if c.Op == ops.OpWorkerUpdate {
-			out = append(out, c.WorkerID+"="+c.Args.(ops.WorkerUpdateArgs).Version)
+			a := c.Args.(ops.WorkerUpdateArgs)
+			s := c.WorkerID + "=" + a.Version
+			if a.Build != "" {
+				s += "/" + a.Build
+			}
+			out = append(out, s)
 		}
 	}
 	return out
 }
+
+func (f *appFixture) att() store.AndroidUpdateAttempt { return f.db.rows["tablet"] }
 
 func androidOnline(id, build string, connected time.Time, features ...string) workers.Online {
 	return workers.Online{WorkerID: id, Features: features, ConnectedAt: connected,
@@ -136,7 +167,7 @@ func androidOnline(id, build string, connected time.Time, features ...string) wo
 func newAppFixture(h *releaseHost) *appFixture {
 	now := time.Unix(1_800_000_000, 0)
 	h.settings = map[string]string{config.KeyUpdateCheck: "on", config.KeyUpdateChannel: config.UpdateChannelMinor}
-	f := &appFixture{now: now, db: attemptStore{}, cat: h.catalog("v0.35.0"),
+	f := &appFixture{now: now, db: &attemptStore{rows: map[string]store.AndroidUpdateAttempt{}}, cat: h.catalog("v0.35.0"),
 		pols:   map[string]autoPolicy{"tablet": {Actor: "admin-1"}, "linux": {Actor: "admin-1"}},
 		result: ops.WorkerUpdateResult{Accepted: true},
 		status: ops.WorkerUpdateStatus{State: ops.UpdateStateIdle},
@@ -148,6 +179,12 @@ func newAppFixture(h *releaseHost) *appFixture {
 	}
 	f.cat.Refresh(context.Background(), false)
 	return f
+}
+
+func oneRelease() *releaseHost {
+	h := &releaseHost{}
+	h.add("v0.35.1", "v0.35.1", "3.0")
+	return h
 }
 
 // An older Hub (Hub and Worker v0.35.0, image without a newer APK) sends a
@@ -165,7 +202,6 @@ func TestAppAutoUpdaterOlderHubSendsTheNewerAndroidBuild(t *testing.T) {
 	if got := f.sends(); len(got) != 1 || got[0] != "tablet=v0.35.1" {
 		t.Fatalf("sends = %v", got)
 	}
-	// The same target as the pages and the Update button.
 	if got := f.cat.Target("v0.35.0"); got.Tag != "v0.35.1" {
 		t.Fatalf("catalog target = %+v", got)
 	}
@@ -177,31 +213,27 @@ func TestAppAutoUpdaterOlderHubSendsTheNewerAndroidBuild(t *testing.T) {
 	if len(f.events) != 1 || f.events[0].Detail != "auto=true state=started to=v0.35.1" {
 		t.Fatalf("events = %+v", f.events)
 	}
-	if got := f.db["tablet"]; got.State != store.AndroidAttemptSent || got.Build != "v0.35.1" || got.Tries != 1 {
+	if got := f.att(); got.State != store.AndroidAttemptSent || got.Build != "v0.35.1" || got.Tries != 1 || got.RequestID != "req-1" {
 		t.Fatalf("attempt = %+v", got)
 	}
-	// Waiting for an idle device: followed, not sent again, also after a
-	// restart of the Hub.
 	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateWaitingIdle, To: "v0.35.1"}
 	f.calls = nil
-	f.now = f.now.Add(3 * time.Hour)
+	f.now = f.now.Add(30 * time.Hour)
 	f.updater().tick(ctx)
 	if got := f.sends(); len(got) != 0 {
 		t.Fatalf("resent while waiting: %v", got)
 	}
-	// The Worker reports v0.35.1 on its old connection: not yet a success.
 	f.online[0].Facts.Build = "v0.35.1"
 	f.updater().tick(ctx)
-	if f.db["tablet"].State != store.AndroidAttemptSent {
-		t.Fatalf("success without a reconnect: %+v", f.db["tablet"])
+	if f.att().State != store.AndroidAttemptSent {
+		t.Fatalf("success without a reconnect: %+v", f.att())
 	}
-	// It reconnects running v0.35.1: success, recorded once.
 	f.online[0].ConnectedAt = f.now
 	f.events = nil
 	f.updater().tick(ctx)
 	f.updater().tick(ctx)
-	if f.db["tablet"].State != store.AndroidAttemptSucceeded || len(f.events) != 1 || f.events[0].Detail != "auto=true state=installed to=v0.35.1" {
-		t.Fatalf("after reconnect: %+v %+v", f.db["tablet"], f.events)
+	if f.att().State != store.AndroidAttemptSucceeded || len(f.events) != 1 || f.events[0].Detail != "auto=true state=installed to=v0.35.1" {
+		t.Fatalf("after reconnect: %+v %+v", f.att(), f.events)
 	}
 }
 
@@ -232,6 +264,24 @@ func TestAppAutoUpdaterCarriedAPKOnlyIncompatibleMalformed(t *testing.T) {
 	}
 }
 
+// D1: a carried-only APK goes to a Worker that announces
+// self.update.component.v1, with the component build as Build; a legacy
+// Worker gets nothing.
+func TestAppAutoUpdaterCarriedOnlyByCapability(t *testing.T) {
+	h := &releaseHost{}
+	h.add("v0.35.2", "v0.35.1", "3.0")
+	f := newAppFixture(h)
+	f.pols["capable"] = autoPolicy{Actor: "admin-1"}
+	f.online = append(f.online, androidOnline("capable", "v0.35.0", f.now.Add(-time.Hour), proto.FeatureSelfUpdate, proto.FeatureSelfUpdateComponent))
+	f.updater().tick(context.Background())
+	if got := f.sends(); len(got) != 1 || got[0] != "capable=v0.35.2/v0.35.1" {
+		t.Fatalf("sends = %v", got)
+	}
+	if got := f.db.rows["capable"]; got.Build != "v0.35.1" || got.Tag != "v0.35.2" {
+		t.Fatalf("attempt = %+v", got)
+	}
+}
+
 // Discovery off sends nothing automatically but keeps an explicit exact
 // update; a changed channel resolves in the new channel at the next tick.
 func TestAppAutoUpdaterDiscoveryOffAndChannel(t *testing.T) {
@@ -259,26 +309,22 @@ func TestAppAutoUpdaterDiscoveryOffAndChannel(t *testing.T) {
 	}
 }
 
-// A transient failure is retried by the Hub after 1 h, 6 h and 24 h, across
-// Hub restarts; offline time defers a due retry; after the third retry the
-// attempt is exhausted and nothing more is sent; a new target starts anew.
-func TestAppAutoUpdaterRetriesTransientFailures(t *testing.T) {
-	h := &releaseHost{}
-	h.add("v0.35.1", "v0.35.1", "3.0")
+// A typed passing failure before delivery (the Hub's rate limit) is retried
+// after 1 h, 6 h and 24 h, across Hub restarts; an offline Worker defers a
+// due retry without using it; after the third retry the attempt is
+// exhausted; a new target starts anew.
+func TestAppAutoUpdaterRetriesTypedTransientFailures(t *testing.T) {
+	h := oneRelease()
 	f := newAppFixture(h)
 	ctx := context.Background()
-	fail := func() {
-		f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", Error: "downloading: network is unreachable"}
-	}
-	f.updater().tick(ctx) // send 1
-	fail()
-	f.updater().tick(ctx) // failure seen
-	a := f.db["tablet"]
-	if a.State != store.AndroidAttemptRetry || !a.NextAt.Equal(f.now.Add(time.Hour)) {
+	f.sendErr = proto.NewError(proto.CodeRateLimited, "too many requests")
+	f.updater().tick(ctx) // send 1, not delivered
+	a := f.att()
+	if a.State != store.AndroidAttemptRetry || a.Tries != 1 || !a.NextAt.Equal(f.now.Add(time.Hour)) {
 		t.Fatalf("after the first failure: %+v", a)
 	}
 	for i, wait := range []time.Duration{time.Hour, 6 * time.Hour, 24 * time.Hour} {
-		if got := f.db["tablet"].NextAt; !got.Equal(f.now.Add(wait)) {
+		if got := f.att().NextAt; !got.Equal(f.now.Add(wait)) {
 			t.Fatalf("retry %d due %v, want %v", i+1, got, f.now.Add(wait))
 		}
 		f.now = f.now.Add(wait - time.Minute)
@@ -288,23 +334,20 @@ func TestAppAutoUpdaterRetriesTransientFailures(t *testing.T) {
 			t.Fatalf("retry %d sent early", i+1)
 		}
 		f.now = f.now.Add(time.Minute)
-		// Offline when due: nothing is sent; back online: sent.
-		saved := f.online
-		f.online = nil
+		// Gone offline at the last moment: the send is deferred, the retry
+		// is not used up.
+		f.sendErr = proto.NewError(proto.CodeWorkerOffline, "this Worker is not connected")
 		f.updater().tick(ctx)
-		f.online = saved
-		if len(f.sends()) != n {
-			t.Fatalf("retry %d sent to an offline Worker", i+1)
+		if got := f.att(); got.Tries != i+1 || got.State != store.AndroidAttemptRetry {
+			t.Fatalf("offline used a retry: %+v", got)
 		}
-		f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateIdle}
+		f.sendErr = proto.NewError(proto.CodeRateLimited, "too many requests")
 		f.updater().tick(ctx)
-		if len(f.sends()) != n+1 {
-			t.Fatalf("retry %d not sent: %v", i+1, f.sends())
+		if len(f.sends()) != n+2 || f.att().Tries != i+2 {
+			t.Fatalf("retry %d: sends %v attempt %+v", i+1, f.sends(), f.att())
 		}
-		fail()
-		f.updater().tick(ctx)
 	}
-	if a := f.db["tablet"]; a.State != store.AndroidAttemptExhausted || a.Tries != 4 {
+	if a := f.att(); a.State != store.AndroidAttemptExhausted || a.Tries != 4 {
 		t.Fatalf("after three retries: %+v", a)
 	}
 	n := len(f.sends())
@@ -313,39 +356,43 @@ func TestAppAutoUpdaterRetriesTransientFailures(t *testing.T) {
 	if len(f.sends()) != n {
 		t.Fatal("an exhausted attempt was sent again")
 	}
+	f.sendErr = nil
 	h.add("v0.35.2", "v0.35.2", "3.0")
 	f.cat.Refresh(ctx, false)
-	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateIdle}
 	f.updater().tick(ctx)
-	if got := f.sends(); got[len(got)-1] != "tablet=v0.35.2" || f.db["tablet"].Tries != 1 {
-		t.Fatalf("new target: %v %+v", got, f.db["tablet"])
+	if got := f.sends(); got[len(got)-1] != "tablet=v0.35.2" || f.att().Tries != 1 {
+		t.Fatalf("new target: %v %+v", got, f.att())
 	}
 }
 
-// A decline, a bad signature, a rollback, a prompt on the device, an active
-// install and a removed administrator never start a duplicate.
-func TestAppAutoUpdaterNeverDuplicates(t *testing.T) {
+// Every outcome that is not a typed passing failure is shown and waits for
+// an explicit Update: a Worker's download error (even an HTTP 503 of
+// checksums.txt), a decline, a bad signature, an unsupported or invalid
+// send; a rollback, a removed administrator are blocked. Prompts and
+// active installs are followed. None of them is ever sent twice.
+func TestAppAutoUpdaterNeverRetriesUnclassified(t *testing.T) {
 	ctx := context.Background()
+	failed := func(msg string) ops.WorkerUpdateStatus {
+		return ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", Error: msg}
+	}
 	for name, tc := range map[string]struct {
 		before, after ops.WorkerUpdateStatus
 		sendErr       error
 		want          string
 	}{
-		"declined": {after: ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", Error: "the app did not install the update (declined)"},
-			want: store.AndroidAttemptBlocked},
-		"bad signature": {after: ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", Error: "checksums.txt: signature verification failed"},
-			want: store.AndroidAttemptBlocked},
-		"rolled back": {after: ops.WorkerUpdateStatus{State: ops.UpdateStateRolledBack, From: "v0.35.1", Error: "did not start"},
-			want: store.AndroidAttemptBlocked},
-		"prompt": {after: ops.WorkerUpdateStatus{State: ops.UpdateStateNeedsConfirmation, To: "v0.35.1"}, want: store.AndroidAttemptSent},
-		"active explicit update": {before: ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.35.1"},
-			after: ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.35.1"}, want: store.AndroidAttemptSent},
-		"admin removed": {sendErr: proto.NewError(proto.CodeForbidden, "not an administrator"), want: store.AndroidAttemptBlocked},
+		"download 503":     {after: failed("downloading checksums.txt: HTTP 503 from the release host"), want: store.AndroidAttemptAttention},
+		"network":          {after: failed("downloading: network is unreachable"), want: store.AndroidAttemptAttention},
+		"declined":         {after: failed("the app did not install the update (declined)"), want: store.AndroidAttemptAttention},
+		"bad signature":    {after: failed("checksums.txt: signature verification failed"), want: store.AndroidAttemptAttention},
+		"rolled back":      {after: ops.WorkerUpdateStatus{State: ops.UpdateStateRolledBack, From: "v0.35.1", Error: "did not start"}, want: store.AndroidAttemptBlocked},
+		"prompt":           {after: ops.WorkerUpdateStatus{State: ops.UpdateStateNeedsConfirmation, To: "v0.35.1"}, want: store.AndroidAttemptSent},
+		"active explicit":  {before: ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.35.1"}, after: ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.35.1"}, want: store.AndroidAttemptSent},
+		"admin removed":    {sendErr: proto.NewError(proto.CodeForbidden, "not an administrator"), want: store.AndroidAttemptBlocked},
+		"unsupported op":   {sendErr: proto.NewError(proto.CodeUnsupportedOp, "unknown op"), want: store.AndroidAttemptAttention},
+		"invalid argument": {sendErr: proto.NewError(proto.CodeInvalidArgument, "version"), want: store.AndroidAttemptAttention},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := &releaseHost{}
-			h.add("v0.35.1", "v0.35.1", "3.0")
-			f := newAppFixture(h)
+			f := newAppFixture(oneRelease())
 			if tc.before.State != "" {
 				f.status = tc.before
 			}
@@ -359,9 +406,113 @@ func TestAppAutoUpdaterNeverDuplicates(t *testing.T) {
 				f.updater().tick(ctx)
 			}
 			sent := len(f.sends())
-			if (tc.before.State != "" && sent != 0) || sent > 1 || f.db["tablet"].State != tc.want {
-				t.Fatalf("sends %v, attempt %+v", f.sends(), f.db["tablet"])
+			if (tc.before.State != "" && sent != 0) || sent > 1 || f.att().State != tc.want {
+				t.Fatalf("sends %v, attempt %+v", f.sends(), f.att())
 			}
 		})
+	}
+}
+
+// A send whose delivery is unknown is reconciled with the Worker's job:
+// a later decline is shown, not followed by a retry; a Worker that restarted
+// during the prompt and reports idle is shown, never resent.
+func TestAppAutoUpdaterReconcilesUnknownDelivery(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(oneRelease())
+	f.sendErr = &workers.OutcomeUnknownError{Err: proto.NewError(proto.CodeConnectionLost, "the connection was lost")}
+	f.updater().tick(ctx)
+	if f.att().State != store.AndroidAttemptUnknown {
+		t.Fatalf("attempt = %+v", f.att())
+	}
+	f.sendErr = nil
+	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", Error: "the app did not install the update (declined)"}
+	for range 4 {
+		f.now = f.now.Add(25 * time.Hour)
+		f.updater().tick(ctx)
+	}
+	if got := f.sends(); len(got) != 1 || f.att().State != store.AndroidAttemptAttention {
+		t.Fatalf("after a decline: %v %+v", got, f.att())
+	}
+
+	g := newAppFixture(oneRelease())
+	g.updater().tick(ctx)
+	g.status = ops.WorkerUpdateStatus{State: ops.UpdateStateNeedsConfirmation, To: "v0.35.1"}
+	g.updater().tick(ctx)
+	g.status = ops.WorkerUpdateStatus{State: ops.UpdateStateIdle} // the Worker restarted
+	for range 4 {
+		g.now = g.now.Add(25 * time.Hour)
+		g.updater().tick(ctx)
+	}
+	if got := g.sends(); len(got) != 1 || g.att().State != store.AndroidAttemptAttention {
+		t.Fatalf("after a restart during the prompt: %v %+v", got, g.att())
+	}
+}
+
+// The send is reserved in the store before the Worker is called: a failed
+// write sends nothing; a crash after the call (the row stays reserved) is
+// reconciled, never resent; a write that lost to an explicit Update is
+// dropped.
+func TestAppAutoUpdaterReservesBeforeSending(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(oneRelease())
+	f.db.failPut = true
+	f.updater().tick(ctx)
+	if got := f.sends(); len(got) != 0 {
+		t.Fatalf("sent without a reservation: %v", got)
+	}
+	f.db.failPut = false
+	// The Hub crashes right after the call: the result write fails.
+	f.onSend = func() { f.db.failPut = true }
+	f.updater().tick(ctx)
+	f.onSend, f.db.failPut = nil, false
+	if got := f.att(); got.State != store.AndroidAttemptReserved || got.Tries != 1 {
+		t.Fatalf("reservation = %+v", got)
+	}
+	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateDownloading, To: "v0.35.1"}
+	f.updater().tick(ctx)
+	if got := f.sends(); len(got) != 1 || f.att().State != store.AndroidAttemptSent {
+		t.Fatalf("after the restart: %v %+v", got, f.att())
+	}
+
+	// An explicit Update removes the row while the send runs: the late
+	// write does not bring the old attempt back.
+	g := newAppFixture(oneRelease())
+	g.onSend = func() { delete(g.db.rows, "tablet") }
+	g.updater().tick(ctx)
+	if _, ok := g.db.rows["tablet"]; ok {
+		t.Fatalf("a stale write replaced the explicit attempt: %+v", g.db.rows["tablet"])
+	}
+}
+
+// The policy, the actor and the target are checked again right before the
+// send: a Worker switched to Manual while the tick ran is not updated.
+func TestAppAutoUpdaterRechecksPolicyBeforeDispatch(t *testing.T) {
+	f := newAppFixture(oneRelease())
+	calls := 0
+	f.polsFn = func() map[string]autoPolicy {
+		calls++
+		if calls == 1 {
+			return map[string]autoPolicy{"tablet": {Actor: "admin-1"}}
+		}
+		return map[string]autoPolicy{}
+	}
+	f.updater().tick(context.Background())
+	if got := f.sends(); len(got) != 0 || calls < 2 {
+		t.Fatalf("sent after the policy changed: %v (policy reads %d)", got, calls)
+	}
+	// A new actor is used at once.
+	f.polsFn = func() map[string]autoPolicy { return map[string]autoPolicy{"tablet": {Actor: "admin-2"}} }
+	f.updater().tick(context.Background())
+	sends := 0
+	for _, c := range f.calls {
+		if c.Op == ops.OpWorkerUpdate {
+			sends++
+			if c.Principal.UserID != "admin-2" {
+				t.Fatalf("send with %q", c.Principal.UserID)
+			}
+		}
+	}
+	if sends != 1 {
+		t.Fatalf("sends = %d", sends)
 	}
 }

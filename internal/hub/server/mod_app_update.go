@@ -14,14 +14,18 @@ package server
 //
 // Each attempt is stored per Worker and build/digest
 // (android_update_attempt), so a Hub restart neither repeats nor forgets it.
-// The Hub polls the Worker's job before it sends or retries: an active
-// install, a prompt on the device, a refusal, a revoked grant, a bad
-// signature, a policy block or a rollback never starts a duplicate. Only a
-// verified transient failure (network, the Worker lost the request) is
-// retried, by the Hub alone, after 1 h, 6 h and 24 h; then the attempt shows
-// exhausted. Offline time defers a due retry. A new target or an explicit
-// Update starts a new attempt. Success is recorded only when the Worker
-// reconnects running the attempt's build.
+// Every send is reserved in the store (tries counted, request ID) before the
+// Hub calls the Worker. The Hub reconciles the Worker's job before it sends
+// or retries: an active install, a prompt on the device, a refusal, a
+// revoked grant, a bad signature, a policy block or a rollback never starts a
+// duplicate. The Hub retries by itself only a typed, positively established
+// passing failure before delivery (the Hub's own rate limit or a busy
+// router), after 1 h, 6 h and 24 h; then the attempt shows exhausted. A
+// Worker that is offline or pending defers the send without using a retry.
+// A send whose delivery is unknown is reconciled with the Worker's job, never
+// resent blindly. Every other outcome is shown and waits for an explicit
+// Update. A new target or an explicit Update starts a new attempt. Success is
+// recorded only when the Worker reconnects running the attempt's build.
 
 import (
 	"context"
@@ -48,10 +52,6 @@ const appUpdateModuleOrder = routeModuleOrder + 1
 const (
 	appUpdateFirst = time.Minute
 	appUpdateEvery = 5 * time.Minute
-	// appUpdateLost is how long a sent attempt may show no update in
-	// progress on the Worker before it counts as lost (a transient failure:
-	// the Worker restarted, or the request was lost).
-	appUpdateLost = time.Hour
 )
 
 // appUpdateRetries are the waits before the first, second and third retry
@@ -95,9 +95,10 @@ func initAppUpdate(_ context.Context, env *Env) error {
 		policies: autoUpdatePolicies(st.ListWorkerAppUpdates),
 		online:   svc.Registry().List,
 		call:     rt.Call,
-		resolve:  cat.Target,
+		resolve:  cat.TargetFor,
 		attempts: st.ListAndroidUpdateAttempts,
 		put:      st.PutAndroidUpdateAttempt,
+		newID:    store.NewID,
 		log:      log,
 		now:      time.Now,
 		audit: func(ctx context.Context, ev audit.Event) {
@@ -166,17 +167,20 @@ func autoUpdatePolicies(list func(ctx context.Context) (map[string]store.WorkerA
 }
 
 type appAutoUpdater struct {
-	// policies are the Workers the Hub updates by itself.
+	// policies are the Workers the Hub updates by itself; read again right
+	// before every send.
 	policies func(ctx context.Context) (map[string]autoPolicy, error)
 	online   func() []workers.Online
 	call     func(ctx context.Context, req workers.CallRequest) (any, error)
-	// resolve is the shared Android catalog (updates.AndroidCatalog.Target).
-	resolve  func(installed string) updates.AndroidTarget
+	// resolve is the shared Android catalog (updates.AndroidCatalog.TargetFor).
+	resolve  func(installed string, component bool) updates.AndroidTarget
 	attempts func(ctx context.Context) (map[string]store.AndroidUpdateAttempt, error)
-	put      func(ctx context.Context, a store.AndroidUpdateAttempt) error
-	audit    func(ctx context.Context, ev audit.Event)
-	log      *slog.Logger
-	now      func() time.Time
+	// put writes an attempt if it is still at its generation.
+	put   func(ctx context.Context, a store.AndroidUpdateAttempt) (store.AndroidUpdateAttempt, error)
+	newID func() string
+	audit func(ctx context.Context, ev audit.Event)
+	log   *slog.Logger
+	now   func() time.Time
 }
 
 func (a *appAutoUpdater) run(ctx context.Context) {
@@ -200,8 +204,14 @@ func sameBuild(build, b string) bool {
 	return err1 == nil && err2 == nil && x.Compare(y) == 0
 }
 
-// tick handles every online Android Worker: it records success, follows a
-// sent attempt, retries a due one and starts a new one.
+// inFlight are the attempt states whose send may have reached the Worker.
+var inFlight = map[string]bool{
+	store.AndroidAttemptReserved: true, store.AndroidAttemptSent: true, store.AndroidAttemptUnknown: true,
+	store.AndroidAttemptRetry: true,
+}
+
+// tick handles every online Android Worker: it records success, reconciles
+// and follows a sent attempt, retries a due one and starts a new one.
 func (a *appAutoUpdater) tick(ctx context.Context) {
 	pols, err := a.policies(ctx)
 	if err != nil {
@@ -220,26 +230,29 @@ func (a *appAutoUpdater) tick(ctx context.Context) {
 		att, has := atts[on.WorkerID]
 		// Success needs the installed evidence: a reconnect after the send,
 		// running the attempt's build.
-		if has && (att.State == store.AndroidAttemptSent || att.State == store.AndroidAttemptRetry) &&
-			sameBuild(on.Facts.Build, att.Build) && on.ConnectedAt.After(att.SentAt) {
+		if has && inFlight[att.State] && sameBuild(on.Facts.Build, att.Build) && on.ConnectedAt.After(att.SentAt) {
 			att.State, att.NextAt, att.Reason = store.AndroidAttemptSucceeded, time.Time{}, ""
-			a.store(ctx, att)
-			a.record(ctx, att.Actor, on.WorkerID, att.Tag, "success", "auto=true state=installed")
+			if _, ok := a.store(ctx, att); ok {
+				a.record(ctx, att.Actor, on.WorkerID, att.Tag, "success", "auto=true state=installed")
+			}
 			continue
 		}
 		p, ok := pols[on.WorkerID]
 		if !ok || !proto.HasFeature(on.Features, proto.FeatureSelfUpdate) {
 			continue // not automatic, or the Worker says why on its page
 		}
-		target := a.resolve(on.Facts.Build)
+		component := proto.HasFeature(on.Features, proto.FeatureSelfUpdateComponent)
+		target := a.resolve(on.Facts.Build, component)
+		if has && (!target.Verified || target.Tag == "" || (att.Build == target.Build && att.SHA256 == target.Candidate.SHA256)) {
+			if inFlight[att.State] {
+				a.continueAttempt(ctx, p, on, att)
+			}
+			continue
+		}
 		if !target.Verified || target.Tag == "" {
 			continue // up to date, nothing verified, or the reason shows on the page
 		}
-		if has && att.Build == target.Build && att.SHA256 == target.Candidate.SHA256 {
-			a.continueAttempt(ctx, p, on.WorkerID, att)
-			continue
-		}
-		a.startAttempt(ctx, p, on.WorkerID, target)
+		a.startAttempt(ctx, p, on, att, has, target)
 	}
 }
 
@@ -250,27 +263,34 @@ var activeStates = map[string]bool{
 	ops.UpdateStateInstalling: true, ops.UpdateStateNeedsConfirmation: true, ops.UpdateStateRestarting: true,
 }
 
-// transientMarkers are the parts of a failure text that only a transient
-// failure has (the download or the connection, not the release, the device
-// or a person).
-var transientMarkers = []string{"network", "connection", "timeout", "timed out", "temporar", "no route", "unreachable",
-	"eof", "http 5", "not connected to a hub", "i/o"}
+// outcome is how the Hub treats an ended update the Worker reports.
+type outcome int
 
-// transientFailure reports whether a failure is a verified transient one
-// that the Hub may retry by itself.
-func transientFailure(msg string) bool {
-	m := strings.ToLower(msg)
-	for _, k := range []string{"signature", "checksum", "verif", "declin", "cancel", "refus", "downgrade", "blocked", "denied", "forbidden"} {
-		if strings.Contains(m, k) {
-			return false
-		}
+const (
+	// outcomeAttention: shown; only an explicit Update tries again.
+	outcomeAttention outcome = iota
+	// outcomeBlocked: never repeated by itself (a rollback).
+	outcomeBlocked
+	// outcomeRetry: a typed, passing failure; retried after the next wait.
+	outcomeRetry
+)
+
+// classifyEnded classifies an update the Worker reports as ended for the
+// attempt's target. This is the one seam for the C4 job results: once
+// Workers report a stable job ID and a reason code, a job matching
+// att.JobID with a typed passing reason maps to outcomeRetry here. Until
+// then no reported failure is known to be passing, so none is retried by
+// itself: the text of an error is never evidence.
+func classifyEnded(st ops.WorkerUpdateStatus, _ store.AndroidUpdateAttempt) outcome {
+	if st.State == ops.UpdateStateRolledBack {
+		return outcomeBlocked
 	}
-	for _, k := range transientMarkers {
-		if strings.Contains(m, k) {
-			return true
-		}
-	}
-	return false
+	return outcomeAttention
+}
+
+// endedFor reports whether the Worker's status is an ended update of tag.
+func endedFor(st ops.WorkerUpdateStatus, tag string) bool {
+	return (st.State == ops.UpdateStateFailed && st.To == tag) || (st.State == ops.UpdateStateRolledBack && st.From == tag)
 }
 
 // status asks the Worker about its update job; ok false when it cannot
@@ -288,100 +308,123 @@ func (a *appAutoUpdater) status(ctx context.Context, actor, workerID string) (op
 }
 
 // startAttempt starts the attempt for a new target, after looking at the
-// Worker's own job: an active update is followed instead, and a failure of
-// that target that the Worker already reports counts as the first try.
-func (a *appAutoUpdater) startAttempt(ctx context.Context, p autoPolicy, workerID string, target updates.AndroidTarget) {
-	st, ok := a.status(ctx, p.Actor, workerID)
+// Worker's own job: an active update is followed instead (or waited for),
+// and an ended update of that target is shown, not repeated.
+func (a *appAutoUpdater) startAttempt(ctx context.Context, p autoPolicy, on workers.Online, prev store.AndroidUpdateAttempt, has bool,
+	target updates.AndroidTarget) {
+	st, ok := a.status(ctx, p.Actor, on.WorkerID)
 	if !ok {
 		return // the Worker does not answer: try at the next tick
 	}
 	now := a.now()
-	att := store.AndroidUpdateAttempt{WorkerID: workerID, Build: target.Build, Tag: target.Tag, SHA256: target.Candidate.SHA256,
+	att := store.AndroidUpdateAttempt{WorkerID: on.WorkerID, Build: target.Build, Tag: target.Tag, SHA256: target.Candidate.SHA256,
 		StartedAt: now, SentAt: now, Actor: p.Actor}
+	if has {
+		att.Generation = prev.Generation
+	}
 	switch {
 	case activeStates[st.State]:
 		// An update (an explicit one, or of another build) is running: do
-		// not start a duplicate; follow it from the next tick.
+		// not start a duplicate; follow it if it is this one.
 		if st.To != target.Tag {
 			return
 		}
-		att.State, att.Tries = store.AndroidAttemptSent, 0
+		att.State = store.AndroidAttemptSent
 		a.store(ctx, att)
 		return
-	case (st.State == ops.UpdateStateFailed && st.To == target.Tag) || (st.State == ops.UpdateStateRolledBack && st.From == target.Tag):
-		if st.At != nil {
-			att.SentAt = st.At.Time()
-		}
-		att.Tries = 1
-		a.failed(ctx, att, st.State, st.Error)
+	case endedFor(st, target.Tag):
+		a.ended(ctx, att, st)
 		return
 	}
-	a.send(ctx, att)
+	a.dispatch(ctx, on, att)
 }
 
-// continueAttempt follows a stored attempt of the current target.
-func (a *appAutoUpdater) continueAttempt(ctx context.Context, p autoPolicy, workerID string, att store.AndroidUpdateAttempt) {
-	att.Actor = p.Actor
-	switch att.State {
-	case store.AndroidAttemptSent:
-		st, ok := a.status(ctx, p.Actor, workerID)
-		if !ok {
-			return
-		}
-		switch {
-		case activeStates[st.State] && st.To == att.Tag:
-			return // still working on it (or waiting for the device)
-		case (st.State == ops.UpdateStateFailed && st.To == att.Tag) || (st.State == ops.UpdateStateRolledBack && st.From == att.Tag):
-			a.failed(ctx, att, st.State, st.Error)
-		case !activeStates[st.State] && a.now().Sub(att.SentAt) >= appUpdateLost:
-			a.failed(ctx, att, "lost", "the Worker reports no update in progress (it restarted, or the request was lost before a connection timeout)")
-		}
-	case store.AndroidAttemptRetry:
-		if a.now().Before(att.NextAt) {
-			return
-		}
-		// Poll the job before the retry: an update that runs now (an
-		// explicit one) is followed, not duplicated.
-		st, ok := a.status(ctx, p.Actor, workerID)
-		if !ok {
-			return
-		}
-		if activeStates[st.State] {
-			if st.To == att.Tag {
-				att.State, att.NextAt = store.AndroidAttemptSent, time.Time{}
-				a.store(ctx, att)
-			}
-			return
-		}
-		a.send(ctx, att)
+// continueAttempt reconciles and follows a stored in-flight attempt of the
+// current target.
+func (a *appAutoUpdater) continueAttempt(ctx context.Context, p autoPolicy, on workers.Online, att store.AndroidUpdateAttempt) {
+	if att.State == store.AndroidAttemptRetry && a.now().Before(att.NextAt) {
+		return
 	}
-}
-
-// failed records a failed try: a transient one is retried after the next
-// wait (or exhausted), anything else blocks the attempt.
-func (a *appAutoUpdater) failed(ctx context.Context, att store.AndroidUpdateAttempt, state, reason string) {
-	if reason == "" {
-		reason = "the update ended " + state
+	st, ok := a.status(ctx, p.Actor, on.WorkerID)
+	if !ok {
+		return
 	}
-	att.Reason = reason
 	switch {
-	case state == ops.UpdateStateRolledBack || (state != "lost" && !transientFailure(reason)):
-		att.State, att.NextAt = store.AndroidAttemptBlocked, time.Time{}
-	case att.Tries > len(appUpdateRetries):
-		att.State, att.NextAt = store.AndroidAttemptExhausted, time.Time{}
-	default:
-		n := max(att.Tries, 1)
-		att.State, att.NextAt = store.AndroidAttemptRetry, a.now().Add(appUpdateRetries[n-1])
+	case activeStates[st.State] && st.To == att.Tag:
+		if att.State != store.AndroidAttemptSent {
+			att.State, att.NextAt = store.AndroidAttemptSent, time.Time{}
+			a.store(ctx, att)
+		}
+		return // still working on it (or waiting for the device)
+	case activeStates[st.State]:
+		return // another update runs: never a second one
+	case endedFor(st, att.Tag) && (att.State != store.AndroidAttemptRetry || st.At == nil || !st.At.Time().Before(att.SentAt)):
+		a.ended(ctx, att, st)
+		return
 	}
-	a.log.Warn("app update: the automatic update failed", "worker_id", att.WorkerID, "to", att.Tag, "state", att.State, "error", reason)
-	a.store(ctx, att)
-	a.record(ctx, att.Actor, att.WorkerID, att.Tag, "failed", "auto=true state="+state+" attempt="+att.State)
+	switch att.State {
+	case store.AndroidAttemptRetry:
+		a.dispatch(ctx, on, att)
+	case store.AndroidAttemptSent, store.AndroidAttemptReserved, store.AndroidAttemptUnknown:
+		// The Worker reports no update of this target in progress and no
+		// result: whether the request arrived, or a prompt is still open on
+		// the device, is not known. Show it; never resend blindly.
+		att.State, att.NextAt = store.AndroidAttemptAttention, time.Time{}
+		att.Reason = "the Worker reports no update in progress and no result for " + att.Tag + " (it may have restarted); press Update to try again"
+		if _, ok := a.store(ctx, att); ok {
+			a.record(ctx, att.Actor, att.WorkerID, att.Tag, "failed", "auto=true state=unknown attempt=attention")
+		}
+	}
 }
 
-func (a *appAutoUpdater) store(ctx context.Context, att store.AndroidUpdateAttempt) {
-	if err := a.put(ctx, att); err != nil {
-		a.log.Warn("app update: cannot store the update attempt", "worker_id", att.WorkerID, "error", err.Error())
+// ended records an update the Worker reports as ended for the target.
+func (a *appAutoUpdater) ended(ctx context.Context, att store.AndroidUpdateAttempt, st ops.WorkerUpdateStatus) {
+	reason := st.Error
+	if reason == "" {
+		reason = "the update ended " + st.State
 	}
+	switch classifyEnded(st, att) {
+	case outcomeBlocked:
+		att.State = store.AndroidAttemptBlocked
+	case outcomeRetry:
+		a.retryLater(ctx, att, reason, "auto=true state="+st.State)
+		return
+	default:
+		att.State = store.AndroidAttemptAttention
+	}
+	att.NextAt, att.Reason = time.Time{}, reason
+	a.log.Warn("app update: the automatic update ended without installing", "worker_id", att.WorkerID, "to", att.Tag,
+		"state", st.State, "attempt", att.State)
+	if _, ok := a.store(ctx, att); ok {
+		a.record(ctx, att.Actor, att.WorkerID, att.Tag, "failed", "auto=true state="+st.State+" attempt="+att.State)
+	}
+}
+
+// retryLater schedules the next try of a passing failure, or exhausts the
+// attempt after the third retry.
+func (a *appAutoUpdater) retryLater(ctx context.Context, att store.AndroidUpdateAttempt, reason, detail string) {
+	att.Reason = reason
+	if att.Tries > len(appUpdateRetries) {
+		att.State, att.NextAt = store.AndroidAttemptExhausted, time.Time{}
+	} else {
+		att.State, att.NextAt = store.AndroidAttemptRetry, a.now().Add(appUpdateRetries[max(att.Tries, 1)-1])
+	}
+	if _, ok := a.store(ctx, att); ok {
+		a.record(ctx, att.Actor, att.WorkerID, att.Tag, "failed", detail+" attempt="+att.State)
+	}
+}
+
+// store writes an attempt at the generation it was read; ok is false when it
+// changed meanwhile (an explicit Update) or the write failed.
+func (a *appAutoUpdater) store(ctx context.Context, att store.AndroidUpdateAttempt) (store.AndroidUpdateAttempt, bool) {
+	got, err := a.put(ctx, att)
+	if err != nil {
+		if !errors.Is(err, store.ErrAttemptChanged) {
+			a.log.Warn("app update: cannot store the update attempt", "worker_id", att.WorkerID, "error", err.Error())
+		}
+		return att, false
+	}
+	return got, true
 }
 
 func principalOf(actor string) authz.Principal {
@@ -396,40 +439,97 @@ func (a *appAutoUpdater) record(ctx context.Context, actor, workerID, target, ou
 		Detail: detail + "to=" + target})
 }
 
-// send asks the Worker to install the attempt's release (one more try).
-func (a *appAutoUpdater) send(ctx context.Context, att store.AndroidUpdateAttempt) {
-	cctx, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
+// beforeDelivery are the typed errors of a send that positively did not
+// reach the Worker. Offline and pending defer the send without using a
+// retry; the others are passing failures of the Hub's own path.
+var (
+	deferCodes    = map[proto.Code]bool{proto.CodeWorkerOffline: true, proto.CodeWorkerPending: true}
+	transientSend = map[proto.Code]bool{proto.CodeRateLimited: true, proto.CodeBusy: true}
+)
+
+// dispatch sends the attempt's release (one more try): it checks the
+// policy, the actor, the discovery setting and the target again, reserves
+// the send in the store, and only then calls the Worker.
+func (a *appAutoUpdater) dispatch(ctx context.Context, on workers.Online, att store.AndroidUpdateAttempt) {
+	pols, err := a.policies(ctx)
+	if err != nil {
+		return
+	}
+	p, ok := pols[on.WorkerID]
+	if !ok {
+		return // no longer automatic
+	}
+	component := proto.HasFeature(on.Features, proto.FeatureSelfUpdateComponent)
+	target := a.resolve(on.Facts.Build, component)
+	if !target.Verified || target.Tag != att.Tag || target.Build != att.Build || target.Candidate.SHA256 != att.SHA256 {
+		return // discovery off, or the target changed: the next tick decides
+	}
+	prev := att
+	att.Actor = p.Actor
 	att.Tries++
 	att.SentAt = a.now()
-	res, err := a.call(cctx, workers.CallRequest{Principal: principalOf(att.Actor), Op: ops.OpWorkerUpdate, WorkerID: att.WorkerID,
-		Args: ops.WorkerUpdateArgs{WorkerID: att.WorkerID, Version: att.Tag}})
+	att.NextAt, att.Reason = time.Time{}, ""
+	att.RequestID = a.newID()
+	att.State = store.AndroidAttemptReserved
+	att, ok = a.store(ctx, att)
+	if !ok {
+		return // not reserved: nothing is sent
+	}
+	args := ops.WorkerUpdateArgs{WorkerID: att.WorkerID, Version: att.Tag}
+	if target.Carried && component {
+		args.Build = att.Build
+	}
+	cctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	res, err := a.call(cctx, workers.CallRequest{Principal: principalOf(att.Actor), Op: ops.OpWorkerUpdate, WorkerID: att.WorkerID, Args: args})
 	if err != nil {
+		var unknown *workers.OutcomeUnknownError
 		var pe *proto.Error
-		if errors.As(err, &pe) && (pe.Code == proto.CodeForbidden || pe.Code == proto.CodeNotFound) {
+		switch {
+		case errors.As(err, &unknown):
+			att.State, att.Reason = store.AndroidAttemptUnknown, err.Error()
+			a.store(ctx, att) // reconciled with the Worker's job at the next tick
+		case errors.As(err, &pe) && deferCodes[pe.Code]:
+			// Not delivered: wait for the Worker, without using a retry.
+			att.Tries = prev.Tries
+			att.State, att.NextAt, att.Reason = store.AndroidAttemptRetry, prev.NextAt, err.Error()
+			if att.NextAt.IsZero() {
+				att.NextAt = att.SentAt
+			}
+			a.store(ctx, att)
+		case errors.As(err, &pe) && transientSend[pe.Code]:
+			a.retryLater(ctx, att, err.Error(), "auto=true state=not_sent")
+		case errors.As(err, &pe) && (pe.Code == proto.CodeForbidden || pe.Code == proto.CodeNotFound):
 			// A revoked grant or a policy block: never repeated by itself.
 			a.log.Warn("app update: the automatic update was refused", "worker_id", att.WorkerID, "to", att.Tag, "error", err.Error())
-			att.State, att.NextAt, att.Reason = store.AndroidAttemptBlocked, time.Time{}, err.Error()
-			a.store(ctx, att)
-			a.record(ctx, att.Actor, att.WorkerID, att.Tag, "denied", "auto=true")
-			return
+			att.State, att.Reason = store.AndroidAttemptBlocked, err.Error()
+			if _, ok := a.store(ctx, att); ok {
+				a.record(ctx, att.Actor, att.WorkerID, att.Tag, "denied", "auto=true")
+			}
+		default:
+			att.State, att.Reason = store.AndroidAttemptAttention, err.Error()
+			if _, ok := a.store(ctx, att); ok {
+				a.record(ctx, att.Actor, att.WorkerID, att.Tag, "failed", "auto=true state=not_sent attempt=attention")
+			}
 		}
-		a.failed(ctx, att, "lost", "not sent: "+err.Error()+" (connection)")
 		return
 	}
 	r, _ := res.(ops.WorkerUpdateResult)
 	if !r.Accepted {
 		a.log.Info("app update: the Worker did not start the automatic update", "worker_id", att.WorkerID, "to", att.Tag, "reason", r.Reason)
 		if strings.Contains(r.Reason, "already running") {
-			att.State = store.AndroidAttemptSent // follow the running one
+			att.State = store.AndroidAttemptUnknown // reconcile with the running job
 			a.store(ctx, att)
 			return
 		}
-		a.failed(ctx, att, "refused", r.Reason)
+		att.State, att.Reason = store.AndroidAttemptAttention, r.Reason
+		if _, ok := a.store(ctx, att); ok {
+			a.record(ctx, att.Actor, att.WorkerID, att.Tag, "failed", "auto=true state=refused attempt=attention")
+		}
 		return
 	}
 	a.log.Info("app update: automatic update sent", "worker_id", att.WorkerID, "to", att.Tag)
-	att.State, att.NextAt, att.Reason = store.AndroidAttemptSent, time.Time{}, ""
+	att.State = store.AndroidAttemptSent
 	a.store(ctx, att)
 	a.record(ctx, att.Actor, att.WorkerID, att.Tag, "success", "auto=true state=started")
 }

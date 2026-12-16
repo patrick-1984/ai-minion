@@ -1,24 +1,32 @@
 package store
 
 // The current Android app update attempt of each Worker (AND-04), table
-// android_update_attempt: the Hub's automatic updates persist what they sent
-// and when they retry, so a restart neither repeats nor forgets an attempt.
+// android_update_attempt: the Hub's automatic updates persist what they send
+// before they send it, so a restart neither repeats nor forgets an attempt.
 
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
 
-// States of an Android update attempt.
+// States of an Android update attempt (see migration 0055).
 const (
+	AndroidAttemptReserved  = "reserved"
 	AndroidAttemptSent      = "sent"
+	AndroidAttemptUnknown   = "unknown"
 	AndroidAttemptRetry     = "retry"
 	AndroidAttemptExhausted = "exhausted"
+	AndroidAttemptAttention = "attention"
 	AndroidAttemptBlocked   = "blocked"
 	AndroidAttemptSucceeded = "succeeded"
 )
+
+// ErrAttemptChanged means the attempt was written (or removed) by someone
+// else since it was read: the caller's write is dropped.
+var ErrAttemptChanged = errors.New("store: the android update attempt changed meanwhile")
 
 // AndroidUpdateAttempt is the current attempt of one Worker.
 type AndroidUpdateAttempt struct {
@@ -29,6 +37,11 @@ type AndroidUpdateAttempt struct {
 	State              string
 	// Tries counts the sends of this attempt.
 	Tries int
+	// Generation is the row's write counter (0: no row yet).
+	Generation int64
+	// RequestID names the current send; JobID the Worker's job ID once
+	// Workers report one (C4).
+	RequestID, JobID string
 	// StartedAt is the first send, SentAt the last one; NextAt is when a
 	// retry is due (zero when none is).
 	StartedAt, SentAt, NextAt time.Time
@@ -41,8 +54,8 @@ type AndroidUpdateAttempt struct {
 
 // ListAndroidUpdateAttempts returns the attempt of every Worker that has one.
 func (s *Store) ListAndroidUpdateAttempts(ctx context.Context) (map[string]AndroidUpdateAttempt, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT worker_id, build, tag, sha256, state, tries, started_at, sent_at, next_at, reason, actor, updated_at
-		FROM android_update_attempt`)
+	rows, err := s.db.QueryContext(ctx, `SELECT worker_id, build, tag, sha256, state, tries, generation, request_id, job_id,
+		started_at, sent_at, next_at, reason, actor, updated_at FROM android_update_attempt`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list android update attempts: %w", err)
 	}
@@ -52,7 +65,8 @@ func (s *Store) ListAndroidUpdateAttempts(ctx context.Context) (map[string]Andro
 		var a AndroidUpdateAttempt
 		var started, sent, updated int64
 		var next sql.NullInt64
-		if err := rows.Scan(&a.WorkerID, &a.Build, &a.Tag, &a.SHA256, &a.State, &a.Tries, &started, &sent, &next, &a.Reason, &a.Actor, &updated); err != nil {
+		if err := rows.Scan(&a.WorkerID, &a.Build, &a.Tag, &a.SHA256, &a.State, &a.Tries, &a.Generation, &a.RequestID, &a.JobID,
+			&started, &sent, &next, &a.Reason, &a.Actor, &updated); err != nil {
 			return nil, fmt.Errorf("store: list android update attempts: %w", err)
 		}
 		a.StartedAt, a.SentAt, a.UpdatedAt = time.UnixMilli(started), time.UnixMilli(sent), time.UnixMilli(updated)
@@ -64,39 +78,57 @@ func (s *Store) ListAndroidUpdateAttempts(ctx context.Context) (map[string]Andro
 	return out, rows.Err()
 }
 
-// PutAndroidUpdateAttempt stores the attempt of a Worker, replacing the
-// previous one. It returns [ErrWorkerNotFound] for an unknown Worker.
-func (s *Store) PutAndroidUpdateAttempt(ctx context.Context, a AndroidUpdateAttempt) error {
+// PutAndroidUpdateAttempt stores the attempt of a Worker if the row is still
+// at a.Generation (0: no row), and returns the attempt with its new
+// generation. A row that changed or appeared meanwhile gives
+// [ErrAttemptChanged]; an unknown Worker [ErrWorkerNotFound].
+func (s *Store) PutAndroidUpdateAttempt(ctx context.Context, a AndroidUpdateAttempt) (AndroidUpdateAttempt, error) {
 	switch a.State {
-	case AndroidAttemptSent, AndroidAttemptRetry, AndroidAttemptExhausted, AndroidAttemptBlocked, AndroidAttemptSucceeded:
+	case AndroidAttemptReserved, AndroidAttemptSent, AndroidAttemptUnknown, AndroidAttemptRetry, AndroidAttemptExhausted,
+		AndroidAttemptAttention, AndroidAttemptBlocked, AndroidAttemptSucceeded:
 	default:
-		return fmt.Errorf("store: unknown android update attempt state %q", a.State)
+		return a, fmt.Errorf("store: unknown android update attempt state %q", a.State)
 	}
 	var next any
 	if !a.NextAt.IsZero() {
 		next = a.NextAt.UnixMilli()
 	}
-	return s.Tx(ctx, func(tx *sql.Tx) error {
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var one int
 		err := tx.QueryRowContext(ctx, `SELECT 1 FROM workers WHERE id = ?`, a.WorkerID).Scan(&one)
 		if err := rowErr("read worker", err); err != nil {
 			return err
 		}
+		var gen int64
+		err = tx.QueryRowContext(ctx, `SELECT generation FROM android_update_attempt WHERE worker_id = ?`, a.WorkerID).Scan(&gen)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			gen = 0
+		case err != nil:
+			return fmt.Errorf("store: read android update attempt: %w", err)
+		}
+		if gen != a.Generation {
+			return ErrAttemptChanged
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO android_update_attempt (worker_id, build, tag, sha256, state, tries, started_at, sent_at, next_at, reason, actor, updated_at)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
-			 ON CONFLICT (worker_id) DO UPDATE SET build = ?2, tag = ?3, sha256 = ?4, state = ?5, tries = ?6, started_at = ?7,
-			   sent_at = ?8, next_at = ?9, reason = ?10, actor = ?11, updated_at = ?12`,
-			a.WorkerID, a.Build, a.Tag, a.SHA256, a.State, a.Tries, a.StartedAt.UnixMilli(), a.SentAt.UnixMilli(), next,
-			a.Reason, a.Actor, time.Now().UnixMilli()); err != nil {
+			`INSERT INTO android_update_attempt (worker_id, build, tag, sha256, state, tries, generation, request_id, job_id,
+			   started_at, sent_at, next_at, reason, actor, updated_at)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+			 ON CONFLICT (worker_id) DO UPDATE SET build = ?2, tag = ?3, sha256 = ?4, state = ?5, tries = ?6, generation = ?7,
+			   request_id = ?8, job_id = ?9, started_at = ?10, sent_at = ?11, next_at = ?12, reason = ?13, actor = ?14, updated_at = ?15`,
+			a.WorkerID, a.Build, a.Tag, a.SHA256, a.State, a.Tries, gen+1, a.RequestID, a.JobID, a.StartedAt.UnixMilli(),
+			a.SentAt.UnixMilli(), next, a.Reason, a.Actor, time.Now().UnixMilli()); err != nil {
 			return fmt.Errorf("store: put android update attempt: %w", err)
 		}
+		a.Generation = gen + 1
 		return nil
 	})
+	return a, err
 }
 
-// DeleteAndroidUpdateAttempt removes the attempt of a Worker (explicit Retry
-// starts afresh).
+// DeleteAndroidUpdateAttempt removes the attempt of a Worker (an explicit
+// Update starts afresh; a pending write of the scheduler then fails with
+// [ErrAttemptChanged]).
 func (s *Store) DeleteAndroidUpdateAttempt(ctx context.Context, workerID string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM android_update_attempt WHERE worker_id = ?`, workerID); err != nil {
 		return fmt.Errorf("store: delete android update attempt: %w", err)

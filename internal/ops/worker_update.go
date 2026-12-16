@@ -50,6 +50,13 @@ type WorkerUpdateArgs struct {
 	// ends, kept sessions come back after the restart. Version may then also
 	// be an APK-only release "android-vX.Y.Z". Other Workers ignore it.
 	Now bool `json:"now,omitempty"`
+	// Build is the Android build of a carried APK (AND-04): Version is the
+	// release that carries the APK (assets and signatures), Build the
+	// component build it holds ("vX.Y.Z", older than Version), which the
+	// Worker checks against the signed components.android and uses for the
+	// version code and the installed comparison. Sent only to a Worker that
+	// announces self.update.component.v1; empty otherwise.
+	Build string `json:"build,omitempty"`
 }
 
 // WorkerUpdateResult says whether the Worker started the update.
