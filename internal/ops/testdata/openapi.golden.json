@@ -1841,6 +1841,9 @@
           "package": {
             "type": "string"
           },
+          "state": {
+            "type": "string"
+          },
           "system": {
             "type": "boolean"
           },
@@ -1885,6 +1888,10 @@
             "type": "string"
           },
           "backend": {
+            "type": "string"
+          },
+          "canonical": {
+            "contentEncoding": "base64",
             "type": "string"
           },
           "controller": {

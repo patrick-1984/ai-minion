@@ -69,3 +69,17 @@ class ControllerLinkRulesTest {
         assertEquals(ControllerLinkRules.Step.WAIT, ControllerLinkRules.step(hub, true, "https://other.example.com", false, false, 0, 10))
     }
 }
+
+// Gate B #21: a connection after the controller restarted starts its bridge again (same launch token) once.
+class BridgeRestartTest {
+    @Test fun connectOrRestart() {
+        var restarts = 0
+        var up = false
+        val got = BridgeRelay.connectOrRestart(connect = { if (up) "conn" else null }, restart = { restarts++; up = true; true })
+        assertEquals("conn", got)
+        assertEquals(1, restarts)
+        assertEquals("conn", BridgeRelay.connectOrRestart(connect = { "conn" }, restart = { restarts++; true }))
+        assertEquals(1, restarts)
+        assertEquals(null, BridgeRelay.connectOrRestart<String>(connect = { null }, restart = { false }))
+    }
+}

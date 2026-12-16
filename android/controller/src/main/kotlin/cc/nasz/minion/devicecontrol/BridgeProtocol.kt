@@ -50,6 +50,9 @@ object BridgeToken {
     fun generate(random: SecureRandom = SecureRandom()): String =
         ByteArray(32).also(random::nextBytes).joinToString("") { "%02x".format(it) }
 
+    /** A token the app chose for its Worker start (Gate B #21): 64 lowercase hex characters. */
+    fun valid(token: String): Boolean = token.length == 64 && token.all { it in '0'..'9' || it in 'a'..'f' }
+
     fun matches(expected: String, given: String?): Boolean =
         given != null && MessageDigest.isEqual(expected.toByteArray(Charsets.US_ASCII), given.toByteArray(Charsets.US_ASCII))
 

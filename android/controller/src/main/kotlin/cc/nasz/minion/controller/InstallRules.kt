@@ -6,7 +6,8 @@
 package cc.nasz.minion.controller
 
 /** An installed package as the controller sees it. */
-data class Installed(val versionCode: Long, val signers: List<String>)
+/** [apkSha256]: SHA-256 of the installed single-APK package's base.apk, null when unknown (split APKs, unreadable). */
+data class Installed(val versionCode: Long, val signers: List<String>, val apkSha256: String? = null)
 
 /** The controller's lookup of the installed package (AND-16): visible, absent or a failed lookup. */
 sealed class Lookup {
@@ -20,6 +21,8 @@ sealed class InstallDecision {
     object AlreadyInstalled : InstallDecision()
     data class Refuse(val reason: String) : InstallDecision()
     data class Fail(val reason: String) : InstallDecision()
+    /** The same version is installed with other bytes, or bytes that cannot be compared (Gate B #5). */
+    data class Conflict(val reason: String, val code: String) : InstallDecision()
 }
 
 object InstallRules {
@@ -36,7 +39,7 @@ object InstallRules {
      * reinstall).
      */
     fun decide(packageName: String, versionCode: Long, signers: List<String>, lineage: List<String>, lookup: Lookup, intent: String,
-               releaseSigner: String = ""): InstallDecision {
+               releaseSigner: String = "", apkSha256: String? = null): InstallDecision {
         if (packageName.isBlank()) return InstallDecision.Refuse("Android cannot read the APK")
         if (packageName == WORKER) return InstallDecision.Refuse("Minion updates through its own signed update path")
         if (packageName == CONTROLLER) {
@@ -65,7 +68,17 @@ object InstallRules {
         if (versionCode == installed.versionCode) {
             return when (intent) {
                 INTENT_REINSTALL -> InstallDecision.Install
-                INTENT_INSTALL -> InstallDecision.AlreadyInstalled
+                // Gate B #5, as the ordinary installer (Gate A #10): "already installed" only for the very bytes installed.
+                INTENT_INSTALL -> when {
+                    apkSha256 != null && installed.apkSha256 != null && apkSha256.lowercase() == installed.apkSha256.lowercase() ->
+                        InstallDecision.AlreadyInstalled
+                    apkSha256 != null && installed.apkSha256 != null -> InstallDecision.Conflict(
+                        "version code ${installed.versionCode} of $packageName is installed with other bytes from the same signer; " +
+                            "install it again with reinstall to replace it", "same_version_conflict")
+                    else -> InstallDecision.Conflict(
+                        "version code ${installed.versionCode} of $packageName is installed; whether it is this APK is unknown; " +
+                            "install it again with reinstall to replace it", "same_version_unknown")
+                }
                 else -> InstallDecision.Refuse("already installed at this version; this request accepts only an update")
             }
         }
@@ -103,4 +116,22 @@ object PackageRules {
         "list", "power", "hide", "unhide" -> true
         else -> false
     }
+}
+
+/**
+ * Gate B #15: what MATCH_UNINSTALLED_PACKAGES returns. A package with FLAG_INSTALLED is installed; one without it is
+ * installed but hidden by the device owner, or uninstalled with its data retained (then it counts as absent).
+ */
+object PackageState {
+    const val INSTALLED = "installed"
+    const val HIDDEN = "hidden"
+    const val RETAINED = "retained_uninstalled"
+
+    fun of(flagInstalled: Boolean, hiddenByOwner: Boolean?): String = when {
+        flagInstalled -> INSTALLED
+        hiddenByOwner == true -> HIDDEN
+        else -> RETAINED
+    }
+
+    fun present(state: String) = state != RETAINED
 }
