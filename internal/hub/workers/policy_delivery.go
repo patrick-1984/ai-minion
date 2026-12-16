@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
@@ -55,6 +56,10 @@ type PolicyDelivery struct {
 	log    *slog.Logger
 	delays []time.Duration
 
+	// files is the Hub's side of file transfer for a Worker (gate finding
+	// 24); nil sends none.
+	files func(ctx context.Context, workerID string) (ops.HubFileRule, error)
+
 	mu sync.Mutex
 	// running holds the Workers with a delivery loop; again marks one that
 	// changed while its loop ran.
@@ -77,6 +82,22 @@ func NewPolicyDelivery(ctx context.Context, st PolicyDeliveryStore, reg *Registr
 		}
 	})
 	return d
+}
+
+// UseFiles makes every delivery state the Hub's side of file transfer from
+// f (gate finding 24). Call it while the Hub is composed.
+func (d *PolicyDelivery) UseFiles(f func(ctx context.Context, workerID string) (ops.HubFileRule, error)) {
+	d.files = f
+}
+
+// DeliverAll offers the current policy to every connected Worker that takes
+// it live; each sends only when a revision waits.
+func (d *PolicyDelivery) DeliverAll() {
+	for _, on := range d.reg.List() {
+		if !on.Pending && on.HasFeature(proto.FeatureHubPolicyV1) {
+			d.Deliver(on.WorkerID)
+		}
+	}
 }
 
 // Deliver sends the current policy of the Worker when a revision waits for
@@ -143,8 +164,16 @@ func (d *PolicyDelivery) once(ctx context.Context, workerID string) (done bool, 
 	if err != nil {
 		return false, err
 	}
-	ack, err := d.reg.SendHubPolicy(ctx, on, proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: workerID,
-		Revision: del.Revision, Unattended: unattended, MigrateAsk: migrate})
+	f := proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: workerID,
+		Revision: del.Revision, Unattended: unattended, MigrateAsk: migrate}
+	if d.files != nil {
+		rule, err := d.files(ctx, workerID)
+		if err != nil {
+			return false, err
+		}
+		f.FilesSend, f.FilesReceive = rule.Send, rule.Receive
+	}
+	ack, err := d.reg.SendHubPolicy(ctx, on, f)
 	if err != nil {
 		return false, err
 	}

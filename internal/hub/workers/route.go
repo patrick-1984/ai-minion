@@ -295,6 +295,9 @@ type RouterConfig struct {
 	// WorkerUnattended lists the Workers with the Unattended preset
 	// (contract C1) for workers_list; nil lists none.
 	WorkerUnattended WorkerUnattendedLister
+	// HubFiles is the Hub's side of file transfer for a Worker (gate
+	// finding 24), listed for the Worker page; nil lists none.
+	HubFiles func(ctx context.Context, workerID string) (ops.HubFileRule, error)
 	// Monitor records the calls routed to Workers for compliance monitoring;
 	// nil: none.
 	Monitor *compliance.Monitor
@@ -326,6 +329,7 @@ type Router struct {
 	// appUpdate reads the Workers' update policies (worker_app_update_set).
 	appUpdate  WorkerAppUpdateSource
 	unattended WorkerUnattendedLister
+	hubFiles   func(ctx context.Context, workerID string) (ops.HubFileRule, error)
 	mon        *compliance.Monitor
 	contentMgd func(ctx context.Context, workerID string) (bool, error)
 	// converted tells whether the Hub runs on the one access model.
@@ -368,7 +372,7 @@ func NewRouter(c RouterConfig) (*Router, error) {
 		converted: c.AccessConverted,
 		backend:   c.Backend, dir: c.Directory, az: c.Authz, catalog: c.Catalog,
 		ownerName: c.OwnerName, timeout: c.ResultTimeout, log: c.Logger,
-		codes: c.Codes, appUpdate: c.WorkerAppUpdate, unattended: c.WorkerUnattended,
+		codes: c.Codes, appUpdate: c.WorkerAppUpdate, unattended: c.WorkerUnattended, hubFiles: c.HubFiles,
 	}
 	if rt.catalog == nil {
 		rt.catalog = ops.Default
@@ -507,6 +511,11 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.AppUpdateAskMigrated, info.AppUpdateAskAcked = e.MigratedAsk, e.AskAcked
 		}
 		info.Unattended = unattended[w.ID]
+		if rt.hubFiles != nil {
+			if rule, err := rt.hubFiles(ctx, w.ID); err == nil {
+				info.HubFiles = &rule
+			}
+		}
 		{
 			on, online := rt.backend.Get(w.ID)
 			del, ok := deliveries[w.ID]
@@ -537,6 +546,7 @@ func (rt *Router) ListWorkers(ctx context.Context, p authz.Principal, all bool) 
 			info.DebugRemote = on.Facts.DebugRemote
 			info.LoginStartupOutdated = on.Facts.LoginStartupOutdated
 			info.LocalPreviewOnly, info.NewSessionsOff = on.Facts.LocalPreviewOnly, on.Facts.NewSessionsOff
+			info.LocalFileTransfer = on.Facts.FileTransfer
 			info.HubCheck = on.Facts.HubCheck
 			if w.Pending {
 				// Nothing is routed to a pending Worker; do not offer what it announced.

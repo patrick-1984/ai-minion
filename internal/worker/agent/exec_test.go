@@ -1798,11 +1798,17 @@ func TestDisplayOnlyAgentKindNeverAuthorizesInput(t *testing.T) {
 	}
 }
 
-// AND-26: the intentional Send to a displayed shell (shell=true) is a normal
-// write there, not a forced one; it never lifts the guard of an open dialog,
-// never submits to a busy agent, and on a pane that is no shell it changes
-// nothing.
+// AND-26 and gate finding 9: the intentional Send to the displayed shell
+// (shell=true with the pane it was shown) is a normal write there, not a
+// forced one; it never lifts the guard of an open dialog, never submits to a
+// busy pane, and on any other pane (the agent exited to a shell, another
+// active pane, a new session instance) nothing is sent: pane_changed, not
+// forceable.
 func TestSendTextShellLiftsOnlyTheShellGuard(t *testing.T) {
+	created := time.Date(2026, 11, 9, 11, 0, 0, 0, time.UTC).Unix()
+	bound := func(ref term.PaneRef) *ops.ShellPane {
+		return &ops.ShellPane{PaneID: ref.ID, PID: ref.PID, Command: ref.Command, SessionCreated: created}
+	}
 	for _, c := range []struct {
 		name, kind, state string
 		want              ops.Outcome
@@ -1811,8 +1817,9 @@ func TestSendTextShellLiftsOnlyTheShellGuard(t *testing.T) {
 		{"shell", ops.PaneKindShell, ops.PaneStateStable, ops.OutcomeDelivered, ""},
 		// A busy shell gets the text typed, not submitted (never submit to a busy pane).
 		{"shell busy", ops.PaneKindShell, ops.PaneStateBusy, ops.OutcomePartial, proto.CodeBusy},
-		{"agent dialog", "agent:claude", ops.PaneStateDialog, ops.OutcomeFailedNotSent, proto.CodeDialogOpen},
-		{"agent stable", "agent:claude", ops.PaneStateStable, ops.OutcomeDelivered, ""},
+		// Displayed as a shell, now an agent: another pane identity.
+		{"agent dialog", "agent:claude", ops.PaneStateDialog, ops.OutcomeFailedNotSent, proto.CodePaneChanged},
+		{"agent stable", "agent:claude", ops.PaneStateStable, ops.OutcomeFailedNotSent, proto.CodePaneChanged},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e := newEnv(t)
@@ -1820,24 +1827,45 @@ func TestSendTextShellLiftsOnlyTheShellGuard(t *testing.T) {
 			e.host.setScreen(ref, "screen")
 			e.cls.set("prog", c.kind, c.state)
 			args := sendText("work", "echo hi", false)
-			args.Shell, args.Submit = true, true
+			args.Shell, args.ShellPane, args.Submit = true, bound(ref), true
 			res := e.mustWrite(ops.OpSendText, args)
-			if res.Outcome != c.want || res.Forced || res.Reason != string(c.reason) {
+			if res.Outcome != c.want || res.Forced || res.Forceable || res.Reason != string(c.reason) {
 				t.Fatalf("result = %+v", res)
 			}
 		})
 	}
-	// A busy agent with shell=true is typed, not submitted (as without it).
-	e := newEnv(t)
-	ref := e.host.addSession("work", "claude")
-	e.host.setScreen(ref, "screen")
-	e.cls.set("claude", "agent:claude", ops.PaneStateBusy)
-	args := sendText("work", "go", false)
-	args.Shell, args.Submit = true, true
-	if res := e.mustWrite(ops.OpSendText, args); res.Forced || res.Note == "" {
-		t.Fatalf("busy agent = %+v", res)
+	// The displayed shell's pane now runs another command (the agent exited
+	// to a new shell process, or the shell started an agent): nothing is sent.
+	for name, mutate := range map[string]func(*ops.ShellPane){
+		"other command":  func(p *ops.ShellPane) { p.Command = "claude" },
+		"other process":  func(p *ops.ShellPane) { p.PID++ },
+		"other pane":     func(p *ops.ShellPane) { p.PaneID = "%99" },
+		"other instance": func(p *ops.ShellPane) { p.SessionCreated++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t)
+			ref := e.host.addSession("work", "prog")
+			e.host.setScreen(ref, "screen")
+			e.cls.set("prog", ops.PaneKindShell, ops.PaneStateStable)
+			sp := bound(ref)
+			mutate(sp)
+			args := sendText("work", "rm -rf build", false)
+			args.Shell, args.ShellPane, args.Submit = true, sp, true
+			res := e.mustWrite(ops.OpSendText, args)
+			if res.Outcome != ops.OutcomeFailedNotSent || res.Reason != string(proto.CodePaneChanged) || res.Forceable || res.Forced {
+				t.Fatalf("result = %+v", res)
+			}
+			if len(e.host.pastes())+len(e.host.keys()) != 0 {
+				t.Fatal("text reached a pane the caller did not display")
+			}
+		})
 	}
-	if len(e.host.keys()) != 0 {
-		t.Fatalf("Enter pressed on a busy agent: %v", e.host.keys())
+	// Without the binding (an older page) the shell guard stays: forceable.
+	e := newEnv(t)
+	ref := e.host.addSession("work", "prog")
+	e.host.setScreen(ref, "screen")
+	e.cls.set("prog", ops.PaneKindShell, ops.PaneStateStable)
+	if res := e.mustWrite(ops.OpSendText, sendText("work", "ls", false)); !res.Forceable || res.Reason != string(proto.CodeShellPane) {
+		t.Fatalf("unbound = %+v", res)
 	}
 }

@@ -2,6 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -9,7 +13,9 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/client"
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/filexfer"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // TestFilesPullRefusesADestinationOutsideTheFolderBeforeTheNetwork: --to ../x
@@ -117,4 +123,53 @@ func TestFilesWorkerTarget(t *testing.T) {
 	if c := newFilesPush(deps, "push", false); !strings.Contains(c.Flags().Lookup("target").Usage, "Minion files") {
 		t.Errorf("push --target help: %q", c.Flags().Lookup("target").Usage)
 	}
+}
+
+// Gate 18: the exact upload command of ACTION-PLAN.md,
+// `minion files push --target "$W" ./notepad.apk`, passes the local checks and
+// reaches the Hub's admission with the file's name as source and destination
+// (the Worker-scoped Minion files folder).
+func TestFilesPushPlanCommandWithDotSlash(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notepad.apk"), []byte("PK\x03\x04 apk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	prev := filexfer.DefaultResolveMode()
+	filexfer.SetDefaultResolveMode(filexfer.ResolveWalk)
+	t.Cleanup(func() { filexfer.SetDefaultResolveMode(prev) })
+	w := ops.NewUUIDv7()
+	hub := &refusingBackend{}
+	deps := opsDeps{hub: func() (client.Backend, error) { return hub, nil }}
+	cmd := newFilesPush(deps, "push", false)
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"--target", w, "./notepad.apk"})
+	err := cmd.Execute()
+	if err == nil || strings.Contains(err.Error(), "path_outside_root") {
+		t.Fatalf("err = %v", err)
+	}
+	a := hub.pushArgs
+	if a == nil || a.Path != "notepad.apk" || a.As != "notepad.apk" || a.Area != ops.FileAreaMinionFiles || a.Target.WorkerID != w ||
+		a.Kind != ops.FileKindFile || len(a.SHA256) != 64 {
+		t.Fatalf("admission args = %+v", a)
+	}
+	if trimDotSlash("././a/b.apk") != "a/b.apk" || trimDotSlash("../x") != "../x" {
+		t.Error("trimDotSlash")
+	}
+}
+
+// refusingBackend records the file_push admission and refuses it.
+type refusingBackend struct{ pushArgs *ops.FilePushArgs }
+
+func (b *refusingBackend) Call(_ context.Context, op string, args any) (json.RawMessage, error) {
+	if a, ok := args.(ops.FilePushArgs); ok && op == ops.OpFilePush {
+		b.pushArgs = &a
+	}
+	return nil, proto.NewError(proto.CodeForbidden, "stop here")
+}
+
+func (b *refusingBackend) Stream(ctx context.Context, op string, args any, _ func(json.RawMessage) error) (json.RawMessage, error) {
+	return b.Call(ctx, op, args)
 }

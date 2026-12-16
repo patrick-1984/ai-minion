@@ -9,6 +9,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
@@ -258,5 +259,24 @@ func TestWelcomeCarriesTheUnattendedPreset(t *testing.T) {
 	}
 	if welcome, _ = connectOnline(t, h, key); !welcome.Policy.Unattended || welcome.Policy.PreviewOnly {
 		t.Fatalf("welcome of an unattended Worker = %+v", welcome.Policy)
+	}
+}
+
+// Gate finding 24: the welcome states the Hub's side of file transfer.
+func TestWelcomeCarriesTheHubFileRule(t *testing.T) {
+	h := newTestHub(t, nil)
+	rs, err := NewRestrictions(RestrictionsConfig{Store: h.st, Connections: h.svc.Registry(),
+		HubFiles: func(context.Context, string) (ops.HubFileRule, error) {
+			return ops.HubFileRuleOf(ops.FilePolicyPullOnly, ""), nil
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.svc.UsePolicy(rs.Policy)
+	key := newKey(t)
+	h.enrol(key, "owner-1", "tablet")
+	welcome, _ := connectOnline(t, h, key)
+	if welcome.Policy.FilesSend != ops.FileRuleAllowed || welcome.Policy.FilesReceive != ops.FileRuleHubOff {
+		t.Fatalf("welcome policy = %+v", welcome.Policy)
 	}
 }

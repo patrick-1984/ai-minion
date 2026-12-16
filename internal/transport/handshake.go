@@ -253,6 +253,9 @@ type WorkerFacts struct {
 	// the Hub can say which side owns a refusal (AND-25). Display only.
 	LocalPreviewOnly bool `json:"local_preview_only,omitempty"`
 	NewSessionsOff   bool `json:"new_sessions_off,omitempty"`
+	// FileTransfer is the Worker's own file_transfer switch (on, send_only,
+	// receive_only, off), for the Hub's status of file transfer. Display only.
+	FileTransfer string `json:"file_transfer,omitempty"`
 }
 
 // HubHello is the Hub's reply. Chain is present in connect mode only.

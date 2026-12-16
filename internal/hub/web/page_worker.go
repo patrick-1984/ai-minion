@@ -237,7 +237,8 @@ func workerCapabilities(w WorkerRow, hubPreview bool) []string {
 	case w.NewSessionRefused != "":
 		create = "refused by the Hub's hidden-sessions policy (see Hidden sessions)"
 	}
-	typing, upload := "allowed in shared sessions", "allowed (within the file transfer settings of the device and the Hub)"
+	typing := "allowed in shared sessions"
+	upload, download := fileEffectLine(w, ops.FileEffectReceive), fileEffectLine(w, ops.FileEffectSend)
 	if preview != "" {
 		typing, upload = preview, preview
 	}
@@ -246,6 +247,7 @@ func workerCapabilities(w WorkerRow, hubPreview bool) []string {
 		"View sessions: the sessions this device shares (change them under Sharing)",
 		"Type in sessions: " + typing,
 		"Upload files: " + upload,
+		"Download files: " + download,
 	}
 	if w.Android {
 		install := "allowed"
@@ -258,6 +260,38 @@ func workerCapabilities(w WorkerRow, hubPreview bool) []string {
 		out = append(out, "Install apps: "+install)
 	}
 	return out
+}
+
+// fileEffectLine is the effective state of one file effect on the Worker w
+// (receive: an upload to it, send: a download from it) and the layer that
+// refuses it (gate finding 24): the Hub-wide file_transfer_policy, the Hub's
+// setting for this Worker, then the device's own file_transfer switch.
+func fileEffectLine(w WorkerRow, effect string) string {
+	hub := ""
+	if w.HubFiles != nil {
+		hub = w.HubFiles.Receive
+		if effect == ops.FileEffectSend {
+			hub = w.HubFiles.Send
+		}
+	}
+	switch hub {
+	case ops.FileRuleHubOff:
+		return "refused by the Hub's file transfer policy (Settings, file_transfer_policy)"
+	case ops.FileRuleWorkerOff:
+		return "refused by the Hub's file transfer setting for this Worker"
+	}
+	if w.LocalFileTransfer != "" && !ops.WorkerFileModeAllows(w.LocalFileTransfer, effect) {
+		return "refused by this device (its file_transfer setting is " + w.LocalFileTransfer + ")"
+	}
+	switch {
+	case hub == ops.FileRuleAdminsOnly:
+		return "administrators only (the Hub's file transfer policy)"
+	case hub == ops.FileRuleAllowed && w.LocalFileTransfer != "":
+		return "allowed"
+	case hub == ops.FileRuleAllowed:
+		return "allowed by the Hub (the device's own setting is not known while it is offline)"
+	}
+	return "allowed unless the Hub's or the device's file transfer setting refuses it"
 }
 
 // yourRights is what the person uid may do on the Worker of the map, one

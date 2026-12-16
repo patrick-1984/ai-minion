@@ -399,3 +399,46 @@ func TestFilePushDigestValidation(t *testing.T) {
 		}
 	}
 }
+
+// Gate finding 9: shell and shell_pane go together, and the pane names its
+// id, process and session instance.
+func TestSendTextShellNeedsTheDisplayedPane(t *testing.T) {
+	base := SendTextArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, Target: Target{SessionName: "s"}, Text: "ls"}
+	pane := &ShellPane{PaneID: "%1", PID: 7, Command: "sh", SessionCreated: 1}
+	ok := base
+	ok.Shell, ok.ShellPane = true, pane
+	if err := ok.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for name, a := range map[string]SendTextArgs{
+		"shell alone": func() SendTextArgs { a := base; a.Shell = true; return a }(),
+		"pane alone":  func() SendTextArgs { a := base; a.ShellPane = pane; return a }(),
+		"no pid":      func() SendTextArgs { a := ok; a.ShellPane = &ShellPane{PaneID: "%1", SessionCreated: 1}; return a }(),
+	} {
+		if err := a.Validate(); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+// Gate finding 24: the Hub's side of file transfer per effect of a Worker.
+func TestHubFileRuleOf(t *testing.T) {
+	for _, c := range []struct {
+		policy, mode  string
+		send, receive string
+	}{
+		{FileModeOn, "", FileRuleAllowed, FileRuleAllowed},
+		{FileModeOff, "", FileRuleHubOff, FileRuleHubOff},
+		{FilePolicyPushOnly, "", FileRuleHubOff, FileRuleAllowed},
+		{FilePolicyPullOnly, "", FileRuleAllowed, FileRuleHubOff},
+		{FilePolicyAdminsOnly, "", FileRuleAdminsOnly, FileRuleAdminsOnly},
+		{FileModeOn, FileModeSendOnly, FileRuleAllowed, FileRuleWorkerOff},
+		{FileModeOff, FileModeSendOnly, FileRuleHubOff, FileRuleHubOff},
+		{"", "", FileRuleAllowed, FileRuleAllowed},
+		{"bogus", "", FileRuleHubOff, FileRuleHubOff},
+	} {
+		if got := HubFileRuleOf(c.policy, c.mode); got.Send != c.send || got.Receive != c.receive {
+			t.Errorf("%q/%q = %+v", c.policy, c.mode, got)
+		}
+	}
+}
