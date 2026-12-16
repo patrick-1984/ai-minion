@@ -20,6 +20,8 @@
 --   blocked    refused, declined, rolled back, a bad signature or a policy
 --              block: never repeated by itself
 --   succeeded  the Worker reconnected running build
+-- outcome_at is the time of the last Worker result the Hub acted on, so the
+-- same result is never acted on twice (a retry is due once per result).
 -- tries counts the sends of this attempt. generation increases with every
 -- write; a write names the generation it read, so a late write of the
 -- scheduler cannot replace a newer attempt. request_id names the current
@@ -41,6 +43,7 @@ CREATE TABLE android_update_attempt (
     started_at INTEGER NOT NULL,
     sent_at    INTEGER NOT NULL,
     next_at    INTEGER,
+    outcome_at INTEGER,
     reason     TEXT    NOT NULL DEFAULT '',
     actor      TEXT    NOT NULL,
     updated_at INTEGER NOT NULL

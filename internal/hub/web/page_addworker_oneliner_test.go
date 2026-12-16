@@ -378,8 +378,17 @@ func TestAddWorkerServesTheVerifiedAndroidCandidate(t *testing.T) {
 		}
 	}
 
+	body := onbGet(t, onbUser(t), pathAddWorker).Body.String()
+	mustNotHave(t, body, "data-android-apk")
+
 	cand = updates.AndroidCandidate{Tag: "android-v0.35.5", Build: "v0.35.5", Asset: "minion-android-0.35.5.apk", SHA256: apk, APKOnly: true}
-	line = pres(onbGet(t, onbUser(t), pathAddWorker).Body.String())["android-install"]
+	body = onbGet(t, onbUser(t), pathAddWorker).Body.String()
+	// Gate B #24: the verified APK is offered directly on the device; ADB
+	// stays as an optional way.
+	mustHave(t, body, `data-android-apk`,
+		`href="https://github.com/patrick-1984/ai-minion/releases/download/android-v0.35.5/minion-android-0.35.5.apk"`,
+		"verified Minion app v0.35.5", apk, "<details data-android-adb><summary>Or install from a computer with ADB</summary>")
+	line = pres(body)["android-install"]
 	for _, want := range []string{
 		"curl -fsSL https://github.com/patrick-1984/ai-minion/releases/download/android-v0.35.5/minion-android-0.35.5.apk -o \"$d/m.apk\"",
 		"grep -q '^" + apk + " '", `adb install -r "$d/m.apk"`,

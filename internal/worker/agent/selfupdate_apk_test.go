@@ -747,3 +747,23 @@ func TestAPKUpdateDownloadUnavailableReason(t *testing.T) {
 		t.Fatalf("status = %+v", st)
 	}
 }
+
+// Gate B #9: the Hub's attempt id is the job's id in the answer, in every
+// status and in the request the app takes; a malformed one is refused.
+func TestAPKUpdateCarriesTheAttemptID(t *testing.T) {
+	f := newAPKFixture(t)
+	if _, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", AttemptID: "bad id!"}); err == nil {
+		t.Fatal("a malformed attempt id was accepted")
+	}
+	const id = "0193f1a2-7b3c-7d4e-8f50-123456789abc"
+	res, err := callUpdate(t, f.u, ops.WorkerUpdateArgs{Version: "v0.24.0", AttemptID: id, Now: true})
+	if err != nil || !res.Accepted || res.AttemptID != id {
+		t.Fatalf("res = %+v, %v", res, err)
+	}
+	if st := f.u.status(); st.AttemptID != id {
+		t.Fatalf("status = %+v", st)
+	}
+	if req := f.request(t); req.ID != id {
+		t.Fatalf("request id = %q", req.ID)
+	}
+}

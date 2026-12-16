@@ -45,6 +45,8 @@ type AndroidUpdateAttempt struct {
 	// StartedAt is the first send, SentAt the last one; NextAt is when a
 	// retry is due (zero when none is).
 	StartedAt, SentAt, NextAt time.Time
+	// OutcomeAt is the time of the last Worker result acted on (zero: none).
+	OutcomeAt time.Time
 	// Reason is the last failure or refusal.
 	Reason string
 	// Actor is the administrator whose rights the Hub used.
@@ -55,7 +57,7 @@ type AndroidUpdateAttempt struct {
 // ListAndroidUpdateAttempts returns the attempt of every Worker that has one.
 func (s *Store) ListAndroidUpdateAttempts(ctx context.Context) (map[string]AndroidUpdateAttempt, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT worker_id, build, tag, sha256, state, tries, generation, request_id, job_id,
-		started_at, sent_at, next_at, reason, actor, updated_at FROM android_update_attempt`)
+		started_at, sent_at, next_at, outcome_at, reason, actor, updated_at FROM android_update_attempt`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list android update attempts: %w", err)
 	}
@@ -64,14 +66,17 @@ func (s *Store) ListAndroidUpdateAttempts(ctx context.Context) (map[string]Andro
 	for rows.Next() {
 		var a AndroidUpdateAttempt
 		var started, sent, updated int64
-		var next sql.NullInt64
+		var next, outcome sql.NullInt64
 		if err := rows.Scan(&a.WorkerID, &a.Build, &a.Tag, &a.SHA256, &a.State, &a.Tries, &a.Generation, &a.RequestID, &a.JobID,
-			&started, &sent, &next, &a.Reason, &a.Actor, &updated); err != nil {
+			&started, &sent, &next, &outcome, &a.Reason, &a.Actor, &updated); err != nil {
 			return nil, fmt.Errorf("store: list android update attempts: %w", err)
 		}
 		a.StartedAt, a.SentAt, a.UpdatedAt = time.UnixMilli(started), time.UnixMilli(sent), time.UnixMilli(updated)
 		if next.Valid {
 			a.NextAt = time.UnixMilli(next.Int64)
+		}
+		if outcome.Valid {
+			a.OutcomeAt = time.UnixMilli(outcome.Int64)
 		}
 		out[a.WorkerID] = a
 	}
@@ -89,9 +94,12 @@ func (s *Store) PutAndroidUpdateAttempt(ctx context.Context, a AndroidUpdateAtte
 	default:
 		return a, fmt.Errorf("store: unknown android update attempt state %q", a.State)
 	}
-	var next any
+	var next, outcome any
 	if !a.NextAt.IsZero() {
 		next = a.NextAt.UnixMilli()
+	}
+	if !a.OutcomeAt.IsZero() {
+		outcome = a.OutcomeAt.UnixMilli()
 	}
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
 		var one int
@@ -112,12 +120,12 @@ func (s *Store) PutAndroidUpdateAttempt(ctx context.Context, a AndroidUpdateAtte
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO android_update_attempt (worker_id, build, tag, sha256, state, tries, generation, request_id, job_id,
-			   started_at, sent_at, next_at, reason, actor, updated_at)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+			   started_at, sent_at, next_at, reason, actor, updated_at, outcome_at)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
 			 ON CONFLICT (worker_id) DO UPDATE SET build = ?2, tag = ?3, sha256 = ?4, state = ?5, tries = ?6, generation = ?7,
-			   request_id = ?8, job_id = ?9, started_at = ?10, sent_at = ?11, next_at = ?12, reason = ?13, actor = ?14, updated_at = ?15`,
+			   request_id = ?8, job_id = ?9, started_at = ?10, sent_at = ?11, next_at = ?12, reason = ?13, actor = ?14, updated_at = ?15, outcome_at = ?16`,
 			a.WorkerID, a.Build, a.Tag, a.SHA256, a.State, a.Tries, gen+1, a.RequestID, a.JobID, a.StartedAt.UnixMilli(),
-			a.SentAt.UnixMilli(), next, a.Reason, a.Actor, time.Now().UnixMilli()); err != nil {
+			a.SentAt.UnixMilli(), next, a.Reason, a.Actor, time.Now().UnixMilli(), outcome); err != nil {
 			return fmt.Errorf("store: put android update attempt: %w", err)
 		}
 		a.Generation = gen + 1
