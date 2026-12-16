@@ -1337,3 +1337,77 @@ func TestAppInstallRecreationWaitsForTheHub(t *testing.T) {
 		t.Fatalf("pending past the deadline = %+v", j)
 	}
 }
+
+// failingJobStore fails AddAppJob from its n-th call on.
+type failingJobStore struct {
+	AppJobStore
+	mu    sync.Mutex
+	calls int
+	n     int
+}
+
+func (f *failingJobStore) AddAppJob(ctx context.Context, j store.AppJob) (store.AppJob, error) {
+	f.mu.Lock()
+	f.calls++
+	fail := f.calls >= f.n
+	f.mu.Unlock()
+	if fail {
+		return store.AppJob{}, errors.New("disk I/O error")
+	}
+	return f.AppJobStore.AddAppJob(ctx, j)
+}
+
+// Gate A finding 15: a store failure in the middle of the v1 import keeps
+// the v1 files and writes no completion marker; the next call resumes and
+// completes it without duplicates, and only then removes the sources.
+func TestAppInstallImportResumesAfterAFailure(t *testing.T) {
+	f := newAppFixture(t)
+	body := []byte("waiting apk")
+	f.apk(t, "w.apk", body)
+	sum := sha256.Sum256(body)
+	if err := os.MkdirAll(f.a.dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	req, _ := json.Marshal(appInstallRequest{Schema: 1, ID: "v1waiting", Path: filepath.Join(f.files, "w.apk"), RelPath: "w.apk",
+		SHA256: hex.EncodeToString(sum[:]), Size: int64(len(body)), AllowNew: true})
+	hist := `{"at":"2026-01-02T03:04:05Z","id":"v1done","package":"org.example.old","state":"installed"}` + "\n" +
+		`{"at":"2026-01-02T03:05:05Z","id":"v1refused","package":"org.example.bad","state":"refused","reason":"signer"}` + "\n"
+	for n, b := range map[string][]byte{appInstallRequestFile: req, appInstallHistoryFile: []byte(hist)} {
+		if err := os.WriteFile(filepath.Join(f.a.dir, n), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	broken := &failingJobStore{AppJobStore: f.st, n: 2}
+	f.a.st = broken
+	appStatus(t, f.a, ops.AppInstallStatusArgs{})
+	for _, n := range []string{appInstallRequestFile, appInstallHistoryFile} {
+		if _, err := os.Stat(filepath.Join(f.a.dir, n)); err != nil {
+			t.Fatalf("%s was removed although the import failed: %v", n, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.a.dir, appInstallImported)); err == nil {
+		t.Fatal("the import was marked complete although it failed")
+	}
+	if _, ok, _ := f.st.AppJob(context.Background(), "v1done"); !ok {
+		t.Fatal("the first record before the failure is missing")
+	}
+	// The store works again: the next call resumes.
+	f.a.st = f.st
+	st := appStatus(t, f.a, ops.AppInstallStatusArgs{ID: "v1waiting"})
+	if st.Job == nil || st.Job.Phase != ops.AppJobQueued {
+		t.Fatalf("v1 request after the resume = %+v", st.Job)
+	}
+	for _, id := range []string{"v1done", "v1refused"} {
+		if _, ok, _ := f.st.AppJob(context.Background(), id); !ok {
+			t.Fatalf("%s missing after the resume", id)
+		}
+	}
+	for _, n := range []string{appInstallRequestFile, appInstallHistoryFile} {
+		if _, err := os.Stat(filepath.Join(f.a.dir, n)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s is still there after a complete import: %v", n, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(f.a.dir, appInstallImported)); err != nil {
+		t.Fatal("the complete import has no marker")
+	}
+}
