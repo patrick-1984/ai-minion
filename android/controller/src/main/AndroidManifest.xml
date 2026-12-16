@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Minion controller (android/controller): device owner of a fully managed device, enrolled with the Hub's
+  provisioning QR code. Its own package and UID: the Minion app and its terminals cannot use its authority or
+  read its keys. No launcher, no shell, no native code.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Setup downloads the signed Minion app the QR code names (verified by digest and signer). -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- AND-16: the managed package inventory sees every package (and only this package declares it). -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
+    <!-- Both signature permissions are declared by the controller and the Minion app (same release key), so the
+         order of installation does not matter. -->
+    <permission android:name="cc.nasz.minion.permission.CONTROLLER" android:protectionLevel="signature" />
+    <permission android:name="cc.nasz.minion.permission.CONTROLLER_LINK" android:protectionLevel="signature" />
+    <uses-permission android:name="cc.nasz.minion.permission.CONTROLLER_LINK" />
+
+    <queries>
+        <package android:name="cc.nasz.minion" />
+    </queries>
+
+    <application
+        android:allowBackup="false"
+        android:label="Minion controller">
+        <receiver
+            android:name=".AdminReceiver"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+                <action android:name="android.app.action.PROFILE_PROVISIONING_COMPLETE" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Android 12+ fully managed provisioning: the mode, then policy compliance (setup), both only for the
+             system's provisioning (BIND_DEVICE_ADMIN). -->
+        <activity
+            android:name=".ProvisioningModeActivity"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <intent-filter>
+                <action android:name="android.app.action.GET_PROVISIONING_MODE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name=".PolicyComplianceActivity"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <intent-filter>
+                <action android:name="android.app.action.ADMIN_POLICY_COMPLIANCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <!-- After the setup wizard: opens the Minion app once so that it starts and joins. -->
+        <activity
+            android:name=".ProvisioningSuccessfulActivity"
+            android:exported="true"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <intent-filter>
+                <action android:name="android.app.action.PROVISIONING_SUCCESSFUL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Only the Minion app (signature permission, and the caller's package is checked). -->
+        <service
+            android:name=".ControllerService"
+            android:exported="true"
+            android:permission="cc.nasz.minion.permission.CONTROLLER" />
+
+        <!-- Reached only by the controller's own explicit PendingIntent of an install session. -->
+        <receiver android:name=".InstallResultReceiver" android:exported="false" />
+
+        <!-- Finishes an interrupted setup after a reboot. -->
+        <receiver android:name=".BootReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

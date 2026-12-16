@@ -1,0 +1,250 @@
+// The controller's one-time setup on a fully managed device (plan item 2: "The controller installs the signed
+// Worker and binds it to the same Hub and device during setup"): its key, the signed Minion app from the
+// verified source of the QR code (digest and release signer checked), the join with the code's single-use
+// invitation code, and its enrollment statement with the code's single-use binding, both handed to the app
+// through its link service. Every step is idempotent and recorded, so an interrupted setup continues (boot,
+// the app's next bind) and its state is reported. Never a reset, never a prompt.
+// SPDX-License-Identifier: Apache-2.0
+package cc.nasz.minion.controller
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.IBinder
+import android.os.Parcel
+import cc.nasz.minion.shared.ControllerContract
+import cc.nasz.minion.shared.MiniJson
+import cc.nasz.minion.shared.bool
+import cc.nasz.minion.shared.obj
+import cc.nasz.minion.shared.str
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+object Setup {
+    private const val MAX_APK = 400L * 1024 * 1024
+    private val running = java.util.concurrent.atomic.AtomicBoolean()
+    @Volatile private var installLatch: CountDownLatch? = null
+    private val installResult = AtomicReference<Pair<Int, String>>()
+
+    private fun stateFile(context: Context) = File(context.noBackupFilesDir, "setup.json")
+
+    data class State(
+        val extras: Map<String, String> = emptyMap(),
+        val workerInstalled: Boolean = false,
+        val joinHanded: Boolean = false,
+        val enrollHanded: Boolean = false,
+        val error: String = "",
+    ) {
+        val done: Boolean get() = workerInstalled && joinHanded && enrollHanded
+    }
+
+    @Synchronized fun state(context: Context): State {
+        val f = stateFile(context)
+        if (!f.isFile) return State()
+        return runCatching {
+            val o = MiniJson.obj(f.readText(Charsets.UTF_8))
+            State(o.obj("extras")?.mapValues { it.value as? String ?: "" } ?: emptyMap(), o.bool("worker_installed"),
+                o.bool("join_handed"), o.bool("enroll_handed"), o.str("error"))
+        }.getOrDefault(State())
+    }
+
+    @Synchronized private fun save(context: Context, s: State) {
+        val f = stateFile(context)
+        val tmp = File(f.parentFile, ".setup.json.tmp")
+        tmp.writeText(MiniJson.write(linkedMapOf("schema" to 1, "extras" to LinkedHashMap<String, Any?>(s.extras),
+            "worker_installed" to s.workerInstalled, "join_handed" to s.joinHanded, "enroll_handed" to s.enrollHanded,
+            "error" to s.error)), Charsets.UTF_8)
+        check(tmp.renameTo(f))
+    }
+
+    /** Keeps the QR code's admin extras (the first valid set wins; a later provisioning step repeats them). */
+    @Synchronized fun remember(context: Context, extras: Map<String, String?>) {
+        if (extras.isEmpty()) return
+        val cur = state(context)
+        if (cur.extras.isNotEmpty()) return
+        val (parsed, why) = ProvisioningExtras.parse(extras, BuildConfig.SIGNING_CERT_SHA256)
+        save(context, if (parsed != null) cur.copy(extras = parsed.toMap()) else cur.copy(error = why))
+    }
+
+    fun extras(context: Context): ProvisioningExtras? =
+        ProvisioningExtras.parse(state(context).extras, BuildConfig.SIGNING_CERT_SHA256).first
+
+    fun runAsync(context: Context) {
+        if (state(context).done) return
+        Thread({ run(context) }, "controller-setup").start()
+    }
+
+    /** Runs the remaining steps; "" when setup is complete, else the reason it is not (also recorded). */
+    fun run(context: Context): String {
+        if (!running.compareAndSet(false, true)) return "setup is running"
+        try {
+            var s = state(context)
+            val extras = ProvisioningExtras.parse(s.extras, BuildConfig.SIGNING_CERT_SHA256).first
+                ?: return record(context, s, s.error.ifEmpty { "this device was not enrolled with a Minion provisioning code" })
+            if (!Owner.isDeviceOwner(context)) return record(context, s, "the controller is not the device owner")
+            if (!ControllerKey.ensure()) return record(context, s, "the controller key could not be made")
+            if (!s.workerInstalled) {
+                installWorker(context, extras)?.let { return record(context, s, it) }
+                s = s.copy(workerInstalled = true); save(context, s)
+            }
+            if (!s.joinHanded || !s.enrollHanded) {
+                val key = ControllerKey.publicKey() ?: return record(context, s, "the controller key is missing")
+                val statement = ControllerKey.sign(Statements.PURPOSE_ENROLL,
+                    Statements.enroll(extras.binding, key, extras.hubRoot, BuildConfig.VERSION_CODE.toLong(), true))
+                link(context) { binder ->
+                    if (!s.joinHanded && transact(binder, ControllerContract.TX_LINK_JOIN) { writeString(extras.hub); writeString(extras.code) }) {
+                        s = s.copy(joinHanded = true)
+                    }
+                    if (!s.enrollHanded && transact(binder, ControllerContract.TX_LINK_ENROLL) { writeString(statement.json()) }) {
+                        s = s.copy(enrollHanded = true)
+                    }
+                }?.let { return record(context, s, it) }
+                save(context, s)
+                if (!s.done) return record(context, s, "the Minion app did not take the join")
+            }
+            save(context, s.copy(error = ""))
+            return ""
+        } catch (e: Exception) {
+            return record(context, state(context), "setup failed: ${e.message ?: e.javaClass.simpleName}")
+        } finally {
+            running.set(false)
+        }
+    }
+
+    private fun record(context: Context, s: State, why: String): String {
+        runCatching { save(context, s.copy(error = why.take(300))) }
+        return why
+    }
+
+    /** Downloads, verifies and installs the signed Minion app; null on success, else why not. */
+    private fun installWorker(context: Context, extras: ProvisioningExtras): String? {
+        if (workerSignedLikeUs(context)) return null
+        val dir = File(context.noBackupFilesDir, "setup").apply { mkdirs() }
+        val apk = File(dir, "worker.apk")
+        val sha = download(extras.workerUrl, apk) ?: return "the Minion app could not be downloaded"
+        if (sha != extras.workerSha256) {
+            apk.delete()
+            return "the downloaded Minion app does not have the digest of the signed release"
+        }
+        @Suppress("DEPRECATION")
+        val info = if (Build.VERSION.SDK_INT >= 33) {
+            context.packageManager.getPackageArchiveInfo(apk.path, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        } else context.packageManager.getPackageArchiveInfo(apk.path, PackageManager.GET_SIGNING_CERTIFICATES)
+        val signers = info?.signingInfo?.apkContentsSigners.orEmpty().map { hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) }
+        if (info?.packageName != ControllerContract.WORKER_PACKAGE || signers != listOf(BuildConfig.SIGNING_CERT_SHA256)) {
+            apk.delete()
+            return "the downloaded APK is not the Minion app signed with the release key"
+        }
+        val latch = CountDownLatch(1)
+        installLatch = latch
+        installResult.set(null)
+        Installer.commit(context, apk, ControllerContract.WORKER_PACKAGE, sha, Installer.TAG_SETUP, 0) {}
+        val done = latch.await(5, TimeUnit.MINUTES)
+        apk.delete()
+        val (status, message) = installResult.get() ?: (PackageInstaller.STATUS_FAILURE to "no result")
+        return when {
+            !done -> "Android did not finish installing the Minion app in time"
+            status == PackageInstaller.STATUS_SUCCESS || workerSignedLikeUs(context) -> null
+            else -> "Android refused to install the Minion app: ${message.take(200)}"
+        }
+    }
+
+    fun onInstallResult(status: Int, message: String) {
+        installResult.set(status to message)
+        installLatch?.countDown()
+    }
+
+    private fun workerSignedLikeUs(context: Context): Boolean = runCatching {
+        @Suppress("DEPRECATION")
+        val info = if (Build.VERSION.SDK_INT >= 33) {
+            context.packageManager.getPackageInfo(ControllerContract.WORKER_PACKAGE, PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()))
+        } else context.packageManager.getPackageInfo(ControllerContract.WORKER_PACKAGE, PackageManager.GET_SIGNING_CERTIFICATES)
+        info.signingInfo?.apkContentsSigners.orEmpty().map { hex(MessageDigest.getInstance("SHA-256").digest(it.toByteArray())) } ==
+            listOf(BuildConfig.SIGNING_CERT_SHA256)
+    }.getOrDefault(false)
+
+    /** Downloads [url] (https only, redirects within https) into [dst]; its SHA-256, or null. */
+    private fun download(url: String, dst: File): String? {
+        var target = URL(url)
+        repeat(5) {
+            if (target.protocol != "https") return null
+            val c = target.openConnection() as HttpURLConnection
+            c.instanceFollowRedirects = false
+            c.connectTimeout = 30_000
+            c.readTimeout = 60_000
+            try {
+                when (c.responseCode) {
+                    in 300..399 -> {
+                        target = URL(target, c.getHeaderField("Location") ?: return null)
+                        return@repeat
+                    }
+                    200 -> {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var total = 0L
+                        c.inputStream.use { input ->
+                            FileOutputStream(dst).use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = input.read(buf)
+                                    if (n < 0) break
+                                    total += n
+                                    if (total > MAX_APK) return null
+                                    digest.update(buf, 0, n)
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
+                        return hex(digest.digest())
+                    }
+                    else -> return null
+                }
+            } finally {
+                c.disconnect()
+            }
+        }
+        return null
+    }
+
+    /** Binds the app's link service and runs [use] with it; null on success, else why not. */
+    private fun link(context: Context, use: (IBinder) -> Unit): String? {
+        val got = AtomicReference<IBinder?>()
+        val latch = CountDownLatch(1)
+        val conn = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName, service: IBinder) { got.set(service); latch.countDown() }
+            override fun onServiceDisconnected(name: ComponentName) {}
+        }
+        val intent = Intent().setComponent(ComponentName(ControllerContract.WORKER_PACKAGE, ControllerContract.LINK_SERVICE))
+        if (!context.bindService(intent, conn, Context.BIND_AUTO_CREATE)) return "the Minion app's link cannot be reached"
+        try {
+            if (!latch.await(30, TimeUnit.SECONDS)) return "the Minion app's link did not answer"
+            use(got.get() ?: return "the Minion app's link did not answer")
+            return null
+        } finally {
+            runCatching { context.unbindService(conn) }
+        }
+    }
+
+    private fun transact(binder: IBinder, code: Int, write: Parcel.() -> Unit): Boolean {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(ControllerContract.DESCRIPTOR)
+            data.write()
+            binder.transact(code, data, reply, 0) && runCatching { MiniJson.obj(reply.readString().orEmpty()).bool("ok") }.getOrDefault(false)
+        } catch (_: Exception) {
+            false
+        } finally {
+            data.recycle(); reply.recycle()
+        }
+    }
+}

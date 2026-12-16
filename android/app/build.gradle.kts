@@ -46,6 +46,8 @@ android {
     }
 
     sourceSets.named("main") {
+        // The contract shared with the Minion controller (android/controller).
+        kotlin.srcDir("../shared/kotlin")
         if (nativePackage.isPresent) {
             jniLibs.srcDir(nativePackage.get().resolve("lib"))
             assets.srcDir(nativePackage.get().resolve("assets"))
