@@ -10,6 +10,19 @@ import org.junit.rules.TemporaryFolder
 class RecoveryTest {
     @get:Rule val tmp = TemporaryFolder()
 
+    @Test fun workerUpdateProofNeedsEarlierInstalledVersionAndAuthorizedBytes() {
+        val digest = "a".repeat(64)
+        fun outcome(before: Long, version: Long? = 3, installed: String? = digest) =
+            Recovery.outcome(before, version, 3, "b".repeat(64), installed, digest, workerUpdate = true)
+
+        assertEquals("installed", outcome(2))
+        assertEquals("interrupted", outcome(0))
+        assertEquals("interrupted", outcome(3))
+        assertEquals("interrupted", outcome(2, version = 4))
+        assertEquals("interrupted", outcome(2, installed = null))
+        assertEquals("interrupted", outcome(2, installed = "b".repeat(64)))
+    }
+
     @Test fun inference() {
         // Re-check B new 2: a changed version proves nothing without the authorized bytes.
         assertEquals("interrupted", Recovery.outcome(installedBefore = 1, installedNow = 2, wanted = 2))

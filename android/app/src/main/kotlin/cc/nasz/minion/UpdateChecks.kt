@@ -364,19 +364,20 @@ internal object SelfUpdateRules {
     const val OS_PERMISSION_DENIED = "os_permission_denied"
 
     /** What an abort naming "Permission denied" leads to. */
-    enum class Denied { NONE, RETRY_WITH_USER_ACTION, HOLD_UNTIL_UNLOCK, FINAL }
+    enum class Denied { NONE, RETRY_WITH_USER_ACTION, HOLD_UNTIL_UNLOCK, MANAGED_RECOVERY, FINAL }
 
     /**
-     * A denied silent session can run once with confirmation if Android did
+     * A denied silent session can use managed recovery or run once with confirmation if Android did
      * not already request it. An originally interactive session can wait for
      * unlock if Android denied it in the background without requesting UI.
      */
     fun onDenied(
         status: Int?, message: String, cancelRequested: Boolean, askedSilent: Boolean, background: Boolean,
-        uiRequested: Boolean, forceUserAction: Boolean,
+        uiRequested: Boolean, forceUserAction: Boolean, controllerReady: () -> Boolean = { false },
     ): Denied = when {
         cancelRequested || !permissionDenied(status, message) -> Denied.NONE
         uiRequested || forceUserAction -> Denied.FINAL
+        askedSilent && controllerReady() -> Denied.MANAGED_RECOVERY
         askedSilent -> Denied.RETRY_WITH_USER_ACTION
         background -> Denied.HOLD_UNTIL_UNLOCK
         else -> Denied.FINAL

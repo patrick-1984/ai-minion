@@ -166,7 +166,8 @@ X.Y.Z between the newest full release and the next one, and never tag a full
 
 The APK-only workflow always vets the host and Android Worker. It reuses
 the host race suite only when CI passed for the exact tagged tree. Without
-matching evidence it runs the suite before signing. Failed CI stops the
+matching evidence it runs five race shards in parallel before signing.
+The APK builds also run their release unit tests. Failed CI stops the
 release. This path builds only the Worker APK. Changes to the controller
 require the separate `android-controller` artifact in a component release.
 

@@ -76,6 +76,7 @@ class ControllerJobs private constructor(context: Context) {
             "setup_done" to (setup.done || adopted), "hub_root" to (root?.let(::b64) ?: ""), "hub" to (extras?.hub ?: Setup.adoptedHub(app)),
             // DESIGN-15: this controller can make an existing device hands-off (adoption transactions).
             "handsoff" to 1, "adoption_pending" to (setup.adoptRoot.isNotEmpty() && !adopted),
+            "worker_update" to 1,
             "device_control" to deviceControl(),
             "reason" to when {
                 !owner -> "the controller is not the device owner of this device"
@@ -110,12 +111,13 @@ class ControllerJobs private constructor(context: Context) {
             store.get(jobId)?.let { j ->
                 if (j.generation == generation && j.state == ControllerJob.STAGED) return jobJson(j)
                 if (j.state == ControllerJob.COMMITTING) return error(ControllerContract.CODE_BUSY, "the job is being installed")
+                if (j.op == Authorization.OP_WORKER_UPDATE && j.generation == generation && j.final &&
+                    j.code != "stale" && j.code != "superseded") return jobJson(j)
             }
             if (store.all().count { it.state == ControllerJob.STAGED } >= MAX_STAGED) {
                 // Bounded storage: the oldest staged job that never got an authorization goes.
                 store.all().filter { it.state == ControllerJob.STAGED }.minByOrNull { it.updatedAt }?.let { old ->
-                    File(old.staged).delete()
-                    store.put(old.copy(state = "cancelled", code = "superseded", reason = "replaced by newer jobs", staged = ""), now())
+                    retireStage(old, "superseded", "replaced by newer jobs")
                 }
             }
             stageDir.mkdirs()
@@ -145,21 +147,33 @@ class ControllerJobs private constructor(context: Context) {
                 file.delete()
                 return finishNow(ControllerJob(jobId, generation, "refused"), "refused", ControllerContract.CODE_REFUSED, "Android cannot read the APK", sha256)
             }
-            when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), intent, BuildConfig.SIGNING_CERT_SHA256, sha256)) {
-                is InstallDecision.Refuse -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "refused"), "refused", ControllerContract.CODE_REFUSED, d.reason, sha256, archive) }
-                is InstallDecision.Fail -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "failed"), "failed", "lookup_failed", d.reason, sha256, archive) }
-                InstallDecision.AlreadyInstalled -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "already_installed"), "already_installed", "already_installed", "", sha256, archive) }
-                is InstallDecision.Conflict -> { file.delete(); return finishNow(ControllerJob(jobId, generation, "refused"), "refused", d.code, d.reason, sha256, archive) }
+            val op = Authorization.stagedInstallOperation(archive.packageName, intent)
+            val staged = ControllerJob(jobId, generation, ControllerJob.STAGED, staged = file.path, op = op)
+            when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage,
+                lookup(archive.packageName), intent, BuildConfig.SIGNING_CERT_SHA256, sha256, op)) {
+                is InstallDecision.Refuse -> return finishNow(staged, "refused", ControllerContract.CODE_REFUSED, d.reason, sha256, archive)
+                is InstallDecision.Fail -> return finishNow(staged, "failed", "lookup_failed", d.reason, sha256, archive)
+                InstallDecision.AlreadyInstalled -> return finishNow(staged, "already_installed", "already_installed", "", sha256, archive)
+                is InstallDecision.Conflict -> return finishNow(staged, "refused", d.code, d.reason, sha256, archive)
                 InstallDecision.Install -> Unit
             }
             val nonce = ByteArray(16).also(random::nextBytes)
             val facts = Facts(jobId, generation, nonce, archive.packageName, archive.versionCode, archive.versionName, archive.signers,
                 sha256, size, ControllerKey.keyId(), true)
             val signed = ControllerKey.sign(Statements.PURPOSE_FACTS, Statements.facts(facts))
-            val job = ControllerJob(jobId, generation, ControllerJob.STAGED, b64(nonce), b64(signed.payload), b64(signed.sig), file.path,
+            val job = staged.copy(nonce = b64(nonce), facts = b64(signed.payload), factsSig = b64(signed.sig),
                 stagedAtElapsed = SystemClock.elapsedRealtime())
             store.put(job, now())
             return jobJson(job)
+        }
+    }
+
+    private fun retireStage(job: ControllerJob, code: String, reason: String) {
+        if (job.op == Authorization.OP_WORKER_UPDATE) {
+            finishNow(job, "cancelled", code, reason, factsOf(job)?.sha256.orEmpty())
+        } else {
+            File(job.staged).delete()
+            store.put(job.copy(state = "cancelled", code = code, reason = reason, staged = ""), now())
         }
     }
 
@@ -168,26 +182,30 @@ class ControllerJobs private constructor(context: Context) {
         val job = store.get(jobId) ?: return error(ControllerContract.CODE_UNKNOWN_JOB, "the controller has no such job")
         if (job.final || job.state == ControllerJob.COMMITTING) return jobJson(job)
         if (job.generation != generation) return error(ControllerContract.CODE_UNKNOWN_JOB, "another hand-off of the job")
-        val root = root() ?: return error(ControllerContract.CODE_NOT_ENROLLED, "the controller is not enrolled")
+        val root = root()?.takeIf { ControllerKey.exists() }
+            ?: return error(ControllerContract.CODE_NOT_ENROLLED, "the controller is not enrolled")
         if (!Owner.isDeviceOwner(app)) return error(ControllerContract.CODE_NOT_OWNER, "the controller is not the device owner")
         val facts = factsOf(job) ?: return error(ControllerContract.CODE_UNKNOWN_JOB, "the job's facts are gone")
         // The copy is fresh only within this boot and a bounded time; else it is copied and authorized again.
         val age = SystemClock.elapsedRealtime() - job.stagedAtElapsed
         if (age < 0 || age > STAGE_TTL_MS) {
-            File(job.staged).delete()
-            store.put(job.copy(state = "cancelled", code = "stale", reason = "the copy is too old; it is copied again", staged = ""), now())
+            retireStage(job, "stale", "the copy is too old; it is copied again")
             return error(ControllerContract.CODE_AUTHORIZATION, "the copy is too old; hand the job over again")
         }
         val p = when (val v = Authorization.verify(authorization, root, ControllerKey.keyId(), now())) {
             is Verdict.Refused -> return error(ControllerContract.CODE_AUTHORIZATION, v.reason)
             is Verdict.Ok -> v.payload
         }
-        if (!Authorization.matchesInstall(p, facts)) {
+        if (!Authorization.matchesInstall(p, facts, job.op)) {
             return error(ControllerContract.CODE_AUTHORIZATION, "the Hub authorized another job, other bytes or another copy")
         }
         val archive = archive(File(job.staged))
             ?: return finishNow(job, "failed", ControllerContract.CODE_STAGING, "the private copy is gone", facts.sha256)
-        when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage, lookup(archive.packageName), p.intent, BuildConfig.SIGNING_CERT_SHA256, facts.sha256)) {
+        if (archive.packageName != facts.packageName || archive.versionCode != facts.versionCode || archive.signers != facts.signers) {
+            return finishNow(job, "refused", ControllerContract.CODE_DIGEST, "the private copy no longer matches the authorized APK", facts.sha256)
+        }
+        when (val d = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage,
+            lookup(archive.packageName), p.intent, BuildConfig.SIGNING_CERT_SHA256, facts.sha256, job.op)) {
             is InstallDecision.Refuse -> return finishNow(job, "refused", ControllerContract.CODE_REFUSED, d.reason, facts.sha256, archive)
             is InstallDecision.Fail -> return finishNow(job, "failed", "lookup_failed", d.reason, facts.sha256, archive)
             InstallDecision.AlreadyInstalled -> return finishNow(job, "already_installed", "already_installed", "", facts.sha256, archive)
@@ -195,21 +213,41 @@ class ControllerJobs private constructor(context: Context) {
             InstallDecision.Install -> Unit
         }
         return try {
-            val before = installedVersion(facts.packageName) ?: 0
-            val shaBefore = installedApkSha(facts.packageName).orEmpty()
             Installer.commit(app, File(job.staged), facts.packageName, facts.sha256, job.id, job.generation) { session ->
+                // Recheck the installed Worker and device owner after streaming, just before commit.
+                val before = if (job.op == Authorization.OP_WORKER_UPDATE) {
+                    val current = lookup(facts.packageName)
+                    val decision = InstallRules.decide(archive.packageName, archive.versionCode, archive.signers, archive.lineage,
+                        current, p.intent, BuildConfig.SIGNING_CERT_SHA256, facts.sha256, job.op)
+                    if (!Owner.isDeviceOwner(app)) throw WorkerUpdateRefused("the controller is no longer the device owner")
+                    when (decision) {
+                        is InstallDecision.Refuse -> throw WorkerUpdateRefused(decision.reason)
+                        is InstallDecision.Fail -> throw WorkerUpdateRefused(decision.reason)
+                        else -> check(decision == InstallDecision.Install)
+                    }
+                    (current as Lookup.Visible).app
+                } else Installed(installedVersion(facts.packageName) ?: 0, emptyList(), installedApkSha(facts.packageName))
                 // Prepared: persisted before the commit, committedAt still 0 (Gate B #4).
-                store.put(job.copy(state = ControllerJob.COMMITTING, sessionId = session, installedBefore = before, shaBefore = shaBefore), now())
+                store.put(job.copy(state = ControllerJob.COMMITTING, sessionId = session, installedBefore = before.versionCode,
+                    shaBefore = before.apkSha256.orEmpty()), now())
+                if (job.op == Authorization.OP_WORKER_UPDATE && !Authorization.workerUpdateUnexpired(p, now())) {
+                    throw WorkerUpdateRefused("the Worker update authorization expired before commit", ControllerContract.CODE_AUTHORIZATION)
+                }
             }
-            // Committed: the result receiver waits on this lock, so this write comes before any result.
-            store.get(jobId)?.takeIf { it.state == ControllerJob.COMMITTING }?.let { store.put(it.copy(committedAt = now()), now()) }
+            // Android owns the outcome once commit returns. If the timestamp write fails, the durable prepared
+            // record and Android's session still allow recovery; reporting a failed install here would be premature.
+            store.get(jobId)?.takeIf { it.state == ControllerJob.COMMITTING }?.let { runCatching { store.put(it.copy(committedAt = now()), now()) } }
             jobJson(store.get(jobId)!!)
         } catch (_: Installer.DigestMismatch) {
             finishNow(job, "refused", ControllerContract.CODE_DIGEST, "the bytes streamed into the session do not have the authorized digest", facts.sha256)
+        } catch (e: WorkerUpdateRefused) {
+            finishNow(job, "refused", e.code, e.message.orEmpty(), facts.sha256)
         } catch (e: Exception) {
             finishNow(job, "failed", "session_failed", "could not hand the APK to Android: ${e.message ?: e.javaClass.simpleName}", facts.sha256)
         }
     }
+
+    private class WorkerUpdateRefused(reason: String, val code: String = ControllerContract.CODE_REFUSED) : Exception(reason)
 
     @Synchronized fun job(jobId: String): String {
         // Gate B #4: every poll settles a lost result, not only the start of the process.
@@ -230,9 +268,18 @@ class ControllerJobs private constructor(context: Context) {
     @Synchronized fun onResult(jobId: String, generation: Int, session: Int, status: Int, message: String) {
         val job = store.get(jobId) ?: return
         if (job.final || job.generation != generation || (job.sessionId >= 0 && session >= 0 && job.sessionId != session)) return
+        if (job.op == Authorization.OP_WORKER_UPDATE &&
+            (job.state != ControllerJob.COMMITTING || job.sessionId < 0 || job.sessionId != session)) return
         val facts = factsOf(job)
         when (status) {
-            PackageInstaller.STATUS_SUCCESS -> finishNow(job, "installed", "", "", facts?.sha256.orEmpty())
+            PackageInstaller.STATUS_SUCCESS -> {
+                if (job.op != Authorization.OP_WORKER_UPDATE || facts != null && installedOutcome(job, facts) == "installed") {
+                    finishNow(job, "installed", "", "", facts?.sha256.orEmpty())
+                } else {
+                    finishNow(job, "interrupted", "installed_apk_unverified", "Android reported success but the authorized Minion Worker APK could not be verified",
+                        facts?.sha256.orEmpty())
+                }
+            }
             // A device owner's install never needs a person; if Android asks anyway, nothing is shown.
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 runCatching { app.packageManager.packageInstaller.abandonSession(session) }
@@ -257,7 +304,8 @@ class ControllerJobs private constructor(context: Context) {
             if (job.state != ControllerJob.COMMITTING) continue
             val live = Installer.sessionLive(app, job.sessionId)
             val facts = factsOf(job)
-            when (Recovery.committing(job.committedAt, live, now(), live && Installer.sessionCommitted(app, job.sessionId))) {
+            val step = Recovery.committing(job.committedAt, live, now(), live && Installer.sessionCommitted(app, job.sessionId))
+            when (step) {
                 Recovery.Step.WAIT -> continue
                 Recovery.Step.ADOPT_COMMITTED -> store.put(job.copy(committedAt = now()), now())
                 Recovery.Step.ABANDON_PREPARED -> {
@@ -266,10 +314,10 @@ class ControllerJobs private constructor(context: Context) {
                         facts?.sha256.orEmpty())
                 }
                 Recovery.Step.INFER, Recovery.Step.TIMED_OUT -> {
-                    val installed = facts?.let { installedVersion(it.packageName) }
-                    val shaNow = facts?.let { installedApkSha(it.packageName) }
-                    if (facts != null && Recovery.outcome(job.installedBefore, installed, facts.versionCode, job.shaBefore, shaNow,
-                            facts.sha256) == "installed") {
+                    if (step == Recovery.Step.TIMED_OUT && job.op == Authorization.OP_WORKER_UPDATE) {
+                        runCatching { app.packageManager.packageInstaller.abandonSession(job.sessionId) }
+                    }
+                    if (facts != null && installedOutcome(job, facts) == "installed") {
                         finishNow(job, "installed", "", "", facts.sha256)
                     } else {
                         finishNow(job, "interrupted", "no_android_result", "Android sent no install result; the outcome is unknown",
@@ -280,18 +328,25 @@ class ControllerJobs private constructor(context: Context) {
         }
     }
 
+    private fun installedOutcome(job: ControllerJob, facts: Facts): String =
+        Recovery.outcome(job.installedBefore, installedVersion(facts.packageName), facts.versionCode, job.shaBefore,
+            installedApkSha(facts.packageName), facts.sha256, workerUpdate = job.op == Authorization.OP_WORKER_UPDATE)
+
     private fun finishNow(job: ControllerJob, state: String, code: String, reason: String, sha256: String, archive: Archive? = null): String {
         val facts = factsOf(job)
         val pkg = archive?.packageName ?: facts?.packageName.orEmpty()
-        val r = ResultStatement(op = Authorization.OP_INSTALL, id = job.id, generation = job.generation, keyId = ControllerKey.keyId(),
+        val r = ResultStatement(op = job.op, id = job.id, generation = job.generation, keyId = ControllerKey.keyId(),
             outcome = state, code = code, message = reason, packageName = pkg, versionCode = archive?.versionCode ?: facts?.versionCode ?: 0,
             signers = archive?.signers ?: facts?.signers.orEmpty(), sha256 = sha256,
             installedVersionCode = if (pkg.isNotEmpty()) installedVersion(pkg) ?: 0 else 0, atMs = now())
-        val signed = runCatching { ControllerKey.sign(Statements.PURPOSE_RESULT, Statements.result(r)) }.getOrNull()
-        if (job.staged.isNotEmpty()) File(job.staged).delete()
+        val payload = Statements.result(r)
+        // A Worker terminal result is only useful as proof. Keep its callback for replay if signing fails.
+        val signed = if (job.op == Authorization.OP_WORKER_UPDATE) ControllerKey.sign(Statements.PURPOSE_RESULT, payload)
+            else runCatching { ControllerKey.sign(Statements.PURPOSE_RESULT, payload) }.getOrNull()
         val done = job.copy(state = state, code = code, reason = reason, staged = "", result = signed?.let { b64(it.payload) }.orEmpty(),
             resultSig = signed?.let { b64(it.sig) }.orEmpty())
         store.put(done, now())
+        if (job.staged.isNotEmpty()) File(job.staged).delete()
         return jobJson(done)
     }
 

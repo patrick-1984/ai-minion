@@ -136,8 +136,7 @@ The Hub audit records the job outcome with `controller=verified` when the contro
 checked (`controller=unverified` otherwise).
 
 A newer controller is installed the same way (`minion apps install` of the controller APK): only when it is signed
-with Minion's release certificate and has a higher version code. Minion itself always updates through its own
-signed update path ([Android app updates](android-updates.md)).
+with Minion's release certificate and has a higher version code. The controller can also finish a [managed Worker upgrade](android-updates.md#recovery-on-a-managed-device) when the Hub separately authorizes it. An ordinary install job cannot replace the Worker.
 
 ## Package operations
 

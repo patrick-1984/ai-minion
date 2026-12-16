@@ -122,6 +122,7 @@ func initAppUpdate(_ context.Context, env *Env) error {
 	done := make(chan struct{})
 	started := false
 	env.OnStart(func(context.Context) error {
+		a.recovery = newManagedRecovery(env, st)
 		started = true
 		go func() { defer close(done); a.run(ctx) }()
 		return nil
@@ -171,6 +172,7 @@ func autoUpdatePolicies(list func(ctx context.Context) (map[string]store.WorkerA
 }
 
 type appAutoUpdater struct {
+	recovery *managedRecovery
 	// policies are the Workers the Hub updates by itself; read again right
 	// before every send.
 	policies func(ctx context.Context) (map[string]autoPolicy, error)
@@ -234,7 +236,8 @@ func (a *appAutoUpdater) tick(ctx context.Context) {
 		att, has := atts[on.WorkerID]
 		// Success needs the installed evidence: a reconnect after the send,
 		// running the attempt's build.
-		if has && inFlight[att.State] && sameBuild(on.Facts.Build, att.Build) && on.ConnectedAt.After(att.SentAt) {
+		if has && sameBuild(on.Facts.Build, att.Build) && on.ConnectedAt.After(att.SentAt) &&
+			(inFlight[att.State] || a.recovery.confirmed(ctx, att)) {
 			att.State, att.NextAt, att.Reason = store.AndroidAttemptSucceeded, time.Time{}, ""
 			if _, ok := a.store(ctx, att); ok {
 				a.record(ctx, att.Actor, on.WorkerID, att.Tag, "success", "auto=true state=installed")
@@ -250,6 +253,9 @@ func (a *appAutoUpdater) tick(ctx context.Context) {
 		if has && (!target.Verified || target.Tag == "" || (att.Build == target.Build && att.SHA256 == target.Candidate.SHA256)) {
 			if inFlight[att.State] {
 				a.continueAttempt(ctx, p, on, att)
+			} else if a.recovery != nil && att.State == store.AndroidAttemptAttention && (att.RecoveryID == "" || !att.NextAt.IsZero() && !a.now().Before(att.NextAt)) &&
+				target.Verified && target.Tag == att.Tag && att.Actor == p.Actor {
+				a.tryManagedRecovery(ctx, on, att, target.Candidate)
 			}
 			continue
 		}

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.10
+
+- The Hub can recover an automatic Android Worker update after a terminal Android permission refusal. It sends the verified APK to the enrolled controller with a separate authorization for that upgrade. The Worker waits for idle. The Hub requires the signed result and a new connection on the requested build before recording success. A cancellation or a confirmation already shown stops automatic recovery.
+- Update the Hub, the Android Worker and the controller together for managed recovery. See [setting up an existing device](docs/guides/android-dedicated-devices.md#make-an-existing-device-hands-off). Older components continue to support the ordinary Android update path.
+- The APK-only workflow runs race tests in parallel when matching CI evidence is unavailable. Android release builds run the corresponding unit tests before signing.
+
 ## android-v0.35.9
 
 - The Android Worker now checks the candidate APK's target and Android permissions before requesting a silent self-update. If Android refuses with "Permission denied" before showing a prompt, Minion retries once with Android's confirmation. It remembers the retry across restarts and respects cancellations. The new behavior applies to upgrades started by this version.

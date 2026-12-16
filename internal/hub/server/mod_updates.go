@@ -31,7 +31,7 @@ func init() {
 
 func registerUpdates(r *Registry) {
 	if err := r.Register("updates", updatesModuleOrder, initUpdates, DeclaresService[*updates.Checker](),
-		DeclaresService[*updates.AndroidCatalog]()); err != nil {
+		DeclaresService[*updates.AndroidCatalog](), DeclaresService[*updates.APKCache]()); err != nil {
 		panic(err)
 	}
 }
@@ -88,6 +88,9 @@ func initUpdates(_ context.Context, env *Env) error {
 		return err
 	}
 	apkCache := &updates.APKCache{Dir: filepath.Join(cfg.DataDir, "android-apk-cache"), Open: apkSrc.Open}
+	if err := Provide(env, apkCache); err != nil {
+		return err
+	}
 	web.SetAndroidAPKSource(apkCache.Get)
 	web.SetUpdateSource(func() (string, string, bool) {
 		r := chk.Latest()

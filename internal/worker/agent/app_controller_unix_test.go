@@ -5,15 +5,19 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/controllerauth"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
 
 // Plan Operation flow item 4 and AND-05 managed path, Worker side: the
@@ -23,6 +27,8 @@ import (
 // with the outcome; an unattended job carries its flag to the app.
 func TestManagedInstallRelaysFactsAuthorizationAndResult(t *testing.T) {
 	f := newAppFixture(t)
+	f.a.executor = &Executor{host: &fakeHost{sessions: []term.Session{{Name: "work", Attached: true}}}}
+	f.a.executor.apkUpdateBusy.Store(true)
 	f.hub.set(func(h *fakeAppHub) { h.controller = true })
 	f.run(t)
 	f.apk(t, "n.apk", []byte("PK\x03\x04 notepad"))
@@ -63,6 +69,161 @@ func TestManagedInstallRelaysFactsAuthorizationAndResult(t *testing.T) {
 	}
 	if len(f.hub.results) != 1 || f.hub.results[0].Controller == nil || string(f.hub.results[0].Controller.Sig) != "rsig" {
 		t.Fatalf("results = %+v", f.hub.results)
+	}
+}
+
+func TestManagedWorkerUpdateHoldsSessionsUntilControllerResult(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(t)
+	clock := newFakeClock()
+	f.a.now = clock.Now
+	host := &fakeHost{sessions: []term.Session{{Name: "work", Attached: true}}}
+	ex := &Executor{host: host}
+	f.a.executor = ex
+	j, err := f.st.AddAppJob(ctx, store.AppJob{
+		ID: "0191a7ef-c25c-7000-8000-000000000001", Phase: ops.AppJobChecking, Source: ops.AppJobSourceHub,
+		Intent: ops.AppInstallIntentUpdateOnly, SHA256: strings.Repeat("a", 64), Generation: 1, Dispatched: clock.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := &proto.ControllerSigned{Payload: []byte(`{"nonce":"first"}`), Sig: []byte("facts")}
+	op := proto.ControllerOpPayload{
+		Op: proto.ControllerOpWorkerUpdate, ID: j.ID, Generation: j.Generation, SHA256: j.SHA256,
+		Package: proto.ControllerWorkerPackage, Intent: j.Intent, IssuedAtMS: clock.Now().UnixMilli(),
+		TTLMS: controllerauth.WorkerUpdateTTL.Milliseconds(),
+	}
+	payload, err := json.Marshal(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.hub.set(func(h *fakeAppHub) {
+		h.controller = true
+		h.decide = func(proto.AppJobArgs) proto.AppJobAnswer {
+			return proto.AppJobAnswer{Allowed: true, Authorization: &proto.ControllerAuthorization{Payload: payload}}
+		}
+	})
+	f.a.maps()
+	key := payloadDigest(facts.Payload)
+	f.a.ctlFacts[j.ID] = key
+	f.a.managedAuthorize(ctx, f.hub, j, facts, key)
+	writeAppStatus(t, f.a, appInstallAppState{Schema: 2, Ready: true, Jobs: []appInstallAppAttempt{
+		{ID: j.ID, Generation: j.Generation, State: appStateChecking, ControllerFacts: facts},
+	}})
+	handoffHasAuthorization := func() bool {
+		t.Helper()
+		h, ok := f.a.readHandoff()
+		if !ok || len(h.Jobs) != 1 {
+			t.Fatalf("managed job is missing from hand-off: %+v", h)
+		}
+		return h.Jobs[0].ControllerAuthorization != nil
+	}
+
+	f.a.tick(ctx)
+	if handoffHasAuthorization() || ex.createHold.Load() != nil {
+		t.Fatal("gave the controller an authorization while a client was attached")
+	}
+	f.hub.set(func(h *fakeAppHub) { h.up = false })
+	clock.Advance(controllerauth.WorkerUpdateTTL)
+	f.a.tick(ctx)
+	if handoffHasAuthorization() || f.a.ctlAuth[j.ID].auth != nil {
+		t.Fatal("retained an expired authorization while the Worker was busy")
+	}
+	current, ok, err := f.st.AppJob(ctx, j.ID)
+	if err != nil || !ok || !current.Finished.IsZero() {
+		t.Fatalf("managed job ended while waiting for a fresh authorization: %+v, %v", current, err)
+	}
+	op.IssuedAtMS = clock.Now().UnixMilli()
+	payload, err = json.Marshal(op)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.hub.set(func(h *fakeAppHub) { h.up = true })
+	f.a.managedAuthorize(ctx, f.hub, j, facts, key)
+	host.removeSession("work")
+	ex.apkUpdateBusy.Store(true)
+	clock.Advance(apkPoll)
+	f.a.tick(ctx)
+	if handoffHasAuthorization() || ex.createHold.Load() != nil {
+		t.Fatal("gave the controller an authorization during a regular update")
+	}
+	ex.apkUpdateBusy.Store(false)
+	clock.Advance(apkPoll)
+	f.a.tick(ctx)
+	if !handoffHasAuthorization() || ex.createHold.Load() == nil || !ex.apkUpdateBusy.Load() {
+		t.Fatal("the controller did not acquire the exclusive hold before hand-off")
+	}
+
+	f.a = f.installer()
+	f.a.now, f.a.executor = clock.Now, &Executor{host: host}
+	f.a.restoreManagedUpdateHold()
+	ex = f.a.executor
+	if ex.createHold.Load() == nil || !ex.apkUpdateBusy.Load() {
+		t.Fatal("restart lost the hold while the controller could still be installing")
+	}
+	writeAppStatus(t, f.a, appInstallAppState{Schema: 2, Ready: true, Jobs: []appInstallAppAttempt{
+		{ID: j.ID, Generation: j.Generation, State: appStateInstalling},
+	}})
+	f.a.tick(ctx)
+	if handoffHasAuthorization() || ex.createHold.Load() == nil {
+		t.Fatal("restart should withdraw the old authorization and retain the hold")
+	}
+	result, err := json.Marshal(proto.ControllerResultPayload{
+		Op: proto.ControllerOpWorkerUpdate, ID: j.ID, Generation: j.Generation, Outcome: proto.ControllerInstalled,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAppStatus(t, f.a, appInstallAppState{Schema: 2, Ready: true, Jobs: []appInstallAppAttempt{
+		{ID: j.ID, Generation: j.Generation, State: appStateInstalled,
+			ControllerResult: &proto.ControllerSigned{Payload: result, Sig: []byte("result")}},
+	}})
+	f.hub.set(func(h *fakeAppHub) { h.up = false })
+	f.a.tick(ctx)
+	if ex.createHold.Load() == nil {
+		t.Fatal("a local report alone released the managed update hold")
+	}
+	f.hub.set(func(h *fakeAppHub) { h.up, h.resultProof = true, "verified" })
+	f.a.deliver(ctx)
+	if ex.createHold.Load() != nil || ex.apkUpdateBusy.Load() {
+		t.Fatal("a completed update still blocks sessions or another update")
+	}
+	if _, err := os.Stat(filepath.Join(f.a.ctlDir(), controllerUpdateHold)); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the hold survived completion: %v", err)
+	}
+}
+
+func TestManagedWorkerUpdateHoldExpiresWhenControllerStopsReporting(t *testing.T) {
+	ctx := context.Background()
+	f := newAppFixture(t)
+	now := newFakeClock().Now()
+	f.a.now = func() time.Time { return now }
+	f.a.executor = &Executor{}
+	job, err := f.st.AddAppJob(ctx, store.AppJob{
+		ID: "0191a7ef-c25c-7000-8000-000000000001", Generation: 1, Phase: ops.AppJobCancelled,
+		Finished: now, ResultRev: 1, Source: ops.AppJobSourceHub, SHA256: strings.Repeat("a", 64),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiry := now.Add(controllerauth.WorkerUpdateTTL)
+	f.a.grantManagedUpdate(ctx, job, ctlAuthEntry{
+		auth: &proto.ControllerAuthorization{}, updateExpires: expiry,
+	}, now)
+	f.a.deliver(ctx)
+	if f.a.executor.createHold.Load() == nil {
+		t.Fatal("a Hub acknowledgement without verified controller proof released the hold")
+	}
+	f.hub.set(func(h *fakeAppHub) { h.up = false })
+	now = expiry
+	f.a.tick(ctx)
+	if f.a.executor.createHold.Load() == nil || !f.a.executor.apkUpdateBusy.Load() {
+		t.Fatal("expiry alone cannot prove a controller commit finished")
+	}
+	now = expiry.Add(controllerUpdateResultWait)
+	f.a.tick(ctx)
+	if f.a.executor.createHold.Load() != nil || f.a.executor.apkUpdateBusy.Load() {
+		t.Fatal("the missing controller result held sessions past the result timeout")
 	}
 }
 

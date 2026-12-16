@@ -92,7 +92,8 @@ func (e *Executor) Features() []string {
 		}
 	}
 	if e.appInstall.Load() != nil {
-		out = append(out, proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1, proto.FeatureAndroidControllerV1)
+		out = append(out, proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1, proto.FeatureAndroidControllerV1,
+			proto.FeatureManagedUpdateIdleV1)
 	}
 	return proto.NormaliseFeatures(out)
 }

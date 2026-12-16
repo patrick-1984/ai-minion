@@ -421,6 +421,23 @@ class UpdateChecksTest {
         assertEquals(SelfUpdateRules.Recovery.Keep, recover("new", committed = false))
     }
 
+    @Test fun capableControllerRecoversSilentPermissionDenialBeforeAnyPrompt() {
+        val abort = InstallOutcome.FAILURE_ABORTED
+        val denied = "INSTALL_FAILED_ABORTED: Permission denied"
+        var probes = 0
+        val capable = { probes++; true }
+        fun result(message: String = denied, cancel: Boolean = false, prompted: Boolean = false,
+            silent: Boolean = true, fallback: Boolean = false) =
+            SelfUpdateRules.onDenied(abort, message, cancel, silent, false, prompted, fallback, capable)
+
+        assertEquals(SelfUpdateRules.Denied.MANAGED_RECOVERY, result())
+        assertEquals(SelfUpdateRules.Denied.NONE, result(cancel = true))
+        assertEquals(SelfUpdateRules.Denied.NONE, result(message = "User rejected permissions"))
+        assertEquals(SelfUpdateRules.Denied.FINAL, result(prompted = true))
+        assertEquals(SelfUpdateRules.Denied.FINAL, result(silent = false, fallback = true))
+        assertEquals(1, probes)
+    }
+
     // Gate: the confirmation retry after a refused silent session does not wait for the silent-update gap.
     @Test fun silentGapAppliesOnlyToSilentSessions() {
         val wait = 50_000L

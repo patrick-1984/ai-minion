@@ -28,6 +28,22 @@ class ControllerStatusTest {
         assertFalse(revoked.ready)
         assertTrue(revoked.nextAction.isNotEmpty())
     }
+
+    @Test fun workerUpdateNeedsACapableEnrolledDeviceOwner() {
+        val capable = ready.dropLast(1) + ",\"worker_update\":1}"
+        val enrolled = """{"schema":1,"result":"enrolled"}"""
+        val state = ControllerStatus.of(true, true, capable, enrolled)
+        assertTrue(state.ready)
+        assertTrue(state.workerUpdate)
+        assertEquals(1, state.json()["worker_update"])
+        val old = ControllerStatus.of(true, true, ready, enrolled)
+        assertTrue(old.ready)
+        assertFalse(old.workerUpdate)
+        assertFalse(old.json().containsKey("worker_update"))
+        assertFalse(ControllerStatus.of(true, true, capable, null).workerUpdate)
+        assertFalse(ControllerStatus.of(true, false, capable, enrolled).workerUpdate)
+        assertFalse(ControllerStatus.of(true, true, capable.replace("\"device_owner\":true", "\"device_owner\":false"), enrolled).workerUpdate)
+    }
 }
 
 // AND-05 managed path and D11: an eligible controller takes every job the Hub can authorize; an explicitly

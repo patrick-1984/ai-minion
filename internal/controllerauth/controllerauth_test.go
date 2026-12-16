@@ -56,6 +56,42 @@ func installPayload() proto.ControllerOpPayload {
 		IssuedAtMS: goldenNow, TTLMS: InstallTTL.Milliseconds(), Actor: "user:u1"}
 }
 
+func TestWorkerUpdateAuthorizationIsSeparateAndExpires(t *testing.T) {
+	f := newFixed(t)
+	p := installPayload()
+	p.Package = proto.ControllerWorkerPackage
+	if _, err := SignOp(f.op, f.cert, p); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("generic install of Minion: %v", err)
+	}
+	p.Op = proto.ControllerOpWorkerUpdate
+	p.Intent = "update_only"
+	if _, err := SignOp(f.op, f.cert, p); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("ordinary install TTL for Worker update: %v", err)
+	}
+	p.TTLMS = WorkerUpdateTTL.Milliseconds()
+	for _, tc := range []struct{ intent, pkg string }{
+		{"reinstall", proto.ControllerWorkerPackage},
+		{"update_only", "org.example.notepad"},
+	} {
+		invalid := p
+		invalid.Intent, invalid.Package = tc.intent, tc.pkg
+		if _, err := SignOp(f.op, f.cert, invalid); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("invalid Worker update %s %s: %v", invalid.Intent, invalid.Package, err)
+		}
+	}
+	a, err := SignOp(f.op, f.cert, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := f.rootPriv.Public().(ed25519.PublicKey)
+	if _, err := VerifyOp(root, a, goldenNow+p.TTLMS); err != nil {
+		t.Fatalf("Worker update at TTL: %v", err)
+	}
+	if _, err := VerifyOp(root, a, goldenNow+p.TTLMS+1); !errors.Is(err, ErrExpired) {
+		t.Fatalf("expired Worker update: %v", err)
+	}
+}
+
 func TestSignAndVerifyOp(t *testing.T) {
 	f := newFixed(t)
 	a, err := SignOp(f.op, f.cert, installPayload())

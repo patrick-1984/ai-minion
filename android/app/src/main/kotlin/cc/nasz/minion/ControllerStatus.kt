@@ -2,6 +2,7 @@ package cc.nasz.minion
 
 import cc.nasz.minion.shared.MiniJson
 import cc.nasz.minion.shared.bool
+import cc.nasz.minion.shared.long
 import cc.nasz.minion.shared.obj
 import cc.nasz.minion.shared.str
 
@@ -26,6 +27,8 @@ internal object ControllerStatus {
         val state: String, val reason: String = "", val nextAction: String = "", val deviceOwner: Boolean = false,
         /** The optional paired adb path in the controller (D18): in its build, enabled, its status line. */
         val dcAvailable: Boolean = false, val dcEnabled: Boolean = false, val dcLine: String = "",
+        /** The enrolled device owner handles Hub-authorized Worker upgrades. */
+        val workerUpdate: Boolean = false,
     ) {
         val ready: Boolean get() = state == READY
         /** One line for the Minion screen. */
@@ -34,7 +37,10 @@ internal object ControllerStatus {
             READY -> "Device controller: ready (device owner; installs need nobody at the device)"
             else -> "Device controller: ${state.replace('_', ' ')}" + if (reason.isNotEmpty()) " - $reason" else ""
         }
-        fun json(): Map<String, Any?> = linkedMapOf("state" to state, "reason" to reason, "next_action" to nextAction, "device_owner" to deviceOwner)
+        fun json(): Map<String, Any?> = linkedMapOf<String, Any?>("state" to state, "reason" to reason,
+            "next_action" to nextAction, "device_owner" to deviceOwner).apply {
+            if (workerUpdate) put("worker_update", 1)
+        }
     }
 
     /**
@@ -61,7 +67,7 @@ internal object ControllerStatus {
         val e = enrolledFile?.let { runCatching { MiniJson.obj(it) }.getOrNull() }
             ?: return State(UNENROLLED, "the Hub has not confirmed the controller yet", "Nothing: the Worker sends it once connected", true)
         return when (e.str("result")) {
-            "enrolled" -> State(READY, deviceOwner = true)
+            "enrolled" -> State(READY, deviceOwner = true, workerUpdate = s.long("worker_update") >= 1)
             "refused" -> {
                 val code = e.str("code")
                 val state = if (code == "controller_already_enrolled" || code == "controller_binding_invalid") REVOKED else UNENROLLED

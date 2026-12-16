@@ -111,6 +111,97 @@ func signed(t *testing.T, k *ecdsa.PrivateKey, purpose string, v any) *proto.Con
 	return s
 }
 
+func TestManagedWorkerRecoveryRequiresIndependentAuthorityAndSignedResult(t *testing.T) {
+	ctx := t.Context()
+	worker := ops.NewUUIDv7()
+	w := store.WorkerRow{ID: worker, OwnerID: "owner"}
+	s := &fakeAppJobStore{rows: map[string]store.AppInstallJobRow{}, workers: map[string]store.WorkerRow{worker: w}}
+	a := NewAppJobs(s, &fakeAppAudit{}, func(context.Context, store.AppInstallJobRow) string { return "" }, nil)
+	hub := newCtlHub(t)
+	k, spki := newControllerKey(t)
+	keyID := controllerauth.KeyID(spki)
+	a.SetController(&fakeControllerStore{ctl: map[string]store.AndroidControllerRow{
+		worker: {WorkerID: worker, BindingID: "binding", KeySPKI: spki, KeyID: keyID},
+	}}, hub.signer(), nil)
+	digest := strings.Repeat("a", 64)
+	if err := a.RecordPending(ctx, worker, authz.NewSessionPrincipal("admin"), "", authz.FileBasis{}, "recovery",
+		ops.AppInstallIntentUpdateOnly, digest, true); err != nil {
+		t.Fatal(err)
+	}
+	facts := proto.ControllerFactsPayload{V: 1, JobID: "managed", Generation: 2, Nonce: []byte("0123456789abcdef"),
+		Package: proto.ControllerWorkerPackage, VersionCode: 3509999, Signers: []string{strings.Repeat("b", 64)},
+		SHA256: digest, Size: 2048, KeyID: keyID, DeviceOwner: true}
+	args := proto.AppJobArgs{Kind: proto.AppJobManagedAuthorize, JobID: facts.JobID, SHA256: digest, SubmissionID: "recovery",
+		Controller: signed(t, k, proto.ControllerPurposeFacts, facts)}
+	if ans, err := a.managedAuthorize(ctx, w, args); err != nil || ans.Allowed || ans.Authorization != nil {
+		t.Fatalf("generic install permission authorized a Worker upgrade: %+v %v", ans, err)
+	}
+	a.SetWorkerUpdateRecovery(func(_ context.Context, w store.WorkerRow, row store.AppInstallJobRow, got proto.ControllerFactsPayload) string {
+		if w.ID != worker || row.UserID != "admin" || row.SubmissionID != "recovery" || got.VersionCode != facts.VersionCode {
+			t.Fatalf("unexpected authority input: %+v %+v %+v", w, row, got)
+		}
+		return ""
+	})
+	ans, err := a.managedAuthorize(ctx, w, args)
+	if err != nil || !ans.Allowed {
+		t.Fatalf("recovery authorization: %+v %v", ans, err)
+	}
+	p, verifyErr := controllerauth.VerifyOp(hub.root, ans.Authorization, time.Now().UnixMilli())
+	if verifyErr != nil || p.Op != proto.ControllerOpWorkerUpdate || p.Intent != ops.AppInstallIntentUpdateOnly ||
+		controllerauth.MatchInstall(p, facts, worker, "binding") != nil {
+		t.Fatalf("signed payload: %+v %v", p, verifyErr)
+	}
+	row, ok, readErr := s.AppInstallJob(ctx, worker, facts.JobID)
+	if readErr != nil || !ok || row.ControllerOp != p.Op || row.ControllerGeneration != p.Generation || row.ControllerVersionCode != p.VersionCode {
+		t.Fatalf("authorized job: %+v %v", row, readErr)
+	}
+	installed := ops.AppInstallResult{JobID: facts.JobID, SHA256: digest, Outcome: ops.AppInstallInstalled, Phase: ops.AppJobInstalled}
+	proof := proto.ControllerResultPayload{V: 1, Op: p.Op, ID: p.ID, Generation: p.Generation, KeyID: keyID, Outcome: proto.ControllerInstalled,
+		Package: p.Package, VersionCode: p.VersionCode, SHA256: digest, InstalledVersionCode: p.VersionCode}
+	for _, name := range []string{"exact", "wrong op", "wrong generation", "wrong APK", "wrong installed version", "conflicting outcome"} {
+		t.Run(name, func(t *testing.T) {
+			signedProof := proof
+			result := installed
+			switch name {
+			case "wrong op":
+				signedProof.Op = proto.ControllerOpInstall
+			case "wrong generation":
+				signedProof.Generation--
+			case "wrong APK":
+				signedProof.SHA256 = strings.Repeat("b", 64)
+			case "wrong installed version":
+				signedProof.InstalledVersionCode--
+			case "conflicting outcome":
+				result.Outcome = ops.AppInstallFailed
+			}
+			args.Controller = signed(t, k, proto.ControllerPurposeResult, signedProof)
+			if got := a.controllerDetail(ctx, w, row, args, result); (got == proto.ControllerVerifiedDetail) != (name == "exact") {
+				t.Fatalf("proof %s: %s", name, got)
+			}
+		})
+	}
+	args.Controller = signed(t, k, proto.ControllerPurposeResult, proof)
+	args.Revision = 1
+	args.Result, _ = json.Marshal(installed)
+	if ack, err := a.result(ctx, w, args); err != nil || ack.Acked != 1 || ack.Controller != "verified" {
+		t.Fatalf("verified result ack: %+v %v", ack, err)
+	}
+	if ack, err := a.result(ctx, w, args); err != nil || ack.Acked != 1 || ack.Controller != "verified" {
+		t.Fatalf("lost verified result ack: %+v %v", ack, err)
+	}
+	args.Controller = nil
+	if ack, err := a.result(ctx, w, args); err != nil || ack.Acked != 1 || ack.Controller != "" {
+		t.Fatalf("unsigned replay ack: %+v %v", ack, err)
+	}
+	if row, _, _ := s.AppInstallJob(ctx, worker, facts.JobID); row.Controller != store.AppInstallControllerVerified {
+		t.Fatalf("verified job: %+v", row)
+	}
+	args.Controller = signed(t, k, proto.ControllerPurposeFacts, facts)
+	if ans, err := a.managedAuthorize(ctx, w, args); err != nil || ans.Allowed || ans.Authorization != nil {
+		t.Fatalf("finalized recovery was authorized again: %+v %v", ans, err)
+	}
+}
+
 // Plan "One-time setup and authority" items 2 and 4: the controller key is
 // bound once with the QR code's single-use binding and this Hub's root; a
 // managed install is authorized only for the enrolled key's facts of the job

@@ -608,8 +608,9 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             return
         }
         val withOs = a.copy(osStatus = code, osMessage = message.take(200), blockingPackage = other.take(200))
-        when (SelfUpdateRules.onDenied(code, message, a.cancelRequested, a.askedSilent, a.committedInBackground || device.background,
-            a.uiRequested, a.forceUserAction)) {
+        val denial = SelfUpdateRules.onDenied(code, message, a.cancelRequested, a.askedSilent, a.committedInBackground || device.background,
+            a.uiRequested, a.forceUserAction) { ControllerClient.get(app).state().workerUpdate }
+        when (denial) {
             SelfUpdateRules.Denied.RETRY_WITH_USER_ACTION -> {
                 // Persist the mode switch before consuming the callback. The next evaluation can resume it after a restart.
                 if (setAttempt(withOs.copy(state = "new", reason = "Android refused the silent update; waiting to request Android's confirmation",
@@ -621,6 +622,11 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
             }
             SelfUpdateRules.Denied.HOLD_UNTIL_UNLOCK -> {
                 heldBack(withOs, device)
+                return
+            }
+            SelfUpdateRules.Denied.MANAGED_RECOVERY -> {
+                finish(withOs, OS_BLOCKED, SelfUpdateRules.OS_PERMISSION_DENIED,
+                    "Android refused the silent update. The enrolled controller can install this Minion update.")
                 return
             }
             SelfUpdateRules.Denied.FINAL -> {
@@ -770,7 +776,7 @@ internal class ApkUpdater private constructor(context: Context) : PendingActions
     private fun finish(a: Attempt, state: String, code: String, reason: String) {
         val done = a.copy(state = state, reason = reason, reasonCode = code, sessionId = -1,
             finishedAt = System.currentTimeMillis(), installedAt = installedCode)
-        setAttempt(done)
+        if (!setAttempt(done)) return
         PendingActions.clear(app, actionKey(a))
         PendingActions.cancelNotice(app, noticeKey(a))
         journal("update_finished", "id=${a.id} state=$state code=$code os_status=${a.osStatus ?: "none"}")

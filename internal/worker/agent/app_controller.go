@@ -37,6 +37,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/controllerauth"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -48,6 +49,7 @@ const (
 	controllerEnrollFile = "enroll.json"
 	controllerEnrolled   = "enrolled.json"
 	controllerOpsDir     = "ops"
+	controllerUpdateHold = "worker-update-hold.json"
 )
 
 // Timings of the relay.
@@ -59,6 +61,10 @@ const (
 	// controllerRetry is how long the relay waits before it asks the Hub
 	// again after a failed call.
 	controllerRetry = 10 * time.Second
+	// A controller can report a result for 15 minutes after commit
+	// (controller JobStore.kt). Keep the hold if the app stops answering
+	// while an authorization may have been used.
+	controllerUpdateResultWait = 15 * time.Minute
 )
 
 // ctlAuthEntry is the Hub's authorization of one job's facts.
@@ -66,6 +72,19 @@ type ctlAuthEntry struct {
 	facts string // SHA-256 of the facts payload it answers
 	gen   int
 	auth  *proto.ControllerAuthorization
+	// updateExpires is set only for a Worker update authorization.
+	updateExpires time.Time
+}
+
+// managedUpdateHold survives a Worker restart during the controller's commit.
+// The signed authorization in the hand-off can already be in use when the
+// Worker starts again. Reacquire the hold before the connector starts.
+type managedUpdateHold struct {
+	ID         string    `json:"id"`
+	Generation int       `json:"generation"`
+	SHA256     string    `json:"sha256"`
+	Until      time.Time `json:"until"`
+	auth       *proto.ControllerAuthorization
 }
 
 // controllerEnroll is <state>/controller/enroll.json, written by the app.
@@ -133,18 +152,26 @@ func (a *appInstaller) controllerTick(ctx context.Context, active []store.AppJob
 		if !j.Finished.IsZero() || j.Dispatched.IsZero() {
 			delete(a.ctlAuth, j.ID)
 			delete(a.ctlFacts, j.ID)
+			delete(a.ctlAfter, j.ID)
 			continue
 		}
 		r, ok := reports[j.ID]
 		// A local gesture (AND-02) has no Hub admission: never sent for a
 		// managed authorization (the app keeps it on the ordinary path).
 		if !ok || r.ControllerFacts == nil || r.Generation != j.Generation || j.Source == ops.AppJobSourceLocal {
+			if e := a.ctlAuth[j.ID]; !e.updateExpires.IsZero() || a.ctlUpdate.ID == j.ID {
+				delete(a.ctlAuth, j.ID)
+				delete(a.ctlFacts, j.ID)
+			}
 			continue
 		}
 		key := payloadDigest(r.ControllerFacts.Payload)
 		a.ctlFacts[j.ID] = key
 		if e, ok := a.ctlAuth[j.ID]; ok {
-			if e.facts == key && e.gen == j.Generation {
+			if e.facts == key && e.gen == j.Generation && (e.updateExpires.IsZero() || now.Before(e.updateExpires)) {
+				if !e.updateExpires.IsZero() && !j.CancelRequested && r.State == appStateChecking {
+					a.grantManagedUpdate(ctx, *j, e, now)
+				}
 				continue
 			}
 			// The facts changed (a restaged copy has a fresh nonce under the
@@ -195,7 +222,8 @@ func (a *appInstaller) managedAuthorize(ctx context.Context, hub AppHub, j store
 		return
 	}
 	cur, ok, serr := a.st.AppJob(context.WithoutCancel(ctx), j.ID)
-	if serr != nil || !ok || !cur.Finished.IsZero() || cur.Generation != j.Generation {
+	if serr != nil || !ok || !cur.Finished.IsZero() || cur.Generation != j.Generation || cur.CancelRequested ||
+		a.ctlFacts[j.ID] != key {
 		return
 	}
 	if !ans.Allowed || ans.Authorization == nil {
@@ -206,12 +234,27 @@ func (a *appInstaller) managedAuthorize(ctx context.Context, hub AppHub, j store
 		a.kick()
 		return
 	}
-	if a.ctlFacts[j.ID] != key {
-		// A delayed answer for facts the app no longer reports: the
-		// current facts are asked about on the next tick.
-		return
+	entry := ctlAuthEntry{facts: key, gen: j.Generation, auth: ans.Authorization}
+	var op proto.ControllerOpPayload
+	if json.Unmarshal(ans.Authorization.Payload, &op) == nil && op.Op == proto.ControllerOpWorkerUpdate {
+		// The Hub's response is authenticated by the connection, and the
+		// controller verifies the signature and the facts before it commits.
+		if op.ID != j.ID || op.Generation != j.Generation || op.SHA256 != j.SHA256 ||
+			op.Package != proto.ControllerWorkerPackage || op.Intent != ops.AppInstallIntentUpdateOnly ||
+			op.TTLMS <= 0 || op.TTLMS > controllerauth.WorkerUpdateTTL.Milliseconds() {
+			a.finish(&cur, now, ops.AppJobBlocked, proto.ControllerFactsMismatch,
+				"the Hub authorized another Worker update job or other bytes", "")
+			_ = a.st.SaveAppJob(context.WithoutCancel(ctx), cur)
+			a.kick()
+			return
+		}
+		entry.updateExpires = time.UnixMilli(op.IssuedAtMS).Add(time.Duration(op.TTLMS) * time.Millisecond)
+		if !now.Before(entry.updateExpires) || entry.updateExpires.After(now.Add(controllerauth.WorkerUpdateTTL+controllerauth.ClockSkew)) {
+			a.ctlAfter[j.ID] = now.Add(controllerRetry)
+			return
+		}
 	}
-	a.ctlAuth[j.ID] = ctlAuthEntry{facts: key, gen: j.Generation, auth: ans.Authorization}
+	a.ctlAuth[j.ID] = entry
 	a.kick()
 }
 
@@ -219,9 +262,83 @@ func (a *appInstaller) managedAuthorize(ctx context.Context, hub AppHub, j store
 // only one for j's generation and for the facts the app reports now.
 func (a *appInstaller) controllerAuthorization(j store.AppJob) *proto.ControllerAuthorization {
 	if e, ok := a.ctlAuth[j.ID]; ok && e.gen == j.Generation && e.facts != "" && e.facts == a.ctlFacts[j.ID] {
+		if !e.updateExpires.IsZero() && (j.CancelRequested || a.ctlUpdate.auth != e.auth || !a.clock().Before(e.updateExpires)) {
+			return nil
+		}
 		return e.auth
 	}
 	return nil
+}
+
+func (a *appInstaller) waitsForManagedUpdateIdle(j store.AppJob) bool {
+	return j.Phase == ops.AppJobChecking && j.Unattended && j.Intent == ops.AppInstallIntentUpdateOnly &&
+		j.Package == proto.ControllerWorkerPackage && a.ctlUpdate.ID != j.ID
+}
+
+func (a *appInstaller) grantManagedUpdate(ctx context.Context, job store.AppJob, entry ctlAuthEntry, now time.Time) {
+	h := a.ctlUpdate
+	if a.executor == nil || h.auth == entry.auth || now.Before(a.ctlUpdateCheck) ||
+		(h.ID != "" && (h.ID != job.ID || h.Generation != job.Generation)) {
+		return
+	}
+	a.ctlUpdateCheck = now.Add(apkPoll)
+	ctx, cancel := context.WithTimeout(ctx, appInstallReportTimeout)
+	defer cancel()
+	ex := a.executor
+	newHold := h.ID == ""
+	if newHold {
+		if !ex.apkUpdateBusy.CompareAndSwap(false, true) {
+			return
+		}
+		if held, _ := holdAPKCommit(ctx, ex.updateIdle, ex.SetSessionCreateHold, false); !held {
+			ex.apkUpdateBusy.Store(false)
+			return
+		}
+		defer func() {
+			if a.ctlUpdate.ID == "" {
+				ex.SetSessionCreateHold("")
+				ex.apkUpdateBusy.Store(false)
+			}
+		}()
+	} else if idle, _ := ex.updateIdle(ctx); !idle {
+		return
+	}
+	if ctx.Err() != nil || !a.clock().Before(entry.updateExpires) {
+		return
+	}
+	h.ID, h.Generation, h.SHA256, h.auth = job.ID, job.Generation, job.SHA256, entry.auth
+	until := entry.updateExpires.Add(controllerUpdateResultWait)
+	if h.Until.Before(until) {
+		h.Until = until
+	}
+	if err := writeJSONFile(a.ctlDir(), controllerUpdateHold, h); err != nil {
+		return
+	}
+	a.ctlUpdate = h
+}
+
+func (a *appInstaller) restoreManagedUpdateHold() {
+	b, err := os.ReadFile(filepath.Join(a.ctlDir(), controllerUpdateHold))
+	if err != nil || len(b) > 4<<10 {
+		return
+	}
+	var h managedUpdateHold
+	now := a.clock()
+	maxWait := controllerauth.WorkerUpdateTTL + controllerauth.ClockSkew + controllerUpdateResultWait
+	if json.Unmarshal(b, &h) == nil && ops.ValidUUIDv7(h.ID) && h.Generation > 0 && controllerauth.ValidDigest(h.SHA256) &&
+		now.Before(h.Until) && !h.Until.After(now.Add(maxWait)) && a.executor.apkUpdateBusy.CompareAndSwap(false, true) {
+		a.ctlUpdate = h
+		a.executor.SetSessionCreateHold("the Minion app is updating")
+	}
+}
+
+func (a *appInstaller) releaseManagedUpdate() {
+	delete(a.ctlAuth, a.ctlUpdate.ID)
+	a.ctlUpdate = managedUpdateHold{}
+	a.ctlUpdateCheck = time.Time{}
+	_ = os.Remove(filepath.Join(a.ctlDir(), controllerUpdateHold))
+	a.executor.SetSessionCreateHold("")
+	a.executor.apkUpdateBusy.Store(false)
 }
 
 // enrollAsync sends the controller's enrollment statement once per

@@ -41,11 +41,12 @@ type fakeAppHub struct {
 	older bool // a Hub without app_job_v1
 	// welcomes, while not empty, answer Welcome in turn: true is a
 	// compatible connection, false none.
-	welcomes  []bool
-	decide    func(proto.AppJobArgs) proto.AppJobAnswer
-	fail      bool
-	authorize []proto.AppJobArgs
-	results   []proto.AppJobArgs
+	welcomes    []bool
+	decide      func(proto.AppJobArgs) proto.AppJobAnswer
+	fail        bool
+	authorize   []proto.AppJobArgs
+	results     []proto.AppJobArgs
+	resultProof string
 	// controller: the welcome's controller_v1; managed and enrolls record
 	// those kinds, answered by decide (allowed with an authorization when
 	// nil).
@@ -101,7 +102,7 @@ func (h *fakeAppHub) Do(_ context.Context, op string, args, out any) error {
 			return errors.New("the audit write failed")
 		}
 		h.results = append(h.results, a)
-		*ans = proto.AppJobAnswer{Acked: a.Revision}
+		*ans = proto.AppJobAnswer{Acked: a.Revision, Controller: h.resultProof}
 	}
 	return nil
 }
@@ -976,18 +977,19 @@ func TestAppInstallImportsTheV1HandoverOnce(t *testing.T) {
 func TestAppInstallFeatureOnlyWhenAttached(t *testing.T) {
 	e := &Executor{handlers: map[string]Handler{}}
 	for _, f := range e.Features() {
-		if f == proto.FeatureAppInstallV1 || f == proto.FeatureAppInstallJobsV1 {
+		if f == proto.FeatureAppInstallV1 || f == proto.FeatureAppInstallJobsV1 || f == proto.FeatureManagedUpdateIdleV1 {
 			t.Fatal("app install announced without the Android app")
 		}
 	}
 	e.AttachAppInstall(t.TempDir(), t.TempDir(), nil, nil, "")
-	var v1, jobs, ctl bool
+	var v1, jobs, ctl, idle bool
 	for _, f := range e.Features() {
 		v1, jobs = v1 || f == proto.FeatureAppInstallV1, jobs || f == proto.FeatureAppInstallJobsV1
 		ctl = ctl || f == proto.FeatureAndroidControllerV1
+		idle = idle || f == proto.FeatureManagedUpdateIdleV1
 	}
-	if !v1 || !jobs || !ctl {
-		t.Fatal("app.install.v1, app.install.jobs.v1 and android.controller.v1 not announced")
+	if !v1 || !jobs || !ctl || !idle {
+		t.Fatal("app install or managed update features missing")
 	}
 }
 

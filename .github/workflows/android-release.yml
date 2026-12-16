@@ -43,15 +43,16 @@ env:
   COSIGN_VERSION: v3.1.4
 
 jobs:
-  # Vet the tagged commit on host and Android. Reuse race tests when ci.yml
-  # has already passed on the commit or an equivalent PR merge tree.
-  tests:
-    name: go vet (host and android) and race test evidence
+  # Look for race tests passed by ci.yml on the tagged commit or an equivalent PR merge tree.
+  evidence:
+    name: exact CI race test evidence
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       actions: read
       contents: read
+    outputs:
+      ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,16 +65,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          scripts/release/ci-evidence.sh --ci-only "$TAG" | tee -a "$GITHUB_OUTPUT"
+          evidence=$(scripts/release/ci-evidence.sh --ci-only "$TAG")
+          case "$evidence" in
+            ci_trusted=true|ci_trusted=false) printf '%s\n' "$evidence" >> "$GITHUB_OUTPUT" ;;
+            *) echo 'Invalid CI race evidence result' >&2; exit 1 ;;
+          esac
+
+  tests:
+    name: go vet (host and Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - name: Install tmux from the distribution
-        if: steps.evidence.outputs.ci_trusted != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y tmux
-          tmux -V
       - name: go vet (host, and the android build of the Worker; android-apk.yml compiles both ABIs)
         run: |
           set -euo pipefail
@@ -82,9 +90,41 @@ jobs:
           packages=$(GOOS=android GOARCH=arm64 go list -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}' ./cmd/minion)
           mapfile -t android_packages < <(awk NF <<< "$packages")
           GOOS=android GOARCH=arm64 go vet "${android_packages[@]}"
-      - name: go test -race -tags tmux ./...
-        if: steps.evidence.outputs.ci_trusted != 'true'
-        run: make test-race TAGS=tmux
+
+  race:
+    name: race tests (distribution tmux, shard ${{ matrix.shard }})
+    needs: evidence
+    if: needs.evidence.outputs.ci_trusted == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Install tmux from the distribution
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          tmux -V
+      - name: Race-test the shard with the tmux tag
+        env:
+          SHARD: ${{ strategy.job-index }}
+          SHARD_COUNT: ${{ strategy.job-total }}
+        run: |
+          set -euo pipefail
+          package_list="$(scripts/check-race-packages.sh shard "$SHARD" "$SHARD_COUNT")"
+          mapfile -t packages <<< "$package_list"
+          CGO_ENABLED=1 go test -race -timeout 20m -tags tmux "${packages[@]}"
+      - name: CPace vector tests (internal/pake)
+        if: strategy.job-index == 0
+        run: go test -race -count=1 -v -run Vector ./internal/pake/...
 
   android-apk:
     name: unsigned Android Worker APK
@@ -95,7 +135,12 @@ jobs:
 
   sign:
     name: signed Android Worker APK
-    needs: [tests, android-apk]
+    needs: [evidence, tests, race, android-apk]
+    if: >-
+      !cancelled() && needs.evidence.result == 'success' && needs.tests.result == 'success' &&
+      needs.android-apk.result == 'success' &&
+      ((needs.evidence.outputs.ci_trusted == 'true' && needs.race.result == 'skipped') ||
+       (needs.evidence.outputs.ci_trusted == 'false' && needs.race.result == 'success'))
     uses: ./.github/workflows/android-sign.yml
     with:
       version: ${{ github.ref_name }}

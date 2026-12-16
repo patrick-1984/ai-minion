@@ -1,7 +1,7 @@
 // What the controller decides about an APK before it commits it under its own authority (AND-05 managed path,
 // AND-16 managed inventory): the same rules as the app's ordinary installer (AppInstallChecks.decide), on the
-// controller's own view of the installed packages (it may see every package). Never Minion itself or the
-// controller: they update through their own signed paths. Pure Kotlin.
+// controller's own view of installed packages. A managed Minion Worker update uses its own Hub authorization.
+// Pure Kotlin.
 // SPDX-License-Identifier: Apache-2.0
 package cc.nasz.minion.controller
 
@@ -33,15 +33,31 @@ object InstallRules {
     const val CONTROLLER = "cc.nasz.minion.controller"
 
     /**
-     * [releaseSigner] is the release certificate (BuildConfig.SIGNING_CERT_SHA256). The Minion app updates through
-     * its own signed self-update; the controller itself is upgraded through this managed path only with an APK
-     * signed with the release certificate and a higher version code (a signed upgrade, never a downgrade or a
-     * reinstall).
+     * [releaseSigner] is the release certificate (BuildConfig.SIGNING_CERT_SHA256). A managed Worker update needs
+     * the dedicated operation and the release certificate on both the installed app and the candidate. A managed
+     * controller upgrade keeps its own release signer and version check.
      */
     fun decide(packageName: String, versionCode: Long, signers: List<String>, lineage: List<String>, lookup: Lookup, intent: String,
-               releaseSigner: String = "", apkSha256: String? = null): InstallDecision {
+               releaseSigner: String = "", apkSha256: String? = null, op: String = Authorization.OP_INSTALL): InstallDecision {
         if (packageName.isBlank()) return InstallDecision.Refuse("Android cannot read the APK")
-        if (packageName == WORKER) return InstallDecision.Refuse("Minion updates through its own signed update path")
+        if (!Authorization.installOperationAllowed(op, packageName, intent)) {
+            return InstallDecision.Refuse("a managed Minion Worker upgrade needs a dedicated update-only authorization")
+        }
+        if (op == Authorization.OP_WORKER_UPDATE) {
+            val installed = when (lookup) {
+                is Lookup.Failed -> return InstallDecision.Fail("could not look up the installed Minion Worker: ${lookup.reason}")
+                Lookup.Absent -> return InstallDecision.Refuse("the Minion Worker is not installed")
+                is Lookup.Visible -> lookup.app
+            }
+            val pin = listOf(releaseSigner.lowercase())
+            return when {
+                releaseSigner.isEmpty() || signers.map { it.lowercase() } != pin || installed.signers.map { it.lowercase() } != pin ->
+                    InstallDecision.Refuse("the installed Minion Worker and the update must both have Minion's release certificate")
+                installed.versionCode <= 0 || versionCode <= installed.versionCode ->
+                    InstallDecision.Refuse("a Minion Worker upgrade needs an installed build and a higher version code")
+                else -> InstallDecision.Install
+            }
+        }
         if (packageName == CONTROLLER) {
             val installed = (lookup as? Lookup.Visible)?.app
             return when {
