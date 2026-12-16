@@ -75,11 +75,12 @@ func (s *Store) GetSetting(ctx context.Context, key string) (rec SettingRecord, 
 }
 
 // ListSettings returns every stored setting ordered by key, secrets decrypted.
-// The Hub values last_alive_at ([LastAliveAtKey]) and policy_revision
-// ([PolicyRevisionKey]) are not settings and are left out.
+// The Hub values last_alive_at ([LastAliveAtKey]), clean_stop_at
+// ([CleanStopAtKey]) and policy_revision ([PolicyRevisionKey]) are not
+// settings and are left out.
 func (s *Store) ListSettings(ctx context.Context) ([]SettingRecord, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT key, value, value_enc, updated_at, updated_by FROM settings WHERE key NOT IN (?, ?) ORDER BY key`, LastAliveAtKey, PolicyRevisionKey)
+		`SELECT key, value, value_enc, updated_at, updated_by FROM settings WHERE key NOT IN (?, ?, ?) ORDER BY key`, LastAliveAtKey, CleanStopAtKey, PolicyRevisionKey)
 	if err != nil {
 		return nil, fmt.Errorf("store: list settings: %w", err)
 	}
