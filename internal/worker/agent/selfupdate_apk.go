@@ -404,6 +404,16 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 		res.Reason = "this Worker is a development build; install the APK by hand"
 		return res, nil
 	}
+	// A carried APK (self.update.component.v1, AND-04): Version names the
+	// release that carries it, Build the component build it holds. The build
+	// decides newer or not; staging checks it against the signed manifest.
+	if args.Build != "" {
+		b, err := version.ParseVersion(args.Build)
+		if err != nil || b.String() != args.Build || b.Compare(target) > 0 {
+			return nil, apiErr(proto.CodeInvalidArgument, "build", "build must be the component build vX.Y.Z of the release, not newer than it")
+		}
+		target = b
+	}
 	if c := target.Compare(cur); c <= 0 {
 		if c == 0 {
 			res.Reason = "already on " + version.Version
@@ -434,7 +444,7 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 	u.apkNow.Store(args.Now)
 	u.setState(ops.UpdateStateDownloading, version.Version, args.Version, "")
 	failed := make(chan string, 1)
-	go u.runAPK(context.WithoutCancel(ctx), args.Version, args.Now, hub, failed)
+	go u.runAPK(context.WithoutCancel(ctx), args.Version, args.Build, args.Now, hub, failed)
 	wait := u.earlyWait
 	if wait == 0 {
 		wait = earlyFailWait
@@ -462,10 +472,12 @@ func (u *selfUpdate) setDetail(state, detail string) {
 }
 
 // runAPK stages the APK, waits for an idle moment and hands it to the app.
-func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *version.ProtoRange, failed chan<- string) {
+// build is the component build the Hub named for a carried APK ("" when it
+// named none); the signed manifest must agree.
+func (u *selfUpdate) runAPK(ctx context.Context, tag, build string, now bool, hub *version.ProtoRange, failed chan<- string) {
 	a := u.apk
 	held := false
-	fail := func(msg string) {
+	failCode := func(msg, code, next string) {
 		a.withdraw()
 		version.RemoveStagedAPK(a.stageDir())
 		if held && u.holdSessions != nil {
@@ -474,12 +486,18 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *vers
 		msg = proto.SafeText(msg, 500)
 		u.log.Warn("app update failed", "to", tag, "error", msg)
 		u.setState(ops.UpdateStateFailed, version.Version, tag, msg)
+		if code != "" {
+			u.mu.Lock()
+			u.st.ReasonCode, u.st.NextAction = code, next
+			u.mu.Unlock()
+		}
 		u.busy.Store(false)
 		select {
 		case failed <- msg:
 		default:
 		}
 	}
+	fail := func(msg string) { failCode(msg, "", "") }
 	accepted := func() {
 		select {
 		case failed <- "":
@@ -494,7 +512,17 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag string, now bool, hub *vers
 	staged, err := a.stage(sctx, version.APKOptions{Tag: tag, Current: version.Version, CurrentCode: curCode, HubRange: hub, Dir: a.stageDir()})
 	cancel()
 	if err != nil {
+		if version.Retryable(err) {
+			// Typed for the Hub (AND-04): the release host could not be
+			// reached or answered 5xx/429 before anything reached the app.
+			failCode(errString(err), ops.UpdateReasonDownloadUnavailable, "the Hub retries by itself; or update again later")
+			return
+		}
 		fail(errString(err))
+		return
+	}
+	if build != "" && staged.Version.String() != build {
+		fail("the signed release " + tag + " holds Android build " + staged.Version.String() + ", not " + build)
 		return
 	}
 	u.log.Info("app update staged", "to", tag, "version_code", staged.VersionCode, "sha256", staged.SHA256, "base", staged.Base)

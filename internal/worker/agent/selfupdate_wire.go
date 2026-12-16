@@ -124,6 +124,10 @@ func setupSelfUpdate(log *slog.Logger, s Settings, ex *Executor, host term.Sessi
 		f := ex.Features()
 		if u.blockReason() == "" {
 			f = append(f, proto.FeatureSelfUpdate)
+			if u.apk != nil {
+				// The app update takes a carried APK's component build (AND-04).
+				f = append(f, proto.FeatureSelfUpdateComponent)
+			}
 		}
 		return f
 	}

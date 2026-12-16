@@ -279,22 +279,46 @@ const (
 	outcomeRetry
 )
 
+// transientReasons are the typed reason codes (C4, ops.WorkerUpdateStatus
+// ReasonCode) of a failure that is positively passing and happened before
+// anything reached the app: only these are retried by the Hub itself.
+var transientReasons = map[string]bool{ops.UpdateReasonDownloadUnavailable: true}
+
+// blockingReasons are the typed reason codes that no retry can change.
+var blockingReasons = map[string]bool{"incompatible": true, "not_release_signed": true, "updates_off": true, "off": true}
+
 // classifyEnded classifies an update the Worker reports as ended for the
-// attempt's target. This is the one seam for the C4 job results: once
-// Workers report a stable job ID and a reason code, a job matching
-// att.JobID with a typed passing reason maps to outcomeRetry here. Until
-// then no reported failure is known to be passing, so none is retried by
-// itself: the text of an error is never evidence.
+// attempt's target by its typed reason code: a passing code is retried, a
+// code no retry changes and a rollback block the attempt, every other
+// outcome (a decline, a cancellation, an unknown abort, no code at all) is
+// shown and waits for an explicit Update. The text of an error is never
+// evidence.
 func classifyEnded(st ops.WorkerUpdateStatus, _ store.AndroidUpdateAttempt) outcome {
-	if st.State == ops.UpdateStateRolledBack {
+	switch {
+	case st.State == ops.UpdateStateRolledBack || blockingReasons[st.ReasonCode]:
 		return outcomeBlocked
+	case st.State == ops.UpdateStateFailed && transientReasons[st.ReasonCode]:
+		return outcomeRetry
 	}
 	return outcomeAttention
 }
 
-// endedFor reports whether the Worker's status is an ended update of tag.
-func endedFor(st ops.WorkerUpdateStatus, tag string) bool {
-	return (st.State == ops.UpdateStateFailed && st.To == tag) || (st.State == ops.UpdateStateRolledBack && st.From == tag)
+// jobID is the Worker's id of the job a status reports (the app's attempt
+// id), "" before the app took one.
+func jobID(st ops.WorkerUpdateStatus) string {
+	if st.Attempt != nil {
+		return st.Attempt.ID
+	}
+	return ""
+}
+
+// endedFor reports whether the Worker's status is an ended update of the
+// attempt's tag and, when both are known, of the attempt's job.
+func endedFor(st ops.WorkerUpdateStatus, att store.AndroidUpdateAttempt) bool {
+	if att.JobID != "" && jobID(st) != "" && jobID(st) != att.JobID {
+		return false // another job's outcome
+	}
+	return (st.State == ops.UpdateStateFailed && st.To == att.Tag) || (st.State == ops.UpdateStateRolledBack && st.From == att.Tag)
 }
 
 // status asks the Worker about its update job; ok false when it cannot
@@ -336,7 +360,7 @@ func (a *appAutoUpdater) startAttempt(ctx context.Context, p autoPolicy, on work
 		att.State = store.AndroidAttemptSent
 		a.store(ctx, att)
 		return
-	case endedFor(st, target.Tag):
+	case endedFor(st, att):
 		a.ended(ctx, att, st)
 		return
 	}
@@ -355,14 +379,17 @@ func (a *appAutoUpdater) continueAttempt(ctx context.Context, p autoPolicy, on w
 	}
 	switch {
 	case activeStates[st.State] && st.To == att.Tag:
-		if att.State != store.AndroidAttemptSent {
+		if id := jobID(st); att.State != store.AndroidAttemptSent || (id != "" && att.JobID == "") {
 			att.State, att.NextAt = store.AndroidAttemptSent, time.Time{}
+			if att.JobID == "" {
+				att.JobID = id // the Worker's job of this attempt
+			}
 			a.store(ctx, att)
 		}
 		return // still working on it (or waiting for the device)
 	case activeStates[st.State]:
 		return // another update runs: never a second one
-	case endedFor(st, att.Tag) && (att.State != store.AndroidAttemptRetry || st.At == nil || !st.At.Time().Before(att.SentAt)):
+	case endedFor(st, att) && (att.State != store.AndroidAttemptRetry || st.At == nil || !st.At.Time().Before(att.SentAt)):
 		a.ended(ctx, att, st)
 		return
 	}
@@ -524,6 +551,12 @@ func (a *appAutoUpdater) dispatch(ctx context.Context, on workers.Online, att st
 		if strings.Contains(r.Reason, "already running") {
 			att.State = store.AndroidAttemptUnknown // reconcile with the running job
 			a.store(ctx, att)
+			return
+		}
+		// The Worker answers an early failure with its text; its typed
+		// reason is in its status.
+		if st, ok := a.status(ctx, att.Actor, att.WorkerID); ok && endedFor(st, att) {
+			a.ended(ctx, att, st)
 			return
 		}
 		att.State, att.Reason = store.AndroidAttemptAttention, r.Reason

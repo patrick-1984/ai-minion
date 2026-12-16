@@ -516,3 +516,56 @@ func TestAppAutoUpdaterRechecksPolicyBeforeDispatch(t *testing.T) {
 		t.Fatalf("sends = %d", sends)
 	}
 }
+
+// C4: the Worker's typed reason decides. download_unavailable (the release
+// could not be fetched for a passing reason) is retried after 1 h, also when
+// the Worker answered the send with an early refusal; incompatible blocks;
+// declined_on_device and an unknown abort wait for an explicit Update; a
+// result of another job is not taken for this attempt.
+func TestAppAutoUpdaterTypedReasonCodes(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		code  string
+		early bool
+		want  string
+	}{
+		"download unavailable":       {code: ops.UpdateReasonDownloadUnavailable, want: store.AndroidAttemptRetry},
+		"download unavailable early": {code: ops.UpdateReasonDownloadUnavailable, early: true, want: store.AndroidAttemptRetry},
+		"incompatible":               {code: "incompatible", want: store.AndroidAttemptBlocked},
+		"declined":                   {code: "declined_on_device", want: store.AndroidAttemptAttention},
+		"aborted unknown":            {code: "aborted_unknown", want: store.AndroidAttemptAttention},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newAppFixture(oneRelease())
+			failed := ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", Error: "x", ReasonCode: tc.code}
+			if tc.early {
+				f.result = ops.WorkerUpdateResult{Reason: "downloading checksums.txt: HTTP 503 from the release host"}
+				f.onSend = func() { f.status = failed }
+			}
+			f.updater().tick(ctx)
+			f.status = failed
+			f.updater().tick(ctx)
+			got := f.att()
+			if got.State != tc.want {
+				t.Fatalf("attempt = %+v", got)
+			}
+			if tc.want == store.AndroidAttemptRetry && !got.NextAt.Equal(f.now.Add(time.Hour)) {
+				t.Fatalf("next = %v", got.NextAt)
+			}
+		})
+	}
+
+	// The job of this attempt is known: another job's failure is not ours.
+	f := newAppFixture(oneRelease())
+	f.updater().tick(ctx)
+	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateInstalling, To: "v0.35.1", Attempt: &ops.AndroidUpdateAttempt{ID: "job-1"}}
+	f.updater().tick(ctx)
+	if f.att().JobID != "job-1" {
+		t.Fatalf("job id = %+v", f.att())
+	}
+	f.status = ops.WorkerUpdateStatus{State: ops.UpdateStateFailed, To: "v0.35.1", ReasonCode: "incompatible", Attempt: &ops.AndroidUpdateAttempt{ID: "job-0"}}
+	f.updater().tick(ctx)
+	if got := f.att(); got.State == store.AndroidAttemptBlocked {
+		t.Fatalf("another job's outcome was taken: %+v", got)
+	}
+}

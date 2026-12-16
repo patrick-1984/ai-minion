@@ -38,6 +38,12 @@ const (
 	UpdateStateWaitingApproval = "waiting_approval"
 )
 
+// UpdateReasonDownloadUnavailable is the ReasonCode of an Android update
+// whose signed release could not be fetched for a passing reason (no network,
+// the release host answered 5xx or 429) before anything reached the app: the
+// one reason the Hub retries by itself (AND-04).
+const UpdateReasonDownloadUnavailable = "download_unavailable"
+
 // WorkerUpdateArgs are the arguments of worker_update.
 type WorkerUpdateArgs struct {
 	// WorkerID names the Worker; required through the Hub.
