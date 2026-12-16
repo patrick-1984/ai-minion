@@ -461,8 +461,8 @@ func ClaudeWorkerName(host string) string {
 // of this user would make the app share the key and the pairing of that
 // Worker. The directory of the normal Worker is also refused under another
 // name (a symbolic link or a junction to it, gate v3 finding 8): when both
-// exist, they are compared as files. Any folder not named
-// [ClaudeStateDirName] is refused too.
+// exist, they are compared as files. Any folder not named as a state folder
+// of an installation ([IsClaudeStateDir]) is refused too.
 func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	if state.Source == SourceDefault {
 		return fmt.Errorf("setting %q is claude: %q must name the state directory of this app installation (the plugin's launcher sets it)", KeyManagedHost, KeyStateDir)
@@ -484,14 +484,16 @@ func checkClaudeStateDir(state Resolved, abs string, env PathEnv) error {
 	// A custom state directory of a normal Worker, inherited from the
 	// environment, is not the default one either (drift v3 item 1): the app's
 	// folder is the one its manifest names, so only that name is accepted.
-	if filepath.Base(filepath.Clean(abs)) != ClaudeStateDirName {
-		return fmt.Errorf("setting %q is claude: %q (%s) must be a folder named %s, the state folder of this app installation (the plugin's launcher sets it)", KeyManagedHost, KeyStateDir, state.Source, ClaudeStateDirName)
+	if !IsClaudeStateDir(abs) {
+		return fmt.Errorf("setting %q is claude: %q (%s) must be a folder named %s (or %s-<installation>), the state folder of this app installation (the plugin's launcher sets it)", KeyManagedHost, KeyStateDir, state.Source, ClaudeStateDirName, ClaudeStateDirName)
 	}
 	return nil
 }
 
 // ClaudeStateDirName is the name of the state folder of a Claude desktop app
 // installation; the extension's manifest puts it in the user's home folder.
+// Further installations of the same user have folders of their own next to
+// it ([ClaudeInstallationStateDir]).
 const ClaudeStateDirName = ".minion-claude-app"
 
 // validateWorkerName trims the name and checks it is a short single line of

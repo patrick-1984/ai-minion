@@ -8,6 +8,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -121,6 +123,11 @@ func (f mcpFlags) Lookup(key string) (string, bool, error) {
 }
 
 func runMCP(cmd *cobra.Command, deps mcpDeps) error {
+	lookup, err := claudeInstallationEnv(deps.lookupEnv)
+	if err != nil {
+		return err
+	}
+	deps.lookupEnv = lookup
 	res := &config.Resolver{
 		Role:      config.ScopeWorker,
 		Flags:     mcpFlags{cmd: cmd},
@@ -289,4 +296,46 @@ func selectMCPBackend(cmd *cobra.Command, deps mcpDeps, logger *slog.Logger) (cl
 		logger.Info("minion mcp calls a Hub over its REST API")
 	}
 	return b, mcp.TrustAll, nil
+}
+
+// claudePluginDataEnv names the data folder that Claude Code gives a plugin
+// installation (kept across plugin updates).
+const claudePluginDataEnv = "CLAUDE_PLUGIN_DATA"
+
+// claudeInstallationEnv returns lookupEnv with the state folder of this
+// installation of the Claude app plugin (config.ClaudeInstallationStateDir):
+// in the managed mode claude, the folder the launcher names is that of the
+// first installation, and every other installation of the same user gets its
+// own Worker. Outside that mode lookupEnv is returned unchanged.
+func claudeInstallationEnv(lookupEnv func(string) (string, bool)) (func(string) (string, bool), error) {
+	modeEnv, stateEnv := settingEnv(config.KeyManagedHost), settingEnv(config.KeyStateDir)
+	if mode, _ := lookupEnv(modeEnv); strings.TrimSpace(mode) != config.ManagedHostClaude {
+		return lookupEnv, nil
+	}
+	base, _ := lookupEnv(stateEnv)
+	base = strings.TrimSpace(base)
+	if base == "" || !filepath.IsAbs(base) || !config.IsClaudeStateDir(base) {
+		// The settings refuse such a folder with their own message.
+		return lookupEnv, nil
+	}
+	data, _ := lookupEnv(claudePluginDataEnv)
+	dir, err := config.ClaudeInstallationStateDir(filepath.Clean(base), data)
+	if err != nil {
+		return nil, err
+	}
+	if dir == filepath.Clean(base) {
+		return lookupEnv, nil
+	}
+	return func(name string) (string, bool) {
+		if name == stateEnv {
+			return dir, true
+		}
+		return lookupEnv(name)
+	}, nil
+}
+
+// settingEnv is the environment variable of a setting.
+func settingEnv(key string) string {
+	s, _ := config.Default.Lookup(key)
+	return s.EnvName()
 }

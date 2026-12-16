@@ -12,12 +12,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/patrick-1984/ai-minion/internal/client"
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
@@ -27,14 +30,18 @@ import (
 func init() {
 	Register(func(root *cobra.Command) {
 		w := workerCommand(root)
-		w.AddCommand(newWorkerAccessCmd(func(ctx context.Context, op string, args any) (json.RawMessage, error) {
-			return client.Local().Call(ctx, op, args)
+		w.AddCommand(newWorkerAccessCmd(os.LookupEnv, func(ctx context.Context, stateDir, op string, args any) (json.RawMessage, error) {
+			return workerLocalBackend(stateDir).Call(ctx, op, args)
 		}))
 	})
 }
 
 // newWorkerAccessCmd returns "minion worker access" with its command log.
-func newWorkerAccessCmd(call func(ctx context.Context, op string, args any) (json.RawMessage, error)) *cobra.Command {
+// call asks the running Worker of the state directory over its local socket:
+// the Worker of a Claude app installation listens on the socket of its
+// installation (workerLocalBackend), so --state-dir selects it, as for
+// "minion worker status".
+func newWorkerAccessCmd(lookupEnv func(string) (string, bool), call func(ctx context.Context, stateDir, op string, args any) (json.RawMessage, error)) *cobra.Command {
 	access := &cobra.Command{
 		Use:   "access",
 		Short: "Who can access this Worker: the log of its access maps",
@@ -42,7 +49,7 @@ func newWorkerAccessCmd(call func(ctx context.Context, op string, args any) (jso
 			"\"minion worker access log\" prints how it changed.",
 		Args: cobra.NoArgs,
 	}
-	access.AddCommand(&cobra.Command{
+	logCmd := &cobra.Command{
 		Use:   "log",
 		Short: "Print the log of the access maps of this Worker",
 		Long: "Print the log of the access maps of the running Worker, newest first: every map that changed who can\n" +
@@ -54,9 +61,20 @@ func newWorkerAccessCmd(call func(ctx context.Context, op string, args any) (jso
 			if ctx == nil {
 				ctx = context.Background()
 			}
+			res := &config.Resolver{Role: config.ScopeWorker, Registry: config.Default, Flags: changedFlags{cmd: cmd, reg: config.Default}, LookupEnv: lookupEnv}
+			dir, err := res.Resolve(config.KeyStateDir)
+			if err != nil {
+				return err
+			}
+			stateDir := ""
+			if dir.Value != "" {
+				if stateDir, err = filepath.Abs(dir.Value); err != nil {
+					return err
+				}
+			}
 			cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			raw, err := call(cctx, agent.OpLocalAccess, nil)
+			raw, err := call(cctx, stateDir, agent.OpLocalAccess, nil)
 			var pe *proto.Error
 			switch {
 			case errors.Is(err, client.ErrWorkerNotRunning):
@@ -70,6 +88,14 @@ func newWorkerAccessCmd(call func(ctx context.Context, op string, args any) (jso
 			if err := json.Unmarshal(raw, &reply); err != nil {
 				return fmt.Errorf("the Worker sent a log that cannot be read: %w", err)
 			}
+			if dir.Source != config.SourceDefault && reply.StateDir != "" && !sameDir(reply.StateDir, stateDir) {
+				// Without an explicit state directory the running Worker's
+				// own log is the one that is meant.
+				return fmt.Errorf("the running Worker uses the state directory %s, not %s", reply.StateDir, stateDir)
+			}
+			if reply.LogError != "" {
+				return fmt.Errorf("the Worker cannot read its log of access maps: %s", reply.LogError)
+			}
 			rows := reply.Log
 			if len(rows) >= agent.AccessLogRows && reply.StateDir != "" {
 				// The answer holds the newest rows only: every row the
@@ -80,7 +106,9 @@ func newWorkerAccessCmd(call func(ctx context.Context, op string, args any) (jso
 			}
 			return writeAccessLog(cmd.OutOrStdout(), rows)
 		},
-	})
+	}
+	addNamedSettingFlags(logCmd, config.Default, config.KeyStateDir)
+	access.AddCommand(logCmd)
 	return access
 }
 

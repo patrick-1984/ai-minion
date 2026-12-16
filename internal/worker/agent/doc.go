@@ -214,7 +214,8 @@
 // map that does not verify or is not for this Worker is not applied, is
 // logged as refused and ends the connection. Every applied map that differs
 // from the last map this process logged leaves one row of the policy log
-// ([MapLog], worker.db). The op server decides every request of the Hub on a
+// ([MapLog], worker.db); such a map is acknowledged only after its row was
+// written, else the connection drops it and ends. The op server decides every request of the Hub on a
 // connection in map enforcement by the map first (policymap.Evaluate, by the
 // caller class of the operation's row in the caller inventory): a request the
 // map does not allow is refused with forbidden; otherwise the executor runs
