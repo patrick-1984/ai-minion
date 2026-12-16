@@ -199,13 +199,15 @@ func TestWorkerEnrollCodeMigrationKeepsTheEnrollment(t *testing.T) {
 			t.Fatalf("the migration lost the row of %s", table)
 		}
 	}
-	var triggers int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'hub_enrollment'`).Scan(&triggers); err != nil || triggers != 8 {
-		t.Fatalf("triggers on hub_enrollment: %d, %v", triggers, err)
+	const expectedTriggers = "harness_reset,harness_titles_reset,usage_baseline_revoked,usage_binding_changed,usage_intent_reset,usage_native_reset"
+	var triggers string
+	if err := s.db.QueryRowContext(ctx, `SELECT group_concat(name, ',') FROM (
+ SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='hub_enrollment' ORDER BY name
+)`).Scan(&triggers); err != nil || triggers != expectedTriggers {
+		t.Fatalf("triggers on hub_enrollment = %q, %v; want %q", triggers, err, expectedTriggers)
 	}
-	// The triggers work: a removal empties every dependent table, a new owner
-	// withdraws the usage consent.
+	// Verify the cleanup behavior: a removal empties every dependent table,
+	// and a new owner withdraws the explicit usage choice.
 	if _, err := s.WipeEnrollment(ctx); err != nil {
 		t.Fatal(err)
 	}
