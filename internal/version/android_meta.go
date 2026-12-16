@@ -126,7 +126,11 @@ func (u *Updater) VerifiedAndroid(ctx context.Context, releases []Release, tag s
 		if md, listed := meta.manifest.Digest(res.Asset); listed && md != sums[res.Asset] {
 			return res, fmt.Errorf("%w: release manifest and checksums.txt disagree about %s", ErrChecksum, res.Asset)
 		}
-		build, err := ParseVersion(meta.manifest.ComponentTag(ComponentAndroid))
+		tag, err := meta.manifest.ComponentTag(ComponentAndroid)
+		if err != nil {
+			return res, err
+		}
+		build, err := ParseVersion(tag)
 		if err != nil {
 			return res, fmt.Errorf("release manifest: %w", err)
 		}

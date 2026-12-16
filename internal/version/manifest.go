@@ -39,13 +39,18 @@ type Manifest struct {
 const ComponentAndroid = "android"
 
 // ComponentTag returns the build tag of a component: its signed entry in
-// Components, or the release version when the manifest has no components (a
-// release before component releases built everything itself).
-func (m Manifest) ComponentTag(name string) string {
-	if t, ok := m.Components[name]; ok {
-		return t
+// Components, or the release version when the manifest has no components at
+// all (a release before component releases built everything itself). A
+// component map that lacks the component is an error: its build is unknown,
+// and the release version would be wrong for a carried artifact.
+func (m Manifest) ComponentTag(name string) (string, error) {
+	if m.Components == nil {
+		return m.Version, nil
 	}
-	return m.Version
+	if t, ok := m.Components[name]; ok {
+		return t, nil
+	}
+	return "", fmt.Errorf("release manifest of %s names no %s build in its components", m.Version, name)
 }
 
 // ManifestImage is the image of a release: repository and index digest.

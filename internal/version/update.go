@@ -843,12 +843,39 @@ func decodeReleases(resp *http.Response, list *[]ghRelease) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("listing releases: HTTP %d from the release host", resp.StatusCode)
+		return &HTTPError{What: "listing releases", Status: resp.StatusCode}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, ghMaxBody)).Decode(list); err != nil {
 		return fmt.Errorf("listing releases: %w", err)
 	}
 	return nil
+}
+
+// HTTPError is an unsuccessful HTTP answer of the release host.
+type HTTPError struct {
+	// What names the request ("listing releases", "downloading x").
+	What   string
+	Status int
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("%s: HTTP %d from the release host", e.What, e.Status)
+}
+
+// Retryable reports whether the answer is passing: a server error or a rate
+// limit (429), not a missing or refused asset.
+func (e *HTTPError) Retryable() bool {
+	return e.Status == http.StatusTooManyRequests || e.Status >= 500
+}
+
+// Retryable reports whether err is a passing failure of the release host: a
+// network error, or an HTTP answer that [HTTPError.Retryable] accepts.
+func Retryable(err error) bool {
+	if errors.Is(err, ErrNetwork) {
+		return true
+	}
+	var he *HTTPError
+	return errors.As(err, &he) && he.Retryable()
 }
 
 // Open implements [Source].
@@ -867,7 +894,7 @@ func (g *GitHubSource) Open(ctx context.Context, a Asset) (io.ReadCloser, error)
 	}
 	if resp.StatusCode != http.StatusOK {
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("downloading %s: HTTP %d from the release host", a.Name, resp.StatusCode)
+		return nil, &HTTPError{What: "downloading " + a.Name, Status: resp.StatusCode}
 	}
 	return resp.Body, nil
 }

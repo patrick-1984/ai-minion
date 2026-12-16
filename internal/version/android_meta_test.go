@@ -2,6 +2,8 @@ package version
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
@@ -58,6 +60,18 @@ func TestVerifiedAndroid(t *testing.T) {
 	}
 }
 
+// The release host's HTTP 503 and 429 are retryable, 404 is not.
+func TestRetryableHTTP(t *testing.T) {
+	for status, want := range map[int]bool{503: true, 500: true, 429: true, 404: false, 403: false} {
+		if got := Retryable(fmt.Errorf("x: %w", &HTTPError{What: "downloading checksums.txt", Status: status})); got != want {
+			t.Errorf("%d: %v", status, got)
+		}
+	}
+	if !Retryable(fmt.Errorf("%w: reset", ErrNetwork)) || Retryable(errors.New("signature verification failed")) {
+		t.Error("network / other")
+	}
+}
+
 func TestVerifiedAndroidRefusals(t *testing.T) {
 	h := newAPKHost(t,
 		apkRelease{tag: "v0.35.0", apk: "a"},
@@ -87,8 +101,19 @@ func TestParseManifestComponents(t *testing.T) {
 		return []byte(strings.Replace(base, `"artifacts":`, `"components":`+c+`,"artifacts":`, 1))
 	}
 	m, err := ParseManifest(with(`{"android":"v0.35.1","hub":"v0.35.2"}`), "v0.35.2")
-	if err != nil || m.ComponentTag(ComponentAndroid) != "v0.35.1" || m.ComponentTag("tray") != "v0.35.2" {
-		t.Fatalf("m = %+v, err = %v", m, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := m.ComponentTag(ComponentAndroid); err != nil || tag != "v0.35.1" {
+		t.Fatalf("android = %q, %v", tag, err)
+	}
+	// A partial component map does not fall back to the release version.
+	if tag, err := m.ComponentTag("tray"); err == nil {
+		t.Fatalf("missing tray component = %q", tag)
+	}
+	legacy, _ := ParseManifest([]byte(base), "v0.35.2")
+	if tag, err := legacy.ComponentTag(ComponentAndroid); err != nil || tag != "v0.35.2" {
+		t.Fatalf("legacy = %q, %v", tag, err)
 	}
 	for _, bad := range []string{`{"android":"0.35.1"}`, `{"android":"v0.35.3"}`, `{"android":"android-v0.35.1"}`} {
 		if _, err := ParseManifest(with(bad), "v0.35.2"); err == nil {
