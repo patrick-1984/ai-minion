@@ -1262,7 +1262,13 @@
           "allow_new": {
             "type": "boolean"
           },
+          "intent": {
+            "type": "string"
+          },
           "path": {
+            "type": "string"
+          },
+          "submission_id": {
             "type": "string"
           },
           "worker_id": {
@@ -1271,6 +1277,20 @@
         },
         "required": [
           "path"
+        ],
+        "type": "object"
+      },
+      "AppInstallCancelArgs": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -1289,16 +1309,65 @@
         ],
         "type": "object"
       },
+      "AppInstallLimits": {
+        "properties": {
+          "free_bytes": {
+            "type": "integer"
+          },
+          "max_active_jobs": {
+            "type": "integer"
+          },
+          "max_apk_bytes": {
+            "type": "integer"
+          },
+          "max_install_bytes": {
+            "type": "integer"
+          },
+          "max_path_bytes": {
+            "type": "integer"
+          },
+          "max_upload_bytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_active_jobs",
+          "max_apk_bytes",
+          "max_path_bytes"
+        ],
+        "type": "object"
+      },
       "AppInstallResult": {
         "properties": {
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "deadline": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": "string"
+          },
           "installed_version_code": {
             "type": "integer"
+          },
+          "intent": {
+            "type": "string"
+          },
+          "job_id": {
+            "type": "string"
           },
           "label": {
             "type": "string"
           },
           "new_install": {
             "type": "boolean"
+          },
+          "next_action": {
+            "type": "string"
           },
           "outcome": {
             "type": "string"
@@ -1309,7 +1378,16 @@
           "path": {
             "type": "string"
           },
+          "phase": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
           "reason": {
+            "type": "string"
+          },
+          "reason_code": {
             "type": "string"
           },
           "request_id": {
@@ -1323,6 +1401,12 @@
           },
           "size": {
             "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
           },
           "version_code": {
             "type": "integer"
@@ -1338,8 +1422,20 @@
       },
       "AppInstallStatus": {
         "properties": {
+          "app_error": {
+            "type": "string"
+          },
           "block_reason": {
             "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "dirs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "files": {
             "items": {
@@ -1347,8 +1443,29 @@
             },
             "type": "array"
           },
+          "files_reason": {
+            "type": "string"
+          },
+          "files_state": {
+            "type": "string"
+          },
+          "job": {
+            "$ref": "#/components/schemas/AppInstallResult"
+          },
+          "jobs": {
+            "items": {
+              "$ref": "#/components/schemas/AppInstallResult"
+            },
+            "type": "array"
+          },
           "last": {
             "$ref": "#/components/schemas/AppInstallResult"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/AppInstallLimits"
+          },
+          "next_cursor": {
+            "type": "string"
           },
           "ready": {
             "type": "boolean"
@@ -1362,6 +1479,15 @@
       },
       "AppInstallStatusArgs": {
         "properties": {
+          "cursor": {
+            "type": "string"
+          },
+          "dir": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
           "worker_id": {
             "type": "string"
           }
@@ -9349,7 +9475,86 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Install an app on an Android Worker from an APK in its Minion files folder (owner or admin, or a session with the apps_install flag); a first install needs one confirmation on the device.",
+        "summary": "Install an app on an Android Worker from an APK in its Minion files folder (owner or admin, or a session with the apps_install flag); intent install (new app or update), update_only or reinstall; without intent allow_new keeps its old meaning.",
+        "x-minion-actions": [
+          "app_install"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "worker",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/app_install_cancel": {
+      "post": {
+        "operationId": "app_install_cancel",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AppInstallCancelArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInstallResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Cancel one app install job of an Android Worker by its id; a job Android finished meanwhile reports its real outcome.",
         "x-minion-actions": [
           "app_install"
         ],
@@ -9365,6 +9570,30 @@
       "get": {
         "operationId": "app_install_status_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dir",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "worker_id",
@@ -9436,7 +9665,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Show whether an Android Worker can install apps, its last app install and the APK files in its Minion files folder.",
+        "summary": "Show whether an Android Worker can install apps, its install jobs (one by id), the effective limits and the APK files of a folder of its Minion files folder.",
         "x-minion-actions": [
           "app_install"
         ],
@@ -9513,7 +9742,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Show whether an Android Worker can install apps, its last app install and the APK files in its Minion files folder.",
+        "summary": "Show whether an Android Worker can install apps, its install jobs (one by id), the effective limits and the APK files of a folder of its Minion files folder.",
         "x-minion-actions": [
           "app_install"
         ],

@@ -165,7 +165,7 @@ func (e *fxE2E) startWorker(name string, opt fxWorkerOptions, sessions ...string
 	if opt.apps {
 		w.ex.AttachAppInstall(dir, w.dirs[sessions[0]], func() *filexfer.Floor {
 			return filexfer.NewFloor(filexfer.FloorConfig{Home: dir, StateDir: dir})
-		})
+		}, st, "")
 	}
 	obs, err := agent.NewHostObserver(agent.HostObserverConfig{Host: host, Classifier: agentdetect.New(), Policy: policy})
 	if err != nil {

@@ -310,6 +310,9 @@ func (d *Dispatcher) serve(w http.ResponseWriter, r *http.Request, rt route) {
 		call.AuditDetail = proto.AppendDetail(call.AuditDetail, resultDetail(result))
 		d.audit(r.Context(), call, outcomeOf(result))
 	}
+	// App install jobs that finished after app_install answered: their
+	// outcome by id (AND-06).
+	d.auditAppResults(r.Context(), call, result)
 	d.logger().Debug("api request done", "request_id", audit.RequestID(r.Context()), "op", op.Name, "principal_kind", string(id.Principal.Kind),
 		"outcome", "ok", "duration", time.Since(start).String())
 	if result == nil {

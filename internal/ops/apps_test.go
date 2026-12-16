@@ -25,6 +25,30 @@ func TestValidAppInstallPath(t *testing.T) {
 	}
 }
 
+// AND-15: the legacy wire meaning of allow_new stays (absent: update only);
+// an explicit intent wins; a contradiction is refused.
+func TestAppInstallIntentContract(t *testing.T) {
+	var legacy AppInstallArgs
+	if err := json.Unmarshal([]byte(`{"path":"x.apk"}`), &legacy); err != nil || legacy.EffectiveIntent() != AppInstallIntentUpdateOnly {
+		t.Fatalf("legacy without allow_new = %q, %v", legacy.EffectiveIntent(), err)
+	}
+	if err := json.Unmarshal([]byte(`{"path":"x.apk","allow_new":true}`), &legacy); err != nil || legacy.EffectiveIntent() != AppInstallIntentReinstall {
+		t.Fatalf("legacy with allow_new = %q, %v", legacy.EffectiveIntent(), err)
+	}
+	for intent, allow := range map[string]bool{AppInstallIntentInstall: true, AppInstallIntentUpdateOnly: false, AppInstallIntentReinstall: true} {
+		a := AppInstallArgsFor("", "x.apk", intent)
+		if a.AllowNew != allow || a.EffectiveIntent() != intent || a.Validate() != nil {
+			t.Errorf("%s: %+v", intent, a)
+		}
+	}
+	if err := (AppInstallArgs{Path: "x.apk", Intent: AppInstallIntentUpdateOnly, AllowNew: true}).Validate(); err == nil {
+		t.Error("update_only with allow_new was accepted")
+	}
+	if err := (AppInstallArgs{Path: "x.apk", Intent: "force"}).Validate(); err == nil {
+		t.Error("an unknown intent was accepted")
+	}
+}
+
 func TestAppInstallActionImpliesNothing(t *testing.T) {
 	if !ActionAppInstall.Valid() {
 		t.Fatal("app_install is not a valid action")
