@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// States of an Android update attempt (see migration 0061).
+// States of an Android update attempt (see migration 0062).
 const (
 	AndroidAttemptReserved  = "reserved"
 	AndroidAttemptSent      = "sent"
