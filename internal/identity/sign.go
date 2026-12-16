@@ -22,6 +22,12 @@ const (
 	// with a Worker's identity key: the Worker's own call, for its sender,
 	// target, operation, calling session and arguments (epic E5).
 	PurposeCallProof Purpose = "call-proof"
+	// PurposeControllerOp signs a short-lived authorization for one
+	// operation of an enrolled Android controller (a managed install or a
+	// package operation) with the Hub's operational key; the controller
+	// verifies it against the Hub root it pinned at enrollment
+	// (internal/controllerauth).
+	PurposeControllerOp Purpose = "controller-op"
 )
 
 const signPrefix = "minion/v1/"
@@ -30,7 +36,7 @@ const signPrefix = "minion/v1/"
 func (p Purpose) Valid() bool {
 	switch p {
 	case PurposeHandshakeHub, PurposeHandshakeWorker, PurposeTransition, PurposeRevoke, PurposePAKEConfirm, PurposeHubCert,
-		PurposePolicyMap, PurposeCallProof:
+		PurposePolicyMap, PurposeCallProof, PurposeControllerOp:
 		return true
 	}
 	return false
