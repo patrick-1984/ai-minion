@@ -204,6 +204,15 @@ internal object UpdateChecks {
     }
 
     /**
+     * Whether the self-update session asks Android for no user action: from
+     * API 31, only when Minion is its own installer of record or update owner
+     * (the cases Android grants), and never after Android refused a silent
+     * session of the attempt. An unknown installer asks for the confirmation.
+     */
+    fun commitSilently(sdkInt: Int, installer: String?, updateOwner: String?, ownPackage: String, forceUserAction: Boolean): Boolean =
+        !forceUserAction && sdkInt >= 31 && (installer == ownPackage || updateOwner == ownPackage)
+
+    /**
      * How long to wait before the next silent commit, from the last one.
      * Uptime restarts at boot, so a record of another boot does not count.
      */
@@ -346,6 +355,27 @@ internal object SelfUpdateRules {
     fun blockedInBackground(status: Int?, message: String, confirmationUnavailable: Boolean, cancelRequested: Boolean, background: Boolean): Boolean =
         background && !cancelRequested && (confirmationUnavailable ||
             status == InstallOutcome.FAILURE_ABORTED && message.contains("permission denied", ignoreCase = true))
+
+    /** The reason code of an update Android refused with "Permission denied" also with its confirmation asked for. */
+    const val OS_DENIED_SILENT_INSTALL = "os_denied_silent_install"
+
+    /** What an abort naming "Permission denied" leads to. */
+    enum class Denied { NONE, RETRY_WITH_USER_ACTION, HOLD_UNTIL_UNLOCK, FINAL }
+
+    /**
+     * An abort with "Permission denied" (seen on HyperOS for a session that
+     * asked for no user action while Minion was not the installer of record):
+     * a silent session runs once more at once with Android's confirmation; a
+     * session that asked for it is held until unlock when nobody could answer
+     * the device, and otherwise ends as [OS_DENIED_SILENT_INSTALL]. Any other
+     * result, and a cancellation Minion asked for, is [Denied.NONE].
+     */
+    fun onDenied(status: Int?, message: String, cancelRequested: Boolean, askedSilent: Boolean, background: Boolean): Denied = when {
+        cancelRequested || status != InstallOutcome.FAILURE_ABORTED || !message.contains("permission denied", ignoreCase = true) -> Denied.NONE
+        askedSilent -> Denied.RETRY_WITH_USER_ACTION
+        background -> Denied.HOLD_UNTIL_UNLOCK
+        else -> Denied.FINAL
+    }
 
     /** What may run an attempt held back in the background again. */
     enum class Wake { UNLOCKED, SCREEN_OPENED }
