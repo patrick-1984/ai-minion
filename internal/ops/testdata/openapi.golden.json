@@ -2947,6 +2947,17 @@
         ],
         "type": "object"
       },
+      "HubFileRule": {
+        "properties": {
+          "files_receive": {
+            "type": "string"
+          },
+          "files_send": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
       "HubHostUpdaterStatus": {
         "properties": {
           "allow_hub_policy": {
@@ -7385,6 +7396,9 @@
           "hub_check": {
             "type": "string"
           },
+          "hub_files": {
+            "$ref": "#/components/schemas/HubFileRule"
+          },
           "id": {
             "type": "string"
           },
@@ -7392,6 +7406,9 @@
             "type": "string"
           },
           "kind": {
+            "type": "string"
+          },
+          "local_file_transfer": {
             "type": "string"
           },
           "local_preview_only": {

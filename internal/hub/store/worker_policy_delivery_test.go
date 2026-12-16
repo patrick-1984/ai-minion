@@ -65,3 +65,29 @@ func TestWorkerPolicyDeliveryRevisions(t *testing.T) {
 		t.Fatalf("platform = %q", os)
 	}
 }
+
+// Gate finding 24: a change of the Hub-wide file policy is a new revision for
+// every approved Android Worker, and none for others.
+func TestBumpAndroidPolicyRevisions(t *testing.T) {
+	f := newKindFixture(t)
+	ctx := context.Background()
+	tablet := f.worker(t, 1, f.u1, "tablet", WorkerKindPrivate)
+	laptop := f.worker(t, 2, f.u1, "laptop", WorkerKindPrivate)
+	if err := f.s.SetWorkerPlatform(ctx, tablet.ID, "android"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetWorkerPlatform(ctx, laptop.ID, "linux"); err != nil {
+		t.Fatal(err)
+	}
+	for want := uint64(1); want <= 2; want++ {
+		if err := f.s.BumpAndroidPolicyRevisions(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if d, ok, _ := f.s.WorkerPolicyDelivery(ctx, tablet.ID); !ok || d.Revision != want || !d.Pending() {
+			t.Fatalf("tablet = %+v %v", d, ok)
+		}
+	}
+	if _, ok, _ := f.s.WorkerPolicyDelivery(ctx, laptop.ID); ok {
+		t.Fatal("a desktop Worker got a device policy revision")
+	}
+}

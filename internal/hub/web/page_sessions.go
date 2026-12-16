@@ -141,6 +141,10 @@ type WorkerRow struct {
 	// LocalPreviewOnly and NewSessionsOff are the connected Worker's own
 	// restrictions (AND-25: the side that owns a refusal).
 	LocalPreviewOnly, NewSessionsOff bool
+	// LocalFileTransfer and HubFiles are the device's and the Hub's sides of
+	// file transfer (gate finding 24).
+	LocalFileTransfer string
+	HubFiles          *ops.HubFileRule
 	// InstallsApps is true for an Android Worker that announced
 	// app.install.v1 and serves app_install (v0.25.0).
 	InstallsApps bool
@@ -1299,6 +1303,7 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 			SessionsSynced:    w.SessionsSynced, SessionsListError: w.SessionsListError,
 			LoginStartupOutdated: w.LoginStartupOutdated,
 			LocalPreviewOnly:     w.LocalPreviewOnly, NewSessionsOff: w.NewSessionsOff,
+			LocalFileTransfer: w.LocalFileTransfer, HubFiles: w.HubFiles,
 			SelfUpdate: proto.HasFeature(w.Features, proto.FeatureSelfUpdate),
 			Android:    w.OS == "android", AppUpdate: w.AppUpdate, Unattended: w.Unattended,
 			InstallsApps: workerInstallsApps(w),

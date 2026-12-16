@@ -420,3 +420,25 @@ func TestSendTextShellNeedsTheDisplayedPane(t *testing.T) {
 		}
 	}
 }
+
+// Gate finding 24: the Hub's side of file transfer per effect of a Worker.
+func TestHubFileRuleOf(t *testing.T) {
+	for _, c := range []struct {
+		policy, mode  string
+		send, receive string
+	}{
+		{FileModeOn, "", FileRuleAllowed, FileRuleAllowed},
+		{FileModeOff, "", FileRuleHubOff, FileRuleHubOff},
+		{FilePolicyPushOnly, "", FileRuleHubOff, FileRuleAllowed},
+		{FilePolicyPullOnly, "", FileRuleAllowed, FileRuleHubOff},
+		{FilePolicyAdminsOnly, "", FileRuleAdminsOnly, FileRuleAdminsOnly},
+		{FileModeOn, FileModeSendOnly, FileRuleAllowed, FileRuleWorkerOff},
+		{FileModeOff, FileModeSendOnly, FileRuleHubOff, FileRuleHubOff},
+		{"", "", FileRuleAllowed, FileRuleAllowed},
+		{"bogus", "", FileRuleHubOff, FileRuleHubOff},
+	} {
+		if got := HubFileRuleOf(c.policy, c.mode); got.Send != c.send || got.Receive != c.receive {
+			t.Errorf("%q/%q = %+v", c.policy, c.mode, got)
+		}
+	}
+}

@@ -786,3 +786,47 @@ func validSHA256Hex(s string) bool {
 	}
 	return true
 }
+
+// Values of HubFileRule.Send and Receive (gate finding 24): what the Hub's
+// side allows for one effect on a Worker.
+const (
+	// FileRuleAllowed: the Hub allows it.
+	FileRuleAllowed = "allowed"
+	// FileRuleAdminsOnly: only administrators (Hub policy admins_only).
+	FileRuleAdminsOnly = "admins_only"
+	// FileRuleHubOff: the Hub-wide policy file_transfer_policy refuses it.
+	FileRuleHubOff = "hub_off"
+	// FileRuleWorkerOff: the Hub's own setting for this Worker refuses it.
+	FileRuleWorkerOff = "worker_off"
+)
+
+// HubFileRule is what the Hub's side allows on one Worker: Send (files leave
+// the Worker: a pull from it) and Receive (files arrive: a push to it), each
+// a FileRule* value. The Worker's own switch is a separate, local layer.
+type HubFileRule struct {
+	Send    string `json:"files_send,omitempty"`
+	Receive string `json:"files_receive,omitempty"`
+}
+
+// HubFileRuleOf combines the Hub-wide policy and the Hub's per-Worker mode
+// ("" reads as on), as CheckFileEnds applies them, per effect of the Worker.
+func HubFileRuleOf(policy, workerMode string) HubFileRule {
+	if policy == "" {
+		policy = FileModeOn
+	}
+	if workerMode == "" {
+		workerMode = FileModeOn
+	}
+	rule := func(direction, effect string) string {
+		switch {
+		case !HubFilePolicyAllows(policy, direction, true):
+			return FileRuleHubOff
+		case !WorkerFileModeAllows(workerMode, effect):
+			return FileRuleWorkerOff
+		case policy == FilePolicyAdminsOnly:
+			return FileRuleAdminsOnly
+		}
+		return FileRuleAllowed
+	}
+	return HubFileRule{Send: rule(FileDirectionPull, FileEffectSend), Receive: rule(FileDirectionPush, FileEffectReceive)}
+}

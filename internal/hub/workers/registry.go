@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/identity"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/transport"
 )
@@ -586,6 +587,10 @@ func CleanFacts(f transport.WorkerFacts) transport.WorkerFacts {
 	out.DebugRemote = f.DebugRemote
 	out.LoginStartupOutdated = f.LoginStartupOutdated
 	out.LocalPreviewOnly, out.NewSessionsOff = f.LocalPreviewOnly, f.NewSessionsOff
+	switch f.FileTransfer {
+	case ops.FileModeOn, ops.FileModeSendOnly, ops.FileModeReceiveOnly, ops.FileModeOff:
+		out.FileTransfer = f.FileTransfer
+	}
 	switch f.HubCheck {
 	// code: checked by the exchange of an invitation code (epic E1); tls: a
 	// verified TLS certificate of the Hub's address (self-registration).

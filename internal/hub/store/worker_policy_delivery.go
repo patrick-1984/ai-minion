@@ -103,3 +103,18 @@ func (s *Store) WorkerPlatform(ctx context.Context, workerID string) (string, er
 	}
 	return os, nil
 }
+
+// BumpAndroidPolicyRevisions records a Hub-wide change of the device policy
+// (the Hub's file transfer policy, gate finding 24) for every approved Worker
+// last seen as Android, so each is offered the new policy.
+func (s *Store) BumpAndroidPolicyRevisions(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO worker_policy_delivery (worker_id, revision, applied_revision, updated_at)
+		 SELECT w.id, 1, 0, ?1 FROM workers w JOIN worker_platform p ON p.worker_id = w.id
+		 WHERE w.approval != 'pending' AND p.os = 'android'
+		 ON CONFLICT (worker_id) DO UPDATE SET revision = revision + 1, updated_at = ?1`, time.Now().UnixMilli())
+	if err != nil {
+		return fmt.Errorf("store: record the Hub policy change: %w", err)
+	}
+	return nil
+}

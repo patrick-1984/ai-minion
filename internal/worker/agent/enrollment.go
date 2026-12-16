@@ -40,6 +40,10 @@ type HubPolicy struct {
 	Unattended bool `json:"unattended,omitempty"`
 	// MigrateAsk: the Hub mapped the device's legacy Ask (AND-38).
 	MigrateAsk bool `json:"migrate_ask,omitempty"`
+	// FilesSend and FilesReceive are the Hub's side of file transfer for
+	// this Worker (gate finding 24), kept for the app.
+	FilesSend    string `json:"files_send,omitempty"`
+	FilesReceive string `json:"files_receive,omitempty"`
 }
 
 // Enrollment is the Worker's pairing with its Hub: the pinned Hub key and what

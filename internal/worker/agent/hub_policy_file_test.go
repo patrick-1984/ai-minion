@@ -142,3 +142,21 @@ func TestUnknownMemberRefusal(t *testing.T) {
 		t.Fatal("another refusal was taken for an unknown member")
 	}
 }
+
+// Gate finding 24: the Hub's side of file transfer is kept for the app and a
+// change of it rewrites the file.
+func TestHubPolicyFileKeepsTheHubFileRule(t *testing.T) {
+	dir := t.TempDir()
+	r := NewHubPolicyReceiver(dir, func() string { return "w1" })
+	if _, perr := r.ApplyHubPolicy(proto.HubPolicyApply{Type: proto.TypeHubPolicyApply, WorkerID: "w1", Revision: 1,
+		FilesSend: "hub_off", FilesReceive: "allowed"}); perr != nil {
+		t.Fatal(perr)
+	}
+	d, ok := ReadHubPolicyFile(dir)
+	if !ok || d.FilesSend != "hub_off" || d.FilesReceive != "allowed" {
+		t.Fatalf("stored = %+v", d)
+	}
+	if w, err := WriteHubPolicyFile(dir, HubPolicyValues{FilesSend: "allowed", FilesReceive: "allowed"}, time.Now()); err != nil || !w {
+		t.Fatalf("a changed file rule was not written: %v %v", w, err)
+	}
+}

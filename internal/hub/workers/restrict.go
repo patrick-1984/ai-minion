@@ -8,6 +8,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
@@ -34,6 +35,9 @@ type RestrictionsConfig struct {
 	// Unattended adds the Unattended preset to the welcome policy; nil
 	// delivers none.
 	Unattended UnattendedSource
+	// HubFiles is the Hub's side of file transfer for a Worker (gate finding
+	// 24), stated in the welcome for the app; nil states none.
+	HubFiles func(ctx context.Context, workerID string) (ops.HubFileRule, error)
 	// Connections ends the connection of an online Worker whose policy
 	// changed, so that its reconnect reads the new policy; nil leaves it
 	// connected until it reconnects by itself.
@@ -51,6 +55,7 @@ type RestrictionsConfig struct {
 type Restrictions struct {
 	st    PolicyStore
 	unatt UnattendedSource
+	files func(ctx context.Context, workerID string) (ops.HubFileRule, error)
 	conns Disconnector
 	audit Auditor
 	log   *slog.Logger
@@ -61,7 +66,7 @@ func NewRestrictions(cfg RestrictionsConfig) (*Restrictions, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("workers: the restriction service needs a store")
 	}
-	r := &Restrictions{st: cfg.Store, unatt: cfg.Unattended, conns: cfg.Connections, audit: cfg.Auditor, log: cfg.Logger}
+	r := &Restrictions{st: cfg.Store, unatt: cfg.Unattended, files: cfg.HubFiles, conns: cfg.Connections, audit: cfg.Auditor, log: cfg.Logger}
 	if r.log == nil {
 		r.log = slog.Default()
 	}
@@ -88,6 +93,13 @@ func (r *Restrictions) Policy(ctx context.Context, w store.WorkerRow) (Policy, e
 				return Policy{}, fmt.Errorf("workers: read the Ask migration: %w", err)
 			}
 		}
+	}
+	if r.files != nil && !w.Pending {
+		rule, err := r.files(ctx, w.ID)
+		if err != nil {
+			return Policy{}, fmt.Errorf("workers: read the file transfer rule: %w", err)
+		}
+		pol.FilesSend, pol.FilesReceive = rule.Send, rule.Receive
 	}
 	return pol, nil
 }
