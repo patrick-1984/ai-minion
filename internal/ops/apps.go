@@ -229,7 +229,9 @@ func (a AppInstallArgs) EffectiveIntent() string {
 const AppInstallUnattendedPrefix = "unattended_"
 
 // IsUnattended reports whether the caller asked for an unattended install.
-func (a AppInstallArgs) IsUnattended() bool { return strings.HasPrefix(a.Intent, AppInstallUnattendedPrefix) }
+func (a AppInstallArgs) IsUnattended() bool {
+	return strings.HasPrefix(a.Intent, AppInstallUnattendedPrefix)
+}
 
 // AppInstallArgsFor returns the arguments of an explicit install with intent:
 // AllowNew is set as an older Worker needs it.
