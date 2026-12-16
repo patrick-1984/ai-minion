@@ -895,8 +895,8 @@ class MainActivity : Activity() {
                 val hubKey = keyInput.text.toString().trim()
                 when (kind) {
                     Join.CODE -> target.joinWithCode(value, code ?: return@setOnClickListener, JoinDefaults.SHARE,
-                        JoinDefaults.ACCEPT_USAGE, dialValue, hubKey)
-                    Join.SIGN_IN -> target.register(value, JoinDefaults.SHARE, JoinDefaults.ACCEPT_USAGE, dialValue, hubKey)
+                        JoinDefaults.EXPLICIT_USAGE_ACCEPTANCE, dialValue, hubKey)
+                    Join.SIGN_IN -> target.register(value, JoinDefaults.SHARE, JoinDefaults.EXPLICIT_USAGE_ACCEPTANCE, dialValue, hubKey)
                 }
                 input.text.clear()
                 codeInput.text.clear()
