@@ -112,6 +112,20 @@ func (f *fakeAppJobStore) MarkAppInstallManaged(_ context.Context, w, j string) 
 	return nil
 }
 
+func (f *fakeAppJobStore) MarkManagedWorkerUpdate(_ context.Context, w, j string, _ store.AndroidControllerRow, generation int, versionCode int64) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.rows[w+"/"+j]
+	if !ok || r.OutcomeRev != 0 || r.ControllerGeneration > generation ||
+		(r.Controller != store.AppInstallControllerRequired && r.ControllerOp != proto.ControllerOpWorkerUpdate) {
+		return false, nil
+	}
+	r.Controller, r.ControllerOp = store.AppInstallControllerAuthorized, proto.ControllerOpWorkerUpdate
+	r.ControllerGeneration, r.ControllerVersionCode = generation, versionCode
+	f.rows[w+"/"+j] = r
+	return true, nil
+}
+
 func (f *fakeAppJobStore) SetAppInstallProof(_ context.Context, w, j, proof string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -400,7 +414,8 @@ func TestAppInstallAuthorityRecordedBeforeTheForward(t *testing.T) {
 	if _, err := install("sub-2"); err != nil {
 		t.Fatal(err)
 	}
-	if row, ok, _ := st.AppInstallJob(ctx, wAlicePi1.ID, "j2"); !ok || row.SubmissionID != "sub-2" || row.Actor != "user:"+idAlice {
+	if row, ok, _ := st.AppInstallJob(ctx, wAlicePi1.ID, "j2"); !ok || row.SubmissionID != "sub-2" || row.Actor != "user:"+idAlice ||
+		row.PrincipalKind != string(authz.KindBrowserSession) || row.UserID != idAlice || row.Source != "" {
 		t.Fatalf("bound row = %+v, %v", row, ok)
 	}
 

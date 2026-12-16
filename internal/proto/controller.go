@@ -133,6 +133,10 @@ type ControllerFactsPayload struct {
 const (
 	ControllerOpInstall  = "install"
 	ControllerOpPackages = "packages"
+	// ControllerOpWorkerUpdate authorizes an independently approved signed
+	// Minion Worker upgrade over the managed install transport.
+	ControllerOpWorkerUpdate = "worker_update"
+	ControllerWorkerPackage  = "cc.nasz.minion"
 	// ControllerOpEnrolled confirms an enrollment: the Hub signs it with the
 	// answer to controller_enroll, so a controller adopted on an existing
 	// device commits the Hub root it was given only once the Hub that holds

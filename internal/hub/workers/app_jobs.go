@@ -61,6 +61,7 @@ type AppJobStore interface {
 	PutPendingAppInstallJob(ctx context.Context, r store.AppInstallJobRow) error
 	RetireAppInstallPending(ctx context.Context, workerID, submissionID string) error
 	MarkAppInstallManaged(ctx context.Context, workerID, jobID string) error
+	MarkManagedWorkerUpdate(ctx context.Context, workerID, jobID string, ctl store.AndroidControllerRow, generation int, versionCode int64) (bool, error)
 	SetAppInstallProof(ctx context.Context, workerID, jobID, proof string) error
 }
 
@@ -89,6 +90,8 @@ type AppJobs struct {
 	// preset assigns and delivers the Unattended preset at enrollment
 	// (SetPresetDelivery).
 	preset atomic.Pointer[PresetDelivery]
+	// recovery independently authorizes a signed Android Worker release.
+	recovery WorkerUpdateRecovery
 }
 
 // NewAppJobs returns the service. authority nil refuses every authorize
@@ -307,7 +310,13 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		}
 	}
 	if args.Revision <= row.OutcomeRev {
-		return proto.AppJobAnswer{Acked: row.OutcomeRev}, nil
+		ans := proto.AppJobAnswer{Acked: row.OutcomeRev}
+		if row.ControllerOp == proto.ControllerOpWorkerUpdate && row.Controller == store.AppInstallControllerVerified &&
+			args.Revision == row.OutcomeRev && res.Phase == row.Phase &&
+			a.controllerDetail(ctx, w, row, args, res) == proto.ControllerVerifiedDetail {
+			ans.Controller = "verified"
+		}
+		return ans, nil
 	}
 	if a.auditor == nil {
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
@@ -320,6 +329,9 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 	cd := a.controllerDetail(ctx, w, row, args, res)
 	if cd != "" {
 		detail = proto.AppendDetail(detail, cd)
+	}
+	if row.ControllerOp == proto.ControllerOpWorkerUpdate && cd != proto.ControllerVerifiedDetail {
+		outcome = ops.AppInstallFailed
 	}
 	if row.Controller != "" {
 		// A managed job: callers are told installed only with the
@@ -352,5 +364,9 @@ func (a *AppJobs) result(ctx context.Context, w store.WorkerRow, args proto.AppJ
 		a.log.Error("workers: audit write failed", "action", AuditActionAppInstallResult, "error", err.Error())
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "the outcome could not be audited; send it again")
 	}
-	return proto.AppJobAnswer{Acked: acked}, nil
+	ans := proto.AppJobAnswer{Acked: acked}
+	if acked == args.Revision && row.ControllerOp == proto.ControllerOpWorkerUpdate && cd == proto.ControllerVerifiedDetail {
+		ans.Controller = "verified"
+	}
+	return ans, nil
 }

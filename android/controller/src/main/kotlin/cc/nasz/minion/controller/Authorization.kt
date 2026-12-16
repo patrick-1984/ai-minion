@@ -42,11 +42,13 @@ sealed class Verdict {
 
 object Authorization {
     const val OP_INSTALL = "install"
+    const val OP_WORKER_UPDATE = "worker_update"
     const val OP_PACKAGES = "packages"
     /** The Hub's confirmation of an enrollment (Make this device hands-off commits its Hub root with it). */
     const val OP_ENROLLED = "enrolled"
     const val CLOCK_SKEW_MS = 10 * 60_000L
     const val MAX_TTL_MS = 5 * 60_000L
+    const val WORKER_UPDATE_TTL_MS = 2 * 60_000L
     private const val MAX_PAYLOAD = 8 * 1024
     private val KEYS = setOf("v", "op", "worker_id", "binding", "key_id", "id", "generation", "nonce", "package",
         "version_code", "signers", "sha256", "size", "intent", "action", "issued_at_ms", "ttl_ms", "actor")
@@ -76,7 +78,9 @@ object Authorization {
             return Verdict.Refused("the Hub's signature does not verify")
         }
         val p = decode(String(payload, Charsets.UTF_8)) ?: return Verdict.Refused("the authorization's payload is malformed")
-        if (nowMs < p.issuedAtMs - CLOCK_SKEW_MS || nowMs > p.issuedAtMs + p.ttlMs + CLOCK_SKEW_MS) {
+        val expired = if (p.op == OP_WORKER_UPDATE) !workerUpdateUnexpired(p, nowMs)
+            else nowMs > p.issuedAtMs + p.ttlMs + CLOCK_SKEW_MS
+        if (nowMs < p.issuedAtMs - CLOCK_SKEW_MS || expired) {
             return Verdict.Refused("the authorization expired")
         }
         if (p.keyId != keyId) return Verdict.Refused("the authorization is for another controller")
@@ -97,8 +101,10 @@ object Authorization {
         if (p.workerId.isEmpty() || p.binding.isEmpty() || !validDigest(p.keyId) || !ID.matches(p.id) ||
             p.issuedAtMs <= 0 || p.ttlMs <= 0 || p.ttlMs > MAX_TTL_MS) return null
         return when (p.op) {
-            OP_INSTALL -> p.takeIf {
-                it.nonce.size == 16 && validPackage(it.packageName) && it.versionCode > 0 && it.signers.isNotEmpty() &&
+            OP_INSTALL, OP_WORKER_UPDATE -> p.takeIf {
+                installOperationAllowed(it.op, it.packageName, it.intent) && it.nonce.size == 16 &&
+                    (it.op != OP_WORKER_UPDATE || it.ttlMs <= WORKER_UPDATE_TTL_MS) &&
+                    validPackage(it.packageName) && it.versionCode > 0 && it.signers.isNotEmpty() &&
                     it.signers.size <= 8 && it.signers.all(::validDigest) && validDigest(it.sha256) && it.size > 0
             }
             OP_PACKAGES -> p.takeIf {
@@ -110,9 +116,24 @@ object Authorization {
         }
     }
 
-    /** An install authorization matches the facts this controller signed for the job. */
-    fun matchesInstall(p: OpPayload, f: Facts): Boolean =
-        p.op == OP_INSTALL && p.id == f.jobId && p.generation == f.generation && p.nonce.contentEquals(f.nonce) &&
+    /** The staged package and intent select the only operation allowed to commit that copy. */
+    fun stagedInstallOperation(packageName: String, intent: String): String =
+        if (packageName == InstallRules.WORKER && intent == InstallRules.INTENT_UPDATE_ONLY) OP_WORKER_UPDATE else OP_INSTALL
+
+    fun installOperationAllowed(op: String, packageName: String, intent: String): Boolean = when (op) {
+        OP_INSTALL -> packageName != InstallRules.WORKER
+        OP_WORKER_UPDATE -> packageName == InstallRules.WORKER && intent == InstallRules.INTENT_UPDATE_ONLY
+        else -> false
+    }
+
+    /** A Worker update must reach commit within the permit's signed lifetime. */
+    fun workerUpdateUnexpired(p: OpPayload, nowMs: Long): Boolean =
+        p.op == OP_WORKER_UPDATE && p.ttlMs in 1..WORKER_UPDATE_TTL_MS && nowMs <= p.issuedAtMs + p.ttlMs
+
+    /** An install authorization matches the operation and facts this controller signed for the job. */
+    fun matchesInstall(p: OpPayload, f: Facts, stagedOp: String = OP_INSTALL): Boolean =
+        p.op == stagedOp && installOperationAllowed(p.op, f.packageName, p.intent) && f.deviceOwner && p.keyId == f.keyId &&
+            p.id == f.jobId && p.generation == f.generation && p.nonce.contentEquals(f.nonce) &&
             p.packageName == f.packageName && p.versionCode == f.versionCode && p.signers == f.signers &&
             p.sha256 == f.sha256 && p.size == f.size
 

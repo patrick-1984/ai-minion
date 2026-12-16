@@ -41,6 +41,7 @@ type AndroidCandidate struct {
 	VersionCode int64
 	// Asset and SHA256 are the APK file and its signed digest in Tag.
 	Asset, SHA256 string
+	Size          int64
 	// APKOnly is true for an "android-vX.Y.Z" release.
 	APKOnly bool
 	// ChecksumsSHA256 is the digest of the signed checksums.txt of Tag;
@@ -566,7 +567,7 @@ func (c *AndroidCatalog) build(ctx context.Context, channel string) (cands []And
 			continue
 		}
 		cand := AndroidCandidate{Tag: m.Tag, Build: m.Build.String(), VersionCode: m.VersionCode, Asset: m.Asset,
-			SHA256: m.SHA256, APKOnly: m.APKOnly, ChecksumsSHA256: m.ChecksumsSHA256, InstallerSHA256: m.InstallerSHA256,
+			SHA256: m.SHA256, Size: m.Size, APKOnly: m.APKOnly, ChecksumsSHA256: m.ChecksumsSHA256, InstallerSHA256: m.InstallerSHA256,
 			Channel: channel, Compatible: true, CheckedAt: now}
 		if _, err := version.NegotiateRanges(m.Range, c.HubRange); err != nil {
 			cand.Compatible = false

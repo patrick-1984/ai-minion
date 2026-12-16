@@ -256,3 +256,47 @@ func TestPresetMigratesLegacyAskOverEveryStoredPolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedRecoveryProofBoundToSubmission(t *testing.T) {
+	f := newKindFixture(t)
+	ctx := context.Background()
+	w := f.worker(t, 1, f.u1, "tablet", WorkerKindPrivate)
+	now := time.Now()
+	a := AndroidUpdateAttempt{WorkerID: w.ID, Build: "v0.35.10", Tag: "v0.35.10", SHA256: "ab", State: AndroidAttemptAttention, Actor: f.admin, SentAt: now, StartedAt: now, RecoveryID: NewID()}
+	if _, err := f.s.PutAndroidUpdateAttempt(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	all, err := f.s.ListAndroidUpdateAttempts(ctx)
+	if err != nil || all[w.ID].RecoveryID != a.RecoveryID {
+		t.Fatalf("reservation lost: %v", err)
+	}
+	job := AppInstallJobRow{WorkerID: w.ID, JobID: NewID(), OwnerID: f.u1, Actor: f.admin, UserID: f.admin, PrincipalKind: "session", SHA256: a.SHA256, SubmissionID: a.RecoveryID}
+	if err := f.s.PutAppInstallJob(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	check := func(candidate AndroidUpdateAttempt, want bool) {
+		t.Helper()
+		got, err := f.s.VerifiedAndroidRecovery(ctx, candidate)
+		if err != nil || got != want {
+			t.Fatalf("confirmed=%v want %v err=%v", got, want, err)
+		}
+	}
+	check(a, false)
+	if _, err := f.s.db.ExecContext(ctx, "UPDATE app_install_jobs SET controller='verified', phase='installed', outcome='installed' WHERE worker_id=?", w.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(a, false)
+	if _, err := f.s.db.ExecContext(ctx, "UPDATE app_install_jobs SET controller_op='worker_update' WHERE worker_id=?", w.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(a, true)
+	other := a
+	other.RecoveryID = NewID()
+	check(other, false)
+	other = a
+	other.Actor = "someone-else"
+	check(other, false)
+	other = a
+	other.SHA256 = "cd"
+	check(other, false)
+}

@@ -148,6 +148,9 @@ type Executor struct {
 	// the hold takes it exclusively, so it waits for creations in flight.
 	createMu sync.RWMutex
 
+	// apkUpdateBusy serializes both Android APK update paths.
+	apkUpdateBusy atomic.Bool
+
 	// mem keeps the completed write results that the database could not
 	// store, so that a duplicate request id still finds the precise answer
 	// (see write).

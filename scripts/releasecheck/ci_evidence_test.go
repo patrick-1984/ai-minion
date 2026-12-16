@@ -12,7 +12,8 @@ set -euo pipefail
 [ "$1" = -C ]
 shift 2
 case "$*" in
-'rev-parse --verify refs/tags/v1.2.3^{commit}'|'rev-parse --verify HEAD') echo "$EVIDENCE_COMMIT" ;;
+"rev-parse --verify refs/tags/$EVIDENCE_TAG^{commit}") echo "$EVIDENCE_COMMIT" ;;
+'rev-parse --verify HEAD') echo "$EVIDENCE_CHECKOUT" ;;
 "rev-parse --verify $EVIDENCE_COMMIT^{tree}") echo "$EVIDENCE_TREE" ;;
 "rev-parse --verify $EVIDENCE_HEAD^{tree}") echo "$EVIDENCE_HEAD_TREE" ;;
 "rev-list --parents -n 1 $EVIDENCE_COMMIT")
@@ -44,6 +45,7 @@ repos/patrick-1984/ai-minion/actions/workflows/*/runs\?head_sha=*)
   file="$FIXTURE_DIR/$workflow-$sha.json"
   if [ -f "$file" ]; then cat "$file"; else echo '{"workflow_runs":[]}'; fi ;;
 repos/patrick-1984/ai-minion/actions/runs/*/attempts/*/jobs\?per_page=100)
+  [ -z "$EVIDENCE_JOB_PATH" ] || [ "$1" = "$EVIDENCE_JOB_PATH" ] || exit 42
   printf '%s\n' '{"jobs":[{"id":100,"steps":[{"number":2,"name":"Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1","conclusion":"success"}]}]}' ;;
 repos/patrick-1984/ai-minion/actions/runs/*)
   cat "$FIXTURE_DIR/run-${1##*/}.json" ;;
@@ -69,6 +71,7 @@ func newEvidenceFixture(t *testing.T) planFixture {
 	p := planFixture{t: t, dir: dir, env: []string{
 		"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"FIXTURE_DIR=" + dir, "EVIDENCE_API_ERROR=", "EVIDENCE_PARENTS=", "WINDOWS_NEEDED=false",
+		"EVIDENCE_TAG=v1.2.3", "EVIDENCE_CHECKOUT=" + evidenceCommit, "EVIDENCE_JOB_PATH=",
 		"EVIDENCE_COMMIT=" + evidenceCommit, "EVIDENCE_FIRST=" + evidenceFirst,
 		"EVIDENCE_HEAD=" + evidenceHead, "EVIDENCE_ANCESTOR_RESULT=0",
 		"EVIDENCE_GIT_COMMAND=/usr/bin/git",
@@ -93,11 +96,53 @@ func writeEvidenceRuns(p planFixture, workflow, sha string, runs ...string) {
 
 func checkEvidence(t *testing.T, p planFixture, code int, outputs string, log ...string) {
 	t.Helper()
-	res := run(t, p.dir, p.env, "bash", scriptPath(t, "scripts/release/ci-evidence.sh"), "v1.2.3")
+	checkEvidenceFor(t, p, []string{"v1.2.3"}, code, outputs, log...)
+}
+
+func checkEvidenceFor(t *testing.T, p planFixture, args []string, code int, outputs string, log ...string) {
+	t.Helper()
+	res := run(t, p.dir, p.env, "bash", append([]string{scriptPath(t, "scripts/release/ci-evidence.sh")}, args...)...)
 	if res.code != code || res.stdout != outputs {
 		t.Fatalf("evidence exited %d, stdout %q, stderr %q", res.code, res.stdout, res.stderr)
 	}
 	mustContain(t, "evidence log", res.stderr, log...)
+}
+
+func TestCIEvidenceAndroidOnlyChecksCI(t *testing.T) {
+	p := newEvidenceFixture(t)
+	p.env = append(p.env, "EVIDENCE_TAG=android-v1.2.3", "EVIDENCE_API_ERROR=e2e.yml", "WINDOWS_NEEDED=true")
+	args := []string{"--ci-only", "android-v1.2.3"}
+	writeEvidenceRuns(p, "windows", evidenceCommit, evidenceRun(1, 1, evidenceCommit, "push", "completed", "failure"))
+	checkEvidenceFor(t, p, args, 0, "ci_trusted=false\n", "No trusted ci.yml run")
+	writeEvidenceRuns(p, "ci", evidenceCommit, evidenceRun(2, 1, evidenceCommit, "push", "completed", "success"))
+	checkEvidenceFor(t, p, args, 0, "ci_trusted=true\n", "Accepted ci.yml run 2 attempt 1")
+	writeEvidenceRuns(p, "ci", evidenceCommit,
+		evidenceRun(2, 1, evidenceCommit, "push", "completed", "success"),
+		evidenceRun(3, 2, evidenceCommit, "push", "completed", "failure"))
+	checkEvidenceFor(t, p, args, 1, "", "ci.yml run 3 attempt 2 concluded failure")
+}
+
+func TestCIEvidenceAndroidChecksPRTreeAndAttempt(t *testing.T) {
+	p := newEvidenceFixture(t)
+	p.env = append(p.env, "EVIDENCE_TAG=android-v1.2.3", "EVIDENCE_PARENTS="+evidenceFirst+" "+evidenceHead,
+		"EVIDENCE_JOB_PATH=repos/patrick-1984/ai-minion/actions/runs/10/attempts/2/jobs?per_page=100")
+	args := []string{"--ci-only", "android-v1.2.3"}
+	writeEvidenceRuns(p, "ci", evidenceHead, evidenceRun(10, 2, evidenceHead, "pull_request", "completed", "success"))
+	checkEvidenceFor(t, p, args, 0, "ci_trusted=true\n", "Accepted ci.yml run 10 attempt 2")
+	p.env = append(p.env, "EVIDENCE_TESTED_TREE=other")
+	checkEvidenceFor(t, p, args, 0, "ci_trusted=false\n", "Could not verify the tested tree of ci.yml PR run 10 attempt 2")
+}
+
+func TestCIEvidenceChecksReleaseTagAndCheckout(t *testing.T) {
+	p := newEvidenceFixture(t)
+	for _, tag := range []string{"v1.2.3", "android-v01.2.3", "android-v1.2.3-rc.1", "android-v1.2.3^{commit}"} {
+		checkEvidenceFor(t, p, []string{"--ci-only", tag}, 1, "", "invalid Android release tag")
+	}
+	checkEvidenceFor(t, p, []string{"android-v1.2.3"}, 1, "", "invalid release tag")
+	p.env = append(p.env, "EVIDENCE_TAG=android-v1.2.3", "EVIDENCE_CHECKOUT="+evidenceHead)
+	checkEvidenceFor(t, p, []string{"--ci-only", "android-v1.2.3"}, 1, "", "the checkout does not match android-v1.2.3")
+	p.env = append(p.env, "EVIDENCE_TAG=v1.2.3-rc.1", "EVIDENCE_CHECKOUT="+evidenceCommit)
+	checkEvidenceFor(t, p, []string{"v1.2.3-rc.1"}, 0, "ci_trusted=false\ne2e_trusted=false\nwindows_trusted=false\n")
 }
 
 func TestCIEvidenceAcceptsExactSHA(t *testing.T) {

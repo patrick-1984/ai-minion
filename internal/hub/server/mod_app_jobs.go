@@ -13,6 +13,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/hubid"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/hub/updates"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -64,6 +65,9 @@ func initAppJobs(_ context.Context, env *Env) error {
 		log = cfg.logger()
 	}
 	aj := workers.NewAppJobs(st, alog, appAuthority(az, st, keys, time.Now), log)
+	if cat, err := Require[*updates.AndroidCatalog](env); err == nil {
+		aj.SetWorkerUpdateRecovery(androidRecoveryAuthority(st, az, rt.Call, svc.Registry().Get, cat.TargetFor))
+	}
 	// The Android controller (enrollment, managed installs): signed with the
 	// Hub's operational key, verified against its root.
 	if id, err := Require[*hubid.Service](env); err == nil {

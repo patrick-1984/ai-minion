@@ -64,6 +64,7 @@ func setupSelfUpdate(log *slog.Logger, s Settings, ex *Executor, host term.Sessi
 		restart:      func() { restartProcess(log, exe) },
 		workerID:     ex.Policy().WorkerID,
 		holdSessions: ex.SetSessionCreateHold,
+		busy:         &atomic.Bool{},
 	}
 	if rolled := lastRollback.Swap(nil); rolled != nil {
 		u.setState(ops.UpdateStateRolledBack, rolled.To, rolled.From,
@@ -86,6 +87,7 @@ func setupSelfUpdate(log *slog.Logger, s Settings, ex *Executor, host term.Sessi
 	}
 	u.installer = func() (releaseInstaller, error) { return newUpdater() }
 	if s.Managed.Android && s.StateDir != "" {
+		u.busy = &ex.apkUpdateBusy
 		u.apk = &apkUpdater{
 			dir: filepath.Join(s.StateDir, apkUpdateDir),
 			stage: func(ctx context.Context, o version.APKOptions) (version.StagedAPK, error) {

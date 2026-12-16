@@ -12,8 +12,9 @@ version="${1#v}"
 output="$(realpath -m -- "$2")"
 
 gradle_extra=(-PminionDeviceControl=true)
+if [ -n "${MINION_SPAKE2_HOST_LIB:-}" ]; then gradle_extra+=(-PminionSpake2HostLib="$MINION_SPAKE2_HOST_LIB"); fi
 if [ -n "${MINION_BORINGSSL_DIR:-}" ]; then gradle_extra+=(-PminionBoringsslDir="$MINION_BORINGSSL_DIR"); fi
-"$root/android/gradlew" --no-daemon --stacktrace -p "$root/android" :controller:assembleRelease -PminionVersion="$version" \
+"$root/android/gradlew" --no-daemon --stacktrace -p "$root/android" :controller:testReleaseUnitTest :controller:assembleRelease -PminionVersion="$version" \
   "${gradle_extra[@]}"
 apk="$root/android/controller/build/outputs/apk/release/controller-release-unsigned.apk"
 "$root/scripts/android/verify-apk.sh" --unsigned --controller "$apk" "$version"

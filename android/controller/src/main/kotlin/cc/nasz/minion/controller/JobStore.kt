@@ -34,6 +34,8 @@ data class ControllerJob(
     val shaBefore: String = "",
     /** Wall-clock ms when session.commit() returned; 0 while only prepared (Gate B #4). */
     val committedAt: Long = 0,
+    /** The operation that may commit this staged package and labels all of its signed results. */
+    val op: String = Authorization.OP_INSTALL,
 ) {
     val final: Boolean get() = state in FINAL
 
@@ -54,11 +56,18 @@ class JobStore(private val file: File) {
     @Synchronized fun all(): List<ControllerJob> = jobs.values.toList()
 
     @Synchronized fun put(j: ControllerJob, now: Long) {
+        val previous = LinkedHashMap(jobs)
         jobs[j.id] = j.copy(updatedAt = now)
         // Bounded: the finished jobs beyond the newest 50 go.
         val finished = jobs.values.filter { it.final }.sortedBy { it.updatedAt }
         for (old in finished.dropLast(KEEP)) jobs.remove(old.id)
-        save()
+        try {
+            save()
+        } catch (e: Exception) {
+            jobs.clear()
+            jobs.putAll(previous)
+            throw e
+        }
     }
 
     /** Marks package operation [id] used until [expiresAt]; false when it was used already. */
@@ -81,7 +90,7 @@ class JobStore(private val file: File) {
                 jobs[id] = ControllerJob(id, j.long("generation").toInt(), j.str("state"), j.str("nonce"), j.str("facts"),
                     j.str("facts_sig"), j.str("staged"), j.long("session").toInt(), j.str("code"), j.str("reason"),
                     j.str("result"), j.str("result_sig"), j.long("staged_at_elapsed"), j.long("updated_at"), j.long("installed_before"),
-                    j.str("sha_before"), j.long("committed_at"))
+                    j.str("sha_before"), j.long("committed_at"), j.str("op").ifBlank { Authorization.OP_INSTALL })
             }
             o.obj("used_ops")?.forEach { (k, v) -> usedOps[k] = (v as? Long) ?: 0L }
         }
@@ -93,7 +102,7 @@ class JobStore(private val file: File) {
                 "facts" to it.facts, "facts_sig" to it.factsSig, "staged" to it.staged, "session" to it.sessionId,
                 "code" to it.code, "reason" to it.reason, "result" to it.result, "result_sig" to it.resultSig,
                 "staged_at_elapsed" to it.stagedAtElapsed, "updated_at" to it.updatedAt, "installed_before" to it.installedBefore,
-                "sha_before" to it.shaBefore, "committed_at" to it.committedAt)
+                "sha_before" to it.shaBefore, "committed_at" to it.committedAt, "op" to it.op)
         }
         val text = MiniJson.write(linkedMapOf("schema" to 1, "jobs" to list, "used_ops" to LinkedHashMap<String, Any?>(usedOps)))
         file.parentFile?.mkdirs()
@@ -146,7 +155,8 @@ object Recovery {
      * the installed bytes are now the authorized ones and were not before (a same-version reinstall).
      */
     fun outcome(installedBefore: Long, installedNow: Long?, wanted: Long, shaBefore: String = "", shaNow: String? = null,
-                wantedSha: String = ""): String = when {
+                wantedSha: String = "", workerUpdate: Boolean = false): String = when {
+        workerUpdate && (installedBefore <= 0 || installedBefore >= wanted) -> "interrupted"
         installedNow == null || installedNow != wanted -> "interrupted"
         // Re-check B new 2: success is never inferred without the installed bytes being the authorized ones.
         shaNow == null || wantedSha.isEmpty() || shaNow != wantedSha -> "interrupted"

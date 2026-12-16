@@ -233,6 +233,7 @@ const (
 // appInstaller is the Worker side of app_install, app_install_status and
 // app_install_cancel.
 type appInstaller struct {
+	executor *Executor
 	// dir is <state>/update, confine the Minion files folder.
 	dir, confine string
 	// unavailable is why file transfer (and so the folder) is unavailable;
@@ -291,6 +292,10 @@ type appInstaller struct {
 	ctlHub         atomic.Bool
 	ctlEnrolling   atomic.Bool
 	ctlEnrollAfter atomic.Int64
+	// ctlUpdate holds session creation across a managed Worker update
+	// (app_controller.go). Both fields are guarded by mu.
+	ctlUpdate      managedUpdateHold
+	ctlUpdateCheck time.Time
 	// Make this device hands-off: one Hub request at a time, and the id of
 	// the app's request being answered (app_handsoff.go).
 	ctlHandsoffAsking atomic.Bool
@@ -352,8 +357,9 @@ func (a *appInstaller) maps() {
 // the job queue. unavailable is why file transfer is unavailable ("" when it
 // is). The caller runs the returned installer's Run until the Worker stops.
 func (e *Executor) AttachAppInstall(stateDir, confine string, floor func() *filexfer.Floor, st AppJobStore, unavailable string) *appInstaller {
-	a := &appInstaller{dir: filepath.Join(stateDir, apkUpdateDir), confine: confine, floor: floor, st: st,
+	a := &appInstaller{executor: e, dir: filepath.Join(stateDir, apkUpdateDir), confine: confine, floor: floor, st: st,
 		unavailable: unavailable, wake: make(chan struct{}, 1)}
+	a.restoreManagedUpdateHold()
 	e.appInstall.Store(a)
 	e.Handle(ops.OpAppInstall, a.handleInstall)
 	e.Handle(ops.OpAppInstallStatus, a.handleStatus)
@@ -1181,6 +1187,9 @@ func (a *appInstaller) tick(ctx context.Context) {
 			}
 		}
 	}
+	if h := a.ctlUpdate; h.ID != "" && !now.Before(h.Until) {
+		a.releaseManagedUpdate()
+	}
 	// Late results of finished jobs: an install Android committed before
 	// the cancellation or the expiry reached it is reported as installed.
 	for id, r := range reports {
@@ -1190,6 +1199,9 @@ func (a *appInstaller) tick(ctx context.Context) {
 		if j, ok, err := a.st.AppJob(ctx, id); err == nil && ok && !j.Finished.IsZero() &&
 			(j.Phase == ops.AppJobCancelled || j.Phase == ops.AppJobExpired || j.Phase == ops.AppJobInterrupted) {
 			applyFacts(&j, r)
+			if a.ctlUpdate.ID == id && r.Generation == j.Generation {
+				applyControllerResult(&j, r)
+			}
 			a.finish(&j, now, ops.AppJobInstalled, ops.AppReasonLateSuccess,
 				"Android installed it before the "+j.Phase+" job could be withdrawn", "")
 			_ = a.st.SaveAppJob(ctx, j)
@@ -1219,6 +1231,7 @@ func (a *appInstaller) tick(ctx context.Context) {
 	}
 	// Managed installs: the controller's facts go to the Hub, its
 	// authorization comes back with the hand-off; the enrollment is sent.
+	hadUpdateHold := a.ctlUpdate.ID != ""
 	a.controllerTick(ctx, active, reports, now)
 	// Dispatch: the next queued job when none is being handed over, checked
 	// or installed. A job that waits for the device does not hold the queue,
@@ -1226,7 +1239,8 @@ func (a *appInstaller) tick(ctx context.Context) {
 	// ends (gate A finding 23): independent jobs go on meanwhile.
 	busy := false
 	for _, j := range active {
-		if j.Finished.IsZero() && !j.Dispatched.IsZero() && j.Phase != ops.AppJobWaitingForAndroid && !waitsForPackage(j) {
+		if j.Finished.IsZero() && !j.Dispatched.IsZero() && j.Phase != ops.AppJobWaitingForAndroid &&
+			!waitsForPackage(j) && !a.waitsForManagedUpdateIdle(j) {
 			busy = true
 		}
 	}
@@ -1280,7 +1294,11 @@ func (a *appInstaller) tick(ctx context.Context) {
 			a.askAuthority(*j, proto.AppJobForRecreate, now)
 		}
 	}
-	_ = a.writeHandoffLocked(ctx)
+	if err := a.writeHandoffLocked(ctx); err != nil && !hadUpdateHold && a.ctlUpdate.ID != "" {
+		// The first authorization did not reach the hand-off. A failed
+		// renewal keeps the old hold because the controller may be using it.
+		a.releaseManagedUpdate()
+	}
 	a.cleanup(ctx)
 	a.deliverAsync()
 }
@@ -1296,10 +1314,8 @@ func (a *appInstaller) apply(j *store.AppJob, r appInstallAppAttempt, now time.T
 	before := *j
 	j.Taken = true
 	applyFacts(j, r)
-	if r.ControllerResult != nil && j.Finished.IsZero() {
-		if b, err := json.Marshal(r.ControllerResult); err == nil {
-			j.ControllerResult = string(b)
-		}
+	if j.Finished.IsZero() {
+		applyControllerResult(j, r)
 	}
 	reason := proto.SafeText(r.Reason, 300)
 	code := proto.SafeText(r.ReasonCode, 64)
@@ -1352,6 +1368,14 @@ func (a *appInstaller) apply(j *store.AppJob, r appInstallAppAttempt, now time.T
 		return true
 	}
 	return false
+}
+
+func applyControllerResult(j *store.AppJob, r appInstallAppAttempt) {
+	if r.ControllerResult != nil {
+		if b, err := json.Marshal(r.ControllerResult); err == nil {
+			j.ControllerResult = string(b)
+		}
+	}
 }
 
 // applyFacts copies the archive facts of a report.
@@ -2038,6 +2062,12 @@ func (a *appInstaller) deliver(ctx context.Context) {
 		if cur, ok, err := a.st.AppJob(context.WithoutCancel(ctx), j.ID); err == nil && ok && ans.Acked > cur.ReportedRev {
 			cur.ReportedRev = min(ans.Acked, cur.ResultRev)
 			_ = a.st.SaveAppJob(context.WithoutCancel(ctx), cur)
+		}
+		// Only the Hub has the enrolled controller key to authenticate the
+		// terminal result. A local cancellation can race a controller commit.
+		if h := a.ctlUpdate; ans.Controller == "verified" && h.ID == j.ID &&
+			h.Generation == j.Generation && h.SHA256 == j.SHA256 {
+			a.releaseManagedUpdate()
 		}
 		a.mu.Unlock()
 	}

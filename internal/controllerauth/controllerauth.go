@@ -36,6 +36,8 @@ const (
 	MaxKey = 512
 	// InstallTTL is how long a managed install authorization is valid.
 	InstallTTL = 5 * time.Minute
+	// WorkerUpdateTTL keeps an update within the Worker's managed restart hold.
+	WorkerUpdateTTL = 2 * time.Minute
 	// PackagesTTL is how long a package operation authorization is valid.
 	PackagesTTL = 2 * time.Minute
 	// ClockSkew is the tolerance of the controller's clock for issued_at.
@@ -201,7 +203,10 @@ func DecodeResult(spki []byte, s *proto.ControllerSigned) (proto.ControllerResul
 		return p, err
 	}
 	if p.V != 1 || !idText.MatchString(p.ID) || p.KeyID != KeyID(spki) || p.Outcome == "" ||
-		(p.Op != proto.ControllerOpInstall && p.Op != proto.ControllerOpPackages) {
+		(p.Op != proto.ControllerOpInstall && p.Op != proto.ControllerOpPackages && p.Op != proto.ControllerOpWorkerUpdate) ||
+		(p.Op == proto.ControllerOpInstall && p.Package == proto.ControllerWorkerPackage) ||
+		(p.Op == proto.ControllerOpWorkerUpdate && (p.Package != proto.ControllerWorkerPackage || p.Generation < 1 ||
+			p.VersionCode <= 0 || !ValidDigest(p.SHA256))) {
 		return p, ErrMalformed
 	}
 	return p, nil
@@ -238,9 +243,14 @@ func checkOp(p proto.ControllerOpPayload) error {
 		return ErrMalformed
 	}
 	switch p.Op {
-	case proto.ControllerOpInstall:
+	case proto.ControllerOpInstall, proto.ControllerOpWorkerUpdate:
 		if len(p.Nonce) != NonceLen || !ValidPackageName(p.Package) || p.VersionCode <= 0 || !validSigners(p.Signers) ||
 			!ValidDigest(p.SHA256) || p.Size <= 0 {
+			return ErrMalformed
+		}
+		if (p.Op == proto.ControllerOpWorkerUpdate) != (p.Package == proto.ControllerWorkerPackage) ||
+			(p.Op == proto.ControllerOpWorkerUpdate && (p.Intent != "update_only" || p.Generation < 1 ||
+				p.TTLMS > WorkerUpdateTTL.Milliseconds())) {
 			return ErrMalformed
 		}
 	case proto.ControllerOpEnrolled:
@@ -316,7 +326,11 @@ func VerifyOp(root ed25519.PublicKey, a *proto.ControllerAuthorization, nowMS in
 		return p, err
 	}
 	skew := ClockSkew.Milliseconds()
-	if nowMS < p.IssuedAtMS-skew || nowMS > p.IssuedAtMS+p.TTLMS+skew {
+	expires := p.IssuedAtMS + p.TTLMS
+	if p.Op != proto.ControllerOpWorkerUpdate {
+		expires += skew
+	}
+	if nowMS < p.IssuedAtMS-skew || nowMS > expires {
 		return p, ErrExpired
 	}
 	return p, nil
@@ -326,7 +340,11 @@ func VerifyOp(root ed25519.PublicKey, a *proto.ControllerAuthorization, nowMS in
 // controller signed: the same job, generation, nonce, key, package, version,
 // signers, digest and size.
 func MatchInstall(p proto.ControllerOpPayload, f proto.ControllerFactsPayload, workerID, binding string) error {
-	if p.Op != proto.ControllerOpInstall || p.ID != f.JobID || p.Generation != f.Generation || !bytes.Equal(p.Nonce, f.Nonce) ||
+	op := proto.ControllerOpInstall
+	if f.Package == proto.ControllerWorkerPackage {
+		op = proto.ControllerOpWorkerUpdate
+	}
+	if p.Op != op || p.ID != f.JobID || p.Generation != f.Generation || !bytes.Equal(p.Nonce, f.Nonce) ||
 		p.KeyID != f.KeyID || p.Package != f.Package || p.VersionCode != f.VersionCode ||
 		strings.Join(p.Signers, ",") != strings.Join(f.Signers, ",") || p.SHA256 != f.SHA256 || p.Size != f.Size ||
 		p.WorkerID != workerID || p.Binding != binding {

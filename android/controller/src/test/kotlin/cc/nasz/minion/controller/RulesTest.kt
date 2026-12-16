@@ -52,6 +52,26 @@ class RulesTest {
         assertFalse(PackageRules.supported("enable", false))
     }
 
+    @Test fun managedWorkerUpdateRequiresExistingPinnedPackageAndHigherVersion() {
+        val installed = Lookup.Visible(Installed(2, listOf(a), apkSha256 = b))
+        fun decide(packageName: String = InstallRules.WORKER, target: Long = 3, signers: List<String> = listOf(a),
+            lookup: Lookup = installed, intent: String = InstallRules.INTENT_UPDATE_ONLY, op: String = Authorization.OP_WORKER_UPDATE) =
+            InstallRules.decide(packageName, target, signers, listOf(a, b), lookup, intent, a, b, op)
+
+        assertEquals(InstallDecision.Install, decide())
+        assertTrue(decide(intent = InstallRules.INTENT_REINSTALL) is InstallDecision.Refuse)
+        assertTrue(decide(op = Authorization.OP_INSTALL) is InstallDecision.Refuse)
+        assertTrue(decide(packageName = "org.example.app") is InstallDecision.Refuse)
+        assertTrue(decide(packageName = InstallRules.CONTROLLER) is InstallDecision.Refuse)
+        assertTrue(decide(target = 2) is InstallDecision.Refuse)
+        assertTrue(decide(target = 1) is InstallDecision.Refuse)
+        assertTrue(decide(lookup = Lookup.Absent) is InstallDecision.Refuse)
+        assertTrue(decide(lookup = Lookup.Failed("unavailable")) is InstallDecision.Fail)
+        assertTrue(decide(lookup = Lookup.Visible(Installed(2, listOf(b)))) is InstallDecision.Refuse)
+        assertTrue(decide(signers = listOf(b)) is InstallDecision.Refuse)
+        assertTrue(decide(signers = listOf(a, b)) is InstallDecision.Refuse)
+    }
+
     @Test fun provisioningExtras() {
         val root = Base64.getEncoder().encodeToString(ByteArray(32) { 7 })
         val good = mapOf(ProvisioningExtras.HUB to "https://hub.example.com/", ProvisioningExtras.CODE to "MN-ABCD-EFGH",
@@ -74,15 +94,34 @@ class RulesTest {
         val s = JobStore(f)
         s.put(ControllerJob("j1", 1, ControllerJob.STAGED, nonce = "n", facts = "f"), 1)
         s.put(ControllerJob("j2", 1, "installed", result = "r", resultSig = "s"), 2)
+        s.put(ControllerJob("j3", 1, ControllerJob.COMMITTING, facts = "f", op = Authorization.OP_WORKER_UPDATE), 3)
         assertTrue(s.useOp("op-1", 100, 1))
         assertFalse(s.useOp("op-1", 100, 2))
         val again = JobStore(f)
         assertEquals(ControllerJob.STAGED, again.get("j1")!!.state)
         assertEquals("r", again.get("j2")!!.result)
         assertTrue(again.get("j2")!!.final)
+        assertEquals(Authorization.OP_INSTALL, again.get("j1")!!.op)
+        val committing = checkNotNull(again.get("j3"))
+        assertEquals(Authorization.OP_WORKER_UPDATE, committing.op)
+        again.put(committing.copy(state = "installed", result = "worker-result", resultSig = "worker-signature"), 4)
+        val terminal = checkNotNull(JobStore(f).get("j3"))
+        assertEquals(Authorization.OP_WORKER_UPDATE, terminal.op)
+        assertEquals("worker-result", terminal.result)
         assertFalse(again.useOp("op-1", 100, 3))
         // Expired operation ids are forgotten.
         assertTrue(again.useOp("op-1", 300, 200))
+    }
+
+    @Test fun failedTerminalWriteLeavesTheCommittingJobForCallbackReplay() {
+        val file = tmp.root.resolve("job-store.json")
+        val store = JobStore(file)
+        val job = ControllerJob("worker-update", 1, ControllerJob.COMMITTING, op = Authorization.OP_WORKER_UPDATE)
+        store.put(job, 1)
+        tmp.newFolder(".job-store.json.tmp")
+        assertTrue(runCatching { store.put(job.copy(state = "installed", result = "signed-result"), 2) }.isFailure)
+        assertEquals(ControllerJob.COMMITTING, store.get(job.id)?.state)
+        assertEquals(store.get(job.id), JobStore(file).get(job.id))
     }
 
     // The statements carry exactly the Go wire names, and an ECDSA signature over the Minion layout verifies

@@ -16,8 +16,9 @@
 # container images, the channel tags, release-manifest.json) or "latest":
 # the release is created with --latest=false, so releases/latest (install.sh,
 # bootstrap.sh, deploy/android.sh without --version) keeps the last full
-# release. "android-vX.Y.Z" is not a vX.Y.Z version, so "minion update", the
-# Worker self-update and the Hub release check skip it.
+# release. The Hub's Android catalog can select verified, compatible
+# android-vX.Y.Z releases in its update channel. Regular Hub and native Worker
+# release selection still uses vX.Y.Z tags.
 #
 # Pick X.Y.Z above the newest full release and below the next one (for
 # example android-v0.21.1 after v0.21.0 when v0.22.0 is next): the APK then
@@ -42,12 +43,64 @@ env:
   COSIGN_VERSION: v3.1.4
 
 jobs:
-  # The Go Worker inside the APK is tested on this exact commit, with
-  # the commands of ci.yml's vet and race test jobs.
-  tests:
-    name: go vet (host and android) and go test -race -tags tmux
+  # Look for race tests passed by ci.yml on the tagged commit or an equivalent PR merge tree.
+  evidence:
+    name: exact CI race test evidence
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the latest CI evidence for the tag
+        id: evidence
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          evidence=$(scripts/release/ci-evidence.sh --ci-only "$TAG")
+          case "$evidence" in
+            ci_trusted=true|ci_trusted=false) printf '%s\n' "$evidence" >> "$GITHUB_OUTPUT" ;;
+            *) echo 'Invalid CI race evidence result' >&2; exit 1 ;;
+          esac
+
+  tests:
+    name: go vet (host and Android)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: go vet (host, and the android build of the Worker; android-apk.yml compiles both ABIs)
+        run: |
+          set -euo pipefail
+          go vet ./...
+          # Every package of this module that the Worker in the APK links.
+          packages=$(GOOS=android GOARCH=arm64 go list -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}' ./cmd/minion)
+          mapfile -t android_packages < <(awk NF <<< "$packages")
+          GOOS=android GOARCH=arm64 go vet "${android_packages[@]}"
+
+  race:
+    name: race tests (distribution tmux, shard ${{ matrix.shard }})
+    needs: evidence
+    if: needs.evidence.outputs.ci_trusted == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,16 +113,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y tmux
           tmux -V
-      - name: go vet (host, and the android build of the Worker; android-apk.yml compiles both ABIs)
+      - name: Race-test the shard with the tmux tag
+        env:
+          SHARD: ${{ strategy.job-index }}
+          SHARD_COUNT: ${{ strategy.job-total }}
         run: |
           set -euo pipefail
-          go vet ./...
-          # Every package of this module that the Worker in the APK links.
-          packages=$(GOOS=android GOARCH=arm64 go list -deps -f '{{if .Module}}{{if .Module.Main}}{{.ImportPath}}{{end}}{{end}}' ./cmd/minion)
-          mapfile -t android_packages < <(awk NF <<< "$packages")
-          GOOS=android GOARCH=arm64 go vet "${android_packages[@]}"
-      - name: go test -race -tags tmux ./...
-        run: make test-race TAGS=tmux
+          package_list="$(scripts/check-race-packages.sh shard "$SHARD" "$SHARD_COUNT")"
+          mapfile -t packages <<< "$package_list"
+          CGO_ENABLED=1 go test -race -timeout 20m -tags tmux "${packages[@]}"
+      - name: CPace vector tests (internal/pake)
+        if: strategy.job-index == 0
+        run: go test -race -count=1 -v -run Vector ./internal/pake/...
 
   android-apk:
     name: unsigned Android Worker APK
@@ -80,7 +135,12 @@ jobs:
 
   sign:
     name: signed Android Worker APK
-    needs: [tests, android-apk]
+    needs: [evidence, tests, race, android-apk]
+    if: >-
+      !cancelled() && needs.evidence.result == 'success' && needs.tests.result == 'success' &&
+      needs.android-apk.result == 'success' &&
+      ((needs.evidence.outputs.ci_trusted == 'true' && needs.race.result == 'skipped') ||
+       (needs.evidence.outputs.ci_trusted == 'false' && needs.race.result == 'success'))
     uses: ./.github/workflows/android-sign.yml
     with:
       version: ${{ github.ref_name }}

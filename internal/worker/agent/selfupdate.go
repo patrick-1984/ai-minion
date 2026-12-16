@@ -131,7 +131,7 @@ type selfUpdate struct {
 	// the Hub on the current link (AND-08).
 	planned func(reason string, within time.Duration)
 
-	busy atomic.Bool
+	busy *atomic.Bool
 	mu   sync.Mutex
 	st   ops.WorkerUpdateStatus
 	// apkNow: Update now was asked for the running Android update (AND-38/39:

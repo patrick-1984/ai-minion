@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,6 +57,7 @@ func newTestUpdate(t *testing.T, inst *fakeInstaller) (*selfUpdate, chan struct{
 		restart:      func() { restarted <- struct{}{} },
 		workerID:     func() string { return "w-self" },
 		holdSessions: func(string) {},
+		busy:         &atomic.Bool{},
 		earlyWait:    100 * time.Millisecond,
 	}
 	return u, restarted

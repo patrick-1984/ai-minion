@@ -42,6 +42,9 @@ type AndroidUpdateAttempt struct {
 	// RequestID names the current send; JobID the Worker's job ID once
 	// Workers report one (C4).
 	RequestID, JobID string
+	// RecoveryID is the reserved managed-install submission, if any.
+	RecoveryID    string
+	RecoveryTries int
 	// StartedAt is the first send, SentAt the last one; NextAt is when a
 	// retry is due (zero when none is).
 	StartedAt, SentAt, NextAt time.Time
@@ -57,7 +60,7 @@ type AndroidUpdateAttempt struct {
 // ListAndroidUpdateAttempts returns the attempt of every Worker that has one.
 func (s *Store) ListAndroidUpdateAttempts(ctx context.Context) (map[string]AndroidUpdateAttempt, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT worker_id, build, tag, sha256, state, tries, generation, request_id, job_id,
-		started_at, sent_at, next_at, outcome_at, reason, actor, updated_at FROM android_update_attempt`)
+		started_at, sent_at, next_at, outcome_at, reason, actor, updated_at, recovery_id, recovery_tries FROM android_update_attempt`)
 	if err != nil {
 		return nil, fmt.Errorf("store: list android update attempts: %w", err)
 	}
@@ -68,7 +71,7 @@ func (s *Store) ListAndroidUpdateAttempts(ctx context.Context) (map[string]Andro
 		var started, sent, updated int64
 		var next, outcome sql.NullInt64
 		if err := rows.Scan(&a.WorkerID, &a.Build, &a.Tag, &a.SHA256, &a.State, &a.Tries, &a.Generation, &a.RequestID, &a.JobID,
-			&started, &sent, &next, &outcome, &a.Reason, &a.Actor, &updated); err != nil {
+			&started, &sent, &next, &outcome, &a.Reason, &a.Actor, &updated, &a.RecoveryID, &a.RecoveryTries); err != nil {
 			return nil, fmt.Errorf("store: list android update attempts: %w", err)
 		}
 		a.StartedAt, a.SentAt, a.UpdatedAt = time.UnixMilli(started), time.UnixMilli(sent), time.UnixMilli(updated)
@@ -120,12 +123,12 @@ func (s *Store) PutAndroidUpdateAttempt(ctx context.Context, a AndroidUpdateAtte
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO android_update_attempt (worker_id, build, tag, sha256, state, tries, generation, request_id, job_id,
-			   started_at, sent_at, next_at, reason, actor, updated_at, outcome_at)
-			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+			   started_at, sent_at, next_at, reason, actor, updated_at, outcome_at, recovery_id, recovery_tries)
+			 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
 			 ON CONFLICT (worker_id) DO UPDATE SET build = ?2, tag = ?3, sha256 = ?4, state = ?5, tries = ?6, generation = ?7,
-			   request_id = ?8, job_id = ?9, started_at = ?10, sent_at = ?11, next_at = ?12, reason = ?13, actor = ?14, updated_at = ?15, outcome_at = ?16`,
+			   request_id = ?8, job_id = ?9, started_at = ?10, sent_at = ?11, next_at = ?12, reason = ?13, actor = ?14, updated_at = ?15, outcome_at = ?16, recovery_id = ?17, recovery_tries = ?18`,
 			a.WorkerID, a.Build, a.Tag, a.SHA256, a.State, a.Tries, gen+1, a.RequestID, a.JobID, a.StartedAt.UnixMilli(),
-			a.SentAt.UnixMilli(), next, a.Reason, a.Actor, time.Now().UnixMilli(), outcome); err != nil {
+			a.SentAt.UnixMilli(), next, a.Reason, a.Actor, time.Now().UnixMilli(), outcome, a.RecoveryID, a.RecoveryTries); err != nil {
 			return fmt.Errorf("store: put android update attempt: %w", err)
 		}
 		a.Generation = gen + 1
@@ -142,4 +145,25 @@ func (s *Store) DeleteAndroidUpdateAttempt(ctx context.Context, workerID string)
 		return fmt.Errorf("store: delete android update attempt: %w", err)
 	}
 	return nil
+}
+
+// VerifiedAndroidRecovery requires the controller's proof for this exact submission.
+// A reported version alone does not establish that the authorized APK was installed.
+func (s *Store) VerifiedAndroidRecovery(ctx context.Context, a AndroidUpdateAttempt) (bool, error) {
+	if a.RecoveryID == "" {
+		return false, nil
+	}
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM app_install_jobs
+ WHERE worker_id=? AND submission_id=? AND sha256=? AND user_id=? AND controller_op='worker_update'
+ AND controller=? AND phase='installed' AND outcome='installed')`, a.WorkerID, a.RecoveryID, a.SHA256, a.Actor, AppInstallControllerVerified).Scan(&ok)
+	return ok, err
+}
+
+// AndroidRecoverySubmitted includes the pending record written before
+// forwarding. A lost response must not cause another installation.
+func (s *Store) AndroidRecoverySubmitted(ctx context.Context, a AndroidUpdateAttempt) (bool, error) {
+	var found bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM app_install_jobs WHERE worker_id=? AND submission_id=?)`, a.WorkerID, a.RecoveryID).Scan(&found)
+	return found, err
 }

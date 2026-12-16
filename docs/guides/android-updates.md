@@ -61,6 +61,27 @@ installs when no client is attached and no agent is busy; Update now installs at
 programs in its N sessions end; kept sessions come back." **Update now** also advances an update that already waits
 for an idle moment, without downloading it again. New sessions are held only around the install itself.
 
+## Recovery on a managed device
+
+With **Automatic** updates, an enrolled [Minion controller](android-dedicated-devices.md)
+can finish a Worker upgrade if Android refuses the silent install with
+`INSTALL_FAILED_ABORTED: Permission denied` before showing a prompt. The Worker,
+controller and Hub must all support managed Worker updates. An open prompt, a
+cancellation or a refusal by the person at the device stops recovery.
+
+The Hub checks the release again and transfers the signed APK through Minion files.
+The administrator who selected Automatic must still be allowed to manage updates,
+write files and install apps. The controller accepts a separate, short-lived
+authorization for that exact upgrade. Ordinary app installation permission alone
+cannot upgrade Minion. The Worker waits for idle before handing the update to
+the controller. The Hub checks the controller's signed result and the Worker's
+reconnection on the requested build before recording success.
+
+If the device is still running an earlier version that cannot install the first
+upgrade, this recovery path is unavailable until the updated Worker and controller
+are installed and enrolled. Use **Device controller** on the Worker page to check
+enrollment.
+
 ## Outcomes
 
 An attempt is reconciled after a restart (stored results, the session Android still holds, the installed version)
@@ -73,6 +94,7 @@ before anything is cleaned up, on the device and in the Worker. A refusal is nev
 | `cancelled` | cancelled on the device or from the Hub | press **Update** again |
 | `interrupted` | the attempt was cut off (for example by a restart) | press **Update** again |
 | `os_blocked` | blocked by Android: a verifier such as Play Protect or a device policy; the blocking package is named | check what blocked it on the device, then retry the update |
+| `os_permission_denied` | Android refused the installation | check the automatic update and managed app job on the Worker page |
 | `aborted_unknown` | aborted by Android with no named cause | retry the update from the Hub |
 | `incompatible` | this build cannot install on the device | choose another release |
 | `failed` | another failure, with the reason | retry the update from the Hub |
@@ -144,9 +166,9 @@ update without a Hub update.
   with the Hub, and automatic updates send nothing.
 
 **Automatic attempts are remembered.** Each attempt is stored per Worker and build, so a Hub restart neither repeats
-nor forgets it. Only a download failure of a passing kind (the release host unreachable, `download_unavailable`) is
+nor forgets it. A temporary download failure (the release host unreachable, `download_unavailable`) is
 retried by itself, after 1 hour, 6 hours and 24 hours, then the attempt is exhausted. An offline device just waits
-and uses no retry. A confirmation on the device, a refusal, a bad signature, a rollback or an unclear outcome is
+and uses no retry. Except for managed recovery above, a confirmation on the device, a refusal, a bad signature, a rollback or an unclear outcome is
 shown and waits for **Update**. Success is recorded when the device reconnects with the new build. An explicit
 **Update**, or a new build, starts a new attempt.
 

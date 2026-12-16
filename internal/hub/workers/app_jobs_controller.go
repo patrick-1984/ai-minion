@@ -93,6 +93,15 @@ func (a *AppJobs) SetController(st ControllerStore, sign HubSigner, now func() t
 // ControllerEnabled reports whether the controller kinds are served.
 func (a *AppJobs) ControllerEnabled() bool { return a != nil && a.ctl.Load() != nil }
 
+// WorkerUpdateRecovery rechecks the Hub's separate authority to update Minion
+// to the release identified by the controller's signed APK facts.
+type WorkerUpdateRecovery func(context.Context, store.WorkerRow, store.AppInstallJobRow, proto.ControllerFactsPayload) string
+
+// SetWorkerUpdateRecovery supplies the policy before AppJobs starts serving.
+func (a *AppJobs) SetWorkerUpdateRecovery(recovery WorkerUpdateRecovery) {
+	a.recovery = recovery
+}
+
 // enroll binds a controller key to Worker w.
 func (a *AppJobs) enroll(ctx context.Context, w store.WorkerRow, args proto.AppJobArgs) (proto.AppJobAnswer, *proto.Error) {
 	c := a.ctl.Load()
@@ -269,9 +278,25 @@ func (a *AppJobs) managedAuthorize(ctx context.Context, w store.WorkerRow, args 
 	if perr != nil || !ans.Allowed {
 		return ans, perr
 	}
-	row, _, err := a.st.AppInstallJob(ctx, w.ID, args.JobID)
+	row, exists, err := a.st.AppInstallJob(ctx, w.ID, args.JobID)
 	if err != nil {
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
+	}
+	if !exists {
+		return refuse(proto.AppJobUnknown, "the Hub no longer has the install job")
+	}
+	operation := proto.ControllerOpInstall
+	ttl := controllerauth.InstallTTL
+	if facts.Package == proto.ControllerWorkerPackage {
+		if a.recovery == nil || row.Intent != ops.AppInstallIntentUpdateOnly || facts.Generation < 1 ||
+			(row.Controller != store.AppInstallControllerRequired && row.ControllerOp != proto.ControllerOpWorkerUpdate) {
+			return refuse(proto.AppJobRevoked, "Minion recovery requires an unattended update of the approved Worker release")
+		}
+		if why := a.recovery(ctx, w, row, facts); why != "" {
+			return refuse(proto.AppJobRevoked, why)
+		}
+		operation = proto.ControllerOpWorkerUpdate
+		ttl = controllerauth.WorkerUpdateTTL
 	}
 	op, cert, _, err := c.sign()
 	if err != nil {
@@ -281,17 +306,25 @@ func (a *AppJobs) managedAuthorize(ctx context.Context, w store.WorkerRow, args 
 	if intent == "" {
 		intent = ops.AppInstallIntentUpdateOnly
 	}
-	auth, err := controllerauth.SignOp(op, cert, proto.ControllerOpPayload{V: 1, Op: proto.ControllerOpInstall,
+	auth, err := controllerauth.SignOp(op, cert, proto.ControllerOpPayload{V: 1, Op: operation,
 		WorkerID: w.ID, Binding: ctl.BindingID, KeyID: ctl.KeyID, ID: facts.JobID, Generation: facts.Generation,
 		Nonce: facts.Nonce, Package: facts.Package, VersionCode: facts.VersionCode, Signers: facts.Signers,
 		SHA256: facts.SHA256, Size: facts.Size, Intent: intent, IssuedAtMS: c.now().UnixMilli(),
-		TTLMS: controllerauth.InstallTTL.Milliseconds(), Actor: row.Actor})
+		TTLMS: ttl.Milliseconds(), Actor: row.Actor})
 	if err != nil {
 		return refuse(proto.ControllerNoSigner, "the Hub cannot sign this authorization")
 	}
 	// From now on the job's completion needs the controller's signed result
 	// (gate B finding 6); without the record nothing is authorized.
-	if err := a.st.MarkAppInstallManaged(ctx, w.ID, args.JobID); err != nil {
+	if operation == proto.ControllerOpWorkerUpdate {
+		ok, err := a.st.MarkManagedWorkerUpdate(ctx, w.ID, args.JobID, ctl, facts.Generation, facts.VersionCode)
+		if err != nil {
+			return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
+		}
+		if !ok {
+			return refuse(proto.AppJobRevoked, "the Worker recovery job or enrollment changed")
+		}
+	} else if err := a.st.MarkAppInstallManaged(ctx, w.ID, args.JobID); err != nil {
 		return proto.AppJobAnswer{}, proto.NewError(proto.CodeInternal, "")
 	}
 	return proto.AppJobAnswer{Allowed: true, Authorization: auth}, nil
@@ -320,8 +353,19 @@ func (a *AppJobs) controllerDetail(ctx context.Context, w store.WorkerRow, row s
 		return proto.ControllerUnverifiedDetail
 	}
 	p, err := controllerauth.DecodeResult(ctl.KeySPKI, args.Controller)
-	if err != nil || p.Op != proto.ControllerOpInstall || p.ID != args.JobID ||
+	op := row.ControllerOp
+	if op == "" {
+		op = proto.ControllerOpInstall
+	}
+	if err != nil || p.Op != op || p.ID != args.JobID ||
 		(p.SHA256 != "" && !strings.EqualFold(p.SHA256, res.SHA256)) || controllerOutcomePhase(p.Outcome) != res.Phase {
+		return proto.ControllerUnverifiedDetail
+	}
+	if op == proto.ControllerOpWorkerUpdate && (w.OwnerID != row.OwnerID || args.SubmissionID != row.SubmissionID || p.Generation != row.ControllerGeneration ||
+		p.VersionCode != row.ControllerVersionCode || !strings.EqualFold(p.SHA256, row.SHA256) ||
+		(res.Outcome != "" && res.Outcome != ops.AppJobOutcome(res.Phase)) ||
+		(res.Package != "" && res.Package != p.Package) || (res.VersionCode != 0 && res.VersionCode != p.VersionCode) ||
+		((p.Outcome == proto.ControllerInstalled || p.Outcome == proto.ControllerAlreadyInstalled) && p.InstalledVersionCode != p.VersionCode)) {
 		return proto.ControllerUnverifiedDetail
 	}
 	return proto.ControllerVerifiedDetail

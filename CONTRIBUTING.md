@@ -139,6 +139,22 @@ tmux ./...` suite. The jobs for tmux 3.8 and 3.0a build tmux from source
 and cache the binaries. They run the race tests of packages selected by
 `scripts/check-race-packages.sh tmux`.
 
+For a local Android Worker iteration, run the app tests and the unsigned
+Worker build from the repository root with Java 17 and Android SDK 35.
+Use an empty output directory and keep the verified native cache between
+iterations. For example, with the Gradle dependencies already cached,
+
+```bash
+set -e
+version=v0.35.9
+out=$(mktemp -d)
+android/gradlew --no-daemon --offline -p android :app:testDebugUnitTest --rerun-tasks -PminionVersion="${version#v}"
+MINION_ANDROID_NATIVE_CACHE=1 scripts/release/build-android-apk.sh "$version" "$out"
+```
+
+This checks both supported ABIs. The unsigned APK is for local verification.
+The signing job only runs on a release tag after the tests and build pass.
+
 An Android app fix can ship alone: the tag `android-vX.Y.Z` runs
 `.github/workflows/android-release.yml`, which tests the commit while
 `android-apk.yml` builds the APK, signs it (`android-sign.yml`) only after
@@ -147,6 +163,13 @@ both passed and publishes a release with only
 (never marked latest; `release.yml` and `publish.yml` do not run). Pick an
 X.Y.Z between the newest full release and the next one, and never tag a full
 `vX.Y.Z` with the same number later.
+
+The APK-only workflow always vets the host and Android Worker. It reuses
+the host race suite only when CI passed for the exact tagged tree. Without
+matching evidence it runs five race shards in parallel before signing.
+The APK builds also run their release unit tests. Failed CI stops the
+release. This path builds only the Worker APK. Changes to the controller
+require the separate `android-controller` artifact in a component release.
 
 ## Releases
 

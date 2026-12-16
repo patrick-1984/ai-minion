@@ -71,6 +71,30 @@ class AuthorizationTest {
         assertTrue(Authorization.decode(pk.replace("\"package\":\"\"", "\"package\":\"org.example.app\"")) != null)
     }
 
+    @Test fun workerUpdateNeedsItsOwnOperationAndExactFacts() {
+        val install = String(payload)
+        val worker = install.replace("org.example.notepad", InstallRules.WORKER).replace("\"intent\":\"install\"", "\"intent\":\"update_only\"")
+        val update = worker.replace("\"op\":\"install\"", "\"op\":\"worker_update\"")
+            .replace("\"ttl_ms\":300000", "\"ttl_ms\":120000")
+        val p = checkNotNull(Authorization.decode(update))
+        val f = Facts(p.id, p.generation, p.nonce, p.packageName, p.versionCode, "", p.signers, p.sha256, p.size, p.keyId, true)
+        assertEquals(Authorization.OP_WORKER_UPDATE, Authorization.stagedInstallOperation(f.packageName, p.intent))
+        assertEquals(Authorization.OP_INSTALL, Authorization.stagedInstallOperation("org.example.notepad", p.intent))
+        assertTrue(Authorization.matchesInstall(p, f, Authorization.OP_WORKER_UPDATE))
+        assertFalse(Authorization.matchesInstall(p, f))
+        assertFalse(Authorization.matchesInstall(p.copy(op = Authorization.OP_INSTALL), f))
+        assertFalse(Authorization.matchesInstall(p, f.copy(sha256 = "0".repeat(64)), Authorization.OP_WORKER_UPDATE))
+        assertFalse(Authorization.matchesInstall(p, f.copy(deviceOwner = false), Authorization.OP_WORKER_UPDATE))
+        assertEquals(null, Authorization.decode(worker))
+        assertEquals(null, Authorization.decode(update.replace(InstallRules.WORKER, "org.example.notepad")))
+        assertEquals(null, Authorization.decode(update.replace("update_only", "install")))
+        assertEquals(null, Authorization.decode(update.replace("120000", "120001")))
+        assertTrue(Authorization.workerUpdateUnexpired(p, now + 120_000))
+        assertFalse(Authorization.workerUpdateUnexpired(p, now + 120_001))
+        // Changing the type and package in a valid signed install does not authorize an update.
+        assertTrue(Authorization.verify(auth(p = update.toByteArray()), root, keyId, now) is Verdict.Refused)
+    }
+
     companion object {
         fun unhex(s: String) = ByteArray(s.length / 2) { s.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
     }

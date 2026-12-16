@@ -1,11 +1,21 @@
 #!/usr/bin/env bash
-# Usage: ci-evidence.sh TAG. Set WINDOWS_NEEDED=true for a Windows build.
+# Usage: ci-evidence.sh TAG or ci-evidence.sh --ci-only ANDROID_TAG.
+# Set WINDOWS_NEEDED=true for a full release that builds Windows artifacts.
 set -euo pipefail
 # shellcheck source=scripts/release/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-[[ $# == 1 ]] || release_die 'usage: ci-evidence.sh TAG'
-release_require_tag "$1"
+ci_only=false
+if [[ ${1:-} == --ci-only ]]; then
+  ci_only=true
+  shift
+fi
+[[ $# == 1 ]] || release_die 'usage: ci-evidence.sh TAG or ci-evidence.sh --ci-only ANDROID_TAG'
+if [[ $ci_only == true ]]; then
+  [[ $1 =~ ^android-${release_stable_pattern}$ ]] || release_die "invalid Android release tag: $1"
+else
+  release_require_tag "$1"
+fi
 commit=$(git -C "$release_root" rev-parse --verify "refs/tags/$1^{commit}")
 [[ "$commit" == "$(git -C "$release_root" rev-parse --verify HEAD)" ]] ||
   release_die "the checkout does not match $1"
@@ -116,6 +126,10 @@ workflow_trusted() {
 }
 
 ci=$(workflow_trusted ci.yml)
+if [[ $ci_only == true ]]; then
+  printf 'ci_trusted=%s\n' "$ci"
+  exit 0
+fi
 e2e=$(workflow_trusted e2e.yml)
 windows=false
 if [[ ${WINDOWS_NEEDED:-false} == true ]]; then

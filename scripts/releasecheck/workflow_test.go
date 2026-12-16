@@ -139,6 +139,24 @@ func TestReleaseAssemblesSameRunArtifactsBeforeSigning(t *testing.T) {
 	}
 }
 
+func TestAndroidTagKeepsVetAndRaceFallback(t *testing.T) {
+	doc := readRepoFile(t, ".github/workflows/android-release.yml")
+	evidence := jobBlock(t, doc, "evidence")
+	mustContain(t, "Android source evidence", evidence, "actions: read", "contents: read", "fetch-depth: 0",
+		`ci_trusted: ${{ steps.evidence.outputs.ci_trusted }}`, `evidence=$(scripts/release/ci-evidence.sh --ci-only "$TAG")`,
+		"ci_trusted=true|ci_trusted=false", "Invalid CI race evidence result", "exit 1")
+	mustNotContain(t, "Android source evidence permissions", evidence, "secrets.", "contents: write", "id-token:")
+	tests := jobBlock(t, doc, "tests")
+	mustContain(t, "mandatory Android vet", tests, "go vet ./...", "GOOS=android GOARCH=arm64 go vet")
+	mustNotContain(t, "mandatory Android vet", tests, "if:", "needs:", "continue-on-error", "actions: read")
+	race := jobBlock(t, doc, "race")
+	mustContain(t, "Android race fallback", race, "needs: evidence", "if: needs.evidence.outputs.ci_trusted == 'false'",
+		"fail-fast: false", "shard: [1, 2, 3, 4, 5]", `SHARD: ${{ strategy.job-index }}`, `SHARD_COUNT: ${{ strategy.job-total }}`,
+		`package_list="$(scripts/check-race-packages.sh shard "$SHARD" "$SHARD_COUNT")"`,
+		`CGO_ENABLED=1 go test -race -timeout 20m -tags tmux "${packages[@]}"`)
+	mustNotContain(t, "Android race fallback", race, "continue-on-error", "max-parallel:", "actions: read")
+}
+
 func TestAndroidReleaseWaitsForTheUnsignedBuildAndTestsBeforeSigning(t *testing.T) {
 	doc := readRepoFile(t, ".github/workflows/android-release.yml")
 	build := jobBlock(t, doc, "android-apk")
@@ -152,16 +170,25 @@ func TestAndroidReleaseWaitsForTheUnsignedBuildAndTestsBeforeSigning(t *testing.
 	signer := readRepoFile(t, ".github/workflows/android-sign.yml")
 	mustContain(t, "reusable Android signing", signer, "if: inputs.worker", "if: inputs.controller", "sign-apk.sh --controller")
 	sign := jobBlock(t, doc, "sign")
-	mustContain(t, "Android signing gate", sign, "needs: [tests, android-apk]", "uses: ./.github/workflows/android-sign.yml",
+	mustContain(t, "Android signing gate", sign, "needs: [evidence, tests, race, android-apk]", "uses: ./.github/workflows/android-sign.yml",
+		"!cancelled() && needs.evidence.result == 'success' && needs.tests.result == 'success' &&\n      needs.android-apk.result == 'success' &&",
+		"((needs.evidence.outputs.ci_trusted == 'true' && needs.race.result == 'skipped') ||\n       (needs.evidence.outputs.ci_trusted == 'false' && needs.race.result == 'success'))",
 		"MINION_ANDROID_KEYSTORE_BASE64", "MINION_ANDROID_KEYSTORE_PASSWORD")
-	mustNotContain(t, "Android signing gate", sign, "always()", "!cancelled()")
+	mustNotContain(t, "Android signing gate", sign, "always()", "continue-on-error")
 	publish := jobBlock(t, doc, "release")
 	mustContain(t, "Android publication gate", publish, "needs: sign", "name: android-apk-signed")
 	mustNotContain(t, "Android publication gate", publish, "always()", "!cancelled()")
 
 	apk := readRepoFile(t, ".github/workflows/android-apk.yml")
-	mustContain(t, "native Android cache", jobBlock(t, apk, "build"), "actions/cache/restore@", "actions/cache/save@",
+	buildAPK := jobBlock(t, apk, "build")
+	// A reusable workflow sees the caller's event, including push for tags.
+	// Its required version input distinguishes it from this workflow's PR runs.
+	mustContain(t, "Android artifact selection", buildAPK,
+		"BUILD_WORKER: ${{ (!inputs.version || inputs.worker) && 'true' || 'false' }}",
+		"BUILD_CONTROLLER: ${{ (!inputs.version || inputs.controller) && 'true' || 'false' }}")
+	mustContain(t, "native Android cache", buildAPK, "actions/cache/restore@", "actions/cache/save@",
 		"android/native/versions.lock", "android/native/patches/**", "scripts/android/build-native.sh",
+		"PRIME_NATIVE_CACHE: ${{ !inputs.version && github.event_name == 'push' && github.ref_type == 'branch' }}",
 		"github.ref_name == github.event.repository.default_branch", "name: android-apk-unsigned")
 	mustContain(t, "full release signing", jobBlock(t, apk, "sign"), "needs: build", "!inputs.build_only",
 		"uses: ./.github/workflows/android-sign.yml")

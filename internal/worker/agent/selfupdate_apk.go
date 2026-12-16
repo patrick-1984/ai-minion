@@ -440,7 +440,7 @@ func (u *selfUpdate) handleAPKUpdate(ctx context.Context, args ops.WorkerUpdateA
 	if !u.busy.CompareAndSwap(false, true) {
 		// Update now advances the running job of the same release without
 		// resubmitting its APK (AND-38/39 scheduling).
-		if st := u.status(); args.Now && st.To == args.Version {
+		if st := u.status(); args.Now && st.To == args.Version && ops.UpdateInProgress(st.State) {
 			u.apkNow.Store(true)
 			res.Accepted, res.AttemptID = true, st.AttemptID
 			return res, nil
@@ -610,34 +610,41 @@ func (u *selfUpdate) runAPK(ctx context.Context, tag, build, id string, now bool
 // looks once more and gives the go-ahead in the request. It reports whether
 // new sessions are held and why it waits otherwise.
 func (u *selfUpdate) grantCommit(req *apkRequest) (held bool, why string) {
-	a := u.apk
-	now := req.Now || u.apkNow.Load()
-	if !now {
-		if idle, w := a.idle(context.Background()); !idle {
-			return false, w
-		}
-	}
-	if u.holdSessions != nil {
-		u.holdSessions("the Minion app is updating")
-	}
-	if !now {
-		if idle, w := a.idle(context.Background()); !idle {
-			if u.holdSessions != nil {
-				u.holdSessions("")
-			}
-			return false, w
-		}
+	if held, why = holdAPKCommit(context.Background(), u.apk.idle, u.holdSessions, req.Now || u.apkNow.Load()); !held {
+		return false, why
 	}
 	at := u.now()
 	next := *req
 	next.CommitOK, next.CommitAt = true, &at
-	if err := a.writeRequest(next); err != nil {
+	if err := u.apk.writeRequest(next); err != nil {
 		if u.holdSessions != nil {
 			u.holdSessions("")
 		}
 		return false, "cannot give the app the go-ahead: " + err.Error()
 	}
 	*req = next
+	return true, ""
+}
+
+// holdAPKCommit checks idle again after closing session creation so that a
+// session created during the first check is included in the decision.
+func holdAPKCommit(ctx context.Context, idle func(context.Context) (bool, string), holdSessions func(string), force bool) (bool, string) {
+	if !force {
+		if ok, why := idle(ctx); !ok {
+			return false, why
+		}
+	}
+	if holdSessions != nil {
+		holdSessions("the Minion app is updating")
+	}
+	if !force {
+		if ok, why := idle(ctx); !ok {
+			if holdSessions != nil {
+				holdSessions("")
+			}
+			return false, why
+		}
+	}
 	return true, ""
 }
 

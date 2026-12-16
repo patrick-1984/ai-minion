@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // AppInstallJobRow is one routed app install job.
@@ -39,6 +41,10 @@ type AppInstallJobRow struct {
 	// Controller is the job's controller proof state (migration 0063): ""
 	// for an ordinary job, else one of the AppInstallController* values.
 	Controller string
+	// The authorization a managed Worker update must prove in its result.
+	ControllerOp          string
+	ControllerGeneration  int
+	ControllerVersionCode int64
 }
 
 // Controller proof states of a managed app install job (gate B finding 6).
@@ -78,6 +84,28 @@ func (s *Store) MarkAppInstallManaged(ctx context.Context, workerID, jobID strin
 		return fmt.Errorf("store: mark a managed app install job: %w", err)
 	}
 	return nil
+}
+
+// MarkManagedWorkerUpdate records the signed authorization before it leaves
+// the Hub. A finalized, superseded or re-enrolled job cannot be authorized.
+func (s *Store) MarkManagedWorkerUpdate(ctx context.Context, workerID, jobID string, ctl AndroidControllerRow, generation int, versionCode int64) (bool, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE app_install_jobs SET controller = ?, controller_op = ?,
+		controller_generation = ?, controller_version_code = ? WHERE worker_id = ? AND job_id = ?
+		AND outcome_rev = 0 AND controller_generation <= ? AND controller_version_code IN (0, ?)
+		AND (controller = ? OR (controller = ? AND controller_op = ?))
+		AND EXISTS (SELECT 1 FROM workers w JOIN android_controllers c ON c.worker_id = w.id
+			JOIN android_update_attempt a ON a.worker_id = w.id
+			WHERE w.id = app_install_jobs.worker_id AND w.owner_id = app_install_jobs.owner_id AND w.approval = 'approved'
+				AND c.key_id = ? AND c.binding_id = ? AND a.state = ? AND a.recovery_id != ''
+				AND a.recovery_id = app_install_jobs.submission_id AND a.actor = app_install_jobs.user_id
+				AND a.sha256 = app_install_jobs.sha256)`,
+		AppInstallControllerAuthorized, proto.ControllerOpWorkerUpdate, generation, versionCode, workerID, jobID, generation, versionCode,
+		AppInstallControllerRequired, AppInstallControllerAuthorized, proto.ControllerOpWorkerUpdate, ctl.KeyID, ctl.BindingID, AndroidAttemptAttention)
+	if err != nil {
+		return false, fmt.Errorf("store: mark a managed Worker update: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // SetAppInstallProof records the controller proof (verified or unverified)
@@ -125,10 +153,12 @@ func (s *Store) AppInstallJob(ctx context.Context, workerID, jobID string) (AppI
 	var grants string
 	var created int64
 	err := s.db.QueryRowContext(ctx, `SELECT worker_id, job_id, owner_id, actor, acting_as, source, principal_kind, user_id,
-		actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, outcome_rev, outcome, phase, controller
+		actor_id, key_id, grant_ids, sha256, submission_id, intent, created_at, outcome_rev, outcome, phase, controller,
+		controller_op, controller_generation, controller_version_code
 		FROM app_install_jobs WHERE worker_id = ? AND job_id = ?`, workerID, jobID).Scan(&r.WorkerID, &r.JobID, &r.OwnerID,
 		&r.Actor, &r.ActingAs, &r.Source, &r.PrincipalKind, &r.UserID, &r.ActorID, &r.KeyID, &grants, &r.SHA256,
-		&r.SubmissionID, &r.Intent, &created, &r.OutcomeRev, &r.Outcome, &r.Phase, &r.Controller)
+		&r.SubmissionID, &r.Intent, &created, &r.OutcomeRev, &r.Outcome, &r.Phase, &r.Controller,
+		&r.ControllerOp, &r.ControllerGeneration, &r.ControllerVersionCode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AppInstallJobRow{}, false, nil
 	}
