@@ -485,7 +485,9 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 				p.AccessMap.Can = workerCapabilities(v.Worker, p.AccessMap.PreviewOnly)
 			}
 		}
-		if v.Worker.Android && isAdminRequest(r) {
+		if v.Worker.Android && (operate || isAdminRequest(r)) {
+			// AND-37: the owner sees the effective policy too; only an
+			// administrator changes it.
 			p.AppUpdateURL = WorkerAppUpdatePath(id)
 		}
 		if operate && !v.Worker.Pending && (v.Worker.Android || v.Worker.Unattended) {
