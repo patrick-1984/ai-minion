@@ -111,9 +111,22 @@ func TestUsageMonitorHTTPPrivateOwner(t *testing.T) {
 	}
 	private(admin)
 	private(key)
+	// A revisioned resume needs a capable online Worker in the owner's
+	// own browser. It may never run as a scoped API client or a viewer.
+	resume := a
+	resume.Revision = saved.Revision
+	call(key, ops.OpUsageMonitorSet, resume, http.StatusForbidden)
+	call(owner, ops.OpUsageMonitorSet, resume, http.StatusConflict)
+	partial := resume
+	partial.Binding = ""
+	call(owner, ops.OpUsageMonitorSet, partial, http.StatusBadRequest)
+	if current := list(owner).Monitors[0]; current.Revision != saved.Revision || current.AutoUpdate {
+		t.Fatal("declined resume changed the monitor")
+	}
 	call(admin, ops.OpActAsStart, map[string]any{"request_id": ops.NewUUIDv7(), "user_id": ownerID, "duration_minutes": 5}, http.StatusOK)
 	private(admin)
 	call(admin, ops.OpUsageMonitorSet, a, http.StatusForbidden)
+	call(admin, ops.OpUsageMonitorSet, resume, http.StatusForbidden)
 	a.Enabled = false
 	a.Revision = ops.NewUUIDv7()
 	call(owner, ops.OpUsageMonitorSet, a, http.StatusConflict)

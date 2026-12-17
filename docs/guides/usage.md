@@ -63,7 +63,11 @@ With tmux 3.0a, sign-in checks work but automatic input is unavailable because t
 
 A quota observation or recent turn, task or subagent activity on the same account suppresses a refresh for 15 minutes, including activity from a different session. A known exhausted window also blocks it. A reading from an older Worker can delay prompting. Only a reading tied to an updated Worker’s live profile can authorize a fallback or release a hold automatically. A refresh attempt is separate from the next measurement. If the result is uncertain or the exporter never supplies a new usable reading, further messages stay on hold. Check the session and exporter first. After reconciling, you can stop and reselect the same monitor to clear its hold. The account cooldown still applies.
 
-A replaced process or account requires a new selection unless the Worker proves the exact authorized handoff below. Restoring a Hub backup pauses saved monitors. Stopping a monitor cannot recall input that has already reached the Worker.
+**Read-only monitoring** means the session does not allow refresh prompts. Native account limits can still arrive. Private sessions can keep their console sharing off. A timed-out process scan or an empty harness observation pauses input and maintenance until the Hub can verify the selection again.
+
+**Monitoring stopped** means an earlier selection needs review. When the same owner, session and subscription are still verified, choose **Resume monitoring** to accept the current process. The Hub checks the selection again and keeps automatic updates off. A prompt with uncertain delivery remains on hold. If the subscription or session is different, check **Usage → Sessions**, choose **Remove** on the obsolete selection and start monitoring the intended row. An ended session or a restored active monitor requires a new selection. Stopping a monitor cannot recall input that has reached the Worker.
+
+**Ultra recovery** applies if an older Worker rejected the Max 20x plan title. When the upgraded Linux Worker reports a verified active Ultra profile, the Hub can request one early recovery check. The check waits at least five minutes from the previous attempt. A provider cooldown or a selected passive source still applies. No sign-out, console sharing or model turn is needed for this read.
 
 ## Automatically update a monitored harness
 

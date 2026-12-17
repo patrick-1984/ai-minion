@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.18
+
+- [Subscription monitors](docs/guides/usage.md#monitor-a-subscription-from-a-session) retry after temporary detection gaps and keep the original selection. A confirmed replacement still pauses monitoring. When the current account and session match, the owner can choose **Resume monitoring** in one action. Automatic updates stay off.
+- The Hub distinguishes private read-only monitoring from permission to send a refresh prompt. A verified Ultra account can recover an older identity rejection at the next eligible check without waiting through an extended failure delay.
+- This release updates the Hub image. It carries the Linux Worker from v0.35.17 and retains the signed builds of all other platforms.
+
 ## v0.35.17
 
 - Linux Workers now recognize [Claude Ultra](docs/guides/usage.md#claude-code-limits) when a verified Max 20x account reports different plan names during startup and usage checks. Each profile keeps its own identity and genuine weekly limits.
