@@ -121,7 +121,7 @@ func TestUsagePreviewRendersMetersAndEscapes(t *testing.T) {
 		}}}}
 	connect(t, readbackFixtures([]ops.UsageBucket{{ID: "a", Kind: "provider", Label: `<b>evil</b>"`, Nominated: []string{"user"}}}, false, &doc, []ops.UsageDomainSlot{{Kind: "session", BucketID: "z", Label: "<i>x</i>", PublisherName: "<u>p</u>"}}))
 	body := mainOf(t, onbGet(t, onbAdmin(t), "/usage?view=buckets").Body.String())
-	mustHave(t, body, "Worker read-back preview", "Remaining", "70 of 100", "30", "requests", "Ahead of pace", "Fresh", "Stale", "Expired", "90.0%", "2 fresh · 1 stale · 0 unknown", "2 more limit groups", "(headline)", "Unknown pace", "Nov 21, 2026 16:30 UTC")
+	mustHave(t, body, "Worker read-back preview", "Remaining", "70 of 100", "30", "requests", "Ahead of pace", "Fresh", "Stale", "Expired", "90.0%", "2 fresh · 1 stale · 0 unknown", "2 more limit groups", "(headline)", "Unknown pace", "21 Nov 2026, 17:30 CET")
 	mustNotHave(t, body, "<script>alert", "<img src=x", "<b>evil", "<i>x</i>", "<u>p</u>")
 	mustHave(t, body, "&lt;script&gt;alert(1)&lt;/script&gt;", "&lt;i&gt;x&lt;/i&gt;", "&lt;u&gt;p&lt;/u&gt;")
 }

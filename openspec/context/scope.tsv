@@ -1263,6 +1263,7 @@ internal/hub/store/migrations/0065_android_recovery_submission.sql	migration	hub
 internal/hub/store/migrations/0066_usage_monitors.sql	migration	subscription-monitors
 internal/hub/store/migrations/0067_rdp_pins.sql	migration	rdp-desktops
 internal/hub/store/migrations/0068_usage_maintenance.sql	migration	subscription-monitors
+internal/hub/store/migrations/0069_usage_private_prompt.sql	migration	subscription-monitors
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1328,6 +1329,7 @@ internal/hub/store/usage_limits_test.go	test	hub-usage
 internal/hub/store/usage_maintenance.go	runtime	subscription-monitors
 internal/hub/store/usage_maintenance_test.go	test	subscription-monitors
 internal/hub/store/usage_monitor.go	runtime	subscription-monitors
+internal/hub/store/usage_monitor_private_test.go	test	subscription-monitors
 internal/hub/store/usage_monitor_prompt.go	runtime	subscription-monitors
 internal/hub/store/usage_monitor_test.go	test	subscription-monitors
 internal/hub/store/usage_nominations.go	runtime	hub-usage-readback
@@ -1626,6 +1628,7 @@ internal/hub/web/testdata/signed_in_page.golden	fixture	hub-accounts
 internal/hub/web/testdata/usage_table_test.js	test	hub-usage
 internal/hub/web/testdata/workbench_ui_test.js	fixture	hub-interface-shell
 internal/hub/web/usage_disclosure.go	runtime	hub-usage
+internal/hub/web/usage_limit_rows_test.go	test	hub-usage
 internal/hub/web/usage_quota_boundary_test.go	test	hub-usage
 internal/hub/web/web.go	runtime	hub-interface-shell
 internal/hub/web/web_test.go	test	hub-interface-shell

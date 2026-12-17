@@ -2,7 +2,9 @@ package web
 
 import (
 	"net/http"
+	"net/url"
 	"slices"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -15,13 +17,19 @@ type usageMonitorKey struct {
 
 type usageMonitorView struct {
 	ops.UsageMonitor
-	WorkerName     string
-	NativeLabel    string
-	Mode           string
-	CanMark        bool
-	CanMaintain    bool
-	ResumeBinding  string
-	customEndpoint bool
+	WorkerName       string
+	NativeLabel      string
+	Mode             string
+	CanMark          bool
+	CanMaintain      bool
+	ReviewURL        string
+	ResumeBinding    string
+	OfferPrivate     bool
+	FirstAccount     bool
+	UpdateHint       string
+	ProcessHint      string
+	hasStart, recent bool
+	customEndpoint   bool
 }
 
 type usageMonitors struct {
@@ -31,7 +39,56 @@ type usageMonitors struct {
 	MonitorAlerts     []usageMonitorView
 }
 
-func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows ops.UsageListResult) usageMonitors {
+// The owner sees all saved monitors alongside one page of potential sessions.
+// Read a bounded number of missing live rows from Hub storage. A session name
+// narrows the lookup, but only the original session ID may supply evidence.
+func (p *usagePage) readOffPageMonitorSessions(r *http.Request, c OpCaller, owner, focus string) map[usageMonitorKey]bool {
+	const maxLookups = 4
+	eligibleWorker := make(map[string]bool)
+	for _, w := range p.Workers {
+		eligibleWorker[w.ID] = w.OwnerID == owner && w.Online && !w.Pending &&
+			proto.HasFeature(w.Features, proto.FeatureUsageMonitorV1) && slices.Contains(w.Ops, ops.OpWorkerUsage)
+	}
+	present := make(map[usageMonitorKey]bool)
+	for _, row := range p.Rows.Sessions {
+		present[usageMonitorKey{row.WorkerID, row.ID}] = true
+	}
+	var missing []ops.UsageMonitor
+	for _, m := range p.Rows.Monitors {
+		if !eligibleWorker[m.WorkerID] || m.LoginRequired || m.Status == "forbidden" || m.Status == "paused" && m.NextCheck == 0 ||
+			present[usageMonitorKey{m.WorkerID, m.SessionID}] || !ops.ValidSessionName(m.Name) {
+			continue
+		}
+		missing = append(missing, m)
+		if m.SessionID == focus {
+			last := len(missing) - 1
+			missing[0], missing[last] = missing[last], missing[0]
+		}
+	}
+	review := make(map[usageMonitorKey]bool)
+	for i, m := range missing {
+		key := usageMonitorKey{m.WorkerID, m.SessionID}
+		if i >= maxLookups {
+			review[key] = true
+			continue
+		}
+		var live ops.UsageListResult
+		args := ops.UsageListArgs{Section: "sessions", WorkerID: m.WorkerID, LiveSession: m.Name, Limit: 2}
+		if err := c.CallOp(r, ops.OpUsageList, args, &live); err != nil {
+			review[key] = true
+			continue
+		}
+		for _, row := range live.Sessions {
+			if row.WorkerID == m.WorkerID && row.ID == m.SessionID && row.Name == m.Name && row.StoppedAt == nil {
+				p.Rows.Sessions = append(p.Rows.Sessions, row)
+				break
+			}
+		}
+	}
+	return review
+}
+
+func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows ops.UsageListResult, review map[usageMonitorKey]bool) usageMonitors {
 	if !private || owner == "" {
 		return usageMonitors{}
 	}
@@ -55,7 +112,9 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 				AuthMode: row.AuthMode, Provider: row.Provider,
 			},
 			WorkerName: worker.Name, NativeLabel: row.NativeLabel, CanMark: true,
-			Mode: usageMonitorMode(row, worker), customEndpoint: row.CustomEndpoint || row.Endpoint != "",
+			hasStart: row.StartedAt != nil, recent: freshMonitorRow(row, rows.AsOf),
+			OfferPrivate: canOfferPrivatePrompt(row, worker, rows.AsOf),
+			Mode:         usageMonitorMode(row, worker), customEndpoint: row.CustomEndpoint || row.Endpoint != "",
 		}
 	}
 
@@ -75,10 +134,23 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		}
 		if canResumeUsageMonitor(monitor, current, worker) {
 			view.ResumeBinding = current.Binding
+			view.FirstAccount = monitor.AccountID == ""
+			view.AccountID = current.AccountID
 			view.NativeLabel = current.NativeLabel
+			view.OfferPrivate = current.OfferPrivate
 		}
-		view.CanMaintain = monitor.AuthMode == "subscription" && monitor.AccountID != "" && monitor.Binding != "" &&
-			proto.HasFeature(worker.Features, proto.FeatureUsageMaintenanceV1) && !view.Retired() && !monitor.LoginRequired
+		view.ProcessHint = monitorProcessHint(view, current, worker)
+		if review[key] {
+			view.ProcessHint = "Review current session"
+			view.ReviewURL = usageURL("monitors", monitor.WorkerID, "", "") + "&review=" + url.QueryEscape(monitor.SessionID) + "#usage-monitor-" + url.PathEscape(monitor.SessionID)
+		}
+		if view.Status == "not_shared" && view.NextCheck > 0 && !view.PrivatePrompt && !view.LoginRequired &&
+			view.ProcessHint == "" && current.OfferPrivate && ops.ValidUUIDv7(view.Revision) {
+			view.OfferPrivate = true
+			view.ResumeBinding = current.Binding
+		}
+		view.UpdateHint = monitorUpdateHint(view, current, worker)
+		view.CanMaintain = view.UpdateHint == ""
 		monitors.sessions[key] = view
 		monitors.SavedMonitors = append(monitors.SavedMonitors, view)
 		if monitor.LoginRequired && !view.Retired() {
@@ -93,21 +165,95 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 	return monitors
 }
 
+func freshMonitorRow(row ops.UsageSessionRow, asOf int64) bool {
+	return asOf > 0 && row.LastSeen > 0 && row.LastSeen >= asOf-(10*time.Minute).Milliseconds()
+}
+
+func canOfferPrivatePrompt(row ops.UsageSessionRow, worker ops.WorkerInfo, asOf int64) bool {
+	return worker.Online && !worker.Pending && proto.HasFeature(worker.Features, proto.FeatureUsagePrivateMonitorV1) &&
+		proto.HasFeature(worker.Features, proto.FeatureUsageMonitorV1) && slices.Contains(worker.Ops, ops.OpWorkerUsage) && slices.Contains(worker.Ops, ops.OpSendText) &&
+		row.Harness == "claude" && row.Provider == "Anthropic" && row.AuthMode == "subscription" && row.NativeLabel != "" &&
+		row.MonitorBinding != "" && row.AccountID != "" && !row.CustomEndpoint && row.Endpoint == "" && freshMonitorRow(row, asOf)
+}
+
 func canResumeUsageMonitor(saved ops.UsageMonitor, current usageMonitorView, worker ops.WorkerInfo) bool {
-	if saved.Status != "changed" && saved.Status != "reselect" || saved.NextCheck != 0 ||
-		saved.LoginRequired || saved.AutoUpdate || saved.Binding == "" || saved.NativeLabel == "" ||
-		!ops.ValidUUIDv7(saved.Revision) || !current.CanMark || current.customEndpoint ||
-		!worker.Online || worker.Pending || !proto.HasFeature(worker.Features, proto.FeatureUsageMonitorV1) ||
-		!slices.Contains(worker.Ops, ops.OpWorkerUsage) {
+	survived := saved.Status == "ended" && current.hasStart && saved.AccountID != "" && saved.Binding != "" && saved.Binding == current.Binding
+	if saved.Status != "changed" && saved.Status != "reselect" && !survived || saved.NextCheck != 0 ||
+		saved.LoginRequired || saved.AutoUpdate || !ops.ValidUUIDv7(saved.Revision) ||
+		!current.CanMark || current.customEndpoint || !worker.Online || worker.Pending ||
+		!proto.HasFeature(worker.Features, proto.FeatureUsageMonitorV1) || !slices.Contains(worker.Ops, ops.OpWorkerUsage) {
 		return false
 	}
 	supported := current.Harness == "claude" && current.Provider == "Anthropic" ||
 		current.Harness == "codex" && current.Provider == "OpenAI"
-	return supported && saved.AuthMode == "subscription" && current.AuthMode == saved.AuthMode &&
-		saved.WorkerID == current.WorkerID && saved.SessionID == current.SessionID &&
-		saved.Name != "" && current.Name == saved.Name && current.Harness == saved.Harness &&
-		current.Provider == saved.Provider && current.AccountID != "" && current.AccountID == saved.AccountID &&
-		current.Binding != "" && current.NativeLabel != ""
+	if !supported || saved.WorkerID != current.WorkerID || saved.SessionID != current.SessionID ||
+		saved.Name == "" || current.Name != saved.Name || current.Harness != saved.Harness ||
+		current.AuthMode != "subscription" || current.AccountID == "" || current.NativeLabel == "" || current.Binding == "" {
+		return false
+	}
+	if saved.AccountID == "" {
+		return current.recent && (saved.Provider == "" || saved.Provider == current.Provider) &&
+			(saved.Binding == "" || saved.Binding == current.Binding) &&
+			(saved.AuthMode == "" || saved.AuthMode == "unknown" || saved.AuthMode == "subscription")
+	}
+	return saved.NativeLabel != "" && saved.AuthMode == current.AuthMode &&
+		saved.Provider == current.Provider && current.AccountID == saved.AccountID
+}
+
+// Explain the missing evidence separately from any measurements received
+// through the account collector. A fresh quota is not a process identity.
+func monitorProcessHint(saved, current usageMonitorView, worker ops.WorkerInfo) string {
+	switch {
+	case !worker.Online:
+		return "Worker offline"
+	case worker.Pending:
+		return "Worker approval pending"
+	case !proto.HasFeature(worker.Features, proto.FeatureUsageMonitorV1) || !slices.Contains(worker.Ops, ops.OpWorkerUsage):
+		return "Update the Worker"
+	case !current.CanMark:
+		return "Session not detected"
+	case current.customEndpoint || current.AuthMode == "api":
+		return "Passive tracking only"
+	case saved.AccountID != "" && current.AccountID != "" && current.AccountID != saved.AccountID:
+		return "Account differs"
+	case current.AccountID == "" || current.NativeLabel == "" || current.AuthMode != "subscription":
+		return "Waiting for account verification"
+	case current.Binding == "":
+		return "Waiting for process verification"
+	case current.Name != saved.Name || current.Harness != saved.Harness || current.Provider != saved.Provider || current.Binding != saved.Binding:
+		return "Session changed"
+	case !current.recent:
+		return "Waiting for a fresh scan"
+	}
+	return ""
+}
+
+func monitorUpdateHint(saved, current usageMonitorView, worker ops.WorkerInfo) string {
+	supported := saved.Harness == "claude" && saved.Provider == "Anthropic" || saved.Harness == "codex" && saved.Provider == "OpenAI"
+	switch {
+	case saved.ReviewURL != "":
+		return "Off until reviewed"
+	case saved.FirstAccount:
+		return "Select an account first"
+	case saved.ResumeBinding != "" && saved.Retired():
+		return "Resume to enable updates"
+	case saved.LoginRequired:
+		return "Sign in to enable updates"
+	case saved.ProcessHint == "Account differs":
+		return "Review the new login"
+	case saved.ProcessHint == "Waiting for process verification":
+		return "Check the Worker version"
+	case saved.ProcessHint != "":
+		return saved.ProcessHint
+	case saved.Retired() || saved.NextCheck == 0:
+		return "Choose the current session"
+	case !proto.HasFeature(worker.Features, proto.FeatureUsageMaintenanceV1):
+		return "Update the Linux Worker"
+	case saved.AccountID == "" || current.AccountID != saved.AccountID || saved.AuthMode != "subscription" || saved.Binding == "" ||
+		!supported:
+		return "Verified subscription required"
+	}
+	return ""
 }
 
 func usageMonitorMode(row ops.UsageSessionRow, worker ops.WorkerInfo) string {
@@ -139,9 +285,9 @@ func (p usagePage) MonitorPrompt() string { return ops.UsageMonitorPrompt }
 // another process or account cannot reactivate the original selection.
 func (m usageMonitorView) Retired() bool {
 	switch m.Status {
-	case "ended", "reselect", "changed", "forbidden":
+	case "reselect", "changed", "forbidden":
 		return true
-	case "paused":
+	case "ended", "paused":
 		return m.NextCheck == 0
 	}
 	return false
@@ -173,6 +319,12 @@ func (m usageMonitorView) StatusLabel() string {
 	case "exhausted":
 		return "Reported quota is exhausted"
 	case "ended":
+		if m.ResumeBinding != "" {
+			return "Monitoring stopped"
+		}
+		if m.NextCheck > 0 {
+			return "Waiting for session"
+		}
 		return "Session ended"
 	case "offline":
 		return "Worker is offline"
@@ -196,7 +348,10 @@ func (m usageMonitorView) StatusLabel() string {
 	case "busy":
 		return "Session is busy"
 	case "not_shared":
-		return "Read-only monitoring"
+		if m.PrivatePrompt {
+			return "Input paused by Worker policy"
+		}
+		return "Quota monitoring"
 	case "unavailable":
 		return "Refresh check unavailable"
 	case "no_exporter":
@@ -225,13 +380,19 @@ func (m usageMonitorView) StatusHint() string {
 		if m.Retired() {
 			return "Select again"
 		}
-	case "changed", "reselect":
+	case "changed", "reselect", "ended":
+		if m.FirstAccount {
+			return "Confirm current account"
+		}
 		if m.ResumeBinding != "" {
 			return "Account verified"
 		}
-		return "Check current session"
+		return m.ProcessHint
 	case "not_shared":
-		return "Prompts off"
+		if m.PrivatePrompt {
+			return "Check local policy"
+		}
+		return "Refresh prompts off"
 	case "unavailable":
 		return "Will retry"
 	}
@@ -239,6 +400,9 @@ func (m usageMonitorView) StatusHint() string {
 }
 
 func (m usageMonitorView) StatusHelp() string {
+	if m.ReviewURL != "" {
+		return "Review this saved session to check its current process and account."
+	}
 	if m.LoginRequired && !m.Retired() {
 		return ""
 	}
@@ -247,13 +411,25 @@ func (m usageMonitorView) StatusHelp() string {
 		if m.Retired() {
 			return "Remove this saved monitor and choose the intended session again. A restored backup cannot authorize automatic updates."
 		}
-	case "changed", "reselect":
+	case "changed", "reselect", "ended":
+		if m.FirstAccount {
+			return "The original selection had no verified login. Select the account shown here to begin monitoring this session. Automatic updates stay off."
+		}
 		if m.ResumeBinding != "" {
 			return "The session and verified account match. Resume monitoring to use the current process. Automatic updates stay off."
 		}
+		switch m.ProcessHint {
+		case "Waiting for process verification", "Waiting for account verification", "Waiting for a fresh scan":
+			return "Keep the signed-in session open on the updated Linux Worker. Refresh to check for a verified process. You can resume here when it matches."
+		case "Worker offline":
+			return "Reconnect the Worker. This selection stays saved."
+		}
 		return "Check the live session and account in Usage → Sessions. To monitor a different session or subscription, remove this monitor and choose the intended session."
 	case "not_shared":
-		return "The session's access policy blocks refresh prompts. Native quota checks run separately when available."
+		if m.PrivatePrompt {
+			return "Private refresh is enabled. Check the Worker connection, pause and preview-only settings. Console sharing can stay off."
+		}
+		return "Native quota checks run separately when available. This selection does not allow refresh prompts in the private console. You can still enable supported harness updates."
 	case "unavailable":
 		return "The Hub will retry when it can verify the current session."
 	}
@@ -274,6 +450,9 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "busy":
 		return "Waiting for a safe time to update and restart"
 	case "installed":
+		if m.Harness == "codex" {
+			return "Update installed. A live Codex conversation keeps its current version until you restart it."
+		}
 		return "Update installed. Waiting for a verified restart."
 	case "resumed":
 		if m.Harness == "codex" {
@@ -285,9 +464,9 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "worker_update":
 		return "Update the Worker to enable maintenance"
 	case "unsupported":
-		return "This installation cannot update automatically"
+		return "Check the installation and launch policy"
 	case "not_shared":
-		return "Waiting for the selected session to allow maintenance"
+		return "Check Worker version and policy"
 	case "signed_out":
 		return "Sign in to this subscription to resume maintenance"
 	case "changed":
@@ -317,6 +496,16 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 	args := ops.UsageMonitorSetArgs{
 		WorkerID:  r.PostForm.Get("monitor_worker"),
 		SessionID: r.PostForm.Get("monitor_session"),
+	}
+	switch choice := r.PostForm.Get("monitor_private_prompt"); choice {
+	case "yes":
+		if action := r.PostForm.Get("monitor_action"); action != "enable" && action != "resume" {
+			return "Select a current Claude Code subscription to allow private refresh."
+		}
+		args.PrivatePrompt = true
+	case "":
+	default:
+		return "Reload the monitor to review the selected refresh permission."
 	}
 	switch r.PostForm.Get("monitor_action") {
 	case "enable":

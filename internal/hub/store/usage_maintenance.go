@@ -21,7 +21,7 @@ func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a op
 		if job.NextCheck == 0 || job.Binding != a.Binding || job.AccountID != a.AccountID {
 			return ErrMonitorConflict
 		}
-		ok, err := maintenanceSelection(ctx, tx, job)
+		ok, err := maintenanceSelection(ctx, tx, job, now)
 		if err != nil {
 			return err
 		}
@@ -42,8 +42,8 @@ func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a op
 	return err
 }
 
-func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob) (bool, error) {
-	row, status, err := usageMonitorState(ctx, tx, job)
+func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time) (bool, error) {
+	row, status, err := usageMonitorState(ctx, tx, job, now)
 	if err != nil || status != "" {
 		return false, err
 	}
@@ -79,7 +79,7 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 			return e
 		}
 		job.AttemptID = ""
-		ok, e := maintenanceSelection(ctx, tx, job)
+		ok, e := maintenanceSelection(ctx, tx, job, now)
 		if e != nil {
 			return e
 		}
@@ -123,7 +123,7 @@ func (s *Store) MaintenanceCurrent(ctx context.Context, j MonitorJob, now time.T
 func (s *Store) DispatchMaintenance(ctx context.Context, j MonitorJob, now time.Time) (bool, error) {
 	var ok bool
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		active, err := maintenanceSelection(ctx, tx, j)
+		active, err := maintenanceSelection(ctx, tx, j, now)
 		if err != nil || !active {
 			return err
 		}

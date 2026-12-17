@@ -59,6 +59,9 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 	default:
 		return nil, denied
 	}
+	if target.PrivatePrompt && !expected.HasFeature(proto.FeatureUsagePrivateMonitorV1) {
+		return nil, proto.NewError(proto.CodeUnsupportedOp, "the Worker does not support private subscription checks")
+	}
 	req.admit = func(_ context.Context, on Online) (authz.Principal, error) {
 		if on.Pending || on.WorkerID != expected.WorkerID || on.OwnerID != expected.OwnerID {
 			return authz.Principal{}, denied
@@ -67,7 +70,8 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 			// A reconnect retires this attempt, never the owner's selection.
 			return authz.Principal{}, proto.NewError(proto.CodeWorkerOffline, "the monitor connection was replaced")
 		}
-		if !on.HasFeature(proto.FeatureUsageMonitorV1) || req.Op == ops.OpUsageMaintenance && !on.HasFeature(proto.FeatureUsageMaintenanceV1) {
+		if !on.HasFeature(proto.FeatureUsageMonitorV1) || req.Op == ops.OpUsageMaintenance && !on.HasFeature(proto.FeatureUsageMaintenanceV1) ||
+			target.PrivatePrompt && !on.HasFeature(proto.FeatureUsagePrivateMonitorV1) {
 			return authz.Principal{}, proto.NewError(proto.CodeUnsupportedOp, "the connected Worker does not support monitoring")
 		}
 		return req.Principal, nil

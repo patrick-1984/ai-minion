@@ -287,6 +287,10 @@ done
 }
 
 func TestLinuxUsageMonitorStaleClaude(t *testing.T) {
+	t.Run("shared", func(t *testing.T) { checkStaleClaude(t, false) })
+	t.Run("private", func(t *testing.T) { checkStaleClaude(t, true) })
+}
+func checkStaleClaude(t *testing.T, private bool) {
 	h := startShareHub(t)
 	e := &shareE2E{t: t, ph: h}
 	owner, headers := e.user("stale-monitor-owner")
@@ -296,7 +300,7 @@ func TestLinuxUsageMonitorStaleClaude(t *testing.T) {
 	for name, value := range map[string]string{
 		".credentials.json": "{}",
 		"settings.json":     `{"statusLine":{"command":"minion _claude-export"}}`,
-		"account":           `{"loggedIn":true,"authMethod":"claude.ai","accountId":"fixture-stale-claude","subscriptionType":"max"}`,
+		"account":           `{"loggedIn":true,"authMethod":"claude.ai","accountId":"fixture-stale-claude","email":"monitor@example.invalid","subscriptionType":"max"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(profile, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)
@@ -318,7 +322,11 @@ func TestLinuxUsageMonitorStaleClaude(t *testing.T) {
 		"MINION_E2E_MONITOR_PANE_READY=" + ready, "MINION_E2E_MONITOR_PANE_INPUT=" + input,
 		"/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "fixture", process, "-test.run=^TestLinuxUsageMonitorPaneFixture$",
 	}}
-	c := startControllerPanes(t, h, owner, "stale-monitor-live", "all", bin, profileWorkerBinary(t), false, []controllerPane{pane})
+	sharing := "all"
+	if private {
+		sharing = "none"
+	}
+	c := startControllerPanes(t, h, owner, "stale-monitor-live", sharing, bin, profileWorkerBinary(t), false, []controllerPane{pane})
 	e.wid = c.wid
 	socket, _, _ := strings.Cut(c.tmux[c.panes[session]], ",")
 	host, err := tmux.New(socket)
@@ -326,6 +334,9 @@ func TestLinuxUsageMonitorStaleClaude(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacy := !host.Version().AtLeast(3, 1)
+	if private && legacy {
+		t.Skip("private monitor input requires tmux 3.1 or later")
+	}
 
 	get := func() ops.UsageListResult {
 		t.Helper()
@@ -407,7 +418,7 @@ func TestLinuxUsageMonitorStaleClaude(t *testing.T) {
 
 	markedAt := time.Now().UnixMilli()
 	code, body := h.do("POST", "/api/v1/ops/"+ops.OpUsageMonitorSet, ops.UsageMonitorSetArgs{
-		WorkerID: c.wid, SessionID: row.ID, AccountID: row.AccountID, Binding: row.MonitorBinding, Enabled: true,
+		WorkerID: c.wid, SessionID: row.ID, AccountID: row.AccountID, Binding: row.MonitorBinding, Enabled: true, PrivatePrompt: private,
 	}, headers)
 	var enabled ops.UsageMonitorSetResult
 	if code != 200 || json.Unmarshal([]byte(body), &enabled) != nil || !enabled.Enabled {
@@ -443,6 +454,11 @@ func TestLinuxUsageMonitorStaleClaude(t *testing.T) {
 	for {
 		got, err := os.ReadFile(input)
 		if string(got) == ops.UsageMonitorPrompt+"\n" && err == nil {
+			if private {
+				if code, _ := e.read(headers, ops.OpSessionCapture, session); code != 403 {
+					t.Fatalf("private refresh changed console permission: %d", code)
+				}
+			}
 			break
 		}
 		if (err != nil && !errors.Is(err, fs.ErrNotExist)) || len(got) != 0 || time.Now().After(deadline) {

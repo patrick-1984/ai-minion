@@ -416,3 +416,125 @@ func TestClaudeUltraRecoveryBoundaries(t *testing.T) {
 		})
 	}
 }
+
+// A successful chat or profile scan is not a quota. Once a temporary failure
+// clears, the next native check can recover without a session prompt.
+func TestClaudeTemporaryFailureRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		status           string
+		cooldown         time.Duration
+		recover, refresh bool
+	}{
+		{"unavailable", 0, true, false}, {"unavailable", 0, true, true},
+		{"rate_limited", time.Hour, false, true}, {"unavailable", time.Hour, false, true},
+		{"unsupported", 0, false, true},
+	} {
+		name := tc.status + tc.cooldown.String()
+		if tc.refresh {
+			name += "_refreshed"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTest(t)
+			start := time.Now().Add(-30 * time.Minute).Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "reader", 1, start)
+			workers := []ops.WorkerInfo{{ID: f.workerID, OwnerID: f.owner, Online: true}}
+			save := func(at time.Time) {
+				saveClaudeDiscovery(t, s, f, at, func(r *ops.UsageReport) { r.Accounts[0].Plan = "ultra" })
+			}
+			save(start.Add(time.Second))
+			claim := func(at time.Time, want bool) UsageLease {
+				t.Helper()
+				l, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at, true)
+				if err != nil || (l.ID != "") != want {
+					t.Fatalf("lease after %v: got=%v want=%v err=%v", at.Sub(start), l.ID != "", want, err)
+				}
+				return l
+			}
+			at := start.Add(2 * time.Second)
+			l := claim(at, true)
+			if _, err := s.db.ExecContext(ctx, "UPDATE usage_collectors SET failures=7 WHERE account_id=?", l.AccountID); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.CompleteUsagePoll(ctx, l, nil, tc.status, tc.cooldown, at); err != nil {
+				t.Fatal(err)
+			}
+			// A rediscovered profile also heals the old delay. Exercise the
+			// normal scheduler without inventory or a manual request as well.
+			if tc.refresh {
+				save(at.Add(time.Minute))
+				if _, err := s.SetUsageCollector(ctx, workers, ops.UsageCollectorSetArgs{AccountID: l.AccountID, KeepSource: true, Start: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			claim(at.Add(5*time.Minute-time.Millisecond), false)
+			retry := claim(at.Add(6*time.Minute), tc.recover)
+			if !tc.recover {
+				return
+			}
+			claim(at.Add(6*time.Minute), false)
+			q := f.report.Accounts[0]
+			q.Source, q.SourceSessionID, q.Plan = "claude-usage", "", "ultra"
+			q.ObservedAt = at.Add(6 * time.Minute).UnixMilli()
+			q.Windows = []ops.UsageWindow{{Scope: "general", Period: "rolling", UsedPercent: new(7.0), DurationMS: new((7 * 24 * time.Hour).Milliseconds())}}
+			if err := s.CompleteUsagePoll(ctx, retry, &q, "ready", 0, time.UnixMilli(q.ObservedAt)); err != nil {
+				t.Fatal(err)
+			}
+			out, err := s.ReadUsage(ctx, workers, f.owner, ops.UsageListArgs{Section: "accounts"}, time.UnixMilli(q.ObservedAt))
+			if err != nil || len(out.Accounts) != 1 || out.Accounts[0].Collector == nil || out.Accounts[0].Collector.Status != "ready" || out.Accounts[0].Source != "claude-usage" {
+				t.Fatalf("missing verified retry: %+v %v", out.Accounts, err)
+			}
+		})
+	}
+}
+
+func TestClaudeLegacyUnavailableCollectorRecoversOnCurrentInventory(t *testing.T) {
+	for _, name := range []string{"same profile", "passive session", "no session", "custom endpoint", "old evidence", "cached label", "provider hold", "different profile"} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			start := time.Now().Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "observer", 1, start)
+			saveClaudeDiscovery(t, s, f, start.Add(time.Second), nil)
+			at := start.Add(2 * time.Second)
+			j, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at, true)
+			if err != nil || j.ID == "" {
+				t.Fatal("missing initial poll")
+			}
+			status := "unavailable"
+			if name == "provider hold" {
+				status = "rate_limited"
+			}
+			if _, err := s.db.ExecContext(ctx, "UPDATE usage_collectors SET status=?,lease_id='',lease_until=0,next_due=?,failures=8 WHERE account_id=?", status, at.Add(6*time.Hour).UnixMilli(), j.AccountID); err != nil {
+				t.Fatal(err)
+			}
+			workers := []ops.WorkerInfo{{ID: f.workerID, OwnerID: f.owner, Online: true}}
+			if name == "passive session" {
+				if _, err := s.SetUsageCollector(ctx, workers, ops.UsageCollectorSetArgs{AccountID: j.AccountID, WorkerID: f.workerID, SessionID: f.args().SessionID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saveClaudeDiscovery(t, s, f, at.Add(time.Minute), func(r *ops.UsageReport) {
+				switch name {
+				case "custom endpoint":
+					r.Sessions[0].CustomEndpoint = true
+				case "cached label":
+					r.Accounts[0].NativeLabel = ""
+				case "old evidence":
+					r.Accounts[0].ObservedAt = at.Add(-time.Millisecond).UnixMilli()
+				case "different profile":
+					r.Sessions[0].AccountID = ops.UsageID("other")
+				case "no session":
+					r.Sessions = nil
+				}
+			})
+			if got, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at.Add(5*time.Minute-time.Millisecond), true); err != nil || got.ID != "" {
+				t.Fatal("shortened five minute minimum")
+			}
+			got, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at.Add(6*time.Minute), true)
+			if err != nil || (got.ID != "") != (name == "same profile") {
+				t.Fatalf("wrong recovery decision: granted=%v err=%v", got.ID != "", err)
+			}
+		})
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	_ "time/tzdata" // The minimal Hub image need not contain the IANA database.
 	"unicode"
 	"unicode/utf8"
 
@@ -18,6 +19,16 @@ import (
 )
 
 const usagePath = "/usage"
+
+// Keep the clock consistent across Workers, page fragments and clients.
+// Use the date of the reading to choose the correct daylight saving offset.
+var usageZone = func() *time.Location {
+	zone, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		panic(err) // The zone is included in the embedded database.
+	}
+	return zone
+}()
 
 type usageView struct {
 	Label, URL string
@@ -138,21 +149,37 @@ type usageWindowView struct {
 	Elapsed, Projected, Unit, RemainingPercent    string
 }
 
+const usageLimitPreviewSize = 3
+
+func (c usageAccountCard) PreviewWindows() []usageWindowView {
+	return c.LiveWindows[:min(len(c.LiveWindows), usageLimitPreviewSize)]
+}
+
+func (c usageAccountCard) MoreWindows() int {
+	return max(0, len(c.LiveWindows)-usageLimitPreviewSize)
+}
+
 func (p usagePage) At(ms int64) string { return p.Time(&ms) }
 
 func (p usagePage) Time(ms *int64) string {
 	if ms == nil || *ms == 0 {
 		return "Unknown"
 	}
-	return time.UnixMilli(*ms).UTC().Format("Jan 2, 2006 15:04 UTC")
+	return time.UnixMilli(*ms).In(usageZone).Format("2 Jan 2006, 15:04 MST")
 }
 
 func (p usagePage) Millis(ms int64) string { return p.Time(&ms) }
 
 // Checked and CheckedMs render a moment of a check as a <time> element.
-func (p usagePage) Checked(ms *int64) template.HTML { return checkedTime(ms, "Never") }
+func (p usagePage) Checked(ms *int64) template.HTML {
+	if ms == nil || *ms == 0 {
+		return "Never"
+	}
+	stamp := time.UnixMilli(*ms).In(usageZone).Format(time.RFC3339)
+	return template.HTML(`<time datetime="` + stamp + `" data-usage-time>` + p.Time(ms) + `</time>`)
+}
 
-func (p usagePage) CheckedMs(ms int64) template.HTML { return checkedTime(&ms, "Never") }
+func (p usagePage) CheckedMs(ms int64) template.HTML { return p.Checked(&ms) }
 
 // LastChecked is the newest observation of the data on display, not the
 // moment the Hub read its store: a page load never counts as a check. It is
@@ -161,7 +188,7 @@ func (p usagePage) LastChecked() *int64 {
 	var newest int64
 	note := func(ms int64) { newest = max(newest, ms) }
 	for _, a := range p.Accounts {
-		note(a.Account.ObservedAt)
+		note(a.CheckTime())
 	}
 	for _, a := range p.Rows.Accounts {
 		note(a.ObservedAt)
@@ -233,16 +260,33 @@ func (p usagePage) Period(kind string, ms *int64) string {
 	return fmt.Sprintf("%g minutes · %s", float64(*ms)/60000, label)
 }
 
-// usageWindowTitle names a limit for people: the window ("5-hour limit",
-// "Weekly limit") and, for a model-specific scope, the scope before it. The
-// producer's own ids ("codex.primary") stay in the data, not on screen.
-func usageWindowTitle(w ops.UsageWindow) string {
+// usageWindowTitle combines the provider's allowance and its period.
+func usageWindowTitle(provider string, w ops.UsageWindow) string {
 	name := ops.UsageLimitName(w.DurationMS, w.Period)
+	if ops.UsageProvider(provider) == "Anthropic" {
+		switch w.Scope {
+		case "general", "five_hour", "weekly", "seven_day":
+			return "All models \u00b7 " + name
+		case "seven_day_opus":
+			return "Opus models \u00b7 Weekly limit"
+		case "seven_day_sonnet":
+			return "Sonnet models \u00b7 Weekly limit"
+		case "seven_day_oauth_apps":
+			return "OAuth apps \u00b7 Weekly limit"
+		}
+		if model, ok := strings.CutPrefix(w.Scope, "model "); ok && model != "" {
+			return model + " \u00b7 " + name
+		}
+	}
 	switch strings.ToLower(w.Scope) {
 	case "", "general", "primary", "secondary", "codex.primary", "codex.secondary", "codex", "five_hour", "weekly", "seven_day":
 		return name
 	}
 	return w.Scope + " · " + name
+}
+
+func (p usagePage) LimitGroupTitle(g ops.UsageWindowGroup) string {
+	return usageWindowTitle(g.Provider, ops.UsageWindow{Scope: g.Scope, Period: g.Period, DurationMS: g.DurationMS})
 }
 
 func usageLabel(value string) string {
@@ -577,7 +621,13 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	if err := c.CallOp(r, ops.OpUsageList, args, &p.Rows); err != nil {
 		return nil, err
 	}
-	p.usageMonitors = newUsageMonitors(p.Private, u.ID, p.Workers, p.Rows)
+	var review map[usageMonitorKey]bool
+	focus := q.Get("review")
+	paginatedMonitors := p.Private && section == "monitors" && (args.After != "" || p.Rows.Next != "")
+	if paginatedMonitors {
+		review = p.readOffPageMonitorSessions(r, c, u.ID, focus)
+	}
+	p.usageMonitors = newUsageMonitors(p.Private, u.ID, p.Workers, p.Rows, review)
 	accounts, next := p.Rows.Accounts, p.Rows.Next
 	switch section {
 	case "workers":
@@ -598,6 +648,9 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 		}
 	}
 	p.RefreshURL = usageURL(section, p.WorkerID, p.BucketID, q.Get("after"))
+	if paginatedMonitors && focus != "" {
+		p.RefreshURL += "&review=" + url.QueryEscape(focus)
+	}
 	if section == "overview" {
 		var subscriptions ops.UsageListResult
 		args.Section, args.SubscriptionOnly = "accounts", true
@@ -708,8 +761,8 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 				live = append(live, w)
 			}
 		}
-		card.Windows = p.WindowViews(a.Windows, a.ObservedAt)
-		card.LiveWindows = p.WindowViews(live, a.ObservedAt)
+		card.Windows = p.WindowViews(a.Windows, a.ObservedAt, a.Provider)
+		card.LiveWindows = p.WindowViews(live, a.ObservedAt, a.Provider)
 		if a.Collector != nil && a.Source == "claude-usage" && a.Collector.Status == "ready" && a.Collector.LastProbe != nil &&
 			*a.Collector.LastProbe > a.ObservedAt && *a.Collector.LastProbe >= p.Rows.AsOf-ops.UsageMeterMaxAge.Milliseconds() {
 			card.Freshness = "Unchanged"
@@ -734,13 +787,13 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 	return card
 }
 
-func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64) []usageWindowView {
+func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64, provider string) []usageWindowView {
 	now := time.UnixMilli(p.Rows.AsOf)
 	views := make([]usageWindowView, 0, len(windows))
 	for _, w := range windows {
 		measured := w.MeasurementTime(observedAt)
 		stale := now.Sub(time.UnixMilli(measured)) > ops.UsageMeterMaxAge
-		view := usageWindowView{Measured: p.At(measured), Title: usageWindowTitle(w), Scope: w.Scope, Period: p.Period(w.Period, w.DurationMS), Used: p.Percent(w.UsedPercent), Reset: p.Time(w.ResetsAt), Unit: w.Unit}
+		view := usageWindowView{Measured: p.At(measured), Title: usageWindowTitle(provider, w), Scope: w.Scope, Period: p.Period(w.Period, w.DurationMS), Used: p.Percent(w.UsedPercent), Reset: p.Time(w.ResetsAt), Unit: w.Unit}
 		view.ResetBrief = "Unknown"
 		if w.ResetsAt != nil {
 			view.ResetBrief = p.ShortTime(*w.ResetsAt)
@@ -818,10 +871,13 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 				message = "Monitoring stopped."
 			case "resume":
 				message = "Monitoring resumed. Automatic updates are off."
+				if r.PostFormValue("monitor_private_prompt") == "yes" {
+					message = "Private refresh allowed for this monitor. Console sharing is unchanged."
+				}
 			case "maintenance":
 				message = "Automatic harness update and restart turned off."
 				if r.PostFormValue("monitor_auto_update") == "yes" {
-					message = "Automatic harness update and restart enabled."
+					message = "Automatic harness update and restart enabled. The Worker will check compatibility and report the result here."
 				}
 			}
 			w.Header().Set("HX-Trigger", "usage-monitor-changed")
@@ -957,7 +1013,11 @@ func usageRefreshThen(w http.ResponseWriter, r *http.Request, c OpCaller, done f
 		writeResultError(w, "That Worker is not available to refresh.")
 		return
 	}
-	inventory := r.PostFormValue("view") == "workers"
+	view := r.PostFormValue("view")
+	inventory := view == "workers"
+	// Refresh on the account and monitor views must also retry local
+	// profile discovery. The separate native lease controls quota polling.
+	rediscover := inventory || view == "monitors" || view == "overview" || view == "accounts"
 	before := map[string]int64{}
 	if inventory {
 		// A Worker counts as refreshed only when the Hub records an inventory
@@ -1003,7 +1063,7 @@ func usageRefreshThen(w http.ResponseWriter, r *http.Request, c OpCaller, done f
 		go func() {
 			defer func() { <-sem; wg.Done() }()
 			var report ops.UsageReport
-			err := c.CallOp(r, ops.OpWorkerUsage, ops.WorkerUsageArgs{WorkerID: wk.ID, Inventory: inventory, Fresh: inventory}, &report)
+			err := c.CallOp(r, ops.OpWorkerUsage, ops.WorkerUsageArgs{WorkerID: wk.ID, Inventory: rediscover, Fresh: rediscover}, &report)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -1042,7 +1102,7 @@ func usageRefreshThen(w http.ResponseWriter, r *http.Request, c OpCaller, done f
 
 // usageQueueQuota handles Refresh's native quota queries. With an account in
 // the form (the account card) it queues that account; on the Subscriptions
-// view it queues every displayed subscription account that can run one. The
+// or Accounts view it queues eligible native collectors. The
 // Hub schedules and rate limits the queries; the collector source is read from
 // the stored settings, never from the page. Other refreshes return no text.
 func usageQueueQuota(r *http.Request, c OpCaller) string {
@@ -1052,7 +1112,7 @@ func usageQueueQuota(r *http.Request, c OpCaller) string {
 	if account := r.PostFormValue("account"); account != "" {
 		return usageQueueAccount(r, c, account)
 	}
-	if r.PostFormValue("view") != "overview" {
+	if view := r.PostFormValue("view"); view != "overview" && view != "accounts" {
 		return ""
 	}
 	var rows ops.UsageListResult
@@ -1081,11 +1141,11 @@ func usageQueueQuota(r *http.Request, c OpCaller) string {
 	case failure != "":
 		return " Some quota queries were not queued: " + failure + "."
 	case queued+limited == 0:
-		return " No displayed account has a background quota query; quota arrives with the sessions that report it."
+		return " No native query is available for these accounts. The Hub can still receive limits from running sessions."
 	case limited > 0:
-		return " " + strconv.Itoa(queued) + " quota queries queued, " + strconv.Itoa(limited) + " rate-limited."
+		return " " + strconv.Itoa(queued) + " quota queries queued, " + strconv.Itoa(limited) + " waiting for their next eligible check."
 	}
-	return " " + strconv.Itoa(queued) + " quota " + map[bool]string{true: "query is", false: "queries are"}[queued == 1] + " queued and run at the next collection round."
+	return " " + strconv.Itoa(queued) + " quota " + map[bool]string{true: "query is", false: "queries are"}[queued == 1] + " queued for the next check."
 }
 
 func usageQueueAccount(r *http.Request, c OpCaller, account string) string {
@@ -1094,10 +1154,13 @@ func usageQueueAccount(r *http.Request, c OpCaller, account string) string {
 		return " The quota query was not queued: " + failureText(err) + "."
 	}
 	if !res.CanStart || res.Mode != "native_background" {
-		return " This account's quota arrives with the sessions that report it; there is no background query to run."
+		return " This account has no background query. It receives readings from running sessions."
 	}
 	if res.NextDue != nil && *res.NextDue > refreshNow().UnixMilli() {
-		return " The quota query is rate-limited until " + usagePage{}.Time(res.NextDue) + "."
+		if res.Status == "rate_limited" {
+			return " The quota query is rate-limited until " + usagePage{}.Time(res.NextDue) + "."
+		}
+		return " Next eligible quota check " + usagePage{}.Time(res.NextDue) + "."
 	}
 	return " The quota query is queued and runs at the next collection round."
 }
@@ -1159,15 +1222,30 @@ func (p usagePage) ShortTime(ms int64) string {
 	if ms <= 0 {
 		return "Unknown"
 	}
-	return time.UnixMilli(ms).UTC().Format("Jan 2, 15:04 UTC")
+	return time.UnixMilli(ms).In(usageZone).Format("2 Jan 15:04 MST")
 }
 
-func (a usageAccountCard) ShortTime() string {
+func (a usageAccountCard) CheckTime() int64 {
 	at := a.Account.ObservedAt
 	if c := a.Account.Collector; c != nil && c.LastProbe != nil {
 		at = max(at, *c.LastProbe)
 	}
-	return (usagePage{}).ShortTime(at)
+	return at
+}
+
+func (a usageAccountCard) ShortTime() string {
+	return (usagePage{}).ShortTime(a.CheckTime())
+}
+
+// A refreshed login is not a new account limit. Show the real collector
+// deadline instead of implying another chat message is required.
+func (a usageAccountCard) NextRead() string {
+	c := a.Account.Collector
+	if c == nil || c.Mode != "native_background" || !c.CanStart || c.PreferredSession != "" || c.NextDue == nil ||
+		c.Status == "querying" || c.Status == "unsupported" || c.Status == "account_changed" || *c.NextDue <= 0 {
+		return ""
+	}
+	return "Next eligible check " + (usagePage{}).ShortTime(*c.NextDue)
 }
 
 func (a usageAccountCard) SourceLabel() string {
@@ -1206,7 +1284,7 @@ func usageMissingLimits(a ops.UsageAccountRow) (string, string) {
 		case c.Status == "querying" || c.Status == "leased":
 			return "Checking limits", "The Worker is querying this profile. A login alone does not establish a quota."
 		case c.CanStart && c.Status == "unavailable":
-			return "Limits unavailable", "The last native query returned no usable limits. Check the subscription in the harness. The Hub will retry."
+			return "Limits unavailable", "The last query returned no usable limits. The Hub retries automatically while this profile is active. You do not need to send a message."
 		case c.CanStart && c.Status != "unsupported":
 			return "Awaiting limits", "The next eligible check will ask the matching Worker for this subscription's limits."
 		}

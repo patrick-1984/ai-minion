@@ -243,7 +243,7 @@ func TestUsageWindowTitleIsHumanReadable(t *testing.T) {
 		{ops.UsageWindow{Scope: "codex.secondary", Period: "rolling", DurationMS: &five}, "5-hour limit"},
 		{ops.UsageWindow{Scope: "claude-opus", Period: "rolling", DurationMS: &week}, "claude-opus · Weekly limit"},
 	} {
-		if got := usageWindowTitle(c.w); got != c.want {
+		if got := usageWindowTitle("", c.w); got != c.want {
 			t.Errorf("%q, want %q", got, c.want)
 		}
 	}
@@ -294,7 +294,7 @@ func TestUsageShowsAbsentFiveHourLimitOnlyWithFreshProviderEvidence(t *testing.T
 		}
 		_, rest, ok := strings.Cut(body, "Anthropic · Weekly only")
 		card, _, _ := strings.Cut(rest, "</article>")
-		if !ok || !strings.Contains(card, note) || !strings.Contains(card, "<h4>Weekly limit</h4>") || strings.Contains(card, "<h4>5-hour limit</h4>") {
+		if !ok || !strings.Contains(card, note) || !strings.Contains(card, "<h4>All models \u00b7 Weekly limit</h4>") || strings.Contains(card, "5-hour limit</h4>") {
 			t.Fatalf("%s: weekly-only card should show the weekly limit and plan note: %s", view, card)
 		}
 	}
@@ -483,5 +483,30 @@ func TestUsageRestartAdviceOnlyForSilentSessionsStartedBeforeTheExporter(t *test
 	}
 	if (usagePage{}).NeedsRestart(row(&before, "")) {
 		t.Error("advice without an installed exporter")
+	}
+}
+
+func TestUsageShowsWarsawClock(t *testing.T) {
+	p := usagePage{}
+	for _, tc := range []struct{ stamp, brief, full, offset string }{
+		{"2026-12-17T23:43:00Z", "18 Dec 00:43 CET", "18 Dec 2026, 00:43 CET", "+01:00"},
+		{"2026-03-29T01:03:00Z", "29 Mar 03:03 CEST", "29 Mar 2026, 03:03 CEST", "+02:00"},
+		{"2026-10-25T00:12:00Z", "25 Oct 02:12 CEST", "25 Oct 2026, 02:12 CEST", "+02:00"},
+		{"2026-10-25T01:12:00Z", "25 Oct 02:12 CET", "25 Oct 2026, 02:12 CET", "+01:00"},
+	} {
+		stamp, err := time.Parse(time.RFC3339, tc.stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ms := stamp.UnixMilli()
+		if got := p.ShortTime(ms); got != tc.brief || p.At(ms) != tc.full {
+			t.Errorf("Warsaw time = %q, %q, want %q, %q", got, p.At(ms), tc.brief, tc.full)
+		}
+		html := string(p.CheckedMs(ms))
+		mustHave(t, html, tc.full, tc.offset, "datetime=")
+		mustNotHave(t, html, "UTC")
+	}
+	if p.Time(nil) != "Unknown" || p.Checked(nil) != "Never" {
+		t.Fatal("missing data acquired a date")
 	}
 }
