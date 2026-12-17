@@ -169,6 +169,7 @@ cli:worker	runnable=false hidden=false aliases=[]
 cli:worker access	runnable=false hidden=false aliases=[]
 cli:worker access log	runnable=true hidden=false aliases=[]
 cli:worker apk-verify	runnable=true hidden=true aliases=[]
+cli:worker codex-monitor	runnable=true hidden=false aliases=[]
 cli:worker config	runnable=false hidden=false aliases=[]
 cli:worker config set	runnable=true hidden=false aliases=[]
 cli:worker config share	runnable=true hidden=false aliases=[]
@@ -262,6 +263,8 @@ feature:session.instance.v1	internal/proto/features.go FeatureSessionInstanceV1
 feature:session.instance_id.list.v1	internal/proto/features.go FeatureSessionInstanceIDListV1
 feature:session.keep.v1	internal/proto/features.go FeatureSessionKeepV1
 feature:text.verbatim	internal/proto/features.go FeatureTextVerbatim
+feature:usage.claude_quota.v1	internal/proto/features.go FeatureClaudeQuotaV1
+feature:usage.maintenance.v1	internal/proto/features.go FeatureUsageMaintenanceV1
 feature:usage.monitor.v1	internal/proto/features.go FeatureUsageMonitorV1
 feature:usage.restricted.v1	internal/proto/diag.go FeatureUsageRestrictedV1
 feature:usage_readback_v1	internal/proto/features.go FeatureUsageReadbackV1
@@ -376,6 +379,7 @@ local:claude_attach	internal/worker/agent/claude_endpoint.go OpLocalAttach
 local:worker_access	internal/worker/agent/access_view.go OpLocalAccess
 local:worker_app_files_local	internal/worker/agent/local_app_install.go OpLocalAppFiles
 local:worker_app_install_local	internal/worker/agent/local_app_install.go OpLocalAppInstall
+local:worker_codex_monitor	internal/worker/agent/codex_monitor.go OpLocalCodexMonitor
 local:worker_pause	internal/worker/agent/pause.go OpLocalPause
 local:worker_pause_work	internal/worker/agent/pause_work.go OpLocalPauseWork
 local:worker_reconnect	internal/worker/agent/mod_localapi.go OpLocalReconnect
@@ -450,6 +454,7 @@ migration:hub/0064_managed_worker_updates	internal/hub/store/migrations/0064_man
 migration:hub/0065_android_recovery_submission	internal/hub/store/migrations/0065_android_recovery_submission.sql
 migration:hub/0066_usage_monitors	internal/hub/store/migrations/0066_usage_monitors.sql
 migration:hub/0067_rdp_pins	internal/hub/store/migrations/0067_rdp_pins.sql
+migration:hub/0068_usage_maintenance	internal/hub/store/migrations/0068_usage_maintenance.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
@@ -470,6 +475,7 @@ migration:worker/0017_policy_log	internal/worker/store/migrations/0017_policy_lo
 migration:worker/0018_usage_intent_registration	internal/worker/store/migrations/0018_usage_intent_registration.sql
 migration:worker/0019_usage_intent_registration_end	internal/worker/store/migrations/0019_usage_intent_registration_end.sql
 migration:worker/0020_usage_baseline	internal/worker/store/migrations/0020_usage_baseline.sql
+migration:worker/0021_usage_maintenance	internal/worker/store/migrations/0021_usage_maintenance.sql
 op:access_explain	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccessExplainArgs -> ops.AccessExplainResult
 op:access_matrix	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccessMatrixArgs -> ops.AccessMatrixResult
 op:account_prefs	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccountPrefsArgs -> ops.AccountPrefsResult
@@ -597,6 +603,7 @@ op:worker_update_status	worker POST,GET actions=manage write=false mutates=false
 op:worker_usage	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerUsageArgs -> ops.UsageReport
 op:workers_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.WorkersListArgs -> ops.WorkersListResult
 prestart:enroll_invite	order=1
+scheduler:usage_maintenance	worker actions=operate mutates=true ops.UsageMaintenanceArgs -> ops.UsageMaintenanceResult
 setting:access_conversion	hub secret=false supervisor=false flag=false
 setting:admin_password	hub secret=true supervisor=false flag=false
 setting:admin_username	hub secret=false supervisor=false flag=false

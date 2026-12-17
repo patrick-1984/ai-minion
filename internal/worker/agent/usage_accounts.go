@@ -67,33 +67,33 @@ type codexLimits struct {
 	ByID   map[string]nativeLimits `json:"rateLimitsByLimitId"`
 }
 
-// A native login label is the full account address (it is not a secret; only
-// the Worker owner and Hub administrators see it), with the domain in lower
-// case. A digest suffix tells two workspaces of the same login apart. If the
-// field is not a simple address, the account keeps its opaque label.
-func nativeLoginLabel(provider, email, digest string) string {
+// A native login label identifies a provider account independently from its
+// local profile and any user-supplied alias.
+func nativeEmail(email string) string {
 	email = strings.TrimSpace(email)
 	user, domain, ok := strings.Cut(email, "@")
-	fallback := provider + " profile " + digest[:10]
 	if !ok || user == "" || len(user) > 64 || len(email) > maxUsageLabel || len(domain) > 253 || len(domain) < 3 || !strings.Contains(domain, ".") {
-		return fallback
+		return ""
 	}
 	for _, r := range domain {
 		if r > 127 || !apiKeyChar(byte(r)) && r != '.' || r == '_' {
-			return fallback
+			return ""
 		}
 	}
 	for _, r := range user {
 		if r <= ' ' || r == '@' || r == '/' || r == 127 {
-			return fallback
+			return ""
 		}
 	}
-	label := user + "@" + strings.ToLower(domain)
-	if len(label) > maxUsageLabel {
-		return fallback // older Hubs refuse a longer label; the address is never cut
+	return user + "@" + strings.ToLower(domain)
+}
+
+func nativeLoginLabel(provider, email, digest string) string {
+	label := nativeEmail(email)
+	if label == "" {
+		return provider + " profile " + digest[:10]
 	}
-	// The digest suffix tells two workspaces of a login apart; it never
-	// pushes the label past the wire bound and the address is never cut.
+	// The digest suffix tells two workspaces of a login apart.
 	if suffix := " / " + digest[:6]; len(label)+len(suffix) <= maxUsageLabel {
 		label += suffix
 	}
@@ -114,7 +114,7 @@ func subscriptionAccount(provider string, n nativeAccount, at int64) (ops.UsageA
 	if plan == "" {
 		plan = n.SubscriptionType
 	}
-	return ops.UsageAccount{Plan: plan, TimeSource: "worker_measured", ID: digest, Provider: provider, Label: nativeLoginLabel(provider, n.Email, digest), AuthMode: "subscription", Source: "native-account", ObservedAt: at}, true
+	return ops.UsageAccount{Plan: plan, TimeSource: "worker_measured", ID: digest, Provider: provider, Label: nativeLoginLabel(provider, n.Email, digest), NativeLabel: nativeEmail(n.Email), AuthMode: "subscription", Source: "native-account", ObservedAt: at}, true
 }
 
 // APIUsageAccount fingerprints a credential explicitly identified by the local
@@ -227,8 +227,9 @@ func parseCodexWindows(l codexLimits) []ops.UsageWindow {
 }
 
 type codexStatusPipe struct {
-	scanner *bufio.Scanner
-	input   *json.Encoder
+	scanner       *bufio.Scanner
+	input         *json.Encoder
+	remoteControl func(string)
 }
 
 func (p codexStatusPipe) request(id int, method string, params any, result any) error {
@@ -247,11 +248,19 @@ func (p codexStatusPipe) request(id int, method string, params any, result any) 
 			ID     *int            `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  json.RawMessage `json:"error"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
 		}
 		if err := json.Unmarshal(p.scanner.Bytes(), &msg); err != nil {
 			return errors.New("invalid native status")
 		}
 		if msg.ID == nil || *msg.ID != id {
+			if msg.ID == nil && msg.Method == "remoteControl/status/changed" && p.remoteControl != nil {
+				var state struct{ Status string }
+				if json.Unmarshal(msg.Params, &state) == nil {
+					p.remoteControl(state.Status)
+				}
+			}
 			continue
 		}
 		if len(msg.Error) > 0 || len(msg.Result) == 0 {
@@ -290,13 +299,13 @@ func nativeCommand(ctx context.Context, name string, args ...string) (*exec.Cmd,
 
 // codexAccount uses an independent native stdio connection. It never opens,
 // lists or resumes a thread and does not send the harness a prompt.
-func codexAccount(ctx context.Context, profile, expected string) (ops.UsageAccount, error) {
-	return codexAccountWith(ctx, profile, func(p codexStatusPipe) (ops.UsageAccount, error) {
+func codexAccount(ctx context.Context, profile, home, expected string) (ops.UsageAccount, error) {
+	return codexAccountWith(ctx, profile, home, func(p codexStatusPipe) (ops.UsageAccount, error) {
 		return readCodexAccount(p, expected, time.Now())
 	})
 }
 
-func codexAccountWith(ctx context.Context, profile string, read func(codexStatusPipe) (ops.UsageAccount, error)) (ops.UsageAccount, error) {
+func codexAccountWith(ctx context.Context, profile, home string, read func(codexStatusPipe) (ops.UsageAccount, error)) (ops.UsageAccount, error) {
 	cmd, err := nativeCommand(ctx, "codex", "app-server")
 	if err != nil {
 		return ops.UsageAccount{}, err
@@ -305,9 +314,22 @@ func codexAccountWith(ctx context.Context, profile string, read func(codexStatus
 		if sessionUsageProfile("codex", []string{"CODEX_HOME=" + profile}) != profile {
 			return ops.UsageAccount{}, errors.New("the Codex profile is unavailable")
 		}
-		cmd.Env = withoutUsageEnv("CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
-		cmd.Env = append(cmd.Env, "CODEX_HOME="+profile)
+		if !filepath.IsAbs(home) {
+			return ops.UsageAccount{}, errors.New("the Codex process home is unavailable")
+		}
+		cmd.Env = withoutUsageEnv("CODEX_HOME", "HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+profile, "HOME="+home)
 	}
+	account, err := readCodexAccountCommand(cmd, read)
+	if ctx.Err() != nil {
+		return ops.UsageAccount{}, ctx.Err()
+	}
+	return account, err
+}
+
+// readCodexAccountCommand owns the probe process and its bounded stdio
+// channels. The caller selects the executable, context, and profile.
+func readCodexAccountCommand(cmd *exec.Cmd, read func(codexStatusPipe) (ops.UsageAccount, error)) (ops.UsageAccount, error) {
 	probeInGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -323,12 +345,7 @@ func codexAccountWith(ctx context.Context, profile string, read func(codexStatus
 	defer func() { _ = stdin.Close(); endProbeGroup(cmd); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	scan := bufio.NewScanner(io.LimitReader(stdout, 512<<10))
 	scan.Buffer(make([]byte, 4096), 128<<10)
-	p := codexStatusPipe{scan, json.NewEncoder(stdin)}
-	account, err := read(p)
-	if ctx.Err() != nil {
-		return ops.UsageAccount{}, ctx.Err()
-	}
-	return account, err
+	return read(codexStatusPipe{scanner: scan, input: json.NewEncoder(stdin)})
 }
 
 func readCodexAccount(p codexStatusPipe, expected string, now time.Time) (ops.UsageAccount, error) {
@@ -336,18 +353,25 @@ func readCodexAccount(p codexStatusPipe, expected string, now time.Time) (ops.Us
 }
 
 func readCodexAccountStatus(p codexStatusPipe, expected string, now time.Time, requireProof bool) (ops.UsageAccount, error) {
-	var err error
-	if err = p.request(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "minion_usage", "version": "1"}}, nil); err != nil {
+	if err := initializeCodexAccountPipe(p); err != nil {
 		return ops.UsageAccount{}, err
 	}
-	if err = p.input.Encode(map[string]string{"method": "initialized"}); err != nil {
-		return ops.UsageAccount{}, err
+	return readInitializedCodexAccount(p, 2, expected, now, requireProof)
+}
+
+func initializeCodexAccountPipe(p codexStatusPipe) error {
+	if err := p.request(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "minion_usage", "version": "1"}}, nil); err != nil {
+		return err
 	}
+	return p.input.Encode(map[string]string{"method": "initialized"})
+}
+
+func readInitializedCodexAccount(p codexStatusPipe, id int, expected string, now time.Time, requireProof bool) (ops.UsageAccount, error) {
 	var who struct {
 		Account            json.RawMessage `json:"account"`
-		RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
+		RequiresOpenAIAuth *bool           `json:"requiresOpenaiAuth"`
 	}
-	if err = p.request(2, "account/read", map[string]bool{"refreshToken": false}, &who); err != nil {
+	if err := p.request(id, "account/read", map[string]bool{"refreshToken": false}, &who); err != nil {
 		return ops.UsageAccount{}, err
 	}
 	var account *nativeAccount
@@ -355,12 +379,12 @@ func readCodexAccountStatus(p codexStatusPipe, expected string, now time.Time, r
 		return ops.UsageAccount{}, errors.New("invalid native account")
 	}
 	if account == nil {
-		if requireProof && (!who.RequiresOpenAIAuth || string(who.Account) != "null") {
+		if requireProof && (who.RequiresOpenAIAuth == nil || !*who.RequiresOpenAIAuth || string(who.Account) != "null") {
 			return ops.UsageAccount{}, errors.New("no native authentication evidence")
 		}
 		return ops.UsageAccount{}, nativeAuthStatus{"unknown", "signed_out", "OpenAI"}
 	}
-	if requireProof && !who.RequiresOpenAIAuth {
+	if who.RequiresOpenAIAuth != nil && !*who.RequiresOpenAIAuth || requireProof && who.RequiresOpenAIAuth == nil {
 		return ops.UsageAccount{}, nativeAuthStatus{"unknown", "configured", ""}
 	}
 	if account.Type != "chatgpt" {
@@ -380,7 +404,7 @@ func readCodexAccountStatus(p codexStatusPipe, expected string, now time.Time, r
 			return ops.UsageAccount{}, nativeFailure{"account_changed", 0}
 		}
 		var limits codexLimits
-		if err = p.request(3, "account/rateLimits/read", nil, &limits); err != nil {
+		if err := p.request(id+1, "account/rateLimits/read", nil, &limits); err != nil {
 			return ops.UsageAccount{}, err
 		}
 		a.Windows = parseCodexWindows(limits)
@@ -395,14 +419,70 @@ type usageAccountProfile struct{ harness, dir string }
 // overrides store login metadata inside Dir, while a default profile uses
 // metadata beside it in Home. Both modes can share the same settings file.
 type ClaudeUsageProfile struct {
-	Dir, Home string
-	Ambiguous bool
+	Dir, Home   string
+	Ambiguous   bool
+	processHome string
+}
+
+type codexUsageProfile struct {
+	dir, home string
+	ambiguous bool
 }
 
 type usageProfileAccount struct {
-	account    ops.UsageAccount
-	ambient    bool
-	claudeHome string
+	account     ops.UsageAccount
+	ambient     bool
+	home        string
+	processHome string
+	files       profileIdentityFiles
+}
+
+const usageProfileMaxAge = 10 * time.Minute
+
+func (b usageProfileAccount) current(profile usageAccountProfile, now time.Time) bool {
+	observed := time.UnixMilli(b.account.ObservedAt)
+	return !b.ambient && b.account.ObservedAt > 0 && !observed.After(now) &&
+		now.Sub(observed) < usageProfileMaxAge && b.files.matches(profileFiles(profile, b.home))
+}
+
+type profileIdentityFiles struct {
+	first, second os.FileInfo
+	valid         bool
+}
+
+func profileFiles(profile usageAccountProfile, home string) profileIdentityFiles {
+	var first, second string
+	switch profile.harness {
+	case "claude":
+		first = filepath.Join(profile.dir, ".credentials.json")
+		second = filepath.Join(profile.dir, ".claude.json")
+		if home != "" {
+			second = filepath.Join(home, ".claude.json")
+		}
+	case "codex":
+		first = filepath.Join(profile.dir, "auth.json")
+		second = filepath.Join(profile.dir, "config.toml")
+	}
+	read := func(path string) (os.FileInfo, bool) {
+		info, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, true
+		}
+		return info, err == nil && info.Mode().IsRegular()
+	}
+	a, ok := read(first)
+	b, ok2 := read(second)
+	return profileIdentityFiles{first: a, second: b, valid: ok && ok2}
+}
+
+func (f profileIdentityFiles) matches(other profileIdentityFiles) bool {
+	same := func(a, b os.FileInfo) bool {
+		if a == nil || b == nil {
+			return a == nil && b == nil
+		}
+		return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+	}
+	return f.valid && other.valid && same(f.first, other.first) && same(f.second, other.second)
 }
 
 type usageAccountProfiles map[usageAccountProfile]usageProfileAccount
@@ -417,7 +497,7 @@ func (profiles usageAccountProfiles) codexProfile(accountID string) string {
 			continue
 		}
 		if binding.ambient {
-			return ""
+			continue
 		}
 		if selected == "" || profile.dir < selected {
 			selected = profile.dir
@@ -442,7 +522,7 @@ func defaultUsageAccountProfile(override, name string) string {
 	return filepath.Clean(dir)
 }
 
-func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hubPublic string, activeProfiles func(context.Context) ([]ClaudeUsageProfile, []string)) ([]ops.UsageAccount, usageAccountProfiles) {
+func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hubPublic string, activeProfiles func(context.Context) ([]ClaudeUsageProfile, []codexUsageProfile)) ([]ops.UsageAccount, usageAccountProfiles) {
 	var accounts []ops.UsageAccount
 	profiles := usageAccountProfiles{}
 	defaultDirs := map[string]string{
@@ -460,7 +540,7 @@ func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hu
 		switch h.Name {
 		case "codex":
 			h.Providers = []string{"OpenAI"}
-			if a, err := codexAccount(child, "", ""); err == nil {
+			if a, err := codexAccount(child, "", "", ""); err == nil {
 				accounts = append(accounts, a)
 				profiles[usageAccountProfile{h.Name, defaultDirs[h.Name]}] = usageProfileAccount{account: a, ambient: true}
 				h.AuthMode = "subscription"
@@ -488,6 +568,10 @@ func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hu
 			if n, ok := readClaudeAuth(child, "", nil); ok {
 				switch n.AuthMethod {
 				case "claude.ai":
+					if n.LoggedIn != nil && !*n.LoggedIn {
+						h.AccountStatus = "signed_out"
+						break
+					}
 					h.AuthMode = "subscription"
 					h.AccountStatus = "configured"
 					if a, ok := subscriptionAccount("Anthropic", n, time.Now().UnixMilli()); ok {
@@ -495,7 +579,7 @@ func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hu
 						dir := defaultDirs[h.Name]
 						binding := usageProfileAccount{account: a, ambient: true}
 						if os.Getenv("CLAUDE_CONFIG_DIR") == "" {
-							binding.claudeHome = filepath.Dir(dir)
+							binding.home = filepath.Dir(dir)
 						}
 						profiles[usageAccountProfile{h.Name, dir}] = binding
 					}
@@ -524,13 +608,14 @@ func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hu
 	}
 	reportActiveClaudeExporter(inventory, dirs)
 	isolated := discoverIsolatedUsageAccounts(ctx, inventory, claude, codex, profiles)
-	return mergeUsageAccounts(accounts, isolated), profiles
+	return mergeUsageAccounts(isolated, accounts), profiles
 }
 
-func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, claude []ClaudeUsageProfile, codex []string, profiles usageAccountProfiles) []ops.UsageAccount {
+func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, claude []ClaudeUsageProfile, codex []codexUsageProfile, profiles usageAccountProfiles) []ops.UsageAccount {
 	type candidate struct {
 		key    usageAccountProfile
 		claude ClaudeUsageProfile
+		home   string
 	}
 	var candidates []candidate
 	harnesses := map[string]*ops.UsageHarness{}
@@ -548,24 +633,31 @@ func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHar
 					delete(profiles, key)
 					continue
 				}
-				if binding, ok := profiles[key]; ok && binding.claudeHome == profile.Home {
+				if binding, ok := profiles[key]; ok && !binding.ambient && binding.home == profile.Home && binding.processHome == profile.processHome {
 					continue
 				}
 				delete(profiles, key)
-				candidates = append(candidates, candidate{key: key, claude: profile})
+				candidates = append(candidates, candidate{key: key, claude: profile, home: profile.Home})
 			}
 		case "codex":
-			for _, dir := range codex {
-				key := usageAccountProfile{h.Name, dir}
-				if _, ok := profiles[key]; !ok && filepath.IsAbs(dir) {
-					candidates = append(candidates, candidate{key: key})
+			for _, profile := range codex {
+				key := usageAccountProfile{h.Name, profile.dir}
+				if profile.ambiguous || !filepath.IsAbs(profile.home) {
+					delete(profiles, key)
+					continue
 				}
+				if binding, ok := profiles[key]; ok && !binding.ambient && binding.home == profile.home {
+					continue
+				}
+				delete(profiles, key)
+				candidates = append(candidates, candidate{key: key, home: profile.home})
 			}
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	results := make([]ops.UsageAccount, len(candidates))
+	evidence := make([]profileIdentityFiles, len(candidates))
 	slots := make(chan struct{}, 4)
 	var group sync.WaitGroup
 	for i, profile := range candidates {
@@ -579,6 +671,10 @@ func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHar
 			if ctx.Err() != nil {
 				return
 			}
+			before := profileFiles(profile.key, profile.home)
+			if !before.valid {
+				return
+			}
 			if profile.key.harness == "claude" {
 				if a, ok := profile.claude.CurrentSubscription(ctx); ok && a.AuthMode == "subscription" {
 					results[i] = a
@@ -586,15 +682,20 @@ func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHar
 			} else {
 				probe, stop := context.WithTimeout(ctx, 2*time.Second)
 				defer stop()
-				results[i], _ = codexAccount(probe, profile.key.dir, "")
+				results[i], _ = codexAccount(probe, profile.key.dir, profile.home, "")
 			}
+			if !before.matches(profileFiles(profile.key, profile.home)) {
+				results[i] = ops.UsageAccount{}
+				return
+			}
+			evidence[i] = before
 		})
 	}
 	group.Wait()
 	var accounts []ops.UsageAccount
 	for i, profile := range candidates {
 		if account := results[i]; account.ID != "" {
-			profiles[profile.key] = usageProfileAccount{account: account, claudeHome: profile.claude.Home}
+			profiles[profile.key] = usageProfileAccount{account: account, home: profile.home, processHome: profile.claude.processHome, files: evidence[i]}
 			accounts = append(accounts, account)
 			h := harnesses[profile.key.harness]
 			switch h.AuthMode {
@@ -673,7 +774,7 @@ func withoutUsageEnv(names ...string) []string {
 	})
 }
 
-func readClaudeAuth(ctx context.Context, profileDir string, active *ClaudeUsageProfile, ignoreEnv ...string) (nativeAccount, bool) {
+func readClaudeAuth(ctx context.Context, profileDir string, active *ClaudeUsageProfile) (nativeAccount, bool) {
 	var n nativeAccount
 	cmd, err := nativeCommand(ctx, "claude", "auth", "status")
 	if err != nil {
@@ -689,14 +790,19 @@ func readClaudeAuth(ctx context.Context, profileDir string, active *ClaudeUsageP
 		// The probe answers for the profile's own login: credentials that only
 		// this Worker's environment carries are not the profile's and must not
 		// turn its subscription into API access.
-		ambient := append([]string{profileEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}, ignoreEnv...)
+		ambient := append([]string{profileEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}, claudeProviderEnv...)
 		// Claude reads ~/.claude.json for the default profile. An override
 		// moves that login metadata into the chosen directory, even if it is
 		// ~/.claude. Preserve an override the user already set for this profile.
 		switch {
 		case active != nil && active.Home != "":
 			cmd.Env = append(withoutUsageEnv(append(ambient, "HOME")...), "HOME="+active.Home)
-		case active == nil && err == nil && profile == filepath.Join(home, ".claude") && filepath.Clean(os.Getenv(profileEnv)) != profile:
+		case active != nil:
+			cmd.Env = append(withoutUsageEnv(append(ambient, "HOME")...), profileEnv+"="+profileDir)
+			if active.processHome != "" {
+				cmd.Env = append(cmd.Env, "HOME="+active.processHome)
+			}
+		case err == nil && profile == filepath.Join(home, ".claude") && filepath.Clean(os.Getenv(profileEnv)) != profile:
 			cmd.Env = withoutUsageEnv(ambient...)
 		default:
 			cmd.Env = append(withoutUsageEnv(ambient...), profileEnv+"="+profileDir)
@@ -763,7 +869,7 @@ func currentClaudeSubscription(ctx context.Context, profileDir string, active *C
 		// must drop a subscription it bound earlier, unlike an unavailable probe.
 		return ops.UsageAccount{Provider: "Anthropic", AuthMode: "api"}, true
 	}
-	if n.AuthMethod != "claude.ai" {
+	if n.AuthMethod != "claude.ai" || n.LoggedIn != nil && !*n.LoggedIn || n.APIProvider != "" && n.APIProvider != "firstParty" {
 		return ops.UsageAccount{}, false
 	}
 	return subscriptionAccount("Anthropic", n, time.Now().UnixMilli())

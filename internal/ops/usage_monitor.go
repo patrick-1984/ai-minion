@@ -43,6 +43,9 @@ func (t UsageMonitorTarget) Live(now time.Time) bool {
 // An inspection is a metadata-only private request. It cannot change a
 // preferred collector, advance a cursor, refresh inventory or issue input.
 func (a WorkerUsageArgs) Validate() error {
+	if a.ClaudeQuota && (a.Monitor != nil || !ValidUUIDv7(a.WorkerID) || !usageIDValid(a.AccountID) || a.Inventory || a.Fresh || a.AfterEvent != 0) {
+		return invalid("account_id", "a Claude Code usage check requires an isolated account lease")
+	}
 	if a.Monitor == nil {
 		return nil
 	}
@@ -55,18 +58,25 @@ func (a WorkerUsageArgs) Validate() error {
 // UsageMonitorSetArgs uses the selection last displayed by the Hub. Removal
 // requires the current revision, so a stale tab cannot remove a new choice.
 type UsageMonitorSetArgs struct {
-	WorkerID  string `json:"worker_id"`
-	SessionID string `json:"session_id"`
-	AccountID string `json:"account_id,omitempty"`
-	Binding   string `json:"binding,omitempty"`
-	Revision  string `json:"revision,omitempty"`
-	Enabled   bool   `json:"enabled"`
+	AutoUpdate *bool  `json:"auto_update,omitempty"`
+	WorkerID   string `json:"worker_id"`
+	SessionID  string `json:"session_id"`
+	AccountID  string `json:"account_id,omitempty"`
+	Binding    string `json:"binding,omitempty"`
+	Revision   string `json:"revision,omitempty"`
+	Enabled    bool   `json:"enabled"`
 }
 
 func (a UsageMonitorSetArgs) Validate() error {
 	if !ValidUUIDv7(a.WorkerID) || !usageIDValid(a.SessionID) || (a.AccountID != "" && !usageIDValid(a.AccountID)) ||
 		(a.Binding != "" && !usageIDValid(a.Binding)) {
 		return invalid("session_id", "select the Worker and current session")
+	}
+	if a.AutoUpdate != nil {
+		if !a.Enabled || !ValidUUIDv7(a.Revision) || *a.AutoUpdate && (a.AccountID == "" || a.Binding == "") {
+			return invalid("revision", "change maintenance on a current, selected session")
+		}
+		return nil
 	}
 	if a.Enabled && a.Revision != "" || !a.Enabled && !ValidUUIDv7(a.Revision) {
 		return invalid("revision", "use the current monitor revision to stop monitoring")
@@ -81,21 +91,27 @@ type UsageMonitorSetResult struct {
 // UsageMonitor is a private view of one saved designation. Times are Unix
 // milliseconds. Zero means that there has been no such event.
 type UsageMonitor struct {
-	WorkerID      string `json:"worker_id"`
-	SessionID     string `json:"session_id"`
-	Name          string `json:"name"`
-	AccountID     string `json:"account_id,omitempty"`
-	Harness       string `json:"harness"`
-	Provider      string `json:"provider,omitempty"`
-	AuthMode      string `json:"auth_mode"`
-	Binding       string `json:"binding,omitempty"`
-	Revision      string `json:"revision"`
-	Status        string `json:"status"`
-	LoginRequired bool   `json:"login_required"`
-	LastCheck     int64  `json:"last_check,omitempty"`
-	LastEvidence  int64  `json:"last_evidence,omitempty"`
-	LastPrompt    int64  `json:"last_prompt,omitempty"`
-	NextCheck     int64  `json:"next_check,omitempty"`
+	NativeLabel      string `json:"native_label,omitempty"`
+	AutoUpdate       bool   `json:"auto_update,omitempty"`
+	UpdateStatus     string `json:"update_status,omitempty"`
+	RunningVersion   string `json:"running_version,omitempty"`
+	AvailableVersion string `json:"available_version,omitempty"`
+	LastUpdateCheck  int64  `json:"last_update_check,omitempty"`
+	WorkerID         string `json:"worker_id"`
+	SessionID        string `json:"session_id"`
+	Name             string `json:"name"`
+	AccountID        string `json:"account_id,omitempty"`
+	Harness          string `json:"harness"`
+	Provider         string `json:"provider,omitempty"`
+	AuthMode         string `json:"auth_mode"`
+	Binding          string `json:"binding,omitempty"`
+	Revision         string `json:"revision"`
+	Status           string `json:"status"`
+	LoginRequired    bool   `json:"login_required"`
+	LastCheck        int64  `json:"last_check,omitempty"`
+	LastEvidence     int64  `json:"last_evidence,omitempty"`
+	LastPrompt       int64  `json:"last_prompt,omitempty"`
+	NextCheck        int64  `json:"next_check,omitempty"`
 }
 
 // ValidUsageMonitorStatus accepts only display-independent codes. Never

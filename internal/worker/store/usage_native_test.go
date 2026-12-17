@@ -218,3 +218,48 @@ func TestNativeUsageRepairsLegacyAPIRowsAndKeepsTheSessionAccount(t *testing.T) 
 		t.Fatalf("legacy row: %+v accounts %+v", got, report.Accounts)
 	}
 }
+
+func TestNativeUsageCannotReplaceTheActiveSubscription(t *testing.T) {
+	ctx := t.Context()
+	s := openStore(t, t.TempDir())
+	now := time.Now()
+	en := Enrollment{HubPub: pubKey(8), WorkerID: "worker", Owner: "test"}
+	if err := s.SaveEnrollment(ctx, en); err != nil {
+		t.Fatal(err)
+	}
+	storeApprovedUsageWelcome(t, s, en)
+	oldID := ops.UsageID("subscription", "previous")
+	newID := ops.UsageID("subscription", "active")
+	run := ops.UsageID("native", "former-harness")
+	then := now.Add(-time.Minute).UnixMilli()
+	prior := ops.UsageSession{ID: run, NativeID: run, Name: "tty", Harness: "claude",
+		Provider: "Anthropic", AccountID: oldID, AuthMode: "subscription",
+		Source: "claude-statusline", ObservedAt: then}
+	sample := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: then, Sessions: []ops.UsageSession{prior},
+		Accounts: []ops.UsageAccount{{ID: oldID, Provider: "Anthropic", Label: "previous@example.invalid",
+			AuthMode: "subscription", Source: "claude-statusline", ObservedAt: then}},
+		Events: []ops.UsageEvent{{ID: ops.UsageID("event", "previous-profile"),
+			NativeID: run, AccountID: oldID, Kind: "turn_finished", Source: "claude-statusline", ObservedAt: then}}}
+	if err := s.SaveNativeUsage(ctx, en, sample, now); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		harness, account, mode string
+	}{{"claude", newID, "subscription"}, {"claude", "", "subscription"}, {"", "", "unknown"}} {
+		started := now.Add(-time.Hour).UnixMilli()
+		active := ops.UsageSession{ID: ops.UsageID("host", "same-tmux-session"), Name: "tty",
+			StartedAt: &started, Harness: tc.harness, Provider: "Anthropic", AccountID: tc.account,
+			AuthMode: tc.mode, Source: "session-host", ObservedAt: now.UnixMilli()}
+		report := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: now.UnixMilli(), Sessions: []ops.UsageSession{active}}
+		if err := s.NativeUsage(ctx, &report, 0); err != nil {
+			t.Fatal(err)
+		}
+		if report.Sessions[0].AccountID != tc.account || report.Sessions[0].Harness != tc.harness || len(report.Accounts) > 0 {
+			t.Fatal("an earlier exporter observation supplied the active account")
+		}
+		if len(report.Events) != 1 || report.Events[0].AccountID != "" {
+			t.Fatal("earlier exporter events were attributed to a previous account")
+		}
+	}
+}

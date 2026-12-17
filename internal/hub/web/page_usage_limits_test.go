@@ -30,7 +30,7 @@ func TestUsageFiveHourAbsenceUnknownAndPassiveCollector(t *testing.T) {
 	weekly := ops.UsageWindow{Scope: "general", Period: "rolling", DurationMS: &week, ResetsAt: &reset, UsedPercent: &used}
 	old := now.Add(-2 * time.Hour).UnixMilli()
 	row := func(label string, observed int64, last *int64) ops.UsageAccountRow {
-		return ops.UsageAccountRow{WorkerID: "build", UsageAccount: ops.UsageAccount{ID: ops.UsageID("account", label), Provider: "Anthropic", Label: label,
+		return ops.UsageAccountRow{WorkerID: "build", UsageAccount: ops.UsageAccount{ID: ops.UsageID("account", label), Provider: "Anthropic", Label: label, NativeLabel: label,
 			AuthMode: "subscription", Source: "claude-statusline", ObservedAt: observed, Windows: []ops.UsageWindow{weekly}},
 			Collector: &ops.UsageCollector{Status: "passive", Mode: "passive_events", LastSuccess: last}}
 	}

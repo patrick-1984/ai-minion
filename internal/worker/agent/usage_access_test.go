@@ -17,9 +17,9 @@ func fakeEnv(t *testing.T, home string, envs map[int][]string) {
 	t.Cleanup(func() { processAccess = old })
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	processAccess = func(pid int, _ bool) ([]string, claudeSrc, bool) {
+	processAccess = func(pid int, _ bool) ([]string, usageProcessSettings, bool) {
 		e, ok := envs[pid]
-		return filterProcessEnv([]byte(strings.Join(e, "\x00"))), claudeSrc{}, ok
+		return filterProcessEnv([]byte(strings.Join(e, "\x00"))), usageProcessSettings{}, ok
 	}
 }
 
@@ -32,9 +32,10 @@ func TestDetectSessionAccess(t *testing.T) {
 		1: {"PATH=/bin", "ANTHROPIC_API_KEY=sk-ant-SECRET"},
 		2: {"ANTHROPIC_AUTH_TOKEN=SECRET", "ANTHROPIC_BASE_URL=https://gateway.example:8443/v1/path"},
 		3: {"ANTHROPIC_BASE_URL=https://api.anthropic.com", "ANTHROPIC_API_KEY=x"},
-		4: {"PATH=/bin"},
+		4: {"HOME=" + home, "PATH=/bin"},
 		5: {"OPENAI_API_KEY=sk-SECRET", "OPENAI_BASE_URL=http://gw.internal/v1"},
 		6: {"OPENAI_API_KEY=sk-SECRET"},
+		7: {"PATH=/bin"},
 	})
 	for name, tc := range map[string]struct {
 		harness string
@@ -61,11 +62,17 @@ func TestDetectSessionAccess(t *testing.T) {
 	if got := detectSessionAccess("claude", 4); got.Mode != "subscription" {
 		t.Errorf("credentials file: %+v", got)
 	}
+	if got := detectSessionAccess("claude", 7); got.Mode != "unknown" {
+		t.Errorf("process without HOME inherited the Worker's credentials: %+v", got)
+	}
 	if err := os.WriteFile(filepath.Join(home, ".claude", "settings.json"), []byte(`{"env":{"ANTHROPIC_BASE_URL":"https://gw.example/x"},"apiKeyHelper":"/bin/key"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got := detectSessionAccess("claude", 4); got != (sessionAccess{Mode: "api", Kind: accessCustomEndpoint}) {
 		t.Errorf("settings env: %+v", got)
+	}
+	if got := detectSessionAccess("claude", 7); got.Mode != "unknown" {
+		t.Errorf("process without HOME inherited the Worker's route: %+v", got)
 	}
 }
 
@@ -139,12 +146,12 @@ func TestUsageSnapshotClaudeSettingsOverrideOAuthCredentials(t *testing.T) {
 			if err := os.WriteFile(path, []byte(`{"apiKeyHelper":"/bin/key","env":{"ANTHROPIC_BASE_URL":"https://proxy.example/v1"}}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			fakeEnv(t, home, map[int][]string{300: {"PATH=/bin"}})
+			fakeEnv(t, home, map[int][]string{300: {"PATH=/bin", "HOME=" + home}})
 			if name == "--settings" {
 				readEnv := processAccess
-				processAccess = func(pid int, claude bool) ([]string, claudeSrc, bool) {
+				processAccess = func(pid int, claude bool) ([]string, usageProcessSettings, bool) {
 					env, _, ok := readEnv(pid, claude)
-					return env, claudeSrc{Settings: path}, ok && claude
+					return env, usageProcessSettings{Settings: path}, ok && claude
 				}
 			}
 			old := usageDetector

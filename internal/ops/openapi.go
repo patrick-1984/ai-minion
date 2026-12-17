@@ -41,6 +41,9 @@ func (r *Registry) OpenAPI() ([]byte, error) {
 	paths := map[string]any{}
 	errRefs, responses := errorResponses()
 	for _, op := range r.All() {
+		if op.SchedulerOnly {
+			continue
+		}
 		item := map[string]any{"post": g.operation(op, "POST", errRefs)}
 		if !op.ChangesState() {
 			item["get"] = g.operation(op, "GET", errRefs)

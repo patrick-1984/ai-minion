@@ -68,7 +68,7 @@ func TestUsageMonitorCodexNeedsPositiveSignOut(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var sent bytes.Buffer
 			response := `{"id":1,"result":{}}` + "\n" + `{"id":2,"result":` + tc.result + "}\n"
-			pipe := codexStatusPipe{bufio.NewScanner(strings.NewReader(response)), json.NewEncoder(&sent)}
+			pipe := codexStatusPipe{scanner: bufio.NewScanner(strings.NewReader(response)), input: json.NewEncoder(&sent)}
 			_, err := readCodexAccountStatus(pipe, "", time.Now(), true)
 			var status nativeAuthStatus
 			if got := errors.As(err, &status) && status.status == "signed_out"; got != tc.signedOut {

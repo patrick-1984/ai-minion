@@ -17,7 +17,7 @@ import (
 // Matching both ID and owner fences Worker reassignments between authorization
 // and query execution.
 const usageVisible = `WITH visible AS (
- SELECT w.id,w.name FROM json_each(?) a JOIN workers w
+ SELECT w.id,w.name,coalesce(json_extract(a.value,'$.online'),0) online FROM json_each(?) a JOIN workers w
  ON w.id=json_extract(a.value,'$.id') AND w.owner_id=json_extract(a.value,'$.owner_id')
  WHERE w.approval='approved' AND (?='' OR w.id=?)
 ) `
@@ -25,18 +25,45 @@ const usageVisible = `WITH visible AS (
 type usageVisibleWorker struct {
 	ID      string `json:"id"`
 	OwnerID string `json:"owner_id"`
+	Online  bool   `json:"online,omitempty"`
 }
 
 func usageVisibleJSON(workers []ops.WorkerInfo) (string, error) {
 	list := make([]usageVisibleWorker, 0, len(workers))
 	for _, w := range workers {
 		if !w.Pending {
-			list = append(list, usageVisibleWorker{w.ID, w.OwnerID})
+			list = append(list, usageVisibleWorker{w.ID, w.OwnerID, w.Online})
 		}
 	}
 	b, err := json.Marshal(list)
 	return string(b), err
 }
+
+const usageWorkerProfilesLimit = 8
+
+// The correlated Worker-row projection keeps only the requested page's own
+// live subscription rows. The account ID groups rows inside SQL and never
+// enters the profile summary.
+const usageWorkerProfiles = `CASE WHEN ? AND v.online AND u.status='ready' THEN (
+	SELECT json_group_array(json_object('harness',harness,'native_label',native_label,'sessions',sessions,'total',total))
+	FROM (
+		SELECT json_extract(s.body,'$.harness') harness,
+		       coalesce(json_extract(s.body,'$.account_id'),'') account_id,
+		       coalesce(max(json_extract(a.body,'$.native_label')),'') native_label,
+		       count(*) sessions, count(*) OVER () total
+		FROM usage_sessions s LEFT JOIN usage_accounts a
+		  ON a.worker_id=s.worker_id AND a.account_id=json_extract(s.body,'$.account_id')
+		 AND json_extract(a.body,'$.auth_mode')='subscription'
+		 AND json_extract(a.body,'$.provider')=json_extract(s.body,'$.provider')
+		WHERE s.worker_id=v.id AND s.ended_at IS NULL
+		  AND json_extract(s.body,'$.auth_mode')='subscription'
+		  AND json_extract(s.body,'$.harness') IN ('claude','codex')
+		  AND coalesce(json_extract(s.body,'$.custom_endpoint'),0)=0
+		GROUP BY 1,2
+		ORDER BY sessions DESC,harness,native_label,account_id
+		LIMIT ?
+	)
+) ELSE '[]' END`
 
 const usageRankedAccounts = `, ranked AS (
 			   SELECT a.*,row_number() OVER (PARTITION BY a.account_id ORDER BY
@@ -64,19 +91,28 @@ func usageSessionBucketFilter(accountExpr string) string {
 // bucketOwner is empty when private organization is outside the caller's rights.
 func (s *Store) ReadUsage(ctx context.Context, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time) (ops.UsageListResult, error) {
 	if args.Section != "sessions" && args.Section != "accounts" {
-		return s.readUsage(ctx, s.db, workers, bucketOwner, args, now)
+		return s.readUsage(ctx, s.db, workers, bucketOwner, args, now, false)
 	}
 	// Both sections read several statements that must describe one bucket
 	// membership: the sessions' order and rows, an account page and its totals.
 	var out ops.UsageListResult
 	err := s.Tx(ctx, func(tx *sql.Tx) (err error) {
-		out, err = s.readUsage(ctx, tx, workers, bucketOwner, args, now)
+		out, err = s.readUsage(ctx, tx, workers, bucketOwner, args, now, false)
 		return err
 	})
 	return out, err
 }
 
-func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time) (ops.UsageListResult, error) {
+// ReadUsageWorkerProfiles enables the profile projection only for the
+// authorized browser's Worker list. This choice is outside the wire arguments.
+func (s *Store) ReadUsageWorkerProfiles(ctx context.Context, workers []ops.WorkerInfo, owner string, args ops.UsageListArgs, now time.Time) (ops.UsageListResult, error) {
+	if owner == "" || args.Section != "workers" {
+		return s.ReadUsage(ctx, workers, owner, args, now)
+	}
+	return s.readUsage(ctx, s.db, workers, owner, args, now, true)
+}
+
+func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time, includeProfiles bool) (ops.UsageListResult, error) {
 	out := ops.UsageListResult{Version: ops.UsageVersion, AsOf: now.UnixMilli()}
 	if err := args.Validate(); err != nil {
 		return out, err
@@ -130,14 +166,18 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		if err != nil {
 			return out, err
 		}
-		q = usageVisible + `SELECT s.id,s.worker_id,s.body,s.observed_at,s.ended_at,max(s.observed_at,uw.complete_at),coalesce(m.bucket_id,'')
+		q = usageVisible + `SELECT s.id,s.worker_id,s.body,s.observed_at,s.ended_at,max(s.observed_at,uw.complete_at),coalesce(m.bucket_id,''),
+		  coalesce(json_extract(native.body,'$.native_label'),'')
 		 FROM json_each(?) k JOIN usage_sessions s ON s.id=k.value JOIN visible v ON s.worker_id=v.id JOIN usage_workers uw ON uw.worker_id=s.worker_id
+		 LEFT JOIN usage_accounts native ON native.worker_id=s.worker_id AND native.account_id=json_extract(s.body,'$.account_id')
+		  AND json_extract(s.body,'$.auth_mode')='subscription' AND json_extract(native.body,'$.auth_mode')='subscription'
+		  AND json_extract(native.body,'$.provider')=json_extract(s.body,'$.provider')
 		 LEFT JOIN usage_members m ON m.owner_id=? AND m.kind='session' AND m.member_id=s.id
 		 ORDER BY k.key`
 		bind = append(bind, ids, bucketOwner)
 	case "accounts":
 		q = usageVisible + usageRankedAccounts + `SELECT printf('%07d:%s',coalesce(pref.position,0),a.account_id),a.worker_id,a.body,coalesce(m.bucket_id,''),coalesce(c.status,''),coalesce(pw.id,''),coalesce(aw.id,''),
-		 CASE WHEN pw.id IS NULL THEN '' ELSE c.preferred_session END,CASE WHEN c.hide_previous_schedule=0 THEN nullif(c.next_due,0) END,c.last_success,EXISTS(SELECT 1 FROM usage_accounts cap JOIN visible cv ON cap.worker_id=cv.id WHERE cap.account_id=a.account_id AND cap.can_poll=1),coalesce(pref.label,''),coalesce(pref.position,0),
+		 CASE WHEN pw.id IS NULL THEN '' ELSE c.preferred_session END,CASE WHEN c.hide_previous_schedule=0 THEN nullif(c.next_due,0) END,c.last_success,CASE WHEN c.hide_previous_schedule=0 THEN nullif(c.last_probe,0) END,EXISTS(SELECT 1 FROM usage_accounts cap JOIN visible cv ON cap.worker_id=cv.id WHERE cap.account_id=a.account_id AND cap.can_poll=1),coalesce(pref.label,''),coalesce(pref.position,0),
 		 (SELECT json_group_array(json_object('worker_id',worker,'session_id',sid,'label',label)) FROM (
 		  SELECT v2.id worker,'' sid,v2.name label FROM visible v2 JOIN usage_accounts u2 ON u2.worker_id=v2.id WHERE u2.account_id=a.account_id
 		  UNION ALL
@@ -153,19 +193,20 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		bind = append(bind, bucketOwner, bucketOwner, args.After, args.SubscriptionOnly, args.BucketID, args.BucketID, bucketOwner, args.BucketID)
 	case "events":
 		q = usageVisible + `, events AS (SELECT e.*,printf('%019d:%s:%019d',e.observed_at,e.worker_id,e.id) cursor FROM visible v JOIN usage_events e ON e.worker_id=v.id)
-		  SELECT e.cursor,e.worker_id,e.body FROM events e LEFT JOIN usage_members m ON m.kind='session' AND m.owner_id=? AND m.member_id=e.session_id
+		  SELECT e.cursor,e.worker_id,e.body,coalesce(json_extract(s.body,'$.name'),'') FROM events e
+		  LEFT JOIN usage_sessions s ON s.id=e.session_id AND s.worker_id=e.worker_id LEFT JOIN usage_members m ON m.kind='session' AND m.owner_id=? AND m.member_id=e.session_id
 		  WHERE (?='' OR e.cursor<?) AND ` + usageSessionBucketFilter(`json_extract(e.body,'$.account_id')`) + ` ORDER BY cursor DESC`
 		bind = append(bind, bucketOwner, args.After, args.After, args.BucketID, args.BucketID, bucketOwner, args.BucketID)
 	case "history":
-		q = usageVisible + `, samples AS (SELECT h.*,s.worker_id,printf('%019d:%s',h.hour,h.session_id) cursor FROM visible v JOIN usage_sessions s ON s.worker_id=v.id JOIN usage_hours h ON h.session_id=s.id)
-		  SELECT h.cursor,h.session_id,h.worker_id,h.hour*3600000,h.observed_at,h.counters FROM samples h
+		q = usageVisible + `, samples AS (SELECT h.*,s.worker_id,coalesce(json_extract(s.body,'$.name'),'') session_name,printf('%019d:%s',h.hour,h.session_id) cursor FROM visible v JOIN usage_sessions s ON s.worker_id=v.id JOIN usage_hours h ON h.session_id=s.id)
+		  SELECT h.cursor,h.session_id,h.worker_id,h.hour*3600000,h.observed_at,h.counters,h.session_name FROM samples h
 		  LEFT JOIN usage_members m ON m.kind='session' AND m.owner_id=? AND m.member_id=h.session_id
 		  WHERE (?='' OR h.cursor<?) AND ` + usageSessionBucketFilter(`h.account_id`) + ` ORDER BY cursor DESC`
 		bind = append(bind, bucketOwner, args.After, args.After, args.BucketID, args.BucketID, bucketOwner, args.BucketID)
 	case "workers":
-		q = usageVisible + `SELECT v.id,v.name,nullif(u.observed_at,0),u.inventory,coalesce(u.status,'waiting'),u.inventory_at FROM visible v
-		 LEFT JOIN usage_workers u ON u.worker_id=v.id WHERE v.id>? ORDER BY v.id`
-		bind = append(bind, args.After)
+		q = usageVisible + `SELECT v.id,v.name,nullif(u.observed_at,0),u.inventory,coalesce(u.status,'waiting'),u.inventory_at,` +
+			usageWorkerProfiles + ` FROM visible v LEFT JOIN usage_workers u ON u.worker_id=v.id WHERE v.id>? ORDER BY v.id`
+		bind = append(bind, includeProfiles, usageWorkerProfilesLimit, args.After)
 	}
 
 	rows, err := db.QueryContext(ctx, q+" LIMIT ?", append(bind, limit+1)...)
@@ -197,7 +238,7 @@ page:
 			var body string
 			var sampleAt, workerAt int64
 			var ended *int64
-			if err := rows.Scan(&last, &row.WorkerID, &body, &sampleAt, &ended, &workerAt, &row.BucketID); err != nil {
+			if err := rows.Scan(&last, &row.WorkerID, &body, &sampleAt, &ended, &workerAt, &row.BucketID, &row.NativeLabel); err != nil {
 				return out, err
 			}
 			last = sessionCursor[last]
@@ -239,7 +280,7 @@ page:
 			var body string
 			var collector ops.UsageCollector
 			var sources, privateLabel string
-			if err := rows.Scan(&last, &row.WorkerID, &body, &row.BucketID, &collector.Status, &collector.PreferredWorker, &collector.ActiveWorker, &collector.PreferredSession, &collector.NextDue, &collector.LastSuccess, &collector.CanStart, &privateLabel, &row.Position, &sources); err != nil {
+			if err := rows.Scan(&last, &row.WorkerID, &body, &row.BucketID, &collector.Status, &collector.PreferredWorker, &collector.ActiveWorker, &collector.PreferredSession, &collector.NextDue, &collector.LastSuccess, &collector.LastProbe, &collector.CanStart, &privateLabel, &row.Position, &sources); err != nil {
 				return out, err
 			}
 			if err := json.Unmarshal([]byte(body), &row.UsageAccount); err != nil {
@@ -268,7 +309,7 @@ page:
 		case "events":
 			var row ops.UsageEventRow
 			var b string
-			if err := rows.Scan(&last, &row.WorkerID, &b); err != nil {
+			if err := rows.Scan(&last, &row.WorkerID, &b, &row.SessionName); err != nil {
 				return out, err
 			}
 			if err := json.Unmarshal([]byte(b), &row.UsageEvent); err != nil {
@@ -281,7 +322,7 @@ page:
 		case "history":
 			var row ops.UsageHistoryRow
 			var b string
-			if err := rows.Scan(&last, &row.SessionID, &row.WorkerID, &row.Hour, &row.ObservedAt, &b); err != nil {
+			if err := rows.Scan(&last, &row.SessionID, &row.WorkerID, &row.Hour, &row.ObservedAt, &b, &row.SessionName); err != nil {
 				return out, err
 			}
 			if err := json.Unmarshal([]byte(b), &row.Counters); err != nil {
@@ -294,8 +335,24 @@ page:
 		case "workers":
 			var row ops.UsageWorkerRow
 			var inventory sql.NullString
-			if err := rows.Scan(&row.ID, &row.Name, &row.ObservedAt, &inventory, &row.Status, &row.InventoryAt); err != nil {
+			var profiles string
+			if err := rows.Scan(&row.ID, &row.Name, &row.ObservedAt, &inventory, &row.Status, &row.InventoryAt, &profiles); err != nil {
 				return out, err
+			}
+			if profiles != "[]" {
+				var summaries []struct {
+					ops.UsageProfileSummary
+					Total int `json:"total"`
+				}
+				if err := json.Unmarshal([]byte(profiles), &summaries); err != nil {
+					return out, err
+				}
+				for _, item := range summaries {
+					row.Profiles = append(row.Profiles, item.UsageProfileSummary)
+				}
+				if len(summaries) > 0 {
+					row.ProfilesOmitted = max(0, summaries[0].Total-len(summaries))
+				}
 			}
 			if inventory.Valid {
 				if err := json.Unmarshal([]byte(inventory.String), &row.Inventory); err != nil {
@@ -344,12 +401,12 @@ page:
 func mergeWorkerLimits(ctx context.Context, q usageQuerier, bind []any, accounts []ops.UsageAccountRow, now time.Time) error {
 	for i := range accounts {
 		a := &accounts[i]
-		if a.AuthMode != "subscription" || a.Source != "claude-statusline" {
+		if a.AuthMode != "subscription" || !a.ClaudeQuotaSource() {
 			continue
 		}
 		rows, err := q.QueryContext(ctx, usageVisible+`SELECT a.body FROM visible v JOIN usage_accounts a ON a.worker_id=v.id
 		 LEFT JOIN usage_collectors c ON c.account_id=a.account_id
-		 WHERE a.account_id=? AND json_extract(a.body,'$.source')='claude-statusline'
+		 WHERE a.account_id=? AND json_extract(a.body,'$.source') IN ('claude-statusline','claude-usage')
 		  AND (coalesce(c.preferred_worker,'')='' OR a.worker_id=c.preferred_worker
 		   AND (coalesce(c.preferred_session,'')='' OR json_extract(a.body,'$.source_session_id')=c.preferred_session))
 		 ORDER BY a.worker_id LIMIT 64`, append(slices.Clone(bind), a.ID)...)

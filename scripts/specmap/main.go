@@ -22,6 +22,10 @@ func includes(group []ops.Op, name string) bool {
 func main() {
 	standard, desktop := mcp.DefaultOps(), mcp.ClaudeAppOps()
 	for _, o := range ops.All() {
+		if o.SchedulerOnly {
+			fmt.Printf("scheduler:%s\t%s actions=%v mutates=%t %s -> %s\n", o.Name, o.Scope, o.Actions, o.Mutates, o.Args, o.Result)
+			continue
+		}
 		fmt.Printf("op:%s\t%s %s actions=%v write=%t mutates=%t sessionOnly=%t stream=%t unreleased=%t defaultMCP=%t desktopMCP=%t %s -> %s\n", o.Name, o.Scope, strings.Join(o.RESTMethods(), ","), o.Actions, o.Write, o.Mutates, o.SessionOnly, o.Stream, o.Unreleased, includes(standard, o.Name), includes(desktop, o.Name), o.Args, o.Result)
 	}
 	root := cli.NewRoot()

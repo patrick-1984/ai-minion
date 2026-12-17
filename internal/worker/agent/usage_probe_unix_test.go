@@ -111,8 +111,8 @@ fi
 	t.Setenv("CODEX_API_KEY", "synthetic-worker-key")
 	t.Setenv("OPENAI_BASE_URL", "https://example.invalid")
 	t.Setenv("ANTHROPIC_API_KEY", "synthetic-worker-key")
-	cache := usageInventoryCache{activeProfiles: func(context.Context) ([]ClaudeUsageProfile, []string) {
-		return []ClaudeUsageProfile{{Dir: claude, Home: maxHome}}, []string{pro, max, duplicate}
+	cache := usageInventoryCache{activeProfiles: func(context.Context) ([]ClaudeUsageProfile, []codexUsageProfile) {
+		return []ClaudeUsageProfile{{Dir: claude, Home: maxHome, processHome: maxHome}}, []codexUsageProfile{{dir: pro, home: proHome}, {dir: max, home: maxHome}, {dir: duplicate, home: maxHome}}
 	}}
 	const grant = "synthetic-grant"
 	report, err := cache.get(t.Context(), grant, false)
@@ -162,9 +162,9 @@ fi
 	}
 
 	fakeEnv(t, bin, map[int][]string{
-		101: {"CODEX_HOME=" + max},
+		101: {"CODEX_HOME=" + max, "HOME=" + maxHome},
 		102: {"HOME=" + maxHome},
-		103: {"CODEX_HOME=" + max, "OPENAI_API_KEY=synthetic-session-key"},
+		103: {"CODEX_HOME=" + max, "HOME=" + maxHome, "OPENAI_API_KEY=synthetic-session-key"},
 	})
 	oldDetector := usageDetector
 	t.Cleanup(func() { usageDetector = oldDetector })
@@ -203,6 +203,28 @@ fi
 			}
 		}
 	}
+
+	// Replacing the Codex login file makes the previous binding ineligible
+	// before the next native probe. Only the exact fresh identity returns.
+	host := usageHostFixture{[]term.Session{session("isolated-codex", "codex", 101)}}
+	write(filepath.Join(max, "fixture-identity"), "replacement@example.invalid\n", 0o600)
+	write(filepath.Join(max, "auth.json"), `{"auth_mode":"chatgpt","revision":2}`, 0o600)
+	if !cache.identityChanged(grant) {
+		t.Fatal("credential replacement did not trigger a profile refresh")
+	}
+	cold, err := usageSnapshotWithProfiles(t.Context(), host, cache.profileAccounts(grant))
+	if err != nil || len(cold.Sessions) != 1 || cold.Sessions[0].AccountID != "" {
+		t.Fatal("old subscription stayed attached after credential replacement")
+	}
+	if _, err := cache.get(t.Context(), grant, true); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := usageSnapshotWithProfiles(t.Context(), host, cache.profileAccounts(grant))
+	newID := ops.UsageID("subscription", "OpenAI", "replacement@example.invalid", "")
+	if err != nil || len(fresh.Sessions) != 1 || fresh.Sessions[0].AccountID != newID {
+		t.Fatal("the refreshed subscription was not attached to its own profile")
+	}
+
 }
 
 func TestUsageCachedInventoryRefreshesClaudeExporter(t *testing.T) {

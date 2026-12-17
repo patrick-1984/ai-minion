@@ -133,7 +133,7 @@ The Hub SHALL filter usage metadata by current authorized Workers and keep perso
 
 ### Requirement: Keep quota capability, freshness and account identity distinct
 
-The Hub SHALL preserve missing observations as unknown, merge comparable windows for the matching account, and schedule native quota pulls only for an attested source with current authority and an available lease.
+The Hub SHALL preserve missing observations as unknown, merge comparable windows for the matching account, and schedule native quota pulls only for an attested source with current authority and an available lease. Login discovery and successful poll time SHALL remain distinct from each window’s measurement time.
 
 #### Scenario: Merge quota observations per account and window
 
@@ -197,3 +197,160 @@ The Hub SHALL preserve missing observations as unknown, merge comparable windows
 [Source](../../../internal/hub/store/usage_collector.go) · [TestUsagePassiveCollectorFreshnessSurvivesIdleWorkerScans](../../../internal/hub/store/usage_scope_boundary_test.go)
 
 <!-- transition {"id":"hub-usage.passive-freshness","from":"hub-usage.quota-visible","to":"hub-usage.passive-freshness","actor":"hub","event":"refresh-inventory","outcome":"unchanged","end":true,"expect":{"quota_freshness_advanced":false},"source":["code:internal/hub/store/usage_collector.go"],"paths":["internal/hub/store/usage_read.go"],"test":"internal/hub/store/usage_scope_boundary_test.go::TestUsagePassiveCollectorFreshnessSurvivesIdleWorkerScans","via":["test"],"logs":[],"noLog":"The assertion compares the old and new reported observation timestamps."} -->
+
+#### Scenario: Treat a discovered account without limits as unmeasured
+
+- **WHEN** a signed-in Anthropic account appears without a usable quota window
+- **THEN** the Hub can show the account and its native source, but quota remains unavailable or awaiting measurement and is not labelled fresh
+
+[Source](../../../internal/hub/web/page_usage.go) · [TestUsageQuotaSeparatesIdentityFromMeasurement](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.quota-unmeasured","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"member","event":"inspect-window","outcome":"unmeasured","expect":{"identityAvailable":true,"quotaFresh":false,"unknownIsZero":false},"source":["code:internal/hub/web/page_usage.go","web:GET /usage","op:usage_list"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageQuotaSeparatesIdentityFromMeasurement","via":["test","browser"],"logs":[],"paths":["internal/hub/web/templates/usage.html","internal/hub/store/usage_collector.go","internal/hub/store/usage_read.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Keep genuine, stale and exhausted quota distinguishable
+
+- **WHEN** a subscription has actual zero usage, a full measured window, or only an older observation
+- **THEN** the Usage page keeps those states distinct from pending and missing quota, including the scope of any current grouped coverage
+
+[Source](../../../internal/hub/web/page_usage.go) · [TestUsageQuotaSeparatesIdentityFromMeasurement](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.quota-truthful","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"member","event":"inspect-window","outcome":"measured","expect":{"measuredZeroPresent":true,"exhaustedVisible":true,"staleVisible":true},"source":["code:internal/hub/web/page_usage.go","web:GET /usage","op:usage_list"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageQuotaSeparatesIdentityFromMeasurement","via":["test","browser"],"logs":[],"paths":["internal/hub/web/templates/usage.html","internal/hub/store/usage_read.go","internal/ops/usage_windows_merge.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Schedule a Claude quota reader under the verified account lease
+
+- **WHEN** a compatible current Worker reports a live first-party Claude subscription profile
+- **THEN** the Hub schedules an isolated account read under its lease, coalesces competing readers and skips a Worker lacking the negotiated feature
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaLeaseAndFreshness](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.claude-native-lease","from":"hub-usage.collector-ready","to":"hub-usage.collector-ready","actor":"hub","event":"poll","outcome":"claude-lease","expect":{"singleAccountLease":true,"featureRequired":true,"providerBound":true},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeQuotaLeaseAndFreshness","via":["test"],"logs":[],"paths":["internal/hub/server/usage_collection.go","internal/hub/store/usage_claude.go","internal/worker/agent/usage.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Receive measured Claude quota without console sharing or a model turn
+
+- **WHEN** the current Worker completes a detached native read of the exact first-party Claude account
+- **THEN** the Hub records actual usable limits and returns them for its authorized account view without changing console grants or injecting a user message
+
+[Source](../../../internal/hub/server/usage_collection.go) · [TestLinuxClaudeDetachedQuotaWithoutConsoleOrTurn](../../../test/e2e/usage_claude_quota_linux_test.go)
+
+<!-- transition {"id":"hub-usage.claude-window","from":"hub-usage.collector-ready","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"claude-measured","expect":{"positiveWindows":true,"consoleCaptureDenied":true,"turnsSent":0,"matchingAccount":true},"source":["code:internal/hub/server/usage_collection.go","op:worker_usage","op:usage_list","feature:usage.claude_quota.v1"],"test":"test/e2e/usage_claude_quota_linux_test.go::TestLinuxClaudeDetachedQuotaWithoutConsoleOrTurn","via":["test","worker","api"],"logs":[],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_claude.go","internal/worker/agent/usage_claude_quota.go","internal/hub/store/usage_monitor_prompt.go"],"noLog":"The named test observes the request, result or durable state independently."} -->
+
+#### Scenario: Keep observation age after failed or identical reads
+
+- **WHEN** a failed, empty or identical cached Claude result follows a usable quota measurement
+- **THEN** the previous usable windows retain their measurement age and the latest query status remains a separate fact
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaLeaseAndFreshness](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.claude-freshness","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"claude-no-new-measurement","expect":{"identicalResultRestamped":false,"failedReadErasedMeasurement":false,"lastProbeSeparate":true},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeQuotaLeaseAndFreshness","via":["test"],"logs":[],"paths":["internal/hub/store/usage_claude.go","internal/hub/store/usage_read.go","internal/ops/usage_windows_merge.go","internal/hub/store/usage_monitor_prompt.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Prefer measured Claude quota over later discovery alone
+
+- **WHEN** an older valid status-line measurement or compatible current read provides limits after login discovery
+- **THEN** a valid measurement takes precedence over a later discovery-only record
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaOlderReadingOutranksDiscoveryOnly](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.claude-fallback-measurement","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"compare-quota-sources","outcome":"measurement-retained","expect":{"discoveryHidesExistingMeasurement":false,"measurementSourcePreserved":true},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeQuotaOlderReadingOutranksDiscoveryOnly","via":["test"],"logs":[],"paths":["internal/hub/store/usage_claude.go","internal/hub/store/usage_read.go","internal/ops/usage_windows_merge.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Keep independent measurement ages when Claude returns only one window
+
+- **WHEN** a weekly-only response follows a combined weekly and five-hour measurement
+- **THEN** an identical weekly reply refreshes neither age. A changed weekly value updates only that window, and the older five-hour window remains stale in grouped coverage
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudePartialQuotaPreservesIndependentAges](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.claude-partial-window-age","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"compare-quota-sources","outcome":"per-window-freshness","expect":{"weeklyMeasurementAdvanced":true,"fiveHourMeasurementAdvanced":false,"staleWindowContributesToMean":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudePartialQuotaPreservesIndependentAges","via":["test"],"logs":[],"paths":["internal/hub/store/usage_claude.go","internal/hub/store/usage_read.go","internal/ops/usage_windows_merge.go","internal/ops/usage_overview.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Apply the browser gate before projecting Worker profiles
+
+- **WHEN** the Hub reads Worker inventory without the browser-only profile projection or a Worker is offline
+- **THEN** the Worker row can retain its ordinary inventory but does not publish active account summaries through that path
+
+[Source](../../../internal/hub/store/usage_read.go) · [TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped](../../../internal/hub/store/usage_test.go)
+
+<!-- transition {"id":"hub-usage.worker-profiles-private","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"hub","event":"project-worker-inventory","outcome":"profile-projection-withheld","expect":{"withoutProjectionProfiles":0,"offlineProfiles":0,"staleOwnerRows":0},"source":["code:internal/hub/store/usage_read.go","op:usage_list"],"test":"internal/hub/store/usage_test.go::TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped","via":["test"],"logs":[],"paths":["internal/hub/server/mod_usage.go","internal/ops/hub_usage.go","internal/hub/web/templates/usage.html"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+### Requirement: Distinguish usage actions and identities
+
+The Hub SHALL present comparable Usage rows and distinguish subscription monitoring, native account identity and bucket assignment by name. Authorized readers SHALL retain existing filtering, sorting, secondary details and bucket actions. Automatic list refresh MUST preserve in-progress selections and edits.
+
+#### Scenario: Distinguish the logged-in provider from the Hub owner and alias
+
+- **WHEN** an authorized browser reads usage for sessions with a verified native subscription account, an unverified profile, or an account display alias
+- **THEN** the page shows the exact harness and verified native identity where known, labels an unresolved account as unknown, and presents the Hub owner and alias separately
+
+[Source](../../../internal/hub/web/page_usage.go) · [TestUsageTablesSeparateNativeAccountsAndBucketActions](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.native-label-display","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"member","event":"read-session-identity","outcome":"native-or-unknown","expect":{"nativeLabelPresent":true,"aliasUsedAsNative":false,"ownerUsedAsNative":false,"unknownExplicit":true},"source":["code:internal/hub/web/page_usage.go","web:GET /usage","op:usage_list"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageTablesSeparateNativeAccountsAndBucketActions","via":["test","browser"],"logs":[],"paths":["internal/hub/store/usage_read.go","internal/hub/web/templates/usage.html","internal/hub/web/page_usage_monitors.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Keep nomination outside the bucket selection workflow
+
+- **WHEN** an owner moves between Sessions, Accounts and Subscription monitors
+- **THEN** the menu exposes Subscription monitors by name. Saved monitors and eligible candidates appear in their own rows without bucket checkboxes or a second confirmation for marking
+
+[Source](../../../internal/hub/web/page_usage_monitors.go) · [TestUsageTablesSeparateNativeAccountsAndBucketActions](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.monitor-view-navigation","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"owner","event":"open-monitor-view","outcome":"independent-controls","expect":{"startVisible":true,"nominationHasRequiredTick":false,"bucketModePresentOnMonitors":false},"source":["code:internal/hub/web/page_usage_monitors.go","web:GET /usage","op:usage_monitor_set"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageTablesSeparateNativeAccountsAndBucketActions","via":["test","browser"],"logs":[],"paths":["internal/hub/web/page_usage.go","internal/hub/web/templates/usage.html"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Assign accounts to a bucket in their own workflow
+
+- **WHEN** a user enters Move to bucket on Accounts or Sessions
+- **THEN** the user can explicitly choose the destination and rows, see a matching selection count, and apply or cancel without changing nominations
+
+[Source](../../../internal/hub/web/static/usage.js) · [TestUsageInteractionScript](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.bucket-mode","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"owner","event":"move-usage-rows","outcome":"counted-batch","expect":{"selectionHiddenByDefault":true,"requiresDestination":true,"countMatches":true,"cancelClearsSelection":true},"source":["code:internal/hub/web/static/usage.js","web:GET /usage","web:POST /usage/{action}","op:usage_bucket_set"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageInteractionScript","via":["test","browser"],"logs":[],"paths":["internal/hub/web/page_usage.go","internal/hub/web/templates/usage.html"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Translate the explicit unassigned bucket choice
+
+- **WHEN** an owner submits selected account rows to Unassigned in the named batch workflow
+- **THEN** the browser form creates only a bucket assignment operation and retains the Accounts view
+
+[Source](../../../internal/hub/web/page_usage.go) · [TestUsageBucketNamedRowMoveDoesNotNominate](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.move-unassigned","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"owner","event":"submit-bucket-move","outcome":"assignment-only","expect":{"assignmentCalls":1,"nominationCalls":0,"displayValueExposed":false},"source":["code:internal/hub/web/page_usage.go","web:POST /usage/{action}","op:usage_bucket_set"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageBucketNamedRowMoveDoesNotNominate","via":["test"],"logs":[],"paths":["internal/hub/web/templates/usage.html","internal/hub/web/static/usage.js"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Keep a selection or detail editor through automatic refresh
+
+- **WHEN** a timed read begins while the named bucket workflow is active or a detail editor opens before the response returns
+- **THEN** the page defers replacement and applies deferred data when it can keep the current controls and draft safe
+
+[Source](../../../internal/hub/web/static/usage.js) · [TestUsageInteractionScript](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.protect-edit","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"browser","event":"refresh-usage","outcome":"draft-protected","expect":{"selectionPreserved":true,"staleSwapRefused":true,"cancelResumesRead":true},"source":["code:internal/hub/web/static/usage.js","web:GET /usage","op:usage_list"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageInteractionScript","via":["test","browser"],"logs":[],"paths":["internal/hub/web/templates/usage.html","internal/hub/web/static/ui-extras.js"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Preserve search and focus after a nomination
+
+- **WHEN** the confirmed monitor result moves the session from available to saved rows
+- **THEN** the current search remains applied and a missing prior control falls back to the same row instead of focusing another action
+
+[Source](../../../internal/hub/web/static/usage.js) · [TestUsageInteractionScript](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.monitor-focus","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"browser","event":"refresh-usage","outcome":"same-row-focus","expect":{"searchPreserved":true,"usesSameRow":true},"source":["code:internal/hub/web/static/usage.js","web:GET /usage","web:POST /usage/{action}","op:usage_monitor_set"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageInteractionScript","via":["test","browser"],"logs":[],"paths":["internal/hub/web/page_usage.go","internal/hub/web/templates/usage.html"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Compare usage in wide and narrow views
+
+- **WHEN** the reader changes screen width or theme
+- **THEN** usage is presented in sortable tables with row identities and labelled access to secondary details
+
+[Source](../../../internal/hub/web/templates/usage.html) · [TestUsageTablesSeparateNativeAccountsAndBucketActions](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.responsive-rows","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"member","event":"compare-usage","outcome":"responsive-tables","expect":{"tableRendered":true,"sortable":true,"legacyGridAbsent":true},"source":["code:internal/hub/web/templates/usage.html","web:GET /usage"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageTablesSeparateNativeAccountsAndBucketActions","via":["test","browser"],"logs":[],"paths":["internal/hub/web/page_usage.go","internal/hub/web/static/usage.css"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Show active provider profiles within authorized Worker inventory
+
+- **WHEN** an entitled browser opens the Usage Workers view
+- **THEN** the Hub groups current subscription sessions by that Worker and their native harness and account. Missing identity remains unresolved and inventory actions remain separate
+
+[Source](../../../internal/hub/web/page_usage.go) · [TestUsageWorkerShowsVerifiedProfiles](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.worker-profile-rows","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"member","event":"read-worker-inventory","outcome":"profile-summary","expect":{"nativeAccountVisible":true,"ownerUsedAsNative":false},"source":["code:internal/hub/web/page_usage.go","web:GET /usage","op:usage_list"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageWorkerShowsVerifiedProfiles","via":["test","browser"],"logs":[],"paths":["internal/hub/store/usage_read.go","internal/hub/web/templates/usage.html","internal/hub/server/mod_usage.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Keep Worker inventory profile summaries bounded and scoped
+
+- **WHEN** a read covers several Workers or an account no longer has a current subscription session
+- **THEN** only authorized current sessions for that Worker can supply its bounded profile rows, and omitted rows are counted
+
+[Source](../../../internal/hub/store/usage_read.go) · [TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped](../../../internal/hub/store/usage_test.go)
+
+<!-- transition {"id":"hub-usage.worker-profile-scope","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"hub","event":"project-worker-inventory","outcome":"bounded-profiles","expect":{"currentOnly":true,"workerLocal":true,"profileListBounded":true,"omittedCountReported":true},"source":["code:internal/hub/store/usage_read.go","op:usage_list"],"test":"internal/hub/store/usage_test.go::TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped","via":["test"],"logs":[],"paths":["internal/hub/server/mod_usage.go","internal/ops/hub_usage.go","internal/hub/web/templates/usage.html"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->

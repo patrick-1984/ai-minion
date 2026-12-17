@@ -164,6 +164,9 @@ func (s *UsageSession) DropEndpoint() {
 }
 
 type UsageWindow struct {
+	// MeasuredAt preserves the age of an individual subscription window
+	// when another window in the same account has changed more recently.
+	MeasuredAt  int64    `json:"measured_at,omitempty"`
 	Used        *float64 `json:"used"`
 	Limit       *float64 `json:"limit"`
 	Remaining   *float64 `json:"remaining"`
@@ -179,19 +182,21 @@ type UsageAccount struct {
 	// CustomEndpoint marks an API account reached through a custom endpoint.
 	// The Hub shows only this access kind; EndpointOrigin is accepted from
 	// older Workers but never displayed.
-	CustomEndpoint  bool          `json:"custom_endpoint,omitempty"`
-	EndpointOrigin  string        `json:"endpoint_origin,omitempty"`
-	KeyHint         string        `json:"key_hint,omitempty"`
-	Plan            string        `json:"plan,omitempty"`
-	TimeSource      string        `json:"time_source,omitempty"`
-	SourceSessionID string        `json:"source_session_id,omitempty"`
-	ID              string        `json:"id"` // derived locally; never a credential
-	Provider        string        `json:"provider"`
-	Label           string        `json:"label,omitempty"`
-	AuthMode        string        `json:"auth_mode"` // subscription, api, unknown
-	Source          string        `json:"source"`
-	ObservedAt      int64         `json:"observed_at"`
-	Windows         []UsageWindow `json:"windows"`
+	CustomEndpoint  bool   `json:"custom_endpoint,omitempty"`
+	EndpointOrigin  string `json:"endpoint_origin,omitempty"`
+	KeyHint         string `json:"key_hint,omitempty"`
+	Plan            string `json:"plan,omitempty"`
+	TimeSource      string `json:"time_source,omitempty"`
+	SourceSessionID string `json:"source_session_id,omitempty"`
+	ID              string `json:"id"` // derived locally; never a credential
+	Provider        string `json:"provider"`
+	Label           string `json:"label,omitempty"`
+	// NativeLabel is a display identity from a verified provider account read.
+	NativeLabel string        `json:"native_label,omitempty"`
+	AuthMode    string        `json:"auth_mode"` // subscription, api, unknown
+	Source      string        `json:"source"`
+	ObservedAt  int64         `json:"observed_at"`
+	Windows     []UsageWindow `json:"windows"`
 }
 
 type UsageProbe struct {
@@ -272,6 +277,9 @@ func (r UsageReport) DropBadLabels() UsageReport {
 	for i := range accounts {
 		if !usageText(accounts[i].Label, UsageLabelMax) {
 			accounts[i].Label = ""
+		}
+		if accounts[i].AuthMode != "subscription" || !usageText(accounts[i].NativeLabel, UsageLabelMax) {
+			accounts[i].NativeLabel = ""
 		}
 	}
 	r.Accounts = accounts
@@ -414,6 +422,7 @@ func (a UsageAccount) check(observedAt int64) error {
 		!usageClock(a.TimeSource) ||
 		!usageMode(a.AuthMode) ||
 		!usageText(a.Label, UsageLabelMax) ||
+		a.NativeLabel != "" && (a.AuthMode != "subscription" || !usageText(a.NativeLabel, UsageLabelMax)) ||
 		a.Source == "" ||
 		!usageText(a.Source, 64) ||
 		!usageTime(a.ObservedAt, observedAt) ||
@@ -438,7 +447,7 @@ func checkUsageWindows(windows []UsageWindow) error {
 		if w.DurationMS != nil {
 			key += "\x00" + strconv.FormatInt(*w.DurationMS, 10)
 		}
-		if windowKeys[key] ||
+		if windowKeys[key] || w.MeasuredAt < 0 ||
 			w.Scope == "" ||
 			!usageText(w.Scope, 96) ||
 			!usageText(w.Unit, 32) ||

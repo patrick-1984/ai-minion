@@ -23,15 +23,23 @@ func windowKey(w UsageWindow) usageWindowKey {
 // moreInformativeWindow reports whether reading b of a window says more about
 // the current state than reading a. A later reset is a later window. Within
 // the same window usage only grows, so the higher percentage is the newer
-// reading. A reading that names its reset beats one that does not.
+// reading. Prefer a known reset until a measured reading establishes that
+// the previous window is over. Undated legacy observations cannot do so.
 func moreInformativeWindow(a, b UsageWindow) bool {
 	switch {
 	case a.ResetsAt != nil && b.ResetsAt != nil && *a.ResetsAt != *b.ResetsAt:
 		return *b.ResetsAt > *a.ResetsAt
-	case (a.ResetsAt == nil) != (b.ResetsAt == nil):
-		return b.ResetsAt != nil
+	case a.ResetsAt != nil && b.ResetsAt == nil:
+		return b.UsedPercent != nil && b.MeasuredAt > 0 && b.MeasuredAt >= *a.ResetsAt
+	case a.ResetsAt == nil && b.ResetsAt != nil:
+		return a.UsedPercent == nil || a.MeasuredAt <= 0 || a.MeasuredAt < *b.ResetsAt
 	case a.UsedPercent == nil || b.UsedPercent == nil:
 		return a.UsedPercent == nil && b.UsedPercent != nil
+	case a.ResetsAt == nil && a.MeasuredAt > 0 && b.MeasuredAt > 0 && a.DurationMS != nil && *a.DurationMS > 0 &&
+		*a.UsedPercent != *b.UsedPercent && max(a.MeasuredAt, b.MeasuredAt)-min(a.MeasuredAt, b.MeasuredAt) >= *a.DurationMS:
+		// When neither reply includes a reset, observations a full window
+		// apart cannot be in the same interval. Keep repeated values dated.
+		return b.MeasuredAt > a.MeasuredAt
 	default:
 		return *b.UsedPercent > *a.UsedPercent
 	}
@@ -101,9 +109,54 @@ func MergeUsageWindows(now time.Time, readings ...[]UsageWindow) []UsageWindow {
 }
 
 // MergeableUsageAccounts reports whether two readings describe the same
-// subscription quota: the same account and plan, both from the Claude status
-// line. Another plan's limits no longer apply.
+// subscription quota for the same Claude account and plan. A native
+// account read and a status-line measurement can describe the same limits.
 func MergeableUsageAccounts(a, b UsageAccount) bool {
 	return a.ID == b.ID && a.AuthMode == "subscription" && b.AuthMode == "subscription" &&
-		a.Source == "claude-statusline" && b.Source == "claude-statusline" && a.Plan == b.Plan
+		a.ClaudeQuotaSource() && b.ClaudeQuotaSource() && a.Plan == b.Plan
+}
+
+// ClaudeQuotaSource identifies measurements, independent of login discovery.
+func (a UsageAccount) ClaudeQuotaSource() bool {
+	return a.Source == "claude-statusline" || a.Provider == "Anthropic" && a.Source == "claude-usage"
+}
+
+// MeasurementTime dates one window of a merged account. Older reports
+// without per-window observations fall back to their account timestamp.
+func (w UsageWindow) MeasurementTime(accountTime int64) int64 {
+	if w.MeasuredAt > 0 && w.MeasuredAt <= accountTime {
+		return w.MeasuredAt
+	}
+	return accountTime
+}
+
+// DateClaudeWindows preserves the age of a previous window when a partial
+// native reply repeats it or contains only a less informative value.
+// The signed-in reader reports no server-side fetch time. A successful
+// check is tracked independently by the Hub's account lease.
+func DateClaudeWindows(a *UsageAccount, prior *UsageAccount) {
+	if !a.ClaudeQuotaSource() || a.AuthMode != "subscription" {
+		return
+	}
+	previous := map[usageWindowKey]UsageWindow{}
+	if MergeableUsageAccounts(*prior, *a) {
+		for i := range prior.Windows {
+			w := &prior.Windows[i]
+			w.MeasuredAt = w.MeasurementTime(prior.ObservedAt)
+			previous[windowKey(*w)] = *w
+		}
+	}
+	a.Windows = slices.Clone(a.Windows)
+	var newest int64
+	for i := range a.Windows {
+		w := &a.Windows[i]
+		w.MeasuredAt = a.ObservedAt
+		if old, ok := previous[windowKey(*w)]; ok && a.Source == "claude-usage" && !moreInformativeWindow(old, *w) {
+			w.MeasuredAt = min(old.MeasuredAt, w.MeasuredAt)
+		}
+		newest = max(newest, w.MeasuredAt)
+	}
+	if a.Source == "claude-usage" && newest > 0 {
+		a.ObservedAt = newest
+	}
 }

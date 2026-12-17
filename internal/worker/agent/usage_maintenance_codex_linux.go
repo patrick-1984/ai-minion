@@ -1,0 +1,718 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"golang.org/x/sys/unix"
+)
+
+const codexNPMRegistry = "https://registry.npmjs.org"
+
+const codexMaintenanceNPM = "/usr/bin/npm"
+
+var runCodexNPM = runCodexNPMInstall
+
+// Native npm installs have a stable launcher in bin and an architecture
+// package beneath the official package directory. The old process continues
+// executing its existing inode when the package directory is exchanged.
+type codexMaintenanceInstall struct {
+	home, prefix, packageDir, platform, triple string
+}
+
+func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenanceReceipt) (codexMaintenanceInstall, bool) {
+	p := current.process
+	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() || agentdetect.ProcessBirth(p.pid) != p.birth {
+		return codexMaintenanceInstall{}, false
+	}
+	dir := openOwnedProc(p.pid)
+	if dir == nil {
+		return codexMaintenanceInstall{}, false
+	}
+	defer func() { _ = dir.Close() }()
+	raw, ok := readProcFile(dir, "environ", processEnvLimit)
+	if !ok || protectedHarnessProcess(dir, raw) {
+		return codexMaintenanceInstall{}, false
+	}
+	args := procCommandArgs(dir)
+	if agentdetect.ProcessHarness(args) != "codex" {
+		return codexMaintenanceInstall{}, false
+	}
+	for _, arg := range args[1:] {
+		if arg == "app-server" || arg == "exec" || arg == "mcp-server" || strings.HasPrefix(arg, "--remote") {
+			return codexMaintenanceInstall{}, false
+		}
+	}
+	home := procEnvValue(raw, "HOME")
+	if !ownedMaintenanceDir(home) || !ownedMaintenanceDir(p.profile) ||
+		hasMonitorEnv(raw, "NPM_CONFIG_REGISTRY", "npm_config_registry", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig",
+			"NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig", "LD_PRELOAD", "LD_LIBRARY_PATH") {
+		return codexMaintenanceInstall{}, false
+	}
+	for _, c := range codexMaintenanceCandidates(home) {
+		if c.supportsNPMConfig(raw) && ownedMaintenanceDir(c.packageDir) && ownedMaintenanceDir(filepath.Join(c.prefix, "bin")) && c.launcherOK() {
+			file, ok := c.runningBinary(current, receipt)
+			if ok {
+				_ = file.Close()
+				return c, true
+			}
+		}
+	}
+	return codexMaintenanceInstall{}, false
+}
+
+func codexMaintenanceCandidates(home string) []codexMaintenanceInstall {
+	var platform, triple string
+	switch runtime.GOARCH {
+	case "amd64":
+		platform, triple = "linux-x64", "x86_64-unknown-linux-musl"
+	case "arm64":
+		platform, triple = "linux-arm64", "aarch64-unknown-linux-musl"
+	default:
+		return nil
+	}
+	var candidates []codexMaintenanceInstall
+	for _, name := range []string{".local", ".npm-global"} {
+		prefix := filepath.Join(home, name)
+		candidates = append(candidates, codexMaintenanceInstall{home: home, prefix: prefix, packageDir: codexNPMPackage(prefix), platform: platform, triple: triple})
+	}
+	return candidates
+}
+
+func (c codexMaintenanceInstall) supportsNPMConfig(env []byte) bool {
+	if maintenancePolicyRestricted(env) {
+		return false
+	}
+	for _, key := range []string{"NPM_CONFIG_PREFIX", "npm_config_prefix"} {
+		if prefix := procEnvValue(env, key); prefix != "" && prefix != c.prefix {
+			return false
+		}
+	}
+	for _, config := range []string{filepath.Join(c.home, ".npmrc"), "/etc/npmrc", filepath.Join(c.prefix, "etc", "npmrc")} {
+		if _, err := os.Lstat(config); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		raw, ok := readProfileFile(config)
+		if !ok {
+			return false
+		}
+		for line := range strings.SplitSeq(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+				continue
+			}
+			key, value, ok := strings.Cut(line, "=")
+			if !ok || strings.TrimSpace(key) != "prefix" || strings.TrimSpace(value) != c.prefix {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func codexNPMPackage(prefix string) string {
+	return filepath.Join(prefix, "lib", "node_modules", "@openai", "codex")
+}
+
+func (c codexMaintenanceInstall) launcherOK() bool {
+	launcher := filepath.Join(c.prefix, "bin", "codex")
+	info, err := os.Lstat(launcher)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	owner := info.Sys().(*syscall.Stat_t)
+	if int(owner.Uid) != os.Geteuid() {
+		return false
+	}
+	link, err := os.Readlink(launcher)
+	if err != nil {
+		return false
+	}
+	if !filepath.IsAbs(link) {
+		link = filepath.Join(filepath.Dir(launcher), link)
+	}
+	want := filepath.Join(c.packageDir, "bin", "codex.js")
+	if link != want || !ownedMaintenanceDir(filepath.Dir(want)) {
+		return false
+	}
+	info, err = os.Lstat(want)
+	return err == nil && ownedNativeBinary(info)
+}
+
+func (c codexMaintenanceInstall) binaryPaths(dir string) []string {
+	vendor := filepath.Join(dir, "node_modules", "@openai", "codex-"+c.platform, "vendor", c.triple)
+	return []string{filepath.Join(vendor, "codex", "codex"), filepath.Join(vendor, "bin", "codex")}
+}
+
+func (c codexMaintenanceInstall) runningBinary(current monitorSession, receipt store.UsageMaintenanceReceipt) (*os.File, bool) {
+	dir := openOwnedProc(current.process.pid)
+	if dir == nil {
+		return nil, false
+	}
+	defer func() { _ = dir.Close() }()
+	var resolved [4096]byte
+	n, err := unix.Readlinkat(int(dir.Fd()), "exe", resolved[:])
+	if err != nil || n >= len(resolved) {
+		return nil, false
+	}
+	path := strings.TrimSuffix(string(resolved[:n]), " (deleted)")
+	fd, err := unix.Openat(int(dir.Fd()), "exe", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, false
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil || !ownedNativeBinary(info) || agentdetect.ProcessBirth(current.process.pid) != current.process.birth {
+		_ = f.Close()
+		return nil, false
+	}
+	for _, want := range c.binaryPaths(c.packageDir) {
+		if path == want {
+			return f, true
+		}
+	}
+	// An exchange moves the old executable beneath its private staging root.
+	// Only the exact previously recorded running inode can establish this
+	// after the path has moved or the old package has been removed.
+	if receipt.Executable != "" && receipt.Install == ops.UsageID("maintenance-install", c.packageDir) &&
+		receipt.Executable == codexRunningIdentity(current, info) &&
+		strings.HasPrefix(path, filepath.Join(filepath.Dir(c.packageDir), ".minion-codex-")) {
+		return f, true
+	}
+	_ = f.Close()
+	return nil, false
+}
+
+func codexRunningIdentity(current monitorSession, info os.FileInfo) string {
+	st := info.Sys().(*syscall.Stat_t)
+	return ops.UsageID("maintenance-executable", current.process.birth, strconv.FormatUint(uint64(st.Dev), 10), strconv.FormatUint(st.Ino, 10))
+}
+
+func (c codexMaintenanceInstall) installedBinary(dir string) (*os.File, string, bool) {
+	if !ownedMaintenanceDir(dir) {
+		return nil, "", false
+	}
+	var pkg struct {
+		Name    string            `json:"name"`
+		Version string            `json:"version"`
+		Bin     map[string]string `json:"bin"`
+	}
+	data, ok := readProfileFile(filepath.Join(dir, "package.json"))
+	if !ok || json.Unmarshal(data, &pkg) != nil || pkg.Name != "@openai/codex" ||
+		strings.TrimPrefix(pkg.Bin["codex"], "./") != "bin/codex.js" {
+		return nil, "", false
+	}
+	if _, ok := stableHarnessVersion(pkg.Version); !ok {
+		return nil, "", false
+	}
+	for _, path := range c.binaryPaths(dir) {
+		if !ownedMaintenanceDir(filepath.Dir(path)) {
+			continue
+		}
+		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+		if err != nil {
+			continue
+		}
+		f := os.NewFile(uintptr(fd), path)
+		info, err := f.Stat()
+		if err == nil && ownedNativeBinary(info) {
+			return f, pkg.Version, true
+		}
+		_ = f.Close()
+	}
+	return nil, "", false
+}
+
+func (c codexMaintenanceInstall) version(ctx context.Context, exe *os.File) string {
+	s, ok := newCodexScratch()
+	if !ok {
+		return ""
+	}
+	defer s.clean()
+	probe, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(probe, "/proc/self/fd/3", "--version")
+	cmd.Args[0] = exe.Name()
+	cmd.ExtraFiles = []*os.File{exe}
+	cmd.Env = []string{"HOME=" + s.home, "CODEX_HOME=" + s.profile, "TMPDIR=" + s.tmp, "PATH=/usr/bin:/bin", "TERM=dumb"}
+	cmd.Dir = s.home
+	cmd.WaitDelay = 200 * time.Millisecond
+	var out usageOutput
+	cmd.Stdout = &out
+	probeInGroup(cmd)
+	err := cmd.Run()
+	endProbeGroup(cmd)
+	if err != nil {
+		return ""
+	}
+	version, ok := strings.CutPrefix(strings.TrimSpace(string(out)), "codex-cli ")
+	if _, valid := stableHarnessVersion(version); ok && valid {
+		return version
+	}
+	return ""
+}
+
+func (c codexMaintenanceInstall) confirmAccount(ctx context.Context, exe *os.File, profile string, target ops.UsageMonitorTarget) string {
+	probe, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(probe, "/proc/self/fd/3", "app-server", "--listen", "stdio://")
+	cmd.Args[0] = exe.Name()
+	cmd.ExtraFiles = []*os.File{exe}
+	cmd.Env = []string{"HOME=" + c.home, "CODEX_HOME=" + profile, "PATH=/usr/bin:/bin", "TERM=dumb", codexRemoteControlOff + "=1"}
+	cmd.Dir = "/"
+	cmd.WaitDelay = 200 * time.Millisecond
+	a, err := readCodexAccountCommand(cmd, func(p codexStatusPipe) (ops.UsageAccount, error) {
+		return readCodexAccountStatus(p, "", time.Now(), true)
+	})
+	if probe.Err() != nil {
+		return "unavailable"
+	}
+	if err != nil {
+		var status nativeAuthStatus
+		if errors.As(err, &status) {
+			if status.status == "signed_out" {
+				return "signed_out"
+			}
+			return "unsupported"
+		}
+		return "unavailable"
+	}
+	if a.ID != target.AccountID || a.Provider != target.Provider {
+		return "changed"
+	}
+	return ""
+}
+
+func codexLatestNPMRelease(ctx context.Context) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexNPMRegistry+"/@openai%2Fcodex/latest", nil)
+	if err != nil {
+		return ""
+	}
+	resp, err := maintenanceReleaseClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var pkg struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+		Dist    struct {
+			Tarball, Integrity string
+		} `json:"dist"`
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 128<<10))
+	if err != nil || json.Unmarshal(raw, &pkg) != nil || pkg.Name != "@openai/codex" ||
+		pkg.Dist.Tarball != codexNPMRegistry+"/@openai/codex/-/codex-"+pkg.Version+".tgz" ||
+		!strings.HasPrefix(pkg.Dist.Integrity, "sha512-") {
+		return ""
+	}
+	sum, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(pkg.Dist.Integrity, "sha512-"))
+	if err != nil || len(sum) != 64 {
+		return ""
+	}
+	if _, ok := stableHarnessVersion(pkg.Version); ok {
+		return pkg.Version
+	}
+	return ""
+}
+
+func trustedCodexNPM() bool {
+	resolved, err := filepath.EvalSymlinks(codexMaintenanceNPM)
+	if err != nil || !strings.HasPrefix(resolved, "/usr/") {
+		return false
+	}
+	for path := resolved; path != "/"; path = filepath.Dir(path) {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode().Perm()&0o022 != 0 || info.Sys().(*syscall.Stat_t).Uid != 0 {
+			return false
+		}
+		if path == resolved && (!info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0) || path != resolved && !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+func (c codexMaintenanceInstall) stage(ctx context.Context, desired string) (string, func(), bool) {
+	if _, ok := stableHarnessVersion(desired); !ok {
+		return "", nil, false
+	}
+	// Use a private prefix on the same filesystem. npm never writes to the
+	// live prefix, a global lockfile, a shell profile or a shared npm cache.
+	stage, err := os.MkdirTemp(filepath.Dir(c.packageDir), ".minion-codex-")
+	if err != nil {
+		return "", nil, false
+	}
+	cleanup := func() { _ = os.RemoveAll(stage) }
+	if !runCodexNPM(ctx, c.home, stage, desired) {
+		cleanup()
+		return "", nil, false
+	}
+	candidate := codexNPMPackage(stage)
+	f, version, ok := c.installedBinary(candidate)
+	if !ok {
+		cleanup()
+		return "", nil, false
+	}
+	verified := version == desired && c.version(ctx, f) == desired
+	_ = f.Close()
+	if !verified {
+		cleanup()
+		return "", nil, false
+	}
+	return candidate, cleanup, true
+}
+
+func runCodexNPMInstall(ctx context.Context, home, stage, desired string) bool {
+	if !trustedCodexNPM() {
+		return false
+	}
+	install, stop := context.WithTimeout(ctx, 30*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(install, codexMaintenanceNPM, "install", "--global", "--prefix", stage,
+		"--cache", filepath.Join(stage, "cache"), "--userconfig", "/dev/null", "--globalconfig", "/dev/null",
+		"--ignore-scripts", "--no-audit", "--no-fund", "--loglevel", "silent", "--registry", codexNPMRegistry, "@openai/codex@"+desired)
+	cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "TERM=dumb", "NO_UPDATE_NOTIFIER=1"}
+	cmd.Dir = stage
+	cmd.WaitDelay = 200 * time.Millisecond
+	probeInGroup(cmd)
+	err := cmd.Run()
+	endProbeGroup(cmd)
+	return err == nil
+}
+
+func (c codexMaintenanceInstall) exclusive(ctx context.Context, pid int) bool {
+	return exclusiveMaintenanceUse(ctx, pid, func(path string) bool {
+		return strings.HasPrefix(path, c.packageDir+string(filepath.Separator))
+	})
+}
+
+func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenanceResult {
+	if lease, current, status := m.executor.dedicatedMonitorTarget(ctx, m.args.Target.WorkerID, m.args.Monitor); lease != nil {
+		if status != "" {
+			return ops.UsageMaintenanceResult{Status: status}
+		}
+		return m.runDedicatedCodex(ctx, lease, current)
+	}
+	current, status := m.locate(ctx, true)
+	if status != "" {
+		return ops.UsageMaintenanceResult{Status: status}
+	}
+	c, ok := readCodexMaintenance(current, m.receipt)
+	if !ok {
+		return ops.UsageMaintenanceResult{Status: "unsupported"}
+	}
+	result := ops.UsageMaintenanceResult{Status: "unavailable"}
+	// This directory survives a package exchange, so other Workers using the
+	// same prefix cannot take separate locks on the old and new package.
+	unlock, ok := lockMaintenanceDirectory(filepath.Dir(c.packageDir))
+	if !ok {
+		result.Status = "busy"
+		return result
+	}
+	defer unlock()
+	running, ok := c.runningBinary(current, m.receipt)
+	if !ok {
+		return result
+	}
+	defer func() { _ = running.Close() }()
+	runningInfo, err := running.Stat()
+	if err != nil {
+		return result
+	}
+	result.RunningVersion = c.version(ctx, running)
+	bin, installed, ok := c.installedBinary(c.packageDir)
+	candidateOK := false
+	if ok {
+		candidateOK = c.version(ctx, bin) == installed
+		_ = bin.Close()
+	}
+	if m.sameSelection() && m.receipt.Phase == "installing" && (!ok || installed != m.receipt.Available) {
+		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+	}
+	if !ok {
+		result.Status = "unsupported"
+		return result
+	}
+	if !candidateOK || result.RunningVersion == "" {
+		return result
+	}
+	if reason := c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor); reason != "" {
+		result.Status = reason
+		return result
+	}
+	result.AvailableVersion = codexLatestNPMRelease(ctx)
+	if result.AvailableVersion == "" {
+		return result
+	}
+	if compareHarnessVersions(result.AvailableVersion, result.RunningVersion) <= 0 {
+		result.Status = "current"
+		return result
+	}
+	if installed == result.AvailableVersion {
+		// The independent native account reader cannot tell if this TUI's
+		// thread and background work are quiescent. A separate supervisor
+		// may supply a verified resume contract in a future adapter.
+		result.Status = "installed"
+		return result
+	}
+	if compareHarnessVersions(installed, result.AvailableVersion) > 0 || compareHarnessVersions(installed, result.RunningVersion) < 0 {
+		result.Status = "unsupported"
+		return result
+	}
+	guard := func(ctx context.Context) bool {
+		return m.codexCommitReady(ctx, current, c) && c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor) == ""
+	}
+	result.Status = m.stageCodexPackage(ctx, c, result, codexRunningIdentity(current, runningInfo), guard)
+	return result
+}
+
+func (m *usageMaintenanceRun) stageCodexPackage(ctx context.Context, c codexMaintenanceInstall, result ops.UsageMaintenanceResult,
+	executable string, guard func(context.Context) bool) string {
+	if !guard(ctx) {
+		return "busy"
+	}
+	candidate, cleanup, ok := c.stage(ctx, result.AvailableVersion)
+	if !ok {
+		return "failed"
+	}
+	defer cleanup()
+	if !guard(ctx) {
+		return "busy"
+	}
+	before, err := os.Stat(c.packageDir)
+	if err != nil {
+		return "unavailable"
+	}
+	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "installing", OldBinding: m.args.Monitor.Binding,
+		Running: result.RunningVersion, Available: result.AvailableVersion, Install: ops.UsageID("maintenance-install", c.packageDir),
+		Executable: executable, StartedAt: time.Now().UnixNano()}
+	if !m.save(ctx, next) {
+		return "unavailable"
+	}
+	fresh, err := os.Stat(c.packageDir)
+	if err != nil || !os.SameFile(before, fresh) || !guard(ctx) || m.check(ctx) != "" {
+		next.Phase = "deferred"
+		if m.save(ctx, next) {
+			return "busy"
+		}
+		return "uncertain"
+	}
+	if unix.Renameat2(unix.AT_FDCWD, candidate, unix.AT_FDCWD, c.packageDir, unix.RENAME_EXCHANGE) != nil {
+		next.Phase = "deferred"
+		if m.save(ctx, next) {
+			return "failed"
+		}
+		return "uncertain"
+	}
+	bin, installed, ok := c.installedBinary(c.packageDir)
+	if !ok {
+		return "uncertain"
+	}
+	defer func() { _ = bin.Close() }()
+	if c.launcherOK() && installed == result.AvailableVersion && c.version(ctx, bin) == installed {
+		next.Phase = "installed"
+		if m.save(ctx, next) {
+			return "installed"
+		}
+	}
+	return "uncertain"
+}
+
+func (m *usageMaintenanceRun) codexCommitReady(ctx context.Context, original monitorSession, installation codexMaintenanceInstall) bool {
+	current, status := m.locate(ctx, true)
+	if status != "" || current.session.Attached || current.process != original.process || !current.pane.Same(original.pane) ||
+		!installation.exclusive(ctx, current.process.pid) || m.check(ctx) != "" {
+		return false
+	}
+	state, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), time.Now())
+	if err != nil || found && (state.State != ops.PaneStateStable || state.Reason != "") {
+		return false
+	}
+	fresh, ok := readCodexMaintenance(current, m.receipt)
+	return ok && fresh == installation
+}
+
+type codexMaintenancePaneHost interface {
+	UsageMonitorDetached(context.Context, term.PaneRef, string) bool
+}
+
+func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *codexOwnedMonitor, current monitorSession) ops.UsageMaintenanceResult {
+	linked, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(monitor.ctx, cancel)()
+	ctx = linked
+	if !monitor.mu.TryLock() {
+		return ops.UsageMaintenanceResult{Status: "busy"}
+	}
+	defer monitor.mu.Unlock()
+	if m.sameSelection() && (m.receipt.Phase == "restarting" || m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID) {
+		return m.confirmDedicatedCodex(ctx, monitor)
+	}
+	if !monitor.child.live() {
+		return ops.UsageMaintenanceResult{Status: "unavailable"}
+	}
+	c := monitor.pkg
+	result := ops.UsageMaintenanceResult{Status: "unavailable", RunningVersion: monitor.child.version}
+	unlock, ok := lockMaintenanceDirectory(filepath.Dir(c.packageDir))
+	if !ok {
+		result.Status = "busy"
+		return result
+	}
+	defer unlock()
+	account, err := monitor.child.account(ctx, "", false)
+	if err != nil {
+		monitor.summary.Store(nil)
+		result.Status = dedicatedCodexAccountStatus(err)
+		return result
+	}
+	if account.ID != m.args.Monitor.AccountID || account.ID != monitor.account.ID || account.Provider != m.args.Monitor.Provider {
+		result.Status = "changed"
+		return result
+	}
+	monitor.publishAccount(account)
+	binary, installed, ok := c.installedBinary(c.packageDir)
+	if ok {
+		defer func() { _ = binary.Close() }()
+	}
+	if m.sameSelection() && m.receipt.Phase == "installing" && (!ok || installed != m.receipt.Available) {
+		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+	}
+	if !ok || c.version(ctx, binary) != installed || compareHarnessVersions(installed, result.RunningVersion) < 0 {
+		return result
+	}
+	result.AvailableVersion = codexLatestNPMRelease(ctx)
+	if result.AvailableVersion == "" {
+		return result
+	}
+	if compareHarnessVersions(result.AvailableVersion, result.RunningVersion) <= 0 {
+		result.Status = "current"
+		return result
+	}
+	if compareHarnessVersions(installed, result.AvailableVersion) > 0 {
+		result.Status = "unsupported"
+		return result
+	}
+	guard := func(ctx context.Context) bool { return m.dedicatedCodexReady(ctx, monitor, current) }
+	if installed != result.AvailableVersion {
+		result.Status = m.stageCodexPackage(ctx, c, result, ops.UsageID("dedicated-codex-child", monitor.child.birth), guard)
+		if result.Status != "installed" {
+			return result
+		}
+	} else {
+		result.Status = "installed"
+	}
+	newBinary, newInfo, release, ok := monitor.dedicatedExecutable(ctx, result.AvailableVersion)
+	if !ok {
+		return result
+	}
+	defer func() { _ = newBinary.Close() }()
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < 5*time.Second {
+		return result
+	}
+	paneUnlock, err := m.executor.locks.Lock(ctx, PaneKey(current.pane.ID), 0)
+	if err != nil {
+		return result
+	}
+	defer paneUnlock()
+	if !guard(ctx) {
+		return result
+	}
+	receipt := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
+		Running: result.RunningVersion, Available: result.AvailableVersion, Install: ops.UsageID("maintenance-install", c.packageDir), Pane: maintenancePane(current),
+		Executable: ops.UsageID("dedicated-codex-child", monitor.child.birth), StartedAt: time.Now().UnixNano()}
+	if !m.save(ctx, receipt) {
+		return result
+	}
+	if !guard(ctx) {
+		receipt.Phase = "installed"
+		if !m.save(ctx, receipt) {
+			result.Status = "uncertain"
+		}
+		return result
+	}
+	// Close only the dedicated child's RPC input. It has never accepted a
+	// thread, prompt, remote connection or user input, and no signal is sent.
+	monitor.handoff.Store(true)
+	defer monitor.handoff.Store(false)
+	// Closing stdin commits this handoff. A lost Hub response must not
+	// strand the foreground command. Finish only the already verified,
+	// account-bound replacement under the separate local reader lease.
+	result.Status = "uncertain"
+	if !m.finishReaderHandoff(monitor, newBinary, newInfo, release) || ctx.Err() != nil {
+		return result
+	}
+	return m.confirmDedicatedCodex(ctx, monitor)
+}
+
+func (m *usageMaintenanceRun) finishReaderHandoff(monitor *codexOwnedMonitor, binary *os.File, info os.FileInfo, release string) bool {
+	stop, done := context.WithTimeout(monitor.ctx, 3*time.Second)
+	exited := monitor.child.stop(stop)
+	done()
+	if !exited {
+		monitor.readerStopped()
+		return false
+	}
+	monitor.child = nil
+	resume, cancel := context.WithTimeout(monitor.ctx, 4*time.Second)
+	defer cancel()
+	if !m.executor.validCodexLease(resume, monitor) ||
+		!monitor.launchVerified(resume, binary, info, release, m.args.Monitor.AccountID) {
+		monitor.readerStopped()
+		return false
+	}
+	return true
+}
+
+func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *codexOwnedMonitor, original monitorSession) bool {
+	lease, now, status := m.executor.dedicatedMonitorTarget(ctx, m.args.Target.WorkerID, m.args.Monitor)
+	host, ok := m.host.(codexMaintenancePaneHost)
+	return ok && lease == monitor && status == "" && !now.session.Attached && now.pane.Same(original.pane) &&
+		monitor.child.live() && monitor.pkg.exclusive(ctx, monitor.child.process.Pid) && m.check(ctx) == "" &&
+		host.UsageMonitorDetached(ctx, now.pane, now.session.HostID)
+}
+
+func (m *usageMaintenanceRun) confirmDedicatedCodex(ctx context.Context, monitor *codexOwnedMonitor) ops.UsageMaintenanceResult {
+	r := m.receipt
+	result := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
+	if r.Attempt != m.args.AttemptID || r.Install != ops.UsageID("maintenance-install", monitor.pkg.packageDir) ||
+		!monitor.child.live() || monitor.child.version != r.Available || ops.UsageID("dedicated-codex-child", monitor.child.birth) == r.Executable || monitor.child.started.UnixNano() < r.StartedAt ||
+		m.check(ctx) != "" {
+		return result
+	}
+	account, err := monitor.child.account(ctx, "", false)
+	if err != nil || account.ID != m.args.Monitor.AccountID || account.ID != monitor.account.ID || account.Provider != m.args.Monitor.Provider {
+		return result
+	}
+	lease, current, status := m.executor.dedicatedMonitorTarget(ctx, m.args.Target.WorkerID, m.args.Monitor)
+	if lease != monitor || status != "" || maintenancePane(current) != r.Pane || m.check(ctx) != "" {
+		return result
+	}
+	monitor.publishAccount(account)
+	r.Phase, r.NewBinding = "resumed", current.process.binding(current.session, current.pane, "codex")
+	if !m.save(ctx, r) {
+		return result
+	}
+	return ops.UsageMaintenanceResult{Status: "resumed", RunningVersion: r.Available, AvailableVersion: r.Available, Binding: r.NewBinding}
+}

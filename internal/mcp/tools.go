@@ -41,7 +41,7 @@ type tool struct {
 func buildTools(list []ops.Op, allowWrites bool) ([]tool, error) {
 	var out []tool
 	for _, op := range list {
-		if op.SessionOnly {
+		if op.SessionOnly || op.SchedulerOnly {
 			continue
 		}
 		// The read-only server leaves out every op that changes state: a Write

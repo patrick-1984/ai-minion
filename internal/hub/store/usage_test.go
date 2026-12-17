@@ -707,3 +707,181 @@ func TestUsageLiveSessionFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageShowsNativeLabelsOnlyForMatchingWorkerAccount(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	workers, _, now := usageFixture(t, s, 0)
+	accountID := ops.UsageID("account", "native-label")
+	const nativeEmail = "provider@example.invalid"
+	const userAlias = "My subscription alias"
+	save := func(worker int, step int, accounts ...ops.UsageAccount) {
+		t.Helper()
+		at := now.Add(time.Duration(step) * time.Second)
+		observed := at.UnixMilli()
+		for i := range accounts {
+			accounts[i].ObservedAt = observed
+		}
+		report := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: observed, Accounts: accounts,
+			Sessions: []ops.UsageSession{{ID: ops.UsageID("session", "same-local-id"), Name: "remote-editor",
+				Harness: "claude", Provider: "Anthropic", AccountID: accountID, AuthMode: "subscription",
+				ObservedAt: observed, Source: "session-host"}}}
+		w := workers[worker]
+		if err := s.SaveUsage(ctx, w.ID, w.OwnerID, report, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(0, 1, ops.UsageAccount{ID: accountID, Provider: "Anthropic", NativeLabel: nativeEmail, Label: nativeEmail,
+		AuthMode: "subscription", Source: "native-account"})
+	save(1, 2)
+	if err := s.SetUsageAccount(ctx, workers[0].OwnerID, workers[:1], ops.UsageAccountSetArgs{AccountID: accountID, Label: userAlias}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A downgraded quota sample is still a measurement. It cannot replace a
+	// native identity even if it supplies different display text.
+	if _, err := s.db.ExecContext(ctx, "UPDATE usage_collectors SET preferred_worker=? WHERE account_id=?", workers[1].ID, accountID); err != nil {
+		t.Fatal(err)
+	}
+	save(0, 3, ops.UsageAccount{ID: accountID, Provider: "Anthropic", Label: "Generic quota label",
+		NativeLabel: "measurement@example.invalid", AuthMode: "subscription", Source: "claude-statusline"})
+
+	accounts, err := s.ReadUsage(ctx, workers[:1], workers[0].OwnerID, ops.UsageListArgs{Section: "accounts"}, now.Add(time.Minute))
+	if err != nil || len(accounts.Accounts) != 1 || accounts.Accounts[0].Label != userAlias ||
+		accounts.Accounts[0].Alias != userAlias || accounts.Accounts[0].NativeLabel != nativeEmail {
+		t.Fatal("account preferences or quota observations erased native identity")
+	}
+	sessions, err := s.ReadUsage(ctx, workers, workers[0].OwnerID, ops.UsageListArgs{Section: "sessions"}, now.Add(time.Minute))
+	if err != nil || len(sessions.Sessions) != 2 {
+		t.Fatalf("read fixture sessions: %v", err)
+	}
+	for _, session := range sessions.Sessions {
+		if session.WorkerID == workers[0].ID && session.NativeLabel != nativeEmail {
+			t.Fatal("session did not use the exact Worker account's native identity")
+		}
+		if session.WorkerID == workers[1].ID && session.NativeLabel != "" {
+			t.Fatal("session borrowed an identity from another Worker")
+		}
+	}
+}
+
+func TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	workers, _, now := usageFixture(t, s, 0)
+	for i := range workers {
+		workers[i].Online = true
+		workers[i].Ops = []string{ops.OpWorkerUsage}
+	}
+	nowMS := now.UnixMilli()
+	localID := ops.UsageID("profile", "local")
+	foreignID := ops.UsageID("profile", "foreign")
+	endedID := ops.UsageID("profile", "ended")
+	const (
+		localLabel   = "local-provider@example.invalid"
+		foreignLabel = "foreign-provider@example.invalid"
+		endedLabel   = "ended-provider@example.invalid"
+		alias        = "private display alias"
+	)
+	account := func(id, provider, label string) ops.UsageAccount {
+		source := "native-account"
+		if provider == "OpenAI" {
+			source = "codex-account"
+		}
+		return ops.UsageAccount{ID: id, Provider: provider, NativeLabel: label, Label: label,
+			AuthMode: "subscription", Source: source, ObservedAt: nowMS}
+	}
+	row := func(name, harness, provider, id string) ops.UsageSession {
+		return ops.UsageSession{ID: ops.UsageID("session", name), Name: name, Harness: harness,
+			Provider: provider, AccountID: id, AuthMode: "subscription", Source: "session-host", ObservedAt: nowMS}
+	}
+	first := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: nowMS,
+		Sessions: []ops.UsageSession{
+			row("local-one", "claude", "Anthropic", localID),
+			row("local-two", "claude", "Anthropic", localID),
+			row("local-three", "claude", "Anthropic", localID),
+			row("foreign-one", "codex", "OpenAI", foreignID),
+			row("foreign-two", "codex", "OpenAI", foreignID),
+			row("unknown-profile", "claude", "Anthropic", ""),
+		},
+		Accounts: []ops.UsageAccount{account(localID, "Anthropic", localLabel), account(endedID, "Anthropic", endedLabel)}}
+	ended := row("ended", "claude", "Anthropic", endedID)
+	ended.StoppedAt = &nowMS
+	api := row("api", "claude", "Anthropic", localID)
+	api.AuthMode = "api"
+	first.Sessions = append(first.Sessions, ended, api)
+	for i := 0; i < usageWorkerProfilesLimit; i++ {
+		name := fmt.Sprintf("profile-%02d", i)
+		id := ops.UsageID("profile", name)
+		first.Sessions = append(first.Sessions, row(name, "codex", "OpenAI", id))
+		first.Accounts = append(first.Accounts, account(id, "OpenAI", name+"@example.invalid"))
+	}
+	second := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: nowMS,
+		Sessions: []ops.UsageSession{row("worker-two", "codex", "OpenAI", foreignID)},
+		Accounts: []ops.UsageAccount{account(foreignID, "OpenAI", foreignLabel)}}
+	for i, report := range []ops.UsageReport{first, second} {
+		if err := s.SaveUsage(ctx, workers[i].ID, workers[i].OwnerID, report, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetUsageAccount(ctx, workers[0].OwnerID, workers[:1], ops.UsageAccountSetArgs{AccountID: localID, Label: alias}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(visible []ops.WorkerInfo, profiles bool) []ops.UsageWorkerRow {
+		t.Helper()
+		query := s.ReadUsage
+		if profiles {
+			query = s.ReadUsageWorkerProfiles
+		}
+		out, err := query(ctx, visible, workers[0].OwnerID, ops.UsageListArgs{Section: "workers"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Workers
+	}
+
+	rows := read(workers[:1], true)
+	if len(rows) != 1 || len(rows[0].Profiles) != usageWorkerProfilesLimit || rows[0].ProfilesOmitted != 3 {
+		t.Fatalf("unexpected profile bounds: %+v", rows)
+	}
+	want := []ops.UsageProfileSummary{
+		{Harness: "claude", NativeLabel: localLabel, Sessions: 3},
+		{Harness: "codex", Sessions: 2},
+		{Harness: "claude", Sessions: 1},
+	}
+	for i, profile := range want {
+		if rows[0].Profiles[i] != profile {
+			t.Fatalf("profile %d = %+v, want %+v", i, rows[0].Profiles[i], profile)
+		}
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, disallowed := range []string{localID, foreignID, foreignLabel, endedLabel, alias, "unknown-profile"} {
+		if strings.Contains(string(encoded), disallowed) {
+			t.Fatal("Worker summary exposed information outside its projection")
+		}
+	}
+	both := read(workers, true)
+	if len(both) != 2 || len(both[1].Profiles) != 1 || both[1].Profiles[0].NativeLabel != foreignLabel {
+		t.Fatalf("another visible Worker lost its own profile: %+v", both)
+	}
+	if rows := read(workers[:1], false); len(rows) != 1 || len(rows[0].Profiles) != 0 || rows[0].ProfilesOmitted != 0 {
+		t.Fatal("profiles were read without the caller's opt-in")
+	}
+	anonymous, err := s.ReadUsageWorkerProfiles(ctx, workers[:1], "", ops.UsageListArgs{Section: "workers"}, now)
+	if err != nil || len(anonymous.Workers) != 1 || len(anonymous.Workers[0].Profiles) != 0 || anonymous.Workers[0].ProfilesOmitted != 0 {
+		t.Fatalf("profile projection requires a signed-in owner: %v", err)
+	}
+	offline := workers[0]
+	offline.Online = false
+	if rows := read([]ops.WorkerInfo{offline}, true); len(rows) != 1 || len(rows[0].Profiles) != 0 || rows[0].ProfilesOmitted != 0 {
+		t.Fatal("offline Worker advertised current profile data")
+	}
+	wrongOwner := workers[0]
+	wrongOwner.OwnerID = workers[1].OwnerID
+	if rows := read([]ops.WorkerInfo{wrongOwner}, true); len(rows) != 0 {
+		t.Fatal("stale authorization after reassignment exposed Worker profiles")
+	}
+}

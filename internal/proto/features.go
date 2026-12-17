@@ -81,6 +81,12 @@ const (
 	// FeatureUsageMonitorV1 binds scheduled usage checks and guarded
 	// prompts to the selected Worker, session, profile and foreground agent.
 	FeatureUsageMonitorV1 = "usage.monitor.v1"
+	// FeatureClaudeQuotaV1 qualifies the read-only Claude Code usage
+	// request. Older Workers only understand a Codex account lease.
+	FeatureClaudeQuotaV1 = "usage.claude_quota.v1"
+	// FeatureUsageMaintenanceV1 adds a separate owner opt-in and guarded
+	// release check, update and restart of an eligible monitored harness.
+	FeatureUsageMaintenanceV1 = "usage.maintenance.v1"
 	// FeatureSessionInstanceV1 is reserved for the whole instance contract:
 	// instance ids in sessions_list, instance-aware session events, and the
 	// refusal of a target that names another instance than the session behind

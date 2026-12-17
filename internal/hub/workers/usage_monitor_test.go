@@ -71,3 +71,55 @@ func TestUsageMonitorFinalAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageMaintenanceOnlyScheduledOnOneWorkerLink(t *testing.T) {
+	w := wAlicePi1
+	until := time.Now().Add(45 * time.Second).UnixMilli()
+	on := Online{WorkerID: w.ID, OwnerID: w.OwnerID, TranscriptHash: []byte("original-link"),
+		Ops: []string{ops.OpUsageMaintenance}, Features: []string{proto.FeatureUsageMaintenanceV1, proto.FeatureUsageMonitorV1}}
+	slices.Sort(on.Features)
+	a := ops.UsageMaintenanceArgs{Target: ops.Target{WorkerID: w.ID, SessionName: "research"}, Revision: ops.NewUUIDv7(), AttemptID: ops.NewUUIDv7(),
+		Monitor: ops.UsageMonitorTarget{Name: "research", Binding: ops.UsageID("bound"), AccountID: ops.UsageID("user"), SessionID: ops.UsageID("session"), Provider: "Anthropic", Harness: "claude", AuthMode: "subscription", ExpiresAt: until}}
+	for _, mode := range []string{"scheduled", "plain", "withdrawn", "downgrade", "replacement", "owner"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.be.online[w.ID] = on
+			r.be.beforeOpen = func(b *fakeBackend) {
+				v := b.online[w.ID]
+				switch mode {
+				case "downgrade":
+					v.Features = []string{proto.FeatureUsageMonitorV1}
+				case "replacement":
+					v.TranscriptHash = []byte("other-link")
+				case "owner":
+					v.OwnerID = idBob
+				}
+				b.online[w.ID] = v
+			}
+			st := newFakeStream(resultFrame(t, ops.UsageMaintenanceResult{Status: "busy"}))
+			r.script(st)
+			if mode == "plain" {
+				raw, _ := json.Marshal(a)
+				for _, args := range []any{a, &a, json.RawMessage(raw)} {
+					_, err := r.rt.Call(t.Context(), CallRequest{Principal: routeAlice(), WorkerID: w.ID, Session: a.Monitor.Name, Op: ops.OpUsageMaintenance, Args: args})
+					if code(err) != proto.CodeForbidden || r.be.openCount() != 0 {
+						t.Fatalf("ordinary request admitted: %v", err)
+					}
+				}
+				return
+			}
+			result, err := r.rt.CallUsageMonitor(t.Context(), on, a, func(context.Context) (bool, error) { return mode != "withdrawn", nil })
+			if mode == "scheduled" {
+				if err != nil || result.(ops.UsageMaintenanceResult).Status != "busy" {
+					t.Fatalf("scheduled result: %v", err)
+				}
+				req := st.request(t)
+				if req.Op != ops.OpUsageMaintenance || req.Origin.Kind != proto.OriginUser || req.Origin.UserID != w.OwnerID || req.Origin.ActorID != "" {
+					t.Fatal("wrong owner on maintenance request")
+				}
+			} else if err == nil || len(st.written) != 0 {
+				t.Fatalf("stale dispatch wrote %d frames", len(st.written))
+			}
+		})
+	}
+}

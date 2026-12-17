@@ -7,7 +7,7 @@ Run and steer terminal AI agents (Claude Code, Codex and others) in tmux session
 
 One binary, `minion` (also installed as `mn` by the Linux packages), is the Hub, the Worker, the command line and the MCP server.
 
-Version 0.35.15. License: Apache-2.0.
+Version 0.35.16. License: Apache-2.0.
 
 ## Start here
 
@@ -25,6 +25,8 @@ You need a Hub only if you want the web UI, several users or Workers on several 
 When the Hub and Worker support usage monitoring, an approved Worker reports available usage metadata from shared and unshared sessions by default. Terminal access follows the Worker's sharing settings and Hub grants. [Usage monitoring](docs/guides/usage.md#register-a-worker).
 
 Administrators can also open an [RDP desktop](docs/guides/rdp.md) from the Hub, focus on a visible region, and share viewing, control or clipboard access with selected Workers.
+
+To compare subscriptions, open **Usage → Subscriptions**. [Subscription monitors](docs/guides/usage.md#monitor-a-subscription-from-a-session) shows the harness and account behind each eligible session. Optional updates can maintain a supported idle harness. A fresh login alone does not count as a quota reading.
 
 ### One-line install
 

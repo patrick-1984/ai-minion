@@ -30,7 +30,11 @@ const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,
 	m.revision,CASE WHEN NOT EXISTS(SELECT 1 FROM usage_sessions t
 	 WHERE t.id=m.session_id AND t.worker_id=m.worker_id AND t.ended_at IS NULL)
 	 THEN 'ended' ELSE m.status END,
-	m.login_required,m.last_check,m.last_evidence,m.last_prompt,m.next_check,m.owner_id,m.attempt_id`
+	m.login_required,m.last_check,m.last_evidence,m.last_prompt,m.next_check,m.owner_id,m.attempt_id,
+	m.auto_update,m.update_status,m.running_version,m.available_version,m.last_update_check,
+	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
+		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
+		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),'')`
 
 const monitorOwnerEligible = `EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.active=1
 	AND u.must_change_password=0 AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id))`
@@ -39,7 +43,8 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 	var m MonitorJob
 	err := row.Scan(&m.WorkerID, &m.SessionID, &m.Name, &m.AccountID, &m.Provider, &m.Harness,
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
-		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID)
+		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
+		&m.AutoUpdate, &m.UpdateStatus, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NativeLabel)
 	return m, err
 }
 
@@ -65,6 +70,15 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 		exists := err == nil
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
+		}
+		if args.AutoUpdate != nil {
+			if !exists {
+				return ErrNotFound
+			}
+			if err := setMonitorMaintenance(ctx, tx, old, args, now); err != nil {
+				return err
+			}
+			return auditUsageMonitor(tx, audit)
 		}
 		if !args.Enabled {
 			if !exists {
@@ -210,7 +224,7 @@ func (s *Store) ClaimUsageMonitor(ctx context.Context, now time.Time) (job Monit
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		var e error
 		job, e = scanMonitor(tx.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
-			WHERE m.next_check>0 AND m.next_check<=? AND m.attempt_until<=?
+			WHERE m.next_check>0 AND m.next_check<=? AND m.attempt_until<=? AND m.update_attempt=''
 			ORDER BY m.next_check,m.session_id LIMIT 1`, now.UnixMilli(), now.UnixMilli()))
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil

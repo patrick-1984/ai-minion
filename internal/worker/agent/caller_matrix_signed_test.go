@@ -94,6 +94,11 @@ func TestCallerMatrixWithProofs(t *testing.T) {
 	allowed, required := 0, 0
 	for _, row := range ops.CallerInventory() {
 		op, inCatalog := ops.Lookup(row.Op)
+		// An owner-authorized scheduler request cannot carry a caller proof.
+		// It is exercised by the maintenance stream tests.
+		if inCatalog && op.SchedulerOnly {
+			continue
+		}
 		request := matrixActions
 		if inCatalog {
 			request = op.Actions

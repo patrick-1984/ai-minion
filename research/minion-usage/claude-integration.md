@@ -1,6 +1,6 @@
 # Claude Code usage integration
 
-On the machine and account that run the Worker and Claude Code, review monitoring and enable the exporter for the selected profile.
+A compatible Linux Worker can already read an active Claude Code subscription's [native limits](../../docs/guides/usage.md#claude-code-limits) without a chat turn or status-line installation. The exporter below supplies per-session usage, activity and fallback quota observations. To install it explicitly, use the machine and account that run the Worker and Claude Code.
 
 ```sh
 minion worker config usage

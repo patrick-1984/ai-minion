@@ -37,11 +37,16 @@ func TestOpenAPIGolden(t *testing.T) {
 		t.Errorf("openapi = %q", parsed.OpenAPI)
 	}
 	all := All()
-	if len(parsed.Paths) != len(all) {
-		t.Errorf("%d paths for %d ops", len(parsed.Paths), len(all))
-	}
+	public := 0
 	for _, op := range all {
 		item, ok := parsed.Paths[op.RESTPath()]
+		if op.SchedulerOnly {
+			if ok {
+				t.Errorf("scheduler-only op %s exported", op.Name)
+			}
+			continue
+		}
+		public++
 		if !ok {
 			t.Errorf("op %s has no path", op.Name)
 			continue
@@ -68,6 +73,9 @@ func TestOpenAPIGolden(t *testing.T) {
 		if _, hasGet := item["get"]; hasGet == op.ChangesState() {
 			t.Errorf("op %s: GET present = %v, changes state = %v", op.Name, hasGet, op.ChangesState())
 		}
+	}
+	if len(parsed.Paths) != public {
+		t.Errorf("%d paths for %d public ops", len(parsed.Paths), public)
 	}
 }
 

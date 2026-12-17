@@ -8,7 +8,7 @@ The minion and mn commands render the eligible typed operation catalog and route
 
 ### Requirement: Derive commands and input from the operation catalog
 
-The CLI SHALL register the eligible catalog operations in minion and mn and derive typed flags with validation. It SHALL preserve a supplied request ID or assign the required ID and accept bounded standard input where supported. Secret inputs that require a file or stdin SHALL stay off argv.
+The CLI SHALL register the eligible catalog operations in minion and mn and derive typed flags with validation. It SHALL preserve a supplied request ID or assign the required ID and accept bounded standard input where supported. Secret inputs that require a file or stdin SHALL stay off argv. Scheduler-only operations SHALL stay out of public command registration.
 
 #### Scenario: Expose the same eligible operation catalog to both entry points
 
@@ -54,6 +54,15 @@ The CLI SHALL register the eligible catalog operations in minion and mn and deri
 [Source](../../../internal/cli/ops_cmds.go) · [TestSecretFlagsRefuseALiteralValue](../../../internal/cli/ops_cmds_test.go)
 
 <!-- transition {"id":"cli-catalog-client.secret-literal","from":"cli-catalog-client.cli-ready","to":"cli-catalog-client.cli-ready","actor":"operator","event":"build-cli-request","outcome":"secret-refused","stay":"Provide secret material only through the supported input.","expect":{"literalAccepted":false},"source":["code:internal/cli/ops_cmds.go"],"paths":["internal/cli/ops_flags.go"],"test":"internal/cli/ops_cmds_test.go::TestSecretFlagsRefuseALiteralValue","via":["test"],"logs":[],"noLog":"Validation halts before the backend receives any value."} -->
+
+#### Scenario: Omit the scheduler-only operation from the public command catalog
+
+- **WHEN** an operator enumerates public minion and mn commands
+- **THEN** the CLI leaves the private maintenance action out of the eligible command list
+
+[Source](../../../internal/cli/ops_cmds.go) · [TestEveryCatalogOpHasACommandInMinionAndMn](../../../internal/cli/ops_cmds_test.go)
+
+<!-- transition {"id":"cli-catalog-client.private-maintenance-cli","from":"cli-catalog-client.cli-ready","to":"cli-catalog-client.cli-ready","actor":"operator","event":"enumerate-scheduler-command","outcome":"absent","expect":{"publicMaintenanceCommand":false},"source":["code:internal/cli/ops_cmds.go","scheduler:usage_maintenance"],"test":"internal/cli/ops_cmds_test.go::TestEveryCatalogOpHasACommandInMinionAndMn","via":["test"],"logs":[],"paths":["internal/ops/usage_maintenance.go","internal/cli/worker_codex_monitor_linux.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
 
 ### Requirement: Route to the caller’s selected backend and terminal
 

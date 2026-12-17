@@ -8,7 +8,7 @@ The catalog defines typed Hub and Worker operations. The dispatcher authenticate
 
 ### Requirement: Authenticate and type-check before calling the operation
 
-The Hub SHALL resolve the caller before revealing operation availability. It SHALL use catalog methods and validated typed arguments, and retain the operation-specific distinction between strict and compatible decoding.
+The Hub SHALL resolve the caller before revealing operation availability. It SHALL use public catalog methods and validated typed arguments, and retain the operation-specific distinction between strict and compatible decoding. Scheduler-only operations SHALL stay outside the public HTTP operation surface.
 
 #### Scenario: Conceal operation existence until authentication
 
@@ -72,6 +72,24 @@ The Hub SHALL resolve the caller before revealing operation availability. It SHA
 [Source](../../../internal/hub/api/dispatch.go) · [TestOldOperationStillIgnoresAnUnknownMember](../../../internal/hub/api/strict_test.go)
 
 <!-- transition {"id":"hub-operation-dispatch.compatible-extra","from":"hub-operation-dispatch.typed-request","to":"hub-operation-dispatch.request-answered","actor":"client","event":"legacy-decode","outcome":"answered","end":true,"expect":{"status":200},"source":["code:internal/hub/api/dispatch.go"],"test":"internal/hub/api/strict_test.go::TestOldOperationStillIgnoresAnUnknownMember","via":["test"],"logs":[],"noLog":"The compatibility assertion uses a read operation."} -->
+
+#### Scenario: Keep the typed scheduler action outside public REST
+
+- **WHEN** a Hub session, key or another external operation caller tries to dispatch the scheduler-only maintenance action
+- **THEN** the public route cannot invoke it. An owner can change only the separate monitor preference to authorize a later guarded attempt
+
+[Source](../../../internal/hub/api/dispatch.go) · [TestLinuxUsageMaintenanceSchedulerOwnsTheWorkerCall](../../../test/e2e/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"hub-operation-dispatch.private-maintenance-http","from":"monitor.marked","to":"monitor.marked","actor":"caller","event":"call-private-maintenance","outcome":"not-public","expect":{"publicRestDispatched":false,"externalCallsScheduledNoAttempt":true},"source":["code:internal/hub/api/dispatch.go","scheduler:usage_maintenance","op:usage_monitor_set","http:/api/v1/ops/{name}"],"test":"test/e2e/usage_maintenance_linux_test.go::TestLinuxUsageMaintenanceSchedulerOwnsTheWorkerCall","via":["test","api"],"logs":[],"paths":["internal/hub/server/usage_maintenance.go","internal/ops/usage_maintenance.go","internal/ops/openapi.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Keep detached Claude quota selection outside public input
+
+- **WHEN** a client reads the public Worker inventory operation schema
+- **THEN** the schema omits the private account-lease and Claude-specific members. The HTTP dispatcher rejects those members if presented
+
+[Source](../../../internal/ops/openapi.go) · [TestOpenAPIGolden](../../../internal/ops/openapi_test.go)
+
+<!-- transition {"id":"hub-operation-dispatch.private-claude-selector","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"caller","event":"discover-native-quota-selector","outcome":"private-member-hidden","expect":{"claudeQuotaMemberInPublicSchema":false,"accountLeaseMemberInPublicSchema":false},"source":["code:internal/ops/openapi.go","op:worker_usage","feature:usage.claude_quota.v1","http:/api/v1/ops/{name}"],"test":"internal/ops/openapi_test.go::TestOpenAPIGolden","via":["test","api"],"logs":[],"paths":["internal/ops/hub_usage.go","internal/ops/usage_monitor.go","internal/hub/server/usage_collection.go","internal/ops/strict.go","internal/hub/api/dispatch.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
 
 ### Requirement: Authorize the concrete resource and apply the operation response contract
 

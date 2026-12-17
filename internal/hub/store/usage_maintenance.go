@@ -1,0 +1,205 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+// A preference edit changes the selection revision. It never gives a
+// previously anonymous or replaced session maintenance authority.
+func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a ops.UsageMonitorSetArgs, now time.Time) error {
+	if a.Revision != job.Revision {
+		return ErrMonitorConflict
+	}
+	enabled := *a.AutoUpdate
+	status, next := "off", int64(0)
+	if enabled {
+		if job.NextCheck == 0 || job.Binding != a.Binding || job.AccountID != a.AccountID {
+			return ErrMonitorConflict
+		}
+		ok, err := maintenanceSelection(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return ErrMonitorConflict
+		}
+		status, next = "pending", now.UnixMilli()
+	}
+	if job.AutoUpdate == enabled {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET revision=?,auto_update=?,update_status=?,
+		running_version='',available_version='',last_update_check=0,next_update=?,
+		update_attempt='',update_until=0,update_sent=0,
+		status=CASE WHEN status='checking' THEN 'pending' ELSE status END,
+		attempt_id='',attempt_until=0
+		WHERE session_id=? AND revision=?`, NewID(), enabled, status, next, job.SessionID, job.Revision)
+	return err
+}
+
+func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob) (bool, error) {
+	row, status, err := usageMonitorState(ctx, tx, job)
+	if err != nil || status != "" {
+		return false, err
+	}
+	provider := job.Harness == "claude" && job.Provider == "Anthropic" || job.Harness == "codex" && job.Provider == "OpenAI"
+	return provider && row.Provider == job.Provider && row.AuthMode == "subscription" && row.AuthMode == job.AuthMode &&
+		!row.CustomEndpoint && row.Endpoint == "" && row.AccountID != "" && row.AccountID == job.AccountID &&
+		row.MonitorBinding != "" && row.MonitorBinding == job.Binding, nil
+}
+
+// ClaimUsageMaintenance serializes this Worker and excludes its selected
+// pane from quota actions until the attempt finishes. No transaction spans
+// an RPC. An expired dispatch is never silently repeated after a restart.
+func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job MonitorJob, err error) {
+	at := now.UnixMilli()
+	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		_, e := tx.ExecContext(ctx, `UPDATE usage_monitors
+			SET update_status=CASE update_sent WHEN 1 THEN 'uncertain' ELSE 'pending' END,
+			next_update=CASE update_sent WHEN 1 THEN 0 ELSE ? END,
+			update_attempt='',update_until=0,update_sent=0
+			WHERE auto_update=1 AND update_attempt<>'' AND update_until<=?`, at, at)
+		if e != nil {
+			return e
+		}
+		job, e = scanMonitor(tx.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
+			WHERE m.auto_update=1 AND m.next_update>0 AND m.next_update<=? AND m.next_check>0
+			AND m.attempt_until<=? AND m.update_attempt=''
+			AND NOT EXISTS(SELECT 1 FROM usage_monitors other WHERE other.worker_id=m.worker_id AND other.update_attempt<>'')
+			ORDER BY m.next_update,m.session_id LIMIT 1`, at, at))
+		if errors.Is(e, sql.ErrNoRows) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		job.AttemptID = ""
+		ok, e := maintenanceSelection(ctx, tx, job)
+		if e != nil {
+			return e
+		}
+		if !ok {
+			// A temporary gap in profile observation can heal. A different
+			// process is retired by the ordinary monitor's identity check.
+			_, e = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status='unavailable',
+				last_update_check=?,next_update=? WHERE session_id=?`, at, now.Add(usageMonitorInterval).UnixMilli(), job.SessionID)
+			return e
+		}
+		job.AttemptID = NewID()
+		_, e = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_attempt=?,update_until=?,
+			update_sent=0,update_status='checking',last_update_check=? WHERE session_id=?`,
+			job.AttemptID, now.Add(90*time.Second).UnixMilli(), at, job.SessionID)
+		return e
+	})
+	return job, err
+}
+
+const maintenanceActive = `m.session_id=? AND m.worker_id=? AND m.owner_id=? AND m.revision=?
+	AND m.update_attempt=? AND m.update_attempt<>'' AND m.update_until>? AND m.binding=? AND m.account_id=?
+ AND m.name=? AND m.harness=? AND m.provider=? AND m.auth_mode=? AND m.next_check>0 AND m.auto_update=1
+	AND EXISTS(SELECT 1 FROM workers w WHERE w.id=m.worker_id AND w.owner_id=m.owner_id AND w.approval='approved')
+	AND ` + monitorOwnerEligible
+
+func maintenanceIDs(j MonitorJob, now time.Time) []any {
+	return []any{j.SessionID, j.WorkerID, j.OwnerID, j.Revision, j.AttemptID, now.UnixMilli(), j.Binding, j.AccountID, j.Name, j.Harness, j.Provider, j.AuthMode}
+}
+
+// MaintenanceCurrent intentionally permits a new PID during an authorized
+// handoff. The Worker proves the exact conversation and login, and the Hub
+// rechecks the old or freshly observed binding when committing the result.
+func (s *Store) MaintenanceCurrent(ctx context.Context, j MonitorJob, now time.Time) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors m WHERE `+maintenanceActive+`)`, maintenanceIDs(j, now)...).Scan(&ok)
+	return ok, err
+}
+
+// DispatchMaintenance is the last action before sending the typed RPC. A
+// committed intent without a reply is distinguished from a failed lookup.
+func (s *Store) DispatchMaintenance(ctx context.Context, j MonitorJob, now time.Time) (bool, error) {
+	var ok bool
+	err := s.Tx(ctx, func(tx *sql.Tx) error {
+		active, err := maintenanceSelection(ctx, tx, j)
+		if err != nil || !active {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE usage_monitors AS m SET update_sent=1 WHERE `+maintenanceActive+` AND m.update_sent=0`, maintenanceIDs(j, now)...)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		ok = n == 1
+		return err
+	})
+	return ok, err
+}
+
+func maintenanceRetry(status string) time.Duration {
+	switch status {
+	case "current", "resumed", "unsupported":
+		return 6 * time.Hour
+	case "offline", "busy", "not_shared", "signed_out", "installed":
+		return 15 * time.Minute
+	case "uncertain", "changed":
+		return 0
+	default:
+		return time.Hour
+	}
+}
+
+// FinishUsageMaintenance never lets a late acknowledgement change a newly
+// selected monitor. In particular a successful installation on disk alone
+// cannot change the foreground process binding.
+func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.UsageMaintenanceResult, now time.Time) error {
+	if r.Status != "offline" && r.Status != "worker_update" {
+		if err := r.Validate(); err != nil {
+			return err
+		}
+	} else {
+		r = ops.UsageMaintenanceResult{Status: r.Status}
+	}
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		var sent bool
+		err := tx.QueryRowContext(ctx, `SELECT m.update_sent FROM usage_monitors m WHERE `+maintenanceActive, maintenanceIDs(j, now)...).Scan(&sent)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !sent && (r.Status == "resumed" || r.Status == "installed" || r.Status == "current") {
+			return ErrMonitorConflict
+		}
+		binding, revision := j.Binding, j.Revision
+		if r.Status == "resumed" {
+			row, err := currentUsageMonitorSession(ctx, tx, j.WorkerID, j.SessionID)
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			if err != nil || row.Name != j.Name || row.Harness != j.Harness || row.Provider != j.Provider ||
+				row.AuthMode != j.AuthMode || row.CustomEndpoint || row.Endpoint != "" ||
+				row.AccountID != "" && row.AccountID != j.AccountID ||
+				row.MonitorBinding != "" && row.MonitorBinding != j.Binding && row.MonitorBinding != r.Binding {
+				r = ops.UsageMaintenanceResult{Status: "changed"}
+			} else {
+				binding, revision = r.Binding, NewID()
+			}
+		}
+		next := int64(0)
+		if after := maintenanceRetry(r.Status); after > 0 {
+			next = now.Add(after).UnixMilli()
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status=?,last_update_check=?,next_update=?,
+			running_version=?,available_version=?,update_attempt='',update_until=0,update_sent=0,
+			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
+			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END
+			WHERE session_id=? AND revision=? AND update_attempt=?`,
+			r.Status, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion, binding, revision,
+			r.Status, now.Add(time.Minute).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
+		return err
+	})
+}

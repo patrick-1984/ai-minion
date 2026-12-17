@@ -130,3 +130,64 @@ func (h *Host) SubmitUsageMonitor(ctx context.Context, pane term.PaneRef, sid st
 	}
 	return errors.New("tmux did not confirm monitor submission")
 }
+
+// RestartUsageMonitor accepts only Claude's fixed local command. The check of
+// its empty composer and the built-in update offer runs in the same tmux
+// command queue as the keys, with no intervening Worker write or pane lookup.
+func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string, offerRow int, offer string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
+		offer == "" || hasControl(offer) || offerRow <= cursor.Row || checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	composer := monitorPredicate(pane, sid, cursor, row)
+	offerMatch := fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(offer)), offerRow+1)
+	predicate := "#{==:" + composer + offerMatch + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
+		"send-keys -t "+quoted+" -l /restart ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
+		"display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm the harness restart command")
+}
+
+// UsageMonitorDetached checks the detached, single-pane boundary for a
+// dedicated account reader. It never writes terminal input.
+func (h *Host) UsageMonitorDetached(ctx context.Context, pane term.PaneRef, sid string) bool {
+	if !h.UsageMonitorInputSupported() || sid == "" || checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return false
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return false
+	}
+	conditions := []string{
+		keepPredicate(pane), "#{==:#{session_id}," + formatEscape(sid) + "}",
+		"#{==:#{session_attached},0}", "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
+		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
+	}
+	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
+	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, predicate)
+	return err == nil && strings.TrimSpace(string(out)) == "1"
+}

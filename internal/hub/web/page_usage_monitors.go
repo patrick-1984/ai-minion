@@ -14,17 +14,18 @@ type usageMonitorKey struct {
 
 type usageMonitorView struct {
 	ops.UsageMonitor
-	WorkerName string
-	CanMark    bool
-	Mode       string
+	WorkerName  string
+	NativeLabel string
+	Mode        string
+	CanMark     bool
+	CanMaintain bool
 }
 
 type usageMonitors struct {
-	sessions map[usageMonitorKey]usageMonitorView
-	// Keep saved settings outside the current usage page removable.
-	OtherMonitors  []usageMonitorView
-	MonitorAlerts  []usageMonitorView
-	CanMarkMonitor bool
+	sessions          map[usageMonitorKey]usageMonitorView
+	SavedMonitors     []usageMonitorView
+	CandidateMonitors []usageMonitorView
+	MonitorAlerts     []usageMonitorView
 }
 
 func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows ops.UsageListResult) usageMonitors {
@@ -38,10 +39,8 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		}
 	}
 	monitors := usageMonitors{sessions: make(map[usageMonitorKey]usageMonitorView)}
-	visible := make(map[usageMonitorKey]bool, len(rows.Sessions))
 	for _, row := range rows.Sessions {
 		key := usageMonitorKey{workerID: row.WorkerID, sessionID: row.ID}
-		visible[key] = true
 		worker, owned := ownWorkers[row.WorkerID]
 		if !owned || row.StoppedAt != nil || row.ID == "" || (row.Harness != "claude" && row.Harness != "codex") {
 			continue
@@ -49,15 +48,17 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		monitors.sessions[key] = usageMonitorView{
 			UsageMonitor: ops.UsageMonitor{
 				WorkerID: row.WorkerID, SessionID: row.ID, Name: row.Name,
-				AccountID: row.AccountID, Binding: row.MonitorBinding,
+				AccountID: row.AccountID, Binding: row.MonitorBinding, Harness: row.Harness,
+				AuthMode: row.AuthMode, Provider: row.Provider,
 			},
-			CanMark: true,
-			Mode:    usageMonitorMode(row, worker),
+			WorkerName: worker.Name, NativeLabel: row.NativeLabel, CanMark: true,
+			Mode: usageMonitorMode(row, worker),
 		}
 	}
 
 	for _, monitor := range rows.Monitors {
-		view := usageMonitorView{UsageMonitor: monitor, WorkerName: ownWorkers[monitor.WorkerID].Name}
+		worker := ownWorkers[monitor.WorkerID]
+		view := usageMonitorView{UsageMonitor: monitor, WorkerName: worker.Name, NativeLabel: monitor.NativeLabel}
 		if view.Name == "" {
 			view.Name = "Session unavailable"
 		}
@@ -65,18 +66,21 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 			view.WorkerName = "Worker unavailable"
 		}
 		key := usageMonitorKey{workerID: monitor.WorkerID, sessionID: monitor.SessionID}
-		monitors.sessions[key] = view
-		if !visible[key] {
-			monitors.OtherMonitors = append(monitors.OtherMonitors, view)
+		current := monitors.sessions[key]
+		if current.NativeLabel != "" && current.AccountID == monitor.AccountID && current.Binding == monitor.Binding {
+			view.NativeLabel = current.NativeLabel
 		}
+		view.CanMaintain = monitor.AuthMode == "subscription" && monitor.AccountID != "" && monitor.Binding != "" &&
+			proto.HasFeature(worker.Features, proto.FeatureUsageMaintenanceV1) && !view.Retired() && !monitor.LoginRequired
+		monitors.sessions[key] = view
+		monitors.SavedMonitors = append(monitors.SavedMonitors, view)
 		if monitor.LoginRequired && !view.Retired() {
 			monitors.MonitorAlerts = append(monitors.MonitorAlerts, view)
 		}
 	}
-	for _, monitor := range monitors.sessions {
-		if monitor.CanMark {
-			monitors.CanMarkMonitor = true
-			break
+	for _, row := range rows.Sessions {
+		if monitor := monitors.MonitorFor(row); monitor.CanMark {
+			monitors.CandidateMonitors = append(monitors.CandidateMonitors, monitor)
 		}
 	}
 	return monitors
@@ -184,6 +188,47 @@ func (m usageMonitorView) StatusLabel() string {
 	}
 }
 
+func (m usageMonitorView) MaintenanceLabel() string {
+	if !m.AutoUpdate {
+		return "Automatic update off"
+	}
+	switch m.UpdateStatus {
+	case "", "off", "pending":
+		return "Waiting for a maintenance check"
+	case "checking":
+		return "Checking for a newer version"
+	case "current":
+		return "Running the latest supported version"
+	case "busy":
+		return "Waiting for a safe time to update and restart"
+	case "installed":
+		return "Update installed. Waiting for a verified restart."
+	case "resumed":
+		if m.Harness == "codex" {
+			return "Codex reader restart verified"
+		}
+		return "Update and restart verified"
+	case "offline":
+		return "Worker is offline"
+	case "worker_update":
+		return "Update the Worker to enable maintenance"
+	case "unsupported":
+		return "This installation cannot update automatically"
+	case "not_shared":
+		return "Waiting for the selected session to allow maintenance"
+	case "signed_out":
+		return "Sign in to this subscription to resume maintenance"
+	case "changed":
+		return "Maintenance paused after a session or account change"
+	case "uncertain":
+		return "Maintenance paused until the running session can be verified"
+	case "failed":
+		return "Last maintenance attempt failed"
+	default:
+		return "Maintenance check unavailable"
+	}
+}
+
 type usageMonitorForm struct {
 	Page    usagePage
 	Monitor usageMonitorView
@@ -208,6 +253,17 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 		args.Binding = r.PostForm.Get("monitor_binding")
 	case "disable":
 		args.Revision = r.PostForm.Get("monitor_revision")
+	case "maintenance":
+		choice := r.PostForm.Get("monitor_auto_update")
+		if choice != "" && choice != "yes" {
+			return "Choose whether to update and restart this harness automatically."
+		}
+		enabled := choice == "yes"
+		args.Enabled = true
+		args.AutoUpdate = &enabled
+		args.Revision = r.PostForm.Get("monitor_revision")
+		args.AccountID = r.PostForm.Get("monitor_account")
+		args.Binding = r.PostForm.Get("monitor_binding")
 	default:
 		return "Choose whether to mark or stop monitoring the session."
 	}
@@ -219,4 +275,17 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 		return "The Hub could not confirm the requested monitoring change."
 	}
 	return ""
+}
+
+func (m usageMonitorView) ShortMode() string {
+	switch {
+	case m.AuthMode != "subscription" || m.AccountID == "":
+		return "Passive tracking"
+	case m.Harness == "codex":
+		return "Native quota check"
+	case m.Harness == "claude" && m.Provider == "Anthropic" && m.Binding != "":
+		return "May send a short refresh prompt"
+	default:
+		return "Passive tracking"
+	}
 }

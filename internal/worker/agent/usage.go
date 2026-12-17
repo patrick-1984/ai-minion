@@ -35,8 +35,14 @@ type usageSessionHost interface {
 	ListSessions(context.Context) ([]term.Session, error)
 }
 
+// A host with this metadata-only listing can identify the live profile
+// behind a quota request independently of console sharing and input.
+type usageProfileHost interface {
+	ListUsageSessions(context.Context) ([]term.Session, error)
+}
+
 func (e *Executor) registerUsage(reg usageRegistration) {
-	cache := usageInventoryCache{activeProfiles: e.ActiveUsageProfiles}
+	cache := usageInventoryCache{activeProfiles: e.activeUsageProfiles}
 	e.Handle(ops.OpWorkerUsage, func(ctx context.Context, rq Request) (any, error) {
 		_, a, err := prepare[ops.WorkerUsageArgs](rq)
 		if err != nil {
@@ -53,6 +59,7 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 			return nil, apiErr(proto.CodeForbidden, "", "usage monitoring is not enabled for this approved enrollment")
 		}
 		var r ops.UsageReport
+		var quotaScopes map[string]string
 		if a.Monitor != nil {
 			owner := e.policy.OwnerID()
 			origin := rq.Origin
@@ -72,7 +79,21 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 				return nil, apiErr(proto.CodeForbidden, "", "only the Hub account collector can request a native limit refresh")
 			}
 			probe, stop := context.WithTimeout(ctx, 8*time.Second)
-			account, queryErr := cache.codexLimits(probe, grant, a.AccountID)
+			var account ops.UsageAccount
+			var queryErr error
+			if a.ClaudeQuota {
+				if rq.TargetWorkerID != a.WorkerID || rq.Origin.SourceWorkerOwnerID != e.policy.OwnerID() || rq.Origin.Validate() != nil {
+					stop()
+					return nil, apiErr(proto.CodeForbidden, "", "the Claude quota lease needs the current Worker enrollment")
+				}
+				account, queryErr = cache.claudeLimits(probe, grant, a.AccountID)
+			} else {
+				var managed bool
+				account, queryErr, managed = e.codexMonitorLimits(probe, a.AccountID)
+				if !managed {
+					account, queryErr = cache.codexLimits(probe, grant, a.AccountID)
+				}
+			}
 			stop()
 			r = ops.UsageReport{Version: ops.UsageVersion, ObservedAt: time.Now().UnixMilli(), Probe: &ops.UsageProbe{Status: "ready"}}
 			if queryErr == nil {
@@ -90,21 +111,30 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 			// after it: a forced refresh then never ends with a session list
 			// that is older than the timestamp it carries.
 			var scan ops.UsageReport
-			if a.Inventory {
-				if scan, err = cache.get(ctx, grant, a.Fresh); err != nil {
+			refresh := cache.identityChanged(grant)
+			if a.Inventory || refresh {
+				if scan, err = cache.get(ctx, grant, a.Fresh || refresh); err != nil {
 					return nil, err
 				}
 			}
-			r, err = usageSnapshotWithProfiles(ctx, e.host, cache.profileAccounts(grant))
+			quotaScopes = make(map[string]string)
+			r, err = usageSnapshotWithQuotaScopes(ctx, e.host, cache.profileAccounts(grant), quotaScopes, e.codexMonitorSummary)
 			if err != nil {
 				return nil, err
 			}
-			if a.Inventory {
+			if a.Inventory || refresh {
 				r.Inventory, r.Accounts, r.InventoryAt = scan.Inventory, mergeUsageAccounts(scan.Accounts, r.Accounts), scan.InventoryAt
 			}
 		}
 		if a.AccountID == "" && a.Monitor == nil {
-			if err := reg.NativeUsage(ctx, &r, a.AfterEvent); err != nil {
+			if scoped, ok := reg.(interface {
+				NativeUsageWithClaudeScopes(context.Context, *ops.UsageReport, int64, map[string]string) error
+			}); ok {
+				err = scoped.NativeUsageWithClaudeScopes(ctx, &r, a.AfterEvent, quotaScopes)
+			} else {
+				err = reg.NativeUsage(ctx, &r, a.AfterEvent)
+			}
+			if err != nil {
 				return nil, internalErr("read local usage metadata", err)
 			}
 		}
@@ -137,11 +167,16 @@ func usageSnapshot(ctx context.Context, host usageSessionHost) (ops.UsageReport,
 	return usageSnapshotWithProfiles(ctx, host, nil)
 }
 
-func usageSnapshotWithProfiles(ctx context.Context, host usageSessionHost, profiles usageAccountProfiles) (ops.UsageReport, error) {
+type codexMonitorSummaryFunc func(context.Context, term.Session, term.PaneRef) (ops.UsageAccount, string, bool)
+
+func usageSnapshotWithProfiles(ctx context.Context, host usageSessionHost, profiles usageAccountProfiles, dedicated ...codexMonitorSummaryFunc) (ops.UsageReport, error) {
+	return usageSnapshotWithQuotaScopes(ctx, host, profiles, nil, dedicated...)
+}
+
+func usageSnapshotWithQuotaScopes(ctx context.Context, host usageSessionHost, profiles usageAccountProfiles,
+	quotaScopes map[string]string, dedicated ...codexMonitorSummaryFunc) (ops.UsageReport, error) {
 	list := host.ListSessions
-	if h, ok := host.(interface {
-		ListUsageSessions(context.Context) ([]term.Session, error)
-	}); ok {
+	if h, ok := host.(usageProfileHost); ok {
 		list = h.ListUsageSessions
 	}
 	// The report is stamped before the sessions are listed: a pane opened
@@ -171,6 +206,15 @@ func usageSnapshotWithProfiles(ctx context.Context, host usageSessionHost, profi
 		row := ops.UsageSession{ID: usageHostSessionID(s), Name: s.Name, ObservedAt: at, StartedAt: started, AuthMode: "unknown", TimeSource: "worker_measured", Source: "session-host"}
 		if pane, ok := s.ActivePane(); ok {
 			row.Folder = pane.Folder
+			if len(dedicated) > 0 {
+				if account, binding, ok := dedicated[0](ctx, s, pane.Ref); ok {
+					row.Harness, row.Provider, row.AuthMode, row.AccountID = "codex", account.Provider, "subscription", account.ID
+					row.MonitorBinding = binding
+					accounts[account.ID] = account
+					r.Sessions = append(r.Sessions, row)
+					continue
+				}
+			}
 			// The classifier also finds an agent started by a wrapper
 			// (bash -c 'claude ...; exec bash'), where the pane's current
 			// command is the shell. Only the process tree and the command
@@ -178,19 +222,31 @@ func usageSnapshotWithProfiles(ctx context.Context, host usageSessionHost, profi
 			if c, pid := detector.Locate(ctx, agentdetect.Input{Command: pane.Ref.Command, PID: pane.Ref.PID}); c.ShownIsAgent() {
 				row.Harness = c.ShownAgent()
 				row.Provider = usageHarnessProvider[row.Harness]
-				acc, dir, claudeHome := detectSessionAccessProfile(row.Harness, pid)
+				acc, dir, home, processHome := detectSessionAccessProfile(row.Harness, pid)
 				row.AuthMode, row.CustomEndpoint = acc.Mode, acc.Kind == accessCustomEndpoint
 				if a, ok := accessAccount(row.Provider, acc, at); ok {
 					row.AccountID = a.ID
 					accounts[a.ID] = a
-				} else if binding, ok := profiles[usageAccountProfile{row.Harness, dir}]; ok && dir != "" && acc.Mode == "subscription" && binding.claudeHome == claudeHome {
-					// Inventory attests the account. Repeating that attestation in
-					// snapshots would re-enable polling after an account change.
-					row.AccountID = binding.account.ID
+				} else if profile := (usageAccountProfile{row.Harness, dir}); acc.Mode == "subscription" {
+					binding, ok := profiles[profile]
+					if ok && binding.home == home && binding.processHome == processHome && binding.current(profile, now) {
+						// Inventory attests the account. Repeating that attestation in
+						// snapshots would re-enable polling after an account change.
+						row.AccountID = binding.account.ID
+					}
 				}
-				if canMonitor && s.Instance != "" && (row.Harness == "claude" || row.Harness == "codex") && acc.Mode != "api" && pid > 0 && detector.ForegroundPID(ctx, pane.Ref.PID, row.Harness) == pid {
+				monitorEligible := canMonitor && s.Instance != "" && (row.Harness == "claude" || row.Harness == "codex") && acc.Mode != "api"
+				quotaEligible := quotaScopes != nil && row.Harness == "claude" && acc.Mode == "subscription" && row.AccountID != "" && started != nil
+				if (monitorEligible || quotaEligible) && pid > 0 && detector.ForegroundPID(ctx, pane.Ref.PID, row.Harness) == pid {
 					if process, reason := readMonitorProcess(row.Harness, pid); reason == "" {
-						row.MonitorBinding = process.binding(s, pane.Ref, row.Harness)
+						if monitorEligible {
+							row.MonitorBinding = process.binding(s, pane.Ref, row.Harness)
+						}
+						if quotaEligible {
+							if scope := process.claudeQuotaScope(pane.Ref.ID, s.Created.Unix()); scope != "" {
+								quotaScopes[row.ID] = scope
+							}
+						}
 					}
 				}
 			}
@@ -255,16 +311,15 @@ func b2i(b bool) int {
 // with the same identity, and the session-derived API accounts that no scan
 // knows stay.
 func mergeUsageAccounts(discovered, fromSessions []ops.UsageAccount) []ops.UsageAccount {
-	out := slices.Clone(discovered)
+	var out []ops.UsageAccount
 	seen := map[string]bool{}
-	for _, a := range out {
-		seen[a.ID+"|"+a.SourceSessionID] = true
-	}
-	for _, a := range fromSessions {
-		key := a.ID + "|" + a.SourceSessionID
-		if !seen[key] {
-			out = append(out, a)
-			seen[key] = true
+	for _, accounts := range [][]ops.UsageAccount{discovered, fromSessions} {
+		for _, a := range accounts {
+			key := a.ID + "|" + a.SourceSessionID
+			if !seen[key] {
+				out = append(out, a)
+				seen[key] = true
+			}
 		}
 	}
 	return out
@@ -360,8 +415,9 @@ var usageInventoryGeneration atomic.Uint64
 func InvalidateUsageInventory() { usageInventoryGeneration.Add(1) }
 
 type usageInventoryCache struct {
-	activeProfiles func(context.Context) ([]ClaudeUsageProfile, []string)
+	activeProfiles func(context.Context) ([]ClaudeUsageProfile, []codexUsageProfile)
 	profiles       usageAccountProfiles
+	profileRefresh bool
 	mu             sync.Mutex
 	running        chan struct{}
 	grant          string
@@ -370,6 +426,30 @@ type usageInventoryCache struct {
 	generation     uint64
 	nextForced     time.Time
 	commits        uint64 // scans that finished and were kept
+}
+
+// identityChanged discovers credential file replacement without reading
+// the credentials. Unavailable proofs clear the session binding until the
+// bounded inventory refresh can verify the account again.
+func (c *usageInventoryCache) identityChanged(grant string) bool {
+	now := time.Now()
+	c.mu.Lock()
+	due := c.grant == grant && now.After(c.nextForced)
+	refresh := c.profileRefresh
+	profiles := c.profiles
+	c.mu.Unlock()
+	if !due {
+		return false
+	}
+	if refresh {
+		return true
+	}
+	for profile, binding := range profiles {
+		if !binding.ambient && !binding.current(profile, now) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *usageInventoryCache) profileAccounts(grant string) usageAccountProfiles {
@@ -390,12 +470,13 @@ func (c *usageInventoryCache) profileAccounts(grant string) usageAccountProfiles
 func (c *usageInventoryCache) codexLimits(ctx context.Context, grant, accountID string) (ops.UsageAccount, error) {
 	c.mu.Lock()
 	revision := c.commits
-	dir := ""
+	dir, home := "", ""
 	if c.grant == grant {
 		dir = c.profiles.codexProfile(accountID)
+		home = c.profiles[usageAccountProfile{"codex", dir}].home
 	}
 	c.mu.Unlock()
-	account, err := codexAccount(ctx, dir, accountID)
+	account, err := codexAccount(ctx, dir, home, accountID)
 	var failure nativeFailure
 	var status nativeAuthStatus
 	loginChanged := errors.As(err, &failure) && failure.status == "account_changed" || errors.As(err, &status)
@@ -410,6 +491,7 @@ func (c *usageInventoryCache) codexLimits(ctx context.Context, grant, accountID 
 				c.profiles = maps.Clone(c.profiles)
 				delete(c.profiles, k)
 				c.until = time.Time{}
+				c.profileRefresh = true
 				break
 			}
 		}
@@ -460,11 +542,13 @@ func (c *usageInventoryCache) get(ctx context.Context, grant string, fresh bool)
 		accounts, profiles := discoverUsageAccounts(ctx, harnesses, hubPublic, c.activeProfiles)
 		at := time.Now()
 		ms := at.UnixMilli()
+		markClaudeReaders(accounts, profiles, at)
 		out := ops.UsageReport{Inventory: harnesses, Accounts: accounts, InventoryAt: &ms}
 		c.mu.Lock()
 		if ctx.Err() == nil {
 			c.grant, c.generation, c.until, c.report = grant, generation, at.Add(5*time.Minute), out
 			c.profiles = profiles
+			c.profileRefresh = false
 			c.commits++
 			if force { // a cancelled scan spends no cooldown
 				c.nextForced = at.Add(usageForceInterval)

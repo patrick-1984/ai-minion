@@ -1,0 +1,64 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+)
+
+// UsageMaintenanceReceipt records only the evidence needed to reconcile a
+// possibly committed installer or native restart. Raw account and process
+// data never enter the receipt.
+type UsageMaintenanceReceipt struct {
+	Revision, Attempt, Phase, OldBinding, NewBinding string
+	Running, Available, Install, Pane, Conversation  string
+	Policy, PermissionMode, Executable               string
+	StartedAt                                        int64
+}
+
+func (s *Store) UsageMaintenanceReceipt(ctx context.Context, grant, session string) (UsageMaintenanceReceipt, error) {
+	var receipt UsageMaintenanceReceipt
+	var encoded string
+	err := s.db.QueryRowContext(ctx, `SELECT body FROM usage_maintenance_receipts
+ WHERE grant_id=? AND session_id=? AND EXISTS (SELECT 1 FROM effective_usage_enrollment WHERE id=1 AND grant_id=?)`,
+		grant, session, grant).Scan(&encoded)
+	if errors.Is(err, sql.ErrNoRows) {
+		return receipt, nil
+	}
+	if err != nil {
+		return receipt, err
+	}
+	err = json.Unmarshal([]byte(encoded), &receipt)
+	return receipt, err
+}
+
+// AdvanceUsageMaintenance reserves an effect or replaces its receipt only
+// while the same grant and previously observed row are in effect.
+func (s *Store) AdvanceUsageMaintenance(ctx context.Context, grant, session string, before, after UsageMaintenanceReceipt) (bool, error) {
+	encoded, err := json.Marshal(after)
+	if err != nil {
+		return false, err
+	}
+	var res sql.Result
+	if before == (UsageMaintenanceReceipt{}) {
+		res, err = s.db.ExecContext(ctx, `INSERT INTO usage_maintenance_receipts (grant_id, session_id, body)
+ SELECT ?,?,? FROM effective_usage_enrollment WHERE id=1 AND grant_id=? ON CONFLICT DO NOTHING`, grant, session, string(encoded), grant)
+	} else {
+		previous, err := json.Marshal(before)
+		if err != nil {
+			return false, err
+		}
+		res, err = s.db.ExecContext(ctx, `UPDATE usage_maintenance_receipts SET body=?
+ WHERE grant_id=? AND session_id=? AND body=? AND EXISTS (SELECT 1 FROM effective_usage_enrollment WHERE id=1 AND grant_id=?)`,
+			string(encoded), grant, session, string(previous), grant)
+		if err != nil {
+			return false, err
+		}
+	}
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}

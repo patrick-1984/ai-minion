@@ -21,7 +21,7 @@ func TestUsageNativeReadOnlyCodexRPC(t *testing.T) {
 		`{"id":2,"result":{"account":{"type":"chatgpt","email":"example@example.invalid","privateField":"private fixture"}}}`,
 		`{"id":3,"result":{"rateLimits":{"limitId":"duplicate","primary":{"usedPercent":91}},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":0,"windowDurationMins":300,"resetsAt":1780000000},"secondary":null}}}}`,
 	}, "\n")
-	out, err := readCodexAccount(codexStatusPipe{bufio.NewScanner(strings.NewReader(reply)), json.NewEncoder(&sent)}, a.ID, now)
+	out, err := readCodexAccount(codexStatusPipe{scanner: bufio.NewScanner(strings.NewReader(reply)), input: json.NewEncoder(&sent)}, a.ID, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func TestUsageNativeReadOnlyCodexRPC(t *testing.T) {
 		t.Fatalf("native private data escaped or the label is not the full address: %q", out.Label)
 	}
 	sent.Reset()
-	if _, err = readCodexAccount(codexStatusPipe{bufio.NewScanner(strings.NewReader(reply)), json.NewEncoder(&sent)}, ops.UsageID("other"), now); err == nil || strings.Contains(sent.String(), "rateLimits/read") {
+	if _, err = readCodexAccount(codexStatusPipe{scanner: bufio.NewScanner(strings.NewReader(reply)), input: json.NewEncoder(&sent)}, ops.UsageID("other"), now); err == nil || strings.Contains(sent.String(), "rateLimits/read") {
 		t.Fatal("account switch queried the wrong account")
 	}
 }

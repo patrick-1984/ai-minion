@@ -71,9 +71,17 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 			return []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}
 		}
 		return []string{proto.FeatureAppInstallV1}
+	case OpUsageMaintenance:
+		return []string{proto.FeatureUsageMonitorV1, proto.FeatureUsageMaintenanceV1}
 	case OpWorkerUsage:
 		var a WorkerUsageArgs
-		if len(args) != 0 && (json.Unmarshal(args, &a) != nil || a.Monitor != nil) {
+		if len(args) != 0 && json.Unmarshal(args, &a) != nil {
+			return []string{proto.FeatureUsageMonitorV1, proto.FeatureClaudeQuotaV1}
+		}
+		if a.ClaudeQuota {
+			return []string{proto.FeatureClaudeQuotaV1}
+		}
+		if a.Monitor != nil {
 			return []string{proto.FeatureUsageMonitorV1}
 		}
 	case OpSendText:

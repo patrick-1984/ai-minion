@@ -76,7 +76,7 @@ func summarizeUsage(rows []UsageAccountRow, now time.Time) UsageOverview {
 			if w.UsedPercent == nil {
 				continue
 			}
-			if stale || w.ResetsAt != nil && *w.ResetsAt <= nowMS {
+			if nowMS-w.MeasurementTime(a.ObservedAt) > UsageMeterMaxAge.Milliseconds() || w.ResetsAt != nil && *w.ResetsAt <= nowMS {
 				g.row.Stale++
 				continue
 			}

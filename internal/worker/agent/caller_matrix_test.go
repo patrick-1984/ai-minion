@@ -235,6 +235,12 @@ func TestCallerMatrix(t *testing.T) {
 	allowed, required := 0, 0
 	for _, row := range ops.CallerInventory() {
 		op, inCatalog := ops.Lookup(row.Op)
+		// Scheduler-only operations use an owner's authenticated Hub delivery,
+		// which is distinct from the user and Worker origins in this matrix.
+		// TestUsageMaintenanceWireRefusesIndirectCallers covers their admission.
+		if inCatalog && op.SchedulerOnly {
+			continue
+		}
 		request := matrixActions
 		if inCatalog {
 			request = op.Actions

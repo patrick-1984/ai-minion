@@ -13,6 +13,9 @@ import (
 
 // Check the encoded frame, including pointer, broker and raw argument paths.
 func carriesUsageMonitor(op string, args []byte) bool {
+	if op == ops.OpUsageMaintenance {
+		return true
+	}
 	if op != ops.OpSendText && op != ops.OpWorkerUsage {
 		return false
 	}
@@ -22,7 +25,7 @@ func carriesUsageMonitor(op string, args []byte) bool {
 	return json.Unmarshal(args, &a) != nil || a.Monitor != nil
 }
 
-// CallUsageMonitor accepts only the two typed steps of a scheduled check. The
+// CallUsageMonitor accepts only the typed steps of a scheduled check. The
 // collector reads under the Worker's own identity. Input uses the owner who
 // designated the session, with ordinary operate rights and no grant elevation.
 // It cannot follow a reconnect or survive a stale claim before dispatch.
@@ -41,6 +44,12 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 		}
 		target = a.Monitor
 		req.Op, req.Principal = ops.OpWorkerUsage, authz.NewWorkerPrincipal(expected.WorkerID)
+	case ops.UsageMaintenanceArgs:
+		if a.Target.WorkerID != expected.WorkerID || a.Validate() != nil || !expected.HasFeature(proto.FeatureUsageMaintenanceV1) {
+			return nil, denied
+		}
+		target = &a.Monitor
+		req.Op, req.Session, req.Principal = ops.OpUsageMaintenance, target.Name, authz.NewSessionPrincipal(expected.OwnerID)
 	case ops.SendTextArgs:
 		if a.Monitor == nil || a.Target.WorkerID != expected.WorkerID || a.Validate() != nil {
 			return nil, denied
@@ -58,7 +67,7 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 			// A reconnect retires this attempt, never the owner's selection.
 			return authz.Principal{}, proto.NewError(proto.CodeWorkerOffline, "the monitor connection was replaced")
 		}
-		if !on.HasFeature(proto.FeatureUsageMonitorV1) {
+		if !on.HasFeature(proto.FeatureUsageMonitorV1) || req.Op == ops.OpUsageMaintenance && !on.HasFeature(proto.FeatureUsageMaintenanceV1) {
 			return authz.Principal{}, proto.NewError(proto.CodeUnsupportedOp, "the connected Worker does not support monitoring")
 		}
 		return req.Principal, nil

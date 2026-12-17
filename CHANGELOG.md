@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.35.16
+
+- [Usage](docs/guides/usage.md) now uses compact, full-width tables. Open **Subscription monitors** to start and stop monitoring. **Move to bucket** shows its own choices and row count.
+- Linux Workers identify each active Claude Code and Codex profile independently. The Hub distinguishes verified harness accounts from aliases and Worker ownership.
+- Compatible Claude Code profiles can report subscription limits through a native, turn-free query. Empty status-line redraws preserve verified readings. A login alone never makes a quota fresh.
+- [Optional harness maintenance](docs/guides/usage.md#automatically-update-a-monitored-harness) updates supported user installations and verifies eligible idle Claude Code or dedicated Codex monitor restarts. An ordinary Codex conversation stays running if its package is updated.
+- This release updates the Hub image, Linux archives and Linux packages. Other platforms keep their previous signed builds.
+
 ## v0.35.15
 
 - Open [RDP desktops](docs/guides/rdp.md) from the Hub. Connect with a username and password, review an untrusted certificate once, and review a replacement before reconnecting.

@@ -41,3 +41,11 @@ The Worker must recognize the input editor, verify the live pane and account bef
 The Hub and native client maintainers own [RDP desktops](../specs/rdp-desktops/spec.md). An administrator chooses the endpoint and sees its certificate in their own Hub sign-in. Scope a saved fingerprint to their account and canonical endpoint. A self-signed or otherwise unverified leaf requires an explicit comparison. Only the exact remembered leaf can reconnect silently. Recheck trust after negotiating the actual transport, before relaying a password to the RDP child.
 
 Keep each protocol connection in a separate headless child on the Hub host. An explicitly granted Worker can view, control or transfer clipboard text during that sign-in. Its grant is separate from terminal sharing and expires with the connection. Preserve the native pixel geometry and send only visible damage. A fixed region is useful for inspection but cannot isolate an application. Treat remote pixels and clipboard content as untrusted input.
+
+## D8 · Keep profile identity, quota evidence and harness updates independent
+
+A Worker can observe an active profile without sharing its console. The Hub and Linux Worker maintainers map [profile attribution](../specs/worker-linux-profiles/spec.md), [native measurement](../specs/worker-usage/spec.md) and [monitor maintenance](../specs/subscription-monitors/spec.md) separately. Enrollment ownership and private aliases never substitute for the harness account.
+
+Use a native account lease for compatible Claude Code and Codex limits. An experimental Claude reader must advertise the supported control interface before a quota query. Preserve separate per-window measurement times when a reply omits older data. Never present a freshly discovered login as a measured limit or a known zero.
+
+Maintenance is a separate, revocable choice on one saved monitor. It cannot change sharing. The Worker can update a verified user installation, resume a proven idle Claude session or replace an owned Codex account reader. These are separate outcomes. A package change never proves that an interactive Codex thread restarted. A late response cannot adopt a changed profile.

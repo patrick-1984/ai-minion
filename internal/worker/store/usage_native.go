@@ -14,9 +14,24 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
+// nativeUsageAccount keeps the proof for a retained Claude reading in the
+// local Worker database. It is independent of the latest session row.
+type nativeUsageAccount struct {
+	ops.UsageAccount
+	ClaudeScope string `json:"local_claude_scope,omitempty"`
+	Carried     bool   `json:"local_carried,omitempty"`
+}
+
 // SaveNativeUsage is called locally by an explicitly configured exporter.
 // Its transaction fences registration changes and accepts only typed metadata.
 func (s *Store) SaveNativeUsage(ctx context.Context, enrollment Enrollment, r ops.UsageReport, now time.Time) error {
+	return s.SaveNativeUsageWithClaudeScope(ctx, enrollment, r, now, "")
+}
+
+// SaveNativeUsageWithClaudeScope permits an empty redraw to retain a measured
+// reading from the same verified local profile and process. It leaves access
+// mode and account attribution to the current session snapshot.
+func (s *Store) SaveNativeUsageWithClaudeScope(ctx context.Context, enrollment Enrollment, r ops.UsageReport, now time.Time, claudeScope string) error {
 	if err := r.Check(now); err != nil {
 		return err
 	}
@@ -84,21 +99,36 @@ func (s *Store) SaveNativeUsage(ctx context.Context, enrollment Enrollment, r op
 	}
 	var account any
 	if len(r.Accounts) > 0 {
+		measuredScope := ""
+		a := &r.Accounts[0]
 		if row.Source == "claude-statusline" {
-			if err := keepLimitsTime(ctx, tx, row, &r.Accounts[0]); err != nil {
+			if a.Provider == "Anthropic" && a.AuthMode == "subscription" &&
+				a.Source == "claude-statusline" && len(a.Windows) > 0 {
+				measuredScope = claudeScope
+			}
+			if err := keepLimitsTime(ctx, tx, row, a, claudeScope); err != nil {
 				return err
 			}
 		}
 		if row.Source != "claude-hook" {
-			if err := keepClaudeWindows(ctx, tx, &r.Accounts[0], now); err != nil {
+			if err := keepClaudeWindows(ctx, tx, a, now, claudeScope); err != nil {
 				return err
 			}
 		}
-		b, err := json.Marshal(r.Accounts[0])
+		measured := nativeUsageAccount{UsageAccount: *a, ClaudeScope: measuredScope}
+		b, err := json.Marshal(measured)
 		if err != nil {
 			return err
 		}
 		account = string(b)
+	} else if claudeScope != "" && row.Source == "claude-statusline" && row.AuthMode == "unknown" {
+		reading, err := retainClaudeRedraw(ctx, tx, row, claudeScope)
+		if err != nil {
+			return err
+		}
+		if reading != "" {
+			account = reading
+		}
 	}
 	// A lifecycle event has its own table; it must never erase a cumulative
 	// metric snapshot from the same native session.
@@ -119,9 +149,37 @@ func (s *Store) SaveNativeUsage(ctx context.Context, enrollment Enrollment, r op
 	return tx.Commit()
 }
 
+func retainClaudeRedraw(ctx context.Context, tx *sql.Tx, row ops.UsageSession, scope string) (string, error) {
+	var raw sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT account FROM usage_native WHERE session_name=? AND native_id=?`,
+		row.Name, row.NativeID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var measured nativeUsageAccount
+	if !raw.Valid || json.Unmarshal([]byte(raw.String), &measured) != nil ||
+		measured.ClaudeScope != scope || measured.Provider != "Anthropic" ||
+		measured.AuthMode != "subscription" || measured.Source != "claude-statusline" ||
+		len(measured.Windows) == 0 || measured.ObservedAt > row.ObservedAt {
+		return "", nil
+	}
+	measured.Carried = true
+	body, err := json.Marshal(measured)
+	return string(body), err
+}
+
 // NativeUsage returns one latest safe observation per requested host session.
 // Reusing a tmux name cannot restore an earlier incarnation's native metrics.
 func (s *Store) NativeUsage(ctx context.Context, report *ops.UsageReport, after int64) error {
+	return s.NativeUsageWithClaudeScopes(ctx, report, after, nil)
+}
+
+// NativeUsageWithClaudeScopes rechecks retained readings against the current
+// process, active profile and exact subscription before adding any window.
+func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.UsageReport, after int64, scopes map[string]string) error {
 	wanted := make(map[string]int, len(report.Sessions))
 	names := make([]string, 0, len(report.Sessions))
 	for i, row := range report.Sessions {
@@ -163,6 +221,17 @@ func (s *Store) NativeUsage(ctx context.Context, report *ops.UsageReport, after 
 		if base.StartedAt == nil || n.ObservedAt < *base.StartedAt || n.ObservedAt > report.ObservedAt {
 			continue
 		}
+		// The host session can outlive the harness process. A prior
+		// exporter cannot establish the account of the live pane.
+		hostHasOtherHarness := base.Harness != "" && n.Harness != "" && base.Harness != n.Harness
+		hostHasUnknownHarness := base.Source == "session-host" && base.Harness == "" &&
+			n.AuthMode == "subscription" && (n.Harness == "claude" || n.Harness == "codex")
+		hostHasOtherAccount := base.AuthMode == "subscription" && base.AccountID != "" &&
+			n.AccountID != "" && n.AccountID != base.AccountID
+		if hostHasOtherHarness || hostHasUnknownHarness || hostHasOtherAccount {
+			sessionAccount[n.NativeID] = ""
+			continue
+		}
 		if n.Folder == "" {
 			n.Folder = base.Folder
 		}
@@ -177,7 +246,8 @@ func (s *Store) NativeUsage(ctx context.Context, report *ops.UsageReport, after 
 		// the profile's subscription, whatever the status line (which knows
 		// only the profile's login) says. The subscription account of that
 		// observation is dropped with it.
-		conflict := base.AuthMode == "api" && n.AuthMode == "subscription"
+		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == ""
+		conflict := (base.AuthMode == "api" || unverified) && n.AuthMode == "subscription"
 		if conflict {
 			n.AuthMode, n.AccountID, n.Provider, n.CustomEndpoint = base.AuthMode, base.AccountID, base.Provider, base.CustomEndpoint
 		}
@@ -220,9 +290,23 @@ func (s *Store) NativeUsage(ctx context.Context, report *ops.UsageReport, after 
 		known[n.NativeID] = base.ID
 		sessionAccount[n.NativeID] = n.AccountID
 		if account.Valid && !conflict {
-			var a ops.UsageAccount
-			if err = json.Unmarshal([]byte(account.String), &a); err != nil {
+			var reading nativeUsageAccount
+			if err = json.Unmarshal([]byte(account.String), &reading); err != nil {
 				break
+			}
+			a := reading.UsageAccount
+			if reading.ClaudeScope != "" || reading.Carried {
+				if reading.ClaudeScope == "" || scopes[base.ID] != reading.ClaudeScope ||
+					base.Source != "session-host" || base.Harness != "claude" || base.Provider != a.Provider ||
+					base.AuthMode != "subscription" || base.AccountID == "" || base.AccountID != a.ID {
+					continue
+				}
+				a.Windows = slices.DeleteFunc(a.Windows, func(w ops.UsageWindow) bool {
+					return w.ResetsAt != nil && *w.ResetsAt <= report.ObservedAt
+				})
+				if len(a.Windows) == 0 {
+					continue
+				}
 			}
 			a.SourceSessionID = base.ID
 			key := a.ID + "|" + a.SourceSessionID
@@ -391,7 +475,7 @@ func keepAPIAccount(ctx context.Context, tx *sql.Tx, row *ops.UsageSession, r *o
 // API activity of the same native session (the same API time, cost and last
 // response) is a re-send: it keeps the time at which those limits were first
 // seen, so an idle session never looks newer than an active one.
-func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *ops.UsageAccount) error {
+func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *ops.UsageAccount, scope string) error {
 	var body string
 	var account sql.NullString
 	err := tx.QueryRowContext(ctx, `SELECT body,account FROM usage_native WHERE session_name=? AND native_id=?`, row.Name, row.NativeID).Scan(&body, &account)
@@ -402,11 +486,12 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 		return err
 	}
 	var old ops.UsageSession
-	var previous ops.UsageAccount
+	var previous nativeUsageAccount
 	if json.Unmarshal([]byte(body), &old) != nil || !account.Valid || json.Unmarshal([]byte(account.String), &previous) != nil {
 		return nil
 	}
-	if previous.ID != a.ID || previous.Plan != a.Plan || previous.Source != "claude-statusline" || len(a.Windows) == 0 || len(previous.Windows) == 0 {
+	if previous.ID != a.ID || previous.Plan != a.Plan || previous.Source != "claude-statusline" ||
+		len(a.Windows) == 0 || len(previous.Windows) == 0 || previous.ClaudeScope != scope {
 		return nil
 	}
 	activity, ok := apiActivity(row)
@@ -453,11 +538,13 @@ func apiActivity(s ops.UsageSession) (string, bool) {
 // its reset time; once that time has passed it reads as reset (0% since the
 // reset, reset time unchanged). It is never a fresh reading stamped with the
 // time of this observation.
-func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now time.Time) error {
+func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now time.Time, scope string) error {
 	if a.AuthMode != "subscription" {
 		return nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT account FROM usage_native WHERE json_extract(account,'$.id')=? ORDER BY observed_at DESC LIMIT 16`, a.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT account FROM usage_native WHERE json_extract(account,'$.id')=?
+		AND coalesce(json_extract(account,'$.local_carried'),0)=0
+		AND coalesce(json_extract(account,'$.local_claude_scope'),'')=? ORDER BY observed_at DESC LIMIT 16`, a.ID, scope)
 	if err != nil {
 		return err
 	}

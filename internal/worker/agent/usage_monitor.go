@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,7 +15,7 @@ import (
 )
 
 type usageMonitorHost interface {
-	ListUsageSessions(context.Context) ([]term.Session, error)
+	usageProfileHost
 	UsageMonitorSupported() bool
 	UsageMonitorSnapshot(context.Context, term.PaneRef) (ops.Screen, error)
 	UsageMonitorInputSupported() bool
@@ -31,18 +30,6 @@ type monitorGrantReader interface {
 type monitorStateReader interface {
 	MonitorHarnessState(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
 	MonitorAuthEvidence(context.Context, string, string, int64, int, string, time.Time) (string, error)
-}
-
-type monitorProcess struct {
-	pid                  int
-	birth, profile, home string
-}
-
-func (p monitorProcess) binding(s term.Session, pane term.PaneRef, harness string) string {
-	if p.pid <= 0 || p.birth == "" || p.profile == "" || s.Instance == "" || s.HostID == "" || pane.ID == "" {
-		return ""
-	}
-	return ops.UsageID("usage-monitor", s.Instance, pane.ID, strconv.Itoa(pane.PID), harness, p.birth, p.profile, p.home)
 }
 
 type monitorSession struct {
@@ -61,6 +48,10 @@ func usageHostSessionID(s term.Session) string {
 }
 
 func locateMonitor(ctx context.Context, host usageMonitorHost, workerID string, target ops.UsageMonitorTarget) (monitorSession, string) {
+	return locateMonitorProcess(ctx, host, workerID, target, true)
+}
+
+func locateMonitorProcess(ctx context.Context, host usageMonitorHost, workerID string, target ops.UsageMonitorTarget, requireBinding bool) (monitorSession, string) {
 	if !target.Live(time.Now()) {
 		return monitorSession{}, "unavailable"
 	}
@@ -102,7 +93,7 @@ func locateMonitor(ctx context.Context, host usageMonitorHost, workerID string, 
 		if binding == "" {
 			return monitorSession{}, "unavailable"
 		}
-		if binding != target.Binding {
+		if requireBinding && binding != target.Binding {
 			return monitorSession{}, "changed"
 		}
 		return monitorSession{session, pane.Ref, process}, ""
@@ -111,6 +102,9 @@ func locateMonitor(ctx context.Context, host usageMonitorHost, workerID string, 
 }
 
 func (e *Executor) inspectMonitor(ctx context.Context, workerID string, target ops.UsageMonitorTarget) (string, bool) {
+	if status, verified, handled := e.inspectCodexMonitor(ctx, workerID, target); handled {
+		return status, verified
+	}
 	host, ok := e.monitorHost()
 	if !ok {
 		return "unsupported", false

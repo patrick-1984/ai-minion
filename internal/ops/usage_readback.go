@@ -354,8 +354,8 @@ func providerMeters(accounts []UsageAccount, now time.Time, linked bool) ([]Usag
 			if previousUsable || !usable {
 				continue
 			}
-			c := usageContribution{w: w, obs: a.ObservedAt}
-			if stale || w.ResetsAt != nil && *w.ResetsAt <= nowMS {
+			c := usageContribution{w: w, obs: w.MeasurementTime(a.ObservedAt)}
+			if nowMS-c.obs > UsageMeterMaxAge.Milliseconds() || w.ResetsAt != nil && *w.ResetsAt <= nowMS {
 				g.aged = append(g.aged, c)
 			} else {
 				c.fresh = true
