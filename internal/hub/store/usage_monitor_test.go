@@ -1027,7 +1027,7 @@ func TestUsageMonitorLegacyRedrawCannotAuthorizeInput(t *testing.T) {
 // An owner can explicitly bind the current process of the same account
 // while preserving the original cooldown and every uncertain prompt hold.
 func TestUsageMonitorResumeFencesSelection(t *testing.T) {
-	for _, scenario := range []string{"same binding", "new process", "other account", "other provider", "unverified", "stale binding", "stale revision", "signed out", "restore", "ended", "still active"} {
+	for _, scenario := range []string{"same binding", "new process", "legacy ended exact process", "legacy ended new process", "legacy ended unknown start", "other account", "other provider", "unverified", "stale binding", "stale revision", "signed out", "restore", "ended", "still active"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := openTest(t)
 			ctx := t.Context()
@@ -1044,7 +1044,7 @@ func TestUsageMonitorResumeFencesSelection(t *testing.T) {
 			current.Accounts[0].Label = current.Accounts[0].NativeLabel
 			current.Accounts[0].ObservedAt = at.UnixMilli()
 			current.Accounts[0].Windows = nil
-			if scenario != "same binding" && scenario != "still active" && scenario != "restore" {
+			if scenario != "same binding" && scenario != "still active" && scenario != "restore" && scenario != "legacy ended exact process" && scenario != "legacy ended unknown start" {
 				a.Binding = ops.UsageID("new-process")
 				current.Sessions[0].MonitorBinding = a.Binding
 			}
@@ -1061,13 +1061,21 @@ func TestUsageMonitorResumeFencesSelection(t *testing.T) {
 				a.Binding = ops.UsageID("stale")
 			case "stale revision":
 				a.Revision = NewID()
+			case "legacy ended exact process", "legacy ended new process":
+				current.Sessions[0].StartedAt = new(now.Add(-time.Hour).UnixMilli())
 			case "ended":
 				current.Sessions = nil
 			}
 			if err := s.SaveUsage(ctx, f.workerID, f.owner, current, at); err != nil {
 				t.Fatal(err)
 			}
-			if scenario == "restore" {
+			if scenario == "legacy ended exact process" || scenario == "legacy ended new process" || scenario == "legacy ended unknown start" {
+				// A pre-upgrade scheduler retired this enrollment while a complete
+				// report omitted it. The next report reopened its host session.
+				if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET status='ended',next_check=0 WHERE session_id=?`, a.SessionID); err != nil {
+					t.Fatal(err)
+				}
+			} else if scenario == "restore" {
 				if err := suspendRestoredUsageMonitors(ctx, s.db); err != nil {
 					t.Fatal(err)
 				}
@@ -1093,7 +1101,7 @@ func TestUsageMonitorResumeFencesSelection(t *testing.T) {
 			if err := s.SetUsageMonitor(ctx, "another", a, at); err == nil {
 				t.Fatal("another user resumed monitoring")
 			}
-			if scenario != "new process" && scenario != "same binding" {
+			if scenario != "new process" && scenario != "same binding" && scenario != "legacy ended exact process" {
 				if err := s.SetUsageMonitor(ctx, f.owner, a, at); err == nil {
 					t.Fatal("unverified reactivation")
 				}
@@ -1133,6 +1141,309 @@ func TestUsageMonitorResumeFencesSelection(t *testing.T) {
 			}
 			if j := claimMonitor(t, s, at); j.Binding != a.Binding || j.Revision != got.Revision {
 				t.Fatal("old binding survived resume")
+			}
+		})
+	}
+}
+
+// An npm-launched Codex profile can report its subscription before the Worker
+// can bind the interactive process. Recovery still needs the same identified
+// account, a fresh explicit owner action and the currently displayed binding.
+func TestUsageMonitorResumeFirstBinding(t *testing.T) {
+	for _, scenario := range []string{"same subscription", "unknown saved account", "different subscription", "absent current binding", "stale binding", "unverified label"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTest(t)
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "unbound-codex", 1, now)
+			at := now.Add(time.Second)
+			report := f.newer(at)
+			account := ops.UsageID("subscription", "OpenAI", "verified-profile")
+			row := &report.Sessions[0]
+			row.Harness, row.Provider, row.AccountID, row.MonitorBinding = "codex", "OpenAI", account, ""
+			a := &report.Accounts[0]
+			a.ID, a.Provider, a.Source, a.SourceSessionID, a.NativeLabel = account, "OpenAI", "codex-app-server", "", "codex@example.invalid"
+			a.ObservedAt = at.UnixMilli()
+			if scenario == "unknown saved account" {
+				row.AccountID = ""
+			}
+			if scenario == "unverified label" {
+				a.NativeLabel = ""
+			}
+			f.session = *row
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+			markMonitor(t, s, f, at)
+			old := getMonitor(t, s, f)
+			at = at.Add(time.Second)
+			report.ObservedAt, row.ObservedAt = at.UnixMilli(), at.UnixMilli()
+			row.AccountID, row.MonitorBinding = account, ops.UsageID("first-verified-process")
+			if scenario == "different subscription" {
+				row.AccountID = ops.UsageID("another-profile")
+			}
+			if scenario == "absent current binding" {
+				row.MonitorBinding = ""
+			}
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+			// A new observation by itself cannot upgrade a passive designation.
+			job, err := s.ClaimUsageMonitor(ctx, at)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if job.AttemptID != "" {
+				if scenario != "absent current binding" {
+					t.Fatal("account or binding was adopted without the owner")
+				}
+				if err := s.FinishUsageMonitor(ctx, job, "reselect", at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prior := getMonitor(t, s, f)
+			if prior.NextCheck != 0 || prior.Binding != "" || prior.AccountID != old.AccountID || prior.Revision != old.Revision {
+				t.Fatal("worker observation changed a passive designation")
+			}
+			args := f.args()
+			args.AccountID, args.Binding, args.Revision = row.AccountID, row.MonitorBinding, old.Revision
+			if scenario == "unknown saved account" {
+				args.AccountID = old.AccountID
+			}
+			if scenario == "stale binding" {
+				args.Binding = ops.UsageID("earlier-process")
+			}
+			err = s.SetUsageMonitor(ctx, f.owner, args, at)
+			if scenario != "same subscription" {
+				if err == nil || getMonitor(t, s, f) != prior {
+					t.Fatal("a mismatched or unverified selection acquired authority")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := getMonitor(t, s, f)
+			if got.AccountID != account || got.Binding != row.MonitorBinding || got.Revision == old.Revision || got.NextCheck != at.UnixMilli() || got.AutoUpdate {
+				t.Fatal("the explicit selection did not resume the verified subscription")
+			}
+		})
+	}
+}
+
+func TestUsageMonitorInferredSessionAbsence(t *testing.T) {
+	for _, scenario := range []string{"returns", "stays absent", "same name new incarnation", "native stop"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTest(t)
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := enableMaintenance(t, s, now)
+			selected := getMonitor(t, s, f)
+			at := now.Add(time.Second)
+			report := f.newer(at)
+			start := now.Add(-time.Hour).UnixMilli()
+			report.Sessions[0].StartedAt = &start
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+			absent := f.newer(at.Add(time.Second))
+			absent.Sessions = nil
+			if scenario == "native stop" {
+				absent.Sessions = append([]ops.UsageSession(nil), report.Sessions...)
+				absent.Sessions[0].ObservedAt = absent.ObservedAt
+				absent.Sessions[0].StoppedAt = &absent.ObservedAt
+			}
+			at = time.UnixMilli(absent.ObservedAt)
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, absent, at); err != nil {
+				t.Fatal(err)
+			}
+			if j, err := s.ClaimUsageMaintenance(ctx, at); err != nil || j.AttemptID != "" {
+				t.Fatalf("maintenance authorized while absent: %q, %v", j.UpdateStatus, err)
+			}
+			if j, err := s.ClaimUsageMonitor(ctx, at); err != nil || j.AttemptID != "" {
+				t.Fatalf("monitor attempted work while absent: %q, %v", j.Status, err)
+			}
+			pending := getMonitor(t, s, f)
+			if scenario == "native stop" {
+				if pending.Status != "ended" || pending.NextCheck != 0 || pending.AutoUpdate {
+					t.Fatal("explicit end retained authority")
+				}
+				return
+			}
+			if pending.Status != "unavailable" || pending.NextCheck <= at.UnixMilli() || !pending.AutoUpdate || pending.Revision != selected.Revision {
+				t.Fatalf("one missing observation retired the selection: status=%q scheduled=%t updates=%t", pending.Status, pending.NextCheck > 0, pending.AutoUpdate)
+			}
+			next := time.UnixMilli(pending.NextCheck)
+			if scenario == "returns" {
+				report.ObservedAt, report.Sessions[0].ObservedAt = next.UnixMilli(), next.UnixMilli()
+				if err := s.SaveUsage(ctx, f.workerID, f.owner, report, next); err != nil {
+					t.Fatal(err)
+				}
+				j, err := s.ClaimUsageMonitor(ctx, next)
+				if err != nil || j.AttemptID == "" || j.Revision != selected.Revision || j.Binding != selected.Binding || j.AccountVerified {
+					t.Fatal("the exact original selection could not retry with fresh verification")
+				}
+				return
+			}
+			if scenario == "same name new incarnation" {
+				report.Sessions[0].ID = ops.UsageID("another-incarnation")
+				report.Sessions[0].StartedAt = new(next.UnixMilli())
+				report.Sessions[0].MonitorBinding = ops.UsageID("another-binding")
+				report.ObservedAt, report.Sessions[0].ObservedAt = next.UnixMilli(), next.UnixMilli()
+				if err := s.SaveUsage(ctx, f.workerID, f.owner, report, next); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if j, err := s.ClaimUsageMonitor(ctx, next); err != nil || j.AttemptID != "" {
+				t.Fatal("missing or replaced selection granted access")
+			}
+			if j, err := s.ClaimUsageMonitor(ctx, next.Add(usageMonitorInterval)); err != nil || j.AttemptID != "" {
+				t.Fatal("persistent absence granted access")
+			}
+			ended := getMonitor(t, s, f)
+			if ended.Status != "ended" || ended.NextCheck != 0 || ended.AutoUpdate || ended.Revision != selected.Revision {
+				t.Fatal("persistent absence still has authority")
+			}
+		})
+	}
+}
+
+func TestUsageMonitorWaitsForCurrentBinding(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	f := enableMaintenance(t, s, now)
+	original := getMonitor(t, s, f)
+	at := now.Add(time.Second)
+	saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) {
+		row.MonitorBinding = ""
+		row.AccountID = ""
+		row.AuthMode = "unknown"
+	})
+	for range 2 {
+		if j, err := s.ClaimUsageMonitor(ctx, at); err != nil || j.AttemptID != "" || j.Status != "unavailable" {
+			t.Fatalf("transient process evidence should wait: status=%q err=%v", j.Status, err)
+		}
+		if j, err := s.ClaimUsageMaintenance(ctx, at); err != nil || j.AttemptID != "" {
+			t.Fatal("no current binding can authorize maintenance")
+		}
+		m := getMonitor(t, s, f)
+		if m.Revision != original.Revision || m.AccountID != original.AccountID || m.Binding != original.Binding || !m.AutoUpdate || m.LoginRequired || m.LastPrompt != 0 {
+			t.Fatal("missing data altered the original selection or produced a sign-in warning")
+		}
+		at = time.UnixMilli(m.NextCheck)
+	}
+	saveMonitorIdentityObservation(t, s, f, at, nil)
+	j, err := s.ClaimUsageMonitor(ctx, at)
+	if err != nil || j.AttemptID == "" || j.AccountVerified || j.Binding != original.Binding || j.Revision != original.Revision {
+		t.Fatal("original process could not retry with fresh verification")
+	}
+}
+
+func TestUsageMonitorSelectFirstVerifiedAccount(t *testing.T) {
+	for _, scenario := range []string{"explicit choice", "ordinary resume", "stale snapshot", "changed known process", "stale revision", "stale account", "stale binding", "identified selection", "wrong provider", "API selection", "held login warning", "restore", "unknown current label", "unbound session", "foreign owner", "absent session"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTest(t)
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "first-codex-account", 1, now)
+			at := now.Add(time.Second)
+			report := f.newer(at)
+			row := &report.Sessions[0]
+			account := ops.UsageID("subscription", "OpenAI", "newly-verified")
+			row.Harness, row.Provider, row.AuthMode, row.AccountID, row.MonitorBinding = "codex", "", "unknown", "", ""
+			switch scenario {
+			case "changed known process":
+				row.MonitorBinding = ops.UsageID("old-process")
+			case "identified selection":
+				row.AccountID, row.AuthMode, row.Provider = ops.UsageID("old-account"), "subscription", "OpenAI"
+			case "API selection":
+				row.AuthMode = "api"
+			case "wrong provider":
+				row.Provider = "Custom"
+			}
+			f.session = *row
+			a := &report.Accounts[0]
+			a.ID, a.Provider, a.Source, a.SourceSessionID, a.NativeLabel = account, "OpenAI", "codex-app-server", "", "verified@example.invalid"
+			a.ObservedAt = at.UnixMilli()
+			if scenario == "unknown current label" {
+				a.NativeLabel = ""
+			}
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+			markMonitor(t, s, f, at)
+			old := getMonitor(t, s, f)
+			at = at.Add(time.Second)
+			row.Harness, row.Provider, row.AuthMode, row.AccountID, row.MonitorBinding = "codex", "OpenAI", "subscription", account, ops.UsageID("current-process")
+			if scenario == "unbound session" {
+				row.MonitorBinding = ""
+			}
+			report.ObservedAt, row.ObservedAt = at.UnixMilli(), at.UnixMilli()
+			if scenario == "absent session" {
+				report.Sessions = nil
+			}
+			if scenario == "restore" {
+				if err := suspendRestoredUsageMonitors(ctx, s.db); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+			if j, err := s.ClaimUsageMonitor(ctx, at); err != nil || j.AttemptID != "" {
+				t.Fatal("account adopted before explicit selection")
+			}
+			if scenario == "held login warning" {
+				if _, err := s.db.ExecContext(ctx, "UPDATE usage_monitors SET login_required=1 WHERE session_id=?", old.SessionID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			prior := getMonitor(t, s, f)
+			args := f.args()
+			args.AccountID, args.Binding, args.Revision = row.AccountID, row.MonitorBinding, old.Revision
+			if scenario == "ordinary resume" {
+				// A form made from the old anonymous selection cannot choose
+				// the newly observed subscription or its current process.
+				args.AccountID, args.Binding = f.session.AccountID, f.session.MonitorBinding
+			}
+			owner := f.owner
+			switch scenario {
+			case "stale snapshot":
+				at = at.Add(2*usageMonitorInterval + time.Second)
+			case "stale revision":
+				args.Revision = NewID()
+			case "stale account":
+				args.AccountID = ops.UsageID("wrong-account")
+			case "stale binding":
+				args.Binding = ops.UsageID("wrong-process")
+			case "foreign owner":
+				owner = "another-owner"
+			}
+			hold := NewID()
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO usage_monitor_prompts(account_id,owner_id,session_id,attempt_id,reserved_at,held) VALUES(?,?,?,?,?,1)`, account, f.owner, old.SessionID, hold, now.UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			err := s.SetUsageMonitor(ctx, owner, args, at)
+			if scenario != "explicit choice" {
+				if err == nil || getMonitor(t, s, f) != prior {
+					t.Fatal("unverified account choice changed the saved designation")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := getMonitor(t, s, f)
+			if got.AccountID != account || got.Harness != "codex" || got.Provider != "OpenAI" || got.AuthMode != "subscription" || got.Binding != row.MonitorBinding || got.Status != "pending" || got.NextCheck != at.UnixMilli() || got.NativeLabel != a.NativeLabel || got.AutoUpdate || got.Revision == old.Revision {
+				t.Fatal("first explicit subscription choice was not recorded")
+			}
+			var held bool
+			if err := s.db.QueryRowContext(ctx, "SELECT held FROM usage_monitor_prompts WHERE account_id=? AND attempt_id=? AND reserved_at=?", account, hold, now.UnixMilli()).Scan(&held); err != nil || !held {
+				t.Fatal("first explicit selection changed a prompt hold")
+			}
+			if err := s.SetUsageMonitor(ctx, f.owner, args, at); !errors.Is(err, ErrMonitorConflict) {
+				t.Fatal("old choice replay accepted")
 			}
 		})
 	}

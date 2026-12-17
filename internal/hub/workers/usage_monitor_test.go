@@ -21,9 +21,15 @@ func TestUsageMonitorFinalAdmission(t *testing.T) {
 		Harness: "claude", Provider: "Anthropic", AuthMode: "subscription", AccountID: ops.UsageID("stable"), ExpiresAt: time.Now().Add(30 * time.Second).UnixMilli()}
 	a := ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Target: ops.Target{WorkerID: w.ID, SessionName: target.Name},
 		Text: ops.UsageMonitorPrompt, AgentOnly: true, Submit: true, Monitor: &target}
-	for _, tc := range []string{"unchanged", "unmarked", "reconnect", "reassigned", "downgrade", "pending"} {
+	for _, tc := range []string{"unchanged", "unmarked", "reconnect", "reassigned", "downgrade", "pending", "private downgrade", "private"} {
 		t.Run(tc, func(t *testing.T) {
 			r := newRig(t, nil)
+			expected, target, a := expected, target, a
+			if tc == "private" || tc == "private downgrade" {
+				target.PrivatePrompt = true
+				a.Monitor = &target
+				expected.Features = proto.NormaliseFeatures(append(slices.Clone(expected.Features), proto.FeatureUsagePrivateMonitorV1))
+			}
 			r.be.online[w.ID] = expected
 			r.be.beforeOpen = func(b *fakeBackend) {
 				on := b.online[w.ID]
@@ -32,6 +38,8 @@ func TestUsageMonitorFinalAdmission(t *testing.T) {
 					on.TranscriptHash = []byte("replacement")
 				case "reassigned":
 					on.OwnerID = idBob
+				case "private downgrade":
+					on.Features = slices.DeleteFunc(slices.Clone(on.Features), func(v string) bool { return v == proto.FeatureUsagePrivateMonitorV1 })
 				case "downgrade":
 					on.Features = nil
 				case "pending":
@@ -46,7 +54,7 @@ func TestUsageMonitorFinalAdmission(t *testing.T) {
 				checked++
 				return tc != "unmarked", nil
 			})
-			if tc == "unchanged" {
+			if tc == "unchanged" || tc == "private" {
 				if err != nil || checked != 1 {
 					t.Fatalf("valid reservation: %v, checks %d", err, checked)
 				}

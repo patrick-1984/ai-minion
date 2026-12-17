@@ -546,7 +546,7 @@
       // Preserve sub-millisecond precision from the source while converting
       // offsets to UTC; Date alone only retains milliseconds.
       var fraction = value.match(/\.\d+/);
-      time.title = new Date(stamp).toISOString().replace(/\.\d{3}Z$/, (fraction ? fraction[0] : '') + 'Z');
+      time.title = time.hasAttribute('data-usage-time') ? time.textContent : new Date(stamp).toISOString().replace(/\.\d{3}Z$/, (fraction ? fraction[0] : '') + 'Z');
       time.setAttribute('aria-label', time.title);
       var relative = time.nextElementSibling;
       if (!relative || !relative.hasAttribute('data-ui-relative')) {

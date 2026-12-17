@@ -5,8 +5,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -187,7 +189,7 @@ func TestUsageMonitorRetiredSelectionDoesNotAskForSignIn(t *testing.T) {
 	for _, status := range []string{"changed", "reselect", "forbidden", "ended", "paused"} {
 		m := ops.UsageMonitor{SessionID: ops.UsageID("old"), Name: "Old selection", Revision: onbInviteID,
 			WorkerID: onbWorkerID, Status: status, LoginRequired: true}
-		v := newUsageMonitors(true, onbUserID, []ops.WorkerInfo{{ID: onbWorkerID, OwnerID: onbUserID}}, ops.UsageListResult{Monitors: []ops.UsageMonitor{m}})
+		v := newUsageMonitors(true, onbUserID, []ops.WorkerInfo{{ID: onbWorkerID, OwnerID: onbUserID}}, ops.UsageListResult{Monitors: []ops.UsageMonitor{m}}, nil)
 		if len(v.SavedMonitors) != 1 || len(v.MonitorAlerts) != 0 || v.SavedMonitors[0].StatusLabel() == "Sign in again" {
 			t.Fatalf("retired %s selection prompted for credentials", status)
 		}
@@ -334,7 +336,9 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 		{"stopped-session", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) {
 			r.StoppedAt = new(onbNow.UnixMilli())
 		}},
-		{"missing-saved-evidence", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.Binding = "" }},
+		{"missing-both-bindings", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, m *ops.UsageMonitor) {
+			m.Binding, r.MonitorBinding = "", ""
+		}},
 		{"missing-saved-native-label", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) {
 			m.NativeLabel = ""
 		}},
@@ -356,6 +360,210 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 			}
 			mustNotHave(t, res.Body.String(), resume, `name="monitor_action" value="resume"`)
 			mustHave(t, res.Body.String(), `data-control="stop-monitor"`)
+		})
+	}
+}
+
+func TestMonitorPrivateActionsAndRecovery(t *testing.T) {
+	now := time.Now().UnixMilli()
+	w := ops.WorkerInfo{ID: onbWorkerID, OwnerID: onbUserID, Online: true, Ops: []string{ops.OpWorkerUsage, ops.OpSendText},
+		Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMaintenanceV1})}
+	r := ops.UsageSessionRow{WorkerID: w.ID, LastSeen: now, NativeLabel: "operator@example.invalid", UsageSession: ops.UsageSession{
+		ID: ops.UsageID("current"), Name: "research", Harness: "claude", Provider: "Anthropic", AuthMode: "subscription",
+		StartedAt: &now, AccountID: ops.UsageID("current-account"), MonitorBinding: ops.UsageID("new-process")}}
+	m := ops.UsageMonitor{WorkerID: w.ID, SessionID: r.ID, Revision: onbInviteID, Name: r.Name, AccountID: r.AccountID, NativeLabel: r.NativeLabel,
+		Harness: r.Harness, Provider: r.Provider, AuthMode: r.AuthMode, Status: "reselect"}
+	for _, name := range []string{"new", "resume without old process", "survived", "first account", "legacy", "active", "wrong process", "missing process", "offline", "old worker", "mismatch", "unknown", "blank current"} {
+		t.Run(name, func(t *testing.T) {
+			w, r, m := w, r, m
+			switch name {
+			case "survived":
+				m.Status, m.Binding = "ended", r.MonitorBinding
+			case "first account", "unknown":
+				m.AuthMode, m.AccountID, m.NativeLabel = "unknown", "", ""
+				if name == "unknown" {
+					r.LastSeen = now - (11 * time.Minute).Milliseconds()
+				}
+			case "active", "wrong process":
+				m.Binding, m.Status, m.NextCheck = r.MonitorBinding, "busy", now
+				if name == "wrong process" {
+					m.Binding = ops.UsageID("stale")
+				}
+			case "missing process":
+				r.MonitorBinding = ""
+			case "legacy":
+				w.Features = []string{proto.FeatureUsageMonitorV1}
+			case "offline":
+				w.Online = false
+			case "old worker":
+				w.Features = nil
+			case "mismatch":
+				m.AccountID = ops.UsageID("other")
+			case "blank current":
+				r.AccountID = ""
+			}
+			rows := ops.UsageListResult{AsOf: now, Sessions: []ops.UsageSessionRow{r}}
+			if name != "new" {
+				rows.Monitors = []ops.UsageMonitor{m}
+			}
+			f := usagePageFixtures().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w}}).reply(ops.OpUsageList, rows)
+			connect(t, f)
+			body := onbGet(t, onbUser(t), "/usage?view=monitors").Body.String()
+			const private = `name="monitor_private_prompt" value="yes"`
+			const active = `data-control="quick-update"`
+			const resume = `data-control="resume-monitor"`
+			switch name {
+			case "new":
+				mustHave(t, body, "Start monitoring", private, "console stays private")
+			case "resume without old process", "survived":
+				mustHave(t, body, resume, private, "Resume to enable updates")
+			case "first account":
+				mustHave(t, body, "Select account", r.NativeLabel, private, `name="monitor_account" value="`+r.AccountID+`"`)
+			case "legacy":
+				mustHave(t, body, resume)
+				mustNotHave(t, body, private)
+			case "active":
+				mustHave(t, body, active, "Auto-update and restart")
+				mustNotHave(t, body, private)
+			default:
+				mustNotHave(t, body, active, resume, private)
+				if name == "missing process" {
+					mustHave(t, body, "Waiting for process verification")
+				}
+				if name == "offline" {
+					mustHave(t, body, "Worker offline")
+				}
+				if name == "mismatch" {
+					mustHave(t, body, "Account differs")
+				}
+			}
+		})
+	}
+}
+
+func TestUsageMonitorAllowRefreshPreservesUpdates(t *testing.T) {
+	now := time.Now().UnixMilli()
+	w := ops.WorkerInfo{ID: onbWorkerID, OwnerID: onbUserID, Online: true, Ops: []string{ops.OpWorkerUsage, ops.OpSendText},
+		Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMaintenanceV1})}
+	r := ops.UsageSessionRow{WorkerID: w.ID, LastSeen: now, NativeLabel: "operator@example.invalid", UsageSession: ops.UsageSession{
+		ID: ops.UsageID("renew"), Name: "testing", Harness: "claude", Provider: "Anthropic", AuthMode: "subscription",
+		StartedAt: &now, AccountID: ops.UsageID("account"), MonitorBinding: ops.UsageID("same-process")}}
+	m := ops.UsageMonitor{WorkerID: w.ID, SessionID: r.ID, Revision: onbInviteID, Name: r.Name, AccountID: r.AccountID, NativeLabel: r.NativeLabel,
+		Harness: r.Harness, Provider: r.Provider, AuthMode: r.AuthMode, Status: "not_shared", AutoUpdate: true, Binding: r.MonitorBinding, NextCheck: now}
+	f := usagePageFixtures().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w}}).
+		reply(ops.OpUsageList, ops.UsageListResult{AsOf: now, Monitors: []ops.UsageMonitor{m}, Sessions: []ops.UsageSessionRow{r}}).
+		reply(ops.OpUsageMonitorSet, ops.UsageMonitorSetResult{Enabled: true})
+	connect(t, f)
+	srv := onbUser(t)
+	body := onbGet(t, srv, "/usage?view=monitors").Body.String()
+	mustHave(t, body, `data-control="allow-refresh"`, "Allow refresh", `name="monitor_private_prompt" value="yes"`, `data-control="quick-update" checked`)
+	mustNotHave(t, body, `data-control="resume-monitor"`)
+	form := url.Values{"for_user": {onbUserID}, "view": {"monitors"}, "monitor_worker": {w.ID}, "monitor_session": {r.ID},
+		"monitor_account": {r.AccountID}, "monitor_binding": {r.MonitorBinding}, "monitor_revision": {m.Revision}, "monitor_action": {"resume"}, "monitor_private_prompt": {"yes"}}
+	res := onbPost(t, srv, "/usage/monitor", form)
+	mustNotHave(t, res.Body.String(), "updates are off")
+	calls := f.called(ops.OpUsageMonitorSet)
+	if len(calls) != 1 || calls[0].Args["private_prompt"] != true || calls[0].Args["auto_update"] != nil {
+		t.Fatalf("permission edit changed maintenance: %+v", calls)
+	}
+}
+
+func TestMonitorShowsCodexRestartBoundaryBeforeOptIn(t *testing.T) {
+	now := time.Now().UnixMilli()
+	w := ops.WorkerInfo{ID: onbWorkerID, OwnerID: onbUserID, Online: true, Ops: []string{ops.OpWorkerUsage}, Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsageMaintenanceV1})}
+	r := ops.UsageSessionRow{WorkerID: w.ID, LastSeen: now, NativeLabel: "reader@example.invalid", UsageSession: ops.UsageSession{
+		ID: ops.UsageID("codex"), Name: "code", Harness: "codex", Provider: "OpenAI", AuthMode: "subscription", StartedAt: &now, AccountID: ops.UsageID("subscriber"), MonitorBinding: ops.UsageID("native")}}
+	m := ops.UsageMonitor{WorkerID: w.ID, SessionID: r.ID, Revision: onbInviteID, Name: r.Name, AccountID: r.AccountID, NativeLabel: r.NativeLabel, Harness: r.Harness, Provider: r.Provider, AuthMode: r.AuthMode, Status: "native", Binding: r.MonitorBinding, NextCheck: now}
+	f := usagePageFixtures().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w}}).
+		reply(ops.OpUsageList, ops.UsageListResult{AsOf: now, Monitors: []ops.UsageMonitor{m}, Sessions: []ops.UsageSessionRow{r}})
+	connect(t, f)
+	body := onbGet(t, onbUser(t), "/usage?view=monitors").Body.String()
+	mustHave(t, body, `data-control="quick-update"`, "Only dedicated readers restart automatically.", "minion worker codex-monitor")
+	mustNotHave(t, body, `name="monitor_private_prompt"`)
+	m.AutoUpdate, m.UpdateStatus = true, "installed"
+	if label := (usageMonitorView{UsageMonitor: m}).MaintenanceLabel(); !strings.Contains(label, "until you restart it") {
+		t.Fatalf("misleading installed state: %s", label)
+	}
+}
+
+func TestUsageMonitorPaginatedSavedSelections(t *testing.T) {
+	w := ops.WorkerInfo{ID: onbWorkerID, OwnerID: onbUserID, Online: true, Ops: []string{ops.OpWorkerUsage, ops.OpSendText, ops.OpUsageMaintenance},
+		Features: []string{proto.FeatureUsageMaintenanceV1, proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1}}
+	slices.Sort(w.Features)
+	var records []ops.UsageMonitor
+	live := map[string]ops.UsageSessionRow{}
+	for _, name := range []string{"visible", "replacement", "two", "three", "four", "five", "six"} {
+		m := ops.UsageMonitor{WorkerID: w.ID, SessionID: ops.UsageID(name), Name: name, Harness: "claude", Provider: "Anthropic", AccountID: ops.UsageID("account", name), Binding: ops.UsageID("process", name),
+			NativeLabel: name + "@example.invalid", AuthMode: "subscription", NextCheck: onbNow.UnixMilli(), Status: "not_shared", Revision: onbInviteID}
+		records = append(records, m)
+		r := ops.UsageSessionRow{WorkerID: w.ID, LastSeen: onbNow.UnixMilli(), NativeLabel: m.NativeLabel, UsageSession: ops.UsageSession{
+			ID: m.SessionID, Name: name, Harness: m.Harness, Provider: m.Provider, AccountID: m.AccountID, MonitorBinding: m.Binding, AuthMode: m.AuthMode}}
+		if name == "replacement" {
+			r.ID = ops.UsageID("new-incarnation")
+		}
+		live[name] = r
+	}
+	for _, tc := range []struct {
+		name, after, next, section, review string
+		expected                           int
+	}{
+		{"unpaginated", "", "", "monitors", "", 0}, {"accounts", "", "another", "accounts", "", 0},
+		{"foreign", "", "another", "monitors", "", 0}, {"offline", "", "another", "monitors", "", 0},
+		{"first", "", "another", "monitors", "", 4}, {"direct", "old", "", "monitors", records[6].SessionID, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			worker := w
+			switch tc.name {
+			case "foreign":
+				worker.OwnerID = otherUserID
+			case "offline":
+				worker.Online = false
+			}
+			var asked []string
+			f := usagePageFixtures().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{worker}}).
+				on(ops.OpUsageList, func(a map[string]any) (any, error) {
+					out := ops.UsageListResult{AsOf: onbNow.UnixMilli(), Monitors: records}
+					if name, _ := a["live_session"].(string); name != "" {
+						if a["worker_id"] != w.ID || a["section"] != "sessions" {
+							t.Fatal("unscoped lookup")
+						}
+						asked = append(asked, name)
+						out.Sessions = []ops.UsageSessionRow{live[name]}
+					} else if a["section"] == "sessions" {
+						out.Sessions = []ops.UsageSessionRow{live["visible"]}
+						out.Next = tc.next
+					}
+					return out, nil
+				})
+			connect(t, f)
+			u := usageURL(tc.section, w.ID, "", tc.after)
+			if tc.review != "" {
+				u += "&review=" + tc.review
+			}
+			body := onbGet(t, onbUser(t), u).Body.String()
+			if len(asked) != tc.expected || slices.Contains(asked, "visible") {
+				t.Fatalf("incorrect bounded lookups: %v", asked)
+			}
+			row := func(name string) string {
+				_, rest, ok := strings.Cut(body, `data-key="monitor-`+w.ID+"-"+ops.UsageID(name)+`"`)
+				if !ok {
+					t.Fatal("missing row", name)
+				}
+				part, _, _ := strings.Cut(rest, "</tr>")
+				return part
+			}
+			if tc.name == "first" {
+				mustHave(t, row("two"), `data-control="allow-refresh"`, `data-control="quick-update"`)
+				mustNotHave(t, row("replacement"), `data-control="allow-refresh"`, `data-control="quick-update"`)
+				mustHave(t, row("six"), "Review session", records[6].SessionID)
+				mustNotHave(t, row("six"), "Session not detected")
+			}
+			if tc.name == "direct" {
+				if asked[0] != "six" {
+					t.Fatal("requested selection not prioritized", asked)
+				}
+				mustHave(t, row("six"), `data-control="allow-refresh"`, `data-control="quick-update"`)
+			}
 		})
 	}
 }

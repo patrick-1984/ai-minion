@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.20
+
+- [Usage](docs/guides/usage.md) retries a temporary Claude quota failure on the normal five-minute schedule and shows the next eligible check. Account-wide and model-specific limits have separate rows with Warsaw times. The Hub fingerprint fits beside the navigation controls.
+- [Subscription monitors](docs/guides/usage.md#monitor-a-subscription-from-a-session) survive a brief gap in a Worker scan. Resume the same verified account or explicitly choose a first account for an earlier unverified selection. The per-session update and restart setting stays separate from a private refresh prompt.
+- This release updates the Hub image. Use Linux Worker v0.35.19 for private monitoring and maintenance. All other components retain their existing builds.
+
 ## v0.35.19
 
 - The Linux Worker rechecks a refreshed Claude Code login on the next eligible quota request. A native Codex process under its npm launcher or an ordinary sandbox setting can retain the correct [subscription monitor](docs/guides/usage.md#monitor-a-subscription-from-a-session).

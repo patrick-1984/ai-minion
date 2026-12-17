@@ -233,7 +233,7 @@ func (s *Store) ReserveUsagePrompt(ctx context.Context, job MonitorJob, now time
 			// A repeated reservation must not finish the original reservation.
 			return err
 		}
-		row, status, err := usageMonitorState(ctx, tx, job)
+		row, status, err := usageMonitorState(ctx, tx, job, now)
 		if err != nil {
 			return err
 		}
@@ -283,7 +283,7 @@ func (s *Store) MonitorCurrent(ctx context.Context, job MonitorJob, now time.Tim
 		if err != nil || !active {
 			return err
 		}
-		row, status, err := usageMonitorState(ctx, tx, job)
+		row, status, err := usageMonitorState(ctx, tx, job, now)
 		if err != nil {
 			return err
 		}
@@ -321,6 +321,20 @@ func (s *Store) MonitorCurrent(ctx context.Context, job MonitorJob, now time.Tim
 	return current && err == nil, err
 }
 
+// PrivatePromptCurrent watches a dispatched private prompt without
+// touching its hold. A cancelled call might already have reached the pane.
+func (s *Store) PrivatePromptCurrent(ctx context.Context, job MonitorJob, now time.Time) (bool, error) {
+	var current bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors m
+		JOIN workers w ON w.id=m.worker_id AND w.owner_id=m.owner_id AND w.approval='approved'
+		JOIN usage_monitor_prompts p ON p.account_id=m.account_id AND p.attempt_id=m.attempt_id
+		WHERE m.private_prompt=1 AND m.owner_id=? AND m.worker_id=? AND m.session_id=?
+		AND m.revision=? AND m.attempt_id=? AND m.attempt_id<>'' AND m.attempt_until>?
+		AND m.binding=? AND m.account_id=? AND m.next_check>0 AND p.held=1 AND `+monitorOwnerEligible+`)`,
+		job.OwnerID, job.WorkerID, job.SessionID, job.Revision, job.AttemptID, now.UnixMilli(), job.Binding, job.AccountID).Scan(&current)
+	return current, err
+}
+
 // FinishUsageMonitor records a current attempt only. The caller must pass
 // uncertain or awaiting for any operation that might have reached the pane.
 func (s *Store) FinishUsageMonitor(ctx context.Context, job MonitorJob, status string, now time.Time) error {
@@ -332,7 +346,7 @@ func (s *Store) FinishUsageMonitor(ctx context.Context, job MonitorJob, status s
 		if err != nil || !current {
 			return err
 		}
-		_, identity, err := usageMonitorState(ctx, tx, job)
+		_, identity, err := usageMonitorState(ctx, tx, job, now)
 		if err != nil {
 			return err
 		}

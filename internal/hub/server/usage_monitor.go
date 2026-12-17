@@ -46,6 +46,14 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 		if owner == "" || c.Principal.Kind != authz.KindBrowserSession || c.Principal.ActorID != "" {
 			return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeForbidden, "use your own signed-in Hub session to manage monitors")
 		}
+		if a.PrivatePrompt {
+			on, ok := s.online(a.WorkerID)
+			if !ok || on.Pending || on.OwnerID != owner || on.WorkerID != a.WorkerID ||
+				!on.HasFeature(proto.FeatureUsagePrivateMonitorV1) || !on.HasFeature(proto.FeatureUsageMonitorV1) ||
+				!on.Announces(ops.OpWorkerUsage) || !on.Announces(ops.OpSendText) {
+				return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeConflict, "refresh the page to verify private monitoring on this Worker")
+			}
+		}
 		action := "usage_monitor.disable"
 		if a.Enabled {
 			action = "usage_monitor.enable"
@@ -161,11 +169,14 @@ func (s *usageMonitorScheduler) evaluate(ctx context.Context, job *store.Monitor
 		return "forbidden"
 	case !on.HasFeature(proto.FeatureUsageMonitorV1) || !on.Announces(ops.OpWorkerUsage):
 		return "worker_update"
+	case job.PrivatePrompt && !on.HasFeature(proto.FeatureUsagePrivateMonitorV1):
+		return "worker_update"
 	case job.Binding == "" || job.AccountID == "" || job.AuthMode != "subscription":
 		return "reselect"
 	}
 	target := &ops.UsageMonitorTarget{
-		SessionID: job.SessionID, Name: job.Name, Binding: job.Binding, AccountID: job.AccountID,
+		PrivatePrompt: job.PrivatePrompt,
+		SessionID:     job.SessionID, Name: job.Name, Binding: job.Binding, AccountID: job.AccountID,
 		Provider: job.Provider, Harness: job.Harness, AuthMode: job.AuthMode,
 		ExpiresAt: time.Now().Add(30 * time.Second).UnixMilli(),
 	}
@@ -216,7 +227,34 @@ func (s *usageMonitorScheduler) prompt(ctx context.Context, on workers.Online, j
 	// Once the last check succeeds the Worker may have received bytes. Only
 	// an explicit failed_not_sent can release the hold after that point.
 	passed := false
-	res, err := s.call(ctx, on, args, func(ctx context.Context) (bool, error) {
+	callCtx := ctx
+	if job.PrivatePrompt {
+		// Once the request has left the Hub, a change to the owner's
+		// selection must also close the live Worker stream. Never release a
+		// hold based solely on cancellation or loss of the acknowledgement.
+		var stop context.CancelFunc
+		callCtx, stop = context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			tick := time.NewTicker(250 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				select {
+				case <-callCtx.Done():
+					return
+				case now := <-tick.C:
+					ok, err := s.db.PrivatePromptCurrent(callCtx, job, now)
+					if !ok || err != nil {
+						stop()
+						return
+					}
+				}
+			}
+		}()
+		defer func() { stop(); <-done }()
+	}
+	res, err := s.call(callCtx, on, args, func(ctx context.Context) (bool, error) {
 		ok, err := current(ctx)
 		passed = ok && err == nil
 		return ok, err

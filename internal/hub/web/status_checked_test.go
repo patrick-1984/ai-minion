@@ -261,17 +261,23 @@ func TestAccountRefreshQueuesTheNativeQuotaQuery(t *testing.T) {
 	}
 	// Rate limited: the collector's next due time is in the future.
 	later := now.Add(time.Hour).UnixMilli()
-	f.reply(ops.OpUsageCollectorSet, ops.UsageCollector{Mode: "native_background", CanStart: true, NextDue: &later})
+	f.reply(ops.OpUsageCollectorSet, ops.UsageCollector{Mode: "native_background", Status: "rate_limited", CanStart: true, NextDue: &later})
 	now = now.Add(11 * time.Second)
 	res = onbPost(t, srv, "/usage/refresh", form)
 	if !strings.Contains(res.Body.String(), "rate-limited until") {
 		t.Fatalf("%s", res.Body.String())
 	}
+	// Normal scheduling is distinct from a rate-limit response.
+	f.reply(ops.OpUsageCollectorSet, ops.UsageCollector{Mode: "native_background", Status: "unavailable", CanStart: true, NextDue: &later})
+	now = now.Add(11 * time.Second)
+	res = onbPost(t, srv, "/usage/refresh", form)
+	mustHave(t, res.Body.String(), "Next eligible quota check", "CET")
+	mustNotHave(t, res.Body.String(), "rate-limited", "UTC")
 	// No native query for this account: the text says why.
 	f.reply(ops.OpUsageCollectorSet, ops.UsageCollector{Mode: "passive_events"})
 	now = now.Add(11 * time.Second)
 	res = onbPost(t, srv, "/usage/refresh", form)
-	if len(f.called(ops.OpUsageCollectorSet)) != 3 || !strings.Contains(res.Body.String(), "no background query") {
+	if len(f.called(ops.OpUsageCollectorSet)) != 4 || !strings.Contains(res.Body.String(), "no background query") {
 		t.Fatalf("%s", res.Body.String())
 	}
 }
@@ -313,9 +319,45 @@ func TestSubscriptionsRefreshQueuesQueriesAndScanReportsCached(t *testing.T) {
 	if len(calls) != 1 || calls[0].Args["account_id"] != native.ID || calls[0].Args["keep_source"] != true || !strings.Contains(res.Body.String(), "1 quota query is queued") {
 		t.Fatalf("%v: %s", calls, res.Body.String())
 	}
+	for _, view := range []string{"accounts", "monitors"} {
+		now = now.Add(11 * time.Second)
+		onbPost(t, srv, "/usage/refresh", url.Values{"for_user": {onbUserID}, "view": {view}})
+	}
+	scans := f.called(ops.OpWorkerUsage)
+	if len(scans) != 3 || len(f.called(ops.OpUsageCollectorSet)) != 2 {
+		t.Fatal("missing account refresh or unexpected monitor input")
+	}
+	for _, scan := range scans {
+		if scan.Args["inventory"] != true || scan.Args["fresh"] != true || scan.Args["monitor"] != nil {
+			t.Fatalf("refresh skipped local profile discovery or sent monitor input: %+v", scan.Args)
+		}
+	}
 	now = now.Add(11 * time.Second)
 	res = onbPost(t, srv, "/usage/scan", url.Values{"for_user": {onbUserID}, "view": {"workers"}, "worker": {"w"}})
 	if !strings.Contains(res.Body.String(), "cached") {
 		t.Fatalf("a cached scan was not reported: %s", res.Body.String())
+	}
+}
+
+func TestAccountsRefreshesStoredLimitsWithoutAProbe(t *testing.T) {
+	for _, monitor := range []bool{false, true} {
+		f := usagePageFixtures()
+		if monitor {
+			f.reply(ops.OpUsageList, ops.UsageListResult{Monitors: []ops.UsageMonitor{{WorkerID: onbWorkerID, Name: "active", SessionID: ops.UsageID("active"), Status: "native", Revision: onbInviteID}}})
+		}
+		connect(t, f)
+		body := mainOf(t, onbGet(t, onbUser(t), "/usage?view=accounts").Body.String())
+		_, refresh, ok := strings.Cut(body, "data-usage-refresh")
+		refresh, _, _ = strings.Cut(refresh, "</div>")
+		if !ok || !strings.Contains(refresh, `hx-trigger="usage-refreshed from:body, every 60s"`) ||
+			!strings.Contains(refresh, `hx-get="/usage?view=accounts"`) ||
+			!strings.Contains(refresh, `hx-target="#usage-data"`) ||
+			!strings.Contains(refresh, `hx-select-oob="#usage-monitor-alerts:innerHTML"`) ||
+			strings.Count(body, "every 60s") != 1 {
+			t.Fatalf("accounts need one protected read of the visible table and alerts (monitor=%t): %s", monitor, refresh)
+		}
+		if len(f.called(ops.OpWorkerUsage)) != 0 || len(f.called(ops.OpUsageCollectorSet)) != 0 || len(f.called(ops.OpUsageMonitorSet)) != 0 {
+			t.Fatal("reading stored observations changed the collection schedule")
+		}
 	}
 }

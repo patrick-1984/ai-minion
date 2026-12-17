@@ -34,7 +34,8 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 		(a.Provider == "OpenAI" && (a.Source == "codex-account" || a.Source == "codex-app-server") ||
 			a.Provider == "Anthropic" && (a.Source == "claude-account" || a.Source == "claude-usage"))
 	claudeProfile := a.Provider == "Anthropic" && (a.Source == "claude-account" || a.Source == "native-account") && a.SourceSessionID == ""
-	verifiedUltra := claudeProfile && nativeRead && a.Plan == "ultra" && a.NativeLabel != ""
+	verifiedClaude := claudeProfile && nativeRead && a.NativeLabel != ""
+	verifiedUltra := verifiedClaude && a.Plan == "ultra"
 	nativeIdentity := a.AuthMode == "subscription" && (nativeRead || a.Provider == "Anthropic" && a.Source == "native-account")
 	if !nativeIdentity {
 		a.NativeLabel = ""
@@ -137,6 +138,23 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	}
 	if err != nil || a.AuthMode != "subscription" {
 		return err
+	}
+	// Older Hubs applied the same exponential delay to an empty Claude
+	// response as to a provider rejection. Only a newer, live observation
+	// of that exact reader can recover the old local failure. A provider
+	// cooldown, an active lease or a passive selection remains untouched.
+	if verifiedClaude && a.ObservedAt >= now.Add(-ops.UsageMeterMaxAge).UnixMilli() && a.ObservedAt <= now.UnixMilli() {
+		_, err = tx.ExecContext(ctx, `UPDATE usage_collectors SET next_due=last_probe+300000
+			WHERE account_id=?1 AND active_worker=?2 AND status='unavailable' AND last_probe>0 AND last_probe<?3
+			AND next_due>=last_probe+600000 AND lease_id='' AND preferred_session=''
+			AND (preferred_worker IS NULL OR preferred_worker=?2)
+			AND EXISTS (SELECT 1 FROM usage_sessions WHERE worker_id=?2 AND ended_at IS NULL
+				AND json_extract(body,'$.account_id')=?1 AND json_extract(body,'$.harness')='claude'
+				AND json_extract(body,'$.auth_mode')='subscription' AND json_extract(body,'$.provider')='Anthropic'
+				AND coalesce(json_extract(body,'$.custom_endpoint'),0)=0)`, a.ID, workerID, a.ObservedAt)
+		if err != nil {
+			return err
+		}
 	}
 	if err := saveMonitorReading(ctx, tx, workerID, measurement, boundSource); err != nil {
 		return err
@@ -264,8 +282,18 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 			success = a.ObservedAt
 			failures = 0
 		} else {
-			failures = min(8, failures+1)
-			delay = min(6*time.Hour, delay*time.Duration(1<<failures))
+			// A temporary absence of measurements says nothing about the
+			// subscription. Keep the ordinary native cadence for that case.
+			// Never classify an explicit provider delay as locally recoverable.
+			if lease.Provider == "Anthropic" && status == "unavailable" && retryAfter == 0 {
+				failures = 0
+			} else {
+				if lease.Provider == "Anthropic" && retryAfter > 0 && (status == "unavailable" || status == "account_changed") {
+					status = "rate_limited"
+				}
+				failures = min(8, failures+1)
+				delay = min(6*time.Hour, delay*time.Duration(1<<failures))
+			}
 		}
 		delay = max(retryAfter, delay) + time.Duration(rand.IntN(15000))*time.Millisecond
 		_, err = tx.ExecContext(ctx, `UPDATE usage_collectors SET lease_id='',lease_until=0,next_due=?,status=?,failures=?,last_success=coalesce(?,last_success) WHERE account_id=?`, now.Add(delay).UnixMilli(), status, failures, success, lease.AccountID)

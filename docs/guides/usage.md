@@ -1,5 +1,9 @@
 # Usage and subscription limits
 
+Usage displays Warsaw time. CET and CEST distinguish the two local clock offsets, including the repeated hour when summer time ends. The Hub stores the original instant and continues to use it for ordering, quota resets and scheduling.
+
+**Read each allowance separately.** In Subscriptions or Accounts, **All models · Weekly** is the account-wide allowance. **Fable · Weekly** is a separate allowance for that model. For example, 7% and 2% used mean 93% and 98% remaining in their respective windows. Each row has its own measurement and reset. The percentages do not add up to total usage. Use **Details** for all reported windows.
+
 Back to the [README](../../README.md).
 
 Open **Usage** in the Hub. Its tables use the available width. On smaller screens, open a row's details to inspect the remaining fields. You can compare subscription limits, accounts, session counters, Worker inventory and personal token buckets. Sort by a column heading or narrow the list by Worker. For the reporting policy, open **About usage**.
@@ -64,17 +68,25 @@ With tmux 3.0a, sign-in checks work but automatic input is unavailable because t
 
 A quota observation or recent turn, task or subagent activity on the same account suppresses a refresh for 15 minutes, including activity from a different session. A known exhausted window also blocks it. A reading from an older Worker can delay prompting. Only a reading tied to an updated Worker’s live profile can authorize a fallback or release a hold automatically. A refresh attempt is separate from the next measurement. If the result is uncertain or the exporter never supplies a new usable reading, further messages stay on hold. Check the session and exporter first. After reconciling, you can stop and reselect the same monitor to clear its hold. The account cooldown still applies.
 
-**Read-only monitoring** means the session does not allow refresh prompts. Native account limits can still arrive. Private sessions can keep their console sharing off. A timed-out process scan or an empty harness observation pauses input and maintenance until the Hub can verify the selection again.
+**Refresh prompts off** means the Worker can still check quota and perform separately enabled maintenance. For a verified private Claude monitor on Linux Worker v0.35.19 or later, **Allow refresh** authorizes just the fixed fallback prompt on an existing read-only selection. This action preserves the update checkbox and has no effect on console sharing. New eligible selections disclose this permission before **Start monitoring** or **Resume monitoring**. Any ordinary attempt to read or type into an unshared console still requires separate permission.
+
+**Waiting for session** means the Worker temporarily omitted it. No monitoring input or updates run during the gap. If the identical session and harness return within two monitor intervals, scheduled checks can continue. A missing process verification alone cannot prove a logout or a different account. A confirmed change stops the old monitor.
 
 **Monitoring stopped** means an earlier selection needs review. When the same owner, session and subscription are still verified, choose **Resume monitoring** to accept the current process. The Hub checks the selection again and keeps automatic updates off. A prompt with uncertain delivery remains on hold. If the subscription or session is different, check **Usage → Sessions**, choose **Remove** on the obsolete selection and start monitoring the intended row. An ended session or a restored active monitor requires a new selection. Stopping a monitor cannot recall input that has reached the Worker.
 
 If Claude refreshes its local login during a quota read, the Worker discards that reply. On the next eligible check it can verify the same profile again. A real account change still stops the old selection. Ordinary Codex sandbox options do not change which account supplies the reading. Custom provider and authentication overrides stay outside automatic monitoring.
 
+For a long session list the Hub may offer **Review session**. It locates the saved session across pages and highlights its row. A matching name alone cannot restore access.
+
+If a stopped selection never had a verified account, compare the live harness and login and choose **Select account**. A selection that already identified a different subscription cannot transfer to this one. Update older Workers before trying to recover a missing process. The Hub rechecks the owner, current session, subscription and process when you click.
+
+**Limits unavailable** can follow a temporary service interruption, including one where chat works again. The Hub retries an active native Claude reader in about five minutes. It respects provider cooldowns and keeps earlier measurement times intact. **Refresh** in Subscriptions or Accounts also asks the Worker for fresh profile information. Repeated clicks cannot force an early provider request. Open Subscriptions and Accounts pages read the stored results every minute. They wait while you edit a selection or view details. This read does not contact the provider. A native quota reading does not depend on monitoring or console sharing.
+
 **Ultra recovery** applies if an older Worker rejected the Max 20x plan title. When the upgraded Linux Worker reports a verified active Ultra profile, the Hub can request one early recovery check. The check waits at least five minutes from the previous attempt. A provider cooldown or a selected passive source still applies. No sign-out, console sharing or model turn is needed for this read.
 
 ## Automatically update a monitored harness
 
-In **Subscription monitors**, enable **Auto-update and restart** on the exact monitored row. On a smaller display use **Updates**, change the checkbox and choose **Save maintenance setting**. This optional setting starts off for every selection. Turning it off leaves monitoring enabled. A restored backup cannot authorize an installation.
+In **Subscription monitors**, enable **Auto-update and restart** on the exact monitored row. The checkbox is also available on small displays. For more information use **Details**. A stopped row must be resumed or linked to its first verified account before you can enable updates. This optional setting starts off for every selection. Turning it off leaves monitoring enabled. A restored backup cannot authorize an installation.
 
 The Hub checks for a newer stable release independently of subscription usage. It usually checks again after six hours if current, or after 15 minutes when the session is busy or waiting for a restart. Missing capabilities, failed checks and restrictions have separate status. The Worker checks the selected account, local installation, ownership and permission to operate that session. The separate update preference works on an unshared session with Linux Worker v0.35.19 or later and a current Hub access map. It grants no ordinary console access and cannot enable a paid refresh prompt. Maintenance requires a compatible, approved Linux Worker running as a regular user on x86-64 or arm64, a supported tmux and permission to operate the session. The Worker does not elevate privileges or restart other users' processes.
 
@@ -90,7 +102,7 @@ For a standalone installation the Worker verifies the profile, launcher and sele
 
 On Linux, tmux panes started by the packaged per-user `minion-worker@.service` are eligible when they share the Worker’s exact systemd unit and Unix identity on cgroup v2. Other system services, protected workbench processes and inference services remain excluded.
 
-An attached client, another consumer of the installation, a managed update policy, a draft, an open question or insufficient identity evidence can block maintenance or delay a restart. Check **Updates** for the last result, running version and available version. An installed package alone does not establish a successful restart. An uncertain change pauses further maintenance. Check the actual session and release before disabling and re-enabling the option. A newer CLI does not guarantee access to a model.
+An attached client, another consumer of the installation, a managed update policy, a draft, an open question or insufficient identity evidence can block maintenance or delay a restart. Check **Details** for the last result, running version and available version. An installed package alone does not establish a successful restart. An uncertain change pauses further maintenance. Check the actual session and release before disabling and re-enabling the option. A newer CLI does not guarantee access to a model.
 
 ## Show a bucket to everyone on this Hub (shared buckets)
 

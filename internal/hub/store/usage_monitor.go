@@ -27,11 +27,13 @@ type MonitorJob struct {
 }
 
 const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.harness,m.auth_mode,m.binding,
-	m.revision,CASE WHEN NOT EXISTS(SELECT 1 FROM usage_sessions t
-	 WHERE t.id=m.session_id AND t.worker_id=m.worker_id AND t.ended_at IS NULL)
-	 THEN 'ended' ELSE m.status END,
+	m.revision,coalesce((SELECT CASE
+	 WHEN t.ended_at IS NULL THEN m.status
+	 WHEN m.next_check>0 AND json_extract(t.body,'$.started_at') IS NOT NULL
+	 AND json_extract(t.body,'$.stopped_at') IS NULL THEN 'unavailable'
+	 ELSE 'ended' END FROM usage_sessions t WHERE t.id=m.session_id AND t.worker_id=m.worker_id),'ended'),
 	m.login_required,m.last_check,m.last_evidence,m.last_prompt,m.next_check,m.owner_id,m.attempt_id,
-	m.auto_update,m.update_status,m.running_version,m.available_version,m.last_update_check,
+	m.private_prompt,m.auto_update,m.update_status,m.running_version,m.available_version,m.last_update_check,
 	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
 		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
 		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),'')`
@@ -44,7 +46,7 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 	err := row.Scan(&m.WorkerID, &m.SessionID, &m.Name, &m.AccountID, &m.Provider, &m.Harness,
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
 		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
-		&m.AutoUpdate, &m.UpdateStatus, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NativeLabel)
+		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NativeLabel)
 	return m, err
 }
 
@@ -103,11 +105,20 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 		if row.AccountID != args.AccountID || row.MonitorBinding != args.Binding {
 			return ErrMonitorConflict
 		}
+		if args.PrivatePrompt && (row.Harness != "claude" || row.Provider != "Anthropic" || row.AuthMode != "subscription" ||
+			row.CustomEndpoint || row.Endpoint != "" || row.MonitorBinding == "" || row.AccountID == "") {
+			return ErrMonitorConflict
+		}
+		if args.PrivatePrompt || exists && args.Revision != "" && old.AccountID == "" {
+			if err := verifyNativeMonitorAccount(ctx, tx, args.WorkerID, row, now); err != nil {
+				return err
+			}
+		}
 		if args.Revision != "" {
 			if !exists || old.Revision != args.Revision {
 				return ErrMonitorConflict
 			}
-			if err := resumeUsageMonitor(ctx, tx, old, row, now); err != nil {
+			if err := resumeUsageMonitor(ctx, tx, old, row, args.PrivatePrompt, now); err != nil {
 				return err
 			}
 			return auditUsageMonitor(tx, audit)
@@ -115,7 +126,7 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 		if exists {
 			if old.AccountID == args.AccountID && old.Binding == args.Binding &&
 				old.Harness == row.Harness && old.Name == row.Name && old.AuthMode == row.AuthMode &&
-				old.Provider == row.Provider && old.NextCheck != 0 {
+				old.Provider == row.Provider && old.NextCheck != 0 && (!args.PrivatePrompt || old.PrivatePrompt) {
 				return nil
 			}
 			return ErrMonitorConflict
@@ -130,9 +141,9 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 			status = "reselect"
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO usage_monitors
-			(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, args.SessionID, owner, args.WorkerID, row.Name,
-			row.AccountID, row.Provider, row.Harness, row.AuthMode, row.MonitorBinding, NewID(), status, now.UnixMilli())
+			(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check,private_prompt)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, args.SessionID, owner, args.WorkerID, row.Name,
+			row.AccountID, row.Provider, row.Harness, row.AuthMode, row.MonitorBinding, NewID(), status, now.UnixMilli(), args.PrivatePrompt)
 		if err != nil {
 			return err
 		}
@@ -148,26 +159,55 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 	})
 }
 
-// Only the signed-in owner can select the displayed process again. The
-// previous and current identities must match even if the process binding
-// changed. Neither the old update permission nor a new prompt is implied.
-// Keep usage_monitor_prompts intact, including holds for uncertain writes.
-func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops.UsageSession, now time.Time) error {
+// A revisioned owner action confirms the exact account and binding from the
+// live row. A previously identified subscription cannot change. A passive
+// anonymous designation can acquire its first explicitly selected account
+// only after native verification. Keep every cooldown and uncertain prompt.
+func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops.UsageSession, privatePrompt bool, now time.Time) error {
+	if old.NextCheck > 0 {
+		// The selection is still active. The owner can extend only the fixed
+		// prompt through the private route, without replacing the process or
+		// touching a separate maintenance choice, receipt or cooldown.
+		if !privatePrompt || old.PrivatePrompt || old.LoginRequired || old.Status != "not_shared" ||
+			old.Name != row.Name || old.Harness != row.Harness || old.Provider != row.Provider ||
+			old.AuthMode != row.AuthMode || old.AccountID != row.AccountID || old.Binding != row.MonitorBinding {
+			return ErrMonitorConflict
+		}
+		return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
+			private_prompt=1,revision=?,status='pending',next_check=?
+			WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
+			AND status='not_shared' AND private_prompt=0 AND login_required=0 AND next_check>0
+			AND attempt_id='' AND update_attempt='' AND update_sent=0`,
+			NewID(), now.UnixMilli(), old.OwnerID, old.WorkerID, old.SessionID, old.Revision))
+	}
 	validProvider := row.Harness == "claude" && row.Provider == "Anthropic" ||
 		row.Harness == "codex" && row.Provider == "OpenAI"
-	if !validProvider || old.NextCheck != 0 || old.Status != "changed" && old.Status != "reselect" ||
-		old.LoginRequired || old.AutoUpdate || old.Binding == "" || old.NativeLabel == "" ||
-		row.Name != old.Name || row.Harness != old.Harness || row.Provider != old.Provider ||
-		row.AuthMode != "subscription" || row.AuthMode != old.AuthMode || row.CustomEndpoint || row.Endpoint != "" ||
-		row.AccountID == "" || row.AccountID != old.AccountID || row.MonitorBinding == "" {
+	// Older Hubs persisted "ended" after a single absence. An exact process
+	// binding on the reopened incarnation distinguishes a surviving selection
+	// from a new process with the same account and session name.
+	survived := old.Status == "ended" && row.StartedAt != nil && old.AccountID != "" && old.Binding != "" && row.MonitorBinding == old.Binding
+	if !validProvider || old.Status != "changed" && old.Status != "reselect" && !survived ||
+		old.LoginRequired || old.AutoUpdate || row.Name != old.Name || row.Harness != old.Harness ||
+		row.AuthMode != "subscription" || row.CustomEndpoint || row.Endpoint != "" || row.AccountID == "" || row.MonitorBinding == "" {
 		return ErrMonitorConflict
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET
-		binding=?,revision=?,status='pending',next_check=?,last_check=0,
+	if old.AccountID == "" {
+		if old.Provider != "" && row.Provider != old.Provider || old.Binding != "" && row.MonitorBinding != old.Binding ||
+			old.AuthMode != "unknown" && old.AuthMode != "" && old.AuthMode != "subscription" {
+			return ErrMonitorConflict
+		}
+	} else if old.NativeLabel == "" || row.AccountID != old.AccountID || row.Provider != old.Provider || row.AuthMode != old.AuthMode {
+		return ErrMonitorConflict
+	}
+	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
+		binding=?,account_id=?,provider=?,auth_mode=?,private_prompt=?,revision=?,status='pending',next_check=?,last_check=0,
 		update_status='off',last_update_check=0,running_version='',available_version='',next_update=0
 		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
 		AND attempt_id='' AND update_attempt='' AND auto_update=0 AND next_check=0`,
-		row.MonitorBinding, NewID(), now.UnixMilli(), old.OwnerID, old.WorkerID, old.SessionID, old.Revision)
+		row.MonitorBinding, row.AccountID, row.Provider, row.AuthMode, privatePrompt, NewID(), now.UnixMilli(), old.OwnerID, old.WorkerID, old.SessionID, old.Revision))
+}
+
+func confirmMonitorUpdate(result sql.Result, err error) error {
 	if err != nil {
 		return err
 	}
@@ -176,6 +216,24 @@ func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops
 		return err
 	}
 	if n != 1 {
+		return ErrMonitorConflict
+	}
+	return nil
+}
+
+// A previous anonymous selection has no native identity of its own. Both its
+// first explicit account choice and new private prompt authority need native
+// account evidence on this Worker and a recent complete inventory of sessions.
+func verifyNativeMonitorAccount(ctx context.Context, tx *sql.Tx, worker string, row ops.UsageSession, now time.Time) error {
+	var verified bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_accounts a JOIN usage_workers w ON w.worker_id=a.worker_id
+		WHERE a.worker_id=? AND a.account_id=? AND json_extract(a.body,'$.provider')=?
+		AND json_extract(a.body,'$.auth_mode')='subscription' AND coalesce(json_extract(a.body,'$.native_label'),'')<>''
+		AND w.complete_at>=?)`, worker, row.AccountID, row.Provider, now.Add(-2*usageMonitorInterval).UnixMilli()).Scan(&verified)
+	if err != nil {
+		return err
+	}
+	if !verified {
 		return ErrMonitorConflict
 	}
 	return nil
@@ -191,18 +249,27 @@ func auditUsageMonitor(tx *sql.Tx, audit []func(Execer) error) error {
 }
 
 func currentUsageMonitorSession(ctx context.Context, tx *sql.Tx, worker, session string) (ops.UsageSession, error) {
-	var body string
-	err := tx.QueryRowContext(ctx, `SELECT body FROM usage_sessions WHERE id=? AND worker_id=? AND ended_at IS NULL`,
-		session, worker).Scan(&body)
-	if errors.Is(err, sql.ErrNoRows) {
+	row, ended, err := usageMonitorSession(ctx, tx, worker, session)
+	if err == nil && ended.Valid {
 		return ops.UsageSession{}, ErrNotFound
 	}
+	return row, err
+}
+
+func usageMonitorSession(ctx context.Context, tx *sql.Tx, worker, session string) (ops.UsageSession, sql.NullInt64, error) {
+	var body string
+	var ended sql.NullInt64
 	var row ops.UsageSession
+	err := tx.QueryRowContext(ctx, `SELECT body,ended_at FROM usage_sessions WHERE id=? AND worker_id=?`,
+		session, worker).Scan(&body, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return row, ended, ErrNotFound
+	}
 	if err != nil {
-		return row, err
+		return row, ended, err
 	}
 	err = json.Unmarshal([]byte(body), &row)
-	return row, err
+	return row, ended, err
 }
 
 // UsageMonitors returns only the named owner's settings. The caller must pass
@@ -233,7 +300,7 @@ func (s *Store) UsageMonitors(ctx context.Context, owner, workerID string) ([]op
 // usageMonitorState checks identity, not freshness. A temporarily blank account
 // on the same attested pane still permits a positive sign-out check, but can
 // never authorize a prompt or silently fill in a formerly blank designation.
-func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob) (ops.UsageSession, string, error) {
+func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time) (ops.UsageSession, string, error) {
 	var eligible bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors m JOIN workers w ON w.id=m.worker_id
 		WHERE m.session_id=? AND w.owner_id=m.owner_id AND w.approval='approved' AND `+monitorOwnerEligible+`)`,
@@ -241,12 +308,24 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob) (ops.Usa
 	if err != nil || !eligible {
 		return ops.UsageSession{}, "forbidden", err
 	}
-	row, err := currentUsageMonitorSession(ctx, tx, job.WorkerID, job.SessionID)
+	row, ended, err := usageMonitorSession(ctx, tx, job.WorkerID, job.SessionID)
 	if errors.Is(err, ErrNotFound) {
 		return row, "ended", nil
 	}
 	if err != nil {
 		return row, "", err
+	}
+	if ended.Valid {
+		if row.StartedAt == nil || row.StoppedAt != nil {
+			return row, "ended", nil
+		}
+		// A complete scan can briefly omit a live session. Authorize nothing
+		// until the same incarnation returns. After two check intervals, revoke
+		// the selection, leaving explicit same-account re-selection possible.
+		if now.Before(time.UnixMilli(ended.Int64).Add(2 * usageMonitorInterval)) {
+			return row, "unavailable", nil
+		}
+		return row, "reselect", nil
 	}
 	if row.Name != job.Name || row.Harness != "" && row.Harness != job.Harness ||
 		row.Provider != "" && job.Provider != "" && row.Provider != job.Provider ||
@@ -257,11 +336,8 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob) (ops.Usa
 	// A foreground process lookup can miss a still-running harness.
 	// Keep the binding and both selections, but authorize no work from
 	// that snapshot. Any positive contradiction above still retires it.
-	if row.Harness == "" {
+	if row.Harness == "" || job.Binding != "" && row.MonitorBinding == "" {
 		return row, "unavailable", nil
-	}
-	if job.Binding != "" && row.MonitorBinding == "" {
-		return row, "worker_update", nil
 	}
 	return row, "", nil
 }
@@ -280,7 +356,7 @@ func (s *Store) ClaimUsageMonitor(ctx context.Context, now time.Time) (job Monit
 		if e != nil {
 			return e
 		}
-		_, status, e := usageMonitorState(ctx, tx, job)
+		_, status, e := usageMonitorState(ctx, tx, job, now)
 		if e != nil {
 			return e
 		}

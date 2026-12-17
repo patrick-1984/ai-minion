@@ -106,7 +106,7 @@
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#i-search"/></svg>
         <input type="search" id="top-search-input" class="top-search-input" aria-autocomplete="list"
                aria-expanded="false" aria-controls="top-search-results" aria-label="Search pages and sections"
-               aria-keyshortcuts="Control+K Meta+K /" placeholder="Search pages and sections" autocomplete="off">
+               aria-keyshortcuts="Control+K Meta+K /" placeholder="Search" autocomplete="off">
         <kbd class="top-search-kbd" aria-hidden="true">Ctrl K</kbd>
         <ul id="top-search-results" class="top-search-results" role="listbox" aria-label="Search results" hidden></ul>
       </div>

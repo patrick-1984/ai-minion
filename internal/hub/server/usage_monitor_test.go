@@ -270,3 +270,89 @@ func TestUsageMonitorBoundedChecks(t *testing.T) {
 		})
 	}
 }
+
+func TestMonitorPrivatePromptNegotiation(t *testing.T) {
+	id := ops.NewUUIDv7()
+	owner := ops.NewUUIDv7()
+	on := workers.Online{WorkerID: id, OwnerID: owner, TranscriptHash: []byte("test"),
+		Ops: []string{ops.OpWorkerUsage, ops.OpSendText}, Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1})}
+	slices.Sort(on.Ops)
+	for _, tc := range []struct {
+		name             string
+		granted, capable bool
+		expected         string
+	}{
+		{"prior selection", false, true, "busy"},
+		{"new selection", true, true, "busy"},
+		{"older Worker", true, false, "worker_update"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			job := store.MonitorJob{UsageMonitor: ops.UsageMonitor{PrivatePrompt: tc.granted, WorkerID: id, SessionID: ops.UsageID("private"),
+				Name: "session", Harness: "claude", Provider: "Anthropic", AccountID: ops.UsageID("subscription"), Binding: ops.UsageID("process"), AuthMode: "subscription"}, OwnerID: owner}
+			current := on
+			if !tc.capable {
+				current.Features = []string{proto.FeatureUsageMonitorV1}
+			}
+			s := &usageMonitorScheduler{online: func(string) (workers.Online, bool) { return current, true }}
+			s.call = func(ctx context.Context, _ workers.Online, args any, _ func(context.Context) (bool, error)) (any, error) {
+				a, ok := args.(ops.WorkerUsageArgs)
+				if !tc.capable || !ok || a.Monitor == nil || a.Monitor.PrivatePrompt != tc.granted {
+					t.Fatal("unreviewed or downgraded private authority")
+				}
+				return ops.UsageReport{Version: ops.UsageVersion, MonitorStatus: "busy", ObservedAt: time.Now().UnixMilli()}, nil
+			}
+			if got := s.evaluate(t.Context(), &job); got != tc.expected {
+				t.Fatalf("got %s, expected %s", got, tc.expected)
+			}
+		})
+	}
+}
+
+func TestPrivateRefreshWithdrawalStopsPendingInput(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	owner := d.user("monitor-owner")
+	a := monitorHTTPData(t, d, owner)
+	ctx := t.Context()
+	now := time.Now()
+	if _, err := d.st.DB().ExecContext(ctx, "UPDATE usage_accounts SET body=json_set(body,'$.native_label','fixture@example.invalid') WHERE worker_id=? AND account_id=?", a.WorkerID, a.AccountID); err != nil {
+		t.Fatal(err)
+	}
+	a.PrivatePrompt = true
+	if err := d.st.SetUsageMonitor(ctx, owner, a, now); err != nil {
+		t.Fatal(err)
+	}
+	job, err := d.st.ClaimUsageMonitor(ctx, now)
+	if err != nil || job.AttemptID == "" || !job.PrivatePrompt {
+		t.Fatalf("unable to claim private selection %v", err)
+	}
+	job.AccountVerified = true
+	if ok, err := d.st.ReserveUsagePrompt(ctx, job, now); !ok || err != nil {
+		t.Fatalf("reserve %t %v", ok, err)
+	}
+	s := &usageMonitorScheduler{db: d.st, log: slog.New(slog.DiscardHandler), audit: func(context.Context, audit.Event) error { return nil }}
+	s.call = func(call context.Context, _ workers.Online, args any, current func(context.Context) (bool, error)) (any, error) {
+		ok, err := current(call)
+		if !ok || err != nil {
+			t.Fatalf("refused before withdrawal: %v", err)
+		}
+		if err := d.st.SetUsageMonitor(ctx, owner, ops.UsageMonitorSetArgs{WorkerID: a.WorkerID, SessionID: a.SessionID, Revision: job.Revision}, now); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-call.Done():
+			return nil, call.Err()
+		case <-time.After(2 * time.Second):
+			t.Fatal("private prompt stream continued after owner withdrawal")
+			return nil, nil
+		}
+	}
+	target := &ops.UsageMonitorTarget{Name: job.Name, SessionID: job.SessionID, Provider: job.Provider, Harness: job.Harness, AuthMode: job.AuthMode, AccountID: job.AccountID, Binding: job.Binding, PrivatePrompt: true, ExpiresAt: now.Add(30 * time.Second).UnixMilli()}
+	status := s.prompt(ctx, workers.Online{WorkerID: a.WorkerID, OwnerID: owner}, job, target, func(call context.Context) (bool, error) { return d.st.MonitorCurrent(call, job, time.Now()) })
+	if status != "uncertain" {
+		t.Fatalf("unacknowledged input became retryable: %s", status)
+	}
+	var held bool
+	if err := d.st.DB().QueryRowContext(ctx, "SELECT held FROM usage_monitor_prompts WHERE account_id=?", a.AccountID).Scan(&held); err != nil || !held {
+		t.Fatalf("lost hold: %v", err)
+	}
+}
