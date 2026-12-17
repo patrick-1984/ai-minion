@@ -278,6 +278,9 @@
             "items": {
               "type": "object",
               "properties": {
+                "private_prompt": {
+                  "type": "boolean"
+                },
                 "native_label": {
                   "type": "string"
                 },
@@ -1776,6 +1779,9 @@
       "UsageMonitorSetArgs": {
         "type": "object",
         "properties": {
+          "private_prompt": {
+            "type": "boolean"
+          },
           "auto_update": {
             "type": [
               "null",

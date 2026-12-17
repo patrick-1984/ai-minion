@@ -68,12 +68,17 @@ func (e *Executor) usageMaintenance(ctx context.Context, rq Request, host usageM
 	if err != nil || grant == "" {
 		return ops.UsageMaintenanceResult{}, denied
 	}
+	// The Hub's typed, revision-bound maintenance job authorizes only this
+	// harness. Its separate opt-in does not require opening the console.
+	// Keep the authenticated link, pause, preview, access map and current
+	// enrollment guards live through the last installation and restart step.
+	// Older links without a current map retain the shared-only rule.
 	check := func(ctx context.Context) string {
 		if ctx.Err() != nil || link.ctx.Err() != nil || !a.Monitor.Live(time.Now()) {
 			return "unavailable"
 		}
 		if link.paused != nil && link.paused() || e.usageRestricted.Load() != nil || e.policy.WorkerID() != workerID ||
-			e.policy.OwnerID() != owner || e.checkPolicy(ctx, a.Target, true) != nil || decideWriteAgain(ctx) != nil {
+			e.policy.OwnerID() != owner || e.checkPolicy(ctx, a.Target, rq.Map == nil) != nil || decideWriteAgain(ctx) != nil {
 			return "not_shared"
 		}
 		if current, err := state.UsageMonitorGrantID(ctx, workerID, owner); err != nil || current != grant {
@@ -141,7 +146,7 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	if status != "" {
 		return ops.UsageMaintenanceResult{Status: status}
 	}
-	install, ok := readClaudeMaintenance(current)
+	install, ok := readClaudeMaintenance(ctx, current)
 	if !ok {
 		return ops.UsageMaintenanceResult{Status: "unsupported"}
 	}
@@ -237,7 +242,7 @@ func (m *usageMaintenanceRun) installClaude(ctx context.Context, current monitor
 		if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) {
 			return false
 		}
-		fresh, ok := readClaudeMaintenance(checked)
+		fresh, ok := readClaudeMaintenance(ctx, checked)
 		if !ok || fresh.policy != install.policy || !os.SameFile(fresh.binary, install.binary) {
 			return false
 		}
@@ -286,9 +291,8 @@ func (m claudeMaintenanceProcess) verifiedInstalled(ctx context.Context, desired
 
 func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monitorSession, install claudeMaintenanceProcess,
 	hashes []string, result ops.UsageMaintenanceResult) ops.UsageMaintenanceResult {
-	if !install.exclusive(ctx, original.process.pid) {
-		return result
-	}
+	// Any package installation has already been checked and verified.
+	// The guarded native restart adopts it only in the selected process.
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < 6*time.Second {
 		return result
 	}
@@ -301,7 +305,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) || m.check(ctx) != "" {
 		return result
 	}
-	fresh, ok := readClaudeMaintenance(current)
+	fresh, ok := readClaudeMaintenance(ctx, current)
 	if !ok || fresh.policy != install.policy || !os.SameFile(fresh.binary, install.binary) {
 		return result
 	}
@@ -312,7 +316,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	defer func() { _ = installed.Close() }()
 	if installedVersion != result.AvailableVersion || !matchMaintenanceBinary(ctx, installed, hashes) ||
 		fresh.confirmAccount(ctx, installed, m.args.Monitor) != "" || m.executor.monitorAuthReason(ctx, current) != "" ||
-		m.executor.monitorLocalReady(ctx, current) != "" {
+		m.executor.monitorIdle(ctx, current) != "" {
 		return result
 	}
 	evidence, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
@@ -341,10 +345,10 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return m.claudeRestartRefused(ctx, result)
 	}
 	checked, reason := m.locate(ctx, true)
-	if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) || m.executor.monitorLocalReady(ctx, checked) != "" {
+	if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) || m.executor.monitorIdle(ctx, checked) != "" {
 		return m.claudeRestartRefused(ctx, result)
 	}
-	checkedInstall, ok := readClaudeMaintenance(checked)
+	checkedInstall, ok := readClaudeMaintenance(ctx, checked)
 	if !ok || checkedInstall.policy != fresh.policy || !os.SameFile(checkedInstall.binary, fresh.binary) {
 		return m.claudeRestartRefused(ctx, result)
 	}
@@ -458,8 +462,9 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 	if status != "" || maintenancePane(current) != r.Pane || current.session.Attached {
 		return ""
 	}
-	install, ok := readClaudeMaintenance(current)
-	if !ok || install.running != r.Available || install.policy != r.Policy || ops.UsageID("maintenance-install", install.bin) != r.Install {
+	install, ok := readClaudeMaintenance(ctx, current)
+	if !ok || install.running != r.Available || install.policy != r.Policy || ops.UsageID("maintenance-install", install.bin) != r.Install ||
+		install.launch.resume == "" || ops.UsageID("claude-state-session", m.grant, install.launch.resume) != r.Conversation {
 		return ""
 	}
 	state, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
@@ -481,6 +486,11 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 	}
 	checked, status := m.locate(ctx, false)
 	if status != "" || checked.process != current.process || !checked.pane.Same(current.pane) || maintenancePane(checked) != r.Pane {
+		return ""
+	}
+	verified, ok := readClaudeMaintenance(ctx, checked)
+	if !ok || verified.policy != install.policy || verified.launch.resume != install.launch.resume ||
+		verified.running != install.running || !os.SameFile(verified.binary, install.binary) {
 		return ""
 	}
 	return checked.process.binding(checked.session, checked.pane, "claude")

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/testutil/tmuxtest"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
@@ -30,6 +31,7 @@ type monitorChangingHost struct {
 	*tmux.Host
 	listUsage    func(context.Context) ([]term.Session, error)
 	beforePaste  func(term.PaneRef)
+	afterPaste   func(context.Context)
 	beforeSubmit func(term.PaneRef)
 }
 
@@ -44,7 +46,11 @@ func (h *monitorChangingHost) PasteUsageMonitor(ctx context.Context, p term.Pane
 	if h.beforePaste != nil {
 		h.beforePaste(p)
 	}
-	return h.Host.PasteUsageMonitor(ctx, p, sid, c, row)
+	err := h.Host.PasteUsageMonitor(ctx, p, sid, c, row)
+	if err == nil && h.afterPaste != nil {
+		h.afterPaste(ctx)
+	}
+	return err
 }
 
 func (h *monitorChangingHost) SubmitUsageMonitor(ctx context.Context, p term.PaneRef, sid string, c ops.Cursor, row string) error {
@@ -168,6 +174,13 @@ func TestUsageMonitorTmux(t *testing.T) {
 	}
 	cases := []monitorCase{
 		{name: "verified_and_once", outcome: ops.OutcomeDelivered},
+		{name: "private_link", action: "private", outcome: ops.OutcomeDelivered},
+		{name: "private_stream_reset", action: "private_stream_reset", outcome: ops.OutcomePartial, reason: "monitor_unavailable"},
+		{name: "private_pause_after_paste", action: "private_pause_after_paste", outcome: ops.OutcomePartial, reason: "monitor_not_shared"},
+		{name: "private_draft", action: "private", draft: "do not send", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "private_wrong_account", action: "private", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"other"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
+		{name: "private_direct", action: "private_direct"},
+		{name: "private_preview", action: "private_preview"},
 		{name: "verified_wrap", action: "wrapped", outcome: ops.OutcomeDelivered},
 		{name: "painted_caret", change: "painted", outcome: ops.OutcomeDelivered},
 		{name: "painted_draft", change: "painted", draft: "draft", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
@@ -385,12 +398,13 @@ func TestUsageMonitorTmux(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.action == "unshared" || tc.action == "auth_unshared" {
+			m.PrivatePrompt = strings.HasPrefix(tc.action, "private")
+			if tc.action == "unshared" || tc.action == "auth_unshared" || m.PrivatePrompt {
 				if err := st.SaveShare(store.ShareSelection{Mode: store.ShareSelect}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if tc.action == "preview" {
+			if tc.action == "preview" || tc.action == "private_preview" {
 				ex.Policy().SetPreviewOnly(true)
 			}
 			if tc.action == "override_exporter" {
@@ -447,6 +461,28 @@ func TestUsageMonitorTmux(t *testing.T) {
 			}
 			write := func() ops.WriteResult {
 				t.Helper()
+				if tc.action == "private" || tc.action == "private_stream_reset" || tc.action == "private_pause_after_paste" {
+					var onStream func(*fakeOpStream)
+					var workPaused func() bool
+					if tc.action == "private_stream_reset" {
+						onStream = func(st *fakeOpStream) {
+							syntheticHost.afterPaste = func(ctx context.Context) {
+								srv.WaitFor(socketTarget, ops.UsageMonitorPrompt, 3*time.Second)
+								st.abandon()
+								select {
+								case <-ctx.Done():
+								case <-time.After(500 * time.Millisecond):
+								}
+							}
+						}
+					}
+					if tc.action == "private_pause_after_paste" {
+						paused := false
+						syntheticHost.afterPaste = func(context.Context) { paused = true }
+						workPaused = func() bool { return paused }
+					}
+					return privateMonitorCall(t, ex, owner, args, onStream, workPaused)
+				}
 				got, err := ex.Execute(ctx, request)
 				var res ops.WriteResult
 				if err != nil || json.Unmarshal(got, &res) != nil {
@@ -455,6 +491,11 @@ func TestUsageMonitorTmux(t *testing.T) {
 				return res
 			}
 			before := srv.Capture(socketTarget)
+			if tc.action == "private" {
+				if err := ex.checkPolicy(ctx, args.Target, true); err == nil {
+					t.Fatal("the ordinary console must remain private")
+				}
+			}
 			if res := write(); res.Outcome != tc.outcome || res.Reason != tc.reason || res.Forceable || res.Pane != nil {
 				t.Fatalf("write result = %+v, want %s/%s", res, tc.outcome, tc.reason)
 			}
@@ -537,4 +578,36 @@ func TestUsageMonitorPaintedCaretRequiresExactPosition(t *testing.T) {
 			t.Errorf("%s was accepted", name)
 		}
 	}
+}
+
+// Use the authenticated operation stream, including its access map. A bare
+// Executor call carrying the same monitor body cannot open a private console.
+func privateMonitorCall(t *testing.T, ex *Executor, owner string, a ops.SendTextArgs, onStream func(*fakeOpStream), paused func() bool) ops.WriteResult {
+	t.Helper()
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy, WorkPaused: paused})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := policymap.Map{Serial: 1, WorkerID: a.Target.WorkerID, IssuedAt: time.Now().UnixMilli(),
+		Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+	link := linkFrom(mapLink(t, access))
+	link.Welcome = HubWelcome{WorkerID: a.Target.WorkerID, OwnerID: owner}
+	stream := newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpSendText, "request_id": a.RequestID,
+		"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate}, "args": a})
+	if onStream != nil {
+		onStream(stream)
+	}
+	server.ServeStream(withLink(t.Context(), link), stream)
+	if got := stream.types(t); !slices.Equal(got, []string{proto.TypeOpResult}) {
+		t.Fatalf("private refresh refused by authenticated Worker: %v", stream.errorFrame(t).Code)
+	}
+	var frame OpResultFrame
+	var result ops.WriteResult
+	if json.Unmarshal(stream.frame(0), &frame) != nil || json.Unmarshal(frame.Result, &result) != nil {
+		t.Fatal("invalid monitor result")
+	}
+	if err := ex.checkPolicy(t.Context(), a.Target, true); err == nil {
+		t.Fatal("private monitor opened console access")
+	}
+	return result
 }

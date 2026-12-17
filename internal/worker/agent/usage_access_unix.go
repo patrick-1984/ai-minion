@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -164,8 +165,25 @@ func codexProcessOverride(args []string) bool {
 		if arg == "--" {
 			break
 		}
-		name, _, _ := strings.Cut(arg, "=")
-		if name == "--oss" || name == "--profile" || name == "--config" || strings.HasPrefix(name, "-c") || strings.HasPrefix(name, "-p") {
+		name, value, inline := strings.Cut(arg, "=")
+		if runtime.GOOS == "linux" && (name == "--config" || name == "-c") {
+			if !inline && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			key, setting, ok := strings.Cut(value, "=")
+			if !ok || strings.TrimSpace(key) != "sandbox_mode" {
+				return true
+			}
+			switch strings.TrimSpace(setting) {
+			case `"danger-full-access"`, `"read-only"`, `"workspace-write"`:
+				continue
+			default:
+				return true
+			}
+		}
+		if name == "--oss" || name == "--profile" || name == "--config" || strings.HasPrefix(name, "-c") || strings.HasPrefix(name, "-p") ||
+			runtime.GOOS == "linux" && (name == "--remote" || name == "--remote-auth-token" || name == "--local-provider") {
 			return true
 		}
 	}

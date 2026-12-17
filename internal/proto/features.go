@@ -81,6 +81,9 @@ const (
 	// FeatureUsageMonitorV1 binds scheduled usage checks and guarded
 	// prompts to the selected Worker, session, profile and foreground agent.
 	FeatureUsageMonitorV1 = "usage.monitor.v1"
+	// FeatureUsagePrivateMonitorV1 supports a fixed owner-selected quota
+	// refresh without granting terminal access on an unshared session.
+	FeatureUsagePrivateMonitorV1 = "usage.monitor.private.v1"
 	// FeatureClaudeQuotaV1 qualifies the read-only Claude Code usage
 	// request. Older Workers only understand a Codex account lease.
 	FeatureClaudeQuotaV1 = "usage.claude_quota.v1"

@@ -680,14 +680,12 @@ func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHar
 				return
 			}
 			if profile.key.harness == "claude" {
-				if a, ok := profile.claude.CurrentSubscription(ctx); ok && a.AuthMode == "subscription" {
-					results[i] = a
-				}
-			} else {
-				probe, stop := context.WithTimeout(ctx, 2*time.Second)
-				defer stop()
-				results[i], _ = codexAccount(probe, profile.key.dir, profile.home, "")
+				results[i], evidence[i] = discoverActiveClaudeAccount(ctx, profile.claude, before)
+				return
 			}
+			probe, stop := context.WithTimeout(ctx, 2*time.Second)
+			defer stop()
+			results[i], _ = codexAccount(probe, profile.key.dir, profile.home, "")
 			if !before.matches(profileFiles(profile.key, profile.home)) {
 				results[i] = ops.UsageAccount{}
 				return
@@ -715,6 +713,32 @@ func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHar
 		}
 	}
 	return accounts
+}
+
+func discoverActiveClaudeAccount(ctx context.Context, p ClaudeUsageProfile, before profileIdentityFiles) (ops.UsageAccount, profileIdentityFiles) {
+	a, ok := p.CurrentSubscription(ctx)
+	if !ok || a.AuthMode != "subscription" {
+		return ops.UsageAccount{}, profileIdentityFiles{}
+	}
+	key := usageAccountProfile{"claude", p.Dir}
+	after := profileFiles(key, p.Home)
+	if before.matches(after) {
+		return a, before
+	}
+	// A native status command can write startup bookkeeping. Recheck the
+	// same login once against the new metadata when the credential anchor
+	// remains stable. Passive attribution still checks both exact stamps.
+	anchored := before
+	anchored.second = after.second
+	if runtime.GOOS != "linux" || before.first == nil || !anchored.matches(after) {
+		return ops.UsageAccount{}, profileIdentityFiles{}
+	}
+	current, ok := p.CurrentSubscription(ctx)
+	if !ok || current.ID != a.ID || !strings.EqualFold(current.NativeLabel, a.NativeLabel) ||
+		claudePlanKey(current.Plan) != claudePlanKey(a.Plan) || !after.matches(profileFiles(key, p.Home)) {
+		return ops.UsageAccount{}, profileIdentityFiles{}
+	}
+	return current, after
 }
 
 // openCodeAuth recognizes built-in provider IDs from a native connection

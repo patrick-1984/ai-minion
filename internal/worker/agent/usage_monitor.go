@@ -32,6 +32,15 @@ type monitorStateReader interface {
 	MonitorAuthEvidence(context.Context, string, string, int64, int, string, time.Time) (string, error)
 }
 
+// Set only by the authenticated operation server. A direct Executor
+// request, a console grant or a copied JSON body cannot supply this proof.
+type privatePromptLinkKey struct{}
+type privatePromptLink struct {
+	ctx           context.Context
+	owner, worker string
+	paused        func() bool
+}
+
 type monitorSession struct {
 	session term.Session
 	pane    term.PaneRef
@@ -129,7 +138,7 @@ func (e *Executor) inspectMonitor(ctx context.Context, workerID string, target o
 	if status != "ready" {
 		return status, status == "native"
 	}
-	if reason = e.monitorLocalReady(ctx, current); reason != "" {
+	if reason = e.monitorLocalReady(ctx, current, target.PrivatePrompt); reason != "" {
 		return reason, true
 	}
 	if _, reason := e.monitorComposer(ctx, current, ""); reason != "" {
@@ -157,10 +166,16 @@ func (e *Executor) monitorAuthReason(ctx context.Context, current monitorSession
 	}
 }
 
-func (e *Executor) monitorLocalReady(ctx context.Context, current monitorSession) string {
-	if e.checkPolicy(ctx, ops.Target{SessionName: current.session.Name}, true) != nil {
+func (e *Executor) monitorLocalReady(ctx context.Context, current monitorSession, private bool) string {
+	if e.checkPolicy(ctx, ops.Target{SessionName: current.session.Name}, !private) != nil {
 		return "not_shared"
 	}
+	return e.monitorIdle(ctx, current)
+}
+
+// monitorIdle checks the local activity and editor evidence after the caller
+// has verified its own authority. It does not grant access to the console.
+func (e *Executor) monitorIdle(ctx context.Context, current monitorSession) string {
 	if current.session.Attached {
 		return "busy"
 	}
@@ -355,7 +370,15 @@ func (e *Executor) sendUsageMonitor(ctx context.Context, rq Request, op ops.Op, 
 			origin.Validate() != nil || e.usageRestricted.Load() != nil {
 			return apiErr(proto.CodeForbidden, "", "only the current Worker owner can authorize a monitor write")
 		}
-		if err := e.checkPolicy(ctx, args.Target, true); err != nil {
+		if target.PrivatePrompt {
+			link, linked := ctx.Value(privatePromptLinkKey{}).(privatePromptLink)
+			if !linked || link.ctx == nil || link.ctx.Err() != nil || link.owner != owner || link.worker != workerID ||
+				link.paused != nil && link.paused() || rq.Map == nil || rq.FrameRequestID != args.RequestID ||
+				!target.Live(time.Now()) {
+				return apiErr(proto.CodeForbidden, "", "private refresh requires the current owner's live monitor")
+			}
+		}
+		if err := e.checkPolicy(ctx, args.Target, !target.PrivatePrompt); err != nil {
 			return err
 		}
 		grant, err := reader.UsageMonitorGrantID(ctx, workerID, owner)
@@ -427,7 +450,7 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 		if reason := e.monitorAuthReason(ctx, found); reason != "" {
 			return monitorSession{}, reason
 		}
-		return found, e.monitorLocalReady(ctx, found)
+		return found, e.monitorLocalReady(ctx, found, target.PrivatePrompt)
 	}
 	if _, reason := verify(); reason != "" {
 		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
@@ -470,6 +493,9 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 		}
 		select {
 		case <-paint.Done():
+			if target.PrivatePrompt && ctx.Err() != nil {
+				return monitorOutcome(ops.OutcomePartial, "unavailable")
+			}
 			return monitorOutcome(ops.OutcomePartial, lastReason)
 		case <-tick.C:
 		}

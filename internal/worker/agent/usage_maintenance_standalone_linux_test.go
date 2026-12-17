@@ -1,0 +1,434 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+)
+
+func TestUsageMaintenanceStandaloneCodexPreservesRunningProfile(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile := filepath.Join(home, "isolated-codex")
+	binDir := filepath.Join(home, "standalone-launchers")
+	const running, available = "0.178.1", "0.179.1"
+	root, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	oldRelease := filepath.Join(root, "releases", running+"-"+triple)
+	newRelease := filepath.Join(root, "releases", available+"-"+triple)
+	transfers := fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+	maintenanceTestWrite(t, filepath.Join(profile, "fixture-profile"), nil, 0o600)
+	safeConfig := `model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
+[sandbox_workspace_write]
+network_access = false
+[features]
+hooks = true
+`
+	configPath, hooksPath := filepath.Join(profile, "config.toml"), filepath.Join(profile, "hooks.json")
+	maintenanceTestWrite(t, configPath, []byte(safeConfig), 0o600)
+	hooks := `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"false"}]}]}}`
+	maintenanceTestWrite(t, hooksPath, []byte(hooks), 0o600)
+	selector := filepath.Join(root, "current")
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	selected := srv.NewSession("standalone-maintenance", "env", "-i", "HOME="+home, "CODEX_HOME="+profile, "CODEX_INSTALL_DIR="+binDir,
+		"PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$1" && exec "$2"`, "standalone-fixture", home, launcher)
+	srv.WaitFor(selected, "Codex fixture "+running, 5*time.Second)
+	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "standalone-maintenance")
+	marker := filepath.Join(root, codexUpdateMarker)
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || *transfers != 0 {
+		t.Fatalf("standalone pin was not respected: %+v", got)
+	}
+	maintenanceTestWrite(t, marker, []byte(filepath.Base(oldRelease)+"\n"), 0o600)
+	locked, ok := lockStandaloneCodex(root)
+	if !ok {
+		t.Fatal("fixture vendor lock was not acquired")
+	}
+	blocked := maintenanceTestCall(t, ex, owner, a)
+	locked()
+	if blocked.Status != "busy" || *transfers != 0 {
+		t.Fatalf("competing vendor install was not respected: %+v", blocked)
+	}
+	maintenanceTestWrite(t, configPath, []byte("model_provider = \"custom\"\n"+safeConfig), 0o600)
+	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || *transfers != 0 {
+		t.Fatalf("custom routing was not refused: %+v", got)
+	}
+	maintenanceTestWrite(t, configPath, []byte(safeConfig), 0o600)
+	verifier := verifyCodexStandaloneAsset
+	verifyCodexStandaloneAsset = func(ctx context.Context, version, name string, hash [sha256.Size]byte, file *os.File) bool {
+		ok := verifier(ctx, version, name, hash, file)
+		if strings.HasSuffix(name, ".tar.gz") {
+			ex.policy.SetHubPreviewOnly(true)
+		}
+		return ok
+	}
+	withdrawn := maintenanceTestCall(t, ex, owner, a)
+	verifyCodexStandaloneAsset = verifier
+	ex.policy.SetHubPreviewOnly(false)
+	if withdrawn.Status != "busy" || *transfers != 1 {
+		t.Fatalf("withdrawal after stage was not respected: %+v", withdrawn)
+	}
+	if link, err := os.Readlink(selector); err != nil || link != oldRelease {
+		t.Fatal("withdrawal before selector commit changed the visible executable")
+	}
+	if _, err := os.Lstat(newRelease); !os.IsNotExist(err) {
+		t.Fatal("withdrawal before selector commit promoted a release directory")
+	}
+	a.AttemptID = ops.NewUUIDv7()
+	want := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
+	if got := maintenanceTestCall(t, ex, owner, a); got != want {
+		t.Fatalf("standalone maintenance = %+v, want %+v", got, want)
+	}
+	if link, err := os.Readlink(selector); err != nil || link != newRelease {
+		t.Fatal("standalone selector did not promote the verified release")
+	}
+	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "standalone-maintenance")
+	if before.process != after.process || !before.pane.Same(after.pane) {
+		t.Fatal("updating the standalone package changed the running pane or profile")
+	}
+	receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+	if err != nil || receipt.Phase != "installed" || receipt.NewBinding != "" {
+		t.Fatalf("unexpected standalone receipt phase %q: %v", receipt.Phase, err)
+	}
+	readOld := filepath.Join(oldRelease, "codex-resources", "bwrap")
+	if raw, err := os.ReadFile(readOld); err != nil || string(raw) != "old sandbox" {
+		t.Fatal("standalone promotion changed the prior release resources")
+	}
+	// Reconcile the already selected, exact inode after a lost checkpoint.
+	for _, markerRelease := range []string{oldRelease, newRelease} {
+		unacknowledged := receipt
+		unacknowledged.Phase = "installing"
+		if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, unacknowledged); err != nil || !ok {
+			t.Fatalf("construct partially committed receipt: %v", err)
+		}
+		maintenanceTestWrite(t, marker, []byte(filepath.Base(markerRelease)+"\n"), 0o600)
+		a.AttemptID = ops.NewUUIDv7()
+		if got := maintenanceTestCall(t, ex, owner, a); got != want || *transfers != 2 {
+			t.Fatalf("checkpoint reconciliation = %+v after %d downloads", got, *transfers)
+		}
+		if raw, err := os.ReadFile(marker); err != nil || string(raw) != filepath.Base(newRelease)+"\n" {
+			t.Fatal("standalone checkpoint left an inconsistent latest channel")
+		}
+		receipt, err = state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+		if err != nil || receipt.Phase != "installed" {
+			t.Fatalf("standalone checkpoint did not finalize the installed receipt: %v", err)
+		}
+	}
+	assertMaintenanceFixtureFile(t, configPath, true, safeConfig)
+	assertMaintenanceFixtureFile(t, hooksPath, true, hooks)
+	assertMaintenanceFixtureFile(t, filepath.Join(home, "unexpected-hook.fixture"), false, "")
+	if evidence, err := os.ReadFile(filepath.Join(home, "configured-probe.fixture")); err != nil || !strings.Contains(string(evidence), running) {
+		t.Fatal("the metadata probe did not disable extensions for the verified ordinary profile")
+	}
+}
+
+func writeStandaloneFixture(t *testing.T, profile, binDir, release string, executable []byte) (string, string, string) {
+	t.Helper()
+	root := filepath.Join(profile, "packages", "standalone")
+	triple := "x86_64-unknown-linux-musl"
+	if runtime.GOARCH == "arm64" {
+		triple = "aarch64-unknown-linux-musl"
+	}
+	dir := filepath.Join(root, "releases", release+"-"+triple)
+	writeStandaloneFixtureRelease(t, dir, release, triple, executable)
+	maintenanceTestWrite(t, filepath.Join(root, "auto-update-version"), []byte(filepath.Base(dir)+"\n"), 0o600)
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	selector, launcher := filepath.Join(root, "current"), filepath.Join(binDir, "codex")
+	if err := os.Symlink(dir, selector); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(selector, "bin", "codex"), launcher); err != nil {
+		t.Fatal(err)
+	}
+	return root, launcher, triple
+}
+
+func writeStandaloneFixtureRelease(t *testing.T, dir, release, triple string, executable []byte) {
+	t.Helper()
+	maintenanceTestWrite(t, filepath.Join(dir, "bin", "codex"), executable, 0o700)
+	maintenanceTestWrite(t, filepath.Join(dir, "codex-package.json"), []byte(standaloneFixtureManifest(release, triple)), 0o600)
+	maintenanceTestWrite(t, filepath.Join(dir, "bin", "codex-code-mode-host"), []byte("old helper"), 0o700)
+	maintenanceTestWrite(t, filepath.Join(dir, "codex-path", "rg"), []byte("old search"), 0o700)
+	maintenanceTestWrite(t, filepath.Join(dir, "codex-resources", "bwrap"), []byte("old sandbox"), 0o700)
+}
+
+func standaloneFixtureManifest(release, triple string) string {
+	return fmt.Sprintf(`{"layoutVersion":1,"version":%q,"target":%q,"variant":"codex","entrypoint":"bin/codex","resourcesDir":"codex-resources","pathDir":"codex-path"}`, release, triple)
+}
+
+func fakeCodexStandaloneRelease(t *testing.T, release, triple string, binary []byte) *int {
+	t.Helper()
+	archive := codexFixtureArchive(t, []codexFixtureEntry{
+		{path: "bin/", kind: tar.TypeDir},
+		{path: "bin/codex", data: binary},
+		{path: "bin/codex-code-mode-host", data: []byte("code helper")},
+		{path: "codex-package.json", data: []byte(standaloneFixtureManifest(release, triple))},
+		{path: "codex-path/", kind: tar.TypeDir},
+		{path: "codex-path/rg", data: []byte("search helper")},
+		{path: "codex-resources/", kind: tar.TypeDir},
+		{path: "codex-resources/bwrap", data: []byte("sandbox helper")},
+	})
+	asset := "codex-package-" + triple + ".tar.gz"
+	digest := sha256.Sum256(archive)
+	metadata := fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":%q,"digest":"sha256:%x"}]}`, "rust-v"+release, asset, digest)
+	var transfers int
+	maintenanceTestClient(t, func(req *http.Request) (string, bool) {
+		switch req.URL.String() {
+		case codexStandaloneOrigin + "/channels/latest", codexStandaloneOrigin + "/releases/" + release + "/release.json":
+			return metadata, true
+		case codexStandaloneOrigin + "/releases/" + release + "/" + asset:
+			transfers++
+			return string(archive), true
+		default:
+			t.Error("unexpected standalone release request")
+			return "", false
+		}
+	})
+	downloadClient, verifier := codexStandaloneDownloadClient, verifyCodexStandaloneAsset
+	codexStandaloneDownloadClient = maintenanceReleaseClient
+	verifyCodexStandaloneAsset = func(_ context.Context, v, name string, hash [sha256.Size]byte, file *os.File) bool {
+		if name == "codex-"+triple {
+			return hash == [sha256.Size]byte{} && file != nil
+		}
+		return name == asset && v == release && hash == digest && file != nil
+	}
+	t.Cleanup(func() {
+		codexStandaloneDownloadClient = downloadClient
+		verifyCodexStandaloneAsset = verifier
+	})
+	return &transfers
+}
+
+type codexFixtureEntry struct {
+	path string
+	kind byte
+	data []byte
+}
+
+func codexFixtureArchive(t *testing.T, entries []codexFixtureEntry) []byte {
+	t.Helper()
+	var content bytes.Buffer
+	compressed := gzip.NewWriter(&content)
+	archive := tar.NewWriter(compressed)
+	for _, entry := range entries {
+		hdr := tar.Header{Name: entry.path, Typeflag: entry.kind, Size: int64(len(entry.data)), Mode: 0o700}
+		if entry.kind == tar.TypeSymlink || entry.kind == tar.TypeLink {
+			hdr.Linkname = "/outside"
+		}
+		if err := archive.WriteHeader(&hdr); err != nil {
+			t.Fatal(err)
+		}
+		if len(entry.data) > 0 {
+			if _, err := archive.Write(entry.data); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := compressed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return content.Bytes()
+}
+
+func TestCodexStandaloneArchiveRefusesUnownedEntries(t *testing.T) {
+	for _, tc := range []codexFixtureEntry{
+		{path: "../outside", data: []byte("outside")},
+		{path: "/absolute", data: []byte("outside")},
+		{path: "link", kind: tar.TypeSymlink},
+		{path: "hardlink", kind: tar.TypeLink},
+		{path: "device", kind: tar.TypeChar},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			if err := unpackCodexStandalone(t.Context(), t.TempDir(), bytes.NewReader(codexFixtureArchive(t, []codexFixtureEntry{tc}))); err == nil {
+				t.Fatal("installer accepted an unsupported archive entry")
+			}
+		})
+	}
+}
+
+func TestCodexStandaloneSelectionMustBelongToExactProfile(t *testing.T) {
+	home := t.TempDir()
+	profile, other := filepath.Join(home, "profile-one"), filepath.Join(home, "profile-two")
+	binDir := filepath.Join(home, "private-bin")
+	root, launcher, triple := writeStandaloneFixture(t, profile, binDir, "0.178.0", []byte("fixture"))
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env := func(profile string) []byte {
+		return []byte("HOME=" + home + "\x00CODEX_HOME=" + profile + "\x00CODEX_INSTALL_DIR=" + binDir + "\x00PATH=" + binDir + ":/usr/bin")
+	}
+	c, ok := standaloneCodexInstall(monitorProcess{processHome: home, profile: profile}, env(profile))
+	if !ok || c.packageDir != root || !c.standaloneLaunchMatches(launcher, env(profile)) || !c.standaloneLaunchMatches("codex", env(profile)) {
+		t.Fatal("the independently owned launcher was not recognized")
+	}
+	direct := filepath.Join(root, "releases", "0.178.0-"+triple, "bin", "codex")
+	if c.standaloneLaunchMatches(direct, env(profile)) {
+		t.Fatal("an explicit pinned release path was treated as the writable launcher")
+	}
+	if _, ok := standaloneCodexInstall(monitorProcess{processHome: home, profile: other}, env(other)); ok {
+		t.Fatal("a launcher from a different profile was accepted")
+	}
+}
+
+func TestCodexStandalonePreferencesRefuseExecutableConfig(t *testing.T) {
+	for _, cfg := range []string{
+		`model_provider = "custom"`,
+		`model_providers.custom.base_url = "https://provider.example"`,
+		`notify = ["test-command"]`,
+		"[mcp_servers.external]\ncommand = \"test-command\"",
+		"[features]\nplugins = true",
+		`check_for_update_on_startup = false`,
+		"model = \"\"\"\nx\n\"\"\"",
+	} {
+		if standaloneCodexPreferences([]byte(cfg)) {
+			t.Fatalf("the standalone probe accepted unsupported configuration %q", cfg)
+		}
+	}
+}
+
+func TestCodexStandaloneLockRecoversOnlyDeadWorker(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	rootInfo, err := root.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Mkdir(codexLegacyLock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := root.OpenRoot(codexLegacyLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fallback.Close() }()
+	original, err := fallback.Stat(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := exec.CommandContext(t.Context(), "/bin/sleep", "0.5")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := c.Process.Pid
+	namespace, err := os.Readlink("/proc/self/ns/pid")
+	birth := agentdetect.ProcessBirth(pid)
+	owner := codexStandaloneLockOwner{Root: standaloneReleaseIdentity(rootInfo), PID: pid, Birth: birth, Namespace: namespace}
+	if err != nil || birth == "" || !recordCodexFallbackLock(fallback, original, owner) {
+		_ = c.Wait()
+		t.Fatal("could not write the synthetic original lock")
+	}
+	if unlock, ok := lockStandaloneCodex(dir); ok {
+		unlock()
+		_ = c.Wait()
+		t.Fatal("a second Worker took a live owner's lock")
+	}
+	if err := c.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	unlock, ok := lockStandaloneCodex(dir)
+	if !ok {
+		t.Fatal("the positively marked orphan was not recovered")
+	}
+	rebound, err := root.Lstat(codexLegacyLock)
+	if err != nil || !os.SameFile(original, rebound) {
+		unlock()
+		t.Fatal("orphan recovery replaced another directory")
+	}
+	unlock()
+	if err := root.Mkdir(codexLegacyLock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	vendor, err := root.Lstat(codexLegacyLock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unlock, ok := lockStandaloneCodex(dir); ok {
+		unlock()
+		t.Fatal("an unmarked vendor lock was taken")
+	}
+	existing, err := root.Lstat(codexLegacyLock)
+	if err != nil || !os.SameFile(vendor, existing) {
+		t.Fatal("vendor lock was removed or replaced")
+	}
+}
+
+func TestUsageMaintenanceStandaloneCodexObservesVendorUpdate(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile := filepath.Join(home, "isolated-codex")
+	binDir := filepath.Join(home, "private-bin")
+	const running, installed, remote = "0.178.1", "0.179.1", "0.180.0"
+	root, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	furtherDownloads := fakeCodexStandaloneRelease(t, remote, triple, maintenanceFixtureVersion(binary, remote))
+	maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	selected := srv.NewSession("standalone-vendor-update", "env", "-i", "HOME="+home, "CODEX_HOME="+profile, "CODEX_INSTALL_DIR="+binDir,
+		"PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$1" && exec "$2"`, "standalone-fixture", home, launcher)
+	srv.WaitFor(selected, "Codex fixture "+running, 5*time.Second)
+	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "standalone-vendor-update")
+	current, next := filepath.Join(root, "current"), filepath.Join(root, ".vendor-selected")
+	release := filepath.Join(root, "releases", installed+"-"+triple)
+	writeStandaloneFixtureRelease(t, release, installed, triple, maintenanceFixtureVersion(binary, installed))
+	if err := os.Symlink(release, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, current); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(root, codexUpdateMarker)
+	maintenanceTestWrite(t, marker, []byte(filepath.Base(release)+"\n"), 0o600)
+	selector, err := os.Lstat(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: installed}
+	if got := maintenanceTestCall(t, ex, owner, a); got != want || *furtherDownloads != 0 {
+		t.Fatalf("vendor update observation = %+v after %d downloads, want %+v", got, *furtherDownloads, want)
+	}
+	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "standalone-vendor-update")
+	if before.process != after.process || !before.pane.Same(after.pane) {
+		t.Fatal("vendor update observation changed the live process or pane")
+	}
+	selectedAfter, err := os.Lstat(current)
+	if err != nil || !os.SameFile(selector, selectedAfter) {
+		t.Fatal("vendor update observation replaced the already installed selector")
+	}
+	receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+	if err != nil || receipt.Phase != "" {
+		t.Fatalf("vendor update observation recorded a maintenance effect: %v", err)
+	}
+}

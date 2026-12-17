@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -303,11 +304,54 @@ func (h *usageMaintenanceTestHost) RestartUsageMonitor(ctx context.Context, p te
 	return err
 }
 
+func TestUsageMaintenanceClaudeLaunchArgs(t *testing.T) {
+	const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+	if got, ok := parseClaudeMaintenanceArgs([]string{"claude", "--model", "opus[1m]"}); !ok || got.model != "opus[1m]" {
+		t.Fatal("supported long context alias refused")
+	}
+	want := claudeMaintenanceArgs{model: "claude-opus-5-5", effort: "xhigh", resume: thread}
+	for _, args := range [][]string{
+		{"claude", "--model", "claude-opus-5-5", "--effort=xhigh", "--resume", thread},
+		{"claude", "-r=" + thread, "--effort", "xhigh", "--model=claude-opus-5-5"},
+	} {
+		if got, ok := parseClaudeMaintenanceArgs(args); !ok || got != want {
+			t.Fatalf("known launch options = %+v, %t", got, ok)
+		}
+	}
+	for _, args := range [][]string{
+		{"claude", "--model", "opus", "--model", "sonnet"},
+		{"claude", "--effort=high", "--effort=auto"},
+		{"claude", "--resume", thread, "-r", thread},
+		{"claude", "--model", "--dangerously-skip-permissions"},
+		{"claude", "--model=provider/opus"},
+		{"claude", "--effort=high\n--settings"},
+		{"claude", "--settings", `{"ultracode":true}`},
+		{"claude", "--model", "opus", "--", "/restart"},
+		{"claude", "--resume", "conversation title"},
+	} {
+		if _, ok := parseClaudeMaintenanceArgs(args); ok {
+			t.Errorf("unverified launch options were accepted: %v", args)
+		}
+	}
+}
+
 func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
 	for _, tc := range []struct{ name, channel, wanted string }{
 		{"resumed", maintenanceClaudeNew, "resumed"},
+		{"private", maintenanceClaudeNew, "resumed"},
+		{"private_draft", maintenanceClaudeNew, "installed"},
+		{"private_wrong_account", maintenanceClaudeNew, "changed"},
+		{"private_child", maintenanceClaudeNew, "resumed"},
+		{"private_child_no_job_control", maintenanceClaudeNew, "unsupported"},
+		{"private_child_unknown_flag", maintenanceClaudeNew, "unsupported"},
+		{"private_child_protected", maintenanceClaudeNew, "unsupported"},
+		{"private_child_exited_before_keys", maintenanceClaudeNew, "installed"},
+		{"private_child_lost_model", maintenanceClaudeNew, "uncertain"},
+		{"private_child_wrong_resume", maintenanceClaudeNew, "uncertain"},
+		{"private_shared_installed", maintenanceClaudeNew, "resumed"},
+		{"private_copied_launcher", maintenanceClaudeNew, "unsupported"},
 		{"no_offer", maintenanceClaudeNew, "installed"},
 		{"draft", maintenanceClaudeNew, "installed"},
 		{"late_attachment", maintenanceClaudeNew, "installed"},
@@ -363,8 +407,14 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 			if tc.name != "no_offer" {
 				maintenanceTestWrite(t, filepath.Join(home, "offer.fixture"), nil, 0o600)
 			}
-			if tc.name == "draft" {
+			if tc.name == "draft" || tc.name == "private_draft" {
 				maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsent fixture draft"), 0o600)
+			}
+			if tc.name == "private_child_lost_model" {
+				maintenanceTestWrite(t, filepath.Join(home, "lost-model.fixture"), nil, 0o600)
+			}
+			if tc.name == "private_child_wrong_resume" {
+				maintenanceTestWrite(t, filepath.Join(home, "wrong-resume.fixture"), nil, 0o600)
 			}
 			maintenanceTestWrite(t, filepath.Join(home, "fixture-artifacts", maintenanceClaudeNew), newer, 0o700)
 			maintenanceTestWrite(t, installed, old, 0o700)
@@ -374,9 +424,28 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 			if err := os.Symlink(installed, launcher); err != nil {
 				t.Fatal(err)
 			}
+			if tc.name == "private_copied_launcher" {
+				if err := os.Remove(launcher); err != nil {
+					t.Fatal(err)
+				}
+				maintenanceTestWrite(t, launcher, old, 0o700)
+			}
 			t.Setenv("PATH", filepath.Dir(launcher)+string(os.PathListSeparator)+os.Getenv("PATH"))
 			args := []string{"env", "-i", "HOME=" + home, "PATH=/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "maintenance-fixture", launcher}
+			if strings.HasPrefix(tc.name, "private_child") {
+				args[5] = "/bin/bash"
+				args[7] = `set -m; cd "$HOME" && "$@"; exit $?`
+				args = append(args, "--model", "opus", "--effort=medium")
+			}
 			switch tc.name {
+			case "private_child_no_job_control":
+				args[7] = `cd "$HOME" && "$@"; exit $?`
+			case "private_child_unknown_flag":
+				args = append(args, "--settings", `{"ultracode":true}`)
+			case "private_child_protected":
+				args = slices.Insert(args, 2, "CODER_SYNTHETIC_GUARD=1")
+			case "private_child_exited_before_keys":
+				args[7] = `set -m; cd "$HOME" && "$@"; exec /bin/bash --noprofile --norc -i`
 			case "process_updates_disabled":
 				args = slices.Insert(args, 2, "DISABLE_UPDATES=1")
 			case "process_proxy_policy":
@@ -384,9 +453,22 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 			}
 			selected := srv.NewSession("maintenance", args...)
 			srv.WaitFor(selected, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
-			if tc.name == "second_consumer" {
-				other := srv.NewSession("other", args...)
+			var other string
+			if tc.name == "second_consumer" || tc.name == "private_shared_installed" {
+				peerProfile := t.TempDir()
+				peerArgs := slices.Insert(slices.Clone(args), 2, "CLAUDE_CONFIG_DIR="+peerProfile)
+				other = srv.NewSession("other", peerArgs...)
 				srv.WaitFor(other, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			}
+			if tc.name == "private_shared_installed" {
+				ready := filepath.Join(filepath.Dir(installed), maintenanceClaudeNew)
+				maintenanceTestWrite(t, ready, newer, 0o700)
+				if err := os.Symlink(ready, launcher+".next"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(launcher+".next", launcher); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.name == "late_attachment" {
 				host.beforeRestart = func() {
@@ -403,7 +485,31 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 				}
 			}
 			a, current := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
-			if tc.name == "wrong_account" {
+			if tc.name == "private_child_exited_before_keys" {
+				host.beforeRestart = func() {
+					p, err := os.FindProcess(current.process.pid)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := p.Signal(syscall.SIGTERM); err != nil {
+						t.Fatal(err)
+					}
+					eventually(t, func() bool {
+						out, err := srv.Tmux("display-message", "-p", "-t", selected, "#{pane_current_command}")
+						return err == nil && strings.TrimSpace(string(out)) == "bash"
+					})
+				}
+			}
+			private := strings.HasPrefix(tc.name, "private")
+			if private {
+				if err := state.SaveShare(store.ShareSelection{Mode: store.ShareSelect}); err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := ex.Policy().Shared(t.Context(), a.Monitor.Name); err != nil || ok {
+					t.Fatal("private session is shared")
+				}
+			}
+			if tc.name == "wrong_account" || tc.name == "private_wrong_account" {
 				a.Monitor.AccountID = ops.UsageID("another fixture account")
 			}
 			if strings.HasPrefix(tc.name, "lost_install_receipt") || tc.name == "lost_restart_receipt" {
@@ -426,7 +532,7 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 				}
 				for _, kind := range kinds {
 					event := store.HarnessEvent{Harness: "claude", Session: p.session.Name, Pane: p.pane.ID, Created: p.session.Created.Unix(),
-						ProcessPID: p.process.pid, ProcessBirth: p.process.birth, NativeID: ops.UsageID(thread), At: time.Now(), Kind: kind}
+						ProcessPID: p.process.pid, ProcessBirth: p.process.birth, NativeID: ops.UsageID("claude-state-session", grant, thread), At: time.Now(), Kind: kind}
 					if kind == "turn_succeeded" {
 						event.Registry, event.SchedulesKnown = map[string]string{}, true
 					}
@@ -435,7 +541,7 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 					}
 				}
 			}
-			const thread = "synthetic-exact-conversation"
+			const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
 			// An older live session can still provide fresh conversation and
 			// idle evidence when its initial startup event has aged out.
 			writeEvents(current, thread, false)
@@ -454,9 +560,26 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 			if _, err := ex.Execute(t.Context(), rq); err == nil {
 				t.Fatal("direct request executed without a scheduler link")
 			}
+			if tc.name == "private" {
+				// Legacy links cannot independently recheck the access map.
+				ctx := context.WithValue(t.Context(), usageMaintenanceLinkKey{}, usageMaintenanceLink{ctx: t.Context()})
+				raw, err := ex.Execute(ctx, rq)
+				var refused ops.UsageMaintenanceResult
+				if err != nil || json.Unmarshal(raw, &refused) != nil || refused.Status != "not_shared" {
+					t.Fatalf("private maintenance without an access map: %+v %v", refused, err)
+				}
+			}
 			got := maintenanceTestCall(t, ex, owner, a)
 			if got.Status != tc.wanted {
 				t.Fatalf("result = %+v, want %s", got, tc.wanted)
+			}
+			if private {
+				if ok, err := ex.Policy().Shared(t.Context(), a.Monitor.Name); err != nil || ok {
+					t.Fatal("maintenance opened the console")
+				}
+				if err := ex.checkPolicy(t.Context(), a.Target, true); err == nil {
+					t.Fatal("ordinary console write became authorized")
+				}
 			}
 			if got.Status == "resumed" {
 				if got.Binding != a.Monitor.Binding || got.RunningVersion != maintenanceClaudeNew || got.AvailableVersion != maintenanceClaudeNew {
@@ -466,7 +589,7 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 					t.Fatalf("replayed result = %+v, want %+v", again, got)
 				}
 				state, verified := ex.inspectMonitor(t.Context(), workerID, a.Monitor)
-				if state != "ready" || !verified {
+				if (state != "ready" && (!private || state != "not_shared")) || !verified {
 					t.Fatalf("ordinary monitor check after resume: %s %t", state, verified)
 				}
 			}
@@ -476,8 +599,14 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 					t.Fatalf("an unrelated conversation acquired a binding: %+v", again)
 				}
 			}
-			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), got.Status == "resumed" || tc.name == "wrong_conversation", "/restart\n")
-			assertMaintenanceFixtureFile(t, filepath.Join(home, "install.fixture"), got.Status == "resumed" || got.Status == "installed" || tc.name == "wrong_conversation", maintenanceClaudeNew+"\n")
+			if other != "" {
+				srv.WaitFor(other, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			}
+			attemptedRestart := got.Status == "resumed" || tc.name == "wrong_conversation" ||
+				tc.name == "private_child_lost_model" || tc.name == "private_child_wrong_resume"
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), attemptedRestart, "/restart\n")
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "install.fixture"),
+				tc.name != "private_shared_installed" && (attemptedRestart || got.Status == "installed"), maintenanceClaudeNew+"\n")
 		})
 	}
 }

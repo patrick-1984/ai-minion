@@ -290,13 +290,55 @@ func TestCodexInvocationOverrideCannotBorrowTheDefaultProfileAccount(t *testing.
 			t.Fatal(err)
 		}
 	}
-	setArgs("codex", "--profile", "other")
-	if a, dir, _, _ := detectSessionAccessProfile("codex", 270); a.Mode != "unknown" || dir != "" {
-		t.Fatal("an explicit Codex route inherited the default subscription")
+	for _, args := range [][]string{
+		{"--profile", "other"},
+		{"--remote", "ws://localhost:9000"},
+		{"--local-provider=ollama"},
+		{"-c", `model_providers.custom.base_url="https://example.invalid"`},
+		{"-c", `sandbox_mode="danger-full-access"`, "-c", `model_provider="custom"`},
+		{"-c", `sandbox_mode.fake="danger-full-access"`},
+		{"-c", `sandbox_mode="workspace-write"\nmodel_provider="custom"`},
+		{"-c"},
+	} {
+		setArgs(append([]string{"codex"}, args...)...)
+		if a, dir, _, _ := detectSessionAccessProfile("codex", 270); a.Mode != "unknown" || dir != "" {
+			t.Fatalf("an explicit Codex route inherited the default subscription: %v", args)
+		}
 	}
-	setArgs("codex", "--", "-prompt")
-	if a, dir, selectedHome, _ := detectSessionAccessProfile("codex", 270); a.Mode != "subscription" ||
-		dir != profile || selectedHome != home {
-		t.Fatal("a prompt argument changed the default subscription profile")
+	for _, args := range [][]string{
+		{"--", "-prompt"},
+		{"-c", `sandbox_mode="danger-full-access"`},
+		{`--config=sandbox_mode="workspace-write"`},
+		{`-c=sandbox_mode="read-only"`, "--", "-prompt"},
+	} {
+		setArgs(append([]string{"codex"}, args...)...)
+		if a, dir, selectedHome, _ := detectSessionAccessProfile("codex", 270); a.Mode != "subscription" ||
+			dir != profile || selectedHome != home {
+			t.Fatalf("an unrelated option changed the default subscription profile: %v", args)
+		}
+	}
+}
+
+func TestCodexMonitorAllowsSandboxAndMCPConfig(t *testing.T) {
+	profile := t.TempDir()
+	path := filepath.Join(profile, "config.toml")
+	args := []string{"codex", "-c", `sandbox_mode="danger-full-access"`}
+	const mcp = "[mcp_servers.example]\nurl = \"https://example.invalid/mcp\"\n"
+	for _, tc := range []struct {
+		config   string
+		override bool
+	}{
+		{mcp, false},
+		{"model_provider = \"custom\"\n" + mcp, true},
+		{"chatgpt_base_url = \"https://example.invalid\"\n" + mcp, true},
+		{"openai_base_url = \"https://example.invalid\"\n" + mcp, true},
+		{"forced_chatgpt_workspace_id = \"tenant\"\n" + mcp, true},
+	} {
+		if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := codexMonitorOverride(profile, args); got != tc.override {
+			t.Fatalf("config route classification %t, want %t", got, tc.override)
+		}
 	}
 }

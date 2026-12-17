@@ -3,7 +3,9 @@ package agentdetect
 import (
 	"context"
 	"path"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -265,20 +267,79 @@ func (d *Detector) ForegroundPID(ctx context.Context, root int, harness string) 
 	if err != nil {
 		return 0
 	}
-	tree := descendants(all, root)
-	pid := 0
+	return d.foregroundPID(descendants(all, root), harness)
+}
+
+func (d *Detector) foregroundPID(tree []Proc, harness string) int {
+	var selected Proc
+	var launcherRoot string
+	var awaitingCodex bool
 	for _, p := range tree {
 		if !p.Running() || !inPaneForeground(tree[0], p) {
 			continue
 		}
 		if a := d.matchStrict(p.Args); a != nil && a.Name == harness {
-			if pid != 0 {
+			if selected.PID == 0 {
+				selected = p
+				if runtime.GOOS == "linux" && harness == "codex" && codexNodeLauncher(p.Args) {
+					awaitingCodex = true
+					launcherRoot = codexNPMLauncherRoot(p.Args)
+				}
+				continue
+			}
+			if !awaitingCodex || !codexNPMChild(launcherRoot, selected, p) {
 				return 0
 			}
-			pid = p.PID
+			selected = p
+			awaitingCodex = false
 		}
 	}
-	return pid
+	if awaitingCodex {
+		return 0
+	}
+	return selected.PID
+}
+
+func codexNodeLauncher(args []string) bool {
+	name := progName(args[0])
+	return name == "node" || name == "nodejs" || name == "bun" || name == "deno"
+}
+
+// The supported npm wrapper invokes the native binary shipped under the
+// same resolved package. Its argv may use the installation's bin symlink.
+func codexNPMLauncherRoot(args []string) string {
+	if len(args) < 2 || !filepath.IsAbs(args[1]) || filepath.Clean(args[1]) != args[1] {
+		return ""
+	}
+	entry := args[1]
+	const suffix = "/node_modules/@openai/codex/bin/codex.js"
+	if !strings.HasSuffix(entry, suffix) {
+		if filepath.Base(entry) != "codex" {
+			return ""
+		}
+		entry, _ = filepath.EvalSymlinks(entry)
+		if !strings.HasSuffix(entry, suffix) {
+			return ""
+		}
+	}
+	return filepath.Dir(filepath.Dir(entry))
+}
+
+func codexNPMChild(root string, launcher, child Proc) bool {
+	if root == "" || child.PPID != launcher.PID || !slices.Equal(launcher.Args[2:], child.Args[1:]) {
+		return false
+	}
+	var platform, triple string
+	switch runtime.GOARCH {
+	case "amd64":
+		platform, triple = "linux-x64", "x86_64-unknown-linux-musl"
+	case "arm64":
+		platform, triple = "linux-arm64", "aarch64-unknown-linux-musl"
+	default:
+		return false
+	}
+	vendor := filepath.Join(root, "node_modules", "@openai", "codex-"+platform, "vendor", triple)
+	return child.Args[0] == filepath.Join(vendor, "codex", "codex") || child.Args[0] == filepath.Join(vendor, "bin", "codex")
 }
 
 func (d *Detector) locate(ctx context.Context, in Input, telemetry bool) (Result, int) {
@@ -377,6 +438,11 @@ func (d *Detector) strictPID(tree []Proc, a *Agent, telemetry bool) int {
 			continue
 		}
 		if m := d.matchStrict(p.Args); m != nil && m.Name == a.Name {
+			if runtime.GOOS == "linux" && a.Name == "codex" && codexNodeLauncher(p.Args) {
+				if native := d.foregroundPID(tree, a.Name); native > 0 {
+					return native
+				}
+			}
 			return p.PID
 		}
 	}

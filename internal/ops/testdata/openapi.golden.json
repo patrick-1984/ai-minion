@@ -6707,6 +6707,9 @@
           "next_check": {
             "type": "integer"
           },
+          "private_prompt": {
+            "type": "boolean"
+          },
           "provider": {
             "type": "string"
           },
@@ -6753,6 +6756,9 @@
             "type": "string"
           },
           "enabled": {
+            "type": "boolean"
+          },
+          "private_prompt": {
             "type": "boolean"
           },
           "revision": {
@@ -6802,6 +6808,9 @@
           },
           "name": {
             "type": "string"
+          },
+          "private_prompt": {
+            "type": "boolean"
           },
           "provider": {
             "type": "string"

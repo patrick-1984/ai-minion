@@ -151,7 +151,7 @@ func TestClaudeQuotaControlExchange(t *testing.T) {
 				cause = claudeQueryUnavailable
 			}
 			s := &quotaTestStream{init: init, usage: usage, wrongID: mode == "wrong-response"}
-			a, err := claudeQuotaExchange(s, s, account, nativeAccount{AccountID: "original", OrgID: "expected"})
+			a, err := claudeQuotaExchange(s, s, account, nativeAccount{AccountID: "original", OrgID: "expected"}, nil)
 			if !errors.Is(err, cause) || s.calls != want {
 				t.Fatalf("calls=%d, error=%v", s.calls, err)
 			}
@@ -187,7 +187,7 @@ func TestClaudeQuotaProtocolRefusesExcessAndOtherRequests(t *testing.T) {
 		`{"type":"assistant"}`, strings.Repeat("x", 550<<10), strings.Repeat("{\"type\":\"system\"}\n", 33),
 	} {
 		var sent bytes.Buffer
-		if _, err := claudeQuotaExchange(&sent, strings.NewReader(s), ops.UsageAccount{}, nativeAccount{}); err == nil ||
+		if _, err := claudeQuotaExchange(&sent, strings.NewReader(s), ops.UsageAccount{}, nativeAccount{}, nil); err == nil ||
 			strings.Contains(sent.String(), "get_usage") || strings.Contains(fmt.Sprint(err), "can_use_tool") {
 			t.Fatal("unexpected response admitted")
 		}
@@ -244,7 +244,7 @@ func TestClaudeUltraQuotaBoundary(t *testing.T) {
 				init:  map[string]any{"account": id, "capabilities": []string{"get_usage_detached_v1"}},
 				usage: map[string]any{"subscription_type": tc.quota, "rate_limits_available": true, "rate_limits": map[string]any{"seven_day": map[string]any{"utilization": 24.0, "resets_at": nil}}},
 			}
-			got, err := claudeQuotaExchange(s, s, a, login)
+			got, err := claudeQuotaExchange(s, s, a, login, nil)
 			if s.calls != tc.steps {
 				t.Fatalf("calls=%d, want %d", s.calls, tc.steps)
 			}
@@ -352,10 +352,10 @@ func TestClaudeQuotaBookkeepingGuard(t *testing.T) {
 			_, checked := os.Stat(filepath.Join(home, "checked"))
 			var f nativeFailure
 			want := "unavailable"
-			if test == "metadata" {
+			if test != "unanchored" {
 				want = "account_changed"
 			}
-			if !errors.As(err, &f) || f.status != want || got.ID != "" || len(got.Windows) != 0 || (checked == nil) != (test == "metadata") {
+			if !errors.As(err, &f) || f.status != want || got.ID != "" || len(got.Windows) != 0 || (checked == nil) != (test != "unanchored") {
 				t.Fatalf("recheck=%t, status=%v", checked == nil, err)
 			}
 		})

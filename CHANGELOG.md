@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.19
+
+- The Linux Worker rechecks a refreshed Claude Code login on the next eligible quota request. A native Codex process under its npm launcher or an ordinary sandbox setting can retain the correct [subscription monitor](docs/guides/usage.md#monitor-a-subscription-from-a-session).
+- A separately authorized [harness update](docs/guides/usage.md#automatically-update-a-monitored-harness) can run on a private session without sharing the terminal. The Worker can verify a native Claude restart under a waiting shell and update eligible signed Codex standalone packages. Ordinary interactive Codex conversations stay open.
+- This release builds Linux Worker archives and packages. The Hub image remains at v0.35.18. A compatible Hub is required to select the optional fixed Claude refresh on a private console.
+
 ## v0.35.18
 
 - [Subscription monitors](docs/guides/usage.md#monitor-a-subscription-from-a-session) retry after temporary detection gaps and keep the original selection. A confirmed replacement still pauses monitoring. When the current account and session match, the owner can choose **Resume monitoring** in one action. Automatic updates stay off.

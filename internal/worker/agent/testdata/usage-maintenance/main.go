@@ -30,6 +30,12 @@ func main() {
 	}
 	v := executableVersion()
 	args := os.Args[1:]
+	configuredProbe := len(args) == 10 && args[0] == "--disable" && args[1] == "hooks" &&
+		args[2] == "--disable" && args[3] == "plugins" && args[4] == "--disable" && args[5] == "apps" && args[9] == "--strict-config"
+	if configuredProbe {
+		args = args[6:9]
+		record(home, "configured-probe", v)
+	}
 	switch {
 	case len(args) == 1 && args[0] == "--version":
 		fmt.Println("codex-cli", v)
@@ -40,6 +46,10 @@ func main() {
 	case len(args) == 1 && args[0] == "app-server":
 		accountServer(home, v, false, false, false)
 	case len(args) == 3 && args[0] == "app-server" && args[1] == "--listen" && args[2] == "stdio://":
+		if _, err := os.Stat(filepath.Join(profile, "hooks.json")); err == nil && !configuredProbe {
+			record(home, "unexpected-hook", v)
+			os.Exit(5)
+		}
 		dedicated := profile == filepath.Join(home, "isolated-codex")
 		if os.Getenv("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED") != "1" || os.Getenv("OPENAI_API_KEY") != "" ||
 			!scratch && !dedicated && profile != filepath.Join(home, ".codex") {
@@ -196,7 +206,15 @@ func claudeConsole(home, version string) {
 			return
 		}
 		launcher := filepath.Join(home, ".local", "bin", "claude")
-		if syscall.Exec(launcher, []string{launcher, "--resume", conversation}, os.Environ()) != nil {
+		id := conversation
+		if _, err := os.Stat(filepath.Join(home, "wrong-resume.fixture")); err == nil {
+			id = "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"
+		}
+		args := []string{launcher, "--resume", id}
+		if _, err := os.Stat(filepath.Join(home, "lost-model.fixture")); os.IsNotExist(err) {
+			args = append(args, os.Args[1:]...)
+		}
+		if syscall.Exec(launcher, args, os.Environ()) != nil {
 			os.Exit(6)
 		}
 	}
