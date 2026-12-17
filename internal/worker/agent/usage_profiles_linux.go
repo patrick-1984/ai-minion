@@ -11,20 +11,30 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode"
 
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
-	"github.com/patrick-1984/ai-minion/internal/worker/term"
 	"golang.org/x/sys/unix"
 )
 
 // ActiveUsageProfiles returns safe local profiles for Claude and
 // Codex processes verified in this Worker's terminal host. Only terminal
 // metadata and the profile-related entries of those processes are used.
-func (e *Executor) ActiveUsageProfiles(ctx context.Context) (claude []ClaudeUsageProfile, codex []string) {
-	host, ok := e.host.(interface {
-		ListUsageSessions(context.Context) ([]term.Session, error)
-	})
+func (e *Executor) ActiveUsageProfiles(ctx context.Context) ([]ClaudeUsageProfile, []string) {
+	claude, activeCodex := e.activeUsageProfiles(ctx)
+	var codex []string
+	for _, profile := range activeCodex {
+		if !profile.ambiguous {
+			codex = append(codex, profile.dir)
+		}
+	}
+	return claude, codex
+}
+
+func (e *Executor) activeUsageProfiles(ctx context.Context) (claude []ClaudeUsageProfile, codex []codexUsageProfile) {
+	host, ok := e.host.(usageProfileHost)
 	if !ok {
 		return nil, nil
 	}
@@ -33,7 +43,7 @@ func (e *Executor) ActiveUsageProfiles(ctx context.Context) (claude []ClaudeUsag
 		return nil, nil
 	}
 	detector := usageDetector.Snapshot(usageProcTimeout)
-	claudeDirs, codexDirs := map[string]ClaudeUsageProfile{}, map[string]struct{}{}
+	claudeDirs, codexDirs := map[string]ClaudeUsageProfile{}, map[string]codexUsageProfile{}
 	for _, session := range sessions {
 		for _, pane := range session.Panes {
 			if ctx.Err() != nil {
@@ -41,16 +51,20 @@ func (e *Executor) ActiveUsageProfiles(ctx context.Context) (claude []ClaudeUsag
 			}
 			c, pid := detector.Locate(ctx, agentdetect.Input{Command: pane.Ref.Command, PID: pane.Ref.PID})
 			harness := c.ShownAgent()
-			if dir, home := procUsageProfile(harness, pid); dir != "" {
+			if dir, home, processHome := procUsageProfile(harness, pid); dir != "" {
 				switch harness {
 				case "claude":
-					profile := ClaudeUsageProfile{Dir: dir, Home: home}
-					if prior, ok := claudeDirs[dir]; ok && (prior.Ambiguous || prior.Home != home) {
+					profile := ClaudeUsageProfile{Dir: dir, Home: home, processHome: processHome}
+					if prior, ok := claudeDirs[dir]; ok && (prior.Ambiguous || prior.Home != home || prior.processHome != processHome) {
 						profile = ClaudeUsageProfile{Dir: dir, Ambiguous: true}
 					}
 					claudeDirs[dir] = profile
 				case "codex":
-					codexDirs[dir] = struct{}{}
+					profile := codexUsageProfile{dir: dir, home: processHome}
+					if prior, ok := codexDirs[dir]; ok && (prior.ambiguous || prior.home != processHome) {
+						profile = codexUsageProfile{dir: dir, ambiguous: true}
+					}
+					codexDirs[dir] = profile
 				}
 			}
 		}
@@ -58,7 +72,10 @@ func (e *Executor) ActiveUsageProfiles(ctx context.Context) (claude []ClaudeUsag
 	for _, dir := range slices.Sorted(maps.Keys(claudeDirs)) {
 		claude = append(claude, claudeDirs[dir])
 	}
-	return claude, slices.Sorted(maps.Keys(codexDirs))
+	for _, dir := range slices.Sorted(maps.Keys(codexDirs)) {
+		codex = append(codex, codexDirs[dir])
+	}
+	return claude, codex
 }
 
 func usageProfileConfig(harness string) (override, base, configFile string) {
@@ -72,32 +89,38 @@ func usageProfileConfig(harness string) (override, base, configFile string) {
 	}
 }
 
-func procUsageProfile(harness string, pid int) (dirPath, home string) {
+func procUsageProfile(harness string, pid int) (dirPath, home, processHome string) {
 	override, base, configFile := usageProfileConfig(harness)
 	if pid <= 0 || override == "" {
-		return "", ""
+		return "", "", ""
 	}
 	dir := openOwnedProc(pid)
 	if dir == nil {
-		return "", ""
+		return "", "", ""
 	}
 	defer func() { _ = dir.Close() }()
 	// An exit, PID reuse or exec can invalidate the process-table snapshot.
 	// Read the harness and its environment through the same checked descriptor.
 	if agentdetect.ProcessHarness(procCommandArgs(dir)) != harness || !usageProcHasWorkerUID(dir) {
-		return "", ""
+		return "", "", ""
 	}
 	raw, ok := readProcFile(dir, "environ", processEnvLimit)
 	if !ok {
-		return "", ""
+		return "", "", ""
 	}
 	profile := procEnvValue(raw, override)
-	path := processProfilePath(profile, procEnvValue(raw, "HOME"), base)
+	envHome := procEnvValue(raw, "HOME")
+	path := processProfilePath(profile, envHome, base)
 	dirPath = safeUsageProfile(path, configFile)
-	if harness == "claude" && dirPath != "" && profile == "" {
-		home = filepath.Dir(dirPath)
+	if dirPath != "" {
+		if harness == "claude" && profile == "" {
+			home = filepath.Dir(dirPath)
+		}
+		if filepath.IsAbs(envHome) {
+			processHome = filepath.Clean(envHome)
+		}
 	}
-	return dirPath, home
+	return dirPath, home, processHome
 }
 
 // Linux may report a nondumpable process directory as owned by root even
@@ -177,4 +200,40 @@ func safeUsageProfile(path, configFile string) string {
 		return path
 	}
 	return ""
+}
+
+// ClaudeQuotaScope proves that a status-line callback came from the selected
+// Claude profile and pane. The digest stays in the Worker store.
+func ClaudeQuotaScope(pid int, birth, profile, pane string, created int64) string {
+	if pid <= 0 || birth == "" || !filepath.IsAbs(profile) {
+		return ""
+	}
+	process, reason := readMonitorProcess("claude", pid)
+	if reason != "" || process.birth != birth || process.profile != filepath.Clean(profile) {
+		return ""
+	}
+	return process.claudeQuotaScope(pane, created)
+}
+
+func (p monitorProcess) claudeQuotaScope(pane string, created int64) string {
+	if pane == "" || created <= 0 || p.pid <= 0 || p.birth == "" || p.profile == "" {
+		return ""
+	}
+	files := profileFiles(usageAccountProfile{"claude", p.profile}, p.home)
+	if !files.valid || files.first == nil {
+		return ""
+	}
+	credentials := files.first
+	stat, ok := credentials.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ""
+	}
+
+	// Ordinary profile metadata writes leave the credential identity intact.
+	// Account attribution is independently checked before any limits are sent.
+	return ops.UsageID("claude-quota-scope", pane, strconv.FormatInt(created, 10),
+		strconv.Itoa(p.pid), p.birth, p.profile, p.home, p.processHome,
+		strconv.FormatUint(uint64(stat.Dev), 10), strconv.FormatUint(uint64(stat.Ino), 10),
+		strconv.FormatInt(credentials.Size(), 10), strconv.FormatInt(credentials.ModTime().UnixNano(), 10),
+		strconv.FormatInt(stat.Ctim.Nano(), 10))
 }

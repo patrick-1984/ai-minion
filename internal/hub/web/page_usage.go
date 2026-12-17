@@ -62,6 +62,9 @@ func (p usagePage) staleWhy(c usageAccountCard) string {
 	if c.Freshness != "Stale" || c.Account.Provider != "Anthropic" || c.Account.AuthMode != "subscription" {
 		return ""
 	}
+	if c.Account.Source == "claude-usage" {
+		return "The last changed Claude Code quota was read on " + p.Time(&c.Account.ObservedAt) + ". A repeated value may come from the local cache."
+	}
 	return "No running Claude Code session of this account has reported since " + p.Time(&c.Account.ObservedAt) + "."
 }
 
@@ -111,12 +114,15 @@ func (p *usagePage) noteExporters(workers []ops.UsageWorkerRow) {
 }
 
 type usageAccountCard struct {
-	Account   ops.UsageAccountRow
-	Observed  template.HTML
-	Freshness string
+	SourceWorker         string
+	Account              ops.UsageAccountRow
+	Observed             template.HTML
+	Freshness            string
+	LimitNote, LimitHelp string
 	// RefreshWorker is the Worker whose report the account's Refresh asks for.
 	RefreshWorker   string
 	Windows         []usageWindowView
+	LiveWindows     []usageWindowView
 	StaleWhy        string
 	NoFiveHourLimit bool
 	// FiveHourUnknown: the account shows no 5-hour window, but no recent
@@ -125,6 +131,9 @@ type usageAccountCard struct {
 }
 
 type usageWindowView struct {
+	ResetBrief                                    string
+	Measured                                      string
+	Brief, Bar                                    string
 	Title, Scope, Period, Used, Pace, Reset, Tone string
 	Elapsed, Projected, Unit, RemainingPercent    string
 }
@@ -230,7 +239,7 @@ func (p usagePage) Period(kind string, ms *int64) string {
 func usageWindowTitle(w ops.UsageWindow) string {
 	name := ops.UsageLimitName(w.DurationMS, w.Period)
 	switch strings.ToLower(w.Scope) {
-	case "", "general", "primary", "secondary", "codex.primary", "codex.secondary", "codex":
+	case "", "general", "primary", "secondary", "codex.primary", "codex.secondary", "codex", "five_hour", "weekly", "seven_day":
 		return name
 	}
 	return w.Scope + " · " + name
@@ -353,15 +362,38 @@ func (p usagePage) WorkerName(id string) string {
 		if w.ID != id {
 			continue
 		}
-		if p.Admin && w.Owner != "" {
-			return w.Name + " · " + w.Owner
-		}
 		return w.Name
 	}
 	if id == "" {
 		return "Unknown"
 	}
 	return id
+}
+
+func (p usagePage) WorkerOwner(id string) string {
+	if p.Admin {
+		for _, w := range p.Workers {
+			if w.ID == id {
+				return w.Owner
+			}
+		}
+	}
+	return ""
+}
+
+func (p usagePage) WorkerOption(id string) string {
+	name := p.WorkerName(id)
+	if owner := p.WorkerOwner(id); owner != "" {
+		return name + " (Hub owner " + owner + ")"
+	}
+	return name
+}
+
+func (p usagePage) NativeAccount(label string) string {
+	if label == "" {
+		return "Account unknown"
+	}
+	return label
 }
 
 func (p usagePage) BucketName(id string) string {
@@ -459,7 +491,7 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	switch section {
 	case "", "overview":
 		section = "overview"
-	case "sessions", "history", "events", "accounts", "workers", "buckets":
+	case "sessions", "history", "events", "accounts", "workers", "buckets", "monitors":
 	default:
 		return nil, ErrNotFound()
 	}
@@ -467,6 +499,9 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	p := usagePage{
 		Section: section, WorkerID: q.Get("worker"), BucketID: q.Get("bucket"),
 		ForUser: u.ID, Admin: u.Admin, Notice: ops.UsageDisclosure, Private: usagePrivate(r),
+	}
+	if section == "monitors" && !p.Private {
+		return nil, ErrNotFound()
 	}
 	if p.Private {
 		var result ops.UsageBucketListResult
@@ -480,7 +515,7 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	if sessionView {
 		p.Kind = "session"
 	}
-	if !p.Private || section == "workers" || section == "buckets" {
+	if !p.Private || section == "workers" || section == "buckets" || section == "monitors" {
 		p.BucketID = ""
 	}
 	p.Views = []usageView{
@@ -490,7 +525,9 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 		{"Workers", usageURL("workers", p.WorkerID, "", ""), section == "workers"},
 	}
 	if p.Private {
-		p.Views = append(p.Views, usageView{"Token buckets", usagePath + "?view=buckets", section == "buckets"})
+		p.Views = append(p.Views,
+			usageView{"Subscription monitors", usageURL("monitors", p.WorkerID, "", ""), section == "monitors"},
+			usageView{"Token buckets", usagePath + "?view=buckets", section == "buckets"})
 	}
 	if sessionView {
 		for _, v := range []struct{ section, label string }{{"sessions", "Sessions"}, {"events", "Activity"}, {"history", "Hourly snapshots"}} {
@@ -532,6 +569,11 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	}
 
 	args := ops.UsageListArgs{Section: section, WorkerID: p.WorkerID, BucketID: p.BucketID, After: q.Get("after"), Limit: 50}
+	if section == "monitors" {
+		// Start with a larger comparison page and keep the existing cursor.
+		// Actual eligibility and ownership are evaluated below.
+		args.Section, args.Limit = "sessions", 200
+	}
 	if err := c.CallOp(r, ops.OpUsageList, args, &p.Rows); err != nil {
 		return nil, err
 	}
@@ -643,7 +685,7 @@ func (p *usagePage) noteFiveHourLimits(candidates []int, overview *ops.UsageOver
 func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 	now := time.UnixMilli(p.Rows.AsOf)
 	stale := now.Sub(time.UnixMilli(a.ObservedAt)) > ops.UsageMeterMaxAge
-	card := usageAccountCard{Account: a, Observed: p.Checked(&a.ObservedAt), Freshness: "Fresh", RefreshWorker: a.WorkerID}
+	card := usageAccountCard{Account: a, SourceWorker: p.WorkerName(a.WorkerID), Observed: p.Checked(&a.ObservedAt), Freshness: "Fresh", RefreshWorker: a.WorkerID}
 	if a.Collector != nil && a.Collector.ActiveWorker != "" {
 		card.RefreshWorker = a.Collector.ActiveWorker
 	}
@@ -655,17 +697,54 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 	}
 	card.StaleWhy = p.staleWhy(card)
 	if a.AuthMode == "subscription" {
+		// Expired windows may look like an inferred zero on older Workers.
+		// Display only measured current values in the comparison columns.
+		var live []ops.UsageWindow
+		for _, w := range a.Windows {
+			if w.ResetsAt != nil && *w.ResetsAt <= now.UnixMilli() {
+				continue
+			}
+			if w.UsedPercent != nil || w.Limit != nil && *w.Limit > 0 && (w.Used != nil || w.Remaining != nil) {
+				live = append(live, w)
+			}
+		}
 		card.Windows = p.WindowViews(a.Windows, a.ObservedAt)
+		card.LiveWindows = p.WindowViews(live, a.ObservedAt)
+		if a.Collector != nil && a.Source == "claude-usage" && a.Collector.Status == "ready" && a.Collector.LastProbe != nil &&
+			*a.Collector.LastProbe > a.ObservedAt && *a.Collector.LastProbe >= p.Rows.AsOf-ops.UsageMeterMaxAge.Milliseconds() {
+			card.Freshness = "Unchanged"
+		}
+		if len(live) > 0 && card.Freshness == "Fresh" {
+			for _, w := range live {
+				if p.Rows.AsOf-w.MeasurementTime(a.ObservedAt) > ops.UsageMeterMaxAge.Milliseconds() {
+					card.Freshness = "Older readings"
+					break
+				}
+			}
+		}
+		if len(live) == 0 {
+			card.LimitNote, card.LimitHelp = usageMissingLimits(a)
+			if a.Source == "native-account" || a.Source == "claude-account" || a.Source == "codex-account" {
+				card.Freshness = "Login only"
+			} else if !stale {
+				card.Freshness = "No reading"
+			}
+		}
 	}
 	return card
 }
 
 func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64) []usageWindowView {
 	now := time.UnixMilli(p.Rows.AsOf)
-	stale := now.Sub(time.UnixMilli(observedAt)) > ops.UsageMeterMaxAge
 	views := make([]usageWindowView, 0, len(windows))
 	for _, w := range windows {
-		view := usageWindowView{Title: usageWindowTitle(w), Scope: w.Scope, Period: p.Period(w.Period, w.DurationMS), Used: p.Percent(w.UsedPercent), Reset: p.Time(w.ResetsAt), Unit: w.Unit}
+		measured := w.MeasurementTime(observedAt)
+		stale := now.Sub(time.UnixMilli(measured)) > ops.UsageMeterMaxAge
+		view := usageWindowView{Measured: p.At(measured), Title: usageWindowTitle(w), Scope: w.Scope, Period: p.Period(w.Period, w.DurationMS), Used: p.Percent(w.UsedPercent), Reset: p.Time(w.ResetsAt), Unit: w.Unit}
+		view.ResetBrief = "Unknown"
+		if w.ResetsAt != nil {
+			view.ResetBrief = p.ShortTime(*w.ResetsAt)
+		}
 		view.RemainingPercent = "Unknown"
 		if w.UsedPercent != nil {
 			remaining := 100 - *w.UsedPercent
@@ -684,6 +763,10 @@ func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64) []us
 		}
 		if stale || w.ResetsAt != nil && *w.ResetsAt <= now.UnixMilli() {
 			view.Pace, view.Tone = "Stale window", "warning"
+		} else if w.UsedPercent != nil && *w.UsedPercent >= 100 {
+			// A full window has no remaining quota to project. Its reset
+			// can still be unknown, including for a valid native reading.
+			view.Pace, view.Tone = "Limit reached", "warning"
 		} else if view.Pace != "Unknown pace" {
 			elapsed := 100 * (1 - float64(*w.ResetsAt-now.UnixMilli())/float64(*w.DurationMS))
 			view.Elapsed = p.Percent(&elapsed)
@@ -702,6 +785,10 @@ func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64) []us
 		if n > 1 {
 			view.Title = fmt.Sprintf("%s (%d)", view.Title, n)
 		}
+		view.Brief = strings.TrimSuffix(view.Title, " limit")
+		if w.UsedPercent != nil {
+			view.Bar = fmt.Sprintf("%.2f", *w.UsedPercent)
+		}
 		views = append(views, view)
 	}
 	return views
@@ -714,7 +801,7 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 	}
 	view := r.PostFormValue("view")
 	switch view {
-	case "accounts", "sessions", "workers", "buckets":
+	case "accounts", "sessions", "workers", "buckets", "monitors", "events", "history":
 	default:
 		view = "overview"
 	}
@@ -722,6 +809,22 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 	case "monitor":
 		if message := setUsageMonitor(r, c); message != "" {
 			writeResultError(w, message)
+			return
+		}
+		if view == "monitors" && r.Header.Get("HX-Request") == "true" {
+			message := "Monitoring started."
+			switch r.PostFormValue("monitor_action") {
+			case "disable":
+				message = "Monitoring stopped."
+			case "maintenance":
+				message = "Automatic harness update and restart turned off."
+				if r.PostFormValue("monitor_auto_update") == "yes" {
+					message = "Automatic harness update and restart enabled."
+				}
+			}
+			w.Header().Set("HX-Trigger", "usage-monitor-changed")
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = fmt.Fprint(w, `<p class="notice notice-positive">`+template.HTMLEscapeString(message)+`</p>`)
 			return
 		}
 	case "refresh":
@@ -1010,6 +1113,9 @@ func usageBucketForm(r *http.Request) (ops.UsageBucketSetArgs, error) {
 	if a.Action != "assign" {
 		return a, nil
 	}
+	if a.BucketID == "__unassigned__" {
+		a.BucketID = ""
+	}
 	switch r.PostFormValue("selection") {
 	case "selected":
 		a.Members = r.PostForm["member"]
@@ -1045,4 +1151,66 @@ func init() {
 	RegisterPage(Page{Pattern: usagePath, Title: "Usage", Template: "usage.html", Data: userPageData(usagePageData)})
 	RegisterNav(NavItem{Label: "Usage", Path: usagePath, Order: 125, Group: NavGroupWorkspace, Icon: "i-audit"})
 	RegisterRoute(Route{Pattern: "POST " + usagePath + "/{action}", Handler: userRoute(usagePost)})
+}
+
+func (p usagePage) ShortTime(ms int64) string {
+	if ms <= 0 {
+		return "Unknown"
+	}
+	return time.UnixMilli(ms).UTC().Format("Jan 2, 15:04 UTC")
+}
+
+func (a usageAccountCard) ShortTime() string {
+	at := a.Account.ObservedAt
+	if c := a.Account.Collector; c != nil && c.LastProbe != nil {
+		at = max(at, *c.LastProbe)
+	}
+	return (usagePage{}).ShortTime(at)
+}
+
+func (a usageAccountCard) SourceLabel() string {
+	switch a.Account.Source {
+	case "claude-statusline", "claude-usage":
+		return "Claude Code"
+	case "codex-app-server":
+		return "Codex"
+	case "native-event":
+		return "Native event"
+	case "discovery", "native-account", "claude-account", "codex-account":
+		switch a.Account.Provider {
+		case "Anthropic":
+			return "Claude Code"
+		case "OpenAI":
+			return "Codex"
+		}
+		return "Account scan"
+	}
+	return usageLabel(a.Account.Source)
+}
+
+// usageMissingLimits makes the next useful action visible without guessing
+// at the status of the remote subscription or forcing a conversation.
+func usageMissingLimits(a ops.UsageAccountRow) (string, string) {
+	if c := a.Collector; c != nil {
+		switch {
+		case c.Status == "account_changed":
+			return "Login changed", "The current profile no longer matches this account. Check the harness login on the Worker."
+		case c.Status == "rate_limited" || c.Status == "backoff":
+			return "Waiting to retry", "The provider limited quota requests. The Hub respects the retry time."
+		case c.PreferredSession != "":
+			return "Waiting for session", "This account uses a passive session. Choose Automatic as the preferred source in Accounts to allow a supported background query."
+		case c.Status == "unsupported" && a.Provider == "Anthropic":
+			return "Update Claude Code", "This CLI does not offer a compatible background usage check. The status-line exporter can also supply windows after a response."
+		case c.Status == "querying" || c.Status == "leased":
+			return "Checking limits", "The Worker is querying this profile. A login alone does not establish a quota."
+		case c.CanStart && c.Status == "unavailable":
+			return "Limits unavailable", "The last native query returned no usable limits. Check the subscription in the harness. The Hub will retry."
+		case c.CanStart && c.Status != "unsupported":
+			return "Awaiting limits", "The next eligible check will ask the matching Worker for this subscription's limits."
+		}
+	}
+	if a.Provider == "Anthropic" {
+		return "No Claude reading", "Keep a Claude Code subscription session open on a compatible Linux Worker. Its native usage reader needs no console sharing. On older versions, a configured status line can report limits after a response."
+	}
+	return "Limits unavailable", "The Worker has not reported a usable quota window for this account."
 }

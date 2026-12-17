@@ -493,6 +493,7 @@ internal/cli/worker_apk_verify.go	runtime	worker-apk-update
 internal/cli/worker_code_input.go	runtime	worker-configuration-safety
 internal/cli/worker_code_input_test.go	test	worker-configuration-safety
 internal/cli/worker_code_input_unix_test.go	test	worker-configuration-safety
+internal/cli/worker_codex_monitor_linux.go	runtime	worker-session-operations
 internal/cli/worker_config.go	runtime	worker-setup
 internal/cli/worker_config_lock_other.go	runtime	worker-configuration-safety
 internal/cli/worker_config_lock_unix.go	runtime	worker-configuration-safety
@@ -1124,6 +1125,8 @@ internal/hub/server/usage_collector_boundary_test.go	test	hub-usage
 internal/hub/server/usage_http_verification_test.go	test	hub-usage
 internal/hub/server/usage_inventory_refresh_test.go	test	hub-usage
 internal/hub/server/usage_legacy_endpoint_test.go	test	hub-usage
+internal/hub/server/usage_maintenance.go	runtime	subscription-monitors
+internal/hub/server/usage_maintenance_test.go	test	subscription-monitors
 internal/hub/server/usage_monitor.go	runtime	subscription-monitors
 internal/hub/server/usage_monitor_test.go	test	subscription-monitors
 internal/hub/server/usage_nomination_http_test.go	test	hub-usage-readback
@@ -1259,6 +1262,7 @@ internal/hub/store/migrations/0064_managed_worker_updates.sql	migration	hub-andr
 internal/hub/store/migrations/0065_android_recovery_submission.sql	migration	hub-android-updates
 internal/hub/store/migrations/0066_usage_monitors.sql	migration	subscription-monitors
 internal/hub/store/migrations/0067_rdp_pins.sql	migration	rdp-desktops
+internal/hub/store/migrations/0068_usage_maintenance.sql	migration	subscription-monitors
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1317,8 +1321,12 @@ internal/hub/store/tx_test.go	test	hub-storage
 internal/hub/store/upgrade_v0220_test.go	test	hub-storage
 internal/hub/store/usage.go	runtime	hub-usage
 internal/hub/store/usage_buckets.go	runtime	hub-usage
+internal/hub/store/usage_claude.go	runtime	hub-usage
+internal/hub/store/usage_claude_test.go	test	hub-usage
 internal/hub/store/usage_collector.go	runtime	hub-usage
 internal/hub/store/usage_limits_test.go	test	hub-usage
+internal/hub/store/usage_maintenance.go	runtime	subscription-monitors
+internal/hub/store/usage_maintenance_test.go	test	subscription-monitors
 internal/hub/store/usage_monitor.go	runtime	subscription-monitors
 internal/hub/store/usage_monitor_prompt.go	runtime	subscription-monitors
 internal/hub/store/usage_monitor_test.go	test	subscription-monitors
@@ -1464,6 +1472,7 @@ internal/hub/web/page_usage_monitors_test.go	test	subscription-monitors
 internal/hub/web/page_usage_readback.go	runtime	hub-usage-readback
 internal/hub/web/page_usage_readback_test.go	test	hub-usage-readback
 internal/hub/web/page_usage_shared_test.go	test	hub-usage-readback
+internal/hub/web/page_usage_table_test.go	test	hub-usage
 internal/hub/web/page_usage_test.go	test	hub-usage
 internal/hub/web/page_users.go	runtime	hub-accounts
 internal/hub/web/page_worker.go	runtime	hub-session-views
@@ -1529,6 +1538,7 @@ internal/hub/web/static/terminal-input.js	asset	hub-session-console
 internal/hub/web/static/theme.js	asset	hub-interface-shell
 internal/hub/web/static/ui-extras.js	asset	hub-interface-feedback
 internal/hub/web/static/usage.css	asset	hub-usage
+internal/hub/web/static/usage.js	asset	hub-usage
 internal/hub/web/status_checked.go	runtime	hub-interface-feedback
 internal/hub/web/status_checked_test.go	test	hub-interface-feedback
 internal/hub/web/templates/_access_grants.html	asset	hub-interface-access
@@ -1613,6 +1623,7 @@ internal/hub/web/testdata/rdp_test.js	test	rdp-desktops
 internal/hub/web/testdata/session_live_test.js	fixture	hub-session-console
 internal/hub/web/testdata/session_screen.golden	fixture	hub-session-console
 internal/hub/web/testdata/signed_in_page.golden	fixture	hub-accounts
+internal/hub/web/testdata/usage_table_test.js	test	hub-usage
 internal/hub/web/testdata/workbench_ui_test.js	fixture	hub-interface-shell
 internal/hub/web/usage_disclosure.go	runtime	hub-usage
 internal/hub/web/usage_quota_boundary_test.go	test	hub-usage
@@ -2004,6 +2015,8 @@ internal/ops/testdata/openapi.golden.json	fixture	hub-operation-dispatch
 internal/ops/testdata/screen.golden.json	fixture	worker-session-host
 internal/ops/usage.go	contract	hub-usage
 internal/ops/usage_label_test.go	test	hub-usage
+internal/ops/usage_maintenance.go	contract	subscription-monitors
+internal/ops/usage_maintenance_test.go	test	subscription-monitors
 internal/ops/usage_monitor.go	contract	subscription-monitors
 internal/ops/usage_monitor_test.go	test	subscription-monitors
 internal/ops/usage_notice_test.go	test	hub-usage
@@ -2260,6 +2273,10 @@ internal/worker/agent/claude_endpoint.go	runtime	worker-desktop-runtime
 internal/worker/agent/claude_endpoint_test.go	test	worker-desktop-runtime
 internal/worker/agent/claude_endpoint_unix_test.go	test	worker-desktop-runtime
 internal/worker/agent/client_rule_test.go	test	worker-policy
+internal/worker/agent/codex_monitor.go	runtime	worker-session-operations
+internal/worker/agent/codex_monitor_linux.go	runtime	worker-session-operations
+internal/worker/agent/codex_monitor_linux_test.go	test	worker-session-operations
+internal/worker/agent/codex_monitor_other.go	runtime	worker-session-operations
 internal/worker/agent/connector.go	runtime	worker-connection
 internal/worker/agent/connector_diag_test.go	test	worker-connection
 internal/worker/agent/connector_hub_test.go	test	worker-connection
@@ -2484,6 +2501,7 @@ internal/worker/agent/testdata/status_paired.json.golden	fixture	worker-local-ap
 internal/worker/agent/testdata/status_paired.txt.golden	fixture	worker-local-api
 internal/worker/agent/testdata/status_solo.json.golden	fixture	worker-local-api
 internal/worker/agent/testdata/status_solo.txt.golden	fixture	worker-local-api
+internal/worker/agent/testdata/usage-maintenance/main.go	fixture	worker-session-operations
 internal/worker/agent/tlspath.go	runtime	worker-connection
 internal/worker/agent/tlspath_test.go	test	worker-connection
 internal/worker/agent/turns_emit.go	runtime	worker-pipe-delivery
@@ -2499,8 +2517,16 @@ internal/worker/agent/usage_accounts.go	runtime	worker-usage
 internal/worker/agent/usage_accounts_test.go	test	worker-usage
 internal/worker/agent/usage_acl_verification_test.go	test	worker-usage
 internal/worker/agent/usage_active_exporter_test.go	test	worker-linux-profiles
+internal/worker/agent/usage_claude_quota.go	runtime	worker-usage
+internal/worker/agent/usage_claude_quota_test.go	test	worker-usage
 internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
+internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_codex_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_install_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_linux_test.go	test	worker-session-operations
+internal/worker/agent/usage_maintenance_other.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux_test.go	test	worker-session-operations
@@ -2930,6 +2956,7 @@ internal/worker/store/migrations/0017_policy_log.sql	migration	worker-policy
 internal/worker/store/migrations/0018_usage_intent_registration.sql	migration	worker-usage
 internal/worker/store/migrations/0019_usage_intent_registration_end.sql	migration	worker-usage
 internal/worker/store/migrations/0020_usage_baseline.sql	migration	worker-usage
+internal/worker/store/migrations/0021_usage_maintenance.sql	migration	worker-session-operations
 internal/worker/store/pair_resume.go	runtime	worker-enrollment
 internal/worker/store/pipe.go	runtime	worker-pipe-delivery
 internal/worker/store/pipe_test.go	test	worker-pipe-delivery
@@ -2953,6 +2980,8 @@ internal/worker/store/usage.go	runtime	worker-usage
 internal/worker/store/usage_access_account.go	runtime	worker-usage
 internal/worker/store/usage_intent.go	runtime	worker-usage
 internal/worker/store/usage_intent_test.go	test	worker-usage
+internal/worker/store/usage_maintenance.go	runtime	worker-session-operations
+internal/worker/store/usage_maintenance_test.go	test	worker-session-operations
 internal/worker/store/usage_migration_verification_test.go	test	worker-usage
 internal/worker/store/usage_native.go	runtime	worker-usage
 internal/worker/store/usage_native_limits_test.go	test	worker-usage
@@ -3212,6 +3241,8 @@ test/e2e/session_control_unix_test.go	test	hub-session-access
 test/e2e/share_hub_unix_test.go	test	hub-session-events
 test/e2e/share_privacy_unix_test.go	test	hub-session-events
 test/e2e/share_residual_unix_test.go	test	hub-session-events
+test/e2e/usage_claude_quota_linux_test.go	test	hub-usage
+test/e2e/usage_maintenance_linux_test.go	test	subscription-monitors
 test/e2e/usage_monitor_linux_test.go	test	subscription-monitors
 test/e2e/usage_native_unix_test.go	test	worker-usage
 test/e2e/usage_profile_linux_test.go	test	worker-linux-profiles

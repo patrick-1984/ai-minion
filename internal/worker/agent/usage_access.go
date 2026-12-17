@@ -29,17 +29,20 @@ const (
 	accessCustomEndpoint = "custom_endpoint"
 )
 
-// claudeSrc locates the settings of a Claude process beyond the profile: its
-// --settings argument (a file path or an inline JSON text) and its working
-// directory (the project whose .claude/settings*.json apply).
-type claudeSrc struct {
-	Settings string
-	Cwd      string
+// usageProcessSettings records a process's settings sources for access checks.
+// Claude uses its project and --settings. Codex may select a separate route
+// through flags that an independent account probe cannot replay.
+type usageProcessSettings struct {
+	Settings      string
+	Cwd           string
+	CodexOverride bool
 }
 
 // processAccess returns the access-relevant environment and optional Claude
 // settings path of a verified process. Tests replace it.
 var processAccess = readProcessAccess
+
+var claudeProviderEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 
 // managedSettingsFiles lists the machine-wide managed settings file and its
 // drop-ins, in the order Claude Code merges them.
@@ -56,7 +59,7 @@ func managedSettingsFiles() []string {
 // the vendor's own).
 var (
 	envValueNames    = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"}
-	envPresenceNames = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"}
+	envPresenceNames = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY"}
 	envEndpointNames = map[string]string{"ANTHROPIC_BASE_URL": "api.anthropic.com", "OPENAI_BASE_URL": "api.openai.com"}
 )
 
@@ -68,13 +71,13 @@ const (
 // readProcessAccess reads one same-user process within a deadline and reduces
 // its environment to the allowlisted entries. The UID, environment and settings
 // argument are read through the same open process directory.
-func readProcessAccess(pid int, claude bool) ([]string, claudeSrc, bool) {
+func readProcessAccess(pid int, claude bool) ([]string, usageProcessSettings, bool) {
 	if pid <= 0 {
-		return nil, claudeSrc{}, false
+		return nil, usageProcessSettings{}, false
 	}
 	type result struct {
 		env []string
-		src claudeSrc
+		src usageProcessSettings
 		ok  bool
 	}
 	done := make(chan result, 1)
@@ -90,7 +93,7 @@ func readProcessAccess(pid int, claude bool) ([]string, claudeSrc, bool) {
 	case r := <-done:
 		return r.env, r.src, r.ok
 	case <-time.After(processEnvDeadline):
-		return nil, claudeSrc{}, false
+		return nil, usageProcessSettings{}, false
 	}
 }
 
@@ -108,7 +111,7 @@ func filterProcessEnv(raw []byte) []string {
 		case len(value) == 0:
 		case envEndpointNames[name] != "":
 			out = append(out, name+"="+endpointKind(string(value), envEndpointNames[name]))
-		case slices.Contains(envPresenceNames, name):
+		case slices.Contains(envPresenceNames, name) || slices.Contains(claudeProviderEnv, name):
 			out = append(out, name+"=1")
 		}
 	}
@@ -169,14 +172,14 @@ func endpointKind(raw string, vendorHost string) string {
 // not readable as the same user) the access is unknown: the profile files are
 // never taken as the observed access of a process that could not be read.
 func detectSessionAccess(harness string, pid int) sessionAccess {
-	access, _, _ := detectSessionAccessProfile(harness, pid)
+	access, _, _, _ := detectSessionAccessProfile(harness, pid)
 	return access
 }
 
-func detectSessionAccessProfile(harness string, pid int) (access sessionAccess, dir, claudeHome string) {
+func detectSessionAccessProfile(harness string, pid int) (access sessionAccess, dir, home, processHome string) {
 	env, src, ok := processAccess(pid, harness == "claude")
 	if !ok {
-		return sessionAccess{Mode: "unknown"}, "", ""
+		return sessionAccess{Mode: "unknown"}, "", "", ""
 	}
 	switch harness {
 	case "claude":
@@ -184,16 +187,28 @@ func detectSessionAccessProfile(harness string, pid int) (access sessionAccess, 
 	case "codex":
 		access = codexAccess(env)
 	default:
-		return sessionAccess{Mode: "unknown"}, "", ""
+		return sessionAccess{Mode: "unknown"}, "", "", ""
 	}
 	if access.Mode != "subscription" {
-		return access, "", ""
+		return access, "", "", ""
+	}
+	if harness == "codex" && src.CodexOverride {
+		return sessionAccess{Mode: "unknown"}, "", "", ""
 	}
 	dir = sessionUsageProfile(harness, env)
 	if harness == "claude" && dir != "" && envLookup(env, "CLAUDE_CONFIG_DIR") == "" {
-		claudeHome = filepath.Dir(dir)
+		home = filepath.Dir(dir)
 	}
-	return access, dir, claudeHome
+	if dir != "" {
+		if value := envLookup(env, "HOME"); filepath.IsAbs(value) {
+			if harness == "codex" {
+				home = filepath.Clean(value)
+			} else {
+				processHome = filepath.Clean(value)
+			}
+		}
+	}
+	return access, dir, home, processHome
 }
 
 // claudeAPIConfig reports whether the environment env and the settings of the
@@ -202,12 +217,12 @@ func detectSessionAccessProfile(harness string, pid int) (access sessionAccess, 
 // precedence: user profile, the project's .claude settings, the inline
 // --settings, managed settings; later fields override earlier ones. Only the
 // classification leaves this function.
-func claudeAPIConfig(env []string, dir string, src claudeSrc) (key, custom bool) {
+func claudeAPIConfig(env []string, dir string, src usageProcessSettings) (key, custom bool) {
 	key, custom, _ = claudeAccessConfig(env, dir, src)
 	return key, custom
 }
 
-func claudeAccessConfig(env []string, dir string, src claudeSrc) (key, custom, routed bool) {
+func claudeAccessConfig(env []string, dir string, src usageProcessSettings) (key, custom, routed bool) {
 	type claudeSettings struct {
 		Env struct {
 			BaseURL     string          `json:"ANTHROPIC_BASE_URL"`
@@ -322,15 +337,7 @@ func processProfilePath(override, home, base string) string {
 }
 
 func usageAccessProfileDir(env []string, name, base string) string {
-	home := envLookup(env, "HOME")
-	dir := envLookup(env, name)
-	if dir != "" && !filepath.IsAbs(dir) {
-		dir = ""
-	}
-	if home == "" {
-		home, _ = os.UserHomeDir()
-	}
-	return processProfilePath(dir, home, base)
+	return processProfilePath(envLookup(env, name), envLookup(env, "HOME"), base)
 }
 
 func claudeProfileDir(env []string) string {
@@ -353,14 +360,21 @@ func ClaudeExporterAPIConfig(lookup func(string) (string, bool), profile string)
 	return claudeAPIConfig(env, profile, parentClaudeSrc())
 }
 
-func claudeAccess(env []string, src claudeSrc) sessionAccess {
+func claudeAccess(env []string, src usageProcessSettings) sessionAccess {
 	dir := claudeProfileDir(env)
-	key, custom := claudeAPIConfig(env, dir, src)
+	key, custom, routed := claudeAccessConfig(env, dir, src)
 	switch {
 	case custom:
 		return sessionAccess{Mode: "api", Kind: accessCustomEndpoint}
 	case key:
 		return sessionAccess{Mode: "api", Kind: accessAPIKey}
+	case routed:
+		return sessionAccess{Mode: "unknown"}
+	}
+	for _, name := range claudeProviderEnv {
+		if envLookup(env, name) != "" {
+			return sessionAccess{Mode: "unknown"}
+		}
 	}
 	if dir != "" {
 		if info, err := os.Stat(filepath.Join(dir, ".credentials.json")); err == nil && info.Mode().IsRegular() {
@@ -374,7 +388,7 @@ func codexAccess(env []string) sessionAccess {
 	switch {
 	case envLookup(env, "OPENAI_BASE_URL") == "custom":
 		return sessionAccess{Mode: "api", Kind: accessCustomEndpoint}
-	case envLookup(env, "OPENAI_API_KEY") != "":
+	case envLookup(env, "OPENAI_API_KEY") != "" || envLookup(env, "CODEX_API_KEY") != "":
 		return sessionAccess{Mode: "api", Kind: accessAPIKey}
 	}
 	home := usageAccessProfileDir(env, "CODEX_HOME", ".codex")

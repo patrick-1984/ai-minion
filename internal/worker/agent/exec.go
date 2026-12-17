@@ -144,6 +144,9 @@ type Executor struct {
 	// restricted state (AND-29): the Hub's requests other than diagnosis and
 	// signed updates are refused with its text.
 	usageRestricted atomic.Pointer[string]
+	// codexMonitors owns account-only Codex processes attached to private
+	// foreground leases. Ordinary interactive Codex processes stay separate.
+	codexMonitors codexMonitorRegistry
 	// createMu: session_create holds it shared for its whole run; setting
 	// the hold takes it exclusively, so it waits for creations in flight.
 	createMu sync.RWMutex

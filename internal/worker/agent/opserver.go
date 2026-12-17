@@ -512,6 +512,14 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 	}
 	ctx, cancel := context.WithTimeout(base, s.cfg.ExecTimeout)
 	defer cancel()
+	maintenance := rq.Op == ops.OpUsageMaintenance
+	if maintenance {
+		if l == nil || l.Welcome.Pending || l.Welcome.WorkerID != s.cfg.Policy.WorkerID() || l.Welcome.OwnerID != rq.Origin.UserID {
+			out.fail(proto.NewError(proto.CodeForbidden, "harness maintenance requires the current authenticated Worker enrollment"))
+			return
+		}
+		ctx = context.WithValue(ctx, usageMaintenanceLinkKey{}, usageMaintenanceLink{ctx: linkCtx, paused: s.cfg.WorkPaused})
+	}
 	if !write {
 		// A read also ends when the server stops.
 		defer context.AfterFunc(s.stopCtx, cancel)()
@@ -533,6 +541,9 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 			return
 		}
 		abandoned.Store(true)
+		if maintenance {
+			cancel()
+		}
 		if !write {
 			s.log.Debug("the Hub abandoned a read; cancelled it", "op", rq.Op)
 			cancel()
@@ -801,6 +812,10 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 	origin, perr := s.checkOrigin(f)
 	if perr != nil {
 		return Request{}, nil, nil, perr
+	}
+	if f.Op == ops.OpUsageMaintenance && (hasProof(f) || origin.Kind != proto.OriginUser || origin.ActorID != "" ||
+		origin.UserID != s.cfg.Policy.OwnerID()) {
+		return Request{}, nil, nil, proto.NewError(proto.CodeForbidden, "only the current Worker owner's usage scheduler can request maintenance")
 	}
 	var sc *signedRequest
 	if hasProof(f) {

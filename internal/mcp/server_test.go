@@ -213,7 +213,7 @@ func TestOneToolPerWorkerOpWithCatalogDescription(t *testing.T) {
 	var want []string
 	for _, op := range ops.All() {
 		// The local Worker forwards workers_list and the granted desktop ops.
-		if op.Unreleased || op.Scope != ops.ScopeWorker && op.Name != ops.OpWorkersList && !ops.RDPClientOp(op.Name) {
+		if op.Unreleased || op.SchedulerOnly || op.Scope != ops.ScopeWorker && op.Name != ops.OpWorkersList && !ops.RDPClientOp(op.Name) {
 			if _, ok := byName[op.Name]; ok {
 				t.Errorf("hub or unreleased op %s is exposed in Solo mode", op.Name)
 			}

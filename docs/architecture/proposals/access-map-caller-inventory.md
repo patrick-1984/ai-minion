@@ -140,6 +140,7 @@ the `source_proof` when the request names its calling session.
 | share_get | K1 K2 | - | worker | worker_id | with_revision | no | no | no | 64 KiB | op_server |
 | share_set | K1 K2 | - | worker | worker_id | op_seq, with_revision | no | no | no | 1024 KiB | op_server |
 | target_resolve | K3 K4 K5 K6 | - | workers | none | - | yes | no | no | 64 KiB | hub |
+| usage_maintenance | K1 | - | session | target | - | no | no | no | 64 KiB | op_server |
 | worker_debug | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_logs | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
 | worker_pause_state | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
@@ -147,7 +148,7 @@ the `source_proof` when the request names its calling session.
 | worker_retire | K3 | - | caller | caller | - | yes | no | no | 64 KiB | hub |
 | worker_update | K1 K2 | - | worker | worker_id | - | no | no | no | 1024 KiB | op_server |
 | worker_update_status | K1 K2 | - | worker | worker_id | - | no | no | no | 64 KiB | op_server |
-| worker_usage | K1 K2 K9 | - | worker | worker_id | account_id, after_event | no | no | no | 64 KiB | op_server |
+| worker_usage | K1 K2 K9 | - | worker | worker_id | account_id, after_event, claude_quota | no | no | no | 64 KiB | op_server |
 | workers_list | K1 K2 K4 K5 K7 | - | workers | none | - | yes | no | no | 64 KiB | hub |
 
 The columns:
@@ -191,6 +192,7 @@ The columns:
 | share_get, share_set | with_revision | Always | internal/hub/api/h_share.go:77-81 |
 | share_set | op_seq | Always, the Hub's own order of its changes | h_share.go:88 |
 | worker_usage | after_event | Always, the Hub's cursor of the Worker | internal/hub/server/usage_collection.go:37 |
+| worker_usage | claude_quota | Only an account lease on a compatible Linux Worker | usage_collection.go |
 | worker_usage | account_id | Only in the Hub's own account poll; REST refuses it | usage_collection.go:126, 178 |
 | file_pull, file_push | transfer_id, leg_token, max_bytes, max_entries | At the admission of the transfer; a caller that sets one is refused | internal/hub/files/admit.go:80-95 |
 

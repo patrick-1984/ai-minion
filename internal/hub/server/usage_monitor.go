@@ -19,12 +19,13 @@ import (
 // The monitor scheduler shares neither the five-second sampling loop nor
 // its slots. No database transaction spans a Worker request.
 type usageMonitorScheduler struct {
-	db     *store.Store
-	online func(string) (workers.Online, bool)
-	call   func(context.Context, workers.Online, any, func(context.Context) (bool, error)) (any, error)
-	audit  func(context.Context, audit.Event) error
-	log    *slog.Logger
-	wake   chan struct{}
+	db              *store.Store
+	online          func(string) (workers.Online, bool)
+	call            func(context.Context, workers.Online, any, func(context.Context) (bool, error)) (any, error)
+	audit           func(context.Context, audit.Event) error
+	log             *slog.Logger
+	wake            chan struct{}
+	maintenanceWake chan struct{}
 }
 
 func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *workers.Service, rt *workers.Router) (*usageMonitorScheduler, error) {
@@ -38,7 +39,7 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 	}
 	s := &usageMonitorScheduler{
 		db: st, online: svc.Registry().Get, call: rt.CallUsageMonitor,
-		audit: alog.Record, log: cfg.logger(), wake: make(chan struct{}, 1),
+		audit: alog.Record, log: cfg.logger(), wake: make(chan struct{}, 1), maintenanceWake: make(chan struct{}, 1),
 	}
 	err = api.HandleTyped(r, ops.OpUsageMonitorSet, func(ctx context.Context, c *api.Call, a ops.UsageMonitorSetArgs) (ops.UsageMonitorSetResult, error) {
 		owner := c.Principal.UserID
@@ -49,6 +50,12 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 		if a.Enabled {
 			action = "usage_monitor.enable"
 		}
+		if a.AutoUpdate != nil {
+			action = "usage_monitor.updates_off"
+			if *a.AutoUpdate {
+				action = "usage_monitor.updates_on"
+			}
+		}
 		err := st.SetUsageMonitor(ctx, owner, a, time.Now(), func(tx store.Execer) error {
 			return alog.RecordTx(ctx, tx, audit.Event{Actor: owner, Action: action, Target: a.WorkerID, Outcome: "success"})
 		})
@@ -58,6 +65,12 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 		case errors.Is(err, store.ErrMonitorConflict):
 			err = api.NewError(proto.CodeConflict, "the session or its subscription changed. Refresh the page and select it again")
 		case err == nil && a.Enabled:
+			if a.AutoUpdate != nil {
+				select {
+				case s.maintenanceWake <- struct{}{}:
+				default:
+				}
+			}
 			select {
 			case s.wake <- struct{}{}:
 			default:

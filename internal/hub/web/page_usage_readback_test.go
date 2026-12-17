@@ -32,7 +32,7 @@ func TestUsageBucketsShowNominationControlsAndReplacement(t *testing.T) {
 	connect(t, f)
 	body := mainOf(t, onbGet(t, onbAdmin(t), "/usage?view=buckets").Body.String())
 	mustHave(t, body, "Show on my Workers", "Show on all Workers", "Withdraw", "Publishing replaces Mine, which currently holds the provider slot.",
-		"Publishing replaces Team pool", "Team pool", "Published by", "alice", "Clear this slot", `name="bucket" value="x"`, "No bucket is shown on all Workers for this kind.",
+		"Publishing replaces Team pool", "Team pool", "Published by", "alice", "Clear this slot", `name="bucket" value="x"`, "Empty</td>",
 		"Your publication consent", "Allowed", "Stop allowing my usage", "separate from Worker monitoring",
 		"every approved Worker of this Hub", "your own Workers", "Every local account on a computer that runs a root Worker can read that Worker&#39;s copy.",
 		"aggregate meters", "Nothing is published to your Workers yet")

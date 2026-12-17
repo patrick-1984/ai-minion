@@ -55,16 +55,20 @@ func procCommandArgs(dir *os.File) []string {
 
 // Open environment and argv relative to the UID-checked directory so the
 // access evidence cannot mix two processes when a PID is reused.
-func readProcAccess(pid int, claude bool) ([]byte, claudeSrc, bool) {
+func readProcAccess(pid int, claude bool) ([]byte, usageProcessSettings, bool) {
 	dir := openOwnedProc(pid)
 	if dir == nil {
-		return nil, claudeSrc{}, false
+		return nil, usageProcessSettings{}, false
 	}
 	defer func() { _ = dir.Close() }()
 	raw, ok := readProcFile(dir, "environ", processEnvLimit)
-	var src claudeSrc
-	if ok && claude {
-		src, _ = procClaudeSrc(dir)
+	var src usageProcessSettings
+	if ok {
+		if claude {
+			src, _ = procClaudeSrc(dir)
+		} else if args := procCommandArgs(dir); agentdetect.ProcessHarness(args) == "codex" {
+			src.CodexOverride = codexProcessOverride(args)
+		}
 	}
 	return raw, src, ok
 }
@@ -73,12 +77,12 @@ func readProcAccess(pid int, claude bool) ([]byte, claudeSrc, bool) {
 // Claude process behind dir. A relative settings file is resolved in that
 // working directory; an inline JSON argument is returned as is (it is only
 // reduced to presence flags by the caller).
-func procClaudeSrc(dir *os.File) (claudeSrc, bool) {
+func procClaudeSrc(dir *os.File) (usageProcessSettings, bool) {
 	args := procCommandArgs(dir)
 	if agentdetect.ProcessHarness(args) != "claude" {
-		return claudeSrc{}, false
+		return usageProcessSettings{}, false
 	}
-	var src claudeSrc
+	var src usageProcessSettings
 	var cwd [4096]byte
 	if n, err := unix.Readlinkat(int(dir.Fd()), "cwd", cwd[:]); err == nil && n < len(cwd) && filepath.IsAbs(string(cwd[:n])) {
 		src.Cwd = string(cwd[:n])
@@ -106,7 +110,7 @@ func procClaudeSrc(dir *os.File) (claudeSrc, bool) {
 	return src, true
 }
 
-func parentClaudeSrc() claudeSrc {
+func parentClaudeSrc() usageProcessSettings {
 	src := claudeAncestorSrc(os.Getppid())
 	if src.Cwd == "" {
 		src.Cwd, _ = os.Getwd()
@@ -116,7 +120,7 @@ func parentClaudeSrc() claudeSrc {
 
 // Exporters may be launched through a shell. Look for the closest Claude
 // process in a bounded chain of same-user ancestors.
-func claudeAncestorSrc(pid int) claudeSrc {
+func claudeAncestorSrc(pid int) usageProcessSettings {
 	for range 8 {
 		if pid <= 1 {
 			break
@@ -143,11 +147,27 @@ func claudeAncestorSrc(pid int) claudeSrc {
 		}
 		pid, _ = strconv.Atoi(fields[1])
 	}
-	return claudeSrc{}
+	return usageProcessSettings{}
 }
 
 // openNonBlocking opens a file without waiting for a writer, so that a named
 // pipe cannot stall the caller.
 func openNonBlocking(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
+// codexProcessOverride identifies invocation choices that an independent
+// profile account probe does not replay.
+func codexProcessOverride(args []string) bool {
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if name == "--oss" || name == "--profile" || name == "--config" || strings.HasPrefix(name, "-c") || strings.HasPrefix(name, "-p") {
+			return true
+		}
+	}
+	return false
 }

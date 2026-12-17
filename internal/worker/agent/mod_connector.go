@@ -85,6 +85,12 @@ func (e *Executor) Features() []string {
 	if _, ok := e.monitorHost(); ok && e.handles(ops.OpWorkerUsage) && e.handles(ops.OpSendText) {
 		out = append(out, proto.FeatureUsageMonitorV1)
 	}
+	if _, ok := e.host.(usageProfileHost); ok && runtime.GOOS == "linux" && e.handles(ops.OpWorkerUsage) {
+		out = append(out, proto.FeatureClaudeQuotaV1)
+	}
+	if e.handles(ops.OpUsageMaintenance) {
+		out = append(out, proto.FeatureUsageMaintenanceV1)
+	}
 	if e.keepService() != nil {
 		out = append(out, proto.FeatureSessionKeepV1)
 	}

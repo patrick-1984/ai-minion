@@ -104,7 +104,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
     - the **accepted action set**, the alternatives any one of which suffices (for example `pipe_send: message|operate`);
     - the action-contract class of each guard (AD-15);
     - whether the action is a write, and whether it streams.
-  - REST routes, wire op names, MCP tool names and CLI subcommands are all derived from the catalog.
+  - REST routes, wire op names, MCP tool names and CLI subcommands are derived from the catalog. A `SchedulerOnly` Worker mutation has only its private wire operation. The Hub scheduler checks an owner's revision immediately before sending it. The Worker rechecks the authenticated owner, enrollment, session policy and exact process. Public REST, CLI and MCP cannot invoke this operation.
   - Release-1 Worker ops: `sessions_list`, `session_create`, `session_snapshot`, `session_capture`, `send_text`, `send_keys`, `set_task`, `answer`, `pipe_send`, `pipe_read`, `pipe_wait`.
   - Release-1 Hub ops: accounts, roles, keys, invitations, workers (reassign, restrict, remove), trust, settings, audit read.
   - Error and reason codes are declared only in `internal/proto/codes.go`.
@@ -466,7 +466,8 @@ The edges in this diagram are the only dependency directions allowed. The rules:
   - **Outbound connections.**
     - Ordinary connections go to the configured Hub and IdP. An administrator acting as themselves can also request one RDP destination from the Hub browser. The Hub resolves a host and port once per review, limits active sessions and inspections, pins the leaf per administrator and endpoint, and checks that leaf on the actual TLS route before the private child can receive a password. The original signed-in session owns the connection. A delegated Worker cannot select a destination.
     - It contacts the release host only during an explicit `minion update` or a bootstrap run, and (amended in v0.9.0, AM-16) the Hub's daily release check (`update_check`, on by default, one unauthenticated call to the fixed GitHub API; `off` contacts nothing) and an administrator's Worker update.
-    - There is no telemetry.
+    - The authorized usage collector may invoke the installed CLI's status-only quota reader under the verified active profile. It carries no prompt or credential to the Hub. Explicit monitor maintenance allows a compatible Worker to consult the official Claude release service or npm registry and stage a verified harness update under local user policy.
+    - Usage metadata is scoped to the enrolled Hub. There is no Minion vendor telemetry.
 
 ### AD-20: Logging, audit and secrets in output
 

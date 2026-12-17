@@ -184,6 +184,7 @@ func (d coreDeps) start(ctx context.Context, env *Env) (_ StopFunc, err error) {
 		}
 	} else {
 		ex.registerUsage(st)
+		ex.registerUsageMaintenance()
 		log.Info("Worker usage monitoring", "notice", ops.UsageDisclosure, "registration", "minion worker config usage")
 	}
 	for _, p := range []func() error{

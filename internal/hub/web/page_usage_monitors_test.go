@@ -51,14 +51,14 @@ func TestUsageMonitorOwnerControlsAndSignInAlert(t *testing.T) {
 		})
 	connect(t, f)
 	srv := onbAdmin(t)
-	res := onbGet(t, srv, "/usage?view=sessions")
+	res := onbGet(t, srv, "/usage?view=monitors")
 	if res.Code != http.StatusOK {
 		t.Fatalf("Sessions: HTTP %d: %s", res.Code, res.Body)
 	}
 	body := res.Body.String()
 	mustHave(t, body,
 		"Subscription sign-in required", "Saved &lt;plan&gt;", "Workstation", "Session ended",
-		"Other monitored sessions", "Last quota reading", "Last refresh attempt",
+		"Monitored sessions", "Available sessions", "Last quota reading", "Last refresh attempt",
 		"about every five minutes", "past 15 minutes", "consume quota for the conversation context", ops.UsageMonitorPrompt,
 		"May send a short refresh prompt to this Claude Code session",
 		"Passive tracking for API keys and custom endpoints. Automatic quota checks, refresh prompts and sign-in alerts are unavailable.",
@@ -66,9 +66,9 @@ func TestUsageMonitorOwnerControlsAndSignInAlert(t *testing.T) {
 		`name="monitor_account" value="`+active.AccountID+`"`,
 		`name="monitor_binding" value="`+active.MonitorBinding+`"`,
 		`name="monitor_revision" value="`+saved.Revision+`"`,
-		`hx-trigger="every 60s" hx-swap="none"`, `#usage-monitor-`+saved.SessionID+`:innerHTML`,
+		`usage-monitor-changed from:body`, `id="usage-saved-monitors"`,
 		`hx-select-oob="#usage-monitor-alerts:innerHTML"`)
-	if got := strings.Count(body, "Mark for monitoring"); got != 3 {
+	if got := strings.Count(body, "Start monitoring"); got != 3 {
 		t.Errorf("mark buttons = %d, want one each for the current subscription, key and legacy sessions", got)
 	}
 	if got := strings.Count(body, "Stop monitoring"); got != 2 {
@@ -111,7 +111,7 @@ func TestUsageMonitorOwnerControlsAndSignInAlert(t *testing.T) {
 	}
 	saved.LoginRequired = false
 	saved.Status = "unavailable"
-	res = onbGet(t, srv, "/usage?view=sessions")
+	res = onbGet(t, srv, "/usage?view=monitors")
 	mustHave(t, res.Body.String(), "Refresh check unavailable", `id="usage-monitor-alerts" aria-live="polite"></div>`)
 	if strings.Contains(res.Body.String(), "Subscription sign-in required") {
 		t.Error("unavailable check manufactured a sign-in warning")
@@ -187,7 +187,7 @@ func TestUsageMonitorRetiredSelectionDoesNotAskForSignIn(t *testing.T) {
 		m := ops.UsageMonitor{SessionID: ops.UsageID("old"), Name: "Old selection", Revision: onbInviteID,
 			WorkerID: onbWorkerID, Status: status, LoginRequired: true}
 		v := newUsageMonitors(true, onbUserID, []ops.WorkerInfo{{ID: onbWorkerID, OwnerID: onbUserID}}, ops.UsageListResult{Monitors: []ops.UsageMonitor{m}})
-		if len(v.OtherMonitors) != 1 || len(v.MonitorAlerts) != 0 || v.OtherMonitors[0].StatusLabel() == "Sign in again" {
+		if len(v.SavedMonitors) != 1 || len(v.MonitorAlerts) != 0 || v.SavedMonitors[0].StatusLabel() == "Sign in again" {
 			t.Fatalf("retired %s selection prompted for credentials", status)
 		}
 	}

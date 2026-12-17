@@ -533,6 +533,7 @@ func TestReadbackNeverCarriesAnAccountLabel(t *testing.T) {
 	five := int64(5 * time.Hour / time.Millisecond)
 	a := rbAccount("mail", "anthropic", now, UsageWindow{Scope: "general", Period: "rolling", DurationMS: &five, ResetsAt: &reset, UsedPercent: fp(10)})
 	a.Label = "person@example.com / abc123"
+	a.NativeLabel = "native-provider@example.invalid"
 	ms, _ := ProviderMeters([]UsageAccount{a}, now)
 	if len(ms) == 0 {
 		t.Fatal("no meters")
@@ -541,7 +542,7 @@ func TestReadbackNeverCarriesAnAccountLabel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), "person") || strings.Contains(string(b), "example.com") {
+	if strings.Contains(string(b), "person") || strings.Contains(string(b), "example.com") || strings.Contains(string(b), "native-provider") {
 		t.Fatalf("an account label reached the readback meters: %s", b)
 	}
 }

@@ -109,12 +109,17 @@ func initUsage(ctx context.Context, env *Env) error {
 		if err != nil {
 			return ops.UsageListResult{}, err
 		}
-		out, err := st.ReadUsage(ctx, allowed, owner, a, time.Now())
+		privateBrowser := owner != "" && c.Principal.Kind == authz.KindBrowserSession && c.Principal.ActorID == ""
+		read := st.ReadUsage
+		if privateBrowser && a.Section == "workers" {
+			read = st.ReadUsageWorkerProfiles
+		}
+		out, err := read(ctx, allowed, owner, a, time.Now())
 		if err != nil {
 			return ops.UsageListResult{}, err
 		}
 		own := make(map[string]bool)
-		if owner != "" && c.Principal.Kind == authz.KindBrowserSession && c.Principal.ActorID == "" {
+		if privateBrowser {
 			for _, w := range allowed {
 				if w.OwnerID == owner && !w.Pending {
 					own[w.ID] = true

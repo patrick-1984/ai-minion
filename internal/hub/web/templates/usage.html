@@ -1,39 +1,43 @@
-{{define "head_extra"}}<link rel="stylesheet" href="/static/usage.css">{{end}}
+{{define "head_extra"}}<link rel="stylesheet" href="/static/usage.css"><script src="/static/usage.js" defer></script>{{end}}
 
 {{define "content"}}
 {{$p := .Data}}
-<div class="usage-page">
-  <div class="page-head">
-    <div><h1>Usage</h1>{{if $p.Admin}}<p>Usage across all registered Workers. Token buckets belong to your account.</p>{{end}}</div>
-    {{if ne $p.Section "buckets"}}<div class="page-actions">
-      <form method="post" action="/usage/refresh" hx-post="/usage/refresh" hx-target="#usage-result" hx-disabled-elt="find button">
+<div class="usage-page" id="usage-page">
+  <div class="usage-titlebar">
+    <h1>{{if eq $p.Section "monitors"}}Subscription monitors{{else}}Usage{{end}}</h1>
+    <nav class="scope usage-tabs" aria-label="Usage views">
+      {{range $p.Views}}<a href="{{.URL}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+    </nav>
+    <div class="usage-tools">
+      <button type="button" class="btn btn-secondary usage-compact" popovertarget="usage-about">About usage</button>
+      {{if ne $p.Section "buckets"}}<form method="post" action="/usage/refresh" hx-post="/usage/refresh" hx-target="#usage-result" hx-disabled-elt="find button">
         {{template "usage_form_state" $p}}
-        <button type="submit" class="btn btn-secondary">{{template "icon" "i-refresh"}}<span class="refresh-idle">Refresh</span><span class="refresh-busy">Refreshing…</span></button>
-      </form>
-    </div>{{end}}
+        <button type="submit" class="btn btn-secondary usage-compact">{{template "icon" "i-refresh"}}<span class="refresh-idle">Refresh</span><span class="refresh-busy">Refreshing…</span></button>
+      </form>{{end}}
+    </div>
   </div>
-  <nav class="scope usage-tabs" aria-label="Usage views">
-    {{range $p.Views}}<a href="{{.URL}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
-  </nav>
+  <article class="usage-details" id="usage-about" popover aria-labelledby="usage-about-title">
+    <header class="usage-detail-head"><h2 id="usage-about-title">Monitoring and access</h2><button type="button" class="btn btn-secondary usage-compact" popovertarget="usage-about" popovertargetaction="hide">Close</button></header>
+    {{if $p.Admin}}<p>Usage covers all registered Workers. Token buckets belong to your account.</p>{{end}}
+    <p>{{$p.Notice}}</p>
+    <p>To review enrollment on the Worker, run <code>minion worker config usage</code>.</p>
+    {{if eq $p.Section "monitors"}}{{template "usage_monitor_help" $p}}{{end}}
+  </article>
   {{if and $p.Private (ne $p.Section "buckets")}}
   <div id="usage-monitor-alerts" aria-live="polite">{{template "usage_monitor_alerts" $p}}</div>
   {{end}}
-  <details class="notice notice-info usage-disclosure" {{if eq $p.Section "workers"}}open{{end}}>
-    <summary>Monitoring and access</summary>
-    <p>{{$p.Notice}}</p>
-    <p>To review enrollment on the Worker, run <code>minion worker config usage</code>.</p>
-  </details>
   <div id="usage-result" aria-live="polite"></div>
   {{if ne $p.Section "buckets"}}
-  <form class="usage-fields" method="get" action="/usage">
+  <div class="usage-filters">
+  <form class="usage-fields usage-filter-form" method="get" action="/usage">
     <input type="hidden" name="view" value="{{$p.Section}}">
     <label class="field">Worker
       <select name="worker">
         <option value="">All Workers</option>
-        {{range $p.Workers}}<option value="{{.ID}}"{{if eq .ID $p.WorkerID}} selected{{end}}>{{$p.WorkerName .ID}}</option>{{end}}
+        {{range $p.Workers}}<option value="{{.ID}}"{{if eq .ID $p.WorkerID}} selected{{end}}>{{$p.WorkerOption .ID}}</option>{{end}}
       </select>
     </label>
-    {{if and $p.Private (ne $p.Section "workers")}}
+    {{if and $p.Private (ne $p.Section "workers") (ne $p.Section "monitors")}}
     <label class="field">Token bucket
       <select name="bucket">
         <option value="">All buckets</option>
@@ -44,21 +48,28 @@
     {{end}}
     <button type="submit" class="btn btn-secondary">Apply filters</button>
   </form>
+  {{if eq $p.Section "monitors"}}
+  <div class="usage-search" id="usage-candidate-filter" hidden><label for="usage-candidate-search">Filter available sessions</label><input id="usage-candidate-search" type="search" placeholder="Session, harness, account or Worker"><span id="usage-search-count" role="status"></span></div>
   {{end}}
   {{if $p.SessionViews}}
   <nav class="scope usage-tabs" aria-label="Session usage views">
     {{range $p.SessionViews}}<a href="{{.URL}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
   </nav>
   {{end}}
+  </div>
+  {{end}}
 
   {{if eq $p.Section "overview"}}
-  <div id="usage-subscription-data" hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s, usage-refreshed from:body" hx-select="#usage-subscription-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="this:drop">
+  <div id="usage-subscription-data" data-usage-refresh hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s, usage-refreshed from:body" hx-select="#usage-subscription-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="this:drop">
     {{template "usage_overview" $p}}
     <section aria-labelledby="subscriptions-h">
       <h2 id="subscriptions-h">Subscription accounts</h2>
-      <div class="usage-cards">
-        {{range $p.Accounts}}{{template "usage_subscription_card" .}}{{else}}<p class="muted">No subscription accounts match these filters.</p>{{end}}
-      </div>
+      {{if $p.Accounts}}
+      <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-subscriptions" data-sortable>
+        <thead><tr><th scope="col" data-sort="text">Account</th><th scope="col" class="usage-secondary" data-sort="text">Harness</th><th scope="col" class="usage-extra" data-sort="text">Source Worker</th><th scope="col" class="usage-xl" data-sort="text">Plan</th><th scope="col" class="usage-secondary" data-sort="text">Last checked</th><th scope="col" data-sort="text">Used</th><th scope="col" class="usage-xl">Remaining</th><th scope="col" class="usage-extra">Reset time</th><th scope="col" class="usage-xl">Pace</th><th scope="col">Details</th></tr></thead>
+        <tbody>{{range $p.Accounts}}{{template "usage_subscription_row" .}}{{end}}</tbody>
+      </table></div>
+      {{else}}<p class="muted">No subscription accounts match these filters.</p>{{end}}
     </section>
     {{if $p.NextURL}}<a class="btn btn-secondary" href="{{$p.NextURL}}">Next page</a>{{end}}
   </div>
@@ -66,18 +77,18 @@
   {{template "usage_buckets" $p}}
   {{else}}
   <div id="usage-data">
-    <p class="muted">Last checked {{$p.Checked $p.LastChecked}}</p>
+    <p class="muted usage-asof">Last checked {{$p.Checked $p.LastChecked}}</p>
     {{if eq $p.Section "accounts"}}{{template "usage_accounts" $p}}
     {{else if eq $p.Section "workers"}}{{template "usage_workers" $p}}
     {{else if eq $p.Section "sessions"}}{{template "usage_sessions" $p}}
+    {{else if eq $p.Section "monitors"}}{{template "usage_monitors" $p}}
     {{else if eq $p.Section "events"}}{{template "usage_events" $p}}
     {{else}}{{template "usage_history" $p}}{{end}}
   </div>
-  {{if and $p.Private $p.Rows.Monitors}}
-  {{/* Swap only monitor blocks. A timer must never reset a bucket selection or a form in progress. */}}
-  <div hidden hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s" hx-swap="none" hx-select-oob="#usage-monitor-alerts:innerHTML{{if eq $p.Section "sessions"}}{{range $p.Rows.Monitors}},#usage-monitor-{{.SessionID}}:innerHTML{{end}}{{end}}" hx-sync="#usage-data:drop"></div>
+  {{if and $p.Private $p.Rows.Monitors (ne $p.Section "monitors")}}
+  <div hidden hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s" hx-swap="none" hx-select-oob="#usage-monitor-alerts:innerHTML" hx-sync="#usage-data:drop"></div>
   {{end}}
-  <div hidden hx-get="{{$p.RefreshURL}}" hx-trigger="usage-refreshed from:body" hx-target="#usage-data" hx-select="#usage-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="this:drop"></div>
+  <div hidden data-usage-refresh hx-get="{{$p.RefreshURL}}" hx-trigger="usage-refreshed from:body{{if eq $p.Section "monitors"}}, every 60s, usage-monitor-changed from:body{{end}}" hx-target="#usage-data" hx-select="#usage-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="#usage-data:replace"></div>
   {{end}}
   {{if and $p.NextURL (ne $p.Section "overview")}}<a class="btn btn-secondary" href="{{$p.NextURL}}">Next page</a>{{end}}
 </div>
@@ -91,37 +102,53 @@
     <span class="muted">Last checked {{$p.Checked $p.LastChecked}}</span>
   </div>
   {{with $p.Rows.Overview}}
-  <p>{{.Accounts}} subscription accounts · {{.WithoutWindows}} with no reported limits</p>
+  <details class="usage-aggregate" data-usage-protect>
+    <summary>{{.Accounts}} subscription accounts · {{.WithoutWindows}} with no reported limits{{if .Groups}} · Account averages{{end}}</summary>
   {{if .Groups}}
   <p class="muted">The mean gives each account equal weight. Coverage counts fresh, stale and unknown observations for each comparable limit. A fresh report contributes only to the limits it lists.</p>
-  <div class="usage-cards">
-    {{range .Groups}}
-    <article class="panel usage-limit">
-      <h3>{{.Provider}} · {{.Scope}}</h3>
-      <p class="muted">{{$p.Period .Period .DurationMS}}{{if .Unit}} · {{.Unit}}{{end}}</p>
-      <p class="usage-value">{{if .MeanUsedPercent}}{{$p.Percent .MeanUsedPercent}} <small>mean used</small>{{else}}<small>Mean unavailable</small>{{end}}</p>
-      <p class="muted">{{.Known}} fresh · {{.Stale}} stale · {{.Unknown}} unknown</p>
-    </article>
-    {{end}}
-  </div>
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-limit-summary" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Limit</th><th scope="col" data-sort="number" class="usage-numeric">Mean used</th><th scope="col">Coverage</th></tr></thead>
+    <tbody>{{range .Groups}}<tr>
+      <th scope="row">{{.Provider}} · {{$p.Label .Scope}}<small class="usage-dim">{{$p.Period .Period .DurationMS}}{{if .Unit}} · {{.Unit}}{{end}}</small></th>
+      <td class="usage-numeric" data-sort-value="{{if .MeanUsedPercent}}{{.MeanUsedPercent}}{{end}}">{{if .MeanUsedPercent}}{{$p.Percent .MeanUsedPercent}}{{else}}Unavailable{{end}}</td>
+      <td><span class="usage-coverage">{{.Known}} fresh · {{.Stale}} stale · {{.Unknown}} unknown</span></td>
+    </tr>{{end}}</tbody>
+  </table></div>
   {{else}}<p class="muted">No subscription limits reported yet.</p>{{end}}
+  </details>
   {{end}}
 </section>
 {{end}}
 
-{{define "usage_subscription_card"}}
-<article class="panel usage-account">
-  <div class="usage-heading">
-    <h3>{{.Account.Provider}}{{if .Account.Label}} · {{.Account.Label}}{{end}}</h3>
-    <span class="badge" data-tone="{{if eq .Freshness "Stale"}}warning{{else}}info{{end}}">{{.Freshness}}</span>
-  </div>
-  <p class="muted">{{.Account.Source}} · Last checked {{.Observed}}</p>
-  {{with .StaleWhy}}<p class="help">{{.}}</p>{{end}}
-  {{template "usage_subscription_windows" .}}
-</article>
+{{define "usage_subscription_row"}}
+<tr data-key="subscription-{{.Account.ID}}" tabindex="-1">
+  <th scope="row"><span class="usage-primary">{{.Account.Provider}}{{if .Account.Alias}} <small class="usage-alias">· <span class="sr-only">Display name </span>{{.Account.Alias}}</small>{{end}}</span><span class="usage-identity">{{or .Account.NativeLabel "Account unknown"}}</span></th>
+  <td class="usage-secondary">{{.SourceLabel}}</td>
+  <td class="usage-extra"><span class="usage-identity">{{.SourceWorker}}</span></td>
+  <td class="usage-xl"><span class="usage-identity">{{or .Account.Plan "Unknown"}}</span></td>
+  <td class="usage-secondary" data-sort-value="{{.Account.ObservedAt}}">{{.ShortTime}}<small class="usage-dim">{{.Freshness}}</small></td>
+  <td>{{template "usage_inline_limits" .LiveWindows}}{{if not .LiveWindows}}<span class="usage-missing" title="{{.LimitHelp}}">{{.LimitNote}}</span>{{end}}<small class="usage-mobile-identity">{{.Freshness}}</small></td>
+  <td class="usage-xl usage-remaining">{{range $i,$v:=.LiveWindows}}{{if lt $i 2}}<span>{{$v.RemainingPercent}}</span>{{end}}{{else}}—{{end}}</td>
+  <td class="usage-extra usage-resets">{{range $i,$v:=.LiveWindows}}{{if lt $i 2}}<span>{{$v.ResetBrief}}</span>{{end}}{{else}}—{{end}}</td>
+  <td class="usage-xl usage-paces">{{range $i,$v:=.LiveWindows}}{{if lt $i 2}}<span>{{$v.Pace}}</span>{{end}}{{else}}—{{end}}</td>
+  <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="subscription-details-{{.Account.ID}}">Details<span class="sr-only"> for {{.Account.Provider}} {{or .Account.NativeLabel "account"}}</span></button>
+    <article popover class="usage-details" id="subscription-details-{{.Account.ID}}" aria-labelledby="subscription-title-{{.Account.ID}}">
+      <header class="usage-detail-head"><h3 id="subscription-title-{{.Account.ID}}">{{.Account.Provider}} · {{or .Account.NativeLabel "Account unknown"}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="subscription-details-{{.Account.ID}}" popovertargetaction="hide">Close</button></header>
+      <p class="muted">{{.SourceLabel}} · {{if eq .Freshness "Login only"}}Login observed{{else}}Last observed{{end}} {{.Observed}}</p>
+      {{if and (not .Account.NativeLabel) (not .Account.Alias) .Account.Label}}<p>Worker label · {{.Account.Label}}</p>{{end}}
+      {{with .StaleWhy}}<p class="help">{{.}}</p>{{end}}
+      {{template "usage_subscription_windows" .}}
+    </article>
+  </td>
+</tr>
+{{end}}
+
+{{define "usage_inline_limits"}}
+{{if .}}<div class="usage-inline-limits">{{range $i, $w := .}}{{if lt $i 2}}<span class="usage-limit" title="{{$w.Title}} · {{$w.Pace}} · {{$w.Measured}}"><span>{{$w.Brief}}</span>{{if $w.Bar}}<meter min="0" max="100" low="75" high="90" optimum="0" value="{{$w.Bar}}" aria-label="{{$w.Title}}"></meter>{{end}}<strong>{{$w.Used}}</strong></span>{{end}}{{end}}</div>{{end}}
 {{end}}
 
 {{define "usage_subscription_windows"}}
+{{if .LimitHelp}}<p class="usage-missing">{{.LimitHelp}}</p>{{end}}
 {{if .NoFiveHourLimit}}<p class="help">No 5-hour window reported: recent active sessions of this account report only the windows shown. Plans without a 5-hour limit report none; a capped plan reports it again once a 5-hour window is open.</p>{{else if .FiveHourUnknown}}<p class="help">5-hour limit unknown: no recent active session reported it. It appears once an active session of this account reports it.</p>{{end}}
 {{if .Windows}}{{template "usage_windows" .Windows}}{{else}}<p class="muted">No subscription limits reported.</p>{{end}}
 {{end}}
@@ -148,6 +175,7 @@
     {{if .Elapsed}}<div><dt>Elapsed</dt><dd>{{.Elapsed}}</dd></div>{{end}}
     {{if .Projected}}<div><dt>At current pace</dt><dd>{{.Projected}}</dd></div>{{end}}
     <div><dt>Resets</dt><dd>{{.Reset}}</dd></div>
+    {{with .Measured}}<div><dt>Measured</dt><dd>{{.}}</dd></div>{{end}}
   </dl>
 </div>
 {{end}}
@@ -157,25 +185,33 @@
 {{$p := .}}
 <section aria-labelledby="account-list-h">
   <h2 id="account-list-h">Provider accounts</h2>
-  {{if and $p.Private $p.Accounts}}
-  <p class="muted">Select accounts to move them to a token bucket.</p>
-  {{end}}
-  <div class="usage-cards">
-  {{range $p.Accounts}}
-    {{$card := .}}
-    {{$a := .Account}}
-    <article class="panel usage-account">
-      <div class="usage-heading">
-        <h3>{{$a.Provider}}{{if $a.Label}} · {{$a.Label}}{{end}}</h3>
-        {{if $p.Private}}<label class="usage-check"><input type="checkbox" name="member" value="{{$a.ID}}" form="usage-selected"><span>Select<span class="sr-only"> {{$a.Provider}} {{$a.Label}}</span></span></label>{{end}}
-      </div>
+  {{if $p.Accounts}}
+  {{if $p.Private}}{{template "usage_assignment" $p}}{{end}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-accounts" data-sortable>
+    <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice hidden>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Account</th><th scope="col" class="usage-account-mode" data-sort="text">Access</th><th scope="col" class="usage-secondary">Usage</th><th scope="col" class="usage-secondary" data-sort="text">Source Worker</th><th scope="col" class="usage-wide" data-sort="number">Last checked</th>{{if $p.Private}}<th scope="col" class="usage-wide" data-sort="text">Bucket</th>{{end}}<th scope="col">Details</th></tr></thead>
+    <tbody>{{range $p.Accounts}}
+      {{$card := .}}{{$a := .Account}}
+      <tr data-key="account-{{$a.ID}}" tabindex="-1">
+        {{if $p.Private}}<td class="usage-choice" data-usage-choice hidden><input type="checkbox" name="member" value="{{$a.ID}}" form="usage-selected" aria-label="Select {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}}" data-control="select-bucket"></td>{{end}}
+        <th scope="row"><span class="usage-primary">{{$a.Provider}}{{if $a.Alias}} <small class="usage-alias">· <span class="sr-only">Display name </span>{{$a.Alias}}</small>{{end}}</span><span class="usage-identity">{{$p.NativeAccount $a.NativeLabel}}</span><small class="usage-mobile-identity">{{$p.Access $a.AuthMode}} · {{$card.Freshness}}</small></th>
+        <td class="usage-account-mode">{{if $a.CustomEndpoint}}Custom endpoint{{else}}{{$p.Access $a.AuthMode}}{{end}}<small class="usage-dim">{{$card.Freshness}}</small></td>
+        <td class="usage-secondary">{{if $card.LiveWindows}}{{template "usage_inline_limits" $card.LiveWindows}}{{else if $card.LimitNote}}<span class="usage-missing" title="{{$card.LimitHelp}}">{{$card.LimitNote}}</span>{{else if $a.Totals}}<span class="usage-primary">{{if $a.Totals.LiveCostUSD}}{{$p.Dollars $a.Totals.LiveCostUSD}}{{else if $a.Totals.LiveEstimatedCostUSD}}{{$p.Dollars $a.Totals.LiveEstimatedCostUSD}} est.{{else}}Unknown cost{{end}}</span><small class="usage-dim">{{$a.Totals.LiveSessions}} running</small>{{else}}Unavailable{{end}}</td>
+        <td class="usage-secondary">{{$p.WorkerName $a.WorkerID}}{{with $p.WorkerOwner $a.WorkerID}}<small class="usage-dim usage-hub-owner">Hub owner {{.}}</small>{{end}}</td>
+        <td class="usage-wide" data-sort-value="{{$a.ObservedAt}}">{{$card.ShortTime}}</td>
+        {{if $p.Private}}<td class="usage-wide">{{$p.BucketName $a.BucketID}}</td>{{end}}
+        <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-account-details-{{$a.ID}}">Details<span class="sr-only"> for {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}}</span></button>
+        <article class="usage-details" popover id="usage-account-details-{{$a.ID}}" aria-labelledby="account-detail-title-{{$a.ID}}">
+        <header class="usage-detail-head"><h3 id="account-detail-title-{{$a.ID}}">{{$a.Provider}} · {{$p.NativeAccount $a.NativeLabel}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-account-details-{{$a.ID}}" popovertargetaction="hide">Close</button></header>
       <dl class="usage-facts">
+        {{if and (not $a.NativeLabel) (not $a.Alias) $a.Label}}<div><dt>Worker label</dt><dd>{{$a.Label}}</dd></div>{{end}}
+        {{with $a.Alias}}<div><dt>Alias</dt><dd>Display name {{.}}</dd></div>{{end}}
         <div><dt>Access</dt><dd>{{if $a.CustomEndpoint}}Custom endpoint{{else}}{{$p.Access $a.AuthMode}}{{end}}</dd></div>
         {{if $a.Plan}}<div><dt>Native plan</dt><dd>{{$a.Plan}}</dd></div>{{end}}
         {{if and (eq $a.AuthMode "api") $a.KeyHint}}<div><dt>Credential hint</dt><dd><code>{{$a.KeyHint}}</code></dd></div>{{end}}
-        <div><dt>Last checked</dt><dd>{{$card.Freshness}} · {{$card.Observed}}</dd></div>
+        <div><dt>{{if eq $card.Freshness "Login only"}}Login observed{{else}}Last observed{{end}}</dt><dd>{{$card.Freshness}} · {{$card.Observed}}</dd></div>
         {{with $card.StaleWhy}}<div><dt>Why stale</dt><dd>{{.}}</dd></div>{{end}}
         <div><dt>Source</dt><dd>{{$p.WorkerName $a.WorkerID}} · {{$a.Source}}</dd></div>
+        {{with $p.WorkerOwner $a.WorkerID}}<div><dt>Hub owner</dt><dd>{{.}}</dd></div>{{end}}
         {{if $p.Private}}<div><dt>Token bucket</dt><dd>{{$p.BucketName $a.BucketID}}</dd></div>{{end}}
       </dl>
       {{if $card.RefreshWorker}}
@@ -183,7 +219,7 @@
         {{template "usage_form_state" $p}}
         <input type="hidden" name="worker" value="{{$card.RefreshWorker}}">
         {{with $a.Collector}}<input type="hidden" name="account" value="{{$a.ID}}">{{if and .CanStart (eq .Mode "native_background")}}<input type="hidden" name="native" value="1"><input type="hidden" name="source" value="{{.PreferredWorker}}|{{.PreferredSession}}">{{end}}{{end}}
-        <button type="submit" class="btn btn-secondary" aria-label="Refresh {{$a.Provider}} {{$a.Label}} from {{$p.WorkerName $card.RefreshWorker}}">{{template "icon" "i-refresh"}}<span class="refresh-idle">Refresh</span><span class="refresh-busy">Refreshing…</span></button>
+        <button type="submit" class="btn btn-secondary" aria-label="Refresh {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}} from {{$p.WorkerName $card.RefreshWorker}}">{{template "icon" "i-refresh"}}<span class="refresh-idle">Refresh</span><span class="refresh-busy">Refreshing…</span></button>
       </form>
       {{end}}
       {{with $a.Totals}}
@@ -213,7 +249,7 @@
           <input type="hidden" name="account" value="{{$a.ID}}">
           <label class="field">Display name
             <input name="label" value="{{$a.Alias}}" maxlength="80" aria-describedby="alias-help-{{$a.ID}}">
-            <span class="help" id="alias-help-{{$a.ID}}">Leave blank to use the reporting source's name.</span>
+            <span class="help" id="alias-help-{{$a.ID}}">Leave blank to show only the native account name.</span>
           </label>
           <label class="field">Display order
             <input name="position" type="number" min="0" max="1000000" value="{{$a.Position}}" aria-describedby="order-help-{{$a.ID}}">
@@ -231,7 +267,7 @@
         <dl class="usage-facts">
           <div><dt>Active Worker</dt><dd>{{$p.WorkerName $a.Collector.ActiveWorker}}</dd></div>
           <div><dt>{{if eq $a.Collector.Mode "passive_events"}}Last native observation{{else}}Last successful query{{end}}</dt><dd>{{$p.Time $a.Collector.LastSuccess}}</dd></div>
-          {{if ne $a.Collector.Mode "passive_events"}}<div><dt>Next eligible query</dt><dd>{{$p.Time $a.Collector.NextDue}}</dd></div>{{end}}
+          {{if ne $a.Collector.Mode "passive_events"}}{{with $a.Collector.LastProbe}}<div><dt>Last query attempt</dt><dd>{{$p.Time .}}</dd></div>{{end}}<div><dt>Next eligible query</dt><dd>{{$p.Time $a.Collector.NextDue}}</dd></div>{{end}}
         </dl>
         {{if $p.Private}}
         <form class="usage-fields" method="post" action="/usage/collector" hx-post="/usage/collector" hx-target="#usage-result" hx-disabled-elt="find button">
@@ -246,7 +282,7 @@
             </select>
           </label>
           <button type="submit" class="btn btn-secondary">Save collector</button>
-          {{if $a.Collector.CanStart}}<button type="submit" name="run" value="native" class="btn btn-primary">Start native collector</button><p class="help">The selected Worker opens a status-only Codex process at the next permitted query time.</p>{{else if eq $a.Provider "Anthropic"}}<p class="help">Claude limits come from running Claude Code sessions that have the Minion exporter.{{if and $p.ExporterMissing (not $p.ExporterInstalled)}} No Worker has it yet. Run <code>{{$p.ExporterCommand}}</code> on {{range $i, $n := $p.ExporterMissing}}{{if $i}}, {{end}}{{$n}}{{end}}, then restart the Claude sessions.{{end}}</p>{{else}}<p class="help">This account has no supported background query. Idle limits update when its configured native source reports again.</p>{{end}}
+          {{if $a.Collector.CanStart}}<button type="submit" name="run" value="native" class="btn btn-primary">Start native collector</button><p class="help">The selected Worker asks {{if eq $a.Provider "Anthropic"}}Claude Code{{else}}Codex{{end}} for this account's limits at the next permitted query time. This does not send a chat message.</p>{{else if eq $a.Provider "Anthropic"}}<p class="help">A compatible Linux Worker can check Claude Code directly. Older versions can report limits through the status-line exporter.{{if and $p.ExporterMissing (not $p.ExporterInstalled)}} No Worker has it yet. Run <code>{{$p.ExporterCommand}}</code> on {{range $i, $n := $p.ExporterMissing}}{{if $i}}, {{end}}{{$n}}{{end}}, then restart the Claude sessions.{{end}}</p>{{else}}<p class="help">This account has no supported background query. Idle limits update when its configured native source reports again.</p>{{end}}
         </form>
         {{end}}
       </details>
@@ -254,10 +290,12 @@
       {{else if and (eq $a.AuthMode "api") $a.CustomEndpoint}}
       {{template "usage_upstream_windows" $card.Windows}}
       {{end}}
-    </article>
+        </article>
+        </td>
+      </tr>
+    {{end}}</tbody>
+  </table></div>
   {{else}}<p class="muted">No account observations match these filters.</p>{{end}}
-  </div>
-  {{if and $p.Private $p.Accounts}}{{template "usage_assignment" $p}}{{end}}
 </section>
 {{end}}
 
@@ -266,18 +304,31 @@
 <section aria-labelledby="worker-usage-h">
   <h2 id="worker-usage-h">Worker inventory</h2>
   <p><a href="/harnesses">Check harnesses across your Workers</a> compares this inventory with the harnesses you want.</p>
-  <div class="usage-cards">
-  {{range $p.Rows.Workers}}
-    <article class="panel">
-      <div class="usage-heading">
-        <h3>{{$p.WorkerName .ID}}</h3>
-        <span class="badge" data-online="{{if .Online}}true{{else}}false{{end}}">{{if .Online}}Online{{else}}Offline{{end}}</span>
-      </div>
+  {{if $p.Rows.Workers}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-worker-inventory" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Worker</th><th scope="col" data-sort="text">Collection</th><th scope="col" class="usage-secondary" data-sort="text">Active subscription accounts</th><th scope="col" class="usage-wide" data-sort="number">Reported harnesses</th><th scope="col" class="usage-wide" data-sort="number">Last checked</th><th scope="col">Inventory</th></tr></thead>
+    <tbody>{{range $p.Rows.Workers}}<tr data-key="usage-worker-{{.ID}}" tabindex="-1">
+      <th scope="row"><span class="usage-primary">{{$p.WorkerName .ID}}</span>{{with $p.WorkerOwner .ID}}<small class="usage-dim usage-hub-owner">Hub owner {{.}}</small>{{end}}</th>
+      <td><span class="badge" data-online="{{if .Online}}true{{else}}false{{end}}">{{if .Online}}Online{{else}}Offline{{end}}</span><small class="usage-dim">{{$p.WorkerStatus .Status}}</small></td>
+      <td class="usage-secondary usage-profiles">
+        {{range $i,$profile:=.Profiles}}{{if lt $i 2}}<div><strong>{{$p.Harness $profile.Harness}}</strong> · {{$p.NativeAccount $profile.NativeLabel}}</div>{{end}}{{else}}<span class="muted">{{if .Online}}No active profile reported{{else}}Offline{{end}}</span>{{end}}
+        {{if or (gt (len .Profiles) 2) .ProfilesOmitted}}<a href="/usage?view=sessions&amp;worker={{.ID}}">See all sessions</a>{{end}}
+      </td>
+      <td class="usage-wide" data-sort-value="{{len .Inventory}}">{{range $i, $h := .Inventory}}{{if $i}}, {{end}}{{$p.Harness $h.Name}}{{else}}Unavailable{{end}}</td>
+      <td class="usage-wide" data-sort-value="{{with .ObservedAt}}{{.}}{{end}}">{{$p.Checked .ObservedAt}}</td>
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-worker-details-{{.ID}}">Inventory<span class="sr-only"> for {{$p.WorkerName .ID}}</span></button>
+      <article class="usage-details" popover id="usage-worker-details-{{.ID}}" aria-labelledby="worker-detail-title-{{.ID}}">
+      <header class="usage-detail-head"><h3 id="worker-detail-title-{{.ID}}">{{$p.WorkerName .ID}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-worker-details-{{.ID}}" popovertargetaction="hide">Close</button></header>
       <dl class="usage-facts">
         <div><dt>Collection</dt><dd>{{$p.WorkerStatus .Status}}</dd></div>
+        {{with $p.WorkerOwner .ID}}<div><dt>Hub owner</dt><dd>{{.}}</dd></div>{{end}}
         <div><dt>Last checked</dt><dd>{{$p.Checked .ObservedAt}}</dd></div>
         <div><dt>Last harness scan</dt><dd>{{$p.Time .InventoryAt}}</dd></div>
       </dl>
+      {{if .Profiles}}<h4>Active subscription accounts</h4>
+      <ul class="usage-harnesses usage-profiles">{{range .Profiles}}<li><strong>{{$p.Harness .Harness}}</strong><span>{{$p.NativeAccount .NativeLabel}}</span><span>{{.Sessions}} session{{if ne .Sessions 1}}s{{end}}</span></li>{{end}}</ul>
+      {{if .ProfilesOmitted}}<p>{{.ProfilesOmitted}} additional accounts</p>{{end}}
+      <p><a href="/usage?view=sessions&amp;worker={{.ID}}">View this Worker’s sessions</a></p>{{end}}
       {{if .Inventory}}
       <ul class="usage-harnesses" aria-label="Discovered harnesses">
         {{range .Inventory}}
@@ -294,7 +345,7 @@
       {{else}}<p class="muted">No harness inventory reported.</p>{{end}}
       {{$w := .}}{{range .Inventory}}{{if and (eq .Name "claude") (eq .Status "installed")}}
       {{if eq .Exporter "absent"}}
-      <div class="notice notice-info"><p>Claude Code token, cost and limit data needs the Minion status-line exporter on this Worker. Run on {{$p.WorkerName $w.ID}}:</p>
+      <div class="notice notice-info"><p>A compatible native quota check works without an exporter. Per-session token and cost reporting needs the Minion status-line exporter on this Worker. Run on {{$p.WorkerName $w.ID}}:</p>
       <div><div class="copy-field"><code class="copy-value" id="cp-exporter-{{$w.ID}}">{{$p.ExporterCommand}}</code><button type="button" class="copy-btn" data-copy-target="#cp-exporter-{{$w.ID}}" aria-label="Copy the command" title="Copy">{{template "copy-icons"}}</button></div></div>
       <p>Then restart the Claude sessions.</p></div>
       {{else if eq .Exporter "installed"}}<p class="help">Claude exporter: installed{{if index $p.ExporterRestart $w.ID}}. Restart running Claude sessions to start reporting.{{end}}</p>
@@ -312,9 +363,10 @@
       {{else if eq .Status "registration_required"}}
       <p class="help">On this Worker, review the disclosure and run <code>minion worker config usage --accept</code> to start collection.</p>
       {{end}}
-    </article>
+      </article></td>
+    </tr>{{end}}</tbody>
+  </table></div>
   {{else}}<p class="muted">No approved Workers match these filters.</p>{{end}}
-  </div>
 </section>
 {{end}}
 
@@ -322,20 +374,22 @@
 {{$p := .}}
 <section aria-labelledby="session-usage-h">
   <h2 id="session-usage-h">Session usage</h2>
-  {{if and $p.Private $p.Rows.Sessions}}<p class="muted">Select sessions to move them to a token bucket.</p>{{end}}
-  {{if $p.CanMarkMonitor}}
-  <aside class="notice notice-info usage-monitor-notice" aria-label="Subscription monitoring before you mark">
-    <p>The Hub checks monitors about every five minutes. It skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
-    <p>An eligible Claude Code subscription session may get <q>{{$p.MonitorPrompt}}</q> The Worker requires a signed-in, shared session with no attached client and a verified empty prompt. A turn can consume quota for the conversation context as well as the reply. You can keep working in the session with your existing sharing settings.</p>
-  </aside>
-  {{end}}
-  <div class="usage-stack">
-  {{range $p.Rows.Sessions}}
-    <article class="panel">
-      <div class="usage-heading">
-        <h3>{{.Name}}</h3>
-        {{if $p.Private}}<label class="usage-check"><input type="checkbox" name="member" value="{{.ID}}" form="usage-selected"><span>Select<span class="sr-only"> {{.Name}}</span></span></label>{{end}}
-      </div>
+  {{if $p.Rows.Sessions}}
+  {{if $p.Private}}{{template "usage_assignment" $p}}{{end}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-session-rows" data-sortable>
+    <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice hidden>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-secondary" data-sort="text">Access</th><th scope="col" class="usage-wide" data-sort="number">Last seen</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Input tokens</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Output tokens</th>{{if $p.Private}}<th scope="col" class="usage-wide" data-sort="text">Bucket</th>{{end}}<th scope="col">Details</th></tr></thead>
+    <tbody>{{range $p.Rows.Sessions}}<tr data-key="usage-session-{{.ID}}" tabindex="-1">
+      {{if $p.Private}}<td class="usage-choice" data-usage-choice hidden><input type="checkbox" name="member" value="{{.ID}}" form="usage-selected" aria-label="Select {{.Name}} from {{$p.WorkerName .WorkerID}}" data-control="select-bucket"></td>{{end}}
+      <th scope="row"><span class="usage-primary">{{.Name}}</span><small class="usage-dim">{{$p.WorkerName .WorkerID}}{{if .StoppedAt}} · Ended{{end}}</small><span class="usage-mobile-identity">{{$p.Harness .Harness}}<span class="usage-identity">{{$p.NativeAccount .NativeLabel}}</span></span></th>
+      <td class="usage-secondary"><span class="usage-primary">{{$p.Harness .Harness}}{{if .Version}} <small>{{.Version}}</small>{{end}}</span><span class="usage-identity">{{$p.NativeAccount .NativeLabel}}</span></td>
+      <td class="usage-secondary">{{if .CustomEndpoint}}Custom endpoint{{else}}{{$p.Access .AuthMode}}{{end}}</td>
+      <td class="usage-wide" data-sort-value="{{.LastSeen}}">{{$p.ShortTime .LastSeen}}</td>
+      <td class="usage-extra usage-numeric" data-sort-value="{{with .InputTokens}}{{.}}{{end}}">{{$p.Number .InputTokens}}</td>
+      <td class="usage-extra usage-numeric" data-sort-value="{{with .OutputTokens}}{{.}}{{end}}">{{$p.Number .OutputTokens}}</td>
+      {{if $p.Private}}<td class="usage-wide">{{$p.BucketName .BucketID}}</td>{{end}}
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-session-details-{{.ID}}">Details<span class="sr-only"> for {{.Name}}</span></button>
+      <article class="usage-details" popover id="usage-session-details-{{.ID}}" aria-labelledby="session-detail-title-{{.ID}}">
+      <header class="usage-detail-head"><h3 id="session-detail-title-{{.ID}}">{{.Name}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-session-details-{{.ID}}" popovertargetaction="hide">Close</button></header>
       {{with .GatewaySpend}}<section class="usage-window"><h4>Gateway spending budget</h4>
       <dl class="usage-facts"><div><dt>Allowance used</dt><dd>{{$p.Percent .UsedPercent}}</dd></div>
       <div><dt>Estimated spend / limit</dt><dd>{{$p.Dollars .EstimatedUsedUSD}} / {{$p.Dollars .LimitUSD}}</dd></div>
@@ -346,6 +400,8 @@
       {{if .Folder}}<p class="usage-path"><code>{{.Folder}}</code></p>{{end}}
       <dl class="usage-facts">
         <div><dt>Worker</dt><dd>{{$p.WorkerName .WorkerID}}</dd></div>
+        {{with $p.WorkerOwner .WorkerID}}<div><dt>Hub owner</dt><dd>{{.}}</dd></div>{{end}}
+        <div><dt>Native account</dt><dd>{{$p.NativeAccount .NativeLabel}}</dd></div>
         <div><dt>Harness</dt><dd>{{$p.Harness .Harness}} {{.Version}}</dd></div>
         <div><dt>Provider</dt><dd>{{$p.Label .Provider}}</dd></div>
         <div><dt>Model</dt><dd>{{$p.ModelText .}}</dd></div>
@@ -381,26 +437,12 @@
       </details>
       {{end}}
       <p class="help">Source {{.Source}} · sample {{$p.Millis .ObservedAt}}</p>
-      {{$monitor := $p.MonitorFor .}}
-      {{if or $monitor.CanMark $monitor.Revision}}{{template "usage_monitor" ($p.MonitorForm $monitor)}}{{end}}
-    </article>
+      {{$monitor := $p.MonitorFor .}}{{if $monitor.Revision}}<p class="help">Monitoring · {{$monitor.StatusLabel}}</p>{{end}}
+      </article></td>
+    </tr>{{end}}</tbody>
+  </table></div>
   {{else}}<p class="muted">No session observations match these filters.</p>{{end}}
-  </div>
-  {{if and $p.Private $p.Rows.Sessions}}{{template "usage_assignment" $p}}{{end}}
 </section>
-{{if $p.OtherMonitors}}
-<section aria-labelledby="saved-monitors-h">
-  <h2 id="saved-monitors-h">Other monitored sessions</h2>
-  <div class="usage-stack">
-    {{range $p.OtherMonitors}}
-    <article class="panel">
-      <div class="usage-heading"><h3>{{.Name}}</h3><span class="muted">{{.WorkerName}}</span></div>
-      {{template "usage_monitor" ($p.MonitorForm .)}}
-    </article>
-    {{end}}
-  </div>
-</section>
-{{end}}
 {{end}}
 
 {{define "usage_monitor_alerts"}}
@@ -411,48 +453,122 @@
   <ul>
     {{range .MonitorAlerts}}<li><strong>{{.Name}}</strong> · {{.WorkerName}}</li>{{end}}
   </ul>
-  {{if ne .Section "sessions"}}<a href="/usage?view=sessions">Manage monitored sessions</a>{{end}}
+  {{if ne .Section "monitors"}}<a href="/usage?view=monitors">Manage subscription monitors</a>{{end}}
 </div>
 {{end -}}
 {{end}}
 
+{{define "usage_monitor_help"}}
+{{$p := .}}
+  <h3>How monitoring works</h3>
+  <p>The Hub checks monitors about every five minutes. It skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
+  <p>An eligible Claude Code subscription session may get <q>{{$p.MonitorPrompt}}</q> The Worker requires a signed-in, shared session with no attached client and a verified empty prompt. A turn can consume quota for the conversation context as well as the reply. You can keep working in the session with your existing sharing settings.</p>
+  <p>Harness updates are optional. The Worker can restart an idle native Claude Code session or a dedicated Codex monitor. A standard Codex conversation continues running its current version until you restart it.</p>
+{{end}}
+
+{{define "usage_monitors"}}
+{{$p := .}}
+<section aria-labelledby="usage-monitored-h">
+  <h2 id="usage-monitored-h">Monitored sessions <span class="usage-count">{{len $p.SavedMonitors}}</span></h2>
+  {{if $p.SavedMonitors}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-saved-monitors" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-secondary" data-sort="text">Quota monitoring</th><th scope="col" class="usage-wide">Harness updates</th><th scope="col">Actions</th></tr></thead>
+    <tbody>{{range $p.SavedMonitors}}{{template "usage_monitor_row" ($p.MonitorForm .)}}{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted usage-empty">No sessions are monitored. Choose one below to start.</p>{{end}}
+</section>
+<section aria-labelledby="usage-available-h">
+  <h2 id="usage-available-h">Available sessions <span class="usage-count">{{len $p.CandidateMonitors}}</span></h2>
+  {{if $p.CandidateMonitors}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-available-monitors" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-wide">Monitoring mode</th><th scope="col">Actions</th></tr></thead>
+    <tbody>{{range $p.CandidateMonitors}}{{template "usage_monitor_row" ($p.MonitorForm .)}}{{end}}</tbody>
+  </table></div>
+  <p class="muted usage-empty" id="usage-candidates-no-match" hidden>No available sessions on this page match your search.</p>
+  {{else}}<p class="muted usage-empty">No other sessions are available to monitor on this page.</p>{{end}}
+</section>
+{{end}}
+
+{{define "usage_monitor_row"}}
+{{$p := .Page}}{{$m := .Monitor}}
+<tr data-key="monitor-{{$m.WorkerID}}-{{$m.SessionID}}" tabindex="-1"{{if $m.CanMark}} data-usage-candidate="{{$m.Name}} {{$m.WorkerName}} {{$p.Harness $m.Harness}} {{$m.NativeLabel}}"{{end}}>
+  <th scope="row"><span class="usage-primary">{{$m.Name}}</span><small class="usage-dim">{{$m.WorkerName}}</small><span class="usage-mobile-identity">{{$p.Harness $m.Harness}}<span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span>{{if $m.Revision}}<small class="usage-dim">{{$m.StatusLabel}}</small>{{end}}</span>{{if $m.CanMark}}<small class="usage-tablet-identity">{{$m.ShortMode}}</small>{{end}}</th>
+  <td class="usage-secondary"><span class="usage-primary">{{$p.Harness $m.Harness}}</span><span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span></td>
+  {{if $m.Revision}}
+  <td class="usage-secondary">{{$m.StatusLabel}}</td>
+  <td class="usage-wide">
+    {{if or $m.CanMaintain $m.AutoUpdate}}
+    <form class="usage-auto-inline" method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-trigger="change" hx-target="#usage-result" hx-disabled-elt="find input[type=checkbox]">
+      {{template "usage_form_state" $p}}{{template "usage_monitor_target" $m}}
+      <input type="hidden" name="monitor_action" value="maintenance">
+      <label class="usage-check"><input type="checkbox" name="monitor_auto_update" value="yes" data-control="quick-update"{{if $m.AutoUpdate}} checked{{end}}>Auto-update and restart<span class="sr-only"> when idle for {{$m.Name}} on {{$m.WorkerName}}</span></label>
+    </form>
+    {{if $m.AutoUpdate}}<small class="usage-dim">{{$m.MaintenanceLabel}}</small>
+    {{if $m.RunningVersion}}<small class="usage-dim">Running {{$m.RunningVersion}}{{if and $m.AvailableVersion (ne $m.AvailableVersion $m.RunningVersion)}} · Available {{$m.AvailableVersion}}{{end}}</small>{{end}}{{end}}
+    {{else}}<span class="usage-dim">Unavailable for this session</span>{{end}}
+  </td>
+  {{else}}<td class="usage-wide"><span title="{{$m.Mode}}">{{$m.ShortMode}}</span></td>{{end}}
+  <td class="usage-actions"><div class="usage-row-actions">
+    {{template "usage_monitor" .}}
+    {{$id := printf "usage-monitor-details-%s-%s" $m.WorkerID $m.SessionID}}
+    <button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="{{$id}}">{{if $m.Revision}}Updates{{else}}Details{{end}}<span class="sr-only"> for {{$m.Name}}</span></button>
+    </div>
+    <article class="usage-details" popover id="{{$id}}" aria-labelledby="title-{{$id}}">
+      <header class="usage-detail-head"><h3 id="title-{{$id}}">{{$m.Name}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="{{$id}}" popovertargetaction="hide">Close</button></header>
+      <p class="muted">{{$m.WorkerName}} · {{$p.Harness $m.Harness}} · {{$p.NativeAccount $m.NativeLabel}}</p>
+      {{if $m.Revision}}
+      <p><strong>Quota monitoring</strong> · {{$m.StatusLabel}}</p>
+      {{if or $m.LastCheck $m.LastEvidence $m.LastPrompt $m.NextCheck}}
+      <dl class="usage-facts">
+        {{if $m.LastCheck}}<div><dt>Last monitor check</dt><dd>{{$p.At $m.LastCheck}}</dd></div>{{end}}
+        {{if $m.LastEvidence}}<div><dt>Last quota reading</dt><dd>{{$p.At $m.LastEvidence}}</dd></div>{{end}}
+        {{if $m.LastPrompt}}<div><dt>Last refresh attempt</dt><dd>{{$p.At $m.LastPrompt}}</dd></div>{{end}}
+        {{if $m.NextCheck}}<div><dt>Next eligible check</dt><dd>{{$p.At $m.NextCheck}}</dd></div>{{end}}
+      </dl>
+      {{end}}
+      <section class="usage-window" aria-labelledby="maintenance-{{$id}}">
+        <h4 id="maintenance-{{$id}}">Harness maintenance</h4>
+        <p>{{$m.MaintenanceLabel}}</p>
+        {{if or $m.RunningVersion $m.AvailableVersion $m.LastUpdateCheck}}
+        <dl class="usage-facts">{{if $m.RunningVersion}}<div><dt>Running version</dt><dd>{{$m.RunningVersion}}</dd></div>{{end}}{{if $m.AvailableVersion}}<div><dt>Available version</dt><dd>{{$m.AvailableVersion}}</dd></div>{{end}}{{if $m.LastUpdateCheck}}<div><dt>Last maintenance check</dt><dd>{{$p.At $m.LastUpdateCheck}}</dd></div>{{end}}</dl>
+        {{end}}
+        {{if or $m.CanMaintain $m.AutoUpdate}}
+        <form class="usage-maintenance-form" method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button">
+          {{template "usage_form_state" $p}}{{template "usage_monitor_target" $m}}
+          <input type="hidden" name="monitor_action" value="maintenance">
+          <label class="usage-check" for="auto-{{$id}}"><input id="auto-{{$id}}" type="checkbox" name="monitor_auto_update" value="yes" data-control="auto-update" aria-describedby="auto-help-{{$id}}"{{if $m.AutoUpdate}} checked{{end}}>Update and restart this harness automatically</label>
+          <p class="help" id="auto-help-{{$id}}">The Worker updates supported user installations. {{if eq $m.Harness "codex"}}A dedicated Codex monitor restarts when idle. An ordinary Codex conversation keeps running until you restart it.{{else}}A verified idle Claude Code session can restart and resume the same conversation.{{end}}</p>
+          <button type="submit" class="btn btn-secondary usage-compact" data-control="save-maintenance">Save maintenance setting</button>
+        </form>
+        {{else}}<p class="muted">Automatic updates require an eligible subscription session and a Worker that supports harness maintenance.</p>{{end}}
+      </section>
+      {{else}}<p>{{$m.Mode}}</p>{{end}}
+    </article>
+  </td>
+</tr>
+{{end}}
+
+{{define "usage_monitor_target"}}
+<input type="hidden" name="monitor_worker" value="{{.WorkerID}}">
+<input type="hidden" name="monitor_session" value="{{.SessionID}}">
+{{if .Revision}}<input type="hidden" name="monitor_revision" value="{{.Revision}}">{{end}}
+<input type="hidden" name="monitor_account" value="{{.AccountID}}">
+<input type="hidden" name="monitor_binding" value="{{.Binding}}">
+{{end}}
+
 {{define "usage_monitor"}}
-{{$p := .Page}}
-{{$m := .Monitor}}
-<div class="usage-window usage-monitor" id="usage-monitor-{{$m.SessionID}}">
-  <div class="usage-monitor-copy">
-    {{if $m.Revision}}
-    <p><strong>Marked for monitoring</strong> · {{$m.StatusLabel}}</p>
-    {{else}}
-    <p>{{$m.Mode}}</p>
-    {{end}}
-  </div>
-  {{if or $m.CanMark $m.Revision}}
-  <form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-swap="innerHTML show:top" hx-disabled-elt="find button">
-    {{template "usage_form_state" $p}}
-    <input type="hidden" name="monitor_worker" value="{{$m.WorkerID}}">
-    <input type="hidden" name="monitor_session" value="{{$m.SessionID}}">
-    {{if $m.Revision}}
-    <input type="hidden" name="monitor_revision" value="{{$m.Revision}}">
-    <input type="hidden" name="monitor_action" value="disable">
-    <button type="submit" class="btn btn-secondary">Stop monitoring<span class="sr-only"> {{$m.Name}}</span></button>
-    {{else}}
-    <input type="hidden" name="monitor_account" value="{{$m.AccountID}}">
-    <input type="hidden" name="monitor_binding" value="{{$m.Binding}}">
-    <input type="hidden" name="monitor_action" value="enable">
-    <button type="submit" class="btn btn-secondary">Mark for monitoring<span class="sr-only"> {{$m.Name}}</span></button>
-    {{end}}
-  </form>
+{{$p := .Page}}{{$m := .Monitor}}
+<form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button" data-usage-monitor-form>
+  {{template "usage_form_state" $p}}
+  {{if $m.Revision}}
+  <input type="hidden" name="monitor_worker" value="{{$m.WorkerID}}"><input type="hidden" name="monitor_session" value="{{$m.SessionID}}"><input type="hidden" name="monitor_revision" value="{{$m.Revision}}">
+  <input type="hidden" name="monitor_action" value="disable">
+  <button type="submit" class="btn btn-secondary usage-compact" data-control="stop-monitor">Stop monitoring<span class="sr-only"> {{$m.Name}}</span></button>
+  {{else}}
+  {{template "usage_monitor_target" $m}}<input type="hidden" name="monitor_action" value="enable">
+  <button type="submit" class="btn usage-compact" data-control="start-monitor">Start monitoring<span class="sr-only"> {{$m.Name}}</span></button>
   {{end}}
-  {{if or $m.LastCheck $m.LastEvidence $m.LastPrompt $m.NextCheck}}
-  <dl class="usage-facts">
-    {{if $m.LastCheck}}<div><dt>Last monitor check</dt><dd>{{$p.At $m.LastCheck}}</dd></div>{{end}}
-    {{if $m.LastEvidence}}<div><dt>Last quota reading</dt><dd>{{$p.At $m.LastEvidence}}</dd></div>{{end}}
-    {{if $m.LastPrompt}}<div><dt>Last refresh attempt</dt><dd>{{$p.At $m.LastPrompt}}</dd></div>{{end}}
-    {{if $m.NextCheck}}<div><dt>Next eligible check</dt><dd>{{$p.At $m.NextCheck}}</dd></div>{{end}}
-  </dl>
-  {{end}}
-</div>
+</form>
 {{end}}
 
 {{define "usage_counters"}}
@@ -465,18 +581,19 @@
 {{$p := .}}
 <section aria-labelledby="usage-events-h">
   <h2 id="usage-events-h">Session activity</h2>
-  <div class="usage-stack">
-    {{range $p.Rows.Events}}
-    <article class="panel">
-      <div class="usage-heading"><h3>{{$p.Label .Kind}}</h3><span class="muted">{{$p.Millis .ObservedAt}}</span></div>
-      <dl class="usage-facts">
-        <div><dt>Worker</dt><dd>{{$p.WorkerName .WorkerID}}</dd></div>
-        <div><dt>Session ID</dt><dd><code>{{.SessionID}}</code></dd></div>
-        <div><dt>Source</dt><dd>{{.Source}}</dd></div>
-      </dl>
-    </article>
-    {{else}}<p class="muted">No activity observations match these filters.</p>{{end}}
-  </div>
+  {{if $p.Rows.Events}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-activity" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Activity</th><th scope="col" class="usage-secondary" data-sort="text">Worker</th><th scope="col" data-sort="number">Observed</th><th scope="col" class="usage-secondary" data-sort="text">Session</th><th scope="col" class="usage-wide">Source</th><th scope="col">Details</th></tr></thead>
+    <tbody>{{range $i, $r := $p.Rows.Events}}<tr><th scope="row"><span class="usage-primary">{{$p.Label .Kind}}</span><small class="usage-mobile-identity">{{$p.WorkerName .WorkerID}}{{with .SessionName}} · {{.}}{{end}}</small></th><td class="usage-secondary">{{$p.WorkerName .WorkerID}}</td><td data-sort-value="{{.ObservedAt}}">{{$p.ShortTime .ObservedAt}}</td><td class="usage-secondary"><span class="usage-identity">{{or .SessionName "Session unavailable"}}</span></td><td class="usage-wide">{{.Source}}</td>
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" popovertarget="event-detail-{{$i}}">Details<span class="sr-only"> for {{$p.Label .Kind}} on {{$p.WorkerName .WorkerID}}</span></button>
+        <article class="usage-details" popover id="event-detail-{{$i}}" aria-labelledby="event-title-{{$i}}">
+          <header class="usage-detail-head"><h3 id="event-title-{{$i}}">{{$p.Label .Kind}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="event-detail-{{$i}}" popovertargetaction="hide">Close</button></header>
+          <dl class="usage-facts"><div><dt>Worker</dt><dd>{{$p.WorkerName .WorkerID}}</dd></div><div><dt>Observed</dt><dd>{{$p.Millis .ObservedAt}}</dd></div><div><dt>Session ID</dt><dd><code>{{.SessionID}}</code></dd></div><div><dt>Source</dt><dd>{{.Source}}</dd></div></dl>
+        </article>
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No activity observations match these filters.</p>{{end}}
 </section>
 {{end}}
 
@@ -485,18 +602,23 @@
 <section aria-labelledby="usage-history-h">
   <h2 id="usage-history-h">Hourly session snapshots</h2>
   <p class="muted">Each row shows the latest totals for that session in the hour. Use differences between snapshots to compare changes over time.</p>
-  <div class="usage-stack">
-    {{range $p.Rows.History}}
-    <article class="panel">
-      <div class="usage-heading"><h3>{{$p.WorkerName .WorkerID}}</h3><span class="muted">Hour starting {{$p.Millis .Hour}}</span></div>
-      <dl class="usage-facts">
-        <div><dt>Session ID</dt><dd><code>{{.SessionID}}</code></dd></div>
-        <div><dt>Observed</dt><dd>{{$p.Millis .ObservedAt}}</dd></div>
-      </dl>
-      {{template "usage_counters" ($p.Counters .Counters)}}
-    </article>
-    {{else}}<p class="muted">No hourly snapshots match these filters.</p>{{end}}
-  </div>
+  {{if $p.Rows.History}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-hourly" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Session</th><th scope="col" data-sort="number">Hour (UTC)</th><th scope="col" class="usage-wide" data-sort="number">Observed</th><th scope="col" class="usage-secondary usage-numeric" data-sort="number">Input tokens</th><th scope="col" class="usage-secondary usage-numeric" data-sort="number">Output tokens</th><th scope="col">Details</th></tr></thead>
+    <tbody>{{range $i, $r := $p.Rows.History}}<tr>
+      <th scope="row"><span class="usage-primary">{{or .SessionName "Session unavailable"}}</span><small class="usage-dim">{{$p.WorkerName .WorkerID}}</small></th>
+      <td data-sort-value="{{.Hour}}">{{$p.ShortTime .Hour}}</td><td class="usage-wide" data-sort-value="{{.ObservedAt}}">{{$p.ShortTime .ObservedAt}}</td>
+      <td class="usage-secondary usage-numeric" data-sort-value="{{with .Counters.InputTokens}}{{.}}{{end}}">{{$p.Number .Counters.InputTokens}}</td>
+      <td class="usage-secondary usage-numeric" data-sort-value="{{with .Counters.OutputTokens}}{{.}}{{end}}">{{$p.Number .Counters.OutputTokens}}</td>
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" popovertarget="hour-detail-{{$i}}">Totals<span class="sr-only"> for {{$p.WorkerName .WorkerID}} {{$p.Millis .Hour}}</span></button>
+        <article class="usage-details" popover id="hour-detail-{{$i}}" aria-labelledby="hour-title-{{$i}}">
+          <header class="usage-detail-head"><h3 id="hour-title-{{$i}}">{{$p.WorkerName .WorkerID}} · {{$p.Millis .Hour}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="hour-detail-{{$i}}" popovertargetaction="hide">Close</button></header>
+          <p class="muted">Observed {{$p.Millis .ObservedAt}} · Session ID <code>{{.SessionID}}</code></p>{{template "usage_counters" ($p.Counters .Counters)}}
+        </article>
+      </td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No hourly snapshots match these filters.</p>{{end}}
 </section>
 {{end}}
 
@@ -508,27 +630,35 @@
 {{end}}
 
 {{define "usage_destination"}}
-<label class="field">Destination
-  <select name="bucket">
-    <option value="">Unassigned</option>
+<label class="field">Destination bucket
+  <select name="bucket" required>
+    <option value="" disabled selected>Choose a bucket</option>
+    <option value="__unassigned__">Unassigned</option>
     {{range .Buckets}}{{if eq .Kind $.Kind}}<option value="{{.ID}}">{{.Label}}{{if eq .Visibility "hub"}} (shown to everyone){{end}}</option>{{end}}{{end}}
   </select>
 </label>
 {{end}}
 
+{{define "usage_select_all"}}<input type="checkbox" data-usage-select-all aria-label="Select all rows on this page">{{end}}
+
 {{define "usage_assignment"}}
-<div class="panel usage-assignment">
-  <h3>Move to a token bucket</h3>
+<div class="usage-assignment">
+  <button type="button" class="btn btn-secondary usage-compact" id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>Move to bucket</button>
+  <div class="usage-batch notice notice-info" id="usage-batch" hidden>
+  <h3>Move to bucket</h3>
   <form id="usage-selected" class="usage-fields" method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
     {{template "usage_form_state" .}}
     <input type="hidden" name="action" value="assign">
     <input type="hidden" name="kind" value="{{.Kind}}">
     <input type="hidden" name="selection" value="selected">
     {{template "usage_destination" .}}
-    <button type="submit" class="btn btn-secondary">Move selected rows</button>
+    <span class="usage-selected-count" id="usage-selected-count" role="status">0 selected</span>
+    <button type="submit" class="btn" id="usage-batch-submit" disabled>Move selected rows</button>
+    <button type="button" class="btn btn-secondary" id="usage-batch-cancel">Cancel</button>
   </form>
-  <details class="usage-window">
-    <summary>Move all from a Worker or across all Workers</summary>
+  </div>
+  <details class="usage-move-all" data-usage-protect>
+    <summary>Move in bulk</summary>
     <p class="help">These moves apply across every page and bucket, including previously assigned members.</p>
     <form class="usage-fields" method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
       {{template "usage_form_state" .}}
@@ -556,50 +686,11 @@
 
 {{define "usage_buckets"}}
 {{$p := .}}
-{{if $p.Private}}
-{{if $p.Admin}}
-<section aria-labelledby="domain-slots-h" class="usage-domain">
-  <h2 id="domain-slots-h">Shown on all Workers</h2>
-  <p class="muted">Two slots are shared by every administrator. The last change wins. Any administrator can clear a slot.</p>
-  {{if $p.DomainUnavailable}}<p class="notice notice-warn">The Hub-wide slots could not be read right now.</p>{{end}}
-  <div class="usage-cards">
-    {{range $p.DomainSlots}}
-    <article class="panel">
-      <div class="usage-heading"><h3>{{.Title}}</h3><span class="badge">{{if .Held}}Published{{else}}Empty{{end}}</span></div>
-      {{if .Held}}
-      <dl class="usage-facts">
-        <div><dt>Bucket</dt><dd>{{.Slot.Label}}</dd></div>
-        <div><dt>Published by</dt><dd>{{.Slot.PublisherName}}</dd></div>
-        <div><dt>Last changed</dt><dd>{{.Updated}}</dd></div>
-      </dl>
-      <form method="post" action="/usage/nominate" hx-post="/usage/nominate" hx-target="#usage-result" hx-disabled-elt="find button">
-        {{template "usage_form_state" $p}}
-        <input type="hidden" name="action" value="clear"><input type="hidden" name="scope" value="domain"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="bucket" value="{{.Slot.BucketID}}">
-        <button type="submit" class="btn btn-secondary">Clear this slot</button>
-      </form>
-      {{else}}<p class="muted">No bucket is shown on all Workers for this kind.</p>{{end}}
-    </article>
-    {{end}}
-  </div>
-</section>
-{{end}}
-<section aria-labelledby="consent-h" class="usage-consent">
-  <h2 id="consent-h">Your publication consent</h2>
-  <p class="muted">This is separate from Worker monitoring. One switch decides whether usage that other people publish may include observations of your own sessions and accounts. It is off unless you turn it on.</p>
-  <p class="muted">When it is on, three kinds of publication can include your observations. First, personal nominations of other people who may view your Workers: they can include your observations in a bucket they show on their own Workers. Second, domain nominations: an administrator can publish a bucket to every approved Worker of this Hub, including Workers of other people, and a one-source bucket can reveal that your usage is the only source. Third, shared buckets: a person who may view your Workers can make a bucket visible to everyone on this Hub, who then see its aggregate meters on the Usage page. On a Worker that runs as root, every local account on that computer can read the published copy. Turn it off to keep your observations out of other people's buckets, domain buckets and shared buckets; it does not affect the buckets you publish from your own observations.</p>
-  <form class="usage-fields" method="post" action="/usage/publication" hx-post="/usage/publication" hx-target="#usage-result" hx-disabled-elt="find button">
-    {{template "usage_form_state" $p}}
-    <span class="badge" data-tone="{{if $p.AllowRepublish}}warning{{else}}info{{end}}">{{if $p.AllowRepublish}}Allowed{{else}}Not allowed{{end}}</span>
-    {{if $p.AllowRepublish}}<input type="hidden" name="allow_republish" value="no"><button type="submit" class="btn btn-secondary">Stop allowing my usage in other people's published buckets</button>
-    {{else}}<input type="hidden" name="allow_republish" value="yes"><button type="submit" class="btn btn-secondary">Allow my usage in other people's published buckets</button>{{end}}
-  </form>
-</section>
-{{end}}
 <section aria-labelledby="buckets-h">
   <h2 id="buckets-h">Your token buckets</h2>
   {{if $p.Private}}
-  <p class="muted">A session or provider account can belong to one of your buckets. Choose rows in Sessions or Accounts to assign them. A bucket can be published as one slot per kind.</p>
-  <form class="panel usage-fields" method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
+  <p class="muted">A session or provider account can belong to one of your buckets. Use Move to bucket in Sessions or Accounts to assign rows. A bucket can be published as one slot per kind.</p>
+  <form class="usage-fields usage-create-bucket" method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
     {{template "usage_form_state" $p}}
     <input type="hidden" name="action" value="save">
     <label class="field">Bucket type
@@ -608,15 +699,18 @@
     <label class="field">Name <input name="label" maxlength="80" required></label>
     <button type="submit" class="btn">Create bucket</button>
   </form>
-  <div class="usage-cards">
-    {{range $p.BucketCards}}
-    {{$b := .Bucket}}
-    <article class="panel">
+  {{if $p.BucketCards}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-token-buckets" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Bucket</th><th scope="col" data-sort="text">Type</th><th scope="col" class="usage-secondary" data-sort="text">Visibility</th><th scope="col" class="usage-wide" data-sort="number">Display order</th><th scope="col">Actions</th></tr></thead>
+    <tbody>{{range $p.BucketCards}}{{$b := .Bucket}}<tr>
+      <th scope="row">{{$b.Label}}</th><td>{{.KindLabel}}</td><td class="usage-secondary">{{if eq $b.Visibility "hub"}}Shown to everyone{{else}}Private{{end}}</td><td class="usage-wide" data-sort-value="{{$b.Position}}">{{$b.Position}}</td>
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" popovertarget="bucket-details-{{$b.ID}}">Manage<span class="sr-only"> {{$b.Label}}</span></button>
+      <article class="usage-details" popover id="bucket-details-{{$b.ID}}" aria-labelledby="bucket-title-{{$b.ID}}">
+      <header class="usage-detail-head"><h3 id="bucket-title-{{$b.ID}}">{{$b.Label}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="bucket-details-{{$b.ID}}" popovertargetaction="hide">Close</button></header>
     <form method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
       {{template "usage_form_state" $p}}
       <input type="hidden" name="kind" value="{{$b.Kind}}">
       <input type="hidden" name="bucket" value="{{$b.ID}}">
-      <div class="usage-heading"><h3>{{$b.Label}}</h3><span class="badge">{{.KindLabel}}</span>{{if eq $b.Visibility "hub"}}<span class="badge" data-tone="warning">Shown to everyone</span>{{end}}</div>
       <div class="usage-fields">
         <label class="field">Name <input name="label" value="{{$b.Label}}" maxlength="80" required></label>
         <label class="field">Display order <input name="position" type="number" min="0" max="1000000" value="{{$b.Position}}"></label>
@@ -650,9 +744,10 @@
       {{template "usage_nominate" .Domain}}
     </div>
     {{end}}
-    </article>
-    {{else}}<p class="muted">No token buckets yet.</p>{{end}}
-  </div>
+      </article></td>
+    </tr>{{end}}</tbody>
+  </table></div>
+  {{else}}<p class="muted">No token buckets yet.</p>{{end}}
   <section aria-labelledby="preview-h" class="usage-preview">
     <h2 id="preview-h">Worker read-back preview</h2>
     <p class="muted">This is the document your Workers receive. Meters only: no session names, folders, account labels or member ids.</p>
@@ -669,6 +764,43 @@
   <p class="muted">Token buckets are available in your own signed-in account.</p>
   {{end}}
 </section>
+{{if $p.Private}}
+{{if $p.Admin}}
+<section aria-labelledby="domain-slots-h" class="usage-domain">
+  <h2 id="domain-slots-h">Shown on all Workers</h2>
+  <p class="muted">Two slots are shared by every administrator. The last change wins. Any administrator can clear a slot.</p>
+  {{if $p.DomainUnavailable}}<p class="notice notice-warn">The Hub-wide slots could not be read right now.</p>{{end}}
+  <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-domain-slots" data-sortable>
+    <thead><tr><th scope="col" data-sort="text">Slot</th><th scope="col" data-sort="text">Bucket</th><th scope="col" class="usage-secondary">Published by</th><th scope="col" class="usage-wide">Last changed</th><th scope="col">Action</th></tr></thead>
+    <tbody>{{range $p.DomainSlots}}<tr>
+      <th scope="row">{{.Title}}</th><td>{{if .Held}}{{.Slot.Label}}<small class="usage-tablet-identity">Updated {{.Updated}}</small><small class="usage-mobile-identity">Published by {{.Slot.PublisherName}}</small>{{else}}Empty{{end}}</td>
+      <td class="usage-secondary">{{if .Held}}{{.Slot.PublisherName}}{{else}}—{{end}}</td><td class="usage-wide">{{if .Held}}{{.Updated}}{{else}}—{{end}}</td>
+      <td class="usage-actions">{{if .Held}}
+      <form method="post" action="/usage/nominate" hx-post="/usage/nominate" hx-target="#usage-result" hx-disabled-elt="find button">
+        {{template "usage_form_state" $p}}
+        <input type="hidden" name="action" value="clear"><input type="hidden" name="scope" value="domain"><input type="hidden" name="kind" value="{{.Kind}}"><input type="hidden" name="bucket" value="{{.Slot.BucketID}}">
+        <button type="submit" class="btn btn-secondary usage-compact">Clear this slot</button>
+      </form>
+      {{end}}</td>
+    </tr>{{end}}</tbody>
+  </table></div>
+</section>
+{{end}}
+<section aria-labelledby="consent-h" class="usage-consent">
+  <h2 id="consent-h">Your publication consent</h2>
+  <p class="muted">This is separate from Worker monitoring. One switch decides whether usage that other people publish may include observations of your own sessions and accounts. It is off unless you turn it on.</p>
+  <details class="usage-aggregate"><summary>Who can see your published usage</summary>
+  <p class="muted">When it is on, three kinds of publication can include your observations. First, personal nominations of other people who may view your Workers: they can include your observations in a bucket they show on their own Workers. Second, domain nominations: an administrator can publish a bucket to every approved Worker of this Hub, including Workers of other people, and a one-source bucket can reveal that your usage is the only source. Third, shared buckets: a person who may view your Workers can make a bucket visible to everyone on this Hub, who then see its aggregate meters on the Usage page. On a Worker that runs as root, every local account on that computer can read the published copy. Turn it off to keep your observations out of other people's buckets, domain buckets and shared buckets; it does not affect the buckets you publish from your own observations.</p>
+  </details>
+  <form class="usage-fields" method="post" action="/usage/publication" hx-post="/usage/publication" hx-target="#usage-result" hx-disabled-elt="find button">
+    {{template "usage_form_state" $p}}
+    <span class="badge" data-tone="{{if $p.AllowRepublish}}warning{{else}}info{{end}}">{{if $p.AllowRepublish}}Allowed{{else}}Not allowed{{end}}</span>
+    {{if $p.AllowRepublish}}<input type="hidden" name="allow_republish" value="no"><button type="submit" class="btn btn-secondary">Stop allowing my usage in other people's published buckets</button>
+    {{else}}<input type="hidden" name="allow_republish" value="yes"><button type="submit" class="btn btn-secondary">Allow my usage in other people's published buckets</button>{{end}}
+  </form>
+</section>
+{{end}}
+
 {{end}}
 
 {{define "usage_nominate"}}
@@ -699,25 +831,19 @@
 {{else if .Empty}}<p class="muted">Nothing is published to your Workers yet. Publish a bucket above and its meters appear here.</p>
 {{else}}
 <p class="muted">Generated {{.Generated}}</p>
-<div class="usage-cards">
+<div class="usage-meter-slots">
   {{range .Slots}}
-  <article class="panel">
-    <div class="usage-heading"><h3>{{.Title}}</h3><span class="badge">{{.Scope}}</span></div>
-    {{range .Meters}}
-    <div class="usage-window">
-      <div class="usage-heading"><h4>{{.Label}}{{if .Headline}} <small>(headline)</small>{{end}}</h4><span class="badge" data-tone="{{if eq .Freshness "Fresh"}}info{{else}}warning{{end}}">{{.Freshness}}</span></div>
-      <dl class="usage-facts">
-        <div><dt>Remaining</dt><dd>{{.Remaining}}</dd></div>
-        <div><dt>Used</dt><dd>{{.Used}}</dd></div>
-        <div><dt>Unit</dt><dd>{{.Unit}}</dd></div>
-        <div><dt>Resets</dt><dd>{{.Reset}}</dd></div>
-        <div><dt>Pace</dt><dd>{{.Pace}}</dd></div>
-        <div><dt>Coverage</dt><dd>{{.Coverage}}</dd></div>
-      </dl>
-    </div>
-    {{else}}<p class="muted">No meters in this slot.</p>{{end}}
+  <section class="usage-meter-slot">
+    <div class="usage-heading"><h3>{{.Title}}</h3>{{if .Scope}}<span class="badge">{{.Scope}}</span>{{end}}</div>
+    {{if .Meters}}<div class="table-wrap usage-table-wrap"><table class="usage-table usage-meter-table">
+      <thead><tr><th scope="col">Limit</th><th scope="col" class="usage-numeric">Remaining</th><th scope="col" class="usage-numeric">Used</th><th scope="col" class="usage-secondary">Unit</th><th scope="col" class="usage-secondary">Resets</th><th scope="col" class="usage-wide">Pace</th><th scope="col" class="usage-wide">Coverage</th></tr></thead>
+      <tbody>{{range .Meters}}<tr>
+        <th scope="row">{{.Label}}{{if .Headline}} <small>(headline)</small>{{end}}<small class="usage-dim">{{.Freshness}}</small><small class="usage-tablet-identity">{{.Pace}} · {{.Coverage}}</small><small class="usage-mobile-identity">{{.Unit}} · Resets {{.Reset}}</small></th>
+        <td class="usage-numeric">{{.Remaining}}</td><td class="usage-numeric">{{.Used}}</td><td class="usage-secondary">{{.Unit}}</td><td class="usage-secondary">{{.Reset}}</td><td class="usage-wide">{{.Pace}}</td><td class="usage-wide">{{.Coverage}}</td>
+      </tr>{{end}}</tbody>
+    </table></div>{{else}}<p class="muted">No meters in this slot.</p>{{end}}
     {{if .Omitted}}<p class="help">{{.Omitted}} more limit groups did not fit.</p>{{end}}
-  </article>
+  </section>
   {{end}}
 </div>
 {{end}}

@@ -28,11 +28,14 @@ type HarnessEvent struct {
 }
 
 type HarnessState struct {
-	RuntimeKnown          bool // local-only completeness of the Claude runtime registry
-	SchedulesKnown        bool // local-only, known from the latest schedule projection
-	PendingSchedules      bool // local-only presence, without ids or schedule contents
-	ProcessPID            int  // local-only foreground correlation
+	RuntimeKnown          bool   // local-only completeness of the Claude runtime registry
+	SchedulesKnown        bool   // local-only, known from the latest schedule projection
+	PendingSchedules      bool   // local-only presence, without ids or schedule contents
+	ProcessPID            int    // local-only foreground correlation
+	ProcessBirth          string // local-only process generation
+	NativeID              string // grant-scoped conversation digest, local only
 	State, Reason, Source string
+	SessionStarted        time.Time // local-only native launch or resume evidence
 	LastEvent             time.Time
 	LastHeartbeat         time.Time // local-only proof that the status line is exporting
 }
@@ -262,6 +265,7 @@ func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness s
 	slices.Reverse(events)
 	state, ok := projectHarnessWithin(events, harness, now, maxAge, silence)
 	state.ProcessPID = latest.ProcessPID
+	state.ProcessBirth = latest.ProcessBirth
 	return state, ok, nil
 }
 
@@ -278,6 +282,7 @@ func projectHarnessWithin(events []HarnessEvent, harness string, now time.Time, 
 	var out HarnessState
 	out.Source = harness + "-hooks"
 	native := events[0].NativeID
+	out.NativeID = native
 	foreground, turn := "", ""
 	var fgAt, lastSeen time.Time
 	ended := false
@@ -291,6 +296,9 @@ func projectHarnessWithin(events []HarnessEvent, harness string, now time.Time, 
 			continue
 		}
 		lastSeen = e.At
+		if e.Kind == "session_start" {
+			out.SessionStarted = e.At
+		}
 		if e.Kind == "heartbeat" {
 			out.LastHeartbeat = e.At
 			continue

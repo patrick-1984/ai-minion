@@ -23,14 +23,21 @@ type storedUsageAccount struct {
 func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.UsageAccount, now time.Time, boundSource bool) error {
 	a.Provider = ops.UsageProvider(a.Provider)
 	a.Windows = ops.SubscriptionWindows(a)
-	nativeRead := a.Provider == "OpenAI" && a.AuthMode == "subscription" && (a.Source == "codex-account" || a.Source == "codex-app-server")
+	nativeRead := a.AuthMode == "subscription" && !a.CustomEndpoint && a.EndpointOrigin == "" &&
+		(a.Provider == "OpenAI" && (a.Source == "codex-account" || a.Source == "codex-app-server") ||
+			a.Provider == "Anthropic" && (a.Source == "claude-account" || a.Source == "claude-usage"))
+	nativeIdentity := a.AuthMode == "subscription" && (nativeRead || a.Provider == "Anthropic" && a.Source == "native-account")
+	if !nativeIdentity {
+		a.NativeLabel = ""
+	}
 	if a.SourceSessionID != "" {
 		a.SourceSessionID = ops.UsageID("hub-session", workerID, a.SourceSessionID)
 	}
-	if a.AuthMode == "subscription" && a.Source != "claude-statusline" && a.Source != "gemini-quota" && a.Source != "codex-app-server" {
+	if a.AuthMode == "subscription" && a.Source != "claude-statusline" && (a.Source != "claude-usage" || !nativeRead) && a.Source != "gemini-quota" && a.Source != "codex-app-server" {
 		a.Source = "native-account"
 		a.Windows = nil
 	}
+	discovery := a.Source == "native-account"
 	measurement := a
 	var preferredWorker, preferredSession string
 	err := tx.QueryRowContext(ctx, `SELECT coalesce(preferred_worker,''),preferred_session FROM usage_collectors WHERE account_id=?`, a.ID).Scan(&preferredWorker, &preferredSession)
@@ -59,15 +66,28 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 			login = old.Label
 		}
 	}
-	if a.Source == "native-account" && a.Label != "" {
+	if a.NativeLabel == "" {
+		a.NativeLabel = old.NativeLabel
+	}
+	if discovery && a.Label != "" && (nativeIdentity || old.NativeLabel == "") {
 		login = a.Label
-		if stored != "" && old.Source != "native-account" {
-			if _, err := tx.ExecContext(ctx, `UPDATE usage_accounts SET body=json_set(body,'$.label',?,'$.login_label',?) WHERE worker_id=? AND account_id=?`, a.Label, a.Label, workerID, a.ID); err != nil {
-				return err
-			}
-		}
-	} else if a.Source != "native-account" && login != "" {
+	} else if login != "" {
 		a.Label = login
+	}
+	// A discovery can refresh the display identity without replacing the
+	// quota observation selected for this account.
+	if discovery && stored != "" && old.Source != "native-account" &&
+		(login != old.LoginLabel || a.NativeLabel != old.NativeLabel) {
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_accounts SET body=json_set(body,'$.label',?,'$.login_label',?,'$.native_label',?) WHERE worker_id=? AND account_id=?`,
+			a.Label, login, a.NativeLabel, workerID, a.ID); err != nil {
+			return err
+		}
+	}
+	// Date each returned window before combining it with older ones.
+	// An unrelated or repeated reading cannot restore a carried limit.
+	ops.DateClaudeWindows(&a, &old.UsageAccount)
+	if a.Source == "claude-usage" {
+		measurement = a
 	}
 	// Status-line limits merge per window with the stored reading of this
 	// Worker (the later reset wins, then the higher percentage) instead of
@@ -84,7 +104,8 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO usage_accounts(worker_id,account_id,observed_at,body,can_poll) VALUES(?,?,?,?,?)
 	 ON CONFLICT(worker_id,account_id) DO UPDATE SET observed_at=excluded.observed_at,body=excluded.body,can_poll=max(usage_accounts.can_poll,excluded.can_poll)
-	 WHERE (excluded.observed_at>usage_accounts.observed_at OR ?) AND
+	 WHERE (excluded.observed_at>usage_accounts.observed_at OR ? OR
+	    (json_extract(usage_accounts.body,'$.source')='native-account' AND json_extract(excluded.body,'$.source')<>'native-account')) AND
 	  (json_extract(excluded.body,'$.source')<>'native-account' OR json_extract(usage_accounts.body,'$.source')='native-account')`, workerID, a.ID, a.ObservedAt, string(b), nativeRead, merged)
 	if err == nil && nativeRead {
 		_, err = tx.ExecContext(ctx, `UPDATE usage_accounts SET can_poll=1 WHERE worker_id=? AND account_id=? AND can_poll=0`, workerID, a.ID)
@@ -106,27 +127,37 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	return err
 }
 
-type UsageLease struct{ ID, AccountID, WorkerID, OwnerID string }
+type UsageLease struct{ ID, AccountID, WorkerID, OwnerID, Provider string }
 
 // ClaimUsagePoll puts a short cross-Worker lease on a due native query. Two
 // Workers seeing the same login cannot both claim it. A crash consumes the
 // five-minute interval even if the provider received a request before failure.
-func (s *Store) ClaimUsagePoll(ctx context.Context, workerID, owner string, now time.Time) (lease UsageLease, err error) {
+func (s *Store) ClaimUsagePoll(ctx context.Context, workerID, owner string, now time.Time) (UsageLease, error) {
+	return s.ClaimUsagePollFor(ctx, workerID, owner, now, false)
+}
+
+// ClaimUsagePollFor only admits a Claude account on a compatible connection.
+// Its fallback paths never ask an older Worker to probe an unknown profile.
+func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
-		var account string
-		err := tx.QueryRowContext(ctx, `SELECT c.account_id FROM usage_collectors c
+		var account, provider string
+		err := tx.QueryRowContext(ctx, `SELECT c.account_id,json_extract(a.body,'$.provider') FROM usage_collectors c
 		 JOIN usage_accounts a ON a.account_id=c.account_id AND a.worker_id=? JOIN workers w ON w.id=a.worker_id
 		 WHERE w.owner_id=? AND w.approval='approved' AND a.can_poll=1 AND c.preferred_session=''
 		   AND (c.preferred_worker IS NULL OR c.preferred_worker=w.id) AND c.next_due<=? AND c.lease_until<=?
-		   AND json_extract(a.body,'$.provider')='OpenAI' AND json_extract(a.body,'$.auth_mode')='subscription'
-		 ORDER BY c.requested DESC,c.next_due,c.account_id LIMIT 1`, workerID, owner, now.UnixMilli(), now.UnixMilli()).Scan(&account)
+		   AND (json_extract(a.body,'$.provider')='OpenAI' OR (? AND json_extract(a.body,'$.provider')='Anthropic'
+		       AND EXISTS (SELECT 1 FROM usage_sessions active WHERE active.worker_id=w.id AND active.ended_at IS NULL
+		         AND json_extract(active.body,'$.harness')='claude' AND json_extract(active.body,'$.auth_mode')='subscription'
+		         AND json_extract(active.body,'$.account_id')=a.account_id)))
+		   AND json_extract(a.body,'$.auth_mode')='subscription'
+		 ORDER BY c.requested DESC,c.next_due,c.account_id LIMIT 1`, workerID, owner, now.UnixMilli(), now.UnixMilli(), claude).Scan(&account, &provider)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		lease = UsageLease{ID: NewID(), AccountID: account, WorkerID: workerID, OwnerID: owner}
+		lease = UsageLease{ID: NewID(), AccountID: account, WorkerID: workerID, OwnerID: owner, Provider: provider}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_collectors SET active_worker=?,lease_id=?,lease_until=?,next_due=?,last_probe=?,requested=0,hide_previous_schedule=0,status='querying' WHERE account_id=?`, workerID, lease.ID, now.Add(time.Minute).UnixMilli(), now.Add(5*time.Minute).UnixMilli(), now.UnixMilli(), account)
 		return err
 	})
@@ -141,8 +172,11 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 		if err := r.Check(now); err != nil {
 			return err
 		}
-		if a.ID != lease.AccountID {
+		if a.ID != lease.AccountID || a.Provider != lease.Provider {
 			return ErrNotFound
+		}
+		if lease.Provider == "Anthropic" && !validClaudeQuota(*a, now) {
+			a, status = nil, "unavailable"
 		}
 	}
 	switch status {
@@ -171,6 +205,18 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 				return err
 			}
 			if status == "ready" {
+				if lease.Provider == "Anthropic" {
+					// Only the saved, possibly de-duplicated provider time is
+					// visible to the monitor. Never restamp a cached measurement.
+					var observed int64
+					if err := tx.QueryRowContext(ctx, `SELECT observed_at FROM usage_accounts
+						WHERE worker_id=? AND account_id=?`, lease.WorkerID, lease.AccountID).Scan(&observed); err != nil {
+						return err
+					}
+					v := *a
+					v.ObservedAt = observed
+					a = &v
+				}
 				if err := recordNativeMonitorEvidence(ctx, tx, lease, *a, now); err != nil {
 					return err
 				}
@@ -261,7 +307,7 @@ func (s *Store) SetUsageCollector(ctx context.Context, workers []ops.WorkerInfo,
 		if capable && a.SessionID == "" {
 			result.Mode = "native_background"
 		}
-		err = tx.QueryRowContext(ctx, `SELECT coalesce(active_worker,''),status,CASE WHEN hide_previous_schedule=0 THEN nullif(next_due,0) END,last_success FROM usage_collectors WHERE account_id=?`, a.AccountID).Scan(&result.ActiveWorker, &result.Status, &result.NextDue, &result.LastSuccess)
+		err = tx.QueryRowContext(ctx, `SELECT coalesce(active_worker,''),status,CASE WHEN hide_previous_schedule=0 THEN nullif(next_due,0) END,last_success,CASE WHEN hide_previous_schedule=0 THEN nullif(last_probe,0) END FROM usage_collectors WHERE account_id=?`, a.AccountID).Scan(&result.ActiveWorker, &result.Status, &result.NextDue, &result.LastSuccess, &result.LastProbe)
 		return err
 	})
 	return result, err

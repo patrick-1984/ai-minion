@@ -8,14 +8,27 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
 
-var monitorClaudeProviderEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+type monitorProcess struct {
+	processHome          string
+	pid                  int
+	birth, profile, home string
+}
+
+func (p monitorProcess) binding(s term.Session, pane term.PaneRef, harness string) string {
+	if p.pid <= 0 || p.birth == "" || p.profile == "" || s.Instance == "" || s.HostID == "" || pane.ID == "" {
+		return ""
+	}
+	return ops.UsageID("usage-monitor", s.Instance, pane.ID, strconv.Itoa(pane.PID), harness, p.birth, p.profile, p.home)
+}
 
 // readMonitorProcess verifies a same-user process and takes profile and access
 // evidence from its own environment. The profile remains identifiable after a
@@ -45,17 +58,25 @@ func readMonitorProcess(harness string, pid int) (monitorProcess, string) {
 		return monitorProcess{}, "unavailable"
 	}
 	p := monitorProcess{pid: pid, birth: birth, profile: profile}
+	if home := envLookup(env, "HOME"); filepath.IsAbs(home) {
+		p.processHome = filepath.Clean(home)
+	}
 	if harness == "claude" {
 		if envLookup(env, override) == "" {
 			p.home = filepath.Dir(profile)
 		}
 		src, _ := procClaudeSrc(dir)
 		key, custom, routed := claudeAccessConfig(env, profile, src)
-		if src.Cwd == "" || key || custom || routed || hasMonitorEnv(raw, monitorClaudeProviderEnv...) {
+		if src.Cwd == "" || key || custom || routed || hasMonitorEnv(raw, claudeProviderEnv...) {
 			return monitorProcess{}, "unsupported"
 		}
-	} else if hasMonitorEnv(raw, "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL") || codexMonitorOverride(profile, args) {
-		return monitorProcess{}, "unsupported"
+	} else {
+		if hasMonitorEnv(raw, "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL") || codexMonitorOverride(profile, args) {
+			return monitorProcess{}, "unsupported"
+		}
+		if p.processHome == "" {
+			return monitorProcess{}, "unavailable"
+		}
 	}
 	return p, ""
 }
@@ -124,11 +145,8 @@ func monitorExporterEnabled(p monitorProcess) bool {
 // Codex command-line config or a custom provider can override the native
 // login for model calls. Leave those configurations passive.
 func codexMonitorOverride(profile string, args []string) bool {
-	for _, arg := range args[1:] {
-		name, _, _ := strings.Cut(arg, "=")
-		if name == "--oss" || name == "--profile" || name == "--config" || strings.HasPrefix(name, "-c") || strings.HasPrefix(name, "-p") {
-			return true
-		}
+	if codexProcessOverride(args) {
+		return true
 	}
 	path := filepath.Join(profile, "config.toml")
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -159,7 +177,7 @@ func nativeMonitorStatus(ctx context.Context, target ops.UsageMonitorTarget, p m
 	var ok bool
 	switch target.Harness {
 	case "claude":
-		n, read := readClaudeAuth(probe, p.profile, &ClaudeUsageProfile{Dir: p.profile, Home: p.home}, monitorClaudeProviderEnv...)
+		n, read := readClaudeAuth(probe, p.profile, &ClaudeUsageProfile{Dir: p.profile, Home: p.home, processHome: p.processHome})
 		if !read || n.LoggedIn == nil {
 			return "unavailable"
 		}
@@ -175,7 +193,7 @@ func nativeMonitorStatus(ctx context.Context, target ops.UsageMonitorTarget, p m
 		account, ok = subscriptionAccount("Anthropic", n, time.Now().UnixMilli())
 	case "codex":
 		var err error
-		account, err = codexAccountWith(probe, p.profile, func(pipe codexStatusPipe) (ops.UsageAccount, error) {
+		account, err = codexAccountWith(probe, p.profile, p.processHome, func(pipe codexStatusPipe) (ops.UsageAccount, error) {
 			return readCodexAccountStatus(pipe, "", time.Now(), true)
 		})
 		if err != nil {

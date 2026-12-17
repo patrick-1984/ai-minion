@@ -5,13 +5,19 @@ package cli
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 )
 
 func TestActiveProfileInstallWithoutWorkerProfiles(t *testing.T) {
@@ -147,5 +153,140 @@ func TestActiveClaudeCallbackKeepsProfileModesSeparate(t *testing.T) {
 		if (last.AccountID == account) != tc.want {
 			t.Errorf("%s attributed to %q, want account: %t", tc.name, last.AccountID, tc.want)
 		}
+	}
+}
+
+func TestAutoClaudeExporterKeepsMeasuredWindowsOnlyInCurrentScope(t *testing.T) {
+	st, en := claudeFixtureEnrollment(t, true)
+	grant, err := st.UsageGrantID(t.Context(), en.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, profile := t.TempDir(), t.TempDir()
+	credentials := filepath.Join(profile, ".credentials.json")
+	if err := os.WriteFile(credentials, []byte(`{"fixture":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	program := filepath.Join(t.TempDir(), "claude")
+	if err := os.Symlink("/bin/sh", program); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	process := exec.CommandContext(ctx, program, "-c", "printf ready; read -r ignored")
+	process.Dir = home
+	process.Env = []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + profile, "PATH=/usr/bin:/bin"}
+	stdin, err := process.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := process.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := process.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = stdin.Close()
+		_ = process.Wait()
+	})
+	var ready [5]byte
+	if _, err := io.ReadFull(stdout, ready[:]); err != nil || string(ready[:]) != "ready" {
+		t.Fatalf("synthetic process did not start: %v", err)
+	}
+
+	pid := process.Process.Pid
+	birth := agentdetect.ProcessBirth(pid)
+	created := time.Now().Add(-time.Minute).Unix()
+	const pane = "%8"
+	scope := agent.ClaudeQuotaScope(pid, birth, profile, pane, created)
+	if scope == "" {
+		t.Fatal("could not attest synthetic pane and credentials")
+	}
+	if err := os.WriteFile(filepath.Join(profile, ".claude.json"), []byte(`{"fixture":"updated settings"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if agent.ClaudeQuotaScope(pid, birth, profile, pane, created) != scope {
+		t.Fatal("changing regular profile metadata invalidated the credential scope")
+	}
+	account := ops.UsageID("subscription", "Anthropic", "synthetic-claude", "")
+	manifest := claudeUsageIntegration{StateDir: st.Dir(), Grant: claudeUsageGrant(grant), Account: account,
+		Auto: true, AutoProfileMode: claudeProfileOverride, Plan: "max"}
+	lookup := func(name string) (string, bool) { return profile, name == "CLAUDE_CONFIG_DIR" }
+
+	observed := time.Now().Add(-time.Second)
+	fiveHourReset := time.Now().Add(time.Hour).Unix()
+	first := []byte(fmt.Sprintf(`{"session_id":"fixture-native","cost":{"total_api_duration_ms":50},"rate_limits":{"five_hour":{"used_percentage":37,"resets_at":%d},"seven_day":{"used_percentage":44,"resets_at":%d}}}`,
+		fiveHourReset, fiveHourReset+86400))
+	absent := []byte(`{"session_id":"fixture-native","cost":{"total_api_duration_ms":50}}`)
+	recordBoundClaudeUsage(ctx, manifest, "status-line", "fixture", pane, created, pid, birth,
+		claudeAccessSubscription, first, observed, lookup, profile)
+
+	sessionID := ops.UsageID("host", "fixture")
+	read := func(accountID, verifiedScope string, at time.Time) ops.UsageReport {
+		t.Helper()
+		start := created * 1000
+		report := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at.UnixMilli(),
+			Sessions: []ops.UsageSession{{ID: sessionID, Name: "fixture", Harness: "claude",
+				Provider: "Anthropic", AccountID: accountID, AuthMode: "subscription",
+				Source: "session-host", StartedAt: &start}}}
+		if err := st.NativeUsageWithClaudeScopes(ctx, &report, 0, map[string]string{sessionID: verifiedScope}); err != nil {
+			t.Fatal(err)
+		}
+		return report
+	}
+	if got := read(account, scope, time.Now()); len(got.Accounts) != 1 || len(got.Accounts[0].Windows) != 2 {
+		t.Fatal("first measurement was lost with the current scope")
+	}
+	if got := read(account, "", time.Now()); len(got.Accounts) != 0 {
+		t.Fatal("a prior scoped measurement became available without its live proof")
+	}
+	recordBoundClaudeUsage(ctx, manifest, "status-line", "fixture", pane, created, pid, birth,
+		claudeAccessSubscription, absent, observed.Add(time.Millisecond), lookup, profile)
+	current := read(account, scope, time.Now())
+	if len(current.Accounts) != 1 || len(current.Accounts[0].Windows) != 2 ||
+		current.Accounts[0].ObservedAt != observed.UnixMilli() || current.Accounts[0].ID != account {
+		t.Fatal("empty redraw erased measured windows or changed their observation time")
+	}
+	raw, err := json.Marshal(current)
+	if err != nil || strings.Contains(string(raw), scope) || strings.Contains(string(raw), profile) {
+		t.Fatal("local quota scope entered the wire report")
+	}
+
+	if err := os.WriteFile(credentials, []byte(`{"fixture":2,"replace":true}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	replacement := agent.ClaudeQuotaScope(pid, birth, profile, pane, created)
+	if replacement == "" || replacement == scope {
+		t.Fatal("credential replacement did not change the retained reading scope")
+	}
+	for _, tc := range []struct {
+		name, account, scope string
+		at                   time.Time
+	}{
+		{"legacy unbound", account, "", time.Now()},
+		{"different account", ops.UsageID("subscription", "new"), scope, time.Now()},
+		{"changed credentials", account, replacement, time.Now()},
+		{"changed session generation", account,
+			agent.ClaudeQuotaScope(pid, birth, profile, pane, created+1), time.Now()},
+		{"expired windows", account, scope, time.Unix(fiveHourReset+86401, 0)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := read(tc.account, tc.scope, tc.at); len(got.Accounts) != 0 {
+				t.Fatal("stale quota crossed an identity or time boundary")
+			}
+		})
+	}
+
+	legacy := manifest
+	legacy.Auto, legacy.AutoProfileMode = false, ""
+	partialAt := observed.Add(2 * time.Millisecond)
+	partial := []byte(fmt.Sprintf(`{"session_id":"fixture-native","cost":{"total_api_duration_ms":50},"rate_limits":{"seven_day":{"used_percentage":55,"resets_at":%d}}}`, fiveHourReset+86400))
+	recordBoundClaudeUsage(ctx, legacy, "status-line", "fixture", pane, created, pid, birth,
+		claudeAccessSubscription, partial, partialAt, lookup, profile)
+	if got := read(account, "", time.Now()); len(got.Accounts) != 1 || len(got.Accounts[0].Windows) != 1 ||
+		got.Accounts[0].ObservedAt != partialAt.UnixMilli() {
+		t.Fatal("legacy reading inherited a window or timestamp from a different scope")
 	}
 }

@@ -20,7 +20,7 @@ type monitorEvidence struct {
 // them or a windowless redraw can inherit old limits. The row shares the
 // account's retention and disappears on Worker reassignment.
 func saveMonitorReading(ctx context.Context, tx *sql.Tx, workerID string, a ops.UsageAccount, boundSource bool) error {
-	native := a.Provider == "Anthropic" && a.Source == "claude-statusline" ||
+	native := a.Provider == "Anthropic" && a.ClaudeQuotaSource() ||
 		a.Provider == "OpenAI" && a.Source == "codex-app-server"
 	if !native || a.AuthMode != "subscription" || a.CustomEndpoint || a.EndpointOrigin != "" {
 		return nil
@@ -132,14 +132,20 @@ func usableMonitorWindow(w ops.UsageWindow) bool {
 }
 
 func recordNativeMonitorEvidence(ctx context.Context, tx *sql.Tx, lease UsageLease, a ops.UsageAccount, now time.Time) error {
-	if a.Provider != "OpenAI" || a.AuthMode != "subscription" || a.Source != "codex-app-server" || a.ObservedAt > now.UnixMilli() {
+	harness := "codex"
+	if a.Provider == "Anthropic" && a.Source == "claude-usage" {
+		harness = "claude"
+	} else if a.Provider != "OpenAI" || a.Source != "codex-app-server" {
+		return nil
+	}
+	if a.AuthMode != "subscription" || a.ObservedAt > now.UnixMilli() {
 		return nil
 	}
 	for _, w := range a.Windows {
 		if usableMonitorWindow(w) && (w.ResetsAt == nil || *w.ResetsAt > now.UnixMilli()) {
 			_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET last_evidence=max(last_evidence,?)
-				WHERE worker_id=? AND owner_id=? AND account_id=? AND harness='codex'
-				AND provider='OpenAI' AND auth_mode='subscription'`, a.ObservedAt, lease.WorkerID, lease.OwnerID, a.ID)
+				WHERE worker_id=? AND owner_id=? AND account_id=? AND harness=?
+				AND provider=? AND auth_mode='subscription'`, a.ObservedAt, lease.WorkerID, lease.OwnerID, a.ID, harness, a.Provider)
 			return err
 		}
 	}

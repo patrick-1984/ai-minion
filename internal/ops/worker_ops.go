@@ -711,7 +711,7 @@ func init() {
 // a caller can pick it.
 var hiddenMembers = map[string]map[string]bool{
 	OpSendText:    {"agent_only": true, "monitor": true},
-	OpWorkerUsage: {"account_id": true, "after_event": true, "monitor": true},
+	OpWorkerUsage: {"account_id": true, "after_event": true, "monitor": true, "claude_quota": true},
 	OpPipeSend:    {"message_id": true},
 	// with_revision is set by the Hub on the share ops it routes: the Worker
 	// then adds the revision of its share rule to the answer. A caller that does

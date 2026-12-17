@@ -82,7 +82,7 @@ func TestProfileFileNamedPipeDoesNotStall(t *testing.T) {
 	if err := syscall.Mkfifo(filepath.Join(dir, "settings.json"), 0o600); err != nil {
 		t.Skip("no fifo:", err)
 	}
-	fakeEnv(t, home, map[int][]string{4: {"PATH=/bin"}})
+	fakeEnv(t, t.TempDir(), map[int][]string{4: {"HOME=" + home, "PATH=/bin"}})
 	done := make(chan sessionAccess, 1)
 	go func() { done <- detectSessionAccess("claude", 4) }()
 	select {
@@ -118,7 +118,7 @@ func TestSettingsKeysAreOnlyPresenceChecked(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte(`{"env":{"ANTHROPIC_AUTH_TOKEN":"tok","ANTHROPIC_BASE_URL":"https://user:pw@gw.example"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fakeEnv(t, home, map[int][]string{4: {"PATH=/bin"}})
+	fakeEnv(t, t.TempDir(), map[int][]string{4: {"HOME=" + home, "PATH=/bin"}})
 	if got := detectSessionAccess("claude", 4); got != (sessionAccess{Mode: "api", Kind: accessCustomEndpoint}) {
 		t.Fatalf("got %+v", got)
 	}
@@ -196,19 +196,19 @@ func TestClaudeAPIConfigConsidersEverySettingsSource(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	key, custom := claudeAPIConfig(nil, profile, claudeSrc{Cwd: project})
+	key, custom := claudeAPIConfig(nil, profile, usageProcessSettings{Cwd: project})
 	if key || custom {
 		t.Fatalf("no sources: key=%t custom=%t", key, custom)
 	}
 	for name, tc := range map[string]struct {
 		path, body string
-		src        claudeSrc
+		src        usageProcessSettings
 		key, cust  bool
 	}{
 		"project local helper": {path: filepath.Join(project, ".claude", "settings.local.json"), body: `{"apiKeyHelper":"/bin/k"}`, key: true},
 		"project endpoint":     {path: filepath.Join(project, ".claude", "settings.json"), body: `{"env":{"ANTHROPIC_BASE_URL":"https://gw.example"}}`, cust: true},
 		"managed token":        {path: filepath.Join(managed, "managed-settings.d", "10.json"), body: `{"env":{"ANTHROPIC_AUTH_TOKEN":"t"}}`, key: true},
-		"inline json":          {src: claudeSrc{Settings: `{"apiKeyHelper":"/bin/k"}`}, key: true},
+		"inline json":          {src: usageProcessSettings{Settings: `{"apiKeyHelper":"/bin/k"}`}, key: true},
 	} {
 		if tc.path != "" {
 			write(tc.path, tc.body)
@@ -229,8 +229,8 @@ func TestCustomEndpointsAreNotToldApart(t *testing.T) {
 	env := func(base string) []string {
 		return filterProcessEnv([]byte("ANTHROPIC_BASE_URL=" + base + "\x00"))
 	}
-	a := claudeAccess(env("https://gw-one.example:8443/v1"), claudeSrc{})
-	b := claudeAccess(env("https://gw-two.example/v1"), claudeSrc{})
+	a := claudeAccess(env("https://gw-one.example:8443/v1"), usageProcessSettings{})
+	b := claudeAccess(env("https://gw-two.example/v1"), usageProcessSettings{})
 	ra, _ := accessAccount("Anthropic", a, 1)
 	rb, _ := accessAccount("Anthropic", b, 1)
 	if ra.ID != rb.ID || ra.Label != "Anthropic custom endpoint (not told apart)" || strings.Contains(ra.Label+ra.ID, "gw-") {
@@ -249,7 +249,7 @@ func TestProjectSettingsAreReadFromTheRepositoryRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, ".claude", "settings.local.json"), []byte(`{"apiKeyHelper":"/bin/k"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	key, _ := claudeAPIConfig(nil, t.TempDir(), claudeSrc{Cwd: sub})
+	key, _ := claudeAPIConfig(nil, t.TempDir(), usageProcessSettings{Cwd: sub})
 	if !key {
 		t.Fatal("a helper in the repository root is not seen from a subdirectory")
 	}

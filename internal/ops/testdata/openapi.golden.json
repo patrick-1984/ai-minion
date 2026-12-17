@@ -5823,6 +5823,9 @@
           "label": {
             "type": "string"
           },
+          "native_label": {
+            "type": "string"
+          },
           "observed_at": {
             "type": "integer"
           },
@@ -5885,6 +5888,9 @@
             "type": "string"
           },
           "label": {
+            "type": "string"
+          },
+          "native_label": {
             "type": "string"
           },
           "observed_at": {
@@ -6116,6 +6122,9 @@
           "can_start": {
             "type": "boolean"
           },
+          "last_probe": {
+            "type": "integer"
+          },
           "last_success": {
             "type": "integer"
           },
@@ -6319,6 +6328,9 @@
           "session_id": {
             "type": "string"
           },
+          "session_name": {
+            "type": "string"
+          },
           "source": {
             "type": "string"
           },
@@ -6382,6 +6394,9 @@
             "type": "integer"
           },
           "session_id": {
+            "type": "string"
+          },
+          "session_name": {
             "type": "string"
           },
           "worker_id": {
@@ -6656,6 +6671,12 @@
           "auth_mode": {
             "type": "string"
           },
+          "auto_update": {
+            "type": "boolean"
+          },
+          "available_version": {
+            "type": "string"
+          },
           "binding": {
             "type": "string"
           },
@@ -6671,10 +6692,16 @@
           "last_prompt": {
             "type": "integer"
           },
+          "last_update_check": {
+            "type": "integer"
+          },
           "login_required": {
             "type": "boolean"
           },
           "name": {
+            "type": "string"
+          },
+          "native_label": {
             "type": "string"
           },
           "next_check": {
@@ -6686,10 +6713,16 @@
           "revision": {
             "type": "string"
           },
+          "running_version": {
+            "type": "string"
+          },
           "session_id": {
             "type": "string"
           },
           "status": {
+            "type": "string"
+          },
+          "update_status": {
             "type": "string"
           },
           "worker_id": {
@@ -6712,6 +6745,9 @@
         "properties": {
           "account_id": {
             "type": "string"
+          },
+          "auto_update": {
+            "type": "boolean"
           },
           "binding": {
             "type": "string"
@@ -6871,6 +6907,24 @@
         },
         "required": [
           "status"
+        ],
+        "type": "object"
+      },
+      "UsageProfileSummary": {
+        "properties": {
+          "harness": {
+            "type": "string"
+          },
+          "native_label": {
+            "type": "string"
+          },
+          "sessions": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "harness",
+          "sessions"
         ],
         "type": "object"
       },
@@ -7198,6 +7252,9 @@
           "native_id": {
             "type": "string"
           },
+          "native_label": {
+            "type": "string"
+          },
           "observed_at": {
             "type": "integer"
           },
@@ -7394,6 +7451,9 @@
           "limit": {
             "type": "number"
           },
+          "measured_at": {
+            "type": "integer"
+          },
           "period": {
             "type": "string"
           },
@@ -7487,6 +7547,15 @@
           },
           "online": {
             "type": "boolean"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/UsageProfileSummary"
+            },
+            "type": "array"
+          },
+          "profiles_omitted": {
+            "type": "integer"
           },
           "status": {
             "type": "string"
@@ -8833,6 +8902,9 @@
           },
           "after_event": {
             "type": "integer"
+          },
+          "claude_quota": {
+            "type": "boolean"
           },
           "fresh": {
             "type": "boolean"
@@ -23660,6 +23732,7 @@
         "x-minion-hidden-members": [
           "account_id",
           "after_event",
+          "claude_quota",
           "monitor"
         ],
         "x-minion-mutates": false,
@@ -23742,6 +23815,7 @@
         "x-minion-hidden-members": [
           "account_id",
           "after_event",
+          "claude_quota",
           "monitor"
         ],
         "x-minion-mutates": false,

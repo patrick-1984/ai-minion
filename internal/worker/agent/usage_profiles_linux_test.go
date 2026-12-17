@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -23,6 +24,23 @@ type profileHostFixture struct {
 
 func (h profileHostFixture) ListUsageSessions(context.Context) ([]term.Session, error) {
 	return h.sessions, nil
+}
+
+func TestClaudeQuotaFeatureNeedsProfileHostAndUsage(t *testing.T) {
+	e := newEnv(t)
+	e.ex.registerUsage(e.st)
+	if slices.Contains(e.ex.Features(), proto.FeatureClaudeQuotaV1) {
+		t.Fatal("host without a profile listing advertised Claude quota support")
+	}
+	e.ex.host = profileHostFixture{SessionHost: e.host}
+	e.ex.Restrict(ops.OpWorkerUsage)
+	if !slices.Contains(e.ex.Features(), proto.FeatureClaudeQuotaV1) {
+		t.Fatal("profile listing with usage alone must support read-only quota checks")
+	}
+	e.ex.Restrict(ops.OpSessionsList)
+	if slices.Contains(e.ex.Features(), proto.FeatureClaudeQuotaV1) {
+		t.Fatal("restricted executor without usage advertised Claude quota support")
+	}
 }
 
 func TestActiveUsageProfilesFromWorkerPanes(t *testing.T) {
@@ -84,7 +102,7 @@ func TestActiveUsageProfilesFromWorkerPanes(t *testing.T) {
 	usageDetector = agentdetect.New(agentdetect.WithProcessSource(procs))
 	e := &Executor{host: profileHostFixture{sessions: []term.Session{{Panes: panes}}}}
 	gotClaude, gotCodex := e.ActiveUsageProfiles(context.Background())
-	if !slices.Equal(gotClaude, []ClaudeUsageProfile{{Dir: claudeA, Ambiguous: true}, {Dir: claudeB}}) || !slices.Equal(gotCodex, []string{codexB, codexA}) {
+	if !slices.Equal(gotClaude, []ClaudeUsageProfile{{Dir: claudeA, Ambiguous: true}, {Dir: claudeB, processHome: two}}) || !slices.Equal(gotCodex, []string{codexB, codexA}) {
 		t.Fatalf("Claude %v, Codex %v", gotClaude, gotCodex)
 	}
 	workerUID = func() int { return os.Getuid() + 1 }
@@ -139,7 +157,7 @@ printf '{"authMethod":"none"}\n'
 	if a, ok := implicit.CurrentSubscription(t.Context()); !ok || a.ID != implicitID {
 		t.Fatalf("implicit HOME default changed when nested metadata appeared: %+v, %t", a, ok)
 	}
-	active := func(context.Context) ([]ClaudeUsageProfile, []string) {
+	active := func(context.Context) ([]ClaudeUsageProfile, []codexUsageProfile) {
 		return []ClaudeUsageProfile{{Dir: dir, Ambiguous: true}}, nil
 	}
 	accounts, bindings := discoverUsageAccounts(t.Context(), []ops.UsageHarness{{Name: "claude", Status: "installed"}}, "", active)
@@ -214,5 +232,71 @@ func TestSafeUsageProfileRejectsUnsafeDirectoriesAndConfig(t *testing.T) {
 		if got := safeUsageProfile(tc.path, tc.file); got != "" {
 			t.Errorf("%s: selected unsafe profile %q", name, got)
 		}
+	}
+}
+
+func TestActiveClaudeProbeUsesProcessHomeWithoutAmbientAuthentication(t *testing.T) {
+	bin, home, ambient := t.TempDir(), t.TempDir(), t.TempDir()
+	selected := filepath.Join(home, "selected")
+	if err := os.Mkdir(selected, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "fixture-home"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+[ "$1/$2" = auth/status ] || exit 1
+[ -f "$HOME/fixture-home" ] && [ -n "$CLAUDE_CONFIG_DIR" ] || exit 1
+[ -z "$CLAUDE_CODE_OAUTH_TOKEN$CLAUDE_CODE_USE_BEDROCK$CLAUDE_CODE_USE_VERTEX$CLAUDE_CODE_USE_FOUNDRY" ] || exit 1
+printf '{"loggedIn":true,"authMethod":"claude.ai","email":"Verified@Example.Invalid"}\n'
+`
+	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	t.Setenv("HOME", ambient)
+	for _, name := range claudeProviderEnv {
+		t.Setenv(name, "synthetic-ambient-selector")
+	}
+	account, ok := (ClaudeUsageProfile{Dir: selected, processHome: home}).CurrentSubscription(t.Context())
+	if !ok || account.NativeLabel != "Verified@example.invalid" || account.ID == "" {
+		t.Fatal("the isolated Claude probe did not verify its own login")
+	}
+}
+
+func TestCodexInvocationOverrideCannotBorrowTheDefaultProfileAccount(t *testing.T) {
+	home := t.TempDir()
+	profile := filepath.Join(home, ".codex")
+	if err := os.Mkdir(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(profile, "auth.json"), []byte(`{"auth_mode":"chatgpt"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldRoot := procRoot
+	t.Cleanup(func() { procRoot = oldRoot })
+	procRoot = t.TempDir()
+	process := filepath.Join(procRoot, "270")
+	if err := os.Mkdir(process, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(process, "environ"), []byte("HOME="+home+"\x00"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmdline := filepath.Join(process, "cmdline")
+	setArgs := func(args ...string) {
+		t.Helper()
+		if err := os.WriteFile(cmdline, []byte(strings.Join(args, "\x00")+"\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setArgs("codex", "--profile", "other")
+	if a, dir, _, _ := detectSessionAccessProfile("codex", 270); a.Mode != "unknown" || dir != "" {
+		t.Fatal("an explicit Codex route inherited the default subscription")
+	}
+	setArgs("codex", "--", "-prompt")
+	if a, dir, selectedHome, _ := detectSessionAccessProfile("codex", 270); a.Mode != "subscription" ||
+		dir != profile || selectedHome != home {
+		t.Fatal("a prompt argument changed the default subscription profile")
 	}
 }

@@ -167,6 +167,12 @@
       "UsageCollector": {
         "type": "object",
         "properties": {
+          "last_probe": {
+            "type": [
+              "null",
+              "integer"
+            ]
+          },
           "can_start": {
             "type": "boolean"
           },
@@ -272,6 +278,24 @@
             "items": {
               "type": "object",
               "properties": {
+                "native_label": {
+                  "type": "string"
+                },
+                "auto_update": {
+                  "type": "boolean"
+                },
+                "update_status": {
+                  "type": "string"
+                },
+                "running_version": {
+                  "type": "string"
+                },
+                "available_version": {
+                  "type": "string"
+                },
+                "last_update_check": {
+                  "type": "integer"
+                },
                 "worker_id": {
                   "type": "string"
                 },
@@ -339,6 +363,9 @@
             "items": {
               "type": "object",
               "properties": {
+                "session_name": {
+                  "type": "string"
+                },
                 "account_id": {
                   "type": "string"
                 },
@@ -387,6 +414,9 @@
             "items": {
               "type": "object",
               "properties": {
+                "session_name": {
+                  "type": "string"
+                },
                 "session_id": {
                   "type": "string"
                 },
@@ -739,6 +769,9 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "measured_at": {
+                        "type": "integer"
+                      },
                       "used": {
                         "type": [
                           "null",
@@ -1110,6 +1143,9 @@
                 "worker_id": {
                   "type": "string"
                 },
+                "native_label": {
+                  "type": "string"
+                },
                 "last_seen": {
                   "type": "integer"
                 },
@@ -1194,6 +1230,12 @@
                     "object"
                   ],
                   "properties": {
+                    "last_probe": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
                     "can_start": {
                       "type": "boolean"
                     },
@@ -1261,6 +1303,9 @@
                 "label": {
                   "type": "string"
                 },
+                "native_label": {
+                  "type": "string"
+                },
                 "auth_mode": {
                   "type": "string"
                 },
@@ -1278,6 +1323,9 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "measured_at": {
+                        "type": "integer"
+                      },
                       "used": {
                         "type": [
                           "null",
@@ -1440,6 +1488,34 @@
             "items": {
               "type": "object",
               "properties": {
+                "profiles": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "harness": {
+                        "type": "string"
+                      },
+                      "native_label": {
+                        "type": "string"
+                      },
+                      "sessions": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "harness",
+                      "sessions"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "profiles_omitted": {
+                  "type": "integer"
+                },
                 "last_issue": {
                   "type": "string"
                 },
@@ -1700,6 +1776,12 @@
       "UsageMonitorSetArgs": {
         "type": "object",
         "properties": {
+          "auto_update": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
           "worker_id": {
             "type": "string"
           },
@@ -1973,6 +2055,9 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "measured_at": {
+                        "type": "integer"
+                      },
                       "used": {
                         "type": [
                           "null",
@@ -2407,6 +2492,9 @@
                 "label": {
                   "type": "string"
                 },
+                "native_label": {
+                  "type": "string"
+                },
                 "auth_mode": {
                   "type": "string"
                 },
@@ -2424,6 +2512,9 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "measured_at": {
+                        "type": "integer"
+                      },
                       "used": {
                         "type": [
                           "null",

@@ -259,7 +259,24 @@ func appTakeover(app *claude.Host, launcherStarted int64) *claudeTakeover {
 	return newClaudeTakeover(launcherStarted)
 }
 
+func (l localExecutor) openCodexMonitor(ctx context.Context, rq localapi.Request, progress func(json.RawMessage)) (json.RawMessage, error) {
+	if l.app != nil || l.ex == nil || !l.ex.handles(ops.OpUsageMaintenance) {
+		return nil, apiErr(proto.CodeUnsupportedOp, "", "dedicated Codex monitors require a supported Linux Worker")
+	}
+	if l.pause != nil && l.pause.Paused() {
+		return nil, pauseRefusal()
+	}
+	return l.ex.codexMonitors.open(ctx, l.ex, rq, progress)
+}
+
 func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progress func(json.RawMessage)) (json.RawMessage, error) {
+	if base, _ := localapi.SplitOp(rq.Op); base == ops.OpUsageMaintenance {
+		return nil, l.protoError(base, apiErr(proto.CodeForbidden, "", "only the Hub usage scheduler can request harness maintenance"))
+	}
+	if rq.Op == OpLocalCodexMonitor {
+		raw, err := l.openCodexMonitor(ctx, rq, progress)
+		return raw, l.protoError(rq.Op, err)
+	}
 	// A capability-qualified request ("answer+answer.reviewed", see
 	// localapi.QualifiedOp) states what the client relies on. It is checked here,
 	// before anything is decided or done, against what this Worker really

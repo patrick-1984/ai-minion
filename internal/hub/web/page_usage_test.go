@@ -262,7 +262,7 @@ func TestUsageShowsAbsentFiveHourLimitOnlyWithFreshProviderEvidence(t *testing.T
 	unknown := short
 	unknown.UsedPercent = nil
 	row := func(label, provider string, at int64, windows ...ops.UsageWindow) ops.UsageAccountRow {
-		return ops.UsageAccountRow{UsageAccount: ops.UsageAccount{ID: ops.UsageID("account", label), Provider: provider, Label: label,
+		return ops.UsageAccountRow{UsageAccount: ops.UsageAccount{ID: ops.UsageID("account", label), Provider: provider, Label: label, NativeLabel: label,
 			AuthMode: "subscription", Source: "claude-statusline", ObservedAt: at, Windows: windows}}
 	}
 	page := []ops.UsageAccountRow{
@@ -411,10 +411,10 @@ func TestUsageSessionsRenderInStoreOrder(t *testing.T) {
 	row := func(name string) ops.UsageSessionRow {
 		return ops.UsageSessionRow{WorkerID: "build", LastSeen: at, UsageSession: ops.UsageSession{ID: ops.UsageID("fixture", name), Name: name, AuthMode: "unknown", Source: "session-host", ObservedAt: at}}
 	}
-	result := ops.UsageListResult{Version: 1, AsOf: at, Sessions: []ops.UsageSessionRow{row("wb-1"), row("wb-2"), row("wb-10")}}
+	result := ops.UsageListResult{Version: 1, AsOf: at, Sessions: []ops.UsageSessionRow{row("sample-1"), row("sample-2"), row("sample-10")}}
 	connect(t, usagePageFixtures().reply(ops.OpUsageList, result))
 	body := mainOf(t, get(t, adminServer(t), "/usage?view=sessions", "X-Test-Session", userHeader).Body.String())
-	i1, i2, i10 := strings.Index(body, "<h3>wb-1</h3>"), strings.Index(body, "<h3>wb-2</h3>"), strings.Index(body, "<h3>wb-10</h3>")
+	i1, i2, i10 := strings.Index(body, `class="usage-primary">sample-1</span>`), strings.Index(body, `class="usage-primary">sample-2</span>`), strings.Index(body, `class="usage-primary">sample-10</span>`)
 	if i1 < 0 || i1 >= i2 || i2 >= i10 {
 		t.Fatalf("order %d %d %d", i1, i2, i10)
 	}

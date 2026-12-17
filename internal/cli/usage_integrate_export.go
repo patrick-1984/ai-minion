@@ -250,6 +250,11 @@ func recordBoundClaudeUsage(ctx context.Context, m claudeUsageIntegration, mode,
 			}
 		}
 	}
+	var quotaScope string
+	if mode == "status-line" && m.Auto && m.Account != "" && access == claudeAccessSubscription &&
+		claudeMatchesAutoProfile(m.AutoProfileMode, profile, lookup) {
+		quotaScope = agent.ClaudeQuotaScope(pid, birth, profile, pane, created)
+	}
 	opts := agent.NativeUsageOptions{Format: "claude-statusline", Session: session, Provider: "Anthropic", CustomEndpoint: access == claudeAccessCustomEndpoint, APIKey: access == claudeAccessAPI}
 	if mode != "status-line" {
 		var event struct {
@@ -286,7 +291,7 @@ func recordBoundClaudeUsage(ctx context.Context, m claudeUsageIntegration, mode,
 	now := time.Now()
 	r, err := agent.ParseNativeUsage(raw, opts, at)
 	if err == nil {
-		_ = st.SaveNativeUsage(ctx, enrollment, r, now)
+		_ = st.SaveNativeUsageWithClaudeScope(ctx, enrollment, r, now, quotaScope)
 	}
 	if titled != nil {
 		recordClaudeTitle(ctx, st, grant, claudeProfile{dir: profile, manifest: &m}, *titled, raw)

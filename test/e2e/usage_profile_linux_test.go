@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 // MINION_E2E_WORKER_BINARY lets the release gate run this case against the
@@ -48,6 +49,14 @@ func TestLinuxIsolatedProfileUsage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	holdPane := filepath.Join(processes, "hold-pane")
+	write(holdPane, `echo "$1"; while read -r line; do :; done`+"\n", 0600)
+	claudePane := filepath.Join(processes, "claude-pane")
+	write(claudePane, `echo "$1"
+while [ ! -f "$2" ]; do sleep 0.05; done
+/bin/sh "$2"
+while read -r line; do :; done
+`, 0600)
 	write(filepath.Join(bin, "codex"), `#!/bin/sh
 if [ "$1" = --version ]; then echo 'codex-cli 0.171.0'; exit; fi
 [ "$1" = app-server ] || exit 1
@@ -73,7 +82,8 @@ if [ -f "$profile/account" ]; then cat "$profile/account"; else echo '{"authMeth
 	}{
 		{"dev-red", "codex", "OpenAI", "CODEX_HOME", 17},
 		{"dev-blue", "codex", "OpenAI", "", 63}, // use the pane's HOME
-		{"dev-green", "claude", "Anthropic", "CLAUDE_CONFIG_DIR", 0},
+		{"dev-green", "claude", "Anthropic", "CLAUDE_CONFIG_DIR", 37},
+		{"dev-amber", "claude", "Anthropic", "", 53},
 	}
 	const private = "private-fixture-canary"
 	var panes []controllerPane
@@ -96,15 +106,22 @@ if [ -f "$profile/account" ]; then cat "$profile/account"; else echo '{"authMeth
 			write(path, content, 0600)
 			unchanged[path] = content
 		}
+		providerEmail := p.session + "@provider.example.invalid"
 		if p.harness == "codex" {
 			write(filepath.Join(dir, "auth.json"), `{"auth_mode":"chatgpt"}`, 0600)
-			write(filepath.Join(dir, "account"), fmt.Sprintf(`{"id":2,"result":{"account":{"type":"chatgpt","accountId":"%s","planType":"pro"}}}`+"\n", p.session), 0600)
+			write(filepath.Join(dir, "account"), fmt.Sprintf(`{"id":2,"result":{"account":{"type":"chatgpt","accountId":%q,"email":%q,"planType":"pro"}}}`+"\n", p.session, providerEmail), 0600)
 			write(filepath.Join(dir, "limits"), fmt.Sprintf(`{"id":3,"result":{"rateLimits":{"limitId":"codex","primary":{"usedPercent":%d,"windowDurationMins":300}}}}`+"\n", p.percent), 0600)
 		} else {
 			write(filepath.Join(dir, ".credentials.json"), "{}", 0600)
-			write(filepath.Join(dir, "account"), fmt.Sprintf(`{"authMethod":"claude.ai","accountId":"%s","subscriptionType":"max"}`, p.session), 0600)
+			write(filepath.Join(dir, "account"), fmt.Sprintf(`{"authMethod":"claude.ai","accountId":%q,"email":%q,"subscriptionType":"max"}`, p.session, providerEmail), 0600)
 		}
-		panes = append(panes, controllerPane{p.session, append(env, filepath.Join(processes, p.harness), "-c", `echo "$1"; while read -r line; do :; done`, "fixture", private)})
+		argv := append(env, filepath.Join(processes, p.harness))
+		if p.harness == "claude" {
+			argv = append(argv, claudePane, private, filepath.Join(dir, "fixture-callback"))
+		} else {
+			argv = append(argv, holdPane, private)
+		}
+		panes = append(panes, controllerPane{p.session, argv})
 	}
 	binary := profileWorkerBinary(t)
 	c := startControllerPanes(t, h, owner, "isolated-usage", "none", bin, binary, false, panes)
@@ -141,10 +158,12 @@ if [ -f "$profile/account" ]; then cat "$profile/account"; else echo '{"authMeth
 		for _, p := range profiles {
 			id := ops.UsageID("subscription", p.provider, p.session, "")
 			s, a := sessionsByName[p.session], accountsByID[id]
-			if s.AccountID != id || s.Harness != p.harness || s.AuthMode != "subscription" || a.ID != id {
+			providerEmail := p.session + "@provider.example.invalid"
+			if s.AccountID != id || s.Harness != p.harness || s.AuthMode != "subscription" || a.ID != id ||
+				s.NativeLabel != providerEmail || a.NativeLabel != providerEmail {
 				continue
 			}
-			if p.harness == "claude" && a.Plan == "max" {
+			if p.harness == "claude" && a.Plan == "max" && len(a.Windows) == 0 {
 				matches++
 			}
 			if p.harness == "codex" && a.Plan == "pro" && len(a.Windows) == 1 {
@@ -157,10 +176,31 @@ if [ -f "$profile/account" ]; then cat "$profile/account"; else echo '{"authMeth
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("wanted three profile-bound sessions and native accounts, got sessions=%+v accounts=%+v", sessions.Sessions, accounts.Accounts)
+			t.Fatalf("wanted each fixture profile with native discovery and its available quota, got sessions=%+v accounts=%+v", sessions.Sessions, accounts.Accounts)
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
+	aliasAccount := ops.UsageID("subscription", "OpenAI", "dev-red", "")
+	alias := "My local account alias"
+	if status, _ := h.do("POST", "/api/v1/ops/"+ops.OpUsageAccountSet,
+		map[string]any{"account_id": aliasAccount, "label": alias}, headers); status != 200 {
+		t.Fatalf("private account alias update returned %d", status)
+	}
+	var aliasVerified, sessionVerified bool
+	for _, a := range get("accounts").Accounts {
+		if a.ID == aliasAccount {
+			aliasVerified = a.Alias == alias && a.NativeLabel == "dev-red@provider.example.invalid"
+		}
+	}
+	for _, row := range get("sessions").Sessions {
+		if row.Name == "dev-red" {
+			sessionVerified = row.NativeLabel == "dev-red@provider.example.invalid"
+		}
+	}
+	if !aliasVerified || !sessionVerified {
+		t.Fatal("account preferences replaced a native provider label")
+	}
+
 	cmd := exec.Command(binary, "worker", "config", "usage", "--json", "--state-dir", c.stateDir)
 	cmd.Env = c.env("")
 	out, err := cmd.Output()
@@ -217,24 +257,73 @@ if [ -f "$profile/account" ]; then cat "$profile/account"; else echo '{"authMeth
 		}
 	}
 
+	// Publish both status-line samples from children of the actual private
+	// Claude pane. The exporter can then attest its parent and retain the
+	// measured windows through the empty redraw.
+	shellWord := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'" }
+	wantQuota := map[string]float64{}
+	redraws := 0
 	for i, p := range profiles {
 		if p.harness != "claude" {
 			continue
 		}
-		callback := exec.Command(binary, "worker", "config", "usage", "integrate", "_claude-export", "status-line", filepath.Join(dirs[i], "minion-usage.json"))
-		callback.Env = append(c.env(c.panes[p.session]), "CLAUDE_CONFIG_DIR="+dirs[i])
-		callback.Stdin = strings.NewReader(fmt.Sprintf(`{"session_id":"fixture-claude","model":{"id":"fixture"},"context_window":{"total_input_tokens":31,"total_output_tokens":12},"rate_limits":{"five_hour":{"used_percentage":37,"resets_at":%d}}}`, time.Now().Add(time.Hour).Unix()))
-		if out, err := callback.CombinedOutput(); err != nil {
-			t.Fatalf("status line: %v %s", err, out)
-		}
-		id := ops.UsageID("subscription", p.provider, p.session, "")
-		eventually(t, "Claude quota attributed to isolated session", func() bool {
-			for _, acct := range get("accounts").Accounts {
-				if acct.ID == id && len(acct.Windows) == 1 && acct.Windows[0].UsedPercent != nil && *acct.Windows[0].UsedPercent == 37 {
-					return true
-				}
+		dir := dirs[i]
+		bound := false
+		for _, session := range get("sessions").Sessions {
+			if session.Name == p.session {
+				bound = session.MonitorBinding != ""
 			}
-			return false
+		}
+		first, redraw, done := filepath.Join(dir, "first.json"), filepath.Join(dir, "redraw.json"), filepath.Join(dir, "fixture-done")
+		write(first, fmt.Sprintf(`{"session_id":%q,"model":{"id":"fixture"},"cost":{"total_api_duration_ms":50},"rate_limits":{"five_hour":{"used_percentage":%d,"resets_at":%d}}}`,
+			"fixture-"+p.session, p.percent, time.Now().Add(time.Hour).Unix()), 0600)
+		write(redraw, fmt.Sprintf(`{"session_id":%q,"model":{"id":"fixture"},"cost":{"total_api_duration_ms":50}}`, "fixture-"+p.session), 0600)
+		args := []string{"env", "XDG_RUNTIME_DIR=" + c.rt, "TMUX_PANE=" + c.panes[p.session], "TMUX=" + c.tmux[c.panes[p.session]],
+			binary, "worker", "config", "usage", "integrate", "_claude-export", "status-line", filepath.Join(dir, "minion-usage.json")}
+		for i, arg := range args {
+			args[i] = shellWord(arg)
+		}
+		callback := strings.Join(args, " ")
+		script := "set -eu\n" + callback + " < " + shellWord(first) + "\n"
+		if bound {
+			script += callback + " < " + shellWord(redraw) + "\n"
+			redraws++
+		}
+		script += "touch " + shellWord(done) + "\n"
+		queue := filepath.Join(dir, "fixture-callback")
+		write(queue+".tmp", script, 0600)
+		if err := os.Rename(queue+".tmp", queue); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "private Claude status line callbacks", func() bool {
+			_, err := os.Stat(done)
+			return err == nil
 		})
+		wantQuota[ops.UsageID("subscription", p.provider, p.session, "")] = float64(p.percent)
 	}
+
+	if online, ok := h.wsv.Registry().Get(c.wid); ok && online.HasFeature(proto.FeatureUsageMonitorV1) && redraws != len(wantQuota) {
+		t.Fatal("the capable Worker did not attest every fixture Claude pane for the redraw")
+	}
+
+	// Ask the connected Worker directly after those redraws. A Hub history
+	// row must not hide a missing fresh Worker report.
+	code, body = h.do("POST", "/api/v1/ops/"+ops.OpWorkerUsage, ops.WorkerUsageArgs{WorkerID: c.wid}, headers)
+	var latest ops.UsageReport
+	if code != 200 || json.Unmarshal([]byte(body), &latest) != nil {
+		t.Fatalf("read direct Worker observation HTTP %d", code)
+	}
+	for account, percent := range wantQuota {
+		found := false
+		for _, acct := range latest.Accounts {
+			if acct.ID == account && len(acct.Windows) == 1 && acct.Windows[0].UsedPercent != nil &&
+				*acct.Windows[0].UsedPercent == percent {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("the isolated Claude profile lost its first measured quota after the redraw")
+		}
+	}
+	t.Logf("%d Claude profiles reported their quota after %d scoped redraws", len(wantQuota), redraws)
 }

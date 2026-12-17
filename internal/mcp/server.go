@@ -81,7 +81,7 @@ type Gate interface {
 func DefaultOps() []ops.Op {
 	var out []ops.Op
 	for _, op := range ops.All() {
-		if op.Unreleased {
+		if op.Unreleased || op.SchedulerOnly {
 			continue
 		}
 		if op.Scope == ops.ScopeWorker || op.Name == ops.OpWorkersList || ops.RDPClientOp(op.Name) {

@@ -100,7 +100,7 @@ func TestUsageMonitorHTTPPrivateOwner(t *testing.T) {
 	if saved.NextCheck-saved.LastCheck < int64(5*time.Minute/time.Millisecond) || saved.LastPrompt != 0 {
 		t.Fatal("offline monitor lost its cadence or prompted")
 	}
-	if page := d.page("/usage?view=sessions", owner); !strings.Contains(page, "Stop monitoring") || !strings.Contains(page, "Worker is offline") {
+	if page := d.page("/usage?view=monitors", owner); !strings.Contains(page, "Stop monitoring") || !strings.Contains(page, "Worker is offline") {
 		t.Fatal("saved setting missing on the authenticated page")
 	}
 	private := func(header map[string]string) {

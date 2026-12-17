@@ -48,6 +48,9 @@ type Op struct {
 	// are refused: producers derive no CLI command for it, and the REST
 	// dispatcher answers an API key with forbidden. It requires a Mutates op.
 	SessionOnly bool
+	// SchedulerOnly is an internal, typed Worker call with no public route,
+	// command or tool. Only a current scheduled owner selection can issue it.
+	SchedulerOnly bool
 	// Stream marks ops whose result is a stream of Result values.
 	Stream bool
 	// Unreleased marks an op whose contract is declared (catalog, OpenAPI,
@@ -129,6 +132,9 @@ func (o Op) validate() error {
 	}
 	if o.Result == nil || o.Result.Kind() != reflect.Struct {
 		return fmt.Errorf("op %s: result type must be a struct", o.Name)
+	}
+	if o.SchedulerOnly && (o.Scope != ScopeWorker || !o.Mutates || o.SessionOnly) {
+		return fmt.Errorf("op %s: SchedulerOnly requires a private Worker mutation", o.Name)
 	}
 	if o.SessionOnly && (!o.Mutates || o.Scope != ScopeHub) {
 		return fmt.Errorf("op %s: SessionOnly is for Hub ops that Mutate", o.Name)

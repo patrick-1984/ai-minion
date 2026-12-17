@@ -1,0 +1,227 @@
+package store
+
+import (
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+func TestClaudeQuotaLeaseAndFreshness(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	f := seedMonitor(t, s, "claude-observer", 1, now)
+	// Start at precisely what a discovery-only subscription looks like.
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM usage_accounts WHERE worker_id=?", f.workerID); err != nil {
+		t.Fatal(err)
+	}
+	r := f.newer(now.Add(time.Second))
+	a := r.Accounts[0]
+	a.Windows = nil
+	a.Source = "claude-account"
+	a.SourceSessionID = ""
+	a.Plan = "max"
+	a.NativeLabel = "profile@example.invalid"
+	a.Label = a.NativeLabel
+	a.ObservedAt = r.ObservedAt
+	r.Accounts[0] = a
+	save := func(v ops.UsageReport) {
+		t.Helper()
+		if err := s.SaveUsage(ctx, f.workerID, f.owner, v, time.UnixMilli(v.ObservedAt)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(r)
+	workers := []ops.WorkerInfo{{ID: f.workerID, OwnerID: f.owner, Online: true}}
+	read := func(at time.Time) ops.UsageAccountRow {
+		t.Helper()
+		out, err := s.ReadUsage(ctx, workers, f.owner, ops.UsageListArgs{Section: "accounts"}, at)
+		if err != nil || len(out.Accounts) != 1 || out.Accounts[0].Collector == nil {
+			t.Fatalf("missing account: %v", err)
+		}
+		return out.Accounts[0]
+	}
+	initial := read(now.Add(time.Second))
+	if initial.Source != "native-account" || !initial.Collector.CanStart || len(initial.Windows) > 0 {
+		t.Fatal("identity became a quota or lost capability")
+	}
+	if j, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, now, false); err != nil || j.ID != "" {
+		t.Fatal("sent a Claude request down a legacy link")
+	}
+	claim := func(at time.Time) UsageLease {
+		t.Helper()
+		j, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at, true)
+		if err != nil || j.ID == "" || j.Provider != "Anthropic" || j.AccountID != a.ID {
+			t.Fatalf("expected Claude lease, got %+v, %v", j, err)
+		}
+		return j
+	}
+	at := now.Add(2 * time.Second)
+	j := claim(at)
+	if dup, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at, true); err != nil || dup.ID != "" {
+		t.Fatal("duplicate account request")
+	}
+	wrong := a
+	wrong.Provider = "OpenAI"
+	if !errors.Is(s.CompleteUsagePoll(ctx, j, &wrong, "ready", 0, at), ErrNotFound) {
+		t.Fatal("accepted another provider")
+	}
+	markMonitor(t, s, f, at)
+	q := a
+	q.ObservedAt = at.UnixMilli()
+	q.Source = "claude-usage"
+	week := (7 * 24 * time.Hour).Milliseconds()
+	reset := now.Add(3 * 24 * time.Hour).UnixMilli()
+	five := (5 * time.Hour).Milliseconds()
+	q.Windows = []ops.UsageWindow{
+		{Scope: "general", Period: "rolling", DurationMS: &five, UsedPercent: new(0.0)},
+		{Scope: "general", Period: "rolling", DurationMS: &week, UsedPercent: new(100.0), ResetsAt: &reset},
+	}
+	if err := s.CompleteUsagePoll(ctx, j, &q, "ready", 0, at); err != nil {
+		t.Fatal(err)
+	}
+	got := read(at)
+	if got.Source != "claude-usage" || len(got.Windows) != 2 || *got.Windows[0].UsedPercent != 0 || *got.Windows[1].UsedPercent != 100 ||
+		got.NativeLabel != a.NativeLabel || got.Collector.Status != "ready" || got.Collector.LastProbe == nil || *got.Collector.LastProbe != at.UnixMilli() {
+		t.Fatal("actual usage or provenance was lost")
+	}
+	if m := getMonitor(t, s, f); m.LastEvidence != at.UnixMilli() {
+		t.Fatal("native result not visible in same-account monitoring")
+	}
+	later := at.Add(6 * time.Minute)
+	j = claim(later)
+	q.ObservedAt = later.UnixMilli()
+	if err := s.CompleteUsagePoll(ctx, j, &q, "ready", 0, later); err != nil {
+		t.Fatal(err)
+	}
+	got = read(later)
+	if got.ObservedAt != at.UnixMilli() || *got.Collector.LastProbe != later.UnixMilli() || *got.Collector.LastSuccess != at.UnixMilli() {
+		t.Fatal("a repeated cached response advanced the quota timestamp")
+	}
+	later = later.Add(6 * time.Minute)
+	j = claim(later)
+	q.ObservedAt = later.UnixMilli()
+	q.Windows = nil
+	if err := s.CompleteUsagePoll(ctx, j, &q, "ready", 0, later); err != nil {
+		t.Fatal(err)
+	}
+	got = read(later)
+	if got.Collector.Status != "unavailable" || got.ObservedAt != at.UnixMilli() || len(got.Windows) != 2 {
+		t.Fatal("empty result hid last known data")
+	}
+	// An unrelated login redraw cannot make quota evidence newer.
+	r.ObservedAt = later.Add(time.Second).UnixMilli()
+	r.Accounts[0].ObservedAt = r.ObservedAt
+	r.Sessions[0].ObservedAt = r.ObservedAt
+	save(r)
+	got = read(later.Add(time.Second))
+	if got.Source != "claude-usage" || got.ObservedAt != at.UnixMilli() {
+		t.Fatal("login displaced the measurement")
+	}
+	if _, err := s.SetUsageCollector(ctx, workers, ops.UsageCollectorSetArgs{AccountID: a.ID, WorkerID: f.workerID, SessionID: f.args().SessionID}); err != nil {
+		t.Fatal(err)
+	}
+	if j, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, later.Add(time.Hour), true); err != nil || j.ID != "" {
+		t.Fatal("overrode a passive selection")
+	}
+}
+
+func TestClaudeQuotaOlderReadingOutranksDiscoveryOnly(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	workers, r, _ := usageFixture(t, s, 1)
+	a := r.Accounts[0]
+	a.Source = "native-account"
+	a.Provider = "Anthropic"
+	a.AuthMode = "subscription"
+	a.Windows = nil
+	a.ObservedAt = now.UnixMilli()
+	r.Accounts = []ops.UsageAccount{a}
+	r.ObservedAt = a.ObservedAt
+	if err := s.SaveUsage(ctx, workers[0].ID, workers[0].OwnerID, r, now); err != nil {
+		t.Fatal(err)
+	}
+	a.Source = "claude-statusline"
+	a.ObservedAt = now.Add(-time.Minute).UnixMilli()
+	a.Windows = []ops.UsageWindow{{Scope: "general", Period: "rolling", DurationMS: new((5 * time.Hour).Milliseconds()), UsedPercent: new(80.0)}}
+	r.ObservedAt = now.Add(time.Second).UnixMilli()
+	r.Accounts[0] = a
+	if err := s.SaveUsage(ctx, workers[0].ID, workers[0].OwnerID, r, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.ReadUsage(ctx, workers, workers[0].OwnerID, ops.UsageListArgs{Section: "accounts"}, now.Add(time.Second))
+	if err != nil || len(out.Accounts) != 1 || len(out.Accounts[0].Windows) != 1 || out.Accounts[0].ObservedAt != a.ObservedAt {
+		t.Fatalf("first valid sample lost behind a login: %v", err)
+	}
+}
+
+func TestClaudePartialQuotaPreservesIndependentAges(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	workers, _, at := usageFixture(t, s, 0)
+	worker := workers[0]
+	id := ops.UsageID("partial")
+	five := limitWindow(5*time.Hour, 27, at.Add(3*time.Hour))
+	weekly := limitWindow(7*24*time.Hour, 35, at.Add(6*24*time.Hour))
+	save := func(when time.Time, source string, windows ...ops.UsageWindow) {
+		t.Helper()
+		a := ops.UsageAccount{Provider: "Anthropic", ID: id, Source: source, AuthMode: "subscription", Plan: "max", ObservedAt: when.UnixMilli(), Windows: windows}
+		if err := s.SaveUsage(ctx, worker.ID, worker.OwnerID, ops.UsageReport{Version: 1, ObservedAt: when.UnixMilli(), Accounts: []ops.UsageAccount{a}}, when); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(at, "claude-statusline", five, weekly)
+	save(at.Add(6*time.Minute), "claude-usage", weekly)
+	save(at.Add(12*time.Minute), "claude-usage", weekly)
+	read := func(section string, now time.Time) ops.UsageListResult {
+		t.Helper()
+		out, err := s.ReadUsage(ctx, workers, worker.OwnerID, ops.UsageListArgs{Section: section}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	later := at.Add(20 * time.Minute)
+	if a := read("accounts", later).Accounts[0]; a.ObservedAt != at.UnixMilli() || len(a.Windows) != 2 {
+		t.Fatal("cached weekly-only replies refreshed the combined sample")
+	}
+	weekly.UsedPercent = new(54.0)
+	save(later, "claude-usage", weekly)
+	a := read("accounts", later).Accounts[0]
+	if len(a.Windows) != 2 || a.Windows[0].MeasuredAt != at.UnixMilli() || a.Windows[1].MeasuredAt != later.UnixMilli() {
+		t.Fatal("changed weekly sample refreshed an older five-hour window")
+	}
+	view := read("overview", later).Overview
+	for _, g := range view.Groups {
+		if *g.DurationMS == (5*time.Hour).Milliseconds() && (g.Known != 0 || g.Stale != 1 || g.MeanUsedPercent != nil) {
+			t.Fatalf("incorrect aggregate: %+v", g)
+		}
+		if *g.DurationMS == (7*24*time.Hour).Milliseconds() && (g.Known != 1 || g.MeanUsedPercent == nil || *g.MeanUsedPercent != 54) {
+			t.Fatal("weekly change did not reach aggregate")
+		}
+	}
+
+	// After the known reset a native 0% with no next reset is data.
+	// An expired inferred zero must not mask this genuine observation.
+	afterReset := at.Add(3*time.Hour + time.Minute)
+	idle := five
+	idle.UsedPercent, idle.ResetsAt = new(0.0), nil
+	save(afterReset, "claude-usage", idle)
+	current := read("accounts", afterReset).Accounts[0]
+	if len(current.Windows) != 2 || current.Windows[0].ResetsAt != nil || current.Windows[0].MeasuredAt != afterReset.UnixMilli() ||
+		current.Windows[0].UsedPercent == nil || *current.Windows[0].UsedPercent != 0 {
+		t.Fatal("a completed window hid a genuine reading after reset")
+	}
+	idle.UsedPercent = new(100.0)
+	save(afterReset.Add(time.Minute), "claude-usage", idle)
+	next := afterReset.Add(6 * time.Hour)
+	idle.UsedPercent = new(0.0)
+	save(next, "claude-usage", idle)
+	current = read("accounts", next).Accounts[0]
+	if len(current.Windows) != 2 || current.Windows[0].MeasuredAt != next.UnixMilli() || *current.Windows[0].UsedPercent != 0 {
+		t.Fatal("an exhausted window without a reset survived its full duration")
+	}
+}

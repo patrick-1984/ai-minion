@@ -1,0 +1,561 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/testutil/tmuxtest"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
+)
+
+const (
+	maintenanceClaudeOld = "2.1.321"
+	maintenanceClaudeNew = "2.1.322"
+	maintenanceCodexOld  = "0.121.0"
+	maintenanceCodexNew  = "0.122.0"
+)
+
+type maintenanceReleaseTransport func(*http.Request) (string, bool)
+
+func (f maintenanceReleaseTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, ok := f(req)
+	status := http.StatusOK
+	if !ok {
+		status = http.StatusNotFound
+	}
+	return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body)), Header: make(http.Header)}, nil
+}
+
+func maintenanceTestClient(t *testing.T, handler maintenanceReleaseTransport) {
+	t.Helper()
+	old := maintenanceReleaseClient
+	maintenanceReleaseClient = &http.Client{Transport: handler}
+	t.Cleanup(func() { maintenanceReleaseClient = old })
+}
+
+const maintenanceFixtureService = `0::/system.slice/system-minion\x2dworker.slice/minion-worker@fixture.service`
+
+// A private tmux socket inherits the test runner's cgroup. Model only
+// the group of the test Worker, its private synthetic executables and
+// its deliberately launched foreground CLI. All real UID, process,
+// filesystem, policy, account and terminal checks still run.
+func maintenanceFixtureHome(t *testing.T, client string) string {
+	t.Helper()
+	home := privateMonitorFixtureDir(t)
+	original := maintenanceProcessGroup
+	t.Cleanup(func() { maintenanceProcessGroup = original })
+	maintenanceProcessGroup = func(dir *os.File) (string, bool) {
+		exe, err := os.Readlink(filepath.Join(dir.Name(), "exe"))
+		if err == nil && (dir.Name() == filepath.Join(procRoot, fmt.Sprint(os.Getpid())) ||
+			strings.HasPrefix(exe, home+"/") || client != "" && exe == client) {
+			return maintenanceFixtureService, true
+		}
+		return original(dir)
+	}
+	return home
+}
+
+func TestUsageMaintenanceWorkerService(t *testing.T) {
+	const service = maintenanceFixtureService
+	const direct = "0::/system.slice/minion-worker@engineer-01.service"
+	for _, tc := range []struct {
+		name, target, worker string
+		want                 bool
+	}{
+		{"template slice", service, service, true},
+		{"direct", direct, direct, true},
+		{"another worker", service, direct, false},
+		{"unrelated service", "0::/system.slice/hosted-compute-agent.service", "0::/system.slice/hosted-compute-agent.service", false},
+		{"nested", direct + "/child", direct + "/child", false},
+		{"child service", direct + "/sub.service", direct + "/sub.service", false},
+		{"empty user", "0::/system.slice/minion-worker@.service", "0::/system.slice/minion-worker@.service", false},
+		{"unavailable", "", "", false},
+		{"unknown controller", "1:cpu:/system.slice/minion-worker@fixture.service", "1:cpu:/system.slice/minion-worker@fixture.service", false},
+		{"extra hierarchy", direct + "\n1:cpu:/", direct + "\n1:cpu:/", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if sameWorkerService(tc.target, tc.worker) != tc.want {
+				t.Fatal("wrong service boundary")
+			}
+		})
+	}
+	// The service match never overrides a protected launch or unreadable
+	// evidence. All cases here are refusals, even on an unsupported host.
+	self := openOwnedProc(os.Getpid())
+	if self == nil {
+		t.Fatal("cannot read test process")
+	}
+	defer func() { _ = self.Close() }()
+	saved := maintenanceProcessGroup
+	t.Cleanup(func() { maintenanceProcessGroup = saved })
+	for _, group := range []string{"", "0::/system.slice/other.service", "0::/system.slice/minion-worker@inference.service",
+		"0::/system.slice/minion-worker@coder.service", "0::/system.slice/minion-worker@vllm.service"} {
+		maintenanceProcessGroup = func(*os.File) (string, bool) { return group, group != "" }
+		if !protectedHarnessProcess(self, nil) {
+			t.Fatal("protected service admitted")
+		}
+	}
+	maintenanceProcessGroup = func(*os.File) (string, bool) { return service, true }
+	for _, key := range []string{"CODER_AGENT_ID", "CODE_SERVER_CONFIG", "CLAUDE_CODE_ENTRYPOINT", "WSL_DISTRO_NAME", "CODEX_THREAD_ID", "AI_WORKBENCH_SESSION"} {
+		if !protectedHarnessProcess(self, []byte(key+"=fixture\x00")) {
+			t.Fatalf("protected launch %s admitted", key)
+		}
+	}
+}
+
+func maintenanceTestBinary(t *testing.T) []byte {
+	t.Helper()
+	if os.Geteuid() == 0 || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		t.Skip("requires an unprivileged user and a supported native harness architecture")
+	}
+	path := filepath.Join(t.TempDir(), "fake-harness")
+	out, err := exec.CommandContext(t.Context(), "go", "build", "-o", path, "./testdata/usage-maintenance/main.go").CombinedOutput()
+	if err != nil {
+		t.Fatalf("build synthetic harness: %v\n%s", err, out)
+	}
+	binary, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+func maintenanceFixtureVersion(binary []byte, version string) []byte {
+	return append(bytes.Clone(binary), "\nfixture-release="+version+"\n"...)
+}
+
+func maintenanceTestWrite(t *testing.T, path string, body []byte, perm os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, body, perm); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func maintenanceTestEnrollment(t *testing.T, ex *Executor) (string, string, string, *store.Store) {
+	t.Helper()
+	st := ex.state.(*store.Store)
+	workerID, owner := ops.NewUUIDv7(), ops.NewUUIDv7()
+	ex.policy.SetWorkerID(workerID)
+	ex.policy.SetOwnerID(owner)
+	ctx := t.Context()
+	if err := st.SaveEnrollment(ctx, store.Enrollment{HubPub: bytes.Repeat([]byte{1}, 32), WorkerID: workerID, Owner: "owner", OwnerID: owner}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateWelcome(ctx, store.WelcomeInfo{WorkerID: workerID, Owner: "owner", OwnerID: owner, UsagePolicy: ops.UsageVersion}); err != nil {
+		t.Fatal(err)
+	}
+	grant, err := st.UsageMonitorGrantID(ctx, workerID, owner)
+	if err != nil || grant == "" {
+		t.Fatalf("maintenance enrollment: %v", err)
+	}
+	ex.registerUsageMaintenance()
+	if !slices.Contains(ex.Features(), proto.FeatureUsageMaintenanceV1) {
+		t.Skip("requires guarded tmux monitor writes")
+	}
+	return workerID, owner, grant, st
+}
+
+func maintenanceTestTarget(t *testing.T, ex *Executor, workerID, harness, provider, name string) (ops.UsageMaintenanceArgs, monitorSession) {
+	t.Helper()
+	host, ok := ex.monitorHost()
+	if !ok {
+		t.Fatal("private tmux does not report monitor sessions")
+	}
+	sessions, err := host.ListUsageSessions(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range sessions {
+		if s.Name != name {
+			continue
+		}
+		pane, active := s.ActivePane()
+		if !active {
+			t.Fatal("synthetic harness pane missing")
+		}
+		pid := agentdetect.New().ForegroundPID(t.Context(), pane.Ref.PID, harness)
+		p, reason := readMonitorProcess(harness, pid)
+		if reason != "" {
+			t.Fatalf("synthetic foreground process is not attributed: %s (%d)", reason, pid)
+		}
+		acct, _ := subscriptionAccount(provider, nativeAccount{AccountID: "fixture-" + harness}, time.Now().UnixMilli())
+		return ops.UsageMaintenanceArgs{Target: ops.Target{WorkerID: workerID, SessionName: s.Name}, Revision: ops.NewUUIDv7(), AttemptID: ops.NewUUIDv7(),
+			Monitor: ops.UsageMonitorTarget{Name: s.Name, SessionID: ops.UsageID("hub-session", workerID, usageHostSessionID(s)),
+				Binding: p.binding(s, pane.Ref, harness), Harness: harness, AccountID: acct.ID, Provider: provider,
+				AuthMode: "subscription", ExpiresAt: time.Now().Add(45 * time.Second).UnixMilli()}}, monitorSession{s, pane.Ref, p}
+	}
+	t.Fatal("private tmux session missing")
+	return ops.UsageMaintenanceArgs{}, monitorSession{}
+}
+
+func maintenanceTestCall(t *testing.T, ex *Executor, owner string, a ops.UsageMaintenanceArgs) ops.UsageMaintenanceResult {
+	t.Helper()
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := policymap.Map{Serial: 1, WorkerID: a.Target.WorkerID, IssuedAt: time.Now().UnixMilli(),
+		Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+	link := linkFrom(mapLink(t, access))
+	link.Welcome = HubWelcome{WorkerID: a.Target.WorkerID, OwnerID: owner}
+	stream := newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageMaintenance,
+		"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate}, "args": a})
+	server.ServeStream(withLink(t.Context(), link), stream)
+	if got := stream.types(t); !slices.Equal(got, []string{proto.TypeOpResult}) {
+		t.Fatalf("maintenance did not return a result: %v", stream.errorFrame(t).Code)
+	}
+	var frame OpResultFrame
+	if json.Unmarshal(stream.frame(0), &frame) != nil {
+		t.Fatal("invalid maintenance result frame")
+	}
+	var result ops.UsageMaintenanceResult
+	if json.Unmarshal(frame.Result, &result) != nil || result.Validate() != nil {
+		t.Fatal("invalid maintenance result")
+	}
+	return result
+}
+
+func maintenanceTestRequest(t *testing.T, owner string, a ops.UsageMaintenanceArgs) Request {
+	t.Helper()
+	raw, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Request{Op: ops.OpUsageMaintenance, Origin: &proto.Origin{Kind: proto.OriginUser, UserID: owner},
+		Actions: []ops.Action{ops.ActionOperate}, TargetWorkerID: a.Target.WorkerID, Args: raw}
+}
+
+func TestUsageMaintenanceWireRefusesIndirectCallers(t *testing.T) {
+	o := newLegacyOriginEnv(t, "owner-workers")
+	o.ex.Handle(ops.OpUsageMaintenance, func(context.Context, Request) (any, error) {
+		t.Fatal("an indirect maintenance stream reached the operation handler")
+		return nil, nil
+	})
+	approved := &Link{Welcome: HubWelcome{WorkerID: selfWorker, OwnerID: ownerA}}
+	for _, tc := range []struct {
+		name   string
+		origin proto.Origin
+		link   *Link
+		proof  any
+	}{
+		{name: "owner without a live enrollment", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA}},
+		{name: "another user", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerB}, link: approved},
+		{name: "act as owner", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA, ActorID: ownerB}, link: approved},
+		{name: "owner API key", origin: proto.Origin{Kind: proto.OriginAPIKey, UserID: ownerA, KeyID: "test-key"}, link: approved},
+		{name: "source Worker", origin: *workerOrigin(peerWorker, "peer-fingerprint", ownerA), link: approved},
+		{name: "pending Worker", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA}, link: &Link{Welcome: HubWelcome{WorkerID: selfWorker, OwnerID: ownerA, Pending: true}}},
+		{name: "caller proof", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA}, link: approved, proof: map[string]any{"op": ops.OpUsageMaintenance}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageMaintenance, "origin": tc.origin,
+				"actions": []ops.Action{ops.ActionOperate}, "args": map[string]any{}}
+			if tc.proof != nil {
+				frame["caller"] = tc.proof
+			}
+			stream := newFakeOpStream(t, frame)
+			o.srv.ServeStream(withLink(t.Context(), tc.link), stream)
+			if got := stream.errorFrame(t).Code; got != proto.CodeForbidden {
+				t.Fatalf("indirect maintenance result = %s", got)
+			}
+		})
+	}
+}
+
+type usageMaintenanceTestHost struct {
+	*tmux.Host
+	beforeRestart func()
+	afterRestart  func()
+}
+
+func (h *usageMaintenanceTestHost) RestartUsageMonitor(ctx context.Context, p term.PaneRef, sid string, cursor ops.Cursor, row string, offerRow int, offer string) error {
+	if h.beforeRestart != nil {
+		h.beforeRestart()
+	}
+	err := h.Host.RestartUsageMonitor(ctx, p, sid, cursor, row, offerRow, offer)
+	if err == nil && h.afterRestart != nil {
+		h.afterRestart()
+	}
+	return err
+}
+
+func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
+	for _, tc := range []struct{ name, channel, wanted string }{
+		{"resumed", maintenanceClaudeNew, "resumed"},
+		{"no_offer", maintenanceClaudeNew, "installed"},
+		{"draft", maintenanceClaudeNew, "installed"},
+		{"late_attachment", maintenanceClaudeNew, "installed"},
+		{"second_consumer", maintenanceClaudeNew, "busy"},
+		{"manager_disabled", maintenanceClaudeNew, "unsupported"},
+		{"process_updates_disabled", maintenanceClaudeNew, "unsupported"},
+		{"process_proxy_policy", maintenanceClaudeNew, "unsupported"},
+		{"lost_install_receipt", maintenanceClaudeNew, "uncertain"},
+		{"lost_install_receipt_older_channel", "2.1.320", "uncertain"},
+		{"lost_restart_receipt", maintenanceClaudeNew, "uncertain"},
+		{"wrong_conversation", maintenanceClaudeNew, "uncertain"},
+		{"wrong_account", maintenanceClaudeNew, "changed"},
+		{"same_release", maintenanceClaudeOld, "current"},
+		{"older_channel", "2.1.320", "current"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			maintenanceTestClient(t, func(req *http.Request) (string, bool) {
+				if !strings.HasPrefix(req.URL.String(), claudeReleaseOrigin) {
+					t.Error("unexpected release request")
+					return "", false
+				}
+				platform := "linux-x64"
+				if runtime.GOARCH == "arm64" {
+					platform = "linux-arm64"
+				}
+				if strings.HasSuffix(req.URL.Path, "/latest") {
+					return tc.channel + "\n", true
+				}
+				for v, data := range map[string][]byte{maintenanceClaudeOld: old, maintenanceClaudeNew: newer} {
+					if strings.HasSuffix(req.URL.Path, "/"+v+"/manifest.json") {
+						return fmt.Sprintf(`{"version":%q,"platforms":{%q:{"checksum":%q}}}`, v, platform, fmt.Sprintf("%x", sha256.Sum256(data))), true
+					}
+				}
+				return "", false
+			})
+			var host *usageMaintenanceTestHost
+			ex, srv := realExecutorWith(t, func(_ *tmuxtest.Server, h term.SessionHost) term.SessionHost {
+				host = &usageMaintenanceTestHost{Host: h.(*tmux.Host)}
+				return host
+			})
+			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+			home := maintenanceFixtureHome(t, "")
+			profile := filepath.Join(home, ".claude")
+			launcher := filepath.Join(home, ".local", "bin", "claude")
+			installed := filepath.Join(home, ".local", "share", "claude", "versions", maintenanceClaudeOld)
+			settings := `{"statusLine":{"command":"minion _claude-export"}}`
+			if tc.name == "manager_disabled" {
+				settings = `{"statusLine":{"command":"minion _claude-export"},"autoUpdates":false}`
+			}
+			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(settings), 0o600)
+			maintenanceTestWrite(t, filepath.Join(profile, ".credentials.json"), []byte("{}"), 0o600)
+			maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+			if tc.name != "no_offer" {
+				maintenanceTestWrite(t, filepath.Join(home, "offer.fixture"), nil, 0o600)
+			}
+			if tc.name == "draft" {
+				maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsent fixture draft"), 0o600)
+			}
+			maintenanceTestWrite(t, filepath.Join(home, "fixture-artifacts", maintenanceClaudeNew), newer, 0o700)
+			maintenanceTestWrite(t, installed, old, 0o700)
+			if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(installed, launcher); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", filepath.Dir(launcher)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			args := []string{"env", "-i", "HOME=" + home, "PATH=/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "maintenance-fixture", launcher}
+			switch tc.name {
+			case "process_updates_disabled":
+				args = slices.Insert(args, 2, "DISABLE_UPDATES=1")
+			case "process_proxy_policy":
+				args = slices.Insert(args, 2, "https_proxy=http://proxy.example.invalid:3012")
+			}
+			selected := srv.NewSession("maintenance", args...)
+			srv.WaitFor(selected, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			if tc.name == "second_consumer" {
+				other := srv.NewSession("other", args...)
+				srv.WaitFor(other, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			}
+			if tc.name == "late_attachment" {
+				host.beforeRestart = func() {
+					srv.AttachControlClient("maintenance")
+					deadline := time.Now().Add(2 * time.Second)
+					for time.Now().Before(deadline) {
+						out, err := srv.Tmux("display-message", "-p", "-t", selected, "#{session_attached}")
+						if err == nil && strings.TrimSpace(string(out)) == "1" {
+							return
+						}
+						time.Sleep(10 * time.Millisecond)
+					}
+					t.Fatal("late private control client never attached")
+				}
+			}
+			a, current := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
+			if tc.name == "wrong_account" {
+				a.Monitor.AccountID = ops.UsageID("another fixture account")
+			}
+			if strings.HasPrefix(tc.name, "lost_install_receipt") || tc.name == "lost_restart_receipt" {
+				phase := "installing"
+				if tc.name == "lost_restart_receipt" {
+					phase = "restarting"
+				}
+				inFlight := store.UsageMaintenanceReceipt{Revision: a.Revision, Attempt: ops.NewUUIDv7(), OldBinding: a.Monitor.Binding,
+					Phase: phase, Running: maintenanceClaudeOld, Available: maintenanceClaudeNew, StartedAt: time.Now().UnixNano()}
+				ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, store.UsageMaintenanceReceipt{}, inFlight)
+				if err != nil || !ok {
+					t.Fatalf("record missing acknowledgement: %v", err)
+				}
+			}
+			writeEvents := func(p monitorSession, thread string, sessionStart bool) {
+				t.Helper()
+				kinds := []string{"turn_succeeded", "heartbeat"}
+				if sessionStart {
+					kinds = append([]string{"session_start"}, kinds...)
+				}
+				for _, kind := range kinds {
+					event := store.HarnessEvent{Harness: "claude", Session: p.session.Name, Pane: p.pane.ID, Created: p.session.Created.Unix(),
+						ProcessPID: p.process.pid, ProcessBirth: p.process.birth, NativeID: ops.UsageID(thread), At: time.Now(), Kind: kind}
+					if kind == "turn_succeeded" {
+						event.Registry, event.SchedulesKnown = map[string]string{}, true
+					}
+					if err := state.RecordHarnessEvent(t.Context(), grant, event); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			const thread = "synthetic-exact-conversation"
+			// An older live session can still provide fresh conversation and
+			// idle evidence when its initial startup event has aged out.
+			writeEvents(current, thread, false)
+			host.afterRestart = func() {
+				srv.WaitFor(selected, "Claude fixture "+maintenanceClaudeNew, 5*time.Second)
+				_, resumed := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
+				if tc.name == "wrong_conversation" {
+					writeEvents(resumed, "different synthetic conversation", true)
+					return
+				}
+				writeEvents(resumed, thread, true)
+			}
+			// Direct owner claims and an actor using the owner's identity do
+			// not carry the authenticated scheduler link.
+			rq := maintenanceTestRequest(t, owner, a)
+			if _, err := ex.Execute(t.Context(), rq); err == nil {
+				t.Fatal("direct request executed without a scheduler link")
+			}
+			got := maintenanceTestCall(t, ex, owner, a)
+			if got.Status != tc.wanted {
+				t.Fatalf("result = %+v, want %s", got, tc.wanted)
+			}
+			if got.Status == "resumed" {
+				if got.Binding != a.Monitor.Binding || got.RunningVersion != maintenanceClaudeNew || got.AvailableVersion != maintenanceClaudeNew {
+					t.Fatalf("resume changed the attested process in an exec-preserved pane: %+v", got)
+				}
+				if again := maintenanceTestCall(t, ex, owner, a); again != got {
+					t.Fatalf("replayed result = %+v, want %+v", again, got)
+				}
+				state, verified := ex.inspectMonitor(t.Context(), workerID, a.Monitor)
+				if state != "ready" || !verified {
+					t.Fatalf("ordinary monitor check after resume: %s %t", state, verified)
+				}
+			}
+			if tc.name == "wrong_conversation" {
+				a.AttemptID = ops.NewUUIDv7()
+				if again := maintenanceTestCall(t, ex, owner, a); again.Status != "uncertain" || again.Binding != "" {
+					t.Fatalf("an unrelated conversation acquired a binding: %+v", again)
+				}
+			}
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), got.Status == "resumed" || tc.name == "wrong_conversation", "/restart\n")
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "install.fixture"), got.Status == "resumed" || got.Status == "installed" || tc.name == "wrong_conversation", maintenanceClaudeNew+"\n")
+		})
+	}
+}
+
+func assertMaintenanceFixtureFile(t *testing.T, path string, exists bool, expected string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if exists && (err != nil || string(raw) != expected) || !exists && !os.IsNotExist(err) {
+		t.Fatalf("fixture evidence %s: len=%d error=%v", filepath.Base(path), len(raw), err)
+	}
+}
+
+func TestUsageMaintenanceCodexPackagesStayOnTheirRunningThread(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	old, newer := maintenanceFixtureVersion(binary, maintenanceCodexOld), maintenanceFixtureVersion(binary, maintenanceCodexNew)
+	maintenanceTestClient(t, func(req *http.Request) (string, bool) {
+		if req.URL.String() != codexNPMRegistry+"/@openai%2Fcodex/latest" {
+			t.Error("unexpected Codex release request")
+			return "", false
+		}
+		return fmt.Sprintf(`{"name":"@openai/codex","version":%q,"dist":{"tarball":%q,"integrity":%q}}`, maintenanceCodexNew,
+			codexNPMRegistry+"/@openai/codex/-/codex-"+maintenanceCodexNew+".tgz", "sha512-"+base64.StdEncoding.EncodeToString(make([]byte, 64))), true
+	})
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile := filepath.Join(home, ".codex")
+	prefix := filepath.Join(home, ".npm-global")
+	platform, triple := "linux-x64", "x86_64-unknown-linux-musl"
+	if runtime.GOARCH == "arm64" {
+		platform, triple = "linux-arm64", "aarch64-unknown-linux-musl"
+	}
+	c := codexMaintenanceInstall{home: home, prefix: prefix, packageDir: codexNPMPackage(prefix), platform: platform, triple: triple}
+	maintenanceTestWrite(t, filepath.Join(profile, "auth.json"), []byte(`{"tokens":{}}`), 0o600)
+	maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+	writePackage := func(to, release string, data []byte) {
+		t.Helper()
+		maintenanceTestWrite(t, filepath.Join(to, "package.json"), []byte(fmt.Sprintf(`{"name":"@openai/codex","version":%q,"bin":{"codex":"bin/codex.js"}}`, release)), 0o600)
+		maintenanceTestWrite(t, filepath.Join(to, "bin", "codex.js"), data, 0o700)
+		maintenanceTestWrite(t, c.binaryPaths(to)[0], data, 0o700)
+	}
+	writePackage(c.packageDir, maintenanceCodexOld, old)
+	maintenanceTestWrite(t, filepath.Join(home, ".npmrc"), []byte("prefix="+prefix+"\n"), 0o600)
+	launcher := filepath.Join(prefix, "bin", "codex")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(c.packageDir, "bin", "codex.js"), launcher); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Dir(launcher)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	selected := srv.NewSession("codex-maintenance", "env", "-i", "HOME="+home, "PATH=/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "maintenance-fixture", c.binaryPaths(c.packageDir)[0])
+	srv.WaitFor(selected, "Codex fixture "+maintenanceCodexOld, 5*time.Second)
+	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-maintenance")
+	var npmCalls int
+	original := runCodexNPM
+	runCodexNPM = func(_ context.Context, exactHome, stage, target string) bool {
+		npmCalls++
+		if exactHome != home || target != maintenanceCodexNew || stage == prefix || !strings.HasPrefix(stage, filepath.Dir(c.packageDir)+"/.minion-codex-") {
+			t.Fatal("installer escaped the private staging scope")
+		}
+		writePackage(codexNPMPackage(stage), target, newer)
+		return true
+	}
+	t.Cleanup(func() { runCodexNPM = original })
+	for range 2 {
+		got := maintenanceTestCall(t, ex, owner, a)
+		if want := (ops.UsageMaintenanceResult{Status: "installed", RunningVersion: maintenanceCodexOld, AvailableVersion: maintenanceCodexNew}); got != want {
+			t.Fatalf("Codex maintenance result %+v, want %+v", got, want)
+		}
+		a.AttemptID = ops.NewUUIDv7()
+	}
+	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-maintenance")
+	if before.process != after.process || !before.pane.Same(after.pane) || npmCalls != 1 {
+		t.Fatalf("Codex running thread or install count changed: installer calls %d", npmCalls)
+	}
+	r, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+	if err != nil || r.Phase != "installed" || r.NewBinding != "" || r.Executable == "" {
+		t.Fatalf("expected a retained installed receipt, got phase %q, error %v", r.Phase, err)
+	}
+}

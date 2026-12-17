@@ -116,7 +116,7 @@ func defaultOpsDeps() opsDeps {
 // tests of the whole catalog catch.
 func addOpCommands(root *cobra.Command, deps opsDeps, list []ops.Op) {
 	for _, op := range list {
-		if op.SessionOnly {
+		if op.SessionOnly || op.SchedulerOnly {
 			// A passphrase operation has no generic command: `minion hub
 			// identity` asks for the passphrase on the terminal instead.
 			continue

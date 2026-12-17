@@ -13,12 +13,13 @@ const (
 )
 
 type WorkerUsageArgs struct {
-	Monitor    *UsageMonitorTarget `json:"monitor,omitempty"` // internal monitor inspection only
-	AfterEvent int64               `json:"after_event,omitempty"`
-	AccountID  string              `json:"account_id,omitempty"` // internal account lease only
-	WorkerID   string              `json:"worker_id"`
-	Inventory  bool                `json:"inventory,omitempty"`
-	Fresh      bool                `json:"fresh,omitempty"` // request a cache bypass when Inventory is set
+	ClaudeQuota bool                `json:"claude_quota,omitempty"` // Hub-internal, with an account lease only
+	Monitor     *UsageMonitorTarget `json:"monitor,omitempty"`      // internal monitor inspection only
+	AfterEvent  int64               `json:"after_event,omitempty"`
+	AccountID   string              `json:"account_id,omitempty"` // internal account lease only
+	WorkerID    string              `json:"worker_id"`
+	Inventory   bool                `json:"inventory,omitempty"`
+	Fresh       bool                `json:"fresh,omitempty"` // request a cache bypass when Inventory is set
 }
 
 type UsageListArgs struct {
@@ -64,9 +65,10 @@ type UsageSessionRow struct {
 	DurationSource string `json:"duration_source,omitempty"`
 	StopSource     string `json:"stop_source,omitempty"`
 	UsageSession
-	WorkerID string `json:"worker_id"`
-	LastSeen int64  `json:"last_seen"` // successful full enumeration on this Worker for a live session
-	BucketID string `json:"bucket_id,omitempty"`
+	WorkerID    string `json:"worker_id"`
+	NativeLabel string `json:"native_label,omitempty"`
+	LastSeen    int64  `json:"last_seen"` // successful full enumeration on this Worker for a live session
+	BucketID    string `json:"bucket_id,omitempty"`
 }
 
 type UsageSource struct {
@@ -107,11 +109,21 @@ type UsageAccountTotals struct {
 	LiveEstimatedCostUSD *float64 `json:"live_estimated_cost_usd"`
 }
 
+// UsageProfileSummary counts current subscription sessions of one harness
+// and account on a single authorized Worker. An unverified name stays empty.
+type UsageProfileSummary struct {
+	Harness     string `json:"harness"`
+	NativeLabel string `json:"native_label,omitempty"`
+	Sessions    int    `json:"sessions"`
+}
+
 type UsageWorkerRow struct {
-	LastIssue   string `json:"last_issue,omitempty"`
-	InventoryAt *int64 `json:"inventory_at"`
-	Online      bool   `json:"online"`
-	Status      string `json:"status"` // ready, waiting, offline, unsupported, registration_required, unavailable
+	Profiles        []UsageProfileSummary `json:"profiles,omitempty"`
+	ProfilesOmitted int                   `json:"profiles_omitted,omitempty"`
+	LastIssue       string                `json:"last_issue,omitempty"`
+	InventoryAt     *int64                `json:"inventory_at"`
+	Online          bool                  `json:"online"`
+	Status          string                `json:"status"` // ready, waiting, offline, unsupported, registration_required, unavailable
 
 	ID         string         `json:"id"`
 	Name       string         `json:"name"`
@@ -120,15 +132,17 @@ type UsageWorkerRow struct {
 }
 
 type UsageEventRow struct {
+	SessionName string `json:"session_name,omitempty"`
 	UsageEvent
 	WorkerID string `json:"worker_id"`
 }
 type UsageHistoryRow struct {
-	SessionID  string        `json:"session_id"`
-	WorkerID   string        `json:"worker_id"`
-	Hour       int64         `json:"hour"` // UTC hour start, milliseconds
-	ObservedAt int64         `json:"observed_at"`
-	Counters   UsageCounters `json:"counters"` // latest cumulative snapshot of this interval
+	SessionName string        `json:"session_name,omitempty"`
+	SessionID   string        `json:"session_id"`
+	WorkerID    string        `json:"worker_id"`
+	Hour        int64         `json:"hour"` // UTC hour start, milliseconds
+	ObservedAt  int64         `json:"observed_at"`
+	Counters    UsageCounters `json:"counters"` // latest cumulative snapshot of this interval
 }
 
 type UsageListResult struct {
@@ -293,6 +307,7 @@ func (a UsageCollectorSetArgs) Validate() error {
 }
 
 type UsageCollector struct {
+	LastProbe        *int64 `json:"last_probe,omitempty"` // last attempt, independent of successful provider data
 	CanStart         bool   `json:"can_start"`
 	Mode             string `json:"mode"` // native_background or passive_events
 	PreferredWorker  string `json:"preferred_worker,omitempty"`

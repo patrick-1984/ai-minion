@@ -167,7 +167,7 @@ func (d *Dispatcher) serve(w http.ResponseWriter, r *http.Request, rt route) {
 		return
 	}
 	op, ent, ok := d.find(rt.op)
-	if !ok {
+	if !ok || op.SchedulerOnly {
 		WriteError(w, NewError(proto.CodeUnsupportedOp, "the operation is not available on this Hub").
 			WithDetails(map[string]any{"op": rt.op}))
 		return
@@ -682,6 +682,9 @@ func (d *Dispatcher) decode(w http.ResponseWriter, r *http.Request, op ops.Op, r
 	for name := range obj {
 		// Dropping the monitor guard from a public call would turn it into
 		// ordinary terminal input. Refuse even a case variant.
+		if op.Name == ops.OpWorkerUsage && strings.EqualFold(name, "claude_quota") {
+			return nil, "", errUnknownMember("claude_quota")
+		}
 		if (op.Name == ops.OpSendText || op.Name == ops.OpWorkerUsage) && strings.EqualFold(name, "monitor") {
 			return nil, "", errUnknownMember("monitor")
 		}

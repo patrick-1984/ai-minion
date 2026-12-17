@@ -123,7 +123,7 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 		// Even when a session key can read a single session's resource, the
 		// caller must independently have read on the whole requested Worker.
 		target, ok := c.Resource.(authz.WorkerResource)
-		if !ok || target.ID == "" || target.ID != a.WorkerID || a.AccountID != "" || a.Monitor != nil {
+		if !ok || target.ID == "" || target.ID != a.WorkerID || a.AccountID != "" || a.Monitor != nil || a.ClaudeQuota {
 			return ops.UsageReport{}, api.NewError(proto.CodeForbidden, "usage inventory requires access to the registered Worker")
 		}
 		report, err := collector.sample(ctx, c.Principal, a)
@@ -145,6 +145,7 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 	var group sync.WaitGroup
 	env.OnStart(func(context.Context) error {
 		group.Go(func() { monitors.run(run) })
+		group.Go(func() { monitors.runMaintenance(run) })
 		return nil
 	})
 	svc.Registry().OnAdd(func(w workers.Online, sess workers.OpSession) {
@@ -182,13 +183,13 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 }
 
 func (u *usageCollector) pollAccount(ctx context.Context, w workers.Online) {
-	lease, err := u.db.ClaimUsagePoll(ctx, w.WorkerID, w.OwnerID, time.Now())
+	lease, err := u.db.ClaimUsagePollFor(ctx, w.WorkerID, w.OwnerID, time.Now(), w.HasFeature(proto.FeatureClaudeQuotaV1))
 	if err != nil || lease.ID == "" {
 		return
 	}
 	query, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	res, err := u.router.Call(query, workers.CallRequest{Principal: authz.NewWorkerPrincipal(w.WorkerID), WorkerID: w.WorkerID, Op: ops.OpWorkerUsage, Args: ops.WorkerUsageArgs{WorkerID: w.WorkerID, AccountID: lease.AccountID}})
+	res, err := u.router.Call(query, workers.CallRequest{Principal: authz.NewWorkerPrincipal(w.WorkerID), WorkerID: w.WorkerID, Op: ops.OpWorkerUsage, Args: ops.WorkerUsageArgs{WorkerID: w.WorkerID, AccountID: lease.AccountID, ClaudeQuota: lease.Provider == "Anthropic"}})
 	report, ok := res.(ops.UsageReport)
 	status := "unavailable"
 	var retry time.Duration
@@ -196,7 +197,7 @@ func (u *usageCollector) pollAccount(ctx context.Context, w workers.Online) {
 	if err == nil && ok && report.Check(time.Now()) == nil && report.Probe != nil {
 		status = report.Probe.Status
 		retry = time.Duration(report.Probe.RetryAfterSeconds) * time.Second
-		if status == "ready" && len(report.Accounts) == 1 && report.Accounts[0].ID == lease.AccountID {
+		if status == "ready" && len(report.Accounts) == 1 && report.Accounts[0].ID == lease.AccountID && report.Accounts[0].Provider == lease.Provider {
 			account = &report.Accounts[0]
 		} else if status == "ready" {
 			status = "unavailable"

@@ -8,7 +8,7 @@ Minion serves its eligible operation catalog to a model over stdio. The selected
 
 ### Requirement: Publish the catalog through the configured read or write surface
 
-The server SHALL expose catalog-backed tools on stdio with derived schemas and structured results. Mutating tools SHALL be absent by default. Write opt-in or an applicable standing-rule entry point SHALL enable only the eligible write set. Browser-session-only operations stay available through browser paths.
+The server SHALL expose catalog-backed tools on stdio with derived schemas and structured results. Mutating tools SHALL be absent by default. Write opt-in or an applicable standing-rule entry point SHALL enable only the eligible write set. Browser-session-only operations stay available through browser paths. Scheduler-only operations SHALL be omitted from all MCP tool listings.
 
 #### Scenario: Start a read-only MCP session by default
 
@@ -54,6 +54,15 @@ The server SHALL expose catalog-backed tools on stdio with derived schemas and s
 [Source](../../../internal/mcp/server.go) · [TestServeOverStdio](../../../internal/mcp/server_test.go)
 
 <!-- transition {"id":"mcp-tools.stdio","from":"mcp-tools.mcp-ready","to":"mcp-tools.mcp-ready","actor":"harness","event":"stdio-round-trip","outcome":"served","stay":"The session can continue with further tool calls.","expect":{"stdioProtocolWorking":true},"source":["code:internal/mcp/server.go"],"paths":["internal/mcp/tools.go"],"test":"internal/mcp/server_test.go::TestServeOverStdio","via":["test"],"logs":[],"noLog":"The test exercises protocol traffic and catalog replies."} -->
+
+#### Scenario: Keep scheduler maintenance outside the model tool list
+
+- **WHEN** a client enumerates the MCP catalog with writes either enabled or disabled
+- **THEN** the private maintenance operation is absent, so tool configuration cannot authorize installation or restart
+
+[Source](../../../internal/mcp/tools.go) · [TestOneToolPerWorkerOpWithCatalogDescription](../../../internal/mcp/server_test.go)
+
+<!-- transition {"id":"mcp-tools.private-maintenance-mcp","from":"mcp-tools.mcp-ready","to":"mcp-tools.mcp-ready","actor":"model","event":"list-scheduler-tool","outcome":"absent","expect":{"schedulerToolPresent":false},"source":["code:internal/mcp/tools.go","scheduler:usage_maintenance","cli:mcp"],"test":"internal/mcp/server_test.go::TestOneToolPerWorkerOpWithCatalogDescription","via":["test"],"logs":[],"paths":["internal/mcp/server.go","internal/ops/usage_maintenance.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
 
 ### Requirement: Keep the selected route throughout each tool call
 
