@@ -53,7 +53,21 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 			return nil, apiErr(proto.CodeForbidden, "", "usage monitoring is not enabled for this approved enrollment")
 		}
 		var r ops.UsageReport
-		if a.AccountID != "" {
+		if a.Monitor != nil {
+			owner := e.policy.OwnerID()
+			origin := rq.Origin
+			if owner == "" || rq.TargetWorkerID != a.WorkerID || origin == nil || origin.Kind != proto.OriginWorker ||
+				origin.SourceWorkerID != a.WorkerID || origin.SourceWorkerOwnerID != owner || origin.Grant || origin.Validate() != nil {
+				return nil, apiErr(proto.CodeForbidden, "", "only the Hub account collector can inspect a monitor")
+			}
+			probe, stop := context.WithTimeout(ctx, 8*time.Second)
+			status, verified := e.inspectMonitor(probe, a.WorkerID, *a.Monitor)
+			stop()
+			if e.policy.OwnerID() != owner {
+				return nil, apiErr(proto.CodeForbidden, "", "the usage enrollment changed")
+			}
+			r = ops.UsageReport{Version: ops.UsageVersion, ObservedAt: time.Now().UnixMilli(), MonitorStatus: status, MonitorVerified: verified}
+		} else if a.AccountID != "" {
 			if rq.Origin == nil || rq.Origin.Kind != proto.OriginWorker || rq.Origin.SourceWorkerID != a.WorkerID || rq.Origin.Grant {
 				return nil, apiErr(proto.CodeForbidden, "", "only the Hub account collector can request a native limit refresh")
 			}
@@ -89,7 +103,7 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 				r.Inventory, r.Accounts, r.InventoryAt = scan.Inventory, mergeUsageAccounts(scan.Accounts, r.Accounts), scan.InventoryAt
 			}
 		}
-		if a.AccountID == "" {
+		if a.AccountID == "" && a.Monitor == nil {
 			if err := reg.NativeUsage(ctx, &r, a.AfterEvent); err != nil {
 				return nil, internalErr("read local usage metadata", err)
 			}
@@ -146,13 +160,15 @@ func usageSnapshotWithProfiles(ctx context.Context, host usageSessionHost, profi
 	accounts := map[string]ops.UsageAccount{}
 	// One bounded process-table query serves every pane of this snapshot.
 	detector := usageDetector.Snapshot(usageProcTimeout)
+	monitor, canMonitor := host.(usageMonitorHost)
+	canMonitor = canMonitor && monitor.UsageMonitorSupported()
 	for _, s := range sessions {
 		var started *int64
 		if !s.Created.IsZero() && !s.Created.After(now) {
 			v := s.Created.UnixMilli()
 			started = &v
 		}
-		row := ops.UsageSession{ID: ops.UsageID("host-session", s.Name, s.HostID, s.Created.UTC().Format(time.RFC3339Nano)), Name: s.Name, ObservedAt: at, StartedAt: started, AuthMode: "unknown", TimeSource: "worker_measured", Source: "session-host"}
+		row := ops.UsageSession{ID: usageHostSessionID(s), Name: s.Name, ObservedAt: at, StartedAt: started, AuthMode: "unknown", TimeSource: "worker_measured", Source: "session-host"}
 		if pane, ok := s.ActivePane(); ok {
 			row.Folder = pane.Folder
 			// The classifier also finds an agent started by a wrapper
@@ -171,6 +187,11 @@ func usageSnapshotWithProfiles(ctx context.Context, host usageSessionHost, profi
 					// Inventory attests the account. Repeating that attestation in
 					// snapshots would re-enable polling after an account change.
 					row.AccountID = binding.account.ID
+				}
+				if canMonitor && s.Instance != "" && (row.Harness == "claude" || row.Harness == "codex") && acc.Mode != "api" && pid > 0 && detector.ForegroundPID(ctx, pane.Ref.PID, row.Harness) == pid {
+					if process, reason := readMonitorProcess(row.Harness, pid); reason == "" {
+						row.MonitorBinding = process.binding(s, pane.Ref, row.Harness)
+					}
 				}
 			}
 		}

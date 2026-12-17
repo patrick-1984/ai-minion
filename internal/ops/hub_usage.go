@@ -13,11 +13,12 @@ const (
 )
 
 type WorkerUsageArgs struct {
-	AfterEvent int64  `json:"after_event,omitempty"`
-	AccountID  string `json:"account_id,omitempty"` // internal account lease only
-	WorkerID   string `json:"worker_id"`
-	Inventory  bool   `json:"inventory,omitempty"`
-	Fresh      bool   `json:"fresh,omitempty"` // request a cache bypass when Inventory is set
+	Monitor    *UsageMonitorTarget `json:"monitor,omitempty"` // internal monitor inspection only
+	AfterEvent int64               `json:"after_event,omitempty"`
+	AccountID  string              `json:"account_id,omitempty"` // internal account lease only
+	WorkerID   string              `json:"worker_id"`
+	Inventory  bool                `json:"inventory,omitempty"`
+	Fresh      bool                `json:"fresh,omitempty"` // request a cache bypass when Inventory is set
 }
 
 type UsageListArgs struct {
@@ -131,6 +132,7 @@ type UsageHistoryRow struct {
 }
 
 type UsageListResult struct {
+	Monitors []UsageMonitor    `json:"monitors,omitempty"`
 	Events   []UsageEventRow   `json:"events,omitempty"`
 	History  []UsageHistoryRow `json:"history,omitempty"`
 	Overview *UsageOverview    `json:"overview,omitempty"`

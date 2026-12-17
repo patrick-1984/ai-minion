@@ -5,6 +5,17 @@
 .usage-disclosure summary, .usage-window > summary { cursor: pointer; font-weight: 600; }
 .usage-disclosure p { margin: 8px 0 0; }
 #usage-result:empty { display: none; }
+#usage-monitor-alerts:empty { position: absolute; }
+#usage-monitor-alerts > .notice { margin: 0; }
+.notice.usage-monitor-notice { display: block; }
+.usage-monitor-notice :is(h2, p, ul) { margin: 0 0 6px; overflow-wrap: anywhere; }
+.usage-monitor-notice > :last-child { margin-bottom: 0; }
+.usage-monitor-notice h2 { font-size: 1rem; }
+.usage-monitor-notice ul { padding-inline-start: 1.25rem; }
+.usage-monitor { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.usage-monitor-copy { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.usage-monitor-copy p, .usage-window.usage-monitor > form { margin: 0; }
+.usage-monitor > .usage-facts { flex-basis: 100%; margin-top: 0; }
 #usage-subscription-data { display: grid; gap: 20px; }
 #usage-subscription-data > .btn, .usage-page > .btn { justify-self: start; }
 .usage-heading, .usage-fields { display: flex; flex-wrap: wrap; gap: 8px 16px; }

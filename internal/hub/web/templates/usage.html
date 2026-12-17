@@ -15,6 +15,9 @@
   <nav class="scope usage-tabs" aria-label="Usage views">
     {{range $p.Views}}<a href="{{.URL}}"{{if .Current}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
   </nav>
+  {{if and $p.Private (ne $p.Section "buckets")}}
+  <div id="usage-monitor-alerts" aria-live="polite">{{template "usage_monitor_alerts" $p}}</div>
+  {{end}}
   <details class="notice notice-info usage-disclosure" {{if eq $p.Section "workers"}}open{{end}}>
     <summary>Monitoring and access</summary>
     <p>{{$p.Notice}}</p>
@@ -49,7 +52,7 @@
   {{end}}
 
   {{if eq $p.Section "overview"}}
-  <div id="usage-subscription-data" hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s, usage-refreshed from:body" hx-select="#usage-subscription-data > *" hx-swap="innerHTML" hx-sync="this:drop">
+  <div id="usage-subscription-data" hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s, usage-refreshed from:body" hx-select="#usage-subscription-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="this:drop">
     {{template "usage_overview" $p}}
     <section aria-labelledby="subscriptions-h">
       <h2 id="subscriptions-h">Subscription accounts</h2>
@@ -70,7 +73,11 @@
     {{else if eq $p.Section "events"}}{{template "usage_events" $p}}
     {{else}}{{template "usage_history" $p}}{{end}}
   </div>
-  <div hidden hx-get="{{$p.RefreshURL}}" hx-trigger="usage-refreshed from:body" hx-target="#usage-data" hx-select="#usage-data > *" hx-swap="innerHTML" hx-sync="this:drop"></div>
+  {{if and $p.Private $p.Rows.Monitors}}
+  {{/* Swap only monitor blocks. A timer must never reset a bucket selection or a form in progress. */}}
+  <div hidden hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s" hx-swap="none" hx-select-oob="#usage-monitor-alerts:innerHTML{{if eq $p.Section "sessions"}}{{range $p.Rows.Monitors}},#usage-monitor-{{.SessionID}}:innerHTML{{end}}{{end}}" hx-sync="#usage-data:drop"></div>
+  {{end}}
+  <div hidden hx-get="{{$p.RefreshURL}}" hx-trigger="usage-refreshed from:body" hx-target="#usage-data" hx-select="#usage-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="this:drop"></div>
   {{end}}
   {{if and $p.NextURL (ne $p.Section "overview")}}<a class="btn btn-secondary" href="{{$p.NextURL}}">Next page</a>{{end}}
 </div>
@@ -316,6 +323,12 @@
 <section aria-labelledby="session-usage-h">
   <h2 id="session-usage-h">Session usage</h2>
   {{if and $p.Private $p.Rows.Sessions}}<p class="muted">Select sessions to move them to a token bucket.</p>{{end}}
+  {{if $p.CanMarkMonitor}}
+  <aside class="notice notice-info usage-monitor-notice" aria-label="Subscription monitoring before you mark">
+    <p>The Hub checks monitors about every five minutes. It skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
+    <p>An eligible Claude Code subscription session may get <q>{{$p.MonitorPrompt}}</q> The Worker requires a signed-in, shared session with no attached client and a verified empty prompt. A turn can consume quota for the conversation context as well as the reply. You can keep working in the session with your existing sharing settings.</p>
+  </aside>
+  {{end}}
   <div class="usage-stack">
   {{range $p.Rows.Sessions}}
     <article class="panel">
@@ -340,7 +353,6 @@
         <div><dt>Started</dt><dd>{{$p.Time .StartedAt}}</dd></div>
         <div><dt>Stopped</dt><dd>{{if .StoppedAt}}{{$p.Time .StoppedAt}}{{else}}No stop observed{{end}}</dd></div>
         <div><dt>Last seen</dt><dd>{{$p.Millis .LastSeen}}</dd></div>
-        {{if .AccountID}}<div><dt>Account ID</dt><dd><code>{{.AccountID}}</code></dd></div>{{end}}
         {{if $p.Private}}<div><dt>Token bucket</dt><dd>{{$p.BucketName .BucketID}}</dd></div>{{end}}
       </dl>
       {{if $p.ClaudeSilent .}}{{if $p.ExporterAbsentOn .WorkerID}}<p class="help">Tokens, cost and model need the Claude Code exporter: run <code>{{$p.ExporterCommand}}</code> on {{$p.WorkerName .WorkerID}}, then restart the Claude sessions.</p>{{else if $p.NeedsRestart .}}<p class="help">This Claude session started before the exporter was installed: restart it to start reporting.</p>{{else}}<p class="help">Tokens, cost and model appear once this Claude session reports.</p>{{end}}{{else if and (eq .Harness "codex") (not .InputTokens) (not .OutputTokens)}}<p class="help">Codex session tokens are not collected yet.</p>{{end}}
@@ -369,11 +381,78 @@
       </details>
       {{end}}
       <p class="help">Source {{.Source}} · sample {{$p.Millis .ObservedAt}}</p>
+      {{$monitor := $p.MonitorFor .}}
+      {{if or $monitor.CanMark $monitor.Revision}}{{template "usage_monitor" ($p.MonitorForm $monitor)}}{{end}}
     </article>
   {{else}}<p class="muted">No session observations match these filters.</p>{{end}}
   </div>
   {{if and $p.Private $p.Rows.Sessions}}{{template "usage_assignment" $p}}{{end}}
 </section>
+{{if $p.OtherMonitors}}
+<section aria-labelledby="saved-monitors-h">
+  <h2 id="saved-monitors-h">Other monitored sessions</h2>
+  <div class="usage-stack">
+    {{range $p.OtherMonitors}}
+    <article class="panel">
+      <div class="usage-heading"><h3>{{.Name}}</h3><span class="muted">{{.WorkerName}}</span></div>
+      {{template "usage_monitor" ($p.MonitorForm .)}}
+    </article>
+    {{end}}
+  </div>
+</section>
+{{end}}
+{{end}}
+
+{{define "usage_monitor_alerts"}}
+{{- if .MonitorAlerts}}
+<div class="notice notice-warning usage-monitor-notice">
+  <h2>Subscription sign-in required</h2>
+  <p>Open the session on its Worker and sign back in to the same subscription. If Claude Code rejected a request, complete one normal turn to confirm recovery.</p>
+  <ul>
+    {{range .MonitorAlerts}}<li><strong>{{.Name}}</strong> · {{.WorkerName}}</li>{{end}}
+  </ul>
+  {{if ne .Section "sessions"}}<a href="/usage?view=sessions">Manage monitored sessions</a>{{end}}
+</div>
+{{end -}}
+{{end}}
+
+{{define "usage_monitor"}}
+{{$p := .Page}}
+{{$m := .Monitor}}
+<div class="usage-window usage-monitor" id="usage-monitor-{{$m.SessionID}}">
+  <div class="usage-monitor-copy">
+    {{if $m.Revision}}
+    <p><strong>Marked for monitoring</strong> · {{$m.StatusLabel}}</p>
+    {{else}}
+    <p>{{$m.Mode}}</p>
+    {{end}}
+  </div>
+  {{if or $m.CanMark $m.Revision}}
+  <form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-swap="innerHTML show:top" hx-disabled-elt="find button">
+    {{template "usage_form_state" $p}}
+    <input type="hidden" name="monitor_worker" value="{{$m.WorkerID}}">
+    <input type="hidden" name="monitor_session" value="{{$m.SessionID}}">
+    {{if $m.Revision}}
+    <input type="hidden" name="monitor_revision" value="{{$m.Revision}}">
+    <input type="hidden" name="monitor_action" value="disable">
+    <button type="submit" class="btn btn-secondary">Stop monitoring<span class="sr-only"> {{$m.Name}}</span></button>
+    {{else}}
+    <input type="hidden" name="monitor_account" value="{{$m.AccountID}}">
+    <input type="hidden" name="monitor_binding" value="{{$m.Binding}}">
+    <input type="hidden" name="monitor_action" value="enable">
+    <button type="submit" class="btn btn-secondary">Mark for monitoring<span class="sr-only"> {{$m.Name}}</span></button>
+    {{end}}
+  </form>
+  {{end}}
+  {{if or $m.LastCheck $m.LastEvidence $m.LastPrompt $m.NextCheck}}
+  <dl class="usage-facts">
+    {{if $m.LastCheck}}<div><dt>Last monitor check</dt><dd>{{$p.At $m.LastCheck}}</dd></div>{{end}}
+    {{if $m.LastEvidence}}<div><dt>Last quota reading</dt><dd>{{$p.At $m.LastEvidence}}</dd></div>{{end}}
+    {{if $m.LastPrompt}}<div><dt>Last refresh attempt</dt><dd>{{$p.At $m.LastPrompt}}</dd></div>{{end}}
+    {{if $m.NextCheck}}<div><dt>Next eligible check</dt><dd>{{$p.At $m.NextCheck}}</dd></div>{{end}}
+  </dl>
+  {{end}}
+</div>
 {{end}}
 
 {{define "usage_counters"}}

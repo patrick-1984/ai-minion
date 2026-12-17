@@ -10,6 +10,7 @@ Minion can run locally or connect multiple Workers to a Hub. Its [current specif
 | Who can type into a session? | [Grants](specs/hub-session-access/spec.md) → [Routing](specs/hub-worker-routing/spec.md) → [Pane and write guards](specs/worker-session-operations/spec.md) |
 | Can an interrupted write be retried? | [Receipt lifetime and uncertainty](specs/interactions/spec.md#requirement-bound-terminal-replay-by-receipt-lifetime) → [Transfer publication](specs/hub-file-transfer/spec.md) |
 | Why is a quota missing? | [Worker reporting](specs/worker-usage/spec.md) → [Linux profile resolution](specs/worker-linux-profiles/spec.md) → [Hub account collection](specs/hub-usage/spec.md) → [Meter readback](specs/worker-usage-readback/spec.md) |
+| Why did a marked session request sign-in or skip a refresh? | [Owner selection and scheduling](specs/subscription-monitors/spec.md) → [Guarded input](specs/worker-session-operations/spec.md#requirement-restrict-automatic-quota-prompts-to-the-designated-idle-agent) |
 | What did an Android update actually do? | [Hub attempt](specs/hub-android-updates/spec.md) → [Worker handoff](specs/worker-apk-update/spec.md) → [Android result](specs/android-worker-update/spec.md) |
 | Why does a desktop tool appear but refuse a call? | [MCP](specs/mcp-tools/spec.md) → [Desktop integration](specs/claude-client-integration/spec.md) → [Grant and revocation](specs/interactions/spec.md#requirement-enforce-a-desktop-grant-at-the-destination) |
 | What changes in a scoped release? | [Selection and signing](specs/release-pipeline/spec.md) → [Artifacts](specs/distribution-artifacts/spec.md) → [Installers](specs/distribution-installation/spec.md) |
@@ -96,6 +97,7 @@ Choose the component that owns the decision. For example, an app-install request
 ### Usage and account readback
 
 - [Hub Usage Monitoring](specs/hub-usage/spec.md) — The Hub collects authorized Worker metadata and presents session activity, account observations and quota windows.
+- [Subscription monitors](specs/subscription-monitors/spec.md) — Owners can mark ordinary sessions, read private authentication warnings and request guarded refreshes when a supported subscription is stale.
 - [Hub Usage Sharing and Readback](specs/hub-usage-readback/spec.md) — Owners select aggregate meters for their own Workers or, when authorized, for a Hub-wide audience.
 - [Worker Usage Collection and Native Integration](specs/worker-usage/spec.md) — The Worker reports approved session and account metadata independently of console sharing.
 - [Linux Isolated Harness Profiles](specs/worker-linux-profiles/spec.md) — A Linux Worker can associate a verified active Claude Code or Codex pane with its own configured profile, even when the Worker starts with a different default HOME.

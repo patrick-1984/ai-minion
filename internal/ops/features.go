@@ -71,16 +71,25 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 			return []string{proto.FeatureAppInstallV1, proto.FeatureAppInstallJobsV1}
 		}
 		return []string{proto.FeatureAppInstallV1}
+	case OpWorkerUsage:
+		var a WorkerUsageArgs
+		if len(args) != 0 && (json.Unmarshal(args, &a) != nil || a.Monitor != nil) {
+			return []string{proto.FeatureUsageMonitorV1}
+		}
 	case OpSendText:
 		var a struct {
-			Text   string `json:"text"`
-			Submit bool   `json:"submit"`
-			Shell  bool   `json:"shell"`
+			Monitor *UsageMonitorTarget `json:"monitor,omitempty"`
+			Text    string              `json:"text"`
+			Submit  bool                `json:"submit"`
+			Shell   bool                `json:"shell"`
 		}
 		if json.Unmarshal(args, &a) != nil {
-			return []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell}
+			return []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell, proto.FeatureUsageMonitorV1}
 		}
 		var need []string
+		if a.Monitor != nil {
+			need = append(need, proto.FeatureUsageMonitorV1, proto.FeatureSendTextAgentOnly)
+		}
 		if a.Submit {
 			need = append(need, proto.FeatureSendTextSubmit)
 		}

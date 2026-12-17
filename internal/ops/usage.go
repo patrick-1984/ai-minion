@@ -121,6 +121,7 @@ type UsageResponseTokens struct {
 }
 
 type UsageSession struct {
+	MonitorBinding    string               `json:"monitor_binding,omitempty"`
 	GatewaySpend      *UsageSpendBudget    `json:"gateway_spend,omitempty"`
 	LastResponseUsage *UsageResponseTokens `json:"last_response_usage,omitempty"`
 	// Windows are the upstream limits observed by a custom endpoint session.
@@ -199,15 +200,17 @@ type UsageProbe struct {
 }
 
 type UsageReport struct {
-	InventoryAt *int64         `json:"inventory_at,omitempty"`
-	Events      []UsageEvent   `json:"events,omitempty"`
-	Probe       *UsageProbe    `json:"probe,omitempty"`
-	Version     int            `json:"version"`
-	ObservedAt  int64          `json:"observed_at"`
-	Complete    bool           `json:"complete"` // successful full session enumeration
-	Inventory   []UsageHarness `json:"inventory,omitempty"`
-	Sessions    []UsageSession `json:"sessions"`
-	Accounts    []UsageAccount `json:"accounts,omitempty"`
+	MonitorVerified bool           `json:"monitor_verified,omitempty"`
+	MonitorStatus   string         `json:"monitor_status,omitempty"`
+	InventoryAt     *int64         `json:"inventory_at,omitempty"`
+	Events          []UsageEvent   `json:"events,omitempty"`
+	Probe           *UsageProbe    `json:"probe,omitempty"`
+	Version         int            `json:"version"`
+	ObservedAt      int64          `json:"observed_at"`
+	Complete        bool           `json:"complete"` // successful full session enumeration
+	Inventory       []UsageHarness `json:"inventory,omitempty"`
+	Sessions        []UsageSession `json:"sessions"`
+	Accounts        []UsageAccount `json:"accounts,omitempty"`
 }
 
 // UsageID domain-separates opaque identifiers. Each component is terminated;
@@ -278,6 +281,13 @@ func (r UsageReport) DropBadLabels() UsageReport {
 // Check rejects a malformed report as a unit; the domain layer never stores
 // raw wire JSON or diagnostic text from adapters.
 func (r UsageReport) Check(now time.Time) error {
+	if r.MonitorVerified && (r.MonitorStatus == "" || r.MonitorStatus == "signed_out" || r.MonitorStatus == "changed" || r.MonitorStatus == "unsupported") ||
+		!r.MonitorVerified && (r.MonitorStatus == "ready" || r.MonitorStatus == "native") {
+		return invalid("monitor_verified", "inconsistent account verification")
+	}
+	if r.MonitorStatus != "" && (!validMonitorObservation(r.MonitorStatus) || r.Probe != nil || r.Complete || r.InventoryAt != nil || len(r.Inventory)+len(r.Sessions)+len(r.Accounts)+len(r.Events) != 0) {
+		return invalid("monitor_status", "unexpected monitor result")
+	}
 	if r.Probe != nil {
 		switch r.Probe.Status {
 		case "ready", "unavailable", "rate_limited", "account_changed", "unsupported":
@@ -305,7 +315,7 @@ func (r UsageReport) Check(now time.Time) error {
 	}
 	seen := map[string]bool{}
 	for _, s := range r.Sessions {
-		if !usageIDValid(s.ID) ||
+		if !usageIDValid(s.ID) || s.MonitorBinding != "" && !usageIDValid(s.MonitorBinding) ||
 			seen[s.ID] ||
 			!usageText(s.Name, 256) ||
 			s.Name == "" ||

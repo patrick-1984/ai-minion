@@ -10,7 +10,7 @@ import (
 func TestClaudeStopProjectsNativeRegistry(t *testing.T) {
 	raw := []byte(`{"session_id":"private-id","prompt_id":"private-turn","hook_event_name":"Stop","last_assistant_message":"private message","background_tasks":[{"id":"private-shell","type":"shell","command":"private command"},{"id":"private-workflow","type":"workflow","name":"private name"},{"id":"private-monitor","type":"monitor","server":"private server"}],"session_crons":[{"prompt":"private schedule"}]}`)
 	event, ok := parseClaudeHarnessEvent("Stop", raw, "grant", time.Now())
-	if !ok || event.Kind != "turn_end" || len(event.Entity) != 64 || len(event.Registry) != 3 {
+	if !ok || event.Kind != "turn_succeeded" || !event.SchedulesKnown || !event.PendingSchedules || len(event.Entity) != 64 || len(event.Registry) != 3 {
 		t.Fatalf("registry: %+v", event)
 	}
 	seen := map[string]int{}
@@ -38,6 +38,45 @@ func TestClaudeStopProjectsNativeRegistry(t *testing.T) {
 	}
 	if _, ok := parseClaudeHarnessEvent("SubagentStop", raw, "grant", time.Now()); ok {
 		t.Fatal("wrong hook accepted")
+	}
+}
+
+func TestClaudeStopFailureProjectsOnlyTypedAuthentication(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{`"authentication_failed"`, "turn_auth_failed"},
+		{`"rate_limit"`, "turn_end"},
+		{`"oauth_org_not_allowed"`, "turn_end"},
+		{`"billing_error"`, "turn_end"},
+		{`"server_error"`, "turn_end"},
+		{`null`, "turn_end"},
+		{`{"authentication_failed":true}`, "turn_end"},
+	} {
+		raw := []byte(`{"session_id":"fake","prompt_id":"fake-prompt","hook_event_name":"StopFailure","error":` + tc.input + `,"error_details":"private details","last_assistant_message":"private message"}`)
+		e, ok := parseClaudeHarnessEvent("StopFailure", raw, "fake-grant", time.Now())
+		data, _ := json.Marshal(e)
+		if !ok || e.Kind != tc.want || e.Entity == "" || strings.Contains(string(data), "private") {
+			t.Fatalf("error %s projected as %s, want %s", tc.input, data, tc.want)
+		}
+	}
+}
+
+func TestClaudeScheduleEvidenceRequiresAnExplicitArray(t *testing.T) {
+	for _, tc := range []struct {
+		input          string
+		known, pending bool
+	}{
+		{`[]`, true, false},
+		{`[{"id":"private-id","schedule":"private schedule","prompt":"private prompt"}]`, true, true},
+		{`null`, false, false},
+		{`["malformed"]`, false, false},
+		{`{"id":"private id"}`, false, false},
+	} {
+		raw := []byte(`{"session_id":"fake","agent_id":"fake-agent","hook_event_name":"SubagentStop","background_tasks":[],"session_crons":` + tc.input + `}`)
+		e, ok := parseClaudeHarnessEvent("SubagentStop", raw, "fake-grant", time.Now())
+		data, _ := json.Marshal(e)
+		if !ok || e.SchedulesKnown != tc.known || e.PendingSchedules != tc.pending || strings.Contains(string(data), "private") {
+			t.Fatalf("schedule %s projected as %s", tc.input, data)
+		}
 	}
 }
 

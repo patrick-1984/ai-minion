@@ -417,7 +417,7 @@ func TestRequiredFeaturesAreOneRuleForTheHubAndTheLocalClients(t *testing.T) {
 		{OpSendText, `{"text":"plain"}`, nil, nil},
 		{OpSendText, `{"text":"plain","submit":true}`, []string{proto.FeatureSendTextSubmit}, []string{proto.FeatureSendTextSubmit}},
 		{OpSendText, `{"text":"a\nb"}`, []string{proto.FeatureTextVerbatim}, []string{proto.FeatureTextVerbatim}},
-		{OpSendText, `[1]`, []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell}, []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell}},
+		{OpSendText, `[1]`, []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell, proto.FeatureUsageMonitorV1}, []string{proto.FeatureSendTextSubmit, proto.FeatureTextVerbatim, proto.FeatureSendTextShell, proto.FeatureUsageMonitorV1}},
 		{OpSendText, `{"text":"plain","shell":true}`, []string{proto.FeatureSendTextShell}, []string{proto.FeatureSendTextShell}},
 		{OpPipeSend, `{"text":"plain"}`, []string{proto.FeaturePipeCausal}, nil},
 		{OpPipeSend, `{"text":"a\tb"}`, []string{proto.FeaturePipeCausal, proto.FeatureTextVerbatim}, []string{proto.FeatureTextVerbatim}},

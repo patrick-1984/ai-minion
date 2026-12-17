@@ -109,7 +109,25 @@ func initUsage(ctx context.Context, env *Env) error {
 		if err != nil {
 			return ops.UsageListResult{}, err
 		}
-		return st.ReadUsage(ctx, allowed, owner, a, time.Now())
+		out, err := st.ReadUsage(ctx, allowed, owner, a, time.Now())
+		if err != nil {
+			return ops.UsageListResult{}, err
+		}
+		own := make(map[string]bool)
+		if owner != "" && c.Principal.Kind == authz.KindBrowserSession && c.Principal.ActorID == "" {
+			for _, w := range allowed {
+				if w.OwnerID == owner && !w.Pending {
+					own[w.ID] = true
+				}
+			}
+			out.Monitors, err = st.UsageMonitors(ctx, owner, a.WorkerID)
+		}
+		for i := range out.Sessions {
+			if !own[out.Sessions[i].WorkerID] {
+				out.Sessions[i].MonitorBinding = ""
+			}
+		}
+		return out, err
 	}, api.WithResource(usageListResource)); err != nil {
 		return err
 	}

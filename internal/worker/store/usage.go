@@ -65,3 +65,13 @@ func (s *Store) UsageConsent(ctx context.Context, workerID string) string {
 	source, _ := s.UsageSource(ctx, workerID)
 	return source
 }
+
+// UsageMonitorGrantID verifies the owner and grant in the same enrollment row.
+func (s *Store) UsageMonitorGrantID(ctx context.Context, workerID, ownerID string) (string, error) {
+	var token string
+	err := s.db.QueryRowContext(ctx, `SELECT grant_id FROM effective_usage_enrollment WHERE id=1 AND worker_id=? AND owner_id=? AND owner_id<>''`, workerID, ownerID).Scan(&token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return token, err
+}

@@ -533,6 +533,9 @@ func (e *Executor) sendText(ctx context.Context, rq Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if args.Monitor != nil {
+		return e.sendUsageMonitor(ctx, rq, op, args)
+	}
 	guards := inputGuards
 	if hubShellOK(rq) {
 		// A command shell of the calling master: typing there is a normal

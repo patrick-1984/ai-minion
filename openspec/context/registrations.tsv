@@ -254,6 +254,7 @@ feature:session.instance.v1	internal/proto/features.go FeatureSessionInstanceV1
 feature:session.instance_id.list.v1	internal/proto/features.go FeatureSessionInstanceIDListV1
 feature:session.keep.v1	internal/proto/features.go FeatureSessionKeepV1
 feature:text.verbatim	internal/proto/features.go FeatureTextVerbatim
+feature:usage.monitor.v1	internal/proto/features.go FeatureUsageMonitorV1
 feature:usage.restricted.v1	internal/proto/diag.go FeatureUsageRestrictedV1
 feature:usage_readback_v1	internal/proto/features.go FeatureUsageReadbackV1
 feature:worker.retire.v1	internal/proto/features.go FeatureWorkerRetireV1
@@ -438,6 +439,7 @@ migration:hub/0062_android_update_attempt	internal/hub/store/migrations/0062_and
 migration:hub/0063_app_install_controller	internal/hub/store/migrations/0063_app_install_controller.sql
 migration:hub/0064_managed_worker_updates	internal/hub/store/migrations/0064_managed_worker_updates.sql
 migration:hub/0065_android_recovery_submission	internal/hub/store/migrations/0065_android_recovery_submission.sql
+migration:hub/0066_usage_monitors	internal/hub/store/migrations/0066_usage_monitors.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
@@ -542,6 +544,7 @@ op:usage_bucket_list	hub POST,GET actions=read write=false mutates=false session
 op:usage_bucket_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageBucketSetArgs -> ops.UsageBucketSetResult
 op:usage_collector_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageCollectorSetArgs -> ops.UsageCollector
 op:usage_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageListArgs -> ops.UsageListResult
+op:usage_monitor_set	hub POST actions=operate write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageMonitorSetArgs -> ops.UsageMonitorSetResult
 op:usage_nomination_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageNominationListArgs -> ops.UsageNominationListResult
 op:usage_nomination_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageNominationSetArgs -> ops.UsageNominationSetResult
 op:usage_publication_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsagePublicationSetArgs -> ops.UsagePublicationSetArgs

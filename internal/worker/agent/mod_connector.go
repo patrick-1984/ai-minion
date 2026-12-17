@@ -82,6 +82,9 @@ func (e *Executor) Features() []string {
 	if term.ReportsInstances(e.host) {
 		out = append(out, proto.FeatureSessionInstanceIDListV1)
 	}
+	if _, ok := e.monitorHost(); ok && e.handles(ops.OpWorkerUsage) && e.handles(ops.OpSendText) {
+		out = append(out, proto.FeatureUsageMonitorV1)
+	}
 	if e.keepService() != nil {
 		out = append(out, proto.FeatureSessionKeepV1)
 	}

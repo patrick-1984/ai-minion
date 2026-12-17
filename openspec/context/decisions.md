@@ -27,3 +27,11 @@ See [cross-process contracts](../specs/interactions/spec.md) and [the verificati
 ## D5 · Bound discovery and make drift visible
 
 A file has one primary owner for lookup and can have many direct scenario references. The registration inventory captures both runtime and static declarations. Changes to implementation helpers need review even without a new registration. A selector’s presence demonstrates traceability only. The project keeps the checks in the normal lint path and publishes no raw observation data through those checks.
+
+## D6 · Make subscription refresh a separate owner decision
+
+The Hub and Linux Worker maintainers own [subscription monitoring](../specs/subscription-monitors/spec.md). Existing account discovery, sharing and preferred source selection retain their previous meaning. Activating a monitor is an additional browser-only choice. The selected session can still serve ordinary work. An old designation cannot follow a new session, login or owner. Migration 0066 starts with no selections and a restored backup pauses existing ones.
+
+Use native Codex quota reads. An unqualified ping every five minutes could consume context, interrupt a real task or spend on the wrong account. Instead, the Hub periodically checks a bound profile and reserves at most one eligible attempt for a stale Anthropic subscription. A different session's observation can cancel the need to prompt even when the owner prefers another display source. Only an affirmative match and new usable measurements settle authentication and quota respectively. The sign-in signal never depends on terminal prose. Automatic messages have no user-supplied payload and retain all ordinary write guards.
+
+The Worker must recognize the input editor, verify the live pane and account before submission and report uncertainty after possible input. The Hub holds a potentially delivered prompt across restart. The request to avoid tool use cannot change a harness's own permissions. Unknown destinations, incomplete status or unsupported platforms therefore defer instead of entering text. These rules narrow one opt-in path and replace no interactive write rule.

@@ -20,14 +20,15 @@ var strictPrefixes = []string{"grant_", "access_", "file_"}
 // strictOps names the strict operations one by one. The prefixes cover them
 // too; the names are listed so that the set is readable in one place.
 var strictOps = map[string]struct{}{
-	OpGrantList:     {},
-	OpGrantSet:      {},
-	OpGrantRevoke:   {},
-	OpGrantApprove:  {},
-	OpAccessMatrix:  {},
-	OpAccessExplain: {},
-	OpGrantBind:     {},
-	OpGrantHistory:  {},
+	OpUsageMonitorSet: {},
+	OpGrantList:       {},
+	OpGrantSet:        {},
+	OpGrantRevoke:     {},
+	OpGrantApprove:    {},
+	OpAccessMatrix:    {},
+	OpAccessExplain:   {},
+	OpGrantBind:       {},
+	OpGrantHistory:    {},
 
 	OpFileList:          {},
 	OpFilePull:          {},

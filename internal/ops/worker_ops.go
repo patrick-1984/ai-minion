@@ -212,6 +212,8 @@ type SessionCaptureResult struct {
 // that does not enable bracketed paste may treat a received LF as one, so a
 // multi-line text can still submit in such a program.
 type SendTextArgs struct {
+	// Monitor requires a negotiated, non-forceable exact-profile guard.
+	Monitor *UsageMonitorTarget `json:"monitor,omitempty"`
 	WriteArgs
 	Target Target `json:"target"`
 	Text   string `json:"text"`
@@ -254,6 +256,15 @@ func (a SendTextArgs) Validate() error {
 	}
 	if err := a.Target.Validate(); err != nil {
 		return err
+	}
+	if m := a.Monitor; m != nil {
+		if err := m.Validate(); err != nil {
+			return err
+		}
+		if !a.AgentOnly || !a.Submit || a.Shell || a.ShellPane != nil || a.Force || a.Target.WorkerID == "" || a.Target.Pane != "" ||
+			a.Target.SessionName != m.Name || a.Text != UsageMonitorPrompt || m.Harness != "claude" || m.AuthMode != "subscription" || m.Provider != "Anthropic" || m.AccountID == "" {
+			return invalid("monitor", "only an exact guarded subscription refresh is supported")
+		}
 	}
 	if a.Shell != (a.ShellPane != nil) {
 		return invalid("shell_pane", "shell and shell_pane go together: the pane the caller displayed")
@@ -699,8 +710,8 @@ func init() {
 // the request it routes. Showing it as a flag or a tool argument would suggest
 // a caller can pick it.
 var hiddenMembers = map[string]map[string]bool{
-	OpSendText:    {"agent_only": true},
-	OpWorkerUsage: {"account_id": true, "after_event": true},
+	OpSendText:    {"agent_only": true, "monitor": true},
+	OpWorkerUsage: {"account_id": true, "after_event": true, "monitor": true},
 	OpPipeSend:    {"message_id": true},
 	// with_revision is set by the Hub on the share ops it routes: the Worker
 	// then adds the revision of its share rule to the answer. A caller that does

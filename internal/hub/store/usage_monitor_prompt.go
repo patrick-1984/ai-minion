@@ -1,0 +1,354 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"math"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+type monitorEvidence struct {
+	latest, measured, own, recentActivity int64
+	fresh, exhausted, clockSkew           bool
+}
+
+// A display source preference is not a request for paid input. Preserve
+// only the timing of usable readings, before a preferred source can hide
+// them or a windowless redraw can inherit old limits. The row shares the
+// account's retention and disappears on Worker reassignment.
+func saveMonitorReading(ctx context.Context, tx *sql.Tx, workerID string, a ops.UsageAccount, boundSource bool) error {
+	native := a.Provider == "Anthropic" && a.Source == "claude-statusline" ||
+		a.Provider == "OpenAI" && a.Source == "codex-app-server"
+	if !native || a.AuthMode != "subscription" || a.CustomEndpoint || a.EndpointOrigin != "" {
+		return nil
+	}
+	var valid, exhausted int64
+	for _, w := range a.Windows {
+		if !usableMonitorWindow(w) {
+			continue
+		}
+		until := int64(math.MaxInt64)
+		if w.ResetsAt != nil {
+			until = *w.ResetsAt
+		}
+		if until <= a.ObservedAt {
+			continue
+		}
+		valid = max(valid, until)
+		if w.UsedPercent != nil && *w.UsedPercent >= 100 || w.Remaining != nil && *w.Remaining <= 0 ||
+			w.Used != nil && w.Limit != nil && *w.Limit > 0 && *w.Used >= *w.Limit {
+			exhausted = max(exhausted, until)
+		}
+	}
+	if valid == 0 {
+		return nil
+	}
+	// A legacy reading may suppress work. It may never establish a
+	// fallback baseline or re-arm a potentially delivered prompt.
+	var measured int64
+	if boundSource || a.Provider == "OpenAI" {
+		measured = a.ObservedAt
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO usage_monitor_readings
+		(worker_id,account_id,provider,observed_at,valid_until,exhausted_until,measured_at) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(account_id,worker_id) DO UPDATE SET provider=excluded.provider,observed_at=excluded.observed_at,
+		valid_until=excluded.valid_until,
+		exhausted_until=CASE WHEN excluded.observed_at=usage_monitor_readings.observed_at THEN
+		    max(excluded.exhausted_until,usage_monitor_readings.exhausted_until) ELSE excluded.exhausted_until END,
+		measured_at=max(excluded.measured_at,usage_monitor_readings.measured_at)
+		WHERE excluded.observed_at>usage_monitor_readings.observed_at OR
+		(excluded.observed_at=usage_monitor_readings.observed_at AND (excluded.exhausted_until>usage_monitor_readings.exhausted_until
+		  OR excluded.measured_at>usage_monitor_readings.measured_at))`,
+		workerID, a.ID, a.Provider, a.ObservedAt, valid, exhausted, measured)
+	return err
+}
+
+// A reading on another owner's Worker can suppress work for the same
+// account. Its timestamps must never be shown in this owner's monitor.
+func readUsageMonitorEvidence(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time) (monitorEvidence, error) {
+	var out monitorEvidence
+	at, cutoff := now.UnixMilli(), now.Add(-ops.UsageMeterMaxAge).UnixMilli()
+	latestReport := now.Add(2 * time.Minute).UnixMilli()
+	rows, err := tx.QueryContext(ctx, `SELECT a.observed_at,a.valid_until,a.exhausted_until,a.measured_at,w.owner_id,w.id
+		FROM usage_monitor_readings a JOIN workers w ON w.id=a.worker_id AND w.approval='approved'
+		JOIN users u ON u.id=w.owner_id AND u.active=1
+		WHERE a.account_id=? AND a.observed_at<=? AND a.provider=?
+		AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id)`, job.AccountID, latestReport, job.Provider)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = rows.Close() }()
+	var latestExhausted int64
+	for rows.Next() {
+		var owner, workerID string
+		var observed, valid, exhausted, measured int64
+		if err := rows.Scan(&observed, &valid, &exhausted, &measured, &owner, &workerID); err != nil {
+			return out, err
+		}
+		if observed > at {
+			// A clock ahead of the Hub can delay a refresh but cannot release a hold.
+			out.clockSkew = true
+			continue
+		}
+		out.fresh = out.fresh || valid > at && observed >= cutoff
+		if exhausted > at {
+			latestExhausted = max(latestExhausted, observed)
+		}
+		out.latest = max(out.latest, observed)
+		out.measured = max(out.measured, measured)
+		if owner == job.OwnerID && (job.Provider != "OpenAI" || workerID == job.WorkerID) {
+			out.own = max(out.own, measured)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	_ = rows.Close()
+	out.exhausted = latestExhausted > 0 && latestExhausted == out.latest
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(max(e.observed_at),0) FROM usage_events e
+		JOIN workers w ON w.id=e.worker_id AND w.approval='approved'
+		JOIN users u ON u.id=w.owner_id AND u.active=1
+		WHERE e.observed_at BETWEEN ? AND ?
+		AND json_extract(e.body,'$.account_id')=?
+		AND json_extract(e.body,'$.kind') IN
+		    ('turn_started','turn_finished','task_started','task_finished','subagent_started','subagent_finished')
+		AND json_extract(e.body,'$.source')='claude-hook'
+		AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id)
+		AND EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=e.worker_id AND a.account_id=?
+			AND json_extract(a.body,'$.provider')=? AND json_extract(a.body,'$.auth_mode')='subscription')`,
+		cutoff, latestReport, job.AccountID, job.AccountID, job.Provider).Scan(&out.recentActivity)
+	if out.recentActivity > at {
+		out.clockSkew = true
+		out.recentActivity = 0
+	}
+	return out, err
+}
+
+func usableMonitorWindow(w ops.UsageWindow) bool {
+	return w.UsedPercent != nil || w.Limit != nil && *w.Limit > 0 && (w.Used != nil || w.Remaining != nil)
+}
+
+func recordNativeMonitorEvidence(ctx context.Context, tx *sql.Tx, lease UsageLease, a ops.UsageAccount, now time.Time) error {
+	if a.Provider != "OpenAI" || a.AuthMode != "subscription" || a.Source != "codex-app-server" || a.ObservedAt > now.UnixMilli() {
+		return nil
+	}
+	for _, w := range a.Windows {
+		if usableMonitorWindow(w) && (w.ResetsAt == nil || *w.ResetsAt > now.UnixMilli()) {
+			_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET last_evidence=max(last_evidence,?)
+				WHERE worker_id=? AND owner_id=? AND account_id=? AND harness='codex'
+				AND provider='OpenAI' AND auth_mode='subscription'`, a.ObservedAt, lease.WorkerID, lease.OwnerID, a.ID)
+			return err
+		}
+	}
+	return nil
+}
+
+func (e monitorEvidence) disposition() string {
+	switch {
+	case e.exhausted:
+		return "exhausted"
+	case e.fresh:
+		return "fresh"
+	case e.recentActivity > 0:
+		return "recent"
+	case e.clockSkew:
+		return "unavailable"
+	case e.measured == 0:
+		return "no_reading"
+	default:
+		return ""
+	}
+}
+
+func monitorPromptCapability(job MonitorJob, row ops.UsageSession) string {
+	switch {
+	case job.AuthMode == "api" || row.AuthMode == "api" || row.CustomEndpoint:
+		return "unsupported"
+	case job.Binding == "":
+		return "worker_update"
+	case job.AccountID == "" || job.AuthMode != "subscription":
+		return "reselect"
+	case job.Harness != "claude" || job.Provider != "Anthropic":
+		return "unsupported"
+	case row.AccountID != job.AccountID || row.AuthMode != "subscription" || row.Provider != job.Provider:
+		return "no_reading"
+	default:
+		return ""
+	}
+}
+
+type monitorPrompt struct {
+	attempt  string
+	reserved int64
+	held     bool
+}
+
+func getMonitorPrompt(ctx context.Context, tx *sql.Tx, account string) (p monitorPrompt, err error) {
+	err = tx.QueryRowContext(ctx, `SELECT attempt_id,reserved_at,held FROM usage_monitor_prompts WHERE account_id=?`,
+		account).Scan(&p.attempt, &p.reserved, &p.held)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return p, err
+}
+
+func releaseMonitorPrompt(ctx context.Context, tx *sql.Tx, job MonitorJob) error {
+	_, err := tx.ExecContext(ctx, `UPDATE usage_monitor_prompts SET held=0 WHERE account_id=? AND attempt_id=?`,
+		job.AccountID, job.AttemptID)
+	return err
+}
+
+func setQualifiedDisposition(ctx context.Context, tx *sql.Tx, job MonitorJob, prompt monitorPrompt, evidence monitorEvidence, now time.Time) error {
+	// Even a successful prompt can cause its own turn_finished event.
+	// Only a subsequent usable provider measurement can release this hold.
+	if prompt.held && evidence.measured > prompt.reserved {
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_monitor_prompts SET held=0 WHERE account_id=? AND attempt_id=?`,
+			job.AccountID, prompt.attempt); err != nil {
+			return err
+		}
+	}
+	return setMonitorDisposition(ctx, tx, job, evidence.disposition(), now, evidence.own)
+}
+
+// ReserveUsagePrompt is called only after an affirmative, exact-account Worker
+// check. It commits the account cooldown before I/O, and holds further attempts
+// until outcome or newer evidence makes a new prompt safe.
+func (s *Store) ReserveUsagePrompt(ctx context.Context, job MonitorJob, now time.Time) (reserved bool, err error) {
+	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		current, err := currentMonitorAttempt(ctx, tx, job, now)
+		if err != nil || !current {
+			return err
+		}
+		prompt, err := getMonitorPrompt(ctx, tx, job.AccountID)
+		if err != nil || prompt.attempt == job.AttemptID {
+			// A repeated reservation must not finish the original reservation.
+			return err
+		}
+		row, status, err := usageMonitorState(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		if status != "" {
+			return setMonitorDisposition(ctx, tx, job, status, now, 0)
+		}
+		if status = monitorPromptCapability(job, row); status != "" {
+			return setMonitorDisposition(ctx, tx, job, status, now, 0)
+		}
+		if !job.AccountVerified {
+			return setMonitorDisposition(ctx, tx, job, "unavailable", now, 0)
+		}
+		evidence, err := readUsageMonitorEvidence(ctx, tx, job, now)
+		if err != nil {
+			return err
+		}
+		if evidence.disposition() != "" {
+			return setQualifiedDisposition(ctx, tx, job, prompt, evidence, now)
+		}
+		if prompt.held && evidence.measured <= prompt.reserved {
+			return setMonitorDisposition(ctx, tx, job, "uncertain", now, evidence.own)
+		}
+		if prompt.reserved != 0 && now.UnixMilli() < prompt.reserved+usageMonitorCooldown.Milliseconds() {
+			return setMonitorDisposition(ctx, tx, job, "cooldown", now, evidence.own)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO usage_monitor_prompts(account_id,owner_id,session_id,attempt_id,reserved_at,held)
+			VALUES (?,?,?,?,?,1) ON CONFLICT(account_id) DO UPDATE SET owner_id=excluded.owner_id,
+			session_id=excluded.session_id,attempt_id=excluded.attempt_id,reserved_at=excluded.reserved_at,held=1`,
+			job.AccountID, job.OwnerID, job.SessionID, job.AttemptID, now.UnixMilli())
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET last_prompt=?,last_evidence=max(last_evidence,?),
+			status='checking',login_required=0
+			WHERE session_id=?`, now.UnixMilli(), evidence.own, job.SessionID)
+		reserved = err == nil
+		return err
+	})
+	return reserved && err == nil, err
+}
+
+// MonitorCurrent checks the claim and selected identity just before routing.
+// When called after reservation, it also fences late natural activity.
+func (s *Store) MonitorCurrent(ctx context.Context, job MonitorJob, now time.Time) (current bool, err error) {
+	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		active, err := currentMonitorAttempt(ctx, tx, job, now)
+		if err != nil || !active {
+			return err
+		}
+		row, status, err := usageMonitorState(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		prompt, err := getMonitorPrompt(ctx, tx, job.AccountID)
+		if err != nil {
+			return err
+		}
+		reserved := prompt.attempt == job.AttemptID
+		if status == "" && reserved {
+			status = monitorPromptCapability(job, row)
+		}
+		if status != "" {
+			if reserved {
+				if err := releaseMonitorPrompt(ctx, tx, job); err != nil {
+					return err
+				}
+			}
+			return setMonitorDisposition(ctx, tx, job, status, now, 0)
+		}
+		if reserved {
+			evidence, err := readUsageMonitorEvidence(ctx, tx, job, now)
+			if err != nil {
+				return err
+			}
+			if status = evidence.disposition(); status != "" {
+				if err := releaseMonitorPrompt(ctx, tx, job); err != nil {
+					return err
+				}
+				return setMonitorDisposition(ctx, tx, job, status, now, evidence.own)
+			}
+		}
+		current = true
+		return nil
+	})
+	return current && err == nil, err
+}
+
+// FinishUsageMonitor records a current attempt only. The caller must pass
+// uncertain or awaiting for any operation that might have reached the pane.
+func (s *Store) FinishUsageMonitor(ctx context.Context, job MonitorJob, status string, now time.Time) error {
+	if !ops.ValidUsageMonitorStatus(status) {
+		return errors.New("invalid subscription monitor status")
+	}
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		current, err := currentMonitorAttempt(ctx, tx, job, now)
+		if err != nil || !current {
+			return err
+		}
+		_, identity, err := usageMonitorState(ctx, tx, job)
+		if err != nil {
+			return err
+		}
+		if identity != "" {
+			// The attempted write may still have reached the old target.
+			return setMonitorDisposition(ctx, tx, job, identity, now, 0)
+		}
+		var ownEvidence int64
+		if job.AccountID != "" {
+			evidence, err := readUsageMonitorEvidence(ctx, tx, job, now)
+			if err != nil {
+				return err
+			}
+			ownEvidence = evidence.own
+		}
+		switch status {
+		case "failed", "busy", "changed", "signed_out", "unsupported", "not_shared",
+			"no_exporter", "needs_turn", "editor_unavailable", "terminal_upgrade", "offline", "worker_update", "forbidden", "reselect", "paused", "unavailable":
+			if err := releaseMonitorPrompt(ctx, tx, job); err != nil {
+				return err
+			}
+		}
+		return setMonitorDisposition(ctx, tx, job, status, now, ownEvidence)
+	})
+}

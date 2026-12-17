@@ -55,7 +55,15 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 			return err
 		}
 		ids := make([]string, 0, len(report.Sessions))
+		// Workers that predate monitor bindings may re-date cached
+		// percentages on redraw. Only a source named in this very report
+		// can establish the newer freshness contract.
+		bound := make(map[string]string)
 		for _, row := range report.Sessions {
+			if row.MonitorBinding != "" && row.StoppedAt == nil && row.Harness == "claude" &&
+				row.AuthMode == "subscription" && row.Provider == "Anthropic" && !row.CustomEndpoint {
+				bound[row.ID] = row.AccountID
+			}
 			row.ID = ops.UsageID("hub-session", workerID, row.ID)
 			ids = append(ids, row.ID)
 			if err := saveUsageSession(ctx, tx, workerID, row); err != nil {
@@ -111,7 +119,7 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 			}
 		}
 		for _, a := range report.Accounts {
-			if err := saveUsageAccount(ctx, tx, workerID, a, now); err != nil {
+			if err := saveUsageAccount(ctx, tx, workerID, a, now, a.ID != "" && bound[a.SourceSessionID] == a.ID); err != nil {
 				return err
 			}
 		}

@@ -537,6 +537,9 @@ func migrateAndClose(ctx context.Context, p string, cfg openConfig) error {
 	if err := restartStagedOfflineTime(ctx, db, NowMS()); err != nil {
 		return fmt.Errorf("%w: restart the offline time of the Workers of the archive: %w", ErrBackup, err)
 	}
+	if err := suspendRestoredUsageMonitors(ctx, db); err != nil {
+		return fmt.Errorf("%w: pause the subscription monitors of the archive: %w", ErrBackup, err)
+	}
 	if _, err := db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`); err != nil {
 		return fmt.Errorf("%w: checkpoint the database of the archive: %v", ErrBackup, err)
 	}

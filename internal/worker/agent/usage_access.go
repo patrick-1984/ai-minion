@@ -203,11 +203,20 @@ func detectSessionAccessProfile(harness string, pid int) (access sessionAccess, 
 // --settings, managed settings; later fields override earlier ones. Only the
 // classification leaves this function.
 func claudeAPIConfig(env []string, dir string, src claudeSrc) (key, custom bool) {
+	key, custom, _ = claudeAccessConfig(env, dir, src)
+	return key, custom
+}
+
+func claudeAccessConfig(env []string, dir string, src claudeSrc) (key, custom, routed bool) {
 	type claudeSettings struct {
 		Env struct {
-			BaseURL   string        `json:"ANTHROPIC_BASE_URL"`
-			APIKey    secretPresent `json:"ANTHROPIC_API_KEY"`
-			AuthToken secretPresent `json:"ANTHROPIC_AUTH_TOKEN"`
+			BaseURL     string          `json:"ANTHROPIC_BASE_URL"`
+			APIKey      secretPresent   `json:"ANTHROPIC_API_KEY"`
+			AuthToken   secretPresent   `json:"ANTHROPIC_AUTH_TOKEN"`
+			ClaudeOAuth secretPresent   `json:"CLAUDE_CODE_OAUTH_TOKEN"`
+			Bedrock     json.RawMessage `json:"CLAUDE_CODE_USE_BEDROCK"`
+			Vertex      json.RawMessage `json:"CLAUDE_CODE_USE_VERTEX"`
+			Foundry     json.RawMessage `json:"CLAUDE_CODE_USE_FOUNDRY"`
 		} `json:"env"`
 		APIKeyHelper secretPresent `json:"apiKeyHelper"`
 	}
@@ -223,6 +232,10 @@ func claudeAPIConfig(env []string, dir string, src claudeSrc) (key, custom bool)
 		next := settings
 		if json.Unmarshal(raw, &next) == nil {
 			settings = next
+			// A positive route override in any settings source makes an
+			// interactive process ambiguous to a subscription monitor. The
+			// process may still be using an earlier configuration snapshot.
+			routed = routed || bool(next.Env.ClaudeOAuth) || routeEnabled(next.Env.Bedrock) || routeEnabled(next.Env.Vertex) || routeEnabled(next.Env.Foundry)
 		}
 	}
 	read := func(file string) {
@@ -248,7 +261,16 @@ func claudeAPIConfig(env []string, dir string, src claudeSrc) (key, custom bool)
 	}
 	key = envLookup(env, "ANTHROPIC_API_KEY") != "" || envLookup(env, "ANTHROPIC_AUTH_TOKEN") != "" ||
 		bool(settings.Env.APIKey) || bool(settings.Env.AuthToken) || bool(settings.APIKeyHelper)
-	return key, base == "custom"
+	return key, base == "custom", routed
+}
+
+func routeEnabled(raw json.RawMessage) bool {
+	switch strings.TrimSpace(string(raw)) {
+	case "", `""`, "0", `"0"`, "false", `"false"`, "null":
+		return false
+	default:
+		return true
+	}
 }
 
 // claudeProjectDirs lists the directories whose .claude settings apply to a

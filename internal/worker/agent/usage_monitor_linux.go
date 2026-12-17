@@ -1,0 +1,203 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+)
+
+var monitorClaudeProviderEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
+
+// readMonitorProcess verifies a same-user process and takes profile and access
+// evidence from its own environment. The profile remains identifiable after a
+// login is removed. None of the underlying environment leaves the Worker.
+func readMonitorProcess(harness string, pid int) (monitorProcess, string) {
+	birth := agentdetect.ProcessBirth(pid)
+	dir := openOwnedProc(pid)
+	if birth == "" || dir == nil {
+		if dir != nil {
+			_ = dir.Close()
+		}
+		return monitorProcess{}, "unavailable"
+	}
+	defer func() { _ = dir.Close() }()
+	args := procCommandArgs(dir)
+	if agentdetect.ProcessHarness(args) != harness || !usageProcHasWorkerUID(dir) {
+		return monitorProcess{}, "changed"
+	}
+	raw, ok := readProcFile(dir, "environ", processEnvLimit)
+	if !ok || agentdetect.ProcessBirth(pid) != birth {
+		return monitorProcess{}, "unavailable"
+	}
+	override, _, _ := usageProfileConfig(harness)
+	env := filterProcessEnv(raw)
+	profile := sessionUsageProfile(harness, env)
+	if profile == "" {
+		return monitorProcess{}, "unavailable"
+	}
+	p := monitorProcess{pid: pid, birth: birth, profile: profile}
+	if harness == "claude" {
+		if envLookup(env, override) == "" {
+			p.home = filepath.Dir(profile)
+		}
+		src, _ := procClaudeSrc(dir)
+		key, custom, routed := claudeAccessConfig(env, profile, src)
+		if src.Cwd == "" || key || custom || routed || hasMonitorEnv(raw, monitorClaudeProviderEnv...) {
+			return monitorProcess{}, "unsupported"
+		}
+	} else if hasMonitorEnv(raw, "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL") || codexMonitorOverride(profile, args) {
+		return monitorProcess{}, "unsupported"
+	}
+	return p, ""
+}
+
+func hasMonitorEnv(raw []byte, names ...string) bool {
+	for _, name := range names {
+		if procEnvValue(raw, name) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func monitorExporterEnabled(p monitorProcess) bool {
+	if claudeExporterStateIn(p.profile) != ops.UsageExporterInstalled {
+		return false
+	}
+	dir := openOwnedProc(p.pid)
+	if dir == nil {
+		return false
+	}
+	src, ok := procClaudeSrc(dir)
+	_ = dir.Close()
+	if !ok || src.Cwd == "" || agentdetect.ProcessBirth(p.pid) != p.birth {
+		return false
+	}
+	allows := func(raw []byte) bool {
+		var cfg struct {
+			StatusLine      json.RawMessage `json:"statusLine"`
+			DisableAllHooks bool            `json:"disableAllHooks"`
+		}
+		if json.Unmarshal(raw, &cfg) != nil || cfg.DisableAllHooks {
+			return false
+		}
+		if len(cfg.StatusLine) == 0 {
+			return true
+		}
+		var line struct {
+			Command string `json:"command"`
+		}
+		return json.Unmarshal(cfg.StatusLine, &line) == nil && strings.Contains(line.Command, "_claude-export")
+	}
+	allowsFile := func(path string) bool {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		raw, ok := readProfileFile(path)
+		return ok && allows(raw)
+	}
+	if !allowsFile(filepath.Join(p.profile, "settings.local.json")) {
+		return false
+	}
+	for _, project := range claudeProjectDirs(src.Cwd) {
+		for _, name := range []string{"settings.json", "settings.local.json"} {
+			if !allowsFile(filepath.Join(project, ".claude", name)) {
+				return false
+			}
+		}
+	}
+	if inline := strings.TrimSpace(src.Settings); strings.HasPrefix(inline, "{") {
+		return allows([]byte(inline))
+	}
+	return src.Settings == "" || allowsFile(src.Settings)
+}
+
+// Codex command-line config or a custom provider can override the native
+// login for model calls. Leave those configurations passive.
+func codexMonitorOverride(profile string, args []string) bool {
+	for _, arg := range args[1:] {
+		name, _, _ := strings.Cut(arg, "=")
+		if name == "--oss" || name == "--profile" || name == "--config" || strings.HasPrefix(name, "-c") || strings.HasPrefix(name, "-p") {
+			return true
+		}
+	}
+	path := filepath.Join(profile, "config.toml")
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	raw, ok := readProfileFile(path)
+	if !ok {
+		return true
+	}
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, _, _ := strings.Cut(line, "=")
+		switch strings.Trim(strings.TrimSpace(key), `"'`) {
+		case "model_provider", "base_url", "api_key", "auth_token", "forced_login_method", "profile":
+			return true
+		}
+	}
+	return false
+}
+
+func nativeMonitorStatus(ctx context.Context, target ops.UsageMonitorTarget, p monitorProcess) string {
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var account ops.UsageAccount
+	var ok bool
+	switch target.Harness {
+	case "claude":
+		n, read := readClaudeAuth(probe, p.profile, &ClaudeUsageProfile{Dir: p.profile, Home: p.home}, monitorClaudeProviderEnv...)
+		if !read || n.LoggedIn == nil {
+			return "unavailable"
+		}
+		if n.APIProvider != "" && n.APIProvider != "firstParty" {
+			return "unsupported"
+		}
+		if n.AuthMethod == "none" && !*n.LoggedIn {
+			return "signed_out"
+		}
+		if n.AuthMethod != "claude.ai" || !*n.LoggedIn {
+			return "unsupported"
+		}
+		account, ok = subscriptionAccount("Anthropic", n, time.Now().UnixMilli())
+	case "codex":
+		var err error
+		account, err = codexAccountWith(probe, p.profile, func(pipe codexStatusPipe) (ops.UsageAccount, error) {
+			return readCodexAccountStatus(pipe, "", time.Now(), true)
+		})
+		if err != nil {
+			var status nativeAuthStatus
+			if errors.As(err, &status) {
+				if status.status == "signed_out" {
+					return "signed_out"
+				}
+				return "unsupported"
+			}
+			return "unavailable"
+		}
+		ok = true
+	}
+	if !ok {
+		return "unavailable"
+	}
+	if account.ID != target.AccountID || account.Provider != target.Provider {
+		return "changed"
+	}
+	if target.Harness == "codex" {
+		return "native"
+	}
+	return "ready"
+}

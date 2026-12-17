@@ -20,7 +20,7 @@ type storedUsageAccount struct {
 	LoginLabel string `json:"login_label,omitempty"`
 }
 
-func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.UsageAccount, now time.Time) error {
+func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.UsageAccount, now time.Time, boundSource bool) error {
 	a.Provider = ops.UsageProvider(a.Provider)
 	a.Windows = ops.SubscriptionWindows(a)
 	nativeRead := a.Provider == "OpenAI" && a.AuthMode == "subscription" && (a.Source == "codex-account" || a.Source == "codex-app-server")
@@ -31,6 +31,7 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 		a.Source = "native-account"
 		a.Windows = nil
 	}
+	measurement := a
 	var preferredWorker, preferredSession string
 	err := tx.QueryRowContext(ctx, `SELECT coalesce(preferred_worker,''),preferred_session FROM usage_collectors WHERE account_id=?`, a.ID).Scan(&preferredWorker, &preferredSession)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -89,6 +90,9 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 		_, err = tx.ExecContext(ctx, `UPDATE usage_accounts SET can_poll=1 WHERE worker_id=? AND account_id=? AND can_poll=0`, workerID, a.ID)
 	}
 	if err != nil || a.AuthMode != "subscription" {
+		return err
+	}
+	if err := saveMonitorReading(ctx, tx, workerID, measurement, boundSource); err != nil {
 		return err
 	}
 	status := "passive"
@@ -163,8 +167,13 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 		var success any
 		delay := 5 * time.Minute
 		if a != nil {
-			if err = saveUsageAccount(ctx, tx, lease.WorkerID, *a, now); err != nil {
+			if err = saveUsageAccount(ctx, tx, lease.WorkerID, *a, now, false); err != nil {
 				return err
+			}
+			if status == "ready" {
+				if err := recordNativeMonitorEvidence(ctx, tx, lease, *a, now); err != nil {
+					return err
+				}
 			}
 			success = a.ObservedAt
 			failures = 0

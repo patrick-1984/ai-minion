@@ -1,0 +1,122 @@
+package ops
+
+import (
+	"reflect"
+	"time"
+)
+
+// An owner explicitly designates a session. A usage collector preference,
+// native exporter permission or ordinary console grant never makes one.
+const OpUsageMonitorSet = "usage_monitor_set"
+
+// UsageMonitorPrompt is a single fixed turn. It has no substitutions, no
+// slash command and no text supplied by a session, provider or form.
+const UsageMonitorPrompt = "Reply OK only. No tools."
+
+// UsageMonitorTarget binds one short-lived check to both the Hub's usage
+// incarnation and a Worker-attested process. No profile path or key travels.
+type UsageMonitorTarget struct {
+	SessionID string `json:"session_id"`
+	Name      string `json:"name"`
+	AccountID string `json:"account_id,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Harness   string `json:"harness"`
+	AuthMode  string `json:"auth_mode"`
+	Binding   string `json:"binding"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+func (t UsageMonitorTarget) Validate() error {
+	if !usageIDValid(t.SessionID) || !usageIDValid(t.Binding) || !ValidSessionName(t.Name) ||
+		(t.Harness != "claude" && t.Harness != "codex") || !usageMode(t.AuthMode) ||
+		!usageText(t.Provider, 64) || (t.AccountID != "" && !usageIDValid(t.AccountID)) || t.ExpiresAt <= 0 {
+		return invalid("monitor", "invalid session, profile or expiration")
+	}
+	return nil
+}
+
+// Live rechecks the short deadline at the point of use, not just at decode.
+func (t UsageMonitorTarget) Live(now time.Time) bool {
+	return t.ExpiresAt > now.UnixMilli() && t.ExpiresAt <= now.Add(time.Minute).UnixMilli()
+}
+
+// An inspection is a metadata-only private request. It cannot change a
+// preferred collector, advance a cursor, refresh inventory or issue input.
+func (a WorkerUsageArgs) Validate() error {
+	if a.Monitor == nil {
+		return nil
+	}
+	if !ValidUUIDv7(a.WorkerID) || a.AccountID != "" || a.AfterEvent != 0 || a.Inventory || a.Fresh {
+		return invalid("monitor", "a monitor check cannot be combined with a usage sample")
+	}
+	return a.Monitor.Validate()
+}
+
+// UsageMonitorSetArgs uses the selection last displayed by the Hub. Removal
+// requires the current revision, so a stale tab cannot remove a new choice.
+type UsageMonitorSetArgs struct {
+	WorkerID  string `json:"worker_id"`
+	SessionID string `json:"session_id"`
+	AccountID string `json:"account_id,omitempty"`
+	Binding   string `json:"binding,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	Enabled   bool   `json:"enabled"`
+}
+
+func (a UsageMonitorSetArgs) Validate() error {
+	if !ValidUUIDv7(a.WorkerID) || !usageIDValid(a.SessionID) || (a.AccountID != "" && !usageIDValid(a.AccountID)) ||
+		(a.Binding != "" && !usageIDValid(a.Binding)) {
+		return invalid("session_id", "select the Worker and current session")
+	}
+	if a.Enabled && a.Revision != "" || !a.Enabled && !ValidUUIDv7(a.Revision) {
+		return invalid("revision", "use the current monitor revision to stop monitoring")
+	}
+	return nil
+}
+
+type UsageMonitorSetResult struct {
+	Enabled bool `json:"enabled"`
+}
+
+// UsageMonitor is a private view of one saved designation. Times are Unix
+// milliseconds. Zero means that there has been no such event.
+type UsageMonitor struct {
+	WorkerID      string `json:"worker_id"`
+	SessionID     string `json:"session_id"`
+	Name          string `json:"name"`
+	AccountID     string `json:"account_id,omitempty"`
+	Harness       string `json:"harness"`
+	Provider      string `json:"provider,omitempty"`
+	AuthMode      string `json:"auth_mode"`
+	Binding       string `json:"binding,omitempty"`
+	Revision      string `json:"revision"`
+	Status        string `json:"status"`
+	LoginRequired bool   `json:"login_required"`
+	LastCheck     int64  `json:"last_check,omitempty"`
+	LastEvidence  int64  `json:"last_evidence,omitempty"`
+	LastPrompt    int64  `json:"last_prompt,omitempty"`
+	NextCheck     int64  `json:"next_check,omitempty"`
+}
+
+// ValidUsageMonitorStatus accepts only display-independent codes. Never
+// forward arbitrary Worker diagnostics or terminal text to the monitor UI.
+func ValidUsageMonitorStatus(status string) bool {
+	switch status {
+	case "pending", "checking", "fresh", "recent", "cooldown", "awaiting", "uncertain", "exhausted",
+		"ended", "offline", "paused", "forbidden", "reselect", "worker_update", "no_reading", "failed":
+		return true
+	}
+	return validMonitorObservation(status)
+}
+
+func validMonitorObservation(status string) bool {
+	switch status {
+	case "ready", "native", "signed_out", "changed", "busy", "not_shared", "no_exporter", "needs_turn", "editor_unavailable", "terminal_upgrade", "unsupported", "unavailable":
+		return true
+	}
+	return false
+}
+
+func init() {
+	Register(Op{Name: OpUsageMonitorSet, Summary: "Mark or stop monitoring one of your Worker sessions from your own signed-in Hub session.", Scope: ScopeHub, Actions: MustActionSet(ActionOperate), Mutates: true, SessionOnly: true, Args: reflect.TypeFor[UsageMonitorSetArgs](), Result: reflect.TypeFor[UsageMonitorSetResult]()})
+}

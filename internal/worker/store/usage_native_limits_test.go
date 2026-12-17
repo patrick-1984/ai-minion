@@ -89,6 +89,59 @@ func TestNativeUsageIdleResendDoesNotFlipAccountLimits(t *testing.T) {
 	}
 }
 
+func TestNativeUsageClaudeRedrawWithoutWindowsKeepsObservationTime(t *testing.T) {
+	ctx := t.Context()
+	st, enrollment := limitsStore(t)
+	id := ops.UsageID("fake account")
+	first := time.Now().Add(-20 * time.Minute)
+	pct := 28.0
+	limit := ops.UsageWindow{Scope: "general", Period: "rolling", UsedPercent: &pct}
+	save := func(session string, at time.Time, windows ...ops.UsageWindow) {
+		t.Helper()
+		native := ops.UsageID("native", session)
+		row := ops.UsageSession{ID: native, NativeID: native, Name: session, Provider: "Anthropic", AuthMode: "subscription",
+			AccountID: id, Source: "claude-statusline", ObservedAt: at.UnixMilli()}
+		a := ops.UsageAccount{ID: id, Provider: "Anthropic", AuthMode: "subscription", Source: "claude-statusline", ObservedAt: at.UnixMilli(), Windows: windows}
+		r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at.UnixMilli(), Sessions: []ops.UsageSession{row}, Accounts: []ops.UsageAccount{a}}
+		if err := st.SaveNativeUsage(ctx, enrollment, r, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("first", first, limit)
+	redraw := first.Add(19 * time.Minute)
+	save("first", redraw)
+	save("second", redraw.Add(time.Second))
+	read := func(at time.Time, want int64) {
+		t.Helper()
+		started := first.Add(-time.Hour).UnixMilli()
+		r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at.UnixMilli(), Sessions: []ops.UsageSession{
+			{ID: ops.UsageID("host", "first"), Name: "first", StartedAt: &started},
+			{ID: ops.UsageID("host", "second"), Name: "second", StartedAt: &started},
+		}}
+		if err := st.NativeUsage(ctx, &r, 0); err != nil {
+			t.Fatal(err)
+		}
+		if len(r.Accounts) != 2 {
+			t.Fatalf("expected one account observation per session, got %d", len(r.Accounts))
+		}
+		for _, a := range r.Accounts {
+			if a.ObservedAt != want || len(a.Windows) != 1 || a.Windows[0].UsedPercent == nil || *a.Windows[0].UsedPercent != pct {
+				t.Fatalf("account redraw had different limits or time: %+v, want time %d", a, want)
+			}
+		}
+	}
+	read(redraw.Add(time.Second), first.UnixMilli())
+	newAt := redraw.Add(2 * time.Second)
+	// A repeated cached percentage without any API counters cannot make
+	// a paid attempt eligible again after a redraw.
+	save("second", newAt, limit)
+	read(newAt, first.UnixMilli())
+	pct = 32
+	changed := newAt.Add(time.Second)
+	save("second", changed, limit)
+	read(changed, changed.UnixMilli())
+}
+
 // A Claude run that ends inside a live pane (SessionEnd) is reported as
 // stopped; a resume of the same run (a later SessionStart) is running again.
 func TestNativeUsageMarksAClaudeRunStoppedBySessionEnd(t *testing.T) {
