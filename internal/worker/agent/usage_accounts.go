@@ -42,6 +42,7 @@ type nativeAccount struct {
 	LoggedIn         *bool  `json:"loggedIn"` // Claude Code
 	Plan             string `json:"planType"`
 	SubscriptionType string `json:"subscriptionType"`
+	PlanTier         string `json:"planTier"` // Claude Code, local evidence only
 	APIKeySource     string `json:"apiKeySource"`
 	APIProvider      string `json:"apiProvider"`
 	Endpoint         string `json:"baseUrl"`
@@ -113,6 +114,9 @@ func subscriptionAccount(provider string, n nativeAccount, at int64) (ops.UsageA
 	plan := n.Plan
 	if plan == "" {
 		plan = n.SubscriptionType
+	}
+	if provider == "Anthropic" && n.claudeQuotaPlan(plan) == "ultra" {
+		plan = "ultra"
 	}
 	return ops.UsageAccount{Plan: plan, TimeSource: "worker_measured", ID: digest, Provider: provider, Label: nativeLoginLabel(provider, n.Email, digest), NativeLabel: nativeEmail(n.Email), AuthMode: "subscription", Source: "native-account", ObservedAt: at}, true
 }

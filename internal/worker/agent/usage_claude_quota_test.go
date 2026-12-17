@@ -2,9 +2,13 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -187,5 +191,173 @@ func TestClaudeQuotaProtocolRefusesExcessAndOtherRequests(t *testing.T) {
 			strings.Contains(sent.String(), "get_usage") || strings.Contains(fmt.Sprint(err), "can_use_tool") {
 			t.Fatal("unexpected response admitted")
 		}
+	}
+}
+
+func TestClaudeUltraQuotaBoundary(t *testing.T) {
+	const label = "subscriber@example.invalid"
+	for _, tc := range []struct {
+		name, tier, title, quota, loginPlan, status string
+		steps                                       int
+	}{
+		{"ultra", "max_20x", "Claude Ultra", "max", "ultra", "ok", 2},
+		{"older title", "max_20x", "Claude Max", "max", "ultra", "ok", 2},
+		{"family title", "max_20x", "max", "max", "ultra", "ok", 2},
+		{"ordinary max", "max_5x", "Claude Max", "max", "max", "ok", 2},
+		{"legacy max", "", "Claude Max", "max", "max", "ok", 2},
+		{"different tier", "max_5x", "Claude Ultra", "max", "max", "changed", 1},
+		{"unknown tier", "", "Claude Ultra", "max", "max", "changed", 1},
+		{"unknown suffix", "max_20x", "Claude Ultra Trial", "max", "ultra", "changed", 1},
+		{"different login", "max_20x", "Claude Ultra", "max", "ultra", "changed", 1},
+		{"different org", "max_20x", "Claude Ultra", "max", "ultra", "changed", 1},
+		{"contradictory tier", "max_20x", "Claude Ultra", "max", "ultra", "changed", 1},
+		{"different plan", "max_20x", "Claude Pro", "max", "ultra", "changed", 1},
+		{"different usage", "max_20x", "Claude Ultra", "team", "ultra", "changed", 2},
+		{"missing usage plan", "max_20x", "Claude Ultra", "", "ultra", "missing", 2},
+		{"missing email", "max_20x", "Claude Ultra", "max", "ultra", "missing", 1},
+		{"unconfirmed provider", "max_20x", "Claude Ultra", "max", "ultra", "missing", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var login nativeAccount
+			record := fmt.Sprintf(`{"email":%q,"subscriptionType":"max","planTier":%q,"authMethod":"claude.ai","loggedIn":true,"apiProvider":"firstParty","accountId":"fixture","orgId":"example"}`, label, tc.tier)
+			if err := json.Unmarshal([]byte(record), &login); err != nil {
+				t.Fatal(err)
+			}
+			a, ok := subscriptionAccount("Anthropic", login, time.Now().UnixMilli())
+			if !ok || a.Plan != tc.loginPlan || a.ID != ops.UsageID("subscription", "Anthropic", "fixture", "example") {
+				t.Fatalf("plan %q, want %q without changing account ID", a.Plan, tc.loginPlan)
+			}
+			id := map[string]any{"email": label, "apiProvider": "firstParty", "subscriptionType": tc.title}
+			switch tc.name {
+			case "different login":
+				id["email"] = "different@example.invalid"
+			case "different org":
+				id["orgId"] = "other"
+			case "contradictory tier":
+				id["planTier"] = "max_5x"
+			case "missing email":
+				delete(id, "email")
+			case "unconfirmed provider":
+				delete(id, "apiProvider")
+			}
+			s := &quotaTestStream{
+				init:  map[string]any{"account": id, "capabilities": []string{"get_usage_detached_v1"}},
+				usage: map[string]any{"subscription_type": tc.quota, "rate_limits_available": true, "rate_limits": map[string]any{"seven_day": map[string]any{"utilization": 24.0, "resets_at": nil}}},
+			}
+			got, err := claudeQuotaExchange(s, s, a, login)
+			if s.calls != tc.steps {
+				t.Fatalf("calls=%d, want %d", s.calls, tc.steps)
+			}
+			switch tc.status {
+			case "ok":
+				if err != nil || got.ID != a.ID || got.Plan != tc.loginPlan || len(got.Windows) != 1 || got.Windows[0].DurationMS == nil || *got.Windows[0].DurationMS != (7*24*time.Hour).Milliseconds() || got.Windows[0].UsedPercent == nil || *got.Windows[0].UsedPercent != 24 {
+					t.Fatalf("weekly projection failed: %v", err)
+				}
+			default:
+				want := claudeQueryChanged
+				if tc.status == "missing" {
+					want = claudeQueryUnavailable
+				}
+				if !errors.Is(err, want) || len(got.Windows) != 0 || got.ID != "" {
+					t.Fatalf("got %v, want %v without an account", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeQuotaEvidenceGap(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux native reader")
+	}
+	for _, test := range []string{"not observed", "ambiguous", "expired", "cancelled", "different enrollment"} {
+		t.Run(test, func(t *testing.T) {
+			dir := t.TempDir()
+			a := ops.UsageAccount{ID: ops.UsageID("fixture"), Provider: "Anthropic", NativeLabel: "test@example.invalid", AuthMode: "subscription", Plan: "max", ObservedAt: time.Now().UnixMilli()}
+			p := ClaudeUsageProfile{Dir: dir, processHome: dir}
+			k := usageAccountProfile{"claude", dir}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if test == "ambiguous" {
+				p.Ambiguous = true
+			}
+			if test == "expired" {
+				a.ObservedAt = time.Now().Add(-usageProfileMaxAge).UnixMilli()
+			}
+			if test == "cancelled" {
+				cancel()
+			}
+			g := "enrolled"
+			if test == "different enrollment" {
+				g = "previous"
+			}
+			c := usageInventoryCache{grant: g, profiles: usageAccountProfiles{k: {account: a, processHome: dir, files: profileFiles(k, "")}},
+				activeProfiles: func(context.Context) ([]ClaudeUsageProfile, []codexUsageProfile) {
+					if test == "not observed" || test == "cancelled" {
+						return nil, nil
+					}
+					return []ClaudeUsageProfile{p}, nil
+				}}
+			t.Setenv("PATH", dir)
+			got, err := c.claudeLimits(ctx, "enrolled", a.ID)
+			var f nativeFailure
+			if !errors.As(err, &f) || f.status != "unavailable" || got.ID != "" || len(got.Windows) != 0 {
+				t.Fatalf("indeterminate lookup claimed a switch or returned quota: %v", err)
+			}
+		})
+	}
+}
+
+func TestClaudeQuotaBookkeepingGuard(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux native reader")
+	}
+	for _, test := range []string{"metadata", "credential", "unanchored", "both"} {
+		t.Run(test, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, ".claude")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			write := func(path, value string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(value), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			auth, metadata := filepath.Join(dir, ".credentials.json"), filepath.Join(home, ".claude.json")
+			if test != "unanchored" {
+				write(auth, "{}")
+			}
+			write(metadata, "{}")
+			// A locally rechecked signed-out login stops before any detached
+			// read. The sentinel proves which profiles permit that recheck.
+			write(filepath.Join(home, "claude"), "#!/bin/sh\n[ \"$*\" = 'auth status' ] || exit 3\necho checked > \"$HOME/checked\"\necho '{\"loggedIn\":false,\"authMethod\":\"none\"}'\nexit 1\n")
+			t.Setenv("PATH", home)
+			k := usageAccountProfile{"claude", dir}
+			p := ClaudeUsageProfile{Dir: dir, Home: home, processHome: home}
+			a := ops.UsageAccount{ID: ops.UsageID("fixture"), Provider: "Anthropic", NativeLabel: "test@example.invalid", AuthMode: "subscription", Plan: "max", ObservedAt: time.Now().UnixMilli()}
+			b := usageProfileAccount{account: a, home: home, processHome: home, files: profileFiles(k, home)}
+			c := usageInventoryCache{grant: "enrolled", profiles: usageAccountProfiles{k: b}, activeProfiles: func(context.Context) ([]ClaudeUsageProfile, []codexUsageProfile) { return []ClaudeUsageProfile{p}, nil }}
+			if test != "credential" {
+				write(metadata, `{"startup":1}`)
+			}
+			if test == "credential" || test == "both" {
+				write(auth, `{"fixture":true}`)
+			}
+			if b.current(k, time.Now()) {
+				t.Fatal("passive account attribution accepted a stale snapshot")
+			}
+			got, err := c.claudeLimits(t.Context(), "enrolled", a.ID)
+			_, checked := os.Stat(filepath.Join(home, "checked"))
+			var f nativeFailure
+			want := "unavailable"
+			if test == "metadata" {
+				want = "account_changed"
+			}
+			if !errors.As(err, &f) || f.status != want || got.ID != "" || len(got.Windows) != 0 || (checked == nil) != (test == "metadata") {
+				t.Fatalf("recheck=%t, status=%v", checked == nil, err)
+			}
+		})
 	}
 }

@@ -14,6 +14,10 @@ With baseline reporting enabled, the Worker can identify subscription accounts a
 
 ### Claude Code limits
 
+**Ultra and Max.** Claude Code can report the same subscription as `max` and `Claude Ultra`. Linux Workers starting with v0.35.17 recognize the verified Max 20x tier as Ultra. An earlier Worker can show **Login changed** for this combination even when the user has stayed signed in. Update the Linux Worker and leave the intended profiles open. Keep separate homes separate. Existing collector retry times may delay the first measurement.
+
+An Ultra subscription can report a weekly window without a five-hour window. The Worker displays only the measurements supplied by the CLI. A real login, organization or incompatible plan change still prevents the Worker from assigning quota to the previous account.
+
 A compatible Linux Worker launches a short-lived native reader for a verified, active Claude Code subscription profile. It asks for the structured data behind `/usage`. This check sends no chat message, works with console sharing set to `none` and needs no status-line installation. The experimental interface is capability-checked. The protocol was verified with Claude Code 2.1.351. Availability depends on the CLI and the subscription. The native CLI can update its own local bookkeeping.
 
 - **Login only** means the Worker found the account, but the Hub has no usable quota measurement. Check the message in the Used column and open **Details**. An absent value never means 0% used.

@@ -61,7 +61,7 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 		key := usageAccountProfile{"claude", p.Dir}
 		b, ok := profiles[key]
 		if !ok || b.account.ID != accountID || b.account.Provider != "Anthropic" || b.account.AuthMode != "subscription" ||
-			b.home != p.Home || b.processHome != p.processHome || p.Ambiguous || !b.current(key, time.Now()) {
+			b.home != p.Home || b.processHome != p.processHome || p.Ambiguous || !b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now()) {
 			continue
 		}
 		a, err := probeClaudeLimits(ctx, p, b.account)
@@ -76,35 +76,37 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 		// replaced while the CLI was waiting for its account data.
 		current, _ := c.activeProfiles(ctx)
 		after, ok := c.profileAccounts(grant)[key]
-		if ctx.Err() != nil || !ok || after.account.ID != accountID || after.home != b.home || after.processHome != b.processHome ||
-			!strings.EqualFold(b.account.NativeLabel, after.account.NativeLabel) || claudePlanKey(after.account.Plan) != claudePlanKey(b.account.Plan) ||
-			!slices.Contains(current, p) || !claudeQuotaGeneration(key, b, after, time.Now()) {
+		if ctx.Err() != nil || !ok || !slices.Contains(current, p) {
+			return empty, nativeFailure{"unavailable", 0}
+		}
+		if after.account.ID != accountID || after.home != b.home || after.processHome != b.processHome ||
+			!strings.EqualFold(b.account.NativeLabel, after.account.NativeLabel) || claudePlanKey(after.account.Plan) != claudePlanKey(b.account.Plan) {
 			return empty, nativeFailure{"account_changed", 0}
+		}
+		evidence := profileFiles(key, b.home)
+		if !b.claudeQuotaEvidence(evidence, time.Now()) || !after.claudeQuotaEvidence(evidence, time.Now()) {
+			return empty, nativeFailure{"unavailable", 0}
 		}
 		return a, nil
 	}
-	return empty, nativeFailure{"account_changed", 0}
+	// A scan can temporarily miss a pane or return an expired binding.
+	// Neither identifies a replacement account.
+	return empty, nativeFailure{"unavailable", 0}
 }
 
-// A CLI can update its own bookkeeping in .claude.json during startup.
-// The independent login checks around the read verify its selected account.
-// Do not carry data across a replaced credential or a stale inventory.
-func claudeQuotaGeneration(key usageAccountProfile, before, after usageProfileAccount, now time.Time) bool {
-	evidence := profileFiles(key, before.home)
-	matches := func(b usageProfileAccount) bool {
-		if !evidence.valid || !b.files.valid || b.ambient || b.account.ObservedAt <= 0 || b.account.ObservedAt > now.UnixMilli() ||
-			now.Sub(time.UnixMilli(b.account.ObservedAt)) >= usageProfileMaxAge {
-			return false
-		}
-		expected := b.files
-		if expected.first != nil {
-			// The login digest, profile, plan and native email were
-			// rechecked. Only the CLI metadata file may have changed.
-			expected.second = evidence.second
-		}
-		return expected.matches(evidence)
+// Only the detached reader verifies the native login both before and after
+// the query. If the credential generation is pinned, it can tolerate startup
+// bookkeeping in .claude.json. Ordinary session attribution remains strict.
+func (b usageProfileAccount) claudeQuotaEvidence(evidence profileIdentityFiles, now time.Time) bool {
+	if !evidence.valid || !b.files.valid || b.ambient || b.account.ObservedAt <= 0 ||
+		b.account.ObservedAt > now.UnixMilli() || now.Sub(time.UnixMilli(b.account.ObservedAt)) >= usageProfileMaxAge {
+		return false
 	}
-	return matches(before) && matches(after)
+	expected := b.files
+	if expected.first != nil {
+		expected.second = evidence.second
+	}
+	return expected.matches(evidence)
 }
 
 // Initialization can use a display title such as "Claude Max" while
@@ -113,10 +115,21 @@ func claudeQuotaGeneration(key usageAccountProfile, before, after usageProfileAc
 func claudePlanKey(name string) string {
 	name = strings.ToLower(strings.TrimSpace(name))
 	switch name {
-	case "claude pro", "claude max", "claude team", "claude enterprise":
+	case "claude pro", "claude max", "claude team", "claude enterprise", "claude ultra":
 		return strings.TrimPrefix(name, "claude ")
 	}
 	return name
+}
+
+// Claude Code calls Max 20x "Claude Ultra" during initialization but
+// returns "max" from auth status and get_usage. Only a verified native
+// Max 20x login can interpret a generic Max response as Ultra.
+func (n nativeAccount) claudeQuotaPlan(value string) string {
+	key := claudePlanKey(value)
+	if key == "max" && n.PlanTier == "max_20x" && claudePlanKey(n.SubscriptionType) == "max" {
+		return "ultra"
+	}
+	return key
 }
 
 func claudeQuotaLogin(ctx context.Context, p ClaudeUsageProfile, expected ops.UsageAccount) (nativeAccount, error) {
@@ -131,7 +144,10 @@ func claudeQuotaLogin(ctx context.Context, p ClaudeUsageProfile, expected ops.Us
 		return nativeAccount{}, claudeQueryChanged
 	}
 	a, ok := subscriptionAccount("Anthropic", n, time.Now().UnixMilli())
-	if !ok || a.ID != expected.ID || !strings.EqualFold(a.NativeLabel, expected.NativeLabel) || claudePlanKey(a.Plan) != claudePlanKey(expected.Plan) {
+	if !ok || a.NativeLabel == "" || expected.Plan != "" && a.Plan == "" {
+		return nativeAccount{}, claudeQueryUnavailable
+	}
+	if a.ID != expected.ID || !strings.EqualFold(a.NativeLabel, expected.NativeLabel) || claudePlanKey(a.Plan) != claudePlanKey(expected.Plan) {
 		return nativeAccount{}, claudeQueryChanged
 	}
 	return n, nil
@@ -254,8 +270,11 @@ func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount,
 	if !slices.Contains(init.Capabilities, "get_usage_detached_v1") || init.Deferred {
 		return empty, claudeQueryUnsupported
 	}
-	if init.Account.APIProvider != "firstParty" || init.Account.Email == "" ||
-		!strings.EqualFold(nativeEmail(init.Account.Email), expected.NativeLabel) ||
+	if init.Account.APIProvider == "" || nativeEmail(init.Account.Email) == "" {
+		return empty, claudeQueryUnavailable
+	}
+	titlePlan := login.claudeQuotaPlan(init.Account.SubscriptionType)
+	if init.Account.APIProvider != "firstParty" || !strings.EqualFold(nativeEmail(init.Account.Email), expected.NativeLabel) ||
 		init.Account.APIKeySource != "" && init.Account.APIKeySource != "none" ||
 		init.Account.AuthMethod != "" && init.Account.AuthMethod != "claude.ai" ||
 		init.Account.LoggedIn != nil && !*init.Account.LoggedIn ||
@@ -263,7 +282,8 @@ func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount,
 		init.Account.Endpoint != "" && init.Account.Endpoint != "https://api.anthropic.com" ||
 		init.Account.AccountID != "" && init.Account.AccountID != login.AccountID ||
 		init.Account.OrgID != "" && init.Account.OrgID != login.OrgID ||
-		init.Account.SubscriptionType != "" && expected.Plan != "" && claudePlanKey(init.Account.SubscriptionType) != claudePlanKey(expected.Plan) {
+		init.Account.PlanTier != "" && init.Account.PlanTier != login.PlanTier ||
+		init.Account.SubscriptionType != "" && expected.Plan != "" && titlePlan != claudePlanKey(expected.Plan) {
 		return empty, claudeQueryChanged
 	}
 	var data claudePlanUsage
@@ -273,8 +293,9 @@ func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount,
 	if !data.Available || strings.TrimSpace(data.Subscription) == "" {
 		return empty, claudeQueryUnavailable
 	}
-	if expected.Plan != "" && claudePlanKey(data.Subscription) != claudePlanKey(expected.Plan) ||
-		init.Account.SubscriptionType != "" && claudePlanKey(init.Account.SubscriptionType) != claudePlanKey(data.Subscription) {
+	quotaPlan := login.claudeQuotaPlan(data.Subscription)
+	if expected.Plan != "" && quotaPlan != claudePlanKey(expected.Plan) ||
+		init.Account.SubscriptionType != "" && titlePlan != quotaPlan {
 		return empty, claudeQueryChanged
 	}
 	now := time.Now()
